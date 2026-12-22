@@ -143,7 +143,7 @@ export function mount(ctx: RouteCtx): void {
       leave: leaveSentence(spec?.leave), owner: spec?.owner || "Nobody owns this job yet. Name an owner and a stand-in in its file.", stand_in: spec?.stand_in ?? "", off, off_by: off ? line.off_by : null, off_at: off ? line.off_at : null, waits, on_by: starting ? line.approved_by : null,
       next_due: starting && t?.next ? t.next(now.toISOString()) : null, lamp: lamp.lamp, lamp_word: LAMP_WORD[lamp.lamp], lamp_why: lamp.why, runs, runs_total: starts,
       usd_total: total.n ? total.sum : null, usd_runs: total.n, pace_usd_week: pace, pace_say: pace !== null ? `about ${money(pace)} dollars a week at this pace` : "not measured",
-      call: (spec?.when.kind as string | undefined) === "webhook" || (spec?.when.kind as string | undefined) === "alertmanager" ? `${new URL(c.req.url).origin}/v1/jobs/${line.id}/fire` : null, moved_from: line.moved_from, trace_id: f[0]?.trace_id ?? null, actions, failed: lamp.failed === true,
+      call: spec?.when.kind === "webhook" || spec?.when.kind === "alertmanager" ? `${new URL(c.req.url).origin}/v1/jobs/${line.id}/fire` : null, moved_from: line.moved_from, trace_id: f[0]?.trace_id ?? null, actions, failed: lamp.failed === true,
     };
   };
   const shown = (c: Context): (LineView & { failed: boolean })[] => listLines(sqlite, orgOfCaller()).filter((l) => !keeper.gone().has(l.id)).map((l) => view(c, l));
@@ -275,17 +275,20 @@ export function mount(ctx: RouteCtx): void {
   };
 
   ctx.app.post("/v1/jobs/:id/fire", async (c) => {
+    // Without a sign-in (auth.ts JOB_CALL) only an alert may come in, by the secret of its sender; every refusal is then the same one, so it names no job.
+    const known = currentActor() !== null, needsSignIn = (): Response => c.json({ error: "this Loki Hub needs your sign-in: run loki dashboard, or send the token in ~/.loki/control/token", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     const line = lineOf(c.req.param("id") ?? "");
-    if (!line) return notFound(c);
+    if (!line) return known ? notFound(c) : needsSignIn();
     const spec = fileOf(line).spec;
-    const kind = spec?.when.kind as string | undefined;
+    const kind = spec?.when.kind;
+    if (!known && kind !== "alertmanager") return needsSignIn();
     if (!spec || (kind !== "webhook" && kind !== "alertmanager")) return c.json({ error: "This job does not start from a web call.", code: "not_a_web_job" }, 400);
     const text = await c.req.text();
     // a secret that cannot be read is no secret: the sender then does not match, and the call starts nothing
     const t = trigger(spec.when, { secret: (name) => { try { return secretStore(process.env).read(name)?.trim() || null; } catch { return null; } } });
     if (!t?.accept) return c.json({ error: "This job cannot take a web call.", code: "not_a_web_job" }, 400);
     const got = await t.accept(new Request(c.req.url, { method: "POST", headers: c.req.raw.headers, body: text }));
-    if (!got.ok) return c.json({ ok: false, error: got.reason }, 401);
+    if (!got.ok) return known ? c.json({ ok: false, error: got.reason }, 401) : needsSignIn();
     const f = got.value;
     if (!f) return c.json({ ok: true, fired: false });
     const problem = (f as { problem?: { key: string; title: string; status: "firing" | "resolved"; alerts: number } }).problem;

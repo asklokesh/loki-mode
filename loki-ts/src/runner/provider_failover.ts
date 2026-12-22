@@ -56,8 +56,9 @@ export interface FailoverDeps {
   env?: NodeJS.ProcessEnv;
   installed?: (p: string) => boolean;
   onFailover: (rec: FailoverRecord) => void;
-  /** The model the policy file names to step in for the model that stopped in this stage, or null. Absent: the provider order alone. */
-  standIn?: (stage: string) => { role: PolicyRole; from: string; to: string | null } | null;
+  /** The model the policy file names to step in for the model that stopped in this stage, or null. model: the one this session named, when it named one.
+   *  Absent: the provider order alone. */
+  standIn?: (stage: string, model?: string) => { role: PolicyRole; from: string; to: string | null } | null;
   makeModelRunner?: (model: string) => SessionRunner;
   /** The host a model's calls go to, or null for the agent's own provider. */
   endpointOf?: (model: string) => string | null;
@@ -76,14 +77,16 @@ export function withFailover(d: FailoverDeps): SessionRunner {
       const tail = (r as { stderrTail?: string }).stderrTail ?? "";
       const c = classifyOutage(tail, r.exit, r.killed);
       if (!c) return r;
-      const named = d.standIn && d.makeModelRunner ? d.standIn(opts.stage) : null;
+      const named = d.standIn && d.makeModelRunner ? d.standIn(opts.stage, opts.model) : null;
       if (named?.to) {
         // Another host needs a person's yes first; with none, nothing switches and the record says which host waits.
         const host = d.endpointOf?.(named.to) ?? null;
         const waits = host !== null && host !== (d.endpointOf?.(named.from) ?? null) && !(d.saidYes?.(host) ?? false) ? host : null;
         const rec: FailoverRecord = { stage: opts.stage, from: d.provider, to: waits ? null : d.provider, reason: c.reason, evidence: c.evidence, role: named.role, from_model: named.from, to_model: named.to, ...(waits ? { waits_for_yes: waits, note: `failover: ${named.to} waits for a yes for ${waits}` } : {}) };
         d.onFailover(rec);
-        return waits ? r : d.makeModelRunner!(named.to).run(opts);
+        if (waits) return r;
+        // The session may name the model that stopped: the stand-in replaces that name too, or it would run on the stopped model.
+        return d.makeModelRunner!(named.to).run({ ...opts, model: named.to, pinSource: "policy" });
       }
       const to = nextProvider(d.provider, env, installed);
       const rec: FailoverRecord = { stage: opts.stage, from: d.provider, to, reason: c.reason, evidence: c.evidence, ...(to ? {} : { note: NONE_AVAILABLE }) };

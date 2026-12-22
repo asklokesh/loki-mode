@@ -244,7 +244,6 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `autonomy/lib/bun-entry.sh` | 69 | ported | Scale | the resolver of the TypeScript entry; goes with the last shell command |
 | `autonomy/lib/claude-flags.sh` | 983 | ported | 13.0 Core | plan 8.2: adapter contract |
 | `autonomy/lib/config-map.sh` | 1,160 | ported | Scale | proposed: rest of the bash CLI |
-| `autonomy/lib/engine10-push-gitlab.sh` | 120 | ported | 12.1 Base | proposed: with engine10-push.sh |
 | `autonomy/lib/engine10-push.sh` | 1,074 | ported | 12.1 Base | proposed: the push child belongs with deploy and integrate |
 | `autonomy/lib/json-output.sh` | 38 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/lib/mcp-config.sh` | 220 | ported | 13.0 Core | proposed: adapter contract |

@@ -183,6 +183,7 @@ export function closingCheck(a: { live_at: string; now: string; window_h?: numbe
   if (!a.count_read) return { state: "stopped", say: `Stopped: no alert for it came again in ${h} hours.` };
   if (a.after === null) return { state: "cannot_tell", say: "Cannot tell: the error count could not be read." };
   if (a.before !== null && a.after > 0 && a.after >= a.before) return { state: "still_happening", say: `Still happening: ${a.before} errors before the fix, ${a.after} after.` };
+  if (a.before === null && a.after > 0) return { state: "cannot_tell", say: `Cannot tell: no alert for it came again, but there are ${a.after} errors and the count before the fix was not read.` };
   return { state: "stopped", say: `Stopped: not seen again in ${h} hours (${a.before ?? "an unknown number of"} errors before, ${a.after} after).` };
 }
 

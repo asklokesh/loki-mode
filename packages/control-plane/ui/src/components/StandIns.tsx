@@ -17,7 +17,7 @@ export function StandInsView({ a, error, onRetry, onYes, onBack, busy = false, s
   if (!a) return error ? <div className="err" role="alert">{error.message} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : <Loading what="Reading who steps in" rows={2} />;
   if (a.error) return <div className="err" role="alert">{a.error} <button type="button" className="btn" onClick={onRetry}>Try again</button></div>;
   return (
-    <section aria-label="Who steps in">
+    <section className="blk" aria-label="Who steps in">
       <h3>Who steps in</h3>
       <p className="plain">{a.when_stops}</p>
       {a.roles.length === 0 ? <EmptyState say={STAND_INS_EMPTY} /> : a.roles.map((r) => (
@@ -37,7 +37,7 @@ export function StandInsView({ a, error, onRetry, onYes, onBack, busy = false, s
       ))}
       {!a.can_say_yes && a.roles.some((r) => r.order.some((m) => m.yes === "needed")) ? <p className="note">An endpoint here needs a yes before code may go there. Only an administrator can say it.</p> : null}
       <Said said={said} />
-      <p className="note">{a.from}</p>
+      {a.from ? <p className="note">Where this is set: {a.from}</p> : null}
     </section>
   );
 }

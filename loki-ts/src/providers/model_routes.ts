@@ -10,6 +10,7 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import pricingJson from "../../data/model-pricing.json" with { type: "json" };
+import { endpointHostOf, modelHost, modelHostNames, MODEL_TABLE, type LoopWire, type ModelHost } from "../runner/types.ts";
 
 export interface ModelRoute {
   kind: string;
@@ -18,45 +19,8 @@ export interface ModelRoute {
   env: Record<string, string>;
 }
 
-/** How Loki's own loop talks to a host: "chat" for the OpenAI-style chat API, "messages" for Anthropic's. */
-export type LoopWire = "chat" | "messages";
-/** A model host Loki knows by name: a model id that starts with its name goes to url with the key in the first variable of keys that is set. Read by the opencode
- *  adapter and by Loki's own loop. wire: how the loop talks to it; absent when the loop cannot use it. chatUrl: where the chat API is, when that is another path. */
-export interface ModelHost { url: string; keys: readonly [string, ...string[]]; wire?: LoopWire; chatUrl?: string }
-interface ModelEntry {
-  host?: ModelHost;
-  /** The address a claude child is pointed at for this name (LOKI_MODEL_ROUTE), and the variable that holds its token. */
-  route?: { baseUrl: string; tokenVar?: string };
-}
-/** The one table of model hosts. Order is the order of the names shown to a person. */
-export const MODEL_TABLE: Readonly<Record<string, ModelEntry>> = {
-  openrouter: { host: { url: "https://openrouter.ai/api/v1", keys: ["OPENROUTER_API_KEY"], wire: "chat" }, route: { baseUrl: "https://openrouter.ai/api", tokenVar: "OPENROUTER_API_KEY" } },
-  anthropic: { host: { url: "https://api.anthropic.com/v1", keys: ["ANTHROPIC_API_KEY"], wire: "messages" } },
-  openai: { host: { url: "https://api.openai.com/v1", keys: ["OPENAI_API_KEY"], wire: "chat" } },
-  google: { host: { url: "https://generativelanguage.googleapis.com/v1beta", keys: ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"], wire: "chat", chatUrl: "https://generativelanguage.googleapis.com/v1beta/openai" } },
-  deepseek: { host: { url: "https://api.deepseek.com", keys: ["DEEPSEEK_API_KEY"], wire: "chat" } },
-  xai: { host: { url: "https://api.x.ai/v1", keys: ["XAI_API_KEY"], wire: "chat" } },
-  groq: { host: { url: "https://api.groq.com/openai/v1", keys: ["GROQ_API_KEY"], wire: "chat" } },
-  mistral: { host: { url: "https://api.mistral.ai/v1", keys: ["MISTRAL_API_KEY"], wire: "chat" } },
-  opencode: { host: { url: "https://opencode.ai/zen/v1", keys: ["OPENCODE_API_KEY"] } },
-  ollama: { route: { baseUrl: "http://localhost:11434" } },
-  lmstudio: { route: { baseUrl: "http://localhost:1234" } },
-  llamacpp: { route: { baseUrl: "http://localhost:8080" } },
-  vllm: { route: { baseUrl: "http://localhost:8000" } },
-};
-/** The host a name stands for, or null. */
-export const modelHost = (name: string): ModelHost | null => (Object.hasOwn(MODEL_TABLE, name) ? MODEL_TABLE[name]!.host ?? null : null);
-/** Every name that is a model host, in table order. */
-export const modelHostNames = (): string[] => Object.keys(MODEL_TABLE).filter((n) => MODEL_TABLE[n]!.host);
-/** Where a model's calls go, as the host name a person can say yes to, or null when the id names no host here (an id of the agent's own provider). */
-export function endpointHostOf(model: string): string | null {
-  const slash = model.indexOf("/");
-  if (slash <= 0) return null;
-  const name = model.slice(0, slash), entry = Object.hasOwn(MODEL_TABLE, name) ? MODEL_TABLE[name]! : null;
-  const url = entry?.host?.chatUrl ?? entry?.host?.url ?? entry?.route?.baseUrl;
-  if (!url) return null;
-  try { return new URL(url).host; } catch { return null; }
-}
+// The table of model hosts is in runner/types.ts, which the control plane's page also reads and so imports nothing.
+export { endpointHostOf, modelHost, modelHostNames, MODEL_TABLE, type LoopWire, type ModelHost };
 export const MODEL_ROUTES: Record<string, { baseUrl: string; tokenVar?: string }> = Object.fromEntries(Object.entries(MODEL_TABLE).filter(([, e]) => e.route).map(([k, e]) => [k, e.route!]));
 
 type Env = Record<string, string | undefined>;

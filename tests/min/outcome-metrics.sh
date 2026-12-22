@@ -313,9 +313,9 @@ readers="$(grep -rln 'model-pricing' loki-ts/src | xargs grep -l 'readFileSync' 
 [ -z "$readers" ] && ok "no loki-ts/src file reads model-pricing.json at run time" || bad "runtime readers of model-pricing.json: $readers"
 
 # THE QUOTE (runner/router/cost_preview.ts): a band from every run that finished in this repository, failed and stopped ones included; its size's own band once three
-# of that size finished; "no history here" with none, and why; a run that found the work already there is no build and is left out; never a number from anywhere else. Run folders are written as the engine writes them.
+# of that size finished; with none, "No number yet" or the row other projects have for the size; a run that found the work already there is no build and is left out; never a number from anywhere else. Run folders are written as the engine writes them.
 # Planted defects, each turns its leg red: finishedRun skips a FAILED receipt or a run with no receipt (Q1, Q2); SIZE_RUNS 1 (Q3); a run with an unpriced
-# session counted by its partial sum (Q4); a stopped run counted by its sessions without the child calls (Q1, Q3); an already-there run in the band (Q9); one reason for both empty histories (Q10); startText prints a figure with no history (Q5); sizeEstimate writes nothing (Q6).
+# session counted by its partial sum (Q4); a stopped run counted by its sessions without the child calls (Q1, Q3); an already-there run in the band (Q9); one reason for both empty histories (Q10); startText prints a figure with no history and no row (Q5); sizeEstimate writes nothing (Q6).
 QT="$T/quote.ts"
 cat > "$QT" <<'TS'
 import { cpSync, mkdirSync, writeFileSync } from "node:fs";
@@ -329,8 +329,8 @@ const mk = (i: number, size: string, verdict: string, usd: (number | null)[], s:
   writeFileSync(join(d, "events.jsonl"), [ev(0, "run.started", null, {}), ev(1, "variant", null, { size }), ...(o.there ? [ev(8, "stage.completed", "plan", { already_satisfied: true })] : []), ...usd.map((u, k) => ev(2 + k, "cost", "implement", { session_id: `${id}-${k}`, usd: u })), ...(o.end === false ? [] : [ev(9, "run.completed", null, { verdict, cost_usd: usd.includes(null) ? null : usd.reduce<number>((a, u) => a + u!, o.child ?? 0) }, s)])].join("\n") + "\n");
   if (o.receipt !== false) writeFileSync(join(d, "receipt.json"), JSON.stringify({ verdict, cost: { usd: usd.includes(null) ? null : usd.reduce<number>((a, u) => a + u!, 0) }, time: { total_s: s } }));
 };
-const none = cp.estimateFor(repo);
-leg("Q5 no finished run: the line says there is no history here, names the flag that sets a limit, and quotes no dollars", cp.startText(none) === "estimate: no history here: no run has finished a build yet, so the cost is not known; --max-cost <usd> sets a limit" && !cp.startText(none, 5).includes("--max-cost") && cp.sizedQuoteLine(JSON.stringify(none), "large") === cp.startText(none), cp.startText(none));
+const none = cp.estimateFor(repo, { rows: [] });
+leg("Q5 no finished run and no row for the size: the line says there is no number yet, and quotes no dollars", cp.startText(none) === "estimate: No number yet for a first run of this size." && cp.quotedUsd({ LOKI_E10_COST_ESTIMATE: JSON.stringify(none) }) === null && cp.sizedQuoteLine(JSON.stringify(none), "large") === cp.startText(none), cp.startText(none));
 mk(1, "large", "VERIFIED", [2], 600); mk(2, "large", "FAILED", [40, 16], 7200); mk(3, "large", "FAILED", [0.6], 120, { receipt: false, child: 0.4 }); mk(4, "small", "NOT_PROVEN", [0.5], 60);
 const est = cp.estimateFor(repo), text = (size?: string, cap = 0) => cp.startText({ ...est, ...(size ? { size } : {}) }, cap);
 leg("Q1 a failed run is in the band, so the quote shows the worst case", text("large") === "estimate: large runs here cost $1.00 to $56.00, typically $2.00, in 2 to 120 min, typically 10 (3 finished runs, failed and stopped ones included); this is a guess: only 3 finished runs behind it, and the next run can cost more than the highest", text("large"));
@@ -341,7 +341,7 @@ leg("Q4 a run with a session nobody priced, a run still going and a broken folde
 mk(7, "small", "NOT_PROVEN", [0.03], 60, { there: true });
 leg("Q9 a run that found the work already there built nothing, so it is in no band", JSON.stringify(cp.estimateFor(repo)) === JSON.stringify(est), cp.estimateFor(repo));
 const bare = join(repo, "unpriced"); mkdirSync(join(bare, ".loki", "runs"), { recursive: true }); cpSync(join(runs, "e10-20260101T000005Z-0005"), join(bare, ".loki", "runs", "e10-20260101T000005Z-0005"), { recursive: true });
-leg("Q10 runs finished and none has a measured cost: the line says that, not that no run finished", cp.startText(cp.estimateFor(bare)) === "estimate: no history here: no finished run here has a measured cost yet, so the cost is not known; --max-cost <usd> sets a limit" && cp.sizedQuoteLine(JSON.stringify(cp.estimateFor(bare)), "large") === cp.startText(cp.estimateFor(bare)), cp.startText(cp.estimateFor(bare)));
+const noCost = cp.estimateFor(bare, { rows: [] }); leg("Q10 runs finished and none has a measured cost: the reason says that, not that no run finished", !noCost.ok && noCost.reason === "no finished run here has a measured cost yet" && !none.ok && none.reason === "no run has finished a build yet" && cp.startText(noCost) === cp.startText(none), noCost);
 const env: Record<string, string> = { LOKI_E10_COST_ESTIMATE: cp.encodeEstimate({}, repo)! }, before = cp.quotedUsd(env); cp.sizeEstimate(env, "small"); const small = cp.quotedUsd(env); cp.sizeEstimate(env, "large");
 const rb = cp.receiptBlock(env, 2, false, 600).cost_preview as { estimate: Record<string, unknown>; actual: Record<string, unknown> };
 leg("Q6 the plan stage's size goes onto the carried estimate, and the receipt holds the quote that was shown with what it cost", before === 56 && small === 56 && rb.estimate["size"] === "large" && rb.estimate["usd_high"] === 56 && rb.estimate["runs"] === 3 && rb.actual["usd"] === 2 && (cp.receiptBlock({}, null, false, null).cost_preview as { estimate: string }).estimate.startsWith("NOT AVAILABLE (") && cp.quotedUsd({}) === null, rb);
@@ -350,8 +350,9 @@ leg("Q7 one quote per run, printed when the size is known: the quote of that siz
 leg("Q8 the highest above the person's cap is said in the sized line, and in none when the cap is above it", sized(carried, "large", 5) === text("large", 5) && text("large", 5).endsWith("; WARNING the highest is above your cap of $5.00") && !String(sized(carried, "large", 100)).includes("WARNING"), text("large", 5));
 const sz = await import(`${SRC}/engine10/sizing.ts`);
 const longTask = "fix the login redirect. " + "It must keep the return path and the query string. ".repeat(20), rule = sz.sizeTask(longTask, null, null);
-leg("Q11 a quote built from five finished runs, with no recent miss, is not called a guess; one built from fewer says so and why", !cp.guessReason({ runs: 5 }) && cp.guessReason({ runs: 1 }) === "only 1 finished run behind it, and the next run can cost more than the highest" && cp.startText(est).includes("this is a guess: only 4 finished runs"), cp.startText(est));
-leg("Q12 five or more runs behind it but the last quotes here mostly missed: the quote says it is a guess and how many held; three of three held is not a guess", cp.guessReason({ runs: 9 }, { n: 5, within: 3 }) === "the last 5 quotes here held for 3" && cp.guessReason({ runs: 9 }, { n: 5, within: 4 }) === null && cp.guessReason({ runs: 9 }, { n: 2, within: 0 }) === null && cp.startText({ ok: true, est: { runs: 9, usd: [1, 3], usd_mid: 2, wall_s: null, wall_mid_s: null }, track: { n: 3, within: 0 } }).includes("; this is a guess: the last 3 quotes here held for 0"), 0);
+leg("Q11 a quote built from five finished runs is not called a guess; one built from fewer says so and why", !cp.guessReason({ from: "here", runs: 5 }) && cp.guessReason({ from: "here", runs: 1 }) === "only 1 finished run behind it, and the next run can cost more than the highest" && cp.startText(est).includes("this is a guess: only 4 finished runs"), cp.startText(est));
+const nine = Array.from({ length: 9 }, (_, i) => ({ run: `r${i}`, usd: 1 + i / 4, wallS: null })), at = (n: number, within: number) => cp.estimateOf(nine, { n, within }, []);
+leg("Q12 fewer than four of the last five quotes here held: no number, and the line says how many held; four of five, or fewer than five quotes, still give the number", cp.startText(at(5, 3)) === "estimate: No number: the last 5 quotes here held for 3." && cp.bandFor(at(5, 3)) === null && at(5, 4).ok && at(2, 0).ok && cp.startText(at(5, 4)).startsWith("estimate: runs here cost $1.00 to $3.00"), [cp.startText(at(5, 3)), cp.startText(at(5, 4))]);
 leg("Q13 the intake judge's size is the run's size when the rule's reason was the text length threshold; with no judge answer the rule stands", rule.size === "normal" && rule.reasons.some((r: string) => r.includes("chars >")) && sz.effectiveSize(rule, { size: "small", plan_or_skip: "skip", reason: "one redirect fix" }).size === "small" && sz.effectiveSize(rule, null).size === "normal", rule);
 TS
 res="$(mkdir -p "$T/quote-repo" && bun "$QT" "$ROOT/loki-ts/src" "$T/quote-repo" 2>&1)"
@@ -699,5 +700,11 @@ mres="$(HOME="$MH" TMPDIR="$MH" bun --no-env-file "$ROOT/tests/min/fixtures/meas
 rm -rf "$MH"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$mres"
 [ "$(grep -c '^PASS ' <<< "$mres")" = 27 ] || bad "measures: expected 27 legs: $(tail -5 <<< "$mres")"
+
+# The price first (fixtures/price-first.ts): a quote only when the last ones held, a first run from other projects or no number, and what a run costs while it goes and at the end.
+mkdir -p "$T/price-first/home"
+res="$(HOME="$T/price-first/home" LOKI_CONTROL=0 bun "$ROOT/tests/min/fixtures/price-first.ts" "$ROOT" "$T/price-first" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "price first: ${l#PASS }" ;; FAIL\ *) bad "price first: ${l#FAIL }" ;; esac; done <<< "$res"
+[ "$(grep -c '^PASS ' <<< "$res")" = 13 ] || bad "price first: expected 13 legs: $(tail -5 <<< "$res")"
 
 finish

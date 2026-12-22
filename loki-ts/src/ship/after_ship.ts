@@ -16,9 +16,9 @@ function buildBefore(lines: readonly ReadLine[], target: string | null, commit: 
 
 const taken = (l: ReadLine): boolean => l.kind === "rollback" || (l.kind === "deploy" && l.data["end"] === "rolled back");
 
-/** Rollbacks and incidents in production of builds that first carried this change, oldest first. Never throws. */
 const shasOf = (o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head">): string[] => [o.merge_sha, o.final_head, o.delivered_head].filter((s): s is string => typeof s === "string");
 
+/** Rollbacks and incidents in production of builds that first carried this change, oldest first. Never throws. */
 export function afterDeployOf(repoDir: string, recordDir: string, o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head" | "state">): AfterDeployEvent[] {
   const lines = settled(readShip(recordDir)).filter((l) => l.trusted && l.data["rehearsal"] !== true); // a rehearsal happened to nobody
   const bad = lines.filter((l) => l.environment === "production" && l.commit !== null && (l.kind === "incident" || taken(l)));

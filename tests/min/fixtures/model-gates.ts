@@ -117,9 +117,9 @@ leg(`every claude or opencode a shell or Python command starts is behind the mas
   const policy = { adapter: "claude", source: "file", basis: "loki.yaml model_policy", build: [weak, strong], what_next: null, checker: pol.checkerModels({}, "claude", weak) };
   const home = mkdtempSync(join(tmpdir(), "stand-in-"));
   const planted = async (o: { endpointOf?: (m: string) => string | null; saidYes?: (h: string) => boolean }) => {
-    const ran: string[] = [], recs: any[] = [], opts = { stage: "implement", signal: new AbortController().signal } as any;
+    const ran: string[] = [], recs: any[] = [], opts = { stage: "implement", model: weak, signal: new AbortController().signal } as any;
     const base = { run: async () => ({ exit: 1, killed: false, stderrTail: "HTTP 529 overloaded" }) } as any;
-    const sessions = fo.withFailover({ provider: "claude", base, env: {}, makeRunner: () => base, onFailover: (r: any) => recs.push(r), standIn: () => ({ role: "build", from: weak, to: pol.standInFor(policy, "build", weak) }), makeModelRunner: (m: string) => ({ run: async () => { ran.push(m); return { exit: 0, killed: false }; } }) as any, ...o });
+    const sessions = fo.withFailover({ provider: "claude", base, env: {}, makeRunner: () => base, onFailover: (r: any) => recs.push(r), standIn: () => ({ role: "build", from: weak, to: pol.standInFor(policy, "build", weak) }), makeModelRunner: () => ({ run: async (o2: any) => { ran.push(o2.model); return { exit: 0, killed: false }; } }) as any, ...o });
     await sessions.run(opts);
     const events = recs.map((r) => ({ type: "provider.failover", stage: r.stage, data: { ...r } }));
     return { ran, rec: recs[0], statement: pol.policyStatement(policy, null, events) };

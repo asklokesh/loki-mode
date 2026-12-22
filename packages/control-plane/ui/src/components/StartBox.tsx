@@ -10,6 +10,7 @@ import { noteStarted, startedFrom, type Started } from "../lib/started";
 import { StartedLine } from "./Started";
 import { appNameFrom, dollarText, plainRefusal, readStartText, startLine } from "../lib/issues";
 import { choiceOptions, ModelField, NO_CHOICE, RunChoices, ROLES, type RunChoice } from "./RunChoices";
+import { PriceQuote } from "./RunCost";
 
 /** The Details line of a start's answer: the command and pid of a start on this machine, or the queue item a runner will take. */
 export const ackLine = (r: StartAck): string => (r.state === "queued" || r.queued === true ? `queued${r.item_id ? ` as ${r.item_id}` : ""}` : `loki ${r.command ?? "start"}${typeof r.pid === "number" ? ` (pid ${r.pid})` : ""}`);
@@ -20,7 +21,6 @@ export function initialRepo(choices: readonly RepoChoice[], want: string | null)
   return { value: hit?.value ?? choices[0]?.value ?? "", missing: want && !hit ? want : null };
 }
 
-const usd2 = (n: number): string => `$${n.toFixed(2)}`;
 const MERGE_WORD = { yes: "The branch merges into", no: "The branch does not merge cleanly into", unknown: "Whether the branch merges is not known yet" } as const;
 
 /** What Loki promises, from a dry run: what the run will hold itself to, before anything is spent. Pure in its props. */
@@ -37,7 +37,7 @@ export function ContractCard({ c, busy, onStart, onChange, startOff = null, queu
       </div>
       <div className="grid2">
         <div className="fact"><div className="k">Merge</div><div className="s">{m ? (st === "unknown" ? MERGE_WORD.unknown : `${MERGE_WORD[st]} ${m.target ?? "its target"}`) : MERGE_WORD.unknown}.{m?.line ? ` ${m.line}` : ""}</div></div>
-        <div className="fact"><div className="k">Cost</div><div className="s">{c.estimate ? `${usd2(c.estimate.usd_low)} to ${usd2(c.estimate.usd_high)}${c.estimate.size === "large" ? " for a large issue" : ""}${typeof c.estimate.minutes === "number" ? `, about ${Math.max(1, Math.round(c.estimate.minutes))} minute${Math.max(1, Math.round(c.estimate.minutes)) === 1 ? "" : "s"}` : ""}.` : "Not measured: no earlier run to measure from."}</div></div>
+        <PriceQuote c={c} />
       </div>
       {c.cannot.length ? <div className="blk"><h4>What it cannot do</h4><ul className="plainlist">{c.cannot.map((x, i) => <li key={i}>{x}</li>)}</ul></div> : null}
       <div className="btns">

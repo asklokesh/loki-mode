@@ -6,6 +6,7 @@
 //   U2 the old receipt is refused for the new head (it measures from the old tip)
 //   U3 a run that is not VERIFIED pushes nothing and says the first error
 //   U4 a conflict (the host says so) starts no run and pushes nothing; a conflict the run meets itself pushes nothing either
+//   U4 a VERIFIED run that did not merge the target pushes nothing
 //   U5 no forced push is ever given to git (every git argument is read)
 //   U6 up to date: no run, no push, no comment
 //   U7 the words are exactly one of the three sentences of updateWords
@@ -46,10 +47,11 @@ function checkout(name: string): string {
 }
 const mainMoves = (file: string, text: string): void => { git(SEED, "checkout", "-q", "main"); writeFileSync(join(SEED, file), text); git(SEED, "add", file); git(SEED, "commit", "-q", "-m", `main moves: ${file}`); git(SEED, "push", "-q", "origin", "main"); };
 
-type Mode = "ok" | "not-verified" | "conflicts";
+let n = 0; // run ids are never used twice
+type Mode = "ok" | "not-verified" | "conflicts" | "no-merge";
 /** The host (a gh stand-in) and the run (a stub that writes its own receipt) for one checkout. */
 function world(dir: string, o: { mode: Mode; mergeable?: boolean | null; pushFails?: boolean }) {
-  const gitArgs: string[][] = [], pushes: string[][] = [], comments: string[] = []; let fixes = 0, n = 0;
+  const gitArgs: string[][] = [], pushes: string[][] = [], comments: string[] = []; let fixes = 0;
   const head = (): string => git(BARE, "rev-parse", "refs/heads/loki/e10-orig");
   const gh = async (args: string[]) => {
     const a = args.join(" "), J = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
@@ -65,7 +67,8 @@ function world(dir: string, o: { mode: Mode; mergeable?: boolean | null; pushFai
     const pre = git(dir, "rev-parse", "HEAD"), id = `e10-new${++n}`;
     git(dir, "checkout", "-q", "-b", `loki/${id}`);
     let merged = true;
-    try { git(dir, "merge", "--no-edit", "refs/remotes/origin/main"); } catch { merged = false; try { git(dir, "merge", "--abort"); } catch { /* none to abort */ } }
+    if (o.mode === "no-merge") { writeFileSync(join(dir, "own.txt"), "other work\n"); git(dir, "add", "own.txt"); git(dir, "commit", "-q", "-m", "other work"); }
+    else try { git(dir, "merge", "--no-edit", "refs/remotes/origin/main"); } catch { merged = false; try { git(dir, "merge", "--abort"); } catch { /* none to abort */ } }
     const tip = git(dir, "rev-parse", "HEAD");
     git(dir, "checkout", "-q", "loki/e10-orig");
     if (!merged) return { runId: id, outcome: "FAILED", receiptSha256: null };
@@ -114,6 +117,10 @@ mainMoves("d.txt", "main moved again\n");
 const w3 = world(B, { mode: "not-verified" }), before3 = w3.head(), r3 = await m.respondToReview(B, "acme/calc#5", w3.deps);
 say("U3 not VERIFIED pushes nothing, the host branch is as it was, the first error is said", r3.update?.state === "not_updated" && w3.pushes.length === 0 && w3.comments.length === 0 && w3.head() === before3 && /the fix run ended NOT_VERIFIED/.test(String(r3.update.reason)), { u: r3.update, pushes: w3.pushes });
 say("U7 the words of not updated", m.updateWords(r3.update) === `Not updated: the fix run ended NOT_VERIFIED. The branch is as it was.`, m.updateWords(r3.update));
+
+// U4: VERIFIED, and the target is not in it
+const w3b = world(B, { mode: "no-merge" }), r3b = await m.respondToReview(B, "acme/calc#5", w3b.deps);
+say("U4 a VERIFIED run that did not merge the target pushes nothing and says so", r3b.update?.state === "not_updated" && w3b.fixes() === 1 && w3b.pushes.length === 0 && w3b.comments.length === 0 && w3b.head() === before3 && /did not merge main/.test(String(r3b.update.reason)), r3b.update);
 
 // U4: a conflict, said by the host, then one the run meets itself
 const C = checkout("work-c");

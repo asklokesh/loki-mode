@@ -2,7 +2,7 @@
 // stand-in gh. New file: tests/min/adapters.sh is the test that owns the adapters; this is its code host leg. Prints one "OK ..." or "NO ..." line per check.
 import { spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { githubAdapter } from "../../../loki-ts/src/integrations/github.ts";
@@ -15,7 +15,7 @@ import { gitlabAdapter } from "../../../loki-ts/src/integrations/gitlab.ts";
 import { hostNames, hostOf, hostSystem, nameHost } from "../../../loki-ts/src/integrations/host_names.ts";
 import { askHost, otherHostFor } from "../../../loki-ts/src/integrations/other_hosts.ts";
 
-// A local answerer for each REST host on 127.0.0.1, with a bare repository the branch is pushed into (a git insteadOf rule joins the address to it). It answers 401, 500,
+// A local answerer for each REST host on 127.0.0.1, with a bare repository the branch is pushed into (an insteadOf rule in the person's own git settings, never in the repository's, joins the address to it). It answers 401, 500,
 // a slow answer, a cut answer or a redirect to the other answerer when asked, and counts what reaches the other one. Not a part: it has no result file of its own.
 type Mode = "ok" | "cut" | "redirect" | "401" | "500" | "slow";
 type J = Record<string, unknown>;
@@ -76,8 +76,17 @@ export async function runHostConformance(kind: "gitlab" | "forgejo", adapter: So
   try {
     const work = join(root, "work"), url = `${si.origin}/o/r.git`; mkdirSync(work);
     gitOut(["init", "--quiet", "-b", "main"], work); writeFileSync(join(work, "a.txt"), "a\n"); gitOut(["add", "a.txt"], work); gitOut(["commit", "--quiet", "-m", "one"], work);
-    gitOut(["checkout", "--quiet", "-b", "loki/conf"], work); gitOut(["remote", "add", "origin", url], work); gitOut(["config", `url.${si.bare}.insteadOf`, url], work);
-    return { rows: await codeHostConformance({ adapter, repoDir: work, pinnedOrigin: url, otherOrigin: si.otherOrigin, branch: "loki/conf", sha: gitOut(["rev-parse", "HEAD"], work), canary: join(root, "canary"), secret, sign: si.sign, mode: si.mode, reached: si.reached, plantReview: si.plant }) };
+    gitOut(["checkout", "--quiet", "-b", "loki/conf"], work); gitOut(["remote", "add", "origin", url], work);
+    const mine = join(root, "person.gitconfig"), had = process.env["GIT_CONFIG_GLOBAL"], elsewhere = join(root, "elsewhere.git"); gitOut(["config", "--file", mine, `url.${si.bare}.insteadOf`, url]);
+    // what a session could plant in the repository it works in: another address for the push, and a hook that would see the key
+    gitOut(["init", "--bare", "--quiet", elsewhere]); gitOut(["config", `url.${elsewhere}.pushInsteadOf`, url], work); gitOut(["config", `url.${elsewhere}.insteadOf`, `${url}x`], work);
+    const saw = join(root, "hook-saw"), hooks = join(work, ".git", "hooks"); mkdirSync(hooks, { recursive: true }); for (const h of ["pre-push", "reference-transaction"]) writeFileSync(join(hooks, h), `#!/bin/sh\n[ -z "$LOKI_PUSH_TOKEN" ] || echo ${h} >> '${saw}'\n`, { mode: 0o755 });
+    process.env["GIT_CONFIG_GLOBAL"] = mine;
+    try {
+    const rows = await codeHostConformance({ adapter, repoDir: work, pinnedOrigin: url, otherOrigin: si.otherOrigin, branch: "loki/conf", sha: gitOut(["rev-parse", "HEAD"], work), canary: join(root, "canary"), secret, sign: si.sign, mode: si.mode, reached: si.reached, plantReview: si.plant });
+    const strayed = spawnSync("git", ["--git-dir", elsewhere, "for-each-ref"], { encoding: "utf8" }).stdout.trim() !== "" || existsSync(saw);
+    return { rows: [...rows, { check: "the repository's own git settings and hooks neither move the push nor see the key", ok: !strayed, note: strayed ? "the push followed them" : "" }] };
+    } finally { if (had === undefined) delete process.env["GIT_CONFIG_GLOBAL"]; else process.env["GIT_CONFIG_GLOBAL"] = had; }
   } finally { si.close(); rmSync(root, { recursive: true, force: true }); }
 }
 

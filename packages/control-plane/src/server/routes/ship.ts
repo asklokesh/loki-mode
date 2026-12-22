@@ -4,6 +4,7 @@
 // runs, so the page and the terminal write the same ledger line and say the same sentence; nothing here deploys or names a secret. A change across
 // repositories can take many minutes, so its command runs on its own (a Hub that restarts does not stop it): the click is answered at once, and
 // GET /v1/ship/program/:id tells how it ended.
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename } from "node:path";
@@ -17,6 +18,7 @@ import { runCollect, spawnStart, StartRequests, type StartRequest } from "../spa
 import { originOk } from "./start.ts";
 import { ownerHere } from "./work.ts";
 import { digest } from "../../../../../loki-ts/src/ship/providers.ts";
+import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts";
 import type { NeedAction } from "./needs.ts";
 import { alive, deployEnds, readShip, settled, standings, stepsNow } from "../../../../../loki-ts/src/ship/ledger.ts";
@@ -112,7 +114,7 @@ export interface PlanView { target: string; environment: string; provider: strin
 export interface ShipPlanAnswer { plans: PlanView[]; digest: string; can_decide: boolean }
 /** One problem an app's alerts named, as the app card shows it. */
 export interface ProblemView { id: string; title: string; times: number; first_at: string; last_at: string; state: ProblemState; say: string; work: { source_id: string | null; run_id: string | null; pr_url: string | null; label: string | null } | null; live_at: string | null; before: number | null; after: number | null; checked_at: string | null }
-export interface LookAfterAnswer { target: string; on: boolean; waits: boolean; job: string | null; address: string | null; sender: string; say: string; mark: "stand-in" | "real" | "not run"; can: { switch: boolean }; problems: ProblemView[] }
+export interface LookAfterAnswer { target: string; on: boolean; waits: boolean; job: string | null; address: string | null; /** the name of the sender's secret, and where a person reads it */ sender: string; sender_at: string | null; say: string; mark: "stand-in" | "real" | "not run"; can: { switch: boolean }; problems: ProblemView[] }
 export interface AppDoor { target: string; open: { environment: string; url: string } | null; actions: NeedAction[] }
 type PlanRow = Omit<PlanView, "tried" | "keys_from"> & { keys_from: string | null };
 
@@ -156,7 +158,14 @@ export function doorsOf(repo: string, standing: ReturnType<typeof standings>, ma
 }
 
 const jobOf = (target: string): string => `look-after-${slug(target)}`;
-const senderOf = (target: string): string => `LOOK_AFTER_${target.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`;
+/** Where the secret of a target's alert sender is kept (secret_stores.ts): one for each job, so no two repositories share one. */
+const senderOf = (target: string, line: string): string => `jobs/${jobOf(target)}-${line.slice(0, 8)}.key`;
+const kept = (sender: string): boolean => { try { return !!secretStore(process.env).read(sender)?.trim(); } catch { return false; } };
+/** Where a person reads that secret. The value itself is never in an answer. */
+const keptAt = (sender: string): string => {
+  const store = (process.env["LOKI_SECRET_STORE"] || "file").trim().toLowerCase();
+  try { return store === "file" ? `${fileKeyPath(sender, process.env)}, on this machine` : `the ${store} secret store, under ${sender}`; } catch { return sender; }
+};
 const LOOK_AFTER_WHAT = (target: string): string => `The app ${target} sent an alert. Read the alert data below, find the cause in this repository, and propose a fix as a pull request. Change only what the problem needs.`;
 
 export function mount(ctx: RouteCtx): void {
@@ -312,33 +321,35 @@ export function mount(ctx: RouteCtx): void {
   };
   const problemView = async (c: Context, where: { key: string; dir: string }, target: string, p: ProblemRow): Promise<ProblemView> => {
     const org = callerOrg(), now = new Date(), nowIso = now.toISOString();
-    const f = p.firing_id ? (sqlite.query("select trace_id, item_id, source_id, run_id from line_firings where id = ?").get(p.firing_id) as { trace_id: string | null; item_id: string | null; source_id: string | null; run_id: string | null } | null) : null;
+    const f = p.firing_id ? (sqlite.query("select trace_id, item_id, source_id, run_id, state from line_firings where id = ?").get(p.firing_id) as { trace_id: string | null; item_id: string | null; source_id: string | null; run_id: string | null; state: string } | null) : null;
     const run = f ? runOfFiring(sqlite, f, org) : null;
     const pr = run ? (sqlite.query("select pr_url from runs where source_id = ? and run_id = ?").get(run.source_id, run.run_id) as { pr_url: string | null } | null)?.pr_url ?? null : null;
     const label = run?.verdict ? effectiveVerdict({ verdict: run.verdict, tampered: run.tampered === 1, attested: run.attested === 1, sig_checked: run.sig_checked === 1 }) : null;
     const work = run || f ? { source_id: run?.source_id ?? null, run_id: run?.run_id ?? null, pr_url: pr, label } : null;
     const out = (state: ProblemState, say: string, live_at: string | null, before: number | null, after: number | null, checked: string | null): ProblemView => ({ id: p.id, title: p.title, times: p.times, first_at: p.first_at, last_at: p.last_at, state, say, work, live_at, before, after, checked_at: checked });
     if (p.state === "stopped") return out("stopped", p.note ?? "Stopped.", p.live_at, p.count_before, p.count_after, p.checked_at);
-    if (!pr || !run) return out("watching", f ? "Loki is working on it. No fix is proposed yet." : "Counted. No work has started for it.", null, null, null, null);
+    if (!pr || !run) return out("watching", run?.ended_at ? "The work on it ended without a fix. Open the work to see why." : f?.state === "refused" ? "The work for it did not start, so no fix is coming. The job says why." : f ? "Loki is working on it. No fix is proposed yet." : "Counted. No work has started for it.", null, null, null, null);
     let live: { at: string; commit: string } | null = null;
     try { live = liveSince(where.dir, recordDir(where.key), readOutcomes(recordDir(where.key)).get(run.run_id) ?? { merge_sha: null, final_head: null, delivered_head: null }, target); } catch { /* a record that cannot be read says nothing is live */ }
-    if (!live) {
-      if (p.state !== "fix_proposed") setClosing(sqlite, p.id, { state: "fix_proposed" }, org);
-      return out("fix_proposed", "A fix is proposed. It is not live yet.", null, null, null, null);
-    }
     let tspec: Awaited<ReturnType<typeof productionPolicy>>["targets"][number] | undefined;
     try { tspec = productionPolicy(where.dir).targets.find((t) => t.name === target); } catch { /* no policy that can be read: no count is connected */ }
     const counted = !!tspec?.errors;
-    let before = p.count_before, after = p.count_after, since = p.since_live;
+    const count = async (): Promise<number | null> => (counted && tspec ? readCount(tspec, "production", process.env, recordDir(where.key)) : null);
+    if (!live) {
+      // the count before the fix is read here, once, while the fix is not live: read any later it would not be the count before
+      if (p.state !== "fix_proposed") setClosing(sqlite, p.id, { state: "fix_proposed", count_before: await count(), checked_at: nowIso }, org);
+      return out("fix_proposed", "A fix is proposed. It is not live yet.", null, null, null, null);
+    }
+    const before = p.count_before;
+    let after = p.count_after, since = p.since_live;
     if (!p.live_at) {
-      // first look at a fix that is live: the count now stands for the count when it went live, and an alert that came after it counts as seen since
-      before = counted && tspec ? await readCount(tspec, "production") : null;
+      // first look at a fix that is live: an alert that came after it went live counts as seen since
       since = Math.max(since, p.last_at > live.at ? 1 : 0);
-      setClosing(sqlite, p.id, { state: "live", live_at: live.at, count_before: before, checked_at: nowIso }, org);
+      setClosing(sqlite, p.id, { state: "live", live_at: live.at, checked_at: nowIso }, org);
       sqlite.query("update app_problems set since_live = ? where id = ?").run(since, p.id);
     }
     const over = Date.parse(nowIso) >= Date.parse(live.at) + 24 * 3600_000;
-    if (over && counted && tspec && after === null) after = await readCount(tspec, "production");
+    if (over && after === null) after = await count();
     const closing = closingCheck({ live_at: live.at, now: nowIso, fired_since: since, before, after, count_read: counted });
     if (closing.state !== p.state || after !== p.count_after) {
       setClosing(sqlite, p.id, { state: closing.state, live_at: live.at, count_after: after, checked_at: nowIso, note: closing.say }, org);
@@ -353,11 +364,12 @@ export function mount(ctx: RouteCtx): void {
     const address = line ? `${new URL(c.req.url).origin}/v1/jobs/${line.id}/fire` : null;
     const problems = line ? await Promise.all(problemsOf(sqlite, line.id, org).map((p) => problemView(c, where, target, p))) : [];
     const part = listParts().find((x) => x.id.includes("alertmanager"));
-    const sender = senderOf(target);
-    const say = on ? `Looking after ${target}. ${problems.length ? `${problems.length} ${problems.length === 1 ? "problem" : "problems"} so far.` : "No alert has come yet."} Alerts go to ${address}, signed with the secret ${sender}.`
+    const sender = (file?.line.when.kind === "alertmanager" ? file.line.when.senders[0] : undefined) ?? senderOf(target, lineId(where.key, name));
+    const proven = !on || kept(sender);
+    const say = on ? `Looking after ${target}. ${problems.length ? `${problems.length} ${problems.length === 1 ? "problem" : "problems"} so far.` : "No alert has come yet. Point your alert sender at the address under Details."}${proven ? "" : " The secret your alert sender presents is not there, so every alert is refused. Turn this off and on to make one."}`
       : waits ? `The job file for ${target} changed since you said yes. Turn it on again to look at the new version.`
       : `Not looking after ${target}. Turn it on to have Loki read its alerts and propose a fix for each problem as a draft pull request.`;
-    return { target, on, waits, job: line?.id ?? null, address, sender, say, mark: part?.mark ?? "not run", can: { switch: ownerHere(ctx, c) }, problems };
+    return { target, on, waits, job: line?.id ?? null, address, sender, sender_at: line ? keptAt(sender) : null, say, mark: part?.mark ?? "not run", can: { switch: ownerHere(ctx, c) }, problems };
   };
   ctx.act.get("/v1/ship/look-after", async (c) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
@@ -383,10 +395,15 @@ export function mount(ctx: RouteCtx): void {
     if (b["on"]) {
       let file = readLine(where.dir, name);
       if (!file) {
-        const spec: LineSpec = { version: 1, name, when: { kind: "alertmanager", senders: [senderOf(target)] } as unknown as LineSpec["when"], what: LOOK_AFTER_WHAT(target), where: ".", leave: { actions: [] }, owner: by, stand_in: by };
+        const spec: LineSpec = { version: 1, name, when: { kind: "alertmanager", senders: [senderOf(target, id)] }, what: LOOK_AFTER_WHAT(target), where: ".", leave: { actions: [] }, owner: by, stand_in: by };
         writeLine(where.dir, spec);
         file = readLine(where.dir, name);
         if (!file) return refuse(409, { error: "The job file was written but cannot be read back. Check loki/jobs in the repository.", code: "job_unreadable" }, "unreadable", target);
+      }
+      if (file.line.when.kind !== "alertmanager") return refuse(409, { error: `${file.file} is another job, one that no alert starts. Rename it, then turn this on again.`, code: "job_taken" }, "job name taken", target);
+      // the secret the alert sender presents, made once and kept in the secret store; a person reads it there
+      if (file.line.when.senders.includes(senderOf(target, id)) && !kept(senderOf(target, id))) {
+        try { secretStore(process.env).write(senderOf(target, id), `${randomBytes(24).toString("base64url")}\n`); } catch (e) { return refuse(409, { error: `The secret for the alert sender could not be kept: ${(e as Error).message.slice(0, 200)}`, code: "no_secret" }, "secret not kept", target); }
       }
       const orgHere = orgOfKey(ctx, where.key);
       upsertLine(sqlite, { repo: where.key, name, org: orgHere, file: file.file, spec: JSON.stringify(file.line), sha256: file.sha256, moved_from: null, at: now });

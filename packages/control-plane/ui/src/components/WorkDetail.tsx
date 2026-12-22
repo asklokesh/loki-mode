@@ -26,6 +26,7 @@ import { Safety } from "./Safety";
 import { Loading, PartOfGoal, Said } from "./Shell";
 import { DeliveryCard, GitHubCard, PreviewCard, type PublishAction } from "./GitHubCard";
 import { PausedPlaces } from "./PausedPlaces";
+import { RunCost } from "./RunCost";
 import { RepoDoor } from "./AppDoor";
 import { CopyCommand } from "./CheckItems";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
@@ -337,7 +338,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
                     <p className="plain">{contLine ?? (acc.length ? <><b>{acc.length} line{acc.length === 1 ? "" : "s"} to prove.</b> {proven ? `${proven} proven so far.` : "None is checked yet, which is normal: checking happens in Verify."}</> : promise ? <><b>{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"} promised before the build.</b> {PROMISE_NOT_PROVED}</> : promiseNone ? `No promise list was written: ${promiseNone}.` : "The promise list is set before the build starts. It is not recorded yet.")}</p></div>
                   <div className="card"><h3>Spend so far</h3>
                     {(() => { const live = liveSpend(events); return live ? <p className="plain"><b>{live.now}</b>{live.quote ? ` ${live.quote}` : ""}{earlierRange(work, r.run_id)}</p>
-                      : <p className="plain"><b>{money(r) !== "unpriced" ? `${money(r)}.` : "Not measured."}</b>{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}{earlierRange(work, r.run_id)}</p>; })()}</div>
+                      : <p className="plain"><b>{money(r) !== "unpriced" ? `${money(r)}.` : "Not measured."}</b>{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}{earlierRange(work, r.run_id)}</p>; })()}<RunCost source={r.source_id} run={r.run_id} /></div>
                 </div>
               </div>
             )}
@@ -350,7 +351,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
             {odd && odd.kind !== "paused" ? <div className={`card ${odd.kind === "edited" ? "lead bad" : ""}`} role={odd.kind === "edited" ? "alert" : "status"}>{odd.kind === "edited" ? <h3>Do not merge</h3> : null}<p className="plain">{odd.say}</p></div> : null}
             {distrusted ? <div className="card lead bad" role="alert"><h3>Marked as not trusted</h3><p className="plain">A person marked this attempt as not trusted, so it is not offered for merging.</p></div> : null}
             <MainCard distrusted={distrusted} r={r} d={d} lines={lines} resultKnown={resultKnown} actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} edited={edited} holding={holding} />
-            {d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={false} /> : null}
+            {d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={false} changeId={r.change_id ?? d.change_id ?? null} /> : null}
             <PreviewCard previews={previews} />
             {r.ended_at && r.origin_repo && !edited && !distrusted ? <RepoDoor repo={r.origin_repo} quiet notThis /> : null}
             {!edited && !distrusted && !app ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
@@ -695,6 +696,7 @@ function Cost({ r, d, folded, events, cut, running }: { r: RunRow; d: RunDetail 
         {(() => { const sp = [...(events ?? [])].reverse().find((e) => e.type === "stage.completed" && e.stage === "implement")?.data?.["cost_split"] as { phases?: { phase: string; sessions: number; usd: number | null }[] } | undefined; // IMPLEMENT-COST: Build split by why each session ran
           return sp?.phases?.length ? <p className="sub">Build by phase: {sp.phases.map((p) => `${p.phase.replace(/_/g, " ")} ${p.usd !== null ? usd(p.usd) : "not measured"} (${p.sessions})`).join("; ")}.</p> : null; })()}
       </div>
+      <div className="card"><h3>What the money bought</h3><RunCost source={r.source_id} run={r.run_id} /></div>
       <div className="grid2">
         <div className="card"><h3>{running ? "Spent so far" : "Spent"}</h3><div className="big">{money(r) === "unpriced" ? "No dollar price" : money(r)}</div>
           {unpricedWhy(r) ? <p className="note">{unpricedWhy(r)}</p> : null}

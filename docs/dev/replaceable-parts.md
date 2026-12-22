@@ -1,6 +1,6 @@
 # Replaceable parts
 
-Every outside system Loki talks to sits behind one small contract, so a team can swap the system without touching the rest of the product. The seven kinds are code host (GitHub, GitLab, Forgejo or plain git), deploy, database, secrets, notices, model endpoints and trigger (when work starts by itself: a schedule or a signed web call, under `loki-ts/src/lines/`, result files in `providers/conformance/trigger/`). `loki doctor --parts` lists every part with what it may do, what it cannot, where its key lives and its mark. `loki doctor --model <name or address>` says what a model endpoint can do.
+Every outside system Loki talks to sits behind one small contract, so a team can swap the system without touching the rest of the product. The seven kinds are code host (GitHub, GitLab, Forgejo or plain git), deploy, database, secrets, notices, model endpoints and trigger (when work starts by itself: a schedule, a signed web call or an alert). Triggers are schedule, webhook and alertmanager (`loki-ts/src/lines/trigger.ts`); each is one registry line, proven by `lines/conformance.ts`, with a result file in `providers/conformance/trigger/`. `loki doctor --parts` lists every part with what it may do, what it cannot, where its key lives and its mark. `loki doctor --model <name or address>` says what a model endpoint can do.
 
 ## Rules a part follows
 
@@ -29,7 +29,7 @@ Each part has one file, `providers/conformance/<contract>/<adapter>.json`, with 
 
 GitLab and Forgejo are two more code hosts (`loki-ts/src/integrations/gitlab.ts` and `forgejo.ts`, registered in `other_hosts.ts`). Each talks to the host's own REST API at the address of the remote, so a server a company runs itself works as soon as it is named. Their key is read from one value, `LOKI_GITLAB_TOKEN` or `LOKI_FORGEJO_TOKEN`; it goes to git through a one-shot credential helper and to the API only at the pinned origin, a redirect to another host is not followed, and it is never put in a URL, an argument or an answer. What the two share lives once in `restHost` in `git_plain.ts`.
 
-How a host is named for a system: gitlab.com and codeberg.org are known by their address. Any other host is named with `LOKI_CODE_HOSTS="git.example.com=gitlab,code.example.org=forgejo"` or with the file `code-hosts.json` under the Loki home (an object of host to system; the environment wins). `askHost` in `other_hosts.ts` can ask a server which kind it is, sending no key. A host that is not named and not known by its address gets plain git.
+How a host is named for a system: `loki doctor --repo --name-host gitlab` in the repository names its host. In full: gitlab.com and codeberg.org are known by their address. Any other host is named with `LOKI_CODE_HOSTS="git.example.com=gitlab,code.example.org=forgejo"` or with the file `code-hosts.json` under the Loki home (an object of host to system; the environment wins). `askHost` in `other_hosts.ts` can ask a server which kind it is, sending no key. A host that is not named and not known by its address gets plain git.
 
 Not built: Azure DevOps, Bitbucket, and the verify check as a pipeline template for these hosts.
 

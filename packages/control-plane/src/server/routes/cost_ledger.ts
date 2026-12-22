@@ -300,7 +300,7 @@ export function runCostOf(db: Db, source: string, run: string, view?: View, nowM
   if (spent === null) pace = { usd: null, say: "Not measured: this run has no stored cost." };
   else {
     const at = running && q?.minutes != null && mins !== null && mins >= 1 && q.minutes > mins ? micros(spent * q.minutes / mins) : null;
-    pace = at !== null ? { usd: at, say: `has cost ${usdText(spent)} in ${mins} minutes; at this pace about ${usdText(at)}` } : { usd: null, say: mins === null ? `has cost ${usdText(spent)}` : `has cost ${usdText(spent)} in ${mins} minute${mins === 1 ? "" : "s"}` };
+    pace = at !== null ? { usd: at, say: `Has cost ${usdText(spent)} in ${mins} minutes; at this pace about ${usdText(at)}` } : { usd: null, say: mins === null ? `Has cost ${usdText(spent)}` : `Has cost ${usdText(spent)} in ${mins} minute${mins === 1 ? "" : "s"}` };
   }
   let bought: RunCostView["bought"] = null;
   if (!running) {
@@ -324,7 +324,7 @@ export function runCostOf(db: Db, source: string, run: string, view?: View, nowM
   return { ok: true, running, spent_usd: spent, minutes: mins, quoted, pace, bought };
 }
 
-export const lokiDirOf =(repoDir: string) => join(repoDir, ".loki");
+export const lokiDirOf = (repoDir: string) => join(repoDir, ".loki");
 export const lokiDirExists = (repoDir: string) => existsSync(lokiDirOf(repoDir));
 
 export function mount(ctx: RouteCtx): void {
@@ -338,6 +338,6 @@ export function mount(ctx: RouteCtx): void {
     const v = runCostOf(ctx.db, source, run, asked.view);
     return v ? c.json(v) : c.json({ error: "no such run", code: "not_found" }, 404);
   });
-  ctx.app.get("/v1/cost/snapshot",(c) => (probeAllowed(ctx, c) ? c.json(costSnapshot(lokiDirOf(ctx.repoDir), sessionsElsewhere(ctx.repoDir))) : c.json(deny, 403)));
+  ctx.app.get("/v1/cost/snapshot", (c) => (probeAllowed(ctx, c) ? c.json(costSnapshot(lokiDirOf(ctx.repoDir), sessionsElsewhere(ctx.repoDir))) : c.json(deny, 403)));
   ctx.app.get("/v1/cost/timeline", (c) => (probeAllowed(ctx, c) ? c.json(costTimeline(lokiDirOf(ctx.repoDir), { runs: repoRuns(ctx.repoDir).map((r) => r.dir), current: newestElsewhere(ctx.repoDir), elsewhere: sessionsElsewhere(ctx.repoDir) })) : c.json(deny, 403)));
 }

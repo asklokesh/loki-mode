@@ -25,7 +25,8 @@ untouched and queued and says that the base moved and a fresh receipt for the up
 head is needed. For a conflict, `loki address <owner/repo#N> --post` merges the base on
 the branch and pushes only when its own run is VERIFIED; queue the pull request again
 afterwards. For a branch that is only behind, `loki address <owner/repo#N> --update --post`
-(or Update on main on the change in the Hub) merges the target into the branch with one
+(from any folder: `loki address <owner/repo#N> --watch --once --update --post`, or Bring it up to
+date and check again on the change in the Hub) merges the target into the branch with one
 merge commit, never a rebase and never a forced push, checks the result again, and pushes
 and comments once per new head only when that run is VERIFIED; the new head has a new
 receipt and the old receipt is refused for it. It leaves the review comments and the

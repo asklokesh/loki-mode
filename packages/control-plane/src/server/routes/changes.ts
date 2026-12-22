@@ -1,10 +1,10 @@
 // A1 CHANGE GRAPH: GET /v1/changes and GET /v1/changes/:id. Read-only, served wherever the runs routes are (ctx.app: every bind, bearer-gated
 // by tokenGuard when a token is set). New file: no route file owned changes. PR state is joined from the pr_state cache when read, never stored.
+import type { Context } from "hono";
 import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
-import { tenantOf } from "../../db/tenancy.ts";
 import { hubEnv, logTail, spawnStart, StartRequests } from "../spawn.ts";
 import { repositories } from "./ship.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
@@ -87,13 +87,22 @@ export function changeDetail(db: Db, asked: string, view?: View) {
   };
 }
 
-// E3 UPDATE AND CHECK AGAIN: a pull request that is behind its target gets one run of `loki address <ref> --update --post` (util/pr_lessons.ts).
+// E3 UPDATE AND CHECK AGAIN: a pull request that is behind its target gets one run of `loki address <ref> --watch --once --update --post`, which works in a fresh
+// clone at the pull request's head (commands/issues_watch.ts), never in the person's checkout.
 // The Hub only starts it and keeps two audit rows; the command's own last "loki: " line is the answer, and it says what was pushed or that nothing was.
 const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/;
 const UPDATE_KINDS = ["change.update.started", "change.update.ended"] as const;
 type UpdateState = "running" | "updated" | "not_updated" | "up_to_date";
 /** The state a sentence of updateWords (util/pr_lessons.ts) says. */
 const stateOfSay = (say: string): UpdateState => (/^Updated on /.test(say) ? "updated" : /^Already up to date /.test(say) ? "up_to_date" : "not_updated");
+/** The answer in a finished update's log: its own sentence, else the last line it wrote. */
+const sayOfLog = (lines: readonly string[]): string | null => {
+  const last = [...lines].reverse();
+  const own = last.find((l) => /^loki: (Updated on|Not updated|Already up to date) /.test(l) || /^loki: Not updated:/.test(l));
+  if (own) return own.replace(/^loki: /, "");
+  const line = last.find((l) => l.trim() !== "")?.replace(/^loki address (--watch|\S+ \S+): /, "").replace(/^loki(?: address)?: /, "").replace(/[.\s]+$/, "");
+  return line ? `Not updated: ${line}. Look at the pull request.` : null;
+};
 const clipSay = (s: string): string => s.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 400);
 
 export function mount(ctx: RouteCtx): void {
@@ -106,15 +115,17 @@ export function mount(ctx: RouteCtx): void {
     if (st === "merged" || st === "closed") return { why: `Its pull request is ${st}, so there is nothing to update.` };
     return { ref: `${m[1]}#${m[2]}`, repo: m[1]! };
   };
+  const byHand = (ref: string): string => `loki address ${ref} --watch --once --update --post`;
   /** Whether this caller may start an update of this change from this Hub now, and the folder it would run in. */
-  const mayUpdate = (r: ChangeRow): { ok: true; ref: string; dir: string } | { ok: false; why: string; status: 403 | 409 } => {
+  const mayUpdate = (c: Context, r: ChangeRow): { ok: true; ref: string; dir: string } | { ok: false; why: string; status: 403 | 409; code?: "agent_refused" | "not_here" } => {
     const a = currentActor();
-    if (a && (isAgentActor(a) || a.kind === "service")) return { ok: false, why: "An agent cannot do this for a person.", status: 403 };
+    if (a && (isAgentActor(a) || a.kind === "service")) return { ok: false, why: "An agent cannot do this for a person.", status: 403, code: "agent_refused" };
     const pr = prOf(r);
     if ("why" in pr) return { ok: false, why: pr.why, status: 409 };
-    if (a && a.kind !== "owner" && tenantOf(ctx.db, pr.repo.toLowerCase()) !== a.orgId) return { ok: false, why: "This repository is not one of your organisation's.", status: 403 };
+    // It runs with the sign-ins of the machine this Hub is on, so only the person it belongs to may start it, there (lines.ts atHome)
+    if (!ctx.peerIsLoopback(c) || (a && a.kind !== "owner")) return { ok: false, why: `Updating uses the sign-ins of the machine that runs this Hub, so only the person it belongs to can do it, on that machine. On a machine of yours: ${byHand(pr.ref)}`, status: 403, code: "not_here" };
     const named = repositories(ctx.repoDir, pr.repo), exact = named.find((x) => x.key.endsWith(`/${pr.repo}`) || x.key === pr.repo), dir = (exact ?? (named.length === 1 ? named[0] : undefined))?.dir;
-    if (!dir) return { ok: false, why: "This repository is not on the machine that runs this Hub, so the Hub cannot update it. Run loki address " + pr.ref + " --update --post there.", status: 409 };
+    if (!dir) return { ok: false, why: "This repository is not on the machine that runs this Hub, so the Hub cannot update it. On a machine where you are signed in to GitHub: " + byHand(pr.ref), status: 409 };
     if (updating.has(r.changeId)) return { ok: false, why: "An update of this pull request is running now.", status: 409 };
     return { ok: true, ref: pr.ref, dir };
   };
@@ -133,19 +144,18 @@ export function mount(ctx: RouteCtx): void {
     if (asked instanceof Response) return asked;
     const row = changeRow(ctx.db, c.req.param("id") ?? "", asked.view);
     if (!row) return c.json({ error: "change not found", code: "change_not_found" }, 404);
-    const may = mayUpdate(row);
-    if (!may.ok) return c.json({ ok: false, say: may.why, request: null, ...(may.status === 403 ? { code: "agent_refused" } : {}) }, may.status);
+    const may = mayUpdate(c, row);
+    if (!may.ok) return c.json({ ok: false, say: may.why, request: null, ...(may.code ? { code: may.code } : {}) }, may.status);
     const last = row.lastRunId && row.lastSourceId ? traceOfRun(ctx.db, row.lastSourceId, row.lastRunId) : null;
     const ids = (say: string) => JSON.stringify({ trace_id: last ?? traceOfAct(null, `change:${row.changeId}`), source: row.lastSourceId, run: row.lastRunId, goal: null, work: row.changeId, session: null, say: clipSay(say) });
-    const argv = [ctx.startBin ?? "loki", "address", may.ref, "--update", "--post"];
+    const argv = [ctx.startBin ?? "loki", "address", may.ref, "--watch", "--once", "--update", "--post"];
     const who = actorLabel(), r = requests.open({ kind: "change.update", target: may.ref, cwd: may.dir });
     r.command = argv.slice(1).join(" ");
     updating.add(row.changeId);
     const ended = (code?: number | null, signal?: NodeJS.Signals | null): void => {
       requests.exited(r, code, signal);
       updating.delete(row.changeId);
-      const own = [...logTail(r.log, 40)].reverse().find((l) => /^loki: /.test(l));
-      const say = own ? own.replace(/^loki: /, "") : `Not updated: loki stopped${code ? ` with code ${code}` : signal ? ` on ${signal}` : ""} and said nothing. The branch is as it was.`;
+      const say = sayOfLog(logTail(r.log, 40)) ?? `Not updated: loki stopped${code ? ` with code ${code}` : signal ? ` on ${signal}` : ""} and said nothing. Look at the pull request.`;
       audit(ctx.db, { actor: who, kind: UPDATE_KINDS[1], target: row.changeId, result: stateOfSay(say) === "not_updated" ? "refused" : "ok", org: row.orgId, detail: ids(say) });
     };
     const ran = await (ctx.spawnImpl ?? spawnStart)(argv, may.dir, ended, { LOKI_CONTROL: "0", ...hubEnv(c.req.url) }, r.log ? { logFile: r.log } : {});
@@ -170,7 +180,7 @@ export function mount(ctx: RouteCtx): void {
     if (asked instanceof Response) return asked;
     const d = changeDetail(ctx.db, c.req.param("id"), asked.view);
     if (!d) return c.json({ error: "change not found", code: "change_not_found" }, 404);
-    const row = changeRow(ctx.db, d.change_id, asked.view), may = row ? mayUpdate(row) : null;
+    const row = changeRow(ctx.db, d.change_id, asked.view), may = row ? mayUpdate(c, row) : null;
     return c.json({ ...d, update: { can: may?.ok === true, why: may && !may.ok ? may.why : null, last: lastUpdate(d.change_id) } });
   });
 }

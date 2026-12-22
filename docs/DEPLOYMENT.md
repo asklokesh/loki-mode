@@ -312,7 +312,9 @@ A job file that names no sender is refused.
 **Looking after an app.** `loki deploy watch <target>` says what looking after that app is doing now: the problems seen, which have a fix, which fix is live,
 and whether the problem stopped. `--on` turns it on and `--off` turns it off, which needs a person and a running Hub. After a fix is live it is watched for 24
 hours. It says "Stopped" only when no alert for it came again and, when an error count is connected to the target, the count did not stay as high; when the count
-cannot be read it says it cannot tell, and never says zero. The same sentences are on the app's card in the Hub.
+cannot be read it says it cannot tell, and never says zero. Give it a count over a recent time, such as errors in the last hour: a running total never goes down.
+The address your alert sender calls and the place of the secret it presents are under Details on the app's card in the Hub, which says the same sentences;
+turning it on makes that secret once. An alert needs no Hub token: the secret of its sender is the only thing that lets it in, so keep it like a password. A Hub that listens on this machine only is reached by an alert sender on this machine only.
 
 **Nothing starts without your yes.** A new file, or one that changed, waits on Needs you until a person turns it on. The yes is for that version of the
 file: when it changes, the job waits again. `loki control jobs add` says the yes for the file it writes. While Loki is stopped (`loki stop --all`) no job starts.

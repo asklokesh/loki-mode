@@ -1,5 +1,5 @@
 // Update on main: one button that brings a pull request up to date with its base branch and checks it again. Drawn only when the server says it can (update.can); otherwise the
-// server's sentence says why not. After a press the row shows the last state sentence and reads again until it ends. New file: WorkDetail.tsx is joined, not edited, by this lane.
+// server's sentence says why not. After a press the row shows the last state sentence and reads again until it ends. New file: it reads and polls one answer of its own, which the pull request card (GitHubCard.tsx) only places.
 import { useCallback, useEffect, useState } from "react";
 import { HttpError } from "../api";
 import { getChangeUpdate, startUpdate, type ChangeUpdate } from "../lib/calls";
@@ -19,7 +19,7 @@ export function UpdateView({ u, error, onRetry, onPress, busy = false, said = nu
   const running = u.last?.state === "running";
   return (
     <div>
-      {u.can ? <div className="btns"><button type="button" className="btn" disabled={busy || running} onClick={onPress}>Update on main and check again</button></div> : <p className="plain">{u.why ?? "It cannot be updated from here."}</p>}
+      {u.can ? <div className="btns"><button type="button" className="btn" disabled={busy || running} onClick={onPress}>Bring it up to date and check again</button></div> : <p className="plain">{u.why ?? "It cannot be updated from here."}</p>}
       {u.last ? <p className={u.last.state === "not_updated" ? "msg bad" : "plain"} role="status">{u.last.say} <span className="note">{ago(u.last.at)}</span></p> : null}
       <Said said={said} />
     </div>

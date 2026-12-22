@@ -1439,7 +1439,11 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
           if (now !== pre) stop = `${headRef} moved during the fix run (from ${pre.slice(0, 12)} to ${now.slice(0, 12)}), so Loki stopped; --post pushes only a branch at its last accepted commit`;
         }
         if (!stop) {
-          const gate = await acceptAddressRun(repoDir, run, pre, vcs, verify, { kind: c.kind, body: c.body, path: c.path, ...(c.kind === "conflict" ? { baseRef: String(prJson.base?.ref ?? "") } : c.kind === "behind" ? { baseRef: cleanRef(prJson.base?.ref) } : {}) });
+          let gate = await acceptAddressRun(repoDir, run, pre, vcs, verify, { kind: c.kind, body: c.body, path: c.path, ...(c.kind === "conflict" ? { baseRef: String(prJson.base?.ref ?? "") } : c.kind === "behind" ? { baseRef: cleanRef(prJson.base?.ref) } : {}) });
+          if (gate.ok && c.kind === "behind") { // VERIFIED is not enough here: the new head must hold the target's tip, or "updated" would not be true
+            const target = cleanRef(prJson.base?.ref);
+            try { vcs(["merge-base", "--is-ancestor", `refs/remotes/origin/${target}`, gate.head]); } catch { gate = { ok: false, reason: `the run did not merge ${target} into the branch` }; }
+          }
           if (gate.ok) {
             vcs(["merge", "--ff-only", gate.head]);
             landed = gate.head;
@@ -1503,11 +1507,12 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
   }
   };
   try { await publish(); } catch (e) { // an update that is cut in the middle pushed nothing: the branch on the host is as it was, and the first error says why
-    if (!upd || pushed) throw e;
+    if (!upd) throw e;
+    if (pushed) process.stderr.write(`loki: the branch was pushed, and what follows a push did not finish: ${String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 200)}\n`);
     const t = entries.find((x) => x.kind === "behind");
-    update = { state: "not_updated", base: update?.base ?? cleanRef(prJson.base?.ref), base_sha: update?.base_sha ?? null, head: null, run_id: t?.run_id ?? null, reason: String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 200) };
+    if (!pushed) update = { state: "not_updated", base: update?.base ?? cleanRef(prJson.base?.ref), base_sha: update?.base_sha ?? null, head: null, run_id: t?.run_id ?? null, reason: String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 200) };
   }
-  if (upd && update?.state === "updated" && !pushed) update = { ...update, state: "not_updated", head: null, reason: `it was made here and not pushed; publish it with: loki address ${ref} --update --post` };
+  if (upd && update?.state === "updated" && !pushed) update = { ...update, state: "not_updated", head: null, reason: `it was made here and not pushed; publish it with: loki address ${ref} --post` };
   if (upd && update === undefined) { // the run was held: the first error is the answer
     const t = entries.find((x) => x.kind === "behind"), target = cleanRef(prJson.base?.ref);
     update = { state: "not_updated", base: target, base_sha: null, head: null, run_id: t?.run_id ?? null, reason: t?.reason || "the update did not run" };

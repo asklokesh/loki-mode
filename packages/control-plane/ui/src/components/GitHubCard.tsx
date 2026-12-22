@@ -4,6 +4,7 @@ import type { Delivery, MergeState, Preview, PrStateEntry } from "../api";
 import { ago, hostOf, notOpenedPlain, PUSH_FAILED, safeHttpsHref } from "../lib/model";
 import { prNumber, shortSha } from "../lib/detail";
 import { CopyCommand } from "./CheckItems";
+import { UpdateOnMain } from "./UpdateOnMain";
 
 function MergeRow({ m }: { m: MergeState }) {
   const behind = typeof m.behind === "number" && m.behind > 0 ? ` ${m.target} has ${m.behind} commit${m.behind === 1 ? "" : "s"} this branch does not.` : "";
@@ -46,10 +47,10 @@ export interface PublishAction { can: boolean; whyNot: string | null; busy: bool
 
 /** Delivery, at the top of a finished run on every tab: the pull request as a link with its state, or, when none was opened, that it was not, why
  *  (the run's own words beside the plain sentence), the branch and commit the work is on, the command that publishes it, and Open the pull request. */
-export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, head, publish, primary }: {
-  prUrl: string | null; prDraft: boolean | null; prState: PrStateEntry | null; checking: boolean; delivery: Delivery | null | undefined; head: string | null; publish: PublishAction; primary: boolean;
+export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, head, publish, primary, changeId }: {
+  prUrl: string | null; prDraft: boolean | null; prState: PrStateEntry | null; checking: boolean; delivery: Delivery | null | undefined; head: string | null; publish: PublishAction; primary: boolean; /** the piece of work, whose pull request can be brought up to date from here */ changeId: string | null;
 }) {
-  if (prUrl) return <div className="card"><h3>Pull request</h3><PrRow url={prUrl} draft={prDraft} state={prState} checking={checking} />{publish.msg ? <p className={`msg${publish.msg.bad ? " bad" : ""}`} role="status">{publish.msg.t}</p> : null}</div>;
+  if (prUrl) return <div className="card"><h3>Pull request</h3><PrRow url={prUrl} draft={prDraft} state={prState} checking={checking} />{changeId && prState?.state !== "merged" && prState?.state !== "closed" ? <UpdateOnMain changeId={changeId} /> : null}{publish.msg ? <p className={`msg${publish.msg.bad ? " bad" : ""}`} role="status">{publish.msg.t}</p> : null}</div>;
   const why = delivery?.not_opened ?? null, plain = notOpenedPlain(why);
   // The generic reason says little on its own, so the run's own line is shown open beside it.
   const generic = plain === PUSH_FAILED;

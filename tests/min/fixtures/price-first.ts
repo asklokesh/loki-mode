@@ -86,7 +86,7 @@ const going = led.runCostOf(db, "s1", "rD", undefined, Date.parse(at(10)));
 say("PF8 a run that goes: it has cost 0.50 in 10 minutes, at this pace about 1.50 for the 30 minutes quoted", going?.running === true && going.spent_usd === 0.5 && going.minutes === 10 && going.pace?.usd === 1.5 && going.pace.say.includes("at this pace about $1.50") && going.bought === null, going);
 store("rE", [ev("rE", 1, 0, "run.started", { origin_repo: "acme/api", change_id: "chg-4" }), ev("rE", 2, 4, "cost", { usd: 0.5 }, "implement")]);
 const noQuote = led.runCostOf(db, "s1", "rE", undefined, Date.parse(at(10)));
-say("PF8b with no minutes in the quote it says only what the run has cost", noQuote?.pace?.usd === null && noQuote.pace.say === "has cost $0.50 in 10 minutes" && !noQuote.pace.say.includes("pace"), noQuote);
+say("PF8b with no minutes in the quote it says only what the run has cost", noQuote?.pace?.usd === null && noQuote.pace.say === "Has cost $0.50 in 10 minutes" && !noQuote.pace.say.includes("pace"), noQuote);
 
 say("PF9b a person held to another organisation does not find the run", led.runCostOf(db, "s1", "rB", { orgs: ["other"], repos: null }) === null && led.runCostOf(db, "s1", "rB", { orgs: [], repos: null }) === null);
 say("PF9c lines that hold are read from the engine's own sentence, never invented", led.linesThatHold("all 3 things asked for are proven") === 3 && led.linesThatHold("2 of 4 things asked for are proven; the reviewer disputes 1") === 2 && led.linesThatHold("the one thing asked for is proven") === 1 && led.linesThatHold(null) === null && led.linesThatHold("the request was not checked line by line") === null);

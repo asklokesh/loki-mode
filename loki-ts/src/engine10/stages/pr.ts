@@ -51,7 +51,6 @@ export const DEFAULT_PUSH_SH = join(REPO_ROOT, "autonomy/lib/engine10-push.sh");
 export const isPrUrl = (url: string): boolean => pageRe("pull", true).test(url);
 /** An origin on a code host that is not GitHub (integrations/other_hosts.ts): by format and by the hosts a team named, no network. Its pull request goes through the host's adapter (D5). */
 export const otherHost = (origin: string): boolean => otherHostFor(origin) !== null;
-export const isGitlabOrigin = otherHost; // one merge only: plan/driver.ts still imports this name
 export const SHA_RE = /^[0-9a-f]{40}$/;
 function lastNonEmptyLine(s: string): string {
   const lines = s.split("\n").map((l) => l.trim()).filter((l) => l.length > 0); return lines[lines.length - 1] ?? "";

@@ -17,7 +17,7 @@ const plain = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/&quot;/
 const draw = (c: unknown, p: Record<string, unknown>): string => plain(renderToStaticMarkup(createElement(c as never, p)));
 
 const problem = (o: Record<string, unknown> = {}) => ({ id: "p1", title: "checkout fails", times: 3, first_at: "2026-12-20T10:00:00Z", last_at: "2026-12-21T10:00:00Z", state: "stopped", say: "Stopped: not seen again in 24 hours (4 errors before, 0 after).", work: { source_id: "s", run_id: "r1", pr_url: "https://github.com/acme/api/pull/9", label: "VERIFIED" }, live_at: "2026-12-21T12:00:00Z", before: 4, after: 0, checked_at: "2026-12-22T12:00:00Z", ...o });
-const look = (o: Record<string, unknown> = {}) => ({ target: "web", on: true, waits: false, job: "loki/jobs/look-after-web.json", address: null, sender: "LOOK_AFTER_WEB", say: "Alerts about web start a fix as a draft pull request.", mark: "stand-in", can: { switch: true }, problems: [problem()], ...o });
+const look = (o: Record<string, unknown> = {}) => ({ target: "web", on: true, waits: false, job: "loki/jobs/look-after-web.json", address: null, sender: "jobs/look-after-web-0a1b2c3d.key", say: "Alerts about web start a fix as a draft pull request.", mark: "stand-in", can: { switch: true }, problems: [problem()], ...o });
 const props = (a: unknown, o: Record<string, unknown> = {}) => ({ a, error: null, onRetry: noop, onSwitch: noop, ...o });
 
 // Plants (each turns its own leg red): a problem row loses its pull request link (L1); the mark of an unrun alert part reads as real (L2); the button is drawn though update.can is false (U1);
@@ -41,15 +41,15 @@ await leg("L2: waiting for a yes says so and links to Needs you; not run is neve
 });
 await leg("U1: the update button is drawn only when update.can; else the server's sentence; the last state is shown", () => {
   const can = draw(up.UpdateView, { u: { can: true, why: null, last: null }, error: null, onRetry: noop, onPress: noop });
-  ok(can.includes("Update on main and check again"), can);
+  ok(can.includes("Bring it up to date and check again"), can);
   const no = draw(up.UpdateView, { u: { can: false, why: "It is already merged.", last: { at: "2026-12-22T10:00:00Z", state: "up_to_date", say: "Already up to date with main. Nothing to do." } }, error: null, onRetry: noop, onPress: noop });
-  ok(!no.includes("Update on main") && no.includes("It is already merged.") && no.includes("Already up to date with main."), no);
+  ok(!no.includes("Bring it up to date") && no.includes("It is already merged.") && no.includes("Already up to date with main."), no);
   ok(draw(up.UpdateView, { u: undefined, error: null, onRetry: noop, onPress: noop }).includes("Reading whether"), "loading");
   ok(draw(up.UpdateView, { u: undefined, error: { status: 404, message: "x" }, onRetry: noop, onPress: noop }).includes(up.UPDATE_NOT_ALLOWED), "not allowed");
 });
 await leg("C1: the quote says its source and runs; the server's sentence stands when there is no number; a null part is never a zero", () => {
   const q = (estimate: unknown, raw: Record<string, unknown> = {}) => draw(rc.PriceQuote, { c: { estimate, raw } });
-  ok(q({ usd_low: 1, usd_high: 2.5, minutes: 12, source: "history", runs: 6 }).includes("about $1.00 to $2.50, about 12 minutes, from 6 runs here."), q({ usd_low: 1, usd_high: 2.5, minutes: 12, source: "history", runs: 6 }));
+  ok(q({ usd_low: 1, usd_high: 2.5, minutes: 12, source: "history", runs: 6 }).includes("About $1.00 to $2.50, about 12 minutes, from 6 runs here."), q({ usd_low: 1, usd_high: 2.5, minutes: 12, source: "history", runs: 6 }));
   ok(q({ usd_low: 1, usd_high: 2, minutes: null, source: "other-projects", runs: 9 }).includes("from 9 runs of this size in other projects"), "other projects");
   const none = q(null, { estimate_line: "No number: the last 5 quotes here held for 2." });
   ok(none.includes("No number: the last 5 quotes here held for 2.") && !none.includes("Not measured: no earlier run"), none);

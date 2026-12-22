@@ -34,6 +34,10 @@ import { tokenFreeEnv } from "../util/safe_git.ts";
 import { doctorLines } from "../util/repo_record.ts";
 import { GATEWAY_LANE_LOSS, gatewayLaneLabel } from "../providers/model_routes.ts";
 import { stripJsonc } from "../util/js_resolve.ts";
+import { ghHost } from "../util/code_host.ts";
+import { hostOf, nameHost } from "../integrations/host_names.ts";
+import { askHost, OTHER_HOSTS, otherHostFor } from "../integrations/other_hosts.ts";
+import { remoteParts } from "../integrations/git_plain.ts";
 import { loopModel } from "../runner/agent_loop.ts";
 import { isProtocolProvider, LOOP_PROVIDER, loopTarget, PROTOCOL_KEYS, protocolKeyName, PROVIDERS } from "../runner/types.ts";
 
@@ -1565,7 +1569,7 @@ export function bump(t: Tally, s: Status): void {
 
 function printHelp(): void {
   process.stdout.write(`${BOLD}loki doctor${NC} - Check system prerequisites\n\n`);
-  process.stdout.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--numbers] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]] [--parts [<id> [--test | --off | --on]]] [--model <name or address> [--yes-stand-in]]\n\n`);
+  process.stdout.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--numbers] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip] [--name-host <system>]] [--parts [<id> [--test | --off | --on]]] [--model <name or address> [--yes-stand-in]]\n\n`);
   process.stdout.write(`Options:\n`);
   process.stdout.write(`  --json    Output machine-readable JSON (includes requirements grouped by execution path)\n`);
   process.stdout.write(`  --quiet   Text mode: print only FAIL and WARN rows plus the Summary footer (also -q); exit code and --json unchanged\n`);
@@ -1580,6 +1584,7 @@ function printHelp(): void {
   process.stdout.write(`            readiness score. Builds the profile if absent; with --fix, refreshes it\n`);
   process.stdout.write(`  --round-trip  With --repo: make one tiny provider call (opt-in, may cost a few tokens) and\n`);
   process.stdout.write(`            record the result in .loki/state/readiness.jsonl. Off by default\n`);
+  process.stdout.write(`  --name-host <system>  With --repo: say which system this repository's host runs (${OTHER_HOSTS.map((h) => h.system).join(" or ")}); kept in code-hosts.json under the Loki home\n`);
   process.stdout.write(`  --parts   List every replaceable part with what it may do, what it cannot, where its key lives and its mark.\n`);
   process.stdout.write(`            With an id: --test runs its checks, --off removes it, --on puts it back (add --json for JSON)\n`);
   process.stdout.write(`  --model <name or address>  Say what a model endpoint can do: what it serves, whether it makes a tool call, whether it reports use numbers\n`);
@@ -2328,7 +2333,33 @@ async function runPartsOrModel(argv: readonly string[]): Promise<number | null> 
   return 0;
 }
 
+const originOf = (dir: string): string => { const r = spawnSync("git", ["-C", dir, "config", "--get", "remote.origin.url"], { encoding: "utf8" }); return r.status === 0 ? (r.stdout ?? "").trim() : ""; };
+/** `loki doctor --repo --name-host <system>`: a person says which system the host of this repository runs. Exit 2 when it cannot be named. */
+function nameRepoHost(system: string | undefined): number {
+  const known = OTHER_HOSTS.map((h) => h.system), host = hostOf(originOf(process.cwd()));
+  const no = (why: string): number => { process.stderr.write(`loki doctor: ${why}\n`); return 2; };
+  if (!system || !known.includes(system.trim().toLowerCase())) return no(`--name-host needs one of: ${known.join(", ")}.`);
+  if (!host) return no("this folder has no origin on a server, so there is no host to name.");
+  if (host === "github.com") return no("github.com is known already and cannot be named for another system.");
+  try { nameHost(host, system); } catch (e) { return no((e as Error).message); }
+  process.stdout.write(`${host} is named for ${system.trim().toLowerCase()} on this machine. Taken back by removing it from code-hosts.json under the Loki home.\n`);
+  return 0;
+}
+/** One line when the host of this repository is not known and says itself which system it runs; empty otherwise. Asks that host only, with no key. */
+async function hostHint(remote: string): Promise<string> {
+  const host = hostOf(remote), base = remoteParts(remote)?.base;
+  if (!host || !base || host === ghHost() || host === "github.com" || otherHostFor(remote)) return "";
+  const system = await askHost(base);
+  return system ? `Code host: ${host} answers as ${system}. To use it: loki doctor --repo --name-host ${system}\n` : "";
+}
+
 export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}): Promise<number> {
+  const nh = argv.indexOf("--name-host");
+  if (nh >= 0) {
+    const rest = argv.filter((a, i) => i !== nh && i !== nh + 1 && a !== "--repo");
+    if (rest.length || !argv.includes("--repo")) { process.stderr.write("Usage: loki doctor --repo --name-host <system>\n"); return 2; }
+    return nameRepoHost(argv[nh + 1]);
+  }
   if (argv.includes("--parts") || argv.includes("--model")) { const c = await runPartsOrModel(argv); if (c !== null) return c; }
   let roundTrip = false;
   let json = false;
@@ -2367,7 +2398,7 @@ export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}):
       return 0;
     } else {
       process.stderr.write(`${RED}Unknown option: ${arg}${NC}\n`);
-      process.stderr.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--numbers] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]] [--parts [<id> [--test | --off | --on]]] [--model <name or address>]\n`);
+      process.stderr.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--numbers] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip] [--name-host <system>]] [--parts [<id> [--test | --off | --on]]] [--model <name or address> [--yes-stand-in]]\n`);
       return 1;
     }
   }
@@ -2400,7 +2431,7 @@ export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}):
       appendFileSync(join(dir, "readiness.jsonl"), JSON.stringify({ ts: new Date().toISOString(), checks, pass: ready, score: withReadiness?.readiness?.score ?? null, roundTrip: rt }) + "\n");
     } catch { /* history is best effort */ }
     if (json) process.stdout.write(JSON.stringify(reqs ? { repo: withReadiness, requirements: rep } : withReadiness, null, 2) + "\n");
-    else process.stdout.write(renderProfile(p, host, verify) + (await import("../e10ext/repomemory.ts")).renderCardText(process.cwd()) + (reqs ? renderRequirementsText(rep) + "\n" : "")); // the repo card: what earlier runs here verified (also `loki knowledge`)
+    else process.stdout.write(renderProfile(p, host, verify) + (await import("../e10ext/repomemory.ts")).renderCardText(process.cwd()) + (reqs ? renderRequirementsText(rep) + "\n" : "") + (await hostHint(originOf(process.cwd())))); // the repo card: what earlier runs here verified (also `loki knowledge`)
     return 0;
   }
   if (reqs && !json) {

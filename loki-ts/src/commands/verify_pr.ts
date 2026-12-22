@@ -1854,19 +1854,21 @@ commits uses it. GH_HOST names a GitHub Enterprise Server (its token: GH_ENTERPR
 Docs: docs/verify-pr.md
 `;
 
-const ADDRESS_USAGE = `Usage: loki address <owner/repo#N> [--post] [--seen FILE]
+const ADDRESS_USAGE = `Usage: loki address <owner/repo#N> [--post] [--update] [--seen FILE]
   Answer review comments on a pull request Loki opened (head branch loki/<run id>, with its receipt). Run it on the PR branch at the PR head.
   Each open item gets one Loki 10 run on the branch: a review thread, a review summary, a plain comment on the pull request or on its issue (a model call decides whether it asks for a change, and so for a reply that opens a thread again), a failing check on the head commit, and a conflict with the base branch. Comments count only from a user with write access.
   Its change lands on the branch only when that run's own receipt is VERIFIED and measures from the branch tip. Replies are written to .loki/address/<owner>-<repo>-<N>/.
   --post  push the branch and post one reply per comment (off by default). Never merges the PR and never resolves a thread.
+  --update  only bring the branch up to date with the pull request's target: one run merges the target in and checks again, and --post pushes it when that check is VERIFIED. Nothing else on the pull request is answered.
   --seen FILE  where comments judged to ask for nothing are remembered (default: .loki/address/<owner>-<repo>-<N>/seen.json).
   LOKI_PR_RESPOND_MAX bounds comments per call (default 5); LOKI_PR_RESPOND_CMD replaces the run command (it must print the --json result line).
   Same as: loki verify-pr respond <owner/repo#N> [--post]
 
-Usage: loki address <owner/repo#N> --watch [--post] [--interval SECONDS] [--once] [--dir DIR]
+Usage: loki address <owner/repo#N> --watch [--post] [--update] [--interval SECONDS] [--once] [--dir DIR]
   Keep following one pull request Loki opened, from any folder: each pass reads it and, when its head, comments, checks or mergeable state changed,
   runs the same address in a fresh clone at its head (under DIR, default LOKI_WATCH_DIR or ~/.loki/watch), never in your checkout.
   Without --post nothing is pushed or posted (the replies are kept under DIR); --post pushes verified fixes and replies. Never merges.
+  --update with --once does what --update does above, from any folder.
   Ends when the pull request is merged or closed, after 7 days, on Ctrl-C, or after one pass with --once. --interval: 30 to 86400, default 300.
   Spend is bounded by the address limits: a run starts only when the pull request changed, at most LOKI_PR_RESPOND_MAX items a pass, 2 verified
   fixes per check, 2 failed tries per state. Steps aside while PR Steward's label (claude-pr-steward-watching) is on it.
@@ -1879,11 +1881,11 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
   if (args.includes("--watch")) { if (args.includes("--seen")) return (err(ADDRESS_USAGE), 2); return (await import("./issues_watch.ts")).runPrWatch(args); } // before the checkout tests: the watch runs from any folder, in fresh clones
   const si = args.indexOf("--seen"), seenFile = si >= 0 ? args[si + 1] : undefined;
   if (si >= 0 && (!seenFile || seenFile.startsWith("-"))) return (err(ADDRESS_USAGE), 2);
-  const post = args.includes("--post"), follows = args.includes("--check-follows") /* a start's own flag: it goes on with the whole pull request */, rest = args.filter((a, i) => a !== "--post" && a !== "--check-follows" && i !== si && (si < 0 || i !== si + 1));
+  const post = args.includes("--post"), update = args.includes("--update"), follows = args.includes("--check-follows") /* a start's own flag: it goes on with the whole pull request */, rest = args.filter((a, i) => a !== "--post" && a !== "--update" && a !== "--check-follows" && i !== si && (si < 0 || i !== si + 1));
   if (rest.length !== 1 || rest[0]!.startsWith("-")) return (err(ADDRESS_USAGE), 2);
   const { refused } = await (await import("../e10ext/budget_cap.ts")).holdToEndpoints(process.cwd()); // #997: a comment's words go to a model below
   if (refused !== null) return (err(`loki address: nothing was read: ${refused}\n`), 3);
-  const { respondToReview, replyWords, addressTask, parseFixRun, GhError } = await import("../util/pr_lessons.ts");
+  const { respondToReview, replyWords, addressTask, parseFixRun, updateWords, GhError } = await import("../util/pr_lessons.ts");
   const cmd = (process.env["LOKI_PR_RESPOND_CMD"] ?? "").trim(), [bin, ...pre] = cmd ? cmd.split(/\s+/) : ["bash", join(REPO_ROOT, "bin", "loki")];
   const fix = async (c: Parameters<typeof addressTask>[0], headRef: string) => {
     const r = spawnSync(bin!, [...pre, addressTask(c, headRef), "--no-pr", "--json"], { stdio: ["ignore", "pipe", "inherit"], cwd: process.cwd(), env: { ...tokenFreeEnv(process.env), LOKI_PR_BASE: headRef, LOKI_NO_BROWSER: "1" }, encoding: "utf8", maxBuffer: 16 << 20 });
@@ -1900,7 +1902,11 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
     return m ? (m[1] as "change" | "none") : null;
   };
   try {
-    const r = await respondToReview(process.cwd(), rest[0]!, { fix, post, wants, ...(follows ? { follows } : {}), ...(seenFile ? { seenFile: resolve(seenFile) } : {}) });
+    const r = await respondToReview(process.cwd(), rest[0]!, { fix, post, wants, ...(update ? { update } : {}), ...(follows ? { follows } : {}), ...(seenFile ? { seenFile: resolve(seenFile) } : {}) });
+    if (update && r.update) {
+      out(`loki: ${updateWords(r.update)}\n`);
+      return r.update.state === "not_updated" ? 1 : 0;
+    }
     for (const e of r.entries) out(`loki: ${r.entries.length > 1 ? `On ${e.title ?? (e.path || "the review")}: ` : ""}${replyWords(e.reply)}\n`); // the same sentences the pull request gets
     if (!r.entries.length) out("loki: Nothing there asks Loki for a change.\n");
     if (r.denied > 0) out(`loki: ${r.denied} comment${r.denied === 1 ? "" : "s"} by people who cannot write to this repository ${r.denied === 1 ? "was" : "were"} left alone.\n`);
@@ -1908,6 +1914,7 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
     if (r.unjudged > 0) return (out(`loki: ${r.unjudged} comment${r.unjudged === 1 ? "" : "s"} could not be judged this time. Next: run it again\n`), 75);
     return 0;
   } catch (e) {
+    if (e instanceof GhError && update) return (out(`loki: Not updated: ${e.message.replace(/[.\s]+$/, "")}. The branch is as it was.\n`), 1);
     if (e instanceof GhError) return (err(`Error: ${e.message}\n`), 1);
     throw e;
   }

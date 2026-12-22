@@ -12,7 +12,7 @@ import { ownerOrg, TenancyError } from "../../db/tenancy.ts";
 import { policyFor, sayStandInYes, standInYes, takeStandInYesBack } from "../../db/endpoints.ts";
 import { hasTable } from "../../db/migrate.ts";
 import { endpointHostOf } from "../../../../../loki-ts/src/providers/model_routes.ts";
-import { resolveModelPolicy, type ModelPolicy, type PolicyRole } from "../../../../../loki-ts/src/runner/router/policy.ts";
+import { resolveModelPolicy } from "../../../../../loki-ts/src/runner/router/policy.ts";
 import { PROVIDER_DEFAULT_MODEL } from "../../../../../loki-ts/src/util/claude_model.ts";
 import { saidYesIn, cleanRule } from "../../../../../loki-ts/src/util/company_endpoints.ts";
 import { IMAGE_PROVIDERS, LOOP_READY_VARS, PROTOCOL_KEYS, PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
@@ -118,9 +118,7 @@ export interface StandInsAnswer {
   error: string | null;
   roles: { role: string; name: string; order: { model: string; endpoint: string | null; yes: "said" | "needed" | "not needed" }[] }[];
 }
-const ROLE_NAMES: Readonly<Record<PolicyRole, string>> = { build: "Building", "what-next": "Choosing what to do next", "proof-session": "Checking the proof", "blind-writer": "Writing checks blind", "line-mapping": "Mapping lines" };
-const WHEN_STOPS = "When a model stops answering, the next one in its list takes over. One on another host waits until a person says yes to that host.";
-const asked = (m: ModelPolicy, role: PolicyRole): string[] => role === "build" ? m.build : m.order?.[role] ?? (role === "what-next" ? (m.what_next ? [m.what_next] : []) : [m.checker[role as keyof ModelPolicy["checker"]].model]);
+const WHEN_STOPS = "When the model that builds stops answering, the next one in this list takes over. One on another host waits until a person says yes to that host.";
 
 export function mount(ctx: RouteCtx): void {
   const cached = ttlCache<unknown>();
@@ -134,16 +132,16 @@ export function mount(ctx: RouteCtx): void {
   const answer = (org: string | null): StandInsAnswer => {
     const adapter = process.env["LOKI_PROVIDER"] || "claude";
     const m = resolveModelPolicy({ env: process.env, adapter, runModel: PROVIDER_DEFAULT_MODEL, repoDir: ctx.repoDir });
-    const a = currentActor(), can = !(a && (isAgentActor(a) || a.kind === "service"));
+    const a = currentActor(), can = !a || a.kind === "owner" || (!isAgentActor(a) && a.kind !== "service" && a.scopes.includes("org:admin"));
     if ("error" in m) return { from: "", when_stops: WHEN_STOPS, can_say_yes: can, error: m.error, roles: [] };
     const policy = policyFor(ctx.db, org);
-    const roles = (["build", "what-next", "proof-session", "blind-writer", "line-mapping"] as PolicyRole[]).map((role) => {
-      const list = asked(m, role), first = list[0] === undefined ? null : endpointHostOf(list[0]);
-      return { role, name: ROLE_NAMES[role], order: list.map((model, i) => {
-        const endpoint = endpointHostOf(model);
-        return { model, endpoint, yes: i === 0 || endpoint === null || endpoint === first ? "not needed" as const : saidYesIn(policy, endpoint) ? "said" as const : "needed" as const };
-      }) };
-    }).filter((r) => r.order.length > 0);
+    // Only the build has stand-ins, and only from a list a person wrote in the policy file: the checkers never move to another model by themselves
+    const list = m.source === "file" ? m.build : [];
+    const order = list.map((model, i) => {
+      const endpoint = endpointHostOf(model), before = i === 0 ? null : endpointHostOf(list[i - 1]!);
+      return { model, endpoint, yes: i === 0 || endpoint === null || endpoint === before ? "not needed" as const : saidYesIn(policy, endpoint) ? "said" as const : "needed" as const };
+    });
+    const roles = order.length > 0 ? [{ role: "build", name: "Building", order }] : [];
     return { from: m.file ? `${m.file} (model_policy)` : m.basis, when_stops: WHEN_STOPS, can_say_yes: can, error: null, roles };
   };
   ctx.app.get("/v1/providers/stand-ins", (c) => c.json(answer(orgOf(c))));

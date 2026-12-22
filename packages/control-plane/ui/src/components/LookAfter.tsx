@@ -27,7 +27,7 @@ function Problem({ p }: { p: ProblemView }) {
         {p.work?.source_id && p.work.run_id ? <a className="lnk" href={href.run(p.work.source_id, p.work.run_id)}>Open the work</a> : null}{p.work?.source_id && p.work.run_id && pr ? " " : null}
         {pr ? <a className="lnk" href={pr} target="_blank" rel="noopener noreferrer">Open the pull request</a> : null}</span>
       <details style={{ gridColumn: "2 / -1" }}><summary>Details</summary>
-        <dl className="kv"><dt>Errors before the fix</dt><dd>{num(p.before)}</dd><dt>Errors after</dt><dd>{num(p.after)}</dd><dt>Checked</dt><dd>{p.checked_at ? ago(p.checked_at) : "not checked yet"}</dd><dt>Fix live since</dt><dd>{p.live_at ? ago(p.live_at) : "not live"}</dd><dt>First came</dt><dd>{ago(p.first_at)}</dd><dt>Last came</dt><dd>{ago(p.last_at)}</dd></dl>
+        <dl className="kv" style={{ marginTop: 8 }}><dt>Errors before the fix</dt><dd>{num(p.before)}</dd><dt>Errors after</dt><dd>{num(p.after)}</dd><dt>Checked</dt><dd>{p.checked_at ? ago(p.checked_at) : "not checked yet"}</dd><dt>Fix live since</dt><dd>{p.live_at ? ago(p.live_at) : "not live"}</dd><dt>First came</dt><dd>{ago(p.first_at)}</dd><dt>Last came</dt><dd>{ago(p.last_at)}</dd></dl>
       </details>
     </li>
   );
@@ -44,12 +44,12 @@ export function LookAfterView({ a, error, onRetry, onSwitch, busy = false, said 
         <input type="checkbox" checked={a.on} disabled={!a.can.switch || busy} onChange={(e) => onSwitch(e.target.checked)} style={{ width: 16, height: 16 }} />Look after this app
       </label>
       <p className="plain">{clean(a.say)}</p>
-      {a.on && a.waits ? <p className="note" role="status">It waits for a yes before it starts anything. <a className="lnk" href={href.hub("needs")}>Open Needs you</a></p> : null}
+      {a.waits ? <p className="note" role="status">It waits for a yes before it starts anything. <a className="lnk" href={href.hub("needs")}>Open Needs you</a></p> : null}
       {!a.can.switch ? <p className="note">Only a person who may change this app can turn this on or off.</p> : null}
       <p className="note">{MARK[a.mark]}</p>
       <Said said={said} />
       {a.problems.length > 0 ? <ul className="lines" style={{ listStyle: "none", padding: 0 }}>{a.problems.map((p) => <Problem key={p.id} p={p} />)}</ul> : a.on ? <EmptyState say={LOOK_AFTER_EMPTY} /> : null}
-      {a.address || a.sender ? <details><summary>Details</summary><dl className="kv">{a.address ? <><dt>Alerts go to</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{a.address}</dd></> : null}{a.sender ? <><dt>Sender secret</dt><dd className="mono">{a.sender}</dd></> : null}{a.job ? <><dt>Job</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{a.job}</dd></> : null}</dl></details> : null}
+      {a.address || a.sender_at ? <details><summary>Details</summary><dl className="kv">{a.address ? <><dt>Alerts go to</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{a.address}</dd></> : null}{a.sender_at ? <><dt>The secret it presents is in</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{a.sender_at}</dd></> : null}{a.job ? <><dt>Job</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{a.job}</dd></> : null}</dl></details> : null}
     </section>
   );
 }

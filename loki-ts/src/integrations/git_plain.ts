@@ -4,7 +4,8 @@
 // repository and one JSON file); the forge is a test double, not a part, and has no result file.
 import { spawnSync } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOST_CALLS, HOST_CALL_WORDS, httpFailure, originRefusal, secureUrl, signedBy, unsupported } from "./adapter.ts";
 import type { AdapterResult, HostAsk, HostCall, HostCan, OpenPrInput, SourceControlAdapter } from "./adapter.ts";
@@ -22,21 +23,39 @@ const NO_FORGE: Record<Exclude<HostCall, "openOrUpdatePr">, string> = {
   event: "Plain git sends no events to Loki.",
 };
 
-/** git push of one branch to the pinned origin. Never prompts, never forces, never follows a redirect; the output is not kept (it can name the remote with
- *  credentials). `key`: a token for the pinned origin only, handed to git by a one-shot credential helper that reads it from the child's environment, so it
+/** Branch names no run pushes to, whatever the host says its default is. */
+const MAIN_NAMES = new Set(["main", "master", "head"]);
+
+/** git push of one branch to the pinned origin. Never prompts, never forces, never pushes main or master, never follows a redirect; the output is not kept (it
+ *  can name the remote with credentials). A session can write the repository's own git settings (url.insteadOf, a proxy, a hook), so git never pushes from
+ *  there: the branch is first copied, with an empty environment and no key, into a new repository that holds none of them, and the push starts from that one. `key`: a token for the pinned origin only, handed to git by a one-shot credential helper that reads it from the child's environment, so it
  *  is in no URL, no argument and no file. */
 function pushBranch(a: { repoDir: string; branch: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }, key?: { user: string; token: string }): AdapterResult {
   const refused = originRefusal(a.repoDir, a.pinnedOrigin);
   if (refused) return { ok: false, reason: refused, retryable: false };
-  if (!BRANCH.test(a.branch)) return { ok: false, reason: "the branch name is not one Loki will push", retryable: false };
+  if (!BRANCH.test(a.branch) || MAIN_NAMES.has(a.branch.toLowerCase())) return { ok: false, reason: "the branch name is not one Loki will push", retryable: false };
   const env: NodeJS.ProcessEnv = { ...(a.env ?? process.env), GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+  for (const k of Object.keys(env)) if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+)$/.test(k)) delete env[k];
   const via: string[] = [];
   if (key) {
     env["LOKI_PUSH_TOKEN"] = key.token;
     via.push("-c", "credential.helper=", "-c", `credential.helper=!f() { test "$1" = get && { echo username=${key.user}; echo "password=$LOKI_PUSH_TOKEN"; }; }; f`, "-c", "http.followRedirects=false");
   }
-  const r = spawnSync("git", ["-C", a.repoDir, ...via, "push", "--no-verify", a.pinnedOrigin, `refs/heads/${a.branch}:refs/heads/${a.branch}`], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  return r.status === 0 ? { ok: true, value: undefined } : { ok: false, reason: "git push to the pinned origin was refused or did not answer", retryable: true };
+  const clean = mkdtempSync(join(tmpdir(), "loki-push-")), ref = `refs/heads/${a.branch}:refs/heads/${a.branch}`;
+  const bare: NodeJS.ProcessEnv = { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: "/dev/null", TMPDIR: tmpdir(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" };
+  const git = (args: string[], e: NodeJS.ProcessEnv): boolean => spawnSync("git", [`--git-dir=${clean}`, "-c", "core.hooksPath=/dev/null", ...args], { cwd: a.repoDir, env: e, stdio: ["ignore", "ignore", "ignore"] }).status === 0;
+  try {
+    if (!git(["init", "-q", "--bare", "--template="], bare)) return { ok: false, reason: "a clean copy of the branch could not be made, so nothing was pushed", retryable: true };
+    // A partial clone does not hold every object it names, so the clean copy first asks the pinned origin for what is already there.
+    const partial = spawnSync("git", ["-C", a.repoDir, "config", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.promisor)$"], { env: bare, encoding: "utf8" }).status === 0;
+    if (partial) for (const [k, v] of [["core.repositoryformatversion", "1"], ["extensions.partialclone", "loki-base"], ["remote.loki-base.url", a.pinnedOrigin], ["remote.loki-base.promisor", "true"], ["remote.loki-base.partialclonefilter", "blob:none"]] as const) git(["config", k, v], bare);
+    if (partial) git([...via, "fetch", "-q", "--no-tags", "--filter=blob:none", "loki-base", "+refs/heads/*:refs/remotes/loki-base/*"], env);
+    // The process that reads the session's repository gets neither key nor settings; only for a partial clone does the clean side keep the key, to ask the origin for a base it lacks.
+    const reader = `/usr/bin/env -i PATH='${bare["PATH"]!.replace(/'/g, "'\\''")}' GIT_NO_LAZY_FETCH=1 git upload-pack`;
+    const copied = partial ? git([...via, "fetch", "-q", "--no-tags", "--update-shallow", "--upload-pack", reader, a.repoDir, `+${ref}`], env) : git(["fetch", "-q", "--no-tags", "--update-shallow", a.repoDir, `+${ref}`], bare);
+    if (!copied) return { ok: false, reason: "a clean copy of the branch could not be made, so nothing was pushed", retryable: true };
+    return git([...via, "push", "-q", "--no-verify", a.pinnedOrigin, ref], env) ? { ok: true, value: undefined } : { ok: false, reason: "git push to the pinned origin was refused or did not answer", retryable: true };
+  } finally { rmSync(clean, { recursive: true, force: true }); }
 }
 
 /** Plain git. can() names every call it lacks; openOrUpdatePr pushes and answers local true with no url. */
@@ -166,12 +185,13 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
     },
     async openOrUpdatePr(a) {
       const t = await keyed(a); if (!("w" in t)) return t;
+      const main = await d.defaultBranch(t.w); if (!main.ok) return main; // read before the push: the default branch is never pushed to
+      if (main.value.toLowerCase() === a.branch.toLowerCase()) return fail(`${a.branch} is the default branch of this repository, and Loki never pushes to it`);
       const p = pushBranch(a, { user: d.pushUser, token: t.token }); if (!p.ok) return p;
       const have = await d.find(t.w, a.branch); if (!have.ok) return have;
       if (have.value) return { ok: true, value: { url: d.changeUrl(t.w.base, t.w.slug, have.value.id), existing: true, local: false } };
       let body = ""; try { body = readFileSync(a.bodyFile, "utf8"); } catch { return fail("the pull request body file could not be read"); }
-      const into = a.base ? { ok: true as const, value: a.base } : await d.defaultBranch(t.w); if (!into.ok) return into;
-      const made = await d.create(t.w, { branch: a.branch, base: into.value, title: a.draft ? `${d.draftPrefix}${a.title}` : a.title, body });
+      const made = await d.create(t.w, { branch: a.branch, base: a.base ?? main.value, title: a.draft ? `${d.draftPrefix}${a.title}` : a.title, body });
       return made.ok ? { ok: true, value: { url: d.changeUrl(t.w.base, t.w.slug, made.value.id), existing: false, local: false } } : made;
     },
     async updatePr(a) {

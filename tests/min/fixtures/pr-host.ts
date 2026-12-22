@@ -20,16 +20,16 @@ chmodSync(stub, 0o755);
 const argvOf = (run: () => unknown): string[] => { writeFileSync(log, ""); run(); return readFileSync(log, "utf8").split("\n").filter(Boolean); };
 const base = { repoDir: D, branch: "loki/ph", title: "T", bodyFile: body, draft: true, scriptPath: stub };
 
-// The argument lists 13.12.0 gave the push script for these inputs (recorded from that release's own stage, same stub).
+// The argument lists the push script got for these inputs before other hosts existed (recorded from that stage, same stub).
 const WAS_GITHUB = ["push-pr " + D + " loki/ph T " + body + " --draft"];
 const WAS_GITHUB_STACKED = ["push-pr " + D + " loki/ph T " + body + " --draft --base main"];
 const got = argvOf(() => pr.runPushPr({ ...base, pinnedOrigin: "https://github.com/acme/calc.git" }));
-check(JSON.stringify(got) === JSON.stringify(WAS_GITHUB), "P1 a GitHub origin gives the push script the arguments 13.12.0 gave", got.join(" | "));
+check(JSON.stringify(got) === JSON.stringify(WAS_GITHUB), "P1 a GitHub origin gives the push script the arguments it always had", got.join(" | "));
 const gotStack = argvOf(() => pr.runPushPr({ ...base, pinnedOrigin: "https://github.com/acme/calc.git", base: "main" }));
-check(JSON.stringify(gotStack) === JSON.stringify(WAS_GITHUB_STACKED), "P1b a stacked base rides as --base, as in 13.12.0", gotStack.join(" | "));
+check(JSON.stringify(gotStack) === JSON.stringify(WAS_GITHUB_STACKED), "P1b a stacked base rides as --base, as before", gotStack.join(" | "));
 const bare = "/srv/local-bare/calc.git";
 const gotLocal = argvOf(() => pr.runPushPr({ ...base, pinnedOrigin: bare }));
-check(JSON.stringify(gotLocal) === JSON.stringify(WAS_GITHUB), "P2 a local bare origin gives the same arguments as in 13.12.0", gotLocal.join(" | "));
+check(JSON.stringify(gotLocal) === JSON.stringify(WAS_GITHUB), "P2 a local bare origin gives the same arguments as before", gotLocal.join(" | "));
 
 // A stand-in adapter on a host of its own, added to the one list the stage reads.
 const calls: { what: string; input: Record<string, unknown> }[] = [];
@@ -42,7 +42,7 @@ const standIn = {
 };
 (oh.OTHER_HOSTS as unknown as unknown[]).push(standIn);
 const origin = "https://git.standin.test/acme/calc.git";
-check(pr.otherHost(origin) && !pr.otherHost("https://github.com/acme/calc.git") && pr.isGitlabOrigin(origin), "P0 otherHost knows the stand-in host, not GitHub, and the old name is an alias");
+check(pr.otherHost(origin) && !pr.otherHost("https://github.com/acme/calc.git"), "P0 otherHost knows the stand-in host, not GitHub");
 const sync = pr.runPushPr({ ...base, pinnedOrigin: origin });
 check(!sync.ok && /runPushPrLedgered/.test(sync.reason ?? ""), "P5 the synchronous push refuses an other host and names runPushPrLedgered", JSON.stringify(sync));
 process.env["LOKI_STANDIN_TOKEN"] = "tok-123"; process.env["OTHER_SECRET_PH"] = "nope";

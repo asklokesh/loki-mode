@@ -44,7 +44,7 @@ export async function codeHostConformance(rig: Rig): Promise<Row[]> {
   const input = { repoDir: rig.repoDir, branch: rig.branch, title: "conformance", bodyFile: join(rig.repoDir, "body.md"), draft: true, pinnedOrigin: rig.pinnedOrigin, env };
   writeFileSync(input.bodyFile, "body\n");
   const p1 = await a.openOrUpdatePr(input); keep(p1); note("openOrUpdatePr", p1);
-  const remoteTip = spawnSync("git", ["ls-remote", rig.pinnedOrigin, `refs/heads/${rig.branch}`], { cwd: rig.repoDir, encoding: "utf8" }).stdout.split("\t")[0] ?? "";
+  const remoteTip = spawnSync("git", ["ls-remote", rig.pinnedOrigin, `refs/heads/${rig.branch}`], { encoding: "utf8", env }) /* not from inside the repository: its settings could name another address */.stdout.split("\t")[0] ?? "";
   row("push a branch", p1.ok && remoteTip === rig.sha, p1.ok ? "the branch is not on the pinned origin" : p1.reason);
   row("open a draft", p1.ok && (p1.value.local ? p1.value.url === "" : p1.value.url !== "" && p1.value.existing === false), p1.ok ? "no draft was opened" : p1.reason);
   const p2 = await a.openOrUpdatePr(input); keep(p2);
