@@ -14,7 +14,7 @@ import type { Context } from "hono";
 import { audit } from "../audit.ts";
 import { currentActor, isLoopbackHost } from "../auth.ts";
 import { repoPathsByName } from "../repos.ts";
-import { briefFileArgvOnce, childEnv, planStart, registryRepos, START_BODY_MAX, TASK_MAX } from "../spawn.ts";
+import { briefFileArgvOnce, childEnv, makeAppFolder, planStart, registryRepos, START_BODY_MAX, TASK_MAX } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
 
@@ -54,7 +54,7 @@ type Plan = { argv: string[]; cwd: string; env: Record<string, string> };
 type Options = Partial<Record<(typeof OPTION_KEYS)[number], unknown>>;
 interface Preview {
   id: string; owner: string; created: number; expires: number;
-  input: string; repoArg: string | undefined; options: Options; plan: Plan;
+  input: string; repoArg: string | undefined; newApp: string | undefined; options: Options; plan: Plan;
   view: Record<string, unknown>;
   state: "ready" | "starting" | "started";
   started?: { status: number; body: Record<string, unknown> };
@@ -92,7 +92,7 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
 
   // The plan /v1/start would make for this input: the repository resolved as start.ts resolves it (a known path, a unique known folder name, or a
   // name matched through the checkouts and origins this server has seen), then planStart, the Start route's own validator.
-  const planFor = (input: string, repoArg: string | undefined, options: Options): { plan: Plan } | { error: string } => {
+  const planFor = (input: string, repoArg: string | undefined, options: Options, newApp?: string): { plan: Plan; newApp?: string } | { error: string; status?: 400 | 409 } => {
     const known = [repoDir, ...registryRepos()];
     let repo = repoArg;
     if (repo !== undefined && repo !== "" && !repo.includes("/") && !known.some((k) => basename(resolve(k)) === repo)) {
@@ -100,8 +100,8 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
       if (hits.length > 1) return { error: `${hits.length} checkouts on this machine belong to ${repo}; preview the run from the one you mean with loki start --dry-run` };
       if (hits.length === 1) { known.push(hits[0]!); repo = hits[0]!; }
     }
-    const p = planStart({ target: input, ...(repo !== undefined ? { repo } : {}), ...options }, known, bin);
-    return p.ok ? { plan: { argv: p.argv, cwd: p.cwd, env: p.env } } : { error: p.error };
+    const p = planStart({ target: input, ...(repo !== undefined ? { repo } : {}), ...(newApp !== undefined ? { new_app: newApp } : {}), ...options }, known, bin);
+    return p.ok ? { plan: { argv: p.argv, cwd: p.cwd, env: p.env }, ...(p.newApp !== undefined ? { newApp: p.newApp } : {}) } : { error: p.error, status: p.status };
   };
   const body = async (c: Context): Promise<{ v: unknown } | Response> => {
     const t = await c.req.text();
@@ -128,7 +128,7 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
     const b = await body(c);
     if (b instanceof Response) return b;
     if (!isObj(b.v)) return refuse(400, "the body must be a JSON object { input, repo?, options? }", "bad_body");
-    const extraKey = Object.keys(b.v).find((k) => !["input", "repo", "options"].includes(k));
+    const extraKey = Object.keys(b.v).find((k) => !["input", "repo", "options", "new_app"].includes(k));
     if (extraKey !== undefined) return refuse(400, `unknown field '${text(extraKey, 40)}' (input, repo, options)`, "bad_body");
     const { input: rawInput, repo: rawRepo, options: rawOptions } = b.v;
     if (typeof rawInput !== "string" || rawInput.trim() === "") return refuse(400, "input must be an issue ref (owner/repo#N) or a description of the work", "bad_input");
@@ -137,18 +137,22 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
     if (CONTROL.test(input)) return refuse(400, "input must have no control characters; paste it as plain text", "bad_input");
     if (rawRepo !== undefined && rawRepo !== null && (typeof rawRepo !== "string" || rawRepo.length > MAX_REPO || CONTROL.test(rawRepo))) return refuse(400, "repo must be a known project name or path", "bad_repo");
     const repoArg = typeof rawRepo === "string" && rawRepo !== "" ? rawRepo : undefined;
+    const rawApp = b.v["new_app"];
+    if (rawApp !== undefined && rawApp !== null && (typeof rawApp !== "string" || rawApp.length > 80 || CONTROL.test(rawApp))) return refuse(400, "The new app's name must be short plain text. Change the name and try again.", "bad_app");
+    const appArg = typeof rawApp === "string" && rawApp !== "" ? rawApp : undefined;
     if (rawOptions !== undefined && rawOptions !== null && !isObj(rawOptions)) return refuse(400, "options must be an object", "bad_options");
     const options: Options = {};
     for (const [k, v] of Object.entries(isObj(rawOptions) ? rawOptions : {})) {
       if (!(OPTION_KEYS as readonly string[]).includes(k)) return refuse(400, k === "workspace" ? "a contract preview is not available for workspace runs" : `unknown option '${text(k, 40)}' (${OPTION_KEYS.join(", ")})`, "bad_options");
       options[k as (typeof OPTION_KEYS)[number]] = v;
     }
-    const planned = planFor(input, repoArg, options);
-    if ("error" in planned) return refuse(400, planned.error, "bad_plan");
+    const planned = planFor(input, repoArg, options, appArg);
+    if ("error" in planned) return planned.status === 409 ? refuse(409, planned.error, "app_exists") : refuse(400, planned.error, "bad_plan");
     sweep();
     if (store.size >= MAX_PREVIEWS) return refuse(429, "too many open contract previews; start one or wait for them to expire", "too_many");
     const { plan } = planned;
     if (dryRunning >= MAX_DRY_RUNS) return refuse(429, `${MAX_DRY_RUNS} contract previews are already being prepared; try again when one finishes`, "dry_runs_busy");
+    if (planned.newApp) { const made = await makeAppFolder(plan.cwd); if (!made.ok) return refuse(409, made.error, "app_exists"); } // the dry run needs a git folder to read
     dryRunning++;
     let r: DryRunResult;
     try { r = await dry([...plan.argv, "--dry-run", "--json"], plan.cwd, plan.env, DRY_RUN_TIMEOUT_MS); } finally { dryRunning--; }
@@ -161,8 +165,8 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
       return refuse(422, reason, "dry_run_failed", `exit ${r.exit ?? "none"}: ${reason}`, { reason, exit: r.exit });
     }
     const t = now(), id = `ctr_${randomBytes(12).toString("hex")}`;
-    const view = { ok: true, id, created_at: new Date(t).toISOString(), expires_at: new Date(t + CONTRACT_TTL_MS).toISOString(), input, repo: basename(plan.cwd), options, command: plan.argv.slice(1).join(" "), acceptance: parsed.acceptance, merges: parsed.merges, estimate: parsed.estimate, cannot: parsed.cannot, raw: parsed.raw };
-    store.set(id, { id, owner: ownerKey(), created: t, expires: t + CONTRACT_TTL_MS, input, repoArg, options, plan, view, state: "ready" });
+    const view = { ok: true, id, created_at: new Date(t).toISOString(), expires_at: new Date(t + CONTRACT_TTL_MS).toISOString(), input, repo: basename(plan.cwd), ...(planned.newApp ? { new_app: planned.newApp, folder: plan.cwd } : {}), options, command: plan.argv.slice(1).join(" "), acceptance: parsed.acceptance, merges: parsed.merges, estimate: parsed.estimate, cannot: parsed.cannot, raw: parsed.raw };
+    store.set(id, { id, owner: ownerKey(), created: t, expires: t + CONTRACT_TTL_MS, input, repoArg, newApp: appArg, options, plan, view, state: "ready" });
     audit(db, { kind: "contract.preview", target: id, result: "ok", detail: view.command });
     return c.json({ ...view, state: "ready" });
   });
@@ -192,7 +196,7 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
     if (p instanceof Response) { audit(db, { kind: "contract.start", target: id, result: "refused", detail: `status ${p.status}` }); return p; }
     if (p.state === "started" && p.started) return done(200, "repeat", { ...p.started.body, contract_id: p.id, already_started: true }, "already started; the first start's result was returned");
     if (p.state === "starting") return done(409, "conflict", { error: "this contract is already starting", code: "contract_starting" });
-    const again = planFor(p.input, p.repoArg, p.options);
+    const again = planFor(p.input, p.repoArg, p.options, p.newApp);
     if ("error" in again) return done(409, "refused", { error: `the previewed run can no longer be planned: ${again.error}; preview it again`, code: "contract_changed" });
     if (!samePlan(again.plan, p.plan)) return done(409, "refused", { error: "the previewed options no longer plan the same run (the repository or its registration changed); preview it again", code: "contract_changed" });
     p.state = "starting";
@@ -201,7 +205,7 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
       const headers: Record<string, string> = { "content-type": "application/json", host: c.req.header("host") ?? "127.0.0.1" };
       for (const h of ["authorization", "origin"]) { const v = c.req.header(h); if (v !== undefined) headers[h] = v; }
       const peer = c.env as { requestIP?: (r: Request) => unknown } | undefined;
-      const r = await app.fetch(new Request(`http://${headers.host}/v1/start`, { method: "POST", headers, body: JSON.stringify({ target: p.input, ...(p.repoArg !== undefined ? { repo: p.repoArg } : {}), ...p.options }) }), { requestIP: () => peer?.requestIP?.(c.req.raw) ?? null });
+      const r = await app.fetch(new Request(`http://${headers.host}/v1/start`, { method: "POST", headers, body: JSON.stringify({ target: p.input, ...(p.repoArg !== undefined ? { repo: p.repoArg } : {}), ...(p.newApp !== undefined ? { new_app: p.newApp } : {}), ...p.options }) }), { requestIP: () => peer?.requestIP?.(c.req.raw) ?? null });
       status = r.status;
       try { const j = await r.json(); res = isObj(j) ? j : { error: "the start route answered with no object" }; } catch { res = { error: `the start route answered ${r.status} with no JSON` }; }
     } catch (e) { res = { error: `could not reach the start route: ${(e as Error).message}` }; }

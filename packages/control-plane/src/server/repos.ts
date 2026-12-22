@@ -1,13 +1,13 @@
 // local_repos: the server-side map from source_id to a real repo path. Filled only by local discovery (never by /v1/ingest);
 // the path never leaves the server. The API exposes display names only.
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { coveredIssues, draftHolds } from "../../../../loki-ts/src/commands/issues_run.ts";
 import { findRun, parseRemote, readIssue, readLease, recordDir, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { sourceId as shipSourceId } from "../shipper/ship.ts";
-import { registryRepos } from "./spawn.ts";
+import { appsDir, registryRepos } from "./spawn.ts";
 import { and, asc, desc, eq, gt, isNotNull, sql, type SQL } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import type { Db } from "../db/migrate.ts";
@@ -40,6 +40,21 @@ export function repoPathsByName(db: Db, name: string): string[] {
   const byOrigin = new Set(db.selectDistinct({ s: runs.sourceId, r: runs.originRepo }).from(runs).all().filter((x) => x.r !== null && x.r.split("/").pop() === name).map((x) => x.s));
   return [...new Set(rows.filter((r) => r.name === name || byOrigin.has(r.sourceId)).map((r) => r.realpath))].filter((d) => { try { return statSync(d).isDirectory(); } catch { return false; } });
 }
+/** POST /v1/repos/add: gh repo clone owner/name into <apps folder>/<name>, then record the folder so GET /v1/repos lists it and a start can use it. */
+export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: true; repo: string; folder: string } | { ok: false; status: 400 | 409; error: string }> {
+  const r = repo.trim(), parts = r.split("/"), name = parts[1] ?? "";
+  if (!OWNER_NAME.test(r) || parts.length !== 2 || !/^[A-Za-z0-9]/.test(name)) return { ok: false, status: 400, error: "Name the repository as owner/name, such as acme/storefront, then press Add again." };
+  const dest = join(appsDir(env), name);
+  if (existsSync(dest) || repoPathsByName(db, name).length > 0) return { ok: false, status: 409, error: "This repository is already on this machine." };
+  try { mkdirSync(appsDir(env), { recursive: true }); } catch { return { ok: false, status: 409, error: "Loki could not make its apps folder. Check that it can be written, then press Add again." }; }
+  const out = await gh(["repo", "clone", r, dest]);
+  if (out.code !== 0) return { ok: false, status: 409, error: ghTrouble(out.stderr, out.code, "this repository") };
+  const real = realDir(dest);
+  if (!real) return { ok: false, status: 409, error: "gh finished, but the folder is not there. Press Add again." };
+  db.insert(localRepos).values({ sourceId: shipSourceId(real), realpath: real, name: basename(real), discoveredAt: new Date().toISOString() })
+    .onConflictDoUpdate({ target: localRepos.sourceId, set: { realpath: real, name: basename(real) } }).run();
+  return { ok: true, repo: r, folder: real };
+}
 /** Display names only, sorted and de-duplicated. */
 export function repoNames(db: Db): string[] {
   return [...new Set(db.select({ name: localRepos.name }).from(localRepos).all().map((r) => r.name))].sort();
@@ -65,6 +80,8 @@ export const ghRunner = (bin = "gh", timeoutMs = 15000): GhRunner => (argv) => n
   const backstop = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } finish({ code: 124, stdout: "", stderr: "gh did not exit" }); }, timeoutMs + 2000);
 });
 export const defaultGh: GhRunner = ghRunner();
+/** gh for a clone: it may take longer than the 15 seconds a listing is given. */
+export const cloneGh: GhRunner = ghRunner("gh", 180_000);
 const OWNER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
 
 /** owner/name of a registered repo (by display name), from the origin_repo its runs recorded. Null when the name is not registered or has no known origin. */
