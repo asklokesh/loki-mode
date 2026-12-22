@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.0.1 - The 13.0 Docker images
+
+### What is better
+- **The Docker images build again.** 13.0.0 reached npm, Homebrew and the SDKs, but its Docker images did not build: the Hub inside them needs packages the image did not install. The image's Hub was built and started from the same file list before this release. [evidence: real run]
+- **The `loki-seal` plugin file is on the release page.** 13.0.0 could not add it, because a published release takes no more files. [evidence: code only, not run]
+
+Everything else is the same as 13.0.0. Read its notes for what is new and what is not proven yet.
+
+### Truth meter
+- Truth meter: not measured on this candidate (02006107c); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (02006107c).
+- False VERIFIED set: not run on this candidate (02006107c).
+- Blind score: not run on this candidate (02006107c).
+- Prediction file: yes, 4 gate(s) with their bars written as counts, committed on 02006107c; bars still owed for gate C1, C2, app.
+- Real runs: not run on this candidate (none recorded for v13.0.1).
+- This release went out before its tests. The full suite, the label replay and the real cases run after it, and what they find is fixed in a later release.
+
 ## v13.0.0 - The whole factory in one place: goals, knowledge, company sign-in, deploy with a named yes, and any agent behind one door
 
 This is a large release and most of it is new. It went out before its full tests: the parts marked "code only, not run" have been built and read by a second reader, not proven on real work. Settings lists them the same way.
