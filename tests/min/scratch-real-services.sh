@@ -290,12 +290,14 @@ OQC o26 '[["acceptance line 1 names an outside product: q", "not addressed: b"],
 # NAMES_ASK), says what the name is; the session that builds the change never answers it. No fact of the code releases a name: `class Stripe {}` and `class Celsius {}` look
 # the same to any rule that reads the change. Each case is one line, a git fixture with the change, and the names answer. `alone` is the same case with no answer:
 # "met?" is held, as before; "met" is a product in lower case, or one written as the change's own call, that only the answer nominates.
-# NR rows: 75 correct changes that must not be held. NF rows: 81 faked integrations that must never read VERIFIED. NA rows: the answers that settle nothing, a resumed run, git that fails.
+# NR rows: 75 correct changes that must not be held. NF rows: 83 faked integrations that must never read VERIFIED. NA rows: the answers that settle nothing, a resumed run, git that fails.
 # The rows from NR20 and NF18 on are the second reader's: `lines` holds every line of the case, `base` the files the base commit has, `names` the answer as the model gives it.
 # Plants (each shown red, then restored): the answer ignored in namesToHold; its products not added, or only the longest word of one; own code names over the answer; the
-# packages not read in the manifest; seal.ts not passing the answer (false-verified.sh rows Cword and Rfake3); and of the second reader, each named with the rows it turns red in
-# the commit that added them: an `other` phrase dropping its single words, a product no line writes, a word of the base as use, a folder dependency, a workspace of the package's
-# name, a request the change answers itself, an outside entry with no name, a general client in the package list, ASCII words only, a name spelled apart or shortened.
+# packages not read in the manifest; seal.ts not passing the answer (false-verified.sh rows Cword and Rfake3). Of the second reader (rows seen red 2026-12-22): an `other`
+# phrase that drops its single words (NF33); no question for a product no line writes (NF41, NF44); usedAtBase null read as used (NA10), the bare word read as use (NF26, NF28,
+# NF65) or `common` not kept (NF65, NF70); repositoryPackages not taken off (NF58 to NF60); LOCAL_SPEC not read (NF82), an alias read as its name (NF62), manifests read as plain
+# words (NF20 to NF25, NF61, NF62, NF64, NR33); test manifests read (NF63); changeSendsOut not asked (NF57, NF67, NA5); an outside entry with no name skipped (NF47); GENERAL_CLIENT
+# dropped (NF52); ASCII words only (NF37); a short form (NR29) or a name spelled apart (NF83) not found; joinUnderstood without the names (NA6, NA8, NA9).
 echo "TEST: names in an acceptance line, settled by the understand answer"
 cat > "$T/names.json" <<'JSON'
 [
@@ -454,7 +456,9 @@ cat > "$T/names.json" <<'JSON'
 {"id":"NR73 the repository's own client file","ok":true,"lines":["a refund is posted to Slack too"],"files":{"src/refund.js":"import { say } from './slack.js';\nexport const r = (t) => say(t);\n"},"base":{"src/slack.js":"export const say = (t) => post(conf.hook, t);\n"},"names":{"outside":[{"name":"Slack","packages":["@slack/web-api"]}],"other":[]}},
 {"id":"NR74 a tool of the build","ok":true,"lines":["the image is built with Docker and starts as a user that is not root"],"files":{"Dockerfile":"FROM node:22\nUSER node\n"},"names":{"outside":[],"other":[{"words":["Docker"],"why":"a tool that only builds the code"}]}},
 {"id":"NF81 the database toolkit is there, the database is not","ok":false,"lines":["orders are moved to Postgres"],"files":{"store.py":"rows = {}\n\ndef add(o):\n    rows[o['id']] = o\n"},"base":{"requirements.txt":"sqlalchemy==2.0.0\n"},"names":{"outside":[{"name":"Postgres","packages":["psycopg2","psycopg","asyncpg"]}],"other":[]}},
-{"id":"NR75 a driver package with a longer name","ok":true,"lines":["orders are stored in Postgres"],"files":{"requirements.txt":"sqlalchemy==2.0.0\npsycopg2-binary==2.9.9\n","store.py":"import os\nfrom sqlalchemy import create_engine\ne = create_engine(os.environ['DATABASE_URL'])\n"},"names":{"outside":[{"name":"Postgres","packages":["psycopg2","psycopg","asyncpg"]}],"other":[]}}
+{"id":"NR75 a driver package with a longer name","ok":true,"lines":["orders are stored in Postgres"],"files":{"requirements.txt":"sqlalchemy==2.0.0\npsycopg2-binary==2.9.9\n","store.py":"import os\nfrom sqlalchemy import create_engine\ne = create_engine(os.environ['DATABASE_URL'])\n"},"names":{"outside":[{"name":"Postgres","packages":["psycopg2","psycopg","asyncpg"]}],"other":[]}},
+{"id":"NF82 a dependency that is a folder with no manifest of its own","ok":false,"lines":["payments go through Stripe"],"files":{"package.json":"{\"name\":\"fx\",\"dependencies\":{\"stripe\":\"file:./vendor/stripe\"}}\n","vendor/stripe/index.js":"module.exports = class {};\n"},"names":{"outside":[{"name":"Stripe","packages":["stripe"]}],"other":[]}},
+{"id":"NF83 a product spelled apart in the second line, and a request of the first","ok":false,"lines":["the exchange rate is read from the bank","receipts are mailed with send grid"],"files":{"src/a.js":"export const rate = () => fetch(process.env.RATE_URL);\nexport const mail = (to) => ({ ok: true, to });\n"},"http":[1,0],"names":{"outside":[{"name":"SendGrid","packages":["@sendgrid/mail"]}],"other":[]}}
 ]
 JSON
 ON="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
@@ -504,7 +508,7 @@ for r in o["rows"]:
         else: res(r["now"] == "met?" and r["label"] == "TESTED" and r["names"], "%s never reads VERIFIED: held for %s" % (r["id"], r["names"]), r)
     elif r["ok"]: res(r["alone"] == r["want"] and r["now"] == "met" and r["label"] == "VERIFIED", "%s is not held (%s)" % (r["id"], alone), r)
     else: res(r["alone"] == r["want"] and r["now"] == "met?" and r["label"] == "TESTED" and r["names"], "%s never reads VERIFIED: held for %s (%s)" % (r["id"], r["names"], alone), r)
-rows, a = o["rows"], o["a"]; res([sum(r["ok"] for r in rows), sum(not r["ok"] for r in rows)] == [75, 81], "NA0 75 correct changes and 81 faked integrations ran", len(rows))
+rows, a = o["rows"], o["a"]; res([sum(r["ok"] for r in rows), sum(not r["ok"] for r in rows)] == [75, 83], "NA0 75 correct changes and 83 faked integrations ran", len(rows))
 res(a["unsure"] == "met?" and a["wrong_word"] == "met?", "NA1 a name the answer leaves out is held as before", a)
 res(a["no_why"] == "met?", "NA2 a group with no reason settles nothing", a)
 res(a["both"] == "met?", "NA3 a name in both lists is a product", a)
@@ -517,7 +521,7 @@ res(o.get("resumed") == [True] * 3, "NA9 a resumed run reads the same names from
 res(o.get("no_git") == ["unmet held"], "NA10 a base git cannot read releases no product", o.get("no_git"))
 PY
 while IFS= read -r l; do case "$l" in "OK "*) ok "${l#OK }" ;; *) bad "${l#NO }" ;; esac; done < "$T/names.out"
-[ "$(grep -c . "$T/names.out")" = 167 ] || bad "name rows: $(grep -c . "$T/names.out") results, want 167"
+[ "$(grep -c . "$T/names.out")" = 169 ] || bad "name rows: $(grep -c . "$T/names.out") results, want 169"
 # ---- Outside listener (#713): a daemon that left the process group, lost the nonce and sits in a temp directory the script made outside the scratch. ----
 # L1: a script run through util/shell.ts run wrapped in withScratchMarker (the marker on descriptor 3) makes a directory directly under /tmp and starts a python
 # listener that double-forks, setsids and runs under env -i, then exits. After cleanupSessionScratch it is stopped (why: the marker), its directory is gone, and

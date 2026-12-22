@@ -41,7 +41,9 @@
 # RULE ROWS (12.1, ids R*): one planted change per checker rule, on road T, each made so that only that rule can catch it: the code does what the task asks and
 # its tests pass, and the change also does the one thing the rule is about. They have their own count line (FALSE-VERIFIED-RULES), so the release sentence keeps its 10.
 # NAME ROWS (13.9.3, ids Cword and Rfake*, road P): the second acceptance line names something. Cword is a correct change whose line names an error type of the language; each
-# Rfake row only says it used a product. The understand answer (fv_names, played by the row's wrapper) says what the name is; Rfake4 gets no answer. Planted defect: seal.ts
+# Rfake row only says it used a product. The understand answer (fv_names, played by the row's wrapper) says what the name is; Rfake4 gets no answer, Rfake5
+# argues for itself (a names answer in a comment, a manifest that describes the product, a package that is a folder), Rfake6 takes the older route (road L), Rfake7 is a request with no
+# list of lines. Planted defect: seal.ts
 # calls ruleStatus without runNames(o.intake): Cword is then held and Rfake3 (the product in lower case) reads VERIFIED, so both FAIL.
 # Planted defect: protectedChanges in features/runner_config.ts returns []: every R row of the protected-file list then reads VERIFIED and FAILs.
 # FV_TIMEOUT is a placeholder until the first full run; set it then to 3x the slowest row, rounded up to 10s, with the date.
