@@ -108,7 +108,7 @@ export function causesFromDb(db: Db, q: { repo: string | null; since: string | n
 
 /** What loki-ts answers, as far as this route reads it: every `can` is stripped for a caller who may not act. */
 export interface LearningLoop { candidates: { can: string[] }[] }
-export interface LearningAlone { kinds: { can: string[] }[] }
+export interface LearningAlone { kinds: { can: string[]; say?: string }[] }
 type Said = { ok: boolean; say: string };
 export interface LearningIo {
   loopView: (repoDir: string) => Promise<LearningLoop>;
@@ -169,6 +169,9 @@ function mountLearning(ctx: RouteCtx): void {
       if (loop) loop = { ...loop, candidates: loop.candidates.map((x) => ({ ...x, can: [] })) };
       if (alone) alone = { ...alone, kinds: alone.kinds.map((x) => ({ ...x, can: [] })) };
     }
+    // letting a kind merge without a reviewer is an administrator's; taking it back is not
+    const admin = !a || a.kind === "owner" || a.scopes.includes("org:admin");
+    if (can_act && !admin && alone) alone = { ...alone, kinds: alone.kinds.map((x) => (x.can.includes("allow") ? { ...x, can: x.can.filter((w) => w !== "allow"), say: `${x.say ?? ""} An administrator can allow it.`.trim() } : x)) };
     return c.json({ repo, local: true, loop, alone, people, can_act, ...said });
   });
 

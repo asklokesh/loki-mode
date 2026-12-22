@@ -95,7 +95,7 @@ await row("H4 a user of another organisation gets 404 on read and write", async 
   }
 });
 await row("H5 each write leaves exactly one audit row with its kind and say", async () => {
-  const ada = person("acme", "ada", "operator");
+  const ada = person("acme", "ada", "admin");
   for (const [path, body, kind, target] of WRITES) {
     const before = rows().length;
     const r = await api("POST", path, ada, body);
@@ -118,8 +118,17 @@ await row("H7 an allow under the bar answers 409 with the record's sentence", as
   eq(rows().at(-1)!.result, "refused", "audit row");
 });
 await row("H10 an allow is signed with a name the signed record takes: the signed-in person's own", async () => { // plant: pass the actor's label (user:cy@acme), which no signed line takes
-  const r = await api("POST", "/v1/learning/alone/allow", person("acme", "cy", "operator"), { repo: "acme/api", kind: "tests" });
+  const r = await api("POST", "/v1/learning/alone/allow", person("acme", "cy", "admin"), { repo: "acme/api", kind: "tests" });
   eq([r.status, signed], [200, "cy"], "signed by");
+});
+await row("H11 a person who is no administrator is not offered an allow and is refused one, and may still take back", async () => { // plant: the allow route's scope back to work:start
+  const di = person("acme", "di", "operator");
+  const g = await api("GET", "/v1/learning?repo=acme/api", di);
+  eq([g.json.can_act, g.json.loop.candidates[0].can, g.json.alone.kinds[0].can], [true, ["try"], []], "offered");
+  const no = await api("POST", "/v1/learning/alone/allow", di, { repo: "acme/api", kind: "tests" });
+  eq(no.status, 403, "allow");
+  const back = await api("POST", "/v1/learning/alone/take-back", di, { repo: "acme/api", kind: "tests" });
+  eq(back.status, 200, "take back");
 });
 await row("H8 a failing loopView leaves loop null and alone still there", async () => {
   Object.assign(learningIo, { loopView: async () => { throw new Error("the ledger is unreadable"); } });
@@ -131,7 +140,7 @@ await row("H9 the five routes each have a scope row", async () => {
     ["GET", "/v1/learning", "runs:read"],
     ["POST", "/v1/learning/lessons/:id/try", "work:start"],
     ["POST", "/v1/learning/lessons/:id/take-back", "work:start"],
-    ["POST", "/v1/learning/alone/allow", "work:start"],
+    ["POST", "/v1/learning/alone/allow", "org:admin"],
     ["POST", "/v1/learning/alone/take-back", "work:start"],
   ], "rows");
 });
