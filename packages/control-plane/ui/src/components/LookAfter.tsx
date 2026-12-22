@@ -6,31 +6,34 @@ import { HttpError } from "../api";
 import { getLookAfter, setLookAfter, type JobShown, type LookAfterAnswer, type ProblemView } from "../lib/calls";
 import { useAct } from "../lib/data";
 import { ago, safeHttpsHref } from "../lib/model";
-import { labelClass } from "../lib/pages";
 import { href } from "../lib/router";
-import { EmptyState, Loading, Said } from "./Shell";
+import { Button, Switch } from "./Controls";
+import type { IconId, Tone } from "./Icon";
+import { Empty, ErrorNote, FactList, Loading, Note, NotAllowed, Tag } from "./Status";
 
 export const LOOK_AFTER_NOT_ALLOWED = "Your sign-in may not read this part of the Hub. Ask the person who runs it.";
 export const LOOK_AFTER_EMPTY = "No problem has come in for this app yet. When one does, it is listed here.";
 const MARK: Record<LookAfterAnswer["mark"], string> = { "stand-in": "Loki has taken alerts only from a test sender so far, not a real one.", real: "Loki has taken alerts from a real sender.", "not run": "Loki has not taken an alert from any sender yet." };
-const CHIP: Record<ProblemView["state"], [string, string]> = { watching: ["WATCHING", ""], fix_proposed: ["FIX PROPOSED", "NOT_PROVEN"], live: ["FIX LIVE", "NOT_PROVEN"], stopped: ["STOPPED", "VERIFIED"], still_happening: ["STILL HAPPENING", "FAILED"], cannot_tell: ["CANNOT TELL", "NOT_PROVEN"] };
+const CHIP: Record<ProblemView["state"], [string, IconId, Tone | undefined]> = { watching: ["Watching", "dash", undefined], fix_proposed: ["Fix proposed", "needs", "warn"], live: ["Fix live", "needs", "warn"], stopped: ["Stopped", "check", "ok"], still_happening: ["Still happening", "alert", "bad"], cannot_tell: ["Cannot tell", "needs", "warn"] };
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
 const clean = (s: string): string => { const t = s.replace(CONTROL, " ").replace(/\s+/g, " ").trim(); return t.length > 200 ? `${t.slice(0, 200)}...` : t; };
 const num = (n: number | null): string => (n === null ? "not read" : String(n));
 
 function Problem({ p }: { p: ProblemView }) {
-  const [word, label] = CHIP[p.state], pr = safeHttpsHref(p.work?.pr_url ?? null);
+  const [word, icon, tone] = CHIP[p.state], pr = safeHttpsHref(p.work?.pr_url ?? null);
   return (
-    <li className="ln">
-      <span className={labelClass(label)}>{word}</span>
-      <span className="clip">"{clean(p.title)}", came {p.times} time{p.times === 1 ? "" : "s"}. {clean(p.say)}{" "}
-        {p.work?.source_id && p.work.run_id ? <a className="lnk" href={href.run(p.work.source_id, p.work.run_id)}>Open the work</a> : null}{p.work?.source_id && p.work.run_id && pr ? ", " : null}
-        {pr ? <a className="lnk" href={pr} target="_blank" rel="noopener noreferrer">Open the pull request</a> : null}</span>
-      <details style={{ gridColumn: "2 / -1" }}><summary>Details</summary>
-        <dl className="kv" style={{ marginTop: 8 }}><dt>Errors before the fix</dt><dd>{num(p.before)}</dd><dt>Errors after</dt><dd>{num(p.after)}</dd><dt>Checked</dt><dd>{p.checked_at ? ago(p.checked_at) : "not checked yet"}</dd><dt>Fix live since</dt><dd>{p.live_at ? ago(p.live_at) : "not live"}</dd><dt>First came</dt><dd>{ago(p.first_at)}</dd><dt>Last came</dt><dd>{ago(p.last_at)}</dd></dl>
+    <div role="listitem" className="lk-sect">
+      <div className="lk-line"><Tag icon={icon} tone={tone}>{word}</Tag><span className="lk-cut">"{clean(p.title)}", came {p.times} time{p.times === 1 ? "" : "s"}.</span></div>
+      <p className="lk-f2 lk-sm">{clean(p.say)}</p>
+      <div className="lk-line">
+        {p.work?.source_id && p.work.run_id ? <Button small href={href.run(p.work.source_id, p.work.run_id)}>Open the work</Button> : null}
+        {pr ? <Button small icon="ext" href={pr} target="_blank" rel="noopener noreferrer">Open the pull request</Button> : null}
+      </div>
+      <details><summary>Details</summary>
+        <FactList items={[["Errors before the fix", num(p.before)], ["Errors after", num(p.after)], ["Checked", p.checked_at ? ago(p.checked_at) : "not checked yet"], ["Fix live since", p.live_at ? ago(p.live_at) : "not live"], ["First came", ago(p.first_at)], ["Last came", ago(p.last_at)]]} />
       </details>
-    </li>
+    </div>
   );
 }
 
@@ -38,9 +41,9 @@ const allowed = (l: JobShown["leave"]): string => [l.actions.length ? l.actions.
 /** A job file that is not the one Loki writes: its words are read before the yes, and the button says yes to that version alone. */
 function Shown({ s, can, busy, onYes }: { s: JobShown; can: boolean; busy: boolean; onYes: (sha256: string) => void }) {
   return (
-    <div className="blk">
-      <dl className="kv"><dt>File</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{s.file}</dd><dt>What it does</dt><dd style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{s.what.replace(CONTROL, " ")}</dd><dt>Where</dt><dd>{s.where === "." ? "this repository" : s.where}</dd><dt>Who may send alerts</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{s.senders.join(", ") || "nobody"}</dd><dt>May do by itself</dt><dd>{allowed(s.leave)}</dd><dt>Belongs to</dt><dd>{s.owner}, then {s.stand_in}</dd></dl>
-      {can ? <div className="btns"><button type="button" className="btn" disabled={busy} onClick={() => onYes(s.sha256)}>Yes, turn on this version</button></div> : null}
+    <div className="lk-sect">
+      <FactList items={[["File", <span className="lk-mono">{s.file}</span>], ["What it does", s.what.replace(CONTROL, " ")], ["Where", s.where === "." ? "this repository" : s.where], ["Who may send alerts", <span className="lk-mono">{s.senders.join(", ") || "nobody"}</span>], ["May do by itself", allowed(s.leave)], ["Belongs to", `${s.owner}, then ${s.stand_in}`]]} />
+      {can ? <div className="lk-line"><Button disabled={busy} onClick={() => onYes(s.sha256)}>Yes, turn on this version</Button></div> : null}
     </div>
   );
 }
@@ -48,20 +51,18 @@ function Shown({ s, can, busy, onYes }: { s: JobShown; can: boolean; busy: boole
 export interface LookAfterViewProps { a: LookAfterAnswer | null; error: { status: number; message: string } | null; onRetry: () => void; onSwitch: (on: boolean, sha256?: string) => void; busy?: boolean; said?: { t: string; bad: boolean } | null }
 /** The block, pure in its props. */
 export function LookAfterView({ a, error, onRetry, onSwitch, busy = false, said = null }: LookAfterViewProps) {
-  if (error && (error.status === 403 || error.status === 404)) return <EmptyState say={LOOK_AFTER_NOT_ALLOWED} />;
-  if (!a) return error ? <div className="err" role="alert">{error.message} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : <Loading what="Reading what is watched" rows={2} />;
+  if (error && (error.status === 403 || error.status === 404)) return <NotAllowed>{LOOK_AFTER_NOT_ALLOWED}</NotAllowed>;
+  if (!a) return error ? <ErrorNote what={error.message} action={<Button onClick={onRetry}>Try again</Button>} /> : <Loading what="Reading what is watched" rows={2} />;
   return (
-    <div className="blk" role="group" aria-label="Look after this app">
-      <label className="plain" style={{ display: "flex", gap: 10, alignItems: "center", cursor: a.can.switch ? "pointer" : "default", flexWrap: "wrap" }}>
-        <input type="checkbox" checked={a.on} disabled={!a.can.switch || busy || (!a.on && !!a.shown)} onChange={(e) => onSwitch(e.target.checked)} style={{ width: 16, height: 16 }} />Look after this app
-      </label>
-      <p className="plain">{clean(a.say)}</p>
+    <div role="group" aria-label="Look after this app" className="lk-sect">
+      <Switch label="Look after this app" checked={a.on} disabled={!a.can.switch || busy || (!a.on && !!a.shown)} onChange={(on) => onSwitch(on)} />
+      <p className="lk-f2">{clean(a.say)}</p>
       {a.shown ? <Shown s={a.shown} can={a.can.switch} busy={busy} onYes={(sha) => onSwitch(true, sha)} /> : null}
-      {!a.can.switch ? <p className="note">Only a person who may change this app can turn this on or off.</p> : null}
-      <p className="note">{MARK[a.mark]}</p>
-      <Said said={said} />
-      {a.problems.length > 0 ? <ul className="lines" style={{ listStyle: "none", padding: 0 }}>{a.problems.map((p) => <Problem key={p.id} p={p} />)}</ul> : a.on ? <EmptyState say={LOOK_AFTER_EMPTY} /> : null}
-      {a.address || a.sender_at ? <details><summary>Details</summary><dl className="kv">{a.address ? <><dt>Alerts go to</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{a.address}</dd></> : null}{a.sender_at ? <><dt>The secret it presents is in</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{a.sender_at}</dd><dt>How to send it</dt><dd>As a bearer token: the header Authorization: Bearer, then the secret.</dd></> : null}{a.job ? <><dt>Job</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{a.job}</dd></> : null}</dl></details> : null}
+      {!a.can.switch ? <NotAllowed>Only a person who may change this app can turn this on or off.</NotAllowed> : null}
+      <p className="lk-f3 lk-sm">{MARK[a.mark]}</p>
+      {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
+      {a.problems.length > 0 ? <div role="list">{a.problems.map((p) => <Problem key={p.id} p={p} />)}</div> : a.on ? <Empty icon="check" title={LOOK_AFTER_EMPTY} /> : null}
+      {a.address || a.sender_at ? <details><summary>Details</summary><FactList items={[["Alerts go to", a.address ? <span className="lk-mono">{a.address}</span> : null], ["The secret it presents is in", a.sender_at ? <span className="lk-mono">{a.sender_at}</span> : null], ["How to send it", a.sender_at ? "As a bearer token: the header Authorization: Bearer, then the secret." : null], ["Job", a.job ? <span className="lk-mono">{a.job}</span> : null]]} /></details> : null}
     </div>
   );
 }
