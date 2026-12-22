@@ -1486,6 +1486,14 @@ console.log(s1 + " | " + s2 + " | " + s4);
 ' 2>&1)"
 [ "$TW4C" = 'true true true true true true true true | true false false false false false false true false | [{"step":"a","at_s":0,"seconds":0.5},{"step":"b","at_s":0.5,"seconds":2.5},{"step":"c","at_s":3,"seconds":0}] 3 true false' ] \
     && ok "THIN-WRAP unit 4c (speed): the first-round prover brief carries the PROOF-WRITE line right after the proof-script line, a later round never does, LOKI_E10_PROOF_WRITE_LINE=0 gives the 11.197 brief; the early review is usable only for the same tree with nothing put back by the prover or Loki's run; verify's laps are consecutive and sum to the total" || bad "THIN-WRAP unit 4c gave: $TW4C"
+# RUN-SPEED cell 4d: the first-round prover brief tells it not to start a whole run of its own after a clean one, right after the without-the-change line; a later round never carries it. Plant: the line removed from proofAuthorBrief (this cell goes red).
+TW4D="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const p = await import("./src/engine10/stages/prove.ts");
+const L = p.PROOF_ONE_WHOLE_RUN_LINE, b = p.proofAuthorBrief("Add b", null, null, true, ""), again = p.proofAuthorBrief("Add b", null, null, false, "x");
+console.log([b.includes(p.PROOF_WITHOUT_CHANGE_LINE + "\n\n" + L), !again.includes(L), /whole script/.test(L) && /Loki.s run is that run/.test(L)].join(" "));
+' 2>&1)"
+[ "$TW4D" = "true true true" ] \
+    && ok "RUN-SPEED unit 4d: the first-round prover brief tells it that Loki runs the whole script itself and not to start another whole run only to see the same result, right after the without-the-change line, and a later round never carries it" || bad "RUN-SPEED unit 4d gave: $TW4D"
 TW5="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/implement.ts"), c = (item, what, ok) => ({ item, what, ok }), j = JSON.stringify, g = x.regressedChecks;
 console.log([j(g([c("1", "a", true)], [c("1", "a", false)])), j(g([c("1", "a", false)], [c("1", "a", false)])), j(g([c("1", "a", true)], [])), j(g([], [c("2", "b", false)])), j(g([], [])), j(g(undefined, undefined)), j(g([c("1", "a", true), c("1", "a", true)], [c("1", "a", true), c("1", "a", false)]))].join(" "));
