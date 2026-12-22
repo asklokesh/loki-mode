@@ -148,6 +148,7 @@ export function verificationStamp(i: StampInput): VerificationStamp {
     : i.by.reading === "wall" ? "a Wall test written from the issue before the code"
     : i.by.reading === "own-test" && i.ftp?.ok ? `a test that fails on the base commit and passes on the change: ${i.ftp.files.join(", ")}`
     : i.by.reading === "own-step" || i.by.reading === "separate-step" ? "a proof script step that fails without the change and passes with it"
+    : i.by.reading === "own-test" ? `a test that fails on the base commit and passes on the change: ${i.by.id}`
     : `a test the change did not touch, which fails on the base commit and passes on the change: ${i.by.id}`;
   return { ran: ran.length ? ran : ["none"], proved_by };
 }

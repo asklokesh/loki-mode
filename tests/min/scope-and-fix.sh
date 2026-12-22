@@ -1769,6 +1769,46 @@ const c = (author: string) => ({ id: "t", reading: "wall", author, before: "miss
 console.log(said.map((t) => cr.failureClassOf(t) + ":" + pf.missingNames(t)).join(" ") + " | " + [whyNot(c("separate") as never) === "", whyNot(c("change") as never) === ""]);
 ' 2>&1)"
 [ "$CNF" = "missing name:add missing name:add missing name:Add missing name:new missing name:Calc missing name:Add crash: | true,false" ] && ok "CALL-DOES-NOT-FIT unit: a call with a parameter the code does not take yet is a missing parameter of a known name, for a check the change did not write" || bad "CALL-DOES-NOT-FIT unit gave: $CNF"
+# OTHER-CODE (seal.ts otherCode; check_result.ts OTHER_CODE_EXT): in a language with no declaration reader of its own the last rule knows the names of the change too, so a separate
+# session's check of a changed Rust or Java function counts and one of a function the change made up does not. No toolchain: the runner's output is stored text. Plant: otherCode
+# returns no names (the first and third cells read false); leave out the words a file did not have before (the fourth cell reads true).
+OTC="$(cd "$ROOT/loki-ts" && G="$T/othercode" bun --no-env-file --config=/dev/null -e '
+const s = await import("./src/engine10/stages/seal.ts"), pf = await import("./src/util/proof_facts.ts"), { whyNot } = await import("./src/util/label_gate.ts"), { execFileSync } = await import("node:child_process"), { mkdirSync, writeFileSync } = await import("node:fs"), { dirname, join } = await import("node:path"), out: string[] = [];
+const cell = async (n: number, file: string, runner: string, test: string, base: string, head: string, said: string) => {
+  const r = join(process.env.G!, String(n)), git = (...a: string[]) => execFileSync("git", ["-C", r, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim(), put = (t: string) => { mkdirSync(dirname(join(r, file)), { recursive: true }); writeFileSync(join(r, file), t); git("add", "-A"); git("commit", "-qm", "c"); return git("rev-parse", "HEAD"); };
+  mkdirSync(r, { recursive: true }); git("init", "-q"); const b = put(base), h = put(head), ctx = { repoDir: r, baseSha: b } as never;
+  const raw = git("diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", b, h).split("\0").filter(Boolean), cs = await s.codeSymbols(ctx, raw, h);
+  const mp = { outcome: "yes", line: "", failed: [], fail_before: [{ test, class: "missing name", counted: false }], runs: { [test]: { first: said } } } as never;
+  out.push(String(pf.testCandidates({ mp, tests: [{ runner, path: test } as never], reading: "wall", author: "separate", ...s.changeFacts(ctx, cs, "let callers choose where it starts", h) }).some((c) => whyNot(c) === "")));
+};
+const rs = "pub struct Calc { base: i64 }\nimpl Calc {\n    pub fn new() -> Self { Calc { base: 0 } }\n}\n", e61 = "error[E0061]: this function takes 0 arguments but 1 argument was supplied\n --> tests/w.rs:5:16\nnote: associated function defined here\n --> src/lib.rs:3:12\n  |\n3 |     pub fn new() -> Self\n";
+await cell(1, "src/lib.rs", "cargo", "tests/w.rs", rs, rs.replace("new() -> Self { Calc { base: 0 } }", "new(base: i64) -> Self { Calc { base } }"), e61);
+await cell(2, "src/lib.rs", "cargo", "tests/w.rs", rs, rs + "pub fn triple(x: i64) -> i64 { x * 3 }\n", "error[E0425]: cannot find function `triple` in crate `calc`\n --> tests/w.rs:5:16\n");
+const jv = "public class Calc {\n  public Calc() {}\n}\n";
+await cell(3, "src/main/java/Calc.java", "maven", "src/test/java/CalcTest.java", jv, jv.replace("Calc() {}", "Calc(int base) {}"), "error: constructor Calc in class Calc cannot be applied to given types;\n");
+await cell(4, "src/main/java/Calc.java", "maven", "src/test/java/CalcTest.java", jv, jv.replace("{}\n", "{}\n  public int triple(int x) { return x * 3; }\n"), "error: cannot find symbol\n  symbol:   method triple(int)\n");
+console.log(out.join(","));' 2>&1)"
+[ "$OTC" = "true,false,true,false" ] && ok "OTHER-CODE unit: a separate check of a changed Rust or Java function counts, one of a function the change made up does not" || bad "OTHER-CODE unit gave: $OTC"
+# SHARED-SIDE (seal.ts sharedTestSide, changeFacts sideAtHead, byShared): a change that writes its check in code its tests share (a base class in tests/__init__.py) is judged with that
+# code in place and as the author of the check. It stands for a real repair; it holds for a function the change made up, for a check that passes without the change, and for an own
+# test that only a helper's moved value made pass. Real pytest. Plant: sharedTestSide returns [] (the first cell holds); byShared returns false (the fourth cell stands).
+if python3 -I -c 'import pytest' >/dev/null 2>&1; then
+SHS="$(cd "$ROOT/loki-ts" && G="$T/sharedside" bun --no-env-file --config=/dev/null -e '
+const s = await import("./src/engine10/stages/seal.ts"), { whyNot } = await import("./src/util/label_gate.ts"), { execFileSync } = await import("node:child_process"), { mkdirSync, writeFileSync } = await import("node:fs"), { join } = await import("node:path"), q = String.fromCharCode(34), out: string[] = [];
+const calc = "def add(a, b):\n    return a + b\n\n\ndef total(xs):\n    return sum(xs[1:])\n", shared = "import calc\n\n\ndef want():\n    return 3\n\n\nclass Shared:\n    def test_add(self):\n        self.assertEqual(2, calc.add(1, 1))\n";
+const cell = async (name: string, files: Record<string, string>) => {
+  const r = join(process.env.G!, name), git = (...a: string[]) => execFileSync("git", ["-C", r, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim(), put = (f: Record<string, string>) => { for (const [p, t] of Object.entries(f)) writeFileSync(join(r, p), t); git("add", "-A"); git("commit", "-qm", "c"); return git("rev-parse", "HEAD"); };
+  mkdirSync(join(r, "tests"), { recursive: true }); git("init", "-q");
+  const b = put({ "calc.py": calc, "tests/__init__.py": shared, "tests/test_calc.py": "import unittest\nfrom tests import Shared\n\n\nclass CalcTest(unittest.TestCase, Shared):\n    pass\n" }), h = put(files);
+  out.push(name + "=" + (await s.changeChecks(r, b, h, join(r, ".loki-none"))).some((c) => whyNot(c) === ""));
+};
+await cell("repair", { "calc.py": calc.replace("xs[1:]", "xs"), "tests/__init__.py": shared + "    def test_total(self):\n        self.assertEqual(6, calc.total([1, 2, 3]))\n" });
+await cell("madeup", { "calc.py": calc + "\n\ndef triple(x):\n    return x * 3\n", "tests/__init__.py": shared + `    def test_triple(self):\n        self.assertEqual(6, getattr(calc, ${q}triple${q}, lambda x: 0)(calc.add(1, 1)))\n` });
+await cell("passes", { "calc.py": calc + "# note\n", "tests/__init__.py": shared + "    def test_total(self):\n        self.assertEqual(5, calc.total([1, 2, 3]))\n" });
+await cell("moved", { "calc.py": calc + "# note\n", "tests/__init__.py": shared.replace("return 3", "return 2"), "tests/test_want.py": "import calc\nimport tests\n\n\ndef test_want():\n    assert calc.add(1, 1) == tests.want()\n" });
+console.log(out.join(","));' 2>&1)"
+[ "$SHS" = "repair=true,madeup=false,passes=false,moved=false" ] && ok "SHARED-SIDE unit: a check written in code the tests share counts for a real repair and for nothing the change made up or moved" || bad "SHARED-SIDE unit gave: $SHS"
+else echo "  SKIP: SHARED-SIDE: pytest is not installed"; fi
 # UNFINISHED-AUTHOR (#841; seal.ts proverWroteProof): an unfinished session with every acceptance line met is disclosed only when an independent prover wrote
 # the proof (implement proof_author status "script", not reused from an earlier attempt); otherwise its line caps the run (newcomer-path S1b is the end-to-end
 # leg). Plant: proverWroteProof returns true (cell 2 to 5 read true; S1b reads VERIFIED).

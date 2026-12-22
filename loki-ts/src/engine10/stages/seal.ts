@@ -13,7 +13,7 @@ import { createHash } from "node:crypto"; import { execFileSync } from "node:chi
 import { existsSync, readdirSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { withheldFile, withheldName } from "../../util/withheld.ts";
 import { basename, isAbsolute, join, relative, resolve } from "node:path"; import { aiTrailers } from "../pr_body.ts";
-import { type FailBefore, mutationProof, PROOF_RUN_ENV, testSideSupport, type MutationProof, type ProofBefore, type SupportFile } from "../../util/mutation_proof.ts";
+import { type FailBefore, mutationProof, PROOF_RUN_ENV, proofTestSideOn, testSideSupport, type MutationProof, type ProofBefore, type SupportFile } from "../../util/mutation_proof.ts";
 import { type Stub, stubsFor } from "../../util/base_stubs.ts";
 import { addedLinesOf, changedLinesRan, type CoverageRun, type LinesRan } from "../../util/test_coverage.ts";
 import { spawnCollect } from "../../util/check_result.ts";
@@ -37,7 +37,7 @@ import { policyInForce, policyPrLine, policyStatement, policyStatementLines } fr
 import { judgeModel, judgeOff } from "../../features/opus_consult.ts";
 import { ranModel, receiptBlock, recordRun } from "../../runner/router/cost_preview.ts";
 
-import { commandFor, suiteSkipHolds, SUITE_FIX_SKIP_NOTE, sealedWallDir, checkProvenance, checkResultLabel, SKIPPED_BY_REPO, publishableWall, publishWall, commitWallEnabled, wallChild, deepGaps, hasExecutedProof, hasExogenousProof, changedSymbols, inertCodeFiles, sameCode, TEST_SUPPORT_PATH, symbolGap, proofReachOn, reachesChanged, declaredNames, addedPublicFunctions, API_FILE_EXT, exercisedViaCallers, callerFiles, notApiFile, identifierSet, moduleToken, isExecutedProof, CODE_FILE_EXT, reportedErrors, type ReportedErrors, NO_TESTS_REASON, type ProvenanceCtx, UNCONFIRMED_REASON, UNMEASURED_REASON } from "../../util/check_result.ts";
+import { commandFor, suiteSkipHolds, SUITE_FIX_SKIP_NOTE, sealedWallDir, checkProvenance, checkResultLabel, SKIPPED_BY_REPO, publishableWall, publishWall, commitWallEnabled, wallChild, deepGaps, hasExecutedProof, hasExogenousProof, changedSymbols, codeText, OTHER_CODE_EXT, inertCodeFiles, sameCode, TEST_SUPPORT_PATH, symbolGap, proofReachOn, reachesChanged, declaredNames, addedPublicFunctions, API_FILE_EXT, exercisedViaCallers, callerFiles, notApiFile, identifierSet, moduleToken, isExecutedProof, CODE_FILE_EXT, reportedErrors, type ReportedErrors, NO_TESTS_REASON, type ProvenanceCtx, UNCONFIRMED_REASON, UNMEASURED_REASON } from "../../util/check_result.ts";
 import { type ContractSnapshot, sealContract } from "../../features/contract.ts";
 import { capGroupVerdict, sealGroup } from "../../features/speed/seal_group.ts"; import { readChecklist } from "../../features/checklist.ts";
 import { readDeclared, supplyGuard, supplyVerdict } from "../../supply/supply_guard.ts";
@@ -111,8 +111,8 @@ const codeFilesOf = (rawDiff: readonly string[]): string[] => { const code: stri
 /** The symbols the diff declares or modifies in non-test code files (the lean rule and the last rule share it), and those files as both commits have them, a removed
  *  one included: a name that moved to another file is one the base commit declares. `inert`: the code files in which it declares or modifies none (inertCodeFiles
  *  over one diff per file; a file whose diff cannot be read is one); failThenPass sends them to the base worktree (proofSupport). */
-export async function codeSymbols(ctx: RunContext, rawDiff: string[], head: string): Promise<{ all: string[]; files: ChangedFile[]; inert: Set<string>; commentsOnly: boolean }> {
-  const code = codeFilesOf(rawDiff), files: ChangedFile[] = [];
+export async function codeSymbols(ctx: RunContext, rawDiff: string[], head: string): Promise<{ all: string[]; files: ChangedFile[]; inert: Set<string>; commentsOnly: boolean; other: OtherCode }> {
+  const code = codeFilesOf(rawDiff), files: ChangedFile[] = [], other = await otherCode(ctx, rawDiff, head);
   let commentsOnly = code.length > 0 && rawDiff.every((f, i) => i % 2 === 0 || code.includes(f) || isTestFile(f) || /\.(?:md|mdx|txt|rst)$/i.test(f));
   const rd = (p: string): string => readFileSync(join(ctx.repoDir, p), "utf8"); // ENCLOSING-DECL: the committed head is the worktree here
   for (let i = 0; i + 1 < rawDiff.length; i += 2) {
@@ -122,15 +122,29 @@ export async function codeSymbols(ctx: RunContext, rawDiff: string[], head: stri
     files.push({ path: f, base: b?.exitCode === 0 ? b.stdout : null, head: now });
     if (st !== "M" || b?.exitCode !== 0 || !sameCode(b.stdout, now ?? "", f)) commentsOnly = false;
   }
-  if (code.length === 0) return { all: [], files, inert: new Set(), commentsOnly: false };
+  if (code.length === 0) return { all: [], files, inert: new Set(), commentsOnly: false, other };
   const d = await safeGitRun(ctx.repoDir, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ctx.baseSha, head, "--", ...code], { timeoutMs: 20000 });
   const own = new Map<string, string | null>(); for (const f of code) { const r = await safeGitRun(ctx.repoDir, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ctx.baseSha, head, "--", f], { timeoutMs: 20000 }); own.set(f, r.exitCode === 0 ? r.stdout : null); } // PROOF-TEST-SIDE: one diff per file, so a quoted or tab-ended `+++` path never decides
-  return { all: d.exitCode === 0 ? changedSymbols(d.stdout, rd) : [], files, inert: inertCodeFiles(own, rd), commentsOnly };
+  return { all: d.exitCode === 0 ? changedSymbols(d.stdout, rd) : [], files, inert: inertCodeFiles(own, rd), commentsOnly, other };
+}
+interface OtherCode { names: string[]; files: ChangedFile[] }
+/** The changed source files in a language with no reader of its own (Rust, Java, C#, Ruby ...), and their names for the last rule: what the diff declares or edits, and
+ *  every word a file did not have before. A word too many can only keep a check of the change from counting. */
+async function otherCode(ctx: RunContext, rawDiff: readonly string[], head: string): Promise<OtherCode> {
+  const paths = rawDiff.filter((f, i) => i % 2 === 1 && OTHER_CODE_EXT.test(f) && !isTestFile(f) && !isTestSidePath(f));
+  if (paths.length === 0) return { names: [], files: [] };
+  const at = async (sha: string, f: string): Promise<string | null> => { const r = await safeGitRun(ctx.repoDir, ["show", `${sha}:${f}`], { timeoutMs: 20000 }); return r.exitCode === 0 ? r.stdout : null; };
+  const files: ChangedFile[] = []; for (const f of paths) files.push({ path: f, base: await at(ctx.baseSha, f), head: await at(head, f) });
+  const d = await safeGitRun(ctx.repoDir, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ctx.baseSha, head, "--", ...paths], { timeoutMs: 20000 });
+  const words = (f: ChangedFile, side: "base" | "head"): Set<string> => new Set((f[side] === null ? "" : codeText(f[side]!, f.path)).match(/[A-Za-z_$][\w$]*/g) ?? []), had = new Set(files.flatMap((f) => [...words(f, "base")]));
+  return { files, names: [...new Set([...(d.exitCode === 0 ? changedSymbols(d.stdout, (p) => files.find((f) => f.path === p)?.head ?? null) : []), ...files.flatMap((f) => [...words(f, "head")].filter((w) => !had.has(w)))])] };
 }
 /** What the last rule reads of one change (util/proof_facts.ts): its names split into those the task or the base commit has and those it made up, the test side of
  *  the commit, and which kept names a text reaches through the changed code (PROOF-REACH). */
-export function changeFacts(ctx: Pick<RunContext, "repoDir">, cs: { all: readonly string[]; files: readonly ChangedFile[] }, task: string, head: string): { change: ChangeNames; files: TestFiles; reaches: Reach } {
-  const product = cs.files.filter((f) => !isTestSidePath(f.path)), change = changeNames(cs.all, product, task), at = new Map<string, string | null>();
+export function changeFacts(ctx: Pick<RunContext, "repoDir">, cs: { all: readonly string[]; files: readonly ChangedFile[]; other?: OtherCode }, task: string, head: string, sideAtHead = false): { change: ChangeNames; files: TestFiles; reaches: Reach } {
+  const product = cs.files.filter((f) => !isTestSidePath(f.path)), ofTests = new Set(!sideAtHead ? [] : cs.files.flatMap((f) => (isTestSidePath(f.path) && f.head !== null ? [...declaredNames(f.path, f.head)] : []))); // sideAtHead: the run had the change's test side in place, so a helper declared there is no name the code before the change lacks
+  for (const f of ofTests.size > 0 ? product : []) if (f.head !== null) for (const n of declaredNames(f.path, f.head)) ofTests.delete(n);
+  const change = changeNames([...new Set([...cs.all.filter((n) => !ofTests.has(n.slice(n.lastIndexOf(".") + 1))), ...(cs.other?.names ?? [])])], [...product, ...(cs.other?.files ?? [])], task), at = new Map<string, string | null>();
   const read = (p: string): string | null => { if (!at.has(p)) { let t: string | null = null; if (!isAbsolute(p) && !p.split("/").includes("..")) { try { t = execFileSync("git", ["-C", ctx.repoDir, "show", `${head}:${p}`], { encoding: "utf8", maxBuffer: 16 << 20, timeout: 20_000, stdio: ["ignore", "pipe", "ignore"] }); } catch { /* not in this commit */ } } at.set(p, t); } return at.get(p)!; };
   const heads = product.flatMap((f) => (f.head === null ? [] : [{ path: f.path, src: f.head }])), onBase = new Set(product.flatMap((f) => (f.base === null ? [] : [...declaredNames(f.path, f.base)])));
   const reaches: Reach = (text, test) => { const via = (names: string[]): boolean => proofReachOn() && reachesChanged(names, text, heads, onBase, test || undefined); return via(change.kept) ? change.kept.slice(0, 40).filter((k) => via([k])) : []; };
@@ -183,12 +197,14 @@ async function linesRunBy(ctx: RunContext, vraw: readonly Obj[], rawDiff: readon
 interface OwnTests { ok: boolean; line: string; files: string[]; candidates: Candidate[]; before?: ProofBefore[]; fail_before?: FailBefore[] }
 const HELD_WHY = "the lines a case runs are measured for its first few only", MEASURED_CASES = 4;
 /** The change's own tests on the base commit: one check per failing case, each with the statement it failed on (util/proof_facts.ts). Nothing here decides: util/label_gate.ts does. */
-export async function failThenPass(ctx: RunContext, vraw: Obj[], pctx: ProvenanceCtx, head: string, cs: { all: string[]; files: ChangedFile[]; inert: ReadonlySet<string> }, task: string, rewritten: ReadonlySet<string> = new Set(), rawDiff: readonly string[] = []): Promise<OwnTests> {
+export async function failThenPass(ctx: RunContext, vraw: Obj[], pctx: ProvenanceCtx, head: string, cs: { all: string[]; files: ChangedFile[]; inert: ReadonlySet<string>; other?: OtherCode }, task: string, rewritten: ReadonlySet<string> = new Set(), rawDiff: readonly string[] = []): Promise<OwnTests> {
   const files = [...new Set(vraw.filter((c) => isExecutedProof(c as { result?: unknown; n?: unknown }) && checkProvenance(String(c.name ?? ""), pctx) === "agent_authored").map((c) => String(c.name).slice(String(c.name).indexOf(":") + 1)))];
   if (files.length === 0) return { ok: false, line: "", files: [], candidates: [] };
-  const mp = await supportProof((supportFiles) => mutationProof({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, runDir: ctx.runDir, wallFiles: files.map((path) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir), headSha: head, requireAssertion: true, baseMustPass: files.filter((f) => pctx.modifiedFiles?.includes(f)),
-    supportFiles, stubs: addedStubs(cs.files), served: servedLikeCheck(ctx.repoDir, ctx.runDir) }), rawDiff, files, cs.inert); // PROOF-TEST-SIDE: the change's other test-side paths (data files, deletions, conftest.py, fixtures/), with any of them its other non-code files, and its code files with no changed symbol (confirmed with those at base), so base and head differ only in the change's code
+  const prove = (supportFiles: SupportFile[]): Promise<MutationProof> => mutationProof({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, runDir: ctx.runDir, wallFiles: files.map((path) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir), headSha: head, requireAssertion: true, baseMustPass: files.filter((f) => pctx.modifiedFiles?.includes(f)),
+    supportFiles, stubs: addedStubs(cs.files), served: servedLikeCheck(ctx.repoDir, ctx.runDir) });
+  const mp = await supportProof(prove, rawDiff, files, cs.inert), side = mp.outcome === "yes" && !proofTestSideOn() ? sharedTestSide(rawDiff, files) : [], shared = side.length > 0 ? await prove(side) : null, byShared = (f: string): boolean => shared !== null && shared.runs?.[f] === undefined; // byShared: with the helpers and data the change wrote for its tests in place, the file was not seen to fail without the change's code, so they may be what made it pass // PROOF-TEST-SIDE: the change's other test-side paths (data files, deletions, conftest.py, fixtures/), with any of them its other non-code files, and its code files with no changed symbol (confirmed with those at base), so base and head differ only in the change's code
   const facts = changeFacts(ctx, cs, task, head), { change } = facts, all = testCandidates({ mp, tests: testsOf(vraw, files), reading: "own-test", author: "change", ...facts });
+  for (const c of all) if (c.before === "assertion" && byShared(c.test)) c.before = "pass";
   // COVERAGE (#873): a case that names nothing of the change is about it only when it runs a changed line that was asked for (util/test_coverage.ts). Measured one case at a time, so a line is never another case's.
   const why = new Map<string, string>();
   if (proofReachOn() && !all.some((c) => whyNot(c) === "")) for (const [k, c] of all.filter((x) => x.before === "assertion" && x.statement && x.rests_on && x.rests_on.kept.length + x.rests_on.invented.length === 0 && !rewritten.has(x.test)).entries()) {
@@ -205,17 +221,24 @@ export async function failThenPass(ctx: RunContext, vraw: Obj[], pctx: Provenanc
   const byLines = standing.filter((c) => (c.kept_lines_ran ?? []).length > 0).map((c) => `${c.test} runs ${c.kept_lines_ran!.slice(0, 3).join(", ")}`), before = (mp.before ?? []).filter((b) => proofFiles.includes(b.file)); // AWE-2: output lines only for the files that are the proof
   return { ok: proofFiles.length > 0, line: `${counted.length > 0 ? `${mp.line} (${counted.join(", ")})` : mp.line}${byLines.length ? `; it names nothing of the change, and counts by the changed lines it ran: ${byLines.join("; ")}` : ""}${not}`, files: counted, candidates: plain(all.filter((c) => !rewritten.has(c.test))), ...(before.length ? { before } : {}), ...(mp.fail_before?.length ? { fail_before: mp.fail_before.map((f) => ({ ...f, counted: f.counted && proofFiles.includes(f.test) })) } : {}) };
 }
+/** The code and data the change's tests share (a base class, a helper, a fixture) as the change leaves them: every changed test-side path but `tests`; [] when only test files changed. */
+function sharedTestSide(rawDiff: readonly string[], tests: readonly string[]): SupportFile[] {
+  const side = testSideSupport(rawDiff, tests, (p) => isTestSidePath(p) || TEST_SUPPORT_PATH.test(p), { LOKI_E10_PROOF_TEST_SIDE: "1" });
+  return side.some((f) => !isTestFile(f.path)) ? side : [];
+}
 /** The recorded command's runner of each of these test files. */
 const testsOf = (vraw: readonly Obj[], files: readonly string[]): { runner: string; path: string }[] => files.flatMap((path) => { const n = vraw.map((c) => String(c.name ?? "")).find((x) => x.endsWith(`:${path}`)); return n === undefined ? [] : [{ runner: n.slice(0, n.indexOf(":")), path }]; });
 const plain = (cs: readonly (Candidate & { test: string; name: string })[]): Candidate[] => cs.map(({ test: _t, name: _n, ...c }) => c);
 const OLD_TESTS = 8;
 /** Tests that were there before the change and that it did not touch, on the base commit: one that failed there and passes now was red for what the change repairs. */
-async function oldTests(ctx: RunContext, vraw: Obj[], pctx: ProvenanceCtx, head: string, cs: { all: string[]; files: ChangedFile[] }, task: string, rawDiff: readonly string[]): Promise<Candidate[]> {
+async function oldTests(ctx: RunContext, vraw: Obj[], pctx: ProvenanceCtx, head: string, cs: { all: string[]; files: ChangedFile[]; other?: OtherCode }, task: string, rawDiff: readonly string[]): Promise<Candidate[]> {
   const touched = new Set(rawDiff.filter((_, i) => i % 2 === 1)), wall = pctx.wallFiles ?? [];
   const tests = testsOf(vraw, [...new Set(vraw.filter((c) => isExecutedProof(c as { result?: unknown; n?: unknown }) && String(c.name).includes(":") && !String(c.name).startsWith("full suite")).map((c) => String(c.name).slice(String(c.name).indexOf(":") + 1)))].filter((f) => isTestFile(f) && !touched.has(f) && !wall.some((w) => w === f || w.endsWith(`/${f}`)))).slice(0, OLD_TESTS);
   if (tests.length === 0) return [];
-  const mp = await mutationProof({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, runDir: ctx.runDir, wallFiles: tests.map(({ path }) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir), headSha: head, requireAssertion: true, stubs: addedStubs(cs.files), served: servedLikeCheck(ctx.repoDir, ctx.runDir) });
-  return plain(testCandidates({ mp, tests, reading: "old-test", author: "old", ...changeFacts(ctx, cs, task, head) }));
+  const side = sharedTestSide(rawDiff, tests.map((t) => t.path)), run = (supportFiles: SupportFile[]): Promise<MutationProof> => mutationProof({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, runDir: ctx.runDir, wallFiles: tests.map(({ path }) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir), headSha: head, requireAssertion: true, stubs: addedStubs(cs.files), served: servedLikeCheck(ctx.repoDir, ctx.runDir), supportFiles });
+  // A change that touches what tests share wrote a part of every test that reads it: such a test runs without the change's code and with its shared side, and the change is its author. Where that side holds data, the test has to fail with the data of the base commit too.
+  const mp = await run(side), both = side.some((f) => !CODE_FILE_EXT.test(f.path)) ? Object.keys((await run([])).runs ?? {}) : null;
+  return plain(testCandidates({ mp, tests: both === null ? tests : tests.filter((t) => both.includes(t.path)), ...(side.length > 0 ? { reading: "own-test", author: "change" } as const : { reading: "old-test", author: "old" } as const), ...changeFacts(ctx, cs, task, head, side.length > 0) }));
 }
 const CHANGE_TESTS = 20;
 /** The checks of a change that no run of this engine made (`loki verify <base>`): each test file the change adds or edits, then the tests that were there and read

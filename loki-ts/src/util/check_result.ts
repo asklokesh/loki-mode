@@ -996,6 +996,8 @@ export const hasExogenousProof = (checks: ReadonlyArray<{ name?: string; result?
   checks.some((c) => isExecutedProof(c) && ((p) => p !== "agent_authored" && p !== "llm_judge")(checkProvenance(c.name ?? "", ctx)));
 /** FC-LEAN-VERIFIED-WITHOUT-CHANGED-SYMBOL: the extensions testmap.ts maps (JS/TS, Python, Go); verify and seal share it. */
 export const CODE_FILE_EXT = /\.(?:[cm]?[jt]sx?|py|go)$/;
+/** Source of the languages whose declarations no reader here splits in full. */
+export const OTHER_CODE_EXT = /\.(?:rs|java|kts?|scala|groovy|cs|fs|vb|rb|php|swift|mm?|c|cc|cpp|cxx|h|hh|hpp|dart|exs?|erl|hs|clj[cs]?|lua|pl|pm|r|jl|zig|nim)$/i;
 const DECL_RE = /\b(?:function\*?|def|class|fn|func|fun|type|interface|struct|enum|trait|object)\s+([A-Za-z_$][\w$]*)/g;
 const VAR_DECL_RE = /^(?:export\s+(?:default\s+)?(?:declare\s+)?)?(?:const|let|var|val)\s+([A-Za-z_$][\w$]*)/; // only at column 0: an indented const/let/var is a local, not a changed symbol
 const EXPORT_DECL_RE = /^(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=(?!=)/; // a CommonJS module declares the name it hands out (declaredNames reads it the same way)

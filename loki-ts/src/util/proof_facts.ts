@@ -31,9 +31,9 @@ const HEADS: readonly RegExp[] = [
 const BELOW = /^(?:\((fail|pass|skip|todo)\)|(\u2717|\u2713))\s+(.+?)(?:\s+\[[\d.]+m?s\])?$/;
 const ENDS = /^=+ (?:short test summary|warnings summary)|^-{5,} (?:Captured|generated)|^\s*\u23af+\s*(?:Unhandled|Uncaught)/;
 const FRAMES: readonly RegExp[] = [
-  /^\s*(?:at |\u276f ).*\((?:file:\/\/)?([^()]+?):(\d+):\d+\)/,
-  /^\s*(?:at (?:async )?|\u276f (?:\S.*\s)?)(?:file:\/\/)?([^\s()]+?):(\d+):\d+(?:\s*\{)?\s*$/,
-  /^\s*[\w$.<>\s]*\((?:file:\/\/)?([^()\s]+?\.[cm]?[jt]sx?):(\d+):\d+\)\s*$/, // TAP writes the stack without "at"
+  /^\s*(?:at |\u276f ).*?\((?:file:\/\/)?((?:[^()]|\([^()]*\))+?):(\d+):\d+\)/, // a folder may be named in brackets: app/(admin)/page.ts
+  /^\s*(?:at (?:async )?|\u276f (?:\S.*\s)?)(?:file:\/\/)?((?:[^\s()]|\([^\s()]*\))+?):(\d+):\d+(?:\s*\{)?\s*$/,
+  /^\s*[\w$.<>\s]*\((?:file:\/\/)?((?:[^()\s]|\([^\s()]*\))+?\.[cm]?[jt]sx?):(\d+):\d+\)\s*$/, // TAP writes the stack without "at"
   /^\s*File "([^"]+)", line (\d+)/,
   /^([^\s:]+\.py):(\d+): /,
   /^\s+([\w./@+-]+_test\.go):(\d+): /,

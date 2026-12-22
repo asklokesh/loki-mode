@@ -212,7 +212,7 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
     /** #890: the class of every base failure, and one more run with stand-ins for a test that names what the change adds. Changes `rs` for the files it decides. */
     const stubRuns = async (): Promise<FailBefore[]> => {
       const out: FailBefore[] = [];
-      const stubs = (i.stubs ?? []).filter((s) => !rels.includes(s.path));
+      const stubs = (i.stubs ?? []).filter((s) => !rels.includes(s.path) && !side.some((x) => x.rel === s.path)); // a file already here as the change leaves it needs no stand-in
       const names = [...new Set(stubs.flatMap((s) => s.names.map((n) => n.slice(n.lastIndexOf(".") + 1))))];
       const asksFor = (rel: string): boolean => {
         let src = "";
