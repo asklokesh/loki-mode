@@ -241,6 +241,7 @@ async function takeBack(p: Place, target: TargetSpec, environment: Environment, 
   if (!code.ok) return { ...noWay(code.note), code };
   const data = steps.length ? await reverseAll(p, target, environment, steps) : NO_DATA;
   const health = await probeHealth(healthUrl(target, liveUrl(target, environment, code.url ?? to.url)), p.env);
+  if (code.unseen) return { ok: false, commit: to.commit, code, data, health: null }; // what answers now may still be the build that was taken back, so it waits for a person
   return { ok: data.ok && health.status !== "FAILED_HEALTH", commit: to.commit, code, data, health };
 }
 
@@ -314,8 +315,9 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       checks = await checkAfter({ repoDir: p.repoDir, target, live, proof, logs: linesDir(p.recordDir, id), secrets: checksSecrets, errors, env: p.env });
       decision = await decideAfter({ runDir: judgeDir(p.recordDir, id), repoDir: p.repoDir }, checks, p.env);
       if (deployed.unhealthy && decision.action === "accept") decision = { action: "hold", reason: deployed.note, by: "rule" }; // measured by the provider's own check
+      if (deployed.unseen && decision.action !== "hold") decision = { action: "hold", reason: "Loki cannot see when this build runs, so what answers now may be the one before it: look, then accept it or roll it back", by: "rule" };
       say.push(`${decision.action === "accept" ? "accepted" : decision.action === "hold" ? "held for you" : "rolling back"}: ${decision.reason}`);
-      now = { commit: a.commit, state: decision.action === "accept" ? "live" : "held", healthy: checks.health.status === "healthy", url: live };
+      now = { commit: a.commit, state: decision.action === "accept" ? "live" : "held", healthy: checks.health.status === "healthy" && !deployed.unseen, url: live };
       end = decision.action === "accept" ? "accepted" : "held";
     }
     if (!deployed.ok && deployed.unsure && step?.applied) { // going back now could put the old schema under a build that still arrives

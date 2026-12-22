@@ -2,6 +2,7 @@
 // stops the process it recorded before (only that PID, and only while it is still the process it started), starts the target's start command detached with PORT
 // set and the deploy step's values, and records pid, commit, port and start time. Nothing here leaves the machine.
 import { spawn, spawnSync } from "node:child_process";
+import { connect } from "node:net";
 import { mkdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { ensureSub, writeAtomic } from "../../util/repo_record.ts";
@@ -36,6 +37,13 @@ function procStart(pid: number): string {
 const stillOurs = (k: Kept): boolean => k.proc_start !== "" && procStart(k.pid) === k.proc_start;
 const pause = (ms: number): Promise<void> => new Promise((d) => setTimeout(d, ms));
 
+/** Does something already listen there? Then the address would answer for a build that is not this one. */
+const taken = (port: number): Promise<boolean> => new Promise((d) => {
+  const s = connect({ host: "127.0.0.1", port });
+  s.once("connect", () => { s.destroy(); d(true); });
+  s.once("error", () => { s.destroy(); d(false); });
+});
+
 async function stop(k: Kept): Promise<boolean> {
   if (!stillOurs(k)) return false;
   const signal = (s: NodeJS.Signals): void => {
@@ -66,6 +74,7 @@ async function put(r: DeployRequest, going: string): Promise<Said> {
   if (!spec || !Array.isArray(spec.start) || spec.start.length === 0 || !Number.isInteger(spec.port)) return no(`target ${r.target.name} names no local block (start command and port) in .loki/policies.json`);
   const before = kept(r);
   const was = before ? await stop(before) : false;
+  if (await taken(spec.port)) return no(`something else already answers on port ${spec.port} of this machine, so ${r.commit.slice(0, 12)} was not started; stop it, or give this target another port`);
   const to = join(dirOf(r), r.commit.slice(0, 12));
   const bad = unpack(r, to);
   if (bad) return no(bad);

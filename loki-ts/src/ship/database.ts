@@ -9,7 +9,7 @@ import { putSecret, stepSecrets, type Step } from "./secrets.ts";
 import { policyRefusal, type TargetSpec } from "./targets.ts";
 
 export const DATABASE_PROVIDERS = Object.keys(DATABASE_ADAPTERS);
-export const databaseProvider = (t: TargetSpec): DatabaseProvider | null => (t.database ? DATABASE_ADAPTERS[t.database.provider] ?? null : null);
+export const databaseProvider = (t: TargetSpec): DatabaseProvider | null => (t.database && Object.hasOwn(DATABASE_ADAPTERS, t.database.provider) ? DATABASE_ADAPTERS[t.database.provider]! : null);
 
 const APP_SECRET_S = 86_400;
 /** `loki deploy database create`: refused without the allow list and a yes for the target; the address goes to the broker and is never returned. */

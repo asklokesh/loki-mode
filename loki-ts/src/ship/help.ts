@@ -10,6 +10,7 @@ export const DEPLOY_HELP: readonly string[] = [
   "",
   "Environments, secrets, approvals, migrations and rollback: loki deploy environments --help",
   "What a deploy would change, without changing anything: loki deploy plan [preview|staging|production] [--target T] [--commit C] [--json]",
+  "  A person asks for it: a plan may run a command of your own with the keys of the deploy step.",
   "",
   BOLD + "A change that spans several repositories" + NC,
   "  loki deploy program <id> --target T --environment E [--by NAME] [--json]",

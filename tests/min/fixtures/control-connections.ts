@@ -8,7 +8,7 @@
 //   K6 output that is not the JSON of the parts is a 502 with one sentence, never an invented row; no key value ever appears
 //   K7 the notice test returns one result per channel, and one channel when asked for one
 // Plants (each restored): routes/connections.ts actions with remove offered to a default part -> K4; NAME_RE removed from target() -> K5; rowsOf without the stored join -> K1/K2.
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.argv[2]!;
@@ -149,4 +149,13 @@ const broke = await call("GET", "/v1/connections", tokens.ann!);
 const brokeTest = await call("POST", "/v1/connections/deploy/gitops/test", tokens.ann!, {});
 const brokeNotice = await call("POST", "/v1/notices/test", tokens.ann!, {});
 say("K6 output that is not the parts JSON is a 502 with one sentence and no rows", broke.status === 502 && typeof broke.body.error === "string" && broke.body.rows === undefined && brokeTest.status === 502 && brokeNotice.status === 502, [broke, brokeTest.status, brokeNotice.status]);
+
+// K8: with a second organisation beside theirs, an admin neither reads nor changes the machine's parts, and nothing is run; the owner still does
+rmSync(join(state, "BREAK"));
+await wait(3100);
+tn.createOrg(a.db, { id: "blue" });
+const n8 = calls().length;
+const shared = [await call("GET", "/v1/connections", tokens.ann!), await call("DELETE", "/v1/connections/deploy/gitops", tokens.ann!, {}), await call("POST", "/v1/notices/test", tokens.ann!, {})];
+say("K8 with two organisations an admin of one is refused and the binary is not run", shared.every((r) => r.status === 403 && /only its owner/.test(r.body.error)) && calls().length === n8, shared);
+say("K8 the owner still reads the rows", (await call("GET", "/v1/connections", "owner-token")).status === 200, "owner");
 console.log(`DONE ${existsSync(bin) ? "stub ran" : "no stub"}`);

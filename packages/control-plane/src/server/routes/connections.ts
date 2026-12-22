@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import type { Context } from "hono";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
+import { orgs } from "../../db/schema.ts";
 import { clearRemoved, markRemoved, readConnections, recordAnswer } from "../../db/connections.ts";
 import { childEnv } from "../spawn.ts";
 import { ttlCache, type RouteCtx } from "./index.ts";
@@ -87,12 +88,20 @@ export function mount(ctx: RouteCtx): void {
   const fresh = (): void => { cached = ttlCache(LIST_TTL_MS); };
   const refuse = (c: Context, status: 400 | 403 | 404 | 409 | 502, error: string) => c.json({ error }, status);
   const err = (c: Context, e: unknown) => refuse(c, 502, (e as Error).message);
+  /** The parts belong to this machine, so to every organisation the Hub serves: with another organisation beside the owner's and theirs, only the owner of the Hub
+   *  sees and changes them, and no admin reads or turns off what another organisation uses. */
+  const shared = (c: Context): Response | null => {
+    const a = currentActor();
+    if (!a || a.kind === "owner") return null;
+    const others = ctx.db.select({ id: orgs.id, owner: orgs.owner }).from(orgs).all().filter((o) => o.owner !== 1 && o.id !== a.orgId);
+    return others.length === 0 ? null : refuse(c, 403, "this Hub serves more than one organisation, so only its owner sets connections");
+  };
   /** The guard of every state-changing route: loopback JSON like the other act routes, and a person, never an agent's credential. */
   const act = (c: Context): Response | null => {
     if (!ctx.local(c)) return refuse(c, 403, "loopback JSON requests only");
     const a = currentActor();
     if (a && isAgentActor(a)) return refuse(c, 403, "an agent's credential cannot change a connection");
-    return null;
+    return shared(c);
   };
   const target = (c: Context): { id: string; kind: Kind; name: string } | Response => {
     const kind = c.req.param("kind") ?? "", name = c.req.param("name") ?? "";
@@ -118,6 +127,7 @@ export function mount(ctx: RouteCtx): void {
   };
 
   ctx.app.get("/v1/connections", async (c) => {
+    const no = shared(c); if (no) return no;
     try {
       return c.json(await cached("parts", async () => ({ rows: rowsOf(await runLoki(bin(), ["doctor", "--parts", "--json"]), readConnections(ctx.db)), groups: GROUPS, read_at: new Date().toISOString() })));
     } catch (e) { return err(c, e); }

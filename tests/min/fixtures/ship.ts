@@ -1121,11 +1121,11 @@ await leg("W1 GET /v1/ship/history gives each environment with its build and eve
   eq([requiredScope("GET", "/v1/ship/history"), requiredScope("GET", "/v1/ship/scorecard")], ["machine", "machine"], "no scoped token reads them");
 });
 
-await leg("P1 loki deploy plan on the rehearsal says what would be put where, and leaves the record and the rehearsal place unchanged", async () => {
+await leg("Q1 loki deploy plan on the rehearsal says what would be put where, and leaves the record and the rehearsal place unchanged", async () => {
   const dir = mkRepo({ targets: [target(), target({ name: "nowhere", provider: "nosuchhost" })] });
   const snap = (): string => {
     const walk = (d: string): string[] => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [`${join(d, e.name)}:${readFileSync(join(d, e.name), "utf8")}`])) : []);
-    return walk(place(dir).recordDir).sort().join("\n");
+    return walk(place(dir).recordDir).filter((l) => !/\/checkouts\/[^/]+\.json:/.test(l)).sort().join("\n"); // when a checkout was last seen is written by every command that reads the record
   };
   const before = snap();
   const r = await said(() => runDeployCli(["plan", "preview", "--target", "web", "--dir", dir]));
@@ -1141,6 +1141,29 @@ await leg("P1 loki deploy plan on the rehearsal says what would be put where, an
   const bad = await said(() => runDeployCli(["plan", "--target", "nowhere", "--dir", dir]));
   yes(bad.code === 1 && bad.out.includes("Loki has no deploy provider nosuchhost (it has local, gitops, kubernetes, command, pipeline, cli, rehearsal)"), `an unknown name is refused with the names Loki has: ${bad.out}${bad.err}`);
   has((await envs.moveTo(place(dir), { target: "nowhere", environment: "preview", commit: head(dir) })).refused, "Loki has no deploy provider nosuchhost", "a move to it is refused the same way");
+  const agent = await said(() => runDeployCli(["plan", "--target", "web", "--dir", dir], { ...process.env, LOKI_E10_STAGE: "implement" }));
+  yes(agent.code !== 0 && agent.err.includes("only a person can do this"), `an agent session gets no plan, because a plan may run a command with the deploy step's keys: ${agent.out}${agent.err}`);
+  has((await move(mkRepo({ targets: [target({ provider: "constructor" })] }), "preview")).refused, "Loki has no deploy provider constructor", "a name every object has is not a provider");
+});
+
+await leg("Q2 a gitops deploy waits for a person: the address that answers may still be the build before it, so nothing moves on by itself", async () => {
+  writeFileSync(join(HOME, ".gitconfig"), "[user]\n\tname = t\n\temail = t@example.com\n");
+  const config = join(T, "gitops-config.git");
+  mkdirSync(config, { recursive: true });
+  git(config, "init", "-q", "--bare", "-b", "main");
+  const files = (extra: Record<string, unknown> = {}) => ({ repo: config, path: "web/{environment}", image: "registry.example.test/web:{commit}", port: 80, namespace: "web-{environment}", ...extra });
+  const dir = mkRepo({ targets: [target({ provider: "gitops", gitops: files() })] });
+  const r = await move(dir, "preview");
+  const there = now(dir, "preview");
+  eq([r.refused, r.end, there.state, there.healthy], [[], "held", "held", false], `the move: ${r.say.join(" | ")}`);
+  has((await move(dir, "staging")).refused, "this build is on preview but it is held there", "staging waits for the person");
+  const took = await envs.acceptHeld(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "the cluster runs it" });
+  eq([took.end, now(dir, "preview").healthy], ["accepted", true], "a named person's yes, with the app asked once more");
+  for (const [why, extra] of [["path must hold {environment}", { path: "web" }], ["namespace must hold {environment}", { namespace: "web" }], ["host must hold {environment}", { host: "web.example.test" }], ["path must stay inside the repository", { path: "../{environment}" }]] as const) {
+    let text = "";
+    try { text = (await move(mkRepo({ targets: [target({ provider: "gitops", gitops: files(extra) })] }), "preview")).refused.join(" "); } catch (e) { text = (e as Error).message; }
+    yes(text.includes(why), `${why}: ${text}`);
+  }
 });
 
 server.stop(true);

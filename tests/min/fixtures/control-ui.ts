@@ -1589,6 +1589,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     ok(text(draw(cx.NoticeLines, { out: { none_set: true, results: [] } })).includes(cx.NO_CHANNEL), "no channel set is not said");
     ok(se.settingsTabsOf(false, { kind: "owner", actor: "a" }).map((x: [string, string]) => x[1]).slice(0, 2).join() === "This Hub,Connections", "Connections is not the tab after This Hub");
     ok(!se.settingsTabsOf(false, { kind: "person", actor: "a", scopes: [] }).some((x: [string, string]) => x[0] === "connections"), "a person who may not change it sees the tab");
+    ok(se.settingsTabsOf(false, null).some((x: [string, string]) => x[0] === "connections") && !se.settingsTabsOf(true, null).some((x: [string, string]) => x[0] === "connections"), "the owner of a Hub with no organisations does not see the tab, or a person the server did not name does");
     const away = text(draw(se.Settings, { tab: "connections", who: { kind: "person", actor: "a", scopes: [] }, tenancy: false, start: null })); ok(away.includes(cx.NOT_ALLOWED) && away.includes("Go to This Hub"), "the not allowed sentence or the way back is missing");
     eq(cx.NOT_ALLOWED, "An admin of the organisation, or the owner of this Hub, sets connections.", "words");
     eq([router.parse("#settings/connections").hub, router.parse("#settings/connections").tab], ["settings", "connections"], "address");

@@ -8,7 +8,7 @@ import { runStep } from "../secrets.ts";
 import type { DeployRequest } from "../providers.ts";
 import type { OpenPlan, Said } from "./command.ts";
 
-export interface GitopsSpec { repo: string; branch?: string; path: string; image: string; port: number; namespace?: string; host?: string; gateway?: string; replicas?: number } // image holds {commit}; path and namespace may hold {environment}
+export interface GitopsSpec { repo: string; branch?: string; path: string; image: string; port: number; namespace?: string; host?: string; gateway?: string; replicas?: number } // image holds {commit}; path, namespace and host may hold {environment}
 
 const NO_WAIT = 2_147_483_647;
 const MANAGED = { "app.kubernetes.io/managed-by": "loki" };
@@ -33,7 +33,7 @@ function render(r: DeployRequest, g: GitopsSpec): Files {
     "deployment.yaml": { apiVersion: "apps/v1", kind: "Deployment", metadata: meta, spec: { replicas: g.replicas ?? 1, selector: { matchLabels: selector }, template: { metadata: { labels }, spec: { containers: [{ name, image, ports: [{ containerPort: g.port }] }] } } } },
     "service.yaml": { apiVersion: "v1", kind: "Service", metadata: meta, spec: { selector, ports: [{ port: g.port, targetPort: g.port }] } },
   };
-  if (g.host) out["httproute.yaml"] = { apiVersion: "gateway.networking.k8s.io/v1", kind: "HTTPRoute", metadata: meta, spec: { ...(g.gateway ? { parentRefs: [{ name: g.gateway }] } : {}), hostnames: [g.host], rules: [{ backendRefs: [{ name, port: g.port }] }] } };
+  if (g.host) out["httproute.yaml"] = { apiVersion: "gateway.networking.k8s.io/v1", kind: "HTTPRoute", metadata: meta, spec: { ...(g.gateway ? { parentRefs: [{ name: g.gateway }] } : {}), hostnames: [here(g.host)], rules: [{ backendRefs: [{ name, port: g.port }] }] } };
   return { dir, files: Object.fromEntries(Object.entries(out).map(([f, o]) => [join(dir, f), `${JSON.stringify(o, null, 2)}\n`])) };
 }
 const carriesLabel = (text: string): boolean => { try { return (JSON.parse(text) as { metadata?: { labels?: Record<string, string> } }).metadata?.labels?.["app.kubernetes.io/managed-by"] === "loki"; } catch { return false; } };
@@ -115,7 +115,7 @@ async function send(r: DeployRequest, did: string, message: string, change: (wc:
   if (drop.length) await git("rm", "--quiet", "--ignore-unmatch", "--", ...drop);
   const staged = await git("diff", "--cached", "--quiet");
   const hash = async (): Promise<string> => first((await git("rev-parse", "HEAD")).out).slice(0, 12);
-  if (staged.code === 0) return { ok: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `the repository ${bare(g.repo)} already holds these files for ${r.commit.slice(0, 12)} in ${r.environment}; no new commit was made. ${NOTE}` };
+  if (staged.code === 0) return { ok: true, unseen: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `the repository ${bare(g.repo)} already holds these files for ${r.commit.slice(0, 12)} in ${r.environment}; no new commit was made. ${NOTE}` };
   const made = await git("commit", "--quiet", "-m", message);
   if (!made.ok) return no(`git could not commit the files: ${first(made.err || made.out) || `exit ${made.code}`}`);
   const sha = (await git("rev-parse", "HEAD")).out.trim();
@@ -123,10 +123,10 @@ async function send(r: DeployRequest, did: string, message: string, change: (wc:
   if (!pushed.ok) {
     const there = await git("ls-remote", "origin", `refs/heads/${branch}`);
     if (!there.ok) return no(`the push was cut and the repository cannot be reached to check, so Loki does not know whether commit ${sha.slice(0, 12)} arrived. ${NOTE}`, { unsure: true });
-    if (there.out.split(/\s/)[0] === sha) return { ok: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: commit ${sha.slice(0, 12)} is in ${bare(g.repo)}. ${NOTE}` };
+    if (there.out.split(/\s/)[0] === sha) return { ok: true, unseen: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: commit ${sha.slice(0, 12)} is in ${bare(g.repo)}. ${NOTE}` };
     return no(`the push of commit ${sha.slice(0, 12)} to ${bare(g.repo)} was refused: ${first(pushed.err) || `exit ${pushed.code}`}`);
   }
-  return { ok: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: commit ${await hash()} pushed to ${bare(g.repo)}. ${NOTE}` };
+  return { ok: true, unseen: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: commit ${await hash()} pushed to ${bare(g.repo)}. ${NOTE}` };
 }
 
 const write = (wc: string, f: Files): { add: string[]; drop: string[] } => ({ add: Object.keys(f.files), drop: stale(wc, f) });

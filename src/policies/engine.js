@@ -738,13 +738,16 @@ function kubernetesErrors(k, environments, at) {
   return errors;
 }
 
-function gitopsErrors(g, at) {
+function gitopsErrors(g, environments, at) {
   const errors = textMapErrors(g, ['repo', 'branch', 'path', 'image', 'port', 'namespace', 'host', 'gateway', 'replicas'], ['repo', 'path', 'image', 'port'], at);
   if (!isMap(g)) return errors;
   if (isText(g.image) && g.image.indexOf('{commit}') === -1) errors.push(at + '.image must hold {commit}, so each build has an image of its own');
   if (g.port !== undefined && !(typeof g.port === 'number' && Number.isInteger(g.port) && g.port >= 1 && g.port <= 65535)) errors.push(at + '.port must be a whole number from 1 to 65535');
   if (g.replicas !== undefined && !(typeof g.replicas === 'number' && Number.isInteger(g.replicas) && g.replicas >= 0)) errors.push(at + '.replicas must be a whole number');
   ['repo', 'path', 'branch'].forEach(function (f) { if (isText(g[f]) && /^-|\s/.test(g[f])) errors.push(at + '.' + f + ' must not start with a dash or hold a space'); });
+  if (isText(g.path) && g.path.split(/[\\/]/).some(function (s) { return s === '..' || s.toLowerCase() === '.git'; })) errors.push(at + '.path must stay inside the repository');
+  // as for a deployment above: each environment needs files, a namespace and an address of its own, or a build moved to preview would replace production
+  if (Array.isArray(environments) && environments.length > 1) ['path', 'namespace'].concat(g.host === undefined ? [] : ['host']).forEach(function (f) { if (!(isText(g[f]) && g[f].indexOf('{environment}') !== -1)) errors.push(at + '.' + f + ' must hold {environment}, because this target has ' + environments.length + ' environments; otherwise each of them would replace the others'); });
   return errors;
 }
 
@@ -756,11 +759,12 @@ function commandErrors(c, at) {
   return errors;
 }
 
-function localErrors(l, at) {
+function localErrors(l, environments, at) {
   if (!isMap(l)) return [at + ' must be a map'];
   const errors = unknownKeys(l, ['start', 'port'], at);
   if (l.start === undefined) errors.push(at + '.start is required');
   else if (!(isTextList(l.start) && l.start.length > 0)) errors.push(at + '.start must be a list of text: the program, then its arguments (no shell)');
+  if (Array.isArray(environments) && environments.length > 1) errors.push(at + ': one port runs one build, so a local target has one environment; list another target, with a port of its own, for the next one');
   if (l.port === undefined) errors.push(at + '.port is required');
   else if (!(typeof l.port === 'number' && Number.isInteger(l.port) && l.port >= 1 && l.port <= 65535)) errors.push(at + '.port must be a whole number from 1 to 65535');
   return errors;
@@ -787,11 +791,11 @@ function targetErrors(t, at) {
   if (t.kubernetes !== undefined) textMapErrors(t.kubernetes, ['namespace', 'deployment', 'container', 'image', 'context', 'rollout_s'], ['namespace', 'deployment', 'image'], at + '.kubernetes').forEach(function (e) { errors.push(e); });
   else if (t.provider === 'kubernetes') errors.push(at + '.kubernetes is required: it names the namespace, the deployment and the image (with {commit} in it)');
   if (isMap(t.kubernetes)) kubernetesErrors(t.kubernetes, t.environments, at + '.kubernetes').forEach(function (e) { errors.push(e); });
-  if (t.gitops !== undefined) gitopsErrors(t.gitops, at + '.gitops').forEach(function (e) { errors.push(e); });
+  if (t.gitops !== undefined) gitopsErrors(t.gitops, t.environments, at + '.gitops').forEach(function (e) { errors.push(e); });
   else if (t.provider === 'gitops') errors.push(at + '.gitops is required: it names the repo, the path, the image (with {commit} in it) and the port');
   if (t.command !== undefined) commandErrors(t.command, at + '.command').forEach(function (e) { errors.push(e); });
   else if (t.provider === 'command') errors.push(at + '.command is required: it lists the deploy and rollback commands');
-  if (t.local !== undefined) localErrors(t.local, at + '.local').forEach(function (e) { errors.push(e); });
+  if (t.local !== undefined) localErrors(t.local, t.environments, at + '.local').forEach(function (e) { errors.push(e); });
   else if (t.provider === 'local') errors.push(at + '.local is required: it names the start command and the port');
   if (t.secrets_from !== undefined) secretsFromErrors(t.secrets_from, at + '.secrets_from').forEach(function (e) { errors.push(e); });
   if (t.url !== undefined) textMapErrors(t.url, ENVIRONMENTS, [], at + '.url').forEach(function (e) { errors.push(e); });

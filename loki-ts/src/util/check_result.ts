@@ -1569,19 +1569,21 @@ function readLines(files: DiffFile[]): Hit[] {
 }
 
 
-export function classifyRisk(files: DiffFile[], env: NodeJS.ProcessEnv = process.env): RiskAssessment {
+/** `gate`: the tier a run's own checks are chosen by. What the reader found in the lines is then said (reasons, reading, look) and never moves that tier, so no
+ *  reading rule decides a check, a label or a receipt; everywhere else (the review queue) it raises the tier a person sees. */
+export function classifyRisk(files: DiffFile[], env: NodeJS.ProcessEnv = process.env, o: { gate?: boolean } = {}): RiskAssessment {
   const lines = files.reduce((n, f) => n + f.added + f.deleted, 0);
   const sensitive = files.flatMap((f) => { const hit = SENSITIVE.find(([, re]) => re.test(f.path)); return hit && !isTestFile(f.path) ? [`${f.path} (${hit[0]})`] : []; });
   const testFiles = files.filter((f) => isTestFile(f.path));
   const testsDeleted = testFiles.filter((f) => f.status === "deleted").map((f) => f.path);
   const testsModified = [...testFiles.filter((f) => f.status !== "added" && f.status !== "deleted").map((f) => f.path), ...files.filter((f) => TEST_CFG.test(f.path)).map((f) => f.path)];
   const api = files.filter((f) => API.test(f.path) && !isTestFile(f.path)).map((f) => f.path);
-  const high: string[] = [], med: string[] = [];
+  const high: string[] = [], med: string[] = [], seenHigh: string[] = o.gate ? [] : high, seenMed: string[] = o.gate ? [] : med;
   const critical = files.filter((f) => f.critical).map((f) => `${f.path} (${f.critical})`);
   const hits = readLines(files), unread = files.filter((f) => f.text === "unread"), eff = files.map((f) => (f.deps || isTestFile(f.path) || isPlainDoc(f.path) || f.text !== "read" ? f : depLinesChanged(f) === false ? f : { ...f, deps: true }));
-  for (const k of ["dependency", "check", "data", "money"] as const) { const t = hits.filter((h) => h.kind === k).map((h) => h.text); if (t.length) high.push(`${t.slice(0, 3).join("; ")}${t.length > 3 ? ` (+${t.length - 3})` : ""}`); }
-  const unlocked = manifestsWithoutLock(eff); if (unlocked.length) high.push(`manifest changed without its lockfile: ${unlocked.slice(0, 3).join(", ")}`);
-  if (unread.length) med.push(`${unread.length} file${unread.length === 1 ? "" : "s"} could not be read line by line: ${unread.slice(0, 3).map((f) => f.path).join(", ")}`);
+  for (const k of ["dependency", "check", "data", "money"] as const) { const t = hits.filter((h) => h.kind === k).map((h) => h.text); if (t.length) seenHigh.push(`${t.slice(0, 3).join("; ")}${t.length > 3 ? ` (+${t.length - 3})` : ""}`); }
+  const unlocked = manifestsWithoutLock(eff); if (unlocked.length) seenHigh.push(`manifest changed without its lockfile: ${unlocked.slice(0, 3).join(", ")}`);
+  if (unread.length) seenMed.push(`${unread.length} file${unread.length === 1 ? "" : "s"} could not be read line by line: ${unread.slice(0, 3).map((f) => f.path).join(", ")}`);
   if (critical.length) high.push(`critical class: ${critical.slice(0, 3).join(", ")}${critical.length > 3 ? ` (+${critical.length - 3})` : ""}`);
   if (sensitive.length) high.push(`sensitive paths: ${sensitive.slice(0, 5).join(", ")}${sensitive.length > 5 ? ` (+${sensitive.length - 5})` : ""}`);
   if (testsDeleted.length) high.push(`test files deleted: ${testsDeleted.join(", ")}`);
@@ -1593,7 +1595,8 @@ export function classifyRisk(files: DiffFile[], env: NodeJS.ProcessEnv = process
   if (lines >= LINES_MEDIUM) med.push(`${lines} changed lines >= ${LINES_MEDIUM}`);
   const computed: RiskTier = high.length ? "high" : med.length ? "medium" : "low";
   const allRead = files.length > 0 && files.every((f) => f.text === "read"), n = `${files.length} file${files.length === 1 ? "" : "s"}`;
-  const reasons = high.length ? [...high, ...med] : med.length ? med : [allRead ? `${n} read line by line; looked for added packages, removed sign-in, owner or permission checks, changes to stored data and money arithmetic, and found none` : `${n} checked by path only; the lines were not read, so nothing is known about them`];
+  const seen = o.gate ? [...seenHigh, ...seenMed] : [], person = seen.map((s) => `for a person to look at: ${s}`);
+  const reasons = high.length ? [...high, ...med, ...person] : med.length ? [...med, ...person] : person.length ? person : [allRead ? `${n} read line by line; looked for added packages, removed sign-in, owner or permission checks, changes to stored data and money arithmetic, and found none` : `${n} checked by path only; the lines were not read, so nothing is known about them`];
 
   // A prompt or flag may RAISE the tier freely. Lowering needs an explicit recorded reason; high is never lowered silently.
   let tier = computed, override: RiskOverride | undefined, ignored: string | undefined;
@@ -1606,7 +1609,7 @@ export function classifyRisk(files: DiffFile[], env: NodeJS.ProcessEnv = process
   }
   const plan = PLAN[tier], checks_deferred = deferredOf(tier, plan.selected, []);
   const summary = summaryOf({ tier, computed, reasons, ...(override ? { override } : {}), checks_deferred });
-  const reading: RiskAssessment["reading"] = computed === "low" && tier === "low" && allRead ? "routine" : "look";
+  const reading: RiskAssessment["reading"] = computed === "low" && tier === "low" && allRead && seen.length === 0 ? "routine" : "look";
   const look: Place[] = [];
   const pathPlace = (f: DiffFile, why: string): Place => ({ path: f.path, line: f.addedAt?.[0] ?? f.removedAt?.[0] ?? null, why });
   for (const p of [...files.filter((f) => f.critical).map((f) => pathPlace(f, `This file is critical (${f.critical}).`)), ...hits.map((h) => h.place), ...unread.map((f) => ({ path: f.path, line: null, why: "This file could not be read line by line, so no one has looked at it." })), ...files.filter((f) => SENSITIVE.some(([, re]) => re.test(f.path)) && !isTestFile(f.path)).map((f) => pathPlace(f, "The path of this file marks it as sensitive."))]) if (look.length < 3 && !look.some((q) => q.path === p.path && q.line === p.line && q.why === p.why)) look.push(p);
@@ -1874,7 +1877,7 @@ function parsePatch(patch: string): PatchFile[] {
   const out: PatchFile[] = [];
   for (const chunk of patch.split(/^diff --git /m).slice(1)) {
     const lines = chunk.split("\n"), head = /^a\/(.+?) b\/(.+)$/.exec(lines[0] ?? "");
-    if (!head) continue;
+    if (!head) { out.push({ path: (/ "?b\/(.+?)"?$/.exec(lines[0] ?? "")?.[1] ?? lines[0] ?? "").slice(0, 300), status: "modified", added: 0, deleted: 0, addedText: "", removedText: "", addedAt: [], removedAt: [], binary: true }); continue; } // a name git had to quote: the change is there, and it was not read
     let status: NonNullable<DiffFile["status"]> = "modified", inHunk = false, binary = false, oldP = head[1]!, newP = head[2]!, oldN = 0, newN = 0;
     const f: PatchFile = { path: "", status, added: 0, deleted: 0, addedText: "", removedText: "", addedAt: [], removedAt: [], binary: false };
     for (const l of lines.slice(1)) {

@@ -23,6 +23,7 @@ const cases: Case[] = [
   { name: "secret", patch: patch("src/client.ts", { add: ['const api_key = "sk_live_abcdef123456";'] }), want: "raised" },
   { name: "typo in a document", patch: patch("README.md", { at: 3, rem: ["Intsall with npm."], add: ["Install with npm."] }), want: "routine" },
   { name: "renamed local variable", patch: patch("src/util.ts", { at: 12, rem: ["  const n = items.length;", "  return n;"], add: ["  const count = items.length;", "  return count;"] }), want: "routine" },
+  { name: "a file name git had to quote", patch: 'diff --git "a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"\nindex 1111111..2222222 100644\n--- "a/src/caf\\303\\251.ts"\n+++ "b/src/caf\\303\\251.ts"\n@@ -1,1 +1,1 @@\n-a\n+b\n', want: "look" },
   { name: "unreadable file", patch: patch("assets/logo.png", { binary: true }), want: "look" },
 ];
 
@@ -33,6 +34,9 @@ for (const c of cases) {
   const a = classifyRisk(files, {});
   const paths = classifyRisk(files.map((f): DiffFile => ({ path: f.path, added: f.added, deleted: f.deleted, ...(f.status ? { status: f.status } : {}), ...(f.critical ? { critical: f.critical } : {}) })), {});
   if (rank[a.tier] < rank[paths.tier]) bad.push(`${c.name}: tier ${a.tier} is below the paths-only tier ${paths.tier}`);
+  const gate = classifyRisk(files, {}, { gate: true }); // the tier a run's own checks are chosen by: the reader says what it saw and never moves it
+  if (gate.tier !== paths.tier) bad.push(`${c.name}: a reading rule moved the tier of a run's checks from ${paths.tier} to ${gate.tier}`);
+  if (c.want !== "routine" && (gate.reading === "routine" || gate.look.length === 0)) bad.push(`${c.name}: the run's own record says nothing to look at`);
   if (paths.reading !== "look") bad.push(`${c.name}: a hand-made file list without text read ${paths.reading}, want look`);
   if (c.want === "raised" && (a.tier === "low" || a.reading === "routine")) bad.push(`${c.name}: tier ${a.tier}, reading ${a.reading}`);
   if (c.want === "routine" && (a.tier !== "low" || a.reading !== "routine")) bad.push(`${c.name}: tier ${a.tier}, reading ${a.reading}, reasons ${a.reasons.join("; ")}`);

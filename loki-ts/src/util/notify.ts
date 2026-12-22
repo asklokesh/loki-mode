@@ -12,10 +12,12 @@ export interface Notice { id: string; kind: "question" | "finished" | "blocked" 
 export interface Notifier { readonly channel: string; address(env: NodeJS.ProcessEnv): string | null; where(env: NodeJS.ProcessEnv): string; send(to: string, notice: Notice, env: NodeJS.ProcessEnv): Promise<{ outcome: Delivery; note: string }> }
 export interface NoticeRecord { channel: string; outcome: Delivery; note: string; at: string; stand_in: boolean }
 
-/** The Hub page address and nothing else: no user, no query, no fragment. A link that is not http or https is dropped. */
+/** The Hub names its pages after the # (#needs/answer), so that part stays when it is a page of the Hub and is dropped when it is anything else. */
+const PAGE = /^#(needs|work|repos?|deploys|montrics|settings|runs?|goal)(\/[A-Za-z0-9_.:-]+)*$/;
+/** The Hub page address and nothing else: no user, no query, no other fragment. A link that is not http or https is dropped. */
 export function cleanLink(link: string | null | undefined): string | null {
   if (!link) return null;
-  try { const u = new URL(link); if (u.protocol !== "http:" && u.protocol !== "https:") return null; u.username = ""; u.password = ""; u.search = ""; u.hash = ""; return u.toString(); } catch { return null; }
+  try { const u = new URL(link); if (u.protocol !== "http:" && u.protocol !== "https:") return null; u.username = ""; u.password = ""; u.search = ""; if (!PAGE.test(u.hash)) u.hash = ""; return u.toString(); } catch { return null; }
 }
 const text = (n: Notice): string => [n.title, "", ...n.lines.map(([a, b]) => `${a}: ${b}`), ...(n.link ? ["", n.link] : [])].join("\n");
 const loopback = (a: string): boolean => { try { return ["localhost", "127.0.0.1", "[::1]", "::1"].includes(new URL(a).hostname); } catch { return false; } };

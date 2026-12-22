@@ -128,8 +128,9 @@ function PeopleNames({ who }: { who: WhoAmI | null }) {
 
 export type SettingsTab = "hub" | "connections" | "runners" | "people" | "access" | "real" | "start";
 export const SETTINGS_TABS: readonly [SettingsTab, string][] = [["hub", "This Hub"], ["connections", "Connections"], ["runners", "Runners"], ["people", "People and limits"], ["access", "Access and audit"], ["real", "What is real today"], ["start", "Start here"]];
-/** The tabs a viewer sees: the two admin tabs only with tenancy on and for an admin. */
-export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" || k === "access" ? tenancy && mayAdminister(who) : k === "connections" ? mayAdminister(who) : true)) as [SettingsTab, string][];
+/** The tabs a viewer sees: the two admin tabs only with tenancy on and for an admin; Connections for an admin and for the owner, who on a Hub with no organisations is
+ *  whoever opened it (the server names nobody there, so who is null). */
+export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" || k === "access" ? tenancy && mayAdminister(who) : k === "connections" ? (!tenancy && who === null) || mayAdminister(who) : true)) as [SettingsTab, string][];
 
 function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
   const [rows, setRows] = useState<ProviderRow[] | null>(null);

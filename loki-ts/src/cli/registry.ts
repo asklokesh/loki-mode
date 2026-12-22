@@ -524,6 +524,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Start a new app from one sentence in its own folder, or add a repository from GitHub, from the Hub", "live", "POST /v1/start with new_app, POST /v1/repos/add (loopback bind; the gh login of the serving machine)", codeOnly("New in 13.6.0. No real app has been started this way yet")),
   hub("Checking this machine", "live", "GET /v1/doctor (loki doctor --json)", NO_EVIDENCE),
   hub("A CLI reporting to a remote Hub", "live", "LOKI_CONTROL_URL, LOKI_CONTROL_TOKEN; loki control backfill", CONTROL_UI),
+  hub("Connections: every replaceable part with what checked it, tested, removed and put back from the page, and a test notice", "live", "#settings/connections; GET /v1/connections, POST /v1/notices/test", codeOnly("New in 13.12.0. Tested with stand-ins only; no real outside system has answered yet")),
   hub("The signed record of a piece of work: its runs, decisions, deploys and approvals", "live", "GET /v1/changes/:id", CONTROL_UI),
   hub("One Hub per machine on 127.0.0.1:47821; an older one is replaced", "live", "loki control serve", suite("Loki's own command tests, at 11.213.0")),
   hub("The deploys, checks and rollbacks of each environment, and the scorecard", "live", "#deploys; GET /v1/ship/history, /v1/ship/scorecard (loopback bind; the records of this machine)", codeOnly("New. Tested with rehearsed deploys and made-up outcomes only; no real deploy has been read here yet.")),

@@ -80,6 +80,7 @@ export interface DeployResult {
   url: string | null;
   note: string; // one plain sentence
   unhealthy?: true; // it is there, and the provider's own check says it is not right
+  unseen?: true; // ok, and somebody else puts it there later: an address that answers now may still be the build before it
   unsure?: true; // not ok, and it may still arrive: nobody knows what the provider did
   exit?: number; // how the provider command ended, when one ran
   unsupported?: true; // not ok because this provider cannot do what was asked (not a failure of the thing itself)

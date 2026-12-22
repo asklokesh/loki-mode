@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 const [ROOT, T] = process.argv.slice(2) as [string, string];
 const src = (p: string): string => join(ROOT, "loki-ts/src", p);
+await import(src("ship/adapters/index.ts")); // the way the product loads them: the list first, then each adapter
 const { commandDeploy } = await import(src("ship/adapters/command.ts"));
 const { gitopsDeploy } = await import(src("ship/adapters/gitops.ts"));
 const { localDeploy } = await import(src("ship/adapters/local.ts"));
@@ -257,6 +258,18 @@ try {
     yes(r.ok && alive(other.pid), "the unrelated process still runs");
     await localDeploy.remove(request(dir, lspec, { repoDir: app }));
     other.kill();
+  });
+  await leg("O10 a port another program answers on is refused and that program is left alone; a start command that is not there is said in words", async () => {
+    const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("theirs") });
+    try {
+      const r = await localDeploy.deploy(request(fresh(), { ...lspec, local: { ...lspec.local, port: other.port } }, { repoDir: app, commit: one }));
+      yes(!r.ok && r.note.includes(`something else already answers on port ${other.port}`), `a taken port: ${JSON.stringify(r)}`);
+      eq(await (await fetch(`http://127.0.0.1:${other.port}/`)).text(), "theirs", "the other program still answers");
+    } finally {
+      other.stop(true);
+    }
+    const gone = await localDeploy.deploy(request(fresh(), { ...lspec, local: { start: ["loki-no-such-program"], port: free() } }, { repoDir: app, commit: one }));
+    yes(!gone.ok && gone.note.length > 0, `a missing program: ${JSON.stringify(gone)}`);
   });
 } finally {
   for (const pid of recorded) {

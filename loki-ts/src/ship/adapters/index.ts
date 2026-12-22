@@ -25,7 +25,7 @@ export const CREDENTIAL_PATTERNS: readonly RegExp[] = HOST_CLI_CREDENTIAL_PATTER
 export const unknownSentence = (kind: "deploy" | "database", name: string): string => `Loki has no ${kind} provider ${name} (it has ${Object.keys(kind === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS).join(", ")})`;
 /** Why this deploy or database provider cannot be used, or null: a name Loki has not got, or a part that was turned off. A default part is never off. */
 export function adapterRefusal(kind: "deploy" | "database", name: string, env: NodeJS.ProcessEnv = process.env): string | null {
-  if (!(name in (kind === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS))) return unknownSentence(kind, name);
+  if (!Object.hasOwn(kind === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS, name)) return unknownSentence(kind, name);
   const id = `${kind}/${name}`;
   return name !== "rehearsal" && partOff(id, env) ? offSentence(id) : null;
 }
@@ -43,7 +43,7 @@ export async function shipPartTest(id: string, cwd: string, env: NodeJS.ProcessE
   const [contract, name] = id.split("/");
   if (!name) return { ok: false, note: `${id} is not a part of this kind (deploy/NAME, database/NAME, secrets/NAME)` };
   if (contract === "deploy" || contract === "database") {
-    if (!(name in (contract === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS))) return { ok: false, note: unknownSentence(contract, name) };
+    if (!Object.hasOwn(contract === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS, name)) return { ok: false, note: unknownSentence(contract, name) };
     const tool = TOOL_OF[id];
     let uses: string[] = [];
     try {

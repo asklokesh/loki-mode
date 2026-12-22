@@ -402,7 +402,9 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
     switch (verb) {
       case "environments": return environmentsCmd(p, a);
       case "history": return historyCmd(p, a);
-      case "plan": return await planCmd(p, a, env);
+      case "plan":
+        byPerson(env); // a plan may run the team's own command with the deploy step's keys, and no key reaches an agent
+        return await planCmd(p, a, env);
       case "yes": return await told(yesCmd(p, a, env));
       case "holds": return await holdsCmd(p, a);
       case "approve": return await told(approveCmd(p, a, env));

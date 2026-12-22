@@ -105,6 +105,7 @@ const markClass = (m: PartMark): string => labelClass(MARK_LABEL[m]);
 const MARK_FALLBACK: Record<PartMark, string> = { real: "passed on the real system", "stand-in": "passed on a stand-in", "not run": "not run" };
 
 export const NOT_ALLOWED = "An admin of the organisation, or the owner of this Hub, sets connections.";
+export const SHARED_HUB = "This Hub serves more than one organisation, so only its owner sets connections.";
 export const NO_PARTS = "No outside parts were found on this Hub.";
 const when = (iso: string): string => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(); };
 
@@ -210,10 +211,10 @@ export function Connect() {
     keep: () => setAsking(null),
     remove: (r: ConnectionRow) => then(async () => { const a = await removeConnection(r); setAsking(null); setSays((s) => ({ ...s, [r.id]: a.note })); return `${r.title} is removed.`; }),
     restore: (r: ConnectionRow) => then(async () => { const a = await restoreConnection(r); setSays((s) => ({ ...s, [r.id]: a.note })); return `${r.title} is back.`; }),
-    notify: () => then(async () => { const a = await testNotices(); setNotice(a); return a.none_set ? "No test notice was sent." : "The test notice was sent."; }),
+    notify: () => then(async () => { const a = await testNotices(); setNotice(a); const sent = a.results.filter((n) => n.outcome === "delivered").length; return a.none_set ? "No test notice was sent." : sent === a.results.length ? "The test notice was delivered." : `The test notice was delivered on ${sent} of ${a.results.length} channels.`; }),
   };
   let body;
-  if (err?.denied) body = <EmptyState say={NOT_ALLOWED} next={<a className="btn" href="#settings/hub">Go to This Hub</a>} />;
+  if (err?.denied) body = <EmptyState say={/only its owner/.test(err.text) ? SHARED_HUB : NOT_ALLOWED} next={<a className="btn" href="#settings/hub">Go to This Hub</a>} />;
   else if (err && !data) body = <div><div className="err" role="alert">{`The outside parts could not be read. ${err.text}`}</div><div className="btns"><button type="button" className="btn" onClick={() => void load()}>Try again</button></div></div>;
   else if (data === null) body = <Loading what="Reading the outside parts this Hub uses" rows={3} />;
   else if (data.rows.length === 0) body = <EmptyState say={NO_PARTS} next={<button type="button" className="btn" onClick={() => void load()}>Read again</button>} />;
