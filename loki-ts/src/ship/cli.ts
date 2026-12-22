@@ -1,18 +1,24 @@
 // The commands of the production release: `loki deploy environments | to | yes | approve | accept | holds | secrets | database | rollback | history | incident` and
-// `loki merge policy`. runDeploy in deploy.ts hands the deploy words here; autonomy/loki hands over `merge policy` (loki internal merge-policy).
+// `loki merge policy`. runDeploy in deploy.ts hands the deploy words here; autonomy/loki hands over `merge policy` (loki internal merge-policy),
+// `journeys` and `deliver`.
 import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { originRepo } from "../integrations/delivery.ts";
 import { sendShip } from "../trace/send.ts";
 import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { openBrowser } from "../commands/control.ts";
-import type { AfterDeploy } from "./after_deploy.ts";
+import { judgeModel, judgeOff } from "../features/opus_consult.ts";
+import { toolLessCall } from "../runner/sdk_invoker.ts";
+import { liveUrl, type AfterDeploy } from "./after_deploy.ts";
+import { deliveryOf, localDeps, revertPull, STILL_YOURS, stepRepo, WILL, withAppAt } from "./deliver_local.ts";
+import { ended, readRecords, step, undoOf, writeRecord, type DeliverStep, type DeliveryRecord } from "./deliver.ts";
+import { checkJourneys, confirmJourney, journeysState, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase } from "./database.ts";
 import { acceptHeld, actAt, baseOf, linesFor, moveTo, placeOf, prepare, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, NO_ENGINEERS, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
-import { allowAlone, aloneState, branchRule, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
+import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
 import { deployProgram, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import { repoId } from "../util/repo_record.ts";
@@ -68,7 +74,7 @@ const MERGE_HELP = `loki merge policy: which VERIFIED changes may merge without 
   loki merge policy rule [--branch main]      The GitHub branch rule that makes the code host enforce it
 
 The bar: of the newest ${EARN_BAR.window} settled changes of a kind by Loki here, ${EARN_BAR.kept} merged as delivered and stayed and none taken back.
-Loki does not merge: your branch rule does. ${NO_ENGINEERS}
+Loki does not merge: your branch rule does. With delivery on (loki deliver on), Loki reports the status on its pull requests itself; check --post is for a repository with delivery off. ${NO_ENGINEERS}
 `;
 
 interface Args { words: string[]; get(name: string): string | null; all(name: string): string[]; has(name: string): boolean; rest: string[]; bad: string | null }
@@ -102,8 +108,8 @@ function argsOf(argv: readonly string[], known: readonly string[]): Args {
 
 const out = (s: string): void => void process.stdout.write(`${s.replace(UNSAFE_TERMINAL_CHARS_RE, (c) => (c === "\n" ? c : "?"))}\n`);
 const err = (s: string): void => void process.stderr.write(`${s.replace(UNSAFE_TERMINAL_CHARS_RE, (c) => (c === "\n" ? c : "?"))}\n`);
-const usage = (why: string): number => {
-  err(`loki deploy: ${why}`);
+const usage = (why: string, cmd = "deploy"): number => {
+  err(`loki ${cmd}: ${why}`);
   return 2;
 };
 
@@ -527,12 +533,12 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
         }
       }
       if (verb === "none" && code === 0) out("Every change needs a reviewer.");
-      if (verb === "allow" && code === 0) out("Nothing merges until your branch rule asks for it: loki merge policy rule");
+      if (verb === "allow" && code === 0) out("Nothing merges until your branch rule asks for it: loki merge policy rule. With delivery on, Loki reports that status on its pull requests itself.");
       return code;
     }
     if (verb === "rule") {
       out(JSON.stringify(branchRule(a.get("--branch") ?? "main"), null, 2));
-      err("Save it to a file and add it with: gh api --method POST repos/OWNER/NAME/rulesets --input FILE. Then turn on auto-merge in the repository.");
+      err("Save it to a file and add it with: gh api --method POST repos/OWNER/NAME/rulesets --input FILE. Then turn on auto-merge in the repository. With delivery on (loki deliver on), Loki reports the required status itself.");
       return 0;
     }
     if (verb === "show" || verb === "log") {
@@ -559,5 +565,220 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
     if (e instanceof Usage) return usage(e.message);
     err(`loki merge policy: ${(e as Error).message}`);
     return 1;
+  }
+}
+
+// ---------- journeys and delivery ----------
+
+const JOURNEYS_HELP = `loki journeys: what a person says this app must do, checked before a change merges and while it is live
+
+  loki journeys list [--json]
+  loki journeys propose [--json]                      Writes proposed journeys; a person confirms each
+  loki journeys confirm ID --by NAME                  Sign that journey as it is now
+  loki journeys remove ID --by NAME
+  loki journeys check [--at COMMIT|live] [--url ADDRESS] [--target T] [--json]
+`;
+const DELIVER_HELP = `loki deliver: take the pull requests Loki opened to merged, deployed and watched
+
+  loki deliver on --by NAME [--target T]... [--until DATE] [--limit-usd N]
+  loki deliver off --by NAME [--why TEXT]             Turns it off and disarms every armed merge
+  loki deliver status [--json]
+  loki deliver step [--json]                          One pass: at most one act per change
+  loki deliver undo CHANGE N --by NAME                Undo step N of a change
+  loki deliver wrong-call CHANGE --by NAME            Say Loki should not have done what it did
+`;
+
+/** One answer of a verb: with --json one object { ok, say, ... }, else the sentence. */
+function answerWith(a: Args, ok: boolean, say: string, more: object = {}): number {
+  if (a.has("--json")) out(JSON.stringify({ ...more, ok, say }));
+  else (ok ? out : err)(say);
+  return ok ? 0 : 1;
+}
+
+async function checkAt(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
+  const at = a.get("--at") ?? "HEAD", url = a.get("--url");
+  const p = placeOf(dir, env);
+  const where = at === "live" ? "live" : commit(p, at);
+  let got: Awaited<ReturnType<typeof checkJourneys>>;
+  if (url) got = await checkJourneys(dir, { at: where, url, prove: where !== "live", ...(a.get("--target") ? { target: a.get("--target")! } : {}) }, env);
+  else if (where === "live") {
+    const t = p.policy.targets.find((x) => !a.get("--target") || x.name === a.get("--target"));
+    const e = t?.environments.includes("production") ? "production" : "staging";
+    const live = t ? liveUrl(t, e, standings(p.lines).find((s) => s.target === t.name && s.environment === e)?.url ?? null) : null;
+    if (!t || !live) return answerWith(a, false, "No live address is known: give --url ADDRESS.");
+    got = await checkJourneys(dir, { at: "live", url: live, target: t.name }, env);
+  } else {
+    const ran = await withAppAt(dir, where, env, (u) => checkJourneys(dir, { at: where, url: u, prove: true }, env));
+    if (!ran.ok) return answerWith(a, false, `Cannot tell: ${ran.reason}.`);
+    got = ran.value;
+  }
+  const say = got.may ? `Every confirmed journey passes (${got.passing} of ${got.confirmed}).` : got.reasons.join(" ");
+  return answerWith(a, got.may, say, got);
+}
+
+async function propose(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
+  const model = judgeOff(env) ? null : judgeModel(env);
+  if (!model) return answerWith(a, false, "No model is set up to propose journeys.", { added: [] });
+  const read = (f: string): string => {
+    try {
+      return readFileSync(`${dir}/${f}`, "utf8").slice(0, 8000);
+    } catch {
+      return "";
+    }
+  };
+  const head = commit(placeOf(dir, env), "HEAD");
+  const ran = await withAppAt(dir, head, env, (url) => proposeJourneys(dir, {
+    url,
+    brief: read("README.md") || read("package.json"),
+    call: async (system, prompt) => {
+      const r = await toolLessCall({ model, system, prompt, maxTokens: 4096, thinking: "low" });
+      return { text: r.outcome.kind === "ok" ? r.outcome.value : null, usd: null, outcome: r.outcome.kind };
+    },
+  }, env));
+  return ran.ok ? answerWith(a, ran.value.ok, ran.value.say, { added: ran.value.added }) : answerWith(a, false, `Cannot tell: ${ran.reason}.`, { added: [] });
+}
+
+export async function runJourneysCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  const a = argsOf(argv, ["--by", "--at", "--url", "--target", "--dir"]);
+  const verb = a.words[0] ?? "list";
+  if (a.bad) return usage(a.bad, "journeys");
+  if (a.has("--help") || a.has("-h") || verb === "help") {
+    out(JOURNEYS_HELP);
+    return 0;
+  }
+  try {
+    const dir = a.get("--dir") ?? process.cwd();
+    if (verb === "list") {
+      const s = journeysState(dir, env);
+      return answerWith(a, true, a.has("--json") ? s.say : [s.say, ...s.journeys.map((j) => `  ${j.id}: ${j.say}`)].join("\n"), s);
+    }
+    byPerson(env); // the others run the team's app or sign for a person
+    if (verb === "check") return await checkAt(dir, a, env);
+    if (verb === "propose") return await propose(dir, a, env);
+    if (verb !== "confirm" && verb !== "remove") return usage(`unknown: journeys ${verb}`, "journeys");
+    const id = need(a.words[1] ?? null, "the journey id");
+    const r = await (verb === "confirm" ? confirmJourney : removeJourney)(dir, id, person(a, env), env);
+    return answerWith(a, r.ok, r.say);
+  } catch (e) {
+    if (e instanceof Usage) return usage(e.message, "journeys");
+    return answerWith(a, false, `loki journeys ${verb}: ${(e as Error).message}`);
+  }
+}
+
+async function deliverOnCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
+  const by = person(a, env);
+  const limit = a.get("--limit-usd") === null ? null : Number(a.get("--limit-usd"));
+  if (limit !== null && !(Number.isFinite(limit) && limit >= 0)) throw new Usage("--limit-usd is a number of dollars");
+  const view = await deliveryOf(dir, env);
+  const limit_say = limit === null ? "not set" : `${limit} USD`;
+  if (!a.has("--json")) {
+    out(["Loki will:", ...WILL.map((w) => `  - ${w}`), "Still yours:", ...STILL_YOURS.map((w) => `  - ${w}`), `Price: ${view.price.say}`, `Money limit: ${limit_say}`].join("\n"));
+  }
+  const targets = a.all("--target");
+  const r = await deliverOn(dir, { by, ...(targets.length ? { targets } : {}), until: a.get("--until"), limit_usd: limit }, env);
+  return answerWith(a, r.ok, r.say, { will: WILL, still_yours: STILL_YOURS, price: view.price, limit_say });
+}
+
+async function deliverOffCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
+  const off = deliverOff(dir, { by: person(a, env), why: redactSecrets(a.get("--why") ?? "turned off by a person").slice(0, 300), act: "off" }, env);
+  if (!off.ok) return answerWith(a, false, off.say);
+  const deps = localDeps(dir, env);
+  const failed: string[] = [];
+  for (const r of readRecords(placeOf(dir, env).recordDir).filter((x) => !ended(x) && (x.state === "armed" || x.armed_head !== null))) {
+    try {
+      const after = await step(r, deps); // off: its first rule disarms
+      const last = after.steps.at(-1);
+      if (last && last.act === "disarm" && !last.ok) failed.push(`${r.pr_url} could not be disarmed: ${last.say}`);
+    } catch (e) {
+      failed.push(`${r.pr_url} could not be disarmed: ${(e as Error).message}`);
+    }
+  }
+  return answerWith(a, failed.length === 0, [off.say, ...failed].join(" "));
+}
+
+/** A person's own undo of one step. It only takes back, so it also works while delivery is off. */
+async function deliverUndoCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
+  const by = person(a, env);
+  const change = need(a.words[1] ?? null, "the change");
+  const n = Number(need(a.words[2] ?? null, "the step number"));
+  const p = placeOf(dir, env);
+  const r = readRecords(p.recordDir).find((x) => x.change === change);
+  if (!r) return answerWith(a, false, `There is no delivery of change ${change} here.`);
+  const undo = undoOf(r, n);
+  const target = r.steps.find((s) => s.n === n);
+  if (!undo || !target || target.undone) return answerWith(a, false, `Step ${n} of change ${change} cannot be undone.`);
+  const deps = localDeps(dir, env);
+  let ok = true, say = "";
+  let state: DeliveryRecord["state"] = "stopped";
+  let act: DeliverStep["act"] = "take_back";
+  if (undo === "disarm") {
+    act = "disarm";
+    const got = await deps.disarm(r);
+    ok = got.ok;
+    say = got.ok ? `${by} disarmed the merge.` : got.reason;
+  } else if (undo === "revert") {
+    act = "revert";
+    const got = await revertPull(dir, r, env);
+    ok = got.ok;
+    say = got.ok ? `${by} opened a revert pull request: ${got.value.pr_url}` : got.reason;
+  } else {
+    const where = environment(undo.slice("take_back_".length));
+    if (where === "production") state = "taken_back";
+    const said: string[] = [];
+    for (const t of r.targets) {
+      const m = await rollBack(placeOf(dir, env), { target: t, environment: where, by, reason: "undone by a person" });
+      ok &&= m.ok;
+      said.push(...m.refused, ...m.say);
+    }
+    say = `${by} took ${where} back. ${said.join("; ")}`;
+  }
+  const step_: DeliverStep = { n: r.steps.length + 1, at: new Date().toISOString(), state: ok ? state : r.state, act, by, say, ok, undo: null, undone: false, ids: r.ids, trace_id: r.trace_id };
+  r.steps.push(step_);
+  if (ok) {
+    target.undone = true;
+    r.state = state;
+    r.waits = say;
+    r.armed_head = null;
+    r.ended_at = step_.at;
+  }
+  writeRecord(p.recordDir, r);
+  deps.emit(r, step_);
+  await sendShip([p.recordDir], env);
+  return answerWith(a, ok, say);
+}
+
+export async function runDeliverCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  const a = argsOf(argv, ["--by", "--target", "--until", "--limit-usd", "--why", "--dir"]);
+  const verb = a.words[0] ?? "status";
+  if (a.bad) return usage(a.bad, "deliver");
+  if (a.has("--help") || a.has("-h") || verb === "help") {
+    out(DELIVER_HELP);
+    return 0;
+  }
+  try {
+    const dir = a.get("--dir") ?? process.cwd();
+    if (verb === "status") {
+      const v = await deliveryOf(dir, env);
+      const say = a.has("--json") ? v.say : [v.say, `Money limit: ${v.limit_say}`, v.journeys.say, v.host.say, ...v.changes.map((c) => `  ${c.pr_url}: ${c.say}`)].join("\n");
+      return answerWith(a, true, say, v);
+    }
+    byPerson(env); // a pass acts with the person's sign-in, and the rest are a person's acts
+    if (verb === "step") {
+      const r = await stepRepo(dir, env);
+      return answerWith(a, r.ok, a.has("--json") ? r.say : [r.say, ...r.steps.map((s) => `  ${s.pr_url}: ${s.say}`)].join("\n"), { steps: r.steps });
+    }
+    if (verb === "on") return await deliverOnCmd(dir, a, env);
+    if (verb === "off") return await deliverOffCmd(dir, a, env);
+    if (verb === "undo") return await deliverUndoCmd(dir, a, env);
+    if (verb !== "wrong-call") return usage(`unknown: deliver ${verb}`, "deliver");
+    const by = person(a, env);
+    const change = need(a.words[1] ?? null, "the change");
+    const r = readRecords(placeOf(dir, env).recordDir).find((x) => x.change === change);
+    if (!r) return answerWith(a, false, `There is no delivery of change ${change} here.`);
+    deliverLine(dir, by, { act: "wrong_call", change, head: r.head, ids: r.ids, trace_id: r.trace_id }, env);
+    return answerWith(a, true, `Recorded: ${by} says the call on change ${change} was wrong.`);
+  } catch (e) {
+    if (e instanceof Usage) return usage(e.message, "deliver");
+    return answerWith(a, false, `loki deliver ${verb}: ${(e as Error).message}`);
   }
 }
