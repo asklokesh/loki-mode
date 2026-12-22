@@ -3005,4 +3005,37 @@ fs.rmSync(rep, { recursive: true }); fs.rmSync(repo + "/node_modules", { recursi
 [ "$cdk" = "type=bind,src=<rep>,dst=<rep> type=bind,src=<repo>,dst=<repo> type=bind,src=<repo>/.git,dst=<repo>/.git,readonly type=bind,src=<repo>/node_modules,dst=<repo>/node_modules,readonly type=tmpfs,dst=<repo>/node_modules/.cache,tmpfs-mode=1777 type=tmpfs,dst=<repo>/node_modules/.vite,tmpfs-mode=1777 type=tmpfs,dst=<repo>/node_modules/.vite-temp,tmpfs-mode=1777 | timeout -k 2 6 bun test --out=<rep>/r.xml | KEEP | true" ] \
     && ok "container check: the tree is writable, packages and the git folder are read-only, the report comes back, no login or path of this machine goes in" || bad "container check argv: $cdk"
 
+# A base worktree Loki makes in the temp folder has the run's packages linked in: the tree they are in is shown read-only, at the path the link names, and a link
+# to another folder of this machine is not followed. The worktree's own .git file is read-only: rewritten, git on this machine would run what it names.
+# Mutation: borrowedTrees returns [] (borrowed goes false); drop its same-repository test (stranger goes false); drop the .git loop in checkRunArgv (gitfile).
+git -C "$CD/a" worktree add -q --detach "$CD/base" HEAD 2>/dev/null; mkdir -p "$CD/a/node_modules/x" "$CD/other/node_modules"; ln -s "$CD/a/node_modules" "$CD/base/node_modules"
+cdw="$(cd "$ROOT/loki-ts" && CD="$CD" bun -e '
+const c = await import("./src/runner/container_check.ts"), s = await import("./src/engine10/session.ts"), fs = await import("node:fs");
+const D = process.env.CD, base = D + "/base", o = (cwd) => ({ cmd: "bun", args: ["test", "calc.test.ts"], cwd, env: {}, image: "img", hardening: [], label: "l=x", name: "n" });
+const ro = (cwd) => c.checkRunArgv(o(cwd)).args.filter((x) => x.startsWith("type=bind") && x.endsWith(",readonly")).map((x) => /dst=([^,]*)/.exec(x)[1]);
+const at = c.checkRunArgv(o(base)).args.filter((x) => x.startsWith("type=bind")).map((x) => /dst=([^,]*)/.exec(x)[1]), link = fs.readlinkSync(base + "/node_modules");
+const session = s.containerMounts(base, {}).filter((m) => m.ro).map((m) => fs.realpathSync(m.dst));
+const out = { workdir: at.includes(base), borrowed: ro(base).some((d) => link.startsWith(d + "/")), gitfile: ro(base).includes(base + "/.git"), session: session.includes(fs.realpathSync(D + "/a/node_modules")) };
+fs.unlinkSync(base + "/node_modules"); fs.symlinkSync(D + "/other/node_modules", base + "/node_modules");
+out.stranger = !c.checkRunArgv(o(base)).args.some((x) => x.includes("/other"));
+console.log(JSON.stringify(out));' 2>&1)"
+[ "$cdw" = '{"workdir":true,"borrowed":true,"gitfile":true,"session":true,"stranger":true}' ] \
+    && ok "container check: a base worktree's linked packages reach its tests and sessions read-only, a link elsewhere does not, and its .git file cannot be rewritten" || bad "container check, linked packages: $cdw"
+git -C "$CD/a" worktree remove --force "$CD/base" 2>/dev/null; rm -rf "$CD/a/node_modules" "$CD/other"
+# Every login a Claude Code session could be handed is a stand-in or empty, a gateway's own headers included, and a model route still names its model inside.
+# Mutation: claudeAccess without the custom-headers block, or without the blanking loop (login goes false); the route written as custom:<model> (route goes null).
+cdh="$(cd "$ROOT/loki-ts" && HOME="$CD/home" bun -e '
+const p = await import("./src/runner/providers.ts"), r = await import("./src/providers/model_routes.ts"), s = await import("./src/engine10/session.ts");
+const env = { HOME: process.env.HOME, ANTHROPIC_API_KEY: "real-one", ANTHROPIC_CUSTOM_HEADERS: "X-Team: real-two\nX-Other: real-three", LOKI_MODEL_ROUTE: "custom/acme/large", LOKI_MODEL_BASE_URL: "https://models.example.invalid", LOKI_MODEL_API_KEY: "real-four" };
+const a = p.claudeAccess(env), given = { ...a.env, ...a.addressIn("http://proxy:3128/_model") };
+const run = s.containerRunArgv({ image: "i", name: "n", cwd: "/w", uid: 1, gid: 1, hardening: [], mounts: [], env, given }), inside = Object.fromEntries(run.names.map((k) => [k, run.clientEnv[k]]));
+console.log(!/real-/.test(JSON.stringify(inside)), Object.values(a.gateway.held).sort().join(","), r.modelRouteModel(inside), r.modelRouteEnv(inside).ANTHROPIC_BASE_URL);' 2>&1)"
+[ "$cdh" = "true real-four,real-three,real-two acme/large http://proxy:3128/_model" ] && ok "container session: a gateway's headers and an unused API key stay outside too, and a model route keeps its model inside" || bad "container session logins: $cdh"
+# From the checkout: a bare loki verify reads the newest run where it worked, never the checkout's own tree, and a file named from this folder is found.
+# Mutation: bin/loki without the run-home question (the bare form has no run line); cli.ts without FILE_VERBS (the file is looked for in the worktree).
+cp "$cda_rc" "$CD/a/copy-receipt.json" 2>/dev/null; cdv() { (cd "$CD/a" && env -u LOKI_ISOLATION HOME="$CD/home" bash "$ROOT/bin/loki" verify "$@" 2>&1); }
+cdv1="$(cdv | head -1)"; cdv2="$(cdv ./copy-receipt.json | sed -n 's/^verdict: //p')"; rm -f "$CD/a/copy-receipt.json"
+[ "$cdv1" = "run: $(basename "$cda_wt")" ] && [ -n "$cdv2" ] && [ "$cdv2" != UNCHECKED ] && ok "container default: loki verify typed in the checkout reads the newest run, and a receipt file by the path typed there" || bad "container default, verify: '$cdv1' '$cdv2'"
+cda_n="$(cd "$ROOT/loki-ts" && HOME="$CD/home" CDA="$CD/a" bun -e 'const r = await import("./src/util/repo_record.ts"); console.log(r.allRunDirs(process.env.CDA).map((d) => d.split("/").pop()).join(" "))' 2>&1)"
+[[ " $cda_n " == *" $(basename "$cda_wt") "* ]] && ok "container default: an audit archive looks at the runs that worked in worktrees of their own" || bad "container default, audit: $cda_n"
 finish

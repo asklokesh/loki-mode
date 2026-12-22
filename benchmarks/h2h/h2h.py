@@ -1295,7 +1295,7 @@ def wilson(k, n, z=1.959964):
     return [round(max(0.0, mid - half), 4), round(min(1.0, mid + half), 4)]
 
 
-# What the container a run's checks go in can take from them (loki-ts/src/engine10/hold_labels.ts SANDBOX_SIGNS, the same words).
+# What the container a run's checks go in can take from them (its own refusal is named in loki-ts/src/runner/container_check.ts SANDBOX_HOLD).
 SANDBOX_SIGNS = re.compile(r"the container sandbox|\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|Could not resolve host|Temporary failure in name resolution"
                            r"|Network is unreachable|EROFS|Read-only file system")
 

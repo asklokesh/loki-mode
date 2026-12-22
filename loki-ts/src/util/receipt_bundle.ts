@@ -229,13 +229,12 @@ export interface UnreadableRun { runId: string; reason: string }
 
 /** A run joins a range through receipt.head_sha, the field the Seal records for the run's final commit.
  *  A receipt that cannot be read or mapped to a commit (bad JSON, DSSE envelope, no head_sha, non-token verdict) is reported, never silently dropped. */
-export function receiptsInRange(runsDir: string, commits: Map<string, string>): { runs: AuditRun[]; unreadable: UnreadableRun[] } {
-  const runs: AuditRun[] = [], unreadable: UnreadableRun[] = [];
-  if (!existsSync(runsDir)) return { runs, unreadable };
-  for (const id of readdirSync(runsDir).sort()) {
-    if (!SAFE_ID.test(id) || id.includes("..")) continue;
-    const runDir = join(runsDir, id), rp = join(runDir, "receipt.json");
-    if (!existsSync(rp)) continue;
+export function receiptsInRange(runDirs: readonly string[], commits: Map<string, string>): { runs: AuditRun[]; unreadable: UnreadableRun[] } {
+  const runs: AuditRun[] = [], unreadable: UnreadableRun[] = [], seen = new Set<string>();
+  for (const runDir of [...runDirs].sort((a, b) => (basename(a) < basename(b) ? -1 : basename(a) > basename(b) ? 1 : 0))) {
+    const id = basename(runDir), rp = join(runDir, "receipt.json");
+    if (!SAFE_ID.test(id) || id.includes("..") || seen.has(id) || !existsSync(rp)) continue;
+    seen.add(id);
     let r: unknown;
     try { r = JSON.parse(readFileSync(rp, "utf8")); } catch { unreadable.push({ runId: id, reason: "receipt.json is not valid JSON" }); continue; }
     if (!r || typeof r !== "object" || Array.isArray(r)) { unreadable.push({ runId: id, reason: "receipt.json is not a JSON object" }); continue; }

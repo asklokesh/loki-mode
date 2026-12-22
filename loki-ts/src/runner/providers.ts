@@ -44,7 +44,7 @@ import { adapterEventsOf, consumeSdkStream, createTurnMeter, meterOn, type StopR
 import { writeSessionId } from "./session_resume.ts";
 import { createTrimHook } from "./trim.ts";
 import { CHILD_TOOLS, childSessionCap, createChildCapHook, createConfigFenceHook, createHostGuardHook, HOST_GUARD_SCRIPT, hookTimeoutSeconds, hostGuardConfig, type HostGuardConfig } from "./host_guard.ts";
-import { credentialStorePaths, untrackedSecretFiles } from "../util/credential_env.ts";
+import { credentialStorePaths, secretShapedName, untrackedSecretFiles } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { getVersion } from "../version.ts";
 import { sessionBinaryVersion } from "../commands/doctor.ts";
@@ -637,7 +637,15 @@ export function claudeAccess(env: NodeJS.ProcessEnv): ModelAccess | { why: strin
     const v = (all[k] ?? "").trim();
     if (v !== "") held[given[k] = standInLogin(Object.keys(held).length)] = v;
   }
-  if (route["ANTHROPIC_MODEL"]) Object.assign(given, { LOKI_MODEL_ROUTE: `custom:${route["ANTHROPIC_MODEL"]}`, LOKI_MODEL_API_KEY: given["ANTHROPIC_AUTH_TOKEN"] ?? "" }); // the session child builds the route again from these
+  if (all["ANTHROPIC_CUSTOM_HEADERS"]) { // a gateway's own headers can hold its login: each value stays outside, one header to a line
+    given["ANTHROPIC_CUSTOM_HEADERS"] = all["ANTHROPIC_CUSTOM_HEADERS"].split(/\r?\n/).filter((l) => l.includes(":")).map((l) => {
+      const at = l.indexOf(":"), s = standInLogin(Object.keys(held).length);
+      held[s] = l.slice(at + 1).trim();
+      return `${l.slice(0, at)}: ${s}`;
+    }).join("\n");
+  }
+  for (const [k, v] of Object.entries(all)) if (k.startsWith("ANTHROPIC_") && given[k] === undefined && secretShapedName(k, v)) given[k] = ""; // a login this route does not use (a real API key beside a model route) is not handed in either
+  if (route["ANTHROPIC_MODEL"]) Object.assign(given, { LOKI_MODEL_ROUTE: `custom/${route["ANTHROPIC_MODEL"]}`, LOKI_MODEL_API_KEY: given["ANTHROPIC_AUTH_TOKEN"] ?? "" }); // the session child builds the route again from these
   return { endpoint: `${base.hostname}:${base.port || (base.protocol === "https:" ? "443" : "80")}`, env: given, gateway: { url: base.toString().replace(/\/$/, ""), held }, addressIn: (url) => ({ ANTHROPIC_BASE_URL: url, ...(route["ANTHROPIC_MODEL"] ? { LOKI_MODEL_BASE_URL: url } : {}) }), login: LOGIN_OUTSIDE };
 }
 /** The container tier, or the refusal: never a process run when a container was asked for or the agent needs one. Loki's own checks run in the same

@@ -2,6 +2,7 @@
 // outside the session (autonomy/sandbox.sh _session_egress). A login for a private registry stays with that proxy: the session asks it for a package and the
 // proxy adds the login, on reads only. So does the model's own login, where it is a header: the session holds a stand-in, and the proxy puts the real one in. New file: session.ts starts sessions and sandbox.sh runs the proxy; nothing owned which hosts and logins it gets.
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -47,8 +48,10 @@ export interface ModelAccess {
 /** Where the session image holds its own Loki (docker/Dockerfile.sandbox). */
 export const IMAGE_ROOT = "/opt/loki-mode";
 export const LOGIN_OUTSIDE = "held outside the session by the proxy";
-/** The stand-in a session holds in place of its n-th login. It is worth nothing anywhere but at the session's own proxy. */
-export const standInLogin = (n: number): string => ["loki", "login", "held", "outside", "the", "session", String(n)].join("-");
+const STAND_IN_MARK = randomBytes(8).toString("hex");
+/** The stand-in a session holds in place of its n-th login. It is worth nothing anywhere but at the session's own proxy, and it differs from one run to
+ *  the next: the proxy also answers on Docker's own network, where another container or user of this machine must not be able to guess it. */
+export const standInLogin = (n: number): string => ["loki", "login", "held", "outside", "the", "session", String(n), STAND_IN_MARK].join("-");
 /** The place of the model on the proxy at `proxy`. */
 export const modelAddress = (proxy: string): string => `${proxy}/_model`;
 export type EgressPlan = { hosts: string[]; endpoint: string; logins: RegistryLogin[]; gateway?: ModelGateway };

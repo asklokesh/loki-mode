@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { lokiDir } from "../util/paths.ts";
+import { allRunDirs } from "../util/repo_record.ts";
 import { run } from "../util/shell.ts";
 import { BOLD, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
 import { main as verifyRunMain, verifyReceipt } from "../engine10/verify_cmd.ts";
@@ -339,7 +340,7 @@ async function bundleProof(argv: readonly string[]): Promise<number> {
       return 2;
     }
     const outFile = resolve(out || join(process.cwd(), `loki-audit-${audit.replace(/[^A-Za-z0-9._-]/g, "_")}.tgz`));
-    const { runs, unreadable } = receiptsInRange(join(lokiDir(), "runs"), range.commits);
+    const { runs, unreadable } = receiptsInRange(allRunDirs(process.cwd(), lokiDir()), range.commits);
     if (unreadable.length > 0) {
       process.stderr.write(`${RED}Audit bundle refused:${NC} ${unreadable.length} run receipt(s) cannot be read or mapped to a commit, so the archive would silently omit them:\n${unreadable.map((u) => `  ${u.runId}: ${u.reason}`).join("\n")}\nFix or move those run directories, then retry.\n`);
       return 1;

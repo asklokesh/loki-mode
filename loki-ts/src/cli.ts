@@ -486,15 +486,17 @@ async function runNotice(): Promise<void> {
 /** A run works in a worktree of its own by default (#229), so a command about "the run" typed in the checkout is taken to where that run is. A folder the
  *  person named (LOKI_DIR) or one that holds the run itself is left as it is. */
 const RUN_VERBS: ReadonlySet<string> = new Set(["status", "intent", "pause", "resume", "cancel", "proof", "receipt", "answer", "verify", "export-sarif", "stop-run"]);
+/** These read a run's record and nothing else of its worktree, and take file and folder names typed in this folder: they stay in it. */
+const FILE_VERBS: ReadonlySet<string> = new Set(["proof", "receipt", "verify", "export-sarif"]);
 async function followRun(argv: readonly string[]): Promise<void> {
   const [first, ...rest] = argv, args = first === "engine10" || first === "internal" ? rest : argv, verb = args[0] ?? "";
-  if (!RUN_VERBS.has(verb) || args.includes("--help") || args.includes("-h")) return;
+  if (!RUN_VERBS.has(verb) || args.includes("--help") || args.includes("-h") || args.includes("--audit")) return; // --audit takes a commit range of this checkout, not a run
   const here = process.cwd(), named = process.env["LOKI_DIR"], { resolve } = await import("node:path");
   if (process.env["LOKI_E10_REPO_DIR"] || process.env["LOKI_ISOLATED_WORKTREE"] || (named && resolve(named) !== resolve(here, ".loki"))) return;
   const { runHome } = await import("./util/repo_record.ts"), at = runHome(here, args.slice(1).find((a) => /^e10-[A-Za-z0-9-]+$/.test(a)));
   if (!at) return;
   process.env["LOKI_DIR"] = at.loki;
-  if (!at.dir) return;
+  if (!at.dir || FILE_VERBS.has(verb)) return;
   process.chdir(at.dir);
   process.env["PWD"] = at.dir;
   if (verb === "answer" || verb === "resume") Object.assign(process.env, { LOKI_ISOLATED_WORKTREE: at.dir, LOKI_KEEP_RUN_BRANCH: "1" }); // the run goes on in its own worktree, never in one more

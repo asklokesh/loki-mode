@@ -453,7 +453,11 @@ async function settleIsolation(isoFlag: string | null, provider: string, repoDir
   if (iso.container === false) { setBoundary(iso.mode, false, process.env[HOST_REASON_ENV] ?? null); return iso; }
   if (iso.container === true) process.env[ISOLATION_ENV] = "container"; // asked for: the tier below is the container or a refusal
   const t = await readyTier(provider);
-  if (t.refuse && iso.container === true) { process.stderr.write(`loki: ${t.refuse}\n`); noteRefusal("unsupported_flag"); return 2; }
+  if (t.refuse) { // asked for, or the only boundary this agent has: said before a worktree is made
+    process.stderr.write(`loki: ${t.refuse}\n`);
+    noteRefusal("unsupported_flag");
+    return 2;
+  }
   const box = t.tier.startsWith("container");
   containerByDefault = box && iso.container === null;
   setBoundary(iso.mode, box, box ? null : t.why ?? null);

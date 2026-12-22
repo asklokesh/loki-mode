@@ -19,7 +19,7 @@ import { hooks } from "./hooks.ts";
 import { readSessionId, writeSessionId } from "../runner/session_resume.ts";
 import type { AdapterEvent, AdapterSandbox } from "../runner/types.ts";
 import { egressDown, egressPlan, egressUp, IMAGE_ROOT, modelAddress, registryEnv } from "../runner/container_network.ts";
-import { dockerClientEnv, runLabel } from "../runner/container_check.ts";
+import { borrowedTrees, dockerClientEnv, runLabel } from "../runner/container_check.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
 import { exitKind, routedCostFields, routerMarkers, routerSessionPin } from "../runner/router/session_route.ts";
 import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions, SpendNowData } from "./types.ts";
@@ -303,6 +303,7 @@ export function containerMounts(cwd: string, env: NodeJS.ProcessEnv, git: (args:
   const out: ContainerMount[] = [{ src: cwd, dst: cwd, ro: false }], rw = (p: string): void => { out.push({ src: p, dst: p, ro: false }); }, ro = (p: string): void => { if (exists(p)) out.push({ src: p, dst: p, ro: true }); };
   const scratch = env["LOKI_SCRATCH"]; if (scratch && scratch.startsWith("/") && exists(scratch) && !within(scratch, cwd)) rw(scratch);
   const deny = env["LOKI_E10_FENCE_DENYLOG"]; if (deny && deny.startsWith("/")) { try { if (!exists(deny)) writeFileSync(deny, "", { mode: 0o600 }); rw(deny); } catch { /* the denial record is lost, the restore after the session still runs */ } }
+  for (const top of borrowedTrees([cwd])) ro(join(top, "node_modules")); // an attempt's worktree has the run's packages linked in (features/attempts.ts)
   const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]), own = git(["rev-parse", "--absolute-git-dir"]);
   if (common && own) {
     rw(common); // its own mount even inside the folder: a mount point cannot be renamed, so a session cannot swap in a .git of its own for host git

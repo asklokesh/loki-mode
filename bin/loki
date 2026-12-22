@@ -842,8 +842,12 @@ case "v10" in
                 if [ "$1" = "verify" ] && [ "$_e10" = "0" ] && case "${2:-}" in ""|e10-*) true ;; *) false ;; esac; then
                     _r10=""
                     for _d in "${LOKI_DIR:-.loki}"/runs/e10-*/; do [ -d "$_d" ] && _r10="$_d"; done
+                    # A run works in a worktree of its own by default, so this folder may hold none of it: ask where the newest one is.
+                    if [ -z "$_r10" ] && _r10b="$(_loki_bun)" && [ -n "$_r10b" ]; then
+                        _r10="$("$_r10b" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" internal run-home ${2:+"$2"} 2>/dev/null)" || _r10=""
+                    fi
                     if [ -n "$_r10" ]; then _e10=1; fi
-                    unset _r10 _d
+                    unset _r10 _r10b _d
                 fi
                 ;;
             # SPEC-FIRST-INTENT: only `plan ... --spec` is a v10 command; every other plan call stays on the legacy CLI.

@@ -145,11 +145,9 @@ function claimLine(line: string, given: boolean): PlainHold | null {
   if (line.startsWith(`${CLAIM_NOT_MEASURED_LINE}: `) || line === CLAIM_NOT_MEASURED_LINE) return { kind: CLAIM_NOT_MEASURED_KIND, plain: "The session said these failures were already there. Loki did not measure that claim, so it changed nothing.", holds: "no", raw: line };
   return null;
 }
-/** #929: what the container a run's sessions and checks go in can take from a check: its network, a tool the image lacks, the installed packages as files to
- *  write. A line that says so is the sandbox's, on a run that had one; benchmarks/h2h/h2h.py SANDBOX_SIGNS counts the same words in a gate run. */
+/** #929: a check the container itself could not run (runner/container_check.ts SANDBOX_HOLD). benchmarks/h2h/h2h.py SANDBOX_SIGNS counts these in a gate run,
+ *  and the holds whose own words say the network, or packages that could be written, were missing. */
 export const SANDBOX_KIND = "container sandbox";
-const SANDBOX_SIGNS = /the container sandbox|\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|Could not resolve host|Temporary failure in name resolution|Network is unreachable|EROFS|Read-only file system/;
-export const sandboxHold = (line: string, isolation: unknown): boolean => String(isolation ?? "").startsWith("container") && SANDBOX_SIGNS.test(line);
 /** One raw receipt line to its plain sentence, per line (never merged). A line no rule knows keeps its own first sentence, never a generic label. */
 export function plainHold(raw: string, r: { verdict: string | null; heldByKinds: readonly string[] }): PlainHold {
   const line = String(raw ?? "");

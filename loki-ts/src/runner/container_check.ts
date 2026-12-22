@@ -3,9 +3,9 @@
 // scripts/verify-pr-sandbox.sh gives them), and every path at the place it has on this machine, so a report file is read where the command wrote it.
 // New file: the check spawns sit in ten modules (util, project_model, engine10) that must not load engine10/session.ts, which owns the session container.
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { secretShapedName } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
@@ -46,11 +46,40 @@ const trees = new Map<string, Tree>();
 function treeOf(cwd: string): Tree {
   let t = trees.get(cwd);
   if (!t) {
-    const top = git(cwd, ["rev-parse", "--show-toplevel"]);
-    t = { top: top && within(real(cwd), real(top)) ? top : cwd, common: git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) };
+    const top = git(cwd, ["rev-parse", "--show-toplevel"]), below = real(cwd).slice(real(top || cwd).length);
+    const spelled = cwd.endsWith(below) ? cwd.slice(0, cwd.length - below.length) : cwd; // git answers with links resolved (macOS: /private/var for /var), and the command runs at the path it was given
+    t = { top: top && within(real(cwd), real(top)) ? (real(spelled) === real(top) ? spelled : top) : cwd, common: git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) };
     trees.set(cwd, t);
   }
   return t;
+}
+const DEPS = ["node_modules", ".venv", "venv"];
+/** The trees of the same repository whose installed packages a tree borrows by link: a base or attempt worktree Loki made has its run's own packages linked in
+ *  (util/mutation_proof.ts linkDeps, util/base_guard.ts baseDepsLinker and baseDepsView). dirs: the folders to look in. A link to anywhere else is not
+ *  followed, so a repository cannot have a folder of this machine shown to its tests. */
+export function borrowedTrees(dirs: readonly string[]): string[] {
+  const out = new Set<string>();
+  const from = (link: string): void => {
+    let to = "";
+    try { to = resolve(dirname(link), readlinkSync(link)); } catch { return; }
+    const own = treeOf(dirname(link)), other = treeOf(dirname(to));
+    if (other.common && real(other.common) === real(own.common) && real(other.top) !== real(own.top)) out.add(within(to, other.top) ? other.top : dirname(to));
+  };
+  for (const d of dirs) {
+    for (const deps of DEPS) {
+      const at = join(d, deps);
+      if (!isOwnDir(at)) {
+        from(at);
+        continue;
+      }
+      if (deps !== "node_modules") continue;
+      let names: string[] = [];
+      try { names = readdirSync(at); } catch { /* unreadable: nothing borrowed that can be seen */ }
+      const entry = names.map((n) => join(at, n)).find((p) => { try { return isAbsolute(readlinkSync(p)); } catch { return false; } }); // baseDepsView: a folder of links, each to the same tree
+      if (entry) from(entry);
+    }
+  }
+  return [...out];
 }
 /** The absolute paths a command line or a setting names. */
 const pathsIn = (text: string): string[] => [...text.matchAll(/(?<![\w.:/-])\/[^\s"'`=:;,|&<>()$*?]+/g)].map((m) => m[0]);
@@ -67,19 +96,37 @@ export function checkRunArgv(o: { cmd: string; args: readonly string[]; cwd: str
   add(tree.top, false);
   if (real(tree.top) !== tree.top) mounts.set(real(tree.top), { src: real(tree.top), ro: false });
   if (tree.common) add(tree.common, true);
-  for (let d = cwd; within(d, tree.top); d = dirname(d)) {
-    for (const deps of ["node_modules", ".venv", "venv"]) {
+  for (const top of new Set([tree.top, real(tree.top)])) if (existsSync(join(top, ".git"))) add(join(top, ".git"), true); // a worktree's is a file that names its git folder: rewritten, git on this machine would run what it names
+  const upTo = (from: string): string[] => {
+    const dirs: string[] = [];
+    for (let d = from; within(d, tree.top); d = dirname(d)) {
+      dirs.push(d);
+      if (d === tree.top || d === dirname(d)) break;
+    }
+    return dirs;
+  };
+  const inMemory = (packages: string): void => {
+    for (const c of RUNNER_CACHES) {
+      try { mkdirSync(join(packages, c), { recursive: true }); } catch { continue; }
+      if (!memory.includes(join(packages, c))) memory.push(join(packages, c));
+    }
+  };
+  for (const d of upTo(cwd)) {
+    for (const deps of DEPS) {
       const at = join(d, deps);
       if (!isOwnDir(at)) continue;
-      if (deps === "node_modules") {
-        for (const c of RUNNER_CACHES) {
-          try { mkdirSync(join(at, c), { recursive: true }); } catch { continue; }
-          memory.push(join(at, c));
-        }
-      }
+      if (deps === "node_modules") inMemory(at);
       add(at, true);
     }
-    if (d === tree.top || d === dirname(d)) break;
+  }
+  // The packages are linked in from the run's own tree: without that tree the command would fail on its first import, which reads as a failure of the code.
+  const linked = [...new Set([cwd, ...o.args.filter((a) => !a.startsWith("-") && !/[\s\n]/.test(a)).map((a) => dirname(resolve(cwd, a)))].flatMap(upTo))];
+  for (const top of borrowedTrees(linked)) {
+    add(top, true);
+    for (const d of linked) {
+      const packages = join(top, relative(tree.top, d), "node_modules");
+      if (isOwnDir(packages)) inMemory(packages);
+    }
   }
   const seen = (p: string): boolean => [...mounts.keys()].some((m) => within(p, m));
   /** A path outside the tree the command needs: Loki's own scripts read-only, a folder of its own under the temp root, or one report file there. */
