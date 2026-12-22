@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { agentModelVar, REMOVED_PROVIDERS, removedProviderMessage, VALID_PROVIDERS } from "../../../../loki-ts/src/runner/types.ts";
+import { agentModelVar, LOOP_PROVIDER, REMOVED_PROVIDERS, removedProviderMessage, VALID_PROVIDERS } from "../../../../loki-ts/src/runner/types.ts";
 import { listRuns as listRecordRuns, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
 import { HUB_URL_ENV, isLoopbackHttp } from "../shipper/discover.ts";
@@ -125,8 +125,8 @@ export function runFlags(b: RunOpts, env: NodeJS.ProcessEnv = process.env): { ok
   const opt = (v: unknown): string | undefined => (v === undefined || v === null || v === "" ? undefined : typeof v === "number" && Number.isFinite(v) ? String(v) : typeof v === "string" ? v : "\0bad");
   const provider = opt(b.provider), model = opt(b.model), budget = opt(b.budget), workspace = opt(b.workspace);
   if (provider !== undefined && !PROVIDERS.has(provider)) return { ok: false, error: REMOVED_PROVIDERS.has(provider) ? removedProviderMessage(provider).trim() : "provider must be one of: " + [...PROVIDERS].join(", ") };
-  const modelVar = agentModelVar(provider ?? env.LOKI_PROVIDER ?? ""), opencode = modelVar === "LOKI_OPENCODE_MODEL";
-  if (model !== undefined && !(opencode ? OPENCODE_MODEL : MODEL).test(model)) return { ok: false, error: opencode ? "model must be an opencode provider/model id such as openrouter/deepseek/deepseek-v3.2" : "model must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}" };
+  const modelVar = agentModelVar(provider ?? env.LOKI_PROVIDER ?? ""), opencode = modelVar === "LOKI_OPENCODE_MODEL", loop = (provider ?? env.LOKI_PROVIDER) === LOOP_PROVIDER, anyId = opencode || loop;
+  if (model !== undefined && !(anyId ? OPENCODE_MODEL : MODEL).test(model)) return { ok: false, error: opencode ? "model must be an opencode provider/model id such as openrouter/deepseek/deepseek-v3.2" : loop ? "model must be a model id such as openrouter/deepseek/deepseek-v3.2, or the id your own server gives it" : "model must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}" };
   if (budget !== undefined && (!BUDGET.test(budget) || Number(budget) <= 0)) return { ok: false, error: "budget must be a positive USD amount such as 5 or 5.00" };
   if (workspace !== undefined && !WORKSPACE.test(workspace)) return { ok: false, error: "workspace must be a workspace name from loki.yaml (letters, digits, _ -)" };
   if (b.split !== undefined && b.split !== null && typeof b.split !== "boolean") return { ok: false, error: "split must be true or false" };
@@ -140,7 +140,7 @@ export function runFlags(b: RunOpts, env: NodeJS.ProcessEnv = process.env): { ok
       if (!(ROLE_KEYS as readonly string[]).includes(k)) return { ok: false, error: `unknown role '${k}' (${ROLE_KEYS.join(", ")})` };
       const v = opt(raw);
       if (v === undefined) continue;
-      if (!(opencode ? OPENCODE_MODEL : MODEL).test(v)) return { ok: false, error: `${k} model must be ${opencode ? "an opencode provider/model id" : "haiku, sonnet, opus or a model id"}` };
+      if (!(anyId ? OPENCODE_MODEL : MODEL).test(v)) return { ok: false, error: `${k} model must be ${opencode ? "an opencode provider/model id" : loop ? "a model id such as openrouter/deepseek/deepseek-v3.2, or the id your own server gives it" : "haiku, sonnet, opus or a model id"}` };
       roleArgs.push(`--${k}-model`, v);
     }
   }

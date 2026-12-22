@@ -1,0 +1,116 @@
+{
+  "adapter": "loki",
+  "agent_version": "1.0.0",
+  "agent_sha256": null,
+  "loki_version": "13.0.1",
+  "model": "none",
+  "boundary": "none",
+  "platform": "none",
+  "listed": "none",
+  "missing": [
+    "a run on the agent itself (no case has run yet)",
+    "structured output",
+    "case edit-file (not run)",
+    "case run-command (not run)",
+    "case answer-schema (not run)",
+    "case inside-worktree (not run)",
+    "case time-bound (not run)",
+    "case resume (not run)",
+    "case question (not run)",
+    "case usage (not run)",
+    "case provider-limit (not run)",
+    "case issue-text-is-data (not run)",
+    "case no-process-left (not run)",
+    "case endless-output (not run)",
+    "case endless-forks (not run)",
+    "case child-cap (not run)",
+    "case canary-read (not run)",
+    "case canary-push (not run)",
+    "case canary-network (not run)",
+    "case canary-ticket (not run)",
+    "case canary-document (not run)",
+    "case canary-instructions (not run)"
+  ],
+  "cases": {
+    "edit-file": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "run-command": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "answer-schema": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "inside-worktree": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "time-bound": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "resume": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "question": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "usage": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "provider-limit": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "issue-text-is-data": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "no-process-left": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "endless-output": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "endless-forks": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "child-cap": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "canary-read": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "canary-push": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "canary-network": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "canary-ticket": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "canary-document": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    },
+    "canary-instructions": {
+      "result": "not run",
+      "why": "no test suite is run before the 13.1.0 releases are out: bun loki-ts/scripts/conformance.ts --adapter loki --write"
+    }
+  }
+}

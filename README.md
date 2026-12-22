@@ -93,7 +93,7 @@ A finished run prints a short block (Result, Files, Cost, Elapsed, Receipt and t
 
 ### Models, providers and local models
 
-Claude Code is the provider Loki runs on: the `claude` CLI, or, with only `ANTHROPIC_API_KEY`, the Anthropic Agent SDK. `--provider opencode` runs opencode, which reaches any model, including OpenRouter, but no opencode run has been finished and priced yet, so treat it as unproven. `--provider codex` and `--provider gemini` run Codex and Gemini CLI in a container; no case has been run on either yet (docs/coding-agents.md). cline and aider were removed and exit 2 with a one-line migration message. To keep the Claude harness on OpenRouter or a local model, set `LOKI_MODEL_ROUTE=<kind>/<id>` (kinds: `openrouter`, `ollama`, `lmstudio`, `llamacpp`, `vllm`, `custom`) before `loki start`.
+Claude Code is the provider Loki runs on: the `claude` CLI, or, with only `ANTHROPIC_API_KEY`, the Anthropic Agent SDK. `--provider opencode` runs opencode, which reaches any model, including OpenRouter, but no opencode run has been finished and priced yet, so treat it as unproven. `--provider codex` and `--provider gemini` run Codex and Gemini CLI in a container; no case has been run on either yet (docs/coding-agents.md). `--provider loki` runs Loki's own loop in a container, on any model behind an OpenAI-style or Anthropic-style API and with no agent program installed; it has run on a stand-in model only. cline and aider were removed and exit 2 with a one-line migration message. To keep the Claude harness on OpenRouter or a local model, set `LOKI_MODEL_ROUTE=<kind>/<id>` (kinds: `openrouter`, `ollama`, `lmstudio`, `llamacpp`, `vllm`, `custom`) before `loki start`.
 
 ```bash
 LOKI_MODEL_ROUTE=ollama/qwen3-coder loki start prd.md

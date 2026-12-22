@@ -18,7 +18,7 @@ interface Props { value: RunChoice; onChange: (c: RunChoice) => void }
 /** The model of one role: a list of tiers, or a typed model id with any agent other than Claude Code: they have no tiers. */
 export function ModelField({ role, name, value, onChange }: Props & { role: keyof RoleModels; name: string }) {
   const set = (v: string): void => onChange({ ...value, roles: { ...value.roles, [role]: v } }), now = value.roles[role] ?? "";
-  return value.provider !== "" && value.provider !== "claude" ? <input aria-label={name} value={now} onChange={(e) => set(e.target.value)} placeholder="Default" />
+  return value.provider !== "" && value.provider !== "claude" ? <input aria-label={name} value={now} onChange={(e) => set(e.target.value)} placeholder={value.provider === "loki" && role === "dev" ? "Model id, for example openrouter/vendor/model" : "Default"} />
     : <select aria-label={name} value={now} onChange={(e) => set(e.target.value)}><option value="">Default</option>{TIERS.map((t) => <option key={t} value={t}>{t}</option>)}</select>;
 }
 /** The provider and the model of each role asked for, as labels to put in a .fields row. */
@@ -28,7 +28,7 @@ export function RunChoices({ value, onChange, roles = ROLES }: Props & { roles?:
   return (
     <>
       <label>Provider
-        <select value={value.provider} onChange={(e) => onChange({ ...value, provider: e.target.value })}><option value="">Default</option>{providers.map((p) => <option key={p.id} value={p.id}>{p.id}</option>)}</select>
+        <select value={value.provider} onChange={(e) => onChange({ ...value, provider: e.target.value })}><option value="">Default</option>{providers.map((p) => <option key={p.id} value={p.id}>{p.id === "loki" ? "loki (Loki's own loop, any model)" : p.id}</option>)}</select>
       </label>
       {roles.map((r) => <label key={r.key}>{r.label} model<ModelField role={r.key} name={`${r.label} model`} value={value} onChange={onChange} /></label>)}
     </>

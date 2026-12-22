@@ -6,12 +6,16 @@ import { basename, dirname, join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
 import { classifyExitCause } from "../engine10/session.ts";
 import type { RunContext, SessionResult, SessionRunOptions } from "../engine10/types.ts";
+import { LOOP_PROVIDER } from "./types.ts";
 
 /** Above this many first-turn prompt tokens a chain link starts fresh (a long resumed context costs more per turn than a cold write). */
 export const CHAIN_MAX_PROMPT_TOKENS = 100_000;
 /** CH-03 / L006: fix rounds resume the chain only with LOKI_E10_FIX_RESUME=1. A resumed round runs at the fix effort policy (high, then xhigh), so round 1 resets the
  *  prompt cache anyway, and 32 real loki-haiku h2h runs (8 tasks x 2 reps x on/off) entered no fix round, so no saving is measured that would justify default-on. */
 export const chainEnabled = (): boolean => process.env["LOKI_E10_FIX_RESUME"] === "1";
+
+/** The agents whose session a later process can go on with: the Agent SDK's, and Loki's own loop, which keeps its conversation in .loki/. */
+const keepsSessions = (provider: string): boolean => provider === LOOP_PROVIDER || (provider === "claude" && process.env["LOKI_E10_INVOKER"] !== "cli");
 
 /** first_turn_prompt_tokens the stream parser recorded for one iteration's result-cost file, or null. */
 export function readFirstTurnTokens(repoDir: string, iterationId: string): number | null {
@@ -77,7 +81,7 @@ export function readSessionId(repoDir: string, iterationId: string): string | nu
 export const INTERRUPTED_BRIEF = "The previous turn was interrupted before you finished. Check the working tree for the work already done, then continue the task and finish it.";
 export function interruptedSession(ctx: RunContext, iterationId: string): { id: string } | { why: string } {
   if (process.env["LOKI_E10_FIX_RESUME"] === "0") return { why: "LOKI_E10_FIX_RESUME=0" };
-  if (ctx.provider !== "claude" || process.env["LOKI_E10_INVOKER"] === "cli") return { why: "provider is not the SDK" };
+  if (!keepsSessions(ctx.provider)) return { why: "this agent's sessions end with their process" };
   const id = readSessionId(ctx.repoDir, iterationId);
   return id ? { id } : { why: "no session id recorded" };
 }
@@ -138,7 +142,7 @@ export async function runFixSession(
   const own = interruptedSession(ctx, iterationId);
   if ("id" in own) { mode = "resumed (interrupted session)"; resumeId = own.id; interrupted = true; }
   else if (chainEnabled()) {
-    if (ctx.provider !== "claude" || process.env["LOKI_E10_INVOKER"] === "cli") mode = "fallback (provider is not the SDK)";
+    if (!keepsSessions(ctx.provider)) mode = "fallback (this agent's sessions end with their process)";
     else if (!chain.sessionId) mode = "fallback (no session id recorded)";
     else if (actualModel !== chain.model) why = `model changed ${chain.model} -> ${actualModel}`; // L1: escalation or downgrade never keeps the old model
     else {

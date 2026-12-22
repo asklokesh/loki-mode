@@ -4,13 +4,14 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { probeAllowed, ttlCache, type RouteCtx } from "./index.ts";
-import { PROTOCOL_KEYS, PROTOCOL_PROVIDERS, PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
+import { IMAGE_PROVIDERS, LOOP_READY_VARS, PROTOCOL_KEYS, PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
 
 const ORDER = PROVIDERS; // the CLI's one list (loki-ts/src/runner/types.ts)
 const AUTH_ENV: Record<string, readonly string[]> = {
   claude: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"],
   opencode: ["OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"],
   ...PROTOCOL_KEYS,
+  loki: LOOP_READY_VARS,
 };
 const DEFAULT_TIMEOUT_MS = 3000;
 
@@ -71,7 +72,7 @@ function loadCatalog(dir: string | null): { providers: Record<string, CatalogPro
 
 export async function listProviders(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown> {
   const cat = loadCatalog(providersDir());
-  const agents: readonly string[] = PROTOCOL_PROVIDERS, names = [...ORDER, ...agents];
+  const agents: readonly string[] = IMAGE_PROVIDERS, names = [...ORDER, ...agents];
   const rows = await Promise.all(names.map(async (name) => {
     const inImage = agents.includes(name); // in the sandbox image at its pinned version, never on this machine's PATH
     const probe: ProbeResult = inImage ? { installed: false, version: cat.providers[name]?.agent_pins?.[name] ?? null, probe: "not_found" } : await probeCli(name, timeoutMs);

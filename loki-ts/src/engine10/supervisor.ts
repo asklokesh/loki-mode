@@ -40,7 +40,7 @@ import { baseLine, finishRunBranch, prBasePlan, worktreeCommand } from "../util/
 import { identityLine, noticeOf, outcomeData, policyGate, prGate, ranUnder, resultFrom, resultOfRun, runBaseOverride, settleResult, summaryCache, summaryTokens, type PolicyGate } from "../util/run_outputs.ts";
 
 export { backstopS, BACKSTOP_GRACE_S }; // re-exported: callers import the backstop math from here, its home before r4
-import { createStuckWatch, stuckMinutes } from "../util/slack_events.ts"; import { agentModelVar, isProtocolProvider } from "../runner/types.ts";
+import { createStuckWatch, stuckMinutes } from "../util/slack_events.ts"; import { agentModelVar, isProtocolProvider, LOOP_PROVIDER } from "../runner/types.ts";
 import { encodeEstimate, sizedQuoteLine } from "../runner/router/cost_preview.ts";
 export const START_LINE = "Loki 10 engine";
 /** BARE-SESSION D8: the run output's one sentence for a bare build session (the receipt field waits for a release that carries a calibration run). */
@@ -475,7 +475,7 @@ async function settleAgent(provider: string): Promise<number | null> {
   let seen: import("../supply/supply_guard.ts").AgentSeen, why: string | null;
   if (containerAsked(process.env)) {
     const image = pv.sandboxImage(process.env);
-    seen = sg.agentInImage(adapter, provider, image, (await import("../runner/container_check.ts")).dockerClientEnv(), isProtocolProvider(provider) ? (await import("../runner/provider_acp.ts")).PROTOCOL_AGENTS[provider].command("")[0]! : provider);
+    seen = provider === LOOP_PROVIDER ? sg.comparePin(adapter, provider, { version: (await import("../runner/agent_loop.ts")).LOOP_VERSION, sha256: [] }, "loki") /* the loop is part of the Loki in the image, whose version was checked before this */ : sg.agentInImage(adapter, provider, image, (await import("../runner/container_check.ts")).dockerClientEnv(), isProtocolProvider(provider) ? (await import("../runner/provider_acp.ts")).PROTOCOL_AGENTS[provider].command("")[0]! : provider);
     why = sg.pinRefusal(seen, `the ${provider} in the image ${image}`, "Build it again with loki sandbox build", process.env);
   } else {
     const doc = await import("../commands/doctor.ts"), af = await import("../runner/agent_fetch.ts"), named = (process.env.LOKI_CLAUDE_CLI ?? "").trim() !== "";

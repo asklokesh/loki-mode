@@ -14,6 +14,7 @@ on:
       - 'docker/agents/**'
       - 'loki-ts/data/agent-sdk/**'
       - 'loki-ts/scripts/conformance.ts'
+      - 'loki-ts/src/runner/agent_loop.ts'
       - '.github/workflows/agent-pins.yml'
 
 permissions:
@@ -51,8 +52,8 @@ jobs:
           import json
           rows = [json.loads(l) for l in open("results.jsonl") if l.startswith("{")]
           pins = json.load(open("providers/model_catalog.json"))["providers"]
-          want = {**pins["claude"]["agent_pins"], **pins["opencode"]["agent_pins"]}
-          bad = [a for a in ("claude-cli", "claude-sdk", "opencode") if a not in {r["adapter"] for r in rows}]
+          want = {**pins["claude"]["agent_pins"], **pins["opencode"]["agent_pins"], **pins["loki"]["agent_pins"]}
+          bad = [a for a in ("claude-cli", "claude-sdk", "opencode", "loki") if a not in {r["adapter"] for r in rows}]
           for r in rows:
               if r["agent_version"] != want[r["adapter"]]:
                   bad.append(f"{r['adapter']} ran on {r['agent_version']}, not the pinned {want[r['adapter']]}")

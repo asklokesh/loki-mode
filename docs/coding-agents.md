@@ -10,9 +10,51 @@ shown to work, and the terms Loki read before it named another company's agent.
 | `opencode` | opencode, with any model it can reach | its own command line | a container only |
 | `codex` | Codex | the Agent Client Protocol | a container only |
 | `gemini` | Gemini CLI | the Agent Client Protocol | a container only |
+| `loki` | none: Loki's own loop, on any model behind an API | the model's own API | a container only |
 
-`loki start` uses `claude` unless you name another one. Loki never picks `codex`
-or `gemini` by itself.
+`loki start` uses `claude` unless you name another one. Loki never picks `codex`,
+`gemini` or `loki` by itself.
+
+## Loki's own loop
+
+For a model you reach through an API, with no agent program installed:
+
+    loki sandbox build              # the image its sessions run in, once per Loki version
+    export OPENROUTER_API_KEY=...
+    loki start --provider loki --model openrouter/deepseek/deepseek-v3.2 owner/repo#123
+
+A server of your own that speaks the OpenAI-style chat API:
+
+    export OPENAI_BASE_URL=http://localhost:8000/v1     # and OPENAI_API_KEY, if it asks for one
+    loki start --provider loki --model my-coder "add a --json flag to the export command"
+
+- **Model.** An id that starts with a provider's name goes to that provider with
+  its key: `openrouter/`, `anthropic/`, `openai/`, `google/`, `deepseek/`, `xai/`,
+  `groq/`, `mistral/`. Any other id goes, as it is, to the server that
+  `OPENAI_BASE_URL` names, or `ANTHROPIC_BASE_URL` for one that speaks the
+  Anthropic-style messages API. When your own server's id starts with one of
+  those names, write `openai/` before it. Without `--model`, the first model the
+  catalog lists, when `OPENROUTER_API_KEY` is set.
+- **Key.** It stays with a proxy outside the session, which adds it on the way to
+  the model. The session holds a stand-in, and nothing else of yours.
+- **What it can do.** Run shell commands, read, write and edit files, and search.
+  It starts no child sessions.
+- **Tool servers.** The MCP servers in `.mcp.json` of the default branch that are
+  started as a command run inside the container. The work branch's own copy is not
+  read. A server that needs a login of yours has none there.
+- **Instructions.** The default branch's `AGENTS.md` and `CLAUDE.md` lead the task.
+- **Long work.** At three quarters of the model's context window the model writes
+  notes and goes on from them. The window comes from the catalog, else from what the
+  server's model list says, else Loki takes 128,000 tokens. A server that cuts a
+  long prompt without saying so must be set to at least that. A stopped session is
+  gone on with where it was.
+- **Cost.** Tokens are counted from each reply. Dollars are the endpoint's own
+  figure when it gives one, else Loki's price table, marked as an estimate; for a
+  model with no price there it says so.
+- **Effort.** `LOKI_EFFORT` is passed on as the model's reasoning setting.
+- **Checks.** The session that proves a change runs on your model too. The receipt
+  says "checker model not calibrated" until you record a count for it
+  ([network-security.md](network-security.md)).
 
 ## Codex
 
@@ -62,9 +104,10 @@ result of every pinned version is a file in `providers/conformance/`.
 | Agent | Pinned version | Listed | What is missing |
 |---|---|---|---|
 | Codex | codex-acp 2.16.1, driving Codex 0.178.0 | limited | No case has been run on Codex itself yet. Also: tokens reported in part, no structured output. |
+| Loki's own loop | 1.0.0, part of Loki | not listed | No case has been run yet. No structured output. |
 | Gemini CLI | 0.74.1 | limited | No case has been run on Gemini CLI itself yet. Also: tokens reported in part, no structured output. |
 
-The client Loki drives both with passes the suite's cases on a stub agent. That
+The client Loki drives Codex and Gemini CLI with passes the suite's cases on a stub agent. That
 shows the client, not the agents.
 
 ## Versions and checksums
