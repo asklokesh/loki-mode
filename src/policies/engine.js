@@ -703,7 +703,10 @@ function structuralErrors(parsed) {
 // listed is refused), the people who answer a held change, and the kinds of change that may merge without a reviewer. The deploy step
 // (loki-ts/src/ship) reads the block through production(). A block the engine cannot read is a structural error, so it denies every action.
 const PRODUCTION_KEYS = ['targets', 'approvers', 'merge_without_review'];
-const TARGET_KEYS = ['name', 'environments', 'provider', 'pipeline', 'kubernetes', 'url', 'health_path', 'database', 'read_only_checks', 'errors'];
+const TARGET_KEYS = ['name', 'environments', 'provider', 'pipeline', 'kubernetes', 'gitops', 'command', 'local', 'secrets_from', 'url', 'health_path', 'database', 'read_only_checks', 'errors'];
+// A provider is any lowercase name; the deploy step refuses one Loki has no adapter for and says which it has (ship/adapters/index.ts), so there is one list.
+const PROVIDER_NAME = /^[a-z][a-z0-9-]{0,39}$/;
+const SECRET_STEPS = ['deploy', 'migrations', 'tests', 'checks'];
 const ENVIRONMENTS = ['preview', 'staging', 'production'];
 const TARGET_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const HOLD_CLASSES = ['production-data', 'sign-in', 'payments', 'personal-data', 'infrastructure', 'permissions'];
@@ -735,22 +738,72 @@ function kubernetesErrors(k, environments, at) {
   return errors;
 }
 
+function gitopsErrors(g, environments, at) {
+  const errors = textMapErrors(g, ['repo', 'branch', 'path', 'image', 'port', 'namespace', 'host', 'gateway', 'replicas'], ['repo', 'path', 'image', 'port'], at);
+  if (!isMap(g)) return errors;
+  if (isText(g.image) && g.image.indexOf('{commit}') === -1) errors.push(at + '.image must hold {commit}, so each build has an image of its own');
+  if (g.port !== undefined && !(typeof g.port === 'number' && Number.isInteger(g.port) && g.port >= 1 && g.port <= 65535)) errors.push(at + '.port must be a whole number from 1 to 65535');
+  if (g.replicas !== undefined && !(typeof g.replicas === 'number' && Number.isInteger(g.replicas) && g.replicas >= 0)) errors.push(at + '.replicas must be a whole number');
+  ['repo', 'path', 'branch'].forEach(function (f) { if (isText(g[f]) && /^-|\s/.test(g[f])) errors.push(at + '.' + f + ' must not start with a dash or hold a space'); });
+  if (isText(g.path) && g.path.split(/[\\/]/).some(function (s) { return s === '..' || s.toLowerCase() === '.git'; })) errors.push(at + '.path must stay inside the repository');
+  // as for a deployment above: each environment needs files, a namespace and an address of its own, or a build moved to preview would replace production
+  if (Array.isArray(environments) && environments.length > 1) ['path', 'namespace'].concat(g.host === undefined ? [] : ['host']).forEach(function (f) { if (!(isText(g[f]) && g[f].indexOf('{environment}') !== -1)) errors.push(at + '.' + f + ' must hold {environment}, because this target has ' + environments.length + ' environments; otherwise each of them would replace the others'); });
+  return errors;
+}
+
+function commandErrors(c, at) {
+  if (!isMap(c)) return [at + ' must be a map'];
+  const errors = unknownKeys(c, ['deploy', 'rollback', 'plan', 'health', 'remove'], at);
+  ['deploy', 'rollback'].forEach(function (f) { if (c[f] === undefined) errors.push(at + '.' + f + ' is required'); });
+  ['deploy', 'rollback', 'plan', 'health', 'remove'].forEach(function (f) { if (c[f] !== undefined && !(isTextList(c[f]) && c[f].length > 0)) errors.push(at + '.' + f + ' must be a list of text: the program, then its arguments (no shell)'); });
+  return errors;
+}
+
+function localErrors(l, environments, at) {
+  if (!isMap(l)) return [at + ' must be a map'];
+  const errors = unknownKeys(l, ['start', 'port'], at);
+  if (l.start === undefined) errors.push(at + '.start is required');
+  else if (!(isTextList(l.start) && l.start.length > 0)) errors.push(at + '.start must be a list of text: the program, then its arguments (no shell)');
+  if (Array.isArray(environments) && environments.length > 1) errors.push(at + ': one port runs one build, so a local target has one environment; list another target, with a port of its own, for the next one');
+  if (l.port === undefined) errors.push(at + '.port is required');
+  else if (!(typeof l.port === 'number' && Number.isInteger(l.port) && l.port >= 1 && l.port <= 65535)) errors.push(at + '.port must be a whole number from 1 to 65535');
+  return errors;
+}
+
+function secretsFromErrors(f, at) {
+  if (!isMap(f)) return [at + ' must be a map'];
+  const errors = unknownKeys(f, ['kubernetes_secret', 'namespace', 'context', 'steps'], at);
+  if (f.kubernetes_secret === undefined) errors.push(at + '.kubernetes_secret is required: the name of the Secret to read the keys from');
+  ['kubernetes_secret', 'namespace'].forEach(function (k) { if (f[k] !== undefined && !(isText(f[k]) && KUBE_NAME.test(f[k]))) errors.push(at + '.' + k + ' must be a Kubernetes name (a-z 0-9 - .)'); });
+  if (f.context !== undefined && !(isText(f.context) && !/^-|\s/.test(f.context))) errors.push(at + '.context must not start with a dash or hold a space');
+  if (f.steps !== undefined && !(Array.isArray(f.steps) && f.steps.length > 0 && f.steps.every(function (x) { return SECRET_STEPS.indexOf(x) !== -1; }))) errors.push(at + '.steps must list one or more of ' + SECRET_STEPS.join(', '));
+  return errors;
+}
+
 function targetErrors(t, at) {
   if (!isMap(t)) return [at + ' must be a map'];
   const errors = unknownKeys(t, TARGET_KEYS, at);
   if (typeof t.name !== 'string' || !TARGET_NAME.test(t.name)) errors.push(at + '.name must be 1 to 40 of a-z 0-9 -');
   if (!Array.isArray(t.environments) || t.environments.length === 0 || !t.environments.every(function (e) { return ENVIRONMENTS.indexOf(e) !== -1; })) errors.push(at + '.environments must list one or more of ' + ENVIRONMENTS.join(', '));
-  if (['kubernetes', 'pipeline', 'cli', 'rehearsal'].indexOf(t.provider) === -1) errors.push(at + '.provider must be kubernetes, pipeline, cli or rehearsal');
+  if (typeof t.provider !== 'string' || !PROVIDER_NAME.test(t.provider)) errors.push(at + '.provider must be the name of a deploy provider: lowercase letters, digits and -');
   if (t.pipeline !== undefined) textMapErrors(t.pipeline, ['workflow', 'ref', 'repo', 'watch_s', 'poll_s'], ['workflow'], at + '.pipeline').forEach(function (e) { errors.push(e); });
   else if (t.provider === 'pipeline') errors.push(at + '.pipeline is required: it names the workflow file of your own pipeline');
   if (t.kubernetes !== undefined) textMapErrors(t.kubernetes, ['namespace', 'deployment', 'container', 'image', 'context', 'rollout_s'], ['namespace', 'deployment', 'image'], at + '.kubernetes').forEach(function (e) { errors.push(e); });
   else if (t.provider === 'kubernetes') errors.push(at + '.kubernetes is required: it names the namespace, the deployment and the image (with {commit} in it)');
   if (isMap(t.kubernetes)) kubernetesErrors(t.kubernetes, t.environments, at + '.kubernetes').forEach(function (e) { errors.push(e); });
+  if (t.gitops !== undefined) gitopsErrors(t.gitops, t.environments, at + '.gitops').forEach(function (e) { errors.push(e); });
+  else if (t.provider === 'gitops') errors.push(at + '.gitops is required: it names the repo, the path, the image (with {commit} in it) and the port');
+  if (t.command !== undefined) commandErrors(t.command, at + '.command').forEach(function (e) { errors.push(e); });
+  else if (t.provider === 'command') errors.push(at + '.command is required: it lists the deploy and rollback commands');
+  if (t.local !== undefined) localErrors(t.local, t.environments, at + '.local').forEach(function (e) { errors.push(e); });
+  else if (t.provider === 'local') errors.push(at + '.local is required: it names the start command and the port');
+  if (t.secrets_from !== undefined) secretsFromErrors(t.secrets_from, at + '.secrets_from').forEach(function (e) { errors.push(e); });
+  if (t.url !== undefined && t.provider === 'local') errors.push(at + '.url does not go with provider local: the app answers on the port you named on this machine');
   if (t.url !== undefined) textMapErrors(t.url, ENVIRONMENTS, [], at + '.url').forEach(function (e) { errors.push(e); });
   if (isMap(t.url)) ENVIRONMENTS.forEach(function (e) { if (t.url[e] !== undefined && !/^https?:\/\/[^\s/@]+(\/[^\s]*)?$/.test(t.url[e])) errors.push(at + '.url.' + e + ' must be an http or https address with no user name in it'); });
   if (t.health_path !== undefined && !(isText(t.health_path) && t.health_path[0] === '/')) errors.push(at + '.health_path must start with /');
   if (t.database !== undefined) textMapErrors(t.database, ['provider', 'project', 'database', 'role'], [], at + '.database').forEach(function (e) { errors.push(e); });
-  if (isMap(t.database) && t.database.provider !== undefined && ['postgres', 'neon', 'rehearsal'].indexOf(t.database.provider) === -1) errors.push(at + '.database.provider must be postgres, neon or rehearsal');
+  if (isMap(t.database) && t.database.provider !== undefined && !(typeof t.database.provider === 'string' && PROVIDER_NAME.test(t.database.provider))) errors.push(at + '.database.provider must be the name of a database provider: lowercase letters, digits and -');
   if (isMap(t.database) && t.database.provider !== undefined && (t.database.provider === 'rehearsal') !== (t.provider === 'rehearsal')) errors.push(at + '.database.provider: a rehearsal goes with a rehearsal, and a real provider with a real one');
   if (t.read_only_checks !== undefined && !isTextList(t.read_only_checks)) errors.push(at + '.read_only_checks must be a list of script paths');
   if (t.errors !== undefined) textMapErrors(t.errors, ['url', 'field', 'window_s', 'max_new'], ['url', 'field'], at + '.errors').forEach(function (e) { errors.push(e); });

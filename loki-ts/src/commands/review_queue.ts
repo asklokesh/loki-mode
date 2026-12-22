@@ -1,5 +1,5 @@
 // `loki review queue`: every open Loki PR in one list, ranked by risk. A PR is READY only when it is not a draft, CI is green,
-// the risk tier (recomputed here from the live diff with the run's own classifyRisk) is low, and its proof passport (receipt.dsse.json
+// the risk tier (recomputed here from the live diff with the run's own classifyRisk) is low and the reader read every changed line (reading "routine"), and its proof passport (receipt.dsse.json
 // in the receipt comment) verifies against a key the reader trusts and names this PR's exact head commit. Read-only unless --mark.
 import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
@@ -24,12 +24,12 @@ export type PassportStatus = "verified" | "unchecked" | "tampered" | "stale" | "
 interface PrRow { number: number; title: string; url: string; headRefName: string; headRefOid: string; baseRefOid: string; isDraft: boolean; labels: string[]; additions: number; deletions: number; changedFiles: number }
 interface PassportView { status: PassportStatus; outcome: string | null; receipt_sha256: string | null; kid: string | null; reason: string | null; predicate: Record<string, unknown> | null }
 export interface QueueEntry {
-  pr: PrRow; ready: boolean; rank: number; reasons: string[]; tier: RiskTier; riskReasons: string[]; riskSummary: string;
+  pr: PrRow; ready: boolean; rank: number; reasons: string[]; tier: RiskTier; riskReasons: string[]; riskSummary: string; reading: "routine" | "look"; look: { path: string; line: number | null; why: string }[];
   passport: PassportView; checks: "green" | "pending" | "red" | "none"; lines: number; files: number; paths: string[];
 }
 
 const USAGE = `Usage: loki review queue [--repo OWNER/REPO] [--pubkey FILE] [--limit N] [--json] [--mark]
-Lists open Loki PRs (head loki/*) ranked by risk. READY means: not a draft, CI green, risk tier low, and a proof
+Lists open Loki PRs (head loki/*) ranked by risk. READY means: not a draft, CI green, risk tier low, every changed line read, and a proof
 passport that verifies against --pubkey (default: the local receipt key) and names the PR's exact head commit.
 Risk is recomputed from the PR diff; LOKI_RISK_TIER is ignored. --mark adds the loki-ready label to READY PRs and
 removes it from the others. Exit: 0 listed, 1 gh failed, 2 usage error.
@@ -90,12 +90,12 @@ function assess(row: PrRow, d: ReviewQueueDeps, repo: string[], pubkey: KeyObjec
   const comments = d.gh(["pr", "view", n, ...repo, "--json", "comments", "-q", ".comments[].body"]);
   const passport = comments.rc === 0 ? judgePassport(comments.stdout, row.headRefOid, pubkey) : { status: "none" as const, outcome: null, receipt_sha256: null, kid: null, reason: "PR comments could not be read", predicate: null };
   const diff = d.gh(["pr", "diff", n, ...repo]);
-  let tier: RiskTier = "high", riskReasons = ["diff could not be read, so risk is not known"], riskSummary = "risk unknown: diff unavailable", lines = row.additions + row.deletions, files = row.changedFiles, paths: string[] = [];
+  let tier: RiskTier = "high", reading: QueueEntry["reading"] = "look", look: QueueEntry["look"] = [], riskReasons = ["diff could not be read, so risk is not known"], riskSummary = "risk unknown: diff unavailable", lines = row.additions + row.deletions, files = row.changedFiles, paths: string[] = [];
   if (diff.rc === 0 && diff.stdout.trim() !== "") {
     const haveBase = HEX.test(row.baseRefOid) && safeGitSpawn(d.cwd, ["cat-file", "-e", `${row.baseRefOid}^{commit}`], { encoding: "utf8" }).status === 0;
     const parsed = diffFilesFromPatch(diff.stdout, criticalRules(d.cwd, haveBase ? row.baseRefOid : undefined)).filter((f) => !f.path.startsWith(".loki-knowledge/")); // KNOWLEDGE: committed fact text is data, never graded as code (a fact reading "npm publish" is not a publish step)
     const a = classifyRisk(parsed, {}); // empty env: no LOKI_RISK_TIER override can lower the tier a reviewer sees
-    tier = a.tier; riskReasons = a.reasons; riskSummary = a.summary; lines = a.stats.lines; files = a.stats.files; paths = parsed.map((f) => f.path);
+    tier = a.tier; reading = a.reading; look = a.look; riskReasons = a.reasons; riskSummary = a.summary; lines = a.stats.lines; files = a.stats.files; paths = parsed.map((f) => f.path);
   }
   const reasons: string[] = [];
   if (row.isDraft) reasons.push("PR is a draft");
@@ -103,9 +103,10 @@ function assess(row: PrRow, d: ReviewQueueDeps, repo: string[], pubkey: KeyObjec
   else if (checks === "none") reasons.push("no CI checks reported");
   else if (checks === "red") reasons.push("CI checks failing or unreadable");
   if (tier !== "low") reasons.push(`risk tier ${tier}: ${riskReasons[0] ?? ""}`.trim());
+  else if (reading !== "routine") reasons.push("look: the reader could not read every changed line, so it cannot tell");
   if (passport.status !== "verified") reasons.push(passport.reason ?? "no verified passport");
   else if (passport.outcome !== "VERIFIED" && passport.outcome !== "ALREADY_SATISFIED") reasons.push(`passport run outcome is ${passport.outcome}`);
-  return { pr: row, ready: reasons.length === 0, rank: 0, reasons, tier, riskReasons, riskSummary, passport, checks, lines, files, paths };
+  return { pr: row, ready: reasons.length === 0 && reading === "routine", rank: 0, reasons, tier, riskReasons, riskSummary, reading, look, passport, checks, lines, files, paths };
 }
 
 export function rankEntries(es: QueueEntry[]): QueueEntry[] {
@@ -127,6 +128,11 @@ function readyBlock(e: QueueEntry): string {
     `  Risk: ${e.riskSummary}`,
     `  Next: gh pr review ${e.pr.number} --approve && loki merge pr ${e.pr.number} --require-verified`,
   ].join("\n");
+}
+
+function waitingBlock(e: QueueEntry): string {
+  const word = e.tier === "low" && e.reading !== "routine" ? "look" : e.tier; // the reader could not tell: say look, never ready
+  return [`#${e.pr.number} NEEDS REVIEW ${word} risk: ${e.reasons.map((r) => r.replace(/^risk tier \w+: /, "")).join("; ")}`, ...e.look.map((p) => `  look at ${p.path}${p.line === null ? "" : `:${p.line}`}: ${p.why}`)].join("\n");
 }
 
 async function mark(es: QueueEntry[], d: ReviewQueueDeps, repo: string[]): Promise<void> {
@@ -180,9 +186,9 @@ export async function runReviewQueue(argv: readonly string[], inject?: Partial<R
   if (!rows) return (d.err("loki review queue: gh pr list returned malformed output; nothing was judged\n"), 1);
   const entries = rankEntries(rows.filter((r) => r.headRefName.startsWith("loki/")).map((r) => assess(r, d, repo, pubkey)));
   if (v.values["json"]) {
-    d.out(`${JSON.stringify(entries.map((e) => ({ number: e.pr.number, url: e.pr.url, title: e.pr.title, head: e.pr.headRefOid, branch: e.pr.headRefName, ready: e.ready, rank: e.rank, reasons: e.reasons, risk: { tier: e.tier, reasons: e.riskReasons }, passport: { status: e.passport.status, outcome: e.passport.outcome, receipt_sha256: e.passport.receipt_sha256, kid: e.passport.kid }, checks: e.checks, lines: e.lines, files: e.files })), null, 2)}\n`);
+    d.out(`${JSON.stringify(entries.map((e) => ({ number: e.pr.number, url: e.pr.url, title: e.pr.title, head: e.pr.headRefOid, branch: e.pr.headRefName, ready: e.ready, rank: e.rank, reasons: e.reasons, risk: { tier: e.tier, reading: e.reading, look: e.look, reasons: e.riskReasons }, passport: { status: e.passport.status, outcome: e.passport.outcome, receipt_sha256: e.passport.receipt_sha256, kid: e.passport.kid }, checks: e.checks, lines: e.lines, files: e.files })), null, 2)}\n`);
   } else if (entries.length === 0) d.out("No open Loki PRs.\n");
-  else d.out(`${entries.map((e) => (e.ready ? readyBlock(e) : `#${e.pr.number} NEEDS REVIEW ${e.tier} risk: ${e.reasons.join("; ")}`)).join("\n")}\n`);
+  else d.out(`${entries.map((e) => (e.ready ? readyBlock(e) : waitingBlock(e))).join("\n")}\n`);
   if (v.values["mark"]) await mark(entries, d, repo);
   return 0;
 }

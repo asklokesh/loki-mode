@@ -1,0 +1,18 @@
+{
+  "contract": "deploy",
+  "adapter": "gitops",
+  "title": "Plain Kubernetes files in a repository",
+  "default": false,
+  "stand_in": false,
+  "can": ["Writes a Deployment, a Service and, when a host is set, an HTTPRoute as plain files and commits them to your configuration repository.","Shows the files and the image change a deploy would make, and commits nothing.","Goes back with a new commit holding the earlier image.","Leaves every file it did not write as it is, and says which one was in the way."],
+  "cannot": [{"call":"apply","why":"Your own Argo CD or Flux applies the files; Loki changes nothing in a cluster."},{"call":"health","why":"Only when the target names an address for the environment."},{"call":"remove","why":"No command of Loki takes the files out again yet; delete them in the repository."}],
+  "key_where": null,
+  "secret_names": [],
+  "mark": "stand-in",
+  "against": "a bare git repository on this machine; no cluster applied the files",
+  "checked_at": "2026-12-22T07:22:57Z",
+  "loki_version": "13.11.0",
+  "failed": [],
+  "removable": true,
+  "remove_instead": null
+}

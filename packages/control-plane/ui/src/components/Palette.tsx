@@ -27,7 +27,7 @@ export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () =>
     ["Knowledge", "#knowledge", "loki knowledge sources", "facts sources stale repositories tracker documents"],
     ["Moves", "#moves", "loki modernize status", "transform modernize migrate slices equivalence cut over old system"],
     ["Spend", href.montrics(montricsRows("spent")), "loki cost", "money cost budget"], ["Why work was not delivered", href.montrics(montricsRows("not_delivered")), "loki improve", "causes failures"], ["Still standing after the merge", href.montrics(montricsRows("standing_known")), "", "scorecard outcomes stayed taken back"],
-    ["Runners", "#settings/runners", "", "machines fleet"], ["What is real today", "#settings/real", "", "features code only proven"], ["Get started", "#settings/start", "", "first run setup connect"],
+    ["Connections", "#settings/connections", "loki doctor --parts", "outside parts test remove put back notice webhook email slack teams deploy database secrets code host model"], ["Runners", "#settings/runners", "", "machines fleet"], ["What is real today", "#settings/real", "", "features code only proven"], ["Get started", "#settings/start", "", "first run setup connect"],
   ];
   for (const [label, h, c, w] of tabs) a.push({ group: "Go to", label, cli: c, go: to(h), words: w });
   if (o.org) { a.push({ group: "Go to", label: "People and roles", cli: "loki control tenancy help", go: to("#settings/people"), words: "organisation admin members" }); a.push({ group: "Go to", label: "Access, endpoints and audit", cli: "", go: to("#settings/access"), words: "endpoints retention tenants tokens audit export" }); }
@@ -79,7 +79,8 @@ export function PaletteDialog({ onClose, actions, search = useWorkHits }: { onCl
   }, []);
   const n = q.trim().toLowerCase();
   const found = n ? actions.filter((a) => `${a.label} ${a.cli} ${a.group} ${a.words ?? ""}`.toLowerCase().includes(n)) : actions;
-  const acts = found.filter((a) => a.group !== "Keys"), keys = found.filter((a) => a.group === "Keys"); // the keys are text to read, not rows to choose
+  const order = [...new Set(found.map((a) => a.group))], rank = (a: PaletteAction): number => order.indexOf(a.group) * 2 + (n && a.label.toLowerCase().startsWith(n) ? 0 : 1); // in each group a page named by the typed letters comes before one that only mentions them
+  const acts = found.filter((a) => a.group !== "Keys").sort((x, y) => rank(x) - rank(y)), keys = found.filter((a) => a.group === "Keys"); // the keys are text to read, not rows to choose
   const items: { group: string; label: string; right: string; run: () => void }[] = [
     ...hits.map((h) => ({ group: "Work", label: h.label, right: h.sub, run: () => { location.hash = h.open; } })),
     ...acts.map((a) => ({ group: a.group, label: a.label, right: a.cli, run: a.go })),

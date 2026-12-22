@@ -305,7 +305,7 @@ await leg("959 role: a viewer is shown no question to answer and told how much w
   eq([viewer.items, viewer.can, viewer.others], [[], { answer: false, start: false }, 1], "a viewer");
   eq((await h.ask("GET", "/v1/needs", undefined, h.person("mia", "member"))).json.items.length, 1, "a member may answer");
   tenancy.createOrg(h.db, { id: "beta" });
-  eq((await h.ask("GET", "/v1/needs", undefined, h.person("bob", "member", "beta"))).json, { items: [], odd: [], total: 0, next_cursor: null, can: { answer: true, start: false }, others: 0 }, "another organisation");
+  eq((await h.ask("GET", "/v1/needs", undefined, h.person("bob", "member", "beta"))).json, { items: [], changes: [], odd: [], total: 0, next_cursor: null, can: { answer: true, start: false }, others: 0 }, "another organisation");
   h.close();
 });
 const goalRow = (o: Record<string, unknown> = {}): any => ({ program_id: "1a2b3c4d5e6f7a8b", goal: "Add an invoice export.", repo: "shop", origin: "acme/shop", bucket: "needs", state: "waiting", questions: [], waiting_for: null, ...o });
@@ -424,6 +424,11 @@ await leg("987 states: the page draws a fresh, a stale and a retired fact with w
 });
 
 // ---- #1016: deploys, rollbacks and the scorecard ----
+await leg("1016 words: a deploy command that ends with an exit code and speaks on stdout is quoted; only one that could not start says so", async () => {
+  const { runCollect } = await import(join(CP, "server/spawn.ts")), { deploySay } = await import(join(CP, "server/routes/ship.ts"));
+  eq(deploySay(await runCollect(["sh", "-c", "echo 'The files are back. Look, then accept.'; exit 1"], T)), { ok: false, say: "The files are back. Look, then accept." }, "its own words");
+  ok(/^could not run/.test((await runCollect([join(T, "no-such-program")], T)).stderr), "a program that is not there");
+});
 await leg("1016 history: a deploy and a rollback are listed under their environment with their checks, statement and what is there now; an unsigned line says nothing relies on it", async () => {
   const { DeploysView } = await view("Deploys.tsx");
   const on = { tab: "deploys", repos: null, cards: null, err: null, onRetry: () => undefined };
@@ -444,6 +449,9 @@ await leg("1016 history: a deploy and a rollback are listed under their environm
   for (const w of ["acme/shop Production of web LIVE It answered when it was last checked. Build bbbbbbb, shipped with a VERIFIED receipt, there since 2026-12-20.", "ROLLED BACK", "The app answered 500. It went back to aaaaaaa.", "Does it answer: answered 500", "No acceptance script ran against it.", "Data: The deploy changed no data.", "Taken back by ana: prices were wrong. It went back to bbbbbbb.", "ACCEPTED", "1 of 1 acceptance script passed against it.", "Errors after it: 0 new errors in 300 seconds (2 allowed)", "signed statement: deploys/ship-1.json", "This line is not signed by this computer, so nothing relies on it.", "Preview of web ON HOLD A build is there and nobody has accepted it.", "loki deploy accept --target web --environment preview", "Accepted by ana: the script reads an old label. It was held because: The total is wrong.", "A safety finding was accepted by sam: GET /api/prices returns data to a visitor who has not signed in. The reason: The price list is public.", "Approvals", "Approved production data by sam."]) ok(t.includes(w), `missing: ${w} in ${t}`);
   const over = draw(DeploysView, { ...on, repos: [{ repo: "r", environments: [], history: [line("ship-6", "deploy", { end: "held", checks: checks({ errors: { state: "watched", note: "7 new errors", new_errors: 7, allowed: 2 } }) })] }] });
   ok(/class="st bad"[^>]*><\/span><span>Errors after it: 7 new errors/.test(over) && !/class="st bad"/.test(draw(DeploysView, { ...on, repos: [{ repo: "r", environments: [], history: [line("ship-7", "deploy", { end: "accepted", checks: checks() })] }] })), "more errors than allowed look like a pass");
+  const cannotSee = text(draw(DeploysView, { ...on, repos: [{ repo: "r", environments: [], history: [line("ship-10", "rollback", { end: "held", reason: "prices were wrong", rolled_back: { ok: true, to: "bbbbbbb222", unseen: true, data: { note: "the data waits for a person" } } }, { by: "ana" }), line("ship-11", "accept", { end: "held", reason: "it runs", data_back: { note: "the reversal failed" } }, { by: "ana" })] }] }));
+  ok(cannotSee.includes("WAITS FOR YOU") && cannotSee.includes("The files of build bbbbbbb are back in the repository. Loki cannot see when they run") && !/ROLLBACK FAILED|It went back to/.test(cannotSee), `a take-back nobody can see yet: ${cannotSee}`);
+  ok(cannotSee.includes("STILL ON HOLD") && cannotSee.includes("Data: The reversal failed.") && !cannotSee.includes("ACCEPTED BY A PERSON"), "an accept whose data did not go back reads as accepted");
   ok(t.indexOf("Taken back by ana") < t.indexOf("The app answered 500"), "the newest first");
   const say = (o: Record<string, unknown>): string => text(draw(DeploysView, { ...on, ...o })).replace("Deploys and rollbacks Scorecard ", "").replace("What is live where, since when, and what is waiting for a yes.", "").trim();
   eq([say({}), say({ repos: [] }).split(". ")[0], say({ err: { status: 403, message: "x" } }).split(",")[0], say({ err: { status: 500, message: "The control service hit an error." } })], ["Reading what was deployed", "Nothing has been deployed through Loki on this computer yet", "Deploys are read from the computer that runs this Hub", "The control service hit an error. Try again"], "the four states");

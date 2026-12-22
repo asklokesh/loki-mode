@@ -1,7 +1,7 @@
 // The whole UI: load the runs once, pick the pane from the address, draw it inside the shell. "Search or do anything" opens on K and Cmd or Ctrl K.
 import { useEffect, useRef, useState } from "react";
 import { Loading, RepoUnknown, Shell, SignIn } from "./components/Shell";
-import { WorkList } from "./components/WorkList";
+import { WorkList, WorkPills } from "./components/WorkList";
 import { WorkDetail, WorkPage } from "./components/WorkDetail";
 import { NewWork } from "./components/NewWork";
 import { StartBox } from "./components/StartBox";
@@ -11,6 +11,7 @@ import { Repos } from "./components/Repos";
 import { Palette, paletteActions } from "./components/Palette";
 import { Checks } from "./components/Checks";
 import { Goals } from "./components/Goals";
+import { Lines } from "./components/Lines";
 import { VerifySetup } from "./components/VerifySetup";
 import { Repo } from "./components/Repo";
 import { NeedsYou } from "./components/NeedsYou";
@@ -124,14 +125,15 @@ export function App() {
   // An empty Hub: the one box that starts work first (it draws the line of what was started itself), with Get started under it.
   const freshHub = (
     <div className="body" style={{ overflow: "auto" }}><div style={{ gridColumn: "1/-1" }}>
-      <section className="page"><div className="dwrap narrow"><StartBox defaultRepo={null} origins={repos} onStarted={d.reload} autoFocus /></div></section>
+      <section className="page"><div className="dwrap narrow"><StartBox defaultRepo={null} origins={repos} onStarted={d.reload} autoFocus /><Lines quiet /></div></section>
       <GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />
     </div></div>
   );
   const openNew = (): void => setNewOpen(true);
   // a button on the page always opens the dialog: for a viewer who may not start work it says who can, where a dead button would say nothing
   const handIn = (r: string): void => { setNewRepo(r); setNewOpenRaw(true); };
-  if (hub === "repo" && repoKnown === null) main = <div className="body"><section className="page"><div className="dwrap"><Loading what="Looking for this repository" /></div></section></div>;
+  if (onList && route.query?.["view"] === "jobs") main = <div className="body"><section className="page"><div className="dwrap narrow"><WorkPills /><Lines /></div></section></div>;
+  else if (hub === "repo" && repoKnown === null) main = <div className="body"><section className="page"><div className="dwrap"><Loading what="Looking for this repository" /></div></section></div>;
   // Turning the check on needs no earlier run, so its card stays for a repository named owner/name.
   else if (hub === "repo" && !repoKnown) main = <div className="body"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
   else if (hub === "repo") main = <div className="body"><Repo key={route.repo} name={route.repo ?? ""} tab={(route.tab ?? "work") as "work" | "issues" | "checks" | "knowledge" | "moves"} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;

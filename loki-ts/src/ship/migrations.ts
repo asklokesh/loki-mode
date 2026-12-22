@@ -163,7 +163,7 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
 
 const otherColumns = (before: DatabaseFacts, now: DatabaseFacts): string[] => Object.keys({ ...before, ...now }).filter((t) => before[t]?.schema !== now[t]?.schema);
 
-export interface DataBack { ok: boolean; how: "reversal" | "snapshot" | "none"; note: string }
+export interface DataBack { ok: boolean; how: "reversal" | "snapshot" | "none"; note: string; waits?: string[] /* the deploys whose data goes back only when a person accepts the rollback */ }
 /** What went away with a reversal: a table the deploy had added, with its rows, or rows of a table that stays. */
 const goneRows = (had: DatabaseFacts, now: DatabaseFacts): string[] => Object.keys(had).sort().flatMap((t) => {
   const less = had[t]!.rows - (now[t]?.rows ?? 0);

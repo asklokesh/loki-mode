@@ -392,9 +392,9 @@ while IFS= read -r l; do
     case "$l" in PASS\ *) ok "ship ${l#PASS }" ;; FAIL\ *) bad "ship ${l#FAIL }" ;; esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "ship driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
-# a change across repositories (ship/program_deploy.ts) and the deploy and database adapters (ship/adapters); every pass is a stand-in pass, and the
+# a change across repositories (ship/program_deploy.ts), the deploy and database adapters and the three open targets (ship/adapters); every pass is a stand-in pass, and the
 # Postgres leg runs only with LOKI_TEST_POSTGRES_URL
-for f in ship-program ship-adapters; do
+for f in ship-program ship-adapters ship-open-targets; do
     mkdir -p "$T/$f/home"
     res="$(HOME="$T/$f/home" bun "$ROOT/tests/min/fixtures/$f.ts" "$ROOT" "$T/$f" 2>&1)"
     while IFS= read -r l; do

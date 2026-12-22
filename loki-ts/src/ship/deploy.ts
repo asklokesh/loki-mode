@@ -17,6 +17,7 @@ import { CURRENT_RELEASE, envFileVerb, firstInstalledCommand, installHint, isDes
 import type { DeployProvider, DeployResult } from "./providers.ts";
 import { maskValues } from "./secrets.ts";
 import { sessionProblem, type Environment } from "./ledger.ts";
+import { offSentence, partOff } from "../util/parts_off.ts";
 import { BOLD, clearProvenance, domainStep, GREEN, loadEnvFile, NC, probeHealth, probeLiveBinding, recordOnChange, RED, writeDeployRecord, writeProvenance, YELLOW } from "./record.ts";
 import type { LineAfter, LinesResult } from "./after_deploy.ts";
 import type { PreviewResult } from "./adapters/hosted_preview.ts";
@@ -506,6 +507,7 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
   if ("error" in o) { err(o.error); return o.code; }
   const session = o.execute ? sessionProblem(env) : null; // with or without --target: nothing leaves this machine on an agent's word
   if (session) { err(`loki deploy --execute: ${session}`); return 1; }
+  if (o.execute && partOff("deploy/cli", env)) { err(`REFUSED: ${offSentence("deploy/cli")}`); return 1; } // the same door a target has, for a deploy with no target
   if (o.execute && o.destination === "preview") return (await runPreview(o, env)).rc;
   const cicd = detectCicd(o.dir);
   const type = detectType(o.dir);

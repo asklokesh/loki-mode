@@ -1,15 +1,15 @@
 // The database of an environment (#1008): created the same way in preview, staging and production through one provider of the adapters (Postgres is the
 // open default), with a yes for the target first, its address kept in the secrets broker and its creation in the ship record.
-import { DATABASE_ADAPTERS } from "./adapters/index.ts";
+import { adapterRefusal, DATABASE_ADAPTERS } from "./adapters/index.ts";
 import { appendShip, newShipId, type Environment } from "./ledger.ts";
 import { actAt, databaseLine, linesFor, yesLine, type Place } from "./environments.ts";
 import type { DatabaseProvider } from "./providers.ts";
 import { sendShip } from "../trace/send.ts";
-import { putSecret, secretsFor, type Step } from "./secrets.ts";
+import { putSecret, stepSecrets, type Step } from "./secrets.ts";
 import { policyRefusal, type TargetSpec } from "./targets.ts";
 
 export const DATABASE_PROVIDERS = Object.keys(DATABASE_ADAPTERS);
-export const databaseProvider = (t: TargetSpec): DatabaseProvider | null => (t.database ? DATABASE_ADAPTERS[t.database.provider] ?? null : null);
+export const databaseProvider = (t: TargetSpec): DatabaseProvider | null => (t.database && Object.hasOwn(DATABASE_ADAPTERS, t.database.provider) ? DATABASE_ADAPTERS[t.database.provider]! : null);
 
 const APP_SECRET_S = 86_400;
 /** `loki deploy database create`: refused without the allow list and a yes for the target; the address goes to the broker and is never returned. */
@@ -20,12 +20,13 @@ export async function createDatabase(p: Place, a: { target: string; environment:
   if (refusal) refused.push(refusal);
   if (!target) return { refused: refused.length ? refused : [`no target ${a.target} is set up in .loki/policies.json`] };
   const provider = databaseProvider(target);
-  if (!provider) refused.push(target.database ? `Loki has no database provider ${target.database.provider} (it has ${DATABASE_PROVIDERS.join(", ")})` : `target ${target.name} names no database in .loki/policies.json`);
+  if (!provider) refused.push(target.database ? adapterRefusal("database", target.database.provider, p.env)! : `target ${target.name} names no database in .loki/policies.json`);
+  else if (adapterRefusal("database", provider.name, p.env)) refused.push(adapterRefusal("database", provider.name, p.env)!);
   if (!yesLine(p.lines, target, a.environment, null)) refused.push(`a database costs money and holds data, so ${target.name} in ${a.environment} needs a yes from a named person: loki deploy yes --target ${target.name} --environment ${a.environment} --by "<name>"`);
   if (databaseLine(linesFor(p.lines, target), target.name, a.environment)) refused.push(`${a.environment} of ${target.name} already has a database`);
   if (refused.length || !provider) return { refused };
   const place = { recordDir: p.recordDir, target: target.name, environment: a.environment };
-  const made = await provider.create({ recordDir: p.recordDir, target, environment: a.environment, secrets: secretsFor(place, "migrations", p.env, p.now()) });
+  const made = await provider.create({ recordDir: p.recordDir, target, environment: a.environment, secrets: stepSecrets(place, target, "migrations", p.env, p.now()) });
   const production = a.environment === "production";
   const steps: Step[] = production ? ["deploy", "migrations"] : ["deploy", "migrations", "tests"];
   for (const [name, value] of Object.entries(made.secrets)) putSecret(place, { name, value, steps, by: a.by, lifetime_s: production ? APP_SECRET_S : null }, p.env, p.now());

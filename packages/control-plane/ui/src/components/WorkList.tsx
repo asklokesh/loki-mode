@@ -2,7 +2,7 @@
 // what the filters offer and which goals stand for their parts is the server's answer (GET /v1/work); this file only draws it, a page of rows at a time.
 // A work row links to #work/<change_id> (its latest attempt in full), an earlier attempt to #run/<source>/<run>: App's keyboard handler steps j and k
 // over `.list a.row` by aria-current, and Enter follows the focused link.
-import type { RunRow, WorkItem } from "../api";
+import type { RunRow, WorkCounts, WorkItem } from "../api";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { goalLine, goalTitle, type GoalRow, type ListView } from "../lib/model";
 import { choicesOf, FilterBar, filterValues, viewSpecs } from "./FilterBar";
@@ -32,6 +32,13 @@ const EMPTY: Record<ListView, string> = {
 /** The pills over the one list, in order; each is a bucket of GET /v1/work and its count is the server's. */
 const PILLS: readonly [Exclude<ListView, "needs">, string][] = [["running", "Running"], ["delivered", "Delivered"], ["history", "History"], ["all", "All"]];
 const pillHref = (k: string, q: Readonly<Record<string, string>>): string => withQuery(k === "all" ? "#work" : `#work/${k}`, q);
+/** The lists of Work, the recurring jobs among them. bucket is the open one; none: the jobs are open. */
+export const WorkPills = ({ bucket, query = {}, counts }: { bucket?: ListView; query?: Readonly<Record<string, string>>; counts?: WorkCounts }) => (
+  <nav className="pills lchips" aria-label="Which work">
+    {PILLS.map(([k, word]) => <a key={k} className="lchip" href={pillHref(k, query)} aria-current={bucket === k ? "page" : undefined}>{word}{counts ? <span className="sub"> {counts[k]}</span> : null}</a>)}
+    <a className="lchip" href="#work?view=jobs" aria-current={bucket === undefined ? "page" : undefined}>Recurring jobs</a>
+  </nav>
+);
 const GOAL_TONE: Record<WorkItem["bucket"], Tone> = { needs: "warn", running: "run", delivered: "idle", history: "idle" };
 
 type Props = {
@@ -115,7 +122,7 @@ export function Work({ title, sub, query = {}, selected, selectedWork = null, se
   const key = (s: { source_id: string; run_id: string }): string => `${s.source_id}/${s.run_id}`;
 
   const row = (i: WorkItem) => {
-    const lk = key(i.latest), pr = safeHttpsHref(i.pr?.url), line = rowLine(i), label = i.lines?.label ?? i.label; // the same label as the card and the page
+    const lk = key(i.latest), pr = safeHttpsHref(i.pr?.url), line = [i.latest.job ? `Recurring job ${i.latest.job}` : "", rowLine(i)].filter(Boolean).join(": "), label = i.lines?.label ?? i.label; // the same label as the card and the page
     return (
       <div key={i.id} className="wg">
         <a className="row" href={workHref(i)} aria-current={selected === lk || (!!selectedWork && (selectedWork === i.change_id || selectedWork === i.id)) ? "true" : undefined} data-run={lk}>
@@ -141,9 +148,7 @@ export function Work({ title, sub, query = {}, selected, selectedWork = null, se
   return (
     <section className="list" aria-label="Work" aria-busy={w.loading}>
       <Header title={title} sub={line} q={q} setQ={setQ} filter={filter} onClearFilter={onClearFilter}>
-        <nav className="pills lchips" aria-label="Which work">
-          {PILLS.map(([k, word]) => <a key={k} className="lchip" href={pillHref(k, query)} aria-current={bucket === k ? "page" : undefined}>{word}{w.data ? <span className="sub"> {w.data.counts[k]}</span> : null}</a>)}
-        </nav>
+        <WorkPills bucket={bucket} query={query} counts={w.data?.counts} />
         <details className="ffold">
           <summary>{set ? `Filters: ${set} set` : "Filters"}</summary>
           {bar}

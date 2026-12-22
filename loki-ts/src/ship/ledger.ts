@@ -207,7 +207,7 @@ export function deployEnds(lines: readonly ReadLine[]): DeployEnd[] {
     }
     const of = all.findLast((x) => x.commit === l.commit && (x.d.status === "live" || x.d.status === "held"))?.d;
     if (!of) continue;
-    of.status = l.kind === "accept" ? "live" : there ? "held" : "taken_back";
+    of.status = l.kind === "accept" ? (l.data["end"] === "held" ? "held" : "live") : there ? "held" : "taken_back";
     of.acts.push(l.at);
   }
   // held is what is there now and waits, as Needs you reads it (standings); a build that was held and is not there any more was replaced

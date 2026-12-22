@@ -1,0 +1,24 @@
+{
+  "contract": "database",
+  "adapter": "neon",
+  "title": "Neon hosted Postgres",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Create the database of an environment.",
+    "Take a snapshot and make a separate copy of it, to try a schema change and its reversal on.",
+    "Put a snapshot back, run a statement and list the tables with their row counts and digests."
+  ],
+  "cannot": [],
+  "key_where": "An API key kept in the secrets broker for the migrations step.",
+  "secret_names": [
+    "NEON_API_KEY"
+  ],
+  "mark": "not run",
+  "against": null,
+  "checked_at": null,
+  "loki_version": "13.11.0",
+  "failed": [],
+  "removable": true,
+  "remove_instead": null
+}

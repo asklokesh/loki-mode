@@ -7,7 +7,6 @@
 - [The reviewer seam (R10)](#the-reviewer-seam-r10)
   - [Install](#install)
 - [Manifests are data, never code](#manifests-are-data-never-code)
-- [`src/plugins/` is NOT a seam (status: unwired)](#srcplugins-is-not-a-seam-status-unwired)
 - [Adding a real gate](#adding-a-real-gate)
 <!-- TOC:END -->
 
@@ -94,19 +93,6 @@ manifest carrying a `postinstall` field:
 
 The command in that field did not run. Covered by the test
 `manifest postinstall field is not stored and never runs (data-only)`.
-
-## `src/plugins/` is NOT a seam (status: unwired)
-
-`src/plugins/` contains `GatePlugin`, `AgentPlugin`, `MCPPlugin`,
-`IntegrationPlugin`, a loader and a validator.
-
-**Status: not wired.** No engine file calls any of it, and the loop will never
-call it. There is no `require` of `src/plugins` in
-`autonomy/loki` or anywhere outside its own files.
-
-Do not register a gate through `GatePlugin` expecting the loop to execute it.
-Registration succeeds and nothing ever calls the gate. It is documented here so
-the next reader does not mistake a green test suite for a working feature.
 
 ## Adding a real gate
 

@@ -1,0 +1,42 @@
+// The "when" of a recurring job (a line in the code): one small contract, two triggers. Nothing else in TypeScript owns when work starts by itself.
+import type { AdapterResult } from "../integrations/adapter.ts";
+import type { LineSpec } from "./line_file.ts";
+import { scheduleTrigger } from "./schedule.ts";
+import { webhookTrigger } from "./webhook.ts";
+
+export interface Firing {
+  line: string;
+  /** UTC ISO time this firing is due. */
+  due_at: string;
+  cause: "schedule" | "webhook" | "once";
+  /** The same key twice is one firing. */
+  key: string;
+  /** Outside text, kept as data, never read as an instruction. */
+  data: string | null;
+}
+
+export interface Trigger {
+  readonly kind: string;
+  describe(): string;
+  /** The first due time after `after` (UTC ISO), or null when there is none. */
+  next?(after: string): string | null;
+  /** A signed call from outside; { ok: true, value: null } is a call that starts nothing. */
+  accept?(request: Request): Promise<AdapterResult<Firing | null>>;
+}
+
+type Opts = { secret: (name: string) => string | null; line?: string };
+
+export const TRIGGERS: Record<string, (when: LineSpec["when"], o: Opts) => Trigger> = {
+  schedule: (when, _o) => (when.kind === "schedule" ? scheduleTrigger(when.cron, when.zone ?? "local") : failing("schedule")),
+  webhook: (when, o) => (when.kind === "webhook" ? webhookTrigger(when.senders, o.secret, o.line ?? "") : failing("webhook")),
+};
+
+function failing(kind: string): Trigger {
+  return { kind, describe: () => `a ${kind} that does not match its file` };
+}
+
+/** The trigger a line's "when" names, or null for a kind this build does not know. */
+export function trigger(when: LineSpec["when"], o: { secret?: (name: string) => string | null; line?: string } = {}): Trigger | null {
+  const make = TRIGGERS[when.kind];
+  return make ? make(when, { secret: o.secret ?? (() => null), ...(o.line !== undefined ? { line: o.line } : {}) }) : null;
+}

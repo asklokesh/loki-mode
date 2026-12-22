@@ -185,6 +185,14 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/stats/accuracy", "runs:read"], // lane D3: as the outcomes block it details
   ["POST", "/v1/stats/accuracy/override", "machine"], // lane D3: an owner correction, recorded and audited
   ["GET", "/v1/doctor", "machine"],
+  ["GET", "/v1/connections", "org:admin"], // Settings, Connections: the parts of this machine, for the people who may change them
+  ["POST", "/v1/connections/:kind/:name/test", "org:admin"],
+  ["DELETE", "/v1/connections/:kind/:name", "org:admin"],
+  ["POST", "/v1/connections/:kind/:name/restore", "org:admin"],
+  ["POST", "/v1/notices/test", "org:admin"],
+  ["POST", "/v1/needs/wrong-call", "runs:write"], ["GET", "/v1/ship/plan", "machine"], ["POST", "/v1/ship/to", "machine"],
+  ["GET", "/v1/jobs", "runs:read"], ["POST", "/v1/jobs/read", "work:start"], ["POST", "/v1/jobs/on", "work:start"], ["POST", "/v1/jobs/off", "work:start"], ["POST", "/v1/jobs/left-out", "work:start"], ["POST", "/v1/jobs/:id/off", "work:start"], ["POST", "/v1/jobs/:id/on", "work:start"], ["POST", "/v1/jobs/:id/run", "work:start"], ["POST", "/v1/jobs/:id/fire", "work:start"],
+  ["POST", "/v1/notices/send", "runs:ingest"], ["GET", "/v1/notices/choice", "runs:read"], ["PUT", "/v1/notices/choice", "runs:write"], ["GET", "/v1/notices/question", "runs:read"],
   ["GET", "/v1/fleet/runs", "runs:read"],
   ["GET", "/v1/fleet/summary", "runs:read"],
   ["GET", "/v1/improve/causes", "machine"],
@@ -275,9 +283,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/programs/:id/steer", "machine"],
   ["POST", "/v1/programs/:id/answer", "machine"],
   ["POST", "/v1/programs/:id/stop", "machine"],
-  // the production release (routes/ship.ts): this machine's own ship records and scorecards, so the owner's
+  // the production release (routes/ship.ts): this machine's own ship records, so the owner's
   ["GET", "/v1/ship/history", "machine"],
-  ["GET", "/v1/ship/scorecard", "machine"],
   ["GET", "/v1/programs/:id/plan", "machine"],
   ["POST", "/v1/programs/:id/plan", "machine"],
   ["POST", "/v1/ship/program", "machine"],

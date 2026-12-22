@@ -8,6 +8,7 @@ import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
 import { causeOf } from "../../../../loki-ts/src/measures/compute.ts";
 import type { Deploy, Facts, MeasureId, Period, Piece, Pr, Scope, Try } from "../../../../loki-ts/src/measures/types.ts";
 import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
+import { personOfRun } from "../../../../loki-ts/src/e10ext/runner_report.ts";
 import type { DeployEnd } from "../../../../loki-ts/src/ship/ledger.ts";
 import { covers, within, type View } from "../db/company.ts";
 import type { Db } from "../db/migrate.ts";
@@ -141,7 +142,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
       const stateOf: Try["state"] = r.endedAt ? "ended" : paused.has(k) ? "paused" : last !== null && now - Date.parse(last) > LOST_AFTER_MS ? "lost" : "running";
       const said = isNewest && r.endedAt && !delivered && !openPr ? causeOf(sayOutcome, currentLabel(verdict(r))) : null;
       return {
-        source_id: r.sourceId, run_id: r.runId, n: i + 1, started_at: r.startedAt, ended_at: r.endedAt, last_heard_at: last, state: stateOf, label: currentLabel(verdict(r)), model: r.model, person: r.startedBy ?? r.actor,
+        source_id: r.sourceId, run_id: r.runId, n: i + 1, started_at: r.startedAt, ended_at: r.endedAt, last_heard_at: last, state: stateOf, label: currentLabel(verdict(r)), model: r.model, person: personOfRun(r),
         usd: r.costUsd, partial_usd: r.partialUsd, agent_sessions: r.totalSessions, trace_id: r.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null,
       };
     });
@@ -172,7 +173,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   for (const r of rows) {
     const k = keyOf(r), p = paused.get(k), org = r.orgId, repo = repoOf(r);
     if (!p || r.endedAt || asked.has(k)) continue;
-    pieces.push({ id: `paused:${k}`, title: titles.get(k) ?? r.issueRef ?? r.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: null, goal_id: null, tries: [], run: { source_id: r.sourceId, run_id: r.runId, model: r.model, person: r.startedBy ?? r.actor }, pr: null, waiting: { on: "paused", since: p.at, why: pausedSay(p.why) } });
+    pieces.push({ id: `paused:${k}`, title: titles.get(k) ?? r.issueRef ?? r.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: null, goal_id: null, tries: [], run: { source_id: r.sourceId, run_id: r.runId, model: r.model, person: personOfRun(r) }, pr: null, waiting: { on: "paused", since: p.at, why: pausedSay(p.why) } });
   }
 
   const pieceOfChange = new Map<string, string>();
