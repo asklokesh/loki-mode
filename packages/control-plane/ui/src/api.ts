@@ -790,3 +790,20 @@ export async function downloadMontricsCsv(path: string, name = "montrics.csv"): 
   const url = URL.createObjectURL(await res.blob());
   try { const a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
 }
+
+// Connections (Settings, Connections): every outside part, read from the server, which asks the loki command (release 13.12.0, contract C6).
+export type PartKind = "code-host" | "deploy" | "database" | "secrets" | "notices" | "model";
+export type PartMark = "real" | "stand-in" | "not run";
+export interface ConnectionRow {
+  id: string; kind: PartKind; name: string; title: string; is_default: boolean; stand_in: boolean; can: string[]; cannot: { call: string; why: string }[]; key_where: string | null;
+  mark: PartMark; mark_words: string; against: string | null; checked_at: string | null; last_answered_at: string | null; last_answer: "answered" | "did not answer" | null; last_note: string | null;
+  off: boolean; actions: ("test" | "remove" | "put_back")[]; remove_instead: string | null;
+}
+export interface Connections { rows: ConnectionRow[]; groups: { kind: PartKind; title: string }[]; read_at: string }
+export interface NoticeRecord { channel: string; outcome: "delivered" | "failed" | "unknown"; note: string; at: string; stand_in: boolean }
+const partPath = (r: { kind: string; name: string }): string => `/v1/connections/${encodeURIComponent(r.kind)}/${encodeURIComponent(r.name)}`;
+export const getConnections = (): Promise<Connections> => get<Connections>("/v1/connections");
+export const testConnection = (r: { kind: string; name: string }): Promise<{ id: string; ok: boolean; note: string; at: string }> => sendJson("POST", `${partPath(r)}/test`, {});
+export const removeConnection = (r: { kind: string; name: string }): Promise<{ id: string; off: true; note: string }> => sendJson("DELETE", partPath(r), {});
+export const restoreConnection = (r: { kind: string; name: string }): Promise<{ id: string; off: false; note: string }> => sendJson("POST", `${partPath(r)}/restore`, {});
+export const testNotices = (channel?: string): Promise<{ results: NoticeRecord[]; none_set: boolean }> => sendJson("POST", "/v1/notices/test", channel ? { channel } : {});

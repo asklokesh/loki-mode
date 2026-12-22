@@ -27,7 +27,7 @@ export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () =>
     ["Knowledge", "#knowledge", "loki knowledge sources", "facts sources stale repositories tracker documents"],
     ["Moves", "#moves", "loki modernize status", "transform modernize migrate slices equivalence cut over old system"],
     ["Spend", href.montrics(montricsRows("spent")), "loki cost", "money cost budget"], ["Why work was not delivered", href.montrics(montricsRows("not_delivered")), "loki improve", "causes failures"], ["Still standing after the merge", href.montrics(montricsRows("standing_known")), "", "scorecard outcomes stayed taken back"],
-    ["Runners", "#settings/runners", "", "machines fleet"], ["What is real today", "#settings/real", "", "features code only proven"], ["Get started", "#settings/start", "", "first run setup connect"],
+    ["Connections", "#settings/connections", "loki doctor --parts", "outside parts test remove put back notice webhook email slack teams deploy database secrets code host model"], ["Runners", "#settings/runners", "", "machines fleet"], ["What is real today", "#settings/real", "", "features code only proven"], ["Get started", "#settings/start", "", "first run setup connect"],
   ];
   for (const [label, h, c, w] of tabs) a.push({ group: "Go to", label, cli: c, go: to(h), words: w });
   if (o.org) { a.push({ group: "Go to", label: "People and roles", cli: "loki control tenancy help", go: to("#settings/people"), words: "organisation admin members" }); a.push({ group: "Go to", label: "Access, endpoints and audit", cli: "", go: to("#settings/access"), words: "endpoints retention tenants tokens audit export" }); }
