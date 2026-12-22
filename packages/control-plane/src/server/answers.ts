@@ -118,3 +118,10 @@ export function markTaken(db: Db, a: Asked, now = new Date()): void {
   const ids = standing(rowsOf(db, a, shaOf(db, a))).map((r) => r.id);
   if (ids.length) db.update(runAnswers).set({ state: "taken", decidedAt: now.toISOString() }).where(inArray(runAnswers.id, ids)).run();
 }
+/** True when an answer stands (open, chosen or taken) for the question the run is stopped on now and no two answers differ. */
+export function answerStands(db: Db, source: string, run: string): boolean {
+  const a = askedOf(db, source, run);
+  if (!a) return false;
+  const rows = rowsOf(db, a, shaOf(db, a)).filter((r) => r.state !== "replaced");
+  return standing(rows).length > 0 && !differ(rows);
+}
