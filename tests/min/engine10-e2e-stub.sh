@@ -1155,7 +1155,7 @@ print(len(pr), bool(pr and pr[0]["data"].get("draft")), sum(e.get("type") == "de
 PY
 }
 
-run_pr block none LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=BLOCK LOKI_E10_ONE_ROAD=0 # L003 is the plain road's count: the work road adds a review during the build
+run_pr block none LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=BLOCK LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update # the change brings its own test, the check that can show it on this road; L003 is the plain road's count: the work road adds a review during the build
 f="$(pr_facts)"; set -- $f
 [ "$1" = 1 ] && [ "$3" = 1 ] && ok "medium PR run: PR opened and deep verify ran" || { bad "medium PR run facts: $f"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ "$5" = 0 ] && ok "no result-cost file or event carries a -council iteration" || bad "council iteration found after the run ($5)"
@@ -1173,7 +1173,7 @@ run_pr highrev none LOKI_RISK_TIER=high E2E_STUB_REVIEW=FLAG LOKI_PR_DRAFT=1
 grep -q 'cross-review flag (claude): stub reviewer concern' "$RUNDIR/receipt.json" && ok "high-risk default-model run: the cross-review ran (no --model label passed to the CLI)" || bad "high-risk default-model run: cross-review did not run (reviewer got the provider-default label as --model?)"
 grep -q 'cross-review not run: claude exited' "$RUNDIR/receipt.json" && bad "high-risk run: reviewer exited non-zero" || ok "high-risk run: reviewer exit clean"
 
-run_pr flag none LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG LOKI_PR_DRAFT=1 LOKI_E10_ONE_ROAD=0
+run_pr flag none LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG LOKI_PR_DRAFT=1 LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update
 f="$(pr_facts)"; set -- $f
 [ "$4" = 1 ] && [ "$5" = 0 ] && ok "FLAG run: one review session, no council" || bad "FLAG run facts: $f"
 grep -q 'cross-review flag (claude): stub reviewer concern' "$RUNDIR/receipt.json" && ok "reviewer FLAG finding lands on the receipt as NOT PROVEN" || bad "FLAG finding missing from the receipt"
@@ -1509,7 +1509,7 @@ console.log([j(n("issue", 6, null, env, true)) === j([pr.NO_INDEPENDENT_PROOF_NO
 # G5 SKIP-NOTE end to end (oc63960): a full suite red only on base ids must seal without the "fix round skipped" note holding it; the same run with one
 # new failing id in that suite is held by it. Plant G5-10: util/check_result.ts suiteSkipHolds always false: the new-id run seals without the note.
 snote() { python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("verdict"), any(str(n).startswith("fix round skipped: only full-suite failures remained") for n in r.get("not_proven", [])))' "$RUNDIR/receipt.json" 2>/dev/null || echo no-receipt; }
-run_pr stable stable LOKI_PR_DRAFT=1 LOKI_E10_ONE_ROAD=0
+run_pr stable stable LOKI_PR_DRAFT=1 LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update
 f="$(pr_facts)"; set -- $f
 [ "$8" = success ] && ok "deep full suite red only on base-red ids: status success" || bad "base-red full suite gave status $8 ($f)"
 grep -q '"base_red": true' "$RUNDIR/receipt-addendum-1.json" && ok "addendum marks the base-red suite" || bad "addendum lacks base_red"
@@ -3435,22 +3435,20 @@ case "$E1H" in "receipt=0 md=0 events=0 cache=0 without=start failure") ok "E1 h
 # FN-STEPS (#714) on the stub run: the same two bun checks once written as direct loki_cmd steps and once moved into functions of the proof script. Both runs have an
 # own proof on the receipt, with the same label, acceptance facts and own-proof outcomes: a wrapped step counts exactly as the direct one. (With
 # LOKI_E10_FN_STEPS=0 the wrapped run has no counted step, so no own proof: that is the 11.197.0 reading the leg guards against.) Without the change bun prints
-# "SyntaxError: Export named 'multiply' not found" above its last three lines. The task asks for multiply, so that is not a hidden start failure (#742, which
-# takes out only a symbol the change invented and the task does not name): both steps count as on 11.245.0, and the receipt has no hidden_start and no line
-# for it (scope-and-fix FN18 and FN23 pin the invented case).
+# "SyntaxError: Export named 'multiply' not found" above its last three lines. The task asks for multiply, so both steps count (scope-and-fix FN18 and FN23 pin
+# the name the change made up).
 FN_M1="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(2, 3) !== 6) process.exit(1);'"; FN_M2="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(-2, 3) !== -6) process.exit(1);'"
 fn_own() { python3 -I -c 'import json, os, sys
 try: r = json.load(open(os.path.join(sys.argv[1], "receipt.json")))
 except Exception: print("no receipt"); sys.exit(0)
 o = r.get("own_proof")
-hs = sum(1 for x in r.get("not_proven", []) if "step(s) of the own proof failed without the change only where a symbol the change invented is missing" in x and "not counted as proof" in x)
-print("own=none" if not o else "own=%s steps=%d without=%s hidden_start=%s hidden_line=%d" % (o.get("ok"), len(o.get("steps") or []), ",".join(str(x.get("outcome")) for x in (o.get("without_checks") or [])), o.get("hidden_start", 0), hs))' "$RWRUN"; }
+print("own=none" if not o else "own=%s steps=%d without=%s" % (o.get("ok"), len(o.get("steps") or []), ",".join(str(x.get("outcome")) for x in (o.get("without_checks") or []))))' "$RWRUN"; }
 printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "item one" %s\nloki_cmd 2 "item two" %s\n' "$FN_M1" "$FN_M2" > "$RWD/cfg/proof.sh"
 rw_engine fndirect "$RWD/list.md"; FN_D="$(rw_facts) $(fn_own)"
 printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nm1() { %s; }\nm2() { %s; }\nloki_cmd 1 "item one" m1\nloki_cmd 2 "item two" m2\n' "$FN_M1" "$FN_M2" > "$RWD/cfg/proof.sh"
 rw_engine fnwrapped "$RWD/list.md"; FN_W="$(rw_facts) $(fn_own)"
 rm -f "$RWD/cfg/proof.sh"
-case "$FN_D" in *" own=none"*|"no "*) bad "FN-STEPS stub run: the direct leg has no own proof ($FN_D)" ;; *" own=True steps=2 "*" hidden_start=0 hidden_line=0") ;; *) bad "HIDDEN-START stub run: the direct leg's own proof drops a step whose missing symbol the task names, or the receipt carries a hidden_start line ($FN_D)" ;; esac
+case "$FN_D" in *" own=none"*|"no "*) bad "FN-STEPS stub run: the direct leg has no own proof ($FN_D)" ;; *" own=True steps=2 "*) ;; *) bad "FN-STEPS stub run: the direct leg's own proof drops a step whose missing symbol the task names ($FN_D)" ;; esac
 case "$FN_D" in *" own=none"*|"no "*) ;; *) [ "$FN_W" = "$FN_D" ] && ok "FN-STEPS stub run: checks moved into functions of the proof script give the direct steps' label, facts and own proof ($FN_W)" || bad "FN-STEPS stub run: wrapped '$FN_W', direct '$FN_D'" ;; esac
 # COST-REPORT unit: reviewUsd reads the reviewer's own result-cost file onto its review.early event; no figure, no file, no cost id or an unreadable file
 # gives no usd key (never 0). Plant: return { usd: 0 } on a miss (the "none" cases go red).
@@ -6229,7 +6227,7 @@ console.log("MASK", ["DB_PASS=abc1234", "PASSWORD=ab;cdEFgh12345", "machine api.
 const ev = f.checkEvidence({ verify: { checks: [{ name: "bun:a.test.ts", result: "fail", ids: ["a > b"], first_error: "expected 5 to be 6" }, { name: "lint:x", result: "pass" }, { name: "bun:c.test.ts", result: "not_run", reason: "no tests executed" }], pre_red_checks: [] } }, { lines: { "2": { proved: 1, failed: 1, first_failed: "the export has 3 rows | exit 1" } } } as never);
 const it = f.openItemsOf([{ kind: "check fails", detail: "bun:a.test.ts", cause: "change" }]), ask = f.openItemsAsk("t", it, ev, []), v = f.judgmentsOf({ items: [{ n: 1, outcome: "fix", reason: "r", instruction: "i", confidence: 1 }] }, it)!;
 console.log("HC5", ev.length, ask.evidence.join(" ").includes("expected 5 to be 6"), ask.evidence.join(" ").includes("line 2 of the request"), ask.evidence.join(" ").includes("the export has 3 rows"), JSON.stringify(ask.eventData(v).read));
-process.env.LOKI_MUTATION_STRICT = "0"; console.log("HC6", typeof m.mutationStrict, s.needsChangeProof(true, "VERIFIED", 1), s.needsChangeProof(true, "VERIFIED", 0));
+process.env.LOKI_MUTATION_STRICT = "0"; console.log("HC6", typeof m.mutationStrict, (await import("./src/util/label_gate.ts")).label("VERIFIED", []));
 console.log("HC7", s.typedSubject("Add a search box."), "|", s.typedSubject("Fixes crash on login"), "|", s.typedSubject("API key page"));
 ' 2>&1)"
 RU="$(cd "$ROOT/loki-ts" && bun -e '
@@ -6241,7 +6239,7 @@ has "hold cause HC-3: a block holds on its findings; what the reviewer says abou
 has "hold cause HC-4: a failed scan shows the line it matched with the value masked" "$HCU" 'HC4 secret match: a.ts:1 (const first = ***), a.ts:12 (const twelfth = ***); secure-scan: eval: b.ts:4'
 has "hold cause HC-4: a short password, the text after it and a second secret on the line never show" "$HCU" 'MASK DB_PASS=*** ~ PASSWORD=*** ~ machine api.example.com login bot password *** ~ API_KEY=*** ~ login bot:*** ~ mysql *** ~ Authorization: ***'
 has "hold cause HC-5: the judge reads the failing tests, the first error and the line a proof did not show, never what the proof runs, and the log names what it read" "$HCU" 'HC5 3 true true false ["bun:a.test.ts: fails on the change","bun:c.test.ts: did not run","line 2 of the request: 1 step(s) of an independent proof failed in Loki'"'"'s own run (their content is withheld)"]'
-has "hold cause HC-6: what VERIFIED asks of a change is the same whatever the environment says" "$HCU" "HC6 undefined true false"
+has "hold cause HC-6: what VERIFIED asks of a change is the same whatever the environment says" "$HCU" "HC6 undefined NOT_PROVEN"
 has "commit hook: the typed form of Loki's subject" "$HCU" "HC7 feat: add a search box | fix: fixes crash on login | feat: API key page"
 # FRESH INSTALL: the line Loki adds in a repository with a database does not judge a change that touches only tests or text. Plants: seal.ts `freshCan = true`; drop installText from freshCan.
 fi_prep() { printf '{"name":"calc","private":true,"dependencies":{"pg":"8.0.0"}}\n' > "$1/package.json"; printf 'services:\n  db:\n    image: postgres:16\n' > "$1/docker-compose.yml"; printf 'psycopg2==2.9.9\n' > "$1/requirements.txt"; git -C "$1" add -A; git -C "$1" commit -q -m db; }

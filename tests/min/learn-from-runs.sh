@@ -439,11 +439,11 @@ has "example: loki memory lessons shows the replay key" "$lst" "replay key: task
 # related run carries that lesson in its brief and its use tag is marked recurred (a fixture with no failing check, so no check-failed lesson outranks it).
 new_repo "$T/repo-weak"
 TASK_W="add a divide(a, b) function to calc.ts"
-run_engine 30 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete LOKI_EXOGENOUS_PROOF=0
+run_engine 30 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete
 [ "$(verdict)" = "NOT_PROVEN" ] && ok "weakened: run 1 is capped NOT_PROVEN" || { bad "weakened: run 1 verdict is '$(verdict)', not NOT PROVEN"; dump; }
 has "weakened: run 1 wrote an edited-existing-test lesson naming calc.test.ts" "$(lq '[(l["category"], l["files"]) for l in L]')" "('edited-existing-test', ['calc.test.ts'])"
 RIDW1="$RID"
-run_engine 31 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete LOKI_EXOGENOUS_PROOF=0
+run_engine 31 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete
 RIDW2="$RID"; BW="$(block "$PROMPTS.implement0")"
 has "weakened: run 2 brief carries the edited-existing-test lesson led by the test file" "$BW" "- calc.test.ts: do not weaken this existing test"
 has "weakened: run 2's use tag on the lesson is marked recurred" "$(lq '[(u["run_id"], u.get("recurred")) for l in L if l["category"]=="edited-existing-test" for u in l["uses"]]')" "('$RIDW2', True)"

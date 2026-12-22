@@ -104,7 +104,8 @@ function identity(o: { repo?: string; file?: string; ref?: string; event?: strin
     run_id: o.run ?? "1001", run_attempt: "1",
   };
 }
-const result = (o: Rec = {}): Rec => ({ verdict: "VERIFIED", reasons: [], pr: { repo: REPO, number: 7 }, base: BASE, head: A, checks: ["npx vitest run tests/add.test.ts"], criteria: 1, blocked: false, issues: [{ ref: `${REPO}#3`, author: "owner", association: "OWNER", updatedAt: null, trusted: true }], notes: [], source: "issue", image: "node:22-bookworm@sha256:00", ...o });
+const shown = { id: "npx vitest run tests/add.test.ts > adds", reading: "task-check", author: "task", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }; // the record the last rule judges again (util/label_gate.ts)
+const result = (o: Rec = {}): Rec => ({ proof: { candidates: [shown] }, verdict: "VERIFIED", reasons: [], pr: { repo: REPO, number: 7 }, base: BASE, head: A, checks: ["npx vitest run tests/add.test.ts"], criteria: 1, blocked: false, issues: [{ ref: `${REPO}#3`, author: "owner", association: "OWNER", updatedAt: null, trusted: true }], notes: [], source: "issue", image: "node:22-bookworm@sha256:00", ...o });
 
 // ---- the two real commands ----
 let n = 0;
