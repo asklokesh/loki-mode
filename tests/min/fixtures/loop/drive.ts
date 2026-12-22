@@ -9,6 +9,8 @@ type Body = { tools?: unknown[]; messages: { role: string; content: unknown }[] 
 const asked: Body[] = [];
 let script: Call[][] = [];
 let refuse = 0;
+let cutOff = 0;
+let tooLong = 0;
 const event = (o: object, type?: string): string => `${type ? `event: ${type}\n` : ""}data: ${JSON.stringify(type ? { type, ...o } : o)}\n\n`;
 const stream = (s: string): Response => new Response(s, { headers: { "content-type": "text/event-stream" } });
 
@@ -23,6 +25,7 @@ function messagesReply(text: string, calls: Call[], n: number): Response {
     out += event({ index: i + 1, delta: { type: "input_json_delta", partial_json: JSON.stringify(c.input) } }, "content_block_delta");
     out += event({ index: i + 1 }, "content_block_stop");
   });
+  if (cutOff-- > 0) return stream(out);
   out += event({ delta: { stop_reason: calls.length ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 20 } }, "message_delta");
   return stream(out + event({}, "message_stop"));
 }
@@ -30,6 +33,7 @@ function chatReply(text: string, calls: Call[], n: number): Response {
   const base = { id: "c", object: "chat.completion.chunk", created: 1, model: "m1" };
   const tool_calls = calls.map((c, index) => ({ index, id: `t${n}_${index}`, type: "function", function: { name: c.name, arguments: JSON.stringify(c.input) } }));
   const said = event({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: text, ...(calls.length ? { tool_calls } : {}) }, finish_reason: null }] });
+  if (cutOff-- > 0) return stream(said);
   const usage = { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_tokens_details: { cached_tokens: 10 } };
   return stream(`${said}${event({ ...base, choices: [{ index: 0, delta: {}, finish_reason: calls.length ? "tool_calls" : "stop" }], usage })}data: [DONE]\n\n`);
 }
@@ -41,6 +45,7 @@ const server = Bun.serve({
     const body = JSON.parse(await req.text()) as Body;
     const n = asked.push(body);
     if (refuse-- > 0) return Response.json({ error: { message: "busy" } }, { status: 503, headers: { "retry-after": "0.01" } });
+    if (tooLong-- > 0) return Response.json({ type: "error", error: { type: "invalid_request_error", message: "input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000" } }, { status: 400 });
     const calls = body.tools ? script.shift() ?? [] : [];
     const text = !body.tools ? "MY NOTES" : calls.length ? "Working." : "LOKI_DONE";
     return path.endsWith("/messages") ? messagesReply(text, calls, n) : chatReply(text, calls, n);
@@ -101,6 +106,16 @@ process.env["LP_WINDOW"] = "100000";
 refuse = 2;
 const before = asked.length;
 print(`busy: ${await run(await start("x"))}, asked ${asked.length - before} times\n`);
+for (const wire of ["chat", "messages"]) {
+  point(wire);
+  cutOff = 1;
+  let from = asked.length;
+  print(`${wire}: a reply cut off half way: ${await run(await start("x"))}, asked ${asked.length - from} times\n`);
+  tooLong = 1;
+  from = asked.length;
+  print(`${wire}: too long for the model: ${await run(await start("x"))}, asked ${asked.length - from} times\n`);
+}
+point("chat");
 process.env["LOKI_E10_MAX_TURNS"] = "1";
 script = [[{ name: "bash", input: { command: "true" } }]];
 print(`limit: ${await run(await start("x"))}\n`);

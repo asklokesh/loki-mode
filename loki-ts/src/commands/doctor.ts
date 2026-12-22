@@ -1294,6 +1294,10 @@ export function opencodeProviderSource(env: Record<string, string | undefined>, 
 export type ProviderAuthRow = { provider: string; auth_path: string };
 export const AUTH_PROVIDERS = PROVIDERS;
 export function providerAuthPath(provider: string, env: Record<string, string | undefined>): string {
+  if (provider === LOOP_PROVIDER) { // its one key is the one of the server its model is on; another key that happens to be set is never used
+    const to = loopTarget(loopModel(env), env);
+    return "why" in to || !to.keyName ? "none" : `api_key:${to.keyName}`;
+  }
   const home = env.HOME || homedir(); const set = (k: string) => !!env[k]?.trim();
   const own = provider === "claude" ? ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] : isProtocolProvider(provider) ? PROTOCOL_KEYS[provider] : PROVIDER_API_KEY_VARS;
   const v = own.find(set); if (v) return `${v === "CLAUDE_CODE_OAUTH_TOKEN" ? "oauth_token" : "api_key"}:${v}`;

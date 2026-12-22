@@ -97,7 +97,9 @@
 #  34. commands/acp.ts editorLabel: read the outcome word before the exit code (the forged leg reads VERIFIED); answeredBeforeEnd: return stream as it is
 #      (the raw leg gets no answers).
 #  35. agent_loop.ts: maskMessage returns m (a token was sent true); toolServers reads .mcp.json from the folder (planted.txt appears); cut() keeps the old
-#      messages (the old output is there); loopTurn ignores LOKI_E10_RESUME_SESSION (resumed: system user); loopAccess gives the key itself (the last loop line).
+#      messages (the old output is there); loopTurn ignores LOKI_E10_RESUME_SESSION (resumed: system user); loopAccess gives the key itself (the last loop line);
+#      readReply without its check of the finish (a reply cut off half way: asked 1 times); TOO_LONG without "limit" (too long for the model: failed);
+#      doctor.ts providerAuthPath without its loop branch (the record names a key the session never had).
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
 #      opencode.json with provider.openrouter there (the no-key leg starts a session; proves the isolation matters).
 
@@ -422,7 +424,9 @@ const { loopTarget } = await import("./src/runner/types.ts"), { loopAccess } = a
 console.log(at("openrouter/a/b", { OPENROUTER_API_KEY: "k" })); console.log(at("anthropic/m", { ANTHROPIC_API_KEY: "k", ANTHROPIC_BASE_URL: "http://gw:1" })); console.log(at("org/coder", { OPENAI_BASE_URL: "http://own:2/v1/" }));
 console.log(at("deepseek/m", { OPENAI_BASE_URL: "http://own:2/v1" })); console.log(at("coder")); console.log(at("")); console.log(at("opencode/m", { OPENCODE_API_KEY: "k" }));
 const x = loopAccess({ HOME: "/nonexistent", LOKI_ACP_MODEL: "coder", OPENAI_BASE_URL: "http://localhost:9/v1", OPENAI_API_KEY: "the-real-key" }), given = JSON.stringify([x.env, x.addressIn("http://proxy/_model")]);
-console.log(x.endpoint, x.gateway.url, Object.values(x.gateway.held).join(), given.includes("the-real-key"), given.includes("http://proxy/_model"));' 2>&1)"
+console.log(x.endpoint, x.gateway.url, Object.values(x.gateway.held).join(), given.includes("the-real-key"), given.includes("http://proxy/_model"));
+const { providerAuthPath } = await import("./src/commands/doctor.ts"), other = { HOME: "/nonexistent", ANTHROPIC_API_KEY: "another" };
+console.log(providerAuthPath("loki", { ...other, LOKI_ACP_MODEL: "openrouter/a/b", OPENROUTER_API_KEY: "k" }), providerAuthPath("loki", { ...other, LOKI_ACP_MODEL: "coder", OPENAI_BASE_URL: "http://own:2/v1" }));' 2>&1)"
 want_lt="chat a/b https://openrouter.ai/api/v1 OPENROUTER_API_KEY
 messages m http://gw:1/v1 ANTHROPIC_API_KEY
 chat org/coder http://own:2/v1 no key
@@ -430,7 +434,8 @@ no: no API key for deepseek is here; export DEEPSEEK_API_KEY
 no: the model coder names no provider Loki knows (openrouter, an
 no: no model is named; name one with --model, for example openro
 no: Loki's own loop does not reach opencode; use --provider open
-host.docker.internal:9 http://host.docker.internal:9/v1 the-real-key false true"
+host.docker.internal:9 http://host.docker.internal:9/v1 the-real-key false true
+api_key:OPENROUTER_API_KEY none"
 [ "$lt" = "$want_lt" ] && ok "loop: a model id goes to the provider it names, any other id to your own server; the session is given a stand-in for the key" || { bad "loop targets:"; diff <(printf '%s\n' "$want_lt") <(printf '%s\n' "$lt") | sed 's/^/    | /'; }
 LP="$T/loop"; mkdir -p "$LP/home" "$LP/repo"
 printf 'Use tabs.\n' > "$LP/repo/AGENTS.md"; printf 'one\ntwo\n' > "$LP/repo/a.txt"
@@ -446,9 +451,13 @@ messages: every tool answered yes; a token was sent false; the instruction file 
 resumed: system user assistant user; the first task is there true
 cut: the task is there true, the notes true, the old output false
 busy: 90/20/10 message completed:0, asked 3 times
+chat: a reply cut off half way: 90/20/10 message completed:0, asked 2 times
+chat: too long for the model: 90/20/10 90/20/10 message completed:0, asked 3 times
+messages: a reply cut off half way: 90/20/10 message completed:0, asked 2 times
+messages: too long for the model: 90/20/10 90/20/10 message completed:0, asked 3 times
 limit: 90/20/10 message bash turn_cap:98
 the work branch's tool server ran: false"
-[ "$lp" = "$want_lp" ] && ok "loop: its tools and a tool server of the default branch over both wire formats; tokens from every reply; no token sent; a session goes on in another process; a long one goes on from its notes; a busy endpoint is asked again" \
+[ "$lp" = "$want_lp" ] && ok "loop: its tools and a tool server of the default branch over both wire formats; tokens from every reply; no token sent; a session goes on in another process; a long one goes on from its notes; a busy endpoint, or one that cut its reply off, is asked again" \
     || { bad "loop on a stand-in endpoint gave:"; diff <(printf '%s\n' "$want_lp") <(printf '%s\n' "$lp") | sed 's/^/    | /'; tail -c 800 "$LP/err" | sed 's/^/    | /'; }
 run_engine loop-nomodel PATH="$OCBIN:$FIX/bin:$PATH" OPENAI_BASE_URL= ANTHROPIC_BASE_URL= -- --provider loki
 [ "$RC" -eq 2 ] && grep -q 'loki sessions run only in a container, but no model is named; name one with --model' <<< "$OUT" && ! grep -q '^run --rm ' "$D/docker.log" 2>/dev/null \

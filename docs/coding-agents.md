@@ -52,8 +52,10 @@ A server of your own that speaks the OpenAI-style chat API:
   figure when it gives one, else Loki's price table, marked as an estimate; for a
   model with no price there it says so.
 - **Effort.** `LOKI_EFFORT` is passed on as the model's reasoning setting.
-- **Checks.** The session that proves a change runs on your model too. The receipt
-  says "checker model not calibrated" until you record a count for it
+- **Checks.** Loki runs the repository's tests itself, as on every run. The separate
+  session that proves a change runs with Claude Code only. A session of your model
+  that checks the change, such as the test writer `LOKI_E10_WALL=1` turns on, makes
+  the receipt say "checker model not calibrated" until you record a count for it
   ([network-security.md](network-security.md)).
 
 ## Codex
