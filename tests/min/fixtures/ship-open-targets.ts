@@ -1,0 +1,272 @@
+// Legs for the three open deploy targets (loki-ts/src/ship/adapters/command.ts, gitops.ts, local.ts), run by tests/min/delivery.sh. Hermetic: a throwaway HOME
+// with a git identity, a small script as the team's command, a bare repository on this machine as the configuration repository (no cluster), and a tiny HTTP
+// server as the app, its PID recorded and stopped here. Every pass is a stand-in pass and says so. Prints "PASS <leg>" or "FAIL <leg>: <why>".
+// Usage: HOME=<tmp>/home bun ship-open-targets.ts <repo root> <tmp dir>
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const [ROOT, T] = process.argv.slice(2) as [string, string];
+const src = (p: string): string => join(ROOT, "loki-ts/src", p);
+const { commandDeploy } = await import(src("ship/adapters/command.ts"));
+const { gitopsDeploy } = await import(src("ship/adapters/gitops.ts"));
+const { localDeploy } = await import(src("ship/adapters/local.ts"));
+const { deployConformance } = await import(src("ship/adapters/conformance.ts"));
+const HOME = process.env["HOME"]!;
+
+const lines: string[] = [];
+const leg = async (name: string, f: () => void | Promise<void>): Promise<void> => {
+  try {
+    await f();
+    lines.push(`PASS ${name} (stand-in)`);
+  } catch (e) {
+    lines.push(`FAIL ${name}: ${(e as Error).message.split("\n").slice(0, 3).join(" / ").slice(0, 600)}`);
+  }
+};
+const eq = (a: unknown, b: unknown, what: string): void => {
+  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`);
+};
+const yes = (c: unknown, what: string): void => {
+  if (!c) throw new Error(what);
+};
+const git = (cwd: string, ...args: string[]): string => {
+  const g = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, HOME } });
+  if (g.status !== 0) throw new Error(`git ${args.join(" ")}: ${g.stderr}`);
+  return g.stdout.trim();
+};
+
+writeFileSync(join(HOME, ".gitconfig"), "[user]\n\tname = Loki Test\n\temail = loki-test@example.invalid\n[init]\n\tdefaultBranch = main\n");
+mkdirSync(T, { recursive: true });
+const A = "a".repeat(40);
+const B = "b".repeat(40);
+const SECRET = "tok-9f8e7d6c5b4a";
+let n = 0;
+const fresh = (): string => {
+  const d = join(T, `open-${++n}`);
+  mkdirSync(d, { recursive: true });
+  return d;
+};
+const base = { name: "web", environments: ["preview", "staging", "production"], provider: "rehearsal", url: { staging: "http://127.0.0.1:1" } };
+const request = (recordDir: string, target: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+  ({ id: "dep-1", repoDir: T, recordDir, target: { ...base, ...target }, environment: "staging", commit: A, secrets: { SECRET_TOKEN: SECRET }, env: process.env, ...extra });
+
+// ---------- command ----------
+const state = join(T, "cmd-state.txt");
+const script = join(T, "cmd.sh");
+writeFileSync(script, `#!/usr/bin/env bash
+case "$1" in
+  deploy) printf '%s %s %s\\n' "$2" "$3" "$4" > "${state}"; echo "done with $SECRET_TOKEN" ;;
+  plan) echo "would set $4 to $2 in $3"; echo "token is $SECRET_TOKEN" ;;
+  health) test -f "${state}" ;;
+  remove) rm -f "${state}"; echo removed ;;
+  fail) echo "broken with $SECRET_TOKEN" >&2; exit 3 ;;
+esac
+`);
+const cmd = { name: "web", provider: "command", command: { deploy: ["bash", script, "deploy", "{commit}", "{environment}", "{target}"], rollback: ["bash", script, "deploy", "{commit}", "{environment}", "{target}"], plan: ["bash", script, "plan", "{commit}", "{environment}", "{target}"], health: ["bash", script, "health"], remove: ["bash", script, "remove"] } };
+const snap = (): string => (existsSync(state) ? readFileSync(state, "utf8") : "none");
+
+await leg("O1 the command target conforms, with its own script as the team's command", async () => {
+  eq(await deployConformance(commandDeploy, request(fresh(), cmd), { snapshot: snap }), [], "conformance");
+});
+await leg("O2 the command target fills in the three names, runs no shell, and says what it cannot do", async () => {
+  const r = request(fresh(), cmd);
+  yes((await commandDeploy.deploy(r)).ok && readFileSync(state, "utf8") === `${A} staging web\n`, `the names were filled in: ${snap()}`);
+  const p = await commandDeploy.plan(r);
+  yes(p.ok && p.changes[0] === `would set web to ${A} in staging` && !JSON.stringify(p).includes(SECRET) && p.changes[1] === "token is [SECRET_TOKEN]", `plan prints its own lines, masked: ${JSON.stringify(p)}`);
+  yes((await commandDeploy.health(r)).ok, "health passes while the file is there");
+  const meta = await commandDeploy.deploy(request(fresh(), { command: { ...cmd.command, deploy: ["bash", script, "deploy", "$(touch " + join(T, "shell-ran") + ")", "x", "y"] } }));
+  yes(meta.ok && !existsSync(join(T, "shell-ran")), "no shell ran an argument");
+  const bad = await commandDeploy.deploy(request(fresh(), { command: { ...cmd.command, deploy: ["bash", script, "fail"] } }));
+  yes(!bad.ok && bad.note.includes("exit 3") && !bad.note.includes(SECRET), `a failing command is not ok and is masked: ${bad.note}`);
+  const lone = request(fresh(), { command: { deploy: cmd.command.deploy, rollback: cmd.command.rollback } });
+  const h = await commandDeploy.health(lone);
+  const pl = await commandDeploy.plan(lone);
+  const rm = await commandDeploy.remove(lone);
+  yes(h.unsupported && !h.ok && pl.unsupported && rm.unsupported && h.note.includes("names no health command"), `unsupported verbs say so: ${h.note}`);
+});
+
+// ---------- gitops ----------
+const bare = join(T, "config.git");
+git(T, "init", "--quiet", "--bare", "-b", "main", bare);
+const gspec = (extra: Record<string, unknown> = {}) => ({ name: "web", provider: "gitops", gitops: { repo: bare, path: "apps/web/{environment}", image: "registry.example.test/web:{commit}", port: 8080, namespace: "web-{environment}", host: "web.example.test", gateway: "main", ...extra } });
+const remoteSnap = (): string => {
+  try {
+    return `${git(bare, "rev-list", "--count", "main")} ${git(bare, "rev-parse", "main^{tree}")}`;
+  } catch {
+    return "none";
+  }
+};
+const fileOnMain = (p: string): string => git(bare, "show", `main:${p}`);
+
+await leg("O3 the gitops target conforms against a bare repository on this machine", async () => {
+  eq(await deployConformance(gitopsDeploy, request(fresh(), gspec()), { snapshot: remoteSnap }), [], "conformance");
+});
+await leg("O4 plan lists the files and the image change and commits nothing; the same deploy twice is one commit; rollback is a new commit", async () => {
+  const bare2 = join(T, "config2.git");
+  git(T, "init", "--quiet", "--bare", "-b", "main", bare2);
+  const dir = fresh();
+  const t = gspec({ repo: bare2 });
+  const first = await gitopsDeploy.plan(request(dir, t));
+  yes(first.ok && first.changes.includes("add apps/web/staging/deployment.yaml") && first.changes.includes("add apps/web/staging/httproute.yaml") && first.note.includes("Argo CD or Flux"), `plan lists the files: ${JSON.stringify(first)}`);
+  yes(spawnSync("git", ["-C", bare2, "rev-parse", "--verify", "main"]).status !== 0, "plan pushed nothing");
+  yes((await gitopsDeploy.deploy(request(dir, t))).ok, "deploy works");
+  const count = (): string => git(bare2, "rev-list", "--count", "main");
+  eq(count(), "1", "one commit after the first deploy");
+  yes((await gitopsDeploy.deploy(request(dir, t))).ok, "deploy again works");
+  eq(count(), "1", "the same deploy twice is one commit");
+  const dep = JSON.parse(git(bare2, "show", "main:apps/web/staging/deployment.yaml")) as { metadata: { labels: Record<string, string>; namespace: string }; spec: { template: { spec: { containers: { image: string }[] } } } };
+  yes(dep.metadata.labels["app.kubernetes.io/managed-by"] === "loki" && dep.metadata.labels["loki/commit"] === A && dep.metadata.labels["loki/environment"] === "staging" && dep.metadata.labels["loki/target"] === "web", "Loki's label, the target, the environment and the commit are there");
+  yes(dep.metadata.namespace === "web-staging" && dep.spec.template.spec.containers[0]!.image === `registry.example.test/web:${A}`, "the image holds the commit and the namespace the environment");
+  const next = await gitopsDeploy.plan(request(dir, t, { commit: B }));
+  yes(next.changes.includes(`image registry.example.test/web:${A} becomes registry.example.test/web:${B}`), `plan names the image change: ${JSON.stringify(next.changes)}`);
+  yes((await gitopsDeploy.rollback(request(dir, t, { commit: B }))).ok, "rollback works");
+  eq(count(), "2", "a rollback is a new commit");
+  yes(git(bare2, "show", "main:apps/web/staging/deployment.yaml").includes(`web:${B}`), "the earlier image is back as the head");
+});
+await leg("O5 remove deletes only files that carry Loki's label, then commits", async () => {
+  const bare3 = join(T, "config3.git");
+  git(T, "init", "--quiet", "--bare", "-b", "main", bare3);
+  const dir = fresh();
+  const t = gspec({ repo: bare3 });
+  yes((await gitopsDeploy.deploy(request(dir, t))).ok, "deploy works");
+  const wc = join(dir, "gitops", "web");
+  writeFileSync(join(wc, "apps/web/staging/keep.yaml"), '{"kind":"ConfigMap","metadata":{"name":"theirs"}}\n');
+  git(wc, "add", "--", "apps/web/staging/keep.yaml");
+  git(wc, "commit", "--quiet", "-m", "the team adds a file of its own");
+  git(wc, "push", "--quiet", "origin", "HEAD:main");
+  const r = await gitopsDeploy.remove(request(dir, t));
+  yes(r.ok, r.note);
+  const left = git(bare3, "ls-tree", "-r", "--name-only", "main").split("\n");
+  eq(left, ["apps/web/staging/keep.yaml"], "only the team's own file is left");
+  const again = await gitopsDeploy.remove(request(dir, t));
+  yes(again.ok && git(bare3, "rev-list", "--count", "main") === "3", `a second remove still answers and makes no commit: ${again.note}`);
+});
+await leg("O6 without a git identity it refuses in one sentence; with no address, health is unsupported; a cut push is unsure", async () => {
+  const empty = join(T, "no-identity");
+  mkdirSync(empty, { recursive: true });
+  const bare4 = join(T, "config4.git");
+  git(T, "init", "--quiet", "--bare", "-b", "main", bare4);
+  const r = await gitopsDeploy.deploy(request(fresh(), gspec({ repo: bare4 }), { env: { ...process.env, HOME: empty } }));
+  yes(!r.ok && r.note.startsWith("git has no name and email on this machine"), `refused: ${r.note}`);
+  const h = await gitopsDeploy.health(request(fresh(), { ...gspec(), url: {} }));
+  yes(h.unsupported && !h.ok, `no address: ${h.note}`);
+  // a repository that takes the fetch and then cannot be reached for the push
+  const dir = fresh();
+  const t = gspec({ repo: bare4 });
+  yes((await gitopsDeploy.deploy(request(dir, t))).ok, "first deploy works");
+  const real = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+  const shim = join(T, "git-shim");
+  mkdirSync(shim, { recursive: true });
+  writeFileSync(join(shim, "git"), `#!/usr/bin/env bash\ncase "$1" in push|ls-remote) echo "fatal: the remote end hung up unexpectedly" >&2; exit 128 ;; esac\nexec "${real}" "$@"\n`);
+  spawnSync("chmod", ["755", join(shim, "git")]);
+  const cut = await gitopsDeploy.deploy(request(dir, t, { commit: B, env: { ...process.env, PATH: `${shim}:${process.env["PATH"]}` } }));
+  yes(!cut.ok && cut.unsure === true && cut.note.includes("does not know whether commit"), `a cut push answers unsure: ${JSON.stringify(cut)}`);
+});
+
+// ---------- local ----------
+const free = (): number => {
+  const s = Bun.serve({ port: 0, fetch: () => new Response("") });
+  const p = s.port as number;
+  s.stop(true);
+  return p;
+};
+const app = join(T, "app");
+mkdirSync(app, { recursive: true });
+git(app, "init", "--quiet", "-b", "main");
+writeFileSync(join(app, "server.js"), 'Bun.serve({ port: Number(process.env.PORT), hostname: "127.0.0.1", fetch: () => new Response(process.env.SECRET_TOKEN ? "up" : "no token") });\n');
+git(app, "add", "--", "server.js");
+git(app, "commit", "--quiet", "-m", "one");
+const one = git(app, "rev-parse", "HEAD");
+writeFileSync(join(app, "server.js"), 'Bun.serve({ port: Number(process.env.PORT), hostname: "127.0.0.1", fetch: () => new Response("up two") });\n');
+git(app, "add", "--", "server.js");
+git(app, "commit", "--quiet", "-m", "two");
+const two = git(app, "rev-parse", "HEAD");
+const port = free();
+const lspec = { name: "web", provider: "local", health_path: "/", local: { start: [process.execPath, "server.js"], port } };
+const recorded: number[] = [];
+const keptPid = (dir: string): number | null => {
+  try {
+    return (JSON.parse(readFileSync(join(dir, "local", "web.staging.json"), "utf8")) as { pid: number }).pid;
+  } catch {
+    return null;
+  }
+};
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const lsnap = (dir: string) => (): string => {
+  const rec = existsSync(join(dir, "local", "web.staging.json")) ? JSON.parse(readFileSync(join(dir, "local", "web.staging.json"), "utf8")) : null;
+  const folder = join(dir, "local", "web.staging");
+  return JSON.stringify({ commit: rec?.commit ?? null, port: rec?.port ?? null, files: existsSync(folder) ? readdirSync(folder) : [] });
+};
+const waitUp = async (url: string): Promise<string> => {
+  for (let i = 0; i < 200; i++) {
+    try {
+      return await (await fetch(url)).text();
+    } catch {
+      await new Promise((d) => setTimeout(d, 50));
+    }
+  }
+  throw new Error(`nothing answered at ${url}`);
+};
+
+try {
+  await leg("O7 the local target conforms, with a tiny HTTP server as the app", async () => {
+    const dir = fresh();
+    const r = request(dir, lspec, { repoDir: app, commit: one });
+    const got = await deployConformance(localDeploy, r, { snapshot: lsnap(dir) });
+    const pid = keptPid(dir);
+    if (pid) recorded.push(pid);
+    eq(got, [], "conformance");
+  });
+  await leg("O8 deploy starts the app on the port, health reads it, a new commit stops only the recorded process, and the note says the link is for this machine", async () => {
+    const dir = fresh();
+    const d1 = await localDeploy.deploy(request(dir, lspec, { repoDir: app, commit: one }));
+    const p1 = keptPid(dir)!;
+    recorded.push(p1);
+    yes(d1.ok && d1.url === `http://127.0.0.1:${port}` && d1.note.includes("works on this machine only"), `deploy: ${JSON.stringify(d1)}`);
+    eq(await waitUp(`http://127.0.0.1:${port}/`), "up", "the first commit answers, with the deploy step's value set");
+    const pl = await localDeploy.plan(request(dir, lspec, { repoDir: app, commit: two }));
+    yes(pl.changes[0]!.startsWith(`stop ${one.slice(0, 12)}`) && pl.changes[1]!.startsWith(`start ${two.slice(0, 12)}`), `plan says what stops and starts: ${JSON.stringify(pl.changes)}`);
+    const d2 = await localDeploy.deploy(request(dir, lspec, { repoDir: app, commit: two }));
+    const p2 = keptPid(dir)!;
+    recorded.push(p2);
+    yes(d2.ok && p2 !== p1 && !alive(p1), "the recorded process was stopped and a new one started");
+    eq(await waitUp(`http://127.0.0.1:${port}/`), "up two", "the second commit answers");
+    yes((await localDeploy.health(request(dir, lspec, { repoDir: app }))).ok, "health reads the address");
+    const back = await localDeploy.rollback(request(dir, lspec, { repoDir: app, commit: one }));
+    recorded.push(keptPid(dir)!);
+    yes(back.ok && existsSync(join(dir, "local", "web.staging", one.slice(0, 12))), "rollback is a deploy of the earlier commit");
+    const last = keptPid(dir)!;
+    const gone = await localDeploy.remove(request(dir, lspec, { repoDir: app }));
+    yes(gone.ok && !alive(last) && !existsSync(join(dir, "local", "web.staging")) && !existsSync(join(dir, "local", "web.staging.json")), `remove stops the process and removes the folder and record: ${gone.note}`);
+  });
+  await leg("O9 a recorded PID that is no longer the process Loki started is left alone", async () => {
+    const dir = fresh();
+    const other = Bun.spawn(["sleep", "30"]);
+    recorded.push(other.pid);
+    mkdirSync(join(dir, "local"), { recursive: true });
+    writeFileSync(join(dir, "local", "web.staging.json"), JSON.stringify({ pid: other.pid, commit: one, port, started_at: "x", proc_start: "Mon Jan  1 00:00:00 2001" }));
+    const r = await localDeploy.deploy(request(dir, lspec, { repoDir: app, commit: two }));
+    recorded.push(keptPid(dir)!);
+    yes(r.ok && alive(other.pid), "the unrelated process still runs");
+    await localDeploy.remove(request(dir, lspec, { repoDir: app }));
+    other.kill();
+  });
+} finally {
+  for (const pid of recorded) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    }
+  }
+}
+
+console.log(lines.join("\n"));
+process.exit(lines.some((l) => l.startsWith("FAIL")) ? 1 : 0);

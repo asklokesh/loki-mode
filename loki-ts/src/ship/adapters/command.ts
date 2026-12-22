@@ -1,0 +1,45 @@
+// A deploy target that is a command of the team's own (no file owned this target): each call runs the argv the target names, with {commit}, {environment}
+// and {target} filled in, no shell, through runStep so only the deploy step's values reach it and its output comes back masked. Exit 0 is ok.
+import { runStep } from "../secrets.ts";
+import type { DeployRequest, DeployResult } from "../providers.ts";
+
+export interface CommandSpec { deploy: string[]; rollback: string[]; plan?: string[]; health?: string[]; remove?: string[] } // argv, no shell; {commit} {environment} {target} filled in
+export type Said = DeployResult & { unsupported?: true };
+export interface OpenPlan { ok: boolean; changes: string[]; note: string; unsupported?: true }
+
+const NO_WAIT = 2_147_483_647; // runStep needs a number; Loki sets no wait of its own, so this is the largest the timer takes
+const first = (s: string): string => s.trim().split("\n")[0]!.slice(0, 200);
+const specOf = (r: DeployRequest): CommandSpec | undefined => (r.target as { command?: CommandSpec }).command;
+const fill = (r: DeployRequest, argv: readonly string[]): string[] => argv.map((a) => a.replaceAll("{commit}", r.commit).replaceAll("{environment}", r.environment).replaceAll("{target}", r.target.name));
+const run = (r: DeployRequest, argv: readonly string[]) => runStep(fill(r, argv), { cwd: r.repoDir, secrets: r.secrets, timeoutMs: NO_WAIT, env: r.env });
+const no = (note: string, more: Partial<Said> = {}): Said => ({ ok: false, ref: null, url: null, note, ...more });
+
+async function call(r: DeployRequest, verb: "deploy" | "rollback" | "health" | "remove", done: string): Promise<Said> {
+  const spec = specOf(r);
+  if (!spec) return no(`target ${r.target.name} names no command block in .loki/policies.json`);
+  const argv = spec[verb];
+  if (!argv || argv.length === 0) return no(`target ${r.target.name} names no ${verb} command, so Loki cannot do that here`, verb === "deploy" || verb === "rollback" ? {} : { unsupported: true });
+  const got = await run(r, argv);
+  const said = first(got.stdout);
+  if (got.code !== 0) return no(`the ${verb} command ended with exit ${got.code}: ${first(got.stderr || got.stdout) || "it said nothing"}`, { exit: got.code, ...(verb === "health" ? { unhealthy: true as const } : {}) });
+  return { ok: true, ref: verb === "health" ? null : r.id, url: r.target.url?.[r.environment] ?? null, note: `${done} ${r.commit.slice(0, 12)} in ${r.environment}${said ? `: ${said}` : ""}`, exit: 0 };
+}
+
+async function plan(r: DeployRequest): Promise<OpenPlan> {
+  const argv = specOf(r)?.plan;
+  if (!argv || argv.length === 0) return { ok: true, changes: [], note: `target ${r.target.name} names no plan command, so Loki cannot say what a deploy would change`, unsupported: true };
+  const got = await run(r, argv);
+  if (got.code !== 0) return { ok: false, changes: [], note: `the plan command ended with exit ${got.code}: ${first(got.stderr || got.stdout) || "it said nothing"}` };
+  const changes = got.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+  return { ok: true, changes, note: changes.length ? `the plan command listed ${changes.length} change${changes.length === 1 ? "" : "s"}; nothing was changed` : "the plan command listed no changes" };
+}
+
+export const commandDeploy = {
+  name: "command",
+  rehearsal: false,
+  deploy: (r: DeployRequest) => call(r, "deploy", "the deploy command finished for"),
+  rollback: (r: DeployRequest) => call(r, "rollback", "the rollback command finished for"),
+  plan,
+  health: (r: DeployRequest) => call(r, "health", "the health command passed for"),
+  remove: (r: DeployRequest) => call(r, "remove", "the remove command finished for"),
+};
