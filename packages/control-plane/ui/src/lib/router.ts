@@ -1,4 +1,4 @@
-// Hash routes. Six pages: #needs, #work[/all|queued|running|needs|ready|delivered|history|recurring] (the six states of a piece of work, plus All and Recurring; needs is the state Waiting), #repos (and #repo/<name>[/work|issues|checks|knowledge|moves]), #deploys, #montrics[?period=&org=&team=&repo=&by=&open=<rows address>], #settings[/hub|connections|runners|people|access|audit|real|start].
+// Hash routes. Six pages: #needs, #work[/all|queued|running|needs|ready|delivered|history|recurring] (the six states of a piece of work, plus All and Recurring; needs is the state Waiting), #repos (and #repo/<name>[/work|issues|checks|knowledge|moves]), #deploys[/history], #montrics[?period=&org=&team=&repo=&by=&open=<rows address>], #settings[/hub|connections|runners|people|access|audit|real|start].
 // A list's view lives in the query so it can be linked: #work/running?person=me&sort=updated&dir=desc&cols=state,title&open=<id> (WORK_QUERY_KEYS).
 // Every older address still opens its page (contract 6): #results and its tabs, #spend, #causes, #org/company and #deploys?tab=scorecard open Montrics at the figure they were about, #needs/answer, #running #delivered #history #all, #checks #knowledge #moves (under Repositories), #spend, #causes, #deploys?tab=scorecard, #org/<tab>, #setup, #runners.
 // #run/<source>/<run>[/<section>] (also #runs/..., the link the CLI prints), #work/<change_id>[/<section>] (one piece of work) and #goal/<id> are unchanged. A hash that names no page opens Needs you.
@@ -76,7 +76,7 @@ function parsePath(hash: string): Route {
   }
   if (HUB_SET.has(a ?? "")) {
     const hub = (a === "results" ? "montrics" : a) as HubPage;
-    return page(hub, hub === "settings" ? (SETTINGS_TABS.has(b ?? "") ? b : "hub") : a === "results" && b && b in RESULT_OPENS ? b : undefined);
+    return page(hub, hub === "settings" ? (SETTINGS_TABS.has(b ?? "") ? b : "hub") : hub === "deploys" ? (b === "history" ? b : undefined) : a === "results" && b && b in RESULT_OPENS ? b : undefined);
   }
   return { view: "needs", run: null, hub: "needs" };
 }
