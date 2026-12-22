@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.0.0 - The whole factory in one place: goals, knowledge, company sign-in, deploy with a named yes, and any agent behind one door
+
+This is a large release and most of it is new. It went out before its full tests: the parts marked "code only, not run" have been built and read by a second reader, not proven on real work. Settings lists them the same way.
+
+### What is better
+- **Each run works in its own copy of your repository.** Your open folder, branch and unsaved edits are not touched. [evidence: real run]
+- **After a failed check, a model reads the evidence and picks the next step,** and stalled work can move to a stronger model you allow. The old rule decides when the model gives no usable answer. [evidence: code only, not run]
+- **The checker's own models are fixed and named on every result,** so a label means the same whatever built the change. [evidence: real run]
+- **Codex and Gemini CLI can build,** in a container, through the open Agent Client Protocol. `loki acp` for editors is now part of the same program. [evidence: code only, not run]
+- **A brief can end at a live preview link** with its own database. Each line you asked for is checked again on that link, and a safety list can stop it. [evidence: code only, not run]
+- **Long goals** keep a list of every line asked for, and each is shown by a finished piece of work or dropped with a reason you accepted. [evidence: code only, not run]
+- **An always-on runner** goes on with your laptop closed. Start work, answer and stop it from team chat or a tracker. [evidence: code only, not run]
+- **Knowledge across repositories:** code, issues, pull requests and documents, each fact with its date and source, shown only to people who may read the source. [evidence: code only, not run]
+- **One change across several repositories** goes in a safe order: add the new way, move the callers, remove the old way. [evidence: code only, not run]
+- **For companies:** sign-in with OIDC and SAML, roles, several organisations under one company, audit export, retention, spend caps, and a list of the model endpoints code may go to. [evidence: code only, not run]
+- **New Hub pages:** everything that waits on you, goals, knowledge, deploys, old systems being moved, people and audit, and a proof page for an app that you can share. [evidence: code only, not run]
+- **A Hub store from 12.1.0 opens with its runs in place.** [evidence: real run]
+- **Production deploy needs a named person's yes** for that build and that target. Migrations are tried with their undo on a copy of the data first, and a rollback covers data. [evidence: code only, not run]
+- **Old systems can be moved in slices:** what the old one does is recorded first, and each slice has to do the same. [evidence: code only, not run]
+- **Results others can check:** `loki verify` reads a signed statement on a machine that has never seen Loki. [evidence: code only, not run]
+- **A stricter VERIFIED is built but off,** with tests written by a model that never saw the change. It replaces today's label only after it passes its own measurement. [evidence: code only, not run]
+
+### Corrected from 12.1.0
+- The 12.1.0 notes said only the deploy step holds your deploy login. When a start had no `--deploy`, a test command could still see names such as `VERCEL_TOKEN` if they were set in your terminal. No check command sees them now. [evidence: real run]
+
+### Upgrading: what changes for you
+- `loki kpis`, `loki report kpis`, `loki report session`, and `loki stats` and `loki outcomes` with nothing after them are gone. They name the scorecard that replaces them. [evidence: code only, not run]
+- The MCP server is TypeScript and needs Bun. The Python one is removed. [evidence: code only, not run]
+- `loki modernize` runs the new slices; `--workers` and `--remote` are gone. The old command runs from the v12.1.0 tag. [evidence: code only, not run]
+- The Redis queue worker and the compose `service` profile are removed. The Hub's own queue replaces them. [evidence: code only, not run]
+- Organisations are on in the Hub. One person on one machine sees no difference; `LOKI_TENANCY=0` turns them off. [evidence: code only, not run]
+- The first deploy to a target asks for a yes. [evidence: code only, not run]
+- Leaving job mode in the Helm chart deletes the old `/workspace` claim. Copy what you need first. [evidence: code only, not run]
+
+### Not shown yet
+- Codex, Gemini CLI and opencode have not built a real change in this release, and no session has run in a real container. Claude Code keeps today's isolation unless you ask for the container. [evidence: code only, not run]
+- No long goal has finished on a real project, and no real deploy, company sign-in or cluster install has been done with this code. [evidence: code only, not run]
+
+### Truth meter
+- Truth meter: not measured on this candidate (c1d8c04cd); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (c1d8c04cd).
+- False VERIFIED set: not run on this candidate (c1d8c04cd).
+- Blind score: not run on this candidate (c1d8c04cd).
+- Prediction file: yes, 4 gate(s) with their bars written as counts, committed on c1d8c04cd; bars still owed for gate C1, C2, app.
+- Real runs: not run on this candidate (none recorded for v13.0.0).
+- This release went out before its tests. The full suite, the label replay and the real cases run after it, and what they find is fixed in a later release.
+
 ## v12.1.0 - Any model, checked the same way: stricter proof, a container for every other agent, and an install about a fifth the size
 
 This release went out before its full tests. The Evidence section below says what was run on it and what was not.
