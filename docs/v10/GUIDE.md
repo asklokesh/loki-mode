@@ -10,9 +10,8 @@ the same v10 path as `loki <ref>`. `loki keys` and `loki verify --pubkey`
 always run on Loki 10. Bare `loki verify` (or `loki verify e10-<id>`)
 follows the newest run: when .loki/runs/ holds a v10 run, it re-checks that
 run's signed receipt;
-otherwise, and for a bare call with no bun, it runs the bash verifier
-(autonomy/verify.sh), a check of the working tree against a base ref
-(default origin/main). If bun is missing or
+otherwise it checks the change in this folder against a base ref
+(default origin/main; loki-ts/src/verify). If bun is missing or
 LOKI_PROVIDER is unsupported, the run exits 2 with one stderr line saying
 why. In 11.0.0 (LEGACY-ZERO W1-01) `loki
 legacy` was removed (it exits 2 with a removal message), and later the

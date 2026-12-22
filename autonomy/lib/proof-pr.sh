@@ -34,9 +34,7 @@
 # callers render from the agent's repo, and a bare `python3 -` puts the
 # cwd first on sys.path, so a committed json.py forged the headline. The
 # renderer resolves its interpreter through _loki_snapshot_py_tool and runs it
-# -I -S. The copy below only serves callers that source this file on its own;
-# keep it byte-identical to the copy in autonomy/verify.sh (the run.sh
-# definition it once mirrored was removed; the tests that pinned it are gone).
+# -I -S.
 declare -F _loki_snapshot_py_tool >/dev/null 2>&1 || \
 _loki_snapshot_py_tool() {
     local c
@@ -352,7 +350,7 @@ def main():
     )
     _line()
     # Honest scope of "verify it yourself". A reviewer CAN recompute the diff and
-    # the integrity hash, and proof-verify.py re-derives the headline from the
+    # the integrity hash, and re-derive the headline from the
     # recorded facts to catch an inconsistent edit. But on the unsigned path the
     # recorded test/build facts are produced by Loki and taken at face value:
     # a consistent rewrite of facts + headline is not caught here. Neutral,

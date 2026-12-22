@@ -40,6 +40,9 @@ PROVIDER_NAME="opencode"
 PROVIDER_DISPLAY_NAME="opencode (75+ providers, model-agnostic)"
 PROVIDER_CLI="opencode"
 
+# The one way a text leaves this machine for a model: autonomy/lib/bun-entry.sh `internal model-call` masks it (#741).
+_LOKI_MODEL_DOOR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../autonomy/lib" 2>/dev/null && pwd)/bun-entry.sh"
+
 # CLI Invocation
 # `run` takes the prompt POSITIONALLY; there is no -p/--prompt flag.
 PROVIDER_SUBCOMMAND="run"
@@ -145,7 +148,7 @@ provider_invoke() {
     command -v opencode >/dev/null 2>&1 || return 127
     _LOKI_EFFORT_ARGV=()
     type loki_effort_argv >/dev/null 2>&1 && loki_effort_argv opencode "$PROVIDER_MODEL_DEVELOPMENT" development
-    opencode run --auto --model "$PROVIDER_MODEL_DEVELOPMENT" ${_LOKI_EFFORT_ARGV[@]+"${_LOKI_EFFORT_ARGV[@]}"} "$prompt" "$@" < /dev/null
+    bash "$_LOKI_MODEL_DOOR" internal model-call opencode run --auto --model "$PROVIDER_MODEL_DEVELOPMENT" ${_LOKI_EFFORT_ARGV[@]+"${_LOKI_EFFORT_ARGV[@]}"} "$prompt" "$@" < /dev/null
 }
 
 # provider_invoke_with_tier <tier> <prompt>
@@ -164,7 +167,7 @@ provider_invoke_with_tier() {
     model="$(provider_get_tier_param "$tier")"
     _LOKI_EFFORT_ARGV=()
     type loki_effort_argv >/dev/null 2>&1 && loki_effort_argv opencode "$model" "$tier"
-    opencode run --auto --model "$model" ${_LOKI_EFFORT_ARGV[@]+"${_LOKI_EFFORT_ARGV[@]}"} "$prompt" "$@" < /dev/null
+    bash "$_LOKI_MODEL_DOOR" internal model-call opencode run --auto --model "$model" ${_LOKI_EFFORT_ARGV[@]+"${_LOKI_EFFORT_ARGV[@]}"} "$prompt" "$@" < /dev/null
 }
 
 # provider_invoke_argv <tier> <prompt> -- see providers/claude.sh for rationale.
@@ -177,5 +180,5 @@ provider_invoke_argv() {
     model="$(provider_get_tier_param "$tier")"
     _LOKI_EFFORT_ARGV=()
     type loki_effort_argv >/dev/null 2>&1 && loki_effort_argv opencode "$model" "$tier"
-    _LOKI_INVOKE_ARGV=(opencode run --auto --model "$model" ${_LOKI_EFFORT_ARGV[@]+"${_LOKI_EFFORT_ARGV[@]}"} "$prompt")
+    _LOKI_INVOKE_ARGV=(bash "$_LOKI_MODEL_DOOR" internal model-call opencode run --auto --model "$model" ${_LOKI_EFFORT_ARGV[@]+"${_LOKI_EFFORT_ARGV[@]}"} "$prompt")
 }

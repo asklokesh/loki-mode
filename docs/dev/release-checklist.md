@@ -232,6 +232,7 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `autonomy/issue-providers.sh` | 674 | ported | Runner and entry | proposed: tracker entry |
 | `autonomy/lib/browser-open.sh` | 51 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/lib/chat.sh` | 571 | ported | Runner and entry | proposed: chat entry moves with the runner |
+| `autonomy/lib/bun-entry.sh` | 69 | ported | Scale | the resolver of the TypeScript entry; goes with the last shell command |
 | `autonomy/lib/claude-flags.sh` | 983 | ported | 13.0 Core | plan 8.2: adapter contract |
 | `autonomy/lib/config-map.sh` | 1,160 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/lib/engine10-push-gitlab.sh` | 120 | ported | 12.1 Base | proposed: with engine10-push.sh |
@@ -253,7 +254,6 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `autonomy/spec.sh` | 859 | ported | Plan and goals | proposed: the living spec belongs to plan/ |
 | `autonomy/telemetry.sh` | 510 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/tui.sh` | 382 | deleted | 12.2 Launch | proposed: the terminal UI is a folded path |
-| `autonomy/verify.sh` | 3,271 | ported | 13.0 Core | plan 8.2: the bash loki verify path moves to TypeScript |
 | `autonomy/voice.sh` | 501 | deleted | 12.2 Launch | proposed: voice dictation is a hidden or folded path with no stored run |
 
 ### Shipped Python

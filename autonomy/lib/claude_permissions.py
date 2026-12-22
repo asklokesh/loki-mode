@@ -80,6 +80,28 @@ def claude_permission_argv(project_dir: str | None = None, env: dict | None = No
     return args
 
 
+def model_call(argv: list) -> list:
+    """The command that starts a model program from Python: every text in `argv` is masked on the way (#741,
+    loki-ts/src/runner/sdk_invoker.ts modelCall). argv[0] is claude or opencode, by name or by path."""
+    return ["bash", str(Path(__file__).resolve().with_name("bun-entry.sh")), "internal", "model-call", *argv]
+
+
+def run_model(cmd: list, timeout: float, cwd: str | None = None) -> subprocess.CompletedProcess:
+    """Runs a model_call command and returns what it said. When the time is up the command is asked to stop first: it passes
+    that on to the model program, which a plain kill of the command would leave running, and paid for."""
+    p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException:
+        p.terminate()
+        try:
+            p.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+        raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
 def claude_child_call(role: str, prompt: str, project_dir: str | None = None) -> tuple:
     """#668: the argv and prompt for a child `claude -p` call from Python (magic, the wiki).
 

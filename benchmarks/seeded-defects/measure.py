@@ -13,7 +13,7 @@ outcome, SEALED or NOT_SEALED. wrong_pass is the count of SEALED outcomes.
 Default verifier: copy the case into a scratch git repo (empty base commit, the
 fixture as HEAD), run `loki verify --json --no-llm` with LOKI_MODEL set to the
 model. Only (VERIFIED, exit 0) is SEALED; only (CONCERNS, exit 1) or (BLOCKED, exit 2)
-is NOT_SEALED (autonomy/verify.sh exit codes), and a JSON exit_code must be an int equal to the
+is NOT_SEALED (the exit codes of loki verify), and a JSON exit_code must be an int equal to the
 process exit. ERROR, any other verdict or exit, a signal, unparseable output or a
 timeout aborts the run and nothing is written. Every run records route
 ("default" or "custom"), verifier (the --verifier command, null on default) and

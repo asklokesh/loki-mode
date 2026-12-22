@@ -348,7 +348,7 @@ sleep 1
 });
 
 // ---- The deterministic fast check ----
-await leg("loki_verify_fast runs the fast_verify engine and returns its verdict as JSON", async () => {
+await leg("loki_verify_fast returns the verdict of loki verify --fast as JSON", async () => {
   const d = proj();
   git(d, "init", "-q");
   writeFileSync(join(d, "a.ts"), "export const a = 1;\n");

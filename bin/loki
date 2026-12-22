@@ -828,7 +828,7 @@ case "v10" in
                     unset _pk
                 fi
                 # Bare `loki verify` (or a v10 run id, e10-*) follows the newest run when one exists, so a
-                # FAILED default run is never VERIFIED. Any flag (--fast, --json, unknown) stays on legacy verify.
+                # FAILED default run is never VERIFIED. Any flag (--fast, --json, unknown) is about the change in this folder (loki-ts/src/verify).
                 if [ "$1" = "verify" ] && [ "$_e10" = "0" ] && case "${2:-}" in ""|e10-*) true ;; *) false ;; esac; then
                     _r10=""
                     for _d in "${LOKI_DIR:-.loki}"/runs/e10-*/; do [ -d "$_d" ] && _r10="$_d"; done
@@ -865,14 +865,12 @@ case "v10" in
         fi
         # L009: a run never falls back to the legacy loop. A provider engine10 cannot invoke, or a host with
         # no working bun, is refused with the fix. Data commands start no model session, so the provider is not
-        # checked for them; with no bun only a bare `loki verify` still reads proofs with the bash verify.
+        # checked for them.
         # `plan --spec` drafts the spec with a model session, so it is checked like a run.
         if [ "$_e10" = "1" ]; then
             case "${1:-}" in
                 keys|export|status|verify)
-                    if [ -z "$(_loki_bun)" ]; then
-                        if [ "$1" = "verify" ] && [ -z "${2:-}" ]; then _e10=0; else _loki_no_bun_exit; fi
-                    fi
+                    [ -n "$(_loki_bun)" ] || _loki_no_bun_exit
                     ;;
                 *)
                     if ! validate_provider "${LOKI_PROVIDER:-claude}"; then
@@ -996,7 +994,7 @@ fi
 # Two-token routes (provider show/list, memory list/index) match on the first
 # token only; the Bun dispatcher handles subcommand routing internally.
 case "${1:-}" in
-    version|--version|-v|status|stats|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify-pr|improve|completion|__complete|onboard|deploy|workspace|mcp|acp)
+    version|--version|-v|status|stats|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|improve|completion|__complete|onboard|deploy|workspace|mcp|acp)
         # v7.5.2: rollback added (wires loki-ts/src/commands/rollback.ts).
         # v7.5.3: internal added (hidden runtime hooks for Loki's own bash commands).
         # R4: trust added (the per-path record behind an earned merge; Bun route, bash fallback).

@@ -7,20 +7,18 @@
 # matcher ran only on the legacy auto-commit path, so a completion-promise / dirty-tree / non-commit route
 # could ship a leaked credential in a "done" deliverable -- a hole in the exact
 # trust moat Loki sells. Both functions are pure (take a file path); no external
-# state. Patterns are kept in lockstep with autonomy/verify.sh verify_secret_scan_file.
+# state. `loki verify` (loki-ts/src/verify/gates.ts secretGate) reads the same matcher.
 #
 # No emojis. No em dashes.
 
-# The source-file filter of the tier-2 matcher (kept identical in autonomy/lib/secret-scan.sh and autonomy/verify.sh): drops a generic
+# The source-file filter of the tier-2 matcher drops a generic
 # match (one per line) whose value is an unquoted dotted chain of two or more identifiers, each at most 24 characters, with no digit
 # anywhere (record.finish.tokens, parsed.data.API_KEY): that is a member expression, not a literal. Every other value still counts.
 _secret_scan_drop_member_chain() { LC_ALL=C grep -Ev '(:=|[:=])[[:space:]]*[A-Za-z_]{1,24}([.][A-Za-z_]{1,24})+$' 2>/dev/null; }
 
 _commit_scan_secret_file() {
     # Two-tier secret matcher. Returns 0 if a high-confidence secret is found in
-    # the file, 1 otherwise. Patterns copied verbatim from the shipped scanner
-    # (autonomy/verify.sh verify_secret_scan_file) so the commit-time gate matches
-    # the verification gate's behavior. Top-level (not nested) so tests can
+    # the file, 1 otherwise. Top-level (not nested) so tests can
     # override it for the mutation/non-vacuity proof.
     # A second argument "firm" (the scan before a push, deep.ts pushScan) counts only what is a key by itself: a tier 1 format, or a tier 2
     # value that looks generated (one run of 16 or more letters and digits with three separate groups of digits). An identifier, a
