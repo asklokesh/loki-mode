@@ -1,7 +1,7 @@
 // Repositories (#repos): one row per repository this Hub knows, with the counts the server gives for it, and Add a repository (POST /v1/repos/add).
 // New file: the side bar no longer lists repositories, so no page did. Each row reads its own counts (GET /v1/work?repo=) and fails alone.
 import { useEffect, useState } from "react";
-import { getWorkCaps, sendJson, type WorkCaps } from "../api";
+import { getRepos, getWorkCaps, sendJson, type WorkCaps } from "../api";
 import { useAct, useWork } from "../lib/data";
 import { href } from "../lib/router";
 import { spentText } from "../lib/pages";
@@ -52,7 +52,10 @@ export function Repos({ repos, tick, onHandIn, loading = false, error = null, on
   const [added, setAdded] = useState<string[]>([]);
   const [caps, setCaps] = useState<WorkCaps | null>(null);
   useEffect(() => { let live = true; getWorkCaps().then((c) => { if (live) setCaps(c); }).catch(() => { if (live) setCaps(null); }); return () => { live = false; }; }, [tick]);
+  const [known, setKnown] = useState<string[]>([]);
+  useEffect(() => { let live = true; getRepos().then((k) => { if (live) setKnown(k.repos.filter((x) => x !== k.default_repo)); }).catch(() => { /* not on this machine: the list above is all there is */ }); return () => { live = false; }; }, [tick, added]);
   const all = [...new Set([...added, ...repos])].sort((a, b) => a.localeCompare(b));
+  const worked = new Set(all.flatMap((x) => [x.toLowerCase(), x.toLowerCase().split("/").pop() ?? ""])), idle = known.filter((k) => !worked.has(k.toLowerCase())).sort((a, b) => a.localeCompare(b));
   return (
     <section className="page">
       <div className="dwrap">
@@ -62,13 +65,19 @@ export function Repos({ repos, tick, onHandIn, loading = false, error = null, on
         ) : all.length === 0 && error ? (
           <div><div className="err" role="alert">{error}</div><div className="btns"><button type="button" className="btn" onClick={onRetry}>Try again</button></div></div>
         ) : all.length === 0 ? (
-          <EmptyState say="No repository yet. One is listed here when Loki works in it, or when you add it below." />
+          idle.length ? null : <EmptyState say="No repository yet. One is listed here when Loki works in it, or when you add it below." />
         ) : (
           <div className="card flush"><div className="tw"><table>
             <thead><tr><th>Repository</th><th className="num">Needs you</th><th className="num">Running</th><th className="num">Delivered</th><th className="num">All work</th><th className="num">Spent</th><th><span className="sr">Actions</span></th></tr></thead>
             <tbody>{all.map((r) => <Row key={r} repo={r} tick={tick} onHandIn={onHandIn} />)}</tbody>
           </table></div></div>
         )}
+        {idle.length ? (
+          <details className="blk">
+            <summary>{idle.length === 1 ? "1 repository is added and has no work yet" : `${idle.length} repositories are added and have no work yet`}</summary>
+            <p className="note">{idle.map((k, i) => <span key={k}>{i ? ", " : ""}<a className="lnk" href={href.repo(k)}>{k}</a></span>)}</p>
+          </details>
+        ) : null}
         <AddRepo caps={caps} onAdded={(r) => setAdded((o) => [r, ...o.filter((x) => x !== r)])} />
         <ReposAddMany caps={caps} onAdded={() => window.dispatchEvent(new Event("loki-hub-changed"))} />
       </div>

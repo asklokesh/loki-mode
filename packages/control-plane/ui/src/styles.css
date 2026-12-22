@@ -685,6 +685,6 @@ dialog.mrows .stack{width:100%;border-collapse:collapse;margin-top:8px;font-size
 .wide .wsub{font-size:13px;margin:14px 0 4px}
 .wide .wsec ul.wwaves{list-style:none;padding:0}.wide .wwaves li{padding:6px 0;border-top:1px solid var(--line)}.wide .wwaves li:first-child{border-top:0}
 .wide.wrows{margin-bottom:14px}
-@media (min-width:621px){.wide .wlist tr:not(.wx)>td:nth-child(-n+2),.wide .wlist .wnone,.wide .wlist .wname{white-space:nowrap}.wide .wlist td{overflow-wrap:anywhere}}
+@media (min-width:621px){.wide .wlist tr:not(.wx)>td:nth-child(-n+2),.wide .wlist .wnone,.wide .wlist .wname{white-space:nowrap}.wide .wlist td{overflow-wrap:anywhere}.wide .wlist td.wown{overflow-wrap:break-word}}
 @media (max-width:620px){.wide .tw td:has(>.wnone:only-child){display:none}.wide .tw tr{padding:10px 14px}.wide .tw td{padding:4px 0 4px 118px}.wide .tw td[data-label=""]{padding-left:0}.wide .tw tr.wx{border-top:0;padding-top:0}.wide .wx td{background:none}}
 .page.wide>.dwrap>h2{margin:10px 0 0}.page.wide>.dwrap>.lede{margin:4px 0 0}

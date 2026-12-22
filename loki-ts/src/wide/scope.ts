@@ -425,6 +425,15 @@ const freshItem = (s: SourceRead): WideItem => ({
   owners: s.owners, needs: s.needs, wave: null, pilot_why: null, state: "none", tries: [], note: null, ...(s.folder !== null ? { parts: partsOf(s.folder, s.hits) } : {}),
 });
 
+/** Why the old way may still be in a repository, from what is known of its pull request now. */
+export function whyLeft(item: WideItem | undefined): NonNullable<WideRecord["left"]>["repos"][number]["what"] {
+  if (item === undefined) return "new";
+  if (item.place === "out") return "out";
+  if (item.state === "left_out") return "left_out";
+  const pr = changeTry(item)?.pr_state ?? null;
+  return pr === "closed" ? "said_no" : pr === null ? "no_pr" : pr;
+}
+
 /** Searches every sign over every source again and says what is left of the old way: the lines that are not in vendored or generated files, by repository. */
 export async function lookAgain(rec: WideRecord, k: Knowledge, who: Reader): Promise<NonNullable<WideRecord["left"]>> {
   const reads = await k.reading(() => readSources(k, who, rec.signs, rec.only));
@@ -434,14 +443,7 @@ export async function lookAgain(rec: WideRecord, k: Knowledge, who: Reader): Pro
     if (r.cause !== null) continue;
     const places = new Set(r.hits.filter((h) => h.kind === undefined).map((h) => `${h.path}:${h.line}`)).size; // a line two words find is one place
     if (places === 0) continue;
-    const item = byRepo.get(r.repo);
-    const last = item === undefined ? undefined : changeTry(item);
-    const what = item === undefined ? "new"
-      : item.place === "out" ? "out"
-      : item.state === "left_out" ? "left_out"
-      : last?.pr_state === "closed" ? "said_no"
-      : "open";
-    repos.push({ repo: r.repo, places, what });
+    repos.push({ repo: r.repo, places, what: whyLeft(byRepo.get(r.repo)) });
   }
   return { at: new Date().toISOString(), places: repos.reduce((n, r) => n + r.places, 0), repos };
 }

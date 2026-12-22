@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { create, type CreateIn } from "./record.ts";
 import { changeTry, forecast, isGood, isGoodLabel, isStood, pilotPast } from "./counts.ts";
-import { sampleOut } from "./scope.ts";
+import { sampleOut, whyLeft } from "./scope.ts";
 import { blockedBy, mergeWaits, ownerFull, pickPilot, proposeWaves, waitsOf, withNeeds } from "./waves.ts";
 import { answerNote, briefFor, editWay, headOfAnswer, runEnvFor, writeWay } from "./way.ts";
 import { changeIdOf } from "./record.ts";
@@ -568,6 +568,8 @@ export async function step(rec: WideRecord, deps: WideDeps): Promise<boolean> {
     }
     case "done": {
       let changed = await refresh(rec, deps);
+      // a pull request merged or closed since the last search: the list of what is left says so without a new search
+      if (changed && rec.left) for (const r of rec.left.repos) if (r.what !== "new") r.what = whyLeft(rec.items.find((i) => i.repo === r.repo));
       if (await tellOwners(rec, deps)) changed = true;
       const answered = await answerPass(rec, deps);
       if (answered.changed) changed = true;

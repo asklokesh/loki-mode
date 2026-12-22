@@ -81,7 +81,7 @@ function Progress({ v }: { v: WideView }): ReactElement {
       <div className="wprog" role="img" aria-label={boardSentence(v.counts, isOver(v.stage))}>
         <i className="g" style={{ width: `${p.done}%` }} /><i className="r" style={{ width: `${p.run}%` }} /><i className="b" style={{ width: `${p.need}%` }} />
       </div>
-      <p className="note" style={{ marginTop: 6 }}>{v.headline || boardSentence(v.counts, isOver(v.stage))}</p>
+      {early(v) ? null : <p className="note" style={{ marginTop: 6 }}>{v.headline || boardSentence(v.counts, isOver(v.stage))}</p>}
     </div>
   );
 }
@@ -169,7 +169,7 @@ function Row({ id, v, item, open, toggle, done }: { id: string; v: WideView; ite
       <tr>
         <td><button type="button" className="wname" aria-expanded={open} onClick={toggle}><span aria-hidden="true">{open ? "-" : "+"}</span> {item.repo}<span className="sr"> {open ? "hide" : "show"} what was found</span></button></td>
         <td>{PLACE_WORD[item.place]}{item.place === "in" && item.hits_total ? <span className="hint"> ({item.hits_total}{item.hits_more ? "+" : ""})</span> : null}</td>
-        <td>{item.owners.length ? item.owners.join(", ") : <span className="hint wnone">none named</span>}</td>
+        <td className="wown">{item.owners.length ? item.owners.join(", ") : <span className="hint wnone">none named</span>}</td>
         {early(v) ? <td>{item.hits[0] ? <span className="hit">{item.hits[0].path}:{item.hits[0].line} {item.hits[0].text}</span> : <span className="hint">{item.reason || "Nothing."}</span>}{item.hits_total > 1 ? <span className="hint"> and {item.hits_more ? "at least " : ""}{item.hits_total - 1} more</span> : null}</td> : <>
         <td>{stateWord(item) || <span className="hint wnone">-</span>}{t?.said && (item.state !== "ended" || !t.label) ? <span className="hint"> {t.said}</span> : null}</td>
         <td><Label i={item} /></td>
@@ -226,7 +226,7 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
         </select>
         <input aria-label="Find a repository by name" placeholder="Find by name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
       </div>
-      <UnsureBar id={id} v={v} repos={shown.filter((i) => i.place === "unsure").map((i) => i.repo)} done={done} />
+      <UnsureBar key={v.stage} id={id} v={v} repos={shown.filter((i) => i.place === "unsure").map((i) => i.repo)} done={done} />
       {r.loading ? <Loading what="Reading the repositories" /> : r.error && r.items.length === 0 ? (
         <div><div className="err" role="alert">{r.error}</div><div className="btns"><button type="button" className="btn" onClick={done}>Try again</button></div></div>
       ) : shown.length === 0 ? (
@@ -357,14 +357,14 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
         </div>
       )) : null}
       {repos.length ? <div className="tw"><table>
-        <thead><tr><th>Repository</th><th>Label</th><th>What to do</th><th>Your note for the next try</th></tr></thead>
+        <thead><tr><th>Repository</th><th>How it ended</th><th>What to do</th><th>Your note for the next try</th></tr></thead>
         <tbody>
           {repos.map((repo) => {
             const i = by.get(repo), t = i ? lastTry(i) : null, d = pick[repo]?.do ?? "";
             return (
               <tr key={repo}>
                 <td>{repo}</td>
-                <td>{i ? <Label i={i} /> : <span className="hint wnone">-</span>} <RunLink t={t} />{t?.said ? <span className="hint"> {t.said}</span> : null}</td>
+                <td>{i ? <Label i={i} /> : <span className="hint wnone">-</span>} <RunLink t={t} />{t?.why || t?.said ? <div className="hint">{t.why || t.said}</div> : null}</td>
                 <td>
                   <select aria-label={`What to do with ${repo}`} value={d} disabled={!can} onChange={(e) => set(repo, { do: e.target.value as AfterEnd | "" })}>
                     <option value="">Choose</option><option value="again">Try again</option><option value="leave_out">Leave it out</option><option value="stand">Let it stand</option>
@@ -495,7 +495,7 @@ function MergeCard({ id, v, done }: { id: string; v: WideView; done: () => void 
       </table></div> : null}
       {can ? (
         <>
-          <p className="note">They start by themselves when it is merged. If you do not want to wait, they can go now.</p>
+          <p className="note">They start by themselves within a minute or two of the merge. If you do not want to wait, they can go now.</p>
           <details>
             <summary>Version to use</summary>
             <label className="f" style={{ marginTop: 6 }}>If they should use a version that is not merged yet, write it here. Loki gives it to each run as plain text, not as an order.<input className="inp" value={version} onChange={(e) => setVersion(e.target.value)} placeholder="For example: 2.4.0-rc1" autoComplete="off" style={{ marginTop: 4 }} /></label>
@@ -671,10 +671,10 @@ function One({ id }: { id: string }): ReactElement {
         {back}
         <h2>{v.text}</h2>
         {v.stage === "held" && (v.held?.kind === "waits_merge" || v.held?.kind === "machine" || v.held?.kind === "amount") ? null : <p className="lede">{stageSentence(v)}</p>}
-        <p className="note">Asked by {who(v.asked_by)} {ago(v.asked_at)}. {v.counts.spent_usd === null ? (v.counts.unpriced ? `Cost: not measured for ${plural(v.counts.unpriced, "run", "runs")}.` : "") : `Spent ${usd(v.counts.spent_usd)}.`} <a href={withQuery("#montrics", { goal: v.id })}>Results in Montrics</a></p>
+        <p className="note">Asked by {who(v.asked_by)} {ago(v.asked_at)}. {early(v) ? "" : v.counts.spent_usd === null ? (v.counts.unpriced ? `Cost: not measured for ${plural(v.counts.unpriced, "run", "runs")}.` : "") : `Spent ${usd(v.counts.spent_usd)}.`} <a href={withQuery("#montrics", { goal: v.id })}>Results in Montrics</a></p>
         <Progress v={v} />
         {r.error ? <p className="msg bad" role="status">{r.error} Showing what was read last.</p> : null}
-        {waits ? v.needs.filter((n) => !v.held?.why || n.why !== v.held.why).map((n) => <div key={n.id} className="callout" role="status">{n.title === v.text ? null : <b>{n.title} </b>}{n.why || (n.title === v.text ? "This waits for you." : "")}</div>) : null}
+        {waits && v.held?.kind !== "waits_merge" ? v.needs.filter((n) => !v.held?.why || n.why !== v.held.why).map((n) => <div key={n.id} className="callout" role="status">{n.title === v.text ? null : <b>{n.title} </b>}{n.why || (n.title === v.text ? "This waits for you." : "")}</div>) : null}
         <Actions id={id} v={v} done={r.reload} />
         {v.stage === "held" ? (v.held?.kind === "waits_merge" ? <MergeCard id={id} v={v} done={r.reload} /> : v.held?.kind === "machine" || v.held?.kind === "amount" ? <PlainHold id={id} v={v} done={r.reload} /> : <Held id={id} v={v} tick={r.at} done={r.reload} />) : null}
         {v.stage === "way_waiting" || v.stage === "pilot" ? <PilotDiff id={id} v={v} tick={r.at} /> : null}

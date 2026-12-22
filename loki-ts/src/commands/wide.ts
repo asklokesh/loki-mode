@@ -139,7 +139,7 @@ function readLine(v: View): string {
   const c = v.counts;
   return `Read ${c.read} of ${c.sources} repositories${c.unread ? `, ${c.unread} could not be read` : ""}: ${c.in} need this change, ${c.unsure} I am not sure about, ${c.out} do not${c.left_out ? `, ${c.left_out} left out by you` : ""}.`;
 }
-const LEFT_WORDS: Record<WideLeft["repos"][number]["what"], string> = { open: "in an open pull request", left_out: "left out by a person", said_no: "the owner said no", new: "in a repository added since", out: "in one that was not in scope" };
+const LEFT_WORDS: Record<WideLeft["repos"][number]["what"], string> = { open: "in an open pull request", merged: "merged, but still in the copy on this machine", no_pr: "with no pull request", left_out: "left out by a person", said_no: "the owner said no", new: "in a repository added since", out: "in one that was not in scope" };
 /** The newest try that made the change: a pass that answers an owner never stands for it. */
 const tryOf = changeTry;
 function boardWords(i: WideItem): string {

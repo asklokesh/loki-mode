@@ -103,7 +103,7 @@ export interface WideExample { kind: "commit" | "issue" | "file"; ref: string; t
 /** One more search: what it looked for beside the first words, and which repositories it moved. */
 export interface WideRound { n: number; from: "found" | "pilot" | "person"; signs_added: string[]; moved: string[]; at: string }
 /** Where the old way still is. */
-export interface WideLeft { at: string; places: number; repos: { repo: string; places: number; what: "open" | "left_out" | "said_no" | "new" | "out" }[] }
+export interface WideLeft { at: string; places: number; repos: { repo: string; places: number; what: "open" | "merged" | "no_pr" | "left_out" | "said_no" | "new" | "out" }[] }
 /** What the runs still to come may cost and take, from runs that ended. n: how many it rests on. */
 export interface WideForecast { runs: number; usd_low: number | null; usd_high: number | null; minutes_low: number | null; minutes_high: number | null; from: "this hub" | "the pilot" | "nothing yet"; n: number }
 export const PLAN_DEFAULT: WidePlan = { pilot: 3, wave_size: null, ask_each_wave: false, at_once: 3, draft_pr: true };

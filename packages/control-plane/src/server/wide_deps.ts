@@ -33,7 +33,7 @@ import { audit } from "./audit.ts";
 import { ingest } from "./ingest.ts";
 import { effectiveVerdict } from "./integrity.ts";
 import { diffStatFor } from "./diffstat.ts";
-import { knownToKnowledge, rememberRepo, runFolderOf } from "./repos.ts";
+import { knownToKnowledge, prSoon, rememberRepo, runFolderOf } from "./repos.ts";
 import { resultLines } from "./result_lines.ts";
 import { pausedRuns, pausedSay } from "./routes/work.ts";
 import { startClash, startKeys } from "./routes/start.ts";
@@ -451,6 +451,7 @@ async function driveOne(ctx: RouteCtx, deps: WideDeps, ref: WideRef): Promise<vo
       const rd = readerFor(ctx, rec);
       if ("refused" in rd) { hold(rec, deps, rd.refused); return; }
     }
+    if (rec.held?.kind === "waits_merge") prSoon(ctx.db, (rec.held.waits ?? []).flatMap((x) => x.pr_url ?? []));
     // a pass yields between moves, so a long change never keeps the Hub from answering
     try {
       while (await step(rec, deps)) await new Promise<void>((r) => setImmediate(r));

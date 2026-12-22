@@ -16,7 +16,9 @@ import { getProvider } from "../../db/people.ts";
 import { holdsOf, ownerOrg } from "../../db/tenancy.ts";
 import { hubDeps, knowsAnyRepo, readExample, runDiff, startDriver, STARTS_ELSEWHERE, UNDO_OFF } from "../wide_deps.ts";
 import { TASK_MAX, START_BODY_MAX } from "../spawn.ts";
-import { runFolderOf } from "../repos.ts";
+import { eq } from "drizzle-orm";
+import { prState } from "../../db/schema.ts";
+import { prSoon, runFolderOf } from "../repos.ts";
 import { runView } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 import type { Need, NeedAction } from "./needs.ts";
@@ -115,7 +117,7 @@ function cardOf(ctx: RouteCtx, seat: Seat, rec: WideRecord): Need[] {
   const go = (id: NeedAction["id"], label: string, body: Record<string, unknown>): NeedAction => needAction(id, label, false, `/v1/wide/${rec.id}/go`, body, elsewhere);
   if (seen.held?.kind === "waits_merge") {
     // the library is verified and not merged: its dependents wait, and the person may let them go before the merge
-    const waits = seen.held.waits ?? [], mine = (r: string): number => seen.items.filter((i) => i.place === "in" && i.state !== "left_out" && i.needs.some((x) => x.toLowerCase() === r.toLowerCase())).length;
+    const waits = seen.held.waits ?? [], mine = (r: string): number => seen.items.filter((i) => i.place === "in" && (i.state === "none" || i.state === "waiting") && i.needs.some((x) => x.toLowerCase() === r.toLowerCase())).length;
     const said = waits.slice(0, 3).map((w) => `${w.repo} is verified and waits for ${w.owners.length ? w.owners.slice(0, 3).join(", ") : "its owners"} to merge it. ${mine(w.repo)} ${mine(w.repo) === 1 ? "repository depends" : "repositories depend"} on it and ${mine(w.repo) === 1 ? "starts" : "start"} after that.`);
     const more = waits.length > 3 ? ` ${waits.length - 3} more wait for a merge too.` : "";
     const others: NeedAction = { ...go("go_on", "The others can go now", { others: true }), ask: [{ name: "use_version", label: "Version to use (optional)", required: false }] };
@@ -424,6 +426,7 @@ export function mount(ctx: RouteCtx): void {
         const r = await markReady(folder, t.run_id!, t.pr_url, v.receipt);
         if (r.ok) {
           t.pr_draft = false;
+          ctx.db.update(prState).set({ draft: 0 }).where(eq(prState.prUrl, t.pr_url)).run(); // so the next look does not call it a draft again
           out.marked.push(item.repo);
           fresh.seq += 1;
           deps.emit(fresh, { seq: fresh.seq, at: deps.now(), kind: "wide.ready", by, data: { repo: item.repo, run_id: t.run_id, pr_url: t.pr_url } });
@@ -450,6 +453,7 @@ export function mount(ctx: RouteCtx): void {
     const done = await locked(ref, `hub:${process.pid}`, async () => {
       const fresh = load(ref);
       if (!fresh) return null;
+      prSoon(ctx.db, fresh.items.flatMap((i) => { const x = changeTry(i); return x?.pr_state === "open" && x.pr_url ? [x.pr_url] : []; }));
       try { await machineLook(fresh, deps, by); } catch (e) { return { failed: `The repositories could not be searched: ${(e as Error).message.slice(0, 200)}` }; }
       return { rec: fresh };
     });

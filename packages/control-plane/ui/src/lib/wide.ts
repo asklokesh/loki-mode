@@ -198,4 +198,4 @@ export function leftSentence(l: WideRecord["left"] | undefined): string {
   if (l.places === 0) return "The old way is in 0 places: none was found in any repository that was read.";
   return `The old way is in ${plural(l.places, "place", "places")} in ${plural(l.repos.length, "repository", "repositories")}.`;
 }
-export const LEFT_WORD: Record<NonNullable<WideRecord["left"]>["repos"][number]["what"], string> = { open: "A pull request is open", left_out: "Left out by a person", said_no: "The owner said no", new: "New since the scope", out: "Was never in scope" };
+export const LEFT_WORD: Record<NonNullable<WideRecord["left"]>["repos"][number]["what"], string> = { open: "A pull request is open", merged: "Merged, but still in the copy on this machine", no_pr: "No pull request", left_out: "Left out by a person", said_no: "The owner said no", new: "New since the scope", out: "Was never in scope" };
