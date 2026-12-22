@@ -10,6 +10,7 @@ import { Knowledge } from "../../../../loki-ts/src/knowledge/knowledge.ts";
 import { isKept } from "../../../../loki-ts/src/knowledge/pushes.ts";
 import { INDEX_FILE, knowledgeDir, KnowledgeStore, LOCAL } from "../../../../loki-ts/src/knowledge/store.ts";
 import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
+import { readEvents } from "../../../../loki-ts/src/engine10/events.ts";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
 import { liveRun, stopOrderOf, stopRunNow } from "../../../../loki-ts/src/util/run_control.ts";
 import { runOwnerAlive } from "../../../../loki-ts/src/util/run_pid.ts";
@@ -22,9 +23,10 @@ import { LOKI, type Followed, type RunStory, type Started, type UndoLine, type W
 import { holdsOf, ownerOrg, standingNow } from "../db/tenancy.ts";
 import { getProvider } from "../db/people.ts";
 import { memberships, runs } from "../db/schema.ts";
-import { sourceId } from "../shipper/ship.ts";
+import { BATCH, runSource, sourceId } from "../shipper/ship.ts";
 import { actorStore, HUB_SERVICE, actorLabel } from "./actor.ts";
 import { audit } from "./audit.ts";
+import { ingest } from "./ingest.ts";
 import { effectiveVerdict } from "./integrity.ts";
 import { rememberRepo, runFolderOf } from "./repos.ts";
 import { resultLines } from "./result_lines.ts";
@@ -132,6 +134,20 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
     return rows.find((r) => { const at = Date.parse(r.startedAt ?? ""); return Number.isFinite(at) && at >= since && at < until; }) ?? null;
   };
 
+  /** Reads the lines of a run that it did not send to this Hub (sending is off, or the Hub was down then) from its own folder, through the same door every run's
+   *  lines come in by: a line already held is left as it is. Nothing is read when the file has not changed since its last line came in. */
+  const catchUp = (folder: string, run: string, heard: string | null): boolean => {
+    if (!ID.test(run)) return false;
+    const dir = join(folder, ".loki", "runs", run), file = join(dir, "events.jsonl");
+    try {
+      if (heard !== null && statSync(file).mtimeMs <= Date.parse(heard)) return false;
+      const source = runSource(dir, folder), held = (sqlite.query("select max(seq) m from events where source_id = ? and run_id = ?").get(source, run) as { m: number | null } | null)?.m ?? -1;
+      const todo = readEvents(file).filter((e) => e.seq > held);
+      for (let i = 0; i < todo.length; i += BATCH) if (ingest(ctx.db, { source, run_id: run, events: todo.slice(i, i + BATCH) }).status !== 200) return false;
+      return todo.length > 0;
+    } catch { return false; } // no folder or no lines yet: look again next time
+  };
+
   /** The run of a try as its own folder shows it, before this Hub has read its lines. */
   const onDisk = async (rec: WideRecord, item: WideItem, t: { started_at: string }): Promise<{ source_id: string; run_id: string } | null> => {
     const hit = item.folder ? await findRun(item.folder, changeIdOf(rec.id, item.repo), t.started_at) : null;
@@ -173,11 +189,15 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
     },
     async follow(rec, item, t): Promise<Followed> {
       const none: Followed = { ended: false, source_id: null, run_id: null, label: null, pr_url: null, pr_state: null, cost_usd: null, waits: null };
-      const row = rowOf(rec, item, t);
+      let row = rowOf(rec, item, t);
+      if (row && !row.endedAt && item.folder && catchUp(item.folder, row.runId, heardOf(row.sourceId, row.runId))) row = rowOf(rec, item, t);
       if (!row) {
         // Its lines are not read yet: the run's own folder says whether it began, also after a restart of this Hub.
         const disk = await onDisk(rec, item, t);
-        if (disk) return { ...none, ...disk };
+        if (disk && item.folder && catchUp(item.folder, disk.run_id, null)) row = rowOf(rec, item, t);
+        if (disk && !row) return { ...none, ...disk };
+      }
+      if (!row) {
         if (t.request_id === null) return none;
         const rq = requests.get(t.request_id), v = rq ? requests.view(rq) : null;
         if (v ? v.state === "starting" || v.state === "running" : startOf(rec, t.request_id)?.alive !== false) return none;
@@ -239,13 +259,13 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       try { p = JSON.parse(plan.stdout) as typeof p; } catch { return line("The plan could not be read.", false, "The plan could not be read."); }
       const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
       const acts = list(p.actions).filter((a) => !a.endsWith("--close-pr")), what = [...acts, ...list(p.warnings)].join(" ");
-      if (!takesBack(p)) return line("There is nothing to undo for this run.", false, "There is nothing to undo for this run.");
-      const tail = " It never pushes: the remote branch stays, and the pull request stays open.";
+      if (!takesBack(p)) return { ...line("Nothing of it is left here.", false, "There is nothing to take back."), command: null };
+      const tail = ". It never pushes: the remote branch stays, and the pull request stays open.";
       if (!apply) return line(what + tail, on, on ? null : UNDO_OFF);
       if (!on) return line(what + tail, false, UNDO_OFF);
       const done = await runCollect([bin, "undo", t.run_id, "--yes"], folder);
       if (done.exit !== 0) return line(what + tail, false, sayErr(done));
-      return line((done.stdout.trim().split("\n").filter(Boolean).pop() ?? "Undone.") + tail, true, null);
+      return line(`Done: ${what}${tail}`, true, null);
     },
     ask: (role, prompt) => askModel(role, prompt),
   };

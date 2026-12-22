@@ -6,11 +6,10 @@ import { HttpError } from "../api";
 import { useAct } from "../lib/data";
 import { ago } from "../lib/model";
 import { labelClass, labelText, usd } from "../lib/pages";
-import { withQuery } from "../lib/router";
+import { href, withQuery } from "../lib/router";
 import {
   boardSentence, changeScope, changeWay, eventSentence, getWide, getWideEvents, getWideItems, isOver, lastTry, letGo, listWide, PLACE_ORDER, PLACE_WORD, prOf, progressParts, scopeSentence,
-  stageSentence, STAGE_WORD, stateWord, stopWide, undoWide, whoName, type AfterEnd, type ItemQuery, type UndoLine, type WideEvent, type WideItem, type WideView,
-} from "../lib/wide";
+  stageSentence, STAGE_WORD, stateWord, stopWide, undoWide, whoName, type AfterEnd, type ItemQuery, type UndoLine, type WideEvent, type WideItem, type WideView, plural } from "../lib/wide";
 import { EmptyState, Loading, Said } from "./Shell";
 
 // ---- reading: one read that keeps its last answer while a newer one runs or fails, so nothing vanishes under the reader ----
@@ -38,7 +37,6 @@ function useRead<T>(load: () => Promise<T>, key: string, every: number | null): 
 
 const PAGE = 100;
 const who = whoName;
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /** The items under one filter, a page at a time. A newer read of the same filter keeps as many pages as the person has opened. */
 function useItems(id: string, q: ItemQuery, tick: number): { items: WideItem[]; next: string | null; loading: boolean; error: string | null; more: () => void; busy: boolean } {
@@ -90,13 +88,18 @@ function Progress({ v }: { v: WideView }): ReactElement {
 
 function Pr({ t }: { t: ReturnType<typeof lastTry> }): ReactElement {
   const p = prOf(t);
-  if (!p) return <span className="hint">-</span>;
+  if (!p) return <span className="hint wnone">-</span>;
   return <>{p.url ? <a href={p.url} target="_blank" rel="noreferrer noopener">{p.text}<span className="sr"> (opens in a new tab)</span></a> : p.text}{p.state ? <span className="hint"> {p.state}</span> : null}</>;
+}
+
+/** The page of a try's own run: its proof, what went wrong and its diff. */
+function RunLink({ t }: { t: ReturnType<typeof lastTry> }): ReactElement | null {
+  return t?.source_id && t.run_id ? <a href={href.run(t.source_id, t.run_id)}>See the run</a> : null;
 }
 
 function Label({ i }: { i: WideItem }): ReactElement {
   const t = lastTry(i);
-  if (!t) return <span className="hint">-</span>;
+  if (!t) return <span className="hint wnone">-</span>;
   if (t.label) return <span className={labelClass(t.label)}>{labelText(t.label)}</span>;
   return i.state === "running" || !t.ended_at ? <span className="chip run">running</span> : <span className="hint">no label</span>;
 }
@@ -143,7 +146,7 @@ function Evidence({ id, v, item, done }: { id: string; v: WideView; item: WideIt
             <li key={t.n}>
               Try {t.n}: {t.label ? <span className={labelClass(t.label)}>{labelText(t.label)}</span> : t.ended_at ? "ended with no label" : "running"}{t.started_at ? `, started ${ago(t.started_at)}` : ""}
               {typeof t.cost_usd === "number" ? `, ${usd(t.cost_usd)}` : ""}
-              {t.note ? `, with the note: ${t.note}` : ""}{t.said ? `. ${t.said}` : ""}{t.stood ? ` ${who(t.stood)} let it stand.` : ""}
+              {t.note ? `, with the note: ${t.note}` : ""}{t.said ? `. ${t.said}` : ""}{t.stood ? ` ${who(t.stood)} let it stand.` : ""} <RunLink t={t} />
             </li>
           ))}
         </ul>
@@ -153,6 +156,9 @@ function Evidence({ id, v, item, done }: { id: string; v: WideView; item: WideIt
   );
 }
 
+/** Before the first run there is no state, label or pull request to show, so the row shows the first line found instead. */
+const early = (v: WideView): boolean => v.stage === "scoping" || v.stage === "scope_waiting";
+
 function Row({ id, v, item, open, toggle, done }: { id: string; v: WideView; item: WideItem; open: boolean; toggle: () => void; done: () => void }): ReactElement {
   const t = lastTry(item);
   return (
@@ -160,13 +166,33 @@ function Row({ id, v, item, open, toggle, done }: { id: string; v: WideView; ite
       <tr>
         <td><button type="button" className="wname" aria-expanded={open} onClick={toggle}><span aria-hidden="true">{open ? "-" : "+"}</span> {item.repo}<span className="sr"> {open ? "hide" : "show"} what was found</span></button></td>
         <td>{PLACE_WORD[item.place]}{item.place === "in" && item.hits_total ? <span className="hint"> ({item.hits_total}{item.hits_more ? "+" : ""})</span> : null}</td>
-        <td>{item.owners.length ? item.owners.join(", ") : <span className="hint">none named</span>}</td>
-        <td>{stateWord(item) || <span className="hint">-</span>}{t?.said && item.state !== "ended" ? <span className="hint"> {t.said}</span> : null}</td>
+        <td>{item.owners.length ? item.owners.join(", ") : <span className="hint wnone">none named</span>}</td>
+        {early(v) ? <td>{item.hits[0] ? <span className="hit">{item.hits[0].path}:{item.hits[0].line} {item.hits[0].text}</span> : <span className="hint">{item.reason || "Nothing."}</span>}{item.hits_total > 1 ? <span className="hint"> and {item.hits_more ? "at least " : ""}{item.hits_total - 1} more</span> : null}</td> : <>
+        <td>{stateWord(item) || <span className="hint wnone">-</span>}{t?.said && (item.state !== "ended" || !t.label) ? <span className="hint"> {t.said}</span> : null}</td>
         <td><Label i={item} /></td>
-        <td><Pr t={t} /></td>
+        <td><Pr t={t} /></td></>}
       </tr>
-      {open ? <tr className="wx"><td colSpan={6}><Evidence id={id} v={v} item={item} done={done} /></td></tr> : null}
+      {open ? <tr className="wx"><td colSpan={early(v) ? 4 : 6}><Evidence id={id} v={v} item={item} done={done} /></td></tr> : null}
     </Fragment>
+  );
+}
+
+/** One word for all the unsure repositories in the list below, with one reason; each can still be opened and decided by itself. */
+function UnsureBar({ id, v, repos, done }: { id: string; v: WideView; repos: string[]; done: () => void }): ReactElement | null {
+  const [why, setWhy] = useState("");
+  const { busy, said, act } = useAct(done);
+  if (v.stage !== "scope_waiting" || !v.can.act || (repos.length < 2 && !said)) return null;
+  const send = (to: "in" | "out"): void => { void act(async () => { await changeScope(id, { set: repos.map((repo) => ({ repo, to, reason: why.trim() })) }); setWhy(""); return `${plural(repos.length, "repository", "repositories")} ${to === "in" ? "put in" : "left out"}.`; }); };
+  return (
+    <div className="wbar">
+      {repos.length > 1 ? <>
+        <span>{repos.length} in this list are not sure. Open one to see its lines, or decide for all {repos.length}:</span>
+        <input className="wwhy" aria-label="Your reason, kept with the decision" placeholder="Your reason, one line" value={why} onChange={(e) => setWhy(e.target.value)} autoComplete="off" />
+        <button type="button" className="btn" disabled={busy || !why.trim()} onClick={() => send("in")}>All need the change</button>
+        <button type="button" className="btn" disabled={busy || !why.trim()} onClick={() => send("out")}>Leave all out</button>
+      </> : null}
+      <Said said={said} />
+    </div>
   );
 }
 
@@ -183,7 +209,8 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
   return (
     <div className="wsec">
       <h3>Repositories</h3>
-      <p className="lede">{scopeSentence(v.counts)}</p>
+      {v.stage === "scoping" ? null : <p className="lede">{scopeSentence(v.counts)}</p>}
+      {v.signs.length ? <p className="note">Looked for: {v.signs.map((g, k) => <Fragment key={g.id}>{k ? ", " : ""}<span className="cmd" title={g.why || undefined}>{g.query}</span></Fragment>)}</p> : null}
       <div className="wf" role="group" aria-label="Filter the repositories">
         <select aria-label="Where it was placed" value={place} onChange={(e) => setPlace(e.target.value)}>
           <option value="">Any place</option>{PLACE_ORDER.map((p) => <option key={p} value={p}>{PLACE_WORD[p]}</option>)}
@@ -196,13 +223,14 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
         </select>
         <input aria-label="Find a repository by name" placeholder="Find by name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
       </div>
+      <UnsureBar id={id} v={v} repos={shown.filter((i) => i.place === "unsure").map((i) => i.repo)} done={done} />
       {r.loading ? <Loading what="Reading the repositories" /> : r.error && r.items.length === 0 ? (
         <div><div className="err" role="alert">{r.error}</div><div className="btns"><button type="button" className="btn" onClick={done}>Try again</button></div></div>
       ) : shown.length === 0 ? (
         <EmptyState say={filtered ? "No repository matches these filters." : v.stage === "scoping" ? "Loki is still reading. The list appears here when it has." : "No repository was read. Connect some, then ask again."} next={filtered ? <button type="button" className="btn" onClick={() => { setPlace(""); setState(""); setOwner(""); setName(""); }}>Clear the filters</button> : null} />
       ) : (
-        <div className="tw"><table>
-          <thead><tr><th>Repository</th><th>Place</th><th>Owner</th><th>State</th><th>Label</th><th>Pull request</th></tr></thead>
+        <div className="tw"><table className="wlist">
+          <thead><tr><th>Repository</th><th>Place</th><th>Owner</th>{early(v) ? <th>What was found</th> : <><th>State</th><th>Label</th><th>Pull request</th></>}</tr></thead>
           <tbody>{shown.map((i) => <Row key={i.repo} id={id} v={v} item={i} open={open.has(i.repo)} toggle={() => flip(i.repo)} done={done} />)}</tbody>
         </table></div>
       )}
@@ -242,9 +270,9 @@ function Plan({ id, v, done }: { id: string; v: WideView; done: () => void }): R
   return (
     <div className="wsec">
       <h3>Plan</h3>
-      {v.waves.length === 0 ? <p className="lede">{v.stage === "scoping" ? "The plan is made when the reading is done." : "No repository is in scope, so there is nothing to plan."}</p> : (
+      {!v.waves.some((w) => w.repos.length > 0) ? <p className="lede">{v.stage === "scoping" ? "The plan is made when the reading is done." : "No repository is in scope yet, so there is nothing to plan."}</p> : (
         <ul className="wwaves">
-          {v.waves.map((w) => (
+          {v.waves.filter((w) => w.repos.length > 0).map((w) => (
             <li key={w.n}>
               <b>{w.n === 0 ? "Pilot" : `Wave ${w.n}`}</b>, {plural(w.repos.length, "repository", "repositories")}
               {" "}<span className="hint">{w.ended_at ? `ended ${ago(w.ended_at)}` : w.started_at ? `started ${ago(w.started_at)}` : "not started"}{w.let_go_by ? `, let go by ${who(w.let_go_by)}` : ""}</span>
@@ -253,7 +281,7 @@ function Plan({ id, v, done }: { id: string; v: WideView; done: () => void }): R
           ))}
         </ul>
       )}
-      <p className="note">A repository goes after the ones it depends on. {p.ask_each_wave ? "Loki asks before each wave." : "Loki goes on to the next wave when every repository in one is done."} Up to {plural(p.at_once, "run", "runs")} at once. {p.draft_pr ? "Pull requests are opened as drafts." : "Pull requests are opened ready for review."}</p>
+      <p className="note">A repository goes after the ones it depends on. {p.ask_each_wave ? "Loki asks before each wave." : "Loki goes on to the next wave when every repository in one came out good. If one does not, it waits for you."} Up to {plural(p.at_once, "run", "runs")} at once. {p.draft_pr ? "Pull requests are opened as drafts." : "Pull requests are opened ready for review."}</p>
       <PlanSettings id={id} v={v} done={done} />
     </div>
   );
@@ -308,7 +336,6 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
   return (
     <div className="wsec">
       <h3>Needs your decision</h3>
-      <p className="lede">{v.held?.why ?? "Some repositories did not come out as asked."}</p>
       {repos.length ? <div className="tw"><table>
         <thead><tr><th>Repository</th><th>Label</th><th>What to do</th><th>Your note for the next try</th></tr></thead>
         <tbody>
@@ -317,13 +344,13 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
             return (
               <tr key={repo}>
                 <td>{repo}</td>
-                <td>{i ? <Label i={i} /> : <span className="hint">-</span>}{t?.said ? <span className="hint"> {t.said}</span> : null}</td>
+                <td>{i ? <Label i={i} /> : <span className="hint wnone">-</span>} <RunLink t={t} />{t?.said ? <span className="hint"> {t.said}</span> : null}</td>
                 <td>
                   <select aria-label={`What to do with ${repo}`} value={d} disabled={!can} onChange={(e) => set(repo, { do: e.target.value as AfterEnd | "" })}>
                     <option value="">Choose</option><option value="again">Try again</option><option value="leave_out">Leave it out</option><option value="stand">Let it stand</option>
                   </select>
                 </td>
-                <td>{d === "again" ? <input aria-label={`Note for ${repo}`} value={pick[repo]?.note ?? ""} onChange={(e) => set(repo, { note: e.target.value })} placeholder="Optional" autoComplete="off" /> : <span className="hint">-</span>}</td>
+                <td>{d === "again" ? <input aria-label={`Note for ${repo}`} value={pick[repo]?.note ?? ""} onChange={(e) => set(repo, { note: e.target.value })} placeholder="Optional" autoComplete="off" /> : <span className="hint wnone">-</span>}</td>
               </tr>
             );
           })}
@@ -356,7 +383,7 @@ function Actions({ id, v, done }: { id: string; v: WideView; done: () => void })
     <div>
       {v.can.start ? (
         <div className="wbar">
-          <button type="button" className="btn pri" disabled={busy || !!blocked} onClick={() => void act(async () => { await changeScope(id, { go: true }); return v.waves[0]?.repos.length ? "Started. The pilot runs first." : "Started."; })}>{v.waves[0]?.repos.length ? `Start with the pilot of ${v.waves[0].repos.length}` : "Start all the waves"}</button>
+          <button type="button" className="btn pri" disabled={busy || !!blocked} onClick={() => void act(async () => { await changeScope(id, { go: true }); return v.waves[0]?.repos.length ? "Started. The pilot runs first." : "Started."; })}>{v.waves[0]?.repos.length ? `Start with the pilot of ${v.waves[0].repos.length}` : v.counts.in === 0 ? "Start with the pilot" : "Start all the waves"}</button>
           {blocked ? <span className="hint">{blocked}</span> : <span className="hint">{v.waves[0]?.repos.length ? "Nothing outside the pilot starts until you approve the way." : "There is no pilot, so nobody approves a way first."}</span>}
         </div>
       ) : <p className="note">{v.can.why_not ?? "This Hub does not start runs here."}</p>}
@@ -393,10 +420,10 @@ function TakeBack({ id, v }: { id: string; v: WideView }): ReactElement | null {
     <details onToggle={(e) => { if ((e.currentTarget as HTMLDetailsElement).open && plan === null) void act(async () => { setPlan((await undoWide(id, {})).plan); return "This is what taking it back would do. Nothing was changed."; }); }}>
       <summary>Take it back</summary>
       <p className="note">Taking a repository back reverts its merged commits on a new branch, or deletes its local branch. It never pushes, leaves the remote branch alone and leaves the pull request open.</p>
-      {plan === null ? <Said said={said} /> : plan.length === 0 ? <p className="note">There is nothing to take back yet.</p> : (
+      {plan === null ? (busy ? <Loading what="Reading what each repository holds" rows={2} /> : <Said said={said} />) : plan.length === 0 ? <p className="note">There is nothing to take back yet.</p> : (
         <>
           <div className="tw"><table>
-            <thead><tr><th>Repository</th><th>What it would do</th><th>Can it</th></tr></thead>
+            <thead><tr><th>Repository</th><th>{applied ? "What was done" : "What it would do"}</th><th>{applied ? "Taken back" : "Can it"}</th></tr></thead>
             <tbody>{plan.map((l) => (
               <tr key={l.repo}><td>{l.repo}</td><td>{l.what}</td><td>{l.can ? "Yes" : <>No. {l.why_not}{l.command ? <> Run <span className="cmd">{l.command}</span> there.</> : null}</>}</td></tr>
             ))}</tbody>
@@ -455,7 +482,7 @@ function One({ id }: { id: string }): ReactElement {
         <p className="note">Asked by {who(v.asked_by)} {ago(v.asked_at)}. {v.counts.spent_usd === null ? (v.counts.unpriced ? `Cost: not measured for ${plural(v.counts.unpriced, "run", "runs")}.` : "") : `Spent ${usd(v.counts.spent_usd)}.`} <a href={withQuery("#montrics", { goal: v.id })}>Results in Montrics</a></p>
         <Progress v={v} />
         {r.error ? <p className="msg bad" role="status">{r.error} Showing what was read last.</p> : null}
-        {waits ? v.needs.map((n) => <div key={n.id} className="callout" role="status"><b>{n.title}</b>{n.why ? ` ${n.why}` : ""}</div>) : null}
+        {waits ? v.needs.filter((n) => !v.held?.why || n.why !== v.held.why).map((n) => <div key={n.id} className="callout" role="status">{n.title === v.text ? null : <b>{n.title} </b>}{n.why || (n.title === v.text ? "This waits for you." : "")}</div>) : null}
         <Actions id={id} v={v} done={r.reload} />
         {v.stage === "held" ? <Held id={id} v={v} tick={r.at} done={r.reload} /> : null}
         {v.stage === "way_waiting" ? <Way id={id} v={v} done={r.reload} /> : null}
@@ -474,7 +501,7 @@ function List(): ReactElement {
   return (
     <section className="page wide">
       <div className="dwrap">
-        <p className="lede">One change, carried out in every repository it applies to. Start one from Start, and choose every repository it applies to.</p>
+        <p className="lede">One change, carried out in every repository it applies to. Press Start and tick "In every repository it applies to".</p>
         <div className="wf" role="group" aria-label="Which wide changes">
           <button type="button" className="lchip" aria-pressed={!all} onClick={() => setAll(false)}>Open</button>
           <button type="button" className="lchip" aria-pressed={all} onClick={() => setAll(true)}>All</button>
@@ -482,7 +509,7 @@ function List(): ReactElement {
         {r.loading ? <Loading what="Reading the wide changes" /> : !r.data ? (
           <div><div className="err" role="alert">{r.status === 404 ? "This Hub does not have wide changes yet. Update it, then reload this page." : r.error}</div><div className="btns"><button type="button" className="btn" onClick={r.reload}>Try again</button></div></div>
         ) : r.data.wide.length === 0 ? (
-          <EmptyState say={all ? "No wide change has been asked for yet." : "No wide change is open. Start one from Start and choose every repository it applies to."} />
+          <EmptyState say={all ? "No wide change has been asked for yet." : "No wide change is open. Press Start and tick 'In every repository it applies to'."} />
         ) : <Table rows={r.data.wide} />}
       </div>
     </section>

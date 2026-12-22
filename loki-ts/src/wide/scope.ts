@@ -36,8 +36,17 @@ function jsonOf(reply: string, open: "{" | "["): unknown {
   try { return JSON.parse(reply.slice(from, to + 1)); } catch { return undefined; }
 }
 
-/** The signs a model proposes for a sentence; [] when no model answers. */
-export async function signsFor(text: string, ask: Ask): Promise<Sign[]> {
+/** The code words of a sentence, looked for as text when no model names a sign: what is quoted or in backticks, then names that only code has (a.b, a_b, aB, a()). */
+export function codeWords(text: string): Sign[] {
+  const t = redactSecrets(text).replace(/https?:\/\/\S+/g, " ");
+  const found = [...t.matchAll(/`([^`\n]{2,200})`|"([^"\n]{2,200})"/g)].map((m) => (m[1] ?? m[2] ?? "").trim());
+  found.push(...(t.match(/@[\w-]+\/[\w.-]*\w|[A-Za-z_$][\w$]*(?:(?:\.|::)[A-Za-z_$][\w$]*)+|[A-Za-z][A-Za-z0-9]*_\w+|[a-z][a-z0-9]*[A-Z]\w*|[A-Za-z_]\w*\(/g) ?? []));
+  return [...new Set(found.filter(Boolean))].slice(0, 5).map((query, i) => ({ id: `s${i + 1}`, kind: "text", query, why: "written in the sentence; no model named a sign" }));
+}
+
+/** The signs a model proposes for a sentence, else its own code words; [] when it has none. */
+export async function signsFor(text: string, ask: Ask): Promise<Sign[]> { const s = await askedSigns(text, ask); return s.length ? s : codeWords(text); }
+async function askedSigns(text: string, ask: Ask): Promise<Sign[]> {
   const reply = await ask("signs", [
     "A person wants one change made in every repository it applies to. Say how to find those repositories by searching their code.",
     "Reply with one JSON array only, at most 5 entries, each {\"kind\":\"text\"|\"symbol\"|\"references\",\"query\":\"...\",\"why\":\"one short sentence\"}.",

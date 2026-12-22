@@ -14,7 +14,7 @@ In this release the runs start on the machine that holds the checkouts: the mach
 
 ## The path
 
-1. Scoping. Loki reads every connected code repository you may read, searches each for the signs of the change (text it looks for, written by a model from your sentence or given by you) and places each one:
+1. Scoping. Loki reads every connected code repository you may read, searches each for the signs of the change (text it looks for: given by you, or written by a model from your sentence, or, when no model answers, the code words of the sentence itself) and places each one:
    - in: the repository has at least one hit that a model or you cite. A model's "in" without a cited hit is not accepted; the repository is unsure.
    - unsure: there is a hit but nobody has said it applies, for example a name that appears only in a comment or a README.
    - out: no sign found. It is counted and listed with its reason, never dropped.

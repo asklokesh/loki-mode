@@ -33,7 +33,7 @@ const s = (n: number): string => (n === 1 ? "" : "s");
 
 /** "41 of 43 repositories read. 3 need this change, 1 I am not sure about, 37 do not." Pure. */
 export function scopeSentence(c: WideCounts): string {
-  if (c.sources === 0) return "No repository is connected yet.";
+  if (c.sources === 0) return "No repository was read.";
   const parts = [
     `${c.in} ${c.in === 1 ? "needs" : "need"} this change`,
     ...(c.unsure ? [`${c.unsure} I am not sure about`] : []),
@@ -117,11 +117,17 @@ const EVENT_WORDS: Record<WideEvent["kind"], string> = {
   "wide.undo.planned": "Looked at what taking it back would do",
   "wide.undo.applied": "Took it back",
 };
+export const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
 /** One decision as a sentence: what was done, to which repository, and the reason when one was given. Pure. */
 export function eventSentence(e: Pick<WideEvent, "kind" | "data">): string {
   const d = e.data ?? {};
   const str = (k: string): string => (typeof d[k] === "string" ? (d[k] as string) : "");
   const repo = str("repo"), why = [str("label"), str("reason") || str("why") || str("note") || str("said")].filter(Boolean).join("; ").replace(/[.\s]+$/, "");
+  const list = (k: string): string => (Array.isArray(d[k]) ? (d[k] as unknown[]).filter((x) => typeof x === "string").join(", ") : "");
+  if (e.kind === "wide.scope.changed" && repo) return `${repo} ${str("to") === "in" ? "needs the change" : "is left out"}${why ? ` (${why})` : ""}.`;
+  if (e.kind === "wide.scope.proposed") return list("pilot") ? `The pilot is ${list("pilot")}, then ${plural(Array.isArray(d.waves) ? d.waves.length : 0, "wave", "waves")}.` : "Nothing is in scope yet.";
+  if (e.kind === "wide.let_go" && (list("stood") || list("left_out"))) return `Let it go on${list("stood") ? `; let stand: ${list("stood")}` : ""}${list("left_out") ? `; left out: ${list("left_out")}` : ""}.`;
   return `${EVENT_WORDS[e.kind] ?? e.kind}${repo ? `: ${repo}` : ""}${why ? ` (${why})` : ""}.`;
 }
 

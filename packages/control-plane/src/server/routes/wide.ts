@@ -263,7 +263,8 @@ export function mount(ctx: RouteCtx): void {
     const place = c.req.query("place"), state = c.req.query("state"), wave = c.req.query("wave"), owner = c.req.query("owner")?.toLowerCase();
     if (place && !(ITEM_PLACES as readonly string[]).includes(place)) return c.json({ error: `place is one of ${ITEM_PLACES.join(", ")}` }, 400);
     if (state && !(ITEM_STATES as readonly string[]).includes(state)) return c.json({ error: `state is one of ${ITEM_STATES.join(", ")}` }, 400);
-    let items = seenIn(ctx, seat, rec).items;
+    const first = ["unsure", "in", "unread", "out"]; // what waits for a person, then the work, then the rest
+    let items = [...seenIn(ctx, seat, rec).items].sort((a, b) => first.indexOf(a.place) - first.indexOf(b.place));
     if (place) items = items.filter((i) => i.place === place);
     if (state) items = items.filter((i) => i.state === state);
     if (wave !== undefined && wave !== "") items = items.filter((i) => (wave === "none" ? i.wave === null : i.wave === Number(wave)));
