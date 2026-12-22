@@ -106,8 +106,21 @@ const authHeaders = (extra: Record<string, string> = {}): Record<string, string>
 
 /** Raised for any non-2xx answer. message is always a sentence a person can act on, never a bare "HTTP 404". */
 export class HttpError extends Error {
-  /** code: the server's machine-readable reason when it sent one (scope_missing, owner_no_org, change_not_found, ...), so a view can word it. */
-  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
+  /** code: the server's machine-readable reason when it sent one (scope_missing, owner_no_org, change_not_found, ...), so a view can word it.
+   *  parts: the four things the server sends apart with every error (src/server/error_words.ts); absent on an older server. */
+  constructor(readonly status: number, message: string, readonly code?: string, readonly parts?: ErrorParts) { super(message); }
+}
+
+/** What an error shows: one plain sentence, who fixes it, what they do, and the route's own text for a Details fold. */
+export interface ErrorParts { plain: string; who_fixes: "you" | "admin" | "owner" | "loki"; action: string; raw: string }
+const WHO = new Set(["you", "admin", "owner", "loki"]);
+const partsOf = (j: Record<string, unknown>): ErrorParts | undefined => (typeof j.plain === "string" && typeof j.action === "string" && typeof j.raw === "string" && typeof j.who_fixes === "string" && WHO.has(j.who_fixes) ? { plain: j.plain, who_fixes: j.who_fixes as ErrorParts["who_fixes"], action: j.action, raw: j.raw } : undefined);
+/** The four parts of any thrown thing: the server's own, or for a call that never got an answer, words that say the Hub could not be reached. */
+export function errorParts(e: unknown): ErrorParts {
+  if (e instanceof HttpError && e.parts) return e.parts;
+  const raw = e instanceof Error ? e.message : String(e);
+  if (e instanceof HttpError) return { plain: e.message, who_fixes: e.status === 401 ? "you" : e.status >= 500 ? "owner" : "you", action: e.status === 401 ? "Sign in again." : "Reload the page and try again.", raw };
+  return { plain: "The Hub did not answer.", who_fixes: "owner", action: "Check that the Hub is running, then reload.", raw };
 }
 
 const RESTART = "Run `loki dashboard` to replace it, then reload this page.";
@@ -145,9 +158,9 @@ export async function explainHttp(status: number, serverMessage?: string, code?:
 /** Throws HttpError for a non-ok response, reading an {error, code, repo} body when there is one. */
 export async function failIfNotOk(res: Response): Promise<void> {
   if (res.ok) return;
-  const j = (await res.clone().json().catch(() => ({}))) as { error?: unknown; code?: unknown; repo?: unknown };
+  const j = (await res.clone().json().catch(() => ({}))) as Record<string, unknown>;
   const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-  throw new HttpError(res.status, await explainHttp(res.status, str(j.error), str(j.code), str(j.repo)), str(j.code));
+  throw new HttpError(res.status, await explainHttp(res.status, str(j.error), str(j.code), str(j.repo)), str(j.code), partsOf(j));
 }
 
 export async function get<T>(path: string): Promise<T> {
@@ -355,6 +368,24 @@ export async function probeWhoami(): Promise<{ status: number; body: unknown }> 
     return { status: res.status, body: await res.json().catch(() => null) };
   } catch { return { status: 0, body: null }; }
 }
+/** Who is signed in and their own choices: GET /v1/me. name is the person's name, or "Local owner" for the Hub's own token. */
+export interface Viewer { name: string; kind: "owner" | "user" | "service"; role: string; org: string | null; density: "comfortable" | "compact"; theme: "system" | "light" | "dark" }
+export const getMe = (): Promise<Viewer> => get<Viewer>("/v1/me");
+export const putMe = (c: Partial<Pick<Viewer, "density" | "theme">>): Promise<Pick<Viewer, "density" | "theme">> => sendJson("PUT", "/v1/me", c);
+/** A saved filter on one page. mine: it is the viewer's own; by: whose it is when it is not. */
+export interface SavedView { id: string; page: string; name: string; query: Record<string, unknown>; shared: boolean; mine: boolean; by: string | null; updated_at: string }
+export const getViews = (page: string): Promise<{ views: SavedView[] }> => get(`/v1/views${filterQs({}, { page })}`);
+/** A new view, or with id one of the viewer's own changed. */
+export const saveView = (v: { id?: string; page: string; name: string; query: Record<string, unknown>; shared?: boolean }): Promise<{ view: SavedView }> => sendJson("PUT", "/v1/views", v);
+export const deleteView = (id: string): Promise<unknown> => sendJson("DELETE", `/v1/views/${encodeURIComponent(id)}`, {});
+/** Who is in the organisation: last seen (null: never) and what they spent this month. */
+export interface Person extends Member { last_seen: string | null; spent_usd: number; unpriced_runs: number }
+export const getPeople = (org?: InOrg): Promise<{ org: string; month: string; people: Person[] }> => get(`/v1/org/people${filterQs({}, { org })}`);
+/** An invite link made here: shown once (url), kept only as a hash. */
+export interface InviteRow { id: string; role: string; invited_by: string; created_at: string; expires_at: string; state: "open" | "used" | "taken back" | "ended"; used_by: string | null; used_at: string | null }
+export const getInvites = (org?: InOrg): Promise<{ org: string; invites: InviteRow[] }> => get(`/v1/org/invites${filterQs({}, { org })}`);
+export const makeInvite = (org: InOrg, role: string, expiresHours?: number): Promise<{ id: string; role: string; expires_at: string; url: string }> => sendJson("POST", `/v1/org/invites${filterQs({}, { org })}`, { role, ...(expiresHours ? { expires_hours: expiresHours } : {}) });
+export const takeBackInvite = (org: InOrg, id: string): Promise<unknown> => sendJson("DELETE", `/v1/org/invites/${encodeURIComponent(id)}${filterQs({}, { org })}`, {});
 export interface Member { user_id: string; role: string; email: string | null; name: string | null }
 type InOrg = string | undefined;
 export const getMembers = (org?: InOrg): Promise<{ org: string; members: Member[] }> => get(`/v1/org/members${filterQs({}, { org })}`);

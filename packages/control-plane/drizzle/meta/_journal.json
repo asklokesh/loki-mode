@@ -267,6 +267,13 @@
       "when": 1797928200000,
       "tag": "0037_work_index",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1797932400000,
+      "tag": "0038_views_invites",
+      "breakpoints": true
     }
   ]
 }
