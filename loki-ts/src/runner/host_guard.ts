@@ -10,10 +10,10 @@
 // The checks that need no script (input shape, workspace cwd, the audit line, the allow or no-decision verdict)
 // are ported exactly. tests/min/host-guard.sh compares both on a corpus and plants a defect per rule.
 
-import { appendFileSync, chmodSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import { envWithPwd } from "./worker_proc.ts";
 import { permissionPolicyMode } from "../providers/claude_flags.ts";
@@ -40,11 +40,17 @@ const guardConfigs = new Map<string, HostGuardConfig>();
  *  virtualenv or node_modules/.bin on the session PATH never supplies the guard's python3, node, git or bash. */
 export const GUARD_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 const LOOKUP_PATH = `${GUARD_PATH}:/usr/local/bin:/opt/homebrew/bin`;
+/** The real path of a file that keeps the name it was asked by. macOS ships python3, git and 76 more tools as one file with many names, and realpath gives back
+ *  the name used last by any process, so the guard was now and then told to run git as its python3 and refused every command of the session. */
+const realFile = (p: string): string | null => {
+  try { if (!lstatSync(p).isSymbolicLink()) { const d = realpathOrNull(dirname(p)); return d && join(d, basename(p)); } } catch { return null; }
+  return realpathOrNull(p);
+};
 /** An interpreter by real path, from LOOKUP_PATH then the session PATH; "" when it is missing or its real path is inside the workspace or the
  *  scratch (a file the session can rewrite). */
 const which = (name: string, env: NodeJS.ProcessEnv, inside: readonly string[]): string => {
   for (const PATH of [LOOKUP_PATH, env["PATH"] ?? ""]) {
-    const p = Bun.which(name, { PATH }), r = p && isAbsolute(p) ? realpathOrNull(p) : null;
+    const p = Bun.which(name, { PATH }), r = p && isAbsolute(p) ? realFile(p) : null;
     if (r && !inside.some((d) => within(r, d))) return r;
   }
   return "";

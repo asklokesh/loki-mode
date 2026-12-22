@@ -914,6 +914,13 @@ const sdk = p.buildSdkLoopOptions({ tier: "development", model: "claude-sonnet-5
 out.push(`deny=${(sdk.settings?.permissions?.deny ?? []).includes(key)}:${p.credentialDenyRules(repo, cfg.dir).includes(key)}`);
 fs.writeFileSync(`${G}/dir`, cfg.dir);
 console.log(out.join(" "));' 2>&1 | tail -1)"
+# macOS keeps python3 and git as one file with many names, and realpath gives back the name used last: with git in use beside it, python3 still reads python3.
+gn="$(cd "$ROOT/loki-ts" && GC="$GC" bun --no-env-file --config=/dev/null -e '
+const hg = await import("./src/runner/host_guard.ts"), fs = await import("node:fs"), w = new Worker(URL.createObjectURL(new Blob([`const fs = require("node:fs"); for (;;) { try { fs.statSync("/usr/bin/git"); } catch {} }`])));
+await Bun.sleep(300); const seen = new Set<string>();
+for (let i = 0; i < 200; i++) { const c = hg.hostGuardConfig(process.env.GC!, `/no-such-scratch-${i}`, { ...process.env, LOKI_HOST_GUARD: "1" })!; seen.add(/^python3=.*\/(\w+?)[\d.]*$/m.exec(fs.readFileSync(c.path, "utf8"))?.[1] ?? "none"); }
+console.log([...seen].sort().join(",")); process.exit(0);' 2>&1 | tail -1)"
+[ "$gn" = python ] && ok "guard config: python3 stays python3 while another tool that shares its file is in use" || bad "guard config names as python3: $gn"
 gc_gone="$([ -n "$(cat "$GC/dir" 2>/dev/null)" ] && [ ! -e "$(cat "$GC/dir")" ] && echo gone || echo kept)"
 [ "$gc $gc_gone" = "cmd=true deny:2 deny:2 deny:2 deny:2 deny:2 allow:0 rewritten=deny:2 sdk=deny:credential deny=true:true gone" ] \
     && ok "guard config: a hostile session environment cannot turn the guard off; a key read is refused on the CLI and SDK routes; a rewritten config is refused; both routes deny Read of the key folder; the config is removed on exit" \
