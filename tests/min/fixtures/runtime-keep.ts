@@ -1,0 +1,73 @@
+// Fixture for the 13.4.0 keep lane: full flush, torn-tail repair, parent watch and Slack dedup confirm. Usage: bun runtime-keep.ts <repo root>
+// New file: no fixture owns these. Uses its own HOME and temp folder; no network, no model.
+import { appendFileSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = process.argv[2] ?? process.cwd();
+const tmp = mkdtempSync(join(tmpdir(), "keep-fx-"));
+process.env["HOME"] = tmp;
+let bad = 0;
+const check = (name: string, ok: boolean, why = ""): void => { if (!ok) bad++; console.log(`${ok ? "ok" : "bad"} ${name}${ok || !why ? "" : ": " + why}`); };
+const src = (p: string): string => join(root, "loki-ts", "src", p);
+
+try {
+  const { fullFlush } = await import(src("util/full_flush.ts"));
+  const f = join(tmp, "flush.txt");
+  writeFileSync(f, "x");
+  const fd = openSync(f, "a");
+  const r = fullFlush(fd);
+  closeSync(fd);
+  check("fullFlush answers full or fsync", r === "full" || r === "fsync", String(r));
+  check("fullFlush on a closed fd does not throw", (() => { try { fullFlush(99999); return true; } catch { return false; } })());
+
+  const { EventLog, repairTornTail, readEvents, FLUSH_TYPES } = await import(src("engine10/events.ts"));
+  const { resumePoint } = await import(src("util/run_outputs.ts"));
+  check("FLUSH_TYPES holds act.intent", FLUSH_TYPES.has("act.intent") && !FLUSH_TYPES.has("cost"));
+  const log = join(tmp, "events.jsonl");
+  const a = new EventLog(log, "e10-keep");
+  a.append("run.started", null, { task: "t" });
+  a.append("stage.completed", "intake", { base_sha: "abc" });
+  appendFileSync(log, '{"v":1,"seq":2,"ts":"2026');
+  check("repairTornTail cuts a half line", repairTornTail(log) === true && readFileSync(log, "utf8").endsWith("\n"));
+  check("repairTornTail on a whole log is false", repairTornTail(log) === false);
+  appendFileSync(log, '{"v":1,"seq":2,"ts":"2026');
+  const b = new EventLog(log, "e10-keep");
+  check("EventLog constructor repairs a torn tail", readFileSync(log, "utf8").endsWith("\n") && readEvents(log).length === 2 && b.path === log);
+  appendFileSync(log, '{"v":1,"seq":2,"ts":"2026');
+  repairTornTail(log);
+  const rp = resumePoint(readEvents(log), readFileSync(log, "utf8"));
+  check("resumePoint accepts the repaired raw log", rp.ok === true, JSON.stringify(rp));
+  appendFileSync(log, "this is not json\n");
+  const rg = resumePoint(readEvents(log), readFileSync(log, "utf8"));
+  check("a complete garbage line is still refused", rg.ok === false);
+
+  const { watchParent } = await import(src("util/run_control.ts"));
+  let alive = true, gone = 0;
+  const stop = watchParent(() => { gone++; }, 10, () => alive);
+  await new Promise((r2) => setTimeout(r2, 40));
+  check("watchParent is quiet while the parent lives", gone === 0);
+  alive = false;
+  await new Promise((r2) => setTimeout(r2, 60));
+  check("watchParent calls onGone once when the parent is gone", gone === 1);
+  stop();
+
+  const s = await import(src("contrib/slack_inbound.ts"));
+  const dd = join(tmp, "dedup");
+  const st = s.newInboundState(dd);
+  check("firstSeen without persist is first", s.firstSeen(st, "Ev1", false) === true);
+  check("nothing is in the dedup file before confirm", (() => { try { return !readFileSync(dd, "utf8").includes("Ev1"); } catch { return true; } })());
+  s.confirmSeen(st, "Ev1");
+  check("confirmSeen writes the id", readFileSync(dd, "utf8").includes("Ev1"));
+  check("a repeat is not first", s.firstSeen(st, "Ev1", false) === false);
+  s.firstSeen(st, "Ev2", false);
+  s.forgetSeen(st, "Ev2");
+  check("forgetSeen makes the id new again", s.firstSeen(st, "Ev2", false) === true);
+  mkdirSync(join(tmp, "x"), { recursive: true });
+} catch (e) {
+  bad++;
+  console.log(`bad fixture crashed: ${(e as Error).message}`);
+} finally {
+  rmSync(tmp, { recursive: true, force: true });
+}
+process.exit(bad ? 1 : 0);

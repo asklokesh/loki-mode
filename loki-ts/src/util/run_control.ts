@@ -96,9 +96,16 @@ export const PAUSE_TIMEOUT_DEFAULT_S = 3600; // NO-DEFAULT-BUDGET: the default o
 const pauseDefaultS = (env: NodeJS.ProcessEnv): number => (defaultBudgetsOn(env) ? PAUSE_TIMEOUT_DEFAULT_S : 0);
 const PARENT_PID = process.ppid;
 /** True while the process that started this worker is still the parent and alive; a dead supervisor must not leave a paused worker polling forever. */
-function parentAlive(): boolean {
+export function parentAlive(): boolean {
   if (process.ppid !== PARENT_PID) return false;
   try { process.kill(PARENT_PID, 0); return true; } catch { return false; }
+}
+/** Calls onGone once when the supervisor is gone (checked every everyMs). Returns stop(); the timer never holds the process open. */
+export function watchParent(onGone: () => void, everyMs = 5000, alive: () => boolean = parentAlive): () => void {
+  let done = false;
+  const t = setInterval(() => { if (done || alive()) return; done = true; clearInterval(t); onGone(); }, everyMs);
+  t.unref();
+  return () => { done = true; clearInterval(t); };
 }
 export interface BoundaryOpts { sleep?: () => Promise<void>; alive?: () => boolean; timeoutMs?: number; now?: () => number; beatMs?: number }
 /** Pause timeout in ms: LOKI_PAUSE_TIMEOUT_S (seconds, 0 = unlimited), default unlimited (one hour with LOKI_E10_DEFAULT_BUDGETS=1). */

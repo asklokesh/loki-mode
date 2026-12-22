@@ -151,6 +151,10 @@ shipping off. The CI runner must reach the Hub's address.
 | `LOKI_TENANCY` | unset (on) | `0` turns off organisations, roles, sign-in and scoped API tokens |
 | `LOKI_QUEUE` | unset | `control` turns on the work queue (`/v1/queue`) |
 
+## Stopping boxes
+
+The Hub chart has `stopper.enabled` (default false) for a Hub that stops boxes in a cluster, with a service account that can only get, list, patch and delete sandboxes and get and list pods in the boxes namespace. See [runtime.md](runtime.md).
+
 ## What the Hub image does not do
 
 It has no `loki` CLI, no engine and no model, so the routes that start, stop,

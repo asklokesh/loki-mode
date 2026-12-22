@@ -723,3 +723,10 @@ export interface FigureRows { total: number; work?: WorkItem[]; rows?: { org: st
 export const getCompanyFigures = (company: string | null, since: string | null): Promise<CompanyFigures> => get(`/v1/company/analytics?${new URLSearchParams([["company", company ?? ""], ["since", since ?? ""]].filter(([, v]) => v) as [string, string][])}`);
 /** The address comes from the page's own hash, so only the two lists a figure can name are asked. */
 export const getFigureRows = (path: string): Promise<FigureRows> => (/^\/v1\/(work|company\/analytics\/rows)\?[^#]*$/.test(path) ? get(path) : Promise.reject(new Error("This link names no list of rows.")));
+
+// ---- One stop for every runner (server routes/stop.ts). ----
+export interface StopReach { gates: number; boxes: number; items: number; not_reached: string[]; still_alive: string[] }
+export interface StopView { id: string; kind: "run" | "goal" | "org" | "all"; target: string; org_id: string | null; reason: string | null; by: string; at: string; lifted_at: string | null; lifted_by: string | null; reached: StopReach }
+export const getStops = (): Promise<{ stops: StopView[] }> => get<{ stops: StopView[] }>("/v1/stop");
+export const postStop = (scope: StopView["kind"], reason: string, target?: string): Promise<{ stop: StopView }> => postJson<{ stop: StopView }>("/v1/stop", { scope, reason, ...(target ? { target } : {}) });
+export const liftStopById = (id: string): Promise<{ stop: StopView }> => postJson<{ stop: StopView }>(`/v1/stop/${encodeURIComponent(id)}/lift`, {});

@@ -13,7 +13,7 @@ import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
-import { conflictReasonOf, partialCost, readEvents, recordChangeEvent, type Folded, endedCostUsd } from "../engine10/events.ts";
+import { conflictReasonOf, partialCost, readEvents, repairTornTail, recordChangeEvent, type Folded, endedCostUsd } from "../engine10/events.ts";
 import { cacheSavings } from "../runner/budget.ts";
 import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl } from "./engine_origin.ts"; import { askGrant } from "./grants.ts";
@@ -242,6 +242,7 @@ export function findInterrupted(repoDir: string, runId?: string, includeCancelle
     .map((id) => ({ id, m: statSync(join(repoDir, eventsRelPath(id))).mtimeMs })).sort((a, b) => b.m - a.m);
   const top = rows[0];
   if (!top) return null;
+  if (!runOwnerAlive(join(root, top.id)) && repairTornTail(join(repoDir, eventsRelPath(top.id)))) process.stderr.write(`loki: cut a half-written last line from run ${top.id}'s log\n`); // never a log whose owner is alive: it may be mid-line
   const events = readEvents(join(repoDir, eventsRelPath(top.id)));
   const doneAt = events.findLastIndex((e) => e.type === "run.completed"), tail = events.slice(doneAt + 1 + (events[doneAt + 1]?.type === "log.sealed" ? 1 : 0));
   const cancelDone = doneAt >= 0 && isCancelDone(events[doneAt]!), cancelled = cancelDone && tail.length === 0; // SB-04d: a cancelled run is resumable; events after its cancel seal mean it was resumed and stopped again (an interrupted run) or were appended by hand (refused below)

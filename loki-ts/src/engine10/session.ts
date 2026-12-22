@@ -23,7 +23,7 @@ import { outsideRoot, type EgressLine, type SessionEnd, type SessionSeat } from 
 import { readSessionId, writeSessionId } from "../runner/session_resume.ts";
 import { agentModelVar, type AdapterEvent, type AdapterSandbox } from "../runner/types.ts";
 import { egressDown, egressLog, egressPlan, egressUp, IMAGE_ROOT, modelAddress, registryEnv } from "../runner/container_network.ts";
-import { borrowedTrees, dockerClientEnv, runLabel } from "../runner/container_check.ts";
+import { borrowedTrees, dockerClientEnv, extraLabelArgs, runLabel } from "../runner/container_check.ts";
 import { endpointRefusal } from "../util/company_endpoints.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
 import { exitKind, routedCostFields, routerMarkers } from "../runner/router/session_route.ts";
@@ -366,7 +366,7 @@ export function containerRunArgv(o: { image: string; name: string; cwd: string; 
   const clientEnv = dockerClientEnv();
   for (const k of names) clientEnv[k] = auth[k];
   for (const m of o.mounts) if (/[,\n]/.test(m.src)) throw new Error(`container session refused: a mounted path holds a comma or newline: ${m.src}`);
-  const argv = ["run", "--rm", "--init", "--name", o.name, "--label", "loki.session=1", "--label", runLabel(o.env), ...o.hardening, "--read-only", "--tmpfs", `${CONTAINER_TMP}:rw,exec,nosuid,nodev,size=2g,mode=1777`,
+  const argv = ["run", "--rm", "--init", "--name", o.name, "--label", "loki.session=1", "--label", runLabel(o.env), ...extraLabelArgs("box"), ...o.hardening, "--read-only", "--tmpfs", `${CONTAINER_TMP}:rw,exec,nosuid,nodev,size=2g,mode=1777`,
     "--user", `${o.uid}:${o.gid}`, ...(o.network ?? ["--network", "none"]), "--workdir", o.cwd,
     ...o.mounts.flatMap((m) => ["--mount", `type=bind,src=${m.src},dst=${m.dst}${m.ro ? ",readonly" : ""}`]),
     "--env", `HOME=${CONTAINER_TMP}`, "--env", `TMPDIR=${o.env["LOKI_SCRATCH"] && inMount(o.env["LOKI_SCRATCH"]) ? o.env["LOKI_SCRATCH"] : CONTAINER_TMP}`, "--env", `${IN_SESSION_CONTAINER_ENV}=1`, ...names.flatMap((k) => ["--env", k]),

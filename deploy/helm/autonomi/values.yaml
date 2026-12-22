@@ -152,11 +152,11 @@ worker:
   # false = a Control Plane only install: no worker Job, Deployment, ScaledJob,
   # HPA, Service, PDB, NetworkPolicy or /workspace claim is rendered.
   enabled: true
-  # Seconds Kubernetes waits after SIGTERM before SIGKILL. The queue
-  # consumer finishes the CURRENT build before exiting, so this must be
-  # longer than a typical build or the pod is killed mid-work on every
-  # rolling upgrade and node drain. k8s defaults to 30, which is far too
-  # short. 1800 = 30 minutes; raise it if your builds run longer.
+  # Seconds Kubernetes waits after SIGTERM before SIGKILL. On SIGTERM
+  # `loki queue work` stops the running item's run and the item is leased
+  # again by another worker; it does not finish the build first. The time
+  # only has to cover that stop. k8s defaults to 30; 1800 is kept for
+  # existing installs and may be lowered.
   terminationGracePeriodSeconds: 1800
   # WORKER SIZING IS NOT MEASURED. The values below are plausible defaults, not
   # observations, and they are the single most likely cause of a mysterious
@@ -534,7 +534,9 @@ ingress:
 #     folder (.loki) there, so a retried pod sees the same checkout and run
 #     folder. The claim name keeps the "checkpoints" suffix so existingClaim
 #     references do not break. Deployment and serverless workers do not use it:
-#     they get an emptyDir and the Hub queue holds the work.
+#     they get an emptyDir and the Hub queue holds the work. A lost pod starts the build
+#     again; the work folder moves into the box with boxes.enabled once sessions run
+#     through the driver (not in 13.4.0).
 #
 #   controlplaneAudit -- mounted at /home/loki/.loki/dashboard/audit on the
 #     control-plane Deployment ONLY. The dashboard hash-chain audit
@@ -733,3 +735,27 @@ pdb:
   enabled: false
   # minAvailable: 1
   maxUnavailable: 1
+
+# Boxes: where a run's sessions live. Off by default; nothing below renders unless enabled is true.
+# In 13.4.0 a worker's sessions still run in the worker pod. Enabling boxes prepares the namespace, the rights, the
+# network and admission policies and the settings (LOKI_BOX_*), and is what the Control Plane stop and `loki doctor --cluster`
+# use. Nothing here was applied to a cluster by the chart's tests; see docs/runtime.md.
+boxes:
+  enabled: false
+  # Empty: <release namespace>-boxes.
+  namespace: ""
+  createNamespace: true
+  # A sandboxed runtime class (gvisor, kata). Required unless allowContainerLevel is true.
+  runtimeClassName: ""
+  allowContainerLevel: false
+  # Minutes a box lives before it ends on its own.
+  endMinutes: 15
+  sandboxApiVersion: agents.x-k8s.io/v1beta1
+  # Empty: 12 hex of sha256 of the release namespace and name.
+  installId: ""
+  nodeSelector: {}
+  tolerations: []
+  networkPolicy:
+    enabled: true
+  admission:
+    enabled: true

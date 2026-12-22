@@ -25,7 +25,7 @@ import { resolveRunProvider } from "../runner/state.ts";
 import { budgetStart, capNote, groupEnv, parseCapUsd, priorSpend, resolveCap, SUBSCRIPTION_NOTE, unenforceableNote, writeBudgetStop } from "../e10ext/budget_cap.ts";
 import { fetchIssueToFile } from "./fetch_issue.ts";
 import { fetchTrackerIssueToFile, parseTrackerRef } from "../features/tracker_intake.ts";
-import { clearRunControl, readStopOrder, stopWords } from "../util/run_control.ts"; import { idempotencyKey } from "../util/outbox.ts";
+import { clearRunControl, readStopOrder, stopWords } from "../util/run_control.ts";
 import { costText, currentAttempt, endOfRun, NO_MODEL_COST, EXIT, exitCodeOf, formatHeartbeatLine, formatStageLine, notOpenedNote, outcomeOf, preModelTiming, prFailureOf, shownOutcome, spendSoFar, usageLimitOfRun, type Outcome } from "./output.ts"; import { displayFactsOf, displayLabel, leftLine, readMergeState, readReceiptJson, RESULT_FILE, ADVICE_FILE, type RunResult } from "./hold_labels.ts"; import { spendNow } from "./cost.ts";
 import { CandidateView, LiveLine } from "../e10ext/liveline.ts"; import { consoleOn, holdConsoles, LiveConsole } from "../e10ext/console.ts";
 import { SAFE_BUN_FLAGS, killGroup, spawnDetached, spawnWorker, ulimitArgv } from "../runner/worker_proc.ts";
@@ -426,12 +426,17 @@ export function isolationMode(flag: string | null, env: NodeJS.ProcessEnv = proc
   const nested = (env[ISOLATED_ENV] ?? "") !== "" || (env.LOKI_UNIT_ID ?? "") !== "" || (env[RUN_OWNER_ENV] ?? "") !== ""; // the isolated child, a unit run and a run another run started are in a worktree already, and never nest
   if ("error" in p) return nested ? { mode: "none", container: null, named: true } : { error: `${from} must be none, or one or two of worktree or checkout with container or host: ${p.error}` }; // fail closed: never a weaker isolation than asked for
   const kept = parseIsolation(setting), said = p.container || p.host || "error" in kept ? p : kept; // a flag that names only the worktree leaves the boundary to the setting
-  const container = said.container ? true : said.host ? false : null;
+  const container = said.container ? true : said.host ? false : (env.LOKI_BOX_DRIVER ?? "").trim() === "container" ? true : null;
   if (nested) return { mode: "none", container, named: true };
   return { mode: raw === "" ? ISOLATION_DEFAULT : p.worktree ? "worktree" : "none", container, named: raw !== "" };
 }
 /** The tier of a run on `provider`; the default session image is built when it is all that is missing (or is another Loki's). */
 async function readyTier(provider: string): Promise<import("../runner/providers.ts").TierLine> {
+  const t = await builtTier(provider), box = await import("../runner/box/open.ts");
+  const no = t.refuse ? null : box.isolationRefusal(t.tier.startsWith("container") ? "container" : "none", box.requiredIsolation(process.env));
+  return no ? { ...t, refuse: no } : t;
+}
+async function builtTier(provider: string): Promise<import("../runner/providers.ts").TierLine> {
   const pv = await import("../runner/providers.ts"), t = pv.isolationTier(provider, process.env);
   if (!t.build || pv.sandboxImage(process.env) !== pv.SANDBOX_IMAGE_DEFAULT) return t;
   process.stderr.write(`loki: building the session image ${pv.SANDBOX_IMAGE_DEFAULT} with loki sandbox build (once for each version of Loki; a few minutes)\n`);
@@ -605,7 +610,6 @@ export async function goOnHere(named: string | undefined, o: { noPr: boolean; js
   if (rec && "refused" in rec) { process.stdout.write(`loki: ${rec.refused}\n`); noteRefusal("other"); return 2; }
   if (rec?.note) process.stderr.write(`loki: ${rec.note}\n`);
   rec?.start(`loki/${runId}`); clearRunControl(runDir); const seen = readEvents(path).length;
-  rmSync(join(runDir, `outbox-${idempotencyKey("pr", runId, `loki/${runId}`)}.json`), { force: true }); // stages/pr.ts remembers a push by run and branch: what this run adds now has to be pushed too (push-pr finds the open pull request again)
   let view = (): void => {}; const provider = String(started["provider"] ?? "claude"), model = String(started["model"] ?? "");
   const t0 = Date.now(); let outcome: Outcome | null = null;
   try {

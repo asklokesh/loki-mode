@@ -746,6 +746,10 @@ docker push registry.internal.example.com/autonomi/loki-mode:8.5.2
 Pin a tag or digest rather than `latest`: during an incident "which build is
 running" has to be answerable, and `latest` makes rollback unreasonable.
 
+## Boxes
+
+`boxes.enabled` (default false) renders a boxes namespace, two service accounts with narrow rights, a network policy, an admission policy and the LOKI_BOX_* settings. It fails to render without `boxes.runtimeClassName` unless `boxes.allowContainerLevel` is true. In 13.4.0 a worker's sessions still run in the worker pod; see [docs/runtime.md](../../docs/runtime.md). Nothing here was applied to a cluster.
+
 ## Control Plane chart token
 
 `deploy/helm/control-plane` binds 0.0.0.0, so it requires a token Secret.

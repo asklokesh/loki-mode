@@ -1,0 +1,91 @@
+{{- /*
+Two service accounts, in the release namespace (a pod can only use an account of its own namespace), with rights in the
+boxes namespace only. The boxer account may make and end boxes and move files in. No pod runs as it yet: model sessions
+still run in the worker pod, and its token must not be where a session can read it. The Control Plane (stopper) only stops
+and deletes boxes. Neither can read a secret.
+*/}}
+{{- if include "autonomi.boxes.on" . }}
+{{- $ns := include "autonomi.boxes.namespace" . }}
+{{- $group := include "autonomi.boxes.sandboxGroup" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "autonomi.boxer" . }}
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "autonomi.stopper" . }}
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "autonomi.boxer" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [{{ $group | quote }}]
+    resources: ["sandboxes"]
+    verbs: ["create", "get", "list", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  # Files cross into and out of a box through exec.
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "autonomi.boxer" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "autonomi.boxer" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "autonomi.boxer" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "autonomi.stopper" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [{{ $group | quote }}]
+    resources: ["sandboxes"]
+    verbs: ["get", "list", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "autonomi.stopper" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "autonomi.stopper" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "autonomi.stopper" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
