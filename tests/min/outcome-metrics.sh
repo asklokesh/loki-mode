@@ -632,7 +632,8 @@ console.log([ph, s.phases.map((r) => r.phase + ":" + r.usd + ":" + r.turns).join
 # B, and a second clone shares B and C. stats, cost, runs, loki_state_get, the Hub's cost page and the backfill each count A, B and C once.
 # Planted defects, not yet planted (the suites are run after the release): ER1 stats.ts localRuns over .loki/runs only -> ER1; ER2 autonomy/loki cmd_cost without
 #   run-dirs -> ER2; ER3 repo_record.ts runsOfFolders without `taken` -> ER3; ER4 tools_project.ts stateGet over .loki/runs -> ER4; ER5 cost_ledger.ts
-#   sessionsElsewhere returns [] -> ER5; ER6 backfill.ts without worktreeRuns, or with the checkout's source for them -> ER6; ER7 repoRuns ignores LOKI_DIR -> ER7.
+#   sessionsElsewhere returns [] -> ER5; ER6 backfill.ts without worktreeRuns, or with the checkout's source for them -> ER6; ER7 repoRuns ignores LOKI_DIR -> ER7;
+#   ER8 runsOfFolders takes empty folders too -> ER8; ER9 cost_ledger.ts readRun without goesOn -> ER9.
 ER="$T/every-run"; ER_REC="$HOME/.loki/repos/example.invalid/acme/api"
 A=e10-20261201T000000Z-aaaa; B=e10-20261202T000000Z-bbbb; C=e10-20261203T000000Z-cccc
 mkdir -p "$ER/one" "$ER_REC"
@@ -653,7 +654,7 @@ er1="$(er_cli stats --outcomes --json | jq -c '[.runs_total, .runs_finished, ([.
 er2="$(er_cli cost --json | jq -c --arg c "$C" '[.runs_count == 3, .project_total_usd == 7, .current_run.run_id == $c, .current_run.cost_usd == 4]' 2>/dev/null)"
 [ "$er2" = "[true,true,true,true]" ] && ok "ER2 loki cost adds up the same runs, and its newest run is the newest of them all" || bad "ER2 cost: $er2 $(head -c 300 "$T/er.err")"
 cat > "$T/every-run.ts" <<'TS'
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const [root, dir, A, B, C, elsewhere] = process.argv.slice(2) as [string, string, string, string, string, string];
 const one = join(dir, "one"), two = join(dir, "two"), cp = join(root, "packages/control-plane/src");
@@ -678,10 +679,17 @@ const done = await backfill({ repoDir: one, env: { ...process.env, LOKI_CONTROL:
 const wt = rr.worktreeRuns(one).find((r: { dir: string }) => r.dir.endsWith(B))!;
 leg("ER6 the backfill sends each run once, under the source it sent its own events with", done.runs === 3 && sent.get(A) === sourceId(one) && sent.get(B) === wt.source && wt.source !== sourceId(one) && sent.get(C) === rr.worktreeRuns(one).find((r: { dir: string }) => r.dir.endsWith(C)).source, [done, [...sent]]);
 leg("ER7 a .loki folder the person named is read alone", rr.repoRuns(one, elsewhere).length === 0, rr.repoRuns(one, elsewhere));
+mkdirSync(join(two, ".loki", "runs", B), { recursive: true });
+const again = rr.runsOfFolders([one, two]);
+leg("ER8 an empty folder with a run's name in one clone does not take the run from the count", [one, two].flatMap((f) => again.get(f).filter((r: { id: string; dir: string }) => r.id === B && r.dir.includes("worktrees"))).length === 1, [...again]);
+const log = join(one, ".loki", "runs", A, "events.jsonl"), before = readFileSync(log, "utf8");
+const was = cl.readRun(join(one, ".loki", "runs", A)).ended_at;
+writeFileSync(log, `${before}${JSON.stringify({ v: 1, seq: 3, ts: "2026-12-01T00:02:00.000Z", run: A, type: "run.resumed", stage: null, data: {} })}\n`);
+leg("ER9 a run that ended and was continued is not over in the fleet", was !== null && cl.readRun(join(one, ".loki", "runs", A)).ended_at === null, was);
 TS
 mkdir -p "$ER/named/runs"
 res="$(env -u LOKI_DIR bun "$T/every-run.ts" "$ROOT" "$ER" "$A" "$B" "$C" "$ER/named" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$res"
-[ "$(grep -c '^PASS ' <<< "$res")" = 5 ] || bad "every run: expected 5 legs: $(tail -5 <<< "$res")"
+[ "$(grep -c '^PASS ' <<< "$res")" = 7 ] || bad "every run: expected 7 legs: $(tail -5 <<< "$res")"
 
 finish

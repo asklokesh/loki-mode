@@ -362,12 +362,19 @@ export function runDirsIn(runsDir: string): string[] {
     return [];
   }
 }
+/** True for a run folder inside a run's worktree that is not that run's own. The worktree is where a session writes, so what such a folder says of another
+ *  run is not that run's record. */
+export const isStrayRun = (dir: string): boolean => {
+  const tree = /[/\\]worktrees[/\\](e10-[^/\\]+)[/\\]\.loki[/\\]runs[/\\][^/\\]+$/.exec(dir)?.[1];
+  return tree !== undefined && tree !== basename(dir);
+};
 /** Every run folder of this folder's repository, for what must miss none: this folder's own, those in worktrees of their own, and the record's copies
- *  of the ones whose worktree is gone. A run in two of them comes first from where it ran. */
+ *  of the ones whose worktree is gone. A run in two of them comes first from where it ran, and last from the worktree of another run. */
 export function allRunDirs(repoDir: string, lokiDir: string = join(repoDir, ".loki"), env: NodeJS.ProcessEnv = process.env): string[] {
   let record = "";
   try { record = recordDir(cachedId(repoDir), env); } catch { return runDirsIn(join(lokiDir, "runs")); }
-  return [...runDirsIn(join(lokiDir, "runs")), ...managedRunIds(repoDir, env).flatMap((id) => runDirsIn(join(record, "worktrees", id, ".loki", "runs"))), ...runDirsIn(join(record, "runs"))];
+  const inTrees = managedRunIds(repoDir, env).flatMap((id) => runDirsIn(join(record, "worktrees", id, ".loki", "runs")));
+  return [...runDirsIn(join(lokiDir, "runs")), ...inTrees.filter((d) => !isStrayRun(d)), ...runDirsIn(join(record, "runs")), ...inTrees.filter(isStrayRun)];
 }
 /** What allRunDirs finds, each run once and oldest first: the list every count of a repository's runs is made from (stats, cost, estimate, fleet, the Hub's
  *  metrics). A folder with no event log gives way to one of the same run that has it. A .loki folder the person named elsewhere (LOKI_DIR) is read alone. */
@@ -384,7 +391,7 @@ export function repoRuns(repoDir: string, lokiDir: string = join(repoDir, ".loki
 /** repoRuns of several folders with no run counted twice: two clones of one repository share the runs that worked in worktrees of their own. A run belongs to
  *  the folder that holds it, and one that none of them holds to the first of its repository. */
 export function runsOfFolders(folders: readonly string[], env: NodeJS.ProcessEnv = process.env): Map<string, { id: string; dir: string }[]> {
-  const taken = new Set(folders.flatMap((f) => runDirsIn(join(f, ".loki", "runs")).map((d) => basename(d))));
+  const taken = new Set(folders.flatMap((f) => runDirsIn(join(f, ".loki", "runs")).filter((d) => existsSync(join(d, "events.jsonl"))).map((d) => basename(d)))); // an empty folder holds no run
   const out = new Map<string, { id: string; dir: string }[]>();
   for (const folder of new Set(folders)) {
     const here = join(folder, ".loki", "runs");
@@ -400,7 +407,7 @@ export function worktreeRuns(repoDir: string, env: NodeJS.ProcessEnv = process.e
   let record = "";
   try { record = recordDir(cachedId(repoDir), env); } catch { return []; }
   const treeOf = (id: string): string => join(record, "worktrees", id);
-  const standing = managedRunIds(repoDir, env).flatMap((id) => runDirsIn(join(treeOf(id), ".loki", "runs")).map((dir) => ({ dir, source: runSource(dir, treeOf(id)), standing: true })));
+  const standing = managedRunIds(repoDir, env).flatMap((id) => runDirsIn(join(treeOf(id), ".loki", "runs")).filter((dir) => !isStrayRun(dir)).map((dir) => ({ dir, source: runSource(dir, treeOf(id)), standing: true })));
   const have = new Set(standing.map((r) => basename(r.dir)));
   const started = new Map(listRuns(record).filter((r) => r.start.kind === "managed").map((r) => [r.start.run_id, r.start.source_id]));
   const gone = runDirsIn(join(record, "runs")).flatMap((dir) => {

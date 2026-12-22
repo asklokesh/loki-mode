@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
 import { lokiDir as defaultLokiDir } from "../util/paths.ts";
-import { readOutcomes, recordDir, repoId, repoRuns } from "../util/repo_record.ts";
+import { isStrayRun, readOutcomes, recordDir, repoId, repoRuns } from "../util/repo_record.ts";
 import { byLabelVersion, labelVersionOf } from "../engine10/types.ts";
 
 export interface PathSeal {
@@ -71,7 +71,8 @@ export function computePathSeals(lokiDir: string, repoDir: string = dirname(loki
   const byPath = new Map<string, PathSeal>();
   const merged = mergedRunIds(repoDir, env);
   const reverts = revertCounts(repoDir);
-  const read = repoRuns(repoDir, lokiDir, env).flatMap(({ id, dir }) => {
+  // A receipt counts toward a merge without a person, so one that lies in another run's worktree, where that run's session can write, is not read.
+  const read = repoRuns(repoDir, lokiDir, env).filter((r) => !isStrayRun(r.dir)).flatMap(({ id, dir }) => {
     try {
       return [{ id, d: JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8")) as { verdict?: unknown; base_sha?: unknown; head_sha?: unknown } }];
     } catch {

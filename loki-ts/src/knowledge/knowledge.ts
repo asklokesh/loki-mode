@@ -218,7 +218,7 @@ export class Knowledge {
       recordMove(store, source, now);
     } catch (e) {
       store.noteLook(id, (e as Error).message);
-      if (e instanceof HostSilent) this.asked(host);
+      if (e instanceof HostSilent && host !== "") this.asked(host); // a slow checkout on this machine says nothing of the others
     }
   }
 

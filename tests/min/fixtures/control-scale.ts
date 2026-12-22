@@ -282,6 +282,21 @@ async function call(a: App, method: string, path: string, token: string, body?: 
   git(mine, "checkout", "--", "README.md");
   const clean = await after(20);
   say("P8 a person's checkout is read again once it was pulled and has no edits", edited === 0 && clean === 1 && k.store.source(own.id).commit_sha === next, [edited, clean]);
+  // a checkout that is too slow to answer says nothing of the next one: the look goes on. Planted defect, not yet planted: knowledge.ts look() asked("") -> P11.
+  const slow = join(scratch, "slow", "red", "other"), slowBin = join(scratch, "slow-bin");
+  mkdirSync(join(scratch, "slow", "red"), { recursive: true });
+  mkdirSync(slowBin, { recursive: true });
+  execFileSync("git", ["clone", "-q", host, slow]);
+  const lag = k.connect(slow);
+  await k.sync(lag);
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(slowBin, "git"), `#!/bin/sh\ncase "$*" in *${k.store.source(lag.id).location}*rev-parse*) echo "operation timed out" >&2; exit 1 ;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const looker = new Knowledge(k.store, index, { env: { ...process.env, PATH: `${slowBin}:${process.env.PATH}` } });
+  k.store.db.query("update knowledge_sources set synced_at = '2020-01-01T00:00:00Z' where id = ?").run(lag.id);
+  k.store.db.query("update knowledge_sources set synced_at = '2020-01-02T00:00:00Z' where id = ?").run(own.id);
+  await looker.readPushes();
+  say("P11 one checkout that does not answer in time does not keep the others from being looked at", String(k.store.source(lag.id).note).includes("could not ask whether") && k.store.source(own.id).synced_at > "2020-01-02T00:00:00Z", [k.store.source(lag.id), k.store.source(own.id)]);
+  k.remove(k.store.source(lag.id));
   // a host that does not answer is asked once, and said beside the repository; what is known stays as it was read
   const kept = k.connect(`file://${host}`);
   await k.sync(kept);

@@ -74,14 +74,16 @@ export function readRun(dir: string): RunRead {
     return NOTHING_READ;
   }
   const f = fold(events);
-  const done = f.run.completed?.data.cost_usd;
+  const goesOn = events.findLastIndex((e) => e.type === "run.resumed") > events.findLastIndex((e) => e.type === "run.completed"); // it ended, and a person continued it
+  const ended = goesOn ? null : f.run.completed;
+  const done = ended?.data.cost_usd;
   const lokiDir = dirname(dirname(dir));
-  const summed = (f.run.completed ? endedCostUsd : runCostUsd)(events, f.run.tampered, lokiDir);
+  const summed = (ended ? endedCostUsd : runCostUsd)(events, f.run.tampered, lokiDir);
   const usd = f.run.tampered ? null : isNum(done) ? done : summed; // the total sealed at its end counts helper calls whose records went with the worktree
   const read: RunRead = {
     phase: events.findLast((e) => !!e.stage)?.stage ?? "",
     started_at: f.run.started?.ts ?? null,
-    ended_at: f.run.completed?.ts ?? null,
+    ended_at: ended?.ts ?? null,
     usd: usd === null ? null : r6(usd),
     sessions: f.run.tampered ? [] : events.filter((e) => e.type === "cost").map((e, i) => ({ ...e.data, cost_usd: e.data.usd, stage: e.stage, iteration: i + 1, timestamp: e.ts })),
   };
