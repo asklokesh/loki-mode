@@ -1,17 +1,215 @@
 // The order of a wide change: what goes first and what waits for what. New file: plan/orders.ts holds the work orders of one goal; workspace/select.ts
 // orders a set listed by hand.
+import { redactSecrets } from "../util/redact.ts";
+import { isGood } from "./counts.ts";
+import { asData } from "./way.ts";
 import type { Wave, WideDeps, WideItem, WideRecord } from "./types.ts";
 
 /** One layer of the order; cycle: its repositories depend on each other and go together. */
 export interface Layer { repos: string[]; cycle: boolean }
+
+const key = (s: string): string => s.toLowerCase();
+const live = (it: WideItem): boolean => it.place === "in" && it.state !== "left_out";
+
+/** Strongly connected groups of the given items (Tarjan), over needs that point at another given item. Groups come out with their needs first. */
+function groups(items: readonly WideItem[]): { members: WideItem[]; cycle: boolean }[] {
+  const by = new Map(items.map((i) => [key(i.repo), i] as const));
+  const out = (i: WideItem): string[] => i.needs.map(key).filter((k) => by.has(k) && k !== key(i.repo));
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const found: { members: WideItem[]; cycle: boolean }[] = [];
+  let counter = 0;
+  const visit = (k: string): void => {
+    index.set(k, counter); low.set(k, counter); counter++;
+    stack.push(k); onStack.add(k);
+    for (const w of out(by.get(k)!)) {
+      if (!index.has(w)) { visit(w); low.set(k, Math.min(low.get(k)!, low.get(w)!)); }
+      else if (onStack.has(w)) low.set(k, Math.min(low.get(k)!, index.get(w)!));
+    }
+    if (low.get(k) === index.get(k)) {
+      const members: WideItem[] = [];
+      for (;;) {
+        const w = stack.pop()!;
+        onStack.delete(w);
+        members.push(by.get(w)!);
+        if (w === k) break;
+      }
+      found.push({ members, cycle: members.length > 1 });
+    }
+  };
+  for (const i of [...items].sort((a, b) => a.repo.localeCompare(b.repo))) if (!index.has(key(i.repo))) visit(key(i.repo));
+  return found;
+}
+
 /** The "in" items by what they need, first layer first. Needs that are not "in" are ignored. */
-export function layers(_items: readonly WideItem[]): Layer[] { throw new Error("not built"); }
+export function layers(items: readonly WideItem[]): Layer[] {
+  const use = items.filter(live);
+  const gs = groups(use);
+  const groupOf = new Map<string, number>();
+  gs.forEach((g, n) => g.members.forEach((m) => groupOf.set(key(m.repo), n)));
+  const depth: number[] = new Array(gs.length).fill(-1);
+  // Tarjan emits a group after every group it needs, so one pass in that order is enough.
+  gs.forEach((g, n) => {
+    let d = 0;
+    for (const m of g.members) for (const need of m.needs) {
+      const o = groupOf.get(key(need));
+      if (o !== undefined && o !== n) d = Math.max(d, depth[o]! + 1);
+    }
+    depth[n] = d;
+  });
+  const result: Layer[] = [];
+  const top = depth.reduce((a, b) => Math.max(a, b), -1);
+  for (let d = 0; d <= top; d++) {
+    const at = gs.filter((_, n) => depth[n] === d);
+    const singles = at.filter((g) => !g.cycle).flatMap((g) => g.members.map((m) => m.repo)).sort((a, b) => a.localeCompare(b));
+    if (singles.length) result.push({ repos: singles, cycle: false });
+    const cycles = at.filter((g) => g.cycle).map((g) => g.members.map((m) => m.repo).sort((a, b) => a.localeCompare(b)));
+    cycles.sort((a, b) => a[0]!.localeCompare(b[0]!));
+    for (const c of cycles) result.push({ repos: c, cycle: true });
+  }
+  return result;
+}
+
+const waveSize = (rec: WideRecord, n: number): number => {
+  const w = rec.plan.wave_size;
+  if (typeof w === "number" && Number.isFinite(w) && w >= 1) return Math.floor(w);
+  return 5 * Math.pow(2, Math.max(0, n - 1));
+};
+
 /** The waves after the pilot, numbered from 1, for the items that are "in", not left out and not in the pilot. Sizes double from 5, or are plan.wave_size;
  *  a layer never goes before one it needs. A wave that has started is never changed. */
-export function proposeWaves(_rec: WideRecord): Wave[] { throw new Error("not built"); }
+export function proposeWaves(rec: WideRecord): Wave[] {
+  const fixed = rec.waves.filter((w) => w.n >= 1 && (w.started_at !== null || w.let_go_by !== null)).map((w) => ({ ...w, repos: [...w.repos] }));
+  const taken = new Set(fixed.flatMap((w) => w.repos.map(key)));
+  const pending = rec.items.filter((i) => live(i) && i.wave !== 0 && !taken.has(key(i.repo)));
+  const byName = new Map(pending.map((i) => [key(i.repo), i] as const));
+  const needsOf = (repo: string): string[] => (byName.get(key(repo))?.needs ?? []).map(key).filter((k) => byName.has(k) && k !== key(repo));
+  const base = fixed.reduce((a, w) => Math.max(a, w.n), 0) + 1;
+  const fresh: Wave[] = [];
+  let cur: string[] = [];
+  const cap = (): number => waveSize(rec, base + fresh.length);
+  const flush = (): void => {
+    if (!cur.length) return;
+    fresh.push({ n: base + fresh.length, repos: cur, started_at: null, ended_at: null, let_go_by: null });
+    cur = [];
+  };
+  const needsCurrent = (repos: readonly string[], own: readonly string[]): boolean => {
+    const here = new Set(cur.map(key));
+    const mine = new Set(own.map(key));
+    return repos.some((r) => needsOf(r).some((x) => here.has(x) && !mine.has(x)));
+  };
+  for (const layer of layers(pending)) {
+    if (layer.cycle) {
+      if (needsCurrent(layer.repos, layer.repos) || (cur.length > 0 && cur.length + layer.repos.length > cap())) flush();
+      cur.push(...layer.repos);
+      if (cur.length >= cap()) flush();
+      continue;
+    }
+    for (const r of layer.repos) {
+      if (needsCurrent([r], [])) flush();
+      cur.push(r);
+      if (cur.length >= cap()) flush();
+    }
+  }
+  flush();
+  return [...fixed.sort((a, b) => a.n - b.n), ...fresh];
+}
+
+const candidateLine = (i: WideItem, dependents: number): string => {
+  const paths = [...new Set(i.hits.map((h) => h.path))].slice(0, 3).join(", ");
+  return `${i.repo} | lines found: ${i.hits_total}${i.hits_more ? "+" : ""} | owners: ${i.owners.join(" ") || "none"} | used by ${dependents} here | needs: ${i.needs.join(" ") || "none"} | files: ${paths || "none"}`;
+};
+
+/** The first JSON array in a model's answer, or the array under "pilot"; [] when there is none. */
+function pickedBy(answer: string): { repo: string; why: string }[] {
+  const tries = [answer, answer.match(/\[[\s\S]*\]/)?.[0] ?? "", answer.match(/\{[\s\S]*\}/)?.[0] ?? ""];
+  for (const t of tries) {
+    if (!t) continue;
+    try {
+      const v: unknown = JSON.parse(t);
+      const arr = Array.isArray(v) ? v : v && typeof v === "object" && Array.isArray((v as { pilot?: unknown }).pilot) ? (v as { pilot: unknown[] }).pilot : null;
+      if (!arr) continue;
+      return arr.flatMap((e) => {
+        if (typeof e === "string") return [{ repo: e, why: "" }];
+        if (e && typeof e === "object" && typeof (e as { repo?: unknown }).repo === "string") {
+          const why = (e as { why?: unknown }).why;
+          return [{ repo: (e as { repo: string }).repo, why: typeof why === "string" ? why : "" }];
+        }
+        return [];
+      });
+    } catch { /* try the next shape */ }
+  }
+  return [];
+}
+
 /** plan.pilot repositories that are "in" and differ most, always with those that others in scope depend on first. With no model answer: by order and by
- *  number of hits. */
-export async function pickPilot(_rec: WideRecord, _ask: WideDeps["ask"]): Promise<{ repo: string; why: string }[]> { throw new Error("not built"); }
+ *  number of hits. A repository a pilot one needs comes with it, so the pilot can end. */
+export async function pickPilot(rec: WideRecord, ask: WideDeps["ask"]): Promise<{ repo: string; why: string }[]> {
+  const count = Math.floor(rec.plan.pilot);
+  const cands = rec.items.filter(live);
+  if (!(count >= 1) || cands.length === 0) return [];
+  const by = new Map(cands.map((i) => [key(i.repo), i] as const));
+  const dependents = new Map<string, number>();
+  for (const c of cands) for (const n of new Set(c.needs.map(key))) if (by.has(n) && n !== key(c.repo)) dependents.set(n, (dependents.get(n) ?? 0) + 1);
+  const used = (i: WideItem): number => dependents.get(key(i.repo)) ?? 0;
+  const byLines = (a: WideItem, b: WideItem): number => b.hits_total - a.hits_total || a.repo.localeCompare(b.repo);
+
+  const chosen = new Map<string, string>();
+  const take = (i: WideItem, why: string): void => {
+    if (chosen.has(key(i.repo))) return;
+    chosen.set(key(i.repo), why);
+    for (const n of i.needs) {
+      const need = by.get(key(n));
+      if (need && !chosen.has(key(need.repo))) take(need, `needed first by ${i.repo}`);
+    }
+  };
+  const providers = cands.filter((c) => used(c) > 0).sort((a, b) => used(b) - used(a) || byLines(a, b));
+  for (const p of providers) {
+    if (chosen.size >= count) break;
+    take(p, used(p) === 1 ? "1 repository in scope depends on it" : `${used(p)} repositories in scope depend on it`);
+  }
+  if (chosen.size < count && cands.length > chosen.size) {
+    const answer = await ask("pilot", [
+      `A change is to be tried first in ${count} repositories, then carried into the rest. Pick the ${count - chosen.size} more that differ from each other and from these most, so the trial shows the most (language, size, owner, shape of the code found): ${[...chosen.keys()].join(", ") || "none yet"}.`,
+      `Answer with only a JSON array of objects {"repo": "<name exactly as listed>", "why": "<one short sentence>"}.`,
+      asData("repositories", cands.filter((c) => !chosen.has(key(c.repo))).map((c) => candidateLine(c, used(c))).join("\n")),
+    ].join("\n\n"));
+    if (answer) {
+      for (const p of pickedBy(answer)) {
+        if (chosen.size >= count) break;
+        const i = by.get(key(p.repo.trim()));
+        if (!i || chosen.has(key(i.repo))) continue;
+        take(i, redactSecrets(p.why).replace(/\s+/g, " ").trim() || "picked because it differs from the others");
+      }
+    }
+  }
+  for (const i of [...cands].sort(byLines)) {
+    if (chosen.size >= count) break;
+    take(i, `${i.hits_total} line${i.hits_total === 1 ? "" : "s"} found${i.hits_more ? " or more" : ""}`);
+  }
+  const order = new Map(layers(cands).flatMap((l) => l.repos).map((r, n) => [key(r), n] as const));
+  return [...chosen.entries()]
+    .map(([k, why]) => ({ repo: by.get(k)!.repo, why }))
+    .sort((a, b) => (order.get(key(a.repo)) ?? 0) - (order.get(key(b.repo)) ?? 0));
+}
+
 /** What keeps an item from starting: each repository in its needs that is "in" and is neither good, nor left out, nor in a wave a person let go; one of its
  *  own cycle never does. [] : it may start. */
-export function blockedBy(_rec: WideRecord, _item: WideItem): string[] { throw new Error("not built"); }
+export function blockedBy(rec: WideRecord, item: WideItem): string[] {
+  const use = rec.items.filter(live);
+  const by = new Map(rec.items.map((i) => [key(i.repo), i] as const));
+  const together = new Set<string>();
+  for (const g of groups(use)) if (g.cycle && g.members.some((m) => key(m.repo) === key(item.repo))) for (const m of g.members) together.add(key(m.repo));
+  const names: string[] = [];
+  for (const n of item.needs) {
+    const need = by.get(key(n));
+    if (!need || need.place !== "in" || need.state === "left_out" || key(need.repo) === key(item.repo) || together.has(key(need.repo))) continue;
+    if (isGood(need)) continue;
+    const wave = need.wave === null ? undefined : rec.waves.find((w) => w.n === need.wave);
+    if (wave && wave.let_go_by) continue;
+    if (!names.includes(need.repo)) names.push(need.repo);
+  }
+  return names;
+}
