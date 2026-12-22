@@ -484,8 +484,12 @@ export async function loopTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
     if (used) call.emit?.(used);
     return r;
   };
-  const cut = async (all: readonly LanguageModelV4Message[]): Promise<void> => {
-    const notes = (await ask([...all, fromUser(NOTES_ASK)], [])).text;
+  const cut = async (): Promise<void> => {
+    const notesFrom = async (all: readonly LanguageModelV4Message[]): Promise<string> => (await ask([...all, fromUser(NOTES_ASK)], [])).text;
+    const notes = await notesFrom(talk.messages).catch((e: unknown) => {
+      if (!(e instanceof ModelFailure) || !e.overflow) throw e;
+      return notesFrom(withoutOldResults(talk.messages));
+    });
     const [system, brief] = talk.messages;
     talk.replace([system!, brief!, { role: "assistant", content: [{ type: "text", text: notes || "No notes." }] }, fromUser(from === undefined ? GO_ON : `${GO_ON}\n\nThe message you are working on:\n${call.prompt}`)]);
   };
@@ -497,19 +501,19 @@ export async function loopTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
     const window = await contextWindow(m);
     const most = Number(process.env["LOKI_E10_MAX_TURNS"]) || Infinity;
     let again = 0;
-    let lightened = false;
+    let wasTooLong = false;
     for (let step = 1; ; step++) {
       if (step > most) return { exitCode: MAX_TURNS_EXIT, output: `${output}\nstopped at the limit of ${most} model calls you set`, sessionId: talk.id };
       let r: ModelReply;
       try {
         r = await ask(talk.messages, specs);
       } catch (e) {
-        if (!(e instanceof ModelFailure) || !e.overflow || lightened) throw e;
-        lightened = true;
-        await cut(withoutOldResults(talk.messages));
+        if (!(e instanceof ModelFailure) || !e.overflow || wasTooLong) throw e;
+        wasTooLong = true;
+        await cut();
         continue;
       }
-      lightened = false;
+      wasTooLong = false;
       if (r.content.length > 0) talk.add({ role: "assistant", content: r.content });
       say(r.text);
       if (r.calls.length === 0) {
@@ -541,7 +545,7 @@ export async function loopTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
       }
       talk.add({ role: "tool", content: results });
       const added = results.reduce((n, x) => n + (x.output.type === "text" ? x.output.value.length : 0), 0) / 4;
-      if (tokensOf(r.usage) + added > window * CUT_AT) await cut(talk.messages);
+      if (tokensOf(r.usage) + added > window * CUT_AT) await cut();
     }
   } catch (e) {
     if (call.signal?.aborted) return { exitCode: 143, output, sessionId: talk.id };
