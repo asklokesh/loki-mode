@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.20.0 - Open the Hub in any browser, on your network, and with your company sign-in
+
+### New
+- **Any browser on your computer.** Open the Hub in another browser, press "Open in this browser", check that the code matches and press Allow, in the window that opens or in a Hub page that is already open. No terminal is needed.
+- **On your network.** A switch in Settings, This Hub lets people on your network open the Hub and shows the address to give them. In a terminal: `loki dashboard share`, `share status` and `share off`. You can add a host name and a certificate.
+- **Always running.** `loki dashboard service install` runs the Hub as a service on a Mac or on Linux. For a company server, use the container or the Kubernetes chart. The first visit has four short steps: the address, you, company sign-in and the people to invite.
+- **Company sign-in, set up in the Hub.** Use OIDC or SAML. Save the details, test them with your own account, then switch it on. People choose their company or type their work e-mail. You can require it for everyone, and the owner keeps a way back in.
+- **Invite people** with a link that works once.
+- **Use a shared Hub from your computer.** `loki dashboard connect ADDRESS` shows a code. Press Connect in the Hub, and that computer uses it as you.
+- **See who is signed in.** Settings lists every browser and computer. Sign out one, or all of them. An admin can do this for a member and can send a new sign-in link.
+
+### Better
+- One sign-in covers every tab of a browser and stays after a restart and an update.
+- After you sign in, you land on the page you asked for.
+- When a sign-in does not work, the page says why in plain words and what to do next.
+- While the Hub restarts, the page says so and comes back by itself.
+- `localhost` and `127.0.0.1` open the same signed-in Hub.
+- When the network address cannot start, the Hub says why and keeps working on your computer.
+- Members see their own page in Settings.
+- Sign-ins, requests from other browsers and network changes are in the audit log.
+
+### Security
+- A browser no longer holds the Hub's own token. It has a sign-in of its own that you can end.
+- The Hub's own token and your computer's browser sign-ins are not accepted from the network.
+- A request from a Loki run, or from a browser controlled by a program, is refused.
+- Other sites cannot show the Hub inside their own page.
+
+### What changes on upgrade
+- An open Hub tab moves to its own sign-in by itself.
+- The Hub is not on the network until you switch that on.
+- A browser controlled by a program can no longer ask to be let in. Open it with `loki dashboard`.
+- In the Hub, a first company sign-in is on only after a good test. `loki enterprise sign-in set` still turns it on at once.
+
+### Removed
+- The page that said a tab was not signed in and sent you to a terminal.
+- The advice to open the Hub to other computers by setting `LOKI_CONTROL_HOST` by hand. Use `loki dashboard share`.
+
+### Known limits
+- Without a certificate the network connection is not encrypted, and the page says so. Company sign-in needs an https address, except on the Hub's own computer.
+- On Windows a new browser cannot ask. Use `loki dashboard`.
+- On a Mac the service starts when you log in, not when the computer starts.
+- A mail scanner that opens links can use up a sign-in link. Make a new one.
+
 ## v13.19.0 - One change, every repository: from the first search to the last merge
 
 ### New in a change across repositories
