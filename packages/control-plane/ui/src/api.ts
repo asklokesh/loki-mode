@@ -697,24 +697,29 @@ export interface ShipLine {
 export interface ProgramRow { step: string; ship: string | null; end: string }
 export interface ShipProgram {
   id: string; kind: "program"; at: string; target: string; environment: ShipEnvironment; by: string | null; trusted: boolean;
-  data: { program: string; order: string[]; moved: ProgramRow[]; rolled_back: ProgramRow[]; /** true: a take-back */ reverse: boolean; rehearsal: boolean; ok: boolean; trace_id?: string | null };
+  data: { program: string; order: string[]; moved: ProgramRow[]; rolled_back: ProgramRow[]; /** true: a take-back */ reverse: boolean; rehearsal: boolean; ok: boolean; /** the step whose new build is, or may be, there and was not accepted: the steps before it stayed */ waits?: string | null; /** started: it has not ended; the rows say how far it got */ end?: "started"; trace_id?: string | null };
+  /** its process is still there; a move that started, did not end and does not run was cut off */ running?: boolean;
+  /** on the newest move of a place: what each step's place holds today of the build it put there; gone: another build, or it was taken back by itself */ now?: Record<string, "live" | "held" | "unknown" | "empty" | "gone">;
 }
 export interface ShipRepo { repo: string; environments: Standing[]; history: ShipLine[]; /** absent on a Hub from before the delivery release */ programs?: ShipProgram[] }
 export const getShipHistory = (): Promise<{ repos: ShipRepo[] }> => get("/v1/ship/history");
 /** One step of a program move, as `loki deploy program --json` prints it. repo_dir is a path on the machine and is never drawn. */
 export interface ProgramStepMove { step: string; repo_dir: string; commit: string; ship_id: string | null; end: "accepted" | "held" | "failed" | "rolled back" | "refused" | "not reached" | string; say: string[] }
-export interface ProgramMove { ok: boolean; program: string; target: string; environment: ShipEnvironment; order: string[]; moved: ProgramStepMove[]; rolled_back: ProgramStepMove[]; refused: string[]; rehearsal: boolean }
+export interface ProgramMove { ok: boolean; program: string; target: string; environment: ShipEnvironment; order: string[]; moved: ProgramStepMove[]; rolled_back: ProgramStepMove[]; refused: string[]; rehearsal: boolean; waits?: string | null }
 export interface ProgramBody { repo: string; program: string; target: string; environment: ShipEnvironment; /** a take-back: the reason (1 to 300 characters) and, in production, the environment's name typed */ rollback?: true; reason?: string; confirm?: string }
-/** The refusal (409) of a program move is an answer: the command's own sentence, the steps as far as they went, and the command a terminal would run. Every other failure throws HttpError. */
-export type ProgramAnswer = { ok: true; move: ProgramMove } | { ok: false; error: string; move: ProgramMove | null; command: string | null };
-export async function moveProgram(body: ProgramBody): Promise<ProgramAnswer> {
-  const res = await fetch(`${base()}/v1/ship/program`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) });
+/** A move can take many minutes, so it runs on its own: moving says it goes on, and askMove(id) asks again. The refusal (409) of a program move is an answer: the
+ *  command's own sentence, the steps as far as they went, and the command a terminal would run. Every other failure throws HttpError. */
+export type ProgramAnswer = { ok: true; moving: true; id: string } | { ok: true; moving?: undefined; move: ProgramMove } | { ok: false; error: string; move: ProgramMove | null; command: string | null };
+export const moveProgram = async (body: ProgramBody): Promise<ProgramAnswer> => moveAnswer(await fetch(`${base()}/v1/ship/program`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) }));
+export const askMove = async (id: string): Promise<ProgramAnswer> => moveAnswer(await fetch(`${base()}/v1/ship/program/${encodeURIComponent(id)}`, { headers: authHeaders() }));
+async function moveAnswer(res: Response): Promise<ProgramAnswer> {
   if (res.status === 409) {
     const j = (await res.clone().json().catch(() => null)) as { error?: unknown; move?: unknown; command?: unknown } | null;
     if (j && typeof j.error === "string") return { ok: false, error: j.error, move: j.move && typeof j.move === "object" ? (j.move as ProgramMove) : null, command: typeof j.command === "string" ? j.command : null };
   }
   await failIfNotOk(res);
-  return { ok: true, move: ((await res.json()) as { move: ProgramMove }).move };
+  const j = (await res.json()) as { moving?: true; id: string; move: ProgramMove };
+  return j.moving ? { ok: true, moving: true, id: j.id } : { ok: true, move: j.move };
 }
 
 // ---- The plan a long goal shows before it builds (server routes/programs.ts; this machine's owner only). ----

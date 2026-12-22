@@ -87,10 +87,10 @@ const mkRepo = async (name: string, builds: number, p = policy(GOOD), seed = tru
 interface Made { home: string; program: string; repos: Record<string, { dir: string; before: string; heads: string[] }> }
 const step = (name: string, head: string, label = "VERIFIED"): Record<string, unknown> => ({ name, title: name, origin: null, branch: `loki/${name}`, base: null, head, label, owners: [], proofs: [] });
 /** A library (expand, then contract) and two callers, with the program's signed statement: expand, callers, contract. */
-const program = async (o: { label?: string; failCaller?: boolean; sign?: "yes" | "no" | "changed"; noTarget?: boolean; about?: string } = {}): Promise<Made> => {
+const program = async (o: { label?: string; failCaller?: boolean; /** the first caller has no earlier build, so a build that does not answer is held */ holdCaller?: boolean; sign?: "yes" | "no" | "changed"; noTarget?: boolean; about?: string } = {}): Promise<Made> => {
   const id = `prog-${++n}`;
   const lib = await mkRepo("lib", 2);
-  const a = await mkRepo("caller-a", 1);
+  const a = await mkRepo("caller-a", 1, policy(o.holdCaller ? BAD : GOOD), !o.holdCaller);
   const b = await mkRepo("caller-b", 1, o.noTarget ? JSON.stringify({ production: { targets: [] } }) : policy(GOOD), !o.noTarget);
   if (o.failCaller) writeFileSync(join(a.dir, ".loki", "policies.json"), policy(BAD));
   const steps = [step(".", lib.heads[0]!), step("caller-a", a.heads[0]!, o.label), step("caller-b", b.heads[0]!), step("home~contract", lib.heads[1]!)];
@@ -233,6 +233,94 @@ await leg("P8 stand-in pass: every act of a program deploy, its yes and its take
   eq(acts, ["deploy", "deploy", "deploy", "deploy", "deploy.program", "deploy.program.take_back", "deploy.take_back", "deploy.take_back", "deploy.take_back", "deploy.take_back", "deploy.yes"], "the acts in the trace");
   eq(new Set(spans.map((s) => s.spanId)).size, spans.length, "each sent once");
   yes(!/Dana|slow-pages|127\.0\.0\.1/.test(text) && !text.includes(T), "a name, a reason, an address or a path left this machine");
+});
+
+const programLines = (m: Made) => ledger.settled(ledger.readShip(envs.placeOf(m.home).recordDir)).filter((l: { kind: string }) => l.kind === "program");
+const onNow = (m: Made): (string | null)[] => [at(m.repos["lib"]!.dir), at(m.repos["a"]!.dir), at(m.repos["b"]!.dir)];
+await leg("P9 stand-in pass: a held step leaves the steps before it in place; after a person accepts it the same command goes on, and moves no step again", async () => {
+  const m = await program({ holdCaller: true }), [lib, a, b] = [m.repos["lib"]!, m.repos["a"]!, m.repos["b"]!];
+  const r = await deployProgram(m.home, ask(m));
+  eq([r.ok, r.waits, r.moved.map((x: { end: string }) => x.end), r.rolled_back], [false, "caller-a", ["accepted", "held", "not reached", "not reached"], []], "the first run");
+  eq(onNow(m), [lib.heads[0], a.heads[0], b.before], "the held caller stands on the new library");
+  eq(ledger.stepsNow(programLines(m).at(-1), [m.home, a.dir, b.dir].map((d) => ledger.readShip(envs.placeOf(d).recordDir))), { ".": "live", "caller-a": "held" }, "what the places hold now");
+  const o = await said(() => runDeployCli(["program", m.program, "--target", "web", "--environment", "preview", "--by", "Dana", "--dir", m.home]));
+  yes(o.out.includes(`loki deploy accept --dir "${a.dir}"`) && o.out.includes(`loki deploy program ${m.program} --rollback`), `what to do next: ${o.out}`);
+  writeFileSync(join(a.dir, ".loki", "policies.json"), policy(GOOD));
+  eq((await envs.acceptHeld(envs.placeOf(a.dir), { target: "web", environment: "preview", by: "Dana", reason: "seen by hand" })).end, "accepted", "the yes");
+  const moves = (d: string): number => ledger.settled(ledger.readShip(envs.placeOf(d).recordDir)).filter((l: { kind: string }) => l.kind === "deploy").length, was = [moves(m.home), moves(a.dir)];
+  const on = await deployProgram(m.home, ask(m));
+  eq([on.ok, on.moved.map((x: { end: string }) => x.end)], [true, ["accepted", "accepted", "accepted", "accepted"]], "it goes on");
+  eq([moves(m.home) - was[0]!, moves(a.dir) - was[1]!], [1, 0], "only the last step of the library moved there");
+  eq(onNow(m), [lib.heads[1], a.heads[0], b.heads[0]], "all of it is there");
+});
+
+await leg("P10 stand-in pass: a change that waits is taken back from where it got to, also after one step was taken back by itself", async () => {
+  const m = await program({ holdCaller: true }), a = m.repos["a"]!;
+  await envs.moveTo(envs.placeOf(a.dir), { target: "web", environment: "preview", commit: a.before }); // held as well: nothing healthy is under the caller
+  await deployProgram(m.home, ask(m));
+  writeFileSync(join(a.dir, ".loki", "policies.json"), policy(GOOD));
+  const stuck = await rollBackProgram(m.home, { ...ask(m), reason: "bad" });
+  eq([stuck.ok, stuck.rolled_back.map((x: { end: string }) => x.end)], [false, ["not there", "not there", "held", "not reached"]], "a caller with nothing to go back to keeps its library");
+  eq(at(m.home), m.repos["lib"]!.heads[0], "the library stays under it");
+  const n2 = await program({ failCaller: true });
+  writeFileSync(join(n2.repos["b"]!.dir, ".loki", "policies.json"), policy(BAD));
+  writeFileSync(join(n2.repos["a"]!.dir, ".loki", "policies.json"), policy(GOOD));
+  eq((await deployProgram(n2.home, ask(n2))).rolled_back.length, 2, "a failed step still takes back those before it");
+  nothingMoved(n2);
+  const none = await rollBackProgram(n2.home, { ...ask(n2), reason: "bad" });
+  yes(!none.ok && none.refused.join(" ").includes("there is nothing to take back"), JSON.stringify(none.refused));
+  const w = await program();
+  yes((await deployProgram(w.home, ask(w))).ok, "deployed");
+  yes((await envs.rollBack(envs.placeOf(w.repos["a"]!.dir), { target: "web", environment: "preview", by: "Dana", reason: "alone" })).ok, "one step by itself");
+  eq(ledger.stepsNow(programLines(w).at(-1), [w.home, w.repos["a"]!.dir, w.repos["b"]!.dir].map((d) => ledger.readShip(envs.placeOf(d).recordDir))), { ".": "live", "caller-a": "gone", "caller-b": "live", "home~contract": "live" }, "the record says which step is not there any more");
+  const rest = await rollBackProgram(w.home, { ...ask(w), reason: "the rest" });
+  eq([rest.ok, rest.rolled_back.map((x: { end: string }) => x.end)], [true, ["rolled back", "rolled back", "not there", "rolled back"]], "the rest goes back");
+  nothingMoved(w);
+});
+
+await leg("P11 stand-in pass: a move that is cut off leaves how far it got, a second one is refused while the first runs, and the Hub answers at once and tells the end", async () => {
+  const m = await program(), dir = envs.placeOf(m.home).recordDir;
+  // another process moves the program: it stops in the second step, whose app does not answer until it is told to
+  let hang = true, asked = 0;
+  const slow = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: async () => { asked++; while (hang) await Bun.sleep(50); return new Response("ok"); } });
+  writeFileSync(join(m.repos["a"]!.dir, ".loki", "policies.json"), policy(`http://127.0.0.1:${slow.port}`));
+  const bin = join(T, "loki-stand-in");
+  writeFileSync(bin, `#!/bin/sh\nshift\nexec "${process.execPath}" -e 'const { runDeployCli } = await import("${src("ship/cli.ts")}"); process.exitCode = await runDeployCli(process.argv.slice(1));' -- "$@"\n`, { mode: 0o755 });
+  const { Hono } = await import(join(ROOT, "packages/control-plane/node_modules/hono"));
+  const { openDb } = await import(join(ROOT, "packages/control-plane/src/db/migrate.ts"));
+  const { mount } = await import(join(ROOT, "packages/control-plane/src/server/routes/ship.ts"));
+  const { StartRequests } = await import(join(ROOT, "packages/control-plane/src/server/spawn.ts"));
+  const { repoId } = await import(src("util/repo_record.ts"));
+  const app = new Hono();
+  mount({ app, act: app, db: openDb(join(T, "ship-hub.db")).db, repoDir: m.home, startBin: bin, startWatchMs: 300, requests: new StartRequests(join(T, "requests")), peerIsLoopback: () => true, local: () => true } as never);
+  const repo = repoId(m.home).key, call = async (path: string, body?: unknown) => { const r = await app.request(path, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}); return { status: r.status, json: await r.json() as any }; };
+  const body = { repo, program: m.program, target: "web", environment: "preview" };
+  const started = Date.now(), first = await call("/v1/ship/program", body);
+  eq([first.status, first.json.moving, typeof first.json.id], [202, true, "string"], `the answer: ${JSON.stringify(first.json)}`);
+  yes(Date.now() - started < 5000, "the Hub waited for the move");
+  for (let i = 0; i < 300 && asked === 0; i++) await Bun.sleep(50);
+  const mid = programLines(m).at(-1);
+  eq([mid.data.end, mid.data.ok, mid.data.moved], ["started", false, [{ step: ".", ship: mid.data.moved[0]?.ship, end: "accepted" }]], "how far it got is on record");
+  const page = (await call("/v1/ship/history")).json.repos.find((x: { repo: string }) => x.repo === repo).programs.at(-1);
+  eq([page.running, page.now], [true, { ".": "live" }], "the page reads that it runs");
+  const second = await deployProgram(m.home, ask(m));
+  yes(!second.ok && second.refused.join(" ").includes("wait for it to end"), `a second one: ${JSON.stringify(second.refused)}`);
+  eq((await call(`/v1/ship/program/${first.json.id}`)).status, 202, "still moving");
+  process.kill(mid.data.pid, "SIGKILL");
+  let end = await call(`/v1/ship/program/${first.json.id}`);
+  for (let i = 0; i < 100 && end.status === 202; i++) { await Bun.sleep(50); end = await call(`/v1/ship/program/${first.json.id}`); }
+  yes(end.status === 409 && end.json.error.includes("was stopped before it ended"), `cut off: ${JSON.stringify(end)}`);
+  eq([(await call("/v1/ship/history")).json.repos.find((x: { repo: string }) => x.repo === repo).programs.at(-1).running, programLines(m).length], [false, 1], "cut off, and one line of it");
+  hang = false;
+  let done = await call("/v1/ship/program", body);
+  for (let i = 0; i < 400 && done.status === 202; i++) { await Bun.sleep(50); done = await call(`/v1/ship/program/${done.json.id ?? first.json.id}`); }
+  eq([done.status, done.json.move?.moved.map((x: { end: string }) => x.end)], [200, ["accepted", "accepted", "accepted", "accepted"]], `it goes on after the cut: ${JSON.stringify(done.json).slice(0, 300)}`);
+  let no = await call("/v1/ship/program", { ...body, program: "prog-none" });
+  for (let i = 0; i < 200 && no.status === 202; i++) { await Bun.sleep(50); no = await call(`/v1/ship/program/${no.json.id}`); }
+  yes(no.status === 409 && no.json.error.includes("has no signed statement here") && no.json.command.includes("prog-none"), `a refusal: ${JSON.stringify(no)}`);
+  eq((await call("/v1/ship/program/rq-none")).status, 404, "an unknown move");
+  eq(dir, envs.placeOf(m.home).recordDir, "one record");
+  slow.stop(true);
 });
 
 good.stop(true);

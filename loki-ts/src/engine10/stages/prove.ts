@@ -212,7 +212,7 @@ fi
 run_one teardown
 printf 'done\\n' > "$OUT/driver.done"
 `;
-interface LivePass { pgid: number; dir: string; root: string; tmp: string; out: string; env: Record<string, string>; since: number; scratch: SessionScratch }
+interface LivePass { pgid: number; dir: string; root: string; tmp: string; out: string; env: Record<string, string>; since: number; scratch: SessionScratch; values: Record<string, string> }
 const LIVE = new Set<LivePass>();
 /** Worker cancel (SIGINT/SIGTERM): every live pass gets its teardown, its group killed and its recorded ids stopped, before the worker exits. Never throws. */
 export function cancelProve(): void {
@@ -220,6 +220,7 @@ export function cancelProve(): void {
     try { Bun.spawnSync(["bash", "-c", DRIVER, "loki-prove-driver", "teardown", p.out, "10", "10", p.dir], { cwd: p.root, env: p.env, stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 15_000 }); } catch { /* best effort */ }
     killGroup(p.pgid, "SIGKILL");
     try { cleanupSessionScratch(p.scratch, { termWaitMs: 1500 }); } catch { /* best effort */ } // proven ownership, never the pids file (runner/worker_proc.ts)
+    maskWritten([p.out, p.tmp, p.dir], p.since, p.values);
     LIVE.delete(p);
   }
 }
@@ -229,21 +230,28 @@ const outcomeOf = (out: string, name: string): ScriptOutcome => {
   const exit: ScriptOutcome["exit"] = raw === null ? "not run" : raw === "timeout" || raw === "missing" ? raw : /^\d+$/.test(raw) ? Number(raw) : "not run";
   return { exit, tail: tailOf(join(out, `${name}.log`)) };
 };
+const GIVEN = new Map<string, Record<string, string>>();
+/** The test values the scripts of one run get (ship/secrets.ts testValues: its repository's preview and staging places). Read once for each run and given to every
+ *  pass, on head and on base: a base checkout is a linked worktree, where a committed policy is refused, so a pass that read them itself would run base without
+ *  them, and an ask that also passes without the change would stay proved. A store that cannot answer gives no pass anything. */
+export function valuesOf(repoDir: string, runDir: string): Record<string, string> {
+  let got = GIVEN.get(runDir);
+  if (!got) { try { got = testValues(repoDir); } catch { got = {}; } GIVEN.set(runDir, got); }
+  return got;
+}
 export interface PassResult { setup: ScriptOutcome; asks: Record<string, ScriptOutcome>; teardown: ScriptOutcome; cut: boolean; endpoints: { name: string; target: string; ok: boolean; why: string }[]; skipped: string | null; leftovers: Leftover[] }
 /** One pass on `root`: setup, the endpoint check, each ask, teardown (again on its own when the pass was cut before it), then the recorded ids and the
  *  files still held under $PROVE_TMP. The driver runs in its own process group (runner/worker_proc.ts killGroup on the limit, on abort and always at the
  *  end, the group kill util/shell.ts run() uses) with the token-free env verify's checks get (util/check_result.ts plainTestEnv). */
-export async function runPass(root: string, dir: string, out: string, ids: string[], signal: AbortSignal, o: { scriptS?: number; passS?: number; teardownS?: number; pathAppend?: string[]; runDir?: string /* the run's folder, which names the pass's scratch */ } = {}): Promise<PassResult> {
+export async function runPass(root: string, dir: string, out: string, ids: string[], signal: AbortSignal, o: { values: Record<string, string> /* the same for every pass of a run (valuesOf); the prover's model session never gets them */; scriptS?: number; passS?: number; teardownS?: number; pathAppend?: string[]; runDir?: string /* the run's folder, which names the pass's scratch */ }): Promise<PassResult> {
   rmSync(out, { recursive: true, force: true }); mkdirSync(out, { recursive: true });
   for (const f of ["endpoints", "pids"]) rmSync(join(dir, f), { force: true });
   const scratch = createSessionScratch(o.runDir ?? join(dir, "..")), tmp = scratch.dir, since = Date.now(), // a harness scratch: short path, marker, the pass's nonce in every script's environment, recorded in the run dir
-    scriptS = o.scriptS ?? scriptLimitS(), passS = o.passS ?? 480, teardownS = o.teardownS ?? TEARDOWN_S;
-  let values: Record<string, string> = {}; // the test values of the repository's preview and staging places (ship/secrets.ts): this pass's scripts get them, the prover's model session never does
-  try { values = testValues(root); } catch { /* a store that cannot answer gives the scripts nothing */ }
+    scriptS = o.scriptS ?? scriptLimitS(), passS = o.passS ?? 480, teardownS = o.teardownS ?? TEARDOWN_S, values = o.values;
   const base = plainTestEnv(), env = { ...values, ...base, ...(o.pathAppend?.length ? { PATH: [...(base["PATH"] ?? "").split(":").filter(Boolean), ...o.pathAppend].join(":") } : {}), ...scratchSessionEnv(scratch), PROVE_ROOT: root, PROVE_TMP: tmp, PROVE_DIR: dir }; // the env card's directories, appended as the implement session had them
   const before = listeningPorts();
   const proc = Bun.spawn(withScratchMarker(scratch, ["bash", "-c", DRIVER, "loki-prove-driver", "pass", out, ...limArgs(scriptS), dir, ...ids.map((id) => `ask-${id}`)]), { cwd: root, env, stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }); // #713: the pass's marker (runner/worker_proc.ts)
-  const live: LivePass = { pgid: proc.pid, dir, root, tmp, out, env, since, scratch }; LIVE.add(live);
+  const live: LivePass = { pgid: proc.pid, dir, root, tmp, out, env, since, scratch, values }; LIVE.add(live);
   let cut = false, endpoints: PassResult["endpoints"] = [], skipped: string | null = null, done = false;
   const stop = (): void => { cut = true; killGroup(proc.pid, "SIGKILL"); };
   const timer = setTimeout(stop, Math.min(MAX_TIMER_MS, Math.max(1, passS) * 1000)); // a pass with no limit (Infinity) waits the longest a timer can (Bun fires a longer delay at once)
@@ -265,11 +273,11 @@ export async function runPass(root: string, dir: string, out: string, ids: strin
     const tt = setTimeout(() => killGroup(t.pid, "SIGKILL"), (teardownS + 5) * 1000);
     try { await t.exited; } finally { clearTimeout(tt); killGroup(t.pid, "SIGKILL"); }
   }
-  maskWritten([out, tmp, dir], since, values); // before anything reads what the scripts wrote: a script that printed a value keeps only [NAME]
   // After teardown: what the pass started is stopped by proven ownership (the nonce in its environment, its directory or a command-line path in $PROVE_TMP, or an
   // owned parent; runner/worker_proc.ts), and $PROVE_TMP is removed only once nothing owned is alive. A pid in prove/pids that is not provably the pass's is
   // reported, never signalled.
   const cl = cleanupSessionScratch(scratch, { termWaitMs: 2000 }), leftovers = scratchLeftovers(cl, dir);
+  maskWritten([out, tmp, dir], since, values); // once nothing of the pass runs any more (a server can write as it is stopped), and before anything reads what was written
   LIVE.delete(live);
   const asks: Record<string, ScriptOutcome> = {};
   for (const id of ids) asks[id] = skipped ? { exit: "skipped", tail: "" } : outcomeOf(out, `ask-${id}`);
@@ -381,7 +389,7 @@ export const proveStage: Stage = {
     if (leftS() < 30 || signal.aborted) { rec.notes.push("not proved: no stage time was left to run the scripts"); return finish(); }
     const headPass = async (round: number, iterationId?: string): Promise<void> => {
       const before = snapshotDiff(ctx.repoDir, ctx.baseSha);
-      const p = await runPass(ctx.repoDir, dir, join(dir, `run-${round}`), ids, signal, { scriptS, passS: Math.max(1, Math.floor(leftS())), pathAppend, runDir: ctx.runDir });
+      const p = await runPass(ctx.repoDir, dir, join(dir, `run-${round}`), ids, signal, { values: valuesOf(ctx.repoDir, ctx.runDir), scriptS, passS: Math.max(1, Math.floor(leftS())), pathAppend, runDir: ctx.runDir });
       const back = guardTree(ctx.repoDir, ctx.baseSha, before); rec.tree_restored.push(...back);
       if (back.length) rec.notes.push(`prove: the scripts changed ${back.length} file(s) in the tree; they were put back: ${clean(back.join(", "), 200)}`);
       rec.setup = p.setup; rec.endpoints = p.endpoints; rec.leftovers.push(...p.leftovers);
@@ -422,7 +430,7 @@ export const proveStage: Stage = {
       const { freshBaseCheckout } = await import("../machine.ts"), bdir = freshBaseCheckout(ctx.repoDir, ctx.baseSha);
       if (!bdir) rec.base = "base not run: no checkout of the base commit could be made";
       else try {
-        const b = await runPass(bdir, dir, join(dir, "run-base"), onHead, signal, { scriptS, passS: Math.max(1, Math.floor(leftS())), pathAppend, runDir: ctx.runDir });
+        const b = await runPass(bdir, dir, join(dir, "run-base"), onHead, signal, { values: valuesOf(ctx.repoDir, ctx.runDir), scriptS, passS: Math.max(1, Math.floor(leftS())), pathAppend, runDir: ctx.runDir });
         rec.leftovers.push(...b.leftovers);
         rec.base = b.setup.exit !== 0 ? `base not run: setup failed on base (${b.setup.exit})` : b.skipped ? `base not run: ${b.skipped}` : "run";
         if (rec.base === "run") for (const id of onHead) { const a = rec.asks.find((x) => x.id === id)!; a.base = b.asks[id]!; if (a.base.exit === 0) { a.result = "not proved"; a.reason = ALSO_ON_BASE; } }
@@ -442,7 +450,7 @@ export async function recheckProve(ctx: RunContext, rec: ProveRecord, leftS: num
   if (fp !== null && fp === rec.tree_fp) return rec;
   if (leftS < 30 || signal.aborted) return { ...rec, notes: [...rec.notes, "not proved: the tree changed after the prove scripts ran (a fix round) and there was no time to run them again"] };
   const dir = withheldFile(ctx.runDir, PROVE_DIR), ids = rec.asks.map((a) => a.id), before = snapshotDiff(ctx.repoDir, ctx.baseSha), round = rec.rounds.length;
-  const p = await runPass(ctx.repoDir, dir, join(dir, `run-${round}`), ids, signal, { passS: Math.max(1, Math.floor(leftS)), pathAppend: readEnvCardFile(ctx.runDir)?.path_appended ?? [], runDir: ctx.runDir });
+  const p = await runPass(ctx.repoDir, dir, join(dir, `run-${round}`), ids, signal, { values: valuesOf(ctx.repoDir, ctx.runDir), passS: Math.max(1, Math.floor(leftS)), pathAppend: readEnvCardFile(ctx.runDir)?.path_appended ?? [], runDir: ctx.runDir });
   const back = guardTree(ctx.repoDir, ctx.baseSha, before);
   const asks = rec.asks.map((a) => { const v = headVerdict(p, a.id), onBase = a.reason === ALSO_ON_BASE && v.result === "proved"; const n: ProveAsk = { ...a, head: p.asks[a.id]!, result: onBase ? "not proved" : v.result, reason: onBase ? ALSO_ON_BASE : v.reason }; ctx.emit("prove.ask", "prove", { round, id: a.id, text: a.text, exit: n.head.exit, result: n.result, recheck: true }); return n; });
   return { ...rec, asks, setup: p.setup, endpoints: p.endpoints, leftovers: [...rec.leftovers, ...p.leftovers], rounds: [...rec.rounds, { round, failing: asks.filter((a) => a.result !== "proved").map((a) => a.id) }], tree_fp: treeFingerprint(ctx.repoDir, ctx.baseSha), tree_restored: [...rec.tree_restored, ...back], notes: back.length ? [...rec.notes, `prove: the scripts changed ${back.length} file(s) in the tree; they were put back: ${clean(back.join(", "), 200)}`] : rec.notes };

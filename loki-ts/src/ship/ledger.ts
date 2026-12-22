@@ -151,12 +151,41 @@ export function standings(lines: readonly ReadLine[]): Standing[] {
   return [...out.values()].sort((a, b) => a.target.localeCompare(b.target) || ENVIRONMENTS.indexOf(a.environment) - ENVIRONMENTS.indexOf(b.environment));
 }
 
-/** The lines a person reads: a move is written when it starts and again when it ends, and the start is left out once its end is there. A start with no
- *  end is a move that was interrupted, or is still running. An unsigned line ends nothing: it would hide a move that is running. */
+/** The lines a person reads: a move is written when it starts, again as it goes on and when it ends; only its newest line counts. A start with no end is a
+ *  move that was interrupted, or is still running. An unsigned line ends nothing: it would hide a move that is running. */
 export const settled = <L extends ShipLine & { trusted?: boolean }>(lines: readonly L[]): L[] => {
-  const ended = new Set(lines.filter((l) => l.trusted !== false && l.data["end"] !== "started").map((l) => l.id));
-  return lines.filter((l) => l.data["end"] !== "started" || !ended.has(l.id));
+  const newest = new Map<string, L>();
+  for (const l of lines) {
+    const over = newest.get(l.id);
+    if (l.trusted !== false && (l.data["end"] !== "started" || !over || over.data["end"] === "started")) newest.set(l.id, l);
+  }
+  return lines.filter((l) => l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l);
 };
+/** The process that wrote the start of a move is still there. */
+export const alive = (pid: unknown): boolean => {
+  if (typeof pid !== "number") return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+/** What the places hold now of the builds a change across repositories put there: the state of a build that is still there, or "gone" when another one is there or
+ *  it was taken back by itself. `records`: the lines of every ship record of this machine. A step whose record is not here has no entry. */
+export function stepsNow(move: ReadLine, records: readonly (readonly ReadLine[])[]): Record<string, Now["state"] | "gone"> {
+  const rows = (Array.isArray(move.data["moved"]) ? move.data["moved"] : []) as { step: string; ship: string | null }[];
+  const put = rows.flatMap((r) => {
+    const of = r.ship ? records.find((ls) => ls.some((l) => l.trusted && l.id === r.ship)) : undefined;
+    return of ? [{ step: r.step, of, line: of.findLast((l) => l.trusted && l.id === r.ship)! }] : [];
+  });
+  return Object.fromEntries(put.map((x) => {
+    const there = standings(x.of).find((s) => s.target === x.line.target && s.environment === x.line.environment);
+    // a repository that changes in two steps holds its last one, and that one holds the first
+    const holds = put.slice(put.indexOf(x)).some((y) => y.of === x.of && y.line.commit === there?.commit);
+    return [x.step, there && holds ? there.state : "gone"];
+  }));
+}
 
 /** What became of one build that was put somewhere: live, taken back afterwards, held for a person now, failed, or replaced before anybody accepted it. */
 export interface DeployEnd { id: string; at: string; environment: Environment; status: "live" | "taken_back" | "held" | "failed" | "replaced"; run: string | null; work: string | null; trace_id: string | null; /** when its deploy, acceptance and take-back ended: the same acts told to the Hub another way carry one of these times */ acts: string[] }

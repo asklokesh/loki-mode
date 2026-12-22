@@ -129,6 +129,27 @@ export class CodeIndex {
     return new Map(now.map((r) => [r.source_id, this.read.get(r.source_id)!.declared]));
   }
 
+  /** The built-in text index holds this repository; one that was indexed before text search was built in is not in it yet. */
+  textHeld(report: IndexReport | null): boolean {
+    return report?.engine.some((e) => e.part === "Text search" && e.state === "indexed" && e.note.startsWith(this.builtIn.name)) === true;
+  }
+  /** Reads the text of a repository that is not held yet, its symbols and its commit left as they are. False when it could not be, or when the checkout moved since
+   *  it was indexed: a sync reads it whole then. */
+  fillText(sourceId: string, dir: string): boolean {
+    const report = this.report(sourceId);
+    if (!report) return false;
+    try {
+      if (safeGit(dir, ["rev-parse", "HEAD"]).trim() !== report.commit) return false;
+      const line = this.textIndex(sourceId, dir, null);
+      if (line.state !== "indexed") return false;
+      const now: IndexReport = { ...report, engine: [...report.engine.filter((e) => e.part !== line.part), line] };
+      this.db.query("update indexed set report = ? where source_id = ? and commit_sha = ?").run(JSON.stringify(now), sourceId, report.commit);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Index one checkout at its current commit. `scip`: index files a project's own build made, read instead of running an indexer. `since`: read only what
    *  changed after the commit indexed before: an indexer runs only when a file of its language changed (or it did not work the last time), and only the
    *  rows of files whose symbols differ are written. */
@@ -138,8 +159,7 @@ export class CodeIndex {
     const files = safeGit(dir, ["ls-files", "-z"]).split("\0").filter(Boolean);
     const before = o.since && scip.length === 0 ? this.report(sourceId) : null;
     // an index made before the text index was built in is read whole once
-    const textHeld = before?.engine.some((e) => e.part === "Text search" && e.state === "indexed" && e.note.startsWith(this.builtIn.name)) === true;
-    const changed = before && textHeld && before.commit === o.since ? changedFiles(dir, before.commit, commit) : null;
+    const changed = before && this.textHeld(before) && before.commit === o.since ? changedFiles(dir, before.commit, commit) : null;
     if (changed !== null && changed.length === 0) return this.unchanged(sourceId, before!, commit);
     const still = (ix: Indexer): EngineLine | undefined => (changed === null || changed.some((f) => ix.files.test(f) || ix.marks.test(f)) ? undefined : before!.engine.find((e) => e.part === ix.language && e.state === "indexed"));
     const reread: Indexer[] = [];

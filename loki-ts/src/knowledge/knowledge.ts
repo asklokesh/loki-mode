@@ -80,6 +80,8 @@ export interface KnowledgeMap {
   query_time: { n: number; p50_ms: number | null; p95_ms: number | null } | null;
 }
 
+const FILL_MS = 5000; // what a question waits at most before the next repository is read into the text search
+
 export class Knowledge {
   private readonly env: NodeJS.ProcessEnv;
   /** Repositories and hosts that were asked, and when they may be asked again: `loki knowledge index --watch` comes by every few seconds. */
@@ -323,6 +325,7 @@ export class Knowledge {
     return this.recorded(`${what}: ${q}`, who, o.source, (allowed) => {
       const code = allowed.filter((a) => a.source.kind === "code");
       const waiting = unread(this.store);
+      if (what !== "facts") this.fillText(code);
       const hits = what === "facts" ? [] : what === "text" ? this.textHits(code, q, limit) : this.symbolHits(what, code, q, limit);
       const reports = this.index.reports(code.map((a) => a.source.id)); // a repository that did not answer is noted too: it may be the one that is not read yet
       const notes = shortened(code.flatMap((a) => this.engineNotes(a.source, what, waiting, reports.get(a.source.id) ?? null)));
@@ -336,6 +339,17 @@ export class Knowledge {
       };
       return { value: answer, rows: answer.code.length + facts.length };
     });
+  }
+
+  /** Repositories connected before text search was built in are read into it the first time somebody asks, for a few seconds at most; engineNotes names the rest. */
+  private fillText(code: readonly Allowed[]): void {
+    const until = Date.now() + FILL_MS, reports = this.index.reports(code.map((a) => a.source.id));
+    for (const { source } of code) {
+      const report = reports.get(source.id);
+      if (!report || this.index.textHeld(report)) continue;
+      if (Date.now() >= until) return;
+      this.index.fillText(source.id, source.location);
+    }
   }
 
   /** One question over every repository the asker may read, in one query. */
@@ -373,6 +387,7 @@ export class Knowledge {
     if (!report) return [`${source.name} has no index yet; run loki knowledge sync ${source.name}`];
     const head = isKept(source) ? source.commit_sha : headOf(source.location);
     const out = report.commit === head ? [] : [`${source.name} was indexed at ${report.commit.slice(0, 12)} and is now at ${(head ?? "").slice(0, 12)}; run loki knowledge sync ${source.name}`];
+    if (!this.index.textHeld(report)) out.push(`${source.name} was indexed before text search was built in, so words in it are not found yet; run loki knowledge sync ${source.name}`);
     if (what === "text") return out;
     return [...out, ...report.engine.filter((e) => e.state !== "indexed" && e.part !== "Text search").map((e) => `${source.name}: no ${e.part} symbol index (${e.state === "missing" ? `install it: ${e.note}` : e.note}); matches there are by text`)];
   }

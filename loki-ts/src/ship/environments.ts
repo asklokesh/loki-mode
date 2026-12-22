@@ -18,7 +18,7 @@ import type { DeployOpts } from "./deploy.ts";
 import { DEPLOY_ADAPTERS } from "./adapters/index.ts";
 import { runsDir } from "./gate.ts";
 import { holdsOf, holdStates, moreHolds, waitingFor, type HoldState } from "./holds.ts";
-import { actOf, appendShip, isMove, newShipId, nowOf, readShip, settled, shipFile, shipRecordDir, standings, writeStatement, type Environment, type ActIds, type Now, type ReadLine, type Standing } from "./ledger.ts";
+import { actOf, alive, appendShip, isMove, newShipId, nowOf, readShip, settled, shipFile, shipRecordDir, standings, writeStatement, type Environment, type ActIds, type Now, type ReadLine, type Standing } from "./ledger.ts";
 import { sendShip } from "../trace/send.ts";
 import { applyMigrations, migrationsOf, migrationsSha, readAt, reverseData, type DataBack, type DataStep, type MigrationPlan, type MigrationProof } from "./migrations.ts";
 import type { DatabasePlace, DeployProvider, DeployResult } from "./providers.ts";
@@ -202,21 +202,12 @@ export async function prepare(p: Place, a: { target: string; environment: Enviro
 
 // ---------- the move ----------
 
-const alive = (pid: unknown): boolean => {
-  if (typeof pid !== "number") return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-};
 /** A move of the same environment that is running now on this machine, or null. */
-const running = (lines: readonly ReadLine[], target: string, environment: Environment): ReadLine | null =>
+export const running = (lines: readonly ReadLine[], target: string, environment: Environment): ReadLine | null =>
   settled(lines).findLast((l) => l.trusted && l.data["end"] === "started" && l.target === target && l.environment === environment && l.data["pid"] !== process.pid && alive(l.data["pid"])) ?? null;
 
 export type MoveEnd = "accepted" | "held" | "rolled back" | "failed";
-export interface MoveResult { ok: boolean; refused: string[]; id: string | null; end: MoveEnd | null; statement: string | null; say: string[]; exit?: number /* how the provider command ended, when one ran */ }
+export interface MoveResult { ok: boolean; refused: string[]; id: string | null; end: MoveEnd | null; statement: string | null; say: string[]; exit?: number /* how the provider command ended, when one ran */; unsure?: true /* it failed and the new build may still arrive: nobody knows what is there */ }
 const refusedMove = (refused: string[]): MoveResult => ({ ok: false, refused, id: null, end: null, statement: null, say: [] });
 
 /** The part of a data step that is kept: no SQL and no value, only names, digests, counts and what happened. */
@@ -340,7 +331,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   if (unproven) say.unshift(a.environment === "preview" ? `this is a ${UNPROVEN}` : "this build is not proven");
   if (provider.rehearsal) say.unshift("rehearsal: nothing left this machine");
   if (now.state === "held" && now.commit) say.push(`it waits for a named person: ${acceptCommand(target.name, a.environment)}`);
-  return { ok: end === "accepted", refused: [], id, end, statement, say, ...(deployed.exit === undefined ? {} : { exit: deployed.exit }) };
+  return { ok: end === "accepted", refused: [], id, end, statement, say, ...(deployed.exit === undefined ? {} : { exit: deployed.exit }), ...(end === "failed" && deployed.unsure ? { unsure: true as const } : {}) };
 }
 
 /** Puts the statement on its Change in the Hub when delivery recording is on (integrations/delivery.ts), and the act in its trace when traces are sent anywhere

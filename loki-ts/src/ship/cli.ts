@@ -23,9 +23,10 @@ const HELP = `loki deploy: moving a proven build to production
                                                           preview; production needs VERIFIED, healthy on staging, a yes, and every hold answered
   loki deploy yes --target T --environment E [--commit C] --by NAME [--via TEXT]     Say yes to a target (production: to one build); --via
                                                           says where it was said (for example slack:U123) and needs --by to be a named approver
-  loki deploy program <id> --target T --environment E [--by NAME] [--json]     A change across repositories: every step in its order, and the ones
-                                                          that moved are taken back in reverse when a step does not deploy
-  loki deploy program <id> --rollback --target T --environment E --by NAME --reason TEXT     Take every step back, in reverse order
+  loki deploy program <id> --target T --environment E [--by NAME] [--json]     A change across repositories: every step in its order. When one fails, the
+                                                          ones that moved are taken back in reverse; when its new build is held, they stay
+                                                          until a person accepts it (then run this again) or takes the change back
+  loki deploy program <id> --rollback --target T --environment E --by NAME --reason TEXT     Take back every step that is there, in reverse order
   loki deploy holds [--target T | --base B] [--commit C]  What a named person must answer for in a change
   loki deploy approve <class> [--commit C] --by NAME      Answer a hold, as the approver named for it
   loki deploy accept --target T --environment E --by NAME --reason TEXT     Take a build that is held there, when it answers
@@ -171,6 +172,14 @@ function printProgram(m: ProgramMove, reverse: boolean): void {
   for (const r of rows) out(`  ${r.step}: ${STEP_WORDS[r.end] ?? r.end}${r.commit ? ` at ${short(r.commit)}` : ""}${r.say[0] ? `; ${r.say[0]}` : ""}`);
   if (!reverse && m.rolled_back.length) for (const r of m.rolled_back) out(`  taken back ${r.step}: ${r.end}`);
   out(m.ok ? `Program ${m.program}: ${reverse ? "every step is back" : "every step is deployed"}.` : `Program ${m.program}: not done.${m.refused.length ? " Nothing moved." : ""}`);
+  const at = m.moved.find((r) => r.step === m.waits);
+  if (!at) return;
+  if (at.end === "held") {
+    out(`${at.step} is held and its new build is there, so the steps before it stay. When a person accepts it, run the same command again and it goes on with the rest:`);
+    out(`  loki deploy accept --dir "${at.repo_dir}" --target ${m.target} --environment ${m.environment} --by "<name>" --reason "<why>"`);
+  } else out(`Nobody knows whether the new build of ${at.step} is there, so the steps before it stay. Look at it, then run the same command again.`);
+  out("To take the change back instead:");
+  out(`  loki deploy program ${m.program} --rollback --target ${m.target} --environment ${m.environment} --by "<name>" --reason "<why>"`);
 }
 
 async function programCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<number> {

@@ -183,7 +183,7 @@ await leg("S7 testValues gives the tests-step values of preview and staging, nev
   eq(secrets.testValues(mkRepoNoPolicy()), {}, "no targets, no values");
 });
 await leg("S8 a check script that prints its value leaves only [NAME] in what the pass kept", async () => {
-  const { runPass } = await import(src("engine10/stages/prove.ts"));
+  const { runPass, valuesOf } = await import(src("engine10/stages/prove.ts"));
   const dir = mkRepo();
   secrets.putSecret(box(dir), { name: "SERVICE_TOKEN", value: VALUE, steps: ["tests"], by: "Dana", lifetime_s: null });
   const proof = join(T, `proof-${++n}`), out = join(T, `out-${n}`);
@@ -191,12 +191,42 @@ await leg("S8 a check script that prints its value leaves only [NAME] in what th
   writeFileSync(join(proof, "setup.sh"), "exit 0\n");
   writeFileSync(join(proof, "teardown.sh"), "exit 0\n");
   writeFileSync(join(proof, "ask-q1.sh"), 'echo "token is $SERVICE_TOKEN"; echo "$SERVICE_TOKEN" > "$PROVE_DIR/kept.txt"; [ -n "$SERVICE_TOKEN" ] || exit 9\nexit 0\n');
-  const r = await runPass(dir, proof, out, ["q1"], new AbortController().signal, { scriptS: 20, passS: 60, runDir: proof });
+  const r = await runPass(dir, proof, out, ["q1"], new AbortController().signal, { values: valuesOf(dir, proof), scriptS: 20, passS: 60, runDir: proof });
   eq(r.asks["q1"].exit, 0, "the script got the value");
   const kept = [read(join(out, "ask-q1.log")), read(join(proof, "kept.txt")), r.asks["q1"].tail].join("\n");
   yes(!kept.includes(VALUE), `the value is in what was kept: ${kept.slice(0, 200)}`);
   yes(kept.includes("[SERVICE_TOKEN]"), `[NAME] is not there: ${kept.slice(0, 200)}`);
   yes(!readdirSync(proof).some((f) => read(join(proof, f)).includes(VALUE)), "no file of the folder holds it");
+});
+
+await leg("S9 the prove stage gives head and base the same values, with a committed policy: an ask that also passes on base is not proved", async () => {
+  const { proveStage, PROVE_DIR } = await import(src("engine10/stages/prove.ts")), { withheldPath } = await import(src("util/withheld.ts"));
+  const dir = mkRepo();
+  git(dir, "add", "-f", ".loki/policies.json");
+  git(dir, "commit", "-qm", "policy");
+  secrets.putSecret(box(dir), { name: "SERVICE_TOKEN", value: VALUE, steps: ["tests"], by: "Dana", lifetime_s: null });
+  const runDir = join(T, `run-${++n}`), base = git(dir, "rev-parse", "HEAD");
+  // the prover already finished: its fixed asks and scripts are reused, so no model session is started
+  const proof = withheldPath(runDir, PROVE_DIR);
+  mkdirSync(runDir, { recursive: true }); mkdirSync(proof, { recursive: true });
+  for (const [f, t] of [["setup.sh", "exit 0\n"], ["teardown.sh", "exit 0\n"], ["ask-1.sh", '[ -n "$SERVICE_TOKEN" ] || { echo "no token"; exit 9; }\nexit 0\n'], ["prover.done", JSON.stringify({ asks: [{ id: "1", text: "It answers" }] })]] as const) writeFileSync(join(proof, f), t);
+  const ctx = { runDir, repoDir: dir, runId: `r-${n}`, baseSha: base, provider: "claude", model: "sonnet", clock: { now: () => Date.now() }, outputs: () => ({ intake: { source: "issue", task: "It answers" } }), emit: () => undefined, sessions: { run: () => { throw new Error("a model session was started"); } } };
+  const r = await proveStage.run(ctx, new AbortController().signal);
+  const rec = r.data as { base: string; asks: { head: { exit: number }; base: { exit: number }; result: string; reason: string }[] }, a = rec.asks[0]!;
+  eq([rec.base, a.head.exit, a.base.exit, a.result], ["run", 0, 0, "not proved"], `the same commit on both sides (${a.reason})`);
+});
+
+await leg("S10 a value a server writes as it is stopped is masked too", async () => {
+  const { runPass } = await import(src("engine10/stages/prove.ts"));
+  const dir = mkRepo(), proof = join(T, `proof-${++n}`), out = join(T, `out-${n}`);
+  mkdirSync(proof, { recursive: true });
+  writeFileSync(join(proof, "server.ts"), 'import { appendFileSync } from "node:fs";\nprocess.on("SIGTERM", () => { appendFileSync(process.env.PROVE_DIR + "/server.log", "bye " + process.env.SERVICE_TOKEN + "\\n"); process.exit(0); });\nappendFileSync(process.env.PROVE_DIR + "/server.log", "up\\n");\nsetInterval(() => {}, 1000);\n');
+  writeFileSync(join(proof, "setup.sh"), `"${process.execPath}" -e 'require("child_process").spawn(process.execPath, [process.env.PROVE_DIR + "/server.ts"], { detached: true, stdio: "ignore" }).unref()'\nfor i in $(seq 1 50); do [ -f "$PROVE_DIR/server.log" ] && exit 0; sleep 0.1; done\nexit 1\n`);
+  writeFileSync(join(proof, "teardown.sh"), "exit 0\n");
+  writeFileSync(join(proof, "ask-q1.sh"), "exit 0\n");
+  const r = await runPass(dir, proof, out, ["q1"], new AbortController().signal, { values: { SERVICE_TOKEN: VALUE }, scriptS: 20, passS: 60, runDir: proof });
+  eq([r.setup.exit, r.asks["q1"].exit], [0, 0], "the pass");
+  eq(read(join(proof, "server.log")), "up\nbye [SERVICE_TOKEN]\n", "what the server wrote as it stopped");
 });
 
 console.log(lines.join("\n"));

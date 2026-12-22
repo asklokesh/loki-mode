@@ -1,7 +1,10 @@
 // GET /v1/ship/history and GET /v1/ship/scorecard: what was deployed where, with every check and rollback, and the scorecard, for each repository on this
 // machine. New file: no route owned the ship record (loki-ts/src/ship/ledger.ts). Read only and loopback only, as the other routes that read this
 // machine's folders. POST /v1/ship/accept, /rollback, /yes and /program answer a held deploy by running the same `loki deploy` command the terminal
-// runs, so the page and the terminal write the same ledger line and say the same sentence; nothing here deploys or names a secret.
+// runs, so the page and the terminal write the same ledger line and say the same sentence; nothing here deploys or names a secret. A change across
+// repositories can take many minutes, so its command runs on its own (a Hub that restarts does not stop it): the click is answered at once, and
+// GET /v1/ship/program/:id tells how it ended.
+import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import type { Context } from "hono";
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
@@ -9,10 +12,10 @@ import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { audit } from "../audit.ts";
-import { runCollect } from "../spawn.ts";
+import { runCollect, spawnStart, StartRequests, type StartRequest } from "../spawn.ts";
 import { originOk } from "./start.ts";
 import { scorecard } from "../../../../../loki-ts/src/metrics/scorecard.ts";
-import { deployEnds, readShip, settled, standings } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { alive, deployEnds, readShip, settled, standings, stepsNow } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import type { ShipRecord } from "../montrics_facts.ts";
 import type { RouteCtx } from "./index.ts";
@@ -54,7 +57,30 @@ export function deploySay(r: { exit: number | null; stdout: string; stderr: stri
   return { ok: false, say };
 }
 
+type Moved = { ok: true; move: unknown } | { ok: false; error: string; move?: unknown; command: string };
+/** How a program move ended, from what its command printed (its log): the JSON of the move, or the sentences it stopped with. */
+export function moveEnd(r: Pick<StartRequest, "log" | "exit" | "signal" | "command">): Moved {
+  let said = "";
+  try { said = r.log ? readFileSync(r.log, "utf8").slice(-1_000_000) : ""; } catch { /* its output was not kept */ }
+  type M = { ok?: boolean; refused?: string[]; moved?: { step: string; end: string }[]; rolled_back?: { step: string; end: string }[]; waits?: string | null };
+  let move: M | null = null;
+  for (const l of said.split("\n").reverse()) {
+    if (!l.startsWith("{")) continue;
+    try { const j = JSON.parse(l) as M; if (Array.isArray(j.moved)) { move = j; break; } } catch { /* another line */ }
+  }
+  if (move?.ok === true && r.exit === 0) return { ok: true, move };
+  const no = (error: string): Moved => ({ ok: false, error, ...(move ? { move } : {}), command: r.command });
+  // the command's own answer first: which step refused, or how each step ended; its other lines only when it gave none
+  if (move?.refused?.length) return no(move.refused.join("; "));
+  const waits = move?.moved?.find((x) => x.step === move.waits), rows = move?.moved?.length ? move.moved : move?.rolled_back ?? [];
+  if (waits) return no(`It waits at ${waits.step}: ${waits.end === "held" ? "its new build is there, on hold" : "nobody knows whether its new build is there"}. The steps before it stay. ${waits.end === "held" ? "Accept that build, then" : "Look at it, then"} put the change live again to go on with the rest, or take the change back.`);
+  if (rows.length) return no(`The change did not go through: ${rows.map((x) => `${x.step} ${x.end}`).join(", ")}.`);
+  if (r.signal || typeof r.exit !== "number") return no("The move was stopped before it ended, so part of it may be there. Its card says how far it got.");
+  return no(said.trim() ? deploySay({ exit: r.exit, stdout: "", stderr: said }).say : `The command ended with code ${r.exit} and its answer was not kept.`);
+}
+
 export function mount(ctx: RouteCtx): void {
+  const requests = ctx.requests ?? new StartRequests(null);
   // accept, rollback and program answer on ctx.act (this machine's owner); yes answers on ctx.app under runs:write, so a runner can record a named approver's yes
   // said in chat. Every kind runs the same `loki deploy` command in the repository's folder and says its sentence.
   const decide = (kind: "accept" | "rollback" | "yes" | "program"): void => {
@@ -103,16 +129,21 @@ export function mount(ctx: RouteCtx): void {
         : kind === "yes" ? [...base, "yes", "--target", target, "--environment", environment, "--by", who, "--via", via, ...(commit ? ["--commit", commit] : [])]
         : [...base, kind, "--target", target, "--environment", environment, "--by", who, "--reason", reason];
       const shown = kind === "yes" ? `loki deploy yes --target ${target} --environment ${environment} --by "${who}" --via "${via}"` : kind === "program" ? `loki deploy program ${program} --target ${target} --environment ${environment} --by "${who}"${rollback ? ' --rollback --reason "<why>"' : ""}` : `loki deploy ${kind} --target ${target} --environment ${environment} --by "${who}" --reason "<why>"`;
-      const ran = await runCollect(argv, folder);
       if (kind === "program") {
-        let move: unknown = null;
-        try { move = JSON.parse(ran.stdout); } catch { /* no JSON: the sentence below says why */ }
-        const ok = ran.exit === 0 && move !== null, m = move as { refused?: string[]; moved?: { step: string; end: string }[] } | null;
-        // the command's own answer first: which step refused, or how each step ended; its stderr only when it gave none
-        const why = m?.refused?.length ? m.refused.join("; ") : m?.moved?.length ? `The change did not go through: ${m.moved.map((x) => `${x.step} ${x.end}`).join(", ")}.` : "", said = why ? { ok, say: why } : deploySay(ran);
-        audit(ctx.db, { kind: `ship.${kind}`, target: name, result: ok ? "ok" : "refused", detail: `by ${who}; ${ok ? "moved" : said.say}`.slice(0, 500) });
-        return ok ? c.json({ ok: true, move }) : c.json({ error: said.say, ...(move ? { move } : {}), command: shown }, 409);
+        const r = requests.open({ kind: "ship.program", target: name, cwd: folder });
+        r.command = shown;
+        const ran = await (ctx.spawnImpl ?? spawnStart)(argv, folder, (code, signal) => {
+          requests.exited(r, code, signal);
+          const end = moveEnd(r);
+          audit(ctx.db, { actor, kind: `ship.${kind}`, target: name, result: end.ok ? "ok" : "refused", detail: `by ${who}; ${end.ok ? "moved" : end.error}`.slice(0, 500) });
+        }, { LOKI_CONTROL: "0" }, r.log ? { logFile: r.log } : {});
+        if ("error" in ran) return refuse(409, { error: ran.error, command: shown }, ran.error, name);
+        r.pid = ran.pid;
+        audit(ctx.db, { kind: `ship.${kind}`, target: name, result: "ok", detail: `by ${who}; started, pid ${ran.pid}` });
+        await requests.settle(r, ctx.startWatchMs ?? 0); // a refusal comes in a moment, and is the answer to the click
+        return answerOf(c, r);
       }
+      const ran = await runCollect(argv, folder);
       const said = deploySay(ran);
       audit(ctx.db, { kind: `ship.${kind}`, target: name, result: said.ok ? "ok" : "refused", detail: `by ${who}${via ? ` via ${via}` : ""}; ${said.say}`.slice(0, 500) });
       if (said.ok) return c.json({ ok: true, say: said.say });
@@ -120,6 +151,18 @@ export function mount(ctx: RouteCtx): void {
       return c.json({ error: said.say, command: shown }, 409);
     });
   };
+  /** 202 while the command runs, with the id to ask again; then its end: 200 with the move, or 409 with why not and the command a terminal would run. */
+  const answerOf = (c: Context, r: StartRequest): Response => {
+    if (r.exit === undefined) return c.json({ ok: true, moving: true, id: r.id }, 202);
+    const end = moveEnd(r);
+    return c.json({ ...end, id: r.id }, end.ok ? 200 : 409);
+  };
+  ctx.act.get("/v1/ship/program/:id", (c) => {
+    if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own moves" }, 403);
+    const r = requests.get(c.req.param("id") ?? "");
+    if (!r || r.kind !== "ship.program") return c.json({ error: "This Hub does not know this move any more. Its card says how far it got.", code: "request_not_found" }, 404);
+    return answerOf(c, r);
+  });
   decide("accept");
   decide("rollback");
   decide("yes");
@@ -127,10 +170,15 @@ export function mount(ctx: RouteCtx): void {
   const asked = (c: Context): string | null => c.req.query("repo") || null;
   ctx.act.get("/v1/ship/history", (c) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
+    const read = new Map<string, ReturnType<typeof readShip>>(), linesIn = (dir: string) => { if (!read.has(dir)) read.set(dir, readShip(dir)); return read.get(dir)!; };
+    let records: ReturnType<typeof readShip>[] | null = null; // of every repository of this machine: the steps of a change lie in several
     const repos = repositories(ctx.repoDir, asked(c)).map(({ key }) => {
-      const lines = readShip(recordDir(key));
+      const lines = linesIn(recordDir(key));
       // a change across repositories is not a move of one build, so it has a list of its own: read as one, it would show an empty label and a wrong sentence
-      const all = settled(lines), programs = all.filter((l) => l.kind === "program");
+      const all = settled(lines), changes = all.filter((l) => l.kind === "program");
+      const newest = new Map(changes.map((l) => [`${String(l.data["program"])} ${l.target} ${l.environment}`, l.id]));
+      // running: its process is still there (a start without one was cut off); now: what the places of the newest move of each place hold today
+      const programs = changes.map((l) => ({ ...l, running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) }));
       return { repo: key, environments: standings(lines), history: all.filter((l) => l.kind !== "program"), programs };
     });
     return c.json({ repos: repos.filter((r) => r.history.length + r.programs.length > 0) });
