@@ -342,8 +342,8 @@ await leg("D9 with pr_outcomes dropped, the outcomes route, stats, pr-state and 
   ok(lines.length === 2 && lines.every((l) => /accuracy ledger/.test(l)), `stderr: ${JSON.stringify(lines)}`);
   d.close();
 });
-await leg("D10 /v1/stats/accuracy is owner only (machine), like /v1/stats/outcomes", () => {
-  eq([requiredScope("GET", "/v1/stats/accuracy"), requiredScope("GET", "/v1/stats/outcomes")], ["machine", "machine"], "scopes");
+await leg("D10 /v1/stats/accuracy is read with the scope of /v1/stats/outcomes (both of the caller's organisation, control-tenancy.ts), and corrected by the owner only", () => {
+  eq([requiredScope("GET", "/v1/stats/accuracy"), requiredScope("GET", "/v1/stats/outcomes"), requiredScope("POST", "/v1/stats/accuracy/override")], ["runs:read", "runs:read", "machine"], "scopes");
 });
 await leg("D11 GitHub text is never stored: revert_ref is a 40-hex sha or a pull request number, no markup or shell text in any row", () => {
   const all = snap();
