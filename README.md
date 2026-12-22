@@ -154,6 +154,7 @@ Loki sends no usage reports unless you turn them on with `loki telemetry on`.
 - Claude Code plugin: `claude plugin marketplace add asklokesh/loki-mode`, then `claude plugin install loki-mode@loki-mode`. The same marketplace ships [loki-seal](packages/loki-seal/README.md), a Stop hook that refuses "done" when tests newly fail or were weakened.
 - Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Upgrading: [UPGRADING.md](UPGRADING.md)
 - Think Loki labelled a wrong change VERIFIED? [Report it](https://github.com/asklokesh/loki-mode/issues/new?template=false_verified.md); from the hour we read it we answer within 4 and publish the cause within 48 ([what we do and by when](docs/INCIDENT-RUNBOOK.md)).
+- Using Loki at a company: [where to get help, and how fast](docs/SUPPORT.md), and [which security controls are in place](docs/security-controls.md). Loki holds no security certification.
 
 ## Contributing
 
