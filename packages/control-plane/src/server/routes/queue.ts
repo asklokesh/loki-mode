@@ -82,14 +82,14 @@ export function queueLimits(env: Record<string, string | undefined> = process.en
 type Row = {
   id: string; kind: string; repo: string | null; ref: string; request: string; change_id: string | null; dedupe_key: string | null; state: string;
   priority: number; attempts: number; max_attempts: number; lease_owner: string | null; lease_token_sha256: string | null; lease_expires_at: string | null;
-  created_at: string; updated_at: string; leased_at: string | null; finished_at: string | null; last_error: string | null; result: string | null;
+  created_at: string; updated_at: string; leased_at: string | null; finished_at: string | null; last_error: string | null; result: string | null; trace_id?: string | null;
 };
 const parseJson = (s: string | null): unknown => { if (s === null) return null; try { return JSON.parse(s); } catch { return null; } };
 /** The public shape of an item. Never the lease token or its hash. */
 export const itemOut = (r: Row) => ({
   id: r.id, kind: r.kind, repo: r.repo, ref: redactSecrets(r.ref), request: parseJson(r.request), change_id: r.change_id, dedupe_key: r.dedupe_key, state: r.state,
   priority: r.priority, attempts: r.attempts, max_attempts: r.max_attempts, lease_owner: r.lease_owner, lease_expires_at: r.lease_expires_at,
-  created_at: r.created_at, updated_at: r.updated_at, leased_at: r.leased_at, finished_at: r.finished_at, last_error: r.last_error === null ? null : redactSecrets(r.last_error), result: parseJson(r.result),
+  created_at: r.created_at, updated_at: r.updated_at, leased_at: r.leased_at, finished_at: r.finished_at, last_error: r.last_error === null ? null : redactSecrets(r.last_error), result: parseJson(r.result), trace_id: r.trace_id ?? null,
 });
 export type QueueItemOut = ReturnType<typeof itemOut>;
 
@@ -319,8 +319,8 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     const id = `q-${randomUUID()}`;
     const joined = handedOver ? (request as { resume: { change_id?: string } }).resume.change_id : undefined;
     const changeId = o.internal ? o.internal.changeId : joined ? joined : kind === "part" ? (request as { change_id: string }).change_id /* a part joins its program's change */ : changeIdFor({ issueRef: ref, originRepo: repo, runId: id });
-    sqlite.query(`insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at, org_id)
-      values (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?)`).run(id, kind, repo, ref, requestText, changeId, key, priority, maxAttempts, now, now, tenantOf(dbOf(sqlite), repo));
+    sqlite.query(`insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at, org_id, trace_id)
+      values (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?, ?)`).run(id, kind, repo, ref, requestText, changeId, key, priority, maxAttempts, now, now, tenantOf(dbOf(sqlite), repo), randomBytes(16).toString("hex"));
     record(sqlite, now, "enqueue", id, "ok", { kind, ref: clip(ref, 300), repo, dedupe_key: key });
     out = { status: 201, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row), deduped: false } };
   }).immediate();

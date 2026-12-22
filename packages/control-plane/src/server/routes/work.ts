@@ -153,7 +153,7 @@ function refusedRuns(db: Db): Map<string, number> {
 
 const issueKeyOf = (r: Row): string | null => (r.issueRef ? (canonicalIssueRef(r.issueRef, r.originRepo) ?? r.issueRef.toLowerCase()) : null);
 /** One piece of work: every attempt at one issue (any spelling of its reference), else every run of one change id (a brief's retry joins the run it retries), else the run alone. */
-const groupOf = (r: Row): string => { const i = issueKeyOf(r); return i ? `issue:${i}` : r.changeId && r.changeId !== r.runId ? `change:${r.changeId}` : `run:${keyOf(r)}`; };
+export const groupOf = (r: Row): string => { const i = issueKeyOf(r); return i ? `issue:${i}` : r.changeId && r.changeId !== r.runId ? `change:${r.changeId}` : `run:${keyOf(r)}`; };
 const asCursor = (r: Row): string => Buffer.from(JSON.stringify([r.startedAt ?? "", r.sourceId, r.runId])).toString("base64url");
 /** True when run a is after the cursor in the list's order (newest start first, then source and run id). */
 function afterCursor(r: Row, cursor: string): boolean {
