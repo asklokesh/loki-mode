@@ -3745,12 +3745,13 @@ PY
     printf 'import { expect, test } from "vitest";\nimport { menuLabel } from "../../../../../backend/src/labels";\n\ntest("shows the menu label", () => {\n  expect(menuLabel()).toBe("Log out");\n});\n' > "$f/components/layout/__tests__/Menu.test.ts" # green on base; imports a backend file
     [ -n "${PR_NO_FOOTER:-}" ] || printf 'import { expect, test } from "vitest";\nimport { footerText } from "../../../lib/auth";\n\ntest("shows the footer", () => {\n  expect(footerText()).toBe("(c) Ada");\n});\n' > "$f/components/layout/__tests__/Footer.test.ts"
 }
-# 12.1 (#859): an edit to a file the task does not name, that no passing check runs, holds the label; the task now names the nav.ts export the legs use to select Sidebar.
-PR_TASK=$'Add `ping()` to `backend/src/health.ts`; it returns "pong". Add its test `backend/src/ping.test.ts`.\n\nThe signed-in user comes from `frontend/src/lib/auth.ts`; the frontend is not modified beyond one new export, `homeLabel`, in `frontend/src/lib/nav.ts`.'
+PR_TASK=$'Add `ping()` to `backend/src/health.ts`; it returns "pong". Add its test `backend/src/ping.test.ts`.\n\nThe signed-in user comes from `frontend/src/lib/auth.ts`; the frontend is not modified.'
 PR_PING=$'import { expect, test } from "vitest";\nimport * as h from "./health";\n\ntest("ping returns pong", () => {\n  const p = (h as { ping?: () => string }).ping;\n  expect(p ? p() : "").toBe("pong");\n});'
 # The change adds ping() (backend), its new test, and one export to frontend/src/lib/nav.ts, which only Sidebar imports: Sidebar is selected as impacted (not relevant), so
 # Header is the only test that blocks under the old rules and the quick re-verify runs it alone, as on the founder's run. E2E_STUB_LOG= keeps the stub stage log out of frontend/ (it lands there, and a session appending to it is a frontend file changed since the last verify).
-pr_run() { MAKE_REPO=make_prered_repo run_engine "$PR_TASK" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=backend/src/health.ts E2E_STUB_SNIPPET='export const ping = (): string => "pong";' \
+# 12.1 (#859): an edit to a file the task does not name, that no passing check runs, holds the label. The one leg that must read VERIFIED names the nav.ts export in its task (PR_RUN_TASK); naming it
+# makes Sidebar a blocking test, which the quick-reuse legs below do not want, so they keep the plain task and read NOT PROVEN or FAILED anyway.
+pr_run() { MAKE_REPO=make_prered_repo run_engine "${PR_RUN_TASK:-$PR_TASK}" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=backend/src/health.ts E2E_STUB_SNIPPET='export const ping = (): string => "pong";' \
     E2E_STUB_TEST_FILE=frontend/src/lib/nav.ts E2E_STUB_TEST_APPEND='export const homeLabel = (): string => "Home";' E2E_STUB_TEST_FILE2=backend/src/ping.test.ts E2E_STUB_TEST_APPEND2="$PR_PING" \
     E2E_STUB_FIX=prered E2E_STUB_LOG= LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 "$@"; }
 # outcome|fix sessions|verify scopes|blocking names of the first verify|independent reds of the last verify|quick reuse marker
@@ -3779,7 +3780,7 @@ PR_FOOT='export const footerText = (): string => "(c) Ada";'
 PR_GREET=$'\nexport const greet = (): string => "hi";'
 if [ -x "$FL_VT_NM/.bin/vitest" ]; then
     VT_NM="$FL_VT_NM"; export VT_NM
-    pr_run LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"; PR_N="$(python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$RUNDIR/receipt.json" 2>/dev/null)"
+    PR_RUN_TASK="${PR_TASK%.}"$' beyond one new export, `homeLabel`, in `frontend/src/lib/nav.ts`.' pr_run LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"; PR_N="$(python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$RUNDIR/receipt.json" 2>/dev/null)"
     [ "$PR_S" = "VERIFIED|fix=0|complete|block1=|indep=|reused=" ] && ok "pre-red untouched after (COLLATERAL-RERUN): VERIFIED with no fix round and one complete verify ($PR_S)" || { bad "pre-red untouched after: $PR_S"; dump; }
     has "pre-red untouched after: the receipt discloses Header as pre-existing" "$PR_N" "file not touched by the change (pre-existing, not blocking): vitest:frontend/src/components/layout/__tests__/Header.test.ts"
     pr_run LOKI_E10_COLLATERAL_RERUN=0 LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"; PR_I="$(pr_ids)"
