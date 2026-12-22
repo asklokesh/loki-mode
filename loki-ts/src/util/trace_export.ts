@@ -2,6 +2,7 @@
 // when LOKI_TRACE_ENDPOINT is unset. The endpoint and its headers are outer-only, so no session gets them and none can send or change a span.
 import { createHash } from "node:crypto";
 import type { EventEnvelope } from "../engine10/types.ts";
+import { roleOfStage } from "./agent_identity.ts";
 
 export const TRACE_OUTER_ONLY = ["LOKI_TRACE_ENDPOINT", "LOKI_TRACE_HEADERS"] as const;
 
@@ -32,15 +33,9 @@ function clean(attrs: Record<string, Attr | undefined>): Record<string, Attr> {
   return out;
 }
 
-const roleOf = (stage: string | null | undefined): string | undefined => {
-  switch (stage) {
-    case "implement": case "fix": return "builder";
-    case "verify": case "prove": case "wall": case "deep": case "seal": return "checker";
-    case "xreview": case "review": return "reviewer";
-    case "intake": case "plan": return "planner";
-    default: return stage ? "judge" : undefined;
-  }
-};
+const roleOf = (stage: string | null | undefined): string | undefined => (stage ? roleOfStage(stage) : undefined);
+/** What kind of check it was. A test's name is "<runner>:<file>", so only what stands before the colon leaves this machine, and nothing that holds a slash. */
+const checkKind = (v: unknown): string | undefined => { const s = str(v)?.split(/[:(]/)[0]!.trim(); return s && !/[\\/]/.test(s) ? s : undefined; };
 
 /** Pure. `final` false keeps only spans that are closed. `goalId` is the goal the run belongs to, when it has one. */
 function build(events: readonly EventEnvelope[], traceId: string, goalId: string | undefined, final: boolean): Span[] {
@@ -87,13 +82,13 @@ function build(events: readonly EventEnvelope[], traceId: string, goalId: string
       const rows = Array.isArray(d["commands"]) ? (d["commands"] as unknown[]) : [];
       rows.forEach((r, i) => {
         const row = (r ?? {}) as Record<string, unknown>;
-        const secs = num(row["elapsed_s"]) ?? 0;
+        const secs = num(row["seconds"]) ?? 0; // session.ts longestCommands
         spans.push({ traceId, spanId: spanIdOf(traceId, "tool", `${sid}|${i}|${String(row["tool"] ?? "")}`), parentSpanId: parent, name: "loki.tool", startUnixNano: nano(t - secs * 1000), endUnixNano: nano(t), attributes: clean({ "loki.run": runId, "loki.session": sid, "loki.tool": str(row["tool"], 40) }) });
       });
     } else if (e.type === "test.result" || e.type === "judge" || e.type === "verify.steps") {
       const n = ++checkN;
       const secs = e.type === "verify.steps" ? (num(d["seconds"]) ?? 0) : (num(d["duration_s"]) ?? 0);
-      const name = e.type === "test.result" ? str(d["name"]) : e.type === "judge" ? str(d["key"]) : "verify.steps";
+      const name = e.type === "test.result" ? checkKind(d["name"]) : e.type === "judge" ? checkKind(d["key"]) : "verify.steps";
       const parent = (e.stage && (openStage.get(e.stage)?.id ?? lastStageSpan.get(e.stage))) || runSpan;
       spans.push({ traceId, spanId: spanIdOf(traceId, "check", `${e.type}#${n}`), parentSpanId: parent, name: "loki.check", startUnixNano: nano(t - secs * 1000), endUnixNano: nano(t), attributes: clean({ "loki.run": runId, "loki.stage": e.stage ?? undefined, "loki.check": name, "loki.label": e.type === "test.result" ? str(d["result"]) : str(d["verdict"] ?? d["answer"]) }) });
     } else if (e.type === "cost") {
@@ -140,7 +135,7 @@ async function post(spans: readonly Span[], env: NodeJS.ProcessEnv): Promise<voi
 
 interface RunState { events: EventEnvelope[]; sent: Set<string>; inflight: Promise<void>[] }
 const states = new Map<string, RunState>();
-const SEND_ON = new Set(["stage.completed", "session.ended", "run.completed"]);
+const SEND_ON = new Set(["stage.completed", "cost", "run.completed"]); // cost is written right after its session.ended: sent then, the session's span holds its dollars and tokens
 
 function traceOf(st: RunState, env: NodeJS.ProcessEnv): string {
   const s = st.events.find((e) => e.type === "run.started");

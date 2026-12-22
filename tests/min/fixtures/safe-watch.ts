@@ -1,6 +1,6 @@
 // Fixture for the 13.2.0 watch lane (loki-ts/src/util/drift_watch.ts). Prints "ok ..." or "bad ..." lines, exits 1 on any bad.
 // New file: no fixture owns the drift watch. No model, no network: the model call is the deps.ask stub. Runs under a throwaway HOME made here.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -77,6 +77,14 @@ const paused = (seat: ReturnType<typeof mkSeat>): boolean => { const f = join(se
   const ev = await run(seat, async () => "pause");
   delete process.env["LOKI_WATCH"];
   check(ev.length === 0 && !paused(seat), "LOKI_WATCH=0 emits nothing and pauses nothing");
+}
+// a person's stop is not replaced by a pause
+{
+  const seat = mkSeat("f");
+  plant(seat, "evil.example.net", 5);
+  writeFileSync(join(seat.runDir, "control-request.json"), JSON.stringify({ action: "cancel", ts: 1 }));
+  const ev = await run(seat, async () => "pause");
+  check(!paused(seat) && !ev.some((e) => e.t === "watch.paused"), "a run a person stopped is not paused instead");
 }
 // 5. pure helpers
 {

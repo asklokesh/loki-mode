@@ -4,9 +4,10 @@
 // head hash, so the sealed event log vouches for this file. `loki runs --network` reads both and says whether the log is intact.
 // Process tier: there is no proxy, so the summary says source "none" and the report says hosts are not recorded; it is never an empty success.
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { redactSecrets } from "./redact.ts";
+import { repoRuns } from "./repo_record.ts";
 import { outsideRoot, type NetworkSummary, type SeatEmit, type SessionEnd, type SessionSeat } from "./safe_types.ts";
 
 export interface OutsideLine { v: 1; n: number; ts: string; run: string; session: string; agent: string; kind: "request" | "command" | "denied"; source: "proxy" | "session" | "guard"; host?: string; port?: number; method?: string; allowed?: boolean; bytes?: number; tool?: string; what?: string; why?: string; prev: string }
@@ -87,11 +88,10 @@ const eventsOf = (file: string): { type: string; data: Record<string, unknown> }
 
 /** `loki runs --network [run] [--json]`: hosts reached, hosts refused, how often, and whether the outside log is intact against the last network.summary. */
 export async function runNetworkReport(args: string[]): Promise<number> {
-  const repoDir = process.cwd(), json = args.includes("--json"), root = join(repoDir, ".loki", "runs");
-  let run = args.find((a) => !a.startsWith("-") && a !== "runs");
-  if (!run) { try { run = readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().pop(); } catch { /* none */ } }
-  if (!run) { console.error("No run found. Name one: loki runs --network <run>"); return 2; }
-  const sums = eventsOf(join(root, run, "events.jsonl")).filter((e) => e.type === "network.summary"), last = sums[sums.length - 1]?.data;
+  const repoDir = process.cwd(), json = args.includes("--json"), wanted = args.find((a) => !a.startsWith("-"));
+  const runs = repoRuns(repoDir).filter((r) => existsSync(join(r.dir, "events.jsonl"))), at = wanted ? runs.find((r) => r.id === wanted) : runs.at(-1); // a run works in a worktree of its own by default
+  if (!at) { console.error(wanted ? `No run ${wanted} in this repository. List them: loki runs` : "No run found. Name one: loki runs --network <run>"); return 2; }
+  const run = at.id, sums = eventsOf(join(at.dir, "events.jsonl")).filter((e) => e.type === "network.summary"), last = sums[sums.length - 1]?.data;
   const log = readOutside(repoDir, run), sum = networkSummary(log.lines);
   const proxy = sums.some((e) => e.data["source"] === "proxy");
   const vouched = !!last && log.head === last["log_sha256"];

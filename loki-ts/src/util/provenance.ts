@@ -3,6 +3,7 @@
 // withdraws everything it made and names the runs that used any of it. Plain data: nothing here changes a verdict, label or test selection.
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { agentSeated } from "./agent_identity.ts";
 import { outsideRoot } from "./safe_types.ts";
 
 export type ProvLine =
@@ -104,6 +105,7 @@ export function standingOf(repoDir: string, env: NodeJS.ProcessEnv = process.env
 
 /** `loki undo --distrust <run> [--why "<text>"] [--json]` */
 export async function runDistrust(args: string[]): Promise<number> {
+  if (agentSeated(process.env)) { process.stderr.write("only a person can mark a run as not trusted; an agent's session cannot\n"); return 1; }
   let run = "", why = "", json = false;
   for (let k = 0; k < args.length; k++) {
     const a = args[k]!;

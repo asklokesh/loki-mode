@@ -83,8 +83,18 @@ try {
   say(held !== null && held.title === "Loki paused this run" && held.why === "It asked two hosts it may not reach.", "a paused run is a hold with the watch's sentence", JSON.stringify(held));
   const after = await (await req(`/v1/runs/${SRC}/${RUN}/safety`)).json() as { watch: { kind: string }[] };
   say(after.watch.length === 1 && after.watch[0]!.kind === "paused", "safety lists what the watch saw", JSON.stringify(after.watch));
+  put("stage.started", {}, "verify");
+  say((await needsHave()) === null, "the hold leaves when the run goes on to its next stage");
+  put("watch.paused", { session_id: "it2", agent_id: `${RUN}/it2`, why: "Again", counts, decided_by: "model" });
+  say((await needsHave()) !== null, "a second pause is a hold again");
   put("run.resumed", {});
   say((await needsHave()) === null, "the hold leaves after run.resumed");
+  // with organisations on, an agent's credential names none: its own run answers, no other run and no list does
+  const tenant = new Hono();
+  tenant.use("/v1/*", apiGuard({ db, token: OWNER, owner: "owner", tenancy: true }));
+  tenant.all("*", (c) => c.json({}));
+  const as = async (path: string): Promise<number> => (await tenant.request(path, { headers: { authorization: `Bearer ${AGENT}`, host: "localhost" } })).status;
+  say((await as(`/v1/runs/${SRC}/${RUN}`)) === 200 && (await as(`/v1/runs/${SRC}/other`)) === 404 && (await as("/v1/runs")) === 403 && (await as("/v1/grants")) === 403, "with organisations on an agent reads its own run and no list");
 } catch (e) {
   say(false, "fixture ran to the end", (e as Error).message);
 } finally {

@@ -92,11 +92,12 @@ export function needsOfDeploys(repo: string, lines: readonly ReadLine[]): Need[]
 }
 
 /** A run the watch paused (loki-ts util/drift_watch.ts, event watch.paused) that nobody has resumed or finished since: a hold, in the watch's own sentence.
+ *  A pause holds a live run at its next stage, and going on writes no run.resumed: the next stage that starts is what says it went on.
  *  Only the newest pause of a run counts. A person of one organisation sees the runs of theirs. */
 export function needsOfWatch(ctx: RouteCtx, actor: ReturnType<typeof currentActor>): Need[] {
   const rows = ctx.db.$client.query(`select p.source_id s, p.run_id r, p.ts ts, p.data d from events p where p.type = 'watch.paused'
     and p.seq = (select max(x.seq) from events x where x.source_id = p.source_id and x.run_id = p.run_id and x.type = 'watch.paused')
-    and not exists (select 1 from events y where y.source_id = p.source_id and y.run_id = p.run_id and y.seq > p.seq and y.type in ('run.resumed', 'run.completed'))
+    and not exists (select 1 from events y where y.source_id = p.source_id and y.run_id = p.run_id and y.seq > p.seq and y.type in ('run.resumed', 'run.completed', 'stage.started'))
     order by p.ts desc limit 100`).all() as { s: string; r: string; ts: string; d: string }[];
   const out: Need[] = [];
   for (const x of rows) {

@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { EventEnvelope } from "../engine10/types.ts";
+import { repoId } from "./repo_record.ts";
 export const AGENT_ROLES = ["builder", "checker", "reviewer", "planner", "judge"] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
 /** One session's seat, made by the outer process before the session starts. box: #1059 adds a kind here (a microVM), nothing else changes. */
@@ -20,5 +21,19 @@ export interface OuterHooks {
 }
 export interface WatchCounts { refused_hosts: number; refused_requests: number; denied_commands: number; credential_reads: number; far_edits: number }
 export interface NetworkSummary { reached: { host: string; count: number; bytes: number }[]; refused: { host: string; count: number }[]; commands: number; denied: number }
-/** Where records a session must not reach are kept: under ~/.loki, which no container session has mounted. #1062: a cloud driver replaces this one function. */
-export const outsideRoot = (repoDir: string, env: NodeJS.ProcessEnv = process.env): string => { let p = resolve(repoDir); try { p = realpathSync(p); } catch { /* keep */ } return join(env["HOME"] || homedir(), ".loki", "outside", createHash("sha256").update(p).digest("hex").slice(0, 16)); };
+const roots = new Map<string, string>();
+/** Where records a session must not reach are kept: under ~/.loki, which no container session has mounted. #1062: a cloud driver replaces this one function.
+ *  Keyed by the repository's remote, as its machine record is (repo_record.ts): a run works in a worktree of its own by default, and what it leaves here must be
+ *  found from the person's checkout, from the next run's worktree and from the Hub. A repository with no network remote is keyed by its folder. Read once per
+ *  process and folder, so a session that changes the remote afterwards does not move its own record. */
+export function outsideRoot(repoDir: string, env: NodeJS.ProcessEnv = process.env): string {
+  let p = resolve(repoDir);
+  try { p = realpathSync(p); } catch { /* keep */ }
+  const base = join(env["HOME"] || homedir(), ".loki", "outside"), had = roots.get(`${base}|${p}`);
+  if (had) return had;
+  let key = p;
+  try { const id = repoId(p); if (!id.local) key = id.key; } catch { /* no readable remote: the folder */ }
+  const root = join(base, createHash("sha256").update(key).digest("hex").slice(0, 16));
+  roots.set(`${base}|${p}`, root);
+  return root;
+}

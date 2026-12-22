@@ -777,7 +777,7 @@ grep -q "preview of an unproven build" "$ROOT/docs/DEPLOY-PLAN.md" && grep -q "d
 cat > "$T/gate.ts" <<'EOF'
 const { prGate, policyGate } = await import(process.argv[2] + "/loki-ts/src/util/run_outputs.ts");
 const [dir, runId] = [process.argv[3], process.argv[4]];
-const g = prGate(dir, runId);
+const g = await prGate(dir, runId);
 console.log(JSON.stringify({ g: { ...g, policy: g.policy ? { decision: g.policy.decision, rule: g.policy.rule, subject: g.policy.inputs.subject, id: g.policy.id, approval: g.policy.approval ?? null } : undefined }, raw: policyGate(dir, "pr") }));
 EOF
 gate() { (cd "$1" && bun "$T/gate.ts" "$ROOT" "$1" "$2" 2>/dev/null); }

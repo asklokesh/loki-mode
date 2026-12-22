@@ -361,6 +361,7 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     if (actor.kind !== "owner") {
       const no = scopeRefusal(c, actor, !!o.remote); if (no) return no;
       const r = o.tenancy ? runOfPath(c.req.path) : null;
+      if (o.tenancy && !r && isAgentActor(actor)) return c.json({ error: "an agent's credential reads its own run only", code: "own_run_only" }, 403); // it names no organisation, so no list may answer it
       if (r && !(c.req.method === "POST" && c.req.path.replace(/\/$/, "") === "/v1/runs") && !(isAgentActor(actor) ? r.run === actor.item : runInOrg(o.db, r.source, r.run, actor, !["GET", "HEAD"].includes(c.req.method)))) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     }
     return actorStore.run(actor, () => next());

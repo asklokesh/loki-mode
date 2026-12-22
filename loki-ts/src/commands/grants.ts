@@ -1,5 +1,6 @@
 // `loki control grants list|give|take-back`: what a person has allowed a goal's runs to do alone. Talks to the Hub's /v1/grants routes.
 import { hubBase, type Grant } from "../util/grants.ts";
+import { agentSeated } from "../util/agent_identity.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 
 const USAGE = `usage: loki control grants list [--goal <key>] [--json]
@@ -29,6 +30,7 @@ export function grantLine(g: Grant, now = new Date()): string {
 export async function runGrants(args: string[], env: NodeJS.ProcessEnv = process.env, out: (s: string) => void = (s) => { process.stdout.write(s); }, err: (s: string) => void = (s) => { process.stderr.write(s); }): Promise<number> {
   const { pos, f, json } = flags(args), action = pos[0];
   if (action !== "list" && action !== "give" && action !== "take-back") { err(`${USAGE}\n`); return 2; }
+  if (action !== "list" && agentSeated(env)) { err("only a person can give or take back a grant; an agent's session cannot\n"); return 1; }
   const base = await hubBase(env);
   if (!base) { err("no Control Plane is running (set LOKI_CONTROL_URL or run `loki control serve`)\n"); return 1; }
   const call = async (method: string, path: string, body?: unknown): Promise<{ status: number; j: Record<string, unknown> }> => {

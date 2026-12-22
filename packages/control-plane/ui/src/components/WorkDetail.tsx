@@ -281,7 +281,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
           {goalIdOf(r.change_id ?? d?.change_id) ? <p className="plain"><PartOfGoal changeId={r.change_id ?? d?.change_id} /></p> : null}
           {d?.asked ? (() => { const a = d.asked, lines = a.split("\n"), long = lines.length > 4 || a.length > 360, head = long && !askedOpen ? `${lines.slice(0, 4).join("\n").slice(0, 360).replace(/\s+\S*$/, "")}...` : a; // CLEAN-TITLE: the whole request, under its short title
             return <div className="card"><div className="eyebrow">What was asked</div><p className="plain" style={{ whiteSpace: "pre-wrap" }}>{head}</p>{long ? <button className="more" onClick={() => setAskedOpen((o) => !o)}>{askedOpen ? "Show less" : "Show more"}</button> : null}</div>; })() : null}
-          <RunTabs tabs={tabs} active={shown} />
+          <RunTabs tabs={tabs} active={shown} run={{ source: r.source_id, run: r.run_id, tick: r.last_seq }} />
         </div>
       </div>
       <div className="dwrap dbody">

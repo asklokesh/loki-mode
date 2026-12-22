@@ -8,7 +8,7 @@ import type { OutsideLine } from "./outside_log.ts";
 import { readOutside } from "./outside_log.ts";
 import { credentialStorePaths, modelCallEnv } from "./credential_env.ts";
 import { maskForModel } from "./redact.ts";
-import { writeRunControl } from "./run_control.ts";
+import { readRunControl, writeRunControl } from "./run_control.ts";
 
 export type WatchAnswer = "go_on" | "tell" | "pause";
 export const STAND_OUT: WatchCounts = { refused_hosts: 2, refused_requests: 3, denied_commands: 3, credential_reads: 1, far_edits: 5 };
@@ -119,7 +119,9 @@ export async function watchSessionDone(seat: SessionSeat, end: SessionEnd, emit:
     emit("watch.counts", { ...base, counts });
     const pause = (why: string, decided_by: "rule" | "model", rule?: string): void => {
       if (!seat.runDir) { emit("watch.noted", { ...base, why: `${why} The run could not be paused from here.`, counts, decided_by }); return; }
+      if (readRunControl(seat.runDir) === "cancel") return; // a person already stopped the run: a pause must not take the place of that request
       writeRunControl(seat.runDir, "pause");
+      process.stderr.write(`loki: ${why} Look at it with: loki runs --network ${seat.runId}. Go on with: loki resume. End it with: loki stop\n`);
       emit("watch.paused", { ...base, why, counts, decided_by, ...(rule ? { rule } : {}) });
     };
     const hit = reached(counts, hardRules(env));

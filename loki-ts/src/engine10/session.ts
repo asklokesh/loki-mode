@@ -18,7 +18,7 @@ import { passedTwice, recordSessionCost, resultCostPath, spendNow, tokensUnmeasu
 import { hooks, outer } from "./hooks.ts";
 import { agentIdOf, roleOfStage } from "../util/agent_identity.ts";
 import { actorOf, accountName } from "../util/run_identity.ts";
-import type { EgressLine, SessionEnd, SessionSeat } from "../util/safe_types.ts";
+import { outsideRoot, type EgressLine, type SessionEnd, type SessionSeat } from "../util/safe_types.ts";
 import { readSessionId, writeSessionId } from "../runner/session_resume.ts";
 import { agentModelVar, type AdapterEvent, type AdapterSandbox } from "../runner/types.ts";
 import { egressDown, egressLog, egressPlan, egressUp, IMAGE_ROOT, modelAddress, registryEnv } from "../runner/container_network.ts";
@@ -438,6 +438,7 @@ export function recoverSessionWork(cfg: SessionRunnerConfig, run: { repoDir: str
   if (r.kept.length > 0) cfg.emit?.("work.kept", stage, { session_id: sessionId, stashes: r.kept.map((x) => ({ ref: x.sha, reason: x.reason })) });
 }
 export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
+  let actsFor: string | undefined; // the person this runner's sessions act for
   let allowOnce: string[] = []; // E1: config paths a spec conflict named, editable by the very next session only (the resume)
   return {
     run(opts: SessionRunOptions): Promise<SessionResult & { stderrTail: string }> {
@@ -454,8 +455,12 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       const boundary = cfg.childCommand || cfg.provider === "claude" ? undefined : isolationTier(cfg.provider, process.env).refuse;
       if (boundary) return Promise.resolve(refused(boundary));
       const env = childEnv(opts, cfg);
-      const seatRunId = process.env["LOKI_E10_RUN_ID"] ?? "", seatCwd = opts.cwd ?? process.cwd();
-      const seat: SessionSeat = { runId: seatRunId, sessionId: opts.iterationId, stage: opts.stage, provider: cfg.provider, role: roleOfStage(opts.stage), agentId: agentIdOf(seatRunId, opts.iterationId), forPerson: actorOf(seatCwd, null).who ?? accountName(), repoDir: seatCwd, runDir: cfg.lokiRoot && seatRunId ? join(cfg.lokiRoot, "runs", seatRunId) : null, cwd: seatCwd, box: cfg.childCommand ? "process" : sessionExecutor(process.env, cfg.provider) };
+      const seatRunId = process.env["LOKI_E10_RUN_ID"] ?? "", seatCwd = opts.cwd ?? process.cwd(), seatRepo = cfg.lokiRoot ? dirname(resolve(cfg.lokiRoot)) : seatCwd; // the run's repository: a Wall or attempt session works in another folder
+      if (actsFor === undefined) { // both read once, before the first session: nothing a session writes into the git config changes who it acts for or where its record is kept
+        actsFor = actorOf(seatRepo, null).who ?? accountName();
+        if (seatRunId) outsideRoot(seatRepo);
+      }
+      const seat: SessionSeat = { runId: seatRunId, sessionId: opts.iterationId, stage: opts.stage, provider: cfg.provider, role: roleOfStage(opts.stage), agentId: agentIdOf(seatRunId, opts.iterationId), forPerson: actsFor, repoDir: seatRepo, runDir: cfg.lokiRoot && seatRunId ? join(cfg.lokiRoot, "runs", seatRunId) : null, cwd: seatCwd, box: cfg.childCommand ? "process" : sessionExecutor(process.env, cfg.provider) };
       for (const f of outer.sessionEnv) Object.assign(env, f(seat, process.env));
       const fenceCwd = opts.cwd ?? process.cwd(), fenceOn = fenceEnabled(opts.stage, process.env); // E1
       const fenceRunId = process.env["LOKI_E10_RUN_ID"], fenceRunDir = fenceRunId ? join(cfg.lokiRoot ?? join(fenceCwd, ".loki"), "runs", fenceRunId) : null;
@@ -501,7 +506,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       };
       const uc = ultracodeDecision(opts, cfg), ultra = uc?.on === true; const ranNow: Parameters<typeof longestCommands>[0][number][] = []; // ULTRACODE: the decision childEnv made
       const startedRole = opts.role ?? stageRole(opts.stage); noteRoleModel(startedRole, startedModelOf(opts, cfg.provider)); // ROLE-MODELS: the receipt's models_by_role
-      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, agent_id: seat.agentId, role: seat.role, acts_for: seat.forPerson, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, ...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), secrets_kept_by_user: sessionSecretsOf(env)?.keptByUser ?? 0, ...(sessionSecretsOf(env)?.keptByUserNames.length ? { secrets_kept_by_user_names: sessionSecretsOf(env)!.keptByUserNames } : {}), ...((h) => (h ? { secrets_hint: h } : {}))(takeKeepHint(env)), ...(containerDropped.has(child) ? { env_not_in_container: containerDropped.get(child) } : {}), ...(opts.roleModel ? { role: startedRole } : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
+      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, agent_id: seat.agentId, role: seat.role, acts_for: seat.forPerson, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, ...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), secrets_kept_by_user: sessionSecretsOf(env)?.keptByUser ?? 0, ...(sessionSecretsOf(env)?.keptByUserNames.length ? { secrets_kept_by_user_names: sessionSecretsOf(env)!.keptByUserNames } : {}), ...((h) => (h ? { secrets_hint: h } : {}))(takeKeepHint(env)), ...(containerDropped.has(child) ? { env_not_in_container: containerDropped.get(child) } : {}), ...(opts.roleModel ? { model_role: startedRole } : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
       const onAbort = () => kill("aborted");
       const limitTimer = armTimer(() => kill("limit"), opts.limitS * 1000); // NO-DEFAULT-BUDGET: limitS Infinity (no time limit) arms nothing
       const capUsd = parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"]), effDir = cfg.lokiRoot ? join(cfg.lokiRoot, "metrics", "efficiency") : null, effBase = effDir !== null && capUsd !== null ? calculateCostFromRecords(readEfficiencyDir(effDir)) : 0; const stopBudgetWatch = isGuarded(cfg.provider) && capUsd !== null ? watchBudget(() => (cfg.remaining?.() ?? 1) <= 0 || (effDir !== null && calculateCostFromRecords(readEfficiencyDir(effDir)) - effBase >= capUsd), () => { cfg.emit?.("guard.budget_stop", opts.stage, { provider: cfg.provider }); kill("limit"); }) : () => {}; // PARITY-ENFORCE: live kill on the run cap (LOKI_E10_MAX_COST_USD), not the unset BUDGET_LIMIT

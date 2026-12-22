@@ -17,6 +17,11 @@ const seat = { runId: run, sessionId: "s1", stage: "implement", provider: "claud
 const events: { type: string; data: Record<string, unknown> }[] = [];
 const emit = (type: string, data: Record<string, unknown>): void => { events.push({ type, data }); };
 try {
+  // One repository, two folders: a run's worktree and the person's checkout read one record; a folder with no remote keeps its own.
+  const { outsideRoot } = await import(join(root, "loki-ts/src/util/safe_types.ts"));
+  const folder = (name: string, remote: string | null): string => { const d = join(home, name); spawnSync("git", ["init", "-q", d]); if (remote) spawnSync("git", ["-C", d, "remote", "add", "origin", remote]); return d; };
+  const checkout = folder("checkout", "git@github.com:acme/app.git"), worktree = folder("worktree", "https://github.com/acme/app"), alone = folder("alone", null);
+  check("two folders of one repository share the outside record", outsideRoot(checkout) === outsideRoot(worktree) && outsideRoot(alone) !== outsideRoot(checkout));
   // Proxy line format, from the proxy's own source: extract the python and run log_req under python3.
   const sh = readFileSync(join(root, "autonomy/sandbox.sh"), "utf8"), src = /<<'PYEOF'\n([\s\S]*?)\nPYEOF/.exec(sh)![1]!;
   const py = `${src.split("def main():")[0]}\nlog_req("registry.npmjs.org", 443, "CONNECT", True, 1234)\nlog_req("evil.test", 443, "CONNECT", False, 0, "host not in allowlist")\n`;

@@ -520,7 +520,7 @@ export function GrantsView({ grants, error, goal, repo, onChanged }: { grants: G
   const back = (id: string): void => void act(async () => { await takeBackGrant(id); return "Taken back."; });
   return (
     <div className="card"><h3>What it may do without asking</h3>
-      {!grants ? (error ? <div className="err" role="alert">{error}</div> : <Loading what="Reading its leave" />) : grants.length === 0 ? <p className="plain">Nothing was given. Every pull request it opens waits for a person.</p> : (
+      {!grants ? (error ? <div className="err" role="alert">{error}</div> : <Loading what="Reading its leave" />) : grants.length === 0 ? <p className="plain">No limits were set here, so it opens pull requests as your policy says. Once you give leave, it opens them alone only inside what you gave; any other is a draft.</p> : (
         <ul className="plainlist">{grants.map((gr) => { const l = grantLine(gr); return <li key={gr.id}>{l.say} {l.live ? <button type="button" className="btn" disabled={busy} onClick={() => back(gr.id)}>Take back</button> : null}</li>; })}</ul>
       )}
       <Said said={said} />

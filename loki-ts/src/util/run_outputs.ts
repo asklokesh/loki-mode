@@ -16,7 +16,7 @@ import { basename, join, relative, resolve } from "node:path";
 import { conflictReasonOf, partialCost, readEvents, recordChangeEvent, type Folded, endedCostUsd } from "../engine10/events.ts";
 import { cacheSavings } from "../runner/budget.ts";
 import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
-import { eventsRelPath, githubRepoFromUrl, readOriginUrl } from "./engine_origin.ts"; import { grantGateSync } from "./grants.ts";
+import { eventsRelPath, githubRepoFromUrl, readOriginUrl } from "./engine_origin.ts"; import { askGrant } from "./grants.ts";
 import { stopOrderOf, type StopOrder } from "./run_control.ts";
 import { ALIVE_BEAT_MS, readAliveBeat, runOwnerAlive } from "./run_pid.ts";
 import { editsWhileStopped, withStoppedEdits, type StoppedEdits } from "../e10ext/preexisting_dirty.ts";
@@ -438,7 +438,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   const env: NodeJS.ProcessEnv = { ...process.env, ...(capS !== undefined ? { LOKI_E10_CAP_S: String(Math.floor(capS)) } : {}), ...(pc.usd > 0 ? { LOKI_E10_SPENT_USD: String(pc.usd) } : {}), ...(Number(st["max_cost_usd"]) >= 0 && st["max_cost_usd"] !== undefined ? { LOKI_E10_MAX_COST_USD: String(st["max_cost_usd"]) } : {}) };
   const runDir = join(repoDir, ".loki", "runs", it.runId), eventsPath = join(repoDir, eventsRelPath(it.runId));
   const pr = noPr ? undefined : async ({ pushEnv, verdict, notProven, recordScan }: { pushEnv: { _LOKI_PINNED_ORIGIN: string }; verdict: Verdict; notProven: string[]; recordScan?: (check: Record<string, unknown>) => void }) => {
-    const gate = prGate(repoDir, it.runId), policy = gate.policy ? { policy: gate.policy } : {};
+    const gate = await prGate(repoDir, it.runId), policy = gate.policy ? { policy: gate.policy } : {};
     if ("deny" in gate) return { url: null, draft: false, existing: null, notProven: [gate.deny], ...policy };
     const evs = readEvents(eventsPath), sealed: Record<string, unknown> = { ...((evs.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), not_proven: "note" in gate && gate.note ? [...notProven, gate.note] : notProven }, base = evs.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
     const r = await (await import("../engine10/stages/pr.ts")).runPr({ runId: it.runId, repoDir, runDir, branch: br, pinnedOrigin: pushEnv._LOKI_PINNED_ORIGIN, provider, model, baseSha: typeof base === "string" ? base : "", outputs: () => ({ ...loadRunOutputs(runDir, evs), seal: { ...sealed, verdict, receipt_path: sealed["path"] } }), capHit: () => evs.some((e) => e.type === "cap.hit"), draft: gate.draft, emit: (t: string, _s: unknown, x: Record<string, unknown>) => { if (t === "test.result") recordScan?.(x); } } as never, new AbortController().signal);
@@ -509,7 +509,7 @@ export async function resumePublish(repoDir: string, it: Interrupted, deps: Resu
   const origin = readOriginUrl(repoDir);
   if (!origin) { out("resume: no origin remote; nothing to publish\n"); return 2; }
   const { SupervisorLog } = await import("../engine10/supervisor.ts");
-  const gate = prGate(repoDir, it.runId); // same policy egress as the supervisor pr callback: resume must not bypass autonomy
+  const gate = await prGate(repoDir, it.runId); // same policy egress as the supervisor pr callback: resume must not bypass autonomy
   if ("deny" in gate) { out(`resume: ${gate.deny}\n`); return 5; }
   const headProblem = branchHeadProblem(repoDir, it.runId, facts.receipt); // a commit added to the run branch after the seal is not what the receipt vouches for
   if (headProblem) { out(`resume: refused: ${headProblem}\n`); return 5; }
@@ -566,7 +566,7 @@ export async function publishFinished(repoDir: string, runId: string, deps: Resu
   if (facts.receipt["push_refused"] !== undefined) { out("publish: refused: the security scan refused the push of this run (push_refused in the receipt)\n"); return 5; }
   const origin = readOriginUrl(repoDir);
   if (!origin) { out("publish: no origin remote; nothing to publish\n"); return 2; }
-  const gate = prGate(repoDir, runId);
+  const gate = await prGate(repoDir, runId);
   if ("deny" in gate) { out(`publish: ${gate.deny}\n`); return 5; }
   const sealedData: Record<string, unknown> = { ...((events.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), ...facts.seal };
   const notProven = [...(Array.isArray(sealedData["not_proven"]) ? (sealedData["not_proven"] as string[]) : []), ...("note" in gate && gate.note ? [gate.note] : [])];
@@ -754,13 +754,13 @@ export function policyGate(repoDir: string, action: string, env: NodeJS.ProcessE
 }
 /** One PR-egress decision shared by the supervisor pr callback and resumePublish: deny = no PR plus a not-proven line; approval = draft via ctx.draft (never process.env).
  *  `policy` is the decision record to emit as policy.decided (absent with no policy file). Evaluating has no side effect, so a resumability probe may call it too. */
-export function prGate(repoDir: string, runId?: string): ({ deny: string } | { draft: boolean; note?: string }) & { policy?: PolicyDecision } {
+export async function prGate(repoDir: string, runId?: string): Promise<({ deny: string } | { draft: boolean; note?: string }) & { policy?: PolicyDecision }> {
   const gate = policyGate(repoDir, "pr", process.env, undefined, undefined, runId), policy = gate.record ? { policy: gate.record } : {};
   if (gate.decision === "deny") return { deny: `PR not opened: policy denied (${gate.reason})`, ...policy };
   const goal = process.env["LOKI_GOAL_ID"]; // 13.2.0 grants: a goal that has grants opens a PR only inside one; no goal or no grant: as before
   if (goal) {
-    const repo = githubRepoFromUrl(readOriginUrl(repoDir)) ?? repoDir, g = grantGateSync({ goal, action: "pr.open", repo, ...(runId ? { run: runId } : {}) });
-    if (g !== "none") return g.allowed ? { draft: gate.decision === "approval", note: `a grant allows this pull request (${g.grant})`, ...policy } : { draft: true, note: g.ask, ...policy };
+    const repo = githubRepoFromUrl(readOriginUrl(repoDir)) ?? repoDir, g = await askGrant({ goal, action: "pr.open", repo, ...(runId ? { run: runId } : {}) });
+    if (g.allowed || !g.code) return g.allowed ? { draft: gate.decision === "approval", note: `a grant allows this pull request (${g.grant})`, ...policy } : { draft: true, note: g.ask, ...policy };
   }
   return gate.decision === "allow" && gate.reason.startsWith("policy NOT evaluated") ? { draft: false, note: gate.reason, ...policy } : { draft: gate.decision === "approval", ...policy };
 }

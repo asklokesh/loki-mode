@@ -33,11 +33,11 @@ export function readAgentToken(ownerSha256: string | undefined, token: string, a
   try { if (revoked?.(c)) return null; } catch { return null; }
   return c;
 }
-/** sessionEnv listener: LOKI_AGENT_ID, LOKI_AGENT_ROLE, LOKI_AGENT_FOR always; LOKI_AGENT_TOKEN (expiry 2 h) only when the outer process holds the Hub owner token (credential_env.ts hubToken; never from a run token lkr_). */
+/** sessionEnv listener: LOKI_AGENT_ID, LOKI_AGENT_ROLE, LOKI_AGENT_FOR always; LOKI_AGENT_TOKEN (expiry 2 h) only when the outer process holds the Hub owner token (credential_env.ts hubToken; never from a run token lkr_ or an organisation's API token lkt_, whose holder is not the owner). */
 export function seatEnv(seat: SessionSeat, env: NodeJS.ProcessEnv): Record<string, string> {
   const out: Record<string, string> = { LOKI_AGENT_ID: seat.agentId, LOKI_AGENT_ROLE: seat.role, LOKI_AGENT_FOR: seat.forPerson };
   const owner = hubToken(env, env["LOKI_CONTROL_HUB_URL"] ?? "");
-  if (owner && !owner.startsWith("lkr_") && !owner.startsWith(AGENT_TOKEN_PREFIX)) {
+  if (owner && !/^lk[a-z]_/.test(owner)) {
     out["LOKI_AGENT_TOKEN"] = mintAgentToken(createHash("sha256").update(owner).digest("hex"), { v: 1, run: seat.runId, session: seat.sessionId, role: seat.role, for: seat.forPerson, exp: Math.floor(Date.now() / 1000) + TOKEN_LIFE_S });
   }
   return out;

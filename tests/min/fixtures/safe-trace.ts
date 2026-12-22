@@ -19,10 +19,11 @@ const events = [
   ev("stage.started", 3, "implement", {}),
   ev("session.started", 4, "implement", { session_id: "s1", provider: "claude", model: "m-1", agent_id: "run-1/s1", role: "builder", cwd: SECRET_PATH }),
   ev("session.ended", 20, "implement", { session_id: "s1", exit: "completed", brief: SECRET_TASK }),
-  ev("session.commands", 21, "implement", { session_id: "s1", commands: [{ tool: "Bash", elapsed_s: 5, what: `cat ${SECRET_PATH}` }] }),
+  ev("session.commands", 21, "implement", { session_id: "s1", commands: [{ tool: "Bash", seconds: 5, what: `cat ${SECRET_PATH}` }] }),
+  ev("cost", 21, "implement", { session_id: "s1", usd: 0.25, input_tokens: 10, output_tokens: 4 }),
   ev("stage.completed", 22, "implement", {}),
   ev("stage.started", 23, "verify", {}),
-  ev("test.result", 30, "verify", { name: "unit", result: "pass", output: SECRET_PATH, duration_s: 6 }),
+  ev("test.result", 30, "verify", { name: "vitest:src/billing.test.ts", result: "pass", output: SECRET_PATH, duration_s: 6 }),
   ev("stage.completed", 31, "verify", { verdict: "VERIFIED" }),
   ev("run.completed", 32, null, { verdict: "VERIFIED" }),
 ];
@@ -38,6 +39,9 @@ check(!!run && !run.parentSpanId, "run span is the root");
 check(!!stage && stage.parentSpanId === run?.spanId, "stage parent is the run");
 check(!!sess && sess.parentSpanId === stage?.spanId, "session parent is the stage");
 check(!!tool && tool.parentSpanId === sess?.spanId, "tool parent is the session");
+check(!!tool && BigInt(tool.endUnixNano) - BigInt(tool.startUnixNano) === 5_000_000_000n, "a tool span lasts as long as the command did");
+check(sess?.attributes["loki.usd"] === 0.25 && sess?.attributes["loki.output_tokens"] === 4, "the session span holds its cost");
+check(spans.find((s: { name: string }) => s.name === "loki.check")?.attributes["loki.check"] === "vitest", "a check is named by its runner, never by its file");
 check(spans.every((s: { parentSpanId?: string }) => !s.parentSpanId || byId.has(s.parentSpanId)), "every parent link resolves");
 check(JSON.stringify(m.spansOf(events, tid)) === JSON.stringify(spans), "ids are deterministic");
 const ALLOW = new Set(["loki.run", "loki.stage", "loki.session", "loki.agent", "loki.role", "loki.provider", "loki.model", "loki.exit", "loki.label", "loki.tool", "loki.check", "loki.usd", "loki.input_tokens", "loki.output_tokens"]);
@@ -64,8 +68,9 @@ check(got.length >= 1, "endpoint set: the listener receives a POST");
 check(got.every((g) => g.url === "/v1/traces"), "posted to /v1/traces");
 check(got[0]?.headers["x-key"] === "abc123" && got[0]?.headers["x-team"] === "loki", "headers from LOKI_TRACE_HEADERS arrive");
 const all = got.map((g) => g.body).join("");
-check(!all.includes("ACME-PRIVATE-TASK") && !all.includes("secret-repo") && !all.includes("billing.ts"), "task text and file path appear nowhere in the body");
+check(!all.includes("ACME-PRIVATE-TASK") && !all.includes("secret-repo") && !all.includes("billing"), "task text and file path appear nowhere in the body");
 const ids = got.flatMap((g) => (JSON.parse(g.body).resourceSpans[0].scopeSpans[0].spans as { spanId: string }[]).map((s) => s.spanId));
+check(got.some((g) => g.body.includes("loki.usd")), "the cost leaves with the session it belongs to");
 check(ids.length === new Set(ids).size && ids.length === spans.length, "each span is sent once");
 check(m.TRACE_OUTER_ONLY.includes("LOKI_TRACE_ENDPOINT") && m.TRACE_OUTER_ONLY.includes("LOKI_TRACE_HEADERS"), "endpoint and headers are outer-only");
 check(m.traceLink("https://t.example/{trace_id}", tid) === `https://t.example/${tid}` && m.traceLink("http://t.example/{trace_id}", tid) === null, "traceLink is https only");
