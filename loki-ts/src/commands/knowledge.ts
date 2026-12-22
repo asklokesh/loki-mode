@@ -4,7 +4,7 @@ import { discoverControlUrl } from "../../../packages/control-plane/src/shipper/
 import { KnowledgeRefusal, type Who } from "../knowledge/access.ts";
 import { addCodeFact, confirmFact, sourceWords } from "../knowledge/facts.ts";
 import { FIND, openLayer, type Answer, type Find, type Knowledge, type SyncResult } from "../knowledge/knowledge.ts";
-import { LOCAL, type SourceRow } from "../knowledge/store.ts";
+import { keepMeasured, LOCAL, type SourceRow } from "../knowledge/store.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { cleanQuoted as plain } from "../util/redact.ts";
@@ -78,6 +78,7 @@ function answerLines(a: Answer, what: Find): string[] {
 async function check(json: boolean): Promise<number> {
   const { plantedCounts } = await import("../knowledge/planted.ts");
   const { ran, ...counts } = await plantedCounts();
+  keepMeasured({ at: new Date().toISOString(), stale: counts.stale, leaks: counts.leaks });
   if (json) out(JSON.stringify({ ...counts, cases: ran }, null, 2));
   else {
     out(`Stale facts served as true: ${counts.stale.served} of ${counts.stale.cases} planted cases`);

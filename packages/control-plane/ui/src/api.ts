@@ -588,3 +588,42 @@ export interface NeedsAnswer { items: Need[]; total: number; next_cursor: string
 export const getNeeds = (cursor: string | null = null): Promise<NeedsAnswer> => get<NeedsAnswer>(`/v1/needs${filterQs({}, { cursor })}`);
 /** One action on a long goal (server routes/programs.ts). repo names its folder, because the same goal may be open in two. */
 export const actOnGoal = (id: string, verb: "steer" | "answer" | "stop", repo: string, body: object): Promise<{ applies?: string; effect?: string }> => postJson(`/v1/programs/${encodeURIComponent(id)}/${verb}`, { ...body, repo });
+
+// ---- What Loki knows (server routes/knowledge.ts, #987; this machine's own, so the owner's). ----
+export type FactState = "current" | "stale" | "retired";
+export interface KnownSource { id: string; name: string; kind: "code" | "code_host" | "tracker" | "documents"; synced_at: string | null; commit: string | null; items: Record<FactState, number>; behind: boolean; note: string | null }
+export interface KnownFact { id: string; source: string; kind: string; title: string; text: string; date: string; commit: string | null; url: string | null; path: string | null; state: FactState; why_stale?: string }
+/** measured: what `loki knowledge check` counted last on planted cases; null when it never ran here. */
+export interface FactsAnswer { facts: KnownFact[]; total: number; next_cursor: string | null; measured: { at: string; stale: { cases: number; served: number }; leaks: { cases: number; served: number } } | null }
+export const getKnownSources = (): Promise<{ sources: KnownSource[] }> => get("/v1/knowledge");
+export const getFacts = (f: { source?: string; state?: string; q?: string }, cursor: string | null = null): Promise<FactsAnswer> => get(`/v1/knowledge/facts${filterQs({}, { ...f, cursor })}`);
+/** Reads one source again, or every one; resolves when it is done, which can take minutes. */
+export const syncKnowledge = (source: string | null): Promise<{ results: unknown }> => postJson("/v1/knowledge/sync", source ? { source } : {});
+
+// ---- What was put where, and how it held (server routes/ship.ts, #1016; the records of this machine, so the owner's). ----
+export type ShipEnvironment = "preview" | "staging" | "production";
+export interface Standing { target: string; environment: ShipEnvironment; commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null; at: string; verified: boolean; rehearsal: boolean; database: string | null }
+export interface DeployChecks { health: { status: string; url: string | null; note: string }; scripts: { script: string; ok: boolean; note: string }[]; errors: { state: string; note: string } }
+/** One line of the ship record. data depends on the kind; every field may be missing on an older line. */
+export interface ShipLine {
+  id: string; kind: "deploy" | "rollback" | "yes" | "approval" | "database" | "incident"; at: string; target: string | null; environment: ShipEnvironment | null; commit: string | null; by: string | null; /** its signature holds on this machine */ trusted: boolean;
+  data: { end?: string; verified?: boolean; rehearsal?: boolean; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; data?: { note?: string } } | null; reason?: string; class?: string; note?: string; link?: string };
+}
+export interface ShipRepo { repo: string; environments: Standing[]; history: ShipLine[] }
+export const getShipHistory = (): Promise<{ repos: ShipRepo[] }> => get("/v1/ship/history");
+interface Rate { n: number; of: number }
+export interface ScoreLine {
+  category: string; closed: number; labels: Record<string, { closed: number; as_delivered: number; edited: number; closed_unmerged: number; reverted: number; failed_after_merge: number; after_deploy: number; stayed: number; too_early: number }>;
+  stayed: Rate; wrong_holds: Rate; cost_per_stayed_usd: number | null; unpriced: number; asks_per_change: number | null; minutes_to_answer: number | null;
+  revert: { loki: { reverted: number; merged: number; rate: number | null; upper: number | null }; human: { reverted: number; merged: number; rate: number | null }; not_shown_worse: boolean; say: string }; merge_without_review: boolean;
+}
+export interface Scorecard { repo: string; since: string | null; closed: number; outcomes_read: Rate; open: number; stay_days: number; lines: ScoreLine[] }
+export const getScorecards = (): Promise<{ cards: Scorecard[] }> => get("/v1/ship/scorecard");
+
+// ---- An old system moved slice by slice (server routes/moves.ts, #1024). ----
+export interface MoveSlice {
+  slice: string; step: "planned" | "captured" | "held" | "proven"; tests: number | null; held_out: number | null; branch_pct: number | null; runtime: string | null; built: { run_id: string | null; verdict: string | null } | null;
+  proven: { compared: number; commit: string } | null; held: { at_step: string; reasons: string[] } | null; targets: { target: string; side: "old" | "new"; at: string; by: string }[];
+}
+export interface MoveOf { id: string; repo: string; to: string; branch: string; old_commit: string; started_at: string; pr_url: string | null; slices: MoveSlice[] }
+export const getMoves = (): Promise<{ moves: MoveOf[]; unread: { repo: string; id: string }[] }> => get("/v1/transforms");

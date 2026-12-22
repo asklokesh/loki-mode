@@ -160,6 +160,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // the knowledge layer (routes/knowledge.ts): what this machine's owner connected, so the owner's until people sign in
   ["GET", "/v1/knowledge", "machine"],
   ["GET", "/v1/knowledge/find", "machine"],
+  ["GET", "/v1/knowledge/facts", "machine"],
   ["GET", "/v1/knowledge/report", "machine"],
   ["GET", "/v1/knowledge/drift", "machine"],
   ["POST", "/v1/knowledge/sync", "machine"],
@@ -233,6 +234,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // the production release (routes/ship.ts): this machine's own ship records and scorecards, so the owner's
   ["GET", "/v1/ship/history", "machine"],
   ["GET", "/v1/ship/scorecard", "machine"],
+  ["GET", "/v1/transforms", "machine"], // #1024: read from the folders of this machine, as the long goals are
   // HUB-ACTIONS (routes/start.ts): what became of a start this Hub spawned; its output tail is this machine's, so the owner's, as the start is
   ["GET", "/v1/start-requests/:id", "machine"],
 ];
