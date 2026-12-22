@@ -170,7 +170,7 @@ export function runFlags(b: RunOpts, env: NodeJS.ProcessEnv = process.env): { ok
       roleArgs.push(`--${k}-model`, v);
     }
   }
-  const runEnv: Record<string, string> = model === undefined ? {} : { [modelVar ?? "LOKI_SESSION_MODEL"]: model };
+  const runEnv: Record<string, string> = { ...(model === undefined ? {} : { [modelVar ?? "LOKI_SESSION_MODEL"]: model }), ...(b.program === true ? { LOKI_PLAN_WAIT: process.env.LOKI_PLAN_WAIT ?? "10m" } : {}) }; // a long goal waits for a person to change a line of its plan; the Hub's own setting wins
   const flags = [...(provider !== undefined ? ["--provider", provider] : []), ...(budget !== undefined ? ["--budget", budget] : []), ...roleArgs, ...(b.split === true ? ["--split"] : []), ...(b.program === true ? ["--program"] : [])];
   return { ok: true, flags, roleArgs, env: runEnv, ...(provider !== undefined ? { provider } : {}), ...(model !== undefined ? { model } : {}), ...(budget !== undefined ? { budget } : {}), ...(workspace !== undefined ? { workspace } : {}) };
 }
