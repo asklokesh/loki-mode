@@ -6,6 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { extname, join, relative, resolve, sep } from "node:path";
 import type { RepoEntry, Workspace } from "./config.ts";
+import { escapeRegex } from "../util/regex_escape.ts";
 
 export const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 export const REF_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/;
@@ -225,8 +226,7 @@ export function goalTerms(text: string): string[] {
   return out.slice(0, MAX_TERMS);
 }
 
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const termRegex = (term: string): RegExp => new RegExp(`${/[A-Z]/.test(term.charAt(0)) ? "(?<![A-Z0-9])" : "(?<![A-Za-z0-9])"}${escapeRe(term)}(?![a-z0-9])`);
+const termRegex = (term: string): RegExp => new RegExp(`${/[A-Z]/.test(term.charAt(0)) ? "(?<![A-Z0-9])" : "(?<![A-Za-z0-9])"}${escapeRegex(term)}(?![a-z0-9])`);
 
 /** The first tracked line in `root` with a boundary-matched term, or an error ("scan timed out", "git grep exit N"). */
 function termHit(root: string, terms: string[]): Promise<{ hit: string | null; error: string | null }> {

@@ -773,12 +773,15 @@ P="$ROOT/loki-ts/src/runner/providers.ts"
 grep -q 'hooks: \[createHostGuardHook(call.cwd, process.env, undefined, process.env\["LOKI_SCRATCH"\], sdkGuardConfig)\]' "$P" && ok "SDK route PreToolUse hook is createHostGuardHook" || bad "SDK route does not use createHostGuardHook"
 grep -q 'runSdkHostGuard\|cmd: \["bash", hookPath\]' "$P" && bad "providers.ts still spawns the guard script per Bash call" || ok "providers.ts no longer spawns the guard script itself"
 
-# Fail closed (SDK 0.3.317 onFailure): the host guard and the config fence matchers each carry onFailure "block", so
+# Fail closed (SDK 0.3.317 onFailure): the host guard, the child cap (13.0) and the config fence matchers each carry onFailure "block", so
 # a hook that throws or returns invalid output blocks the tool call instead of letting it run. The real SDK, driven
 # against the e2e stub binary, starts a session with a "block" matcher when the CLI says it honors the option and
 # refuses the session when it does not (an older CLI would ignore "block").
-n="$(grep -A3 -E 'hooks: \[(createHostGuardHook\(call\.cwd, process\.env, undefined, process\.env\["LOKI_SCRATCH"\], sdkGuardConfig\)|createConfigFenceHook\(call\.cwd\))\]' "$P" | grep -c 'onFailure: "block"')"
-[ "$n" -eq 2 ] && ok "host guard and config fence matchers both set onFailure \"block\"" || bad "onFailure \"block\" on $n of the 2 safety matchers"
+n=0
+for hk in 'createHostGuardHook\(call\.cwd, process\.env, undefined, process\.env\["LOKI_SCRATCH"\], sdkGuardConfig\)' 'createChildCapHook\(childCap\)' 'createConfigFenceHook\(call\.cwd\)'; do
+    grep -A1 -E "hooks: \[$hk\]" "$P" | head -n 2 | grep -q 'onFailure: "block"' && n=$((n + 1))
+done
+[ "$n" -eq 3 ] && ok "host guard, child cap and config fence matchers each set onFailure \"block\"" || bad "onFailure \"block\" on $n of the 3 safety matchers (host guard, child cap, config fence)"
 cat > "$T/block.ts" <<'TS'
 const [sdkPath, exe, cwd] = process.argv.slice(2) as [string, string, string];
 const { query } = await import(sdkPath);
