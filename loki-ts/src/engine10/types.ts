@@ -182,7 +182,10 @@ export interface EventEnvelope<D extends Record<string, unknown> = Record<string
   stage: StageName | (string & {}) | null;
   data: D;
 }
-export type Verdict = "VERIFIED" | "NOT_PROVEN" | "ALREADY_SATISFIED" | "SPEC_CONFLICT" | "FAILED";
+/** The label of a run. Only util/label_gate.ts label() makes a VERIFIED one. */
+export type Verdict = import("../util/label_gate.ts").Verified | "NOT_PROVEN" | "ALREADY_SATISFIED" | "SPEC_CONFLICT" | "FAILED";
+/** What the readings before the last rule ask for: its VERIFIED is a request, never a label. */
+export type Wanted = Verdict | "VERIFIED";
 /** The definition of the labels a record was written under (docs/PROOF-PASSPORT.md, "What the labels mean"). Every receipt and statement carries it, and a
  *  count of labels is never carried from one version to another. */
 export const LABEL_DEFINITION_VERSION = 1;
@@ -390,8 +393,9 @@ export interface Receipt {
   /** UNRUNNABLE-CHECK: the checks that could not run on the base commit or on the change, stayed failed or not run on this receipt, and did not hold the label; absent when none. */
   could_not_run?: string[];
   /** OWN-PROOF (G3): Loki's run of the kept proof script in a copy of the checkout with the change's non-test files put back to the base commit. */
-  own_proof?: { ok: boolean; steps: string[]; seconds: number; checks_control: number; checks_without: number; built?: true; why?: string; by_item?: Record<string, { change: number; before: number }>; before?: { step: string; lines: string[] }[]
-    hidden_start?: number /* HIDDEN-START (#742): steps that failed without the change and read as a start failure only on the wider text of their output; never counted as proof (proof_rerun.ts ownProofOf) */ };
+  own_proof?: { ok: boolean; steps: string[]; seconds: number; checks_control: number; checks_without: number; built?: true; why?: string; by_item?: Record<string, { change: number; before: number }>; before?: { step: string; lines: string[] }[] };
+  /** The record of the last rule (util/label_gate.ts): the checks the label rests on, or for a label built from parts the record of each part. A reader judges it again. */
+  proof?: import("../util/label_gate.ts").ProofBlock;
   seal_steps?: { step: string; seconds: number; reused?: true }[];
   /** T2: the counted outcome for METRICS: "yes" | "no" | "inconclusive". */
   mutation_outcome?: "yes" | "no" | "inconclusive";

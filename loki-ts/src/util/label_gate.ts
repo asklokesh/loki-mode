@@ -81,6 +81,8 @@ export function readProof(receipt: unknown): ProofBlock | null {
   if (Array.isArray(p.children)) return proofBlock({ children: p.children.map((c) => readProof({ proof: c })) });
   return Array.isArray(p.candidates) ? proofBlock(p.candidates.filter((c) => c !== null && typeof c === "object")) : null;
 }
+/** What a label built from other receipts rests on: the record in each of them. */
+export const partsOf = (receipts: readonly unknown[]): Facts => ({ children: receipts.map(readProof) });
 /** The record for a receipt. Every part has to stand, and there has to be one. */
 export function proofBlock(facts: Facts): ProofBlock {
   if (!("children" in facts)) { const r = proofStands(facts); return { stands: r.ok, by: r.by, why: r.why, candidates: [...facts] }; }

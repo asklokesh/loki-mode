@@ -1056,6 +1056,13 @@ function mapPieces(src: string, path: string, on: OnPiece): string {
 const blank = (t: string): string => t.replace(/[^\n]/g, " ");
 /** A source with its comments blanked and every line kept in place, strings untouched ("http://a" is no comment): what decides whether a line holds code. */
 export const blankComments = (src: string, path: string): string => mapPieces(src, path, (t, comment) => (comment ? blank(t) : t));
+/** A source with its comments and the inside of its strings blanked and every character kept in place. The code inside a template or an f-string stays: it runs. */
+export function codeText(src: string, path: string): string {
+  const quoted = (t: string): string => (/^(["'`])[\s\S]*\1$/.test(t) && t.length > 1 ? `${t[0]}${blank(t.slice(1, -1))}${t.at(-1)}` : blank(t));
+  if (!path.endsWith(".py")) return mapPieces(src, path, (t, comment) => (comment ? blank(t) : quoted(t)));
+  return src.replace(TEXT_OR_COMMENT_PY, (t: string, at: number) => (t[0] === "#" ? blank(t) : /[fF][rR]?$/.test(src.slice(Math.max(0, at - 2), at)) ? blank(t).split("").map((c, i, all) => (inBraces(t, i) ? t[i]! : all[i] ?? c)).join("") : quoted(t)));
+}
+const inBraces = (t: string, i: number): boolean => { const open = t.lastIndexOf("{", i - 1), close = t.indexOf("}", i); return open > 0 && t[open - 1] !== "{" && close > 0 && !t.slice(open, i).includes("}") && !t.slice(open + 1, i).includes("{"); };
 /** A comment the compiler, the runtime or a check acts on: changing one changes what is built, run or checked, so it is not a change of words. */
 const DIRECTIVE = new RegExp([
   String.raw`^//(?:go:|export |line |/\s*<)|^/\*line |^#!`,
@@ -1119,6 +1126,20 @@ export function changedSymbols(diffU0: string, readNew?: (path: string) => strin
   flush();
   return [...out];
 }
+const declaredIn = new Map<string, Set<string>>();
+/** The names a source declares: its functions, classes, types, members and top-level values. A name it only uses, or writes in a comment or a text, is not one. */
+export function declaredNames(path: string, src: string): Set<string> {
+  const had = declaredIn.get(src);
+  if (had) return had;
+  const code = codeText(src, path), out = new Set(symbolSpans(path, src).map((x) => x.name.split(".").pop()!));
+  for (const m of code.matchAll(DECL_RE)) out.add(m[1]!);
+  for (const re of [/\bfunc\s+\([^)]*\)\s*(\w+)/g, /^(?:export\s+(?:default\s+)?(?:declare\s+)?)?(?:const|let|var|val)\s+([A-Za-z_$][\w$]*)/gm, /^[ \t]*(?:(?:async|static|get|set|public|private|protected|readonly)\s+)*([A-Za-z_$][\w$]*)\s*(?:\([^()\n]*\)\s*(?::[^{=\n]+)?\{|:\s*(?:async\s+)?(?:function\b|\([^()\n]*\)\s*=>))/gm, /\bexports\.([\w$]+)\s*=/g, ...(path.endsWith(".py") ? [/^([A-Za-z_]\w*)\s*(?::[^=\n]+)?=(?!=)/gm] : [])]) for (const m of code.matchAll(re)) out.add(m[1]!);
+  for (const m of code.matchAll(/\bexport\s*\{([^}]*)\}/g)) for (const x of m[1]!.split(",")) { const n = x.trim().split(/\s+as\s+/).pop(); if (n) out.add(n); }
+  if (declaredIn.size > 200) declaredIn.clear();
+  declaredIn.set(src, out);
+  return out;
+}
+export const declaresName = (path: string, src: string, name: string): boolean => declaredNames(path, src).has(name);
 /** PROOF-TEST-SIDE: the code files in which the diff declares or modifies no symbol: changedSymbols on each file's own `git diff -U0` (path -> its diff, null when that
  *  diff could not be read, which counts as no symbol). Each diff holds one file, so its `+++` line is rewritten to the key before changedSymbols reads it: git ends that path
  *  with a tab when it has a space and C-quotes it when it has a non-ASCII byte, and either way the head file was never read for the enclosing declaration (seal.ts proofSupport). */
@@ -2230,7 +2251,7 @@ export function assertionFailure(runner: string, output: string, reported: Repor
   }
   if (runner === "vitest") { const c = proofPerCaseOn() ? vitestCases(out) : null, bare = proofBareErrorOn() && (c?.some((x) => x.bare) ?? false); return (vitestErrorsAreAssertion(out) && !bare) || (c !== null && casesRedByAssertion(c.map((x) => x.cls))); } // PROOF-BARE-ERROR: a failure block with no error-kind line disqualifies the file when the section parses
   if (runner === "go") return goAssertionFailure(out) || (proofGoPanicOn() && goTestPanic(out, src)) || (reportedKindOn() && goReportedPanic(out, reported.panics ?? []));
-  if ((runner === "node" || runner === "jest" || runner === "mocha") && assertJsOn()) return jsAssertionFailure(out);
+  if ((runner === "node" || runner === "jest" || runner === "mocha" || runner === "bun") && assertJsOn()) return jsAssertionFailure(out);
   if (runner === "unittest" && assertUnittestOn()) return unittestAssertionFailure(out);
   return false;
 }
@@ -2250,7 +2271,7 @@ export function baseFailureClass(runner: string, output: string, status: number 
   if (status === null) return "timeout";
   if (assertionFailure(runner, output, reported, src)) return "assertion";
   const read = failureClassOf(output);
-  return read === "assertion" && runner !== "bun" ? "crash" : read; // a runner assertionFailure reads was not red by assertion; bun it does not read
+  return read === "assertion" ? "crash" : read; // assertionFailure already said it was not red by assertion
 }
 /** SPAWN-NOT-RUN (LOKI_E10_SPAWN_NOT_RUN, default on, =0 opts out): the tool a failed check could not start, or null. A wrapper that could not spawn its tool
  *  (`uv run -- ruff`: "error: Failed to spawn: `ruff`"), a shell that could not find it (exit 127, "ruff: command not found"), or node's "spawn ruff ENOENT",
@@ -2369,6 +2390,8 @@ function casePrep(path: string, src: string): CasePrep | null {
   const masked = maskCode(src, "ts"), spans = caseSpans(src, masked); if (!spans) return null;
   return { src, masked, maskedLines: masked.split("\n"), srcLines: src.split("\n"), spans };
 }
+/** The first and last line of every recognized test case of a JS or TS source, in order; null for any other source and one that does not split cleanly. */
+export const caseLines = (path: string, src: string): [number, number][] | null => casePrep(path, src)?.spans.map((x): [number, number] => [x.l0, x.l1]) ?? null;
 /** The first span whose last line is at or after `l` (spans are in source order and do not overlap, so l0 and l1 both only grow); the spans holding `l` start there. */
 const firstFrom = (spans: readonly CaseSpan[], l: number): number => { let lo = 0, hi = spans.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (spans[mid]!.l1 < l) lo = mid + 1; else hi = mid; } return lo; };
 /** The indexes (ascending) of the recognized cases that hold one of `lines`. */

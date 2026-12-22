@@ -1,6 +1,6 @@
 // T2 mutation proof v1: after a VERIFIED verdict, re-run the recorded Wall tests on a temporary worktree of the base
 // (pre-fix) tree. The Wall test files are applied, the fix's source changes are not. Data-only helper (D42, lives in util/ to stay out of the e10ext and features line caps): the test
-// runner is injected by seal.ts, so this file imports nothing from stages/. A "no" downgrades only under LOKI_MUTATION_STRICT=1 with a declared behavior change (seal.ts). With the Wall off, LOKI_MUTATION_STRICT=1 also holds a change to code whose own proof was tried and showed nothing (seal.ts needsChangeProof, proofTried).
+// runner is injected by seal.ts, so this file imports nothing from stages/. A "no" downgrades only under LOKI_MUTATION_STRICT=1 with a declared behavior change (seal.ts). What each run showed is handed to the last rule for VERIFIED (label_gate.ts) as candidates (proof_facts.ts).
 import { checkCommand } from "../runner/container_check.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -17,12 +17,14 @@ export type MutationOutcome = "yes" | "no" | "inconclusive";
 /** Why one of the change's tests failed on the base commit, and what it did there with stand-ins for the names the change adds (#890). `counted`: it is a
  *  fail-before: it failed on an assertion, also with every added name it calls in place. */
 export interface FailBefore { test: string; class: FailureClass; with_stubs?: FailureClass | "passes" | "did not run" | typeof NO_STUB_LANGUAGE; counted: boolean }
-export interface MutationProof { /** per failed file, the cases that failed on the base commit (#873) */ ids?: Record<string, string[]>; fail_before?: FailBefore[]; outcome: MutationOutcome; line: string; failed?: string[]; before?: ProofBefore[]; cases?: Record<string, number[][]>; dnr?: Record<string, string[] | null>; } // dnr (PROOF-DID-NOT-RAISE): per failed file that counted only through DID NOT RAISE, its failing test cases (null: not found); seal.ts failThenPass reads relevance on those cases // cases (RELEVANCE-PER-CASE): per failed file, the frame lines of each base assertion block; a verdict input (seal.ts proofRelevance), a file without a key is judged by the whole-file rule; before (AWE-2): each failed file's own base-run output lines, for the proof card; display only, never a verdict input
+/** What one test file printed on the base commit, and with the stand-ins in place, with the temporary worktree's path taken off. */
+export interface BaseRun { first: string; stubbed?: string }
+export interface MutationProof { /** per file that was red on the base commit: util/proof_facts.ts reads the failing statements out of it */ runs?: Record<string, BaseRun>; /** per failed file, the cases that failed on the base commit (#873) */ ids?: Record<string, string[]>; fail_before?: FailBefore[]; outcome: MutationOutcome; line: string; failed?: string[]; before?: ProofBefore[]; cases?: Record<string, number[][]>; dnr?: Record<string, string[] | null>; } // dnr (PROOF-DID-NOT-RAISE): per failed file that counted only through DID NOT RAISE, its failing test cases (null: not found); seal.ts failThenPass reads relevance on those cases // cases (RELEVANCE-PER-CASE): per failed file, the frame lines of each base assertion block; a verdict input (seal.ts proofRelevance), a file without a key is judged by the whole-file rule; before (AWE-2): each failed file's own base-run output lines, for the proof card; display only, never a verdict input
 export interface ProofBefore { file: string; lines: string[]; } // failed: the files whose run failed on the base (serially confirmed), for a caller that must know WHICH test discriminates
 export interface MutationTest { runner: string; path: string; }
 /** Runs one command with the services its test needs; status null is no result (proof_rerun.ts servedLikeCheck). */
 export type ServedRun = (c: { cmd: string; args: string[]; cwd: string; env: Record<string, string>; ms: number }) => Promise<{ status: number | null; output: string }>;
-export interface MutationRunner { /** run() of one file, its command run by `by` */ runServed?(dir: string, file: MutationTest, by: ServedRun, ms: number): Promise<{ pass: number; fail: number; not_run?: number; assertFail?: number }>; lastIds?: Record<string, string[]>; lastClass?: Record<string, FailureClass>; lastFailLines?: Record<string, string[]>; lastAssertFrames?: Record<string, number[][] | null>; lastDnrCases?: Record<string, string[] | null>; run(dir: string, files: MutationTest[]): { pass: number; fail: number; not_run?: number; assertFail?: number }; withEnv?(env: Record<string, string>): MutationRunner; /* BASE-SEES-HEAD: the same runner with extra env (editableBaseEnv) */ runEach?(dir: string, files: MutationTest[], jobs: number, corroborate: boolean, remaining?: () => number): Promise<({ pass: number; fail: number; not_run?: number } | undefined)[]>; } // runEach: same per-file result, a few files at once
+export interface MutationRunner { /** run() of one file, its command run by `by` */ runServed?(dir: string, file: MutationTest, by: ServedRun, ms: number): Promise<{ pass: number; fail: number; not_run?: number; assertFail?: number }>; lastIds?: Record<string, string[]>; lastOut?: Record<string, string>; lastClass?: Record<string, FailureClass>; lastFailLines?: Record<string, string[]>; lastAssertFrames?: Record<string, number[][] | null>; lastDnrCases?: Record<string, string[] | null>; run(dir: string, files: MutationTest[]): { pass: number; fail: number; not_run?: number; assertFail?: number }; withEnv?(env: Record<string, string>): MutationRunner; /* BASE-SEES-HEAD: the same runner with extra env (editableBaseEnv) */ runEach?(dir: string, files: MutationTest[], jobs: number, corroborate: boolean, remaining?: () => number): Promise<({ pass: number; fail: number; not_run?: number } | undefined)[]>; } // runEach: same per-file result, a few files at once
 const envJobs = (raw: string | undefined): number => { const n = Number.parseInt(raw ?? "", 10); return Number.isFinite(n) && n >= 1 ? Math.min(n, 8) : 1; }; // LOKI_MUTATION_PROOF_JOBS: default 1 = serial (as LOKI_E10_BASE_JOBS / LOKI_E10_VERIFY_JOBS). Opt-in >1 is faster but can give a false "yes" on a Wall test with side effects outside the worktree. Above 1 the files run at once and every file that failed there is run again alone (#737), so the proof list matches the serial run's.
 export interface MutationInput {
   repoDir: string; baseSha: string; runDir: string;
@@ -195,11 +197,11 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
       }
       applySide();
     }
-    let pass = 0, fail = 0, notRun = 0;
+    let pass = 0, fail = 0, notRun = 0; const roots = [...new Set([realpathSync(wt), wt])].sort((a, b) => b.length - a.length);
     if (remaining() <= 0) return np("timeout");
     const mk = (): MutationRunner => envd(typeof i.runner === "function" ? i.runner(remaining()) : i.runner), jobs = envJobs((i.env ?? process.env)["LOKI_MUTATION_PROOF_JOBS"]), first = mk();
     const par = jobs > 1 && active.length > 1 && first.runEach !== undefined && !active.some((t) => i.served?.(t.path));
-    const lines: Record<string, string[]> = {}, frames: Record<string, number[][]> = {}, dnr: Record<string, string[] | null> = {}, classes: Record<string, FailureClass> = {}, idsOf: Record<string, string[]> = {}, runOne = async (t: MutationTest): Promise<ReturnType<MutationRunner["run"]>> => { const r = mk(), x = await runIn(r, t); const l = r.lastFailLines?.[t.path], fr = r.lastAssertFrames?.[t.path], dc = r.lastDnrCases?.[t.path], cl = r.lastClass?.[t.path]; if (cl) classes[t.path] = cl; if (r.lastIds?.[t.path]) idsOf[t.path] = r.lastIds[t.path]!; if (x.fail > 0 && l?.length) lines[t.path] = l; if (x.fail > 0 && fr) frames[t.path] = fr; if (x.fail > 0 && dc !== undefined) dnr[t.path] = dc; return x; }; // AWE-2: a serial run's failing output lines
+    const lines: Record<string, string[]> = {}, frames: Record<string, number[][]> = {}, dnr: Record<string, string[] | null> = {}, classes: Record<string, FailureClass> = {}, idsOf: Record<string, string[]> = {}, runs: Record<string, BaseRun> = {}, runOne = async (t: MutationTest, stubbed = false): Promise<ReturnType<MutationRunner["run"]>> => { const r = mk(), x = await runIn(r, t); const l = r.lastFailLines?.[t.path], fr = r.lastAssertFrames?.[t.path], dc = r.lastDnrCases?.[t.path], cl = r.lastClass?.[t.path]; if (cl) classes[t.path] = cl; const said = r.lastOut?.[t.path]; if (said !== undefined) { const text = roots.reduce((x, d) => x.split(`${d}/`).join(""), said); if (stubbed) runs[t.path] = { first: "", ...runs[t.path], stubbed: text }; else runs[t.path] = { first: text }; } if (r.lastIds?.[t.path]) idsOf[t.path] = r.lastIds[t.path]!; if (x.fail > 0 && l?.length) lines[t.path] = l; if (x.fail > 0 && fr) frames[t.path] = fr; if (x.fail > 0 && dc !== undefined) dnr[t.path] = dc; return x; }; // AWE-2: a serial run's failing output lines
     const rs: ({ pass: number; fail: number; not_run?: number } | null | undefined)[] = par ? await first.runEach!(wt, active, jobs, false, remaining) : []; if (!par) for (const t of active) rs.push(remaining() <= 0 ? null : await runOne(t));
     if (rs.some((r) => !r)) return np("timeout");
     if (par && remaining() <= 0) return np("timeout"); // concurrent path: a passed deadline is a timeout before any verdict
@@ -224,7 +226,7 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
         if (!cls || (r.fail === 0 && cls !== "missing name")) continue;
         const asserted = ((r as { assertFail?: number }).assertFail ?? 0) > 0;
         out.push({ test: t.path, class: cls, counted: asserted });
-        if (!i.headSha || (cls !== "missing name" && !(asserted && asksFor(t.path)))) continue;
+        if ((!i.headSha && !i.stubs) || (cls !== "missing name" && !(asserted && asksFor(t.path)))) continue;
         if (stubLanguage(t.path) === null) out[out.length - 1]!.with_stubs = NO_STUB_LANGUAGE;
         else if (stubs.length > 0) todo.push(k);
       }
@@ -237,7 +239,7 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
           writeFileSync(join(wt as string, s.path), s.text);
         }
         delete classes[t.path];
-        const x = ready ? await runOne(t) : null;
+        const x = ready ? await runOne(t, true) : null;
         f.with_stubs = !x ? "did not run" : x.pass > 0 && x.fail === 0 ? "passes" : classes[t.path] ?? "did not run";
         if (f.class === "assertion") f.counted = f.with_stubs !== "passes" && f.with_stubs !== "did not run"; // it already failed on an assertion of its own
         else f.counted = (x?.assertFail ?? 0) > 0;
@@ -257,8 +259,8 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
       for (const k of own) { const x = there && remaining() > 0 ? await runIn(mk(), active[k]!) : null; if (!x || x.pass < 1 || x.fail > 0 || (x.not_run ?? 0) > 0) { rs[k] = { pass: 0, fail: 0, not_run: 1 }; unfilled = true; } }
     }
     for (const r of rs) { pass += r!.pass; fail += r!.fail; notRun += r!.not_run ?? 0; }
-    const shown = failBefore.length ? { fail_before: failBefore } : {};
-    const onlyNames = failBefore.length > 0 && failBefore.every((f) => f.with_stubs === "passes") && !active.some((t, k) => rs[k]!.fail > 0 && !failBefore.some((f) => f.test === t.path));
+    const shown = { runs, ...(failBefore.length ? { fail_before: failBefore } : {}) };
+    const onlyNames = !!i.headSha && failBefore.length > 0 && failBefore.every((f) => f.with_stubs === "passes") && !active.some((t, k) => rs[k]!.fail > 0 && !failBefore.some((f) => f.test === t.path));
     if (onlyNames) return { ...shown, outcome: "no", line: `${LABEL}no (with a stand-in for each name the change adds, its tests pass on the old code: they show that a name is new, not what it does)` };
     if (unfilled && fail === 0) return np("with a new, empty service the test does not pass on the change either, so failing without it shows nothing");
     if (remaining() <= 0 && fail === 0) return np("timeout");
