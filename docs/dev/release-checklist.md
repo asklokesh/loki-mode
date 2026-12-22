@@ -217,6 +217,7 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `autonomy/docker-run.sh` | 464 | ported | 12.1 Base | proposed: plan 6 names deploy and workspace paths in bash for 12.1; this file is read as a deploy path |
 | `autonomy/edit.sh` | 262 | ported | Runner and entry | proposed: loki edit is one provider pass; the plain runner replaces the bash command |
 | `autonomy/grill.sh` | 451 | ported | Plan and goals | proposed: the spec grill belongs to plan/ |
+| `autonomy/hooks/child-cap.sh` | 9 | kept | none | a CLI hook has to be a command; it holds the cap a person set on child sessions |
 | `autonomy/hooks/migration-hooks.sh` | 473 | deleted | Transform | plan 8.2: old modernize code deleted when transform/ ships |
 | `autonomy/hooks/quality-gate.sh` | 51 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/hooks/store-episode.sh` | 54 | deleted | Knowledge | plan 6: memory is replaced by knowledge/ |

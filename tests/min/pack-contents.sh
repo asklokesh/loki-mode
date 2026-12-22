@@ -134,7 +134,8 @@ res("the fetch pin is packed, and every platform package in it has a version and
     and all(str(pin_lock[k].get("integrity", "")).startswith("sha512-") and pin_lock[k].get("version") for k in pins), " ".join(pins))
 
 size = json.load(open(pack))[0]["size"]
-res("tarball is under 12 MB (%d bytes)" % size, size < 12 * 1024 * 1024)
+# 14 MB since 13.0: company sign-in, the signer and the protocol client are bundled into the Hub server and the engine (12.96 MB measured 2026-12-21)
+res("tarball is under 14 MB (%d bytes)" % size, size < 14 * 1024 * 1024)
 PY
 )"
 printf '%s\n' "$out" | while IFS= read -r l; do
