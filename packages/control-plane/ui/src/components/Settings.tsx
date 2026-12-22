@@ -1,4 +1,4 @@
-// Settings: one page with tabs (13.5.0). This Hub (#743: version, Restart and Stop; the process ids sit under Details; the providers on this machine; sign out),
+// Settings: one page with tabs. This Hub (#743: version, Restart and Stop; the process ids sit under Details; the providers on this machine; sign out),
 // Runners (the one place that says how to add a runner), People and limits and Access and audit (only with tenancy on and for an admin), What is real today,
 // and Start here (the Get started screen App passes in). Each repository's project knowledge moved to its own page (Repo.tsx, Knowledge tab).
 import { useEffect, useRef, useState, type ReactNode } from "react";

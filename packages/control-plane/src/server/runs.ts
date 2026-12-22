@@ -5,7 +5,7 @@ import { currentLabel, RETIRED_LABELS, type EventEnvelope } from "../../../../lo
 import type { Db } from "../db/migrate.ts";
 import { events, prState, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
-import { adviceFromEvents, displayFactsOf, displayLabel, holdItemId, plainHold, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { adviceFromEvents, displayFactsOf, displayLabel, holdItemId, plainHold, textOnlyPlain, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor, mergeFor, readRunJson, runDirFor } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
@@ -383,9 +383,11 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
   const f = fold(evs);
   const done = f.run.completed?.data;
   const sealed = evs.find((e) => e.type === "receipt.sealed")?.data;
+  const textOnly = evs.findLast((e) => e.type === "receipt.sealed")?.data?.["text_only"] === true;
   const stop = stopReason(evs, r.verdict), card = blockedCard(evs, r.verdict);
   const notProven = Array.isArray(done?.not_proven) ? (done.not_proven as string[]).filter((x): x is string => typeof x === "string") : [];
   const heldByKinds = (Array.isArray(sealed?.held_by) ? (sealed!.held_by as unknown[]) : Array.isArray((done as Record<string, unknown> | undefined)?.held_by) ? ((done as Record<string, unknown>).held_by as unknown[]) : []).map((h) => String((h as { kind?: unknown } | null)?.kind ?? ""));
+  const plainLines = notProven.map((l) => plainHold(l, { verdict: r.verdict, heldByKinds }));
   // The acceptance lines and their state, newest first: the seal's final table, else the last proof run Loki did itself, else the lines as intake read them (all waiting).
   const sealAcc = evs.findLast((e) => e.type === "stage.completed" && e.stage === "seal")?.data as Record<string, unknown> | undefined;
   const proofEv = evs.findLast((e) => e.type === "proof.rerun")?.data as Record<string, unknown> | undefined;
@@ -404,7 +406,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     stages,
     stages_completed: f.completed,
     receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path) } : null,
-    not_proven: notProven, not_proven_plain: notProven.map((l) => plainHold(l, { verdict: r.verdict, heldByKinds })), // #746: one plain sentence per line, the raw line kept
+    not_proven: notProven, not_proven_plain: textOnly ? textOnlyPlain(plainLines) : plainLines, // #746: one plain sentence per line, the raw line kept
     ...(intakeAcc?.["source"] === "text" && typeof intakeAcc["task"] === "string" && intakeAcc["task"].trim() ? { asked: intakeAcc["task"].slice(0, 20_000) } : {}), // CLEAN-TITLE: a free-text run's whole request, shown under its title ("What was asked")
     acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof, ...(promise ? { promise } : {}), ...(splitNote ? { split_note: splitNote } : {}),
     ...(() => { const cf = continuedFrom(intakeAcc); return cf ? { continued_from: cf } : {}; })(), // Hub: a continued attempt's carry-over (key only when recorded)

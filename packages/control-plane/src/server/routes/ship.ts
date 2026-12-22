@@ -1,6 +1,6 @@
 // GET /v1/ship/history and GET /v1/ship/scorecard: what was deployed where, with every check and rollback, and the scorecard, for each repository on this
 // machine. New file: no route owned the ship record (loki-ts/src/ship/ledger.ts). Read only and loopback only, as the other routes that read this
-// machine's folders. POST /v1/ship/accept and POST /v1/ship/rollback (13.5.0) answer a held deploy by running the same `loki deploy` command the terminal
+// machine's folders. POST /v1/ship/accept and POST /v1/ship/rollback answer a held deploy by running the same `loki deploy` command the terminal
 // runs, so the page and the terminal write the same ledger line and say the same sentence; nothing here deploys or names a secret.
 import { userInfo } from "node:os";
 import type { Context } from "hono";

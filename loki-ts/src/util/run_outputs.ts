@@ -12,7 +12,7 @@ import { execFile, spawnSync } from "node:child_process";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { conflictReasonOf, partialCost, readEvents, repairTornTail, recordChangeEvent, type Folded, endedCostUsd } from "../engine10/events.ts";
 import { cacheSavings } from "../runner/budget.ts";
 import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
@@ -725,7 +725,16 @@ export function issueStatusProjector(o: { pushSh: string; env: NodeJS.ProcessEnv
     const body = issueStatusBody(r), bodyFile = join(o.runDir, "status-comment.md"), argv = argvOf(bodyFile);
     if (body === last) return { argv, ok: true };
     mkdirSync(o.runDir, { recursive: true }); writeFileSync(bodyFile, body);
-    const [ok, skipped] = await new Promise<[boolean, boolean]>((res) => { execFile("bash", [o.pushSh, ...argv], { env }, (err, out) => res([!err, /^skipped: /m.test(String(out))])); });
+    const sendIt = (): Promise<[boolean, boolean]> => new Promise<[boolean, boolean]>((res) => { execFile("bash", [o.pushSh, ...argv], { env }, (err, out) => res([!err, /^skipped: /m.test(String(out))])); });
+    const ctx = (await import("../engine10/acts.ts")).actCtxOf(dirname(dirname(dirname(o.runDir))), env);
+    let ok: boolean, skipped: boolean;
+    if (!ctx || ctx.runDir !== o.runDir) [ok, skipped] = await sendIt();
+    else { // with a run: intent before, result after; the script keeps one comment and writes over it, so it is safe to send again
+      let got: [boolean, boolean] = [false, false];
+      const r = await (await import("../engine10/acts.ts")).commentUpdateAct(ctx, { step: "issue-status", target: o.issueRef, body,
+        send: async () => { got = await sendIt(); if (!got[0]) throw new Error("the comment script failed"); } });
+      ok = r.outcome === "done"; skipped = got[1];
+    }
     if (ok) last = body;
     return { argv, ok, ...(skipped ? { skipped: true } : {}) };
   };

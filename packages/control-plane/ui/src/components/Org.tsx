@@ -1,7 +1,7 @@
 // The pages of an organisation's admin (#1003): the frame, the tabs, who may open them, and the loading of the open tab only. The pages are in Admin.tsx.
 // Shown only when the server reports tenancy on (GET /v1/whoami) and only to the Hub's owner or an admin; the server refuses everybody else as well. Each
 // tab loads and fails alone. The owner may open any organisation, an admin their own. The company figures are a tab of Results.
-// 13.5.0: Settings holds these pages. People and limits (PeopleLimits) is one table of who, role, spending cap, spent and leave given; Access and audit
+// Settings holds these pages. People and limits (PeopleLimits) is one table of who, role, spending cap, spent and leave given; Access and audit
 // (Access) holds the endpoints, retention, organisations, tokens and audit parts as folds, each read only when it is opened.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {

@@ -1446,7 +1446,16 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
     }
     for (const e of entries) { // N1: each reply is saved as posted the moment it is, so a rerun after a failed POST posts only the rest
       if (e.posted) continue;
-      await ghText(gh, ["api", "-X", "POST", e.kind === "thread" ? `repos/${pr.repo}/pulls/${pr.num}/comments/${e.id}/replies` : `repos/${pr.repo}/issues/${pr.num}/comments`, "-f", `body=${e.reply}`]);
+      const path = e.kind === "thread" ? `repos/${pr.repo}/pulls/${pr.num}/comments/${e.id}/replies` : `repos/${pr.repo}/issues/${pr.num}/comments`;
+      const ctx = (await import("../engine10/acts.ts")).actCtxOf(repoDir);
+      if (!ctx) await ghText(gh, ["api", "-X", "POST", path, "-f", `body=${e.reply}`]);
+      else { // with a run: intent before, the marker looked for after; a reply Loki cannot tell was sent is never sent again by itself
+        const { commentAct } = await import("../engine10/acts.ts");
+        const r = await commentAct(ctx, { act: e.kind === "thread" ? "pr.reply" : "pr.comment", step: "address", target: `${pr.repo}#${pr.num}/${e.id}`, body: e.reply,
+          send: (b) => ghText(gh, ["api", "-X", "POST", path, "-f", `body=${b}`]),
+          bodies: async () => { const out: string[] = []; let full = false; for (const q of [`repos/${pr.repo}/issues/${pr.num}/comments?per_page=100`, `repos/${pr.repo}/pulls/${pr.num}/comments?per_page=100`]) { const page = (JSON.parse(await ghText(gh, ["api", q])) as { body?: string }[]).map((x) => String(x.body ?? "")); out.push(...page); if (page.length >= 100) full = true; } if (full) throw new Error("there are more comments than one page shows"); return out; } });
+        if (r.outcome !== "done") throw new GhError(`the reply on ${pr.repo}#${pr.num} ${r.outcome === "unknown" ? "may not have been posted" : "was not posted"}: ${r.why}`);
+      }
       e.posted = true;
       writeAddressState(dir, snapshot());
     }

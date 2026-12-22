@@ -10,6 +10,7 @@
 // MANY: `loki start owner/repo#12 owner/repo#15` and `loki start owner/repo --label L` (startMany) run several whole issues at once through steps 4 and 5.
 // Every external effect (gh, triage, runner, worktrees, prompt) is injectable so tests never call a provider.
 import { groupEnv, parseCapUsd } from "../e10ext/budget_cap.ts";
+import { actCtxOf, commentAct } from "../engine10/acts.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname as osHostname, tmpdir, userInfo } from "node:os";
@@ -54,6 +55,16 @@ export interface GhResult {
   rc: number;
   stdout: string;
   stderr: string;
+}
+
+/** An issue comment: through the action ledger when a run is named (LOKI_E10_RUN_ID), else straight through gh as before. The rc is gh's, or 1 when the ledger did not hold it as sent. */
+async function issueComment(d: IssuesRunDeps, slug: string, n: number, step: string, body: string): Promise<number> {
+  const ctx = actCtxOf(d.repoDir);
+  if (!ctx) return d.gh(["issue", "comment", String(n), "--repo", slug, "--body", body]).rc;
+  const r = await commentAct(ctx, { act: "issue.comment", step, target: `${slug}#${n}`, body,
+    send: (b) => { const c = d.gh(["issue", "comment", String(n), "--repo", slug, "--body", b]); if (c.rc !== 0) throw new Error(`gh exit ${c.rc}`); },
+    bodies: () => { const v = d.gh(["issue", "view", String(n), "--repo", slug, "--json", "comments"]); if (v.rc !== 0) throw new Error("gh could not read the comments"); return ((JSON.parse(v.stdout) as { comments?: { body?: string }[] }).comments ?? []).map((c) => String(c.body ?? "")); } });
+  return r.outcome === "done" ? 0 : 1;
 }
 
 export interface IssuesRunDeps {
@@ -905,8 +916,8 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
     }
     rows.set(i.number, { issue: i.number, title: i.title, triage: t.decision, outcome: `skipped: ${clip(skipReason, 120)}`, pr: "none", cost: "-", time: "-" });
     if (a.comment && t.decision !== "unknown") {
-      const c = d.gh(["issue", "comment", String(i.number), "--repo", slug, "--body", `Loki triage: ${t.decision}. ${t.reason}`]);
-      if (c.rc !== 0) d.err(`#${i.number}: triage comment failed (rc ${c.rc})\n`);
+      const rc = await issueComment(d, slug, i.number, "issues-triage", `Loki triage: ${t.decision}. ${t.reason}`);
+      if (rc !== 0) d.err(`#${i.number}: triage comment failed (rc ${rc})\n`);
     }
   }
 
@@ -927,8 +938,8 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
     }
     if (a.comment) {
       for (const e of epics) {
-        const c = d.gh(["issue", "comment", String(e.issue.number), "--repo", slug, "--body", planComment(e.reason, e.plan.slices)]);
-        if (c.rc !== 0) d.err(`#${e.issue.number}: plan comment failed (rc ${c.rc})\n`);
+        const rc = await issueComment(d, slug, e.issue.number, "issues-plan", planComment(e.reason, e.plan.slices));
+        if (rc !== 0) d.err(`#${e.issue.number}: plan comment failed (rc ${rc})\n`);
       }
     }
   }
