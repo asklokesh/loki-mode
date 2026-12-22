@@ -285,6 +285,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/programs/:id/stop", "machine"],
   // the production release (routes/ship.ts): this machine's own ship records, so the owner's
   ["GET", "/v1/ship/history", "machine"],
+  ["GET", "/v1/ship/look-after", "machine"], ["POST", "/v1/ship/look-after", "machine"],
+  ["POST", "/v1/changes/:id/update", "work:start"],
+  ["GET", "/v1/cost/run", "runs:read"],
+  ["GET", "/v1/providers/stand-ins", "org:read"], ["POST", "/v1/providers/stand-ins/yes", "org:admin"], ["DELETE", "/v1/providers/stand-ins/yes", "org:admin"],
   ["GET", "/v1/programs/:id/plan", "machine"],
   ["POST", "/v1/programs/:id/plan", "machine"],
   ["POST", "/v1/ship/program", "machine"],
