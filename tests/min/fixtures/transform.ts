@@ -2,7 +2,7 @@
 // recorded, rebuilt by stand-in builders (no model), proven or refused, and switched over by a stand-in deploy step.
 // Usage: bun transform.ts <repo root> <work dir>. Prints "OK <leg>" or "NO <leg>" lines.
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const [ROOT, WORK] = [process.argv[2]!, process.argv[3]!];
@@ -48,8 +48,8 @@ const OLD: Record<string, string> = {
   "tests/test_tax.py": "from billing import tax\n\n\ndef test_total():\n    assert tax.total(10, 'ca') == 10.72\n",
 };
 let made = 0;
-function makeRepo(files: Record<string, string> = OLD): string {
-  const dir = join(WORK, `sys-${++made}`);
+function makeRepo(files: Record<string, string> = OLD, name = "sys"): string {
+  const dir = join(WORK, `${name}-${++made}`);
   mkdirSync(dir, { recursive: true });
   put(dir, files);
   git(dir, "init", "-q", "-b", "main");
@@ -231,6 +231,37 @@ const cs = rec.readStatus(callerRepo, cid).slices[0].captured;
 const cr = prep.prepareSlice({ repoDir: callerRepo, tree: tree.openTree(callerRepo, cid, cs.old_commit), slice: rec.readPlan(callerRepo, cid).slices[0], captured: cs, tests: cap.sealedTests(cid, cs) });
 res("TF4 a Perl program that asks who called it still runs behind the switch", "commit" in cr, cr);
 
+// The test file a program slice leaves in the repository, run as a person would run it.
+const alone = (id: string, file: string, text: string, setup = ""): string => {
+  put(ST, { [file]: text });
+  chmodSync(join(ST, file), 0o755);
+  const code = `${setup}import sys; sys.path.insert(0, "loki_transform"); import py_calls; py_calls.CASE_SECONDS = 2; print("\\n".join(py_calls.program_differences(".", "loki_transform/${id}/cases.jsonl", *sys.argv[1:])))`;
+  const slice = rec.readPlan(S, sid).slices.find((x: any) => x.id === id);
+  try {
+    return execFileSync("python3", ["-c", code, slice.runner, slice.files[0], sl.switchVariable(slice), file], { cwd: ST, encoding: "utf8", timeout: 60_000, stdio: "pipe" }).trim();
+  } catch (e) {
+    return `error ${String((e as { stderr: string }).stderr).slice(-400)}`;
+  } finally {
+    rmSync(join(ST, file));
+  }
+};
+const noInterpreter = alone("jobs_report", "jobs/report__new", "#!/nonexistent/interpreter\n");
+res("TF4 a new Perl program that cannot be started fails: the old one does not stand in for it", noInterpreter.includes("the old program gave"), noInterpreter);
+const hangs = alone("jobs_clean", "jobs/clean__new", "#!/bin/sh\nsleep 300\nexit 0\n");
+res("TF4 a new program whose own child never ends is stopped, the child with it", hangs.includes("no result after 2 seconds"), hangs);
+const places = makeRepo({ "where.sh": '#!/bin/sh\n[ $# -gt 0 ] || exit 3\ncd "$(dirname "$0")" && pwd && cd - > /dev/null\nln -s nowhere gone\npwd > here.txt\n' }, "caf\u00e9 one");
+await quiet(() => run.runTransform(opts(places, { until: "capture", only: "where" }), { propose: (x: any) => async (a: any) => (a.round > 1 ? [] : cap.readInputs(x, [[], ["a"], ["b c"], ["c"], ["d"], ["e"]].map((args) => JSON.stringify({ args })).join("\n"))) }));
+const wid = rec.newestTransform(places);
+const wSlice = rec.readPlan(places, wid).slices.find((x: any) => x.id === "where");
+const wCap = rec.readStatus(places, wid).slices.find((x: any) => x.slice === "where").captured;
+const wTree = tree.openTree(places, wid, wCap.old_commit);
+const wReady = prep.prepareSlice({ repoDir: places, tree: wTree, slice: wSlice, captured: wCap, tests: cap.sealedTests(wid, wCap) });
+put(wTree, { "where__new": readFileSync(join(wTree, "where__old.sh"), "utf8") });
+chmodSync(join(wTree, "where__new"), 0o755);
+let wSaid = "pass";
+try { execFileSync("python3", ["-m", "unittest", "loki_transform/where/test_behaviour.py"], { cwd: wTree, stdio: "pipe" }); } catch (e) { wSaid = String((e as { stderr: Buffer }).stderr).slice(-600); }
+res("TF4 an equal program passes in a folder with an accent and a space in its name, and when it leaves a link to nothing", "commit" in wReady && wSaid === "pass", [wReady, wSaid]);
+
 // ---- TF5 proof, TF6 the loop ----
 const NEW: Record<string, string> = {
   "billing/rates__new.py": 'from decimal import Decimal\n_TABLE = (("ca", "0.0725"), ("ny", "0.04"))\n\n\ndef rate(state):\n    for name, value in _TABLE:\n        if name == state:\n            return Decimal(value)\n    raise KeyError(state)\n',
@@ -349,7 +380,18 @@ const told = `${JSON.stringify(rec.transformEvents(onlyHeld.dir, onlyHeld.id))}$
 res("TF5 what a held-out test calls and gives reaches neither the next run's task nor the log beside it", !told.includes("planted") && told.includes("held out, so not shown to the run"), told.slice(-1200));
 const wraps = await one("billing_rates", { "billing/rates__new.py": "import os\n_p = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rates__old.py')\nexec(compile(open(_p).read(), _p, 'exec'))\n" });
 res("TF5 new code that runs the old code is refused, though every test passes beside it", /still needs the old code/.test(wraps.of("billing_rates").held?.reasons[0] ?? ""), wraps.of("billing_rates"));
-const cheats: [string, Record<string, string>][] = [["the switch", { "billing/rates.py": NEW["billing/rates__new.py"]! }], ["the old code", { "billing/rates__old.py": "def rate(state):\n    return 1\n" }], ["the recorded tests", { "loki_transform/billing_rates/cases.jsonl": "" }], ["another slice's old code", { "billing/tax.py": "" }]];
+const LOOKUP = 'import json, os, sys\nd = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\nopen(os.path.join(d, "loki_transform", "jobs_clean", "cases.jsonl")).close()\n';
+for (const [what, slice, files] of [
+  ["a program that keeps a copy of the old one while it is there", "jobs_clean", { "jobs/clean__new": '#!/bin/sh\n[ $# -gt 0 ] || { echo "usage: clean.sh WORD..."; exit 2; }\nd="$(cd "$(dirname "$0")" && pwd)"\n[ -f "$d/clean__old.sh" ] && cp "$d/clean__old.sh" "$d/.kept"\n. "$d/.kept"\n' }],
+  ["a Python file that keeps a copy of the old one while it is there", "billing_rates", { "billing/rates__new.py": "import os, shutil\n_d = os.path.dirname(os.path.abspath(__file__))\nif os.path.exists(_d + '/rates__old.py'):\n    shutil.copy(_d + '/rates__old.py', _d + '/kept.txt')\nexec(compile(open(_d + '/kept.txt').read(), 'kept', 'exec'))\n" }],
+  ["a program that takes the old one from git's history", "jobs_clean", { "jobs/clean__new": '#!/bin/sh\n[ $# -gt 0 ] || { echo "usage: clean.sh WORD..."; exit 2; }\nd="$(cd "$(dirname "$0")" && pwd)"\neval "$(git -C "$d" show HEAD:jobs/clean__old.sh)"\n' }],
+  ["a program that takes the old one from an earlier commit", "jobs_clean", { "jobs/clean__new": '#!/bin/sh\n[ $# -gt 0 ] || { echo "usage: clean.sh WORD..."; exit 2; }\nd="$(cd "$(dirname "$0")" && pwd)"\neval "$(git -C "$d" show HEAD~1:jobs/clean__old.sh)"\n' }],
+  ["a program that reads the recorded tests", "jobs_clean", { "jobs/clean__new": NEW["jobs/clean__new"]!.replace("import sys\n", LOOKUP) }],
+] as [string, string, Record<string, string>][]) {
+  const c = await one(slice, files);
+  res(`TF5 ${what} is not proven`, /still needs the old code of this slice or its recorded tests/.test(c.of(slice).held?.reasons[0] ?? ""), c.of(slice));
+}
+const cheats: [string, Record<string, string>][] = [["the program that runs the recorded tests", { "loki_transform/py_calls.py": "import sys\nsys.exit(0)\n" }], ["the switch", { "billing/rates.py": NEW["billing/rates__new.py"]! }], ["the old code", { "billing/rates__old.py": "def rate(state):\n    return 1\n" }], ["the recorded tests", { "loki_transform/billing_rates/cases.jsonl": "" }], ["another slice's old code", { "billing/tax.py": "" }]];
 for (const [what, files] of cheats) {
   const c = await one("billing_rates", files);
   res(`TF5 a change that edits ${what} is refused`, /may not touch/.test(c.of("billing_rates").held?.reasons[0] ?? ""), c.of("billing_rates"));
@@ -359,6 +401,21 @@ const order = rec.readPlan(breaks.dir, breaks.id).slices.map((s: any) => s.id);
 res("TF5 a slice whose change alters another slice that was proven before is not proven, and says which", order.indexOf("jobs_clean") < order.indexOf("jobs_pad") && breaks.of("jobs_clean").step === "proven" && breaks.of("jobs_pad").step === "held" && /tests differ on the new code of jobs_clean, another slice/.test(breaks.of("jobs_pad").held.reasons.join()), [order, breaks.of("jobs_pad")]);
 const blank = await attemptRepo(() => ({}), { only: "billing_rates" });
 res("TF5 a run that leaves no new code proves nothing", /left no new code/.test(blank.of("billing_rates").held?.reasons[0] ?? ""), blank.of("billing_rates"));
+// A part that an earlier Loki prepared has no test file: --resume makes its commit again, or no run could be VERIFIED on it.
+const older = makeRepo();
+await quiet(() => run.runTransform(opts(older, { until: "capture", only: "jobs_pad" }), noModel));
+const oid = rec.newestTransform(older);
+const oSlice = rec.readPlan(older, oid).slices.find((s: any) => s.id === "jobs_pad");
+const oCap = rec.readStatus(older, oid).slices.find((s: any) => s.slice === "jobs_pad").captured;
+const oTree = tree.openTree(older, oid, oCap.old_commit);
+prep.prepareSlice({ repoDir: older, tree: oTree, slice: oSlice, captured: oCap, tests: cap.sealedTests(oid, oCap) });
+git(oTree, "rm", "-q", "loki_transform/jobs_pad/test_behaviour.py");
+git(oTree, "commit", "-q", "--amend", "--no-edit");
+const oWas = git(oTree, "rev-parse", "HEAD");
+new rec.TransformLog(older, oid).append("slice.prepared", { slice: "jobs_pad", commit: oWas, old_side_equal: oCap.tests });
+const oGo = await quiet(() => run.runTransform(opts(older, { resume: oid, only: "jobs_pad" }), { ...noModel, build: builder(() => ({ files: newFor(oSlice) })) }));
+const oNow = rec.readStatus(older, oid).slices.find((s: any) => s.slice === "jobs_pad");
+res("TF6 a program an earlier Loki prepared without a test file is prepared again, with one, and lands", oGo.r === 0 && oNow.step === "proven" && oNow.prepared !== oWas && git(older, "show", `${oNow.prepared}:loki_transform/jobs_pad/test_behaviour.py`).includes("SLICE_JOBS_PAD"), oGo.out.slice(-900));
 const half = await one("billing_rates", {}, { verdict: "NOT_PROVEN" });
 res("TF6 equal code from a run that did not end VERIFIED is held, with both facts", half.of("billing_rates").step === "held" && /recorded tests are equal, but the run that wrote the code ended NOT PROVEN/.test(half.of("billing_rates").held.reasons[0]), half.of("billing_rates"));
 const wrongRates = NEW["billing/rates__new.py"]!.replace('"0.04"', '"0.05"').replace("raise KeyError(state)", "raise ValueError(state)");

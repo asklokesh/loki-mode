@@ -1,0 +1,27 @@
+{
+  "contract": "trigger",
+  "adapter": "alertmanager",
+  "title": "An alert from your monitoring",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Starts a job when an alert in the open Alertmanager webhook format comes from a sender the job names, proven by a bearer token or the Standard Webhooks headers.",
+    "Counts the same problem coming again as one problem, and starts nothing for a resolved call.",
+    "Keeps every label and note as data; nothing in them picks a job, a time, a key or a sender."
+  ],
+  "cannot": [
+    {
+      "call": "next",
+      "why": "An alert has no due time; it comes when its sender sends it."
+    }
+  ],
+  "key_where": "Each sender is the name of a secret held where the Hub keeps its secrets; the file holds the name, never the value.",
+  "secret_names": [],
+  "mark": "stand-in",
+  "against": "a local stand-in alert sender that presents a bearer token and posts bodies in the open Alertmanager webhook format",
+  "checked_at": "2026-12-22T12:03:37Z",
+  "loki_version": "13.12.0",
+  "failed": [],
+  "removable": false,
+  "remove_instead": "A job names what starts it in its file; change the file."
+}

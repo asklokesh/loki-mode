@@ -501,8 +501,9 @@ if [ ! -f "$ROOT/tests/min/fixtures/control-connections.ts" ]; then echo "SKIP: 
     case "$res" in *PASS*) ;; *) bad "connections driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 fi
 
-# Release 13.12.0: one line per new fixture, each against a throwaway home (changes to look at and open your app, recurring jobs in the Hub, the engine under them, answer once).
-for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once"; do
+# Release 13.12.0: one line per new fixture, each against a throwaway home (changes to look at and open your app, recurring jobs in the Hub, the engine under them, answer once),
+# then the Hub parts for looking after an app, an update of a pull request, what a run costs and who steps in (control-after.ts).
+for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once" "control-after:control-after"; do
     tag="${spec%%:*}"; fx="${spec#*:}"
     echo "TEST: Hub $tag fixture ($fx.ts)"
     if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi

@@ -1,6 +1,6 @@
 # CLI reference
 
-Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.14.1. Do not edit by hand.
+Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.15.0. Do not edit by hand.
 Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the full inventory.
 
 | Command | Description |
@@ -35,6 +35,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy rollback` | Take the last deploy of an environment back, code and data |
 | `loki deploy incident` | Link an incident to the build that caused it |
 | `loki deploy history` | Every deploy, check and rollback |
+| `loki deploy watch` | Say what looking after this app is doing now, or turn it on or off (asks the Hub) |
 | `loki deploy previews` | The live previews of this project |
 | `loki deploy down` | Remove a live preview and its database |
 | `loki doctor` | System prerequisites health check; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes) |

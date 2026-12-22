@@ -15,4 +15,10 @@ prompt="${args[$((n - 1))]}"
 if [ -n "${E2E_OPENCODE_LOG:-}" ]; then
     printf 'argv=%s key=%s\n' "${args[*]:0:$((n - 1))}" "${OPENROUTER_API_KEY:+set}" >> "$E2E_OPENCODE_LOG"
 fi
-exec "$(dirname "$0")/../../e2e/bin/claude" -p "$prompt"
+"$(dirname "$0")/../../e2e/bin/claude" -p "$prompt"
+rc=$?
+# E2E_OPENCODE_TEST=1: the session that wrote multiply() leaves a test of it, as a real session is told to
+if [ "${E2E_OPENCODE_TEST:-}" = 1 ] && [ ! -f multiply.test.ts ] && grep -q 'export function multiply' calc.ts 2>/dev/null; then
+    printf 'import { expect, test } from "bun:test";\nimport * as calc from "./calc";\n\ntest("multiply", () => {\n  expect(calc.multiply(3, 4)).toBe(12);\n});\n' > multiply.test.ts
+fi
+exit "$rc"

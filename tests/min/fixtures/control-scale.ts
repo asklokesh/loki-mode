@@ -95,7 +95,8 @@ async function call(a: App, method: string, path: string, token: string, body?: 
     return { rc: await budgetStart(repo, "e10-x", { usd: 0, source: "none" }, env, { fetchImpl, provider }), env };
   };
   const free = await start("owner-token", "claude");
-  say("E1 with no list every endpoint is allowed, and nothing is handed to the run", free.rc === null && free.env[ce.COMPANY_ENV] === undefined, free);
+  const none = JSON.parse(free.env[ce.COMPANY_ENV] ?? "{}"); // the organisation's empty answer goes with the run, so a yes that was only ever said on this machine does not count in its place
+  say("E1 with no list every endpoint is allowed, and the run is told that this organisation has no list and said no yes", free.rc === null && none.hosts === null && none.checkers?.length === 0 && none.stand_in_yes === undefined, free);
   const put = await call(a, "PUT", "/v1/org/endpoints", tokens.ann!, { host: "llm.red.example:8443" });
   const denied = await call(a, "PUT", "/v1/org/endpoints", tokens.bob!, { host: "elsewhere.example" });
   const [listed, port, other] = [await start(tokens.bob!, "opencode", own), await start(tokens.bob!, "opencode", { ...own, OPENCODE_CONFIG_CONTENT: own.OPENCODE_CONFIG_CONTENT.replace("8443", "9443") }), await start("owner-token", "claude")];

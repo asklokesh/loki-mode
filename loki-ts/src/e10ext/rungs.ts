@@ -5,6 +5,8 @@
 import { spawn } from "node:child_process";
 import { HOST_CALL_WORDS } from "../integrations/adapter.ts";
 import { codeHostSays } from "../integrations/code_hosts.ts";
+import { hostOf } from "../integrations/host_names.ts";
+import { hostReady, otherHostFor } from "../integrations/other_hosts.ts";
 
 export type HostKind = "github" | "ghes" | "gitlab" | "bitbucket" | "azure" | "plain" | "none";
 export interface Remote { kind: HostKind; host: string | null; slug: string | null }
@@ -30,7 +32,8 @@ export function hostKind(url: string | null | undefined, ghHost?: string | null)
 }
 
 export interface Rungs { v: 1; level: 0 | 1 | 2; host: HostKind; host_name: string | null; reached: string[]; not_reached: { rung: string; reason: string }[]; ms: number;
-  /** The calls this host cannot make, as the host itself says (code_hosts.ts); set only for a host that lacks pull request calls. */ lacks?: string[] }
+  /** The calls this host cannot make, as the host itself says (code_hosts.ts); set only for a host that lacks pull request calls. */ lacks?: string[];
+  /** The code host beside GitHub that opens this run's pull request (integrations/other_hosts.ts), as people write its name. */ through?: string }
 /** The highest rung a recorded probe reached, for other code to call; 0 when the record is missing or unreadable. */
 export function rungsOf(r: unknown): 0 | 1 | 2 { const l = (r as { level?: unknown } | null | undefined)?.level; return l === 1 || l === 2 ? l : 0; }
 
@@ -48,10 +51,14 @@ const realExec: Exec = (cmd, args, o) => new Promise((res) => {
 /** Run-start probe: no model call, each step bounded by `timeoutMs`, never throws. L1: `git push --dry-run` of HEAD to a probe branch name on origin
  *  (no prompt: GIT_TERMINAL_PROMPT=0 and ssh BatchMode). L2 (GitHub and GitHub Enterprise Server only): gh can read the repository's permissions,
  *  the same check engine10-push.sh _e10_can_push makes. */
-export async function probeRungs(repoDir: string, env: NodeJS.ProcessEnv = process.env, exec: Exec = realExec, timeoutMs = 8000): Promise<Rungs> {
+export async function probeRungs(repoDir: string, env: NodeJS.ProcessEnv = process.env, exec: Exec = realExec, timeoutMs = 8000, ready: typeof hostReady = hostReady): Promise<Rungs> {
   const t0 = Date.now(), notReached: Rungs["not_reached"] = [];
   const url = (await exec("git", ["config", "--get", "remote.origin.url"], { cwd: repoDir, env, timeoutMs })).out.trim();
-  const remote = hostKind(url, env["GH_HOST"]);
+  const remote = hostKind(url, env["GH_HOST"]), other = otherHostFor(url, env);
+  if (other) { // its branch and its pull request both go with the one key set for it, so one question answers both rungs
+    const no = await ready(repoDir, url, env, timeoutMs).catch(() => null), at = { v: 1 as const, host: remote.kind, host_name: hostOf(url), through: other.title ?? other.system, ms: Date.now() - t0 };
+    return no ? { ...at, level: 0, reached: ["L0"], not_reached: [{ rung: "L1", reason: no.say }, { rung: "L2", reason: no.say }] } : { ...at, level: 2, reached: ["L0", "L1", "L2"], not_reached: [] };
+  }
   const quiet: NodeJS.ProcessEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_SSH_COMMAND: env["GIT_SSH_COMMAND"] || "ssh -o BatchMode=yes -o ConnectTimeout=5" };
   let l1 = false, l2 = false;
   const p1 = remote.kind === "none" ? Promise.resolve(null) : exec("git", ["push", "--dry-run", "--no-verify", "--porcelain", "origin", `HEAD:refs/heads/loki/rung-probe-${process.pid}`], { cwd: repoDir, env: quiet, timeoutMs });
@@ -78,10 +85,12 @@ export function noPrRungs(originUrl: string | null | undefined, ghHost?: string 
   return { v: 1, level: 0, host: remote.kind, host_name: remote.host, reached: ["L0"], not_reached: [{ rung: "L1", reason: why }, { rung: "L2", reason: why }], ms: 0 };
 }
 
-/** The one plain start line: null at L2. A host without pull request calls gets one line that names what it cannot do, built from the host's own can(). */
+/** The one plain start line: null at L2 on GitHub. Another code host is named with what Loki does there. A host without pull request calls gets one line that
+ *  names what it cannot do, built from the host's own can(). */
 export function rungsStartLine(r: Rungs): string | null {
+  if (r.through) return r.level === 2 ? `loki: this repository is on ${r.through} (${r.host_name}): the work is pushed there as a branch and opened as a ${r.through === "GitLab" ? "merge" : "pull"} request.` : `loki: this repository is on ${r.through} (${r.host_name}), and it cannot be used yet: ${r.not_reached[0]?.reason ?? "it did not answer"}. The job still runs.`;
   if (r.level === 2) return null;
-  if (r.host === "gitlab" || r.host === "bitbucket" || r.host === "azure" || r.host === "plain") return `loki: pull request features are not used on this host (${r.host === "plain" ? "plain git" : r.host})${r.lacks?.length ? `; it cannot ${r.lacks.join(", ")}` : ""}; the work ${r.level === 1 ? "is pushed as a branch" : "stays local"}.`;
+  if (r.host === "gitlab" || r.host === "bitbucket" || r.host === "azure" || r.host === "plain") return `loki: pull request features are not used on this host (${r.host === "plain" ? "plain git" : r.host})${r.lacks?.length ? `; it cannot ${r.lacks.join(", ")}` : ""}; the work stays on a local branch.`;
   const why = r.not_reached.map((n) => `${n.rung}: ${n.reason}`).join("; ");
   return `loki: this run can ${r.level === 1 ? "push a branch but cannot open a pull request" : "not push; the work stays local"} (${why}). The job still runs.`;
 }

@@ -73,7 +73,7 @@ const samePlan = (a: Plan, b: Plan): boolean => JSON.stringify([a.argv, a.cwd, O
 const ownerKey = (): string => { const a = currentActor(); return !a || a.kind === "owner" ? "owner" : `org:${a.orgId}`; };
 
 /** The dry run's JSON (the last stdout line), reduced to the fields the page reads, each bounded. Null when there is no such object. */
-export function readDryRun(stdout: string): { ok: boolean; reason: string | null; acceptance: { line: string; source: string }[]; merges: Record<string, unknown> | null; estimate: { usd_low: number; usd_high: number; minutes: number | null; source: string; size?: "large" } | null; cannot: string[]; raw: Record<string, unknown> } | null {
+export function readDryRun(stdout: string): { ok: boolean; reason: string | null; acceptance: { line: string; source: string }[]; merges: Record<string, unknown> | null; estimate: { usd_low: number; usd_high: number; minutes: number | null; source: string; runs: number | null; size?: string } | null; estimate_line: string | null; cannot: string[]; raw: Record<string, unknown> } | null {
   const line = stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "").pop();
   let j: unknown;
   try { j = JSON.parse(line ?? ""); } catch { return null; }
@@ -82,8 +82,8 @@ export function readDryRun(stdout: string): { ok: boolean; reason: string | null
   const m = isObj(j.merges) ? j.merges : null;
   const merges = m ? { state: ["yes", "no", "unknown"].includes(String(m.state)) ? String(m.state) : "unknown", action: text(m.action, 40), target: typeof m.target === "string" ? text(m.target, 200) : null, line: typeof m.line === "string" ? text(m.line, 1000) : null } : null;
   const e = isObj(j.estimate) ? j.estimate : null;
-  const estimate = e && num(e.usd_low) !== null && num(e.usd_high) !== null ? { usd_low: num(e.usd_low)!, usd_high: num(e.usd_high)!, minutes: num(e.minutes), source: text(e.source, 40), ...(e.size === "large" ? { size: "large" as const } : {}) } : null; // size: COST-SIZE, the issue sized large before the run
-  return { ok: j.ok, reason: typeof j.reason === "string" ? text(j.reason, 1000) : null, acceptance, merges, estimate, cannot: j.cannot.map((c) => text(c, 1000)).filter((c) => c !== "").slice(0, 20), raw: j };
+  const estimate = e && num(e.usd_low) !== null && num(e.usd_high) !== null ? { usd_low: num(e.usd_low)!, usd_high: num(e.usd_high)!, minutes: num(e.minutes), source: text(e.source, 40), runs: num(e.runs), ...(typeof e.size === "string" && e.size !== "" ? { size: text(e.size, 40) } : {}) } : null; // size: the size the quote is for
+  return { ok: j.ok, reason: typeof j.reason === "string" ? text(j.reason, 1000) : null, acceptance, merges, estimate, estimate_line: typeof j.estimate_line === "string" && j.estimate_line !== "" ? text(j.estimate_line, 500) : null, cannot: j.cannot.map((c) => text(c, 1000)).filter((c) => c !== "").slice(0, 20), raw: j };
 }
 
 export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void {
@@ -187,7 +187,7 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
       return refuse(422, reason, "dry_run_failed", `exit ${r.exit ?? "none"}: ${reason}`, { reason, exit: r.exit });
     }
     const t = now(), id = `ctr_${randomBytes(12).toString("hex")}`;
-    const view = { ok: true, id, created_at: new Date(t).toISOString(), expires_at: new Date(t + CONTRACT_TTL_MS).toISOString(), input, repo: basename(plan.cwd), ...(planned.newApp ? { new_app: planned.newApp, folder: plan.cwd } : {}), options, command: plan.argv.slice(1).join(" "), acceptance: parsed.acceptance, merges: parsed.merges, estimate: parsed.estimate, cannot: parsed.cannot, raw: parsed.raw };
+    const view = { ok: true, id, created_at: new Date(t).toISOString(), expires_at: new Date(t + CONTRACT_TTL_MS).toISOString(), input, repo: basename(plan.cwd), ...(planned.newApp ? { new_app: planned.newApp, folder: plan.cwd } : {}), options, command: plan.argv.slice(1).join(" "), acceptance: parsed.acceptance, merges: parsed.merges, estimate: parsed.estimate, estimate_line: parsed.estimate_line, cannot: parsed.cannot, raw: parsed.raw };
     for (const [k, o] of store) if (o.owner === ownerKey() && o.newApp !== undefined && o.state === "ready") { store.delete(k); if (o.plan.cwd !== plan.cwd) release(o); } // a new preview of a new app replaces the one before it
     store.set(id, { id, owner: ownerKey(), created: t, expires: t + CONTRACT_TTL_MS, input, repoArg, newApp: appArg, options, plan, view, state: "ready" });
     audit(db, { kind: "contract.preview", target: id, result: "ok", detail: view.command });

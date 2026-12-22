@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { catalogTierRank, chooseSessionModel, claudeModelsNamedElsewhere, PROVIDER_DEFAULT_MODEL, resolveClaudeModel, resolveLabelModel, roleModel, unknownClaudeModel, type Role } from "../../util/claude_model.ts";
 import type { RunContext, SessionResult, SessionRunOptions } from "../../engine10/types.ts";
-import { agentModelVar } from "../types.ts";
+import { agentModelVar, endpointHostOf } from "../types.ts";
 import { REDO_CHALLENGE } from "../../util/conflict_resume.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
 import { redactSecrets, sanitizeReason } from "../../util/redact.ts";
@@ -46,6 +46,8 @@ export interface ModelPolicy {
   /** null: the model that judges the run's other questions. */
   what_next: string | null;
   checker: Record<CheckerRole, CheckerModel>;
+  /** The models the policy file lists for each role, in its order: who steps in when one of them stops. Absent with no file. */
+  order?: Partial<Record<PolicyRole, string[]>>;
 }
 
 /** The names that pin a whole run to one model, in the order the session runner reads them. */
@@ -91,7 +93,7 @@ export function parseModelPolicy(text: string): { policy: PolicyFile } | { error
       if (!models || models.length === 0) return { error: `${at} allows no model; name at least one, or remove the line to use the default` };
       const plainCall = PLAIN_CALL_ROLES.has(role);
       if (adapter !== "claude" && !plainCall) continue;
-      const bad = models.map((m) => unknownClaudeModel(m)).find((x) => x !== null);
+      const bad = models.map((m) => (adapter === "claude" && !plainCall && endpointHostOf(m) !== null ? `${m} is on another host, and Claude Code runs Claude models only; to build with it, start with --provider opencode and name the models under model_policy.opencode` : unknownClaudeModel(m))).find((x) => x !== null);
       if (bad) return { error: `${at}: ${bad}${adapter === "claude" ? "" : "; this role is a call with no tools, which runs on a Claude model on every adapter"}` };
       const down = models.findIndex((m, i) => i > 0 && (catalogTierRank(m) ?? 0) > (catalogTierRank(models[i - 1]!) ?? 0));
       if (down > 0) return { error: `${at} must list the weakest model first, and ${models[down]} is weaker than ${models[down - 1]} before it` };
@@ -220,7 +222,7 @@ export function resolveModelPolicy(o: { env: Env; adapter: string; runModel: str
   const name = basename(path);
   const refused = notAllowed(env, adapter, name, roles, runModel);
   if (refused) return { error: refused };
-  const facts = { adapter, what_next, checker, file: name, sha256: createHash("sha256").update(JSON.stringify(read.policy)).digest("hex") };
+  const facts = { adapter, what_next, checker, order: roles, file: name, sha256: createHash("sha256").update(JSON.stringify(read.policy)).digest("hex") };
   if (!roles.build) return { ...facts, ...own };
   const cap = adapter === "claude" ? ceilingOf(env) : null;
   const allowed = cap === null ? roles.build : roles.build.filter((m) => tierOf(m) <= cap);
@@ -262,6 +264,31 @@ export function nextAllowed(p: Pick<ModelPolicy, "build">, current: string): str
   const at = p.build.findIndex((m) => sameModel(m, current));
   return p.build[at + 1] ?? null;
 }
+/** The model that steps in when `current` stops answering in `role`: the next one the policy lists after it, or null when it names none. */
+export function standInFor(p: ModelPolicy, role: PolicyRole, current: string): string | null {
+  const list = role === "build" ? p.build : p.order?.[role] ?? (role === "what-next" ? (p.what_next ? [p.what_next] : []) : [p.checker[role].model]);
+  const at = list.findIndex((m) => sameModel(m, current));
+  return at < 0 ? null : list[at + 1] ?? null;
+}
+/** One change of model during a run because a model stopped answering. */
+export interface StandInChange { stage: string; role: PolicyRole; from: string; to: string | null; reason: "rate_limit" | "outage"; waits_for_yes?: string }
+const STOP_WORDS: Readonly<Record<StandInChange["reason"], string>> = { rate_limit: "it hit its rate limit", outage: "its provider was not available" };
+export const standInLine = (c: StandInChange): string => {
+  const head = `The model changed during the run: ${c.from} stopped answering (${STOP_WORDS[c.reason]}) at ${c.stage}, and`;
+  return c.waits_for_yes && c.to ? `${head} ${c.to} needs a yes for ${c.waits_for_yes} before it may take over.` : c.to ? `${head} ${c.to} took over.` : `${head} the policy names no other model for it.`;
+};
+/** The stand-ins a run's events record: a provider.failover event that carries the role it was for. */
+export function standInsOf(events: readonly CostEvent[]): StandInChange[] {
+  const out: StandInChange[] = [];
+  for (const e of events) {
+    const d = e.data;
+    if (e.type !== "provider.failover" || typeof d["role"] !== "string" || typeof d["from_model"] !== "string") continue;
+    const waits = typeof d["waits_for_yes"] === "string" ? d["waits_for_yes"] : null;
+    out.push({ stage: String(e.stage ?? d["stage"] ?? ""), role: d["role"] as PolicyRole, from: d["from_model"], to: typeof d["to_model"] === "string" ? d["to_model"] : null, reason: d["reason"] === "rate_limit" ? "rate_limit" : "outage", ...(waits ? { waits_for_yes: waits } : {}) });
+  }
+  return out;
+}
+
 /** The model options of a session the policy picked: exact, so no later rule caps, routes or replaces it. {} where the site names its own model. */
 export const policyPin = (model: string | null, provider: string): { model: string; pinSource: "policy" } | Record<string, never> =>
   model === null || model === PROVIDER_DEFAULT_MODEL || (provider !== "claude" && (provider === "opencode" ? !model.includes("/") : model.endsWith("(unreported)"))) ? {} : { model, pinSource: "policy" };
@@ -349,8 +376,8 @@ export function escalationCosts(events: readonly CostEvent[]): EscalationCost[] 
   return moves.map((m, i) => ({ ...m, usd_before: costOf(i), usd_after: costOf(i + 1) }));
 }
 /** The policy as the run's statement carries it, with every escalation. */
-export type PolicyStatement = Omit<ModelPolicy, "what_next"> & { what_next: string; escalations: EscalationCost[] };
-export const policyStatement = (p: ModelPolicy, judge: string | null, events: readonly CostEvent[]): PolicyStatement => ({ ...p, what_next: p.what_next ?? judge ?? "none: the rule decides", escalations: escalationCosts(events) });
+export type PolicyStatement = Omit<ModelPolicy, "what_next"> & { what_next: string; escalations: EscalationCost[]; stand_ins: StandInChange[] };
+export const policyStatement = (p: ModelPolicy, judge: string | null, events: readonly CostEvent[]): PolicyStatement => ({ ...p, what_next: p.what_next ?? judge ?? "none: the rule decides", escalations: escalationCosts(events), stand_ins: standInsOf(events) });
 const money = (v: number | null): string => (v === null ? "not measured" : `$${v.toFixed(2)}`);
 export const escalationLine = (e: EscalationCost): string => `${e.from} (${money(e.usd_before)}) to ${e.to} (${money(e.usd_after)}): ${e.reason}`;
 /** The statement's lines for a person. */
@@ -358,11 +385,14 @@ export const policyStatementLines = (s: PolicyStatement): string[] => [
   `- Models: build ${s.build.join(", then ")} (${s.basis})`,
   `- ${checkerLine(s.checker).replace(/^c/, "C")}`,
   `- Escalations: ${s.escalations.length === 0 ? "none" : s.escalations.map(escalationLine).join("; ")}`,
+  ...((s.stand_ins ?? []).length ? [`- Stand-ins: ${s.stand_ins.map(standInLine).join(" ")}`] : []),
 ];
 /** The same for a pull request, only when there is something a reader has to know: a move to a stronger model, or a checker that is not Loki's pinned one. */
 export function policyPrLine(s: PolicyStatement): string | null {
   const moved = s.escalations.map(escalationLine);
   const other = CHECKER_ROLES.some((r) => s.checker[r].how !== "pinned");
-  const parts = [...(moved.length ? [`Models: ${moved.join("; ")}`] : []), ...(other ? [checkerLine(s.checker).replace(/^c/, "C")] : [])];
+  // A stand-in that is also the checker's model checked its own work, which a reader of the change has to know.
+  const own = [...new Set((s.stand_ins ?? []).flatMap((c) => (c.to && !c.waits_for_yes && CHECKER_ROLES.some((r) => sameModel(s.checker[r].model, c.to!)) ? [c.to] : [])))];
+  const parts = [...(moved.length ? [`Models: ${moved.join("; ")}`] : []), ...(s.stand_ins ?? []).map((c) => standInLine(c).replace(/\.$/, "")), ...own.map((m) => `${m} then both built and checked this change`), ...(other ? [checkerLine(s.checker).replace(/^c/, "C")] : [])];
   return parts.length ? parts.join(". ") : null;
 }

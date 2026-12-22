@@ -1,16 +1,16 @@
 // transform/prove.ts: whether a slice's new code does what the old code did. Every recorded test, the held-out ones included, runs on the new
-// side in a checkout from which the slice's old code was deleted, so a pass can only come from the new code. "Proven equal" means every test
-// ran, every result could be compared, and none differs. Anything else is a reason, never a lesser kind of equal.
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+// side in a checkout of its own from which the slice's old code, its history and the recorded tests were deleted, so a pass can only come from
+// the new code. "Proven equal" means every test ran, every result could be compared, and none differs. Anything else is a reason, never a lesser kind of equal.
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { atomicWriteJson } from "../util/atomic.ts";
 import { signDeployRecord, TRANSFORM_SCHEMA } from "../util/receipt_signer.ts";
 import { type CapturedCase, isNamesCase, type Runtime } from "./capture.ts";
-import { guardedPaths, testsPath } from "./prepare.ts";
+import { guardedPaths, TESTS_DIR } from "./prepare.ts";
 import { type Captured, type Side, statementPath } from "./record.ts";
 import { type CaseResult, difference, replay, type Tagged } from "./replay.ts";
 import { newPath, oldFiles, type Slice } from "./slices.ts";
-import { changedPaths, commitOf, git, gitOk, withCheckout } from "./tree.ts";
+import { changedPaths, commitOf, forget, git, gitOk, withCheckout } from "./tree.ts";
 
 export interface Proof {
   equal: boolean;
@@ -92,20 +92,23 @@ export function proveSlice(o: ProveInput): Proof {
   const guarded = guardedPaths(o.slices);
   const base = git(repoDir, ["merge-base", o.head, commit]);
   const changed = changedPaths(repoDir, base, commit);
-  const touched = changed.filter((f) => guarded.has(f) || o.slices.some((s) => f.startsWith(`${testsPath(s)}/`)));
+  const touched = changed.filter((f) => guarded.has(f) || f.startsWith(`${TESTS_DIR}/`));
   if (touched.length > 0) return no(`the change edits files it may not touch: ${touched.join(", ")}`);
   const files = slice.switched.map((f) => newPath(slice, f));
   if (files.some((f) => gitOk(repoDir, ["cat-file", "-e", `${o.prepared}:${f}`]))) return no("new code existed before the tests were recorded");
   return withCheckout(repoDir, commit, (dir) => {
     const missing = files.filter((f) => !existsSync(join(dir, f)));
     if (missing.length > 0) return no(`there is no new code yet: ${missing.join(", ")}`);
+    // A checkout of its own: what the new code left in the other one while the old code was there (a copy of it) is not here.
+    const alone = withCheckout(repoDir, commit, (bare) => {
+      forget(bare, [...oldFiles(slice), TESTS_DIR]);
+      return sideDifferences(bare, slice, tests, { [slice.id]: "new" }, o.captured);
+    });
     const old = sideDifferences(dir, slice, tests, { [slice.id]: "old" }, o.captured);
     const beside = sideDifferences(dir, slice, tests, { [slice.id]: "new" }, o.captured);
-    for (const f of oldFiles(slice)) rmSync(join(dir, f), { force: true });
-    const alone = sideDifferences(dir, slice, tests, { [slice.id]: "new" }, o.captured);
     const count = (found: { diffs: string[]; kept_back: string[] }): number => found.diffs.length + found.kept_back.length;
     const reasons: string[] = [];
-    if (count(alone) > 0 && count(beside) === 0) reasons.push("the new code still needs the old code of this slice: with it deleted, the tests fail");
+    if (count(alone) > 0 && count(beside) === 0) reasons.push("the new code still needs the old code of this slice or its recorded tests: with them deleted, the tests fail");
     reasons.push(...differing(alone, tests.length, "on the new code"));
     reasons.push(...differing(old, tests.length, "on the old side of this commit, so going back would not bring the old behaviour back"));
     if (changed.some((f) => !files.includes(f))) reasons.push(...withCheckout(repoDir, commit, (whole) => neighboursChanged(o, whole)));
