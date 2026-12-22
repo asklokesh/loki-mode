@@ -3141,11 +3141,10 @@ cdv1="$(cdv | head -1)"; cdv2="$(cdv ./copy-receipt.json | sed -n 's/^verdict: /
 cda_n="$(cd "$ROOT/loki-ts" && HOME="$CD/home" CDA="$CD/a" bun -e 'const r = await import("./src/util/repo_record.ts"); console.log(r.allRunDirs(process.env.CDA).map((d) => d.split("/").pop()).join(" "))' 2>&1)"
 [[ " $cda_n " == *" $(basename "$cda_wt") "* ]] && ok "container: an audit archive looks at the runs that worked in worktrees of their own" || bad "container, audit: $cda_n"
 # DEPLOY LOGIN (13.0, ship/credentials.ts): a start with no --deploy still never hands a deploy login to a check command; the check's child sees the plain toolchain names and not VERCEL_TOKEN.
-# Mutation: check_result.ts plainTestEnv without its !isDeployCredential(k) test (the child prints the token and its value).
-dpl="$(cd "$ROOT/loki-ts" && VERCEL_TOKEN=vt-secret-1 NETLIFY_AUTH_TOKEN=nt-secret-2 LOKI_KEEP_PROBE=keepme bun -e '
+# Mutations: check_result.ts plainTestEnv without its !isDeployCredential(k) test (the child prints the token and its value); isDeployCredential returning true for every name (the ordinary one is gone).
+dpl="$(cd "$ROOT/loki-ts" && VERCEL_TOKEN=vt-secret-1 NETLIFY_AUTH_TOKEN=nt-secret-2 ORDINARY_APP_MODE=keepme bun -e '
 const { plainTestEnv } = await import("./src/util/check_result.ts"), cp = await import("node:child_process");
-const e = { ...plainTestEnv(), LOKI_KEEP_PROBE: "keepme" };
-const r = cp.spawnSync("/bin/sh", ["-c", "env"], { env: e, encoding: "utf8" });
-console.log(!/VERCEL_TOKEN|vt-secret-1|NETLIFY_AUTH_TOKEN|nt-secret-2/.test(r.stdout), /LOKI_KEEP_PROBE=keepme/.test(r.stdout), /(^|\n)PATH=/.test(r.stdout));' 2>&1)"
-[ "$dpl" = "true true true" ] && ok "deploy login: a check command started with no --deploy sees no VERCEL_TOKEN or other deploy login, and still gets PATH and the plain test names" || bad "deploy login leaked to a check command or the plain env lost a name: $dpl"
+const r = cp.spawnSync("/bin/sh", ["-c", "env"], { env: plainTestEnv(), encoding: "utf8" });
+console.log(!/VERCEL_TOKEN|vt-secret-1|NETLIFY_AUTH_TOKEN|nt-secret-2/.test(r.stdout), /(^|\n)ORDINARY_APP_MODE=keepme(\n|$)/.test(r.stdout), /(^|\n)PATH=/.test(r.stdout));' 2>&1)"
+[ "$dpl" = "true true true" ] && ok "deploy login: a check command started with no --deploy sees no VERCEL_TOKEN or other deploy login, and still gets PATH and an ordinary variable of the person's own" || bad "deploy login leaked to a check command or the plain env lost a name: $dpl"
 finish

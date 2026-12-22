@@ -525,6 +525,7 @@ async function followRun(argv: readonly string[]): Promise<void> {
   if (!at) return;
   process.env["LOKI_DIR"] = at.loki;
   if (!at.dir || FILE_VERBS.has(verb)) return;
+  process.env["LOKI_FOLLOWED_FROM"] = here; // the folder the person typed in: `loki stop` marks that folder's open program, not the run's worktree
   process.chdir(at.dir);
   process.env["PWD"] = at.dir;
   if (verb === "answer" || verb === "resume") Object.assign(process.env, { LOKI_ISOLATED_WORKTREE: at.dir, LOKI_KEEP_RUN_BRANCH: "1" }); // the run goes on in its own worktree, never in one more

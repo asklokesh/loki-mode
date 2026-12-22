@@ -2514,16 +2514,17 @@ export function caseText(path: string, src: string, lines: readonly number[]): {
 export type RelevanceMode = "off" | "file" | "case";
 /** Whether a base-red, head-green test file still counts as the fail-then-pass proof (pure; seal.ts failThenPass, the unit cells). `rel` is today's whole-file test (symbolGap or reach) and runs first, so this can only remove a
  *  file. `frames` (baseAssertFrames, via the base runner) places each base assertion failure in a case; `invented` is the changed symbols the base lacks and the task does not name. A file is removed only when every such case is
- *  irrelevant: its failing statement names an invented symbol (its case text naming a kept symbol beside it does not save it). Anything unreadable keeps the file (mode "file").
- *  #736: the file is prepared once; per block only its failing statement is read. */
-export function proofRelevance(path: string, src: string, frames: number[][] | null | undefined, rel: (t: string) => boolean, invented: readonly string[], env: NodeJS.ProcessEnv = process.env): { counts: boolean; whole: boolean; mode: RelevanceMode; blocks: number; irrelevant: number } {
+ *  irrelevant: its case text fails `rel` and its failing statement names an invented symbol (with `viaStandIns`, the statement alone decides). Anything unreadable keeps the file (mode "file").
+ *  #736: the file is prepared once, and the case text and `rel` run once per distinct set of own cases (blocks in one case share both); per block only its failing statement is read. Same answers. */
+export function proofRelevance(path: string, src: string, frames: number[][] | null | undefined, rel: (t: string) => boolean, invented: readonly string[], env: NodeJS.ProcessEnv = process.env, viaStandIns = false): { counts: boolean; whole: boolean; mode: RelevanceMode; blocks: number; irrelevant: number } {
   const whole = rel(src);
   if (!whole) return { counts: false, whole, mode: "file", blocks: 0, irrelevant: 0 };
   if (!relevancePerCaseOn(env)) return { counts: true, whole, mode: "off", blocks: 0, irrelevant: 0 };
   if (!frames || frames.length === 0) return { counts: true, whole, mode: "file", blocks: 0, irrelevant: 0 };
   const p = casePrep(path, src), owns = p ? frames.map((l) => ownCases(p, l)) : [];
   if (!p || owns.some((o) => o.length === 0)) return { counts: true, whole, mode: "file", blocks: 0, irrelevant: 0 };
-  const irrelevant = frames.filter((l) => { const ids = identifierSet(stmtText(p, l)); return invented.some((s) => ids.has(s)); }).length; // #890: a failing statement that names an invented symbol is irrelevant even when its case also names a kept one (the base run has stand-ins for added names, so such a case is red whatever the change did to the kept symbol)
+  const relOf = new Map<string, boolean>();
+  const irrelevant = frames.filter((l, k) => { const key = owns[k]!.join(","); let r = relOf.get(key); if (r === undefined) { r = rel(fullText(p, owns[k]!)); relOf.set(key, r); } if (r && !viaStandIns) return false; const ids = identifierSet(stmtText(p, l)); return invented.some((s) => ids.has(s)); }).length; // viaStandIns (#890): the base run of this file was repeated with stand-ins for the added names and its frames come from that run, so a statement naming an invented symbol fails whatever the change did to the kept symbol beside it
   return { counts: irrelevant < frames.length, whole, mode: "case", blocks: frames.length, irrelevant };
 }
 export const relevantProof = (...a: Parameters<typeof proofRelevance>): boolean => proofRelevance(...a).counts;

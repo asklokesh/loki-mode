@@ -24,7 +24,7 @@ export const NETWORK_LINES: readonly { line: string; file: string }[] = [
 ];
 
 /** The paragraph under the lines, also the same words as docs/verify-pr.md: what the check's text can hold, and what GitHub keeps. */
-export const NETWORK_NOTE = "The check's text can hold the first error of a run and a test the pull request adds. GitHub also keeps the result with the workflow run (the short file stores it as an artifact for 7 days).";
+export const NETWORK_NOTE = "The check's text can hold the first error of a run and a test the pull request adds. GitHub also keeps the result with the workflow run (the short file stores it as an artifact for 7 days). The readable result page and that same result are also in the run's `loki-proof` artifact for 30 days, and the check links the run. Anyone who can read the repository's workflow runs can open them.";
 
 
 const Node = ({ b, s }: { b: string; s: string }) => <div className="node"><b>{b}</b><span>{s}</span></div>;
