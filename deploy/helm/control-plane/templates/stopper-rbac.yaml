@@ -1,0 +1,40 @@
+{{- if .Values.stopper.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "lcp.fullname" . }}-stopper
+  labels:
+    {{- include "lcp.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "lcp.fullname" . }}-stopper
+  namespace: {{ include "lcp.boxesNamespace" . }}
+  labels:
+    {{- include "lcp.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [{{ index (splitList "/" .Values.stopper.sandboxApiVersion) 0 | quote }}]
+    resources: ["sandboxes"]
+    verbs: ["get", "list", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "lcp.fullname" . }}-stopper
+  namespace: {{ include "lcp.boxesNamespace" . }}
+  labels:
+    {{- include "lcp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "lcp.fullname" . }}-stopper
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "lcp.fullname" . }}-stopper
+    namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -51,7 +51,10 @@ spec:
         imagePullSecrets:
           {{- toYaml . | nindent 10 }}
         {{- end }}
-        serviceAccountName: {{ include "autonomi.serviceAccountName" . }}
+        serviceAccountName: {{ include "autonomi.workerServiceAccountName" . }}
+        {{- if include "autonomi.boxes.on" . }}
+        automountServiceAccountToken: true
+        {{- end }}
         restartPolicy: Never
         {{- with .Values.worker.runtimeClassName }}
         runtimeClassName: {{ . | quote }}
@@ -86,6 +89,9 @@ spec:
               {{- end }}
               - name: LOKI_DURABLE_STATE
                 value: "1"
+              {{- if include "autonomi.boxes.on" . }}
+              {{- include "autonomi.boxes.env" . | nindent 14 }}
+              {{- end }}
               {{- with .Values.queue.extraEnv }}
               {{- toYaml . | nindent 14 }}
               {{- end }}
