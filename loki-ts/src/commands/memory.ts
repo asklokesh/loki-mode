@@ -1,14 +1,11 @@
-// Port of autonomy/loki cmd_memory() -- subset for Phase 2:
-// `list` / `ls` and `index` only. Other subcommands (show, consolidate,
-// timeline, etc.) defer to bash via execLegacyBash.
-import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
+// `loki memory`: the lessons, learnings and store subcommands, all in TypeScript over mcp/memory_store.ts.
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { suggestWord } from "../cli/registry.ts";
 import { BOLD, GREEN, YELLOW, CYAN, NC } from "../util/colors.ts";
-import { homeLokiDir, lokiDir, REPO_ROOT } from "../util/paths.ts";
-import { runInline } from "../util/python.ts";
+import { homeLokiDir } from "../util/paths.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { orgKnowledgeBlock } from "../knowledge/knowledge.ts";
 import { GhError, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel } from "../util/pr_lessons.ts";
@@ -19,6 +16,7 @@ import { inScope, listRepoFilesForStandards, loadStandardsPacks, standardsBlock,
 import { evaluateStandards, stdDeadlineS } from "../util/skill_checks.ts";
 import { changedFiles } from "../util/check_result.ts";
 import { safeGit } from "../util/safe_git.ts";
+import { consolidate, ensureStore, getStats, ingestFromSummary, loadEpisode, loadPattern, loadSkill, memoryRoot, readJson, rebuildIndex, retrieveTaskAware, type Rec } from "../mcp/memory_store.ts";
 
 const LEARNINGS_DIR = resolve(homeLokiDir(), "learnings");
 
@@ -62,49 +60,160 @@ export async function runMemoryList(json = false): Promise<number> {
 }
 
 export async function runMemoryIndex(rebuild: boolean): Promise<number> {
+  const base = memoryRoot();
   if (rebuild) {
-    // Mirror autonomy/loki memory index rebuild: MemoryEngine.rebuild_index()
-    // against the caller's .loki/memory, non-zero on failure.
-    const py = `
-import sys
-try:
-    from memory.engine import MemoryEngine
-    engine = MemoryEngine(base_path='.loki/memory')
-    engine.rebuild_index()
-    total = (engine.get_index() or {}).get('total_memories', 0)
-except Exception as e:
-    print(f'Error: index rebuild failed: {type(e).__name__}: {e}', file=sys.stderr)
-    sys.exit(1)
-print(f'Index rebuilt: {total} memories indexed')
-`.trim();
-    const existing = process.env["PYTHONPATH"];
-    const r = await runInline(py, {
-      cwd: process.cwd(),
-      env: { PYTHONPATH: existing ? `${REPO_ROOT}:${existing}` : REPO_ROOT },
-    });
-    process.stdout.write(r.stdout);
-    if (r.exitCode !== 0) {
-      process.stderr.write(r.stderr || `Error: index rebuild failed (exit ${r.exitCode})\n`);
-      return r.exitCode || 1;
+    try {
+      process.stdout.write(`Index rebuilt: ${rebuildIndex(ensureStore()).total_memories} memories indexed\n`);
+      return 0;
+    } catch (e) {
+      process.stderr.write(`Error: index rebuild failed: ${e instanceof Error ? e.message : String(e)}\n`);
+      return 1;
     }
-    return 0;
   }
+  return printStoreJson(resolve(base, "index.json"), "No index found");
+}
 
-  // Display mode: cat .loki/memory/index.json | python3 -m json.tool
-  const indexPath = resolve(lokiDir(), "memory", "index.json");
-  if (!existsSync(indexPath)) {
-    process.stdout.write(`No index found\n`);
-    return 0;
-  }
-  const r = await runInline(
-    `import json, sys; sys.stdout.write(json.dumps(json.load(open(${JSON.stringify(indexPath)})), indent=4) + "\\n")`,
-  );
-  if (r.exitCode !== 0) {
-    process.stdout.write(`No index found\n`);
-    return 0;
-  }
-  process.stdout.write(r.stdout);
+function printStoreJson(file: string, none: string): number {
+  const data = readJson(file);
+  process.stdout.write(data ? `${JSON.stringify(data, null, 4)}\n` : `${none}\n`);
   return 0;
+}
+
+const LEARNING_KINDS = ["patterns", "mistakes", "successes"] as const;
+
+/** One learnings file's entries: lines of JSON that carry a description; header lines are skipped. */
+function learningEntries(kind: string): Rec[] {
+  const file = resolve(LEARNINGS_DIR, `${kind}.jsonl`);
+  if (!existsSync(file)) return [];
+  const out: Rec[] = [];
+  for (const line of readFileSync(file, "utf-8").split("\n")) {
+    try {
+      const e = JSON.parse(line) as Rec;
+      if (e && typeof e["description"] === "string") out.push(e);
+    } catch { /* blank or damaged line */ }
+  }
+  return out;
+}
+
+const learningsHeader = (): string => `${JSON.stringify({ version: "1.0", created: new Date().toISOString().replace(/\.\d+Z$/, "Z") })}\n`;
+
+function argValue(argv: readonly string[], flag: string, fallback: string): string {
+  const i = argv.indexOf(flag);
+  return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1]! : fallback;
+}
+
+const REMOVED_MEMORY: Record<string, string> = {
+  economics: "Use: loki stats",
+  vectors: 'Use: loki ask "<question>" or loki knowledge',
+  namespace: "Set LOKI_MEMORY_BASE_PATH to the store folder the repositories share",
+  ns: "Set LOKI_MEMORY_BASE_PATH to the store folder the repositories share",
+  "--namespace": "Set LOKI_MEMORY_BASE_PATH to the store folder the repositories share",
+  replay: "Use: loki memory lessons",
+  "enable-hook": "The episode hook is removed; the MCP tool loki_memory_capture_session_summary stores a session",
+  "disable-hook": "The episode hook is removed; the MCP tool loki_memory_capture_session_summary stores a session",
+  compound: 'It drove the removed legacy loop; use: loki start "<goal>"',
+  graph: "What Loki knows across repositories is: loki knowledge sources, loki knowledge find (connect a repository with: loki knowledge add <folder>)",
+  crossproject: "What Loki knows across repositories is: loki knowledge sources, loki knowledge find (connect a repository with: loki knowledge add <folder>)",
+};
+
+const json2 = (v: unknown): string => `${JSON.stringify(v, null, 2)}\n`;
+
+/** The store subcommands that read and write .loki/memory (or LOKI_MEMORY_BASE_PATH) through memory_store.ts. Returns null when `sub` is not one of them. */
+async function runStoreSub(sub: string, argv: readonly string[]): Promise<number | null> {
+  const rest = argv.slice(1);
+  const base = memoryRoot();
+  switch (sub) {
+    case "index": return runMemoryIndex(argv[1] === "rebuild");
+    case "show": {
+      const kind = rest[0] && !rest[0].startsWith("-") ? rest[0].replace(/s?$/, "s") : "all";
+      const limit = Number(argValue(rest, "--limit", argValue(rest, "-l", "20"))) || 20;
+      const project = argValue(rest, "--project", argValue(rest, "-p", ""));
+      const kinds = kind === "all" ? LEARNING_KINDS : LEARNING_KINDS.filter((k) => k === kind);
+      if (kinds.length === 0) { process.stderr.write("Usage: loki memory show <patterns|mistakes|successes> [--limit N] [--project P]\n"); return 2; }
+      for (const k of kinds) {
+        const rows = learningEntries(k).filter((e) => !project || (e["project"] ?? "") === project).slice(0, limit);
+        process.stdout.write(`${BOLD}${k[0]!.toUpperCase()}${k.slice(1)}${NC}\n`);
+        process.stdout.write(rows.length ? rows.map((e) => `[${e["project"] ?? "unknown"}] ${String(e["description"]).slice(0, 100)}\n`).join("") : `(empty - no ${k} recorded)\n`);
+      }
+      return 0;
+    }
+    case "stats": {
+      const cats = LEARNING_KINDS.map((k) => [k, learningEntries(k)] as const);
+      const projects = new Map<string, number>();
+      for (const [, rows] of cats) for (const e of rows) projects.set(e["project"] ?? "unknown", (projects.get(e["project"] ?? "unknown") ?? 0) + 1);
+      process.stdout.write(`${BOLD}Learning Statistics${NC}\nBy Category:\n${cats.filter(([, r]) => r.length).map(([k, r]) => `  ${k}: ${r.length}\n`).join("")}\nBy Project:\n${[...projects].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([p, n]) => `  ${p}: ${n}\n`).join("")}`);
+      process.stdout.write(`\nMemory store: ${json2(getStats(base))}`);
+      return 0;
+    }
+    case "clear": {
+      const kind = rest[0];
+      if (kind !== undefined && !(LEARNING_KINDS as readonly string[]).includes(kind)) { process.stderr.write(`Unknown type: ${kind}\nValid types: ${LEARNING_KINDS.join(", ")}\n`); return 1; }
+      const auto = (process.env["LOKI_AUTO_CONFIRM"] ?? process.env["CI"] ?? "false") === "true";
+      if (kind === undefined && !auto) { process.stderr.write("This deletes ALL cross-project learnings. Set LOKI_AUTO_CONFIRM=true to confirm.\n"); return 1; }
+      await mkdir(LEARNINGS_DIR, { recursive: true });
+      for (const k of kind ? [kind] : LEARNING_KINDS) writeFileSync(resolve(LEARNINGS_DIR, `${k}.jsonl`), learningsHeader());
+      process.stdout.write(kind ? `Cleared ${kind}\n` : "All learnings cleared\n");
+      return 0;
+    }
+    case "export": {
+      const out = rest[0] ?? "learnings-export.json";
+      writeFileSync(out, json2(Object.fromEntries(LEARNING_KINDS.map((k) => [k, learningEntries(k)]))));
+      process.stdout.write(`Exported to ${out}\n`);
+      return 0;
+    }
+    case "dedupe": case "dedup": {
+      let kept = 0, removed = 0;
+      for (const k of LEARNING_KINDS) {
+        const file = resolve(LEARNINGS_DIR, `${k}.jsonl`);
+        if (!existsSync(file)) continue;
+        const seen = new Set<string>(), keep: Rec[] = [];
+        let n = 0, dup = 0;
+        for (const line of readFileSync(file, "utf-8").split("\n")) {
+          let e: Rec;
+          try { e = JSON.parse(line) as Rec; } catch { continue; }
+          if (typeof e["description"] !== "string") { if (e["version"] !== undefined) keep.push(e); continue; }
+          const h = e["description"].trim().toLowerCase();
+          if (seen.has(h)) dup++; else { seen.add(h); keep.push(e); n++; }
+        }
+        writeFileSync(file, keep.map((e) => `${JSON.stringify(e)}\n`).join(""));
+        kept += n; removed += dup;
+        process.stdout.write(dup ? `${k}: kept ${n}, removed ${dup} duplicates\n` : `${k}: ${n} entries (no duplicates)\n`);
+      }
+      process.stdout.write(`\nTotal: kept ${kept} unique entries, removed ${removed} duplicates\n`);
+      return 0;
+    }
+    case "timeline": return printStoreJson(resolve(base, "timeline.json"), "No timeline found");
+    case "consolidate": {
+      const hours = Number(argValue(rest, "--since-hours", "24"));
+      if (!Number.isFinite(hours) || hours <= 0) { process.stderr.write("Usage: loki memory consolidate [--since-hours N]\n"); return 2; }
+      process.stdout.write(json2(consolidate(ensureStore(), hours)));
+      return 0;
+    }
+    case "retrieve": {
+      const text = rest.filter((a, i) => !a.startsWith("-") && rest[i - 1] !== "--top").join(" ").trim();
+      if (!text) { process.stderr.write("Usage: loki memory retrieve <text> [--top N]\n"); return 2; }
+      process.stdout.write(json2(retrieveTaskAware(base, { goal: text }, Number(argValue(rest, "--top", "5")) || 5)));
+      return 0;
+    }
+    case "episode": case "pattern": case "skill": {
+      const id = rest[0];
+      if (!id) { process.stderr.write(`Usage: loki memory ${sub} <id>\n`); return 2; }
+      const got = sub === "episode" ? loadEpisode(base, id) : sub === "pattern" ? loadPattern(base, id) : loadSkill(base, id);
+      if (!got) { process.stderr.write(`Error: no such ${sub} '${id}'\n`); return 1; }
+      process.stdout.write(json2(got));
+      return 0;
+    }
+    case "ingest": {
+      if (!rest.includes("--from-stdin")) { process.stderr.write("Usage: loki memory ingest --from-stdin   (a JSON summary: goal, outcome, files_modified, files_read, tool_calls_summary, duration_seconds)\n"); return 2; }
+      let d: Rec;
+      try { d = JSON.parse(await new Response(Bun.stdin.stream()).text()) as Rec; } catch { process.stderr.write("Error: stdin is not JSON\n"); return 1; }
+      const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
+      const path = ingestFromSummary(base, { goal: String(d["goal"] ?? ""), outcome: String(d["outcome"] ?? "success"), filesModified: list(d["files_modified"]), filesRead: list(d["files_read"]), toolCallsSummary: typeof d["tool_calls_summary"] === "string" ? d["tool_calls_summary"] : null, durationSeconds: Number(d["duration_seconds"]) || 0 });
+      process.stdout.write(`Stored ${path}\n`);
+      return 0;
+    }
+    default: return null;
+  }
 }
 
 export interface MemoryHit { run_id: string; date: string; file: string; line: number; text: string }
@@ -358,34 +467,13 @@ export async function runMemory(argv: readonly string[]): Promise<number> {
         throw e;
       }
     }
-    case "index":
-      return runMemoryIndex(argv[1] === "rebuild");
     default: {
-      // Defer all other subcommands (show, consolidate, timeline,
-      // ingest, ...) to bash.
-      // v7.4.2 fix (BUG-9): cap legacy bash fall-through at 1h.
-      // v7.7.18a fix: `run()` does not propagate stdin, so piped input
-      // (e.g. `echo '{}' | loki memory ingest --from-stdin`) was lost
-      // when the Bun route fell through to bash. Use Bun.spawn directly
-      // with stdin: "inherit" so piped input survives the route hop.
-      const bashCmd = resolve(REPO_ROOT, "autonomy", "loki");
-      const TIMEOUT_MS = 3600000;
-      const proc = Bun.spawn({
-        cmd: [bashCmd, "memory", ...argv],
-        stdin: "inherit",
-        stdout: "inherit",
-        stderr: "inherit",
-        env: { ...process.env, LOKI_LEGACY_BASH: "1" },
-      });
-      const killTimer = setTimeout(() => {
-        try { proc.kill("SIGKILL"); } catch { /* already exited */ }
-      }, TIMEOUT_MS);
-      try {
-        const exitCode = await proc.exited;
-        return exitCode;
-      } finally {
-        clearTimeout(killTimer);
-      }
+      const removed = REMOVED_MEMORY[sub];
+      if (removed !== undefined) { process.stderr.write(`loki: 'loki memory ${sub}' was removed. ${removed}.\n`); return 2; }
+      const rc = await runStoreSub(sub, argv);
+      if (rc !== null) return rc;
+      process.stderr.write(`Error: unknown subcommand '${sub}' for 'memory'\n`);
+      return 2;
     }
   }
 }
