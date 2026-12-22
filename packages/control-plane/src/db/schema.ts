@@ -246,6 +246,7 @@ export const workIndex = sqliteTable("work_index", {
   riskRank: integer("risk_rank").notNull().default(3),
   harm: text("harm"), // record | refused | secret: what could cause harm if nobody looks, null for the rest
   dueAt: text("due_at"), // when it goes on by itself, null when it waits for a person
+  cause: text("cause"), // what it waits for with the numbers and ids taken out: pieces of work with the same cause in one repository are one row of Needs you
   hidden: integer("hidden").notNull().default(0),
   answered: integer("answered").notNull().default(0),
   search: text("search").notNull().default(""), // lower case: title, repository, person, issue and the text of the request

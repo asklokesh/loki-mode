@@ -54,6 +54,9 @@ export function stateOf(it: Pick<Item, "bucket" | "waiting" | "ack" | "doing" | 
   }
 }
 
+/** What a piece waits for, without the numbers, ids and quoted names in the sentence, so that the same cause in the same repository reads as one. */
+export const causeOf = (why: string): string => why.toLowerCase().replace(/`[^`]*`|"[^"]*"/g, "").replace(/\b[0-9a-f]{7,}\b/g, "").replace(/\d+/g, "#").replace(/\s+/g, " ").trim().slice(0, 160);
+
 /** Untitled work is named by where and when it was started (PLAN 5.1): never a run id. */
 const untitled = (repo: string | null, at: string | null): string => `Untitled start in ${repo ?? "this Hub"}, ${(at ?? FLOOR).slice(0, 16).replace("T", " ")}`;
 
@@ -82,7 +85,7 @@ function build(db: Db, rows: Row[], isRun?: IsRun): { put: Put[]; members: Map<s
       proofLabel: proof.label, proofProven: proof.proven, proofTotal: proof.total, title, askedBy: asked, issueRef: l.issueRef, changeId: l.changeId ?? l.runId, goalId: goalOfChange(l.changeId) ?? l.goalId,
       latestSource: l.sourceId, latestRun: l.runId, startedAt: l.startedAt, updatedAt: l.lastEventAt ?? l.endedAt ?? l.startedAt ?? FLOOR, stateSince: since ?? FLOOR,
       costUsd: costs.every((c) => typeof c === "number") ? Math.round((costs as number[]).reduce((a, b) => a + b, 0) * 1e6) / 1e6 : null, attempts: it.list.length,
-      risk: tier, riskRank: tier === "high" ? 0 : tier === "medium" ? 1 : tier === "low" ? 2 : 3, harm, dueAt: it.queue?.until ?? null,
+      risk: tier, riskRank: tier === "high" ? 0 : tier === "medium" ? 1 : tier === "low" ? 2 : 3, harm, dueAt: it.queue?.until ?? null, cause: open && it.waiting ? causeOf(it.waiting.why) : null,
       hidden: it.hidden ? 1 : 0, answered: it.doing === "ANSWERED" ? 1 : 0,
       search: [title, repo ?? "", asked ?? "", l.issueRef ?? "", request].join(" ").toLowerCase(),
     };
@@ -235,6 +238,10 @@ export function queryIndex(db: Db, q: IndexQuery): IndexAnswer {
     next_cursor: more && last ? Buffer.from(JSON.stringify([last.sv, last.row.id])).toString("base64url") : null,
   };
 }
+
+/** Every piece that waits on a person (waiting or ready to merge), in the reader's scope, held to a repository and a person when asked: what Needs you orders over the whole queue. */
+export const waitingRows = (db: Db, q: Pick<IndexQuery, "view" | "repo" | "person">): IndexRow[] =>
+  db.select().from(workIndex).where(and(inArray(workIndex.state, ["waiting", "ready"]), where(q, false))).all();
 
 /** Every row the same filters keep, in the order asked, without paging: what an export holds. */
 export function everyRow(db: Db, q: IndexQuery): IndexRow[] {
