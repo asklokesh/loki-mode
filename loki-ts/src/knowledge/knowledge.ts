@@ -288,16 +288,33 @@ export class Knowledge {
 
   /** The sources this query may read. A checkout's rights are the folder's own, so they are read again here; its facts are checked against its files. */
   private open(who: Who, only?: string): Allowed[] {
-    const snapshots = this.store.snapshots();
-    for (const s of this.store.sources()) {
-      const snap = snapshots.get(s.id);
-      if (s.kind !== "code" || !snap) continue;
-      // nobody but the service moves a kept clone, and it reads the facts again when it does; its readers are the ones an admin named
-      if (isKept(s) && snapshotAge(snap, this.store.now()) < snap.ttl_s / 2) continue;
-      this.store.setReaders(s.id, this.codeReaders(s));
-      if (!isKept(s)) markStale(this.store, s);
+    if (this.heads === null) {
+      const snapshots = this.store.snapshots();
+      for (const s of this.store.sources()) this.readRights(s, snapshots.get(s.id));
     }
     return allowedSources(this.store, who, only);
+  }
+  private readRights(s: SourceRow, snap: ReturnType<KnowledgeStore["snapshot"]> | undefined): void {
+    if (s.kind !== "code" || !snap) return;
+    // nobody but the service moves a kept clone, and it reads the facts again when it does; its readers are the ones an admin named
+    if (isKept(s) && snapshotAge(snap, this.store.now()) < snap.ttl_s / 2) return;
+    this.store.setReaders(s.id, this.codeReaders(s));
+    if (!isKept(s)) markStale(this.store, s);
+  }
+  /** The commit each checkout stood at when `reading` read its rights; null outside of it. */
+  private heads: Map<string, string | null> | null = null;
+  private headNow = (s: SourceRow): string | null => (isKept(s) ? s.commit_sha : this.heads?.has(s.id) ? this.heads.get(s.id) ?? null : headOf(s.location));
+  /** Many questions over many sources in one reading: every checkout's rights are read once, one checkout at a time with other work let through between them,
+   *  and the questions `ask` puts are answered from that. Each is still held to who asks and still put on record. */
+  async reading<T>(ask: () => T): Promise<T> {
+    const heads = new Map<string, string | null>(), snapshots = this.store.snapshots();
+    for (const s of this.store.sources()) {
+      this.readRights(s, snapshots.get(s.id));
+      if (s.kind === "code" && !isKept(s)) heads.set(s.id, headOf(s.location));
+      await new Promise<void>((r) => setImmediate(r));
+    }
+    this.heads = heads;
+    try { return ask(); } finally { this.heads = null; }
   }
 
   /** Runs a read under its permission check and puts it on record, answered or refused, before anything is returned. */
@@ -385,7 +402,7 @@ export class Knowledge {
     if (push) return [`${source.name} was pushed to ${push.commit_sha.slice(0, 12)} at ${push.received_at.slice(0, 16)} and has not been read since${push.note ? ` (${push.note})` : ""}; what is known about it is older`];
     if (what === "facts") return [];
     if (!report) return [`${source.name} has no index yet; run loki knowledge sync ${source.name}`];
-    const head = isKept(source) ? source.commit_sha : headOf(source.location);
+    const head = this.headNow(source);
     const out = report.commit === head ? [] : [`${source.name} was indexed at ${report.commit.slice(0, 12)} and is now at ${(head ?? "").slice(0, 12)}; run loki knowledge sync ${source.name}`];
     if (!this.index.textHeld(report)) out.push(`${source.name} was indexed before text search was built in, so words in it are not found yet; run loki knowledge sync ${source.name}`);
     if (what === "text") return out;
@@ -443,7 +460,7 @@ export class Knowledge {
         return {
           id: source.id, name: source.name, kind: source.kind, synced_at: source.synced_at, commit: source.commit_sha, items: { current: count("current"), stale: count("stale"), retired: count("retired") },
           owners: source.kind === "code" ? ownersOf(source.location, null, this.index.declared(source.id)?.catalogueOwner ?? null) : [],
-          engine: report?.engine ?? [], behind: source.kind === "code" && (push !== undefined || report?.commit !== (isKept(source) ? source.commit_sha : headOf(source.location))), ...(push ? { waiting_for: push.commit_sha } : {}), note: push?.note ?? source.note,
+          engine: report?.engine ?? [], behind: source.kind === "code" && (push !== undefined || report?.commit !== this.headNow(source)), ...(push ? { waiting_for: push.commit_sha } : {}), note: push?.note ?? source.note,
         };
       });
       const edges = this.edges(allowed.filter((a) => a.source.kind === "code"));

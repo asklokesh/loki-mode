@@ -5,7 +5,7 @@ import type { AfterEnd, ItemPlace, Sign, UndoLine, WideCounts, WideEvent, WideIt
 import { hubGet } from "./pages";
 
 export type { AfterEnd, Sign, UndoLine, WideCounts, WideEvent, WideItem, WidePlan };
-export type WideView = WideSummary & { needs: Need[]; can: { act: boolean; start: boolean; why_not: string | null } };
+export type WideView = WideSummary & { needs: Need[]; can: { act: boolean; whole: boolean; start: boolean; why_not: string | null } };
 export interface ItemQuery { place?: string; state?: string; wave?: number; owner?: string; repo?: string; cursor?: string; limit?: number }
 
 const enc = encodeURIComponent;
@@ -40,23 +40,20 @@ export function scopeSentence(c: WideCounts): string {
     `${c.out} ${c.out === 1 ? "does" : "do"} not`,
   ];
   const unread = c.unread ? ` ${c.unread} could not be read.` : "";
-  const left = c.left_out ? ` ${c.left_out} of those ${c.left_out === 1 ? "is" : "are"} left out.` : "";
+  const left = c.left_out ? ` ${c.left_out} more ${c.left_out === 1 ? "was" : "were"} left out by a person.` : "";
   return `${c.read} of ${c.sources} repositories read. ${parts.join(", ")}.${left}${unread}`;
 }
 
-/** The items in scope: placed "in" and not left out. */
-export const inScope = (c: WideCounts): number => Math.max(0, c.in - c.left_out);
-
 /** "4 in scope: 3 done, 1 needs you." Pure. Done means the run's own label is VERIFIED or already done; the pull request words follow. */
-export function boardSentence(c: WideCounts): string {
-  const n = inScope(c);
+export function boardSentence(c: WideCounts, over = false): string {
+  const n = c.in;
   if (n === 0) return "Nothing in scope yet.";
   const notStarted = Math.max(0, n - c.good - c.not_good - c.running - c.waiting);
   const parts = [
     c.good ? `${c.good} done` : "",
     c.running ? `${c.running} running` : "",
     c.waiting ? `${c.waiting} waiting` : "",
-    c.not_good ? `${c.not_good} ${c.not_good === 1 ? "needs" : "need"} you` : "",
+    c.not_good ? (over ? `${c.not_good} not good` : `${c.not_good} ${c.not_good === 1 ? "needs" : "need"} you`) : "",
     notStarted ? `${notStarted} not started` : "",
   ].filter(Boolean);
   const pr = [c.pr_open ? `${c.pr_open} open` : "", c.pr_merged ? `${c.pr_merged} merged` : "", c.pr_closed ? `${c.pr_closed} closed` : ""].filter(Boolean);
@@ -65,7 +62,7 @@ export function boardSentence(c: WideCounts): string {
 
 /** The progress line's three parts as percentages of the items in scope: done, needs a person, running. Pure. */
 export function progressParts(c: WideCounts): { done: number; need: number; run: number } {
-  const n = inScope(c);
+  const n = c.in;
   if (n === 0) return { done: 0, need: 0, run: 0 };
   const pct = (v: number): number => Math.min(100, Math.round((v / n) * 1000) / 10);
   return { done: pct(c.good), need: pct(c.not_good), run: pct(c.running) };
@@ -89,7 +86,7 @@ export function stageSentence(v: Pick<WideSummary, "stage" | "held" | "stopped" 
       return cur ? `Wave ${cur.n} of ${v.waves.filter((w) => w.n > 0).length} is running.` : "Carrying it through the other repositories.";
     }
     case "held": return v.held?.why ? `Held: ${v.held.why}` : "Held: waiting for you.";
-    case "done": return "Finished. Every repository in scope has had its turn.";
+    case "done": return `Finished. Every repository in scope has had its turn.${v.counts.not_good ? ` ${v.counts.not_good} did not come out good and ${v.counts.not_good === 1 ? "was" : "were"} let stand.` : ""}`;
     case "stopped": return v.stopped ? `Stopped by ${whoName(v.stopped.by)}${v.stopped.reason ? `: ${v.stopped.reason}` : "."}` : "Stopped.";
   }
 }
@@ -124,7 +121,7 @@ const EVENT_WORDS: Record<WideEvent["kind"], string> = {
 export function eventSentence(e: Pick<WideEvent, "kind" | "data">): string {
   const d = e.data ?? {};
   const str = (k: string): string => (typeof d[k] === "string" ? (d[k] as string) : "");
-  const repo = str("repo"), why = str("reason") || str("why") || str("note");
+  const repo = str("repo"), why = [str("label"), str("reason") || str("why") || str("note") || str("said")].filter(Boolean).join("; ").replace(/[.\s]+$/, "");
   return `${EVENT_WORDS[e.kind] ?? e.kind}${repo ? `: ${repo}` : ""}${why ? ` (${why})` : ""}.`;
 }
 

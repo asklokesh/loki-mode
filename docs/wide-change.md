@@ -10,7 +10,7 @@ The repositories must be connected to the knowledge layer of the machine (`loki 
 
 A run can only start in a checkout on the machine that runs it. A repository Loki cloned for its own index is kept as a copy to read, not a checkout to work in, so it is listed as unread with the cause. To include it, run `loki knowledge remove <name>`, then `loki knowledge add <folder>`.
 
-In this release the runs start on the machine that holds the checkouts: the machine of the command, or a Hub that runs on it. A Hub that other machines reach answers 409 `starts_elsewhere` to the acts that would start runs. Giving the items to runners through the work queue is the next release.
+In this release the runs start on the machine that holds the checkouts: the machine of the command, or a Hub that runs on it. A Hub that other machines reach starts none and answers 409 `starts_elsewhere` to the acts that would. There the scope can be read and decided, and `loki wide` on the machine with the checkouts carries the owner's own changes. A change made there by a signed-in person shows its scope and goes no further. Giving the items to runners through the work queue is not built yet.
 
 ## The path
 
@@ -20,16 +20,16 @@ In this release the runs start on the machine that holds the checkouts: the mach
    - out: no sign found. It is counted and listed with its reason, never dropped.
    - unread: no checkout here, or it could not be read. The cause is on the row.
    The count is always N of N: sources read plus sources unread is every source.
-2. You decide the scope. You may put a repository in or out with a reason, change the signs, and set the pilot. Go is refused while any repository is unsure, and it names them.
+2. You decide the scope. You may put a repository in or out with a reason, set the pilot, and change the plan. The signs are fixed when the change is made; make a new one to look for something else. Go is refused while any repository is unsure, and it names them. A repository that could not be read can be put neither in nor out.
 3. Pilot. Loki picks a few repositories that differ most, always with the ones that others in scope depend on. Their runs are ordinary pieces of work.
 4. The way. When the pilot ends, Loki writes a short text from what the runs did and what tripped them, and under it what the pilot did not show. A person edits it if needed and approves it under their name. Its hash is kept on every later try and in the run's environment. After approval it cannot be edited; a new wide change is the way to change it.
-5. Waves. The rest go in waves, in dependency order from the edges the repositories declare about each other (manifests and the catalogue file). A repository starts only when every repository it needs that is in scope is good or was left out by a person. A wave that is not all good holds the change.
-6. Held. For each repository that did not end good you choose: send it again with a note, leave it out, or let it stand. Sending again makes the next try of the same piece of work, under the same change id.
+5. Waves. The rest go in waves, in dependency order from the edges the repositories declare about each other (manifests and the catalogue file). A repository starts only when every repository it needs that is in scope is good or was left out by a person. A wave that is not all good holds the change. With a pilot of none there is no way to approve, and the waves start at once.
+6. Held. For each repository that did not end good you choose: send it again with a note, leave it out, or let it stand. Sending again makes the next try of the same piece of work, under the same change id. Letting it stand keeps the label as it is and is written on the try with your name.
 7. Done. When the last wave ends. Pull request states keep being read, and the board counts opened, merged and closed.
 
 ## Labels
 
-The label of a try is the run's own label, copied. No code of the wide change decides or renames one. An item is good when its newest try's label is VERIFIED or ALREADY_SATISFIED (shown as ALREADY DONE). Any other word, a marked one such as "VERIFIED (signature not checked)" included, is not good. A run that asks a question has not ended for a wide change: it waits, and the board says "Loki has one question for you."
+The label of a try is the run's own label, copied. No code of the wide change decides or renames one. An item is good when its newest try's label is VERIFIED or ALREADY_SATISFIED (shown as ALREADY DONE). Any other word, a marked one such as "VERIFIED (signature not checked)" included, is not good. A run that asks a question has not ended for a wide change: it waits, and the board says "Loki has one question for you." A start whose process ended before it made a run, and a run whose process is gone, end with no label and the reason in words.
 
 ## The words on the board
 
@@ -37,7 +37,7 @@ The label of a try is the run's own label, copied. No code of the wide change de
 
 ## Who may do what
 
-On a machine with no Hub, the owner. On a Hub with sign-in, the person who asked and the admins of the organisation; a member held to some repositories sees and changes only those, and every answer, count and event outside them is absent, not masked.
+On a machine with no Hub, the owner. On a Hub with sign-in, the person who asked and the admins of the organisation; a member held to some repositories sees and changes only those, and the rows, counts and events of the others are absent. Where a sentence that Loki or a person wrote names a repository they may not see, the name is hidden. They cannot decide for the whole change: the scope, the way, stop and a hold on other repositories are for the person who asked and the admins. The lines found in a repository are shown only to people who may read it now.
 
 Go, approve, send again, leave out, stop and undo are a person's acts. An agent credential, a service token, a run token or a queue token is refused with 403 `person_only`. Every act writes one event with the person's name, one audit row and one span.
 
@@ -47,7 +47,7 @@ Loki's own moves (placing, picking the pilot, writing the way, starting and foll
 
 `<home>/.loki/wide/<id>/` (with an organisation, `<home>/.loki/wide/<org>/<id>/`) holds `record.json` (written whole, by rename), `events.jsonl` (append only, one event per line, numbered one by one) and `lock`. A live holder of the lock refuses a second driver with its name; the lock of a holder that is gone is taken over.
 
-The try is saved before its run is asked for. After a kill, a try with no request id is looked for by its change id first; only when no run exists is the same try started again. An item never starts twice.
+The try is saved before its run is asked for. After a kill, a try with no request id is looked for by its change id first. When no run shows after a minute, the same try is started again, so one try never has two runs.
 
 The text of a wide change is frozen when it is made. No route and no command edits it.
 
@@ -61,17 +61,25 @@ Undo lists, for each repository that has a run, what taking it back would do, th
 
 ```
 loki wide "<the change>"           make one and print the scope
-loki wide list [--json]
-loki wide show <id> [--json]
-loki wide scope <id> --out <repo> --why "..."
-loki wide go <id>                  approve the scope, or let a held wave go on
+     [--only a,b] [--sign <words>] [--pilot-count N] [--wave-size N|auto] [--at-once N] [--ask-each-wave] [--no-draft]
+loki wide list [--all]
+loki wide show [<id>] [--place in|out|unsure|unread] [--repo <name>] [--hits N] [--all]
+loki wide scope <id> [--in <repo>] [--out <repo>] --why "..." [--pilot a,b] [--go]
+loki wide go <id>                  approve the scope, or decide what happens to each one a wave is held for:
+     [--again <repo>] [--leave-out <repo>] [--stand <repo>] [--rest again|leave-out|stand] [--note "..."]
 loki wide way <id> [--approve | --edit <file>]
 loki wide again <id> <repo> --note "..."
-loki wide stop <id>
-loki wide undo <id> [--apply]
+loki wide stop <id> [--reason "..."]
+loki wide undo <id> [--apply] [--repo a,b]
+loki wide run <id>                 go on carrying a change after the command was stopped
+loki wide events <id> [--after N]  everything that was decided, by whom and when
 ```
 
-With a Hub running on the machine the command calls its routes, so there is never a second driver.
+`--json` on a command that reads gives one JSON object. With a Hub running on the machine the command calls its routes, so there is never a second driver. Without one, the command itself carries the change and has to stay open, or be picked up again with `loki wide run`; `--no-wait` returns at once.
+
+## Numbers
+
+Montrics counts these runs like any other. The link on the page opens it held to this one change (`#montrics?goal=<id>`).
 
 ## Hub routes
 
@@ -84,7 +92,7 @@ With a Hub running on the machine the command calls its routes, so there is neve
 | `GET /v1/wide/:id/events` | `?after=<seq>` | `{ events }` |
 | `POST /v1/wide/:id/scope` | `{ set?, pilot?, plan?, go? }` | 200; 409 `not_waiting`; 400 `unsure_left` |
 | `POST /v1/wide/:id/way` | `{ text?, approve? }` | 200; 409 outside the way's turn |
-| `POST /v1/wide/:id/go` | `{ items?, all?, note? }` | 200; 400 `undecided` |
+| `POST /v1/wide/:id/go` | `{ items?, all?, note? }` | 200; 400 `undecided`; 409 `starts_elsewhere` |
 | `POST /v1/wide/:id/stop` | `{ reason }` | 200 |
 | `POST /v1/wide/:id/undo` | `{ apply?, repos? }` | `{ plan }`; 409 `undo_off` with apply when it is off |
 

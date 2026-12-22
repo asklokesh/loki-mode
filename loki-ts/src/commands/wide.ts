@@ -8,9 +8,9 @@ import { openLayer } from "../knowledge/knowledge.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { localDeps } from "../wide/local_deps.ts";
-import { act, step, undo as undoMachine } from "../wide/machine.ts";
+import { act, open as openWide, step, undo as undoMachine } from "../wide/machine.ts";
 import { summary } from "../wide/counts.ts";
-import { allRefs, create, listRecords, load, locked, readEvents, type WideRef } from "../wide/record.ts";
+import { allRefs, listRecords, load, locked, readEvents, type WideRef } from "../wide/record.ts";
 import type { ActAnswer, AfterEnd, Sign, UndoLine, WideAct, WideDeps, WideEvent, WideItem, WidePlan, WideRecord, WideStage, WideSummary, Who } from "../wide/types.ts";
 
 const TEXT_MAX = 100_000; // the Hub's TASK_MAX: the whole brief of a run is the change's text and more
@@ -104,11 +104,11 @@ const KIND_WORDS: Record<string, string> = {
 };
 const eventLine = (e: WideEvent): string => {
   const d = e.data, text = (k: string): string => (typeof d[k] === "string" ? (d[k] as string) : "");
-  const bits = [text("repo"), text("label"), text("why") || text("reason") || text("note")].filter(Boolean).map((b) => flat(b, 120));
+  const bits = [text("repo"), text("label"), text("why") || text("reason") || text("note") || text("said")].filter(Boolean).map((b) => flat(b, 120));
   return `${e.at.slice(0, 19).replace("T", " ")}  ${e.by.kind === "loki" ? "Loki" : e.by.id}: ${KIND_WORDS[e.kind] ?? e.kind}${bits.length ? ` (${bits.join("; ")})` : ""}`;
 };
 
-type View = WideSummary & { needs?: unknown[]; can?: { act: boolean; start: boolean; why_not: string | null } };
+type View = WideSummary & { needs?: unknown[]; can?: { act: boolean; whole?: boolean; start: boolean; why_not: string | null } };
 const shortWho = (w: Who): string => (w.kind === "loki" ? "Loki" : w.id);
 
 function readLine(v: View): string {
@@ -122,7 +122,7 @@ function boardWords(i: WideItem): string {
   if (!t) return i.state === "waiting" ? "waiting for the ones it depends on or a free slot" : "not started";
   const pr = t.pr_url ? `, pull request ${t.pr_url}${t.pr_state ? ` (${t.pr_state})` : ""}` : "";
   if (i.state === "running" || t.ended_at === null) return `running, try ${t.n}${t.said ? `; ${flat(t.said, 120)}` : ""}`;
-  return `${t.label ?? "ended with no label"}${pr}${t.said ? `; ${flat(t.said, 120)}` : ""}${t.n > 1 ? ` (try ${t.n})` : ""}`;
+  return `${t.label ?? "ended with no label"}${pr}${t.said ? `; ${flat(t.said, 120)}` : ""}${t.n > 1 ? ` (try ${t.n})` : ""}${t.stood ? `; ${shortWho(t.stood)} let it stand` : ""}`;
 }
 
 function nextStep(v: View, items: readonly WideItem[]): string[] {
@@ -137,7 +137,7 @@ function nextStep(v: View, items: readonly WideItem[]): string[] {
       ];
     }
     case "way_waiting": return [`Next: read the way above. Change it with loki wide way ${id} --edit <file>, or approve it for all the rest with loki wide way ${id} --approve`];
-    case "held": return [`Next: decide what happens to each that did not make it: loki wide again ${id} <repo> --note "<what to try>", or loki wide go ${id} --leave-out <repo> --stand <repo> --again <repo>, or --rest again|leave-out|stand for all of them.`];
+    case "held": return v.held && v.held.repos.length === 0 ? [`Next: let it go on with loki wide go ${id}, or stop it with loki wide stop ${id}`] : [`Next: decide what happens to each that did not make it: loki wide again ${id} <repo> --note "<what to try>", or loki wide go ${id} --leave-out <repo> --stand <repo> --again <repo>, or --rest again|leave-out|stand for all of them.`];
     case "pilot": case "rolling": return [`It goes on by itself. Look again with: loki wide show ${id}   Stop it with: loki wide stop ${id}`];
     default: return v.stage === "done" ? [`To take it back: loki wide undo ${id}`] : [];
   }
@@ -216,12 +216,7 @@ function localBackend(env: NodeJS.ProcessEnv): Backend {
       const n = layer.k.store.sources().filter((s) => s.kind === "code").length;
       layer.close();
       if (n === 0) return { refused: "Connect repositories first: loki knowledge add <folder or address>" };
-      const by = personOf(), at = deps.now();
-      const rec = create({ text: i.text, by, org: null, asker: null, only: i.only, signs: i.signs, plan: i.plan, at });
-      rec.seq += 1;
-      deps.emit(rec, { seq: rec.seq, at, kind: "wide.created", by, data: { text_sha256: rec.text_sha256, only: rec.only, plan: rec.plan } });
-      deps.save(rec);
-      return { id: rec.id };
+      return { id: openWide({ text: i.text, by: personOf(), org: null, asker: null, only: i.only, signs: i.signs, plan: i.plan, at: deps.now() }, deps).id };
     },
     list: async (all) => listRecords(null).filter((r) => all || (r.stage !== "done" && r.stage !== "stopped")).map((r) => summary(r)),
     view: async (id) => { const r = refOf(id), rec = r ? load(r) : null; return rec ? summary(rec) : null; },
@@ -245,6 +240,8 @@ function localBackend(env: NodeJS.ProcessEnv): Backend {
       const res = await locked(ref, holder, async () => {
         const rec = load(ref);
         if (!rec) return { refused: `No wide change ${id}.`, code: "no_repo" as string | null };
+        const no = notYours(rec);
+        if (no) return { refused: no, code: "not_yours" as string | null };
         return undoMachine(rec, { apply: o.apply, only: o.only }, personOf(), deps, null);
       });
       return res.ok ? res.value : { refused: `Another process is working on this change (${res.held_by}).`, code: null };
@@ -261,13 +258,14 @@ function localBackend(env: NodeJS.ProcessEnv): Backend {
           const res = await locked(ref, holder, async () => {
             const rec = load(ref);
             if (!rec) return null;
-            if (notYours(rec)) return rec;
+            if (notYours(rec)) return "not_yours" as const;
             while (await step(rec, deps)) { /* until nothing changes */ }
             return rec;
           });
           if (!res.ok) { say(`Another process is carrying this change (${res.held_by}). Look with: loki wide show ${id}`); return 3; }
           const rec = res.value;
           if (!rec) return fail(`No wide change ${id}.`);
+          if (rec === "not_yours") return fail("This change was made by a person signed in to a Hub. Open it there.", 4);
           const now = snapshot(rec);
           for (const l of progress(seen, now)) say(l);
           seen = now;
@@ -413,8 +411,13 @@ export async function runWide(argv: readonly string[], env: NodeJS.ProcessEnv = 
   if (sub === null && p.words.join(" ").trim() === "") return fail(`say what to change\n${WIDE_USAGE}`, 2);
 
   const url = await discoverControlUrl(env).catch(() => null);
-  const b = url ? hubBackend(url, env) : localBackend(env);
+  let b = url ? hubBackend(url, env) : localBackend(env);
   try {
+    // A Hub that other machines reach starts no runs. This command then carries the owner's own change from here, on the machine that holds the checkouts.
+    if (b.hub && writes && !readsOnly && sub !== null && sub !== "undo") {
+      const id = await b.resolve(p.words[0]), v = id ? await b.view(id) : null;
+      if (v?.can && !v.can.start) { const here = localBackend(env); if (v && (await here.view(v.id))) b = here; }
+    }
     if (sub === null) return await createFlow(b, p, json);
     if (sub === "list") {
       const vs = await b.list(p.flags.has("--all"));

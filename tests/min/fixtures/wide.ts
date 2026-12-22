@@ -6,7 +6,7 @@
 //   the model     fixed answers (placeStub), or none at all (a leg that holds no model answer);
 //   the runs      a stub `loki start`: an in-memory table of run records, one per change id and try, with the label this file gives that repository
 //                 and a pull request that is open; nothing is built, no process starts;
-//   the Hub       the real app on a throwaway store, with a spawn stub that never exits.
+//   the Hub       the real app on the throwaway HOME's own store, with a spawn stub that never exits.
 // What each leg holds to (a leg turns red only on its own plant; the numbers are those of docs/wide-change.md):
 //   M1 the scope reads 40 sources, 39 of them, and places 13 in (every one cites a hit), 3 unsure, 23 out with "no sign found", 1 unread with its cause
 //   M2 the library is in the pilot and no user of it starts before it is good
@@ -65,15 +65,13 @@ const GOOD = new Set(["VERIFIED", "ALREADY_SATISFIED", "ALREADY DONE"]);
 const prompts: { role: string; prompt: string }[] = [];
 /** The company is known to this table: the call is on line 3 of src/app.ts in a user, line 2 of src/selftest.ts in the library. note-02 is placed in with no real hit. */
 function placeStub(prompt: string): string {
-  const names = [...new Set(prompt.match(/\b(?:svc-\d\d|oldlog|note-\d\d|plain-\d\d|gone-01)\b/g) ?? [])];
-  const places = names.map((repo) => {
-    if (repo === "oldlog") return { repo, place: "in", reason: "defines the call and uses it", cite: { path: "src/selftest.ts", line: 2 } };
-    if (repo.startsWith("svc-")) return { repo, place: "in", reason: "calls oldlog.write", cite: { path: "src/app.ts", line: 3 } };
-    if (repo === "note-02") return { repo, place: "in", reason: "a comment names it", cite: { path: "src/nowhere.ts", line: 1 } };
-    if (repo.startsWith("note-")) return { repo, place: "unsure", reason: "named only in prose", cite: null };
-    return { repo, place: "out", reason: "no sign found", cite: null };
-  });
-  return JSON.stringify({ places });
+  const repo = /<repository name="([^"]+)"/.exec(prompt)?.[1] ?? "";
+  const say = (place: string, reason: string, cite: { path: string; line: number }[]): string => JSON.stringify({ place, reason, cite });
+  if (repo === "oldlog") return say("in", "defines the call and uses it", [{ path: "src/selftest.ts", line: 2 }]);
+  if (repo.startsWith("svc-")) return say("in", "calls oldlog.write", [{ path: "src/app.ts", line: 3 }]);
+  if (repo === "note-02") return say("in", "a comment names it", [{ path: "src/nowhere.ts", line: 1 }]);
+  if (repo.startsWith("note-")) return say("unsure", "named only in prose", []);
+  return say("out", "no sign found", []);
 }
 const withModel = async (role: string, prompt: string): Promise<string | null> => { prompts.push({ role, prompt }); return role === "place" ? placeStub(prompt) : null; };
 const noModel = async (_role: string, _prompt: string): Promise<string | null> => null;
@@ -140,9 +138,8 @@ const placed = (rec: Rec, p: string): string[] => rec.items.filter((i) => i.plac
 const events = (rec: Rec): Ev[] => rec_.readEvents(ref(rec));
 
 // ===== M1, R3, R8: the scope with a model =====
-let rec = create();
-rec_.appendEvent(ref(rec), { seq: rec.seq, at: new Date(T0).toISOString(), kind: "wide.created", by: ana, data: { text_sha256: rec.text_sha256 } });
 const deps = makeDeps(withModel);
+const rec = machine.open({ text: TEXT, by: ana, org: null, asker: null, only: null, signs: [SIGN], plan: {}, at: new Date(T0).toISOString() }, deps) as Rec;
 await settle(rec, deps);
 const c1 = cnt.counts(rec);
 say("M1 the scope stops and waits for a person", rec.stage === "scope_waiting", rec.stage);
@@ -232,7 +229,7 @@ let shownJson: { counts?: unknown } | null = null; try { shownJson = JSON.parse(
 say("M8 loki wide show --json prints the same counts", shown.rc === 0 && JSON.stringify(shownJson?.counts) === JSON.stringify(c), shown.out.slice(0, 400));
 const plain = cli(["wide", "show", rec.id]);
 say("M8 loki wide show says 39 of 40 read", plain.rc === 0 && /39 of 40/.test(plain.out), plain.out.slice(0, 400));
-const listed = cli(["wide", "list", "--json"]);
+const listed = cli(["wide", "list", "--all", "--json"]);
 say("M8 loki wide list names the change", listed.rc === 0 && listed.out.includes(rec.id), listed.out.slice(0, 300));
 
 // ===== M10: who, and the trace =====
@@ -280,21 +277,26 @@ async function readyForWave(): Promise<Rec> {
   await machine.act(r, { act: "way", approve: true }, ana, d, null);
   return r;
 }
+failFirst.clear(); // M6 is over: in this leg every run comes out good
 const k = await readyForWave();
 const w1 = k.items.filter((i) => i.wave === 1).map((i) => i.repo);
 const after = w1[0]!, before = w1[1]!;
-killAfterRun = after; dieBeforeRun = before;
+/** Settles a record until the planted kill, then reads back what the killed process left on disk. */
+async function untilKilled(r: Rec): Promise<Rec | null> { try { await settle(r, makeDeps(withModel)); } catch { /* the kill */ } const was = frozen; frozen = false; return was ? rec_.load(ref(r)) as Rec | null : null; }
+const savedOnly = (r: Rec | null, repo: string): boolean => { const i = r ? item(r, repo) : null; return !!i && i.tries.length === 1 && i.tries[0]!.request_id === null; };
 const startsBefore = attempts.length;
-for (let i = 0; i < 3; i++) { try { await settle(k, makeDeps(withModel)); } catch { /* the kill */ } if (frozen) break; }
-say("M7 the kill happened in the middle of the wave", frozen && attempts.length > startsBefore, [frozen, attempts.length - startsBefore]);
-frozen = false;
-let k2 = rec_.load(ref(k)) as Rec | null;
-say("M7 the record on disk is readable and in the rolling stage", !!k2 && k2.stage === "rolling", k2?.stage);
-const cut = k2 ? [item(k2, after), item(k2, before)] : [];
-say("M7 a try saved before its start is on disk with no request id", cut.every((i) => i.tries.length === 1 && i.tries[0]!.request_id === null), cut.map((i) => i.tries));
+killAfterRun = after;
+let k2 = await untilKilled(k);
+say("M7 a kill right after a run began leaves a readable record in the rolling stage, its try saved with no request id", k2?.stage === "rolling" && savedOnly(k2, after), [k2?.stage, k2 && item(k2, after).tries]);
+dieBeforeRun = before;
+if (k2) k2 = await untilKilled(k2);
+say("M7 a kill right before a run began leaves its try saved with no request id", savedOnly(k2, before), k2 && item(k2, before).tries);
+if (k2) await settle(k2, makeDeps(withModel));
+say("M7 right after the restart the start that shows no run is not made again: its process may still be about to write its first line", k2 !== null && attempts.filter((a) => a.repo === before && !a.registered).length === 1 && item(k2, before).tries[0]?.request_id === null, attempts.filter((a) => a.repo === before));
+tick += 120; // two minutes later
 for (let i = 0; i < 3 && k2 && k2.stage !== "done" && k2.stage !== "held"; i++) { await settle(k2, makeDeps(withModel)); }
 const seenRuns = (repo: string): Run[] => [...runs.values()].filter((r) => r.repo === repo && r.change.startsWith(k.id));
-say("M7 the item whose run had begun is not started again: one run, one try", k2 !== null && seenRuns(after).length === 1 && item(k2, after).tries.length === 1 && attempts.filter((a) => a.repo === after && a.n === 1 && a.registered).length === 1, [seenRuns(after).length, k2 && item(k2, after).tries.length]);
+say("M7 the item whose run had begun is not started again: one run, one try", k2 !== null && seenRuns(after).length === 1 && item(k2, after).tries.length === 1 && attempts.slice(startsBefore).filter((a) => a.repo === after).length === 1, [seenRuns(after).length, k2 && item(k2, after).tries.length]);
 say("M7 the item whose start never reached a run is started once, as the same try", k2 !== null && seenRuns(before).length === 1 && item(k2, before).tries.length === 1 && item(k2, before).tries[0]!.n === 1, [seenRuns(before).length, k2 && item(k2, before).tries]);
 const dup = new Map<string, number>();
 for (const r of runs.values()) if (r.change.startsWith(k.id)) dup.set(key(r.change, r.n), (dup.get(key(r.change, r.n)) ?? 0) + 1);
@@ -344,13 +346,12 @@ const { createApp } = await import(`${cp}/server/app.ts`);
 const tn = await import(`${cp}/db/tenancy.ts`);
 const scratch = join(co, "hub");
 mkdirSync(scratch, { recursive: true });
-const spawned: unknown[] = [];
-const spawnImpl = async (argv: string[]) => { spawned.push(argv); return { pid: 0 } as never; };
-const hub = createApp({ dbPath: join(scratch, "hub.db"), token: "owner-token", tenancy: true, owner: "me", repoDir: join(REPOS, "svc-01"), startBin: "loki", spawnImpl, answerDir: join(scratch, "answers") }) as any;
+const spawnImpl = async () => ({ pid: 0 }) as never;
+const hub = createApp({ dbPath: join(HOME, ".loki", "control", "control.db"), token: "owner-token", tenancy: true, loopbackOnly: true, owner: "me", repoDir: join(REPOS, "svc-01"), startBin: "loki", spawnImpl, answerDir: join(scratch, "answers") }) as any;
 tn.createOrg(hub.db, { id: "red" });
 const svc = tn.createToken(hub.db, { orgId: "red", name: "svc", role: "operator" }).token;
-async function call(method: string, path: string, token: string, body?: unknown): Promise<{ status: number; body: any }> {
-  const r: Response = await hub.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", authorization: `Bearer ${token}`, ...(method === "GET" ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), { requestIP: () => ({ address: "127.0.0.1" }) });
+async function call(method: string, path: string, token: string, body?: unknown, to = hub): Promise<{ status: number; body: any }> {
+  const r: Response = await to.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", authorization: `Bearer ${token}`, ...(method === "GET" ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), { requestIP: () => ({ address: "127.0.0.1" }) });
   const text = await r.text();
   try { return { status: r.status, body: JSON.parse(text) }; } catch { return { status: r.status, body: text }; }
 }
@@ -377,14 +378,16 @@ const refusedGo = await call("POST", `/v1/wide/${wid}/scope`, "owner-token", { g
 say("R2 go with a repository unsure is 400 unsure_left and names them", refusedGo.status === 400 && refusedGo.body?.code === "unsure_left" && (refusedGo.body?.repos ?? []).length > 0, refusedGo);
 const blank = await call("POST", "/v1/wide", "owner-token", { text: "   " });
 say("R7 an empty change is refused", blank.status === 400, blank);
-const swap = process.env.HOME; process.env.HOME = empty;
-const nothing = await call("POST", "/v1/wide", "owner-token", { text: TEXT });
-process.env.HOME = swap;
+const unconnected = createApp({ dbPath: join(scratch, "bare.db"), token: "owner-token", loopbackOnly: true, owner: "me", repoDir: join(REPOS, "svc-01"), startBin: "loki", spawnImpl, answerDir: join(scratch, "answers") }) as any;
+const nothing = await call("POST", "/v1/wide", "owner-token", { text: TEXT }, unconnected);
 say("R6 with nothing connected the route answers 409 nothing_connected with the sentence", nothing.status === 409 && nothing.body?.code === "nothing_connected" && /Connect repositories first: loki knowledge add/.test(nothing.body?.error ?? ""), nothing);
 const edited = await call("POST", `/v1/wide/${wid}/scope`, "owner-token", { text: "another sentence" });
 const after2 = rec_.load({ id: wid, org: null }) as Rec | null;
 say("R7 the text of a change is not an input of any route", after2?.text === TEXT && edited.status !== 500, [edited.status, after2?.text]);
-const hubStarts = spawned.length;
-say("H2 nothing started before a person said go", hubStarts === 0, hubStarts);
+const reached = createApp({ dbPath: join(HOME, ".loki", "control", "control.db"), token: "owner-token", tenancy: true, owner: "me", repoDir: join(REPOS, "svc-01"), startBin: "loki", spawnImpl, answerDir: join(scratch, "answers") }) as any;
+const elsewhere = await call("POST", `/v1/wide/${wid}/scope`, "owner-token", { go: true }, reached);
+say("R9 a Hub that other machines reach starts nothing: 409 starts_elsewhere", elsewhere.status === 409 && elsewhere.body?.code === "starts_elsewhere", elsewhere);
+const tried = (rec_.load({ id: wid, org: null }) as Rec | null)?.items.reduce((n, i) => n + i.tries.length, 0); // the Hub also carries on the records the legs above left open, so its own starts say nothing about this one
+say("H2 nothing started before a person said go", tried === 0, tried);
 
 process.exit(0);

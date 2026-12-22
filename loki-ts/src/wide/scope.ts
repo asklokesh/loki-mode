@@ -74,9 +74,8 @@ export function readSources(k: Knowledge, who: Reader, signs: readonly Sign[], o
   const used = signs.filter((s) => s.query.trim() !== "");
   const cause = new Map<string, string>(); // source id: why it was not read
 
-  // The whole map is refused when any source the reader may read is stale. That call has just read every folder's rights again, so the snapshots now
-  // say which ones are stale, by the same rule as knowledge/access.ts allowedSources; ask again about the rest. (One probe per source would read every
-  // folder again each time.)
+  // The whole map is refused when any source the reader may read is stale. Every folder's rights have just been read again (readScope), so the snapshots
+  // now say which ones are stale, by the same rule as knowledge/access.ts allowedSources; ask again about the rest.
   let reader = who;
   let got = attempt(() => k.map(reader));
   const visible = new Set<string>(); // sources of rows that the reader may name
@@ -108,7 +107,7 @@ export function readSources(k: Knowledge, who: Reader, signs: readonly Sign[], o
     const f = cause.has(r.id) ? null : folderOf(r);
     folders.set(r.id, f);
     if (cause.has(r.id)) continue;
-    if (f === null) cause.set(r.id, owner && !existsSync(r.location) ? `Its folder is gone: ${r.location}. To include it, run loki knowledge remove ${r.name}, then loki knowledge add <folder>.` : `Its folder cannot be read now: ${r.location}.`);
+    if (f === null) cause.set(r.id, !owner ? "Its folder cannot be read now on the machine that holds it." : !existsSync(r.location) ? `Its folder is gone: ${r.location}. To include it, run loki knowledge remove ${r.name}, then loki knowledge add <folder>.` : `Its folder cannot be read now: ${r.location}.`);
     else if (!inMap.has(r.id)) cause.set(r.id, `Not readable here: its readers could not be checked. Run: loki knowledge sync ${r.name}`);
   }
 
@@ -126,8 +125,8 @@ export function readSources(k: Knowledge, who: Reader, signs: readonly Sign[], o
     hits.set(r.id, list);
   };
   const spread = (sign: Sign, a: Answer): void => { for (const r of searchable) take(r, sign, { ...a, code: a.code.filter((f) => byName.get(f.source) === r) }); };
-  // Every call reads the rights of every folder again, so the sources are asked about in as few groups as the limit allows: a group that comes back
-  // full is split in two, and one source that is full alone is marked as "at least".
+  // The sources are asked about in as few groups as the limit allows: a group that comes back full is split in two, and one source that is full alone is
+  // marked as "at least".
   const search = (sign: Sign, group: readonly SourceRow[]): void => {
     const a = k.find(sign.kind, sign.query, { ...reader, repos: group.map((r) => r.name.toLowerCase()) }, { limit: ASKED });
     spread(sign, a);
@@ -236,7 +235,7 @@ export async function placeItems(text: string, signs: readonly Sign[], sources: 
 /** The whole scope of a record: rec.signs when it has any, else signsFor; then readSources and placeItems. What WideDeps.scope calls. */
 export async function readScope(k: Knowledge, who: Reader, rec: WideRecord, ask: Ask): Promise<ScopeRead> {
   const signs = rec.signs.length > 0 ? rec.signs : await signsFor(rec.text, ask);
-  const items = await placeItems(rec.text, signs, readSources(k, who, signs, rec.only), ask);
+  const items = await placeItems(rec.text, signs, await k.reading(() => readSources(k, who, signs, rec.only)), ask);
   const unread = items.filter((i) => i.place === "unread").length;
   return { signs, items, read: { sources: items.length, read: items.length - unread, unread } };
 }

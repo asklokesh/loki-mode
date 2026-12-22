@@ -63,6 +63,8 @@ export interface ItemTry {
   note: string | null;
   /** Why no run began, or what a run that has not ended waits for. */
   said: string | null;
+  /** The person who let this result stand although it is not good, so nobody is asked about it again. Its label stays what it is. */
+  stood?: Who;
 }
 export interface Way {
   text: string; sha256: string; written_by: Who; written_at: string; from_runs: string[]; not_shown: string[];

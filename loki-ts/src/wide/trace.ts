@@ -65,9 +65,9 @@ function closedBy(rec: WideRecord, e: WideEvent): Span[] {
   const out: Span[] = [], d = decisionSpan(rec, e);
   if (d) out.push(d);
   if (e.kind === "wide.scope.approved") out.push(scopeSpan(rec, [e]));
-  if (e.kind === "wide.wave.ended" && typeof e.data["wave"] === "number") { const w = waveSpan(rec, e.data["wave"], e.at); if (w) out.push(w); }
+  if (e.kind === "wide.wave.ended" && typeof e.data["n"] === "number") { const w = waveSpan(rec, e.data["n"], e.at); if (w) out.push(w); }
   if (e.kind === "wide.item.ended" && typeof e.data["repo"] === "string") {
-    const repo = e.data["repo"].toLowerCase(), item = rec.items.find((i) => i.repo.toLowerCase() === repo), t = typeof e.data["try"] === "number" ? item?.tries.find((x) => x.n === e.data["try"]) : item?.tries[item.tries.length - 1];
+    const repo = e.data["repo"].toLowerCase(), item = rec.items.find((i) => i.repo.toLowerCase() === repo), t = typeof e.data["n"] === "number" ? item?.tries.find((x) => x.n === e.data["n"]) : item?.tries[item.tries.length - 1];
     if (item && t && t.ended_at !== null) out.push(itemSpan(rec, item, t, e.at));
   }
   return out;

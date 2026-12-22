@@ -1,7 +1,7 @@
 // The order of a wide change: what goes first and what waits for what. New file: plan/orders.ts holds the work orders of one goal; workspace/select.ts
 // orders a set listed by hand.
 import { redactSecrets } from "../util/redact.ts";
-import { isGood } from "./counts.ts";
+import { isGood, isStood } from "./counts.ts";
 import { asData } from "./way.ts";
 import type { Wave, WideDeps, WideItem, WideRecord } from "./types.ts";
 
@@ -160,10 +160,7 @@ export async function pickPilot(rec: WideRecord, ask: WideDeps["ask"]): Promise<
   const take = (i: WideItem, why: string): void => {
     if (chosen.has(key(i.repo))) return;
     chosen.set(key(i.repo), why);
-    for (const n of i.needs) {
-      const need = by.get(key(n));
-      if (need && !chosen.has(key(need.repo))) take(need, `needed first by ${i.repo}`);
-    }
+    for (const c of withNeeds(rec, [{ repo: i.repo, why }])) if (!chosen.has(key(c.repo))) chosen.set(key(c.repo), c.why);
   };
   const providers = cands.filter((c) => used(c) > 0).sort((a, b) => used(b) - used(a) || byLines(a, b));
   for (const p of providers) {
@@ -195,7 +192,25 @@ export async function pickPilot(rec: WideRecord, ask: WideDeps["ask"]): Promise<
     .sort((a, b) => (order.get(key(a.repo)) ?? 0) - (order.get(key(b.repo)) ?? 0));
 }
 
-/** What keeps an item from starting: each repository in its needs that is "in" and is neither good, nor left out, nor in a wave a person let go; one of its
+/** The chosen ones with everything they need first that is also "in", so a pilot can always end. */
+export function withNeeds(rec: WideRecord, chosen: readonly { repo: string; why: string }[]): { repo: string; why: string }[] {
+  const by = new Map(rec.items.filter(live).map((i) => [key(i.repo), i] as const));
+  const out = new Map(chosen.map((c) => [key(c.repo), c] as const));
+  const take = (k: string): void => {
+    const it = by.get(k);
+    for (const n of it?.needs ?? []) {
+      const need = by.get(key(n));
+      if (!it || !need || out.has(key(need.repo))) continue;
+      out.set(key(need.repo), { repo: need.repo, why: `needed first by ${it.repo}` });
+      take(key(need.repo));
+    }
+  };
+  for (const c of chosen) take(key(c.repo));
+  const order = new Map(layers([...by.values()]).flatMap((l) => l.repos).map((r, n) => [key(r), n] as const));
+  return [...out.values()].sort((a, b) => (order.get(key(a.repo)) ?? 0) - (order.get(key(b.repo)) ?? 0));
+}
+
+/** What keeps an item from starting: each repository in its needs that is "in" and is neither good, nor left out, nor let stand by a person; one of its
  *  own cycle never does. [] : it may start. */
 export function blockedBy(rec: WideRecord, item: WideItem): string[] {
   const use = rec.items.filter(live);
@@ -206,9 +221,7 @@ export function blockedBy(rec: WideRecord, item: WideItem): string[] {
   for (const n of item.needs) {
     const need = by.get(key(n));
     if (!need || need.place !== "in" || need.state === "left_out" || key(need.repo) === key(item.repo) || together.has(key(need.repo))) continue;
-    if (isGood(need)) continue;
-    const wave = need.wave === null ? undefined : rec.waves.find((w) => w.n === need.wave);
-    if (wave && wave.let_go_by) continue;
+    if (isGood(need) || isStood(need)) continue;
     if (!names.includes(need.repo)) names.push(need.repo);
   }
   return names;

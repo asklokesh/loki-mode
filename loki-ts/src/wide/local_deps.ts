@@ -13,6 +13,7 @@ import { toolLessCall } from "../runner/sdk_invoker.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { REPO_ROOT } from "../util/paths.ts";
+import { processStartTime } from "../util/run_pid.ts";
 import { appendEvent, changeIdOf, save as saveRecord, wideDir } from "./record.ts";
 import { readScope } from "./scope.ts";
 import { emitSpan } from "./trace.ts";
@@ -38,6 +39,24 @@ interface Req { pid: number | null; folder: string; code: number | null; log: st
 const requests = new Map<string, Req>();
 const folderBusy = (folder: string): boolean => [...requests.values()].some((r) => r.folder === folder && r.pid !== null && r.code === null);
 
+const startsDir = (rec: Pick<WideRecord, "id" | "org">): string => join(wideDir({ id: rec.id, org: rec.org }), "starts");
+/** Keeps which process a start is, beside the record, so that after a restart it can still be told whether that start is alive. */
+export function rememberStart(rec: Pick<WideRecord, "id" | "org">, requestId: string, pid: number | null): void {
+  if (pid === null || pid <= 1) return;
+  try {
+    mkdirSync(startsDir(rec), { recursive: true, mode: 0o700 });
+    writeFileSync(join(startsDir(rec), `${requestId}.pid`), JSON.stringify({ pid, start: processStartTime(pid) }), { mode: 0o600 });
+  } catch { /* then nobody knows, which startAlive says */ }
+}
+/** The process of a start as it was kept: whether it is still that process, and its number; null when nothing was kept. */
+export function startOf(rec: Pick<WideRecord, "id" | "org">, requestId: string): { alive: boolean; pid: number } | null {
+  try {
+    const k = JSON.parse(readFileSync(join(startsDir(rec), `${requestId}.pid`), "utf8")) as { pid?: unknown; start?: unknown };
+    if (typeof k.pid !== "number") return null;
+    return { alive: typeof k.start === "string" && processStartTime(k.pid) === k.start, pid: k.pid };
+  } catch { return null; }
+}
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const BRIEF_ARGV_MAX = 100_000; // bytes of one argument (spawn.ts BRIEF_ARGV_MAX): a longer brief is started as a file
 const START_WATCH_MS = 4000; // how long a start is watched for its first true answer: a run begun, or the command refusing it
@@ -53,7 +72,11 @@ function childEnv(base: NodeJS.ProcessEnv, extra: Record<string, string>): NodeJ
   return { ...e, ...extra };
 }
 
+/** Said of a run that can never end by itself any more, so a person decides about it. */
+export const GONE = "The process of this run is gone and it left no ending.";
 const tidy = (s: string): string => redactSecrets(s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")).split("\n").map((l) => l.trim()).filter(Boolean).slice(-3).join(" ").slice(0, 300);
+
+const logSaid = (log: string): string => { try { return tidy(readFileSync(log, "utf8")); } catch { return ""; } };
 
 /** The folder a run may start in, read again from the knowledge layer at the moment of the start: the source must still be a code source on this machine, not a
  *  copy Loki keeps for reading, and its folder must still be the one the scope found. The folder never comes from anything else. */
@@ -76,7 +99,7 @@ async function folderToStart(item: WideItem, env: NodeJS.ProcessEnv): Promise<{ 
 
 /** The run of one try: the newest run in the folder whose run.started carries the try's change id and began at or after the try did. */
 const notMine = new Set<string>();
-async function findRun(folder: string, changeId: string, since: string, env: NodeJS.ProcessEnv): Promise<{ id: string; dir: string; root: string } | null> {
+export async function findRun(folder: string, changeId: string, since: string, env: NodeJS.ProcessEnv = process.env): Promise<{ id: string; dir: string; root: string } | null> {
   const { runsRoot, listRunIds } = await import("../commands/run_status.ts");
   const root = runsRoot({ ...env, LOKI_DIR: undefined }, folder), floor = Date.parse(since) - 5000;
   for (const id of listRunIds(root).reverse()) {
@@ -150,13 +173,13 @@ export function localDeps(envIn: NodeJS.ProcessEnv = process.env): WideDeps {
       const live = liveRun(runsRoot({ ...env, LOKI_DIR: undefined }, folder));
       if (live) return { refused: `Run ${live.id} is still working in ${folder}.`, busy: true };
 
-      const id = `wr-${randomBytes(6).toString("hex")}`, dir = wideDir({ id: rec.id, org: rec.org });
+      const id = `wr-${randomBytes(6).toString("hex")}`, dir = startsDir(rec);
       const since = new Date(Date.now() - 1000).toISOString();
-      mkdirSync(join(dir, "starts"), { recursive: true, mode: 0o700 });
-      const log = join(dir, "starts", `${id}.log`);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const log = join(dir, `${id}.log`);
       let argv = ["start", "--brief", brief];
       if (Buffer.byteLength(brief) > BRIEF_ARGV_MAX) { // too large for one argument: the same text, started as a file
-        const f = join(dir, "starts", `${id}.brief.md`);
+        const f = join(dir, `${id}.brief.md`);
         writeFileSync(f, brief, { mode: 0o600 });
         argv = ["start", f];
       }
@@ -171,13 +194,13 @@ export function localDeps(envIn: NodeJS.ProcessEnv = process.env): WideDeps {
       } catch (e) { return { refused: `Loki could not be started in ${folder}: ${(e as Error).message}` }; } finally { closeSync(fd); }
       if (req.pid === null) return { refused: `Loki could not be started in ${folder}.` };
       requests.set(id, req);
+      rememberStart(rec, id, req.pid);
       const changeId = runEnv["LOKI_CHANGE_ID"] ?? changeIdOf(rec.id, item.repo);
       for (let waited = 0; waited < START_WATCH_MS; waited += 100) {
         if (await findRun(folder, changeId, since, env)) return { request_id: id };
         if (req.code !== null) {
           if (req.code === 0) return { request_id: id };
-          let said = "";
-          try { said = tidy(readFileSync(log, "utf8")); } catch { said = ""; }
+          const said = logSaid(log);
           return { refused: said ? `Loki would not start in ${item.repo}: ${said}` : `Loki stopped before its run began in ${item.repo} (exit ${req.code}).` };
         }
         await sleep(100);
@@ -191,8 +214,13 @@ export function localDeps(envIn: NodeJS.ProcessEnv = process.env): WideDeps {
       const changeId = changeIdOf(rec.id, item.repo);
       const hit = await findRun(item.folder, changeId, t.started_at, env);
       if (!hit) {
-        const req = t.request_id ? requests.get(t.request_id) : undefined;
-        return req && req.code !== null && req.code !== 0 ? { ...none, ended: true } : none; // a start that failed with no run begun ends here; one not yet seen is on its way
+        // A start whose process is over and that left no run ends here with what it said; one that is alive, or that nothing is kept about, is on its way.
+        if (t.request_id === null) return none;
+        const req = requests.get(t.request_id);
+        if (req ? req.code === null : startOf(rec, t.request_id)?.alive !== false) return none;
+        if (await findRun(item.folder, changeId, t.started_at, env)) return none; // it wrote its first line just now
+        const said = logSaid(join(startsDir(rec), `${t.request_id}.log`));
+        return { ...none, ended: true, waits: `Loki ended before a run began in ${item.repo}.${said ? ` It said: ${said}` : ""}` };
       }
       const rs = await import("../commands/run_status.ts"), ev = await import("../engine10/events.ts"), ro = await import("../util/run_outputs.ts"), rp = await import("../util/run_pid.ts"), rc = await import("../util/run_control.ts");
       const events = ev.readEvents(join(hit.dir, "events.jsonl"));
@@ -211,7 +239,7 @@ export function localDeps(envIn: NodeJS.ProcessEnv = process.env): WideDeps {
       if (last?.type === "session.waiting" && last.data["reason"] === "usage_limit") return { ...none, ...found, waits: "Your AI provider's usage limit is holding this run. It goes on by itself when the limit resets." };
       if (last?.type === "session.waiting" || rc.readRunControl(hit.dir, env) === "pause") return { ...none, ...found, waits: `This run is paused. Resume it with loki resume, in ${item.folder}.` };
       const quietS = last ? (Date.now() - Date.parse(last.ts)) / 1000 : 0;
-      if (!rp.runOwnerAlive(hit.dir) && quietS > 60) return { ...none, ...found, waits: `This run's process is gone and it left no ending. Send it again with loki wide again ${rec.id} ${item.repo}.` };
+      if (quietS > 60 && !rp.runOwnerAlive(hit.dir)) return { ...none, ...found, ended: true, pr_url: s.pr_url, waits: GONE };
       return { ...none, ...found };
     },
 
@@ -223,7 +251,10 @@ export function localDeps(envIn: NodeJS.ProcessEnv = process.env): WideDeps {
           const { stopRunNow } = await import("../util/run_control.ts"), { userInfo } = await import("node:os");
           if (stopRunNow(hit.dir, hit.id, { by: userInfo().username, from: "cli" }).ok) return;
         }
-        if (req && req.pid !== null && req.code === null) process.kill(req.pid, "SIGTERM"); // the one process this command started and recorded
+        // no run yet: the one process that was started for this try and recorded, by this command or an earlier one
+        if (req) { if (req.pid !== null && req.code === null) process.kill(req.pid, "SIGTERM"); return; }
+        const kept = t.request_id ? startOf(rec, t.request_id) : null;
+        if (kept?.alive) process.kill(kept.pid, "SIGTERM");
       } catch { /* it ended on its own */ }
     },
 

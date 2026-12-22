@@ -3,12 +3,12 @@
 //
 // The one thing that must hold: after a kill at any point the machine goes on and never starts an item twice. A start is written in two halves. The intent
 // (the try, with its number, and the change id every try of this repository carries) is saved BEFORE deps.start is called. A restart that finds a try with no
-// request id asks deps.follow, which looks for a run with that change id, and only when none is there starts the same try again. What deps.start must give
-// in return: when it returns (or is killed after the run exists), a run with that change id can be found by deps.follow.
+// request id asks deps.follow, which looks for a run with that change id, and only when none has shown up for a minute starts the same try again (a run takes
+// a few seconds to write its first line). What deps.start must give in return: when it returns (or is killed after the run exists), a run with that change id can be found by deps.follow.
 import { createHash } from "node:crypto";
 import { create, type CreateIn } from "./record.ts";
-import { isGood } from "./counts.ts";
-import { blockedBy, pickPilot, proposeWaves } from "./waves.ts";
+import { isGood, isStood } from "./counts.ts";
+import { blockedBy, pickPilot, proposeWaves, withNeeds } from "./waves.ts";
 import { briefFor, editWay, runEnvFor, writeWay } from "./way.ts";
 import { changeIdOf } from "./record.ts";
 import {
@@ -22,6 +22,8 @@ const lastTry = (item: WideItem): ItemTry | undefined => item.tries[item.tries.l
 const isRunning = (item: WideItem): boolean => { const t = lastTry(item); return t !== undefined && t.ended_at === null; };
 const isSettled = (item: WideItem): boolean => item.state === "ended" || item.state === "left_out";
 const waveItems = (rec: WideRecord, w: Wave): WideItem[] => w.repos.map((r) => findItem(rec, r)).filter((i): i is WideItem => i !== undefined);
+/** How long a start that was cut off is given to show its run before the same try is started again. */
+const RECOVER_AFTER_MS = 60_000;
 const wayApproved = (rec: WideRecord): boolean => rec.way !== null && rec.way.approved_by !== null;
 
 type Clock = Pick<WideDeps, "now" | "emit">;
@@ -43,15 +45,18 @@ export function open(o: CreateIn, deps: Clock & Pick<WideDeps, "save">): WideRec
 
 // ---------------------------------------------------------------- the pilot and the waves
 
-/** Chooses the pilot and the waves after it. explicit: the repositories a person named. Only before any wave has started. */
-async function replan(rec: WideRecord, deps: Pick<WideDeps, "ask" | "now">, by: Who, explicit: string[] | null): Promise<void> {
+/** Chooses the pilot and the waves after it. explicit: the repositories a person named. fresh: pick again, the wanted number changed. A pilot that still holds is
+ *  kept as it is, so moving one repository in or out asks no model. Only before any wave has started. */
+async function replan(rec: WideRecord, deps: Pick<WideDeps, "ask" | "now">, by: Who, explicit: string[] | null, fresh = false): Promise<void> {
   const ins = rec.items.filter((i) => i.place === "in" && i.state !== "left_out");
-  const keep = ins.filter((i) => i.wave === 0 && (i.pilot_why ?? "").startsWith("Chosen by "));
+  const before = rec.waves.find((w) => w.n === 0)?.repos ?? [];
+  const keep = ins.filter((i) => i.wave === 0);
+  const named = keep.some((i) => (i.pilot_why ?? "").startsWith("Chosen by "));
   let chosen: { repo: string; why: string }[] = [];
   if (explicit !== null) {
     chosen = explicit.map((r) => findItem(rec, r)).filter((i): i is WideItem => i !== undefined).map((i) => ({ repo: i.repo, why: `Chosen by ${by.id}.` }));
-  } else if (keep.length > 0) {
-    chosen = keep.map((i) => ({ repo: i.repo, why: i.pilot_why ?? `Chosen by ${by.id}.` }));
+  } else if (!fresh && keep.length > 0 && (named || (keep.length === before.length && keep.length >= Math.min(rec.plan.pilot, ins.length)))) {
+    chosen = keep.map((i) => ({ repo: i.repo, why: i.pilot_why ?? "" }));
   } else if (rec.plan.pilot > 0 && ins.length > 0) {
     const names = new Set(ins.map((i) => lower(i.repo)));
     const seen = new Set<string>();
@@ -62,6 +67,7 @@ async function replan(rec: WideRecord, deps: Pick<WideDeps, "ask" | "now">, by: 
       chosen.push({ repo: it.repo, why: p.why });
     }
   }
+  chosen = withNeeds(rec, chosen); // what a chosen one needs first comes with it, or the pilot could never end
   const pilotNames = new Set(chosen.map((c) => lower(c.repo)));
   for (const i of rec.items) {
     const c = chosen.find((x) => lower(x.repo) === lower(i.repo));
@@ -90,12 +96,12 @@ function applyFollowed(rec: WideRecord, deps: Clock, item: WideItem, t: ItemTry,
   if (f.pr_state !== null) t.pr_state = f.pr_state;
   if (f.cost_usd !== null) t.cost_usd = f.cost_usd;
   if (t.ended_at === null) {
-    t.said = f.ended ? null : f.waits;
+    t.said = f.ended && f.label !== null ? null : f.waits; // a try that ended with no label keeps the reason
     if (f.ended) {
       t.ended_at = deps.now();
       t.label = f.label;
       item.state = "ended";
-      ev(rec, deps, "wide.item.ended", LOKI, { repo: item.repo, n: t.n, label: t.label, run_id: t.run_id, pr_url: t.pr_url, cost_usd: t.cost_usd });
+      ev(rec, deps, "wide.item.ended", LOKI, { repo: item.repo, n: t.n, label: t.label, run_id: t.run_id, pr_url: t.pr_url, cost_usd: t.cost_usd, ...(t.said !== null ? { said: t.said } : {}) });
     }
   }
   return JSON.stringify([t.source_id, t.run_id, t.label, t.pr_url, t.pr_state, t.cost_usd, t.said, t.ended_at]) !== before;
@@ -110,7 +116,7 @@ async function refresh(rec: WideRecord, deps: WideDeps): Promise<boolean> {
     if (t.ended_at === null) {
       if (t.request_id === null && t.run_id === null) continue; // the start path looks for it by change id
       changed = applyFollowed(rec, deps, item, t, await deps.follow(rec, item, t)) || changed;
-    } else if (t.pr_url !== null && t.pr_state !== "merged" && t.pr_state !== "closed") {
+    } else if ((t.pr_url !== null && t.pr_state !== "merged" && t.pr_state !== "closed") || (rec.stage === "stopped" && t.run_id !== null && t.cost_usd === null)) {
       changed = applyFollowed(rec, deps, item, t, await deps.follow(rec, item, t)) || changed;
     }
   }
@@ -172,6 +178,8 @@ async function startPhase(rec: WideRecord, deps: WideDeps, members: WideItem[]):
       changed = true;
       continue;
     }
+    // Its process may have been started just before the kill and not have written its first line yet: wait before the same try is started again.
+    if (Date.parse(deps.now()) - Date.parse(t.started_at) < RECOVER_AFTER_MS) { busy = true; continue; }
     const r = await startTry(rec, deps, item, t);
     if (r === "busy") busy = true; else changed = true;
   }
@@ -189,8 +197,9 @@ async function startPhase(rec: WideRecord, deps: WideDeps, members: WideItem[]):
 
 // ---------------------------------------------------------------- waves
 
+/** The ones a person has to decide about: ended without a good label, and not let stand already. */
 function badOnes(rec: WideRecord, w: Wave): WideItem[] {
-  return waveItems(rec, w).filter((i) => i.state !== "left_out" && !isGood(i));
+  return waveItems(rec, w).filter((i) => i.state !== "left_out" && !isGood(i) && !isStood(i));
 }
 function hold(rec: WideRecord, deps: Clock, why: string, wave: number, repos: string[]): void {
   rec.held = { why, wave, repos };
@@ -226,9 +235,9 @@ async function runWave(rec: WideRecord, deps: WideDeps, w: Wave): Promise<boolea
   let changed = s.changed;
   if (members.every(isSettled)) {
     w.ended_at = deps.now();
-    const bad = badOnes(rec, w);
-    if (bad.length > 0) w.let_go_by = null;
-    ev(rec, deps, "wide.wave.ended", LOKI, { n: w.n, repos: w.repos, good: members.filter(isGood).length, not_good: bad.length });
+    w.let_go_by = null;
+    const good = members.filter(isGood).length;
+    ev(rec, deps, "wide.wave.ended", LOKI, { n: w.n, repos: w.repos, good, not_good: members.filter((i) => i.state !== "left_out").length - good });
     deps.save(rec);
     return true;
   }
@@ -236,7 +245,7 @@ async function runWave(rec: WideRecord, deps: WideDeps, w: Wave): Promise<boolea
     const waiting = members.filter((i) => i.state === "waiting");
     if (waiting.length > 0) {
       const blockers = [...new Set(waiting.flatMap((i) => blockedBy(rec, i)))];
-      const decidable = blockers.filter((r) => { const b = findItem(rec, r); return b !== undefined && b.state === "ended" && !isGood(b); });
+      const decidable = blockers.filter((r) => { const b = findItem(rec, r); return b !== undefined && b.state === "ended" && !isGood(b) && !isStood(b); });
       hold(rec, deps, `Wave ${w.n}: ${waiting.length} wait for ${blockers.length} that did not come out good or are not yet in a wave.`, w.n, decidable);
       deps.save(rec);
       return true;
@@ -303,7 +312,7 @@ export async function step(rec: WideRecord, deps: WideDeps): Promise<boolean> {
       if (changed) deps.save(rec);
       return changed;
     }
-    case "held": case "done": case "way_waiting": {
+    case "held": case "done": case "stopped": case "way_waiting": {
       const changed = await refresh(rec, deps);
       if (changed) deps.save(rec);
       return changed;
@@ -354,6 +363,7 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
       t.said = "Stopped by a person.";
       item.state = "ended";
     }
+    for (const item of w.items) if (item.state === "waiting") item.state = "none"; // nothing waits any more
     w.stopped = { by, at, reason: a.reason.trim() };
     w.held = null;
     setStage(w, "stopped", at);
@@ -366,12 +376,14 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
       if (!item) return no(404, "no_repo", `No repository named ${s.repo} in this change.`);
       if (!may(item.repo)) return no(403, "not_yours", `${item.repo} is not one of yours.`);
       if (s.reason.trim() === "") return no(400, "no_reason", "Say why.");
-      if (s.to === "in" && (item.folder === null || item.place === "unread")) return no(400, "bad_plan", `${item.repo} has no checkout here, so it cannot go in.`);
+      if (item.place === "unread") return no(400, "bad_plan", `${item.repo} could not be read, so it can be put neither in nor out. ${item.reason}`);
+      if (s.to === "in" && item.folder === null) return no(400, "bad_plan", `${item.repo} has no checkout here, so it cannot go in.`);
       item.place = s.to;
       item.placed_by = by;
       item.reason = s.reason.trim();
       pending.push({ kind: "wide.scope.changed", data: { repo: item.repo, to: s.to, reason: item.reason } });
     }
+    const pilotWas = w.plan.pilot;
     if (a.plan !== undefined) {
       const p = mergePlan(w.plan, a.plan);
       if (typeof p === "string") return no(400, "bad_plan", p);
@@ -387,16 +399,17 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
         if (!named.includes(item.repo)) named.push(item.repo);
       }
       explicit = named;
+      if (named.length === 0) w.plan.pilot = 0;
     }
     if (a.set !== undefined || a.plan !== undefined || a.pilot !== undefined) {
-      await replan(w, deps, by, explicit);
+      await replan(w, deps, by, explicit, w.plan.pilot !== pilotWas);
       pending.push({ kind: "wide.scope.proposed", data: { pilot: w.waves[0]?.repos ?? [], waves: w.waves.filter((x) => x.n > 0).map((x) => ({ n: x.n, repos: x.repos })) } });
     }
     if (a.go === true) {
       const ins = w.items.filter((i) => i.place === "in");
-      if (ins.length === 0) return no(400, "nothing_in", "Nothing is in the change yet.");
       const unsure = w.items.filter((i) => i.place === "unsure").map((i) => i.repo);
       if (unsure.length > 0) return no(400, "unsure_left", "Some repositories are still unsure: put each one in or out.", unsure);
+      if (ins.length === 0) return no(400, "nothing_in", "Nothing is in the change yet.");
       w.scope_approved = { by, at, items_sha256: itemsHash(w) };
       pending.push({ kind: "wide.scope.approved", data: { items_sha256: w.scope_approved.items_sha256, in: ins.length, pilot: w.waves[0]?.repos ?? [] } });
       const pilot = w.waves.find((x) => x.n === 0);
@@ -442,6 +455,7 @@ function actGo(w: WideRecord, a: Extract<WideAct, { act: "go" }>, by: Who, at: s
     chosen.set(lower(item.repo), { do: d.do, note: d.note ?? a.note ?? null });
   }
   if (a.all !== undefined) for (const r of held.repos) if (!chosen.has(lower(r))) chosen.set(lower(r), { do: a.all, note: a.note ?? null });
+  if (mine !== null && held.repos.length === 0) return no(403, "not_yours", "Letting the change go on is for the person who asked or an admin.");
   const undecided = held.repos.filter((r) => !chosen.has(lower(r)));
   if (undecided.length > 0) return no(400, "undecided", "Each repository needs a decision: try again, leave out, or let it stand.", undecided);
   const reopened: number[] = [];
@@ -462,13 +476,20 @@ function actGo(w: WideRecord, a: Extract<WideAct, { act: "go" }>, by: Who, at: s
       item.state = "left_out";
       leftOut.push(item.repo);
       pending.push({ kind: "wide.item.left_out", data: { repo: item.repo } });
-    } else stood.push(item.repo);
+    } else {
+      const t = lastTry(item);
+      if (t) t.stood = by;
+      stood.push(item.repo);
+    }
   }
   for (const n of reopened) { const rw = w.waves.find((x) => x.n === n); if (rw) { rw.ended_at = null; rw.let_go_by = null; } }
-  if (reopened.length === 0) { const hw = w.waves.find((x) => x.n === held.wave); if (hw) hw.let_go_by = by; }
+  // Deciding about one's own repositories does not let the next wave go for everybody else.
+  if (reopened.length === 0 && mine === null) { const hw = w.waves.find((x) => x.n === held.wave); if (hw && hw.ended_at !== null) hw.let_go_by = by; }
   pending.push({ kind: "wide.let_go", data: { wave: held.wave, stood, left_out: leftOut, again: reopened.length > 0 } });
   w.held = null;
-  setStage(w, wayApproved(w) ? "rolling" : "pilot", at);
+  const pilot = w.waves.find((x) => x.n === 0);
+  // Held while the repositories were still being read: they are read again. With no pilot there is no way to approve.
+  setStage(w, w.scope_approved === null ? "scoping" : wayApproved(w) || (pilot !== undefined && pilot.repos.length === 0) ? "rolling" : "pilot", at);
   return { ok: true };
 }
 

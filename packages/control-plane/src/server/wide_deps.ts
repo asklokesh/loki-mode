@@ -10,8 +10,9 @@ import { isKept } from "../../../../loki-ts/src/knowledge/pushes.ts";
 import { INDEX_FILE, knowledgeDir, KnowledgeStore, LOCAL } from "../../../../loki-ts/src/knowledge/store.ts";
 import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
-import { stopOrderOf, stopRunNow } from "../../../../loki-ts/src/util/run_control.ts";
-import { askModel } from "../../../../loki-ts/src/wide/local_deps.ts";
+import { liveRun, stopOrderOf, stopRunNow } from "../../../../loki-ts/src/util/run_control.ts";
+import { runOwnerAlive } from "../../../../loki-ts/src/util/run_pid.ts";
+import { askModel, findRun, GONE, rememberStart, startOf } from "../../../../loki-ts/src/wide/local_deps.ts";
 import { step } from "../../../../loki-ts/src/wide/machine.ts";
 import { allRefs, appendEvent, changeIdOf, load, locked, save, type WideRef } from "../../../../loki-ts/src/wide/record.ts";
 import { readScope } from "../../../../loki-ts/src/wide/scope.ts";
@@ -20,6 +21,7 @@ import { LOKI, type Followed, type RunStory, type Started, type UndoLine, type W
 import { holdsOf, ownerOrg, standingNow } from "../db/tenancy.ts";
 import { getProvider } from "../db/people.ts";
 import { memberships, runs } from "../db/schema.ts";
+import { sourceId } from "../shipper/ship.ts";
 import { actorStore, HUB_SERVICE, actorLabel } from "./actor.ts";
 import { audit } from "./audit.ts";
 import { effectiveVerdict } from "./integrity.ts";
@@ -33,6 +35,9 @@ import { planStart, runCollect, spawnStart, spawnWatched, StartRequests } from "
 /** Said where a start is asked for on a Hub that other machines reach: it starts nothing on its own machine. */
 export const STARTS_ELSEWHERE = "This Hub starts no work on its own machine, so a change in many repositories cannot be run from it. Run it on the machine that holds the checkouts.";
 export const UNDO_OFF = "Undo from the Hub is off on this machine.";
+const LOST = "Loki has not heard from this run for a while. If it stopped on the machine that ran it, stop this change and ask again.";
+/** How long a run is silent before its process is looked at: the Hub reads a run's lines some seconds after they are written. */
+const QUIET_MS = 2 * 60_000;
 const PAGE_MS = 5_000;
 const DONE_EVERY_MS = 60_000;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -126,6 +131,12 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
     return rows.find((r) => { const at = Date.parse(r.startedAt ?? ""); return Number.isFinite(at) && at >= since && at < until; }) ?? null;
   };
 
+  /** The run of a try as its own folder shows it, before this Hub has read its lines. */
+  const onDisk = async (rec: WideRecord, item: WideItem, t: { started_at: string }): Promise<{ source_id: string; run_id: string } | null> => {
+    const hit = item.folder ? await findRun(item.folder, changeIdOf(rec.id, item.repo), t.started_at) : null;
+    return hit && item.folder ? { source_id: sourceId(item.folder), run_id: hit.id } : null;
+  };
+
   const deps: WideDeps = {
     now: () => new Date().toISOString(),
     save: (rec) => save(rec),
@@ -148,26 +159,29 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       if (!plan.ok) return { refused: plan.error };
       const keys = startKeys(undefined, plan.cwd), free = (): void => { for (const k of keys) inflight.delete(k); };
       if (startClash(keys, inflight)) return { refused: `Another run is starting or running in ${item.repo} from this Hub. It starts when that one ends.`, busy: true };
+      const live = liveRun(join(plan.cwd, ".loki", "runs")); // a run this Hub did not start, or started before it was restarted
+      if (live) return { refused: `Run ${live.id} is still working in ${item.repo}. This one starts when that one ends.`, busy: true };
       for (const k of keys) inflight.add(k);
       rememberRepo(ctx.db, plan.cwd);
       const req = requests.open({ kind: "run.start", target: brief.slice(0, 300), cwd: plan.cwd, issues: [] });
       const by = `hub:${rec.asked_by.id.replace(/[^\w@.:-]+/g, "-").slice(0, 60)}`;
       const r = await spawnWatched(watch, req, plan.argv, plan.cwd, { ...plan.env, ...env, LOKI_STARTED_BY: by }, free);
       if ("error" in r) { free(); return { refused: r.error }; }
+      rememberStart(rec, req.id, r.view.pid);
       return { request_id: req.id };
     },
     async follow(rec, item, t): Promise<Followed> {
       const none: Followed = { ended: false, source_id: null, run_id: null, label: null, pr_url: null, pr_state: null, cost_usd: null, waits: null };
       const row = rowOf(rec, item, t);
       if (!row) {
-        const rq = t.request_id ? requests.get(t.request_id) : undefined;
-        if (!rq) return none; // a restart lost the request and no run carries this try's change id yet
-        requests.look(rq);
-        const v = requests.view(rq);
-        if (v.runs[0]) return { ...none, source_id: v.runs[0].source_id, run_id: v.runs[0].run_id };
+        // Its lines are not read yet: the run's own folder says whether it began, also after a restart of this Hub.
+        const disk = await onDisk(rec, item, t);
+        if (disk) return { ...none, ...disk };
+        if (t.request_id === null) return none;
+        const rq = requests.get(t.request_id), v = rq ? requests.view(rq) : null;
+        if (v ? v.state === "starting" || v.state === "running" : startOf(rec, t.request_id)?.alive !== false) return none;
         // the process ended and no run began: the reason is all there is to say
-        if (v.state === "refused" || v.state === "exited") return { ...none, ended: true, waits: v.reason ?? "Loki ended before a run began." };
-        return none;
+        return { ...none, ended: true, waits: v?.reason ?? "Loki ended before a run began." };
       }
       const base = { source_id: row.sourceId, run_id: row.runId };
       const word = row.verdict === null ? null : effectiveVerdict({ verdict: row.verdict, tampered: row.tampered === 1, attested: row.attested === 1, sig_checked: row.sigChecked === 1 });
@@ -176,17 +190,26 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
         const k = `${row.sourceId}/${row.runId}`, why = pausedNow().get(k);
         if (why !== undefined) return { ...none, ...base, waits: pausedSay(why) };
         const heard = heardOf(row.sourceId, row.runId);
-        if (heard !== null && Date.now() - Date.parse(heard) > LOST_AFTER_MS) return { ...none, ...base, waits: "Loki has not heard from this run for a while." };
+        const quiet = heard === null ? 0 : Date.now() - Date.parse(heard);
+        if (quiet > QUIET_MS) {
+          const folder = runFolderOf(ctx.db, row.sourceId, row.runId);
+          if (folder && !runOwnerAlive(join(folder, ".loki", "runs", row.runId))) return { ...none, ...base, ended: true, pr_url: row.prUrl, waits: GONE };
+        }
+        if (quiet > LOST_AFTER_MS) return { ...none, ...base, waits: LOST };
         return { ...none, ...base };
       }
       const seen = row.prUrl ? prNow()[row.prUrl] : undefined;
       return { ended: true, ...base, label: word, pr_url: row.prUrl, pr_state: seen && (seen.state === "open" || seen.state === "merged" || seen.state === "closed") ? seen.state : null, cost_usd: row.costUsd, waits: null };
     },
-    async stop(_rec, _item, t) {
-      if (!t.source_id || !t.run_id || !ID.test(t.run_id)) return;
-      const folder = runFolderOf(ctx.db, t.source_id, t.run_id);
-      if (!folder) return;
-      stopRunNow(resolve(folder, ".loki", "runs", t.run_id), t.run_id, stopOrderOf({ by: actorLabel(), from: "hub" }) ?? undefined);
+    async stop(rec, item, t) {
+      if (!t.source_id || !t.run_id) { // it was started a moment ago: the run may have begun since the last look
+        const row = rowOf(rec, item, t), now = row ? { source_id: row.sourceId, run_id: row.runId } : await onDisk(rec, item, t);
+        if (now) { t.source_id = now.source_id; t.run_id = now.run_id; }
+      }
+      const folder = t.source_id && t.run_id && ID.test(t.run_id) ? runFolderOf(ctx.db, t.source_id, t.run_id) : null;
+      if (folder && t.run_id && stopRunNow(resolve(folder, ".loki", "runs", t.run_id), t.run_id, stopOrderOf({ by: actorLabel(), from: "hub" }) ?? undefined).ok) return;
+      const kept = t.request_id ? startOf(rec, t.request_id) : null; // no run yet: the one process this Hub started for this try
+      if (kept?.alive) try { process.kill(kept.pid, "SIGTERM"); } catch { /* it ended on its own */ }
     },
     async story(_rec, item, t): Promise<RunStory> {
       const story: RunStory = { repo: item.repo, run_id: t.run_id ?? "", label: t.label, did: [], tripped: [] };
@@ -244,21 +267,29 @@ function hold(rec: WideRecord, deps: WideDeps, why: string): void {
   deps.save(rec);
 }
 
+/** Nothing to do for it now, seen before its lock is taken. A Hub that other machines reach starts nothing: loki wide run on the machine with the checkouts carries
+ *  the runs, and a start is never written off here. A change that is over is looked at once a minute, for its pull requests. */
+const restsNow = (ctx: RouteCtx, rec: WideRecord): boolean => (rec.stage === "done" || rec.stage === "stopped"
+  ? Date.now() - (lastDone.get(rec.id) ?? 0) < DONE_EVERY_MS : ctx.act !== ctx.app && (rec.stage === "pilot" || rec.stage === "rolling"));
+
 async function driveOne(ctx: RouteCtx, deps: WideDeps, ref: WideRef): Promise<void> {
+  const before = load(ref);
+  if (!before || restsNow(ctx, before)) return;
   const got = await locked(ref, `hub:${process.pid}`, async () => {
     const rec = load(ref);
-    if (!rec || rec.stage === "stopped") return;
-    if (rec.stage === "done") {
-      const last = lastDone.get(rec.id) ?? 0;
-      if (Date.now() - last < DONE_EVERY_MS) return;
-      lastDone.set(rec.id, Date.now());
-    }
+    if (!rec || restsNow(ctx, rec)) return;
+    if (rec.stage === "done" || rec.stage === "stopped") lastDone.set(rec.id, Date.now());
     if (rec.stage === "scoping") {
       const rd = readerFor(ctx, rec);
       if ("refused" in rd) { hold(rec, deps, rd.refused); return; }
     }
     // a pass yields between moves, so a long change never keeps the Hub from answering
-    while (await step(rec, deps)) await new Promise<void>((r) => setImmediate(r));
+    try {
+      while (await step(rec, deps)) await new Promise<void>((r) => setImmediate(r));
+    } catch (e) {
+      if (rec.stage !== "scoping") throw e;
+      hold(rec, deps, `The repositories could not be read: ${redactSecrets((e as Error)?.message ?? String(e)).slice(0, 300)}`);
+    }
   });
   void got; // a record another process drives is that process's to move
 }

@@ -111,6 +111,9 @@ const FLEET_STOP_FLAGS: FlagSpec[] = [
 ];
 const port: FlagSpec = { name: "--port", type: "int", placeholder: "<port>", desc: "Port" };
 const dbFlag: FlagSpec = { name: "--db", type: "path", desc: "Database path" };
+const noWait = bool("--no-wait", "Return as soon as it has started what it can");
+const widePlan: FlagSpec[] = [str("--pilot-count", "<n>", "How many to try first (3)"), str("--wave-size", "<n|auto>", "How many in each wave after that"), str("--at-once", "<n>", "How many runs at once (3)"),
+  bool("--ask-each-wave", "Wait for me before each wave"), bool("--no-draft", "Open pull requests ready for review, not as drafts")];
 const runId: PositionalSpec = { name: "id", type: "dynamic", dynamic: "runs" };
 
 function cmd(name: string, cls: CmdClass, where: "bash" | "bun" | "both", desc: string, reason: string, extra: Partial<CmdSpec> = {}): CmdSpec {
@@ -210,17 +213,19 @@ export const REGISTRY: readonly CmdSpec[] = [
     flags: [json], positionals: [{ name: "question", type: "string" }], example: "loki ask \"why are invoice totals rounded half to even\"",
   }),
   cmd("wide", "HIDE", "bun", "One change in every repository it applies to: find them, try a few, approve the way once, carry it through the rest in order", "Reads the knowledge layer of this machine; the visible command list stays at 11", {
-    flags: [json],
+    flags: [json, str("--only", "<a,b>", "Look in these repositories only"), str("--sign", "<words>", "What to look for; symbol:<name> or references:<name> looks for code"), ...widePlan],
     positionals: [{ name: "change", type: "string" }],
     subcommands: [
-      sub("list", "List the wide changes of this machine", { flags: [json] }),
-      sub("show", "The stage, the counts and what waits for a person", { flags: [json], positionals: [{ name: "id", type: "string" }] }),
-      sub("scope", "Put a repository in or out of the scope", { flags: [str("--in", "<repo>", "Put this repository in"), str("--out", "<repo>", "Leave this repository out"), str("--why", "<text>", "The reason, kept with the decision")], positionals: [{ name: "id", type: "string" }] }),
-      sub("go", "Approve the scope, or let a held wave go on", { flags: [bool("--all", "Same decision for every item that waits"), str("--note", "<text>", "A note for the next try")], positionals: [{ name: "id", type: "string" }] }),
-      sub("way", "Read the way Loki wrote from the pilot; approve it or edit it", { flags: [bool("--approve", "Approve it under your name"), str("--edit", "<file>", "Replace the text with this file")], positionals: [{ name: "id", type: "string" }] }),
-      sub("again", "Send one repository again with a note", { flags: [str("--note", "<text>", "What to do differently")], positionals: [{ name: "id", type: "string" }, { name: "repo", type: "string" }] }),
+      sub("list", "List the wide changes of this machine", { flags: [json, bool("--all", "Finished and stopped ones too")] }),
+      sub("show", "The stage, the counts and what waits for a person", { flags: [json, str("--place", "<place>", "Only those in, out, unsure or unread"), str("--repo", "<name>", "Only this repository"), str("--hits", "<n>", "How many of the lines found to print for each"), bool("--all", "List the ones that do not need it too")], positionals: [{ name: "id", type: "string" }] }),
+      sub("scope", "Put a repository in or out of the scope, or change the plan", { flags: [str("--in", "<repo>", "Put this repository in"), str("--out", "<repo>", "Leave this repository out"), str("--why", "<text>", "The reason, kept with the decision"), str("--pilot", "<a,b>", "Try these first"), ...widePlan, bool("--go", "Approve the scope as well")], positionals: [{ name: "id", type: "string" }] }),
+      sub("go", "Approve the scope, or decide what happens to each one a wave is held for", { flags: [str("--again", "<repo>", "Send this one again"), str("--leave-out", "<repo>", "Leave this one out"), str("--stand", "<repo>", "Let this result stand"), str("--rest", "<what>", "again, leave-out or stand for all the others"), str("--note", "<text>", "A note for the next try"), noWait], positionals: [{ name: "id", type: "string" }] }),
+      sub("way", "Read the way Loki wrote from the pilot; approve it or edit it", { flags: [bool("--approve", "Approve it under your name"), str("--edit", "<file>", "Replace the text with this file"), noWait], positionals: [{ name: "id", type: "string" }] }),
+      sub("again", "Send one repository again with a note", { flags: [str("--note", "<text>", "What to do differently"), noWait], positionals: [{ name: "id", type: "string" }, { name: "repo", type: "string" }] }),
       sub("stop", "Stop the running tries; nothing is taken back", { flags: [str("--reason", "<text>", "Why")], positionals: [{ name: "id", type: "string" }] }),
-      sub("undo", "List what taking each repository's change back would do; --apply does it through each run's undo", { flags: [bool("--apply", "Do it (LOKI_UNDO=1 is needed)")], positionals: [{ name: "id", type: "string" }] }),
+      sub("undo", "List what taking each repository's change back would do; --apply does it through each run's undo", { flags: [json, bool("--apply", "Do it (LOKI_UNDO=1 is needed)"), str("--repo", "<a,b>", "Only these repositories")], positionals: [{ name: "id", type: "string" }] }),
+      sub("run", "Go on carrying a change after the command that carried it was stopped", { flags: [json], positionals: [{ name: "id", type: "string" }] }),
+      sub("events", "Everything that was decided, by whom and when", { flags: [json, str("--after", "<n>", "Only what came after this number")], positionals: [{ name: "id", type: "string" }] }),
     ],
     example: "loki wide \"replace every call of oldlog.write with log.info\"",
   }),

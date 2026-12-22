@@ -67,6 +67,17 @@ function keysOf(snap: Snapshot, { asker, run }: Principals): string[] {
   return Object.entries(snap.access).filter(([, readers]) => both(readers)).map(([key]) => key);
 }
 
+/** The names (lower case) of the sources somebody could read when each was last read, however long ago that is: to hide what an answer made earlier for somebody
+ *  else would show them, never to answer a new question from. */
+export function lastReadable(store: KnowledgeStore, who: Who): Set<string> {
+  const snapshots = store.snapshots(), them = principals(store, who), out = new Set<string>();
+  for (const s of store.sources()) {
+    const snap = snapshots.get(s.id);
+    if (snap && !outside(s, who) && keysOf(snap, them(s.id)).length > 0) out.add(s.name.toLowerCase());
+  }
+  return out;
+}
+
 export interface Allowed {
   source: SourceRow;
   keys: string[];

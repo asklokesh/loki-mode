@@ -80,10 +80,10 @@ function Progress({ v }: { v: WideView }): ReactElement {
   const p = progressParts(v.counts);
   return (
     <div>
-      <div className="wprog" role="img" aria-label={boardSentence(v.counts)}>
+      <div className="wprog" role="img" aria-label={boardSentence(v.counts, isOver(v.stage))}>
         <i className="g" style={{ width: `${p.done}%` }} /><i className="r" style={{ width: `${p.run}%` }} /><i className="b" style={{ width: `${p.need}%` }} />
       </div>
-      <p className="note" style={{ marginTop: 6 }}>{boardSentence(v.counts)}</p>
+      <p className="note" style={{ marginTop: 6 }}>{boardSentence(v.counts, isOver(v.stage))}</p>
     </div>
   );
 }
@@ -112,9 +112,9 @@ function ScopeEdit({ id, v, item, done }: { id: string; v: WideView; item: WideI
     <div className="wedit">
       <label>Your reason, kept with the decision<input value={why} onChange={(e) => setWhy(e.target.value)} placeholder="One line" autoComplete="off" /></label>
       <div className="acts">
-        {item.place !== "in" || item.state === "left_out" ? <button type="button" className="btn" disabled={busy || !why.trim()} onClick={() => send("in", `${item.repo} needs the change.`)}>It needs the change</button> : null}
+        {item.place !== "in" ? <button type="button" className="btn" disabled={busy || !why.trim()} onClick={() => send("in", `${item.repo} needs the change.`)}>It needs the change</button> : null}
         {item.place !== "out" ? <button type="button" className="btn" disabled={busy || !why.trim()} onClick={() => send("out", `${item.repo} is left out.`)}>Leave it out</button> : null}
-        {item.place === "in" && item.state !== "left_out" ? (
+        {item.place === "in" && v.can.whole ? (
           <button type="button" className="btn ghost" disabled={busy} onClick={() => void act(async () => { await changeScope(id, { pilot: inPilot ? pilot.filter((r) => r !== item.repo) : [...pilot, item.repo] }); return inPilot ? "Taken out of the pilot." : "Added to the pilot."; })}>
             {inPilot ? "Take out of the pilot" : "Add to the pilot"}
           </button>
@@ -135,7 +135,7 @@ function Evidence({ id, v, item, done }: { id: string; v: WideView; item: WideIt
           <ul className="whits">{item.hits.map((h, k) => <li key={k} className="hit"><b>{h.path}:{h.line}</b> {h.text}</li>)}</ul>
         </>
       ) : <p className="note">{item.place === "unread" ? "Nothing was read from this repository." : "No place in this repository was found."}</p>}
-      {item.needs.length ? <p className="note">Depends on {item.needs.join(", ")}. It waits until those are done.</p> : null}
+      {item.needs.length ? <p className="note">Depends on {item.needs.join(", ")}.{item.place === "in" ? " It waits for those that need the change too." : ""}</p> : null}
       {item.pilot_why ? <p className="note">In the pilot because: {item.pilot_why}</p> : null}
       {item.tries.length ? (
         <ul className="wtries">
@@ -143,7 +143,7 @@ function Evidence({ id, v, item, done }: { id: string; v: WideView; item: WideIt
             <li key={t.n}>
               Try {t.n}: {t.label ? <span className={labelClass(t.label)}>{labelText(t.label)}</span> : t.ended_at ? "ended with no label" : "running"}{t.started_at ? `, started ${ago(t.started_at)}` : ""}
               {typeof t.cost_usd === "number" ? `, ${usd(t.cost_usd)}` : ""}
-              {t.note ? `, your note: ${t.note}` : ""}{t.said ? `. ${t.said}` : ""}
+              {t.note ? `, with the note: ${t.note}` : ""}{t.said ? `. ${t.said}` : ""}{t.stood ? ` ${who(t.stood)} let it stand.` : ""}
             </li>
           ))}
         </ul>
@@ -218,7 +218,7 @@ function PlanSettings({ id, v, done }: { id: string; v: WideView; done: () => vo
   const [pilot, setPilot] = useState(String(p.pilot)), [size, setSize] = useState(p.wave_size === null ? "" : String(p.wave_size)), [at, setAt] = useState(String(p.at_once));
   const [ask, setAsk] = useState(p.ask_each_wave), [draft, setDraft] = useState(p.draft_pr);
   const { busy, said, act } = useAct(done);
-  if (v.stage !== "scope_waiting" || !v.can.act) return null;
+  if (v.stage !== "scope_waiting" || !v.can.whole) return null;
   const num = (t: string): number | null => (/^\d+$/.test(t.trim()) ? Number(t) : null);
   const ok = num(pilot) !== null && num(at) !== null && (size.trim() === "" || num(size) !== null);
   return (
@@ -266,7 +266,7 @@ function Way({ id, v, done }: { id: string; v: WideView; done: () => void }): Re
   const seen = useRef(w?.sha256 ?? "");
   useEffect(() => { if ((w?.sha256 ?? "") !== seen.current) { seen.current = w?.sha256 ?? ""; setText(w?.text ?? ""); } }, [w?.sha256, w?.text]);
   const { busy, said, act } = useAct(done);
-  const editable = v.stage === "way_waiting" && v.can.act && !!w && !w.approved_at;
+  const editable = v.stage === "way_waiting" && v.can.whole && !!w && !w.approved_at;
   const changed = !!w && text !== w.text;
   return (
     <div className="wsec">
@@ -286,7 +286,7 @@ function Way({ id, v, done }: { id: string; v: WideView; done: () => void }): Re
           {editable && changed ? <p className="note">Save your edit before you approve.</p> : null}
           {editable && !v.can.start ? <p className="note">{v.can.why_not ?? "Approving starts runs, and this Hub does not start runs here."}</p> : null}
           <Said said={said} />
-          <details><summary>Fingerprint</summary><p className="note">Every run records this fingerprint of the text it read: <span className="cmd">{w.sha256.slice(0, 16)}</span></p></details>
+          <details><summary>Fingerprint</summary><p className="note">The fingerprint of this text, kept with every try that was given it: <span className="cmd">{w.sha256.slice(0, 16)}</span></p></details>
         </>
       )}
     </div>
@@ -303,12 +303,13 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
   const set = (repo: string, o: Partial<{ do: AfterEnd | ""; note: string }>): void => setPick((p) => ({ ...p, [repo]: { ...(p[repo] ?? { do: "", note: "" }), ...o } }));
   const all = (d: AfterEnd | ""): void => setPick(Object.fromEntries(repos.map((x) => [x, { do: d, note: pick[x]?.note ?? "" }])));
   const undecided = repos.filter((x) => !pick[x]?.do);
-  const can = v.can.act && v.can.start;
+  const can = v.can.start && (v.can.whole || v.needs.length > 0); // somebody held to some repositories has a card only when the whole hold is theirs
+  const cannot = v.can.start ? "Only the person who asked, or an admin, can decide this." : v.can.why_not;
   return (
     <div className="wsec">
       <h3>Needs your decision</h3>
       <p className="lede">{v.held?.why ?? "Some repositories did not come out as asked."}</p>
-      <div className="tw"><table>
+      {repos.length ? <div className="tw"><table>
         <thead><tr><th>Repository</th><th>Label</th><th>What to do</th><th>Your note for the next try</th></tr></thead>
         <tbody>
           {repos.map((repo) => {
@@ -327,15 +328,15 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
             );
           })}
         </tbody>
-      </table></div>
+      </table></div> : null}
       {can ? (
         <div className="wbar">
-          <label className="hint">Same for all <select aria-label="The same choice for every repository" value="" onChange={(e) => all(e.target.value as AfterEnd | "")}>
+          {repos.length > 1 ? <label className="hint">Same for all <select aria-label="The same choice for every repository" value="" onChange={(e) => all(e.target.value as AfterEnd | "")}>
             <option value="">Choose</option><option value="again">Try again</option><option value="leave_out">Leave it out</option><option value="stand">Let it stand</option>
-          </select></label>
+          </select></label> : null}
           <button type="button" className="btn pri" disabled={busy || undecided.length > 0} onClick={() => void act(async () => { await letGo(id, { items: repos.map((x) => ({ repo: x, do: pick[x]!.do as AfterEnd, ...(pick[x]!.do === "again" && pick[x]!.note.trim() ? { note: pick[x]!.note.trim() } : {}) })) }); setPick({}); return "Let it go on."; })}>Go on</button>
         </div>
-      ) : <p className="note">{v.can.why_not ?? "Only the person who asked, or an admin, can decide this."}</p>}
+      ) : <p className="note">{cannot}</p>}
       {can && undecided.length ? <p className="note">Choose what to do with {plural(undecided.length, "more repository", "more repositories")}.</p> : null}
       <Said said={said} />
     </div>
@@ -346,15 +347,17 @@ function Actions({ id, v, done }: { id: string; v: WideView; done: () => void })
   const { busy, said, act } = useAct(done);
   const c = v.counts;
   const goes = v.stage === "scope_waiting";
-  const blocked = goes ? (inScopeNow(v) === 0 ? "Nothing is in scope yet. Include a repository, or ask for something this finds." : c.unsure > 0 ? `Decide ${plural(c.unsure, "repository", "repositories")} Loki is not sure about: say each needs the change, or leave it out.` : null) : null;
-  if (!v.can.act) return <p className="note">{v.can.why_not ?? "You can read this change, but only the person who asked, or an admin, can change it."}</p>;
+  const blocked = goes ? (c.in === 0 ? "Nothing is in scope yet. Include a repository, or ask for something this finds." : c.unsure > 0 ? `Decide ${plural(c.unsure, "repository", "repositories")} Loki is not sure about: say each needs the change, or leave it out.` : null) : null;
+  if (isOver(v.stage)) return null;
+  if (!v.can.act) return <p className="note">You can read this change, but only the person who asked, or an admin, can decide about it.</p>;
+  if (!v.can.whole) return <p className="note">You can decide about the repositories you are held to. The rest is for the person who asked, or an admin.</p>;
   if (!goes) return null;
   return (
     <div>
       {v.can.start ? (
         <div className="wbar">
-          <button type="button" className="btn pri" disabled={busy || !!blocked} onClick={() => void act(async () => { await changeScope(id, { go: true }); return "Started. The pilot runs first."; })}>{`Start with the pilot of ${v.waves[0]?.repos.length ?? v.plan.pilot}`}</button>
-          {blocked ? <span className="hint">{blocked}</span> : <span className="hint">Nothing outside the pilot starts until you approve the way.</span>}
+          <button type="button" className="btn pri" disabled={busy || !!blocked} onClick={() => void act(async () => { await changeScope(id, { go: true }); return v.waves[0]?.repos.length ? "Started. The pilot runs first." : "Started."; })}>{v.waves[0]?.repos.length ? `Start with the pilot of ${v.waves[0].repos.length}` : "Start all the waves"}</button>
+          {blocked ? <span className="hint">{blocked}</span> : <span className="hint">{v.waves[0]?.repos.length ? "Nothing outside the pilot starts until you approve the way." : "There is no pilot, so nobody approves a way first."}</span>}
         </div>
       ) : <p className="note">{v.can.why_not ?? "This Hub does not start runs here."}</p>}
       <Said said={said} />
@@ -366,7 +369,7 @@ function Actions({ id, v, done }: { id: string; v: WideView; done: () => void })
 function StopBlock({ id, v, done }: { id: string; v: WideView; done: () => void }): ReactElement | null {
   const { busy, said, act } = useAct(done);
   const [why, setWhy] = useState<string | null>(null);
-  if (!v.can.act || isOver(v.stage)) return null;
+  if (!v.can.whole || isOver(v.stage)) return null;
   return why === null ? <div className="acts"><button type="button" className="btn ghost" onClick={() => setWhy("")}>Stop this change</button></div> : (
     <div className="wedit">
       <label>Why stop? Running work is stopped. Nothing already done is taken back.<input value={why} onChange={(e) => setWhy(e.target.value)} autoComplete="off" /></label>
@@ -378,7 +381,6 @@ function StopBlock({ id, v, done }: { id: string; v: WideView; done: () => void 
     </div>
   );
 }
-const inScopeNow = (v: WideView): number => Math.max(0, v.counts.in - v.counts.left_out);
 
 // ---- taking it back: what undoing each repository would do, and doing it through the run's own undo ----
 function TakeBack({ id, v }: { id: string; v: WideView }): ReactElement | null {
@@ -400,7 +402,7 @@ function TakeBack({ id, v }: { id: string; v: WideView }): ReactElement | null {
             ))}</tbody>
           </table></div>
           {!applied && plan.some((l) => l.can) ? (
-            <div className="acts"><button type="button" className="btn bad" disabled={busy} onClick={() => void act(async () => { const r = await undoWide(id, { apply: true }); setPlan(r.plan); setApplied(true); return "Taken back. The pull requests are still open."; })}>{`Take back ${plural(plan.filter((l) => l.can).length, "repository", "repositories")}`}</button></div>
+            <div className="acts"><button type="button" className="btn bad" disabled={busy} onClick={() => void act(async () => { const r = await undoWide(id, { apply: true }); setPlan(r.plan); setApplied(true); const n = r.plan.filter((l) => l.can).length; return `Taken back in ${n} of ${plural(r.plan.length, "repository", "repositories")}. The pull requests are still open.`; })}>{`Take back ${plural(plan.filter((l) => l.can).length, "repository", "repositories")}`}</button></div>
           ) : null}
           <Said said={said} />
         </>
@@ -495,7 +497,7 @@ function Table({ rows }: { rows: WideView[] }): ReactElement {
         <tr key={w.id}>
           <td><a href={`#wide/${encodeURIComponent(w.id)}`}>{w.text.length > 90 ? `${w.text.slice(0, 90)}...` : w.text}</a></td>
           <td>{STAGE_WORD[w.stage]}</td>
-          <td>{boardSentence(w.counts)}</td>
+          <td>{boardSentence(w.counts, isOver(w.stage))}</td>
           <td>{who(w.asked_by)} {ago(w.asked_at)}</td>
         </tr>
       ))}</tbody>
@@ -530,4 +532,3 @@ export function WideForRepo({ repo }: { repo: string }): ReactElement | null {
     </section>
   );
 }
-

@@ -2,23 +2,26 @@
 // campaigns.ts a sealed list for queue workers. Only a person decides here (an agent's credential, a run token and a service are refused), every answer is
 // held to the repositories the caller may read, and the driver that moves a change on is started with the routes and goes on after a restart.
 import type { Context } from "hono";
-import { counts, eventsSeenBy, seenBy, summary } from "../../../../../loki-ts/src/wide/counts.ts";
-import { act as machineAct, undo as machineUndo } from "../../../../../loki-ts/src/wide/machine.ts";
-import { allRefs, create, load, locked, readEvents, listRecords, WIDE_ID, type WideRef } from "../../../../../loki-ts/src/wide/record.ts";
+import { counts, eventsSeenBy, hiddenNames, seenBy, summary } from "../../../../../loki-ts/src/wide/counts.ts";
+import { act as machineAct, open as openWide, undo as machineUndo } from "../../../../../loki-ts/src/wide/machine.ts";
+import { allRefs, load, locked, readEvents, listRecords, WIDE_ID, type WideRef } from "../../../../../loki-ts/src/wide/record.ts";
 import { ITEM_PLACES, ITEM_STATES, type ActAnswer, type AfterEnd, type Sign, type UndoLine, type WideAct, type WideEvent, type WideItem, type WidePlan, type WideRecord, type WideSummary, type Who } from "../../../../../loki-ts/src/wide/types.ts";
+import { lastReadable, signedIn } from "../../../../../loki-ts/src/knowledge/access.ts";
 import { KnowledgeStore, knowledgeDir } from "../../../../../loki-ts/src/knowledge/store.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
-import { ownerOrg } from "../../db/tenancy.ts";
+import { getProvider } from "../../db/people.ts";
+import { holdsOf, ownerOrg } from "../../db/tenancy.ts";
 import { hubDeps, startDriver, STARTS_ELSEWHERE, UNDO_OFF } from "../wide_deps.ts";
 import { TASK_MAX, START_BODY_MAX } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import type { Need, NeedAction } from "./needs.ts";
 import { mutationAllowed } from "./memory.ts";
 
-/** can.act: this viewer may decide here. can.start: this Hub starts the runs itself; why_not says why it does not. */
-export type WideView = WideSummary & { needs: Need[]; can: { act: boolean; start: boolean; why_not: string | null } };
+/** can.act: this viewer may decide here. can.whole: about the whole change too (go, the way, stop), not only about repositories they are held to. can.start: this
+ *  Hub starts the runs itself; why_not says why it does not. */
+export type WideView = WideSummary & { needs: Need[]; can: { act: boolean; whole: boolean; start: boolean; why_not: string | null } };
 export interface WideList { read_at: string; wide: WideView[] }
 export interface WideItems { items: WideItem[]; next: string | null }
 export interface WideEvents { events: WideEvent[] }
@@ -42,7 +45,40 @@ const seatOf = (a: Actor): Seat | null => {
 const readsRec = (s: Seat, rec: WideRecord): boolean => s.owner || (rec.org !== null && rec.org === s.org);
 /** The asker, an admin, the owner, or a member held to some repositories (for those only). */
 const actsOn = (s: Seat, rec: WideRecord): boolean => s.person !== null && (s.owner || s.admin || (s.userId !== null && rec.asker === s.userId) || s.repos !== null);
-const limitOf = (s: Seat): string[] | null => (s.owner ? null : s.repos);
+const asked = (s: Seat, rec: WideRecord): boolean => s.userId !== null && rec.asker === s.userId;
+/** The repositories they may decide about; null: the whole change. The person who asked decides about all of it when all of it is theirs. */
+const limitOf = (s: Seat, rec: WideRecord): string[] | null => (s.owner || s.repos === null || (asked(s, rec) && rec.items.every((i) => s.repos!.includes(i.repo.toLowerCase()))) ? null : s.repos);
+const wholeOf = (s: Seat, rec: WideRecord): boolean => actsOn(s, rec) && limitOf(s, rec) === null;
+
+/** What a signed-in person may read in the knowledge layer, as it was at the last read of each repository, kept for two seconds. A service reads nothing there. */
+const readCache = new Map<string, { at: number; v: Set<string> }>();
+function readableTo(ctx: RouteCtx, s: Seat): Set<string> {
+  if (s.org === null || s.userId === null) return new Set();
+  const key = `${s.org} ${s.userId}`, h = readCache.get(key);
+  if (h && Date.now() - h.at < 2_000) return h.v;
+  let v = new Set<string>();
+  try {
+    if (getProvider(ctx.db, s.org)) v = lastReadable(new KnowledgeStore(ctx.sqlite ?? ctx.db.$client, knowledgeDir(), s.org), { asker: signedIn(s.userId), holds: holdsOf(ctx.db, s.org, s.userId), repos: s.repos });
+  } catch { v = new Set(); }
+  if (readCache.size > 500) readCache.clear();
+  readCache.set(key, { at: Date.now(), v });
+  return v;
+}
+/** The repositories of this record they may be shown; null: all of them. The person who asked and an admin see every one they are not held away from; somebody held
+ *  to repositories sees those; anybody else the ones they may read in the knowledge layer; a service the ones a run began in, which it can list anyway. */
+function shownTo(ctx: RouteCtx, s: Seat, rec: WideRecord): string[] | null {
+  if (s.owner) return null;
+  if (s.repos !== null) return s.repos;
+  if (s.admin || asked(s, rec)) return null;
+  if (s.person === null) return rec.items.filter((i) => i.tries.some((t) => t.run_id !== null)).map((i) => i.repo.toLowerCase());
+  return [...readableTo(ctx, s)];
+}
+/** The record as they may see it: only the repositories they may be shown, and the lines found in one only when they may read it now. */
+function seenIn(ctx: RouteCtx, s: Seat, rec: WideRecord): WideRecord {
+  if (s.owner) return rec;
+  const can = readableTo(ctx, s), seen = seenBy(rec, shownTo(ctx, s, rec));
+  return { ...seen, items: seen.items.map((i) => (i.hits.length === 0 || can.has(i.repo.toLowerCase()) ? i : { ...i, hits: [] })) };
+}
 
 const net = (ctx: RouteCtx): boolean => ctx.act !== ctx.app;
 const open = (rec: WideRecord): boolean => rec.stage !== "done" && rec.stage !== "stopped";
@@ -54,20 +90,23 @@ const needAction = (id: NeedAction["id"], label: string, primary: boolean, path:
 /** The one card of a wide change that waits for a person, or none. */
 function cardOf(ctx: RouteCtx, seat: Seat, rec: WideRecord): Need[] {
   if (!actsOn(seat, rec) || !(rec.stage === "scope_waiting" || rec.stage === "way_waiting" || rec.stage === "held")) return [];
-  const seen = seenBy(rec, limitOf(seat)), n = counts(seen), link = `#wide/${rec.id}`;
+  const seen = seenIn(ctx, seat, rec), n = counts(seen), link = `#wide/${rec.id}`, whole = wholeOf(seat, rec), theirs = seen.held?.repos.length ?? 0;
+  // somebody held to repositories gets a card only for what they can decide: an unsure one of theirs, or a hold that is all theirs
+  if (!whole && !(rec.stage === "scope_waiting" ? n.unsure > 0 : rec.stage === "held" && theirs > 0 && theirs === rec.held!.repos.length)) return [];
   const elsewhere = net(ctx) ? STARTS_ELSEWHERE : null;
   const base = { id: `wide:${rec.id}`, title: rec.text.replace(/\s+/g, " ").trim().slice(0, 100), repo: null, at: rec.stage_since, link, run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null, steps: [], app: null, risk: null };
   const look: NeedAction = { id: "continue", label: "Look at it", primary: true, method: "LINK", path: link, body: null, ask: [], confirm: null, instead: null };
-  const stop = needAction("stop", "Stop the change", false, `/v1/wide/${rec.id}/stop`, { reason: "Stopped from Needs you." }, null);
+  const stop = whole ? [needAction("stop", "Stop the change", false, `/v1/wide/${rec.id}/stop`, { reason: "Stopped from Needs you." }, null)] : [];
   if (rec.stage === "scope_waiting") {
     const unsure = n.unsure > 0 ? ` ${n.unsure} ${n.unsure === 1 ? "is" : "are"} not sure yet and need${n.unsure === 1 ? "s" : ""} your word.` : "";
-    return [{ ...base, kind: "approval", why: `Loki found ${n.in} of ${n.read} repositories it read that need this change.${unsure} Look at the list, then say go.`, actions: [look, stop] }];
+    return [{ ...base, kind: "approval", why: `Loki found ${n.in} of ${n.read} repositories it read that need this change.${unsure} ${whole ? "Look at the list, then say go." : "Look at the list."}`, actions: [look, ...stop] }];
   }
-  if (rec.stage === "way_waiting") return [{ ...base, kind: "approval", why: "The first repositories are done. Loki wrote down what they showed. Read it and approve it before the rest start.", actions: [look, stop] }];
-  const go = (all: AfterEnd): Record<string, unknown> => ({ all });
-  return [{ ...base, kind: "hold", why: rec.held?.why ?? "Loki stopped and waits for you.",
-    actions: [look, needAction("start_again", "Send them again", false, `/v1/wide/${rec.id}/go`, go("again"), elsewhere), needAction("leave_out" as NeedAction["id"], "Leave them out", false, `/v1/wide/${rec.id}/go`, go("leave_out"), elsewhere),
-      needAction("accept", "Let them stand", false, `/v1/wide/${rec.id}/go`, go("stand"), elsewhere), stop] }];
+  if (rec.stage === "way_waiting") return [{ ...base, kind: "approval", why: "The first repositories are done. Loki wrote down what they showed. Read it and approve it before the rest start.", actions: [look, ...stop] }];
+  const go = (id: NeedAction["id"], label: string, body: Record<string, unknown>): NeedAction => needAction(id, label, false, `/v1/wide/${rec.id}/go`, body, elsewhere);
+  const decide = theirs === 0 ? [go("go_on", "Go on", {})] : theirs === 1
+    ? [go("start_again", "Send it again", { all: "again" }), go("leave_out", "Leave it out", { all: "leave_out" }), go("accept", "Let it stand", { all: "stand" })]
+    : [go("start_again", "Send them again", { all: "again" }), go("leave_out", "Leave them out", { all: "leave_out" }), go("accept", "Let them stand", { all: "stand" })];
+  return [{ ...base, kind: "hold", why: seen.held?.why ?? "Loki stopped and waits for you.", actions: [look, ...decide, ...stop] }];
 }
 
 const listFor = (seat: Seat): WideRecord[] => {
@@ -95,11 +134,11 @@ export function wideNeeds(ctx: RouteCtx, actor: Actor): Need[] {
 }
 
 const viewOf = (ctx: RouteCtx, seat: Seat, rec: WideRecord): WideView => {
-  const sum: Record<string, unknown> = { ...summary(seenBy(rec, limitOf(seat))) };
+  const sum: Record<string, unknown> = { ...summary(seenIn(ctx, seat, rec)) };
   delete sum.items; // the items come a page at a time, and the asker's id is never sent
   delete sum.asker;
   const elsewhere = net(ctx);
-  return { ...(sum as WideSummary), needs: cardOf(ctx, seat, rec), can: { act: actsOn(seat, rec), start: !elsewhere, why_not: elsewhere ? STARTS_ELSEWHERE : null } };
+  return { ...(sum as WideSummary), needs: cardOf(ctx, seat, rec), can: { act: actsOn(seat, rec), whole: wholeOf(seat, rec), start: !elsewhere, why_not: elsewhere ? STARTS_ELSEWHERE : null } };
 };
 
 const bodyOf = async (c: Context): Promise<Record<string, unknown> | null> => {
@@ -165,9 +204,9 @@ export function mount(ctx: RouteCtx): void {
     const ref = refOf(seat, id);
     const rec = ref ? load(ref) : null;
     if (!rec || !readsRec(seat, rec)) return null;
-    if (limitOf(seat) && seenBy(rec, limitOf(seat)).items.length === 0 && rec.asker !== seat.userId) return null;
-    return rec;
+    return hasNothing(seat, rec) ? null : rec;
   };
+  const hasNothing = (seat: Seat, rec: WideRecord): boolean => shownTo(ctx, seat, rec) !== null && !asked(seat, rec) && seenIn(ctx, seat, rec).items.length === 0;
   const notFound = (c: Context): Response => c.json({ error: "No such change.", code: "not_found" }, 404);
   const BUSY = (held_by: string): string => `Another process (${held_by}) is working on this change now. Try again in a moment.`;
 
@@ -192,11 +231,7 @@ export function mount(ctx: RouteCtx): void {
     const sqlite = ctx.sqlite ?? ctx.db.$client;
     const store = new KnowledgeStore(sqlite, knowledgeDir(), seat.owner ? ownerOrg(ctx.db) ?? "" : seat.org ?? "");
     if (!store.sources().some((s) => s.kind === "code")) return refuse(c, 409, "nothing_connected", "Connect repositories first: loki knowledge add <folder or address>", {}, undefined, false);
-    const at = deps.now();
-    const rec = create({ text, by, org: seat.org, asker: seat.userId, only, signs, plan, at });
-    rec.seq += 1;
-    deps.emit(rec, { seq: rec.seq, at, kind: "wide.created", by, data: { text_sha256: rec.text_sha256, only: only ?? null, signs: signs.length } });
-    deps.save(rec);
+    const rec = openWide({ text, by, org: seat.org, asker: seat.userId, only, signs, plan, at: deps.now() }, deps);
     listCache.clear();
     driver.kick();
     return c.json({ id: rec.id }, 201);
@@ -210,9 +245,8 @@ export function mount(ctx: RouteCtx): void {
     const wide: WideView[] = [];
     for (const rec of mine) {
       if (state === "open" && !open(rec)) continue;
-      const seen = seenBy(rec, limitOf(seat));
-      if (limitOf(seat) && seen.items.length === 0 && rec.asker !== seat.userId) continue;
-      if (repo && !seen.items.some((i) => { const n = i.repo.toLowerCase(); return n === repo || n.endsWith(`/${repo}`) || repo.endsWith(`/${n}`); })) continue;
+      if (hasNothing(seat, rec)) continue;
+      if (repo && !seenIn(ctx, seat, rec).items.some((i) => { const n = i.repo.toLowerCase(); return n === repo || n.endsWith(`/${repo}`) || repo.endsWith(`/${n}`); })) continue;
       wide.push(viewOf(ctx, seat, rec));
     }
     return c.json({ read_at: new Date().toISOString(), wide } satisfies WideList);
@@ -229,7 +263,7 @@ export function mount(ctx: RouteCtx): void {
     const place = c.req.query("place"), state = c.req.query("state"), wave = c.req.query("wave"), owner = c.req.query("owner")?.toLowerCase();
     if (place && !(ITEM_PLACES as readonly string[]).includes(place)) return c.json({ error: `place is one of ${ITEM_PLACES.join(", ")}` }, 400);
     if (state && !(ITEM_STATES as readonly string[]).includes(state)) return c.json({ error: `state is one of ${ITEM_STATES.join(", ")}` }, 400);
-    let items = seenBy(rec, limitOf(seat)).items;
+    let items = seenIn(ctx, seat, rec).items;
     if (place) items = items.filter((i) => i.place === place);
     if (state) items = items.filter((i) => i.state === state);
     if (wave !== undefined && wave !== "") items = items.filter((i) => (wave === "none" ? i.wave === null : i.wave === Number(wave)));
@@ -244,7 +278,7 @@ export function mount(ctx: RouteCtx): void {
     const rec = find(seat, c.req.param("id") ?? "");
     if (!rec) return notFound(c);
     const after = Math.max(Number.parseInt(c.req.query("after") ?? "0", 10) || 0, 0);
-    return c.json({ events: eventsSeenBy(readEvents({ id: rec.id, org: rec.org }, after), limitOf(seat)) } satisfies WideEvents);
+    return c.json({ events: eventsSeenBy(readEvents({ id: rec.id, org: rec.org }, after), shownTo(ctx, seat, rec), hiddenNames(rec, shownTo(ctx, seat, rec))) } satisfies WideEvents);
   });
 
   // ---- decide ----
@@ -265,7 +299,7 @@ export function mount(ctx: RouteCtx): void {
     const done = await locked(ref, `hub:${process.pid}`, async (): Promise<{ answer: ActAnswer; rec: WideRecord | null }> => {
       const fresh = load(ref);
       if (!fresh) return { answer: { ok: false, status: 404, code: "no_repo", error: "No such change." }, rec: null };
-      return { answer: await machineAct(fresh, a, by, deps, limitOf(seat)), rec: fresh };
+      return { answer: await machineAct(fresh, a, by, deps, limitOf(seat, fresh)), rec: fresh };
     });
     if (!done.ok) return refuse(c, 409, "busy", BUSY(done.held_by), {}, id);
     const { answer, rec: after } = done.value;
@@ -322,7 +356,7 @@ export function mount(ctx: RouteCtx): void {
       const fresh = load(ref);
       if (!fresh) return null;
       // with undo off the plan is still made and kept, so the person sees what each repository would do; nothing is applied
-      return machineUndo(fresh, { apply: apply && !off, only: only ? only.map((r) => r.toLowerCase()) : null }, by, deps, limitOf(seat));
+      return machineUndo(fresh, { apply: apply && !off, only: only ? only.map((r) => r.toLowerCase()) : null }, by, deps, limitOf(seat, fresh));
     });
     if (!done.ok) return refuse(c, 409, "busy", BUSY(done.held_by), {}, id);
     if (done.value === null) return notFound(c);

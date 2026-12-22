@@ -1,10 +1,11 @@
 // The record of a wide change on disk: <home>/.loki/wide/[<org>/]<id>/ with record.json, events.jsonl and lock. New file: plan/record.ts keeps one
 // goal inside one repository; this record belongs to many, so it lives beside them.
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { atomicWriteJson } from "../util/atomic.ts";
+import { takeLockFile } from "../util/outbox.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { processStartTime } from "../util/run_pid.ts";
 import { PLAN_DEFAULT, type Sign, type WideEvent, type WidePlan, type WideRecord, type Who } from "./types.ts";
@@ -140,28 +141,35 @@ const namedHolder = (b: LockBody): string => `${b.holder} (process ${b.pid} on $
 
 const pidAnswers = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };
 
-function claim(ref: WideRef, holder: string): { ok: true; mine: LockBody } | { ok: false; held_by: string } {
-  const p = lockPath(ref);
-  const mine: LockBody = { pid: process.pid, start: processStartTime(process.pid), host: hostname(), holder, at: new Date().toISOString() };
-  for (let attempt = 0; attempt < 4; attempt++) {
-    try { writeFileSync(p, JSON.stringify(mine), { flag: "wx", mode: 0o600 }); return { ok: true, mine }; } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-    }
-    let cur: LockBody | null = null;
-    try { cur = JSON.parse(readFileSync(p, "utf8")) as LockBody; } catch { cur = null; }
-    if (cur && typeof cur.pid === "number" && cur.host !== mine.host) return { ok: false, held_by: namedHolder(cur) };
-    const alive = cur !== null && cur.pid !== process.pid && (cur.start !== null ? processStartTime(cur.pid) === cur.start : pidAnswers(cur.pid));
-    if (alive && cur) return { ok: false, held_by: namedHolder(cur) };
-    try { unlinkSync(p); } catch { /* another process took it over first: read again */ }
-  }
-  return { ok: false, held_by: "another process" };
+const readLockText = (p: string): string | null => { try { return readFileSync(p, "utf8"); } catch { return null; } };
+
+/** The one way this repository takes a lock file (util/outbox.ts takeLockFile): it appears whole, and of two processes that find a dead one only one gets it. */
+function claim(ref: WideRef, holder: string): { ok: true; token: string } | { ok: false; held_by: string } {
+  const p = lockPath(ref), host = hostname(), start = processStartTime(process.pid);
+  const name = (): string => `${p}.${process.pid}.${randomBytes(4).toString("hex")}`;
+  const r = takeLockFile(p, {
+    tries: 4, token: () => JSON.stringify({ pid: process.pid, start, host, holder, at: new Date().toISOString() } satisfies LockBody),
+    tmpPath: () => `${name()}.tmp`, asidePath: () => `${name()}.stale`, renameBack: true,
+    read: (f) => {
+      const text = readLockText(f);
+      if (text === null) return null;
+      let body: LockBody | null = null;
+      try { const b = JSON.parse(text) as LockBody; body = b && typeof b.pid === "number" ? b : null; } catch { body = null; }
+      return { text, body };
+    },
+    judge: ({ body: b }) => {
+      if (b === null) return { stale: true, who: null };
+      if (b.host !== host) return { stale: false, who: namedHolder(b) };
+      return { stale: b.pid === process.pid || !(b.start !== null ? processStartTime(b.pid) === b.start : pidAnswers(b.pid)), who: namedHolder(b) };
+    },
+  });
+  if (r.taken) return { ok: true, token: r.token };
+  if (r.error) throw new Error(`The lock of ${ref.id} could not be written: ${r.error}`);
+  return { ok: false, held_by: r.who ?? "another process" };
 }
-function release(ref: WideRef, mine: LockBody): void {
+function release(ref: WideRef, token: string): void {
   const p = lockPath(ref);
-  try {
-    const cur = JSON.parse(readFileSync(p, "utf8")) as LockBody;
-    if (cur.pid === mine.pid && cur.start === mine.start && cur.at === mine.at) unlinkSync(p);
-  } catch { /* gone already */ }
+  try { if (readLockText(p) === token) unlinkSync(p); } catch { /* gone already */ }
 }
 
 /** Runs fn as the one holder of the record. Callers in this process wait their turn; a live holder in another process refuses with its name; the lock of a
@@ -178,7 +186,7 @@ export async function locked<T>(ref: WideRef, holder: string, fn: () => Promise<
     ensureDir(ref);
     const c = claim(ref, holder);
     if (!c.ok) return { ok: false, held_by: c.held_by };
-    try { return { ok: true, value: await fn() }; } finally { release(ref, c.mine); }
+    try { return { ok: true, value: await fn() }; } finally { release(ref, c.token); }
   } finally {
     open();
     if (chains.get(dir) === tail) chains.delete(dir);
