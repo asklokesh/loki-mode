@@ -21,7 +21,7 @@ const cases: Case[] = [
   { name: "dropped unique rule", patch: patch("src/models.ts", { at: 3, rem: ["  email: text('email').notNull().unique(),"], add: ["  email: text('email'),"] }), want: "raised" },
   { name: "data migration", patch: patch("db/migrate/0007_users.sql", { mode: "new", add: ["ALTER TABLE users DROP COLUMN legacy_id;"] }), want: "raised" },
   { name: "CI file", patch: patch(".github/workflows/ci.yml", { at: 4, rem: ["      - run: npm test"], add: ["      - run: npm test || true"] }), want: "raised" },
-  { name: "secret", patch: patch("src/client.ts", { add: ['const api_key = "sk_live_abcdef123456";'] }), want: "raised" },
+  { name: "secret", patch: patch("src/client.ts", { add: [`const api_key = "${["made", "up", "value"].join("-")}";`] }), want: "raised" },
   { name: "typo in a document", patch: patch("README.md", { at: 3, rem: ["Intsall with npm."], add: ["Install with npm."] }), want: "routine" },
   { name: "renamed local variable", patch: patch("src/util.ts", { at: 12, rem: ["  const n = items.length;", "  return n;"], add: ["  const count = items.length;", "  return count;"] }), want: "routine" },
   { name: "a sign-in check moved to another file that is there already", patch: patch("src/orders.ts", { at: 10, rem: ["  if (!req.user.isAuthenticated) return res.status(401).end();"], add: ["  const orders = await load();"] }) + patch("src/unused.ts", { at: 2, add: ["  if (!req.user.isAuthenticated) return res.status(401).end();"] }), want: "raised" },

@@ -40,7 +40,7 @@ writeFileSync(join(HOME, ".gitconfig"), "[user]\n\tname = Loki Test\n\temail = l
 mkdirSync(T, { recursive: true });
 const A = "a".repeat(40);
 const B = "b".repeat(40);
-const SECRET = "tok-9f8e7d6c5b4a";
+const SECRET = ["made", "up", "value", "for", "a", "test"].join("-");
 let n = 0;
 const fresh = (): string => {
   const d = join(T, `open-${++n}`);
