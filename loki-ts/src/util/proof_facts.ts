@@ -3,7 +3,7 @@
 // places the statement, what was assigned to each of its variables, and the names of the change among them. Anything it cannot read is null, which never
 // counts. New file: check_result.ts says how a run ended; nothing else reads why one case of it failed. Pure: the caller gives it the files.
 import { posix } from "node:path";
-import { blankComments, caseLines, codeText, declaresName, type FailureClass, failureClassOf, moduleToken, stripAnsi } from "./check_result.ts";
+import { blankComments, CALL_DOES_NOT_FIT, caseLines, codeText, declaresName, type FailureClass, failureClassOf, moduleToken, stripAnsi } from "./check_result.ts";
 import { type Span, symbolSpans } from "./context_pack.ts";
 import type { Candidate } from "./label_gate.ts";
 import { type MutationProof, type MutationTest } from "./mutation_proof.ts";
@@ -106,6 +106,7 @@ const MISSING: readonly RegExp[] = [
   /([\w$.]+)\)? is not (?:a (?:function|constructor)|defined)\b/g, /\bundefined: ([\w.]+)/g, /has no field or method (\w+)/g, /symbol:\s+(?:method|class|variable) (\w+)/g,
   /cannot find (?:function|value|type|method)[^`'"\n]*[`'"](\w+)/g, /No module named ['"]?([\w.]+)/g, /Cannot find (?:module|package) ['"]([^'"]+)['"]/g,
   /(?:unknown|unrecognized|no such) (?:sub)?command:? ['"`]?([\w:-]+)/gi, /invalid choice: ['"]?([\w:-]+)/gi, /(?:unknown|unrecognized) (?:option|flag|arguments?):? ['"`]?-*([\w:-]+)/gi,
+  ...CALL_DOES_NOT_FIT,
 ];
 /** The names a failure says are not there. */
 export const missingNames = (text: string): string[] => [...new Set(MISSING.flatMap((re) => [...text.matchAll(re)].map((m) => m[1]!.split(/[./]/).filter((x) => x !== "" && !/^[jt]sx?$/.test(x)).pop() ?? "")).filter((x) => x !== ""))];

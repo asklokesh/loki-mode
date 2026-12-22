@@ -34,7 +34,7 @@ export interface ProofBlock { stands: boolean; by: string | null; why: string; c
 
 const BEFORE_WHY: Readonly<Record<Candidate["before"], string>> = {
   assertion: "",
-  "missing name": "without the change it fails only because a name is missing",
+  "missing name": "without the change it fails only because a name, or a parameter of one, is missing",
   crash: "without the change it does not fail on what it asserts (a crash, a load error or a missing file)",
   timeout: "without the change it did not end in time",
   pass: "it also passes without the change",

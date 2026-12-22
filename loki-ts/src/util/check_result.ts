@@ -2245,10 +2245,16 @@ export function assertionFailure(runner: string, output: string, reported: Repor
  *  there. timeout: it did not end. crash: anything else (an error the code threw, a process that died, a build that failed). */
 export type FailureClass = "assertion" | "missing name" | "crash" | "timeout";
 const MISSING_NAME_RE = /\bis not a (?:function|constructor)\b|\bis not defined\b|does not provide an export named|[Ee]xport named '[^']+' not found|is not exported (?:by|from)|Cannot find (?:module|package)|Failed to resolve import|Failed to load url|cannot import name|No module named|has no attribute '|\bundefined: \w|cannot find (?:function|value|type|symbol|method)|\bundefined \(type .* has no field or method/i;
+/** A call that does not fit the declaration it names, in the words of each language: what is missing is a parameter, and the first group is whose. */
+export const CALL_DOES_NOT_FIT: readonly RegExp[] = [
+  /\b([A-Za-z_]\w*)\(\) (?:got an unexpected keyword argument|takes (?:no|from \d+ to \d+|\d+) (?:keyword |positional )?arguments?|missing \d+ required)/g, /(?:not enough|too many) arguments in call to ([\w.]+)/g,
+  /error\[E0061\](?:(?!error\[)[\s\S])*?defined here(?:(?!error\[)[\s\S])*?\bfn (\w+)/g, /\b(?:constructor|method) (\w+) in \w+ [\w.$<>,?]+ cannot be applied to given types/g,
+  /'(?:[\w.]+\.)?(\w+)' does not contain a constructor that takes/g, /No overload for method '(\w+)' takes/g,
+];
 /** The class of one failure's text: a report's message, or a whole run whose runner is not read by assertionFailure. */
 export function failureClassOf(text: string): FailureClass {
   const t = stripAnsi(text);
-  if (MISSING_NAME_RE.test(t)) return "missing name";
+  if (MISSING_NAME_RE.test(t) || CALL_DOES_NOT_FIT.some((re) => t.search(re) >= 0)) return "missing name";
   if (/\btest timed out\b|exceeded timeout of|\bTimeoutError\b|^E?\s*Failed: Timeout/im.test(t)) return "timeout";
   return /\bAssertionError\b|\bERR_ASSERTION\b|^E?\s*assert\b|\bexpect(?:ed)?\b|_test\.go:\d+: |DID NOT RAISE|assertion .* failed/im.test(t) ? "assertion" : "crash";
 }
