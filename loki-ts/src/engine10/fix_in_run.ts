@@ -5,7 +5,7 @@
 // owns only the model judgment and its wording; it never changes a verdict or a label rule.
 import type { JudgeAsk, JudgeCtx } from "../features/opus_consult.ts";
 import { NOT_ADDRESSED } from "../util/intent_card.ts";
-import { type CapReason, ruleOf, wallCheckNames } from "./closure.ts";
+import { type CapReason, fileOfCheck, ruleOf, wallCheckNames } from "./closure.ts";
 import { type Cause, NO_MERGE_NOTE } from "./hold_labels.ts";
 import type { ProofRerun } from "./proof_rerun.ts";
 
@@ -84,6 +84,42 @@ export function builderWords(kind: string, detail: string, blind: ReadonlySet<st
   if (detail.startsWith(NOT_ADDRESSED)) return `this line of the request is not shown yet: ${detail.slice(NOT_ADDRESSED.length)}`;
   return WITHHELD_KINDS.has(ruleOf(detail) ?? kind) || isBlind(detail, blind) ? WITHHELD : detail;
 }
+/** What a run's event log says of the same things. The log lies in the run's folder, where a session can read it, so it holds no text of an independent test, of
+ *  what one printed, or of what the independent proof runs; the tests themselves are among the run's withheld files (util/withheld.ts), where a run that goes
+ *  on reads them again (util/conflict_resume.ts wallFilesBack). Everything else is as the stage gave it. */
+export function eventForLog(type: string, stage: string | null, data: Record<string, unknown>, o: Outputs): Record<string, unknown> {
+  const rows = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
+  if (type === "wall.arbitrated") {
+    const { content: _content, ...rest } = data;
+    return { ...rest, arbitration: { ...(data["arbitration"] as Record<string, unknown>), old_assertion: NOT_HERE, new_assertion: NOT_HERE } };
+  }
+  if (type === "stage.completed" && stage === "wall") return { ...data, ...(data["readOnlyFiles"] ? { readOnlyFiles: rows(data["readOnlyFiles"]).map(({ content: _content, ...f }) => f) } : {}) };
+  if (type === "stage.completed" && stage === "prove") {
+    const quiet = (v: unknown): unknown => (v && typeof v === "object" ? { ...v, tail: "" } : v);
+    return { ...data, asks: rows(data["asks"]).map((a) => ({ ...a, cmd_line: "", head: quiet(a["head"]), base: quiet(a["base"]), reason: String(a["reason"] ?? "").replace(/^(exit \d+|stopped after [^:]*|timed out after [^:]*|environment could not be built: setup failed \([^)]*\)): .*$/s, "$1") })), ...(data["setup"] ? { setup: quiet(data["setup"]) } : {}) };
+  }
+  if (type === "stage.completed" && stage === "implement") {
+    const items = (v: unknown): unknown => (v && typeof v === "object" && Array.isArray((v as { regressed?: unknown }).regressed) ? { ...v, regressed: [...new Set((v as { regressed: unknown[] }).regressed.map((r) => `item ${String(r).split(":")[0]}`))] } : v);
+    return { ...data, ...(data["fix_turn"] ? { fix_turn: items(data["fix_turn"]) } : {}), ...(data["review_rounds"] ? { review_rounds: rows(data["review_rounds"]).map(items) } : {}) };
+  }
+  if (stage !== "verify" || (type !== "test.result" && type !== "stage.completed")) return data;
+  const files = rows(o.wall?.["files"]).map((f) => String(f["path"] ?? "")).filter(Boolean), names = files.map((f) => f.slice(f.lastIndexOf("/") + 1));
+  if (files.length === 0) return data;
+  const own = (check: string): boolean => /^holdout\b/.test(check) || files.some((f) => f === fileOfCheck(check) || f.endsWith(`/${fileOfCheck(check)}`)), says = (v: unknown): boolean => names.some((n) => String(v ?? "").includes(n));
+  const check = (c: Record<string, unknown>): Record<string, unknown> => {
+    if (own(String(c["name"] ?? ""))) return Object.fromEntries(CHECK_FACTS.filter((k) => k in c).map((k) => [k, c[k]]));
+    const ids = Array.isArray(c["ids"]) && c["ids"].some(says) ? { ids: c["ids"].filter((x) => !says(x)) } : {};
+    return { ...c, ...ids, ...(says(c["first_error"]) ? { first_error: NOT_HERE } : {}) };
+  };
+  if (type === "test.result") return check(data);
+  const why = (data["exogenous_attribution"] ?? {}) as Record<string, Record<string, unknown>>;
+  return { ...data, checks: rows(data["checks"]).map(check), failures_grouped: rows(data["failures_grouped"]).map((g) => (own(String(g["signature"] ?? "").split(" ")[0]!) || says(g["signature"]) || says(g["sample"]) ? { ...g, signature: String(g["signature"] ?? "").split(" ")[0]!, sample: NOT_HERE } : g)),
+    ...(data["exogenous_attribution"] ? { exogenous_attribution: Object.fromEntries(Object.entries(why).map(([n, a]) => [n, own(n) ? { ...a, evidence: NOT_HERE } : a])) } : {}),
+    ...(Array.isArray(data["pre_red"]) ? { pre_red: data["pre_red"].filter((x) => !says(x)) } : {}),
+    ...(Array.isArray(data["full_suite_runs"]) ? { full_suite_runs: rows(data["full_suite_runs"]).map((r) => ({ ...r, check: check((r["check"] ?? {}) as Record<string, unknown>) })) } : {}) };
+}
+const NOT_HERE = "(withheld: Loki keeps it where no build session can read it)";
+const CHECK_FACTS = ["name", "cmd", "result", "duration_s", "n", "sk", "owner", "skip_code", "interpreter", "carried"] as const;
 /** The evidence behind the open items: each check that did not pass with its measured base result, its failing tests, its first error or the reason it did not
  *  run, then the lines of the request Loki's own proof run does not show. A blind check is named with no content. Pure. */
 export function checkEvidence(o: Outputs, proof: Pick<ProofRerun, "lines"> | null = null): string[] {

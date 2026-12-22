@@ -11,7 +11,7 @@
 import { inOwnFolder } from "../runner/providers.ts";
 import { instructionProblem } from "../util/redact.ts";
 import { mintRunToken } from "../../../packages/control-plane/src/db/tenancy.ts";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { processStartTime } from "../util/run_pid.ts";
@@ -19,7 +19,8 @@ import { rawHostId, takeLockFile } from "../util/outbox.ts";
 import { join, resolve } from "node:path";
 import { atomicWriteText } from "../util/atomic.ts";
 import { envCredential, ghHost, GITHUB, hostUrl, pageRe, tokenVars } from "../util/code_host.ts";
-import { hubHeaders, hubUrl } from "../util/credential_env.ts";
+import { HANDED_FD_ENV, hubHeaders, hubUrl, splitForHandOver } from "../util/credential_env.ts";
+import { withheldKey } from "../util/withheld.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 import { partialCostText } from "../engine10/output.ts";
@@ -526,6 +527,21 @@ export function queueStartArgs(ref: string, pr: boolean): string[] {
   return ["start", ref, pr ? "--pr" : "--no-pr"];
 }
 
+/** Writes what a child reads once and closes this end, so the child sees the end of it. A child that is gone already reads nothing. The pipe takes 8 KiB at a
+ *  time on macOS and says EAGAIN when it is full, so the rest is written as the child reads. */
+export async function handTo(fd: unknown, handed: Record<string, string>, gone: () => boolean): Promise<void> {
+  if (typeof fd !== "number") return;
+  const all = Buffer.from(JSON.stringify(handed));
+  for (let at = 0; at < all.length;) {
+    try {
+      at += writeSync(fd, all, at);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EAGAIN" || gone()) break; // the child ended before it read them; its own exit says why
+      await Bun.sleep(5);
+    }
+  }
+  try { closeSync(fd); } catch { /* closed with the child */ }
+}
 export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_ROOT, "bin", "loki")): QueueDeps["runner"] {
   return async (ref, opts) => {
     const since = Date.now();
@@ -535,7 +551,9 @@ export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_RO
     const env = runnerEnv(opts, runLoki);
     // review S4: a worker's run (opts.signal set) starts in its own process group and an abort stops the whole group, so nothing it started keeps
     // running; without a signal (loki queue run on the file queue, loki issues run) the spawn is as before.
-    const proc = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", stdin: "ignore", env, ...(opts.cwd ? { cwd: opts.cwd } : {}), ...(opts.signal ? { detached: true } : {}) });
+    const { open, handed } = opts.signal ? splitForHandOver(env) : { open: env, handed: {} }, over = Object.keys(handed).length > 0; // #955: a session of the run could read what the run was started with, so its secrets come over a pipe
+    const proc = Bun.spawn(argv, { stdio: ["ignore", "pipe", "pipe", over ? "pipe" : "ignore"], env: over ? { ...open, [HANDED_FD_ENV]: "3" } : open, ...(opts.cwd ? { cwd: opts.cwd } : {}), ...(opts.signal ? { detached: true } : {}) });
+    if (over) void handTo(proc.stdio[3], handed, () => proc.exitCode !== null || proc.signalCode !== null);
     opts.started?.(proc.pid);
     // review 2 item 3: the group gets SIGTERM, then SIGKILL after a grace (LOKI_QUEUE_KILL_GRACE_SEC, default 20 s); after the SIGKILL the runner
     // stops waiting on the pipes (a process that left the group, or holds them in another session, cannot keep the worker), and the item timeout
@@ -926,7 +944,7 @@ export async function providerWaitOf(wt: string, runId: string): Promise<{ waiti
 /** Fleet lane 5: after a part's run on this worker: its run folder as an evidence commit on the work, both pushed by compare-and-swap (at least once,
  *  safe to repeat), and the copy of the run kept in this worker's record. The worker never merges into the program branch and never labels the program:
  *  the driver reads the receipt from what was pushed. lost: another holder moved the attempt branch, so this worker must not complete the item. */
-export async function pushPart(pp: PartPrep, env: NodeJS.ProcessEnv): Promise<{ ok: true; head: string; evidence: string } | { ok: false; lost: boolean; why: string }> {
+export async function pushPart(pp: PartPrep, env: NodeJS.ProcessEnv, token?: string /* the Hub's */): Promise<{ ok: true; head: string; evidence: string } | { ok: false; lost: boolean; why: string }> {
   const gi = await import("../util/group_integrate.ts"), ir = await import("./issues_run.ts");
   const runDir = join(pp.wt, ".loki", "runs", pp.runId);
   if (!existsSync(join(runDir, "events.jsonl"))) return { ok: false, lost: false, why: "the part's run did not start (no event log); nothing to push" };
@@ -935,7 +953,7 @@ export async function pushPart(pp: PartPrep, env: NodeJS.ProcessEnv): Promise<{ 
   const pr = await import("../engine10/stages/pr.ts"), scan = await pr.scanBeforePush({ repoDir: pp.wt, base: pp.fetched, ref: head, branch: pp.names.branch }); // PUSH-SCAN: the part's work against the tip this worker fetched
   if (scan.refusal) return { ok: false, lost: false, why: (await import("../engine10/stages/seal.ts")).secretPushLine({ ...scan.refusal, command: `git push origin ${head}:refs/heads/${pp.names.branch}` }) };
   if (scan.note) process.stderr.write(pr.pushScanNoteLine(scan.note, pp.names.branch));
-  const ev = await gi.evidenceCommit(pp.wt, pp.runId, head, pp.ident);
+  const ev = await gi.evidenceCommit(pp.wt, pp.runId, head, pp.ident, withheldKey(token, pp.runId));
   if ("why" in ev) return { ok: false, lost: false, why: ev.why };
   let last: Awaited<ReturnType<typeof gi.pushAttemptResult>> = { ok: false, lost: false, why: "not pushed" };
   for (let k = 0; k < 3 && !last.ok && !last.lost; k++) last = await gi.pushAttemptResult(pp.wt, pp.origin, pp.names, pp.fetched, head, ev.sha, env);
@@ -1164,7 +1182,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         itemLoki = join(answerIn, ".loki");
       }
       if (given) {
-        const over = await work.takeOver(d.lokiDir, given, o.ci.env ?? process.env).catch((e) => ({ fail: `could not take the run over: ${e instanceof Error ? e.message : String(e)}` }));
+        const over = await work.takeOver(d.lokiDir, given, o.ci.env ?? process.env, hubToken).catch((e) => ({ fail: `could not take the run over: ${e instanceof Error ? e.message : String(e)}` }));
         if ("fail" in over) {
           d.err(`loki queue ${name}: ${item.id} (${item.ref}): ${over.fail}\n`);
           try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/fail`, { lease_token: token, error: over.fail }); } catch { /* the lease expires */ }
@@ -1329,7 +1347,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         let beat = { status: 0, body: {} as Record<string, unknown> };
         for (let k = 0; k < 3 && beat.status !== 200 && beat.status !== 409 && beat.status !== 404; k++) { try { beat = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/heartbeat`, { lease_token: token, lease_seconds: leaseSec, stage: "pushing" }); } catch { await sleep(1000); } }
         if (beat.status !== 200) { d.err(`loki queue ${name}: ${item.id}: ${beat.status === 409 || beat.status === 404 ? "the lease was lost before the push" : "the Hub did not confirm the lease before the push"}; nothing was pushed or completed\n`); free(); if (once) { last = 1; break; } continue; }
-        const pushed = await pushPart(part, pe);
+        const pushed = await pushPart(part, pe, hubToken);
         if (!pushed.ok) {
           d.err(`loki queue ${name}: ${item.id}: ${pushed.why}${pushed.lost ? "; not completed" : "; failed"}\n`);
           if (!pushed.lost) { try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/fail`, { lease_token: token, error: pushed.why }); } catch { /* the lease expires */ } }

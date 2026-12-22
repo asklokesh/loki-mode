@@ -361,6 +361,6 @@ export async function runDeliveryStatus(argv: readonly string[], env: NodeJS.Pro
 
 /** gh with a fixed argv, no shell, 15 s, as the Control Plane's defaultGh. */
 export const defaultGhExec: GhExec = async (argv) => {
-  const r = spawnSync("gh", argv, { encoding: "utf8", timeout: 15_000, maxBuffer: 2_000_000, shell: false });
+  const r = spawnSync("gh", argv, { env: process.env, encoding: "utf8", timeout: 15_000, maxBuffer: 2_000_000, shell: false });
   return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 };

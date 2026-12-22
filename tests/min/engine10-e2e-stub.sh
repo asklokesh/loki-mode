@@ -1971,7 +1971,9 @@ case "$U" in "low=0 medium=0 high=1 "*) ok "unit: with no reviewer configured an
 # EXP-0010: parallel attempts after a red first attempt. The stub (mode attempts) writes a wrong multiply() in every session except the one in
 # the attempt worktree B<E2E_STUB_RIGHT>; E2E_STUB_FIX=noprogress keeps the primary's fix round red so the extra attempts run. Real bun test, real pytest, real vitest.
 # CASCADE-V0 (LOKI_E10_CASCADE_V0, default off): the Wall is the oracle. A Wall test that fails on the first candidate (Haiku) starts ONE more attempt on the next
-# LOKI_E10_ATTEMPT_MODELS entry (haiku,sonnet by default), before any fix round, and its brief carries the Wall's failing output. No other red cascades.
+# LOKI_E10_ATTEMPT_MODELS entry (haiku,sonnet by default), before any fix round, and its brief says that an independent test failed, never which or what it
+# printed (#931). No other red cascades. Planted defects: cascadeWallNote returns the kept output again (the brief leg); publishSealed writes to the run folder
+# again, or eventForLog returns data as given for the Wall stage (the folder leg).
 cas_ev() { python3 -I -c '
 import json, sys
 for l in open(sys.argv[1]):
@@ -1979,12 +1981,15 @@ for l in open(sys.argv[1]):
     if e["type"] == "attempts.selected": d = e["data"]; c = d.get("cascade") or {}; print("winner=%s total=%s trigger=%s to=%s" % (d.get("winner"), d.get("total"), c.get("trigger"), c.get("to"))); break
 else: print("none")
 ' "$RUNDIR/events.jsonl" 2>/dev/null; }
-cas_brief() { grep -l "The previous attempt at this task failed these acceptance tests" "$T"/cas.prompt.* 2>/dev/null | head -1; }
+cas_brief() { grep -l "The previous attempt at this task did not pass an independent test of it" "$T"/cas.prompt.* 2>/dev/null | head -1; }
 E2E_STUB_RIGHT=1 E2E_STUB_WALL=multiply E2E_STUB_PROMPT_LOG="$T/cas.prompt" LOKI_SESSION_MODEL=haiku LOKI_E10_CASCADE_V0=1 run_engine attempts
 c="$(cas_ev)"
 case "$c" in "winner=x1 total=2 trigger=wall to=claude-sonnet"*) ok "cascade: a failing Wall test on the Haiku candidate starts one Sonnet attempt, which wins ($c)" ;; *) bad "cascade: attempts.selected '$c' (outcome $(outcome))"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /' ;; esac
 [ "$(outcome)" = "VERIFIED" ] && ok "cascade: the winning attempt's tree seals VERIFIED" || bad "cascade: outcome '$(outcome)'"
-[ -n "$(cas_brief)" ] && grep -q "loki_wall_multiply" "$(cas_brief)" && ok "cascade: the retry brief carries the Wall's failing output" || bad "cascade: no implement prompt carried the Wall failure"
+[ -n "$(cas_brief)" ] && ! grep -q "loki_wall_" "$(cas_brief)" && ok "cascade: the retry is told that an independent test failed, and not which one or what it printed" || bad "cascade: the retry brief names the test, or says nothing of it"
+casw="$(withheld "$RUNDIR")"; casl="$(cat "$casw"/wall/loki_wall_multiply* 2>/dev/null | grep -m1 'expect(')"
+[ -n "$casl" ] && [ ! -e "$RUNDIR/wall" ] && [ -z "$(grep -rlF -- "$casl" "$(dirname "$(dirname "$RUNDIR")")" 2>/dev/null)" ] \
+    && ok "cascade: the independent test's text is in the withheld files alone: not in the run folder, the event log or a session's log" || bad "cascade: the test's text '$casl' is in $(grep -rlF -- "$casl" "$(dirname "$(dirname "$RUNDIR")")" 2>/dev/null | tr '\n' ' ')"
 rm -f "$T"/cas.prompt*
 E2E_STUB_WALL=multiply E2E_STUB_LINTBAD=1 LOKI_SESSION_MODEL=haiku LOKI_E10_CASCADE_V0=1 run_engine done
 [ "$(cas_ev)" = "none" ] && ok "cascade: a red that is not the Wall (a lint error) never cascades" || bad "cascade: a lint-only red cascaded ($(cas_ev))"
@@ -2103,14 +2108,14 @@ if [ "$k7_defs" = "loki-ts/src/features/self_review.ts " ] && ! grep -qE '"diff"
 # VERIFY-PLAN V11 CASCADE-INTRODUCED (LOKI_E10_CASCADE_INTRODUCED, off by default, only with LOKI_E10_CASCADE_V0=1): the cascade also starts on a failure the
 # calibrated verify attributes to the change (closure.ts failureClasses), and the next attempt's brief carries check-failures.txt under its own lead. The Wall is
 # off (LOKI_E10_WALL=0), so the Wall oracle cannot start it. Plants (each reverted): cascadeIntroducedOn ignores CASCADE_V0 (X3 starts an attempt); machine
-# reads pre_existing instead of introduced (X1 no attempt); the introduced tail uses CASCADE_LEAD (X1 brief).
+# reads pre_existing instead of introduced (X1 no attempt); the introduced tail uses cascadeWallNote (X1 brief).
 x_att() { python3 -I -c 'import json, sys
 n = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]
 s = [e for e in n if e["type"] == "attempts.selected"]
 print("attempts=%s" % ((s[0].get("data") or {}).get("total") if s else "none"))' "$RUNDIR/events.jsonl"; }
 x_brief() { python3 -I -c 'import sys, glob
 t = "".join(open(p).read() for p in glob.glob(sys.argv[1] + ".*"))
-print("lead" if "The previous attempt at this task left these checks failing, and Loki attributes them to the change." in t else "nolead", "oldlead" if "The previous attempt at this task failed these acceptance tests" in t else "noold", "tail" if "calc.test.ts" in t.split("Loki attributes them to the change. Their failing output:")[-1] else "notail")' "$T/x.prompt"; }
+print("lead" if "The previous attempt at this task left these checks failing, and Loki attributes them to the change." in t else "nolead", "oldlead" if "The previous attempt at this task did not pass" in t else "noold", "tail" if "calc.test.ts" in t.split("Loki attributes them to the change. Their failing output:")[-1] else "notail")' "$T/x.prompt"; }
 rm -f "$T"/x.prompt*; E2E_STUB_PROMPT_LOG="$T/x.prompt" LOKI_E10_CASCADE_V0=1 LOKI_E10_WALL=0 LOKI_E10_CASCADE_INTRODUCED=1 LOKI_SESSION_MODEL=haiku run_engine wrong; x1="$(x_att) $(x_brief)"
 [ "$x1" = "attempts=2 lead noold tail" ] && ok "V11 X1: with cascade v0 and the knob, an introduced failure starts one more attempt whose brief carries check-failures.txt under its own lead, not the Wall's ($x1)" || bad "V11 X1 gave: $x1"
 LOKI_E10_CASCADE_V0=1 LOKI_E10_WALL=0 LOKI_SESSION_MODEL=haiku run_engine wrong; x2="$(x_att)"
@@ -3389,6 +3394,7 @@ rw_engine canary "$RWD/list.md"; RWF_E1="$(rw_facts)"
 E1C="$(python3 -I - "$RWRUN" "$RWDIR/repo" "${E1_H:0:12}" "$E1_P" "${E1_S:0:16}" "${E1_GH:4:14}" "$E1_BV" <<'E1PY'
 import json, os, subprocess, sys
 rd, repo, *can = sys.argv[1:]
+store = os.path.join(os.environ["HOME"], ".loki/blind/runs", json.load(open(os.path.join(rd, "withheld.json")))["folder"])
 def hits(t): return sum(1 for c in can if c in t)
 out = []
 try: r = json.load(open(os.path.join(rd, "receipt.json"))); r.pop("verification", None); out.append("receipt=%d" % hits(json.dumps(r)))
@@ -3396,7 +3402,7 @@ except Exception as e: out.append("receipt=error")
 for k, n in (("md", "receipt.md"), ("events", "events.jsonl")):
     try: out.append("%s=%d" % (k, hits(open(os.path.join(rd, n)).read())))
     except Exception: out.append(k + "=missing")
-pr = [os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(repo, ".loki")) for f in fs if f == "proof-rerun.json"]
+pr = [os.path.join(dp, f) for dp, _, fs in os.walk(store) for f in fs if f == "proof-rerun.json"]
 out.append("cache=" + ("%d" % max(hits(open(p).read()) for p in pr) if pr else "missing"))
 try:
     br = subprocess.run(["git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/loki/"], capture_output=True, text=True).stdout.split()
@@ -3410,6 +3416,7 @@ case "$E1C" in "receipt=0 md=0 events=0 cache="[1-9]*" committed=0/"[1-9]*) ok "
 E1H="$(python3 -I - "$RWRUN" "$RWDIR/repo" "$E1_P2" "${E1_S2:0:16}" <<'E1HPY'
 import json, os, sys
 rd, repo, *can = sys.argv[1:]
+store = os.path.join(os.environ["HOME"], ".loki/blind/runs", json.load(open(os.path.join(rd, "withheld.json")))["folder"])
 def hits(t): return sum(1 for c in can if c in t)
 out = []
 try: r = json.load(open(os.path.join(rd, "receipt.json"))); r.pop("verification", None); out.append("receipt=%d" % hits(json.dumps(r)))
@@ -3417,7 +3424,7 @@ except Exception: r = {}; out.append("receipt=error")
 for k, n in (("md", "receipt.md"), ("events", "events.jsonl")):
     try: out.append("%s=%d" % (k, hits(open(os.path.join(rd, n)).read())))
     except Exception: out.append(k + "=missing")
-pr = [os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(repo, ".loki")) for f in fs if f == "proof-rerun.json"]
+pr = [os.path.join(dp, f) for dp, _, fs in os.walk(store) for f in fs if f == "proof-rerun.json"]
 out.append("cache=" + ("%d" % max(hits(open(p).read()) for p in pr) if pr else "missing"))
 w = [x.get("outcome") for x in ((r.get("own_proof") or {}).get("without_checks") or []) if x.get("what") == "item two, second check"]
 out.append("without=" + (",".join(w) if w else "none"))

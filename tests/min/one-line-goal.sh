@@ -1044,7 +1044,7 @@ ow_ask 701 zero; OW_MODE=apply ow "$OWN" start acme/one#7; JW23R="$RC"; ow_settl
     && grep -q "<!-- loki-result $JW23N -->" "$OW/prs/8" && grep -q '^## Loki: VERIFIED$' "$OW/prs/8" && grep -q -- 'pr edit 8 .*--add-label loki: safe to merge' "$OW/gh.log" && [ "$(grep -c implement "$OW/stub.log")" = 2 ] \
     && grep -q '^loki: Added: "multiply zero" in `calc.test.ts`\. It passes\. It also passes on the code before this commit, so the code already did this\.$' <<< "$OUT" && grep -q '^loki: Now the whole pull request is checked again after that fix$' <<< "$OUT" && grep -q '^loki: No open item needs a change in the code, so Loki only runs the open checks again; no build session is started\.$' <<< "$OUT" \
     && ok "joins JW23: after a review fix the same start checks the whole pull request on the new head, and body, label and status are that one result" || { bad "joins JW23: rc $JW23R, head ${JW23A:0:12} to ${JW23T:0:12}, sessions $(tr '\n' ' ' < "$OW/stub.log"), states $(tr '\n' '|' <<< "$JW23S")"; ow_show; }
-python3 -I - "$OWN/.loki/runs/$JW23N" <<'PY'
+python3 -I - "$(HOME="$OW/home27" withheld "$OWN/.loki/runs/$JW23N")" <<'PY'
 import hashlib, json, os, sys
 d = sys.argv[1]; f = os.path.join(d, "loki-proof.sh"); s = open(f).read().rstrip("\n") + "\nloki_cmd 1 \"the test file holds no second zero\" bash -c '! grep -q \"multiply twice\" calc.test.ts'\n"; open(f, "w").write(s)
 j = os.path.join(d, "proof-rerun.json"); r = json.load(open(j)); r["script"] = hashlib.sha256(s.encode()).hexdigest(); json.dump(r, open(j, "w"))

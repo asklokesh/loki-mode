@@ -606,8 +606,8 @@ const files = Array.from({ length: 19 }, (_, i) => "src/mod" + i + "/file" + i +
 console.log("L6 issue=" + sz.sizeTask(issue, map, null).size + " fix=" + sz.sizeTask(issue + blk, map, null).size);
 // L7 proof reuse: hash matches -> reused; one byte changed -> null (re-authored)
 const rd = process.env.T + "/cl-run3", sd = process.env.T + "/cl-scr"; fs.mkdirSync(rd); fs.mkdirSync(sd);
-fs.writeFileSync(rd + "/continue.json", JSON.stringify(rec)); const ok = pf.reusePriorProof(rd, sd), copied = fs.existsSync(rd + "/loki-proof.sh") && fs.existsSync(sd + "/loki-proof.sh");
-if (c.proof) fs.appendFileSync(c.proof.path, "# edited\n"); fs.rmSync(rd + "/loki-proof.sh"); const bad = pf.reusePriorProof(rd, sd);
+fs.writeFileSync(rd + "/continue.json", JSON.stringify(rec)); const wh = await import(process.env.ROOT + "/loki-ts/src/util/withheld.ts"), ok = pf.reusePriorProof(rd, sd), copied = !fs.existsSync(rd + "/loki-proof.sh") && fs.existsSync(wh.withheldFile(rd, "loki-proof.sh")) && fs.existsSync(sd + "/loki-proof.sh"); // never in the run folder, where the builder could open it
+if (c.proof) fs.appendFileSync(c.proof.path, "# edited\n"); wh.dropWithheld(rd, "loki-proof.sh"); const bad = pf.reusePriorProof(rd, sd);
 console.log("L7 reuse=" + (ok ? ok.from : null) + " copied=" + copied + " tampered=" + bad);
 // L8 unmet lines: today'"'"'s behaviour (no fix run)
 console.log("L8 " + m.fixRunOf({ issue_acceptance: [{ status: "met" }, { status: "unmet" }] }, ["reviewer finding still open after the fix: x"]));
@@ -1253,9 +1253,9 @@ case "$PVS" in "verdict=NOT_PROVEN; asks=1=proved,2=not proved; base=run; "*"lin
 # The prover runs its own scripts (its brief says so) and may leave data behind. The harness's pass gets a clean environment of its own: a fresh mkdtemp
 # $PROVE_TMP, prove/endpoints and prove/pids cleared, and the tree put back (the untracked seed.db the prover's run made is removed).
 pv_run leftover E2E_STUB_PROVE=leftover E2E_STUB_PROVE_BRIEF_LOG="$T/pv-leftover.brief"
-pvlt="$(sed -n 's/^tmp=//p' "$PVD/prove/run-0/ask-2.log" 2>/dev/null)"
+pvlt="$(sed -n 's/^tmp=//p' "$(withheld "$PVD")/prove/run-0/ask-2.log" 2>/dev/null)"
 case "$PVS" in "verdict=VERIFIED; asks=1=proved,2=proved; base=run; "*) pvl=ok ;; *) pvl=bad ;; esac
-[ "$pvl" = ok ] && grep -q 'duplicate key' "$PVD/prove/prover-own-run.log" && [ -n "$pvlt" ] && case "$pvlt" in *prover-scratch*) false ;; *) true ;; esac && [ ! -e "$PVR/seed.db" ] && grep -q 'Before you finish, run setup.sh and then every ask script yourself' "$T/pv-leftover.brief" && grep -q 'safe to run more than once' "$T/pv-leftover.brief" \
+[ "$pvl" = ok ] && grep -q 'duplicate key' "$(withheld "$PVD")/prove/prover-own-run.log" && [ -n "$pvlt" ] && case "$pvlt" in *prover-scratch*) false ;; *) true ;; esac && [ ! -e "$PVR/seed.db" ] && grep -q 'Before you finish, run setup.sh and then every ask script yourself' "$T/pv-leftover.brief" && grep -q 'safe to run more than once' "$T/pv-leftover.brief" \
     && ok "prove: data the prover's own runs left (a seed marker in its scratch dir, an untracked file, stale endpoints and pids) does not reach the harness's clean pass; the brief makes the prover run and fix its own scripts" || bad "prove (leftover): $PVS; harness tmp '$pvlt'; seed.db $( [ -e "$PVR/seed.db" ] && echo present || echo gone)"
 # Repair (LOKI_E10_PROVE_REPAIR, default on): an unproved ask goes back to the implement session by same-session resume, two rounds at most, and the same
 # scripts run again.
@@ -1263,6 +1263,17 @@ pvrep() { grep -c '^repair$' "$T/pv-$1.prove.log" 2>/dev/null; }
 pv_run onefail E2E_STUB_PROVE=onefail
 case "$PVS" in "verdict=NOT_PROVEN; asks=1=proved,2=not proved; base=run; events=1/6/1; "*"lines=not proved: Create advanced filter query builder: exit 1: POST /v1/filters returned 404") pvr1=ok ;; *) pvr1=bad ;; esac
 [ "$pvr1" = ok ] && [ "$(pvrep onefail)" = 2 ] && ok "prove repair: an ask that still fails after two repair resumes is named on the receipt and the run is NOT PROVEN (one prove.ask per ask per round)" || bad "prove repair (not fixed): $PVS; repairs $(pvrep onefail)"
+# #931: what the independent session wrote and what it printed is nowhere in the checkout, the event log included, and the repair says only which ask is not shown.
+# Planted defects: repairBrief names the script and its reason again (the brief leg); eventForLog returns data as given for the prove stage (the folder leg);
+# PROVE_DIR kept in the run folder (the folder leg).
+pvh="$(grep -rlF -e 'POST /v1/filters returned 404' -e 'grep -q PROVE_FIXED' "$PVR/.loki" 2>/dev/null | grep -v -e '/receipt\.' -e '/result\.' -e '/run-summary' | sed "s#$PVR/##" | tr '\n' ' ')"
+[ -z "$pvh" ] && [ -f "$(withheld "$PVD")/prove/ask-2.sh" ] && [ ! -e "$PVD/prove" ] && [ "$(python3 -I -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$(withheld "$PVD")")" = 0o700 ] \
+    && ok "prove withheld: the scripts and their output are outside the run folder, in a folder only its owner can open; no file a build session can open holds them" || bad "prove withheld: found in $pvh"
+pvrb="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const m = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/prove.ts");
+const b = m.repairBrief(1, [{ id: "2", text: "Create advanced filter query builder", command: "bash x/ask-2.sh", cmd_line: "curl /v1/filters", head: { exit: 1, tail: "returned 404" }, base: "base not run", result: "not proved", reason: "exit 1: POST /v1/filters returned 404" }]);
+console.log(b.includes("- ask 2: Create advanced filter query builder"), /404|ask-2\.sh|curl/.test(b));' 2>&1)"
+[ "$pvrb" = "true false" ] && ok "prove withheld: the repair names the ask that is not shown, and neither the script nor what it printed" || bad "prove withheld, repair brief: $pvrb"
 pv_run fixed E2E_STUB_PROVE=onefail E2E_STUB_PROVE_REPAIR=fix
 pvrid="$(python3 -I -c 'import json,sys; print(",".join(str(r.get("iteration_id","")).rsplit("-",1)[-1] for r in json.load(open(sys.argv[1]))["prove"]["rounds"]))' "$PVD/receipt.json" 2>&1)"
 case "$PVS" in "verdict=VERIFIED; asks=1=proved,2=proved; base=run; events=1/4/1; "*"; lines=") pvr2=ok ;; *) pvr2=bad ;; esac

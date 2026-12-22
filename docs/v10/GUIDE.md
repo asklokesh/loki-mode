@@ -789,8 +789,11 @@ and says which model stalled.
 
 The builder gets the failures of its own tests, regressions, lint and type errors,
 reviewer findings, and the text of a line that is not shown yet. It is not given the
-tests an independent session wrote, or their output. Two switches that are off by
-default still hand such output back: `LOKI_E10_PROVE=1` and `LOKI_E10_CASCADE_V0=1`.
+tests an independent session wrote, or their output: it reads that an independent
+check failed, and for which line. Those tests, the proof script and what they printed
+are kept in `~/.loki/blind`, a folder only your user can open and no build session may
+read, and the run's folder names the place. You can open them there. One setting shares
+the tests on purpose: `LOKI_E10_WALL_CONCURRENT=0` writes them before the build starts.
 
 ### The checker's own models
 

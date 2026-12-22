@@ -15,6 +15,7 @@ import { rawHostId } from "./outbox.ts";
 import { kidOf } from "./receipt_signer.ts";
 import { stopWords, type StopOrder } from "./run_control.ts";
 import { processStartTime, runOwnerAlive } from "./run_pid.ts";
+import { withheldKey } from "./withheld.ts";
 
 const RUN_ID = /^e10-[A-Za-z0-9-]{1,80}$/;
 const fileOf = (id: string): string => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 120);
@@ -197,7 +198,7 @@ export const resumeOf = (item: { ref: string; request: Record<string, unknown> |
 };
 /** Puts a handed over run in a clone of its own, on its own branch with its record beside it, ready for `loki start --resume <run>`. The clone made before a
  *  restart is used again as it is: the run has gone on there since. */
-export async function takeOver(lokiDir: string, r: Resume, env: NodeJS.ProcessEnv): Promise<{ cwd: string; env: NodeJS.ProcessEnv } | { fail: string }> {
+export async function takeOver(lokiDir: string, r: Resume, env: NodeJS.ProcessEnv, hubToken?: string): Promise<{ cwd: string; env: NodeJS.ProcessEnv } | { fail: string }> {
   const { partOriginOk } = await import("../../../packages/control-plane/src/server/routes/queue.ts");
   if (!partOriginOk(r.origin) || r.branch !== `loki/${r.run_id}` || r.evidence !== `refs/loki/evidence/${r.run_id}`) return { fail: "the handed over run names an address or a branch this runner does not take" };
   const { envCredential, hostUrl } = await import("./code_host.ts"), cred = envCredential(env);
@@ -216,7 +217,7 @@ export async function takeOver(lokiDir: string, r: Resume, env: NodeJS.ProcessEn
       if (g.code !== 0) return { fail: `could not read ${r.origin} (git said: ${g.err}); give the runner a git credential that can read and push it` };
     }
     git(["remote", "set-head", "origin", "--auto"]);
-    const got = await (await import("./group_integrate.ts")).fetchAttempt(cwd, r.origin, { branch: r.branch, evidence: r.evidence }, r.run_id, cwd, env);
+    const got = await (await import("./group_integrate.ts")).fetchAttempt(cwd, r.origin, { branch: r.branch, evidence: r.evidence }, r.run_id, cwd, env, withheldKey(hubToken, r.run_id));
     if ("why" in got) return { fail: `could not take the run over: ${got.why}` };
     if (got.head !== r.head) return { fail: `the branch ${r.branch} moved on origin since the run was handed over (${got.head.slice(0, 12)}, not ${r.head.slice(0, 12)})` };
     const out = git(["checkout", "--quiet", "-B", r.branch, got.head]);

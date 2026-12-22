@@ -65,6 +65,14 @@ stub_stack_road() {
     printf '%s\n' LOKI_E10_ONE_ROAD=0
 }
 
+# withheld <run dir>: the folder of that run's withheld files (loki-ts/src/util/withheld.ts: the independent tests, the proof script and what they printed),
+# which is not in the run dir; the run dir itself when it names none.
+withheld() {
+    local n
+    n="$(sed -n 's/.*"folder":"\([^"]*\)".*/\1/p' "$1/withheld.json" 2>/dev/null)"
+    if [ -n "$n" ]; then printf '%s\n' "$HOME/.loki/blind/runs/$n"; else printf '%s\n' "$1"; fi
+}
+
 ok()  { printf '  PASS: %s\n' "$1"; _min_pass=$((_min_pass + 1)); }
 bad() { printf '  FAIL: %s\n' "$1"; _min_fail=$((_min_fail + 1)); }
 

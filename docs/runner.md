@@ -20,11 +20,13 @@ With a Hub that is already there (started with `LOKI_QUEUE=control`), the runner
 
 ```bash
 docker run -d --name loki-runner --init --restart unless-stopped --stop-timeout 60 \
-  --cap-drop ALL --security-opt no-new-privileges \
+  --user 0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --security-opt no-new-privileges \
   -e LOKI_CONTROL_URL -e LOKI_CONTROL_TOKEN -e ANTHROPIC_API_KEY -e GITHUB_TOKEN \
   -v loki-runner-work:/workspace -v loki-runner-home:/home/loki/.loki \
   asklokesh/loki-mode runner start
 ```
+
+The container starts as root only to hand its settings over: Loki then becomes the ordinary user `loki`, with no capability left, before it takes any work. See [What the runner holds](#what-the-runner-holds).
 
 On a CI runner you own, or any machine with Loki installed, it is the same command without the container:
 
@@ -40,9 +42,12 @@ The runner says which Hub it takes work from and shows on the Hub's runner list.
 
 - From the Hub: start an issue or a goal as usual. On a Hub that serves other machines every start goes to the queue.
 - From a laptop, a run that is already going: `loki runner give`. It stops the run here, puts its branch and its record on your repository's origin, and the runner goes on with the same run. You can close the laptop. `loki stop <run id>` still stops it.
+- From a laptop, an issue: `loki runner give acme/api#12`. A run of that issue that is going or was stopped here moves as above, also when it works in a folder of its own. With no such run the runner starts the issue, from its open Loki pull request when there is one.
 - From chat or the tracker: see below.
 
-`loki runner give` pushes two things to origin: the run's branch, and the run's folder (its event log, plan and checks) under `refs/loki/evidence/<run id>`. The security scan reads the change first and a refusal keeps everything here. Set `LOKI_CONTROL_URL` and `LOKI_CONTROL_TOKEN` on the laptop.
+`loki runner give` pushes two things to origin: the run's branch, and the run's folder (its event log, plan and checks) under `refs/loki/evidence/<run id>`. The tests and the proof an independent session wrote are in that folder encrypted, with a key made from the Hub's token, so a build session on the runner cannot read them out of git. The security scan reads the change first and a refusal keeps everything here. Set `LOKI_CONTROL_URL` and `LOKI_CONTROL_TOKEN` on the laptop.
+
+A run of a GitHub issue takes its claim along. The issue stays reserved for that run while it waits for the runner, for 24 hours at most, so nobody else starts it in between. The runner then goes on under the same claim and on the same branch, and opens or updates the pull request. `loki claim --takeover <issue>` frees the issue sooner. When another run already works on the issue, nothing is handed over and Loki says who has it.
 
 The run keeps its id, its place in the Hub and its whole record. Its checks are measured on the runner, which installs the project's dependencies again.
 
@@ -111,4 +116,12 @@ Approving a deploy target from chat is not built: this release has no per-target
 
 It holds the Hub's token, the model sign-in and a GitHub token that can push and open pull requests. Give it nothing else. A deploy credential set on the runner by mistake (a hosting token, a cloud key, a cluster config) is removed before a run starts, so no build session and no check can read it. List a name in `session.keep_env` in `~/.config/loki-mode/settings.json` when your tests need it.
 
-The run gets a token that can only send its own events, never the Hub's token. Started as above, the container runs as an ordinary user with every capability dropped. A session works as that same user, so on Linux it could still read the runner's own environment from `/proc`: one more reason to give the runner nothing else.
+The run gets a token that can only send its own events, never the Hub's token.
+
+What a process was started with stays readable to every process of the same user for as long as it runs (`/proc/<pid>/environ` on Linux, `ps -E` on macOS), and a build session is such a process. So the runner does not keep its secrets there:
+
+- `loki runner start` and `loki runner listen` start again at once with an environment that holds no secret, and read the secrets once from a pipe. The runs they start get theirs the same way.
+- On Linux the runner, each run and its worker also close their own `/proc` entry to other processes of the same user.
+- In the container the first process, which Docker starts with every setting, belongs to root, and the sessions belong to `loki`.
+
+A build session still has the model sign-in it needs to work. If the container is started without `--user 0`, as 13.0 documented it, the runner works as before and says that the token can be read and how to mend it. On macOS nothing closes a process's memory or `ps -E` to the same user, so what protects the token there is that it is never in an environment.
