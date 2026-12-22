@@ -311,8 +311,7 @@ OLD = re.compile(r"(?<![-\w])PARTIAL(?![-\w])|READY[ _]FOR[ _]REVIEW|Not [Vv]eri
 SKIP = re.compile(r"^(CHANGELOG\.md$|benchmarks/|tests/|\.gitleaksignore$)|(^|/)(package-lock\.json|bun\.lock)$")
 READER = "loki-ts/src/engine10/types.ts"
 HUB = "packages/control-plane/ui/src/lib/model.ts" # the Hub page's copy of the reader (labelWord): the browser bundle does not import the engine
-# a run outcome of the learning store, spelled as a Python or TypeScript constant; its value is lower case and it is no label
-OTHER = {"learning/emitter.py", "learning/signals.py", "learning/signals.ts"}
+OTHER = set()
 files = [f for f in subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]).decode().split("\0") if f and not SKIP.search(f)]
 hits, reader, scanned = [], 0, 0
 for f in files:

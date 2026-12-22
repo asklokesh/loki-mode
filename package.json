@@ -96,8 +96,6 @@
     "packages/control-plane/dist/pg-worker.js",
     "packages/control-plane/ui/dist/",
     "events/",
-    "memory/",
-    "learning/",
     "magic/",
     "templates/",
     "dashboard/*.py",
