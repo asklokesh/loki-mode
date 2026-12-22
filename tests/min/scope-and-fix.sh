@@ -3744,7 +3744,8 @@ PY
     printf 'import { expect, test } from "vitest";\nimport { menuLabel } from "../../../../../backend/src/labels";\n\ntest("shows the menu label", () => {\n  expect(menuLabel()).toBe("Log out");\n});\n' > "$f/components/layout/__tests__/Menu.test.ts" # green on base; imports a backend file
     [ -n "${PR_NO_FOOTER:-}" ] || printf 'import { expect, test } from "vitest";\nimport { footerText } from "../../../lib/auth";\n\ntest("shows the footer", () => {\n  expect(footerText()).toBe("(c) Ada");\n});\n' > "$f/components/layout/__tests__/Footer.test.ts"
 }
-PR_TASK=$'Add `ping()` to `backend/src/health.ts`; it returns "pong". Add its test `backend/src/ping.test.ts`.\n\nThe signed-in user comes from `frontend/src/lib/auth.ts`; the frontend is not modified.'
+# 12.1 (#859): an edit to a file the task does not name, that no passing check runs, holds the label; the task now names the nav.ts export the legs use to select Sidebar.
+PR_TASK=$'Add `ping()` to `backend/src/health.ts`; it returns "pong". Add its test `backend/src/ping.test.ts`.\n\nThe signed-in user comes from `frontend/src/lib/auth.ts`; the frontend is not modified beyond one new export, `homeLabel`, in `frontend/src/lib/nav.ts`.'
 PR_PING=$'import { expect, test } from "vitest";\nimport * as h from "./health";\n\ntest("ping returns pong", () => {\n  const p = (h as { ping?: () => string }).ping;\n  expect(p ? p() : "").toBe("pong");\n});'
 # The change adds ping() (backend), its new test, and one export to frontend/src/lib/nav.ts, which only Sidebar imports: Sidebar is selected as impacted (not relevant), so
 # Header is the only test that blocks under the old rules and the quick re-verify runs it alone, as on the founder's run. E2E_STUB_LOG= keeps the stub stage log out of frontend/ (it lands there, and a session appending to it is a frontend file changed since the last verify).
