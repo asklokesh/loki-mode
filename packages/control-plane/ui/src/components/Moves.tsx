@@ -42,7 +42,7 @@ function Move({ m }: { m: MoveOf }) {
       <div className="ihead" style={{ flexWrap: "wrap" }}><h2>{m.repo} to {m.to}</h2><span className="sub">started {day(m.started_at)}</span></div>
       <p className="plain">{m.slices.length === 0 ? "It is not cut into slices yet." : `${proven} of ${m.slices.length} slice${s(m.slices.length)} proven equal. ${over === 0 ? "None runs its new code anywhere yet." : `${over} ${over === 1 ? "runs its" : "run their"} new code somewhere, ${live} of them in production.`}`}</p>
       {m.slices.length ? <div className="tw"><table>
-        <thead><tr><th>Slice</th><th className="num">Tests recorded</th><th>Same as the old code</th><th>What each place runs</th></tr></thead>
+        <thead><tr><th>Slice</th><th className="num">Tests recorded</th><th>Equal</th><th>Runs now</th></tr></thead>
         <tbody>{m.slices.map((x) => <Row key={x.slice} x={x} />)}</tbody>
       </table></div> : null}
       {pr ? <div className="btns"><a className="btn" href={pr} target="_blank" rel="noopener noreferrer">Open the pull request</a></div> : null}

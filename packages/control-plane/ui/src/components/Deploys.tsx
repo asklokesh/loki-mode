@@ -51,12 +51,13 @@ function sayOf(l: ShipLine): string {
 
 function Checks({ c }: { c: DeployChecks }) {
   const passed = c.scripts.filter((x) => x.ok).length;
+  const over = (c.errors.new_errors ?? 0) > (c.errors.allowed ?? 0);
   const health = c.health.status === "healthy" ? "ok" : c.health.status === "unchecked" ? "idle" : "bad";
   return (
     <ul className="checks" style={{ display: "block" }}>
       <li><span className={`st ${health}`} /><span>Does it answer: {c.health.note}</span></li>
       <li><span className={`st ${c.scripts.length === 0 ? "idle" : passed === c.scripts.length ? "ok" : "bad"}`} /><span>{c.scripts.length === 0 ? "No acceptance script ran against it." : `${passed} of ${c.scripts.length} acceptance script${s(c.scripts.length)} passed against it.`}{c.scripts.filter((x) => !x.ok).map((x) => ` ${x.script}: ${ended(x.note)}`)}</span></li>
-      <li><span className={`st ${c.errors.state === "watched" ? "ok" : "idle"}`} /><span>Errors after it: {c.errors.note}</span></li>
+      <li><span className={`st ${c.errors.state !== "watched" ? "idle" : over ? "bad" : "ok"}`} /><span>Errors after it: {c.errors.note}</span></li>
     </ul>
   );
 }
@@ -89,7 +90,7 @@ function Place({ now, lines, target, environment }: { now: Standing | undefined;
   return (
     <div className="card">
       <div className="ihead" style={{ flexWrap: "wrap" }}><h3>{environment.charAt(0).toUpperCase()}{environment.slice(1)} of {target}</h3>{now ? <span className={STATE[now.state][1]}>{STATE[now.state][0]}</span> : null}</div>
-      {now ? <p className="plain">{standingLine(now)}{now.commit ? ` Build ${short(now.commit)}, ${now.verified ? "shipped with a VERIFIED receipt" : "not proven when it shipped"}, there since ${day(now.at)}.` : ""}{now.rehearsal ? " This was a rehearsal: nothing left this computer." : ""}</p> : null}
+      {now ? <p className="plain">{standingLine(now)}{now.commit && (now.state === "live" || now.state === "held") ? ` Build ${short(now.commit)}, ${now.verified ? "shipped with a VERIFIED receipt" : "not proven when it shipped"}, there since ${day(now.at)}.` : ""}{now.rehearsal ? " This was a rehearsal: nothing left this computer." : ""}</p> : null}
       {url ? <div className="btns"><a className="btn" href={url} target="_blank" rel="noopener noreferrer"><Icon id="ext" />Open it</a></div> : null}
       <ul style={{ listStyle: "none", margin: "12px 0 0", padding: 0 }}>{(all ? newest : newest.slice(0, SHOWN)).map((l, i) => <Line key={`${l.id}-${i}`} l={l} />)}</ul>
       {newest.length > SHOWN && !all ? <button type="button" className="more" onClick={() => setAll(true)}>Show all {newest.length}</button> : null}
@@ -146,7 +147,7 @@ function Card({ c }: { c: Scorecard }) {
           </table></div>
           <details><summary>By label</summary>
             <div className="tw"><table>
-              <thead><tr><th>Label</th><th className="num">Closed</th><th className="num">Merged as delivered</th><th className="num">Edited first</th><th className="num">Not merged</th><th className="num">Reverted</th><th className="num">Checks failed after</th><th className="num">Trouble after a deploy</th><th className="num">Too early to say</th></tr></thead>
+              <thead><tr><th>Label</th><th className="num">Closed</th><th className="num">As delivered</th><th className="num">Edited first</th><th className="num">Not merged</th><th className="num">Reverted</th><th className="num">Checks failed</th><th className="num">After a deploy</th><th className="num">Too early</th></tr></thead>
               <tbody>{Object.entries(all.labels).map(([k, x]) => <tr key={k}><td><span className={labelClass(k)}>{k.replace(/_/g, " ")}</span></td><td className="num">{x.closed}</td><td className="num">{x.as_delivered}</td><td className="num">{x.edited}</td><td className="num">{x.closed_unmerged}</td><td className="num">{x.reverted}</td><td className="num">{x.failed_after_merge}</td><td className="num">{x.after_deploy}</td><td className="num">{x.too_early}</td></tr>)}</tbody>
             </table></div>
           </details>
