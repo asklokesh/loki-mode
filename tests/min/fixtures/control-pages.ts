@@ -438,7 +438,7 @@ await leg("1016 history: a deploy and a rollback are listed under their environm
   const over = draw(DeploysView, { ...on, repos: [{ repo: "r", environments: [], history: [line("ship-6", "deploy", { end: "held", checks: checks({ errors: { state: "watched", note: "7 new errors", new_errors: 7, allowed: 2 } }) })] }] });
   ok(/class="st bad"[^>]*><\/span><span>Errors after it: 7 new errors/.test(over) && !/class="st bad"/.test(draw(DeploysView, { ...on, repos: [{ repo: "r", environments: [], history: [line("ship-7", "deploy", { end: "accepted", checks: checks() })] }] })), "more errors than allowed look like a pass");
   ok(t.indexOf("Taken back by ana") < t.indexOf("The app answered 500"), "the newest first");
-  const say = (o: Record<string, unknown>): string => text(draw(DeploysView, { ...on, ...o })).replace("Deploys and rollbacks Scorecard ", "");
+  const say = (o: Record<string, unknown>): string => text(draw(DeploysView, { ...on, ...o })).replace("Deploys and rollbacks Scorecard ", "").replace("What is live where, since when, and what is waiting for a yes.", "").trim();
   eq([say({}), say({ repos: [] }).split(". ")[0], say({ err: { status: 403, message: "x" } }).split(",")[0], say({ err: { status: 500, message: "The control service hit an error." } })], ["Reading what was deployed", "Nothing has been deployed through Loki on this computer yet", "Deploys are read from the computer that runs this Hub", "The control service hit an error. Try again"], "the four states");
 });
 await leg("1016 scorecard: the page shows the card's own numbers, a rate of nothing as none yet, an unknown cost as not measured, and claims nothing the card does not", async () => {
@@ -664,6 +664,38 @@ await leg("814 server: a long text of several lines with quotes, a colon, an ell
   for (const words of [WORDS, LINE]) eq([cleanSteerText(words).ok, cleanSteerText(words).text], [true, words], "a goal and a run take the same cleaning");
   eq((await h.ask("POST", "/v1/orgs", { id: "north", name: `Acme "EU" & Sons: it's the north...` })).json.orgs.find((o: any) => o.id === "north").name, `Acme "EU" & Sons: it's the north...`, "a name");
   h.close();
+});
+
+await leg("1016 changes: a change across repositories is one card with its order, where it stopped and the button that fits; a take-back asks why, production asks for its name; a yes shows who, where from and when", async () => {
+  const { DeploysView } = await view("Deploys.tsx"), pm = await view("ProgramMoves.tsx");
+  const steps = ["api", "web", "worker"], row = (step: string, end: string) => ({ step, ship: `s-${step}`, end });
+  const P = (id: string, at: string, environment: string, o: { reverse?: boolean; ok?: boolean; moved?: unknown[]; back?: unknown[]; program?: string }) => ({ id, kind: "program", at, target: "web", environment, by: "Mia", trusted: true, data: { program: o.program ?? "prog-1", order: o.reverse ? [...steps].reverse() : steps, moved: o.moved ?? [], rolled_back: o.back ?? [], reverse: !!o.reverse, rehearsal: false, ok: o.ok ?? true } });
+  const held = P("p2", "2026-12-21T10:00:00Z", "staging", { ok: false, moved: [row("api", "accepted"), row("web", "held"), row("worker", "not reached")], back: [row("api", "rolled back")] });
+  eq([pm.stoppedAt(held), pm.stoppedAt(P("p1", "2026-12-21T09:00:00Z", "preview", { moved: steps.map((x) => row(x, "accepted")) }))], ["It stopped at step 2 of 3, web: on hold, waiting for a yes. The step before it was taken back.", null], "where it stopped");
+  const live = P("p3", "2026-12-21T11:00:00Z", "staging", { moved: steps.map((x) => row(x, "accepted")) }), back = P("p4", "2026-12-21T12:00:00Z", "staging", { reverse: true, back: [row("worker", "rolled back"), row("web", "rolled back"), row("api", "rolled back")] });
+  const lead = (...ls: unknown[]) => pm.leadOf(pm.changesOf(ls)[0]);
+  eq([lead(live), lead(live, back), lead(held), lead(live, P("p5", "2026-12-21T13:00:00Z", "staging", { reverse: true, ok: false, back: [row("worker", "rolled back"), row("web", "failed"), row("api", "not reached")] }))], [{ lead: "back", other: "live" }, { lead: "live", other: null }, { lead: "live", other: null }, { lead: "back", other: "live" }], "which button leads");
+  const repo = (history: unknown[], programs: unknown[]) => ({ repo: "github.com/acme/web", environments: [], history, programs });
+  const on = { tab: "deploys", err: null, onRetry: () => undefined };
+  const card = text(draw(DeploysView, { ...on, canDecide: true, repos: [repo([], [held, live])] }));
+  for (const w of ["A change in 3 steps", "Change prog-1, Staging of web", "1 api Live 2 web Live 3 worker Live", "Take it back", "Earlier moves (1)"]) ok(card.includes(w), `missing "${w}" in ${card.slice(0, 500)}`);
+  ok(!card.includes("Put it live Put it live"), "one button for each direction");
+  ok(text(draw(DeploysView, { ...on, canDecide: false, repos: [repo([], [live])] })).includes("The person who runs this Hub decides this: loki deploy program prog-1 --target web --environment staging"), "someone else reads who decides and the command");
+  const yes = { id: "y1", kind: "yes", at: "2026-12-21T14:03:00Z", target: "web", environment: "production", commit: null, by: "Mia Chen", trusted: true, data: { via: "slack:U0123" } };
+  ok(text(draw(DeploysView, { ...on, repos: [repo([yes], [])] })).includes("Mia Chen, a named approver, said yes, from slack:U0123, on 2026-12-21 14:03 UTC."), "who, where from and when");
+  eq(text(draw(DeploysView, { ...on, repos: [repo([], [])] })).includes("Nothing has been deployed"), false, "a repository with a record is not empty");
+});
+
+await leg("974 plan: the plan of a waiting goal is lines to change or drop, a time left and one Go; each state has its own sentence; nothing is drawn when nothing waits", async () => {
+  const ps = await view("PlanStep.tsx"), now = Date.parse("2026-12-21T12:00:00Z"), until = (sec: number) => new Date(now + sec * 1000).toISOString();
+  eq([ps.leftOf(until(612), now), ps.leftOf(until(45), now), ps.leftOf(until(-5), now), ps.leftOf(null, now)], ["10\u00a0min 12\u00a0s", "45\u00a0s", "now", null], "the time left");
+  const plan = (o: Record<string, unknown> = {}) => ({ program_id: "p", text: "Plan", lines: [{ id: "L1", text: "Each team sees its own settings", state: "open" }, { id: "L2", text: "Invites by text message", state: "dropped" }], shown: { at: "2026-12-21T11:58:00Z", on: "terminal", waits: true, until: until(600) }, waiting: true, how: ["go"], ...o });
+  const v = (o: Record<string, unknown>) => text(draw(ps.PlanView, { plan: null, err: null, loading: false, now, busy: false, said: null, sent: [], onSend: () => undefined, onRetry: () => undefined, ...o }));
+  const full = v({ plan: plan() });
+  for (const w of ["The plan, before it builds", "builds by itself in 10 min 00 s", "L1 Each team sees its own settings", "Change Drop", "L2 Invites by text message Dropped", "Go", "Add a line"]) ok(full.includes(w), `missing "${w}" in ${full}`);
+  eq([v({}), v({ loading: true }), v({ err: { status: 500, message: "The goal's record could not be read." } }).startsWith("The plan The goal's record"), v({ err: { status: 403, message: "x" } }), v({ plan: plan({ waiting: false }) }).startsWith("No plan is waiting for your go."), v({ plan: plan({ waiting: false, shown: null }) }), v({ plan: plan({ shown: { at: "2026-12-21T11:58:00Z", on: "record", waits: true, until: null } }) }).includes("It builds when you say go.")],
+    ["", "Reading the plan", true, "", true, "", true], "the four states, and a goal that is not shown a plan");
+  ok(v({ plan: plan(), sent: ["change L1"] }).includes("Sent, not read yet: change L1."), "what was sent and is not read yet");
 });
 
 console.log(out.join("\n"));

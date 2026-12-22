@@ -11,6 +11,7 @@ import { useRoute } from "../lib/router";
 import { acceptDeploy, rollBackDeploy } from "../lib/ship";
 import { Icon } from "./Icon";
 import { Moves } from "./Moves";
+import { ProgramMoves, stamp } from "./ProgramMoves";
 import { EmptyState, Loading, Said, Say } from "./Shell";
 
 const s = (n: number): string => (n === 1 ? "" : "s");
@@ -38,13 +39,13 @@ function wordOf(l: ShipLine): { word: string; cls: string; tone: string } {
     return end === "started" ? { word: "NOT FINISHED", cls: labelClass("NOT_PROVEN"), tone: "warn" } : { word: "FAILED", cls: labelClass("FAILED"), tone: "bad" };
   }
   if (l.kind === "accept") return l.data.withdrawn ? { word: "ACCEPTANCE TAKEN BACK", cls: labelClass("NOT_PROVEN"), tone: "warn" } : { word: "ACCEPTED BY A PERSON", cls: labelClass("TESTED"), tone: "ok" };
-  const other = { yes: "YES GIVEN", approval: "APPROVED", database: "DATABASE", incident: "INCIDENT" }[l.kind];
+  const other = { yes: "YES GIVEN", approval: "APPROVED", database: "DATABASE", incident: "INCIDENT", program: "CHANGE" }[l.kind];
   return { word: other, cls: labelClass(l.kind === "incident" ? "FAILED" : ""), tone: l.kind === "incident" ? "bad" : "idle" };
 }
 function sayOf(l: ShipLine): string {
   const d = l.data;
   const by = l.by ? ` by ${l.by}` : "";
-  if (l.kind === "yes") return `A yes for this build${by}.`;
+  if (l.kind === "yes") return d.via ? `${l.by ?? "A named approver"}, a named approver, said yes, from ${d.via}, on ${stamp(l.at)}.` : `A yes for this build${by}, on ${stamp(l.at)}.`;
   if (l.kind === "approval") return `${ended(`approved ${(d.class ?? "a change").replace(/-/g, " ")}${by}`)}${d.note ? ` ${ended(d.note)}` : ""}`;
   if (l.kind === "accept" && d.finding) return `${ended(`${d.withdrawn ? "no longer accepted" : "a safety finding was accepted"}${by}: ${d.finding.plain ?? "not named"}`)}${d.reason ? ` The reason: ${ended(d.reason)}` : ""}`;
   if (l.kind === "accept") return `${ended(`accepted${by}: ${d.reason ?? "no reason was recorded"}`)}${d.held_for ? ` It was held because: ${ended(d.held_for)}` : ""}`;
@@ -145,7 +146,7 @@ function Place({ now, lines, target, environment, repo, canDecide, onDecided }: 
 }
 
 function History({ repos, canDecide, onDecided }: { repos: readonly ShipRepo[]; canDecide: boolean; onDecided: () => void }) {
-  if (repos.length === 0) return <EmptyState say="Nothing has been deployed through Loki on this computer yet." next={<p className="plain"><Say text="A deploy is started by a person, in a terminal: `loki deploy to preview`." /></p>} />;
+  if (repos.length === 0) return <EmptyState say="Nothing has been deployed through Loki on this computer yet." next={<p className="plain"><Say text="A deploy is started by a person, in a terminal: `loki deploy to preview`. A change across several repositories is first moved with `loki deploy program <id> --target T --environment E`, and has its card here after that." /></p>} />;
   return <>{repos.map((r) => {
     const places = new Map<string, { target: string; environment: ShipEnvironment }>();
     for (const x of [...r.environments, ...r.history]) if (x.target && x.environment) places.set(`${x.target} ${x.environment}`, { target: x.target, environment: x.environment });
@@ -155,6 +156,7 @@ function History({ repos, canDecide, onDecided }: { repos: readonly ShipRepo[]; 
       <Fragment key={r.repo}>
         <h2>{r.repo.replace(/^github\.com\//, "")}</h2>
         {sorted.map((p) => <Place key={`${p.target} ${p.environment}`} {...p} repo={r.repo} canDecide={canDecide} onDecided={onDecided} now={r.environments.find((e) => e.target === p.target && e.environment === p.environment)} lines={r.history.filter((l) => l.target === p.target && l.environment === p.environment)} />)}
+        <ProgramMoves repo={r.repo} programs={r.programs} canDecide={canDecide} onDone={onDecided} />
         {elsewhere.length ? <div className="card"><h3>Approvals</h3><ul style={{ listStyle: "none", margin: "12px 0 0", padding: 0 }}>{[...elsewhere].reverse().map((l) => <Line key={l.id} l={l} />)}</ul></div> : null}
       </Fragment>
     );

@@ -690,11 +690,39 @@ export interface Standing { target: string; environment: ShipEnvironment; commit
 export interface DeployChecks { health: { status: string; url: string | null; note: string }; /** the app proof's own lines on the live address */ lines?: { run_id: string | null; note: string; lines: { n: number; line: string; state: LineState | "not_run"; reason: string }[] }; scripts: { script: string; ok: boolean; note: string }[]; errors: { state: string; note: string; new_errors?: number | null; allowed?: number | null } }
 /** One line of the ship record. data depends on the kind; every field may be missing on an older line. */
 export interface ShipLine {
-  id: string; kind: "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident"; at: string; target: string | null; environment: ShipEnvironment | null; commit: string | null; by: string | null; /** its signature holds on this machine */ trusted: boolean;
-  data: { end?: string; verified?: boolean; rehearsal?: boolean; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; data?: { note?: string } } | null; reason?: string; class?: string; note?: string; link?: string; held_for?: string; finding?: { plain?: string }; withdrawn?: boolean };
+  id: string; kind: "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program"; at: string; target: string | null; environment: ShipEnvironment | null; commit: string | null; by: string | null; /** its signature holds on this machine */ trusted: boolean;
+  data: { end?: string; verified?: boolean; rehearsal?: boolean; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; data?: { note?: string } } | null; reason?: string; class?: string; note?: string; link?: string; held_for?: string; finding?: { plain?: string }; withdrawn?: boolean; /** a yes: where it was said (for example slack:U123); present only when the person is a named approver */ via?: string };
 }
-export interface ShipRepo { repo: string; environments: Standing[]; history: ShipLine[] }
+/** One move or take-back of a change across repositories, as the signed record keeps it (loki-ts/src/ship/program_deploy.ts). A step names the folder it changes; ship is the id of that step's own line. */
+export interface ProgramRow { step: string; ship: string | null; end: string }
+export interface ShipProgram {
+  id: string; kind: "program"; at: string; target: string; environment: ShipEnvironment; by: string | null; trusted: boolean;
+  data: { program: string; order: string[]; moved: ProgramRow[]; rolled_back: ProgramRow[]; /** true: a take-back */ reverse: boolean; rehearsal: boolean; ok: boolean; trace_id?: string | null };
+}
+export interface ShipRepo { repo: string; environments: Standing[]; history: ShipLine[]; /** absent on a Hub from before the delivery release */ programs?: ShipProgram[] }
 export const getShipHistory = (): Promise<{ repos: ShipRepo[] }> => get("/v1/ship/history");
+/** One step of a program move, as `loki deploy program --json` prints it. repo_dir is a path on the machine and is never drawn. */
+export interface ProgramStepMove { step: string; repo_dir: string; commit: string; ship_id: string | null; end: "accepted" | "held" | "failed" | "rolled back" | "refused" | "not reached" | string; say: string[] }
+export interface ProgramMove { ok: boolean; program: string; target: string; environment: ShipEnvironment; order: string[]; moved: ProgramStepMove[]; rolled_back: ProgramStepMove[]; refused: string[]; rehearsal: boolean }
+export interface ProgramBody { repo: string; program: string; target: string; environment: ShipEnvironment; /** a take-back: the reason (1 to 300 characters) and, in production, the environment's name typed */ rollback?: true; reason?: string; confirm?: string }
+/** The refusal (409) of a program move is an answer: the command's own sentence, the steps as far as they went, and the command a terminal would run. Every other failure throws HttpError. */
+export type ProgramAnswer = { ok: true; move: ProgramMove } | { ok: false; error: string; move: ProgramMove | null; command: string | null };
+export async function moveProgram(body: ProgramBody): Promise<ProgramAnswer> {
+  const res = await fetch(`${base()}/v1/ship/program`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) });
+  if (res.status === 409) {
+    const j = (await res.clone().json().catch(() => null)) as { error?: unknown; move?: unknown; command?: unknown } | null;
+    if (j && typeof j.error === "string") return { ok: false, error: j.error, move: j.move && typeof j.move === "object" ? (j.move as ProgramMove) : null, command: typeof j.command === "string" ? j.command : null };
+  }
+  await failIfNotOk(res);
+  return { ok: true, move: ((await res.json()) as { move: ProgramMove }).move };
+}
+
+// ---- The plan a long goal shows before it builds (server routes/programs.ts; this machine's owner only). ----
+export interface PlanLine { id: string; text: string; state: "open" | "proven" | "dropped" | string }
+/** shown: when and where the plan was shown, whether Loki waits, and until when; null before any plan was shown. waiting: it is waiting now. how: the words a person may write instead. */
+export interface GoalPlan { program_id: string; text: string; lines: PlanLine[]; shown: { at: string; on: "terminal" | "record"; waits: boolean; until: string | null } | null; waiting: boolean; how: string[] }
+export const getGoalPlan = (id: string, repo: string): Promise<GoalPlan> => get(`/v1/programs/${encodeURIComponent(id)}/plan?repo=${encodeURIComponent(repo)}`);
+export const sendGoalPlan = (id: string, repo: string, words: { go: true } | { change: string }): Promise<{ ok: true; applies?: string }> => postJson(`/v1/programs/${encodeURIComponent(id)}/plan`, { ...words, repo });
 
 // ---- An old system moved slice by slice (server routes/moves.ts, #1024). ----
 export interface MoveSlice {
