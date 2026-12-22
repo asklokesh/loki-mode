@@ -134,6 +134,12 @@ export function orgRepos(db: Db, orgId: string): string[] {
   return [...new Set(rows.map((x) => x.r.toLowerCase()).filter((r) => REPO.test(r)))].sort();
 }
 
+/** What signing in proves about a member when a permission snapshot is read (loki-ts knowledge/access.ts): the organisation, and their teams. */
+export function holdsOf(db: Db, orgId: string, userId: string): string[] {
+  const mine = db.select({ t: teamMembers.teamId }).from(teamMembers).where(and(eq(teamMembers.orgId, orgId), eq(teamMembers.userId, userId))).all();
+  return ["org", ...mine.map((x) => `team:${x.t}`)];
+}
+
 // ---- The tenant of a record (#991) ----
 /** The owner's tenant: the one organisation marked owner, or null in a store that never had tenancy on. */
 export const ownerOrg = (db: Db): string | null => db.select({ id: orgs.id }).from(orgs).where(eq(orgs.owner, 1)).get()?.id ?? null;

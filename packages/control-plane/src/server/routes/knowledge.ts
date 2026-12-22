@@ -1,6 +1,8 @@
 // The knowledge layer on the Hub (PLAN-FINAL section 5): what is connected and how fresh it is, a question, the sync report, the drift report, and the
-// same questions over MCP for any agent on this machine. Loopback only and with the Hub's token, like every route that reads this machine; its tenant is the owner's organisation.
-// The permission check, the audit row and the stale marks are in loki-ts/src/knowledge/knowledge.ts, not here.
+// same questions over MCP for any agent. On a Hub that serves this machine only, the routes are the owner's, with the Hub's token, and their tenant is the
+// owner's organisation. On a Hub other machines reach (#998) they answer signed-in people only, each inside their own organisation: they are there with
+// organisations on, and refuse until the organisation has a sign-in set up. The permission check, the audit row and the stale marks are in
+// loki-ts/src/knowledge/knowledge.ts, not here.
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import { join } from "node:path";
@@ -8,13 +10,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { Context } from "hono";
 import { z } from "zod";
-import { KnowledgeRefusal, type Who } from "../../../../../loki-ts/src/knowledge/access.ts";
+import { KnowledgeRefusal, signedIn, type Who } from "../../../../../loki-ts/src/knowledge/access.ts";
 import { CodeIndex } from "../../../../../loki-ts/src/knowledge/code_index.ts";
 import { DATA_NOTICE, FIND, Knowledge, type Find } from "../../../../../loki-ts/src/knowledge/knowledge.ts";
 import { INDEX_FILE, knowledgeDir, KnowledgeStore, LOCAL } from "../../../../../loki-ts/src/knowledge/store.ts";
 import { dbOf, isPgUrl } from "../../db/migrate.ts";
-import { ownerOrg } from "../../db/tenancy.ts";
-import { actorLabel } from "../actor.ts";
+import { getProvider } from "../../db/people.ts";
+import { holdsOf, ownerOrg } from "../../db/tenancy.ts";
+import { actorLabel, currentActor } from "../actor.ts";
 import { childEnv } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { mutationAllowed } from "./memory.ts";
@@ -80,32 +83,36 @@ export function mount(ctx: RouteCtx): void {
   const layer = (store = storeNow()): Knowledge => new Knowledge(store, store.sources().length === 0 ? new CodeIndex(":memory:") : indexNow());
   /** The owner of this Hub, as themselves; for a run, only what the account the run acts as can read too. */
   const who = (c: Context): Who => ({ asker: LOCAL, run: c.req.header(RUN_HEADER)?.slice(0, 200) || null });
-  const read = (path: string, answer: (k: Knowledge, c: Context) => unknown): void => {
-    ctx.act.get(path, (c) => {
-      if (!ctx.peerIsLoopback(c)) return c.json({ error: "loopback only" }, 403);
-      try {
-        return c.json(answer(layer(), c) as object);
-      } catch (e) {
-        if (e instanceof KnowledgeRefusal) return c.json({ error: e.message, code: e.code }, e.code === "stale_snapshot" ? 409 : 404);
-        throw e;
-      }
-    });
+  const network = ctx.act !== ctx.app;
+  if (network && !ctx.tenancy) return; // a Hub on the network with organisations off cannot tell one reader from another
+  /** Whose knowledge this request may ask for, and as whom; or why it may not. */
+  const asked = (c: Context): { k: Knowledge; who: Who } | Response => {
+    if (!network) return ctx.peerIsLoopback(c) ? { k: layer(), who: who(c) } : c.json({ error: "loopback only" }, 403);
+    const a = currentActor();
+    if (!a || a.kind !== "user" || a.userId === null) return c.json({ error: "knowledge is read by a signed-in person on this Hub, with their own token, not by a service or the Hub's own token", code: "person_required" }, 403);
+    if (!getProvider(ctx.db, a.orgId)) return c.json({ error: "knowledge is served to other machines only once this organisation has a sign-in set up (loki enterprise sign-in set)", code: "sign_in_required" }, 403);
+    const store = new KnowledgeStore(sqlite, dir, a.orgId, undefined, actorLabel);
+    return { k: layer(store), who: { asker: signedIn(a.userId), label: a.label, holds: holdsOf(ctx.db, a.orgId, a.userId), run: c.req.header(RUN_HEADER)?.slice(0, 200) || null } };
   };
-  read("/v1/knowledge", (k, c) => k.map(who(c)));
-  read("/v1/knowledge/report", (k, c) => k.syncReport(who(c)));
-  read("/v1/knowledge/drift", (k, c) => k.drift(who(c)));
-  ctx.act.get("/v1/knowledge/find", (c) => {
-    if (!ctx.peerIsLoopback(c)) return c.json({ error: "loopback only" }, 403);
-    const what = c.req.query("what") ?? "text";
-    const q = (c.req.query("q") ?? "").trim();
-    if (!(FIND as readonly string[]).includes(what) || q === "" || q.length > 500) return c.json({ error: `what is one of ${FIND.join(", ")}, and q is 1 to 500 characters` }, 400);
-    const source = c.req.query("source");
+  const answered = (c: Context, answer: (k: Knowledge, w: Who) => unknown): Response => {
+    const from = asked(c);
+    if (from instanceof Response) return from;
     try {
-      return c.json(layer().find(what as Find, q, who(c), source ? { source } : {}));
+      return c.json(answer(from.k, from.who) as object);
     } catch (e) {
       if (e instanceof KnowledgeRefusal) return c.json({ error: e.message, code: e.code }, e.code === "stale_snapshot" ? 409 : 404);
       throw e;
     }
+  };
+  ctx.app.get("/v1/knowledge", (c) => answered(c, (k, w) => k.map(w)));
+  ctx.app.get("/v1/knowledge/report", (c) => answered(c, (k, w) => k.syncReport(w)));
+  ctx.app.get("/v1/knowledge/drift", (c) => answered(c, (k, w) => k.drift(w)));
+  ctx.app.get("/v1/knowledge/find", (c) => {
+    const what = c.req.query("what") ?? "text";
+    const q = (c.req.query("q") ?? "").trim();
+    if (!(FIND as readonly string[]).includes(what) || q === "" || q.length > 500) return c.json({ error: `what is one of ${FIND.join(", ")}, and q is 1 to 500 characters` }, 400);
+    const source = c.req.query("source");
+    return answered(c, (k, w) => k.find(what as Find, q, w, source ? { source } : {}));
   });
   ctx.act.post("/v1/knowledge/sync", async (c) => {
     if (!mutationAllowed(c)) return c.json({ error: "loopback JSON requests only" }, 403);
@@ -116,9 +123,11 @@ export function mount(ctx: RouteCtx): void {
     const r = await syncApart(ctx.startBin ?? "loki", body.source === undefined ? null : wanted.id, isPgUrl(process.env.LOKI_CONTROL_DB) ? process.env.LOKI_CONTROL_DB! : sqlite.filename);
     return c.json(r, "error" in r ? 502 : 200);
   });
-  ctx.act.post("/v1/knowledge/mcp", async (c) => {
-    if (!mutationAllowed(c)) return c.json({ error: "loopback JSON requests only" }, 403);
-    const server = knowledgeServer(layer(), who(c));
+  ctx.app.post("/v1/knowledge/mcp", async (c) => {
+    if (!network && !mutationAllowed(c)) return c.json({ error: "loopback JSON requests only" }, 403);
+    const from = asked(c);
+    if (from instanceof Response) return from;
+    const server = knowledgeServer(from.k, from.who);
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true }); // one request, one answer, nothing kept between them
     await server.connect(transport);
     return transport.handleRequest(c.req.raw);

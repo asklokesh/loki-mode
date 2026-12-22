@@ -9,7 +9,16 @@ export interface Who {
   asker: string;
   /** The account the run acts as in the source's system; absent when no run asks. */
   run?: string | null;
+  /** What a Hub's sign-in proved about the asker: the organisation, their teams, their repositories. Never taken from the request. */
+  holds?: readonly string[];
+  /** The name the audit log records, when it is not the asker's own. */
+  label?: string;
 }
+/** A person who signed in to a Hub. "local" is the owner of the machine, so a signed-in person can never be read as them, whatever their id is. */
+export const signedIn = (userId: string): string => `user:${userId}`;
+/** Everyone in the organisation. */
+export const ORG = "org";
+export const repoPrincipal = (repo: string): string => `repo:${repo.toLowerCase()}`;
 export const ME: Who = { asker: LOCAL };
 
 /** A read that was refused. `code` is for a program, the message for a person. */
@@ -35,7 +44,7 @@ const holds = (readers: readonly string[][], who: ReadonlySet<string>): boolean 
 
 /** The snapshot keys both the asker and the run hold; empty: the source is hidden from them. No item is readable to someone who cannot read its source. */
 export function heldKeys(store: KnowledgeStore, snap: Snapshot, who: Who): string[] {
-  const asker = store.principalsOf(who.asker);
+  const asker = new Set([...store.principalsOf(who.asker), ...(who.holds ?? [])]);
   const run = who.run ? store.principalsOf(who.run) : null;
   const both = (readers: string[][]): boolean => holds(readers, asker) && (run === null || holds(readers, run));
   if (!both(snap.access[SOURCE_KEY] ?? [])) return [];

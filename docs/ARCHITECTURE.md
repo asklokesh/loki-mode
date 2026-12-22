@@ -264,8 +264,22 @@ stale from the moment its file changes (`facts.ts`). Who can read a source is a
 snapshot with a time to live (`access.ts`): the asker, and the account a run
 acts as, must both be in it, and an old one refuses. `knowledge.ts` is the only
 way in for the command line, the Hub's routes, its MCP service and a run's
-brief, so each read is checked, marked and put on record in one place. There is
-one tenant until people sign in, and the service answers this machine only.
+brief, so each read is checked, marked and put on record in one place.
+
+**Over the network.** A Hub on one machine answers that machine's owner. A Hub
+other machines reach serves the same questions, at `/v1/knowledge` and over MCP
+at `/v1/knowledge/mcp`, only with organisations on and once the asker's
+organisation has a sign-in set up. The asker is a signed-in person with their
+own token; a service token and the Hub's own token are refused. Each person
+reads the tenant of their organisation and no other.
+
+A checkout on the Hub's machine has no readers of its own, so nobody else reads
+it until an admin says who: `loki knowledge share <name> --with org`, a team or
+a person. A code host, a tracker or a document store says itself who may read
+what; an admin says which account a person has there with `loki knowledge link`.
+An engineer's agent uses it through `loki knowledge mcp`, with
+`LOKI_CONTROL_URL` and their own `LOKI_CONTROL_TOKEN` set. Tested with two
+made-up organisations; no team has used it over a network yet.
 
 **A company that already runs a context product over MCP** does not need this
 layer. Its server goes in `~/.claude/mcp.json`, which Loki already hands to every

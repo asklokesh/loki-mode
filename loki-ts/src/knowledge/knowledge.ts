@@ -11,7 +11,7 @@ import { readOriginUrl } from "../util/engine_origin.ts";
 import { safeGit } from "../util/safe_git.ts";
 import type { FetchFn } from "../features/tracker_intake.ts";
 import type { GhExec } from "../integrations/github.ts";
-import { allowedSources, KnowledgeRefusal, ME, type Allowed, type Who } from "./access.ts";
+import { allowedSources, KnowledgeRefusal, ME, ORG, repoPrincipal, signedIn, type Allowed, type Who } from "./access.ts";
 import { CodeIndex, type Hit, type IndexReport } from "./code_index.ts";
 import { readConfluence } from "./connect_documents.ts";
 import { readGithub } from "./connect_github.ts";
@@ -101,8 +101,36 @@ export class Knowledge {
     return this.store.addSource({ kind: "code", name: id ? id.segments.join("/") : basename(dir), location: dir, config });
   }
 
+  /** Who may read a checkout besides the person whose machine it is on: the whole organisation (`org`), a team (`team:web`) or one signed-in person
+   *  (`user:ann@example.com`). A checkout has no readers of its own beyond this machine, so nobody else reads it until an admin says who. An issue
+   *  tracker, a code host and a document store say themselves who may read what. */
+  share(source: SourceRow, readers: readonly string[]): SyncDifference[] {
+    if (source.kind !== "code") throw new Error(`${source.name} says itself who may read it; say who a person is there instead: loki knowledge link <user> <account> --source ${source.name}`);
+    const wrong = readers.find((r) => r !== ORG && !/^(team|user):[^\s:]{1,200}$/.test(r));
+    if (wrong !== undefined) throw new Error(`share with org, team:NAME or user:NAME, not ${wrong}`);
+    this.store.setConfig(source.id, { ...source.config, shared: [...new Set(readers)].sort() });
+    const now = this.store.source(source.id)!;
+    this.store.setReaders(source.id, this.codeReaders(now));
+    this.store.audit(LOCAL, "knowledge.share", source.name, "ok", readers.join(", ") || "nobody but the owner of this machine");
+    return this.store.snapshot(source.id)!.report;
+  }
+
+  /** An admin says which account of a source's system a signed-in person has, for a system that does not know the Hub's sign-in. */
+  link(source: SourceRow, userId: string, accounts: readonly string[]): void {
+    if (source.kind === "code") throw new Error(`${source.name} is a checkout: share it instead`);
+    this.store.setIdentity(signedIn(userId), source.id, accounts);
+    this.store.audit(LOCAL, "knowledge.link", `${source.name} ${userId}`, "ok", accounts.join(", ") || "no account");
+  }
+
+  private codeReaders(source: SourceRow): string[] {
+    if (!this.readable(source)) return [];
+    const shared = Array.isArray(source.config.shared) ? (source.config.shared as string[]) : [];
+    // someone held to single repositories is in the organisation, but reads what is shared with it only where the repository is theirs
+    return [LOCAL, ...shared, ...(shared.includes(ORG) ? [repoPrincipal(source.name)] : [])];
+  }
+
   remove(source: SourceRow): void {
-    this.index.remove(source.id);
+    if (!this.store.sharedPlace(source.id)) this.index.remove(source.id);
     this.store.removeSource(source.id);
   }
 
@@ -124,7 +152,7 @@ export class Knowledge {
     }
     const scip = Array.isArray(source.config.scip) ? (source.config.scip as string[]) : [];
     const index = this.index.index(source.id, source.location, scip);
-    this.store.setReaders(source.id, [LOCAL]);
+    this.store.setReaders(source.id, this.codeReaders(source));
     const facts = reread(this.store, source, this.deps.check ?? runCheck);
     importCommitted(this.store, source);
     importDecisions(this.store, source);
@@ -176,7 +204,7 @@ export class Knowledge {
   private open(who: Who, only?: string): Allowed[] {
     for (const s of this.store.sources()) {
       if (s.kind !== "code" || !this.store.snapshot(s.id)) continue;
-      this.store.setReaders(s.id, this.readable(s) ? [LOCAL] : []);
+      this.store.setReaders(s.id, this.codeReaders(s));
       markStale(this.store, s);
     }
     return allowedSources(this.store, who, only);
@@ -184,7 +212,8 @@ export class Knowledge {
 
   /** Runs a read under its permission check and puts it on record, answered or refused, before anything is returned. */
   private recorded<T>(what: string, who: Who, only: string | undefined, read: (allowed: Allowed[]) => { value: T; rows: number }): T {
-    const actor = who.run ? `${who.asker} for ${who.run}` : who.asker;
+    const name = who.label ?? who.asker;
+    const actor = who.run ? `${name} for ${who.run}` : name;
     let allowed: Allowed[];
     try {
       allowed = this.open(who, only);
@@ -280,7 +309,9 @@ export class Knowledge {
           engine: report?.engine ?? [], behind: source.kind === "code" && report?.commit !== headOf(source.location), note: source.note,
         };
       });
-      return { value: { sources, edges: this.edges(allowed.filter((a) => a.source.kind === "code")) }, rows: sources.length };
+      const edges = this.edges(allowed.filter((a) => a.source.kind === "code"));
+      // where the traces file lies on the Hub's machine is told to the person of that machine only
+      return { value: { sources, edges: who.asker === LOCAL ? edges : edges.map((e) => (e.kind === "trace" ? { ...e, path: basename(e.path) } : e)) }, rows: sources.length };
     });
   }
 
@@ -344,15 +375,15 @@ function mainCheckout(dir: string): string | null {
 }
 
 /** The knowledge layer of this machine. With `create` false, null when nothing is connected, so a plain run opens and writes nothing. */
-export async function openLayer(env: NodeJS.ProcessEnv = process.env, o: { create: boolean } & Deps = { create: true }): Promise<{ k: Knowledge; close: () => void } | null> {
+export async function openLayer(env: NodeJS.ProcessEnv = process.env, o: { create: boolean; org?: string } & Deps = { create: true }): Promise<{ k: Knowledge; close: () => void } | null> {
   if (!o.create && !knowledgeConnected(env)) return null;
-  const opened = await openKnowledge(env, o.create);
+  const opened = await openKnowledge(env, o.create, o.org);
   if (!opened) return null;
   const index = new CodeIndex(knowledgeDir(env), env);
   return {
     k: new Knowledge(opened.store, index, { env, ...o }),
     close: () => {
-      const empty = opened.store.sources().length === 0;
+      const empty = opened.store.db.query("select 1 x from knowledge_sources limit 1").get() === null; // of any organisation
       index.close();
       opened.close();
       if (empty) for (const end of ["", "-wal", "-shm"]) rmSync(join(knowledgeDir(env), `${INDEX_FILE}${end}`), { force: true }); // nothing is connected any more

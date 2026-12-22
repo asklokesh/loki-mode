@@ -1,13 +1,17 @@
 // Drives what a company with several organisations uses of the Hub (tests/min/control-ui.sh), in-process with made-up people, repositories and endpoints:
 //   endpoints  #997: a run to a model endpoint an admin did not list does not start, a listed one does, a Hub that is away opens nothing, Loki's own
 //              judges are held to the same list, and a statement says when the checker's model has no held-out count.
+//   knowledge  #998: on a Hub other machines reach, a signed-in person asks for what their own organisation knows and was shared with them; nobody else,
+//              no service and no old permission snapshot gets an answer, and every read is in the audit stream.
 // Usage: bun control-scale.ts <repo root> <scratch dir>   Prints PASS or FAIL lines.
 //
 // Planted defects, not yet planted (the suites are run after the release):
 //   E1 company_endpoints.ts listed(): a port is ignored -> E2; E2 budget_cap.ts companyStart: a Hub that is away means no list -> E4; E3 credential_env.ts
 //   claudeCallEnv without endpointRefusal -> E5; E4 company_endpoints.ts passes(): any count passes -> E6.
+//   K1 routes/knowledge.ts asked(): the store of the owner's organisation for everybody -> K2, K3; K2 no getProvider check -> K1; K3 knowledge.ts
+//   codeReaders: every checkout shared with org -> K2; K4 access.ts snapshotStale returns false -> K4; K5 knowledge.ts recorded() writes no row -> K5.
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.argv[2]!;
@@ -24,6 +28,7 @@ const git = (dir: string, ...a: string[]): string => execFileSync("git", ["-C", 
 
 const { createApp } = await import(`${cp}/server/app.ts`);
 const tn = await import(`${cp}/db/tenancy.ts`);
+const { addCodeFact } = await import(`${ts}/knowledge/facts.ts`);
 type App = ReturnType<typeof createApp>;
 
 /** A Hub with two organisations, and a person with a token in each. */
@@ -94,6 +99,70 @@ async function call(a: App, method: string, path: string, token: string, body?: 
   say("E6 the statement names the endpoint and says the checker model is not calibrated until 60 wrong changes were tried and none read VERIFIED", [few, wrong].every((s) => s.includes("checker model not calibrated") && s.includes('"endpoint_host":"llm.red.example"')) && !good.includes("not calibrated"), [few, wrong, good]);
   const audit = await call(a, "GET", "/v1/audit?kind=endpoint.", tokens.ann!);
   say("E7 who listed the endpoint is in the audit log", JSON.stringify(audit.body).includes("endpoint.add") && JSON.stringify(audit.body).includes("user:ann@red"), audit.body);
+  a.close();
+}
+
+// ---- the knowledge service (#998) ----
+{
+  const { KnowledgeStore } = await import(`${ts}/knowledge/store.ts`);
+  const { CodeIndex } = await import(`${ts}/knowledge/code_index.ts`);
+  const { Knowledge } = await import(`${ts}/knowledge/knowledge.ts`);
+  const { setProvider } = await import(`${cp}/db/people.ts`);
+  const { a, tokens } = hub({ loopbackOnly: false });
+  const signIn = (org: string) => setProvider(a.db, org, { kind: "oidc", issuer: "https://idp.example", client_id: "x", base_url: "https://hub.example", default_role: "member" });
+  const dir = join(HOME, ".loki", "knowledge");
+  const checkout = (org: string): string => {
+    const d = join(scratch, `${org}-code`);
+    mkdirSync(join(d, "src"), { recursive: true });
+    git(d, "init", "-q", "-b", "main");
+    git(d, "remote", "add", "origin", `https://github.com/${org}/api.git`);
+    writeFileSync(join(d, "src", "pay.ts"), `export function pay${org}() { return "the ${org} way to pay"; }\n`);
+    git(d, "add", "-A");
+    git(d, "commit", "-q", "-m", "c");
+    return d;
+  };
+  const layers: Record<string, any> = {};
+  for (const org of ["red", "blue"]) {
+    const k = new Knowledge(new KnowledgeStore(a.db.$client, dir, org), new CodeIndex(dir));
+    const s = k.connect(checkout(org));
+    await k.sync(s);
+    addCodeFact(k.store, s, { text: `the ${org} payment secret is in the vault`, path: "src/pay.ts", symbol: `pay${org}` });
+    layers[org] = { k, s };
+  }
+  const find = (token: string, q = "payment") => call(a, "GET", `/v1/knowledge/find?what=text&q=${q}`, token);
+  const before = await find(tokens.ann!);
+  signIn("red");
+  signIn("blue");
+  const service = tn.createToken(a.db, { orgId: "red", name: "svc", role: "member" }).token;
+  const [asOwner, asService, none] = [await find("owner-token"), await find(service), await call(a, "GET", "/v1/knowledge", "nothing")];
+  say("K1 the network gets no knowledge before a sign-in is set up, and never as a service, the Hub's own token or nobody", before.body.code === "sign_in_required" && [asOwner, asService].every((r) => r.body.code === "person_required") && none.status === 401, [before, asOwner, asService, none.status]);
+  const unshared = await find(tokens.ann!);
+  layers.red.k.share(layers.red.s, ["org"]);
+  layers.blue.k.share(layers.blue.s, ["org"]);
+  const [red, blue] = [await find(tokens.ann!), await find(tokens.cat!)];
+  const text = (r: Answer): string => JSON.stringify(r.body);
+  say("K2 a checkout is read by the organisation only once an admin shared it, and each organisation reads its own", unshared.body.facts.length === 0 && red.body.facts.length === 1 && text(red).includes("red payment") && !text(red).includes("blue") && text(blue).includes("blue payment") && !text(blue).includes("red"), [unshared.body, red.body, blue.body]);
+  const named = await call(a, "GET", `/v1/knowledge/find?what=text&q=payment&source=${layers.red.s.id}`, tokens.cat!);
+  const map = await call(a, "GET", "/v1/knowledge", tokens.cat!);
+  const mcp = await call(a, "POST", "/v1/knowledge/mcp", tokens.cat!, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "knowledge_find", arguments: { what: "text", query: "red payment secret" } } }, { accept: "application/json, text/event-stream" });
+  say("K3 tenant B cannot read tenant A's facts by naming the source, in the map or over MCP", named.status === 404 && !text(named).includes("vault") && !text(map).includes("red/api") && mcp.status === 200 && text(mcp).includes("the blue payment") && !text(mcp).includes("the red payment"), [named.body, map.body, mcp.body]);
+  a.db.$client.query("update knowledge_snapshots set taken_at = '2020-01-01T00:00:00.000Z' where tenant = 'red'").run();
+  const team = new KnowledgeStore(a.db.$client, dir, "red");
+  const tracker = team.addSource({ kind: "tracker", name: "jira:PAY", location: "jira:PAY" });
+  team.replace(tracker.id, { readers: ["jira:ann"], items: [{ id: "PAY-1", kind: "ticket", title: "payment ticket", body: "refunds", at: "2026-01-01T00:00:00Z" }] });
+  const hidden = await find(tokens.ann!, "ticket");
+  layers.red.k.link(tracker, "ann", ["jira:ann"]);
+  const linked = await find(tokens.ann!, "ticket");
+  const notBob = await find(tokens.bob!, "ticket");
+  a.db.$client.query("update knowledge_snapshots set taken_at = '2020-01-01T00:00:00.000Z' where source_id = ?").run(tracker.id);
+  const old = await find(tokens.ann!, "ticket");
+  say("K4 a tracker's own rights hold for the person an admin linked to an account, and an old snapshot refuses", !text(hidden).includes("payment ticket") && text(linked).includes("payment ticket") && !text(notBob).includes("payment ticket") && old.status === 409 && old.body.code === "stale_snapshot", [hidden.body, linked.body, notBob.body, old]);
+  const reads = (a.db.$client.query("select actor, result, org_id from actions where kind = 'knowledge.read'").all() as { actor: string; result: string; org_id: string }[]);
+  const stream = await call(a, "GET", "/v1/audit/export", tokens.ann!);
+  say("K5 every remote read, answered or refused, is in its organisation's audit stream under the reader's name", reads.some((r) => r.actor === "user:cat@blue" && r.org_id === "blue" && r.result.startsWith("refused")) && reads.some((r) => r.actor === "user:ann@red" && r.org_id === "red" && r.result === "refused: stale_snapshot") && String(text(stream)).includes("knowledge.read") && !String(text(stream)).includes("user:cat@blue"), reads);
+  const plain = createApp({ dbPath: ":memory:", token: "owner-token", tenancy: false, loopbackOnly: false });
+  say("K6 with organisations off a Hub on the network has no knowledge service", (await call(plain, "GET", "/v1/knowledge", "owner-token")).status === 404);
+  plain.close();
   a.close();
 }
 process.exit(0);

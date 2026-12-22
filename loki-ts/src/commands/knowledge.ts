@@ -9,7 +9,7 @@ import { hubHeaders } from "../util/credential_env.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { cleanQuoted as plain } from "../util/redact.ts";
 
-export const LAYER_COMMANDS = ["add", "remove", "sync", "sources", "find", "fact", "confirm", "drift", "report", "check", "mcp"] as const;
+export const LAYER_COMMANDS = ["add", "remove", "sync", "sources", "find", "fact", "confirm", "drift", "report", "check", "mcp", "share", "link"] as const;
 export const LAYER_USAGE = `Across repositories, trackers and documents:
        loki knowledge add <folder|github:owner/repo|jira:PROJECT|linear:TEAM|confluence:SPACE> [--scip <index.scip>] [--traces <file>] [--ttl <hours>]
                                 connect a source and read it once (--scip: a symbol index your own build made; --traces: service calls as [{"parent","child"}])
@@ -22,6 +22,10 @@ export const LAYER_USAGE = `Across repositories, trackers and documents:
        loki knowledge report [<name>]          what the last sync found different in who can read what
        loki knowledge remove <name>
        loki knowledge check                    stale facts and leaks on Loki's planted cases, counted
+       loki knowledge share <name> --with org|team:<id>|user:<id>[,..]   who may read a checkout from other machines, through a Hub people sign in to
+                                (--with nobody takes it back); trackers, code hosts and documents say themselves who may read what
+       loki knowledge link <user> <account> --source <name>   which account of that system a signed-in person has, such as github:ann
+                                --org <id> with any of these: the sources of another organisation of this Hub
        loki knowledge mcp [--run-as <account>]   serve the knowledge layer to an agent on this machine over MCP (stdio), through the running Hub
 `;
 
@@ -36,7 +40,7 @@ interface Parsed {
   flags: Map<string, string[]>;
   bad: string | null;
 }
-const VALUED = new Set(["--scip", "--traces", "--ttl", "--source", "--limit", "--as", "--run-as", "--at", "--check"]);
+const VALUED = new Set(["--scip", "--traces", "--ttl", "--source", "--limit", "--as", "--run-as", "--at", "--check", "--with", "--org"]);
 const BARE = new Set(["--json", "--full", "--all"]);
 function parse(argv: readonly string[]): Parsed {
   const p: Parsed = { words: [], flags: new Map(), bad: null };
@@ -124,7 +128,13 @@ export async function runLayer(argv: readonly string[], env: NodeJS.ProcessEnv =
   if (p.bad) return fail(`unknown or incomplete flag '${p.bad}' for 'knowledge ${sub}'\n${LAYER_USAGE}`, 2);
   if (sub === "check") return check(json);
   if (sub === "mcp") return serveMcp(env, flag("--run-as"));
-  const opened = await openLayer(env, { create: sub === "add" });
+  const org = flag("--org");
+  let opened: Awaited<ReturnType<typeof openLayer>>;
+  try {
+    opened = await openLayer(env, { create: sub === "add", ...(org ? { org } : {}) });
+  } catch (e) {
+    return fail((e as Error).message);
+  }
   if (!opened) {
     if (json) out(JSON.stringify({ sources: [], edges: [] }));
     else out(`Nothing is connected in ${homeLokiDir()}/knowledge. Start with: loki knowledge add <folder>`);
@@ -166,6 +176,21 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     if (json) out(JSON.stringify(results));
     else results.flatMap(syncLines).forEach(out);
     return results.every((r) => r.ok) ? 0 : 1;
+  }
+  if (sub === "share") {
+    const s = pick(k, word);
+    const readers = (flag("--with") ?? "").split(",").map((r) => r.trim()).filter(Boolean);
+    if (!s || readers.length === 0) return fail(`say which source, and --with org, team:<id>, user:<id> or nobody\n${LAYER_USAGE}`, 2);
+    k.share(s, readers.includes("nobody") ? [] : readers);
+    out(readers.includes("nobody") ? `${s.name} is read on this machine only.` : `${s.name} can be read by ${readers.join(", ")} through a Hub they sign in to, and on this machine.`);
+    return 0;
+  }
+  if (sub === "link") {
+    const s = pick(k, flag("--source"));
+    if (!s || !word || p.words.length < 2) return fail(`say who, which account, and --source\n${LAYER_USAGE}`, 2);
+    k.link(s, word, p.words.slice(1));
+    out(`${word} is ${p.words.slice(1).join(", ")} in ${s.name}.`);
+    return 0;
   }
   if (sub === "remove") {
     const s = pick(k, word);

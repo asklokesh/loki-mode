@@ -148,6 +148,15 @@ export class KnowledgeStore {
     return this.source(id)!;
   }
 
+  setConfig(id: string, config: Record<string, unknown>): void {
+    this.db.query("update knowledge_sources set config = ? where tenant = ? and id = ?").run(JSON.stringify(config), this.tenant, id);
+  }
+
+  /** Whether another organisation of this Hub connected the same place: its index is then still in use. */
+  sharedPlace(id: string): boolean {
+    return this.db.query("select 1 x from knowledge_sources where id = ? and tenant != ? limit 1").get(id, this.tenant) !== null;
+  }
+
   noteSync(id: string, commit: string | null, note: string | null): void {
     this.db.query("update knowledge_sources set synced_at = ?, commit_sha = ?, note = ? where tenant = ? and id = ?").run(this.at(), commit, note, this.tenant, id);
   }
@@ -298,8 +307,8 @@ export const INDEX_FILE = "code.db";
 export const knowledgeConnected = (env: NodeJS.ProcessEnv = process.env): boolean => existsSync(join(knowledgeDir(env), INDEX_FILE));
 
 /** The store of this machine: the Hub's database, a file or the team's Postgres. With `create` false, null when there is no Hub database yet, so a plain
- *  run makes no file. */
-export async function openKnowledge(env: NodeJS.ProcessEnv = process.env, create = true): Promise<{ store: KnowledgeStore; close: () => void } | null> {
+ *  run makes no file. `org`: another organisation of the Hub than the owner's. */
+export async function openKnowledge(env: NodeJS.ProcessEnv = process.env, create = true, org?: string): Promise<{ store: KnowledgeStore; close: () => void } | null> {
   const { storeAt } = await import("../commands/control.ts");
   const { isPgUrl, openDb } = await import("../../../packages/control-plane/src/db/migrate.ts");
   const { ownerOrg } = await import("../../../packages/control-plane/src/db/tenancy.ts");
@@ -311,5 +320,9 @@ export async function openKnowledge(env: NodeJS.ProcessEnv = process.env, create
   }
   const { db, sqlite } = openDb(path);
   const person = (): string => `cli:${hubOwner(env)}`;
-  return { store: new KnowledgeStore(sqlite, knowledgeDir(env), ownerOrg(db) ?? "", undefined, person), close: () => sqlite.close() };
+  if (org !== undefined && !sqlite.query("select 1 x from orgs where id = ?").get(org)) {
+    sqlite.close();
+    throw new Error(`no organisation ${org}; see: loki enterprise org list`);
+  }
+  return { store: new KnowledgeStore(sqlite, knowledgeDir(env), org ?? ownerOrg(db) ?? "", undefined, person), close: () => sqlite.close() };
 }
