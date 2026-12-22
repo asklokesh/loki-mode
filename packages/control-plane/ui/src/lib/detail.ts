@@ -16,6 +16,12 @@ export interface RunEvent { seq: number; ts: string; type: string; stage: string
 const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "receipt.sealed", "pr.opened", "issue.preflight", "heartbeat", "cost", "spend.now", "blocked", "fix.round", "next.decided", "route.escalated", "wall.sealed"]);
 export const keepEvent = (e: RunEvent): boolean => KEEP.has(e.type);
 const MAX_KEPT = 2000;
+/** The newest MAX_KEPT events, the oldest heartbeats dropped first: a run of many hours sends thousands, and its rounds and dollars are counted from the rest. */
+function capped(es: RunEvent[]): RunEvent[] {
+  let over = es.length - MAX_KEPT;
+  if (over <= 0) return es;
+  return es.filter((e) => e.type !== "heartbeat" || over-- <= 0).slice(-MAX_KEPT);
+}
 export const PAGE = 1000, MAX_PAGES = 5;
 
 /** Every kept event of a run, page by page (at most MAX_PAGES pages). last is the highest seq read, the resume point for the stream. */
@@ -31,7 +37,7 @@ export async function getRunEvents(source: string, run: string, signal?: AbortSi
     if (typeof j.next_after === "number") after = j.next_after;
     if (!j.has_more) { complete = true; break; }
   }
-  return { events: out.slice(-MAX_KEPT), last: after, complete };
+  return { events: capped(out), last: after, complete };
 }
 
 /** Follow a run's new events (GET .../stream?after=). Reconnects from the last seq until stop() is called; "event: end" from the server stops it. */
@@ -80,7 +86,7 @@ export function mergeEvents(have: readonly RunEvent[], add: readonly RunEvent[])
   const out = [...have];
   for (const e of add) if (!seen.has(e.seq)) { seen.add(e.seq); out.push(e); }
   out.sort((a, b) => a.seq - b.seq);
-  return out.slice(-MAX_KEPT);
+  return capped(out);
 }
 
 /** POST .../verify (loopback only): the engine's own receipt check. */
@@ -224,7 +230,7 @@ export interface Round {
   unpriced: number;
   sessions: number;
 }
-const SENT_KIND_HIDDEN = /^(?:holdout|wall|proof)\b|proof re-run|sentence without a test/i;
+const SENT_KIND_HIDDEN = /^(?:holdout|wall|proof)\b|loki_wall_|proof re-run|sentence without a test/i;
 /** True for a check whose test the builder must not see: Loki's own blind tests, by the names it gives them or because the test is one it sealed. */
 const isBlindCheck = (name: string, sealed: readonly string[]): boolean => {
   const file = name.slice(name.indexOf(":") + 1).split(" ")[0]!;

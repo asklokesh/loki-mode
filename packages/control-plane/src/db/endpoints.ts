@@ -6,8 +6,8 @@ import type { Db } from "./migrate.ts";
 import { allowedEndpoints } from "./schema.ts";
 import { tenantOf, TenancyError } from "./tenancy.ts";
 
-/** A host, or "*." and the end of one ("*.amazonaws.com"), with a port when it is not the usual one. Never an address with a path or a login in it. */
-const HOST = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::\d{1,5})?$/;
+/** A host, or "*." and the end of one ("*.amazonaws.com"). Never an address with a path or a login in it. */
+const HOST = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
 const MAX = 100;
 
 export interface AllowedEndpoint { host: string; set_by: string; set_at: string }
@@ -17,7 +17,7 @@ export const listEndpoints = (db: Db, org: string): AllowedEndpoint[] =>
 /** Replaces the organisation's list; an empty one lifts the limit. An endpoint that stays keeps who set it and when. */
 export function setEndpoints(db: Db, org: string, hosts: unknown, by: string, at = new Date()): void {
   if (!Array.isArray(hosts) || hosts.length > MAX) throw new TenancyError(`hosts must be a list of at most ${MAX} endpoints`);
-  const want = [...new Set(hosts.map((h) => String(h).trim().toLowerCase()))];
+  const want = [...new Set(hosts.map((h) => String(h).trim().toLowerCase().replace(/:\d{1,5}$/, "")))]; // a run says its host without the port, so a rule with one would stop every run
   const bad = want.find((h) => h.length > 253 || !HOST.test(h));
   if (bad !== undefined) throw new TenancyError(`'${bad.slice(0, 80)}' is not a host name: give one such as api.example.com, or *.example.com for every host under it`);
   const had = new Map(listEndpoints(db, org).map((e) => [e.host, e]));

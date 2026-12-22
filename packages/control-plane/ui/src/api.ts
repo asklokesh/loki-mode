@@ -609,8 +609,8 @@ export type LineState = "shown" | "not_shown" | "not_runnable";
 export interface ProofResult { state: LineState; reason: string; transcript: string | null; video: string | null; video_kept_back: boolean }
 export interface ProofLine { n: number; line: string; state: LineState; reason: string; here: ProofResult; live: ProofResult | null }
 export interface AppProofView { app: string; run_id: string; made_at: string; commit: string | null; label: string; label_version: string | null; unproven: string | null; live_url: string | null; lines: ProofLine[] }
-/** problem: why the proof cannot be relied on, so no page is made from it. videos: how many were recorded. reach: whether the page's address answers on other machines. */
-export interface AppProofAnswer { proof: AppProofView | null; problem: string | null; videos: number; page: { id: string; path: string; run_id: string; videos: boolean; shared_at: string } | null; reach: "this_computer" | "network" }
+/** current: the page says what this run's proof says now. problem: why the proof cannot be relied on, so no page is made from it. videos: how many were recorded. reach: whether the page's address answers on other machines. */
+export interface AppProofAnswer { proof: AppProofView | null; problem: string | null; videos: number; page: { id: string; path: string; run_id: string; videos: boolean; shared_at: string; current: boolean } | null; reach: "this_computer" | "network" }
 export const getAppProof = (source: string, run: string): Promise<AppProofAnswer> => get<AppProofAnswer>(runPath(source, run, "app-proof"));
 export const shareAppProof = (source: string, run: string, videos: boolean): Promise<AppProofAnswer> => sendJson("POST", runPath(source, run, "app-proof/page"), { videos });
 export const unshareAppProof = (source: string, run: string): Promise<AppProofAnswer> => sendJson("DELETE", runPath(source, run, "app-proof/page"), {});

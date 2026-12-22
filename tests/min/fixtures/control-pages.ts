@@ -16,8 +16,10 @@
 //   matches: the filter not applied to the export (1003 audit). A4 recordPage: the cursor's marks not kept (1003 audit pages). A5 Org.tsx: mayAdminister always true (1003 viewer).
 //   T1 spawn.ts: ".." refused in a description again (814 server). T2 hub-pages.ts FIELDS without one field (814 every field). T3 NewWork.tsx normalizeTarget keeps the first dash
 //   (814 server, and the browser leg of control-ui.ts).
+//   X5 proof_page.ts pageOf: match by the app's name (925 two apps). X6 pageOf: the source and run no longer tried (925 two apps). A6 endpoints.ts keeps the port (1003 endpoints).
+//   A7 recordFacets without the policy records (1003 audit). R4 lib/detail.ts capped: slice(-MAX_KEPT) alone (949 long run).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!;
 mkdirSync(process.argv[3]!, { recursive: true });
@@ -126,6 +128,10 @@ const hub = (o: { loopback?: boolean; repoDir?: string; more?: Record<string, un
     const html = proofHtml(publicProof(proof([l], { url_live: `https://sam:pw123456@preview.example.com/a?token=${GH}#${KEY}` }), { label: "VERIFIED", label_version: "1" }, { ...plain, app: "acme/shop", transcript: () => dirty }), () => null);
     for (const bad of [KEY, GH, HOME, "/Users/", "C:\\Users", "sam", "pw123456", "localhost", "127.0.0.1", "npm start"]) ok(!html.includes(bad), `the page holds ${bad.slice(0, 12)}`);
     ok(text(html).includes("[path removed]") && text(html).includes("[local address]/api"), "what was taken out is not said");
+    for (const [said, want] of [
+      ["cwd:/Users/sam/app failed", "cwd:[path removed] failed"], ["at C:/Users/sam/app", "at C:[path removed]"], ["connect ECONNREFUSED 127.0.0.1:5432", "connect ECONNREFUSED [local address]"],
+      ["open localhost:4100/pay", "open [local address]/pay"], ["ws://10.0.0.8:9000/x", "[local address]/x"], ["version 10.1.2.3 on localhost", "version 10.1.2.3 on localhost"],
+    ]) eq(publicText(said!), want, "what a failed check prints");
     eq(publicText("Open /settings/profile and GET /api/home"), "Open /settings/profile and GET /api/home", "the app's own addresses stay");
     eq([publicLink("http://preview.example.com"), publicLink("javascript:alert(1)"), publicLink(null)], [null, null, null], "links that are not https");
   });
@@ -154,10 +160,34 @@ const hub = (o: { loopback?: boolean; repoDir?: string; more?: Record<string, un
     ok((await h.ask("GET", `${made.json.page.path}?save=1`, undefined, null)).text.includes("data:video/webm;base64,"), "one file to send holds the video");
     for (const x of ["page.json", "..%2f..%2fcontrol.db", "line-1-here.webm"]) eq((await h.ask("GET", `${made.json.page.path}/${x}`, undefined, null)).status, 404, `not a file of the page: ${x}`);
     eq([(await h.ask("POST", `${at}/page`, {}, null)).status, (await h.ask("POST", `${at}/page`, {}, h.person("vic", "viewer"))).status], [401, 403], "no sign-in, and a viewer, make no page");
+    eq(again.json.page.current, true, "the page says what the proof says");
+    writeRecord(runDir, proof([line(1, { live: seen("not_shown", "the button is missing", null), state: "not_shown" })]));
+    eq((await h.ask("GET", at)).json.page.current, false, "the lines ran again on the live link, so the page is old");
     eq((await h.ask("DELETE", `${at}/page`, {})).status, 200, "taken down");
     eq((await h.ask("GET", made.json.page.path, undefined, null)).status, 404, "gone");
     writeFileSync(join(runDir, "app-proof.json"), JSON.stringify(proof([line(1)], { made_at: "2026-12-21T00:00:00Z" })));
     eq((await h.ask("POST", `${at}/page`, {})).json.code, "proof_not_trusted", "an unsigned proof");
+    h.close();
+  });
+  await leg("925 two apps: two folders of one name and no repository are two pages, and a page can be taken down once the run's folder is gone", async () => {
+    const h = hub();
+    const made: string[] = [];
+    for (const who of ["one", "two"]) {
+      const app = join(T, who, "app");
+      const runDir = join(app, ".loki", "runs", `e10-${who}`);
+      mkdirSync(join(runDir, "app-proof"), { recursive: true });
+      writeRecord(runDir, proof([line(1)], { run_id: `e10-${who}` }));
+      h.db.insert(schema.localRepos).values({ sourceId: `src-${who}`, realpath: app, name: "app", discoveredAt: "2026-12-20T00:00:00Z" } as never).run();
+      await h.ship(`src-${who}`, `e10-${who}`, [{ type: "run.started", data: { model: "a-model" } }, { type: "run.completed", data: { verdict: "NOT_PROVEN", not_proven: ["a line"] } }]);
+      made.push((await h.ask("POST", `/v1/runs/src-${who}/e10-${who}/app-proof/page`, {})).json.page.path);
+    }
+    ok(made[0] !== made[1], "the second app took the first one's page");
+    eq((await h.ask("GET", made[0]!, undefined, null)).status, 200, "the first is still there");
+    rmSync(join(T, "one", "app"), { recursive: true });
+    const at = "/v1/runs/src-one/e10-one/app-proof";
+    const left = (await h.ask("GET", at)).json;
+    eq([left.proof, left.page.path], [null, made[0]], "the page is still named");
+    eq([(await h.ask("DELETE", `${at}/page`, {})).status, (await h.ask("GET", made[0]!, undefined, null)).status, (await h.ask("GET", made[1]!, undefined, null)).status], [200, 404, 200], "only that one is taken down");
     h.close();
   });
   await leg("925: the Proof tab offers the page, says what is taken out, warns about the video and never offers a page of a proof that cannot be relied on", async () => {
@@ -166,10 +196,16 @@ const hub = (o: { loopback?: boolean; repoDir?: string; more?: Record<string, un
     const props = { busy: false, msg: null, origin: "", onShare: () => undefined, onUnshare: () => undefined };
     const t = text(draw(AppProofCard, { a, ...props }));
     for (const w of ["1 of 1 line shown. Every line works in the running app.", "Secrets and paths of this computer are taken out.", "Loki cannot check what is on screen in a video, so watch it first.", "Make the page"]) ok(t.includes(w), `missing: ${w} in ${t}`);
-    const on = draw(AppProofCard, { a: { ...a, page: { id: "x", path: "/proof/x", run_id: "e10-p1", videos: true, shared_at: "" } }, ...props });
+    const on = draw(AppProofCard, { a: { ...a, page: { id: "x", path: "/proof/x", run_id: "e10-p1", videos: true, shared_at: "", current: true } }, ...props });
     ok(on.includes('href="/proof/x"') && text(on).includes("save it and send them the file") && !text(on).includes("Make the page"), "once it is there");
     const bad = text(draw(AppProofCard, { a: { ...a, problem: "it was edited" }, ...props }));
     ok(bad.includes("cannot be relied on: it was edited.") && !bad.includes("Make the page"), "an edited proof");
+    const page = { id: "x", path: "/proof/x", run_id: "e10-p1", videos: true, shared_at: "", current: false };
+    ok(bad.includes("cannot") && !bad.includes("Take it down"), "no page, nothing to take down");
+    ok(text(draw(AppProofCard, { a: { ...a, problem: "it was edited", page }, ...props })).includes("Take it down"), "a page of a proof that no longer holds can be taken down");
+    ok(text(draw(AppProofCard, { a: { ...a, proof: null, page }, ...props })).includes("Take it down"), "and one whose proof is gone");
+    const old = draw(AppProofCard, { a: { ...a, page }, ...props });
+    ok(text(old).includes("an earlier result of this run") && text(old).includes("Put this run on the page") && !/checked=""/.test(old), "an old page can be made new, and newer videos are not put on it unasked");
   });
 }
 
@@ -208,6 +244,15 @@ await leg("949: an older run with one round says so; a run whose events name no 
   const { RunPage } = await view("WorkDetail.tsx");
   const d = finished();
   ok(!text(draw(RunPage, { r: d, d, err: null, section: "rounds", back: null, onGone: () => undefined, events: null })).includes("Rounds"), "a tab with nothing in it");
+});
+
+await leg("949 long run: a run of many hours keeps its first round, its dollars and its sealed tests; the oldest heartbeats go first, and a blind test is known by its name as well", async () => {
+  const { mergeEvents, roundsOf, roundTotal } = await import(join(UI, "src/lib/detail.ts"));
+  const beats = Array.from({ length: 3000 }, (_, i) => ev(1000 + i, "heartbeat"));
+  const kept = mergeEvents(TWO_ROUNDS, beats);
+  eq([kept.length, kept.at(-1).seq, roundTotal(roundsOf(kept)).usd], [2000, 3999, 2.05], "what is kept");
+  const named = ev(15, "fix.round", "fix", { groups: [{ signature: "vitest:tests/loki_wall_pay.test.ts", count: 1 }] });
+  eq(roundsOf([ev(3, "stage.started", "implement"), ev(11, "stage.started", "fix"), named]).map((r: any) => [r.sent_back, r.withheld]), [[[], 0], [[], 1]], "with no wall.sealed event");
 });
 
 // ---- #959: what waits on a person ----
@@ -475,6 +520,9 @@ await leg("1003 endpoints: with no list nothing is held; with one, a run that wo
   eq((await h.ask("GET", "/v1/caps/check?repo=ana/own&endpoint=api.elsewhere.com")).json.stop, null, "another organisation's work");
   for (const bad of ["https://api.example.com", "api.example.com/v1", "user@api.example.com", "*", ""]) eq((await h.ask("PUT", "/v1/org/endpoints", { hosts: [bad] }, ada)).status, 400, `refused: ${bad}`);
   eq(h.db.$client.query("select count(*) n from actions where kind = 'endpoints.set' and org_id = 'acme'").get().n, 6, "each change and refusal is on record");
+  eq((await h.ask("PUT", "/v1/org/endpoints?org=acme", { hosts: ["gw.example.com:8443", "api.example.com", "*.models.example.net"] })).json.endpoints.map((e: any) => e.host), ["*.models.example.net", "api.example.com", "gw.example.com"], "a port is left out, because a run says its host without one");
+  eq(await ask("&endpoint=gw.example.com"), null, "so that host is allowed");
+  await h.ask("PUT", "/v1/org/endpoints?org=acme", { hosts: ["api.example.com", "*.models.example.net"] });
   const { budgetStart } = await import(join(LK, "e10ext/budget_cap.ts"));
   const repo = join(T, "endpoint-checkout");
   mkdirSync(repo, { recursive: true });
@@ -523,7 +571,9 @@ await leg("1003 audit: the page and the export hold the same records; a person, 
   const times = (await all("action=run.end")).map((r) => r.ts);
   eq(times, [...times].sort().reverse(), "the newest first");
   eq([(await all("person=mia&action=run.start")).length, (await all("run=e10-n1")).map((r) => r.action).sort()], [35, ["run.decision", "run.end", "run.start"]], "what the filters pick");
+  await h.ship("src-a", "e10-pol", [{ type: "run.started", data: { origin_repo: "acme/shop", actor: "pia" } }, { type: "policy.decided", data: { action: "deploy", decision: "deny", subject: "production" } }]);
   const f = (await h.ask("GET", "/v1/audit/records", undefined, ada)).json.facets;
+  ok(f.actions.includes("deploy"), "a policy decision cannot be picked");
   ok(f.people.includes("mia") && f.people.includes("user:ada@acme") && f.actions.includes("retention.set"), JSON.stringify(f));
   h.close();
 });

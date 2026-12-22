@@ -11,7 +11,7 @@
 // local addresses taken out (publicText), so a file of the run is never read for a stranger. A video is a picture of the app and cannot be read that way,
 // so videos go on the page only when the person says so. A proof that was edited, or is not signed here, makes no page.
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Context } from "hono";
@@ -33,10 +33,12 @@ const MAX_SAVED = 150_000_000;
 
 // ---- what may leave this machine ----
 /** Folders of a machine. A path under one of them says who works here and how, and tells a reader of the page nothing about the app. */
-const MACHINE_PATH = /(?:file:\/\/)?(?<![A-Za-z0-9.:/])(?:~|\/(?:Users|home|root|private|var|tmp|opt|etc|mnt|srv|usr|Volumes|workspace|builds|runner))\/[^\s"'`<>()[\]{},;]+/g;
+const MACHINE_PATH = /(?:file:\/\/)?(?<![A-Za-z0-9./])(?:~|\/(?:Users|home|root|private|var|tmp|opt|etc|mnt|srv|usr|Volumes|workspace|builds|runner))\/[^\s"'`<>()[\]{},;]+/g;
 const WINDOWS_PATH = /\b[A-Za-z]:\\[^\s"'`<>()[\]{},;]+/g;
-const LOCAL_ADDRESS = /\bhttps?:\/\/(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?::\d+)?/gi;
-const LOGIN_IN_ADDRESS = /(\bhttps?:\/\/)[^\s/@]+@/gi;
+const LOCAL_ADDRESS = /\b(?:https?|wss?):\/\/(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?::\d+)?/gi;
+/** The same with no scheme, as a failed connection prints it ("ECONNREFUSED 127.0.0.1:5432"). 10.x and 172.x need a port: without one they read as a version. */
+const BARE_LOCAL = /(?<![\w.-])(?:localhost:\d+|(?:127\.\d+|192\.168)\.\d+\.\d+(?::\d+)?|0\.0\.0\.0(?::\d+)?|\[?::1\]?:\d+|(?:10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+:\d+)/gi;
+const LOGIN_IN_ADDRESS = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi;
 const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Text as a stranger may read it: no secret or token, no path of this machine, no address that only answers here. `folders`: this run's own folders. */
 export function publicText(s: string, folders: readonly string[] = []): string {
@@ -44,7 +46,7 @@ export function publicText(s: string, folders: readonly string[] = []): string {
   for (const f of folders.filter((x) => x.length > 3).sort((a, b) => b.length - a.length)) {
     out = out.replace(new RegExp(`${escaped(f)}[^\\s"'\`<>()[\\]{},;]*`, "g"), "[path removed]");
   }
-  return out.replace(LOGIN_IN_ADDRESS, "$1").replace(LOCAL_ADDRESS, "[local address]").replace(MACHINE_PATH, "[path removed]").replace(WINDOWS_PATH, "[path removed]");
+  return out.replace(LOGIN_IN_ADDRESS, "$1").replace(LOCAL_ADDRESS, "[local address]").replace(BARE_LOCAL, "[local address]").replace(MACHINE_PATH, "[path removed]").replace(WINDOWS_PATH, "[path removed]");
 }
 /** The live link as the page shows it: https only, without a login, a query or a fragment, which is where a preview's access token travels. */
 export function publicLink(url: string | null): string | null {
@@ -178,7 +180,8 @@ ${lines}
 }
 
 // ---- where the pages are kept ----
-interface Kept { id: string; proof: PublicProof; videos: boolean; shared_at: string }
+/** key: which app it is, by its repository or, with none, its folder: two folders of one name are two apps. source: whose run is on it. */
+interface Kept { id: string; key: string; source: string; proof: PublicProof; videos: boolean; shared_at: string }
 const pagesDir = (ctx: RouteCtx): string => (ctx.requestsDir ? join(dirname(ctx.requestsDir), "proof-pages") : join(process.env.HOME || homedir(), ".loki", "control", "proof-pages"));
 function readPage(dir: string, id: string): Kept | null {
   if (!PAGE_ID.test(id)) return null;
@@ -188,16 +191,20 @@ function readPage(dir: string, id: string): Kept | null {
     return null;
   }
 }
-/** The page of one app: each app has one address, whichever run is on it. */
-function pageOf(dir: string, app: string): Kept | null {
+/** The page of one app: each app has one address, whichever run is on it. A run whose folder is gone has no key, and still finds the page it is on, so that
+ *  page can be taken down. */
+function pageOf(dir: string, key: string | null, source: string, run: string): Kept | null {
   let ids: string[] = [];
   try {
     ids = readdirSync(dir);
   } catch {
     return null;
   }
-  return ids.map((id) => readPage(dir, id)).find((k) => k?.proof.app === app) ?? null;
+  const kept = ids.map((id) => readPage(dir, id)).filter((k) => k !== null);
+  return kept.find((k) => key !== null && k.key === key) ?? kept.find((k) => k.source === source && k.proof.run_id === run) ?? null;
 }
+/** What a page says, without which of its videos could be copied. */
+const saidOn = (p: PublicProof): string => JSON.stringify(p, (name, v: unknown) => (name === "video" ? undefined : v));
 
 const RECORDING = new RegExp(`^${APP_PROOF_DIR}/line-\\d{1,4}\\.(?:local|live)\\.(?:log|webm)$`);
 /** A recording the proof names, only when it is a plain file of the run's own proof folder. */
@@ -215,33 +222,36 @@ function recordingFile(runDir: string, name: string, max: number): string | null
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const dir = pagesDir(ctx);
-  type Found = { proof: AppProof; problem: string | null; runDir: string; app: string; view: (videos: boolean) => PublicProof };
+  type Found = { proof: AppProof; problem: string | null; runDir: string; app: string; key: string; view: (videos: boolean) => PublicProof };
   const find = (source: string, run: string): Found | null => {
     const at = runDirFor(db, source, run);
     const d = at && runDetail(db, source, run);
     const proof = at && readRecord(at.runDir);
     if (!at || !d || !proof) return null;
     const name = d.origin_repo ?? at.repoReal.split("/").pop() ?? "This app";
+    const key = createHash("sha256").update(d.origin_repo ? `repository ${d.origin_repo.toLowerCase()}` : `folder ${at.repoReal}`).digest("hex");
     const transcript = (rec: string): string | null => {
       const file = recordingFile(at.runDir, rec, MAX_VIDEO);
       return file ? readFileSync(file, "utf8") : null;
     };
     const view = (videos: boolean): PublicProof => publicProof(proof, { label: d.display_label ?? d.effective_verdict ?? null, label_version: d.label_version }, { app: name, folders: [at.runDir, at.repoReal, process.env.HOME ?? homedir()], videos, transcript });
-    return { proof, problem: recordProblem(at.runDir, run, proof), runDir: at.runDir, app: publicText(name), view };
+    return { proof, problem: recordProblem(at.runDir, run, proof), runDir: at.runDir, app: publicText(name), key, view };
   };
-  const pageLink = (k: Kept | null) => k && { id: k.id, path: `/proof/${k.id}`, run_id: k.proof.run_id, videos: k.videos, shared_at: k.shared_at };
-  const answer = (f: Found | null, videos = false) => ({
+  // current: the page says what this run's proof says now; false for another run's, and once the lines ran again on the live link
+  const pageLink = (k: Kept | null, f: Found | null) => k && { id: k.id, path: `/proof/${k.id}`, run_id: k.proof.run_id, videos: k.videos, shared_at: k.shared_at, current: !!f && saidOn(f.view(k.videos)) === saidOn(k.proof) };
+  const answer = (source: string, run: string, f: Found | null, videos = false) => ({
     proof: f && f.view(videos),
     problem: f?.problem ?? null,
     videos: f ? f.proof.lines.flatMap((l) => [l.local, l.live]).filter((r) => r?.recording?.endsWith(".webm")).length : 0,
-    page: pageLink(f ? pageOf(dir, f.app) : null),
+    page: pageLink(pageOf(dir, f?.key ?? null, source, run), f),
     // on a loopback bind the address answers on this computer only, so the page says to send the file instead
     reach: ctx.act === ctx.app ? "this_computer" : "network",
   });
 
   app.get("/v1/runs/:source/:run/app-proof", (c) => {
     if (!probeAllowed(ctx, c)) return c.json({ error: "loopback only without a token" }, 403);
-    return c.json(answer(find(c.req.param("source"), c.req.param("run"))));
+    const { source, run } = c.req.param();
+    return c.json(answer(source, run, find(source, run)));
   });
   const refused = (c: Context): Response | null => {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
@@ -251,12 +261,13 @@ export function mount(ctx: RouteCtx): void {
     const no = refused(c);
     if (no) return no;
     const body = (await c.req.json().catch(() => null)) as { videos?: unknown } | null;
-    const f = find(c.req.param("source"), c.req.param("run"));
+    const { source, run } = c.req.param();
+    const f = find(source, run);
     if (!f) return c.json({ error: "This run has no app proof on this machine. Make one in its folder first.", code: "no_app_proof" }, 404);
     if (f.problem) return c.json({ error: `No page was made, because the app proof cannot be relied on: ${f.problem}.`, code: "proof_not_trusted" }, 409);
     const videos = body?.videos === true;
     const proof = f.view(videos);
-    const had = pageOf(dir, f.app);
+    const had = pageOf(dir, f.key, source, run);
     const id = had?.id ?? randomBytes(16).toString("hex");
     const fresh = join(dir, `.${id}.new`);
     rmSync(fresh, { recursive: true, force: true });
@@ -269,22 +280,23 @@ export function mount(ctx: RouteCtx): void {
         else r.video = null;
       }
     }
-    const kept: Omit<Kept, "id"> = { proof, videos, shared_at: new Date().toISOString() };
+    const kept: Omit<Kept, "id"> = { key: f.key, source, proof, videos, shared_at: new Date().toISOString() };
     writeFileSync(join(fresh, "page.json"), `${JSON.stringify(kept)}\n`, { mode: 0o600 });
     rmSync(join(dir, id), { recursive: true, force: true });
     renameSync(fresh, join(dir, id));
     audit(db, { kind: "proof_page.publish", target: `${c.req.param("source")}/${c.req.param("run")}`, result: "ok", detail: `${f.app}, ${proof.lines.length} lines, videos ${videos ? "on the page" : "left out"}` });
-    return c.json(answer(f, videos), had ? 200 : 201);
+    return c.json(answer(source, run, f, videos), had ? 200 : 201);
   });
   app.delete("/v1/runs/:source/:run/app-proof/page", (c) => {
     const no = refused(c);
     if (no) return no;
-    const f = find(c.req.param("source"), c.req.param("run"));
-    const had = f && pageOf(dir, f.app);
-    if (!f || !had) return c.json({ error: "This app has no page.", code: "no_page" }, 404);
+    const { source, run } = c.req.param();
+    const f = find(source, run);
+    const had = pageOf(dir, f?.key ?? null, source, run);
+    if (!had) return c.json({ error: "This app has no page.", code: "no_page" }, 404);
     rmSync(join(dir, had.id), { recursive: true, force: true });
-    audit(db, { kind: "proof_page.remove", target: `${c.req.param("source")}/${c.req.param("run")}`, result: "ok", detail: f.app });
-    return c.json(answer(f));
+    audit(db, { kind: "proof_page.remove", target: `${c.req.param("source")}/${c.req.param("run")}`, result: "ok", detail: had.proof.app });
+    return c.json(answer(source, run, f));
   });
 
   // Outside /v1, so it needs no sign-in. It reads only what the person put on the page, by an address nobody can guess.
