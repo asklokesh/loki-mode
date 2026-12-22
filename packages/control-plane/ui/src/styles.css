@@ -73,6 +73,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 .side .foot{margin-top:auto;padding-top:16px;display:grid;gap:10px}
 .side .foot .upd{font-size:12px;line-height:1.35;color:var(--fg3);text-decoration:none}.side .foot .upd:hover{color:var(--fg)}
 .tog{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--fg2);padding:2px 12px}
+.tick{display:flex;align-items:center;gap:8px;margin:8px 0;font-size:14px}
 .sw{width:32px;height:19px;border-radius:999px;background:var(--line2);position:relative;flex:none;transition:background .15s}
 .sw::after{content:"";position:absolute;left:2px;top:2px;width:15px;height:15px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:transform .15s}
 [aria-pressed="true"] .sw{background:var(--ac)}[aria-pressed="true"] .sw::after{transform:translateX(13px)}
@@ -494,6 +495,8 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
   .tw td:not([data-label]),.tw td[data-label=""]{padding-left:0;min-height:0}
   .tw td:first-child{font-weight:600}
   .tw td:empty{display:none}
+  .mon .tw td{padding-left:150px}.mon .tw td::before{width:140px}
+  dialog.mrows .tw td:first-child{padding-left:0}dialog.mrows .tw td:first-child::before{content:none}
   .tw td .chip,.tw td .wire{white-space:normal;max-width:100%;line-height:1.25}
 }
 @media (min-width:1900px){.dwrap{max-width:1240px}}
@@ -569,7 +572,8 @@ td input[type="checkbox"]{width:16px;height:16px}
 .mon .card.wide{grid-column:1/-1}
 .mon .card .sub{color:var(--fg3);font-size:13px;margin-top:2px}
 .mon svg.g{display:block;width:100%;height:auto;margin-top:12px;overflow:visible}
-.mon svg.g text{font:11px var(--sans);fill:var(--fg3)}
+.mon svg.g text{font:12px var(--sans);fill:var(--fg3);stroke:none}
+.mon .card:not(.wide) svg.g text{font-size:18px}
 .mon svg.g .hit{cursor:pointer}
 .mon .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--fg2);margin-top:8px}
 .mon .legend i{display:inline-block;width:12px;height:12px;vertical-align:-1px;margin-right:5px;border-radius:3px;background:var(--fg)}
@@ -609,7 +613,8 @@ dialog.mrows .stack{width:100%;border-collapse:collapse;margin-top:8px;font-size
 .trace .lane i.o,.mrows .lane i.o{background:repeating-linear-gradient(45deg,var(--fg) 0 3px,transparent 3px 6px);outline:1px solid var(--fg)}
 .trace .path,.mrows .path{font-size:13px;color:var(--fg2);margin-top:8px}
 .trace .path b,.mrows .path b{color:var(--fg)}
-.mrows .mono,.trace .mono{font-family:var(--mono);font-size:12px}
+.mrows .mono,.trace .mono{font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
+.trace .tl .mono{white-space:nowrap;font-size:11.5px}
 @media (max-width:900px){
   .mon .six{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   .mon button.num{padding:13px 14px}.mon .num .v{font-size:26px}
@@ -617,8 +622,10 @@ dialog.mrows .stack{width:100%;border-collapse:collapse;margin-top:8px;font-size
   .mon .say{font-size:17px}
   .mon .filter label{flex:1 1 44%}
   .mon .filter select,.mon .filter input{width:100%}
-  .trace .tl .sp,.mrows .tl .sp{grid-template-columns:104px minmax(0,1fr) 54px}
+  .mon svg.g text,.mon .card:not(.wide) svg.g text{font-size:21px}
+  .trace .tl .sp,.mrows .tl .sp{grid-template-columns:104px minmax(0,1fr) 62px}
 }
+@media (min-width:621px){dialog.mrows .stack td:last-child:not([colspan]){white-space:nowrap}}
 @media print{
   body{background:#fff}
   .app{margin:0;display:block;border-radius:0;background:#fff}

@@ -62,7 +62,7 @@ const notDelivered = (x: Piece, p: Period): boolean => {
   if (x.pr !== null && (x.pr.state === "merged" || x.pr.state === "open" || x.pr.state === null)) return false;
   return !finishedNoPr(x, p) && !waits(x);
 };
-const waits = (x: Piece): boolean => x.waiting !== null && x.pr?.state !== "merged";
+const waits = (x: Piece): boolean => x.waiting !== null; // the same pieces Needs you lists, a merged one whose record needs a look included
 const liveTries = (f: Facts): { p: Piece; t: Try }[] => f.pieces.flatMap((p) => { const t = newestTry(p); return t ? [{ p, t }] : []; });
 const stayedKnown = (r: Row, f: Facts): boolean => { const x = pieceOf(f, r); return x?.pr != null && (x.pr.stayed !== null || x.pr.reverted === true); };
 const stayDays = (f: Facts, r: Row): boolean => r.at !== null && Date.parse(f.now) - Date.parse(r.at) >= STAY_DAYS * DAY_MS;
@@ -90,7 +90,7 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
     unmeasured: "Whether these were delivered.", rows: (f, _s, p) => f.pieces.filter((x) => x.pr !== null && x.pr.state === null && endedIn(x, p)).map((x) => workRow(x, "pull request not read", newestTry(x)?.ended_at ?? null)) }),
   finished_no_pr: def({ id: "finished_no_pr", name: "Finished, no pull request", say: "Pieces whose newest try ended in the period with a verified result and no pull request, so nothing was merged.", event: "run ended", rule: "Newest try ended in the period with a verified label and no pull request.", unmeasured: "Whether the work was used.",
     rows: (f, _s, p) => f.pieces.filter((x) => finishedNoPr(x, p)).map((x) => workRow(x, "finished, no pull request", newestTry(x)!.ended_at)) }),
-  waiting: def({ id: "waiting", name: "Waiting on people", say: "Pieces of work that cannot go on until a person answers, reviews or decides. Counted now, not over the period.", event: "run waiting or paused", now: true, rule: "Pieces with something they wait on and no merged pull request, oldest first. A paused run counts here.", unmeasured: "How long a person will take.",
+  waiting: def({ id: "waiting", name: "Waiting on people", say: "Pieces of work that cannot go on until a person answers, reviews or decides. Counted now, not over the period.", event: "run waiting or paused", now: true, rule: "Pieces with something they wait on, as Needs you lists them, oldest first. A paused run counts here, and so does merged work whose record a person must look at.", unmeasured: "How long a person will take.",
     rows: (f, s) => f.pieces.filter((x) => waits(x) && (!s.wait || x.waiting!.on === s.wait)).sort((a, b) => (a.waiting!.since ?? "").localeCompare(b.waiting!.since ?? "") || a.id.localeCompare(b.id)).map((x) => workRow(x, x.waiting!.why || x.waiting!.on, x.waiting!.since)) }),
   not_delivered: def({ id: "not_delivered", name: "Not delivered", say: "Pieces of work whose newest try ended in the period without a merged or open pull request.", event: "run ended", rule: "Newest try ended in the period, no merged or open pull request, not finished with no pull request, not waiting. Each row carries a cause and whose it is; Not known is always a cause.",
     unmeasured: "Pull requests that could not be read.", rows: (f, s, p) => f.pieces.filter((x) => notDelivered(x, p) && (!s.cause || (newestTry(x)!.cause ?? "Not known") === s.cause))

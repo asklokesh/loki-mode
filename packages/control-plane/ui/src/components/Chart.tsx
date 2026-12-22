@@ -8,16 +8,19 @@ export interface ColumnSeries { name: string; hatch: Hatch }
 /** One column: its label, and one segment per series (in the order of the series) with the words to print and the address of its rows. */
 export interface ColumnItem { key: string; label: string; note?: string; segments: { value: number; text: string; rows: string }[] }
 
-const H = 150, TOP = 14, BASE = TOP + H;
+const H = 150, TOP = 24, BASE = TOP + H;
 /** Stacked columns. series are listed bottom first. Without a data point (every value 0) the chart still draws its axis so a quiet week is seen as quiet. */
 export function Columns({ id, aria, series, items, onOpen, column = "Week from" }: { id: string; aria: string; series: readonly ColumnSeries[]; items: readonly ColumnItem[]; onOpen: (rows: string) => void; column?: string }) {
   const bw = items.length > 8 ? 34 : 48, gap = 12, w = 16 + items.length * (bw + gap);
   const tall = Math.max(1, ...items.map((it) => it.segments.reduce((a, s) => a + s.value, 0)));
+  const sum = (it: ColumnItem): number => it.segments.reduce((a, s) => a + s.value, 0);
+  // the word above a column: how many, when the segments are counts of the same thing; else only the highest column's own words
+  const above = (it: ColumnItem): string => (sum(it) === 0 ? "" : series.length > 1 ? String(sum(it)) : sum(it) === tall ? it.segments[0]!.text : "");
   const pat = `${id}-dots`;
   return (
     <>
       <svg className="g" viewBox={`0 0 ${w} ${BASE + 30}`} role="img" aria-label={`${aria} The table below holds the same numbers.`}>
-        <defs><pattern id={pat} width="5" height="5" patternUnits="userSpaceOnUse"><rect width="5" height="5" fill="var(--badbg)" /><circle cx="2.5" cy="2.5" r="1.2" fill="var(--bad)" /></pattern></defs>
+        <defs><pattern id={pat} width="5" height="5" patternUnits="userSpaceOnUse" stroke="none"><rect width="5" height="5" fill="var(--badbg)" /><circle cx="2.5" cy="2.5" r="1.2" fill="var(--bad)" /></pattern></defs>
         <line x1="0" x2={w} y1={BASE} y2={BASE} stroke="var(--line2)" />
         {items.map((it, i) => {
           const x = 8 + i * (bw + gap);
@@ -33,7 +36,8 @@ export function Columns({ id, aria, series, items, onOpen, column = "Week from" 
                       fill={hatch === "dots" ? `url(#${pat})` : "var(--fg)"} stroke={hatch === "dots" ? "var(--bad)" : undefined} onClick={() => onOpen(sg.rows)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(sg.rows); } }}><title>{`${it.label}: ${sg.text}`}</title></rect>
                   : null;
               })}
-              {i % (items.length > 8 ? 2 : 1) === 0 ? <text x={x + bw / 2} y={BASE + 16} textAnchor="middle">{it.label}</text> : null}
+              {above(it) ? <text x={x + bw / 2} y={y - 6} textAnchor="middle">{above(it)}</text> : null}
+              {i % (items.length > 8 ? 2 : 1) === 0 ? <text x={x + bw / 2} y={BASE + 21} textAnchor="middle">{it.label}</text> : null}
             </g>
           );
         })}

@@ -66,7 +66,7 @@ function ask(db: Db, c: Context, now?: number): Asked | Response {
   return { view, scope, p, f, names };
 }
 
-const piecesOf = (a: Asked, ids: readonly string[]): Map<string, Asked["f"]["pieces"][number]> => new Map(a.f.pieces.filter((x) => ids.includes(x.id)).map((x) => [x.id, x]));
+const piecesOf = (a: Asked, ids: readonly string[]): Map<string, Asked["f"]["pieces"][number]> => { const want = new Set(ids); return new Map(a.f.pieces.filter((x) => want.has(x.id)).map((x) => [x.id, x])); };
 
 const BUCKETS: readonly [string, number, number][] = [["Under 4 hours", 0, 4 * HOUR_MS], ["4 to 24 hours", 4 * HOUR_MS, DAY_MS], ["1 to 3 days", DAY_MS, 3 * DAY_MS], ["Over 3 days", 3 * DAY_MS, Infinity]];
 
@@ -150,7 +150,7 @@ export function mount(ctx: RouteCtx): void {
     if (a instanceof Response) return a;
     if (by === "person" && !a.names) return err(c, 403, "People's names are off for this organisation. An admin turns them on in the Montrics settings.", "names_off");
     const rows = split(a.f, a.scope, a.p, by as By, address(a.scope, a.p));
-    return c.json({ by, rows, note: `By ${by}, the most not delivered and waiting first. Each row counts the same way as the page.` });
+    return c.json({ by, rows, note: "Each row counts the same way as the page." });
   });
   app.get("/v1/montrics/rows", (c) => {
     const id = measureOf(c);

@@ -59,7 +59,7 @@ export async function loadKit(): Promise<Kit> {
   return { ids: Object.keys(defs.MEASURES ?? {}), rowsOf, figure, csvOf, factsOf, address, spansOf, localFacts } as unknown as Kit;
 }
 
-const money = (n: number | null | undefined): string => (n === null || n === undefined ? "not measured" : `$${n.toFixed(6).replace(/0+$/, "").replace(/\.$/, ".0")}`);
+const money = (n: number | null | undefined): string => (n === null || n === undefined ? "not measured" : `$${n.toFixed(6).replace(/0{1,4}$/, "")}`);
 const same = (a: number | null | undefined, b: number | null | undefined): boolean => (a ?? null) === null || (b ?? null) === null ? (a ?? null) === (b ?? null) : Math.abs((a as number) - (b as number)) <= EPS;
 const str = (x: unknown): string | null => (typeof x === "string" && x ? x : null);
 const numOf = (x: unknown): number | null => (typeof x === "number" && Number.isFinite(x) ? x : null);

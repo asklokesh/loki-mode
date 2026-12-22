@@ -194,7 +194,7 @@ export function MontricsView({ page, asked, q, onOpen, onBy, onFilter, said, sha
           <div className="card">
             <h2>Why was work not delivered?</h2>
             <p className="sub">{page.causes.length ? `${notDelivered?.n ?? 0} ${plural(notDelivered?.n ?? 0, "piece", "pieces")} in the period, by cause. Not known is always shown.` : "Nothing failed in the period."}</p>
-            {page.causes.length ? <Bars aria="Causes" onOpen={onOpen} items={page.causes.slice(0, 5).map((c) => ({ key: c.cause, label: c.cause, note: `to fix: ${c.whose}`, n: c.n, text: String(c.n), rows: c.rows }))} /> : null}
+            {page.causes.length ? <Bars aria="Causes" onOpen={onOpen} items={page.causes.slice(0, 5).map((c) => ({ key: c.cause, label: c.cause, note: c.whose === "not known" ? undefined : `to fix: ${c.whose}`, n: c.n, text: String(c.n), rows: c.rows }))} /> : null}
             {page.causes.length && (notDelivered?.n ?? 0) < 10 ? <p className="sub">Fewer than 10, so no shares are shown.</p> : null}
           </div>
           <div className="card">

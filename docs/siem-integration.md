@@ -133,11 +133,11 @@ and a `verify.sh` an auditor can run. Build framework reporting in your SIEM.
 
 - The stream has no UDP syslog: a lost message could not be sent again.
 - A run the Hub marks stopped because its process is gone has no end record in the stream; the action `run.stopped` says so.
-- The CEF and HEC module has no caller.
+- There is no CEF or HEC sender.
 
 ## See Also
 
 - [Audit Logging](audit-logging.md)
 - [Authentication Guide](authentication.md)
-- [OTEL-COLLECTOR.md](OTEL-COLLECTOR.md)
+- [Trace settings](environment-variables.md)
 - [Network Security](network-security.md)

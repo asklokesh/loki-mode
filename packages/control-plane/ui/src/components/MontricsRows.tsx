@@ -1,6 +1,6 @@
 // The list behind a Montrics number: a dialog with the number's name, its definition, the rows and the line "N rows, the same N the number counts".
 // A row opens its run page and unfolds the run's trace in place. Reads getMontricsRows(address); every figure comes from the server.
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { downloadMontricsCsv, getMontricsRows, type MontricsRows as MontricsRowsAnswer } from "../api";
 import { Loading } from "./Shell";
 import { TraceTimeline } from "./TraceTimeline";
@@ -10,7 +10,7 @@ const KIND_HEAD: Record<RowView["kind"], string> = { work: "Work", session: "Ses
 
 /** The cost cell: not measured is words, never 0. */
 const costText = (r: RowView): string => (r.usd === null ? "not measured" : `$${r.usd.toFixed(2)}${r.priced ? "" : " known; one try has no price"}`);
-const whenText = (at: string | null): string => (at ? `${at.replace("T", " ").slice(0, 16)} UTC` : "not known");
+const whenText = (at: string | null): string => (at ? at.replace("T", " ").slice(0, 16) : "not known");
 export const csvAddress = (address: string): string => address.replace("/v1/montrics/rows?", "/v1/montrics/rows.csv?");
 
 export function MontricsRows({ address, onClose }: { address: string; onClose: () => void }) {
@@ -49,24 +49,24 @@ export function MontricsRows({ address, onClose }: { address: string; onClose: (
         {!page && !error ? <Loading what="Reading the rows" rows={3} /> : null}
         {page && rows.length === 0 ? <p className="plain">This number counts nothing here.</p> : null}
         {page && rows.length > 0 ? (
-          <table className="stack"><thead><tr><th>{KIND_HEAD[rows[0]!.kind]}</th><th>Repository</th><th>Result</th><th>Tries</th><th>Cost</th><th>When</th></tr></thead>
+          <div className="tw"><table className="stack"><thead><tr><th>{KIND_HEAD[rows[0]!.kind]}</th><th>Repository</th><th>Result</th><th>Tries</th><th>Cost</th><th>When (UTC)</th></tr></thead>
             <tbody>{rows.map((r, i) => {
               const k = key(r, i), canTrace = !!r.source_id && !!r.run_id, on = open === k;
               return (
-                <tr key={k} id={`mr-${i}`}>
+                <Fragment key={k}><tr id={`mr-${i}`}>
                   <td data-l={KIND_HEAD[r.kind]}>
                     {canTrace ? <button type="button" className="lnk" aria-expanded={on} onClick={() => setOpen(on ? null : k)}>{r.title}</button> : r.title}
                     {canTrace ? <> <a className="lnk" href={`#run/${encodeURIComponent(r.source_id!)}/${encodeURIComponent(r.run_id!)}`} onClick={onClose}>Open the run page</a></> : null}
-                    {on && canTrace ? <TraceTimeline source={r.source_id!} run={r.run_id!} /> : null}
                   </td>
                   <td data-l="Repository">{r.repo ?? "not known"}</td>
                   <td data-l="Result">{r.result}</td>
                   <td data-l="Tries">{r.tries}</td>
                   <td data-l="Cost">{costText(r)}</td>
-                  <td data-l="When">{whenText(r.at)}</td>
+                  <td data-l="When (UTC)">{whenText(r.at)}</td>
                 </tr>
+                {on && canTrace ? <tr><td colSpan={6}><TraceTimeline source={r.source_id!} run={r.run_id!} /></td></tr> : null}</Fragment>
               );
-            })}</tbody></table>
+            })}</tbody></table></div>
         ) : null}
         {page ? (
           <p className="plain">{page.total} {page.total === 1 ? "row" : "rows"}, the same {page.total} the number counts.{" "}

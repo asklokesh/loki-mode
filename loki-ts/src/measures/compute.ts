@@ -101,13 +101,14 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
     }
     case "standing_known": {
       const stood = other("standing").length, back = other("taken_back").length, early = other("too_early").length, delivered = other("delivered");
+      const unread = Math.max(0, delivered.length - n - early); // old enough, and nobody has read yet whether it lasted
       value = stood;
       base.of = n;
       if (n > 0) text = `${stood} of ${n}`;
-      else text = delivered.length === 0 ? "Nothing delivered" : delivered.every((r) => pieceAt(sf, r.id)?.pr?.checked_at == null) ? "Not measured" : "Too early to say";
+      else text = delivered.length === 0 ? "Nothing delivered" : unread > 0 ? "Not measured" : "Too early to say";
       if (n === 0) value = null;
-      note = [n > 0 ? `merged ${STAY_DAYS} or more days ago` : `nothing here is ${STAY_DAYS} days old yet`, back ? `${back} taken back` : "", early ? `${early} too early to say` : ""].filter(Boolean).join("; ");
-      if (n === 0 || early) unmeasured = m.unmeasured;
+      note = [n > 0 ? `merged ${STAY_DAYS} or more days ago` : unread > 0 || delivered.length === 0 ? "" : `nothing here is ${STAY_DAYS} days old yet`, unread ? `${unread} merged ${STAY_DAYS} or more days ago and not checked` : "", back ? `${back} taken back` : "", early ? `${early} too early to say` : ""].filter(Boolean).join("; ");
+      if (n === 0 || early || unread) unmeasured = m.unmeasured;
       break;
     }
     case "waiting":

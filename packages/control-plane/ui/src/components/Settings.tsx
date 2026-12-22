@@ -119,7 +119,7 @@ function PeopleNames({ who }: { who: WhoAmI | null }) {
   const flip = (to: boolean): void => void act(async () => { await setPeopleNames(to); setOn(to); return to ? "Montrics now shows people by name." : "Montrics now shows no names."; });
   return (
     <div className="card"><h2>Montrics</h2>
-      <label className="sw"><input type="checkbox" checked={on === true} disabled={busy || on === null} onChange={(e) => flip(e.target.checked)} /> Show people by name on Montrics</label>
+      <label className="tick"><input type="checkbox" checked={on === true} disabled={busy || on === null} onChange={(e) => flip(e.target.checked)} /> Show people by name on Montrics</label>
       <p className="sub">Off by default, because a count of work per person can be read as a judgement of the person; turn it on only if your organisation agrees to that.</p>
       <Said said={said} />
     </div>

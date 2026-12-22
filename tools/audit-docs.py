@@ -87,7 +87,7 @@ _ROOT = os.path.dirname(_HERE)
 # That is not hypothetical. An earlier draft listed eleven directories and
 # omitted `src/` and `deploy/`. It reported 116 distinct vars as undocumented-
 # and-unread; searching the WHOLE repo with no extension filter found 22 of
-# them present, including `LOKI_SERVICE_NAME` at src/observability/otel.js:425
+# them present, including `LOKI_SERVICE_NAME`, then in src/observability/otel.js (since removed),
 # under a plain `process.env` read. 19% of the findings were the scan's own
 # blind spot. The evidence line says "0 occurrences across ..." and it must
 # mean it, so the list is enumerated and printed with every run.
