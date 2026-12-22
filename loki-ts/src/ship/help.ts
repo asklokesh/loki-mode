@@ -12,6 +12,8 @@ export const DEPLOY_HELP: readonly string[] = [
   "What a deploy would change, without changing anything: loki deploy plan [preview|staging|production] [--target T] [--commit C] [--json]",
   "  A person asks for it: a plan may run a command of your own with the keys of the deploy step.",
   "",
+  "Looking after the app: loki deploy watch <target> [--on | --off]  (what it is doing now, or turn it on or off; asks the Hub)",
+  "",
   BOLD + "A change that spans several repositories" + NC,
   "  loki deploy program <id> --target T --environment E [--by NAME] [--json]",
   "  The order, the builds and their labels are read from the program's signed",

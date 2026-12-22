@@ -4,9 +4,11 @@
 // runs, so the page and the terminal write the same ledger line and say the same sentence; nothing here deploys or names a secret. A change across
 // repositories can take many minutes, so its command runs on its own (a Hub that restarts does not stop it): the click is answered at once, and
 // GET /v1/ship/program/:id tells how it ended.
-import { readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { userInfo } from "node:os";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { Context } from "hono";
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { actorLabel, currentActor } from "../actor.ts";
@@ -17,24 +19,46 @@ import { runCollect, spawnStart, StartRequests, type StartRequest } from "../spa
 import { originOk } from "./start.ts";
 import { ownerHere } from "./work.ts";
 import { digest } from "../../../../../loki-ts/src/ship/providers.ts";
+import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts";
 import type { NeedAction } from "./needs.ts";
-import { alive, deployEnds, readShip, settled, standings, stepsNow } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { alive, deployEnds, ENVIRONMENTS as PLACES, readShip, settled, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { goesBackTo } from "../../../../../loki-ts/src/ship/environments.ts";
 import { productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
 import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
-import { recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
+import { listRuns, readOutcomes, recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { deliveredHeadOf, outcomesOn, refreshOutcomes } from "../../../../../loki-ts/src/util/receipt_record.ts";
+import { getLine, lineId, runOfFiring, turnOff, turnOn, upsertLine } from "../../db/lines.ts";
+import { problemsOf, setClosing, type ProblemRow, type ProblemState } from "../../db/problems.ts";
+import { effectiveVerdict } from "../integrity.ts";
+import { closingCheck, readCount } from "../../../../../loki-ts/src/ship/after_deploy.ts";
+import { liveSince } from "../../../../../loki-ts/src/ship/after_ship.ts";
+import { LINES_DIR, readLine, slug, writeLine, type LineSpec } from "../../../../../loki-ts/src/lines/line_file.ts";
+import { orgOfKey, outsideOrg } from "../lines_keeper.ts";
 import type { ShipRecord } from "../montrics_facts.ts";
 import type { RouteCtx } from "./index.ts";
 import { goalWords } from "./programs.ts";
 
+/** The key of a folder's repository. The Hub asks for it of every checkout on every beat, and asking git takes two processes each time, so the answer is kept while the folder's git config is the same
+ *  file at the same time. A folder with no remote, or a linked worktree, is asked every time: its name can change with no change to that file. */
+const keysHeld = new Map<string, { mark: string; key: string }>();
+function keyOf(dir: string): string {
+  let mark = "";
+  try { const s = statSync(join(dir, ".git", "config")); mark = `${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { /* a linked worktree, or no repository */ }
+  const held = keysHeld.get(dir);
+  if (mark && held?.mark === mark) return held.key;
+  const id = repoId(dir);
+  if (mark && !id.local) keysHeld.set(dir, { mark, key: id.key }); else keysHeld.delete(dir);
+  return id.key;
+}
 /** One folder for each repository this machine has a record of. */
 export function repositories(repoDir: string, want: string | null): { key: string; dir: string }[] {
   const out = new Map<string, string>();
   for (const dir of [repoDir, ...registeredCheckouts()]) {
     try {
-      const key = repoId(dir).key;
+      const key = keyOf(dir);
       if (!out.has(key)) out.set(key, dir);
     } catch {
       // not a repository any more
@@ -57,6 +81,12 @@ export function backToIn(dir: string, lines: ReturnType<typeof readShip>): (targ
   let targets: ReturnType<typeof productionPolicy>["targets"] = [];
   try { targets = productionPolicy(dir).targets; } catch { /* no policy that can be read */ }
   return (target, environment) => { const t = targets.find((x) => x.name === target); return t ? goesBackTo(lines, t, environment) : null; };
+}
+/** The environments each target of one repository has. null for a target the policy does not name (one only the ship record knows), where nothing is ruled out. */
+export function environmentsIn(dir: string): (target: string) => readonly Environment[] | null {
+  let targets: ReturnType<typeof productionPolicy>["targets"] = [];
+  try { targets = productionPolicy(dir).targets; } catch { /* no policy that can be read */ }
+  return (target) => targets.find((x) => x.name === target)?.environments ?? null;
 }
 const PROGRAM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const NAME = /^[^\s-][^\u0000-\u001f\u007f]{0,99}$/;
@@ -104,8 +134,12 @@ export function moveEnd(r: Pick<StartRequest, "log" | "exit" | "signal" | "comma
 }
 
 /** One plan of `loki deploy plan --json`, with what is known of how its provider was tried (providers/conformance/deploy). */
-export interface PlanView { target: string; environment: string; provider: string; commit: string; keys_from: string; ok: boolean; changes: string[]; note: string; unsupported?: true; /** what is missing before this build can go there, one sentence each */ blocked: string[]; /** the step a person can take now: put it in that environment first, or say yes to this build */ next: "preview" | "staging" | "yes" | null; /** this build runs there now */ there?: true; tried: { adapter: string; mark: "real" | "stand-in" | "not run"; words: string; against: string | null; checked_at: string | null } }
+export interface PlanView { target: string; environment: string; provider: string; commit: string; keys_from: string; ok: boolean; changes: string[]; note: string; unsupported?: true; /** the target names no plan command: the move can be made, what it changes is not listed */ unlisted?: true; /** what is missing before this build can go there, one sentence each */ blocked: string[]; /** the step a person can take now: put it in that environment first, or say yes to this build */ next: "preview" | "staging" | "yes" | null; /** this build runs there now */ there?: true; tried: { adapter: string; mark: "real" | "stand-in" | "not run"; words: string; against: string | null; checked_at: string | null } }
 export interface ShipPlanAnswer { plans: PlanView[]; digest: string; can_decide: boolean }
+/** One problem an app's alerts named, as the app card shows it. */
+export interface ProblemView { id: string; title: string; times: number; first_at: string; last_at: string; state: ProblemState; say: string; work: { source_id: string | null; run_id: string | null; pr_url: string | null; label: string | null } | null; live_at: string | null; before: number | null; after: number | null; checked_at: string | null }
+export interface LookAfterAnswer { target: string; on: boolean; waits: boolean; job: string | null; address: string | null; /** the name of the sender's secret, and where a person reads it */ sender: string; sender_at: string | null; say: string; mark: "stand-in" | "real" | "not run"; can: { switch: boolean }; /** a job file that is not the one Loki writes and nobody said yes to: what a person has to read before the yes, which is said to this sha256 */ shown: JobShown | null; problems: ProblemView[] }
+export interface JobShown { file: string; sha256: string; what: string; where: string; senders: string[]; leave: LineSpec["leave"]; owner: string; stand_in: string }
 export interface AppDoor { target: string; open: { environment: string; url: string } | null; actions: NeedAction[] }
 type PlanRow = Omit<PlanView, "tried" | "keys_from"> & { keys_from: string | null };
 
@@ -130,15 +164,20 @@ const viewOf = (rows: PlanRow[]): PlanView[] => {
 const THIS_MACHINE = "The person who runs this Hub does this from their own machine.";
 const PLACE: Record<string, string> = { preview: "preview", staging: "staging", production: "live" };
 /** The address to open and the moves the record says can be asked, for each target of the standings. backTo: the build a rollback there goes back to, null for none. */
-export function doorsOf(repo: string, standing: ReturnType<typeof standings>, may: boolean, backTo: (target: string, environment: Environment) => string | null): AppDoor[] {
+export function doorsOf(repo: string, standing: ReturnType<typeof standings>, may: boolean, backTo: (target: string, environment: Environment) => string | null, o: { environmentsOf?: (target: string) => readonly Environment[] | null; head?: string | null } = {}): AppDoor[] {
+  const environmentsOf = o.environmentsOf ?? (() => null), head = o.head ?? null;
+  /** "Put it live" is never offered where that very build is live already */
+  const liveAtHead = (s: Standing | undefined): boolean => !!head && s?.state === "live" && !!s.commit && (s.commit === head || head.startsWith(s.commit));
   const instead = may ? null : THIS_MACHINE;
   return [...new Set(standing.map((x) => x.target))].map((target) => {
     const at = (e: string) => standing.find((x) => x.target === target && x.environment === e);
     const best = (["production", "staging", "preview"] as const).map((e) => ({ e, s: at(e) })).find((x) => x.s?.url && /^https:\/\//i.test(x.s.url));
     const post = (id: NeedAction["id"], label: string, path: string, environment: string, ask: NeedAction["ask"], confirm: string | null): NeedAction => ({ id, label, primary: false, method: "POST", path, body: { repo, target, environment }, ask, confirm, instead });
     const actions: NeedAction[] = [];
-    if (at("staging")?.state !== "held") actions.push(post("put_staging", "Put it in staging", "/v1/ship/to", "staging", [], null));
-    if (at("staging")?.state === "live" && at("production")?.state !== "held") actions.push(post("put_live", "Put it live", "/v1/ship/to", "production", [{ name: "confirm", label: "Type production to confirm", required: true }], null));
+    // a place the target does not have is not offered: its plan would be empty and say nothing
+    const has = (e: Environment): boolean => environmentsOf(target)?.includes(e) ?? true;
+    if (has("staging") && at("staging")?.state !== "held" && !liveAtHead(at("staging"))) actions.push(post("put_staging", "Put it in staging", "/v1/ship/to", "staging", [], null));
+    if (has("production") && at("staging")?.state === "live" && at("production")?.state !== "held" && !liveAtHead(at("production"))) actions.push(post("put_live", "Put it live", "/v1/ship/to", "production", [{ name: "confirm", label: "Type production to confirm", required: true }], null));
     // one button for each place that has an earlier build to go back to, each saying which place it is about
     for (const there of ["preview", "staging", "production"] as const) {
       const to = at(there)?.state === "live" || at(there)?.state === "held" ? backTo(target, there) : null;
@@ -147,6 +186,62 @@ export function doorsOf(repo: string, standing: ReturnType<typeof standings>, ma
     return { target, open: best ? { environment: best.e, url: best.s!.url! } : null, actions };
   });
 }
+
+/** The commit a deploy from this folder would put: its HEAD, null when it cannot be read. */
+const headOf = (dir: string): string | null => { try { return safeGit(dir, ["rev-parse", "HEAD"]).trim() || null; } catch { return null; } };
+
+/** The six words of a place, as the Deploys page says them. */
+export type CellState = "live" | "moving" | "held" | "failed" | "taken_back" | "never";
+/** One place of one app: what is there, how it got there and who did it, how long it took, and the acts that can be asked of it next. */
+export interface Cell { environment: Environment; state: CellState; commit: string | null; at: string | null; healthy: boolean; url: string | null; rehearsal: boolean; who: string | null; took_s: number | null; say: string | null; /** with taken_back: the build that was taken off */ taken_off: string | null; deploy: string | null; acts: NeedAction[] }
+/** Who asked for a line (the person who said it), null for what Loki did itself, and how many seconds its move took (its end against its start). */
+export const whoOf = (l: ReadLine): string | null => { const a = l.data["asked_by"]; return typeof a === "string" && a ? a : l.by; };
+export function tookOf(lines: readonly ReadLine[], l: ReadLine): number | null {
+  if (l.data["end"] === undefined || l.data["end"] === "started") return null;
+  const start = lines.find((x) => x.id === l.id), ms = start && start !== l ? Date.parse(l.at) - Date.parse(start.at) : NaN;
+  return Number.isFinite(ms) && ms >= 0 ? Math.round(ms / 1000) : null;
+}
+/** The places of every app of a repository, one word each (S9). A move that is running now is moving; one that was cut off is failed; a take-back that ended is
+ *  taken back until another build is put there. A place the app has and nothing was ever put in is never. Acts are the door's, split by place. */
+export function matrixOf(lines: readonly ReadLine[], standing: readonly Standing[], doors: readonly AppDoor[], environmentsOf: (target: string) => readonly Environment[] | null = () => null): { target: string; cells: Cell[] }[] {
+  const moves = settled(lines).filter((l) => l.trusted && (l.kind === "deploy" || l.kind === "rollback" || l.kind === "accept") && l.target !== null && l.environment !== null);
+  const targets = [...new Set([...standing.map((x) => x.target), ...moves.map((l) => l.target!)])].sort();
+  return targets.map((target) => {
+    const cells: Cell[] = [];
+    for (const environment of PLACES) {
+      const st = standing.find((x) => x.target === target && x.environment === environment), newest = moves.findLast((l) => l.target === target && l.environment === environment);
+      if (!st && !newest && !(environmentsOf(target)?.includes(environment) ?? false)) continue;
+      const acts = (doors.find((d) => d.target === target)?.actions ?? []).filter((a) => a.body?.["environment"] === environment);
+      const base = { environment, commit: st?.commit ?? newest?.commit ?? null, at: st?.at ?? newest?.at ?? null, healthy: st?.healthy ?? false, url: st?.url ?? null, rehearsal: (st?.rehearsal ?? newest?.data["rehearsal"]) === true, who: newest ? whoOf(newest) : null, took_s: newest ? tookOf(lines, newest) : null, taken_off: null as string | null, deploy: st?.deploy ?? newest?.id ?? null, acts };
+      const reason = (newest?.data["decision"] as { reason?: unknown } | null | undefined)?.reason;
+      if (!newest) { cells.push({ ...base, state: "never", say: null }); continue; }
+      const end = newest.data["end"];
+      if (end === "started") { cells.push(alive(newest.data["pid"]) ? { ...base, state: "moving", say: null } : { ...base, state: "failed", say: "It started and did not end, so what is there is not known." }); continue; }
+      if (newest.kind === "rollback" && end === "rolled back") { cells.push({ ...base, state: "taken_back", taken_off: newest.commit, say: typeof newest.data["reason"] === "string" ? newest.data["reason"] : null }); continue; }
+      const state: CellState = st?.state === "live" ? "live" : st?.state === "held" ? "held" : st?.state === "empty" ? "never" : "failed";
+      cells.push({ ...base, state, say: state === "failed" || state === "held" ? (typeof reason === "string" ? reason : null) : null });
+    }
+    return { target, cells };
+  });
+}
+
+const jobOf = (target: string): string => `look-after-${slug(target)}`;
+/** Where the secret of a target's alert sender is kept (secret_stores.ts): one for each job, so no two repositories share one. */
+const senderOf = (target: string, line: string): string => `jobs/${jobOf(target)}-${line.slice(0, 8)}.key`;
+const kept = (sender: string): boolean => { try { return !!secretStore(process.env).read(sender)?.trim(); } catch { return false; } };
+/** Where a person reads that secret. The value itself is never in an answer. */
+const keptAt = (sender: string): string => {
+  const store = (process.env["LOKI_SECRET_STORE"] || "file").trim().toLowerCase();
+  try { return store === "file" ? `${fileKeyPath(sender, process.env)}, on this machine` : `the ${store} secret store, under ${sender}`; } catch { return sender; }
+};
+const LOOK_AFTER_WHAT = (target: string): string => `The app ${target} sent an alert. Read the alert data below, find the cause in this repository, and propose a fix as a pull request. Change only what the problem needs.`;
+
+const lookAfterSpec = (target: string, id: string, by: string): LineSpec => ({ version: 1, name: jobOf(target), when: { kind: "alertmanager", senders: [senderOf(target, id)] }, what: LOOK_AFTER_WHAT(target), where: ".", leave: { actions: [] }, owner: by, stand_in: by });
+/** The job file as a person has to see it, or null when it is exactly the one this press would write. */
+const jobShown = (file: { file: string; sha256: string; line: LineSpec }, target: string, id: string, by: string): JobShown | null => {
+  const l = file.line, plain = (x: unknown): unknown => JSON.parse(JSON.stringify(x));
+  return isDeepStrictEqual(plain(l), plain(lookAfterSpec(target, id, by))) ? null : { file: file.file, sha256: file.sha256, what: l.what, where: l.where, senders: "senders" in l.when ? l.when.senders : [], leave: l.leave, owner: l.owner, stand_in: l.stand_in };
+};
 
 export function mount(ctx: RouteCtx): void {
   const requests = ctx.requests ?? new StartRequests(null);
@@ -262,23 +357,28 @@ export function mount(ctx: RouteCtx): void {
   decide("program");
   decide("to");
   const asked = (c: Context): string | null => c.req.query("repo") || null;
-  ctx.act.get("/v1/ship/history", (c) => {
-    if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
+  // Served wherever the Hub's token is the gate, not only on this machine: a person who is not at the Hub's machine reads what it recorded (the repositories of
+  // their organisation only, with no act offered that needs the machine: doorsOf says whose machine it is). Without a token, only this machine may read it.
+  ctx.app.get("/v1/ship/history", (c) => {
+    const at = ctx.peerIsLoopback(c), reader = currentActor();
+    if (!at && !ctx.token) return c.json({ error: "only this machine may read its own ship record" }, 403);
     const read = new Map<string, ReturnType<typeof readShip>>(), linesIn = (dir: string) => { if (!read.has(dir)) read.set(dir, readShip(dir)); return read.get(dir)!; };
     const words = goalWords(ctx.db, ctx.repoDir);
     let records: ReturnType<typeof readShip>[] | null = null; // of every repository of this machine: the steps of a change lie in several
-    const repos = repositories(ctx.repoDir, asked(c)).map(({ key, dir }) => {
+    const theirs = repositories(ctx.repoDir, asked(c)).filter((r) => !reader || reader.kind === "owner" || tenantOf(ctx.db, r.key.split("/").slice(1).join("/")) === reader.orgId);
+    const repos = theirs.map(({ key, dir }) => {
       const lines = linesIn(recordDir(key));
       // a change across repositories is not a move of one build, so it has a list of its own: read as one, it would show an empty label and a wrong sentence
       const all = settled(lines), changes = all.filter((l) => l.kind === "program");
       const newest = new Map(changes.map((l) => [`${String(l.data["program"])} ${l.target} ${l.environment}`, l.id]));
       // running: its process is still there (a start without one was cut off); now: what the places of the newest move of each place hold today
-      const programs = changes.map((l) => ({ ...l, goal_words: words(String(l.data["program"])), ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key)), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) }));
+      const programs = changes.map((l) => ({ ...l, goal_words: words(String(l.data["program"])), ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key)), who: whoOf(l), took_s: tookOf(lines, l), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) }));
       const here = standings(lines);
-      return { repo: key, environments: here, door: doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines)), history: all.filter((l) => l.kind !== "program"), programs };
+      const envsOf = environmentsIn(dir), door = doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines), { environmentsOf: envsOf, head: headOf(dir) });
+      return { repo: key, environments: here, matrix: matrixOf(lines, here, door, envsOf), door, history: all.filter((l) => l.kind !== "program").map((l) => ({ ...l, who: whoOf(l), took_s: tookOf(lines, l) })), programs };
     });
     // can_decide: this viewer may accept, roll back and move a change here, by the one rule every button of the Hub goes by (work.ts ownerHere)
-    return c.json({ repos: repos.filter((r) => r.history.length + r.programs.length > 0), can_decide: ownerHere(ctx, c) });
+    return c.json({ repos: repos.filter((r) => r.history.length + r.programs.length > 0), can_decide: ownerHere(ctx, c), reading: { at_machine: at, say: at ? null : "Read from another machine: this is what the Hub's own machine recorded, and acts that need that machine are not offered here." } });
   });
   ctx.act.get("/v1/ship/plan", async (c) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
@@ -291,5 +391,139 @@ export function mount(ctx: RouteCtx): void {
     const got = await planOf(ctx.startBin ?? "loki", folder, target, environment);
     if ("error" in got) return c.json({ error: got.error }, 502);
     return c.json({ plans: viewOf(got.rows), digest: digest(got.rows), can_decide: ownerHere(ctx, c) } satisfies ShipPlanAnswer);
+  });
+
+  // LOOK AFTER THIS APP: the one job file that turns an alert sender into work, and what became of each problem it named. The state of a problem is worked out
+  // on read (a pull request, the build that holds it live, then the closing check) and kept with setClosing, so every reader says the same.
+  const sqlite = ctx.sqlite ?? ctx.db.$client;
+  const callerOrg = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
+  const folderFor = (c: Context, target: string, repo: string | null): { key: string; dir: string } | Response => {
+    if (!TARGET.test(target)) return c.json({ error: "Name the target." }, 400);
+    const named = repositories(ctx.repoDir, repo), exact = repo ? named.find((r) => r.key === repo) : undefined;
+    if (!exact && named.length > 1) return c.json({ error: "More than one repository on this machine has that name. Name it in full.", code: "repo_ambiguous" }, 409);
+    const got = exact ?? named[0];
+    return got ?? c.json({ error: "This repository is not on this machine, so the Hub cannot reach it.", code: "repo_not_local" }, 404);
+  };
+  const problemView = async (c: Context, where: { key: string; dir: string }, target: string, p: ProblemRow): Promise<ProblemView> => {
+    const org = callerOrg(), now = new Date(), nowIso = now.toISOString();
+    const f = p.firing_id ? (sqlite.query("select trace_id, item_id, source_id, run_id, state from line_firings where id = ?").get(p.firing_id) as { trace_id: string | null; item_id: string | null; source_id: string | null; run_id: string | null; state: string } | null) : null;
+    const run = f ? runOfFiring(sqlite, f, org) : null;
+    const pr = run ? (sqlite.query("select pr_url from runs where source_id = ? and run_id = ?").get(run.source_id, run.run_id) as { pr_url: string | null } | null)?.pr_url ?? null : null;
+    const label = run?.verdict ? effectiveVerdict({ verdict: run.verdict, tampered: run.tampered === 1, attested: run.attested === 1, sig_checked: run.sig_checked === 1 }) : null;
+    const work = run || f ? { source_id: run?.source_id ?? null, run_id: run?.run_id ?? null, pr_url: pr, label } : null;
+    const out = (state: ProblemState, say: string, live_at: string | null, before: number | null, after: number | null, checked: string | null): ProblemView => ({ id: p.id, title: p.title, times: p.times, first_at: p.first_at, last_at: p.last_at, state, say, work, live_at, before, after, checked_at: checked });
+    if (p.state === "stopped") return out("stopped", p.note ?? "Stopped.", p.live_at, p.count_before, p.count_after, p.checked_at);
+    if (!pr || !run) return out("watching", run?.ended_at ? "The work on it ended without a fix. Open the work to see why." : f?.state === "refused" ? "The work for it did not start, so no fix is coming. The job says why." : f ? "Loki is working on it. No fix is proposed yet." : "Counted. No work has started for it.", null, null, null, null);
+    let live: { at: string; commit: string } | null = null;
+    try {
+      const rec = recordDir(where.key), stored = readOutcomes(rec).get(run.run_id), ran = listRuns(rec).find((x) => x.start.run_id === run.run_id);
+      // what the pull request became is stored only after somebody asked for it; the commit the run delivered is on its receipt from the start
+      live = liveSince(where.dir, rec, { merge_sha: stored?.merge_sha ?? null, final_head: stored?.final_head ?? null, delivered_head: stored?.delivered_head ?? (ran ? deliveredHeadOf(rec, ran) : null) }, target);
+    } catch { /* a record that cannot be read says nothing is live */ }
+    let tspec: Awaited<ReturnType<typeof productionPolicy>>["targets"][number] | undefined;
+    try { tspec = productionPolicy(where.dir).targets.find((t) => t.name === target); } catch { /* no policy that can be read: no count is connected */ }
+    const counted = !!tspec?.errors;
+    const count = async (): Promise<number | null> => (counted && tspec ? readCount(tspec, "production", process.env, recordDir(where.key)) : null);
+    if (!live) {
+      // the count before the fix is read here, once, while the fix is not live: read any later it would not be the count before
+      if (p.state !== "fix_proposed") setClosing(sqlite, p.id, { state: "fix_proposed", count_before: await count(), checked_at: nowIso }, org);
+      return out("fix_proposed", "A fix is proposed. It is not live yet.", null, null, null, null);
+    }
+    const before = p.count_before;
+    let after = p.count_after, since = p.since_live;
+    if (!p.live_at) {
+      // first look at a fix that is live: an alert that came after it went live counts as seen since
+      since = Math.max(since, p.last_at > live.at ? 1 : 0);
+      setClosing(sqlite, p.id, { state: "live", live_at: live.at, checked_at: nowIso }, org);
+      sqlite.query("update app_problems set since_live = ? where id = ?").run(since, p.id);
+    }
+    const over = Date.parse(nowIso) >= Date.parse(live.at) + 24 * 3600_000;
+    if (over && after === null) after = await count();
+    const closing = closingCheck({ live_at: live.at, now: nowIso, fired_since: since, before, after, count_read: counted });
+    if (closing.state !== p.state || after !== p.count_after) {
+      setClosing(sqlite, p.id, { state: closing.state, live_at: live.at, count_after: after, checked_at: nowIso, note: closing.say }, org);
+      audit(ctx.db, { kind: "app.problem.checked", target: p.id, result: "ok", org, detail: JSON.stringify({ trace_id: f?.trace_id ?? null, source: run.source_id, run: run.run_id, goal: null, work: null, session: null, say: closing.say.slice(0, 400) }) });
+    }
+    return out(closing.state, closing.say, live.at, before, after, nowIso);
+  };
+  /** The targets a person can mean: what the policy file names, and what was deployed here before. */
+  const targetsOf = (where: { key: string; dir: string }): string[] => {
+    let named: string[] = [];
+    try { named = productionPolicy(where.dir).targets.map((t) => t.name); } catch { /* a policy that cannot be read names none */ }
+    return [...new Set([...named, ...readShip(recordDir(where.key)).map((l) => l.target)])].filter((t): t is string => typeof t === "string" && t !== "").sort();
+  };
+  const asksAt = new Map<string, number>();
+  const lookAfter = async (c: Context, where: { key: string; dir: string }, target: string): Promise<LookAfterAnswer> => {
+    const org = callerOrg(), name = jobOf(target), line = getLine(sqlite, lineId(where.key, name), org), file = readLine(where.dir, name);
+    const on = !!line && !!file && line.off === 0 && line.approved_sha256 === file.sha256;
+    const waits = !!line && !!file && line.off === 0 && line.approved_sha256 !== file.sha256;
+    const address = line ? `${new URL(c.req.url).origin}/v1/jobs/${line.id}/fire` : null;
+    const rows = line ? problemsOf(sqlite, line.id, org) : [];
+    // a change that was merged as another commit is known by what its pull request became, so that is read again here, at most once a minute for a repository
+    if (rows.some((p) => p.firing_id && p.state !== "stopped" && !p.live_at) && outcomesOn(process.env) && Date.now() - (asksAt.get(where.key) ?? 0) > 60_000) { asksAt.set(where.key, Date.now()); await refreshOutcomes(where.dir); }
+    const problems = await Promise.all(rows.map((p) => problemView(c, where, target, p)));
+    const part = listParts().find((x) => x.id.includes("alertmanager"));
+    const sender = (file?.line.when.kind === "alertmanager" ? file.line.when.senders[0] : undefined) ?? senderOf(target, lineId(where.key, name));
+    const proven = !on || kept(sender);
+    const shown = file && !on && line?.approved_sha256 !== file.sha256 ? jobShown(file, target, lineId(where.key, name), actorLabel()) : null;
+    const say = on ? `Looking after ${target}. ${problems.length ? `${problems.length} ${problems.length === 1 ? "problem" : "problems"} so far.` : "No alert has come yet. Point your alert sender at the address under Details."}${proven ? "" : " The secret your alert sender presents is not there, so every alert is refused. Turn this off and on to make one."}`
+      : waits ? `The job file for ${target} changed since somebody said yes, so no alert starts work. Read it below, then turn it on again.`
+      : shown ? `Not looking after ${target}. ${shown.file} is there already and is not the file Loki writes. Read it below before you turn it on.`
+      : `Not looking after ${target}. Turn it on to have Loki read its alerts and propose a fix for each problem as a draft pull request. That writes ${LINES_DIR}/${name}.json into this repository's folder.`;
+    return { target, on, waits, job: line?.id ?? null, address, sender, sender_at: line ? keptAt(sender) : null, say, mark: part?.mark ?? "not run", can: { switch: ownerHere(ctx, c) }, shown, problems };
+  };
+  ctx.act.get("/v1/ship/look-after", async (c) => {
+    if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
+    const target = c.req.query("target") ?? "", where = folderFor(c, target, asked(c));
+    if (where instanceof Response) return where;
+    return c.json(await lookAfter(c, where, target));
+  });
+  ctx.act.post("/v1/ship/look-after", async (c) => {
+    const refuse = (status: 400 | 403 | 404 | 409, body: Record<string, unknown>, detail: string, target?: string): Response => { audit(ctx.db, { kind: "ship.look_after", target, result: "refused", detail }); return c.json(body, status); };
+    if (!ctx.local(c)) return c.json({ error: "loopback JSON requests only" }, 403);
+    if (!originOk(c.req.header("origin"))) return c.json({ error: "origin not allowed" }, 403);
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
+    const who = currentActor();
+    if (who && isAgentActor(who)) return refuse(403, { error: "An agent cannot do this for a person.", code: "agent_refused" }, "agent credential");
+    if (who && who.kind === "service") return refuse(403, { error: "A service cannot do this for a person.", code: "agent_refused" }, "service credential");
+    let b: Record<string, unknown> = {};
+    try { b = JSON.parse(await c.req.text()) as Record<string, unknown>; } catch { return c.json({ error: "invalid JSON" }, 400); }
+    const target = typeof b["target"] === "string" ? b["target"] : "", repo = typeof b["repo"] === "string" && b["repo"] ? b["repo"] : null;
+    if (typeof b["on"] !== "boolean") return c.json({ error: "Say on or off." }, 400);
+    const where = folderFor(c, target, repo);
+    if (where instanceof Response) return where;
+    const org = callerOrg(), name = jobOf(target), by = actorLabel(), now = new Date().toISOString(), id = lineId(where.key, name);
+    if (b["on"]) {
+      // a mistyped name would be looked after for ever and never seen again: the target is one the policy file or the ship record has
+      const targets = targetsOf(where);
+      if (!targets.includes(target)) return refuse(409, { error: `${target} is not a target of this repository. ${targets.length ? `Its targets: ${targets.join(", ")}.` : "It names none yet, under production in .loki/policies.json."}`, code: "no_target" }, "not a target", target);
+      let file = readLine(where.dir, name);
+      if (!file) {
+        if (existsSync(join(where.dir, LINES_DIR, `${name}.json`))) return refuse(409, { error: `${LINES_DIR}/${name}.json is there already and cannot be read as a job. Mend it or remove it, then turn this on again.`, code: "job_unreadable" }, "unreadable", target);
+        writeLine(where.dir, lookAfterSpec(target, id, by));
+        file = readLine(where.dir, name);
+        if (!file) return refuse(409, { error: "The job file was written but cannot be read back. Check loki/jobs in the repository.", code: "job_unreadable" }, "unreadable", target);
+      }
+      if (file.line.when.kind !== "alertmanager") return refuse(409, { error: `${file.file} is another job, one that no alert starts. Rename it, then turn this on again.`, code: "job_taken" }, "job name taken", target);
+      // a yes is to the words a person read: a file that is not the one Loki writes is shown first, and turned on only by a press that names that very version
+      const shown = getLine(sqlite, id, org)?.approved_sha256 === file.sha256 ? null : jobShown(file, target, id, by);
+      if (shown && b["sha256"] !== file.sha256) return refuse(409, { error: b["sha256"] === undefined ? `${file.file} is not the file Loki writes. Read what it says, then say yes to exactly that version.` : "The job file changed since you looked. Read it again before you turn it on.", code: "job_changed", shown }, "job file not looked at", target);
+      // the secret the alert sender presents, made once and kept in the secret store; a person reads it there
+      if (file.line.when.senders.includes(senderOf(target, id)) && !kept(senderOf(target, id))) {
+        try { secretStore(process.env).write(senderOf(target, id), `${randomBytes(24).toString("base64url")}\n`); } catch (e) { return refuse(409, { error: `The secret for the alert sender could not be kept: ${(e as Error).message.slice(0, 200)}`, code: "no_secret" }, "secret not kept", target); }
+      }
+      const orgHere = orgOfKey(ctx, where.key);
+      upsertLine(sqlite, { repo: where.key, name, org: orgHere, file: file.file, spec: JSON.stringify(file.line), sha256: file.sha256, moved_from: null, at: now });
+      const line = getLine(sqlite, id, org);
+      if (!line) return refuse(404, { error: "No such job." }, "no job", target);
+      if (outsideOrg(ctx, line) && !ctx.queue) return refuse(409, { error: "A job of another organisation starts only through the work queue, and the queue of this Hub is off.", code: "no_queue" }, "no queue", target);
+      // the press of a signed-in person is the yes, to exactly the file that is on disk now
+      turnOn(sqlite, id, file.sha256, by, now, org);
+    } else {
+      const line = getLine(sqlite, id, org);
+      if (line) turnOff(sqlite, id, by, now, org);
+    }
+    audit(ctx.db, { kind: b["on"] ? "job.on" : "job.off", target: id, result: "ok", org: org ?? undefined, detail: JSON.stringify({ trace_id: null, source: null, run: null, goal: null, work: null, session: null, say: `Look after ${target} was turned ${b["on"] ? "on" : "off"} by ${by}.` }) });
+    return c.json(await lookAfter(c, where, target));
   });
 }

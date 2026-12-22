@@ -68,7 +68,7 @@ await leg("L1 preview then start: the dry run and the started run use exactly th
   const pj = await p.json() as { id: string; acceptance: unknown; estimate: unknown; merges: { state: string }; state: string; expires_at: string; command: string };
   yes(/^ctr_[0-9a-f]{24}$/.test(pj.id), `id ${pj.id}`);
   eq(pj.acceptance, [{ line: "GET /health returns 200", source: "issue" }], "acceptance");
-  eq(pj.estimate, { usd_low: 0.12, usd_high: 0.39, minutes: 1, source: "rough_prior" }, "estimate");
+  eq(pj.estimate, { usd_low: 0.12, usd_high: 0.39, minutes: 1, source: "rough_prior", runs: null }, "estimate");
   eq([pj.merges.state, pj.state, pj.expires_at], ["yes", "ready", "2026-12-10T12:00:00.000Z"], "merges, state, expiry");
   const want = ["loki", "start", "acme/api#7", "--provider", "claude", "--budget", "5", "--plan-model", "opus"];
   eq(a.dries[0]?.argv, [...want, "--dry-run", "--json"], "dry-run argv");

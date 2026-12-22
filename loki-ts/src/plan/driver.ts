@@ -1108,7 +1108,7 @@ function programPrBody(repoDir: string, progId: string, goal: string, rec: R.Pro
   ].join("\n");
 }
 /** Fleet lane 10: push the program branch and open (or find and update) its one pull request into the target, through the same push script and helpers a
- *  run's own pull request uses (engine10/stages/pr.ts runPushPr, runPrReady): the pinned origin, the default-branch refusal, the open-pull-request lookup
+ *  run's own pull request uses (engine10/stages/pr.ts runPushPr, refreshPr): the pinned origin, the default-branch refusal, the open-pull-request lookup
  *  before a create (safe to repeat after a crash). A draft unless the label is VERIFIED and was computed on the tip being pushed. Never pushes a branch
  *  that changes nothing against the target. The result is written to the record. */
 async function programPublish(repoDir: string, p: R.Program, a: { target: string; tipNow: string; outcome: string; title: string; bodyFile: string; /** always a draft: merging it before the callers are deployed breaks them */ hold?: boolean; st?: { branch?: string | null; label_on?: { tree: string } | null; publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string } } }):
@@ -1120,12 +1120,12 @@ async function programPublish(repoDir: string, p: R.Program, a: { target: string
   if (baseSha && g(["diff", "--name-only", baseSha, a.tipNow, "--", ".", ":(exclude).loki"]) === "") return { ok: false, why: `${branch} has no change against ${a.target}, so there is nothing to review` };
   if (!existsSync(a.bodyFile)) return { ok: false, why: "the pull request body could not be written" };
   const pr = await import("../engine10/stages/pr.ts");
-  const onOrigin = g(["rev-parse", "--verify", "-q", `refs/remotes/origin/${a.target}`]) !== "" && !pr.isGitlabOrigin(pub.origin); // --base only for a target the origin is known to have (fork mode and GitLab refuse it); else the origin's default
+  const onOrigin = g(["rev-parse", "--verify", "-q", `refs/remotes/origin/${a.target}`]) !== "" && !pr.otherHost(pub.origin); // --base only for a target the origin is known to have (fork mode refuses it, and so may a host that is not GitHub); else the origin's default
   const r = await pr.runScannedPushPr({ repoDir, branch, title: a.title, bodyFile: a.bodyFile, draft: a.outcome !== "VERIFIED" || !rec.label_on || rec.label_on.tree !== a.tipNow || a.hold === true, pinnedOrigin: pub.origin, ...(onOrigin ? { base: a.target } : {}), scanBase: g(["merge-base", `refs/heads/${a.target}`, a.tipNow]) });
   if (!r.ok) return { ok: false, why: r.reason };
   const draft = r.draft !== false;
   let note: string | null = null;
-  if (r.existing === true) { const u = pr.runPrReady({ repoDir, branch, bodyFile: a.bodyFile, url: r.url, pinnedOrigin: pub.origin, keepDraft: draft, title: a.title }); if (!u.ok) note = `its body was not updated: ${u.reason}`; }
+  if (r.existing === true) { const u = await pr.refreshPr({ repoDir, branch, bodyFile: a.bodyFile, url: r.url, pinnedOrigin: pub.origin, keepDraft: draft, title: a.title }); if (!u.ok) note = `its body was not updated: ${u.reason}`; }
   rec.publish = { origin: pub.origin, url: r.url, draft, head: a.tipNow, at: new Date().toISOString() };
   try { rg.writeProgram(p.path, p.rec); } catch (e) { note = `${note ? `${note}; ` : ""}the record could not be written (${(e as Error).message}); a later start finds the same pull request`; }
   return { ok: true, url: r.url, draft, existing: r.existing, note };

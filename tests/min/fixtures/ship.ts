@@ -735,7 +735,7 @@ await leg("R4 with no earlier version nothing is taken back, and the deploy is h
   eq([r.end, now(dir, "preview").state], ["held", "held"], JSON.stringify(r.say));
   has(r.say, "no earlier healthy version", "why");
   has(r.say, "this build should not stay", "what is said");
-  eq(r.say.some((l: string) => l.startsWith("rolling back")), false, "a take-back that cannot happen is not announced");
+  eq(r.say.some((l: string) => l.startsWith("taking it back")), false, "a take-back that cannot happen is not announced");
 });
 
 await leg("R5 a second rollback goes further back, never to the build the first one took away", async () => {
@@ -1271,6 +1271,33 @@ await leg("Q4 a build whose files never arrived takes its data back at once; a r
   eq([stuck.end, stuck.ok, now(dir, "preview").state], ["held", false, "held"], JSON.stringify(stuck));
   has(stuck.say, "lock timeout", "why the data stayed");
   eq((await accepts(dir)).end, "accepted", "a person can take it as it is");
+});
+
+await leg("WA loki deploy watch names its repository in full, shows a job file nobody said yes to, and sends the yes for that version", async () => {
+  const dir = mkRepo(), { runDeployCli } = await import(src("ship/cli.ts")), { repoId } = await import(src("util/repo_record.ts"));
+  const asked: { repo: string | null; sha256?: string }[] = [], shown = { file: "loki/jobs/look-after-web.json", sha256: "ab".repeat(32), what: "Do\nthis", where: ".", senders: ["jobs/other.key"], leave: { actions: [] } };
+  const hub = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) {
+    if (r.method === "GET") { asked.push({ repo: new URL(r.url).searchParams.get("repo") }); return Response.json({ say: "Not looking after web.", problems: [] }); }
+    const b = (await r.json()) as { repo: string; sha256?: string }; asked.push(b);
+    return b.sha256 === shown.sha256 ? Response.json({ say: "Looking after web.", problems: [] }) : Response.json({ error: "Read it first.", shown }, { status: 409 });
+  } });
+  const env = { ...process.env, LOKI_CONTROL_URL: `http://127.0.0.1:${hub.port}` }, w = process.stderr.write.bind(process.stderr), o = process.stdout.write.bind(process.stdout);
+  let said = "";
+  process.stderr.write = process.stdout.write = ((x: string) => { said += x; return true; }) as never;
+  try {
+    const first = await runDeployCli(["watch", "web", "--dir", dir], env);
+    eq(asked[0]?.repo, repoId(dir).key, "the whole name of the repository");
+    const codes = [first, await runDeployCli(["watch", "web", "--on", "--dir", dir], env), await runDeployCli(["watch", "web", "--on", "--sha256", shown.sha256, "--dir", dir], env)];
+    eq(codes, [0, 1, 0], said);
+  } finally { process.stderr.write = w; process.stdout.write = o; hub.stop(true); }
+  eq(asked.map((x) => x.repo), [repoId(dir).key, repoId(dir).key, repoId(dir).key], "the whole name each time");
+  has([said], "what it does: Do this", "the words"); has([said], `--on --sha256 ${shown.sha256}`, "the way on");
+});
+
+await leg("S13b a target that names no plan command can still be moved: its plan is ok, lists nothing, says so, and is not unsupported", async () => {
+  const { commandDeploy } = await import(src("ship/adapters/command.ts"));
+  const r = await commandDeploy.plan({ id: "plan", repoDir: T, recordDir: T, target: { name: "web", environments: ["staging"], provider: "command", command: { deploy: ["true"], rollback: ["true"] } }, environment: "staging", commit: "a".repeat(40), secrets: {}, env: process.env });
+  if (!(r.ok === true && r.changes.length === 0 && r.unlisted === true && r.unsupported === undefined && /names no plan command/.test(r.note))) throw new Error(JSON.stringify(r));
 });
 
 server.stop(true);

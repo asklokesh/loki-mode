@@ -1,0 +1,97 @@
+// The GitLab code host (adapter.ts SourceControlAdapter), at the address of the remote: gitlab.com, or a company's own server once its host is named for the
+// system (host_names.ts). New file: it is the one place that knows GitLab's own answers; what every REST host shares is restHost in git_plain.ts. The key is
+// read from LOKI_GITLAB_TOKEN only. A merge request is a "change"; a draft is GitLab's own "Draft: " title form.
+import type { AdapterResult } from "./adapter.ts";
+import { hostText, restHost, sameSecret } from "./git_plain.ts";
+import type { RestChange, RestDialect, Wire } from "./git_plain.ts";
+import type { SourceControlAdapter } from "./adapter.ts";
+
+type J = Record<string, unknown>;
+const obj = (v: unknown): J => (v && typeof v === "object" && !Array.isArray(v) ? (v as J) : {});
+const arr = (v: unknown): J[] => (Array.isArray(v) ? v.map(obj) : []);
+const unreadable = (what: string): { ok: false; reason: string; retryable: true; unsure: true } => ({ ok: false, reason: `${what} returned an answer Loki could not read`, retryable: true, unsure: true });
+const DRAFT = /^\s*(?:draft:|\[draft\]|\(draft\))\s*/i;
+
+async function pages(w: Wire, path: string): Promise<AdapterResult<J[]>> {
+  const all: J[] = [];
+  for (let n = 1; ; n++) {
+    const r = await w.get(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${n}`);
+    if (!r.ok) return r;
+    if (!Array.isArray(r.json)) return unreadable("GitLab");
+    all.push(...arr(r.json));
+    if (r.json.length < 100) return { ok: true, value: all };
+  }
+}
+const iid = (j: J): string | null => (Number.isInteger(j["iid"]) ? String(j["iid"]) : null);
+
+const gitlab: RestDialect = {
+  system: "gitlab", title: "GitLab", tokenName: "LOKI_GITLAB_TOKEN", pushUser: "oauth2", draftPrefix: "Draft: ", slugOk: /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/,
+  ownsHost: (host) => host === "gitlab.com",
+  headers: (token) => ({ "private-token": token }),
+  root: (slug) => `/api/v4/projects/${encodeURIComponent(slug)}`,
+  changeUrl: (base, slug, id) => `${base}/${slug}/-/merge_requests/${id}`,
+  async probe(base, f) {
+    const r = await f(`${base}/api/v4/version`, { redirect: "manual", headers: { accept: "application/json" } });
+    const j = obj(await r.json().catch(() => null));
+    return r.status === 200 ? typeof j["version"] === "string" && typeof j["revision"] === "string" : r.status === 401 && j["message"] === "401 Unauthorized";
+  },
+  async defaultBranch(w) { const r = await w.get(""); if (!r.ok) return r; const b = obj(r.json)["default_branch"]; return typeof b === "string" && b ? { ok: true, value: b } : unreadable("GitLab"); },
+  async find(w, branch) {
+    const r = await w.get(`/merge_requests?state=opened&source_branch=${encodeURIComponent(branch)}`); if (!r.ok) return r;
+    if (!Array.isArray(r.json)) return unreadable("GitLab");
+    const m = arr(r.json).find((x) => iid(x) !== null);
+    return { ok: true, value: m ? { id: iid(m)!, head: typeof m["sha"] === "string" ? m["sha"] : null } : null };
+  },
+  async create(w, a) {
+    const r = await w.send("POST", "/merge_requests", { source_branch: a.branch, target_branch: a.base, title: a.title, description: a.body }); if (!r.ok) return r;
+    const id = iid(obj(r.json)); return id ? { ok: true, value: { id, head: null } as RestChange } : unreadable("GitLab");
+  },
+  async refresh(w, id, a) {
+    let title = a.title;
+    if (a.ready && title === undefined) { const c = await w.get(`/merge_requests/${id}`); if (!c.ok) return c; const t = obj(c.json)["title"]; if (typeof t !== "string") return unreadable("GitLab"); title = t; }
+    if (a.ready && title !== undefined) title = title.replace(DRAFT, "");
+    const r = await w.send("PUT", `/merge_requests/${id}`, { description: a.body, ...(title === undefined ? {} : { title }) });
+    return r.ok ? { ok: true, value: undefined } : r;
+  },
+  async comments(w, id) { const r = await pages(w, `/merge_requests/${id}/notes`); return r.ok ? { ok: true, value: r.value.map((n) => hostText(n["body"], 200_000)) } : r; },
+  async post(w, id, body) { const r = await w.send("POST", `/merge_requests/${id}/notes`, { body }); return r.ok ? { ok: true, value: undefined } : r; },
+  async status(w, sha, state, description) {
+    const r = await w.send("POST", `/statuses/${sha}`, { state: state === "success" ? "success" : "failed", name: "loki/receipt", description });
+    return r.ok ? { ok: true, value: undefined } : r;
+  },
+  async checks(w, id) {
+    const r = await w.get(`/merge_requests/${id}`); if (!r.ok) return r;
+    const p = obj(obj(r.json)["head_pipeline"]), s = p["status"];
+    if (typeof s !== "string") return { ok: true, value: { state: "none" } };
+    return { ok: true, value: { state: s === "success" ? "green" : s === "failed" || s === "canceled" ? "red" : "pending" } };
+  },
+  async reviews(w, id) {
+    const ap = await w.get(`/merge_requests/${id}/approvals`); if (!ap.ok) return ap;
+    const notes = await pages(w, `/merge_requests/${id}/notes`); if (!notes.ok) return notes;
+    const approved = arr(obj(ap.json)["approved_by"]).map((x) => ({ by: hostText(obj(x["user"])["username"], 100), state: "approved" as const, body: "" }));
+    const said = notes.value.filter((n) => n["system"] !== true).map((n) => ({ by: hostText(obj(n["author"])["username"], 100), state: "comment" as const, body: hostText(n["body"], 20_000) }));
+    return { ok: true, value: [...approved, ...said] };
+  },
+  async merge(w, id) {
+    const r = await w.get(`/merge_requests/${id}`); if (!r.ok) return r;
+    const j = obj(r.json), s = j["state"];
+    if (s !== "opened" && s !== "merged" && s !== "closed" && s !== "locked") return { ok: false, reason: "GitLab gave a state Loki does not know", retryable: false, unsure: true };
+    return { ok: true, value: { state: s === "merged" ? "merged" : s === "closed" ? "closed" : "open", head: typeof j["sha"] === "string" && /^[0-9a-f]{40}$/.test(j["sha"]) ? j["sha"] : null } };
+  },
+  async list(w) {
+    const r = await pages(w, "/merge_requests?state=opened"); if (!r.ok) return r;
+    return { ok: true, value: r.value.filter((x) => iid(x) !== null && typeof x["source_branch"] === "string").map((x) => ({ change: iid(x)!, title: hostText(x["title"], 500), head: String(x["source_branch"]), draft: x["draft"] === true || DRAFT.test(hostText(x["title"], 500)) })) };
+  },
+  async issue(w, n) {
+    const r = await w.get(`/issues/${n}`); if (!r.ok) return r;
+    const j = obj(r.json); return typeof j["title"] === "string" ? { ok: true, value: { title: j["title"], body: hostText(j["description"], 200_000), state: j["state"] === "closed" ? "closed" : "open" } } : unreadable("GitLab");
+  },
+  proven: (h, _body, secret) => sameSecret(h["x-gitlab-token"] ?? "", secret),
+  read(h, body) {
+    let j: J = {}; try { j = obj(JSON.parse(body)); } catch { /* proven, but the body is not an object */ }
+    const n = obj(j["object_attributes"])["iid"] ?? obj(j["merge_request"])["iid"] ?? j["iid"] ?? j["change"];
+    return { kind: h["x-gitlab-event"] ?? String(j["object_kind"] ?? "unknown"), change: Number.isInteger(n) ? String(n) : typeof n === "string" && /^\d{1,9}$/.test(n) ? n : null };
+  },
+};
+
+export function gitlabAdapter(o: { fetchImpl?: typeof fetch } = {}): SourceControlAdapter { return restHost(gitlab, o); }

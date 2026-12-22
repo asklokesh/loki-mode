@@ -404,7 +404,7 @@ export interface DetailExtras { fix_rounds?: number | null; cache_read_tokens?: 
 export const extrasOf = (d: RunDetail | RunRow | null): DetailExtras => (d ?? {}) as DetailExtras;
 
 export const usd = (v: number | null | undefined): string => (typeof v === "number" && Number.isFinite(v) ? `$${v.toFixed(2)}` : "unpriced");
-export const prNumber = (url: string | null | undefined): string | null => /\/pull\/(\d+)(?:[/?#]|$)/.exec(url ?? "")?.[1] ?? null;
+export const prNumber = (url: string | null | undefined): string | null => /\/(?:pulls?|merge_requests)\/(\d+)(?:[/?#]|$)/.exec(url ?? "")?.[1] ?? null;
 export const shortSha = (s: string | null | undefined): string => (s ? s.slice(0, 7) : "");
 
 /** A plain reading of a diff: counts only, never a judgement of intent. "only adds" is said only when every line was read and none was removed. */

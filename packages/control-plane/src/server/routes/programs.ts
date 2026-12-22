@@ -259,7 +259,7 @@ export function registerPrograms(ctx: RouteCtx): void {
   /** The status object as it came, with the folder's name, the goal's change id, and what its record says it should be doing and why it stopped. */
   const goalOf = (c: Checkout, p: Rec): GoalView => {
     let rec: Rec = {}; try { rec = JSON.parse(readFileSync(join(c.dir, ".loki", "milestones", `${String(p.program_id)}.json`), "utf8")) as Rec; } catch { /* only the status is known */ }
-    const g = { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, plan_waits: planWaits(rec as unknown as ProgramRecord), asked_at: askedAt(rec as unknown as ProgramRecord), ...p };
+    const g = { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, plan_waits: planWaits(rec as unknown as ProgramRecord), plan_until: (rec as unknown as ProgramRecord).plan?.shown?.until ?? null, asked_at: askedAt(rec as unknown as ProgramRecord), ...p };
     return { ...g, program_id: String(p.program_id), goal: String(p.goal), bucket: goalBucket(g), repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` };
   };
 

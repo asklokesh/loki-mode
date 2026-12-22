@@ -36,7 +36,7 @@ const pillHref = (k: string, q: Readonly<Record<string, string>>): string => wit
 export const WorkPills = ({ bucket, query = {}, counts }: { bucket?: ListView; query?: Readonly<Record<string, string>>; counts?: WorkCounts }) => (
   <nav className="pills lchips" aria-label="Which work">
     {PILLS.map(([k, word]) => <a key={k} className="lchip" href={pillHref(k, query)} aria-current={bucket === k ? "page" : undefined}>{word}{counts ? <span className="sub"> {counts[k]}</span> : null}</a>)}
-    <a className="lchip" href="#work?view=jobs" aria-current={bucket === undefined ? "page" : undefined}>Recurring jobs</a>
+    <a className="lchip" href="#work/recurring" aria-current={bucket === undefined ? "page" : undefined}>Recurring jobs</a>
   </nav>
 );
 const GOAL_TONE: Record<WorkItem["bucket"], Tone> = { needs: "warn", running: "run", delivered: "idle", history: "idle" };

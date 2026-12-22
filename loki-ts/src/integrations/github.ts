@@ -1,7 +1,7 @@
 // A3: the GitHub source-control adapter (adapter.ts SourceControlAdapter). It wraps, and does not replace, the credentialed push child
 // autonomy/lib/engine10-push.sh through the helpers the pr stage already uses (engine10/stages/pr.ts runPushPr, runPrReady, runReceiptStatus):
 // the same pinned origin, token scoping, timeouts and URL checks. The pr stage keeps calling those helpers directly inside util/outbox.ts runOnce,
-// byte for byte as before; this adapter is the interface later lanes (campaigns, delivery) call. A gitlab.com origin is routed by runPushPr itself.
+// byte for byte as before; this adapter is the interface later lanes (campaigns, delivery) call. An origin on another code host goes through that host's adapter in the stage.
 import { spawn } from "node:child_process";
 import type { AdapterResult, HostAsk, HostCall, HostCan, SourceControlAdapter, PipelineAdapter } from "./adapter.ts";
 import { HOST_CALLS, originRefusal, signedBy } from "./adapter.ts";
@@ -28,7 +28,7 @@ const text = (v: unknown, n: number): string => (typeof v === "string" ? v.slice
 
 /** scriptPath: the push script (tests inject a stub). gh: the one gh runner (tests inject a stub). Failures are final for the call (the script's own exit
  *  reason); a caller that wants retries spools them. The three calls that exist are the push child's, unchanged and made async; the others use gh with a fixed argv. */
-export function githubAdapter(o: { scriptPath?: string; gitlabScriptPath?: string; gh?: GhExec } = {}): SourceControlAdapter {
+export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): SourceControlAdapter {
   const scriptPath = o.scriptPath ?? DEFAULT_PUSH_SH, gh = o.gh ?? realGh;
   const fail = (reason: string, retryable = false): { ok: false; reason: string; retryable: boolean } => ({ ok: false, reason, retryable });
   /** The repository gh is asked about: only the pinned origin, only on the server GH_HOST names, only when the repo's own origin agrees. */
@@ -59,7 +59,7 @@ export function githubAdapter(o: { scriptPath?: string; gitlabScriptPath?: strin
       return { ok: true, value: { title: text(j["title"], 500), body: text(j["body"], 200_000), state: text(j["state"], 20).toLowerCase(), url: typeof j["url"] === "string" && /^https:\/\//.test(j["url"]) ? j["url"] : null } };
     },
     async openOrUpdatePr(a): Promise<AdapterResult<{ url: string; existing: boolean | null; local: boolean }>> {
-      const r = runPushPr({ ...a, scriptPath, ...(o.gitlabScriptPath ? { gitlabScriptPath: o.gitlabScriptPath } : {}) });
+      const r = runPushPr({ ...a, scriptPath });
       return r.ok ? { ok: true, value: { url: r.url, existing: r.existing, local: r.localOk } } : { ok: false, reason: r.reason, retryable: false };
     },
     async updatePr(a): Promise<AdapterResult> {

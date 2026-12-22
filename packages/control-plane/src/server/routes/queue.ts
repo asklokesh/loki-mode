@@ -19,6 +19,7 @@ import { dbOf, hasColumn, hasTable } from "../../db/migrate.ts";
 import { repoOrgOf, tenantOf } from "../../db/tenancy.ts";
 import { isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
+import { actRefusal } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -763,8 +764,9 @@ export function mount(ctx: RouteCtx): void {
   app.post("/v1/queue/items/:id/fail", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "fail", b))));
   app.post("/v1/queue/items/:id/release", async (c) => send(c, await guard(c, (b) => release(sqlite, c.req.param("id"), b))));
   app.post("/v1/queue/items/:id/hold", async (c) => send(c, await guard(c, (b) => hold(sqlite, c.req.param("id"), b))));
-  app.post("/v1/queue/items/:id/unhold", async (c) => send(c, await guard(c, () => (currentActor()?.kind === "service" ? { status: 403, body: { error: "only a person can put a held item back", code: "person_only" } } : itemHere(c.req.param("id")) ? unhold(sqlite, c.req.param("id"), { by: actorLabel() }) : { status: 404, body: { error: "queue item not found", code: "item_not_found" } }))));
-  app.post("/v1/queue/items/:id/cancel", async (c) => send(c, await guard(c, (b) => (itemHere(c.req.param("id")) ? cancel(sqlite, c.req.param("id"), { stop: stopOf(b) }) : { status: 404, body: { error: "queue item not found", code: "item_not_found" } }))));
+  const noAct = (act: "retry" | "stop", id: string): QueueResult | null => { const no = actRefusal(ctx.db, act, id); return no ? { status: no.status, body: no.body } : null; };
+  app.post("/v1/queue/items/:id/unhold", async (c) => send(c, await guard(c, () => (currentActor()?.kind === "service" ? { status: 403, body: { error: "only a person can put a held item back", code: "person_only" } } : noAct("retry", c.req.param("id")) ?? (itemHere(c.req.param("id")) ? unhold(sqlite, c.req.param("id"), { by: actorLabel() }) : { status: 404, body: { error: "queue item not found", code: "item_not_found" } })))));
+  app.post("/v1/queue/items/:id/cancel", async (c) => send(c, await guard(c, (b) => noAct("stop", c.req.param("id")) ?? (itemHere(c.req.param("id")) ? cancel(sqlite, c.req.param("id"), { stop: stopOf(b) }) : { status: 404, body: { error: "queue item not found", code: "item_not_found" } }))));
   // HUB-QUEUE: on a non-loopback Hub the start actions exist only as enqueues (the loopback router that spawns is never registered there), behind the
   // same guard as the queue: the owner token (tokenGuard; auth.ts declares each `machine`, so a scoped token gets 403), no browser Origin, JSON only.
   if (app === ctx.app && ctx.act !== ctx.app) {

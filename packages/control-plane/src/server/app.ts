@@ -15,7 +15,9 @@ import { actorLabel, anyToken, apiGuard, askedView, currentActor, hostGuard, tok
 import { providerOrgs } from "../db/people.ts";
 import { ensureOwnerTenant, tenantMoveLine } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
+import { errorBody } from "./error_words.ts";
 import { streamTick } from "./audit_stream.ts";
+import { syncWork } from "./work_index.ts";
 import { backfill } from "../shipper/backfill.ts";
 import { applyRetention, removeRun } from "../db/prune.ts";
 import { START_WATCH_MS, type runCheck, type spawnStart } from "./spawn.ts";
@@ -41,6 +43,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   recomputeLegacy(db);
   try { syncChanges(db, fillRun); } catch (err) { process.stderr.write(`loki-control: change projection not rebuilt: ${err instanceof Error ? err.message : String(err)}\n`); } // A1: never blocks the server
   try { reconcileDeadRuns(db); } catch (err) { process.stderr.write(`loki-control: dead runs not reconciled at start: ${err instanceof Error ? err.message : String(err)}\n`); } // review M1: the server always starts
+  try { syncWork(db); } catch (err) { process.stderr.write(`loki-control: work index not filled at start: ${err instanceof Error ? err.message : String(err)}\n`); } // a store of an older version is filled here, not on the first page a person opens
   // D3 accuracy ledger (LOKI_CP_ACCURACY=1, serve.ts): one bounded GitHub refresh pass on the same 60 s timer, on a loopback-bound server only (gh
   // runs on this machine, as /v1/pr-state does). Off: no pass, no gh call, nothing written to pr_outcomes.
   const accState = opts.accuracy && opts.loopbackOnly ? accuracyState() : null;
@@ -69,6 +72,21 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   streams.unref();
   const answerDir = opts.answerDir ?? defaultAnswerDir();
   const app = new Hono();
+  // every JSON error leaves with plain, who_fixes, action and raw apart (error_words.ts); the route's own error and code stay as they were
+  app.use("*", async (c, next) => {
+    await next();
+    const r = c.res;
+    if (r.status < 400 || !(r.headers.get("content-type") ?? "").includes("application/json")) return;
+    const out = errorBody(r.status, await r.clone().json().catch(() => null));
+    if (!out) return;
+    const headers = new Headers(r.headers);
+    headers.delete("content-length");
+    c.res = new Response(JSON.stringify(out), { status: r.status, headers });
+  });
+  app.onError((err, c) => {
+    console.error(err);
+    return c.json({ error: currentActor()?.kind === "owner" ? (err.message.split("\n")[0] ?? "internal error") : "internal error", code: "internal" }, 500);
+  });
   if (opts.loopbackOnly) app.use("*", hostGuard()); // a non-loopback Host is refused (DNS rebinding)
   const guard = apiGuard({ db, token: opts.token, owner: opts.owner ?? "owner", tenancy: opts.tenancy, remote: !opts.loopbackOnly });
   app.use("/v1/*", guard);

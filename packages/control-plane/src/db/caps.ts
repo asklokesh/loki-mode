@@ -41,7 +41,7 @@ export function setCap(db: Db, org: string, b: CapIn, by: string, at = new Date(
 
 const month = (at: Date): { since: string; until: string } => meterPeriod("month", at.getTime())!;
 /** The dollars one person or one project spent in the month, in micro-dollars, and how many of the runs had no price. */
-function spent(db: Db, org: string, scope: CapScope, subject: string, at: Date): { micros: number; unpriced: number } {
+export function spent(db: Db, org: string, scope: CapScope, subject: string, at: Date): { micros: number; unpriced: number } {
   const w = month(at), ofPerson = sql`lower(${runs.actor}) = ${subject.toLowerCase()}`;
   const ofProject = REPO.test(subject) ? sql`lower(${runs.originRepo}) = ${subject.toLowerCase()}` : sql`lower(${runs.originRepo}) in (select lower(${projectRepos.repo}) from ${projectRepos} where ${projectRepos.orgId} = ${org} and ${projectRepos.projectId} = ${subject})`;
   const a = usageOf(db, and(eq(runs.orgId, org), gte(runs.startedAt, w.since), lt(runs.startedAt, w.until), scope === "person" ? ofPerson : ofProject)!);

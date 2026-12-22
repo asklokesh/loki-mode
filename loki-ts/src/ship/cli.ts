@@ -14,6 +14,8 @@ import { HOLD_CLASSES, holdsOf, holdStates, NO_ENGINEERS, waitingFor, approversO
 import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
 import { branchRule, mergeAnswer, setCategories, statusArgs } from "./merge_policy.ts";
 import { deployProgram, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
+import { hubHeaders, hubUrl } from "../util/credential_env.ts";
+import { repoId } from "../util/repo_record.ts";
 import { adapterRefusal, DEPLOY_ADAPTERS } from "./adapters/index.ts";
 import { namedSecretValues } from "./secret_stores.ts";
 import { isStep, lifetimeS, listSecrets, openForm, putSecret, removeSecret, runStep, secretsFor, stepSecrets, storeFile, STEPS, type Step } from "./secrets.ts";
@@ -39,6 +41,7 @@ const HELP = `loki deploy: moving a proven build to production
   loki deploy rollback --target T --environment E --by NAME --reason TEXT     Take the last deploy back, code and data
   loki deploy incident --commit C --link URL --by NAME    Link an incident to the build that caused it
   loki deploy history [--target T] [--json]               Every deploy, check and rollback
+  loki deploy watch <target> [--on | --off]               Say what looking after this app is doing now, or turn it on or off (asks the Hub); --sha256 says yes to a job file you read
 
 Targets, approvers and the allow list are in .loki/policies.json under "production" (docs/DEPLOYMENT.md).
 ${NO_ENGINEERS}
@@ -65,7 +68,7 @@ Loki does not merge: your branch rule does. ${NO_ENGINEERS}
 `;
 
 interface Args { words: string[]; get(name: string): string | null; all(name: string): string[]; has(name: string): boolean; rest: string[]; bad: string | null }
-const SWITCHES = new Set(["--json", "--post", "--no-open", "--rollback", "--help", "-h"]);
+const SWITCHES = new Set(["--json", "--post", "--no-open", "--rollback", "--on", "--off", "--help", "-h"]);
 function argsOf(argv: readonly string[], known: readonly string[]): Args {
   const words: string[] = [];
   const flags = new Map<string, string[]>();
@@ -159,7 +162,7 @@ const keysFrom = (t: TargetSpec): string | null => {
   return f ? `the Kubernetes Secret ${f.kubernetes_secret}${f.namespace ? ` in ${f.namespace}` : ""}${f.context ? ` (context ${f.context})` : ""}, read for ${(f.steps ?? ["deploy"]).join(", ")}` : null;
 };
 /** blocked: what is missing before this build can go there, one sentence each; next: the step a person can take now; there: the build is there and runs. */
-interface PlanRow { target: string; environment: string; provider: string; commit: string; ok: boolean; changes: string[]; note: string; unsupported?: true; keys_from: string | null; blocked: string[]; next: "preview" | "staging" | "yes" | null; there?: true }
+interface PlanRow { target: string; environment: string; provider: string; commit: string; ok: boolean; changes: string[]; note: string; unsupported?: true; unlisted?: true; keys_from: string | null; blocked: string[]; next: "preview" | "staging" | "yes" | null; there?: true }
 
 /** `loki deploy plan`: what each deploy would change, read only. No yes is asked, no line is written to the ship record, nothing is stored. */
 async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
@@ -183,7 +186,7 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
         const got = await provider.plan({ id: "plan", repoDir: p.repoDir, recordDir: p.recordDir, target: t, environment: e, commit: c, secrets, env });
         const now = standings(linesFor(p.lines, t)).find((s) => s.target === t.name && s.environment === e), there = now?.commit === c && now.state === "live";
         const gate = there ? null : await prepare(p, { target: t.name, environment: e, commit: c }, { judge: false });
-        rows.push({ ...row, ok: got.ok, changes: got.changes, note: got.note, ...(got.unsupported ? { unsupported: true as const } : {}), blocked: gate?.refused ?? [], next: gate?.next ?? null, ...(there ? { there: true as const } : {}) });
+        rows.push({ ...row, ok: got.ok, changes: got.changes, note: got.note, ...(got.unsupported ? { unsupported: true as const } : {}), ...(got.unlisted ? { unlisted: true as const } : {}), blocked: gate?.refused ?? [], next: gate?.next ?? null, ...(there ? { there: true as const } : {}) });
       } catch (x) {
         no(`the plan could not be made: ${(x as Error).message.split("\n")[0]!.slice(0, 200)}`);
       }
@@ -195,7 +198,7 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
   else {
     for (const r of rows) {
       out(`${r.target} ${r.environment} (${r.provider}), build ${short(r.commit)}:`);
-      if (r.unsupported) out(`  ${r.note}`);
+      if (r.unsupported || r.unlisted) out(`  ${r.note}`);
       else if (!r.ok) out(`  no plan: ${r.note}`);
       else {
         for (const ch of r.changes) out(`  would ${ch}`);
@@ -204,7 +207,7 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
       for (const b of r.blocked) out(`  cannot go there yet: ${b}`);
       if (r.keys_from) out(`  keys come from ${r.keys_from}; no value is shown`);
     }
-    const theirs = rows.filter((r) => r.provider === "command" && !r.unsupported).length > 0;
+    const theirs = rows.filter((r) => r.provider === "command" && !r.unsupported && !r.unlisted).length > 0;
     out(theirs ? "Loki changed, recorded and asked for nothing itself. The plan command is your own, and Loki does not know what it did." : "Nothing was changed, recorded or asked for.");
   }
   return rows.some((r) => !r.ok && !r.unsupported) ? 1 : 0;
@@ -390,8 +393,43 @@ function incidentCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
   return 0;
 }
 
-const FLAGS = ["--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir"];
-export const DEPLOY_WORDS = ["environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program"] as const;
+/** `loki deploy watch`: the sentences of GET /v1/ship/look-after, or the switch through POST. Where the Hub is comes from the same address the other Hub commands use. */
+async function watchCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
+  const target = a.words[1] ?? a.get("--target");
+  if (!target) throw new Usage("name the target: loki deploy watch <target> [--on | --off]");
+  if (a.has("--on") && a.has("--off")) throw new Usage("say one of --on and --off, not both");
+  const url = hubUrl(env, env["LOKI_CONTROL_URL"] || `http://127.0.0.1:${env["LOKI_CONTROL_PORT"] || 47821}`);
+  const repo = repoId(p.repoDir).key; // the whole name: a short one can stand for two repositories of this machine
+  const headers = { ...hubHeaders(env, url), accept: "application/json" };
+  try {
+    const set = a.has("--on") || a.has("--off");
+    if (set) byPerson(env); // the press of a person is the yes
+    const r = set
+      ? await fetch(`${url}/v1/ship/look-after`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ target, repo, on: a.has("--on"), ...(a.get("--sha256") ? { sha256: a.get("--sha256") } : {}) }), signal: AbortSignal.timeout(15_000) })
+      : await fetch(`${url}/v1/ship/look-after?${new URLSearchParams({ target, repo })}`, { headers, signal: AbortSignal.timeout(15_000) });
+    const d = (await r.json().catch(() => null)) as { say?: string; error?: string; shown?: { file: string; sha256: string; what: string; where: string; senders: string[]; leave: unknown } | null; problems?: { title: string; say: string }[] } | null;
+    const show = (): void => { if (d?.shown) { const s = d.shown; for (const l of [`  file: ${s.file}`, `  what it does: ${s.what}`, `  where: ${s.where}`, `  senders: ${s.senders.join(", ")}`, `  may do by itself: ${JSON.stringify(s.leave)}`, `To say yes to exactly this file: loki deploy watch ${target} --on --sha256 ${s.sha256}`]) err(l.replace(/\s+/g, " ").trimEnd()); } };
+    if (!r.ok || !d || typeof d.say !== "string") {
+      err(`loki deploy watch: the Hub at ${url} answered ${r.status}${d?.error ? `: ${d.error}` : ""}`);
+      show();
+      return 1;
+    }
+    if (a.has("--json")) out(JSON.stringify(d));
+    else {
+      out(d.say);
+      show();
+      for (const x of d.problems ?? []) out(`  ${x.title}: ${x.say}`);
+    }
+    return 0;
+  } catch (e) {
+    if (e instanceof Usage) throw e;
+    err(`loki deploy watch: no Hub answered at ${url} (${(e as Error).message.split("\n")[0]}). Start it with: loki control serve`);
+    return 1;
+  }
+}
+
+const FLAGS = ["--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir", "--sha256"];
+export const DEPLOY_WORDS = ["environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program", "watch"] as const;
 
 export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const a = argsOf(argv, FLAGS);
@@ -416,6 +454,7 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
       case "secrets": return await secretsCmd(p, a, env);
       case "incident": return await told(incidentCmd(p, a, env));
       case "program": return await programCmd(p, a, env);
+      case "watch": return await watchCmd(p, a, env);
       case "to": {
         byPerson(env);
         const where = environment(a.words[1] ?? null);

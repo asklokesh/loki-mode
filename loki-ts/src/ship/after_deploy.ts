@@ -8,7 +8,7 @@ import { judge, type JudgeCtx } from "../features/opus_consult.ts";
 import { bindingReceipts } from "./gate.ts";
 import type { Environment } from "./ledger.ts";
 import { probeHealth as probe } from "./record.ts";
-import { maskValues, runStep } from "./secrets.ts";
+import { maskValues, runStep, secretsFor } from "./secrets.ts";
 import type { ErrorsSpec, TargetSpec } from "./targets.ts";
 
 export interface HealthResult { status: "healthy" | "FAILED_HEALTH" | "unchecked"; url: string | null; http: number | null; attempts: number; note: string }
@@ -158,6 +158,35 @@ async function errorCount(spec: ErrorsSpec, secrets: Record<string, string>): Pr
   } catch {
     return null;
   }
+}
+
+/** The count the deploy step reads through target.errors, read now. Null is "cannot tell", never 0: no count is connected, or it did not answer as a whole number.
+ *  The token comes from the checks secrets of the target when a record directory is given, else from MONITOR_TOKEN of the environment. */
+export async function readCount(target: TargetSpec, environment: Environment, env: NodeJS.ProcessEnv = process.env, recordDir?: string): Promise<number | null> {
+  if (!target.errors) return null;
+  let secrets: Record<string, string> = {};
+  try {
+    secrets = recordDir ? secretsFor({ recordDir, target: target.name, environment }, "checks", env) : env["MONITOR_TOKEN"] ? { MONITOR_TOKEN: env["MONITOR_TOKEN"] } : {};
+  } catch {
+    secrets = {};
+  }
+  return errorCount(target.errors, secrets);
+}
+
+/** What the watch on a fix says, in the sentences the Hub card says too. */
+export type Closing = { state: "live" | "stopped" | "still_happening" | "cannot_tell"; say: string; until?: string };
+export function closingCheck(a: { live_at: string; now: string; window_h?: number; fired_since: number; before: number | null; after: number | null; count_read: boolean }): Closing {
+  const h = a.window_h ?? 24;
+  const until = new Date(Date.parse(a.live_at) + h * 3_600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const times = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
+  if (a.fired_since > 0) return { state: "still_happening", say: `Still happening: the alert came ${times(a.fired_since, "time")} since the fix went live.` };
+  if (Date.parse(a.now) < Date.parse(until)) return { state: "live", say: `The fix is live. Watching until ${until.slice(0, 16).replace("T", " ")} UTC.`, until };
+  if (!a.count_read) return { state: "stopped", say: `Stopped: no alert for it came again in ${h} hours.` };
+  if (a.after === null) return { state: "cannot_tell", say: "Cannot tell: the error count could not be read." };
+  if (a.before !== null && a.after > 0 && a.after >= a.before) return { state: "still_happening", say: `Still happening: ${a.before} errors before the fix, ${a.after} after.` };
+  if (a.before === null && a.after > 0) return { state: "cannot_tell", say: `Cannot tell: no alert for it came again, but there are ${a.after} errors and the count before the fix was not read.` };
+  if (a.after > 0) return { state: "stopped", say: `The alert stopped: it did not come again in ${h} hours. ${times(a.after, "error")} still counted, ${a.before} before the fix.` };
+  return { state: "stopped", say: `Stopped: not seen again in ${h} hours (${a.before ?? "an unknown number of"} errors before, ${a.after} after).` };
 }
 
 const NOT_CONNECTED: ErrorsResult = { state: "not connected", before: null, after: null, new_errors: null, allowed: null, window_s: null, note: "no error count is connected for this target, so errors were not watched" };

@@ -16,11 +16,13 @@ function buildBefore(lines: readonly ReadLine[], target: string | null, commit: 
 
 const taken = (l: ReadLine): boolean => l.kind === "rollback" || (l.kind === "deploy" && l.data["end"] === "rolled back");
 
+const shasOf = (o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head">): string[] => [o.merge_sha, o.final_head, o.delivered_head].filter((s): s is string => typeof s === "string");
+
 /** Rollbacks and incidents in production of builds that first carried this change, oldest first. Never throws. */
 export function afterDeployOf(repoDir: string, recordDir: string, o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head" | "state">): AfterDeployEvent[] {
   const lines = settled(readShip(recordDir)).filter((l) => l.trusted && l.data["rehearsal"] !== true); // a rehearsal happened to nobody
   const bad = lines.filter((l) => l.environment === "production" && l.commit !== null && (l.kind === "incident" || taken(l)));
-  const shas = [o.merge_sha, o.final_head, o.delivered_head].filter((s): s is string => typeof s === "string");
+  const shas = shasOf(o);
   if (!bad.length || !shas.length) return [];
   return bad.flatMap((l): AfterDeployEvent[] => {
     const before = buildBefore(lines, l.target, l.commit!);
@@ -29,4 +31,17 @@ export function afterDeployOf(repoDir: string, recordDir: string, o: Pick<RunOut
     if (!mine) return [];
     return [{ kind: l.kind === "incident" ? "incident" : "rollback", at: l.at, id: l.id, environment: l.environment, commit: l.commit!, link: typeof l.data["link"] === "string" ? l.data["link"] : null }];
   });
+}
+
+/** When the change first reached production: the first trusted live production deploy (not a rehearsal, and of the named target when one is given) whose build holds it, by the same ancestry rule. Null when none has. */
+export function liveSince(repoDir: string, recordDir: string, o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head">, target: string | null = null): { at: string; commit: string } | null {
+  const shas = shasOf(o);
+  if (!shas.length) return null;
+  const lines = settled(readShip(recordDir)).filter((l) => l.trusted && l.data["rehearsal"] !== true && l.kind === "deploy" && l.environment === "production" && (target === null || l.target === target));
+  for (const l of lines) {
+    const n = nowOf(l);
+    if (n?.state !== "live" || !n.commit) continue;
+    if (shas.some((s) => holds(repoDir, s, n.commit!))) return { at: l.at, commit: n.commit };
+  }
+  return null;
 }

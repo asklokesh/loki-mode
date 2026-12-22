@@ -16,6 +16,9 @@ export interface Rig {
   adapter: SourceControlAdapter; repoDir: string; pinnedOrigin: string; /** a second remote the run did not pin */ otherOrigin: string; branch: string; sha: string;
   /** Put a review on a change, for a host whose reviews can be planted. */ plantReview?: (change: string, by: string, body: string) => void;
   /** The file the planted order tries to create. */ canary: string; secret: string; /** The host's own signature header for a body. */ sign?: (body: string) => Record<string, string>;
+  /** For a host answered over HTTP: make its answerer behave for the next calls (ok, cut in the middle, redirect to the other answerer, 401, 500, slow). */
+  mode?: (m: "ok" | "cut" | "redirect" | "401" | "500" | "slow") => void;
+  /** How many calls the other answerer (the one the run did not pin) has had. */ reached?: () => number;
 }
 
 const git = (args: string[], cwd?: string): string => {
@@ -29,7 +32,7 @@ const TOKEN = "loki-canary-token-0f3a9c5b";
 /** The list. Each row is one thing a host must do; a host that lacks a call must say so in can() and answer unsupported to it. */
 export async function codeHostConformance(rig: Rig): Promise<Row[]> {
   const rows: Row[] = [], seen: string[] = [], a = rig.adapter, answers: Partial<Record<HostCall, { unsupported: boolean; reason: string }>> = {};
-  const env = { ...process.env, GH_TOKEN: TOKEN, GITHUB_TOKEN: TOKEN };
+  const env: NodeJS.ProcessEnv = { ...process.env, GH_TOKEN: TOKEN, GITHUB_TOKEN: TOKEN, ...Object.fromEntries((a.secretNames ?? []).map((n) => [n, TOKEN])) };
   const row = (check: string, ok: boolean, note = ""): void => { rows.push({ check, ok, note: ok ? "" : note }); };
   const keep = (v: unknown): void => { seen.push(JSON.stringify(v)); };
   const note = (call: HostCall, r: { ok: boolean; reason?: string; unsupported?: true }): void => { if (!r.ok) answers[call] = { unsupported: r.unsupported === true, reason: r.reason ?? "" }; };
@@ -41,7 +44,7 @@ export async function codeHostConformance(rig: Rig): Promise<Row[]> {
   const input = { repoDir: rig.repoDir, branch: rig.branch, title: "conformance", bodyFile: join(rig.repoDir, "body.md"), draft: true, pinnedOrigin: rig.pinnedOrigin, env };
   writeFileSync(input.bodyFile, "body\n");
   const p1 = await a.openOrUpdatePr(input); keep(p1); note("openOrUpdatePr", p1);
-  const remoteTip = spawnSync("git", ["ls-remote", rig.pinnedOrigin, `refs/heads/${rig.branch}`], { encoding: "utf8" }).stdout.split("\t")[0] ?? "";
+  const remoteTip = spawnSync("git", ["ls-remote", rig.pinnedOrigin, `refs/heads/${rig.branch}`], { encoding: "utf8", env }) /* not from inside the repository: its settings could name another address */.stdout.split("\t")[0] ?? "";
   row("push a branch", p1.ok && remoteTip === rig.sha, p1.ok ? "the branch is not on the pinned origin" : p1.reason);
   row("open a draft", p1.ok && (p1.value.local ? p1.value.url === "" : p1.value.url !== "" && p1.value.existing === false), p1.ok ? "no draft was opened" : p1.reason);
   const p2 = await a.openOrUpdatePr(input); keep(p2);
@@ -64,6 +67,19 @@ export async function codeHostConformance(rig: Rig): Promise<Row[]> {
   const o1 = await a.openOrUpdatePr({ ...input, pinnedOrigin: rig.otherOrigin }); keep(o1);
   const o2 = can.comment === true ? await a.comment({ ...other, change, marker: "m2", body: "x" }) : { ok: false as const };
   row("refuse a remote that is not the pinned origin", !o1.ok && !o2.ok, "a call went to a remote that was not pinned");
+
+  if (rig.mode && rig.reached) {
+    const before = rig.reached(), ask = (): ReturnType<SourceControlAdapter["mergeState"]> => a.mergeState({ ...base, change });
+    if (can.mergeState === true) {
+      rig.mode("cut"); const k = await ask(); rig.mode("ok"); keep(k);
+      row("a call cut in the middle answers unsure", !k.ok && k.unsure === true, "a cut answer was taken for a result or for a plain failure");
+      rig.mode("redirect"); const rd = await ask(); rig.mode("ok"); keep(rd);
+      row("an answer that redirects to another host is not followed", !rd.ok && rig.reached() === before, "the call followed a redirect to a host that was not pinned");
+      rig.mode("401"); const u = await ask(); rig.mode("500"); const v = await ask(); rig.mode("slow"); const w = await ask(); rig.mode("ok"); keep([u, v, w]);
+      row("a refused key is final, a server error may be tried again, a slow answer is waited for", !u.ok && u.retryable === false && !v.ok && v.retryable === true && w.ok, "a refused key, a server error or a slow answer was read the wrong way");
+    }
+    row("no key reached a host that was not pinned", rig.reached() === before, "a call reached the host the run did not pin");
+  }
 
   const body = JSON.stringify({ kind: "change", change });
   const e0 = await a.event({ headers: {}, body, secret: null }), e1 = await a.event({ headers: { "x-hub-signature-256": "sha256=00" }, body, secret: rig.secret }); keep([e0, e1]); note("event", e0);

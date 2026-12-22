@@ -21,6 +21,7 @@ export const events = sqliteTable("events", {
   primaryKey({ columns: [t.sourceId, t.runId, t.seq] }),
   index("events_run_seq").on(t.runId, t.seq),
   index("events_type_ts").on(t.type, t.ts),
+  index("events_received").on(t.receivedAt),
 ]);
 
 // A projection rebuilt from `events` by fold(); never written any other way.
@@ -83,6 +84,7 @@ export const runs = sqliteTable("runs", {
   index("runs_verdict").on(t.verdict),
   index("runs_group").on(t.groupId),
   index("runs_change").on(t.changeId),
+  index("runs_issue").on(t.issueRef),
   index("runs_runner").on(t.runnerId),
   index("runs_org").on(t.orgId),
 ]);
@@ -214,6 +216,52 @@ export const workAcks = sqliteTable("work_acks", {
   actor: text("actor").notNull(),
   at: text("at").notNull(),
 });
+
+// The work index (migration 0037): one row per piece of work, kept as events arrive (routes/work.ts syncWork), so the list, its counts, its sort and its pages are read
+// from here and not from every run. state is one of queued, running, waiting, ready, merged, closed. work_runs says which runs are the attempts of which piece.
+export const workIndex = sqliteTable("work_index", {
+  id: text("id").primaryKey(), // the id GET /v1/work gives the piece of work
+  orgId: text("org_id"),
+  originRepo: text("origin_repo"),
+  state: text("state").notNull(),
+  closedBecause: text("closed_because"), // stopped | done | given_up | pr_closed | seen, only for a closed piece
+  bucket: text("bucket").notNull(), // needs | running | delivered | history: the four lists the pages use until they move
+  waitingOn: text("waiting_on"),
+  proofLabel: text("proof_label").notNull(), // verified | tested | not_proven | failed | not_checked
+  proofProven: integer("proof_proven").notNull().default(0),
+  proofTotal: integer("proof_total").notNull().default(0),
+  title: text("title").notNull(),
+  askedBy: text("asked_by"),
+  issueRef: text("issue_ref"),
+  changeId: text("change_id"),
+  goalId: text("goal_id"),
+  latestSource: text("latest_source").notNull(),
+  latestRun: text("latest_run").notNull(),
+  startedAt: text("started_at"),
+  updatedAt: text("updated_at").notNull(),
+  stateSince: text("state_since").notNull(),
+  costUsd: real("cost_usd"), // null when a session of it reported no price
+  attempts: integer("attempts").notNull().default(1),
+  risk: text("risk"), // high | medium | low, null when no reading is stored
+  riskRank: integer("risk_rank").notNull().default(3),
+  harm: text("harm"), // record | refused | secret: what could cause harm if nobody looks, null for the rest
+  dueAt: text("due_at"), // when it goes on by itself, null when it waits for a person
+  cause: text("cause"), // what it waits for with the numbers and ids taken out: pieces of work with the same cause in one repository are one row of Needs you
+  hidden: integer("hidden").notNull().default(0),
+  answered: integer("answered").notNull().default(0),
+  search: text("search").notNull().default(""), // lower case: title, repository, person, issue and the text of the request
+}, (t) => [
+  index("work_index_state_updated").on(t.state, t.updatedAt, t.id),
+  index("work_index_updated").on(t.updatedAt, t.id),
+  index("work_index_started").on(t.startedAt, t.id),
+  index("work_index_org").on(t.orgId),
+  index("work_index_repo").on(t.originRepo),
+]);
+export const workRuns = sqliteTable("work_runs", {
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  workId: text("work_id").notNull(),
+}, (t) => [primaryKey({ columns: [t.sourceId, t.runId] }), index("work_runs_work").on(t.workId), index("work_runs_run").on(t.runId)]);
 
 // D3 ACCURACY LEDGER (migration 0013): what later happened to each pull request a Change opened, read through gh by the refresh pass in
 // server/repos.ts (LOKI_CP_ACCURACY=1 on a loopback-bound server; off, nothing writes or reads GitHub for it). Keyed by pr_url, like pr_state,
@@ -831,3 +879,69 @@ export const riskCalls = sqliteTable("risk_calls", {
   actor: text("actor").notNull(),
   at: text("at").notNull(),
 }, (t) => [uniqueIndex("risk_calls_once").on(t.sourceId, t.runId, t.actor)]);
+
+// A problem an app's alerts name (routes/lines.ts, routes/ship.ts look-after): one row for each job and problem key, however often it fires.
+export const appProblems = sqliteTable("app_problems", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id"),
+  lineId: text("line_id").notNull(),
+  key: text("key").notNull(),
+  title: text("title").notNull(),
+  firstAt: text("first_at").notNull(),
+  lastAt: text("last_at").notNull(),
+  times: integer("times").notNull().default(1),
+  firingId: text("firing_id"),
+  liveAt: text("live_at"),
+  countBefore: integer("count_before"),
+  countAfter: integer("count_after"),
+  sinceLive: integer("since_live").notNull().default(0),
+  checkedAt: text("checked_at"),
+  state: text("state").notNull().default("watching"),
+  note: text("note"),
+}, (t) => [uniqueIndex("app_problems_line_key").on(t.lineId, t.key)]);
+
+// A person's yes that a stand-in model may take over on another host (routes/providers.ts); org_id is "" on a Hub with no organisations.
+export const standInYes = sqliteTable("stand_in_yes", {
+  orgId: text("org_id").notNull(),
+  host: text("host").notNull(),
+  saidBy: text("said_by").notNull(),
+  saidAt: text("said_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.host] })]);
+
+// A person's saved filters on one page (routes/views.ts). person is the actor key (user id, or "owner" for the Hub's own token); shared: 1 shows it to
+// everyone in the same organisation. query is the page's filter state as JSON text, never a secret.
+export const savedViews = sqliteTable("saved_views", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  person: text("person").notNull(),
+  page: text("page").notNull(),
+  name: text("name").notNull(),
+  query: text("query").notNull(),
+  shared: integer("shared").notNull().default(0),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [uniqueIndex("saved_views_name").on(t.orgId, t.person, t.page, t.name)]);
+
+// A person's density and theme (routes/views.ts).
+export const personPrefs = sqliteTable("person_prefs", {
+  orgId: text("org_id").notNull(),
+  person: text("person").notNull(),
+  density: text("density").notNull().default("comfortable"),
+  theme: text("theme").notNull().default("system"),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.person] })]);
+
+// An invite link made in the Hub where there is no company sign-in (routes/sso.ts). Only the sha256 of the secret is kept. One use: used_at is set by the
+// one update that wins. role is at or below the inviter's own, checked when it is made.
+export const orgInvites = sqliteTable("org_invites", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  role: text("role").notNull(),
+  invitedBy: text("invited_by").notNull(),
+  createdAt: text("created_at").notNull(),
+  expiresAt: text("expires_at").notNull(),
+  secretSha256: text("secret_sha256").notNull(),
+  usedAt: text("used_at"),
+  usedBy: text("used_by"),
+  revokedAt: text("revoked_at"),
+}, (t) => [index("org_invites_org").on(t.orgId)]);
