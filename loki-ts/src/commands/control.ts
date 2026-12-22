@@ -29,7 +29,7 @@ import { hubHeaders, hubToken, hubTokenFile, hubUrl, keptToken } from "../util/c
 import { hubOwner } from "../util/run_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 
-const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "help"] as const;
+const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
 /** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
@@ -51,6 +51,8 @@ Commands:
   audit export [--since ISO_DATE] [--format jsonl|csv] [--org ID] [--db STORE]
                                  Runs (who or what started each, from a terminal or a job, and the kind of login), actions through the Hub
                                  and policy decisions, oldest first, for your own tools (also: loki audit export)
+  notify test [--channel NAME] [--json]
+                                 Send a test notice through each channel that is set (webhook, email, slack, teams); exit 0 only when one arrived and none failed
   audit stream add NAME --to https://...|syslog+tls://HOST:PORT | list | remove NAME
                                  Send the same records to your security team's system as they come (also: loki audit stream)
   copy --to postgres://USER@HOST/DB [--db PATH]
@@ -1517,6 +1519,20 @@ export async function runnersCmd(rest: string[], env: NodeJS.ProcessEnv, fetchIm
 }
 
 // stop and status take no positional args; status takes only --json. Anything else is a typo, not something to ignore.
+const NOTIFY_USAGE = "Usage: loki control notify test [--channel NAME] [--json]\n";
+/** loki control notify test: one test notice through each channel that is set. Exit 0 only when at least one was delivered and none failed. */
+async function notifyCmd(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+  const { NOTIFIERS, testNotice } = await import("../util/notify.ts");
+  const json = args.includes("--json"), ci = args.indexOf("--channel"), channel = ci >= 0 ? args[ci + 1] : undefined;
+  const rest = args.filter((a, i) => a !== "--json" && a !== "--channel" && !(ci >= 0 && i === ci + 1));
+  if (rest[0] !== "test" || rest.length > 1 || (ci >= 0 && (!channel || channel.startsWith("-")))) { process.stderr.write(NOTIFY_USAGE); return 2; }
+  const results = await testNotice(env, channel), none_set = results.length === 0;
+  if (json) process.stdout.write(`${JSON.stringify({ results, none_set })}\n`);
+  else if (none_set) process.stdout.write(`No channel is set, so nothing was sent. A channel is set when its address is set:\n${Object.values(NOTIFIERS).map((n) => `  ${n.channel}: ${n.where(env)}`).join("\n")}\n`);
+  else for (const r of results) process.stdout.write(`${r.channel}: ${r.outcome === "delivered" ? "delivered" : r.outcome === "unknown" ? "not sure it arrived" : "failed"}, ${r.note}${r.stand_in ? " (to an address on this machine)" : ""}\n`);
+  return !none_set && results.some((r) => r.outcome === "delivered") && !results.some((r) => r.outcome === "failed") ? 0 : 1;
+}
+
 function rejectExtra(sub: "stop" | "status", rest: string[]): boolean {
   const bad = rest.find((a) => !(sub === "status" && a === "--json"));
   if (bad === undefined) return false;
@@ -1536,6 +1552,7 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
   if (sub === "audit") return auditExport(rest, env);
   // the unattended helper and the kill switch for it work with the Hub off too: a person who turned the Hub off still gets a helper that works and stops
   if (sub === "unattended") return unattended(rest, env);
+  if (sub === "notify") return notifyCmd(rest, env);
   if (sub === "stop" && rest.includes("--fleet")) return fleetStop(rest.filter((x) => x !== "--fleet"), env);
   if (sub === "stop" && rest.includes("--goal")) {
     const id = flag(rest, "--goal"), reason = flag(rest, "--reason"), extra = rest.filter((x, i) => !["--goal", "--reason"].includes(x) && !["--goal", "--reason"].includes(rest[i - 1] ?? ""));
