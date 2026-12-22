@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.11.0 - Loki's outside parts can be seen, tested and swapped
+
+### What is better
+- **Settings, Connections shows every outside part Loki can use.** Each row says what the part may do, what it cannot, where its key lives and what it was tried against. Test it, remove it or put it back from the page. `loki doctor --parts` does the same in a terminal.
+- **Three new places an app can go, none of which needs a hosting account.** Plain Kubernetes files committed to a repository for your Argo CD or Flux, a command of your own, or this machine.
+- **`loki deploy plan` shows what a deploy would change** and changes nothing.
+- **Keys can come from a Kubernetes Secret you name.** Loki only reads it.
+- **Notices go to a signed web address, e-mail, Slack or Teams.** `loki control notify test` and the button in Connections send one and say what was delivered. A link in a notice opens a page and never decides anything.
+- **`loki doctor --model <name or address>`** says what a model endpoint can do here: build, tests and small edits only, or no tools.
+- **The code host is a part too.** GitHub covers all of it. Any other git host works as plain git, and Loki says in plain words what it cannot do there.
+- **`loki review queue` reads the lines of a change.** A new package, a removed check, a change to stored data and arithmetic on money raise the risk. When Loki cannot read a change, it asks you to look.
+
+### Fixed
+- On a Mac, Loki's guard could refuse every command of a build session, because the system started `git` in place of `python3`. It no longer does.
+- A short key saved with a line break at its end could be printed in the output of a deploy step. It is masked now.
+- A rollback that ended on hold was shown in the Hub as a command that could not run. It now says what happened and what to do next.
+
+### Upgrading: what changes for you
+- Production asks for a new yes when the target's commands or settings changed after the last one. A yes given before this release still counts.
+- A secret value needs at least 4 characters.
+- A build session can no longer turn parts off or on.
+- On a Hub with several organisations, only its owner can change connections.
+- "Deploy and connect" moved from This Hub to Connections, under Details.
+- A web address for notices is no longer followed when it redirects.
+- New for receivers: notices also carry the Standard Webhooks headers. Check `webhook-signature`, which covers the time; `x-loki-signature` does not.
+
+### Removed
+- The unused `src/plugins` folder and its loader.
+- The fixed lists of code hosts, deploy targets and databases.
+
+### Not in this release
+- No part has been tried on a real outside system yet. Those that were tried ran against a stand-in on one machine, and each row says so.
+- Loki cannot see when Argo CD or Flux runs a build, so such a deploy waits until you accept it.
+- Pull requests on GitLab, Forgejo, Azure DevOps and Bitbucket.
+- The deploy plan on the Deploys page, and risk on Needs you.
+- Notices chosen per person.
+
 ## v13.10.0 - From goal to production: see the plan before it builds, and move a change across repositories as one
 
 ### What is better
