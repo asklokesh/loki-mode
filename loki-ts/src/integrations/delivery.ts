@@ -179,7 +179,7 @@ async function verified(changeId: string, run: SealingRun, note: string): Promis
 }
 
 /** Append one envelope to the delivery stream under an exclusive-create lock (5 s wait, a lock older than 30 s is taken over). Throws on failure. */
-export function appendDeliveryEvent(repoDir: string, data: Obj, now: () => Date = () => new Date()): Obj {
+export function appendDeliveryEvent(repoDir: string, data: Obj, now: () => Date = () => new Date(), type: string = "deploy.recorded"): Obj {
   const file = deliveryStreamPath(repoDir), lock = `${file}.lock`;
   mkdirSync(dirname(file), { recursive: true });
   const deadline = Date.now() + 5000;
@@ -197,7 +197,7 @@ export function appendDeliveryEvent(repoDir: string, data: Obj, now: () => Date 
       // S4: the next seq is the number of lines already in the file; no line's content (a hand-written seq) chooses it
       let seq = 0;
       try { seq = readFileSync(file, "utf8").split("\n").filter((l) => l.trim() !== "").length; } catch { seq = 0; }
-      const env = { v: 1, seq, ts: now().toISOString().replace(/\.\d+Z$/, "Z"), run: DELIVERY_STREAM_RUN, type: "deploy.recorded", stage: null, data };
+      const env = { v: 1, seq, ts: now().toISOString().replace(/\.\d+Z$/, "Z"), run: DELIVERY_STREAM_RUN, type, stage: null, data };
       const why = validateEnvelope(env);
       if (why) throw new Error(why);
       appendFileSync(file, `${JSON.stringify(env)}\n`);
@@ -210,13 +210,13 @@ export function appendDeliveryEvent(repoDir: string, data: Obj, now: () => Date 
 }
 
 /** The envelopes of the delivery stream (at most the newest 5000 lines are read); unreadable lines are skipped. */
-export function readStream(repoDir: string): Obj[] {
+export function readStream(repoDir: string, types: readonly string[] = ["deploy.recorded"]): Obj[] {
   let text = "";
   try { const f = deliveryStreamPath(repoDir); if (lstatSync(f).isSymbolicLink()) return []; text = readFileSync(f, "utf8"); } catch { return []; }
   const out: Obj[] = [];
   for (const line of text.split("\n").slice(-5001)) {
     if (!line.trim()) continue;
-    try { const e = JSON.parse(line) as Obj; if (e && typeof e === "object" && e.type === "deploy.recorded" && typeof e.data === "object" && e.data !== null) out.push(e); } catch { /* torn */ }
+    try { const e = JSON.parse(line) as Obj; if (e && typeof e === "object" && types.includes(e.type as string) && typeof e.data === "object" && e.data !== null) out.push(e); } catch { /* torn */ }
   }
   return out;
 }
