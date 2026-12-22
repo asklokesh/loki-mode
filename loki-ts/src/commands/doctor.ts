@@ -1565,7 +1565,7 @@ export function bump(t: Tally, s: Status): void {
 
 function printHelp(): void {
   process.stdout.write(`${BOLD}loki doctor${NC} - Check system prerequisites\n\n`);
-  process.stdout.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--numbers] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]]\n\n`);
+  process.stdout.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--numbers] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]] [--parts [<id> [--test | --off | --on]]] [--model <name or address>]\n\n`);
   process.stdout.write(`Options:\n`);
   process.stdout.write(`  --json    Output machine-readable JSON (includes requirements grouped by execution path)\n`);
   process.stdout.write(`  --quiet   Text mode: print only FAIL and WARN rows plus the Summary footer (also -q); exit code and --json unchanged\n`);
@@ -1580,6 +1580,9 @@ function printHelp(): void {
   process.stdout.write(`            readiness score. Builds the profile if absent; with --fix, refreshes it\n`);
   process.stdout.write(`  --round-trip  With --repo: make one tiny provider call (opt-in, may cost a few tokens) and\n`);
   process.stdout.write(`            record the result in .loki/state/readiness.jsonl. Off by default\n`);
+  process.stdout.write(`  --parts   List every replaceable part with what it may do, what it cannot, where its key lives and its mark.\n`);
+  process.stdout.write(`            With an id: --test runs its checks, --off removes it, --on puts it back (add --json for JSON)\n`);
+  process.stdout.write(`  --model <name or address>  Say what a model endpoint can do: what it serves, whether it makes a tool call, whether it reports use numbers\n`);
   process.stdout.write(`  --airgap  Audit network egress: model inference, telemetry and the\n`);
   process.stdout.write(`            update check, REQUIRED or optional, and how to disable\n`);
   process.stdout.write(`            each. Exits non-zero while a required egress remains.\n\n`);
@@ -2268,7 +2271,50 @@ async function runTextQuiet(deps: DoctorDeps = {}): Promise<number> {
   return code;
 }
 
+async function runPartsOrModel(argv: readonly string[]): Promise<number | null> {
+  const json = argv.includes("--json");
+  const out = (v: unknown, text: string): void => { process.stdout.write(json ? JSON.stringify(v, null, 2) + "\n" : text.endsWith("\n") ? text : text + "\n"); };
+  const mi = argv.indexOf("--model");
+  if (mi >= 0) {
+    const spec = argv[mi + 1];
+    if (!spec || spec.startsWith("--")) { process.stderr.write("Usage: loki doctor --model <name or address> [--json]\n"); return 1; }
+    const { probeModel } = await import("../providers/model_probe.ts");
+    const p = await probeModel(spec);
+    out(p, `${p.endpoint}: ${p.verdict}\n  ${p.note}\n  Tool call: ${p.tool_call}. Use numbers: ${p.usage}.${p.model ? ` Model: ${p.model}.` : ""}`);
+    return p.verdict === "can build" || p.verdict === "tests and small edits only" ? 0 : 1;
+  }
+  const pi = argv.indexOf("--parts");
+  if (pi < 0) return null;
+  const parts = await import("../util/parts.ts");
+  const next = argv[pi + 1];
+  const id = next && !next.startsWith("--") ? next : null;
+  const wantTest = argv.includes("--test");
+  const wantOff = argv.includes("--off");
+  const wantOn = argv.includes("--on");
+  if (!id) {
+    if (wantTest || wantOff || wantOn) { process.stderr.write("Say which part: loki doctor --parts <id> --test | --off | --on. The ids are listed by loki doctor --parts\n"); return 1; }
+    const list = parts.listParts();
+    out({ version: getVersion(), parts: list }, parts.renderParts(list));
+    return 0;
+  }
+  if (wantOff || wantOn) {
+    const r = parts.setPartOff(id, wantOff && !wantOn);
+    out({ id, off: r.ok ? wantOff && !wantOn : parts.listParts().find((x) => x.id === id)?.off ?? false, ok: r.ok, note: r.note }, r.note);
+    return r.ok ? 0 : 1;
+  }
+  if (wantTest) {
+    const r = await parts.testPart(id, process.cwd());
+    out(r, `${r.id}: ${r.ok ? "passed" : "did not pass"}. ${r.note}`);
+    return r.ok ? 0 : 1;
+  }
+  const one = parts.listParts().find((x) => x.id === id);
+  if (!one) { process.stderr.write(`No part is called ${id}; run: loki doctor --parts\n`); return 1; }
+  out(one, parts.renderParts([one]));
+  return 0;
+}
+
 export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}): Promise<number> {
+  if (argv.includes("--parts") || argv.includes("--model")) { const c = await runPartsOrModel(argv); if (c !== null) return c; }
   let roundTrip = false;
   let json = false;
   let fix = false;
@@ -2306,7 +2352,7 @@ export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}):
       return 0;
     } else {
       process.stderr.write(`${RED}Unknown option: ${arg}${NC}\n`);
-      process.stderr.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--numbers] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]]\n`);
+      process.stderr.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--numbers] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]] [--parts [<id> [--test | --off | --on]]] [--model <name or address>]\n`);
       return 1;
     }
   }
