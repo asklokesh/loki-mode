@@ -53,7 +53,10 @@ exec(_code)
 use File::Basename ();
 use File::Spec ();
 my $loki_here = File::Spec->rel2abs(File::Basename::dirname(__FILE__)) . "/";
-exec { $loki_here . "${next}" } $loki_here . "${next}", @ARGV if ($ENV{"${v}"} // "") eq "new";
+if (($ENV{"${v}"} // "") eq "new") {
+    exec { $loki_here . "${next}" } $loki_here . "${next}", @ARGV;
+    die "${next}: $!\n";
+}
 ${/\bcaller\b/.test(old) ? `exec $^X, $loki_here . "${name}__old${ext}", @ARGV;` : `do($loki_here . "${name}__old${ext}");\ndie $@ if $@;`}
 `;
   }

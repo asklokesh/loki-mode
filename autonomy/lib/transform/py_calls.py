@@ -504,11 +504,11 @@ def run_program(root, runner, program, case, switch):
         env[switch] = "new"
         argv = [sys.executable if runner == "python" else runner, os.path.join(root, program)] + [a.encode("utf-8") if PY2 else a for a in case.get("args", [])]
         try:
-            proc = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            proc = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=os.setsid)
         except OSError as exc:
             return None, "%s: %s" % (runner, exc)
         late = []
-        timer = threading.Timer(CASE_SECONDS, lambda: (late.append(1), proc.kill()))
+        timer = threading.Timer(CASE_SECONDS, lambda: (late.append(1), os.killpg(proc.pid, signal.SIGKILL)))  # its children too: they hold its output open
         timer.start()
         try:
             out, _err = proc.communicate((case.get("stdin") or "").encode("utf-8"))
@@ -522,10 +522,12 @@ def run_program(root, runner, program, case, switch):
         for base, _dirs, names in os.walk(folder):
             for name in names:
                 full = os.path.join(base, name)
+                if not os.path.isfile(full):
+                    continue  # a link to nothing or a pipe: not compared, as in replay.ts
                 with open(full, "rb") as fh:
                     files[os.path.relpath(full, folder).replace(os.sep, "/")] = plain_text(fh.read())
         got = canon({"exit": proc.returncode, "stdout": plain_text(out), "files": files})
-        return json.loads(got.replace(root, "{tree}").replace(folder, "{cwd}")), None
+        return json.loads(got.replace(canon(root)[1:-1], "{tree}").replace(canon(folder)[1:-1], "{cwd}")), None  # the paths as JSON writes them
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 

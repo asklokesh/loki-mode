@@ -67,8 +67,10 @@ loki modernize ./shop --to "Python 3.12 with type hints"
    slice is held here, with that reason.
 3. **Build.** An ordinary `loki start` run writes the new code (`tax__new.py`),
    with its own checks and its own signed receipt.
-4. **Prove.** Loki deletes the old code in a throwaway copy and runs every
-   recorded test on the new code, the ones kept back included. A difference is
+4. **Prove.** Loki deletes the old code, its history and the recorded tests in a
+   throwaway copy and runs every recorded test on the new code, the ones kept
+   back included. New code that reads or copies any of those fails here, and a
+   change to anything in `loki_transform/` is refused. A difference is
    sent back to a new run until the slice is equal or an attempt gets no closer.
 5. **Publish.** One pull request holds the branch, a draft while a slice is not
    proven. `--no-pr` leaves it on this machine.

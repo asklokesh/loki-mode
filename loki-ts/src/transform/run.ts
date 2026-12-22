@@ -9,13 +9,13 @@ import { maskOutbound } from "../util/redact.ts";
 import { type Builder, buildSlice, landSlice, startBuilder } from "./build.ts";
 import { oldRuntime, type Propose, readInputs, recordBehaviour, type Runtime, sealedTests, sealTests } from "./capture.ts";
 import { inventoryText, takeInventory } from "./inventory.ts";
-import { prepareSlice } from "./prepare.ts";
+import { prepareSlice, testsPath } from "./prepare.ts";
 import { SessionFailed, sessionPropose } from "./propose.ts";
 import type { CaseInput } from "./replay.ts";
 import { type Neighbour, notRunAsProgram, type Proof, proveSlice, writeStatement } from "./prove.ts";
 import { branchName, headCommit, makeTransformId, type Plan, readInventory, readPlan, readStatus, sha256, type SliceStatus, transformDir, TransformLog, type TransformStatus, treeDir } from "./record.ts";
 import { cutSlices, newPath, planText, type Slice } from "./slices.ts";
-import { commitOf, git, openTree, repoProblem, withCheckout } from "./tree.ts";
+import { commitOf, git, gitOk, openTree, repoProblem, withCheckout } from "./tree.ts";
 
 export interface RunOptions {
   repoDir: string;
@@ -140,7 +140,11 @@ async function capture(w: Work, slices: readonly Slice[]): Promise<string | null
 
 /** The commit with the switch and the tests, made now when the branch does not hold it yet. Null when the old code fails its own tests there. */
 function prepared(w: Work, tree: string | null, slice: Slice): string | null {
-  const s = statusOf(w, slice);
+  let s = statusOf(w, slice);
+  if (s.prepared && tree !== null && s.prepared === headCommit(w.o.repoDir, w.id) && !gitOk(tree, ["cat-file", "-e", `${s.prepared}:${testsPath(slice)}/test_behaviour.py`])) {
+    hold(w, slice, "the switch", ["an earlier Loki prepared this part without a test file: its commit is made again"], tree);
+    s = statusOf(w, slice);
+  }
   if (s.prepared || tree === null) return s.prepared;
   const r = prepareSlice({ repoDir: w.o.repoDir, tree, slice, captured: s.captured!, tests: sealedTests(w.id, s.captured!) });
   if ("why" in r) {
