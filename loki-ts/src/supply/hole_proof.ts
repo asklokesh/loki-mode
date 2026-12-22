@@ -65,6 +65,20 @@ function howOf(h: Hole, base: readonly LockText[], head: readonly LockText[], ba
   const manifestsMoved = base.some((b) => !isLock(b.path) && head.find((x) => x.path === b.path)?.text !== b.text);
   return manifestsMoved ? "other" : "lockfile only";
 }
+/** A package.json whose change is more than its dependency sections (scripts, main, bin, anything else) is a code change, not a dependency change. */
+function manifestOnlyDeps(base: readonly LockText[], head: readonly LockText[], changed: readonly string[]): boolean {
+  const strip = (t: string | null): string | null => {
+    if (t === null) return null;
+    try {
+      const j = JSON.parse(t) as Record<string, unknown>;
+      if (!j || typeof j !== "object" || Array.isArray(j)) return t;
+      for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions", "version"]) delete j[k];
+      const pn = j["pnpm"]; if (pn && typeof pn === "object") { delete (pn as Record<string, unknown>)["overrides"]; if (Object.keys(pn).length === 0) delete j["pnpm"]; }
+      return JSON.stringify(j);
+    } catch { return t; }
+  };
+  return changed.filter((p) => /(^|\/)package\.json$/.test(p)).every((p) => strip(base.find((x) => x.path === p)?.text ?? null) === strip(head.find((x) => x.path === p)?.text ?? null));
+}
 const isLock = (p: string): boolean => /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|uv\.lock|poetry\.lock|Cargo\.lock|go\.sum)$/.test(p);
 
 /** The asked packages as the folder has them installed, against what the lockfile of the change says. Npm and a virtual environment only. */
@@ -193,6 +207,7 @@ export async function holeProof(a: HoleProofAsk): Promise<HoleProofBlock | null>
   const differs = a.install.needed && a.install.ok && a.install.fresh ? installedDiffers(a.repoDir, askedPk.length ? askedPk : headRead.packages.filter((p) => askedPkgs.has(`${p.ecosystem}|${p.name}`))) : [];
   const unasked = sorted(headRead.packages.filter((p) => !sendable(p, priv)).map((p) => `${p.ecosystem}|${p.name}`));
 
+  const onlyDeps = manifestOnlyDeps(baseFiles, headFiles, a.changed), block0 = block(a, { why: "", lowers: "none" });
   const reasons: string[] = []; let lowers: HoleProofBlock["lowers"] = "none";
   const up = (kind: "NOT_PROVEN" | "FAILED", why: string): void => { reasons.push(why); if (kind === "FAILED" || lowers === "none") lowers = kind; };
   if (fixRun) {
@@ -216,7 +231,8 @@ export async function holeProof(a: HoleProofAsk): Promise<HoleProofBlock | null>
     scanner: ans.scanner, scanner_version: ans.scanner_version, source_at: ans.source_at, answer_sha256: ans.sha256, reads,
     asked: sorted(asked.map((q) => q.id)), gone: sorted(left.map(holeAt)), stays: sorted(stayed.map(holeAt)), came: sorted(came.map(holeAt)), accepted: sorted(accepted.map(holeAt)),
     not_listed_before: notListed, unasked, moved_breaking: sorted(moved), version_down: sorted(down), hidden: hiddenOut, how,
-    install: { ...a.install, differs }, stands, lowers: stands ? "none" : lowers, why,
+    install: { ...a.install, differs }, stands: stands && onlyDeps, lowers: stands && !onlyDeps ? "NOT_PROVEN" : lowers, why: stands && !onlyDeps ? "a package.json changed beyond its dependency sections" : why,
+    only_dependency_files: block0.only_dependency_files && onlyDeps,
   });
 }
 

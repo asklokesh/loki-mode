@@ -211,7 +211,7 @@ export function startFixes(ctx: RouteCtx, a: { by: string; groups: string[] }): 
     const q = enqueueHubBrief(sqlite, { brief: b.brief, repo: g.repo, via: "holes" });
     if (q.status !== 200 && q.status !== 201) { refused.push({ key, why: clean(String(q.body.error ?? "The queue refused it."), 300) }); continue; }
     const item = (q.body.item as { id?: string } | undefined)?.id ?? null;
-    if (item) for (const r of mine) db.update(holeFindings).set({ groupKey: key, itemId: item }).where(eq(holeFindings.key, r.f.key)).run();
+    if (item) for (const r of mine) db.update(holeFindings).set({ groupKey: key, itemId: item }).where(and(eq(holeFindings.orgId, org), eq(holeFindings.key, r.f.key))).run();
     audit(db, { kind: "holes.fix", target: g.repo, result: "ok", detail: `${a.by} started ${key} (${b.steps.length} steps, ${b.waiting.length} waiting)`, org: org || undefined });
     started.push({ key, item_id: item, run: null });
   }
@@ -231,7 +231,7 @@ export function holesPass(ctx: RouteCtx, now: Date): { queued: string[]; ran: st
     const rule = ruleOf(db, s.orgId).rule ?? DEFAULT_RULE, hours = rule.rescan_hours;
     if (hours === null || now.getTime() - Date.parse(s.at) < hours * 3_600_000) continue;
     if (openScan(sqlite, s.repo)) continue;
-    const r = enqueue(sqlite, { kind: "scan", ref: `scan:${s.repo}`, repo: s.repo, request: { via: "pass" }, dedupe_key: `scan:${s.repo}:${now.getTime()}` });
+    const r = enqueue(sqlite, { kind: "scan", ref: `scan:${s.repo}`, repo: s.repo, request: { via: "pass" }, dedupe_key: `scan:${s.repo}:${now.getTime()}` }, { org: s.orgId || null });
     if (r.status === 201 || r.status === 200) queued.push(s.repo);
   }
   return { queued, ran };
@@ -301,6 +301,8 @@ export function mount(ctx: RouteCtx): void {
     if (!b) return bad(c, "a JSON object is required");
     const repo = typeof b.repo === "string" && REPO.test(b.repo) ? normRepo(b.repo) : "";
     if (!repo) return bad(c, "repo is owner/name", "bad_scan");
+    const who = currentActor();
+    if (who && who.kind !== "owner" && who.role === "viewer") return bad(c, "A viewer cannot put a scan on this Hub.", "role_cannot", 403);
     const held = orgFor(c, repo);
     if (held instanceof Response) return held;
     const org = held.org, commit = typeof b.commit === "string" && /^[0-9a-fA-F]{4,64}$/.test(b.commit) ? b.commit : null;
@@ -435,6 +437,8 @@ export function mount(ctx: RouteCtx): void {
   const tenantOfOwner = (): string => (sqlite().query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
   app.get("/v1/holes/rule", (c) => { const r = ruleOf(db, ruleOrg()); return c.json({ rule: r.rule ?? DEFAULT_RULE, set: r.rule !== null, sha256: r.sha256 ?? ruleSha(DEFAULT_RULE), by: r.by, at: r.at }); });
   app.put("/v1/holes/rule", async (c) => {
+    const may = mayAct(currentActor(), "publish");
+    if (!may.ok) { audit(db, { kind: "holes.rule", target: "hub", result: "refused", detail: `${actorLabel()}: ${may.code}` }); return bad(c, "An admin of the organisation sets the rule, and it is a person, not a token.", may.code, 403); }
     const b = await json(c), rule = readRule(b && typeof b.rule === "object" ? b.rule : b);
     if (!rule) return bad(c, "the rule is fix_by_days (by danger or exploited, in days), open_at_once, use_list_date, rescan_hours, hold_new_at, private_prefixes and send_unknown", "bad_rule");
     const org = ruleOrg(), sha256 = ruleSha(rule), at = new Date().toISOString(), by = actorLabel();

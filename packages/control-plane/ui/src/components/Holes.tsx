@@ -10,13 +10,13 @@ import { DataTable, type Column } from "./Table";
 import { Count, Empty, ErrorNote, FactList, Loading, Note, Tag, Time } from "./Status";
 
 type Sev = "critical" | "high" | "moderate" | "low" | "unknown";
-export interface HoleAction { kind: string; label: string }
-export interface HoleRow { key: string; repo: string; name: string; version?: string; file: string; ecosystem: string; ids: string[]; severity: Sev; state: string; say: string; reach?: string; due_at?: string | null; group?: string | null; actions?: HoleAction[] }
+export interface HoleAction { id: string; label: string; path: string; body: Record<string, unknown> | null; ask?: { name: string; label: string; required?: boolean }[] }
+export interface HoleRow { key: string; repo: string; name: string; versions?: string[]; file: string; ecosystem: string; ids: string[]; severity: Sev; state: string; say: string; reach?: string; due_at?: string | null; group?: string | null; actions?: HoleAction[] }
 export interface HoleCounts { open: number; past_fix_by: number; gone: number; came_back: number; waiting: number; not_judged: number }
-export interface RepoRead { repo: string; scanned_at: string | null; unread: string[]; withheld: number }
-export interface HolesAnswer { rows: HoleRow[]; counts: HoleCounts; repos: RepoRead[]; can_scan?: boolean }
+export interface RepoRead { repo: string; scanned_at: string | null; not_read: { path: string }[]; names_not_asked_about: number }
+export interface HolesAnswer { holes: HoleRow[]; counts: HoleCounts; repos: RepoRead[]; can?: { decide: boolean; fix: boolean; scan: boolean } }
 export interface HoleStep { name: string; from: string; to: string | null; clears: string[]; stays: string[]; comes: string[] }
-export interface HoleGroup { key: string; repo: string; kind: "safe" | "breaking" | "no fix"; steps: HoleStep[]; say?: string; can_fix?: boolean }
+export interface HoleGroup { key: string; repo: string; kind: "safe" | "breaking" | "no fix"; steps: HoleStep[]; say?: string; actions?: HoleAction[] }
 export interface HoleRule { fix_by_days: Record<string, number>; open_at_once: number | null; use_list_date: boolean; rescan_hours: number | null; hold_new_at: Sev | null; private_prefixes: string[]; send_unknown: boolean }
 
 const SEV: Record<Sev, [string, IconId, Tone]> = { critical: ["Critical", "alert", "bad"], high: ["High", "alert", "bad"], moderate: ["Moderate", "half", "warn"], low: ["Low", "dash", "f3"], unknown: ["Not rated", "dash", "f3"] };
@@ -51,14 +51,14 @@ function stepSay(g: HoleGroup): string {
 
 function Decide({ row, kind, onClose, onDone }: { row: HoleRow; kind: HoleAction; onClose: () => void; onDone: () => void }) {
   const [reason, setReason] = useState(""), [until, setUntil] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
-  const needsDate = kind.kind === "accept_until";
+  const needsDate = (kind.ask ?? []).some((x) => x.name === "until");
   const go = (): void => {
     setBusy(true); setErr(null);
-    sendJson("POST", `/v1/holes/${encodeURIComponent(row.key)}/decide`, { kind: kind.kind, reason, ...(needsDate ? { until } : {}) })
+    sendJson("POST", kind.path, { ...(kind.body ?? {}), reason, ...(needsDate ? { until } : {}) })
       .then(() => { onDone(); onClose(); }).catch((e: unknown) => { setErr((e as Error).message); setBusy(false); });
   };
   return (
-    <Dialog title={kind.label} slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="main" busy={busy} disabled={!reason.trim() || (needsDate && !until)} onClick={go}>{kind.label}</Button></>}>
+    <Dialog title={kind.label} slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="main" busy={busy} disabled={((kind.ask ?? []).some((x) => x.name === "reason") && !reason.trim()) || (needsDate && !until)} onClick={go}>{kind.label}</Button></>}>
       <p>{row.name} in {row.repo}: {row.say}</p>
       <TextField label="Why" value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" />
       {needsDate ? <TextField label="Until" type="date" value={until} onChange={(e) => setUntil(e.target.value)} /> : null}
@@ -74,7 +74,7 @@ function RuleForm({ rule, onSaved }: { rule: HoleRule; onSaved: (r: HoleRule) =>
   const setDays = (k: string, t: string): void => { const o = { ...v.fix_by_days }; if (t === "" || !(Number(t) > 0)) delete o[k]; else o[k] = Math.floor(Number(t)); setV({ ...v, fix_by_days: o }); };
   const save = (): void => {
     setBusy(true); setSaid(null);
-    sendJson<HoleRule>("PUT", "/v1/holes/rule", v).then((r) => { setSaid({ t: "Saved.", bad: false }); onSaved({ ...v, ...r }); }).catch((e: unknown) => setSaid({ t: (e as Error).message, bad: true })).finally(() => setBusy(false));
+    sendJson<{ rule?: HoleRule }>("PUT", "/v1/holes/rule", v).then((r) => { setSaid({ t: "Saved.", bad: false }); onSaved({ ...v, ...(r.rule ?? {}) }); }).catch((e: unknown) => setSaid({ t: (e as Error).message, bad: true })).finally(() => setBusy(false));
   };
   return (
     <section aria-label="The rule">
@@ -106,45 +106,49 @@ export function Holes({ repo }: { repo?: string }) {
     setBusy(what); setSaid(null);
     sendJson("POST", path, body).then((r) => { setSaid({ t: done(r as never), bad: false }); load(); }).catch((e: unknown) => setSaid({ t: (e as Error).message, bad: true })).finally(() => setBusy(null));
   };
-  const scan = (): void => post("scan", "/v1/holes/scan", repo ? { repo } : { all: true }, () => "The scan is queued. The list updates when it is read.");
+  const scan = (): void => {
+    const list = repo ? [repo] : (a?.repos ?? []).map((r) => r.repo);
+    setBusy("scan"); setSaid(null);
+    Promise.all(list.map((x) => sendJson("POST", "/v1/holes/scan", { repo: x }))).then(() => { setSaid({ t: "The scan is queued. The list updates when it is read.", bad: false }); load(); }).catch((e: unknown) => setSaid({ t: (e as Error).message, bad: true })).finally(() => setBusy(null));
+  };
   const fix = (keys: string[], what: string): void => post(what, "/v1/holes/fix", { groups: keys }, (r: { started?: unknown[]; refused?: { why: string }[] }) => `${r.started?.length ?? 0} fix${(r.started?.length ?? 0) === 1 ? "" : "es"} started${r.refused?.length ? `, ${r.refused.length} refused: ${r.refused[0]!.why}` : ""}.`);
 
   if (err && !a) return <ErrorNote what="The known holes could not be read." action={<Button onClick={load}>Try again</Button>} details={err} />;
   if (!a) return <Loading what="Reading the known holes" />;
-  const rows = a.rows.filter((r) => inFilter(r, f)), safe = groups.filter((g) => g.kind === "safe" && g.can_fix !== false);
+  const all = a.holes ?? [], rows = all.filter((r) => inFilter(r, f)), safe = groups.filter((g) => g.kind === "safe" && (g.actions ?? []).length > 0);
   const cols: Column<HoleRow>[] = [
     { key: "sev", label: "How dangerous", w: 130, cell: (r) => sevMark(r.severity) },
-    { key: "pkg", label: "Package", cell: (r) => <><strong>{r.name}</strong>{r.version ? <span className="lk-f3"> {r.version}</span> : null}{repo ? null : <div className="lk-f3">{r.repo}</div>}</> },
+    { key: "pkg", label: "Package", cell: (r) => <><strong>{r.name}</strong>{r.versions?.length ? <span className="lk-f3"> {r.versions.join(", ")}</span> : null}{repo ? null : <div className="lk-f3">{r.repo}</div>}</> },
     { key: "ids", label: "Hole", from: 1280, cell: (r) => <span className="lk-f2">{r.ids.slice(0, 2).join(", ")}{r.ids.length > 2 ? ` and ${r.ids.length - 2} more` : ""}</span> },
     { key: "state", label: "Where it stands", cell: (r) => <><Tag>{r.state}</Tag><div className="lk-f3">{r.say}{r.due_at ? <> Fix by <Time at={r.due_at} ago={false} />.</> : null}</div></> },
-    { key: "act", label: "Actions", cell: (r) => <>{(r.actions ?? []).map((x) => <Button key={x.kind} small onClick={() => setDeciding({ row: r, kind: x })}>{x.label}</Button>)}</> },
+    { key: "act", label: "Actions", cell: (r) => <>{(r.actions ?? []).filter((x) => x.id === "decide_hole").map((x) => <Button key={x.label} small onClick={() => setDeciding({ row: r, kind: x })}>{x.label}</Button>)}</> },
   ];
   const gcols: Column<HoleGroup>[] = [
     { key: "what", label: "Step", cell: (g) => <><strong>{g.steps.slice(0, 2).map((x) => `${x.name} ${x.from} to ${x.to ?? "no fix"}`).join(", ")}{g.steps.length > 2 ? ` and ${g.steps.length - 2} more` : ""}</strong>{repo ? null : <div className="lk-f3">{g.repo}</div>}</> },
     { key: "kind", label: "Kind", w: 130, cell: (g) => <Tag>{KIND[g.kind]}</Tag> },
     { key: "eff", label: "What it does", cell: (g) => g.say ?? stepSay(g) },
-    { key: "go", label: "Fix", w: 90, cell: (g) => g.can_fix === false || g.kind === "no fix" ? null : <Button small kind="main" busy={busy === g.key} onClick={() => fix([g.key], g.key)}>Fix</Button> },
+    { key: "go", label: "Fix", w: 90, cell: (g) => !(g.actions ?? []).length ? null : <Button small kind="main" busy={busy === g.key} onClick={() => fix([g.key], g.key)}>Fix</Button> },
   ];
   return (
     <section aria-label="Known holes">
       <PageHead title="Known holes" facts={lede(a.counts)} actions={<>
-        {a.can_scan === false ? null : <Button busy={busy === "scan"} onClick={scan}>Scan now</Button>}
+        {a.can?.scan === false ? null : <Button busy={busy === "scan"} onClick={scan}>Scan now</Button>}
         {repo ? null : <Button kind="main" disabled={!safe.length} reason="No safe step is waiting" busy={busy === "all"} onClick={() => fix(safe.map((g) => g.key), "all")}>Fix all safe ones</Button>}
-        <Button href={`/v1/holes/report${q}`} icon="get">Report</Button>
+        <Button href={`/v1/holes/report?format=csv${repo ? `&repo=${encodeURIComponent(repo)}` : ""}`} icon="get">Report</Button>
       </>} />
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
-      {a.repos.filter((r) => !r.scanned_at || r.unread.length || r.withheld).map((r) => (
+      {a.repos.filter((r) => !r.scanned_at || r.not_read.length || r.names_not_asked_about).map((r) => (
         <Note key={r.repo} tone="warn" icon="alert">
           {r.repo}: {r.scanned_at ? <>not scanned since <Time at={r.scanned_at} /></> : "never scanned"}
-          {r.unread.length ? `. ${r.unread.length} file${s(r.unread.length)} not read (${r.unread.slice(0, 2).join(", ")})` : ""}
-          {r.withheld ? `. ${r.withheld} name${s(r.withheld)} not asked about` : ""}.
+          {r.not_read.length ? `. ${r.not_read.length} file${s(r.not_read.length)} not read (${r.not_read.slice(0, 2).map((x) => x.path).join(", ")})` : ""}
+          {r.names_not_asked_about ? `. ${r.names_not_asked_about} name${s(r.names_not_asked_about)} not asked about` : ""}.
         </Note>
       ))}
       <FactList items={[["Open", <Count key="o" n={a.counts.open} />], ["Past the date", <Count key="p" n={a.counts.past_fix_by} hot={a.counts.past_fix_by > 0} />], ["Fixed", <Count key="g" n={a.counts.gone} />], ["Came back", <Count key="c" n={a.counts.came_back} hot={a.counts.came_back > 0} />], ["Not judged", <Count key="n" n={a.counts.not_judged} />]]} />
       <Segmented label="Show" value={f} options={FILTERS.map(([value, label]) => ({ value, label }))} onChange={setF} />
       <DataTable<HoleRow> label="Known holes" columns={cols} rows={rows} rowId={(r) => r.key} flush
-        summary={(r) => ({ icon: SEV[r.severity]?.[1] ?? "dash", tone: SEV[r.severity]?.[2], title: `${r.name} ${r.version ?? ""}`.trim(), facts: `${r.state} · ${r.say}` })}
-        empty={<Empty icon="check" title={a.rows.length ? "Nothing here" : "No known hole"}>{a.rows.length ? "No hole is in this state." : "Nothing was found in what was read. Scan now reads again."}</Empty>} />
+        summary={(r) => ({ icon: SEV[r.severity]?.[1] ?? "dash", tone: SEV[r.severity]?.[2], title: `${r.name} ${(r.versions ?? []).join(", ")}`.trim(), facts: `${r.state} · ${r.say}` })}
+        empty={<Empty icon="check" title={all.length ? "Nothing here" : "No known hole"}>{all.length ? "No hole is in this state." : "Nothing was found in what was read. Scan now reads again."}</Empty>} />
       {groups.length ? <>
         <h2>What Loki proposes</h2>
         <DataTable<HoleGroup> label="Proposed fixes" columns={gcols} rows={groups} rowId={(g) => g.key} flush summary={(g) => ({ icon: "pr", title: g.steps[0] ? `${g.steps[0].name} ${g.steps[0].from} to ${g.steps[0].to ?? "no fix"}` : g.key, facts: `${KIND[g.kind]} · ${g.say ?? stepSay(g)}` })} />

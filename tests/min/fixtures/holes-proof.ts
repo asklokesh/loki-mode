@@ -51,6 +51,10 @@ await want("the repository has no check that ran green", { checks: false }, "NOT
   row("a bump and a login edit: the scan hands in no check", b !== null && b.stands && !b.only_dependency_files && cands === 0, JSON.stringify({ stands: b?.stands, only: b?.only_dependency_files, cands }));
 }
 {
+  const { b, cands } = await run({ also: { "package.json": JSON.stringify({ name: "app", version: "1.0.0", scripts: { postinstall: "node x.js" }, dependencies: { lodash: "^4.17.21" } }) } });
+  row("a bump and a changed script in package.json: the scan hands in no check", b !== null && !b.stands && !b.only_dependency_files && b.lowers === "NOT_PROVEN" && cands === 0, JSON.stringify({ stands: b?.stands, lowers: b?.lowers, cands }));
+}
+{
   const { b } = await run({ task: null });
   row("a run not asked to fix keeps its label", b !== null && b.lowers === "none" && !b.stands, JSON.stringify({ lowers: b?.lowers }));
 }
