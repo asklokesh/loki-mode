@@ -195,7 +195,9 @@ Limits per container, each with one override: memory 2g, or 4g for an install (`
 - If you run the Loki Hub, it reads the checks from GitHub with the login of the machine it runs on, and stores none of them.
 
 The check's text can hold the first error of a run and a test the pull request adds. GitHub also keeps the result with the
-workflow run (the short file stores it as an artifact for 7 days).
+workflow run (the short file stores it as an artifact for 7 days). The readable result page and that same result are also in the
+run's `loki-proof` artifact for 30 days, and the check links the run. Anyone who can read the repository's workflow runs can
+open them.
 
 ## The pull request's own tests (TESTED)
 

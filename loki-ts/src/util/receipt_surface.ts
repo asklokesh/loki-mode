@@ -181,7 +181,8 @@ export function postReceiptComment(a: {
 export const DEEP_COMMENT_LEAD = "## Loki deep verify: ";
 
 /** #849: the proof of a run as files a reviewer opens, never committed to the branch. A folder beside the receipt (PROOF_DIR): the readable page, the signed statement
- *  (the passport's two files), and the pictures and recordings the run sealed. Pictures come only from the receipt's own hash-checked list and the app proof's recordings;
+ *  (the passport's two files), the pictures and videos the run sealed (the receipt's own hash-checked list), and the app proof's recordings, which no signature covers and the
+ *  page says so. A browser trace is never copied: it holds request headers and page contents in the clear, and masking does not reach inside it;
  *  a file that is a link, is outside the run, is over PROOF_FILE_MAX or would pass PROOF_TOTAL_MAX is left out and said so on the page. The page is masked like every
  *  other text of a run. Pixels are not masked: a picture is what the run sealed. How the folder reaches a reviewer: in CI the workflow's own upload step (proofFilesNote),
  *  anywhere else the files stay with the run, because a pull request takes no file from the token Loki holds. */
@@ -197,24 +198,28 @@ const plainFile = (runDir: string, rel: string): boolean => {
 };
 const flat = (rel: string): string => rel.replace(/[^A-Za-z0-9._-]+/g, "_");
 
-/** Pure: the readable page. `shown` are the folder-relative files of pictures and recordings, with their sha256. */
-export function renderProofPage(i: { runId: string; receipt: Record<string, unknown> | null; passport: Passport | null | undefined; shown: readonly { rel: string; sha256: string }[]; left: readonly string[]; repoDir?: string }): string {
+interface ProofFile { rel: string; sha256: string; sealed: boolean }
+/** Text of the repository, a check or a model on the page: quoteSafe, and no picture loaded from an address it names. */
+const pageText = (t: string): string => quoteSafe(t).replace(/!\[/g, "!\u200b[");
+/** Pure: the readable page. `shown` are the folder-relative files of pictures and recordings, with their sha256 and whether the signed record holds that hash. */
+export function renderProofPage(i: { runId: string; receipt: Record<string, unknown> | null; passport: Passport | null | undefined; shown: readonly ProofFile[]; left: readonly string[]; repoDir?: string }): string {
   const r = i.receipt ?? {}, card = proofCardOf(i.receipt), verdict = typeof r["verdict"] === "string" ? (r["verdict"] as string) : "no sealed receipt";
   const sha = typeof r["receipt_sha256"] === "string" ? (r["receipt_sha256"] as string) : null;
-  const rows = card.before.flatMap((b) => [`- ${b.step ? "step" : "test"} ${b.file}: ${b.after === "pass" ? "failed before the change and passes after it" : `after the change: ${b.after}`}`, ...b.lines.slice(0, 3).map((l) => `  - before the change: ${l}`)]);
-  const pics = i.shown.map((f) => (evidenceKind(f.rel) === "screenshot" ? `![${f.rel}](${f.rel})\n\n${f.rel} (sha256:${f.sha256})` : `[${f.rel}](${f.rel}) (sha256:${f.sha256})`));
+  const rows = card.before.flatMap((b) => [`- ${b.step ? "step" : "test"} ${pageText(b.file)}: ${b.after === "pass" ? "failed before the change and passes after it" : `after the change: ${b.after}`}`, ...b.lines.slice(0, 3).map((l) => `  - before the change: ${pageText(l)}`)]);
+  const hashOf = (f: ProofFile): string => (f.sealed ? `(sha256:${f.sha256}, in the run's record)` : `(sha256:${f.sha256}, a recording of the app proof; the run's record does not hold this hash)`);
+  const pics = i.shown.map((f) => (evidenceKind(f.rel) === "screenshot" ? `![${f.rel}](${f.rel})\n\n${f.rel} ${hashOf(f)}` : `[${f.rel}](${f.rel}) ${hashOf(f)}`));
   const p = i.passport && !("missing" in i.passport) ? i.passport : null;
   const text = [
     `# Loki proof for run ${i.runId}`, "",
-    `Result: ${verdict}. ${sha ? `The record's digest is sha256:${sha}.` : "No record was sealed."}`, "",
+    `Result: ${pageText(verdict)}${p ? "" : ", as the run wrote it down; no signed copy is in this folder"}. ${sha ? `The record's digest is sha256:${sha}.` : "No record was sealed."}`, "",
     "## Shown", "",
-    card.state === "shown" ? `The change was shown to work by a check that fails without it and passes with it.` : `Not shown: ${card.why || "the proof did not run"}.`,
+    card.state === "shown" ? `The change was shown to work by a check that fails without it and passes with it.` : `Not shown: ${pageText(card.why || "the proof did not run")}.`,
     ...rows, "",
     "## Not proven", "",
-    ...(card.notProven.length ? [...card.notProven.map((x) => `- ${x}`), ...(card.notProvenMore ? [`- and ${card.notProvenMore} more in the record`] : [])] : ["Nothing is recorded as not proven."]), "",
+    ...(card.notProven.length ? [...card.notProven.map((x) => `- ${pageText(x)}`), ...(card.notProvenMore ? [`- and ${card.notProvenMore} more in the record`] : [])] : ["Nothing is recorded as not proven."]), "",
     "## Pictures and recordings", "",
-    ...(pics.length ? pics.flatMap((x) => [x, ""]) : ["This run sealed none."]),
-    ...(i.left.length ? ["", "Left out of this folder:", ...i.left.map((x) => `- ${x}`), ""] : []),
+    ...(pics.length ? pics.flatMap((x) => [x, ""]) : ["This folder holds none."]),
+    ...(i.left.length ? ["", "Left out of this folder:", ...i.left.map((x) => `- ${pageText(x)}`), ""] : []),
     "## The signed statement", "",
     ...(p ? [`The signed record is receipt.dsse.json and the public key is pubkey.jwk, in this folder. Check them with \`loki verify --pubkey pubkey.jwk receipt.dsse.json\`.`, `Key id: ${p.kid}. Commit: ${p.head}.`] : [`This folder holds no copy of the signed record${i.passport && "missing" in i.passport ? `: ${i.passport.missing}` : ""}. The run's own receipt is the record: \`loki verify ${i.runId}\`.`]), "",
   ].join("\n");
@@ -227,19 +232,20 @@ export function buildProofFolder(runDir: string, receipt: Record<string, unknown
   try {
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(join(dir, "evidence"), { recursive: true });
-    const shown: { rel: string; sha256: string }[] = [];
+    const shown: ProofFile[] = [];
     let total = 0;
     const take = (rel: string, sha: string | null): void => {
       const src = join(runDir, rel);
+      if (evidenceKind(rel) === "trace") return void out.left.push(`${rel} is a browser trace, which can hold request headers and page contents, so it stays with the run`);
       if (!plainFile(runDir, rel)) return void out.left.push(`${rel} is not a plain file inside the run`);
       let size = 0;
       try { size = lstatSync(src).size; } catch { return void out.left.push(`${rel} could not be read`); }
       if (size > PROOF_FILE_MAX) return void out.left.push(`${rel} is over ${PROOF_FILE_MAX / 1024 / 1024} MB`);
       if (total + size > PROOF_TOTAL_MAX) return void out.left.push(`${rel} would pass the ${PROOF_TOTAL_MAX / 1024 / 1024} MB the folder holds`);
-      const to = `evidence/${flat(rel)}`;
+      const name = flat(rel), to = `evidence/${shown.some((f) => f.rel === `evidence/${name}`) ? `${shown.length + 1}-${name}` : name}`; // two paths can flatten to one name
       copyFileSync(src, join(dir, to));
       total += size;
-      shown.push({ rel: to, sha256: sha ?? sha256File(src) });
+      shown.push({ rel: to, sha256: sha ?? sha256File(src), sealed: sha !== null });
     };
     const screens = receipt?.["evidence_screens"];
     if (screens !== undefined) {
@@ -249,7 +255,7 @@ export function buildProofFolder(runDir: string, receipt: Record<string, unknown
     }
     try {
       const ap = JSON.parse(readFileSync(join(runDir, "app-proof.json"), "utf8")) as { lines?: { local?: { recording?: unknown }; live?: { recording?: unknown } | null }[] };
-      const recs = new Set((Array.isArray(ap.lines) ? ap.lines : []).flatMap((l) => [l.local?.recording, l.live?.recording]).filter((x): x is string => typeof x === "string" && /\.webm$/.test(x)));
+      const recs = new Set((Array.isArray(ap.lines) ? ap.lines : []).flatMap((l) => [l.local?.recording, l.live?.recording]).filter((x): x is string => typeof x === "string" && /^app-proof\/line-\d+\.(?:local|live)\.webm$/.test(x))); // the names features/app_proof.ts gives its recordings, nothing else
       for (const rel of recs) take(rel, null);
     } catch { /* no app proof for this run */ }
     out.pictures = shown.length;
@@ -269,8 +275,9 @@ export function buildProofFolder(runDir: string, receipt: Record<string, unknown
   }
 }
 
-/** The comment's lines about the folder. In CI, only when the workflow says it uploads the folder (LOKI_PROOF_ARTIFACT, set by loki-issue-to-pr.yml beside its upload
- *  step), a link to that run's files; anywhere else it says plainly that nothing is attached and where the files are read. */
+/** The comment's lines about the folder. In a workflow of the person's own that runs `loki start` and uploads the folder, LOKI_PROOF_ARTIFACT names that artifact
+ *  (docs/PROOF-PASSPORT.md) and the comment links the run's files; anywhere else it says plainly that nothing is attached and where the files are read. loki-issue-to-pr.yml
+ *  runs with --no-pr, so it posts no such comment: its pull request body has the link. */
 export function proofFilesNote(f: ProofFolder, runId: string, env: NodeJS.ProcessEnv = process.env): string[] | null {
   if (f.files.length === 0) return f.left.length ? [`No proof files were made: ${f.left[0]}.`] : null;
   const what = `the proof page, ${f.files.includes("receipt.dsse.json") ? "the signed statement" : "no signed statement"} and ${f.pictures} picture${f.pictures === 1 ? "" : "s or recordings"}`;
@@ -278,5 +285,5 @@ export function proofFilesNote(f: ProofFolder, runId: string, env: NodeJS.Proces
   const lines = /^[A-Za-z0-9._-]{1,80}$/.test(art) && /^[\w.-]+\/[\w.-]+$/.test(repo) && /^\d+$/.test(id) && /^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(server)
     ? [`Files: ${what} are in the artifact "${art}" of [this workflow run](${server}/${repo}/actions/runs/${id}).`]
     : [`Files: ${what} were written by this run, but this pull request takes no file from the token the run used, so none is attached. \`loki receipt files ${runId}\` lists them on the machine that ran it.`];
-  return [...lines, ...f.left.slice(0, 5).map((l) => `Left out: ${l}.`)];
+  return [...lines, ...f.left.slice(0, 5).map((l) => `Left out: ${pageText(l)}.`)];
 }

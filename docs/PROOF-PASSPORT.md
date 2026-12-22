@@ -110,5 +110,11 @@ What the passport does not cover:
 - `events.jsonl` is not in the envelope, so the event-log checks do not run on a passport. For the full evidence (receipt, event log, key) use `loki receipt bundle <run-id>`.
 - The envelope is a copy of the receipt predicate: checks, cost, toolchain, evidence and assumptions are visible to anyone who can read the PR. Two guards keep it from leaking local detail: a receipt that mentions the repository path, your home directory, `/Users/` or `/home/` gets no passport (`receipt holds local paths`), and a passport above 60000 characters is not posted (`passport too large`). In both cases use `loki receipt bundle`.
 
+## The proof as files
+
+`loki receipt files <run-id> [--out <dir>]` writes the proof of a run as files: a readable page (`loki-proof.md`), the signed statement and its public key when the run has them, the pictures the run sealed, and the recordings of its app proof. The folder stays in `.loki/runs/<run-id>/proof` and is never put on the branch. Text on the page is masked. What a picture or a recording shows is not, so look at them before you hand them on. A browser trace is left out, because it can hold request headers.
+
+A pull request takes no file from the token Loki uses, so the receipt comment says that nothing is attached. In your own GitHub Actions workflow that runs `loki start`, upload the folder with `actions/upload-artifact` and set `LOKI_PROOF_ARTIFACT` to the artifact's name on the `loki start` step: the comment then links that workflow run. Leave it unset when nothing is uploaded.
+
 `LOKI_PR_PASSPORT=0` turns the passport off; the comment then says `Passport: passport disabled`. See `docs/merge-queue.md` for `loki review queue`, which ranks open Loki PRs and marks the ones whose passport verifies.
 

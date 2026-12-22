@@ -180,6 +180,7 @@ jobs:
       # A signed statement is in the loki-statement artifact when the caller is the file `loki verify-pr init --attest` writes.
       - name: Hand the proof page to the reviewer
         if: ${{ always() }}
+        continue-on-error: true   # the check is posted already; a failed upload does not change its result
         uses: actions/upload-artifact@v4
         with:
           name: loki-proof
