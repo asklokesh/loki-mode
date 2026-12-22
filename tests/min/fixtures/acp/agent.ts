@@ -53,7 +53,7 @@ async function ask(messages: Message[], signal: AbortSignal): Promise<Answer> {
 }
 function shell(command: string, cwd: string, signal: AbortSignal): Promise<string> {
   return new Promise((done) => {
-    const p = spawn("sh", ["-c", command], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const p = spawn(process.env.SHELL || "sh", ["-c", command], { cwd, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     p.stdout.on("data", (d) => { out += d; });
     p.stderr.on("data", (d) => { out += d; });

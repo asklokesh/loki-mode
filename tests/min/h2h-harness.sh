@@ -684,7 +684,7 @@ for s in s1 s2; do
   printf 'export function add(a: number, b: number): number {\n  return a + b;\n}\n\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' > "$SD/steps/$s/solution/calc.ts"
 done
 H2H_SEQUENCES_DIR="$T/seqs" E2E_STUB_MODE=done E2E_STUB_USAGE=50 LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js" \
-    H2H_LOKI_ENV="LOKI_E10_INVOKER=cli,LOKI_CLAUDE_CLI=$FIX/bin/claude,LOKI_E10_PLAN=1" TMPDIR="$T" \
+    H2H_LOKI_ENV="LOKI_E10_INVOKER=cli,LOKI_CLAUDE_CLI=$FIX/bin/claude,LOKI_E10_PLAN=1,LOKI_ALLOW_UNPINNED_AGENT=1" TMPDIR="$T" \
     bash benchmarks/h2h/run.sh --sequences calc --configs raw-sonnet,loki-sonnet-learn --laps 2 --timeout 120 --allow-dirty \
     --out "$T/learnseq.json" >"$T/learnseq.log" 2>&1
 J="$T/learnseq.json"
