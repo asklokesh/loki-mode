@@ -1,0 +1,34 @@
+lockfileVersion: 5.4
+
+specifiers:
+  lodash: ^4.17.21
+  mocha: ^9.0.0
+
+dependencies:
+  lodash: 4.17.21
+
+devDependencies:
+  mocha: 9.2.2
+
+packages:
+
+  /lodash/4.17.21:
+    resolution: {integrity: sha512-x}
+    dev: false
+
+  /minimist/1.2.6:
+    resolution: {integrity: sha512-x}
+    dev: true
+
+  /mocha/9.2.2:
+    resolution: {integrity: sha512-x}
+    hasBin: true
+    dependencies:
+      minimist: 1.2.6
+    dev: true
+
+  github.com/x/y/abc123:
+    resolution: {tarball: https://codeload.github.com/x/y/tar.gz/abc123}
+    name: y
+    version: 1.0.0
+    dev: false

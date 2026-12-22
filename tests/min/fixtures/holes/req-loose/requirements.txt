@@ -1,0 +1,4 @@
+-r base.txt
+--extra-index-url https://pypi.corp.example/simple
+flask>=2.0
+requests==2.31.0

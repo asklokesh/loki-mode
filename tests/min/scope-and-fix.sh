@@ -7228,6 +7228,46 @@ done <<< "$out"
 # ---- LANE 9 legs (12.0.0) begin ----
 # ---- LANE 9 legs (12.0.0) end ----
 
+# ---- KNOWN HOLES lane 2 (read) legs begin ----
+# Reading dependency files for the scan for known holes (loki-ts/src/supply/lock_read.ts), no model and no network. One small sample per format sits in fixtures/holes;
+# fixtures/holes/check.ts prints what the reader makes of them and expected-read.txt is the reviewed answer.
+#   read:     npm (lockfile 1 and 3, an alias, a workspace link, a git source, a private address), pnpm 5, 6 and 9, yarn 1 and Berry, bun (the text form, trailing commas),
+#             uv, poetry, Cargo, go.mod (a private module, a go line below 1.17, a replace line) and requirements files (compiled, hashed, loose, a private index) give
+#             the packages with direct, dev, the direct packages that bring each in, and the origin; a git, file or link source is counted and makes the file partial;
+#             a name that may not leave makes it partial; a manifest with no lockfile, a binary lockfile, Pipfile.lock and a Maven file are unread.
+#   versions: cmpVersion and breaking on npm, PyPI (epoch, pre, post, dev, local), Go (pseudo versions) and Cargo strings; null where nothing can be ordered.
+#   names:    which names are private: the user's .npmrc scope, a yarn scope, the organisation's prefixes (case and dash blind for PyPI), GOPRIVATE globs, a private
+#             GOPROXY; sendable never lets a private name out, and lets an unknown one out only when asked.
+#   bad:      a cut file, an unreadable file (text null), an empty lockfile and a lockfile with no version line are unread, never "no packages".
+#   files:    depFilesAt on the working tree and on a commit: node_modules is not entered, a deleted file is not listed, a binary file reads null, a commit or folder that
+#             cannot be read gives null, an option-shaped commit is refused.
+#   own:      the repository's own bun.lock reads in full, with typescript direct and dev.
+# Planted faults (seen red, then restored): sendable returning true for private (names); depFilesAt keeping node_modules paths (files); breaking false below 1.0 (versions);
+# no lockfileVersion check in readPnpm (bad).
+H="$ROOT/tests/min/fixtures/holes"
+holes() { (cd "$ROOT/loki-ts" && bun "$H/check.ts" "$@" 2>&1); }
+r="$(holes read)"
+if [ "$r" = "$(cat "$H/expected-read.txt")" ]; then ok "holes read: every format gives its packages, flags and origins; git, private and unread files are named"; else bad "holes read differs: $(diff <(printf '%s\n' "$r") "$H/expected-read.txt" | head -8)"; fi
+r="$(holes versions)"
+want=$'-1,-1,-1,-1,-1,-1,0,0,0,null\n0,-1,-1,-1,-1,-1,-1,1,1,1,-1,0,0,1,null\n-1,-1,1,1\nfalse,false,true,false,true,true,false,true,false,true,null\nfalse,true,true,true,false,null\ntrue,false,true\nfalse true 4'
+[ "$r" = "$want" ] && ok "holes versions: cmpVersion orders npm, PyPI, Go and Cargo strings; breaking says major, 0.x minor and 0.0.x patch; null where nothing orders" || bad "holes versions gave: $r"
+r="$(holes names "$T/holes-names")"
+want=$'100110111110010\n10100101'
+[ "$r" = "$want" ] && ok "holes names: scope, prefix, GOPRIVATE and GOPROXY settings make names private; sendable never sends a private name and sends an unknown one only when asked" || bad "holes names gave: $r (want $want)"
+r="$(holes bad)"
+want='unread:0 unread:0 unread:0 read:0 unread:0 read:0 read:1 unread:0 unread:0 unread:0 unread:0 read:0'
+[ "$r" = "$want" ] && ok "holes bad: a cut, unreadable, empty or version-less file is unread, never an empty package list" || bad "holes bad gave: $r (want $want)"
+r="$(holes files "$T/holes-files")"
+want=$'tree Cargo.lock:12 build/yarn.lock:19 bun.lockb:null uv.lock:12\nhead build/yarn.lock:19 bun.lockb:null package-lock.json:40 uv.lock:12\nfirst build/yarn.lock:19 bun.lockb:null go.mod:18 package-lock.json:40\nbad null null null'
+[ "$r" = "$want" ] && ok "holes files: depFilesAt reads the working tree and a commit without a checkout, skips node_modules and deleted files, reads a binary file as null and refuses what it cannot read" || bad "holes files gave: $r (want $want)"
+r="$(cd "$ROOT/loki-ts" && bun -e '
+const L = await import("./src/supply/lock_read.ts"), fs = await import("node:fs");
+const priv = await L.privateNames("/nonexistent", { HOME: process.env.HOME }, null, { goEnv: {} });
+const x = L.readDeps([{ path: "bun.lock", text: fs.readFileSync("bun.lock", "utf8") }], priv), ts = x.packages.find((p) => p.name === "typescript");
+console.log(`${x.reads[0].state} ${x.packages.length > 100} ${ts?.direct} ${ts?.dev}`);' 2>&1 | tail -1)"
+[ "$r" = "read true true true" ] && ok "holes own: the repository's own bun.lock reads in full, typescript direct and dev" || bad "holes own gave: $r"
+# ---- KNOWN HOLES lane 2 (read) legs end ----
+
 # COMMENTS ONLY (#820, #826): a hunk of comments credits no declaration, whatever git's heading names; a hunk with code still does. Planted fault (seen red, then
 # restored): check_result.ts changedSymbols without `&& addedCode.length > 0` (the first three cells name add or total). Third part: a comment the compiler or a check acts on,
 # and text that only looks like a comment, are code (seen red 2026-12-21: DIRECTIVE.test(t) dropped from codeLinesOf; jsPieces without its JS_REGEX read). The engine rows are false-verified.sh K1, K1P, C4P.

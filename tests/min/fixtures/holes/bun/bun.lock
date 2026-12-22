@@ -1,0 +1,39 @@
+{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "demo",
+      "dependencies": {
+        "@scope/a": "1.0.0",
+        "b": "^2.0.0",
+        "w": "workspace:*",
+      },
+      "devDependencies": {
+        "typescript": "^5.6.0",
+      },
+    },
+    "packages/w": {
+      "name": "w",
+      "dependencies": {
+        "c": "^1.0.0",
+      },
+    },
+  },
+  "packages": {
+    "@scope/a": ["@scope/a@1.0.0", "", { "dependencies": { "d": "1.0.0" } }, "sha512-x"],
+
+    "b": ["b@2.0.1", "", { "dependencies": { "d": "^2.0.0" } }, "sha512-x"],
+
+    "b/d": ["d@2.1.0", "", {}, "sha512-x"],
+
+    "c": ["c@1.0.0", "https://npm.corp.example/", {}, "sha512-x"],
+
+    "d": ["d@1.0.0", "", {}, "sha512-x"],
+
+    "gh": ["gh@github:x/y#abc", {}, "abc"],
+
+    "typescript": ["typescript@5.6.2", "", { "bin": { "tsc": "bin/tsc" } }, "sha512-x"],
+
+    "w": ["w@workspace:packages/w"],
+  }
+}
