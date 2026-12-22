@@ -2,18 +2,26 @@
 // one commit and can report that answer as a commit status. The code host does the merging, through a branch rule that requires the status: Loki has no
 // merge bot. A change in a hold class is never a yes until its named approver answered. New file: `loki merge pr` gates a merge a person asked for.
 // A kind is allowed only by a named person, on a record above EARN_BAR, and the first bad result takes it back (13.22.0).
-import { existsSync, readFileSync } from "node:fs";
+// What "may this merge without a reviewer" asks, each judged:
+//   the policy file names the kind: keep (the half a reader of the repository sees; folding it into the signed line is named under later)
+//   the signed allow line: keep. The earn bar: keep. Never alone for data: keep.
+//   guarded paths: keep; it already matches every file under .loki/, so the journey files need no row of their own
+//   a VERIFIED receipt and the holds: keep
+//   a confirmed journey passes on this commit (13.23.0): a check that runs, not a case a reader judges
+// The delivery switch lives here too: off unless the newest signed deliver line of a person says on. Anything that cannot be read is off.
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
 import { recordDir as recordDirOf, repoId, writeAtomic, type RunOutcome } from "../util/repo_record.ts";
 import { isSettled, keptAsDelivered, settledOf, takenBack } from "../measures/kept.ts";
 import type { CardRow } from "../metrics/scorecard.ts";
-import { actIds, appendShip, newShipId, personOf, readShip, sessionProblem, shipRecordDir, type ReadLine } from "./ledger.ts";
+import { actIds, appendShip, newShipId, personOf, readShip, sessionProblem, shipFile, shipRecordDir, type ActIds, type ReadLine } from "./ledger.ts";
 import { CATEGORIES, categoryOf, changeOf, type Category } from "./change.ts";
 import { verifiedReceipt, type Place } from "./environments.ts";
 import { judgeDir } from "./after_deploy.ts";
 import { holdsOf, holdStates, moreHolds, waitingFor } from "./holds.ts";
 import { POLICY_FILE, productionPolicy } from "./targets.ts";
+import { journeysAnswer } from "./journeys.ts";
 
 export const STATUS_NAME = "Loki merge policy";
 export interface MergeAnswer { may: boolean; category: Category; head: string; reasons: string[] }
@@ -207,7 +215,124 @@ export async function mergeAnswer(p: Place, base: string, head: string): Promise
   const more = reasons.length ? [] : await moreHolds({ runDir: judgeDir(p.recordDir, head.slice(0, 12)), repoDir: p.repoDir }, change, asked, found, p.env);
   const states = holdStates([...found, ...more], head, p.policy, p.lines);
   reasons.push(...waitingFor(states, head, p.policy));
+  const j = journeysAnswer(p.repoDir, head, p.env);
+  if (!j.may) reasons.push(...j.reasons);
   return { may: reasons.length === 0, category, head, reasons };
+}
+
+// ---------- the delivery switch ----------
+
+export interface DeliverState { on: boolean; by: string | null; targets: string[]; until: string | null; limit_usd: number | null; spent_usd: number }
+type DeliverAct = "on" | "off" | "pause" | "spent" | "arm" | "disarm" | "answer" | "revert" | "wrong_call";
+
+const SWITCH_ACTS: readonly string[] = ["on", "off", "pause"];
+const deliverOffState = (): DeliverState => ({ on: false, by: null, targets: [], until: null, limit_usd: null, spent_usd: 0 });
+/** A date alone runs to the end of that day, UTC. NaN when it is no date, so it never reads as still running. */
+const endOf = (until: string): number => Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(until) ? `${until}T23:59:59.999Z` : until);
+
+/** The lines and the newest one that turned delivery on, off or paused. Null: the record cannot be read, its last line is torn, or a line that would decide is not signed. */
+function deliverSwitch(repoDir: string, env: NodeJS.ProcessEnv): { lines: ReadLine[]; last: ReadLine | null } | null {
+  try {
+    const dir = recordDirOf(repoId(repoDir), env);
+    let text = "";
+    try {
+      text = readFileSync(shipFile(dir), "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") return null;
+    }
+    const lines = readShip(dir);
+    const end = text.split("\n").filter((l) => l.trim() !== "").at(-1);
+    if (end !== undefined) {
+      const id = (JSON.parse(end) as { id?: unknown }).id;
+      if (!lines.some((l) => l.id === id)) return null;
+    }
+    const deliver = lines.filter((l) => l.kind === "deliver");
+    const last = deliver.findLast((l) => SWITCH_ACTS.includes(String(l.data["act"]))) ?? null;
+    if ((deliver.length && !deliver.at(-1)!.trusted) || (last && !last.trusted)) return null;
+    return { lines, last };
+  } catch {
+    return null;
+  }
+}
+
+export function deliverState(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): DeliverState {
+  const s = deliverSwitch(repoDir, env);
+  if (!s?.last || s.last.data["act"] !== "on" || s.last.by === null) return deliverOffState();
+  const d = s.last.data;
+  const until = textOr(d["until"]);
+  if (until !== null && !(endOf(until) > now.getTime())) return deliverOffState();
+  const spent = s.lines
+    .slice(s.lines.lastIndexOf(s.last) + 1)
+    .filter((l) => l.kind === "deliver" && l.trusted && l.data["act"] === "spent")
+    .reduce((sum, l) => sum + (typeof l.data["usd"] === "number" && l.data["usd"] > 0 ? l.data["usd"] : 0), 0);
+  const targets = Array.isArray(d["targets"]) ? d["targets"].filter((t): t is string => typeof t === "string") : [];
+  return { on: true, by: s.last.by, targets, until, limit_usd: typeof d["limit_usd"] === "number" ? d["limit_usd"] : null, spent_usd: spent };
+}
+
+export function deliverSay(repoDir: string, env: NodeJS.ProcessEnv = process.env): string {
+  const s = deliverSwitch(repoDir, env);
+  if (!s) return "Whether delivery is on for this repository could not be read, so it is off.";
+  const l = s.last;
+  if (!l) return "Delivery was never turned on for this repository.";
+  const day = l.at.slice(0, 10);
+  if (l.data["act"] === "pause") return `Delivery is off: Loki paused it on ${day} because ${String(l.data["why"] ?? "").replace(/\s+/g, " ").trim().slice(0, 200).replace(/\.$/, "") || "no reason was written"}.`;
+  if (l.data["act"] === "off") return `Delivery is off, turned off by ${l.by} on ${day}.`;
+  const until = textOr(l.data["until"]);
+  if (until !== null && !deliverState(repoDir, env).on) return `Delivery is off: it ended on ${until.slice(0, 10)}. ${l.by} had turned it on.`;
+  return `Delivery is on, turned on by ${l.by} since ${day}${until === null ? "" : `, until ${until.slice(0, 10)}`}.`;
+}
+
+function appendDeliver(repoDir: string, env: NodeJS.ProcessEnv, by: string | null, data: { act: DeliverAct; targets?: string[]; until?: string | null; limit_usd?: number | null; why?: string | null; change?: string; head?: string | null; usd?: number | null; about?: string; ids?: ActIds; trace_id?: string | null }): void {
+  const now = new Date();
+  appendShip(shipRecordDir(repoDir, env), { id: newShipId(now), kind: "deliver", at: now.toISOString(), target: null, environment: null, commit: null, by, data: { targets: [], until: null, limit_usd: null, usd: null, about: null, why: null, change: null, head: null, ...data, ids: data.ids ?? actIds(env), trace_id: data.trace_id ?? null } });
+}
+
+export async function deliverOn(repoDir: string, a: { by: string; targets?: string[]; until?: string | null; limit_usd?: number | null }, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; say: string }> {
+  const no = (say: string): { ok: boolean; say: string } => ({ ok: false, say });
+  const session = sessionProblem(env);
+  if (session) return no(session);
+  const who = personOf(a.by, env);
+  if (who.startsWith("error:")) return no(who.slice(7));
+  const limit = a.limit_usd ?? null;
+  if (limit !== null && !(Number.isFinite(limit) && limit > 0)) return no("The money limit must be a positive number.");
+  const until = a.until ?? null;
+  if (until !== null && !(endOf(until) > Date.now())) return no(`The end date must be a date that has not passed: ${until}`);
+  try {
+    const named = productionPolicy(repoDir).targets.map((t) => t.name);
+    const unknown = (a.targets ?? []).filter((t) => !named.includes(t));
+    if (unknown.length) return no(`Not a target of the policy file (${POLICY_FILE}): ${unknown.join(", ")}`);
+    const file = shipFile(shipRecordDir(repoDir, env));
+    // a torn last line would swallow the new one; end it, so the line a person writes now stands on its own
+    if (existsSync(file) && !readFileSync(file, "utf8").endsWith("\n")) appendFileSync(file, "\n");
+    appendDeliver(repoDir, env, who, { act: "on", targets: a.targets?.length ? [...new Set(a.targets)] : named, until, limit_usd: limit });
+  } catch (e) {
+    return no((e as Error).message);
+  }
+  if (!deliverState(repoDir, env).on) return no(`The line was written, but delivery still reads as off. ${deliverSay(repoDir, env)}`);
+  return { ok: true, say: deliverSay(repoDir, env) };
+}
+
+/** by null: Loki paused it. */
+export function deliverOff(repoDir: string, a: { by: string | null; why: string; act?: "off" | "pause" }, env: NodeJS.ProcessEnv = process.env): { ok: boolean; say: string } {
+  let who: string | null = null;
+  if (a.by !== null) {
+    const session = sessionProblem(env);
+    if (session) return { ok: false, say: session };
+    who = personOf(a.by, env);
+    if (who.startsWith("error:")) return { ok: false, say: who.slice(7) };
+  }
+  try {
+    appendDeliver(repoDir, env, who, { act: a.by === null ? "pause" : (a.act ?? "off"), why: a.why });
+  } catch (e) {
+    return { ok: false, say: (e as Error).message };
+  }
+  return { ok: true, say: deliverSay(repoDir, env) };
+}
+
+export function deliverLine(repoDir: string, by: string | null, data: { act: "spent" | "arm" | "disarm" | "answer" | "revert" | "wrong_call"; change?: string; head?: string | null; usd?: number | null; about?: string; ids?: ActIds; trace_id?: string | null }, env: NodeJS.ProcessEnv = process.env): void {
+  // the type keeps on, off and pause out; a caller past the type does not turn delivery on either
+  if (SWITCH_ACTS.includes(data.act)) throw new Error("this line cannot turn delivery on or off");
+  appendDeliver(repoDir, env, by, data);
 }
 
 /** Writes the categories into the repository's policy file, keeping everything else in it. */

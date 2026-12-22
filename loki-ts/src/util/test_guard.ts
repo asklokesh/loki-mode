@@ -1,12 +1,14 @@
 // util/test_guard.ts -- weakened-test detection for edited pre-existing test files. The implement and fix sessions may add to any existing test file
 // (the Wall stays read-only); the edit is never reverted. Seal caps the verdict at NOT PROVEN and names the file when a deletion, a dropped assertion or test
 // case, an added skip/only/xfail marker, an added setup/mock/fixture construct, a teardown added with no new case, or an added process exit is found (testFileWeakened). An added test block (with its own teardown) or a stricter assertion is kept and uncapped.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { safeGit } from "./safe_git.ts";
 import { escapeRegex } from "./regex_escape.ts";
 import { literalSkeleton, pinnedLines } from "../e10ext/assert_delta.ts";
 import { isTestFile } from "./test_file_text.ts";
+import { PERSON_ACCEPTS, PROTECTED_LEAD } from "../features/runner_config.ts";
+import { JOURNEYS_DIR, JOURNEYS_FILE } from "../ship/journeys.ts";
 
 const ASSERT_RE = /\b(?:expect|assert\w*|should|XCTAssert\w*|require\.\w+|self\.assert\w*|Assert\.\w+|t\.(?:is|not|equal|deepEqual|true|false|truthy|falsy|throws|ok|notOk|match|snapshot))\s*[(.]|^\s*assert\s/gm;
 const CASE_RE = /\b(?:it|test|describe|context)\s*(?:\.each\b[^(]*)?\(|\bdef\s+test_\w+|@Test\b|\[(?:Fact|Theory|Test|TestMethod)\]|\bfunc\s+Test\w+/g;
@@ -388,3 +390,17 @@ export function pinnedTestUpdates(repoDir: string, baseSha: string, reply: strin
 }
 /** Seal: one NOT PROVEN line per reported update the harness could not check (a checked one is listed in the receipt only). */
 export const pinnedUpdateNotes = (xs: readonly PinnedTestUpdate[]): string[] => xs.filter((x) => !x.verified).map((x) => `test update reported but not verified: ${x.test}:${x.line} (${x.why ?? "unchecked"})`);
+
+/** The journeys of a repository that a change edited, one protected file line each: the run's list of changed files leaves .loki/ out. headSha null reads the
+ *  worktree, new files too. When git cannot say and the repository has journeys, that holds as well. */
+export function journeyEdits(repoDir: string, baseSha: string, headSha: string | null): string[] {
+  const line = (path: string): string => `${PROTECTED_LEAD}${path} (confirmed journey): ${PERSON_ACCEPTS}`;
+  const only = ["--", JOURNEYS_FILE, JOURNEYS_DIR];
+  try {
+    const paths = safeGit(repoDir, ["diff", "--name-only", "--no-renames", "-z", baseSha, ...(headSha === null ? [] : [headSha]), ...only]).split("\0");
+    if (headSha === null) paths.push(...safeGit(repoDir, ["ls-files", "--others", "--exclude-standard", "-z", ...only]).split("\0"));
+    return [...new Set(paths.filter(Boolean))].map(line);
+  } catch {
+    return existsSync(join(repoDir, JOURNEYS_FILE)) ? [line(JOURNEYS_FILE)] : [];
+  }
+}

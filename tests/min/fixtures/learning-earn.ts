@@ -1,6 +1,7 @@
 // What Loki may do alone (13.22.0, loki-ts/src/ship/merge_policy.ts). New file: the night rows run one fixture per lane. Hermetic: a throwaway HOME, throwaway
 // repositories, no network. Usage: HOME=<tmp>/home bun --no-env-file learning-earn.ts <repo root> <tmp dir>
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -16,6 +17,8 @@ const merge = await import(src("ship/merge_policy.ts"));
 const envs = await import(src("ship/environments.ts"));
 const ledger = await import(src("ship/ledger.ts"));
 const record = await import(src("util/repo_record.ts"));
+const journeys = await import(src("ship/journeys.ts"));
+const guard = await import(src("util/test_guard.ts"));
 
 let failed = 0;
 const row = async (name: string, f: () => Promise<void>): Promise<void> => {
@@ -189,6 +192,71 @@ await row("E10 the record of one kind does not count for another", async () => {
   made(dir, "docs", times(10, "kept"));
   const r = await merge.allowAlone(dir, "code", "Lee");
   eq([r.ok, (await kindOf(dir, "code")).record.settled], [false, 0], r.say);
+});
+
+const NO_JOURNEY = "No journey is confirmed for this repository, so a person merges every change.";
+await row("J1 an allowed kind above the bar with no confirmed journey is no, with the one sentence", async () => {
+  const { dir } = await allowed();
+  const base = git(dir, "rev-parse", "HEAD");
+  const head = put(dir, "docs/j1.md", "x\n");
+  const a = await merge.mergeAnswer(envs.placeOf(dir), base, head);
+  eq([a.may, a.reasons.includes(NO_JOURNEY)], [false, true], a.reasons.join(" | "));
+});
+await row("J2 with a confirmed, shown to fail, passing journey the journeys say may", async () => {
+  const { dir } = await allowed();
+  const check = "const r = await fetch(process.env.APP_URL + '/hello'); process.exit(r.ok ? 0 : 1);\n";
+  const sha256 = createHash("sha256").update(check).digest("hex");
+  mkdirSync(join(dir, ".loki/journeys"), { recursive: true });
+  writeFileSync(join(dir, ".loki/journeys/hello.mjs"), check);
+  writeFileSync(join(dir, ".loki/journeys.json"), JSON.stringify({ v: 1, journeys: [{ id: "hello", words: "A visitor is greeted", expected: "a greeting", wrong: [], kind: "http", routes: ["/hello"], check: ".loki/journeys/hello.mjs", sha256 }] }));
+  const ok = await journeys.confirmJourney(dir, "hello", "Lee");
+  if (!ok.ok) throw new Error(ok.say);
+  const app = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("hello") });
+  try {
+    const base = git(dir, "rev-parse", "HEAD");
+    const head = put(dir, "docs/j2.md", "x\n");
+    const j = await journeys.checkJourneys(dir, { at: head, url: `http://127.0.0.1:${app.port}`, prove: true });
+    eq(j.may, true, j.reasons.join(" | "));
+    const why = (await merge.mergeAnswer(envs.placeOf(dir), base, head)).reasons.join(" | ");
+    if (/journey/i.test(why)) throw new Error(why);
+  } finally {
+    app.stop(true);
+  }
+});
+const lineAt = (dir: string, by: string | null, data: Record<string, unknown>): void => {
+  ledger.appendShip(ledger.shipRecordDir(dir), { id: ledger.newShipId(new Date()), kind: "deliver", at: new Date().toISOString(), target: null, environment: null, commit: null, by, data });
+};
+await row("D1 no deliver line is off; an unsigned on line and a torn last line are off", async () => {
+  const dir = mkRepo();
+  eq(merge.deliverState(dir).on, false, "never");
+  const on = await merge.deliverOn(dir, { by: "Lee" });
+  eq([on.ok, merge.deliverState(dir).on], [true, true], on.say);
+  const file = ledger.shipFile(ledger.shipRecordDir(dir));
+  appendFileSync(file, '{"v":1,"id":"ship-torn"');
+  eq(merge.deliverState(dir), { on: false, by: null, targets: [], until: null, limit_usd: null, spent_usd: 0 }, "torn");
+  const other = mkRepo();
+  appendFileSync(ledger.shipFile(ledger.shipRecordDir(other)), `${JSON.stringify({ v: 1, id: "ship-forged", kind: "deliver", at: "2026-12-01T00:00:00Z", target: null, environment: null, commit: null, by: "Lee", data: { act: "on" } })}\n`);
+  eq(merge.deliverState(other).on, false, "unsigned");
+});
+await row("D2 an on line past its end date is off", async () => {
+  const dir = mkRepo();
+  lineAt(dir, "Lee", { act: "on", targets: [], until: "2026-01-01", limit_usd: null });
+  eq(merge.deliverState(dir).on, false, "ended");
+});
+await row("D3 an agent session cannot turn it on, and a pause by Loki is off", async () => {
+  const dir = mkRepo();
+  const session = await merge.deliverOn(dir, { by: "Lee" }, { ...process.env, LOKI_E10_STAGE: "implement" });
+  eq([session.ok, merge.deliverState(dir).on], [false, false], session.say);
+  await merge.deliverOn(dir, { by: "Lee" });
+  merge.deliverOff(dir, { by: null, why: "a journey failed on what is live" });
+  eq([merge.deliverState(dir).on, merge.deliverSay(dir).includes("Loki paused it")], [false, true], merge.deliverSay(dir));
+});
+await row("G1 a change that edits a journey's check is one protected file line", async () => {
+  const dir = mkRepo();
+  const base = git(dir, "rev-parse", "HEAD");
+  const head = put(dir, ".loki/journeys/x.mjs", "process.exit(0);\n");
+  const want = ["protected file changed: .loki/journeys/x.mjs (confirmed journey): a person must accept it"];
+  eq([guard.journeyEdits(dir, base, head), guard.journeyEdits(dir, base, null)], [want, want], "lines");
 });
 
 process.exit(failed ? 1 : 0);
