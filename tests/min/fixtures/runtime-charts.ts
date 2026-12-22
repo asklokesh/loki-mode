@@ -33,7 +33,8 @@ try {
   check("boxes on: two roles and none has a secrets rule", roles.length === 2 && roles.every((d) => !/secrets/.test(d)), `${roles.length} roles`);
   check("boxes on: the deny policy", /boxes-deny-all/.test(on) && /podSelector: \{\}/.test(on));
   check("boxes on: the admission policy names the runtime class", /kind: ValidatingAdmissionPolicy\n/.test(on) && /runtimeClassName == 'gvisor'/.test(on));
-  check("boxes on: the worker has LOKI_BOX_DRIVER and the boxer account", /name: LOKI_BOX_DRIVER/.test(on) && /serviceAccountName: r-autonomi-boxer/.test(on));
+  check("boxes on: the worker has LOKI_BOX_DRIVER, and no pod runs as the boxer account", /name: LOKI_BOX_DRIVER/.test(on) && !/serviceAccountName: r-autonomi-boxer/.test(on));
+  check("boxes on: only the Control Plane mounts a cluster token", on.split(/^---$/m).filter((d) => /automountServiceAccountToken: true/.test(d)).every((d) => /serviceAccountName: r-autonomi-stopper/.test(d)));
   const bare = run(["template", "r", A, "--set", "boxes.enabled=true"]);
   check("boxes on with no runtime class fails with the sentence", bare.code !== 0 && /boxes\.enabled needs boxes\.runtimeClassName/.test(bare.out), bare.out);
   const lvl = run(["template", "r", A, "--set", "boxes.enabled=true", "--set", "boxes.allowContainerLevel=true"]);

@@ -1,9 +1,4 @@
-// P12-36: outbox for external side effects (PR create, comment post, deploy).
-// Each effect is recorded "pending" under an idempotency key BEFORE the post and "done" (with the
-// result) AFTER it. A kill between post and record leaves "pending"; on replay `probe` asks the
-// remote whether the keyed effect already landed and, if so, adopts it instead of posting again.
-// With no probe, replay re-posts, so the poster itself must tolerate duplicates (pr.ts push-pr
-// reuses an existing PR for the branch).
+// Outbox for external side effects: the durable spool for tracker notes, one key per delivery.
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, hostname, uptime } from "node:os";
@@ -17,36 +12,7 @@ export function idempotencyKey(kind: string, runId: string, discriminator: strin
   return createHash("sha256").update(`${kind}\0${runId}\0${discriminator}`).digest("hex").slice(0, 32);
 }
 
-type Rec<T> = { key: string; state: "pending" | "done"; result?: T };
-
-export function runOnce<T>(a: { dir: string; key: string; post: (key: string) => T; probe?: (key: string) => T | null; afterPost?: () => void; keep?: (r: T) => boolean }): T {
-  mkdirSync(a.dir, { recursive: true });
-  const file = join(a.dir, `outbox-${a.key}.json`);
-  let rec: Rec<T> | null = null;
-  if (existsSync(file)) {
-    try {
-      rec = JSON.parse(readFileSync(file, "utf8")) as Rec<T>;
-      if (rec === null || typeof rec !== "object") throw new Error("not a record");
-    } catch {
-      // A crash left a truncated entry: move it aside (kept for inspection), warn once, treat as absent.
-      rec = null;
-      const q = `${file}.corrupt-${Date.now()}`;
-      try { renameSync(file, q); process.stderr.write(`warn: outbox entry ${file} is corrupt; quarantined as ${q}\n`); } catch { /* best effort */ }
-    }
-  }
-  if (rec?.state === "done") return rec.result as T;
-  if (rec?.state === "pending" && a.probe) {
-    const found = a.probe(a.key);
-    if (found !== null) { atomicWriteJson(file, { key: a.key, state: "done", result: found }); return found; }
-  }
-  atomicWriteJson(file, { key: a.key, state: "pending" });
-  const result = a.post(a.key);
-  a.afterPost?.();
-  if (a.keep?.(result) !== false) atomicWriteJson(file, { key: a.key, state: "done", result }); // keep=false: a failed post stays pending so replay retries
-  return result;
-}
-
-// A3: the durable outbound spool, beside runOnce (which keeps its per-run file and single attempt for the PR create).
+// A3: the durable outbound spool. What a run itself sends (push, pull request, status, comment) is in engine10/publisher.ts.
 // One JSON file per delivery under LOKI_OUTBOX_DIR (default ~/.loki/outbox), so it outlives the run and the process.
 // An entry holds intent only: kind, target adapter, ticket ref and text. Never a header, a token or a URL built from
 // one: the adapter reads its credentials from the environment when it delivers. Text and errors are redacted before

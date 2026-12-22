@@ -73,7 +73,9 @@ export async function publish<T>(p: ActPlan<T>): Promise<ActResult<T>> {
     const s = await seen(p);
     if (s === "done") { finish("done", { repeated: true }); return { outcome: "done", value: null, repeated: true }; }
     const crashed = !lastResult || lastResult.outcome === "unknown";
-    if (crashed && kind !== "repeat_safe" && kind !== "read") {
+    // An act that takes a key (one pull request per head, one comment per run marker) may go again once the real system was read and does not hold it;
+    // a look that could not tell, and any act without a key, is never sent again by itself.
+    if (crashed && kind !== "repeat_safe" && kind !== "read" && !(kind === "takes_key" && s === "not_done")) {
       const why = `an earlier try of ${p.act} on ${p.target} has no result and the system does not show it; it is not sent again by itself`;
       finish("unknown", { why }); return { outcome: "unknown", why };
     }

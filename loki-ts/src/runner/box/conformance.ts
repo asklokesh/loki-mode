@@ -45,6 +45,8 @@ function findIn(tar: Uint8Array, want: string): Uint8Array | null {
   return null;
 }
 
+/** A check that could not be made on this driver: said as not run, never as a pass. */
+class NotRun extends Error {}
 export async function conformance(d: BoxDriver, o: { image: string; other?: BoxDriver; real: boolean }): Promise<{ driver: string; stand_in: boolean; checks: CheckResult[] }> {
   const made = new Map<string, BoxDriver>(), tag = randomBytes(4).toString("hex");
   const labels = (run: string, install = "conformance"): BoxLabels => ({ install, org: "local", run, attempt: "0", role: "box" });
@@ -59,7 +61,7 @@ export async function conformance(d: BoxDriver, o: { image: string; other?: BoxD
   };
   const out: CheckResult[] = [];
   const check = async (id: number, name: string, f: () => Promise<string>): Promise<void> => {
-    try { out.push({ id, name, result: "pass", why: await f() }); } catch (e) { out.push({ id, name, result: "fail", why: e instanceof Error ? e.message : String(e) }); }
+    try { out.push({ id, name, result: "pass", why: await f() }); } catch (e) { out.push({ id, name, result: e instanceof NotRun ? "not_run" : "fail", why: e instanceof Error ? e.message : String(e) }); }
   };
   const must = (ok: boolean, why: string): void => { if (!ok) throw new Error(why); };
 
@@ -80,15 +82,16 @@ export async function conformance(d: BoxDriver, o: { image: string; other?: BoxD
     const a = await mk(d, s1), b = await mk(d, s2);
     const boxes = (await d.list("box", { run: s1.labels.run })).map((x) => x.id), disks = (await d.list("disk", { run: s1.labels.run })).map((x) => x.id);
     must(boxes.includes(a) && boxes.includes(b), `boxes listed: ${boxes.join(",") || "none"}`);
-    must(disks.length >= 2, `disks listed: ${disks.length}`);
+    const own = d.name === "kubernetes"; // its work folder is the pod's own and ends with it, so there is no disk to list
+    must(own ? disks.length === 0 : disks.length >= 2, `disks listed: ${disks.length}`);
     must(run.length > 0, "");
-    if (!o.other) return "this install's boxes and disks were found by the run label; the other-install half was not run (no second install given)";
+    if (!o.other) return `this install's boxes${own ? "" : " and disks"} were found by the run label; the other-install half was not run (no second install given)`;
     const t = spec("two-other", "two");
     const x = await mk(o.other, t);
     const seen = [...(await d.list("box", { run: s1.labels.run })), ...(await d.list("disk", { run: s1.labels.run }))].map((y) => y.id);
     must(!seen.includes(x), "another install's box was listed");
     try { await d.list("box", { install: "someone-else" }); throw new Error("a list for another install's id did not fail"); } catch (e) { must(e instanceof BoxError && e.code === "invalid", `wrong error: ${String(e)}`); }
-    return "both boxes and their disks were found by the run label; the other install's box was never listed, and asking for its id is invalid";
+    return `both boxes${own ? " (their folders end with them, no disk is listed)" : " and their disks"} were found by the run label; the other install's box was never listed, and asking for its id is invalid`;
   });
 
   await check(3, "a detached job outlives the client; logs from an offset have no gap and no repeat", async () => {
@@ -152,6 +155,7 @@ export async function conformance(d: BoxDriver, o: { image: string; other?: BoxD
       await mk(d, spec("sw-u", "sw-unknown", { end_time: past, labels: labels(runs.unknown) })), await mk(d, spec("sw-l", "sw-live", { end_time: past, labels: labels(runs.live) }))];
     await sleep(2500);
     const mine = (await Promise.all([d.list("box", {}), d.list("disk", {})])).flat().filter((b) => Object.values(runs).includes(b.labels["loki.run"] ?? ""));
+    if (d.name === "kubernetes" && mine.length === 0) throw new NotRun("the cluster removed all four boxes at their end time by itself, so the sweep had nothing to delete here");
     must(mine.length >= ids.length, `only ${mine.length} of ${ids.length} found`);
     const known = (r: string): "live" | "ended" | "unknown" => (r === runs.ended ? "ended" : r === runs.live ? "live" : "unknown");
     const everything = (await Promise.all([d.list("box", {}), d.list("disk", {})])).flat().length;

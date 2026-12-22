@@ -1,8 +1,8 @@
 # Where a run's box lives
 
-No other doc owns this: where a build session runs, what a stop can reach and what the cluster must offer. Read it before turning boxes on.
+Where a build session runs, what a stop can reach and what the cluster must offer. Read this before turning boxes on.
 
-In 13.4.0 a worker's sessions still run in the worker pod. Setting `boxes.enabled` in the chart prepares the boxes namespace, the rights, the network and admission policies and the settings below, and it is what the Hub stop and `loki doctor --cluster` use. Sessions do not yet run through the driver. A lost pod starts the build again.
+In 13.4.0 a worker's sessions still run in the worker pod. Setting `boxes.enabled` in the chart prepares the boxes namespace, the rights, the network and admission policies and the settings below, and it is what the Hub stop and `loki doctor --cluster` use. Sessions do not yet run through the driver: LOKI_BOX_DRIVER=container asks for the container sessions LOKI_ISOLATION=container gives, unless LOKI_ISOLATION names host. A lost pod starts the build again.
 
 ## The three drivers
 
@@ -53,10 +53,10 @@ A call a flag rules out fails with one plain line.
 | --- | --- |
 | LOKI_BOX_DRIVER | host, container or kubernetes. Unset is host. |
 | LOKI_INSTALL_ID | Names this install on every label. Unset: made once in ~/.loki/install-id. The chart sets 12 hex of the release namespace and name. |
-| LOKI_BOX_REQUIRE_ISOLATION | The lowest isolation a run accepts. Unset: none required. |
-| LOKI_BOX_END_MINUTES | Minutes a box lives. Unset: 15. |
+| LOKI_BOX_REQUIRE_ISOLATION | The lowest isolation a run accepts. Unset: none required. Sessions have none (this machine) or container today, so a higher level refuses every run. |
+| LOKI_BOX_END_MINUTES | Minutes a box lives. Unset: 15. Set by the charts; nothing reads it until sessions start through a driver. |
 | LOKI_BOX_NAMESPACE | Namespace of the boxes. Unset: the pod's own. The chart sets <release namespace>-boxes. |
-| LOKI_BOX_RUNTIME_CLASS | Runtime class of a box pod. Unset: none, level container. |
+| LOKI_BOX_RUNTIME_CLASS | Runtime class of a box pod, or with the container driver the name of the Docker or Podman runtime. Unset: none, level container. |
 | LOKI_BOX_NODE_SELECTOR | JSON object. |
 | LOKI_BOX_TOLERATIONS | JSON array. |
 | LOKI_BOX_SANDBOX_API | Unset: agents.x-k8s.io/v1beta1. |
@@ -64,23 +64,18 @@ A call a flag rules out fails with one plain line.
 | LOKI_KUBE_TOKEN_FILE | Unset: the service account token path. |
 | LOKI_KUBE_CA_FILE | Unset: the service account ca.crt. |
 
-## The four sizes
-
-A box asks for cpu, memory and optionally disk. The four named sizes and their numbers belong to the box lane and are not in this lane's contract, so they are not written here. This is owed: fill this table from the box code once it is merged.
-
 ## What loki doctor --cluster shows
 
 The runtime classes and the isolation each gives, whether the Sandbox type is installed, the architectures of the nodes, whether network policies exist and whether a known enforcer runs, whether an admission policy exists, and whether this account may create sandboxes and may read secrets in the boxes namespace. A read the cluster refuses is shown as unknown, never guessed. It always ends with what it did not run: the four probes from a real box. With no cluster address it lists the local container runtimes and says today's worker is used.
 
 ## How a stop reaches boxes
 
-A stop writes its row first, so nothing new starts. Then the gates of the scope are stopped, every open item in scope is cancelled so the run's Hub login ends, and the boxes are stopped and deleted without waiting. The Hub needs a box driver for that: in the Autonomi chart the Control Plane uses the stopper account (sandboxes get, list, patch, delete; pods get, list); in the Hub chart set `stopper.enabled`. Without a driver the stop says each box ends at its own end time. It always says what it cannot reach: a GitHub App installation token lives up to one hour, and a static model key lives until a person changes it.
+A stop writes its row first, so nothing new starts. Then the gates of the scope are stopped, every open item in scope is cancelled so the run's Hub login ends, and the boxes are stopped and deleted without waiting. The Hub needs a box driver for that: in the Autonomi chart the Control Plane uses the stopper account (sandboxes get, list, patch, delete; pods get, list); in the Hub chart set `stopper.enabled`. Without a driver the stop says each box ends at its own end time. A goal and an organisation reach their boxes through the runs their open items started. It always says what it cannot reach: a GitHub App installation token lives up to one hour, and a static model key lives until a person changes it.
 
 ## What is owed
 
 - Nothing in the charts was applied to a cluster. The admission policy and the network policy were only rendered with helm template.
-- The four sizes table above is empty until the box code is merged.
-- Sessions do not run through the driver yet; boxes.enabled prepares the ground only.
+- Sessions do not run through the driver yet; boxes.enabled prepares the ground only. The chart makes the boxer account that will create boxes, and no pod runs as it: a worker keeps its own account and mounts no cluster token, because model sessions run in that pod.
 - compose.boxes.yaml was written and never started.
 - The four probes from a real box (the wall with the gate off, a canary secret, a foreign key) were not run.
 - The chart rights were not tried against a real API server.

@@ -51,10 +51,7 @@ spec:
         imagePullSecrets:
           {{- toYaml . | nindent 10 }}
         {{- end }}
-        serviceAccountName: {{ include "autonomi.workerServiceAccountName" . }}
-        {{- if include "autonomi.boxes.on" . }}
-        automountServiceAccountToken: true
-        {{- end }}
+        serviceAccountName: {{ include "autonomi.serviceAccountName" . }}
         restartPolicy: Never
         {{- with .Values.worker.runtimeClassName }}
         runtimeClassName: {{ . | quote }}

@@ -128,6 +128,35 @@ try {
   const lifts = sqlite.query("select count(*) n from actions where kind = 'stop.lift'").get() as { n: number };
   say(lifts.n >= 1, "the lift is audited", String(lifts.n));
 
+  // a goal has no label of its own: its stop reaches only the boxes of the runs its open parts started, and its next part is not handed out
+  sqlite.query("update queue_items set state = 'cancelled' where state in ('queued', 'leased')").run();
+  const goalId = "a".repeat(16), part = item("beta"), addRun = (run: string, org: string, by: string | null): void => {
+    const src = `src-${org}`, at = "2026-12-21T10:00:00.000Z";
+    sqlite.query("insert or ignore into sources (id, first_seen, last_seen) values (?, ?, ?)").run(src, at, at);
+    sqlite.query("insert into runs (source_id, run_id, org_id, started_by, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values (?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0)").run(src, run, org, by);
+  };
+  sqlite.query("update queue_items set ref = ? where id = ?").run(`part:${goalId}:p1:a1`, part);
+  addRun("r2", "beta", `queue:${part}`);
+  calls.length = 0;
+  const goal = await (await req("/v1/stop", { method: "POST", body: { scope: "goal", target: goalId } })).json() as { stop: { id: string; reached: { boxes: number; items: number } } };
+  const hit = calls.filter((c) => c.call === "stop").map((c) => c.box);
+  say(goal.stop.reached.items === 1 && hit.length === 1 && hit[0] === "b2", "a goal's stop reaches its own run's box and no other", JSON.stringify({ hit, reached: goal.stop.reached }));
+  const nextPart = item("beta");
+  sqlite.query("update queue_items set ref = ? where id = ?").run(`part:${goalId}:p2:a1`, nextPart);
+  const held = await lease();
+  say(held.item === null, "the stopped goal's next part is not handed out", JSON.stringify(held));
+  await req(`/v1/stop/${goal.stop.id}/lift`, { method: "POST" });
+
+  // two organisations with one run id: a caller held to one of them cancels only its own item and reaches no box
+  addRun("r1", "acme", null);
+  const theirs = item("acme"), ours = item("beta");
+  sqlite.query("update queue_items set ref = 'run:r1' where id in (?, ?)").run(theirs, ours);
+  addRun("r1", "beta", null);
+  calls.length = 0;
+  const shared = await (await req("/v1/stop", { method: "POST", bearer: svcBeta, body: { scope: "run", target: "r1" } })).json() as { stop: { id: string; reached: { not_reached: string[] } } };
+  say(stateOf(theirs) === "queued" && stateOf(ours) === "cancelled" && !calls.some((c) => c.call === "stop"), "a run id two organisations share cancels only the caller's item and stops no box", JSON.stringify({ theirs: stateOf(theirs), ours: stateOf(ours), shared }));
+  sqlite.query("update queue_items set state = 'cancelled' where state in ('queued', 'leased')").run();
+
   // with no driver, not_reached names the boxes, and the row and the cancelled items still stand
   driver = null;
   const queued = item("beta");

@@ -52,7 +52,7 @@ export function kubernetesDriver(o: { install: string; api: string; token?: stri
 
   function sandboxObject(spec: BoxSpec): Record<string, unknown> {
     const name = boxIdFor(spec.key);
-    const labels = labelMap(spec.labels, spec.key);
+    const labels = labelMap({ ...spec.labels, install: o.install }, spec.key); // always this install's own id: list and stop look for no other
     const env = Object.entries(spec.env ?? {}).map(([name, value]) => ({ name, value }));
     return {
       apiVersion: sandboxApi,
@@ -106,7 +106,7 @@ export function kubernetesDriver(o: { install: string; api: string; token?: stri
       state,
       labels: sb.metadata?.labels ?? {},
       end_time: sb.spec?.shutdownTime ?? null,
-      isolation: await isolationOf(cls),
+      isolation: await isolationOf(cls).catch(() => null), // the stopper account may not read runtime classes: not known, and the box is still listed and stopped
     };
   }
 
@@ -139,9 +139,10 @@ export function kubernetesDriver(o: { install: string; api: string; token?: stri
   const driver: BoxDriver = {
     name: "kubernetes",
     async capabilities(): Promise<BoxFlags> {
-      const isolation = await isolationOf(o.runtimeClass);
+      const readable = (e: unknown): null => { if (e instanceof BoxError && e.code === "refused") return null; throw e; }; // these reads are cluster-wide, and a namespaced account is refused them
+      const isolation = (await isolationOf(o.runtimeClass).catch(readable)) ?? "container"; // the least it can be, never more than was read
       const kinds = new Set<CpuKind>();
-      const nodes = await call("GET", "/api/v1/nodes");
+      const nodes = (await call("GET", "/api/v1/nodes").catch(readable)) ?? { status: 403, body: null };
       if (good(nodes.status)) {
         for (const n of (nodes.body?.items as any[]) ?? []) {
           const a = n?.metadata?.labels?.["kubernetes.io/arch"];

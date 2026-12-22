@@ -1223,7 +1223,7 @@ export async function fleetStop(args: string[], env: NodeJS.ProcessEnv, d: Fleet
   const body = lift ? {} : { scope: all ? "all" : org ? "org" : "run", ...(org || run ? { target: org ?? run } : {}), ...(reason ? { reason } : {}) };
   let seen: StopSeen | null = null;
   try {
-    const r = await f(`${url}${path}`, { method: "POST", headers: { "content-type": "application/json", ...hubHeaders(env, url) }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
+    const r = await f(`${url}${path}`, { method: "POST", headers: { "content-type": "application/json", ...hubHeaders(env, url) }, body: JSON.stringify(body), signal: AbortSignal.timeout(120_000) }); // the Hub answers once it has been to every gate and box
     const j = (await r.json().catch(() => ({}))) as { stop?: StopSeen; error?: string };
     if (!r.ok || !j.stop) { err(`loki control stop: the Hub at ${url} refused (${r.status}): ${j.error ?? "no reason given"}. ${all ? "The local stop was done." : "Nothing was stopped."}\n`); return 1; }
     seen = j.stop;

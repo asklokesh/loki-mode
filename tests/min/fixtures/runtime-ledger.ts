@@ -36,8 +36,10 @@ try {
     say(r.outcome === "unknown", "takes_key with an absent look ends unknown");
     say(openIntents(d).length === 1, "unknown stays in openIntents");
     let again = 0;
-    const r2 = await publish(plan(d, { send: () => { again++; return 1; }, look: () => "not_done" }));
-    say(r2.outcome === "unknown" && again === 0, "unknown is never sent again by itself");
+    const r2 = await publish(plan(d, { send: () => { again++; return 1; }, look: () => "unknown" }));
+    say(r2.outcome === "unknown" && again === 0, "unknown is never sent again while the look cannot tell");
+    const r3 = await publish(plan(d, { send: () => { again++; return 1; }, look: () => "not_done" }));
+    say(r3.outcome === "done" && again === 1, "a later start opens it once the look says it is not there");
   }
   // 4. repeat_safe in the same case ends not_done
   {
@@ -73,6 +75,10 @@ try {
     const p = spawnSync("bash", [sh, "push-pr", repo, "loki/x", "t", join(tmp, "body.md")], { env, encoding: "utf8" });
     const made = existsSync(log) && readFileSync(log, "utf8").includes("CREATED");
     say(p.status === 8 && /pr closed by a person: https:\/\/github\.com\/acme\/calc\/pull\/7/.test(p.stdout ?? "") && !made, `push-pr opens none for a closed one (rc ${p.status})`);
+    // a merged one is no refusal: new commits on the branch get a new pull request
+    writeFileSync(join(bin, "gh"), readFileSync(join(bin, "gh"), "utf8").replace("CLOSED https", "MERGED https"));
+    const m = spawnSync("bash", [sh, "push-pr", repo, "loki/x", "t", join(tmp, "body.md")], { env, encoding: "utf8" });
+    say(m.status === 0 && readFileSync(log, "utf8").includes("CREATED") && (m.stdout ?? "").includes("/pull/8"), `push-pr opens a new one after a merge (rc ${m.status})`, (m.stdout ?? "") + (m.stderr ?? ""));
   }
 } finally {
   rmSync(tmp, { recursive: true, force: true });

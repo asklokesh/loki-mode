@@ -404,7 +404,7 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
     const where = [`state = 'queued'`, `kind in (${kindIn})`, ...(hasRepo ? [repo === null ? "repo is null" : "repo = ?"] : []), ...(full.length && !hasRepo ? [`(repo is null or repo not in (${fullIn}))`] : []),
       ...(notCapped ? [notCapped.replace(" and ", "")] : []),
       ...(o.org !== undefined ? ["org_id = ?"] : []),
-      ...(hasTable(sqlite, "stops") ? ["not exists (select 1 from stops s where s.lifted_at is null and (s.kind = 'all' or (s.kind = 'org' and s.target = queue_items.org_id)))"] : []),
+      ...(hasTable(sqlite, "stops") ? ["not exists (select 1 from stops s where s.lifted_at is null and (s.kind = 'all' or (s.kind = 'org' and s.target = queue_items.org_id) or (s.kind = 'goal' and substr(queue_items.ref, 1, length(s.target) + 6) = 'part:' || s.target || ':' and (s.org_id is null or s.org_id = queue_items.org_id)) or (s.kind = 'run' and queue_items.ref = 'run:' || s.target and (s.org_id is null or s.org_id = queue_items.org_id))))"] : []), // a stopped scope hands out nothing, also what is queued after the stop
       DEFERRED_UNTIL]; // F5 (#828): an item handed back for a provider wait is not leased before its not_before
     const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && !hasRepo ? full : []), ...capped, ...(o.org !== undefined ? [o.org] : []), now];
     const pick = sqlite.query(`select * from queue_items where ${where.join(" and ")} order by priority desc, created_at, rowid limit 1`).get(...args) as Row | null;

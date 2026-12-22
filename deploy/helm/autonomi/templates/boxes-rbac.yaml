@@ -1,7 +1,8 @@
 {{- /*
 Two service accounts, in the release namespace (a pod can only use an account of its own namespace), with rights in the
-boxes namespace only. The worker (boxer) makes and ends boxes and moves files in; the Control Plane (stopper) only stops
-and deletes them. Neither can read a secret.
+boxes namespace only. The boxer account may make and end boxes and move files in. No pod runs as it yet: model sessions
+still run in the worker pod, and its token must not be where a session can read it. The Control Plane (stopper) only stops
+and deletes boxes. Neither can read a secret.
 */}}
 {{- if include "autonomi.boxes.on" . }}
 {{- $ns := include "autonomi.boxes.namespace" . }}

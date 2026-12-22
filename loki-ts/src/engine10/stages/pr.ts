@@ -18,7 +18,7 @@ import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { coll
 import { branchHeadProblem, parseSliceHead, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts"; import { ghHost, GITHUB, pageRe, tokenVars } from "../../util/code_host.ts";
 import { buildProofFolder, postReceiptComment, proofFilesNote, renderReceiptComment, unsignedReceiptNote } from "../../util/receipt_surface.ts";
 import { buildPassport } from "../../util/receipt_bundle.ts"; import { closeRunDraft, receiptCommentOn, recordRunDraft, repoIsPublic } from "../../util/receipt_record.ts";
-import { lokiYamlTexts, yamlKey } from "../../util/yaml_key.ts"; import { publish, type ActOutcome } from "../publisher.ts"; import { fullFlush } from "../../util/full_flush.ts";
+import { lokiYamlTexts, yamlKey } from "../../util/yaml_key.ts"; import { publish, readLedger, type ActOutcome } from "../publisher.ts"; import { fullFlush } from "../../util/full_flush.ts";
 import { failedCheckNames } from "../../util/failure_memory.ts";
 import { conflictReasonOf, questionOf, readEvents, type QuestionCard } from "../events.ts"; import { assumedSection, rerunCommand } from "../../util/run_summary.ts"; import { eventsRelPath } from "../../util/engine_origin.ts"; import type { EventEnvelope } from "../types.ts";
 /** B7: who opens the PR. LOKI_PR_AUTHOR beats loki.yaml pr.author; anything but "bot" is "me". */
@@ -119,23 +119,27 @@ function findPr(script: string, env: NodeJS.ProcessEnv, branch: string): { state
   return m ? { state: m[1]!, url: m[2]! } : null;
 }
 /** runPushPr through the ledger: branch.push (look: ref-tip against the local commit), then pr.open (look: find-pr). A pull request a person closed, and one that
- *  was merged, is not opened again: the act ends not_done with the reason. A lost claim (exit 6) comes back as runPushPr gives it, with lost true. */
+ *  whose work was merged with nothing new since, is not opened again. A lost claim (exit 6) comes back as runPushPr gives it, with lost true. */
 export async function runPushPrLedgered(a: Parameters<typeof runPushPr>[0], led: PushLedger): Promise<PushPrResult> {
   if (isGitlabOrigin(a.pinnedOrigin)) return runPushPr(a);
   const env = a.env ?? pushEnv(a.repoDir, a.pinnedOrigin), script = a.scriptPath ?? DEFAULT_PUSH_SH, hold = led.check ?? ((): null => null);
   const tip = ((): string => { try { return safeGit(a.repoDir, ["rev-parse", "-q", "--verify", `${a.src ?? `refs/heads/${a.branch}`}^{commit}`]).trim(); } catch { return ""; } })();
-  const box: { failed?: PushPrResult; made?: PushPrResult; seen?: { state: string; url: string } | null } = {};
-  const pushed = await publish<true>({ ...ledgerBase(led), act: "branch.push", intent: a.branch, target: a.branch, check: hold,
+  const box: { failed?: PushPrResult; made?: PushPrResult; seen?: { state: string; url: string } | null } = {}, at = `${a.branch}@${tip.slice(0, 12)}`;
+  if (tip && readLedger(led.runDir).some((r) => r.act === "branch.push" && r.outcome === "done" && r.target === at)) { // this commit was published before: when its pull request is merged there is nothing left to send
+    const f = findPr(script, env, a.branch);
+    if (f?.state === "MERGED") return { ok: true, url: f.url, existing: true, localOk: false };
+  }
+  const pushed = await publish<true>({ ...ledgerBase(led), act: "branch.push", intent: a.branch, target: at, check: hold,
     send: () => { const r = runPushOnly(a, env); if (!r.ok) { box.failed = r; throw new Error(r.reason); } return true; },
     look: (): ActOutcome => { const r = spawnBounded([script, "ref-tip", a.branch], env), m = /^tip (\S+)$/m.exec(r.stdout ?? ""); return r.status !== 0 ? "unknown" : m && m[1] === tip ? "done" : "not_done"; } });
   if (pushed.outcome !== "done") return box.failed ?? { ok: false, reason: pushed.why };
-  const { lease: _lease, ...open } = a; // the branch is at the pushed commit now, so a second leased push would read as a lost claim
+  const { lease, ...rest } = a, open = lease && tip ? { ...rest, lease: tip } : rest; // the branch is at the pushed commit now: the second push is leased on that, so a branch someone moved in between is still a lost claim
   const opened = await publish<PushPrResult>({ ...ledgerBase(led), act: "pr.open", intent: a.branch, target: a.branch,
-    check: () => hold() ?? ((): string | null => { const f = findPr(script, env, a.branch); return f?.state === "CLOSED" ? `a person closed pull request ${f.url}` : f?.state === "MERGED" ? `pull request ${f.url} was already merged; none was opened` : null; })(),
+    check: () => hold() ?? ((): string | null => { const f = findPr(script, env, a.branch); return f?.state === "CLOSED" ? `a person closed pull request ${f.url}` : null; })(), // a merged one does not stop new work on the branch
     send: () => { const r = runPushPr(open); if (!r.ok) { box.failed = r; throw new Error(r.reason); } box.made = r; return r; },
     look: (): ActOutcome => { const f = findPr(script, env, a.branch); if (f === undefined) return "unknown"; box.seen = f; return f?.state === "OPEN" ? "done" : "not_done"; } });
   if (opened.outcome === "done") return opened.value ?? box.made ?? (box.seen?.state === "OPEN" ? { ok: true, url: box.seen.url, existing: true, localOk: false } : { ok: false, reason: "the pull request was opened but could not be read again" });
-  return box.failed ?? { ok: false, reason: opened.why, ...(/^a person closed pull request|was already merged/.test(opened.why) ? { class: "policy" as const } : {}) };
+  return box.failed ?? { ok: false, reason: opened.why, ...(opened.why.startsWith("a person closed pull request") ? { class: "policy" as const } : {}) };
 }
 /** status.set through the ledger: no cheap read of a commit status, so the look cannot tell and a failed send is reported as it is. */
 export async function runReceiptStatusLedgered(a: Parameters<typeof runReceiptStatus>[0], led: PushLedger): Promise<boolean> {
@@ -392,7 +396,7 @@ export async function publishResult(a: { r: RunResult; notes?: readonly string[]
     const file = join(a.runDir, "pr-body.md"), title = `${titleHead(a.r.label)}${String(pr.title ?? "").replace(TITLE_HEAD, "")}`;
     writeFileSync(file, body); if (push(["pr-ready", a.repoDir, String(pr.headRefName ?? ""), file, url, "--keep-draft", "--title", title]) !== 0) out.push("the pull request kept its earlier result");
   }
-  const sent = async (act: "status.set" | "comment.post", intent: string, target: string, args: string[], look: () => ActOutcome): Promise<boolean> => (await publish<true>({ run: a.r.run_id, runDir: a.runDir, step: "result", act, intent, target, check: () => (theirs ? "a later run owns what the pull request shows" : null), send: () => { if (push(args) !== 0) throw new Error(`${act} failed`); return true; }, look, flush: fullFlush })).outcome === "done"; // the ledger: intent before, result after
+  const sent = async (act: "status.set" | "comment.post", intent: string, target: string, args: string[], look: () => ActOutcome): Promise<boolean> => (await publish<true>({ run: a.r.run_id, runDir: a.runDir, step: "result", act, intent, target, check: () => (theirs && act !== "status.set" ? "a later run owns what the pull request shows" : null) /* the status is on this run's own commit */, send: () => { if (push(args) !== 0) throw new Error(`${act} failed`); return true; }, look, flush: fullFlush })).outcome === "done"; // the ledger: intent before, result after
   const st = receiptStatusOf(a.r); if (SHA_RE.test(a.headSha) && !(await sent("status.set", a.headSha, a.headSha.slice(0, 12), pushArgv({ cmd: "status", sha: a.headSha, ...st, context: "loki/receipt" }), () => "unknown"))) out.push("commit status loki/receipt not set");
   if (theirs) return out;
   if (process.env["LOKI_PR_LABEL"] !== "0") { const miss = applyLokiLabel({ label: a.r.label, url, runDir: a.runDir, env: a.env, timeoutMs: prChildTimeoutMs() }); if (miss) out.push(miss); }

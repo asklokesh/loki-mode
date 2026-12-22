@@ -2,9 +2,8 @@
 // in routes/index.ts; auth.ts declares the scopes (fleet:stop, runs:read, org:admin). The handlers refuse again themselves, so a missing scope row is never
 // the only wall: an agent's credential, a token of another organisation, scope all for a non-owner, and a lift by anything but a person.
 import type { Context } from "hono";
-import { currentActor } from "../actor.ts";
+import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
-import { actorLabel } from "../actor.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
 import { liftStop, listStops, stopNow, type StopDriver, type StopKind } from "../stopper.ts";
@@ -62,20 +61,22 @@ export function mount(ctx: RouteCtx): void {
         if (own !== null && target !== own) return refuse(c, 403, "this token stops only inside its own organisation", "other_org");
         org = target;
       } else {
+        const held = own !== null ? " and org_id = ?" : "", mine = own !== null ? [own] : []; // two organisations may have a run of one id: only the caller's own counts
         const where = scope === "run"
-          ? sqlite.query("select org_id o from runs where run_id = ? limit 1").get(target) as { o: string | null } | null
-          : sqlite.query("select org_id o from queue_items where ref like ? escape '\\' limit 1").get(`part:${target.replace(/[\\%_]/g, (m) => `\\${m}`)}:%`) as { o: string | null } | null;
-        if (own !== null && (!where || where.o !== own)) return refuse(c, 404, `no such ${scope} in this organisation`, "not_found");
+          ? sqlite.query(`select org_id o from runs where run_id = ?${held} limit 1`).get(target, ...mine) as { o: string | null } | null
+          : sqlite.query(`select org_id o from queue_items where ref like ? escape '\\'${held} limit 1`).get(`part:${target.replace(/[\\%_]/g, (m) => `\\${m}`)}:%`, ...mine) as { o: string | null } | null;
+        if (own !== null && !where) return refuse(c, 404, `no such ${scope} in this organisation`, "not_found");
         if (where?.o) org = where.o;
       }
     }
-    const view = await stopNow(sqlite, { kind: scope as StopKind, target, org, reason, by: actorLabel(), driver: await driverNow() });
+    const view = await stopNow(sqlite, { kind: scope as StopKind, target, org, within: own, reason, by: actorLabel(), driver: await driverNow() });
     return c.json({ stop: view }, 200);
   });
 
   app.get("/v1/stop", (c) => {
     const no = prelude(c, false); if (no) return no;
     const a = currentActor();
+    if (a && isAgentActor(a)) return refuse(c, 403, "an agent's credential reads its own run only", "own_run_only"); // it names no organisation, so no list may answer it
     const own = a && a.kind !== "owner" ? a.orgId : null;
     return c.json({ stops: listStops(sqlite, own, 50) }, 200);
   });

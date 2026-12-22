@@ -541,7 +541,7 @@ export function inOwnFolder(env: Readonly<Record<string, string | undefined>>): 
 }
 /** True when the run asked for container sessions. The supervisor writes the run's normalized value back into LOKI_ISOLATION once, so every child
  *  run and session reads the same answer the run printed. */
-export const containerAsked = (env: Readonly<Record<string, string | undefined>>): boolean => { if ((env["LOKI_BOX_DRIVER"] ?? "").trim() === "container") return true; const p = parseIsolation((env["LOKI_ISOLATION"] ?? "").trim()); return !("error" in p) && p.container; }; // LOKI_BOX_DRIVER=container asks for it too (runner/box)
+export const containerAsked = (env: Readonly<Record<string, string | undefined>>): boolean => { const p = parseIsolation((env["LOKI_ISOLATION"] ?? "").trim()); return !("error" in p) && (p.container || (!p.host && (env["LOKI_BOX_DRIVER"] ?? "").trim() === "container")); }; // LOKI_BOX_DRIVER=container asks for it too, unless host was named
 /** #897: Claude Code has its own sandbox, credential rules and write fence. No other agent has any, so its sessions run only in a container, asked for or not. */
 export const containerNeeded = (provider: string, env: Readonly<Record<string, string | undefined>>): boolean => provider !== "claude" || sessionBoundary(env).container;
 /** #929: where Claude Code's sessions and checks run when nobody said. "host": as processes on this machine, as in 12.1. The container is asked for with
@@ -554,6 +554,7 @@ export const CLAUDE_BOUNDARY_DEFAULT = "host" as SessionPlace;
 export function sessionBoundary(env: Readonly<Record<string, string | undefined>>, ctr: ContainerProbe = containerAvailableOnce, byDefault: SessionPlace = CLAUDE_BOUNDARY_DEFAULT): { container: boolean; asked: boolean; why?: string } {
   const p = parseIsolation((env["LOKI_ISOLATION"] ?? "").trim());
   if (!("error" in p) && (p.container || p.host)) return { container: p.container, asked: true };
+  if (containerAsked(env)) return { container: true, asked: true };
   if (sandboxMode(env) !== "off") return { container: false, asked: true };
   if (env[IN_SESSION_CONTAINER_ENV] === "1") return { container: false, asked: true }; // already inside one
   if (byDefault === "host") return { container: false, asked: false };

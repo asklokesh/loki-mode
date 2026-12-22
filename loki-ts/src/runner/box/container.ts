@@ -166,14 +166,15 @@ export function containerDriver(o: { install: string; stateDir: string; exec?: E
     },
     async stop(box) { await quiet(["stop", "-t", "10", box]); },
     async delete(box) {
-      if (!/^loki-(box|disk)-[0-9a-f]{20}$/.test(box)) throw new BoxError("invalid", `not a box or disk of Loki's: ${box.slice(0, 60)}`);
+      const own = /^loki-(box|disk)-[0-9a-f]{20}$/.test(box);
+      if (!own && !/^loki-(session|check)-[A-Za-z0-9_.-]+$/.test(box)) throw new BoxError("invalid", `not a box or disk of Loki's: ${box.slice(0, 60)}`); // list also names today's session, check and gate containers
       void (async () => {
         const disk = box.startsWith("loki-disk-");
         try {
           if (!disk) await quiet(["rm", "-f", box]);
-          await quiet(["volume", "rm", "-f", disk ? box : diskIdFor(box)]);
+          if (own) await quiet(["volume", "rm", "-f", disk ? box : diskIdFor(box)]);
         } catch { /* the sweep finds what is left */ }
-        try { if (!disk) rmSync(join(stateDir, "boxes", box), { recursive: true, force: true }); } catch { /* same */ }
+        try { if (own && !disk) rmSync(join(stateDir, "boxes", box), { recursive: true, force: true }); } catch { /* same */ }
       })();
     },
   };

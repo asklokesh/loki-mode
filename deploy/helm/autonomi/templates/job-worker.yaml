@@ -65,10 +65,7 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccountName: {{ include "autonomi.workerServiceAccountName" . }}
-      {{- if include "autonomi.boxes.on" . }}
-      automountServiceAccountToken: true
-      {{- end }}
+      serviceAccountName: {{ include "autonomi.serviceAccountName" . }}
       # podFailurePolicy requires restartPolicy: Never. On a crash the Job
       # controller starts a FRESH pod (Never does not restart the container in
       # place); that pod re-mounts the same /workspace PVC (checkout and .loki).

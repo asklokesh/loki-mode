@@ -11,9 +11,8 @@ export async function stopBoxes(d: Pick<BoxDriver, "list" | "stop" | "delete">, 
   const end = async (b: Box): Promise<boolean> => {
     try { await d.stop(b.id); await d.delete(b.id); return true; } catch (e) { failed.push(`${b.id}: ${e instanceof Error ? e.message.slice(0, 120) : "failed"}`); return false; }
   };
-  let g = 0, n = 0;
-  for (const b of gates) if (await end(b)) g++;
-  for (const b of rest) if (await end(b)) n++;
+  const g = (await Promise.all(gates.map(end))).filter(Boolean).length; // at once: a runtime may take ten seconds for each
+  const n = (await Promise.all(rest.map(end))).filter(Boolean).length;
   return { gates: g, boxes: n, failed };
 }
 

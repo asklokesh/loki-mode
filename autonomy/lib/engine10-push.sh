@@ -870,12 +870,10 @@ _e10_find_pr() {
         --json url,isCrossRepository,headRepositoryOwner,headRefName,state,createdAt \
         --jq "[.[] | select(.isCrossRepository == false and (.headRepositoryOwner.login | ascii_downcase) == \"$(printf '%s' "$owner" | tr '[:upper:]' '[:lower:]')\")] | sort_by(.createdAt) | reverse | .[0] | select(. != null) | \"\\(.state) \\(.url)\""
 }
-# Exit 8: the newest pull request of this head was closed by a person and not merged; none is opened (the line names it).
+# Exit 8: the newest pull request of this head was closed and not merged; none is opened (the line names it). A merged one is no answer to new
+# commits on the branch: a new pull request is opened for them, as before.
 _e10_closed_by_person() { # <the "<STATE> <url>" answer of _e10_find_pr or _e10_find_fork_pr>
-    case "$1" in
-        CLOSED\ *) printf 'publish-class: policy\npr closed by a person: %s\n' "${1#* }"; exit 8 ;;
-        MERGED\ *) printf 'publish-class: policy\npr already merged: %s\n' "${1#* }"; exit 9 ;;
-    esac
+    case "$1" in CLOSED\ *) printf 'publish-class: policy\npr closed by a person: %s\n' "${1#* }"; exit 8 ;; esac
 }
 
 # Fork mode probe. Prints true, false, or nothing (unknown: gh failed or did not say). Only a literal false means no push
@@ -1019,7 +1017,7 @@ case "$mode" in
             fi
             url="$(_e10_find_fork_pr "$_e10_me" "$branch")" || _e10_die_list "gh pr list failed"
             _e10_closed_by_person "$url"
-            url="${url#OPEN }"
+            case "$url" in OPEN\ *) url="${url#OPEN }" ;; *) url="" ;; esac
             _e10_pr_state=reused
             if [ -z "$url" ]; then
                 _e10_pr_state=created
@@ -1047,7 +1045,7 @@ case "$mode" in
         if [ -n "$push_only" ]; then echo pushed; exit 0; fi
         url="$(_e10_find_pr "$branch")" || _e10_die_list "gh pr list failed"
         _e10_closed_by_person "$url"
-        url="${url#OPEN }"
+        case "$url" in OPEN\ *) url="${url#OPEN }" ;; *) url="" ;; esac
         _e10_pr_state=reused
         if [ -z "$url" ]; then
             _e10_pr_state=created

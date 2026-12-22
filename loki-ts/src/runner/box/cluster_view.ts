@@ -21,6 +21,15 @@ export interface ClusterView {
 }
 
 const SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount";
+/** The pod's own namespace, or default. */
+export const boxNamespace = (env: NodeJS.ProcessEnv): string => env.LOKI_BOX_NAMESPACE || (existsSync(`${SA_DIR}/namespace`) ? readFileSync(`${SA_DIR}/namespace`, "utf8").trim() : "default");
+/** fetch that trusts the cluster's own certificate (LOKI_KUBE_CA_FILE, else the service account's); plain fetch when there is none. */
+export function kubeFetch(env: NodeJS.ProcessEnv): typeof fetch {
+  const file = env.LOKI_KUBE_CA_FILE || `${SA_DIR}/ca.crt`;
+  if (!existsSync(file)) return fetch;
+  const ca = readFileSync(file, "utf8");
+  return ((url: string, init?: RequestInit) => fetch(url, { ...init, tls: { ca } } as RequestInit)) as typeof fetch;
+}
 const ENFORCERS = ["calico", "cilium", "antrea", "weave", "kube-router"];
 const LIMIT_MS = 30_000;
 
@@ -108,8 +117,8 @@ export async function clusterView(env: NodeJS.ProcessEnv = process.env, d: { fet
 
   const tokenFile = env.LOKI_KUBE_TOKEN_FILE || `${SA_DIR}/token`;
   const token = (): string => { try { return existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : ""; } catch { return ""; } };
-  const ns = env.LOKI_BOX_NAMESPACE || (existsSync(`${SA_DIR}/namespace`) ? readFileSync(`${SA_DIR}/namespace`, "utf8").trim() : "default");
-  const { get, post } = kubeReader(api, token, d.fetchImpl);
+  const ns = boxNamespace(env);
+  const { get, post } = kubeReader(api, token, d.fetchImpl ?? kubeFetch(env));
   const v: ClusterView = { ...base, where: "kubernetes", namespace: ns };
 
   let rc: Read;

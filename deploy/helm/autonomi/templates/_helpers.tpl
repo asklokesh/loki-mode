@@ -556,11 +556,6 @@ Boxes (boxes.enabled, default false). Everything below renders nothing and chang
 {{- printf "%s-stopper" (include "autonomi.fullname" .) -}}
 {{- end }}
 
-{{/* Service account of a worker pod: the boxer account with boxes on. */}}
-{{- define "autonomi.workerServiceAccountName" -}}
-{{- if include "autonomi.boxes.on" . -}}{{ include "autonomi.boxer" . }}{{- else -}}{{ include "autonomi.serviceAccountName" . }}{{- end -}}
-{{- end }}
-
 {{/* The settings of docs/runtime.md section 7, as env entries. Same names for the worker and the Control Plane. */}}
 {{- define "autonomi.boxes.env" -}}
 {{- include "autonomi.boxes.check" . }}

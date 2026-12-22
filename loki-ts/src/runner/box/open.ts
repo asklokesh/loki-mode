@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { containerDriver } from "./container.ts";
-import { kubernetesDriver } from "./kubernetes.ts"; // the kube lane's file: it resolves after the merge
+import { boxNamespace, kubeFetch } from "./cluster_view.ts";
+import { kubernetesDriver } from "./kubernetes.ts";
 import { installId } from "./labels.ts";
 import type { BoxDriver, Isolation } from "./types.ts";
 
@@ -20,20 +21,21 @@ export function requiredIsolation(env: NodeJS.ProcessEnv = process.env): Isolati
 }
 /** One line when the isolation a driver reports is below what the run needs, else null. */
 export function isolationRefusal(have: Isolation, need: Isolation | null): string | null {
-  return need !== null && RANK[have] < RANK[need] ? `this box gives ${have} isolation and the run needs ${need} or better (LOKI_BOX_REQUIRE_ISOLATION); no box was started` : null;
+  return need !== null && RANK[have] < RANK[need] ? `this box gives ${have} isolation and the run needs ${need} or better (LOKI_BOX_REQUIRE_ISOLATION); nothing was started` : null;
 }
 /** null for the host. Kubernetes: the address, the token file and the namespace come from the names in LOKI_KUBE_API, LOKI_KUBE_TOKEN_FILE, LOKI_BOX_NAMESPACE. */
 export function openDriver(env: NodeJS.ProcessEnv = process.env): BoxDriver | null {
-  const name = boxDriverName(env), install = installId(env);
+  const name = boxDriverName(env);
   if (name === "host") return null;
+  const install = installId(env);
   if (name === "container") {
     const runtime = (env["LOKI_BOX_RUNTIME_CLASS"] ?? "").trim();
     return containerDriver({ install, stateDir: join(env["HOME"] || homedir(), ".loki", "box"), ...(runtime ? { runtime } : {}) });
   }
   const tokenFile = env["LOKI_KUBE_TOKEN_FILE"] || "/var/run/secrets/kubernetes.io/serviceaccount/token";
-  const api = env["LOKI_KUBE_API"] || "https://kubernetes.default.svc", namespace = env["LOKI_BOX_NAMESPACE"] || "default";
+  const api = env["LOKI_KUBE_API"] || "https://kubernetes.default.svc", namespace = boxNamespace(env);
   const json = (k: string): unknown => { try { return env[k] ? JSON.parse(env[k]!) : undefined; } catch { return undefined; } };
   const selector = json("LOKI_BOX_NODE_SELECTOR"), tolerations = json("LOKI_BOX_TOLERATIONS");
-  return kubernetesDriver({ install, api, token: () => readFileSync(tokenFile, "utf8").trim(), namespace, runtimeClass: env["LOKI_BOX_RUNTIME_CLASS"] || null,
+  return kubernetesDriver({ install, api, token: () => readFileSync(tokenFile, "utf8").trim(), namespace, runtimeClass: env["LOKI_BOX_RUNTIME_CLASS"] || null, fetchImpl: kubeFetch(env),
     ...(selector && typeof selector === "object" ? { nodeSelector: selector as Record<string, string> } : {}), ...(Array.isArray(tolerations) ? { tolerations } : {}), ...(env["LOKI_BOX_SANDBOX_API"] ? { sandboxApi: env["LOKI_BOX_SANDBOX_API"] } : {}) });
 }

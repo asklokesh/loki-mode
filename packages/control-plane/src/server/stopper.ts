@@ -6,7 +6,7 @@ import type { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import { recordAction } from "./audit.ts";
 import { cancel, setQueueSettings, queueSettings } from "./routes/queue.ts";
-import type { BoxDriver, } from "../../../../loki-ts/src/runner/box/types.ts";
+import type { BoxDriver } from "../../../../loki-ts/src/runner/box/types.ts";
 import type { BoxLabels } from "../../../../loki-ts/src/runner/box/labels.ts";
 import { stopBoxes } from "../../../../loki-ts/src/runner/box/sweep.ts";
 
@@ -35,20 +35,25 @@ const viewOf = (r: Row): StopView => {
 const like = (s: string): string => s.replace(/[\\%_]/g, (m) => `\\${m}`);
 
 /** The open queue items inside one scope. A run's items are those its runs row says it started and a run: ref naming it; a goal's are its open part items. */
-function itemsIn(sqlite: Database, o: { kind: StopKind; target: string; org: string | null }): string[] {
-  const open = "state in ('queued', 'leased')";
+function itemsIn(sqlite: Database, o: { kind: StopKind; target: string; within: string | null }): string[] {
+  const open = "state in ('queued', 'leased')", held = o.within !== null ? " and org_id = ?" : "", mine = o.within !== null ? [o.within] : [];
   let rows: { id: string }[];
   if (o.kind === "all") rows = sqlite.query(`select id from queue_items where ${open}`).all() as { id: string }[];
   else if (o.kind === "org") rows = sqlite.query(`select id from queue_items where ${open} and org_id = ?`).all(o.target) as { id: string }[];
-  else if (o.kind === "goal") rows = sqlite.query(`select id from queue_items where ${open} and ref like ? escape '\\'`).all(`part:${like(o.target)}:%`) as { id: string }[];
-  else rows = sqlite.query(`select id from queue_items where ${open} and (ref = ? or id in (select substr(started_by, 7) from runs where run_id = ? and started_by like 'queue:%'))`).all(`run:${o.target}`, o.target) as { id: string }[];
+  else if (o.kind === "goal") rows = sqlite.query(`select id from queue_items where ${open} and ref like ? escape '\\'${held}`).all(`part:${like(o.target)}:%`, ...mine) as { id: string }[];
+  else rows = sqlite.query(`select id from queue_items where ${open} and (ref = ? or id in (select substr(started_by, 7) from runs where run_id = ? and started_by like 'queue:%'))${held}`).all(`run:${o.target}`, o.target, ...mine) as { id: string }[];
   return rows.map((r) => r.id);
 }
 
-const labelsFor = (kind: StopKind, target: string): Partial<BoxLabels> => (kind === "run" ? { run: target } : kind === "org" ? { org: target } : {});
+/** The runs those items started. A box carries its run always and its organisation only when a Hub gave it one, so a goal's and an organisation's boxes are found by run too. */
+const runsOf = (sqlite: Database, items: readonly string[]): string[] => [...new Set(items.flatMap((id) => (sqlite.query("select run_id r from runs where started_by = ?").all(`queue:${id}`) as { r: string }[]).map((x) => x.r)))];
+/** The label sets that together name the scope's boxes. Empty only for a goal with no started run: a goal has no label of its own, and {} would name every box. */
+const scopesFor = (kind: StopKind, target: string, runs: readonly string[]): Partial<BoxLabels>[] =>
+  kind === "all" ? [{}] : kind === "run" ? [{ run: target }] : [...(kind === "org" ? [{ org: target }] : []), ...runs.map((run) => ({ run }))];
 
-/** Writes the stop and then reaches what it can. Never throws for a thing it could not reach. */
-export async function stopNow(sqlite: Database, o: { kind: StopKind; target: string; org: string | null; reason: string | null; by: string; driver: StopDriver | null; now?: Date }): Promise<StopView> {
+/** Writes the stop and then reaches what it can. Never throws for a thing it could not reach. within: the organisation the caller is held to, or null for the
+ *  Hub's owner: only its items are cancelled, and a run id another organisation also has reaches no box (a box is found by its run id alone). */
+export async function stopNow(sqlite: Database, o: { kind: StopKind; target: string; org: string | null; within?: string | null; reason: string | null; by: string; driver: StopDriver | null; now?: Date }): Promise<StopView> {
   if (!KINDS.includes(o.kind)) throw new Error(`stop kind must be one of ${KINDS.join(", ")}`);
   const at = (o.now ?? new Date()).toISOString();
   const id = `stp_${randomBytes(8).toString("hex")}`;
@@ -58,11 +63,21 @@ export async function stopNow(sqlite: Database, o: { kind: StopKind; target: str
   sqlite.query("insert into stops (id, kind, target, org_id, reason, stopped_by, stopped_at, reached, lifted_at, lifted_by) values (?, ?, ?, ?, ?, ?, ?, ?, null, null)")
     .run(id, o.kind, target, o.org, o.reason, o.by, at, JSON.stringify(reach));
   // (2) gates: a box with no gate has no way out, so they go first
-  const labels = labelsFor(o.kind, target);
-  if (o.driver) {
+  const within = o.within ?? null;
+  let items: string[] = [], scopes: Partial<BoxLabels>[] = [];
+  try {
+    items = itemsIn(sqlite, { kind: o.kind, target, within });
+    const shared = (run: string): boolean => within !== null && !!sqlite.query("select 1 x from runs where run_id = ? and (org_id is null or org_id <> ?) limit 1").get(run, within);
+    scopes = scopesFor(o.kind, target, o.kind === "goal" || o.kind === "org" ? runsOf(sqlite, items) : []).filter((l) => {
+      if (l.run === undefined || !shared(l.run)) return true;
+      reach.not_reached.push(`boxes of run ${l.run}: another organisation has a run of this id, so only the Hub's owner can stop them`);
+      return false;
+    });
+  } catch (e) { reach.not_reached.push(`scope: ${msg(e)}`); }
+  if (o.driver) for (const l of scopes) {
     try {
-      const g = await stopBoxes(o.driver, { ...labels, role: "gate" });
-      reach.gates = g.gates;
+      const g = await stopBoxes(o.driver, { ...l, role: "gate" });
+      reach.gates += g.gates;
       for (const f of g.failed) reach.not_reached.push(`gate: ${f}`);
     } catch (e) { reach.not_reached.push(`gates: ${msg(e)}`); }
   }
@@ -73,7 +88,7 @@ export async function stopNow(sqlite: Database, o: { kind: StopKind; target: str
       setQueueSettings(sqlite, { halt: true, reason: (o.reason ?? "stopped for every runner").slice(0, 500) }, { now: o.now });
       if (!was) reach.halt_set = true;
     }
-    for (const item of itemsIn(sqlite, { kind: o.kind, target, org: o.org })) {
+    for (const item of new Set([...items, ...itemsIn(sqlite, { kind: o.kind, target, within })])) { // read again: what was queued while the gates were being stopped
       try {
         const r = cancel(sqlite, item, { now: o.now, stop: { by: o.by.replace(/[^\p{L}\p{N} ._:@+-]/gu, "").slice(0, 80) || "stop", from: "hub" } });
         if (r.status === 200) reach.items++;
@@ -83,10 +98,10 @@ export async function stopNow(sqlite: Database, o: { kind: StopKind; target: str
   } catch (e) { reach.not_reached.push(`logins: ${msg(e)}`); }
   // (4) boxes: stop, then delete, not waited
   if (!o.driver) reach.not_reached.push(NO_DRIVER);
-  else {
+  else for (const l of scopes) {
     try {
-      const b = await stopBoxes(o.driver, labels);
-      reach.boxes = b.boxes;
+      const b = await stopBoxes(o.driver, l);
+      reach.boxes += b.boxes;
       for (const f of b.failed) reach.not_reached.push(`box: ${f}`);
     } catch (e) { reach.not_reached.push(`boxes: ${msg(e)}`); }
   }
@@ -101,7 +116,7 @@ const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 /** Stops in force, newest first; with org, those of that organisation and the Hub-wide ones. */
 export function openStops(sqlite: Database, org?: string | null): StopView[] {
-  const rows = (org
+  const rows = (org !== undefined && org !== null
     ? sqlite.query("select * from stops where lifted_at is null and (kind = 'all' or org_id = ?) order by stopped_at desc").all(org)
     : sqlite.query("select * from stops where lifted_at is null order by stopped_at desc").all()) as Row[];
   return rows.map(viewOf);
@@ -109,8 +124,8 @@ export function openStops(sqlite: Database, org?: string | null): StopView[] {
 
 /** Open stops first, then lifted ones, newest first within each, at most limit; with org, that organisation's and the Hub-wide ones. */
 export function listStops(sqlite: Database, org: string | null, limit = 50): StopView[] {
-  const where = org ? "where kind = 'all' or org_id = ?" : "";
-  const rows = sqlite.query(`select * from stops ${where} order by (lifted_at is null) desc, stopped_at desc limit ?`).all(...(org ? [org, limit] : [limit])) as Row[];
+  const where = org !== null ? "where kind = 'all' or org_id = ?" : "";
+  const rows = sqlite.query(`select * from stops ${where} order by (lifted_at is null) desc, stopped_at desc limit ?`).all(...(org !== null ? [org, limit] : [limit])) as Row[];
   return rows.map(viewOf);
 }
 

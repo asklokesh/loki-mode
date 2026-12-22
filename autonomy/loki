@@ -1415,6 +1415,11 @@ cmd_stop() {
         esac
     done
 
+    if { [ "$stop_fleet" = true ] || [ -n "$stop_reason" ]; } && [ "$stop_all" != true ]; then
+        echo -e "${RED}--fleet and --reason go with --all. To stop one run or one organisation at the Hub: loki control stop --fleet --run ID (or --org ID).${NC}"
+        exit 1
+    fi
+
     # --graceful: the stage-boundary request the cancel writer makes for a Loki 10 run (cmd_cancel), else the
     # legacy PAUSE file (cmd_pause). Nothing is killed.
     if [ "$graceful" = true ]; then
@@ -1740,7 +1745,8 @@ PYDASH
             _fleet_args=(--fleet)
             if [ -n "$stop_reason" ]; then _fleet_args+=(--reason "$stop_reason"); fi
         fi
-        ( LOKI_DIR="$LOKI_DIR" _loki_bun_delegate control stop --all ${_fleet_args[@]+"${_fleet_args[@]}"} || { [ -z "${_LOKI_DELEGATE_WHY:-}" ] || echo "loki stop --all needs the Bun engine: ${_LOKI_DELEGATE_WHY}" >&2; exit 1; } ) || true
+        local _fleet_rc=0
+        ( LOKI_DIR="$LOKI_DIR" _loki_bun_delegate control stop --all ${_fleet_args[@]+"${_fleet_args[@]}"} || { [ -z "${_LOKI_DELEGATE_WHY:-}" ] || echo "loki stop --all needs the Bun engine: ${_LOKI_DELEGATE_WHY}" >&2; exit 1; } ) || _fleet_rc=1
 
         # FIX-DOCKER-STOP --all: also reap EVERY loki-mode container on this
         # machine (parity with the machine-wide PID kill above). Best-effort.
@@ -1755,6 +1761,7 @@ PYDASH
                 echo -e "${RED}--all: stopped all loki-mode docker containers on this machine.${NC}"
             fi
         fi
+        if [ "$stop_fleet" = true ] && [ "$_fleet_rc" != 0 ]; then return 1; fi # the Hub did not confirm the stop
     fi
 }
 

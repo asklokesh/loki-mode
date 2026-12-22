@@ -19,12 +19,13 @@ let bad = 0;
 const check = (name: string, pass: boolean, why = ""): void => { console.log(`${pass ? "ok" : "bad"} ${name}${pass ? "" : ` ${why}`}`); if (!pass) bad++; };
 const dec = new TextDecoder();
 
-// An Exec that runs the command after `kubectl exec ... --` in a temp folder per pod.
+// An Exec that runs the command after `kubectl exec ... --` in a temp folder per pod; the pod's own
+// /work and job folder are that folder's.
 const execInPod = async (argv: string[], o?: { stdin?: Uint8Array }): Promise<{ code: number | null; stdout: Uint8Array; stderr: string }> => {
   const pod = argv[4]!;
   const dir = join(tmp, "pods", pod);
   mkdirSync(dir, { recursive: true });
-  const p = Bun.spawn(argv.slice(argv.indexOf("--") + 1), { cwd: dir, stdin: o?.stdin ? new Blob([o.stdin]) : "ignore", stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn(argv.slice(argv.indexOf("--") + 1).map((a) => (/^\/(work|tmp\/\.loki-jobs)(\/|$)/.test(a) ? dir + a : a)), { cwd: dir, stdin: o?.stdin ? new Blob([o.stdin]) : "ignore", stdout: "pipe", stderr: "pipe" });
   const [out, err] = await Promise.all([new Response(p.stdout).arrayBuffer(), new Response(p.stderr).text()]);
   return { code: await p.exited, stdout: new Uint8Array(out), stderr: err };
 };
@@ -35,7 +36,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const srv = start({ runtimeClasses: [{ name: "gvisor", handler: "runsc" }], archs: ["amd64", "arm64"], policies: 1, daemonsets: ["calico-node"], admissionPolicies: 1 });
 try {
-  const mk = (install: string) => kubernetesDriver({ install, api: srv.url, token: () => srv.token, namespace: "boxes", runtimeClass: "gvisor", exec: execInPod, jobDir: "jobs" });
+  const mk = (install: string) => kubernetesDriver({ install, api: srv.url, token: () => srv.token, namespace: "boxes", runtimeClass: "gvisor", exec: execInPod });
   const d = mk("inst-a");
 
   // the object
@@ -79,8 +80,8 @@ try {
   mkdirSync(tarDir, { recursive: true });
   await Bun.write(join(tarDir, "a.txt"), "hello kube");
   const tarOut = Bun.spawnSync(["tar", "-c", "-f", "-", "-C", tarDir, "a.txt"]).stdout;
-  await d.put(b1.id, new Uint8Array(tarOut), "work");
-  const back = await d.fetch(b1.id, "work/a.txt");
+  await d.put(b1.id, new Uint8Array(tarOut), "/work");
+  const back = await d.fetch(b1.id, "/work/a.txt");
   const ex = join(tmp, "ex");
   mkdirSync(ex, { recursive: true });
   Bun.spawnSync(["tar", "-x", "-C", ex], { stdin: back });
@@ -116,7 +117,7 @@ try {
   if (existsSync(confFile)) {
     const { conformance } = await import(confFile);
     const r = await conformance(d, { image: "alpine:3", other: mk("inst-c"), real: false });
-    for (const c of r.checks) check(`conformance ${c.id} ${c.name}`, c.result !== "fail", c.why);
+    for (const c of r.checks) if (c.result === "not_run") console.log(`not run: conformance ${c.id} ${c.name}: ${c.why}`); else check(`conformance ${c.id} ${c.name}`, c.result === "pass", c.why);
   } else {
     console.log("note conformance.ts is not in this tree; the same call sequence was run by hand above");
   }
@@ -148,6 +149,17 @@ try {
   const v5 = await clusterView({ ...noEnfEnv, LOKI_KUBE_API: refused.url, LOKI_KUBE_TOKEN_FILE: join(tmp, "token4") });
   check("view: daemonset read refused says could not tell", v5.network_policy.enforced === "could not tell" && v5.network_policy.enforcer === null && renderClusterView(v5).includes("could not tell"));
   refused.stop();
+
+  // the stopper's account may not read runtime classes or nodes: it still lists and stops
+  const narrow = start({ runtimeClasses: [{ name: "gvisor", handler: "runsc" }], refuse: ["runtimeclasses", "/nodes"], token: "t5" });
+  const nd = kubernetesDriver({ install: "inst-a", api: narrow.url, token: "t5", namespace: "boxes", runtimeClass: "gvisor", exec: execInPod });
+  const made = await nd.create(spec("k9", "run9"));
+  const seen = await nd.list("box", {});
+  await nd.stop(made.id);
+  const after = (await nd.list("box", {})).filter((b) => b.state === "running").length;
+  const low = await nd.capabilities();
+  check("an account that may not read runtime classes still lists and stops, and claims no stronger wall", seen.length === 1 && seen[0]!.isolation === null && after === 0 && low.isolation === "container", JSON.stringify({ seen, after, low }));
+  narrow.stop();
 
   const noApi = await clusterView({} as any, { exec: async () => ({ code: 0, stdout: new TextEncoder().encode('{"runc":{},"runsc":{}}'), stderr: "" }) });
   check("view with no cluster address reads the container runtimes and says today's worker is used", noApi.where === "container" && noApi.container_runtimes.includes("runsc") && (noApi.why ?? "").includes("today's worker"));
