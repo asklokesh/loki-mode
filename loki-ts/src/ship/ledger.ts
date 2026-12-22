@@ -21,9 +21,11 @@ export const isEnvironment = (v: unknown): v is Environment => (ENVIRONMENTS as 
 
 /** accept: a named person took something Loki held. With a target it is the build held there; with none it is one finding of an app's safety list.
  *  program: one change across several repositories moved in its order, or taken back in reverse (ship/program_deploy.ts); it holds no commit of its own.
- *  alone: a kind of change was allowed to merge without a reviewer, or that was taken back (ship/merge_policy.ts); it moved nothing. */
-export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "alone";
-const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "alone"];
+ *  alone: a kind of change was allowed to merge without a reviewer, or that was taken back (ship/merge_policy.ts); it moved nothing.
+ *  journey: a named person confirmed, changed or removed a journey of the product (ship/journeys.ts); it moved nothing.
+ *  deliver: delivery was turned on, off or paused, or one of its acts on the code host was recorded (ship/merge_policy.ts). */
+export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "alone" | "journey" | "deliver";
+const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "alone", "journey", "deliver"];
 
 /** The ids an act belongs to; carried in data.ids of every new ship line, with data.trace_id beside them. A missing id is null, never made up. */
 export interface ActIds { goal: string | null; work: string | null; run: string | null; session: string | null }
