@@ -306,7 +306,7 @@ export async function runListen(args: readonly string[], env: NodeJS.ProcessEnv 
 
   if (chat) {
     const s = await import("../contrib/slack_inbound.ts"), post = s.slackPoster(chat.token, fetchImpl), seen = s.newInboundState(join(dir, "chat-seen"));
-    const people = (): Set<string> => names(s.readAllowFile(env) ?? env.LOKI_SLACK_ALLOWED_USERS);
+    const people = (): Set<string> => names(s.readAllowFile(env) ?? env.LOKI_SLACK_ALLOWED_USERS), inFlight = new Set<string>();
     if (!people().size) warn("LOKI_SLACK_ALLOWED_USERS is not set, so nobody may start work from chat");
     const e = new Entry({ from: "chat", hub, page, places: connected("channel", env.LOKI_SLACK_CHANNELS, "LOKI_SLACK_CHANNELS"), people, approvers: names(env.LOKI_SLACK_APPROVERS), file: join(dir, "chat.json"), say: async (c, t, text) => { await post(c, t, s.slackSafe(text)); } });
     entries.push(e);
@@ -317,11 +317,21 @@ export async function runListen(args: readonly string[], env: NodeJS.ProcessEnv 
       if (p["type"] === "url_verification") return new Response(str(p["challenge"]));
       const ev = obj(p["event"]), channel = str(ev["channel"]), ts = str(ev["ts"]), thread = str(ev["thread_ts"]) || ts, mention = ev["type"] === "app_mention";
       if (p["type"] !== "event_callback" || ev["bot_id"] || ev["subtype"] || !channel || !ts || (!mention && ev["type"] !== "message")) return new Response("ignored");
-      if (!s.firstSeen(seen, str(p["event_id"]))) return new Response("duplicate");
+      const eid = str(p["event_id"]);
+      if (eid && inFlight.has(eid)) return new Response("busy", { status: 503 }); // the first copy is still being queued: Slack sends again
+      if (!s.firstSeen(seen, eid, false)) return new Response("duplicate");
       const text = s.parseMention(str(ev["text"]));
       // A mention inside a thread arrives twice, as a mention and as a message: the mention is the one that counts.
-      if (!text || (!mention && /<@[A-Z0-9]+/.test(str(ev["text"])))) return new Response("ignored");
-      void e.heard(channel, thread, str(ev["user"]), text, mention).catch((x) => warn(`chat: ${String((x as Error)?.message ?? x)}`));
+      if (!text || (!mention && /<@[A-Z0-9]+/.test(str(ev["text"])))) { s.confirmSeen(seen, eid); return new Response("ignored"); }
+      if (eid) inFlight.add(eid);
+      try {
+        await e.heard(channel, thread, str(ev["user"]), text, mention);
+      } catch (x) {
+        warn(`chat: ${String((x as Error)?.message ?? x)}`);
+        s.forgetSeen(seen, eid);
+        return new Response("not queued", { status: 503 });
+      } finally { inFlight.delete(eid); }
+      s.confirmSeen(seen, eid);
       return new Response("ok");
     });
   }
