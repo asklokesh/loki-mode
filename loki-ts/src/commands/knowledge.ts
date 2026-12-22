@@ -4,6 +4,7 @@ import { discoverControlUrl } from "../../../packages/control-plane/src/shipper/
 import { KnowledgeRefusal, type Who } from "../knowledge/access.ts";
 import { addCodeFact, confirmFact, sourceWords } from "../knowledge/facts.ts";
 import { FIND, openLayer, type Answer, type Find, type Knowledge, type SyncResult } from "../knowledge/knowledge.ts";
+import { addAnyway, addListed, clean, diskSentence, headline, humanKb, listPlace, ManyBusy, ManyRefusal, placeKind, refuseSentence, relist, table, unfinished, type ManyRecord } from "../knowledge/connect_many.ts";
 import { keepMeasured, LOCAL, type SourceRow } from "../knowledge/store.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 import { homeLokiDir } from "../util/paths.ts";
@@ -15,6 +16,10 @@ export const LAYER_USAGE = `Across repositories, trackers and documents:
                                 connect a source and read it once (--scip: a symbol index your own build made; --traces: service calls as [{"parent","child"}])
        loki knowledge add <address> [--org <id>]   the same for a repository Loki clones and keeps for itself (https, ssh or git@), which push events
                                 keep fresh (docs/ARCHITECTURE.md)
+       loki knowledge add <a folder that holds checkouts|an owner's address|a file of addresses> [--list] [--add-anyway a,b] [--yes]
+                                add every repository in one act: one table first (archived, forks and empty ones are skipped and counted; --add-anyway adds
+                                the ones you name); --list shows the table and adds nothing; the same command goes on where it stopped after a kill, a
+                                lost sign-in or a full disk; --yes goes on when the clones need more than the free space
        loki knowledge index [--watch]          read again every repository a push event named and nobody has read since, and those that moved with no
                                 event (each is asked every 15 minutes at most); a running Hub does this by itself; --watch goes on until stopped
        loki knowledge sync [<name>] [--full]   read the sources again: who can read them, then what changed
@@ -44,8 +49,8 @@ interface Parsed {
   flags: Map<string, string[]>;
   bad: string | null;
 }
-const VALUED = new Set(["--scip", "--traces", "--ttl", "--source", "--limit", "--as", "--run-as", "--at", "--check", "--with", "--org"]);
-const BARE = new Set(["--json", "--full", "--all", "--watch"]);
+const VALUED = new Set(["--scip", "--traces", "--ttl", "--source", "--limit", "--as", "--run-as", "--at", "--check", "--with", "--org", "--add-anyway"]);
+const BARE = new Set(["--json", "--full", "--all", "--watch", "--list", "--yes"]);
 function parse(argv: readonly string[]): Parsed {
   const p: Parsed = { words: [], flags: new Map(), bad: null };
   for (let i = 0; i < argv.length; i++) {
@@ -145,12 +150,12 @@ export async function runLayer(argv: readonly string[], env: NodeJS.ProcessEnv =
   }
   if (!opened) {
     if (json) out(JSON.stringify({ sources: [], edges: [] }));
-    else out(`Nothing is connected in ${homeLokiDir()}/knowledge. Start with: loki knowledge add <folder>`);
+    else out(`Nothing is connected in ${homeLokiDir()}/knowledge. Start with: loki knowledge add <a folder that holds your checkouts, or your owner's address>`);
     return sub === "sources" ? 0 : 1;
   }
   const { k, close } = opened;
   try {
-    return await run(sub, k, p, flag, json);
+    return await run(sub, k, p, flag, json, env);
   } catch (e) {
     if (e instanceof KnowledgeRefusal) {
       if (json) out(JSON.stringify({ refused: e.code, message: e.message }));
@@ -179,11 +184,55 @@ async function serveIndex(k: Knowledge, watch: boolean, json: boolean): Promise<
   return failed === 0 ? 0 : 1;
 }
 
-async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed, flag: (n: string) => string | undefined, json: boolean): Promise<number> {
+/** `add` for a place that holds several repositories: list once, show one table, add every row, and say what is left. The same command finishes an add that stopped. */
+async function addMany(k: Knowledge, place: string, p: Parsed, env: NodeJS.ProcessEnv, json: boolean): Promise<number> {
+  for (const f of ["--scip", "--traces", "--ttl"]) if (p.flags.has(f)) return fail(`${f} is for one repository; ${place} holds several`, 2);
+  const anyway = (p.flags.get("--add-anyway") ?? []).flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean);
+  const listOnly = p.flags.has("--list");
+  let rec: ManyRecord;
+  try {
+    const before = listOnly ? null : unfinished(k, place);
+    rec = before ? addAnyway(k, before, anyway) : await listPlace(k, place, { addAnyway: anyway, deps: { env, by: "cli" }, dry: listOnly });
+    if (before && !json) out(`Going on with the unfinished list of ${rec.place}: ${headline(rec)}`);
+    if (listOnly || rec.rows.every((r) => r.state !== "to_add" && r.state !== "waiting" && r.state !== "failed")) {
+      if (json) out(JSON.stringify(rec, null, 2));
+      else { out(headline(rec)); table(rec).forEach(out); if (rec.said) out(rec.said); if (rec.need_kb !== null && rec.need_kb > 0) out(`About ${humanKb(rec.need_kb)} to clone, ${humanKb(rec.free_kb)} free.`); }
+      return listOnly || clean(rec) ? 0 : 1;
+    }
+    const tight = diskSentence(rec);
+    if (tight && !p.flags.has("--yes")) {
+      if (!process.stdin.isTTY || !process.stdout.isTTY) { out(`${tight} Nothing was cloned. Run the same command with --yes to go on.`); return 1; }
+      const { createInterface } = await import("node:readline/promises");
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      const yes = /^y(es)?$/i.test((await rl.question(`${tight} Go on? [y/N] `)).trim());
+      rl.close();
+      if (!yes) { out("Nothing was cloned. The list is kept; run the same command to go on."); return 1; }
+    }
+    if (!json) { const todo = rec.rows.filter((r) => r.state === "to_add" || r.state === "waiting" || r.state === "failed").length; out(`${rec.listed} listed at ${rec.place}. Adding ${todo}.`); }
+    let n = 0;
+    const todo = rec.rows.filter((r) => r.state === "to_add" || r.state === "waiting" || r.state === "failed").length;
+    rec = await addListed(k, rec.id, (r) => { n++; if (!json) out(`  ${String(n).padStart(String(todo).length)}/${todo} ${r.name}: ${r.state.replace("_", " ")}${r.why && r.state !== "skipped" ? ` (${r.why})` : ""}`); }, { env, by: "cli" });
+  } catch (e) {
+    if (e instanceof ManyRefusal || e instanceof ManyBusy) return fail(e.message);
+    throw e;
+  }
+  if (json) out(JSON.stringify(rec, null, 2));
+  else {
+    out(headline(rec));
+    table(rec, false).forEach(out);
+    if (rec.rows.some((r) => r.state === "failed" || r.state === "waiting")) out(`Run the same command to go on: loki knowledge add ${rec.place}`);
+  }
+  return clean(rec) ? 0 : 1;
+}
+
+async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed, flag: (n: string) => string | undefined, json: boolean, env: NodeJS.ProcessEnv): Promise<number> {
   const word = p.words[0];
   const who: Who = { asker: flag("--as") ?? LOCAL, run: flag("--run-as") ?? null };
   if (sub === "add") {
     if (!word) return fail(`say what to connect\n${LAYER_USAGE}`, 2);
+    const kind = placeKind(word);
+    if (kind === "none") return fail(refuseSentence(word), 2);
+    if (kind !== "one") return addMany(k, word, p, env, json);
     const hours = flag("--ttl");
     if (hours !== undefined && !(Number(hours) > 0)) return fail("--ttl takes a number of hours above 0", 2);
     const traces = flag("--traces");
@@ -200,6 +249,12 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     for (const s of chosen ? [chosen] : k.store.sources()) results.push(await k.sync(s, { full: p.flags.has("--full") }));
     if (json) out(JSON.stringify(results));
     else results.flatMap(syncLines).forEach(out);
+    if (!word && !json) {
+      for (const f of await relist(k, { env })) {
+        const adds = f.new_rows.filter((r) => r.state === "to_add").length;
+        out(`${f.new_rows.length} new repositor${f.new_rows.length === 1 ? "y" : "ies"} at ${f.place}${adds < f.new_rows.length ? ` (${adds} to add, the rest skipped)` : ""}. Add ${adds === 1 ? "it" : "them"} with: loki knowledge add ${f.place}`);
+      }
+    }
     return results.every((r) => r.ok) ? 0 : 1;
   }
   if (sub === "index") return serveIndex(k, p.flags.has("--watch"), json);
