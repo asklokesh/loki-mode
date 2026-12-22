@@ -1,7 +1,7 @@
 // The whole UI: load the runs once, pick the pane from the address, draw it inside the shell. "Search or do anything" opens on K and Cmd or Ctrl K.
 import { useEffect, useRef, useState } from "react";
 import { Loading, RepoUnknown, Shell, SignIn } from "./components/Shell";
-import { WorkList, WorkPills } from "./components/WorkList";
+import { WorkList } from "./components/WorkList";
 import { WorkDetail, WorkPage } from "./components/WorkDetail";
 import { NewWork, StartBox } from "./components/StartBox";
 import { Montrics } from "./components/Montrics";
@@ -26,7 +26,7 @@ import { useData, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useTable
 import { goalTitle, mayAdminister, releaseLine, repoName, runKey, runTitle, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
 import { menuOf, viewLink } from "./lib/nav";
 import { usePulse } from "./lib/pulse";
-import { href, HUB_TITLES, parse, useRoute } from "./lib/router";
+import { href, HUB_TITLES, parse, useRoute, withQuery } from "./lib/router";
 
 const isListView = (v: View): v is ListView => v in VIEWS;
 
@@ -52,11 +52,9 @@ export function App() {
   const setNewOpen = (v: boolean): void => { if (!v || canStartRef.current) setNewOpenRaw(v); };
   const [newRepo, setNewRepo] = useState<string | null>(null); // a repository page's "Hand in work" names its repository for the dialog
   const [palOpen, setPalOpen] = useState(false), [keysOpen, setKeysOpen] = useState(false);
-  const [repo, setRepo] = useState<string | null>(null);
   const [last, setLast] = useState<ListView>(() => (route.run || route.work ? "all" : isListView(route.view) ? route.view : "needs")); // the list a run was opened from, for the back link
   useEffect(() => { if (!route.run && !route.work && (!route.hub || route.hub === "needs") && isListView(route.view)) setLast(route.view); }, [route.view, route.run, route.work, route.hub]);
   const lastRef = useRef(last); lastRef.current = last;
-  const rowAt = useRef(-1); // the row j or k last stepped to
   useEffect(() => {
     const on = (e: KeyboardEvent): void => {
       // Cmd or Ctrl K opens the palette from anywhere, even a text box; a plain capital K (Shift K) when not typing. Lower-case k still steps up the list.
@@ -66,24 +64,10 @@ export function App() {
       if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector("dialog[open]")) return;
       if (e.key === "n") { e.preventDefault(); setNewOpen(true); return; }
       if (e.key === "?") { e.preventDefault(); setKeysOpen(true); return; }
-      // j and k step through the rows of the list on screen (the arrows are left to scroll the page); a digit opens that section of the open run; Escape goes back to the list.
+      // j and k step through the rows of the table on screen (Table.tsx owns them); a digit opens that section of the open run; Escape goes back to the list.
       const at = parse(location.hash), cur = at.run ?? at.work ?? at.goal ?? (at.view === "org" ? at.org : null);
-      if (e.key === "j" || e.key === "k") {
-        const links = [...document.querySelectorAll<HTMLAnchorElement>(".list a.row")];
-        if (links.length === 0) return;
-        // Two rows can share an address (two pieces of work of one change): the step starts from the row last stepped to and passes over rows of the same address.
-        const on = (a: HTMLAnchorElement | undefined): boolean => a?.getAttribute("aria-current") === "true" || (!!a && a === document.activeElement), to = (a: HTMLAnchorElement): string => a.getAttribute("href")!;
-        const i = on(links[rowAt.current]) ? rowAt.current : links.findIndex(on), by = e.key === "j" ? 1 : -1;
-        let n = i < 0 ? 0 : i + by;
-        while (i >= 0 && links[n] && to(links[n]!) === to(links[i]!)) n += by;
-        e.preventDefault();
-        if (links[n]) {
-          rowAt.current = n; links[n]!.scrollIntoView({ block: "nearest" });
-          // Beside pieces of work a goal row opens a page of its own, so stepping onto it only moves focus (Enter opens it); the next step goes on to the first piece of work.
-          if (links[n]!.hasAttribute("data-goal")) links[n]!.focus({ preventScroll: true }); else { location.hash = to(links[n]!); }
-        }
-      } else if (cur && /^[1-9]$/.test(e.key)) {
-        const tab = document.querySelectorAll<HTMLAnchorElement>(".tabs:not(.views) a")[Number(e.key) - 1];
+      if (cur && /^[1-9]$/.test(e.key)) {
+        const tab = document.querySelectorAll<HTMLAnchorElement>(".lk-tabs a, .tabs:not(.views) a")[Number(e.key) - 1];
         if (tab) { e.preventDefault(); location.hash = tab.getAttribute("href")!; }
       } else if (cur && e.key === "Escape" && at.goal) { e.preventDefault(); location.hash = href.view(lastRef.current); }
       else if (cur && e.key === "Escape" && (at.run || at.work)) { e.preventDefault(); location.hash = href.view(lastRef.current); }
@@ -110,12 +94,10 @@ export function App() {
   const sel = route.run ? `${route.run.source}/${route.run.run}` : null;
   const selRow = sel ? d.runs.find((r) => runKey(r) === sel) ?? null : null;
   const hub = route.hub === "goals" ? null : route.hub ?? null; // a goal opens beside its list, as a piece of work does
-  const onList = !hub && !route.run && !route.work; // the Work list itself
-  const [title, sub] = VIEWS[listView];
-  const page = d.signedOut ? "Sign in" : hub === "repo" ? route.repo ?? HUB_TITLES.repo : hub ? HUB_TITLES[hub] : menu === "work" ? "Work" : TITLES[listView];
+    const page = d.signedOut ? "Sign in" : hub === "repo" ? route.repo ?? HUB_TITLES.repo : hub ? HUB_TITLES[hub] : menu === "work" ? "Work" : TITLES[listView];
   useEffect(() => { document.title = tabTitle(needs, page); }, [needs, page]);
   // a row of tabs wider than a phone starts with the open one in view
-  useEffect(() => { for (const t of document.querySelectorAll<HTMLElement>('.tabs [aria-current="page"], .lchips [aria-current="page"]')) { const row = t.parentElement!; row.scrollLeft = t.offsetLeft - row.offsetLeft - (row.clientWidth - t.offsetWidth) / 2; } }, [route]);
+  useEffect(() => { for (const t of document.querySelectorAll<HTMLElement>('.lk-tabs [aria-current="page"], .tabs [aria-current="page"]')) { const row = t.parentElement!; row.scrollLeft = t.offsetLeft - row.offsetLeft - (row.clientWidth - t.offsetWidth) / 2; } }, [route]);
   // a company sign-in, when the Hub has one: asked only once the tab is known to be signed out
   const [signIn, setSignIn] = useState<string | null>(null);
   useEffect(() => { if (d.signedOut) getHealth().then((h) => setSignIn((h as { sign_in?: string | null }).sign_in ?? null), () => undefined); }, [d.signedOut]);
@@ -123,7 +105,7 @@ export function App() {
   if (d.signedOut) return <SignIn here={/^(127\.|localhost$|\[::1\]$)/.test(location.hostname)} signIn={signIn} />;
 
   let main;
-  const showWork = (r: string): void => { setRepo(r); location.hash = href.view("all"); };
+  const showWork = (r: string): void => { location.hash = withQuery("#work", { repo: r }); };
   const firstRepo = repos.find((r) => r.includes("/")) ?? repos[0] ?? null;
   // An empty Hub: the one box that starts work first (it draws the line of what was started itself), with Get started under it.
   const freshHub = (
@@ -135,8 +117,7 @@ export function App() {
   const openNew = (): void => setNewOpen(true);
   // a button on the page always opens the dialog: for a viewer who may not start work it says who can, where a dead button would say nothing
   const handIn = (r: string): void => { setNewRepo(r); setNewOpenRaw(true); };
-  if (onList && (route.state === "recurring" || route.query?.["view"] === "jobs")) main = <div className="body"><section className="page"><div className="dwrap narrow"><WorkPills /><Lines /></div></section></div>;
-  else if (hub === "repo" && repoKnown === null) main = <div className="body"><section className="page"><div className="dwrap"><Loading what="Looking for this repository" /></div></section></div>;
+  if (hub === "repo" && repoKnown === null) main = <div className="body"><section className="page"><div className="dwrap"><Loading what="Looking for this repository" /></div></section></div>;
   // Turning the check on needs no earlier run, so its card stays for a repository named owner/name.
   else if (hub === "repo" && !repoKnown) main = <div className="body"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
   else if (hub === "repo") main = <div className="body"><Repo key={route.repo} name={route.repo ?? ""} tab={(route.tab ?? "work") as "work" | "issues" | "checks" | "knowledge" | "moves"} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
@@ -151,20 +132,12 @@ export function App() {
   else if (hub === "settings") main = <div className="body"><Settings tab={(route.tab ?? "hub") as SettingsTab} repos={repos} tick={d.tick} who={tenancy.who} tenancy={tenancy.on} tenancyState={tenancy.state} start={<GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />} /></div>;
   else if (d.error && d.runs.length === 0) main = <div className="body"><section className="page"><div className="dwrap"><div className="err" role="alert">{d.error}</div><div className="btns"><button className="btn" onClick={d.reload}>Try again</button></div></div></section></div>;
   else if (fresh && !route.run && !route.work && !route.goal) main = freshHub;
-  else main = (
-    <div className="body" id="body">
-      <WorkList goalsState={goalsRead} title={title} sub={d.loading ? "Loading" : sub} bucket={listView} tick={tick} selected={sel} selectedWork={route.work?.id ?? null} selectedGoal={route.goal ?? null} filter={repo} folders={d.folders} onClearFilter={() => setRepo(null)} />
-      {route.run
-        ? <WorkDetail row={selRow} source={route.run.source} run={route.run.run} section={route.run.section} tick={d.tick}
-            onGone={() => { location.hash = href.view(last); d.reload(); }} onBack={() => { location.hash = href.view(last); }} backLabel={TITLES[last]} backHref={href.view(last)} />
-        : route.work
-        ? <WorkPage id={route.work.id} section={route.work.section} tick={d.tick} rows={d.runs}
-            onGone={() => { location.hash = href.view(last); d.reload(); }} onBack={() => { location.hash = href.view(last); }} backLabel={TITLES[last]} backHref={href.view(last)} />
-        : route.goal
-        ? <Goals tick={d.tick} id={route.goal} back={{ href: href.view(last), label: TITLES[last] }} />
-        : <section className="detail"><div className="empty" style={{ paddingTop: 120 }}>Pick a piece of work to see what Loki promised and what it proved.</div></section>}
-    </div>
-  );
+  else if (route.run) main = <div className="lk-scroll"><WorkDetail row={selRow} source={route.run.source} run={route.run.run} section={route.run.section} tick={d.tick}
+    onGone={() => { location.hash = href.view(last); d.reload(); }} onBack={() => { location.hash = href.view(last); }} backLabel={TITLES[last]} backHref={href.view(last)} /></div>;
+  else if (route.work) main = <div className="lk-scroll"><WorkPage id={route.work.id} section={route.work.section} tick={d.tick} rows={d.runs}
+    onGone={() => { location.hash = href.view(last); d.reload(); }} onBack={() => { location.hash = href.view(last); }} backLabel={TITLES[last]} backHref={href.view(last)} /></div>;
+  else if (route.goal) main = <div className="lk-scroll"><Goals tick={d.tick} id={route.goal} back={{ href: href.view(last), label: TITLES[last] }} /></div>;
+  else main = <WorkList goalsState={goalsRead} tick={tick} folders={d.folders} onStart={openNew} canStart={canStart} me={me?.name ?? null} />;
 
   // what the open run, piece of work or goal is called, for the breadcrumbs, until its page says it better (Shell.tsx useFrame)
   const goal = route.goal ? allGoals?.find((g) => g.program_id === route.goal) : undefined, openRow = selRow ?? (route.work ? d.runs.find((r) => r.change_id === route.work!.id) : undefined);
@@ -177,7 +150,7 @@ export function App() {
       {main}
       <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={actions} />
       {keysOpen ? <Dialog title="Keys" slim onClose={() => setKeysOpen(false)}><FactList items={actions.filter((a) => a.group === "Keys").map((a) => [a.cli ?? "", a.label])} /></Dialog> : null}
-      <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo ?? repo} onStarted={d.reload} />
+      <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo} onStarted={d.reload} />
     </Shell>
   );
 }
