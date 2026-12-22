@@ -287,7 +287,7 @@ await leg("959 queue: one list holds every question, approval and hold of the ca
   // a finished run that reads TESTED: one edited test waits for a yes, as chat lists it
   const tested = JSON.parse(readFileSync(join(ROOT, "tests/min/fixtures/display-label-run.json"), "utf8")).events as { type: string; stage: string | null; data: any }[];
   const np = tested.find((e) => e.type === "stage.completed" && e.stage === "seal")!.data.not_proven;
-  const events = [{ type: "run.started", data: start }, ...tested, { type: "run.completed", data: { verdict: "NOT_PROVEN", not_proven: np } }];
+  const events = [{ type: "run.started", data: start }, ...tested, { type: "outcome", data: { label: "TESTED", ended: "finished", command: null, next: "Read the change" } }, { type: "run.completed", data: { verdict: "NOT_PROVEN", not_proven: np } }];
   for (const e of events) if (e.type === "receipt.sealed") (e.data as any).receipt_sha256 = "ab".repeat(32);
   await h.ship("src-a", "e10-y1", events as never);
   const waits = async () => (await h.ask("GET", "/v1/needs")).json.items.find((n: any) => n.run?.run_id === "e10-y1");

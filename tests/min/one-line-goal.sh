@@ -730,7 +730,8 @@ esac
 exit 1
 SH
 chmod +x "$OW/ghbin/gh"
-OWENV=(env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKEN -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_ISOLATION -u LOKI_PR_BASE -u LOKI_NO_RESUME HOME="$OW/home" OW="$OW" GIT_CONFIG_GLOBAL="$OW/gitconfig" GH_CONFIG_DIR="$OW/ghcfg"
+# 13.1.0 (#229): a run works in its own worktree by default now; these legs read the run folder in the checkout, so they pin the checkout (lib.sh does the same for the other suites). OW-WT below runs the same steps on the default.
+OWENV=(env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKEN -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_PR_BASE -u LOKI_NO_RESUME LOKI_ISOLATION=none HOME="$OW/home" OW="$OW" GIT_CONFIG_GLOBAL="$OW/gitconfig" GH_CONFIG_DIR="$OW/ghcfg"
     LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$OW/ghbin:$FIX/bin:$PATH" E2E_STUB_LINECHECK_FILE="$OW/linecheck.txt" E2E_STUB_LOG="$OW/stub.log" LOKI_E10_PLAN=1 LOKI_ISSUE_PREFLIGHT=0 LOKI_RECORD_LOOKUP=0 LOKI_NO_COMPLETIONS=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$OW/k.pem")
 OWREC="$OW/home/.loki/repos/github.com/acme/one"
 ow() { # ow <folder> <loki args...> -> OUT, RC: one start to its end
@@ -857,6 +858,36 @@ ow_new 13; ow_take() { OW13_T="$(cd "$OWN" && "${OWENV[@]}" bash "$ROOT/bin/loki
 [ "$OW13_RC" = 0 ] && grep -q '^Issue #7 is free\. Next: loki start acme/one#7$' <<< "$OW13_T" && [ -z "$OW13R" ] && [ "$RC" = 0 ] && [ "$(ow_runs "$OWN")" = "$OW13" ] && grep -q "^loki: Going on with run $OW13 after its " <<< "$OUT" && [ "$(sed -n 1p "$OW/prs/8" 2>/dev/null)" = "loki/$OW13" ] \
     && ok "one way in OW13: loki claim --takeover stops the run on this machine, says the issue is free once it is, and the next start goes on from what that run did" || { bad "one way in OW13: takeover rc $OW13_RC '$OW13_T', claims '$OW13R', then rc $RC"; ow_show; }
 ow_settle "$OWN"
+
+# OW-WT. The legs above pin the checkout; these use the default, a worktree of the run's own (13.1.0, #229), and type every command in the checkout, as a person does. The run is read
+# where it works (<home>/.loki/repos/github.com/acme/one), and the checkout stays on main with its files as they were. Plants: cli.ts followRun returns at once (resume and answer
+# find no run); autonomy/loki cmd_stop and cmd_resume do not follow the run (both say "No .loki directory found"); issues_run.ts finishManaged keeps no worktree for SPEC_CONFLICT (the
+# answer finds no run); supervisor.ts settleIsolation defaults to none (no worktree is made and the checkout's own calc.ts changes).
+OWENV_NONE=("${OWENV[@]}"); OWENV=(env -u LOKI_ISOLATION)
+for i in "${OWENV_NONE[@]:1}"; do [ "$i" = LOKI_ISOLATION=none ] || OWENV+=("$i"); done
+dw_new() { ow_new "$1"; DWREC="$OW/home$1/.loki/repos/github.com/acme/one"; }
+dw_runs() { ls "$DWREC/runs" 2>/dev/null | grep '^e10-' | tr '\n' ' ' | sed 's/ $//'; }
+dw_own() { [ "$(git -C "$OWN" rev-parse --abbrev-ref HEAD)" = main ] && [ -z "$(git -C "$OWN" status --porcelain -- calc.ts calc.test.ts)" ] && [ -z "$(ow_runs "$OWN")" ] && echo same || echo changed; }
+dw_loki() { DW_OUT="$(cd "$OWN" && "${OWENV[@]}" E2E_STUB_MODE=done ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$@" </dev/null 2>&1)"; DW_RC=$?; }
+dw_settle() { local p i; for p in $(sed -n 's/.*"type":"deep.started".*"pid":\([0-9]*\).*/\1/p' "$DWREC"/runs/e10-*/events.jsonl 2>/dev/null); do for i in $(seq 1 900); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done; done; }
+# start, stop, start again
+dw_new wt1; dw_asked() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["action"])' "$(echo "$DWREC"/worktrees/e10-*/.loki/runs/e10-*/control-request.json)" 2>&1; }
+dw_stop() { dw_loki pause; DW1P="$DW_RC $(dw_asked)"; dw_loki cancel; DW1P="$DW1P $DW_RC $(dw_asked)"; dw_loki stop; }; OW_STOP=dw_stop ow_stop "$OWN" "$DWREC/worktrees/e10-*/calc.ts" start acme/one#7; DW1="$(dw_runs)"; DW1S="$DW_RC $([ "$RC" != 0 ] && echo ended) $(dw_own) $(OWREC="$DWREC" ow_rec "$OW/homewt1")"; DW1_OUT="$DW_OUT"; ow "$OWN" start acme/one#7; dw_settle
+[[ "$DW1" == e10-* && "$DW1" != *" "* ]] && [ "$DW1P" = "0 pause 0 cancel" ] && [ "$DW1S" = "0 ended same stopped none" ] && [ "$RC" = 0 ] && [ "$(dw_runs)" = "$DW1" ] && grep -q "^loki: Going on with run $DW1 after its [0-9]* settled steps" <<< "$OUT" && [ "$(sed -n 1p "$OW/prs/8" 2>/dev/null)" = "loki/$DW1" ] && [ "$(dw_own)" = same ] \
+    && ok "one way in, own worktree: loki pause, cancel and stop typed in the checkout reach the run that works in its worktree, stop ends it, and the next start goes on with it and opens its pull request; the checkout never changes" || { bad "one way in, own worktree, stop: asked '$DW1P', stopped '$DW1S' (run '$DW1'), then rc $RC, runs '$(dw_runs)', checkout $(dw_own)"; printf '%s\n' "$DW1_OUT" | tail -4 | cut -c1-240 | sed 's/^/    | /'; ow_show; }
+# resume
+dw_new wt2; ow_stop "$OWN" "$DWREC/worktrees/e10-*/calc.ts" start acme/one#7; DW2="$(dw_runs)"; dw_loki resume; dw_settle
+[[ "$DW2" == e10-* && "$DW2" != *" "* ]] && [ "$DW_RC" = 0 ] && [ "$(dw_runs)" = "$DW2" ] && grep -q "^loki: Going on with run $DW2 after its [0-9]* settled steps" <<< "$DW_OUT" && [ "$(sed -n 1p "$OW/prs/8" 2>/dev/null)" = "loki/$DW2" ] && [ "$(dw_own)" = same ] \
+    && ok "one way in, own worktree: loki resume typed in the checkout goes on with the stopped run in its worktree and opens its pull request" || { bad "one way in, own worktree, resume: rc $DW_RC, run '$DW2', runs '$(dw_runs)', checkout $(dw_own)"; OUT="$DW_OUT"; ow_show; }
+# takeover
+dw_new wt3; dw_take() { dw_loki claim --takeover 7 --yes; }; OW_STOP=dw_take ow_stop "$OWN" "$DWREC/worktrees/e10-*/calc.ts" start acme/one#7; DW3="$(dw_runs)"; DW3T="$DW_RC $(grep -c '^Issue #7 is free\. Next: loki start acme/one#7$' <<< "$DW_OUT") [$(git --git-dir "$OW/origin.git" for-each-ref refs/loki/)]"; ow "$OWN" start acme/one#7; dw_settle
+[[ "$DW3" == e10-* && "$DW3" != *" "* ]] && [ "$DW3T" = "0 1 []" ] && [ "$RC" = 0 ] && [ "$(dw_runs)" = "$DW3" ] && grep -q "^loki: Going on with run $DW3 after its " <<< "$OUT" && [ "$(sed -n 1p "$OW/prs/8" 2>/dev/null)" = "loki/$DW3" ] \
+    && ok "one way in, own worktree: loki claim --takeover stops the run in its worktree and frees the issue, and the next start goes on with it" || { bad "one way in, own worktree, takeover: '$DW3T', then rc $RC, run '$DW3', runs '$(dw_runs)'"; printf '%s\n' "$DW_OUT" | tail -4 | cut -c1-240 | sed 's/^/    | /'; ow_show; }
+# answer
+dw_new wt4; OUT="$(cd "$OWN" && "${OWENV[@]}" E2E_STUB_MODE=wrong E2E_STUB_FIX=conflict LOKI_E10_MEASURED_LABELS=0 ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/one#7 </dev/null 2>&1)"; DW4R=$?; DW4="$(dw_runs)"; dw_loki answer "$DW4" --text "do not round"; dw_settle; : > "$OW/stub.log"; ow "$OWN" start acme/one#7
+[[ "$DW4" == e10-* && "$DW4" != *" "* ]] && [ "$DW4R $DW_RC $RC" = "4 0 0" ] && [ ! -s "$OW/stub.log" ] && grep -q '^loki: Nothing is left for Loki to do; https://github.com/acme/one/pull/8 waits for your review\.$' <<< "$OUT" && [ "$(dw_runs)" = "$DW4" ] && grep -q '^PR: *https://github.com/acme/one/pull/8' <<< "$DW_OUT" && [ "$(sed -n 2p "$OW/prs/8" 2>/dev/null)" = false ] && [ "$(git --git-dir "$OW/origin.git" show "loki/$DW4:calc.ts" 2>/dev/null | grep -c 'return a \* b')" = 1 ] && [ "$(dw_own)" = same ] \
+    && ok "one way in, own worktree: an answer typed in the checkout reaches the run that waits in its worktree, its pull request holds the answered work, and the next start reads its result" || { bad "one way in, own worktree, answer: start $DW4R, answer $DW_RC, run '$DW4', checkout $(dw_own)"; OUT="$DW_OUT"; ow_show; }
+OWENV=("${OWENV_NONE[@]}")
 
 # The joins: the pull request is read before anything is decided, what came in on it is worked on by the same start, and a moved base is measured.
 #   JW1 a check that still runs: the start says so, ends with 2 and starts nothing (plant: work_record.ts workItems keeps "unread")

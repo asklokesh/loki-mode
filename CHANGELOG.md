@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.9.2 - Stop, pause, resume and answer reach a run from the folder you started it in
+
+### Fixed
+- **`loki stop`, `pause`, `cancel` and `resume` find the run.** A run works in its own copy of the repository. Typed in your own folder, `stop` and `resume` said "No .loki directory found" while the run went on. All four now reach it.
+- **`loki answer` works after a draft was pushed.** A run that stopped to ask a question lost its working copy, and the answer ended with "no such run". The copy is now kept until you answer, and the run prints the command to answer with.
+- **A stopped goal stays stopped.** `loki stop` in your folder now marks the open goal as stopped, so nothing starts it again by itself.
+- **A correct change is held less often.** A test that names both a changed function and a new one can count as proof again when it failed before the change for the right reason.
+- **No more false warning with the Hub turned off.** A start with `LOKI_CONTROL=0` no longer says that the Hub did not answer.
+- `loki start --help` lists `--host` and `--allow-unpinned-agent`, and `LOKI_ROUTER` is on the settings page.
+
+### Not in this release
+- With several live runs in one repository, `loki stop` reaches the newest one. Use `loki stop <run id>` or `loki stop --all`.
+- A question from a run that lost its working copy on an older version still cannot be answered. Start that work again.
+
 ## v13.9.1 - A command guard that reads what a command really does, secrets hidden by value, and schedules that run
 
 ### Fixed
