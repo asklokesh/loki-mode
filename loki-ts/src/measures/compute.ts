@@ -14,16 +14,16 @@ const teamIs = (p: Piece, want: string | undefined): boolean => want === undefin
  *  and how the work stands now (ended, waiting, running) is counted only where its newest try is. Pure; the newest answer for one
  *  set of facts is kept, because every figure of a page asks for the same one. */
 export function scoped(f: Facts, s: Scope): Facts {
-  const key = JSON.stringify([s.org, s.team, s.repo, s.model, s.person]), have = lastScope.get(f);
+  const key = JSON.stringify([s.org, s.team, s.repo, s.model, s.person, s.goal]), have = lastScope.get(f);
   if (have?.key === key) return have.facts;
-  let pieces: Piece[] = f.pieces.map((p) => ({ ...p, repo: p.repo === null ? null : p.repo.toLowerCase() })).filter((p) => same(p.org, s.org) && teamIs(p, s.team) && same(p.repo, s.repo));
+  let pieces: Piece[] = f.pieces.map((p) => ({ ...p, repo: p.repo === null ? null : p.repo.toLowerCase() })).filter((p) => same(p.org, s.org) && teamIs(p, s.team) && same(p.repo, s.repo) && same(p.goal_id, s.goal));
   if (s.model || s.person) {
     pieces = pieces.filter((p) => !p.run || (same(p.run.model, s.model) && same(p.run.person, s.person))).map((p) => { const tries = p.tries.filter((t) => same(t.model, s.model) && same(t.person, s.person)); return { ...p, tries, ...(tries[tries.length - 1] === p.tries[p.tries.length - 1] ? {} : { elsewhere: true }) }; }).filter((p) => p.tries.length > 0 || !!p.run);
   }
   const ids = new Set(pieces.map((p) => p.id)), repos = new Set(pieces.map((p) => p.repo));
   const keep = (d: Deploy): boolean => {
     if (!same(d.org, s.org) || !same(d.repo?.toLowerCase() ?? null, s.repo)) return false;
-    if (s.model || s.person) return d.piece_id !== null && ids.has(d.piece_id);
+    if (s.model || s.person || s.goal) return d.piece_id !== null && ids.has(d.piece_id);
     if (s.team) return repos.has(d.repo?.toLowerCase() ?? null);
     return true;
   };

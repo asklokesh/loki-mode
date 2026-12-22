@@ -8,6 +8,7 @@ import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
 import { causeOf } from "../../../../loki-ts/src/measures/compute.ts";
 import type { Deploy, Facts, MeasureId, Period, Piece, Pr, Scope, Try } from "../../../../loki-ts/src/measures/types.ts";
 import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
+import { wideOfChange } from "../../../../loki-ts/src/wide/types.ts";
 import { personOfRun } from "../../../../loki-ts/src/e10ext/runner_report.ts";
 import type { DeployEnd } from "../../../../loki-ts/src/ship/ledger.ts";
 import { covers, within, type View } from "../db/company.ts";
@@ -158,7 +159,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     if (goal && waiting?.on !== "paused") waiting = null; // the goal's row asks for all of its parts; a part the watch paused is asked for by itself, as in Needs you
     pieces.push({
       id, title: titles.get(keyOf(latest)) ?? latest.issueRef ?? latest.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: list[0]!.startedAt,
-      goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? null, tries, pr, waiting, later, ...(goal?.open || s.answered ? { goes_on: true } : {}), ...(s.app ? { app: true } : {}), ...(s.distrusted && prRun === latest ? { distrusted: true } : {}),
+      goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? wideOfChange(latest.changeId) ?? null, tries, pr, waiting, later, ...(goal?.open || s.answered ? { goes_on: true } : {}), ...(s.app ? { app: true } : {}), ...(s.distrusted && prRun === latest ? { distrusted: true } : {}),
     });
     if (goal) { const p = pieces[pieces.length - 1]!, have = partOf.get(goal.id); if (!have || (latest.startedAt ?? "") > (have.tries[have.tries.length - 1]!.started_at ?? "")) partOf.set(goal.id, p); }
   }
