@@ -323,6 +323,20 @@ await leg("P11 stand-in pass: a move that is cut off leaves how far it got, a se
   slow.stop(true);
 });
 
+await leg("P12 stand-in pass: a step that is live because a newer build was taken off it reads live on the card of the change, and gone once it is taken back itself", async () => {
+  const m = await program(), a = m.repos["a"]!, place = { target: "web", environment: "preview" };
+  const now = () => ledger.stepsNow(programLines(m).at(-1), [m.home, a.dir, m.repos["b"]!.dir].map((d) => ledger.readShip(envs.placeOf(d).recordDir)));
+  yes((await deployProgram(m.home, ask(m))).ok, "deployed");
+  eq((await envs.moveTo(envs.placeOf(a.dir), { ...place, commit: commitFile(a.dir, "// a newer build\n") })).end, "accepted", "the newer build");
+  eq(now()["caller-a"], "gone", "under the newer build");
+  yes((await envs.rollBack(envs.placeOf(a.dir), { ...place, by: "Dana", reason: "the newer one is bad" })).ok, "the newer build is taken off");
+  const again = await deployProgram(m.home, ask(m));
+  eq([again.ok, at(a.dir)], [true, a.heads[0]], "put live again");
+  eq(now(), { ".": "live", "caller-a": "live", "caller-b": "live", "home~contract": "live" }, "every step");
+  yes((await envs.rollBack(envs.placeOf(a.dir), { ...place, by: "Dana", reason: "alone" })).ok, "one step by itself");
+  eq([at(a.dir), now()["caller-a"]], [a.before, "gone"], "taken back");
+});
+
 good.stop(true);
 bad.stop(true);
 for (const l of lines) console.log(l);

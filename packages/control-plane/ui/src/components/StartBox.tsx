@@ -148,7 +148,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       {newApp && words ? <label className="f" style={{ marginTop: 0 }}>Folder name<input className="inp" value={app || appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" style={{ marginTop: 4 }} /></label> : null}
       <label style={{ display: "grid", gridTemplateColumns: "18px minmax(0,1fr)", gap: "2px 10px", fontSize: 14, cursor: "pointer" }}>
         <input type="checkbox" checked={goal} onChange={(e) => setGoal(e.target.checked)} aria-describedby="sb-goal" style={{ width: 16, height: 16, marginTop: 3 }} /> Work on it in parts (a long goal)
-        <span id="sb-goal" className="hint" style={{ gridColumn: 2, color: "var(--fg2)" }}>Loki plans parts, runs each as its own run, and proves the goal line by line. It can take hours.</span>
+        <span id="sb-goal" className="hint" style={{ gridColumn: 2, color: "var(--fg2)" }}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</span>
       </label>
       {goalIssue ? <p className="msg bad" role="alert" style={{ marginTop: 0 }}>A long goal is written in words, not as an issue link. Say above what should be true when it is done.</p> : null}
       <details onToggle={(e) => { if ((e.currentTarget as HTMLDetailsElement).open) onMore?.(); }}>

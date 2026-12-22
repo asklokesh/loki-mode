@@ -52,6 +52,8 @@ export interface EngineLine {
   part: string;
   state: "indexed" | "missing" | "failed";
   note: string;
+  /** The commit the text was read at, when it is not the commit of the report: the next sync reads everything. */
+  at?: string;
 }
 export interface IndexReport {
   commit: string;
@@ -133,15 +135,16 @@ export class CodeIndex {
   textHeld(report: IndexReport | null): boolean {
     return report?.engine.some((e) => e.part === "Text search" && e.state === "indexed" && e.note.startsWith(this.builtIn.name)) === true;
   }
-  /** Reads the text of a repository that is not held yet, its symbols and its commit left as they are. False when it could not be, or when the checkout moved since
-   *  it was indexed: a sync reads it whole then. */
+  /** Reads the text of a repository that is not held yet, its symbols and its commit left as they are. False when it could not be. A checkout that moved
+   *  since it was indexed is read as it is now, and its report says at which commit: what changed since the commit of the report would miss a file that was added,
+   *  or changed, and is back as it was. */
   fillText(sourceId: string, dir: string): boolean {
     const report = this.report(sourceId);
     if (!report) return false;
     try {
-      if (safeGit(dir, ["rev-parse", "HEAD"]).trim() !== report.commit) return false;
-      const line = this.textIndex(sourceId, dir, null);
-      if (line.state !== "indexed") return false;
+      const head = safeGit(dir, ["rev-parse", "HEAD"]).trim(), read = this.textIndex(sourceId, dir, null);
+      if (read.state !== "indexed") return false;
+      const line: EngineLine = head === report.commit ? read : { ...read, at: head };
       const now: IndexReport = { ...report, engine: [...report.engine.filter((e) => e.part !== line.part), line] };
       this.db.query("update indexed set report = ? where source_id = ? and commit_sha = ?").run(JSON.stringify(now), sourceId, report.commit);
       return true;
@@ -158,8 +161,8 @@ export class CodeIndex {
     const commit = safeGit(dir, ["rev-parse", "HEAD"]).trim();
     const files = safeGit(dir, ["ls-files", "-z"]).split("\0").filter(Boolean);
     const before = o.since && scip.length === 0 ? this.report(sourceId) : null;
-    // an index made before the text index was built in is read whole once
-    const changed = before && this.textHeld(before) && before.commit === o.since ? changedFiles(dir, before.commit, commit) : null;
+    // an index made before the text index was built in, or whose text was read at another commit, is read whole once
+    const changed = before && this.textHeld(before) && !before.engine.some((e) => e.at) && before.commit === o.since ? changedFiles(dir, before.commit, commit) : null;
     if (changed !== null && changed.length === 0) return this.unchanged(sourceId, before!, commit);
     const still = (ix: Indexer): EngineLine | undefined => (changed === null || changed.some((f) => ix.files.test(f) || ix.marks.test(f)) ? undefined : before!.engine.find((e) => e.part === ix.language && e.state === "indexed"));
     const reread: Indexer[] = [];

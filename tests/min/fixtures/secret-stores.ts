@@ -191,7 +191,7 @@ await leg("S8 a check script that prints its value leaves only [NAME] in what th
   writeFileSync(join(proof, "setup.sh"), "exit 0\n");
   writeFileSync(join(proof, "teardown.sh"), "exit 0\n");
   writeFileSync(join(proof, "ask-q1.sh"), 'echo "token is $SERVICE_TOKEN"; echo "$SERVICE_TOKEN" > "$PROVE_DIR/kept.txt"; [ -n "$SERVICE_TOKEN" ] || exit 9\nexit 0\n');
-  const r = await runPass(dir, proof, out, ["q1"], new AbortController().signal, { values: valuesOf(dir, proof), scriptS: 20, passS: 60, runDir: proof });
+  const r = await runPass(dir, proof, out, ["q1"], new AbortController().signal, { values: valuesOf(dir, proof).values, scriptS: 20, passS: 60, runDir: proof });
   eq(r.asks["q1"].exit, 0, "the script got the value");
   const kept = [read(join(out, "ask-q1.log")), read(join(proof, "kept.txt")), r.asks["q1"].tail].join("\n");
   yes(!kept.includes(VALUE), `the value is in what was kept: ${kept.slice(0, 200)}`);
@@ -199,21 +199,44 @@ await leg("S8 a check script that prints its value leaves only [NAME] in what th
   yes(!readdirSync(proof).some((f) => read(join(proof, f)).includes(VALUE)), "no file of the folder holds it");
 });
 
-await leg("S9 the prove stage gives head and base the same values, with a committed policy: an ask that also passes on base is not proved", async () => {
+/** The prove stage on a repository with a committed policy and the same commit as head and base, so nothing may be proved. The prover already finished: its fixed
+ *  asks and scripts are reused, so no model session is started. */
+const sameCommit = async (stored: Record<string, string>, scripts: Record<string, string>, o: { spoil?: boolean; whileBase?: (out: string, stop: () => void) => Promise<void> } = {}) => {
   const { proveStage, PROVE_DIR } = await import(src("engine10/stages/prove.ts")), { withheldPath } = await import(src("util/withheld.ts"));
   const dir = mkRepo();
   git(dir, "add", "-f", ".loki/policies.json");
   git(dir, "commit", "-qm", "policy");
-  secrets.putSecret(box(dir), { name: "SERVICE_TOKEN", value: VALUE, steps: ["tests"], by: "Dana", lifetime_s: null });
-  const runDir = join(T, `run-${++n}`), base = git(dir, "rev-parse", "HEAD");
-  // the prover already finished: its fixed asks and scripts are reused, so no model session is started
-  const proof = withheldPath(runDir, PROVE_DIR);
+  for (const [name, value] of Object.entries(stored)) secrets.putSecret(box(dir), { name, value, steps: ["tests"], by: "Dana", lifetime_s: null });
+  if (o.spoil) writeFileSync(secrets.storeFile(box(dir)), "not a document\n");
+  const runDir = join(T, `run-${++n}`), proof = withheldPath(runDir, PROVE_DIR), stop = new AbortController();
   mkdirSync(runDir, { recursive: true }); mkdirSync(proof, { recursive: true });
-  for (const [f, t] of [["setup.sh", "exit 0\n"], ["teardown.sh", "exit 0\n"], ["ask-1.sh", '[ -n "$SERVICE_TOKEN" ] || { echo "no token"; exit 9; }\nexit 0\n'], ["prover.done", JSON.stringify({ asks: [{ id: "1", text: "It answers" }] })]] as const) writeFileSync(join(proof, f), t);
-  const ctx = { runDir, repoDir: dir, runId: `r-${n}`, baseSha: base, provider: "claude", model: "sonnet", clock: { now: () => Date.now() }, outputs: () => ({ intake: { source: "issue", task: "It answers" } }), emit: () => undefined, sessions: { run: () => { throw new Error("a model session was started"); } } };
-  const r = await proveStage.run(ctx, new AbortController().signal);
-  const rec = r.data as { base: string; asks: { head: { exit: number }; base: { exit: number }; result: string; reason: string }[] }, a = rec.asks[0]!;
-  eq([rec.base, a.head.exit, a.base.exit, a.result], ["run", 0, 0, "not proved"], `the same commit on both sides (${a.reason})`);
+  const ctx = { runDir, repoDir: dir, runId: `r-${n}`, baseSha: git(dir, "rev-parse", "HEAD"), provider: "claude", model: "sonnet", clock: { now: () => Date.now() }, outputs: () => ({ intake: { source: "issue", task: "It answers" } }), emit: () => undefined, sessions: { run: () => { throw new Error("a model session was started"); } } };
+  const files = { "setup.sh": "exit 0\n", "teardown.sh": "exit 0\n", "prover.done": JSON.stringify({ asks: [{ id: "1", text: "It answers" }] }), ...scripts };
+  for (const [f, t] of Object.entries(files)) writeFileSync(join(proof, f), t);
+  const [r] = await Promise.all([proveStage.run(ctx, stop.signal), o.whileBase?.(join(proof, "run-base"), () => stop.abort())]);
+  for (const [f, t] of Object.entries(files)) eq(read(join(proof, f)), t, `${f} is as the prover wrote it`);
+  const rec = r.data as { base: string; notes: string[]; asks: { head: { exit: number }; base: { exit: number }; result: string; reason: string }[] }, a = rec.asks[0]!;
+  return { saw: [rec.base, a.head.exit, a.base.exit, a.result], reason: a.reason, notes: rec.notes };
+};
+await leg("S9 the prove stage gives head and base the same values, with a committed policy: an ask that also passes on base is not proved", async () => {
+  const r = await sameCommit({ SERVICE_TOKEN: VALUE }, { "ask-1.sh": '[ -n "$SERVICE_TOKEN" ] || { echo "no token"; exit 9; }\nexit 0\n' });
+  eq(r.saw, ["run", 0, 0, "not proved"], `the same commit on both sides (${r.reason})`);
+});
+await leg("S11 the prover's files are the same for both passes: a word of a stored value, or a line that looks like a secret, in one of them does not break the run on base", async () => {
+  const shape = await sameCommit({ SERVICE_TOKEN: VALUE }, { "ask-1.sh": 'TOKEN=$(printf ok)\n[ "$TOKEN" = ok ] || exit 9\nexit 0\n' });
+  eq(shape.saw, ["run", 0, 0, "not proved"], `a line that looks like a secret (${shape.reason})`);
+  const word = await sameCommit({ DB_USER: "postgres" }, { "setup.sh": 'user=postgres\n[ "$user" = "$DB_USER" ] && grep -q "^postgres$" "$PROVE_DIR/users.txt"\n', "users.txt": "postgres\n", "ask-1.sh": "exit 0\n" });
+  eq(word.saw, ["run", 0, 0, "not proved"], `a stored word in setup.sh and in a file it reads (${word.reason})`);
+});
+await leg("S12 a run on base that is stopped half way proves nothing: the ask is not proved and says why", async () => {
+  const r = await sameCommit({}, { "ask-1.sh": 'case "$PROVE_ROOT" in */repo-*) exit 0 ;; esac\nsleep 60\n' }, { whileBase: async (out, stop) => { for (let i = 0; i < 600 && !existsSync(join(out, "ask-1.log")); i++) await Bun.sleep(50); stop(); } });
+  eq([r.saw[2], r.saw[3]], ["not run", "not proved"], "the ask");
+  yes(r.reason.includes("stopped before this check"), `the reason: ${r.reason}`);
+});
+await leg("S13 stored test values that cannot be read are named in the run's notes", async () => {
+  const r = await sameCommit({ SERVICE_TOKEN: VALUE }, { "ask-1.sh": '[ -n "$SERVICE_TOKEN" ] || exit 9\nexit 0\n' }, { spoil: true });
+  eq(r.saw[3], "not proved", "the ask");
+  yes(r.notes.some((x) => x.startsWith("prove: the test values stored for this repository could not be read")), `the notes: ${JSON.stringify(r.notes)}`);
 });
 
 await leg("S10 a value a server writes as it is stopped is masked too", async () => {

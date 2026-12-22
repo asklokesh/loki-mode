@@ -59,15 +59,19 @@ export type Answer = { program: Rec | null } | { why: string };
 export interface GoalView extends Rec { program_id: string; goal: string; bucket: GoalBucket; repo: string; origin: string | null }
 export type GoalBucket = "needs" | "running" | "delivered" | "history";
 /** The one rule for which list a goal is on, by the same names as a piece of work (work.ts waitingOf). It waits on a person whether or not its process is still alive:
- *  an open question, a hold (sign-in, credit, the spending cap) or an answer it waits for. A usage limit is the provider's wait, so the goal is still running.
+ *  an open question, a hold (sign-in, credit, the spending cap), an answer it waits for, or a plan it shows before it builds (while its process counts the time). A usage limit is the provider's wait, so the goal is still running.
  *  Finished is Delivered; stopped is History. */
-export function goalBucket(g: { state?: unknown; wanted?: unknown; questions?: unknown; waiting_for?: unknown }): GoalBucket {
+export function goalBucket(g: { state?: unknown; wanted?: unknown; questions?: unknown; waiting_for?: unknown; plan_waits?: unknown }): GoalBucket {
   const why = (g.waiting_for as { reason?: unknown } | null | undefined)?.reason;
   if (g.state === "finished") return "delivered";
   if (g.wanted === "stopped") return "history";
   if ((Array.isArray(g.questions) && g.questions.length > 0) || g.wanted === "held" || why === "login" || why === "an answer") return "needs";
-  return g.state === "stopped" ? "history" : "running";
+  return g.state === "stopped" ? "history" : g.plan_waits === true ? "needs" : "running";
 }
+/** The build has started: some part has an attempt, a run or a result, so a line can no longer be changed before it. */
+const built = (rec: ProgramRecord): boolean => (rec.waves ?? []).some((w) => Object.values(w.parts ?? {}).some((x) => !!x.attempt || !!x.run_id || x.state === "started" || x.state === "done"));
+/** The plan was shown and waits for a person: the one rule for the goal's page, Needs you, Work and Montrics. */
+const planWaits = (rec: ProgramRecord): boolean => !!rec.plan?.shown?.waits && !built(rec) && rec.wanted !== "stopped" && rec.complete !== true;
 /** A goal is in a repository (owner/name, or a folder's name) by its folder's origin, else by the folder's own name. */
 export function goalInRepo(g: Pick<GoalView, "repo" | "origin">, repo: string): boolean {
   const r = repo.toLowerCase(), o = (g.origin ?? "").toLowerCase(), n = g.repo.toLowerCase();
@@ -238,7 +242,7 @@ export function registerPrograms(ctx: RouteCtx): void {
   /** The status object as it came, with the folder's name, the goal's change id, and what its record says it should be doing and why it stopped. */
   const goalOf = (c: Checkout, p: Rec): GoalView => {
     let rec: Rec = {}; try { rec = JSON.parse(readFileSync(join(c.dir, ".loki", "milestones", `${String(p.program_id)}.json`), "utf8")) as Rec; } catch { /* only the status is known */ }
-    const g = { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, ...p };
+    const g = { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, plan_waits: planWaits(rec as unknown as ProgramRecord), ...p };
     return { ...g, program_id: String(p.program_id), goal: String(p.goal), bucket: goalBucket(g), repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` };
   };
 
@@ -308,8 +312,6 @@ export function registerPrograms(ctx: RouteCtx): void {
   });
 
   const PLAN_HOW = ["change L1: <new words>", "drop L1: <why>", "add line: <words>", "go"];
-  /** The build has started: some part has an attempt, a run or a result, so a line can no longer be changed before it. */
-  const built = (rec: ProgramRecord): boolean => rec.waves.some((w) => Object.values(w.parts ?? {}).some((x) => !!x.attempt || !!x.run_id || x.state === "started" || x.state === "done"));
 
   act.get("/v1/programs/:id/plan", (c) => {
     const no = refuse(c); if (no) return no;
@@ -317,8 +319,7 @@ export function registerPrograms(ctx: RouteCtx): void {
     if ("error" in f) return c.json({ error: f.error, code: f.code }, f.status);
     const rec = f.rec as unknown as ProgramRecord, shown = rec.plan?.shown ?? null;
     let text = ""; try { text = readFileSync(f.path.replace(/\.json$/, ".plan.md"), "utf8"); } catch { /* the plan is not shown yet */ }
-    const waiting = !!shown?.waits && !built(rec) && rec.wanted !== "stopped" && !f.complete;
-    return c.json({ program_id: id, text, lines: goalLines(rec).map((l) => ({ id: l.id, text: l.text, state: l.state })), shown: shown ? { at: shown.at, on: shown.on, waits: shown.waits, until: shown.until ?? null } : null, waiting, how: PLAN_HOW });
+    return c.json({ program_id: id, text, lines: goalLines(rec).map((l) => ({ id: l.id, text: l.text, state: l.state })), shown: shown ? { at: shown.at, on: shown.on, waits: shown.waits, until: shown.until ?? null } : null, waiting: planWaits(rec), how: PLAN_HOW });
   });
 
   action("plan", async ({ id, f, body, done }) => {

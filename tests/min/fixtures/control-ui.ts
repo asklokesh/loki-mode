@@ -1881,6 +1881,26 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await snap(p, "folder-1280-light"); await p.click("text=Show its runs in All work"); await p.waitForSelector(".list a.row");
         await p.waitForFunction(() => document.querySelectorAll(".list a.row").length === 1); ok((await text()).includes("plain-folder \u00b7 brief"), "the row does not say where"); await p.close();
       });
+      await leg("974 plan: a line is changed on the goal's page, Loki plans again, and the new plan with its Go comes back to the page by itself", async () => {
+        const p = await b.newPage({ viewport: { width: 1280, height: 900 } }), at = new Date().toISOString();
+        p.setDefaultTimeout(20_000);
+        const plan = (text: string, waiting: boolean) => ({ program_id: "p", text: "Plan", lines: [{ id: "L1", text, state: "open" }], shown: waiting ? { at, on: "record", waits: true, until: new Date(Date.now() + 600_000).toISOString() } : null, waiting, how: ["go"] });
+        let sent = 0, asked = 0;
+        await p.route("**/v1/programs/*/plan*", async (r: any) => {
+          if (r.request().method() === "POST") { sent++; return r.fulfill({ json: { ok: true, applies: "Loki plans again." } }); }
+          if (sent) asked++;
+          return r.fulfill({ json: sent === 0 ? plan("The export is a table", true) : asked <= 2 ? plan("The export is a file", false) : plan("The export is a file", true) });
+        });
+        await p.goto(`${standIn.url}#goal/${newer.GOAL}`);
+        await p.waitForSelector("text=The export is a table");
+        await p.click('button[aria-label^="Change line L1"]');
+        await p.fill("#plan-L1", "The export is a file");
+        await p.keyboard.press("Enter");
+        await p.waitForSelector("text=Loki is planning again with your change.");
+        await p.waitForSelector("text=The export is a file");
+        ok(await p.locator('button:text-is("Go")').isVisible(), "the new plan has its Go");
+        eq(sent, 1, "one change was sent"); await p.close();
+      });
       await leg("frame D13: j walks every piece of work, also past rows that share an address, and k walks back", async () => {
         const p = await open(`${W}#all`, 1280, "light", ".list a.row"), seen: string[] = [];
         await p.waitForFunction(() => document.querySelectorAll(".list a.row").length === 6);

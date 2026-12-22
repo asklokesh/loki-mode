@@ -220,8 +220,9 @@ for (const [who, token] of askers) {
   const goalRow = (bucket: string, o: Record<string, unknown> = {}): any => ({ program_id: gid, goal: "Let teams share one account", bucket, repo: "api", origin: "red/api", ...o });
   const both = (goals: any[]): unknown[] => { const f = mf.factsOf(g.db, undefined, NOW, goals), w = work.listWork(g.db, { goals }); return [ids(f, "waiting").length, w.counts.needs, ids(f, "not_delivered").length, ids(f, "sessions").length]; };
   const seen = [both([]), both([goalRow("running")]), both([goalRow("needs", { questions: [{ run_id: "part-1", question: "Which one?" }] })]),
+    both([goalRow("needs", { plan_waits: true, ledger: { asks: { open: [{ id: "a1", kind: "plan", text: "Look at the plan before the build starts" }] }, lines: [] } })]),
     both([goalRow("needs", { questions: [{ run_id: "part-1", question: "Which one?" }], ledger: { asks: { open: [{ id: "a1", text: "Which currency?" }, { id: "a2", kind: "drop", text: "Leave L2 out?" }] }, lines: [{ id: "L2", text: "The export has a PDF", proposed_drop: "no library for it" }] } })])];
-  say("M7 a goal waits once for each thing it asks, as in Needs you, and its failed parts are not work that was not delivered; a command typed as a task is no session", JSON.stringify(seen) === JSON.stringify([[3, 3, 0, 3], [0, 0, 0, 3], [1, 1, 0, 3], [3, 3, 0, 3]]), seen);
+  say("M7 a goal waits once for each thing it asks, as in Needs you, and its failed parts are not work that was not delivered; a command typed as a task is no session", JSON.stringify(seen) === JSON.stringify([[3, 3, 0, 3], [0, 0, 0, 3], [1, 1, 0, 3], [1, 1, 0, 3], [3, 3, 0, 3]]), seen);
   // an older try that is still paused, two tries that began in the same moment, and a merge only the accuracy ledger knows
   const { a: o } = hub(), oddly = async (): Promise<number[]> => { const f = mf.factsOf(o.db, undefined, NOW); return [ids(f, "waiting").length, work.listWork(o.db, {}).counts.needs]; };
   await ingest(o, "src-p", "p-old", [...eventsOf("p-old", "red/api", "running", 3, { issue_ref: "red/api#9" }), ev("p-old", 2, at(3, 2), "watch.paused", { why: "It asked for a place" })]);

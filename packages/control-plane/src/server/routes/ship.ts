@@ -6,6 +6,7 @@
 // GET /v1/ship/program/:id tells how it ended.
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
+import { basename } from "node:path";
 import type { Context } from "hono";
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { actorLabel, currentActor } from "../actor.ts";
@@ -17,6 +18,7 @@ import { originOk } from "./start.ts";
 import { ownerHere } from "./work.ts";
 import { scorecard } from "../../../../../loki-ts/src/metrics/scorecard.ts";
 import { alive, deployEnds, readShip, settled, standings, stepsNow } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import type { ShipRecord } from "../montrics_facts.ts";
 import type { RouteCtx } from "./index.ts";
@@ -59,11 +61,17 @@ export function deploySay(r: { exit: number | null; stdout: string; stderr: stri
 }
 
 type Moved = { ok: true; move: unknown } | { ok: false; error: string; move?: unknown; command: string };
+/** The steps of a change in words: the home repository is "." in the record, which names nothing on a page. twice: it moves one repository in two steps, so
+ *  past preview each step is moved by itself (ship/program_deploy.ts). */
+export function stepNames(order: readonly string[], home: string): { titles: Record<string, string>; twice: boolean } {
+  const repos = order.map((x) => contractOf(x) ?? x);
+  return { titles: Object.fromEntries(order.map((x) => [x, stepWords(x, home).replace(" (this checkout)", "")])), twice: new Set(repos).size < repos.length };
+}
 /** How a program move ended, from what its command printed (its log): the JSON of the move, or the sentences it stopped with. */
-export function moveEnd(r: Pick<StartRequest, "log" | "exit" | "signal" | "command">): Moved {
+export function moveEnd(r: Pick<StartRequest, "log" | "exit" | "signal" | "command" | "cwd">): Moved {
   let said = "";
   try { said = r.log ? readFileSync(r.log, "utf8").slice(-1_000_000) : ""; } catch { /* its output was not kept */ }
-  type M = { ok?: boolean; refused?: string[]; moved?: { step: string; end: string }[]; rolled_back?: { step: string; end: string }[]; waits?: string | null };
+  type M = { ok?: boolean; order?: string[]; refused?: string[]; moved?: { step: string; end: string }[]; rolled_back?: { step: string; end: string }[]; waits?: string | null };
   let move: M | null = null;
   for (const l of said.split("\n").reverse()) {
     if (!l.startsWith("{")) continue;
@@ -73,9 +81,10 @@ export function moveEnd(r: Pick<StartRequest, "log" | "exit" | "signal" | "comma
   const no = (error: string): Moved => ({ ok: false, error, ...(move ? { move } : {}), command: r.command });
   // the command's own answer first: which step refused, or how each step ended; its other lines only when it gave none
   if (move?.refused?.length) return no(move.refused.join("; "));
-  const waits = move?.moved?.find((x) => x.step === move.waits), rows = move?.moved?.length ? move.moved : move?.rolled_back ?? [];
-  if (waits) return no(`It waits at ${waits.step}: ${waits.end === "held" ? "its new build is there, on hold" : "nobody knows whether its new build is there"}. The steps before it stay. ${waits.end === "held" ? "Accept that build, then" : "Look at it, then"} put the change live again to go on with the rest, or take the change back.`);
-  if (rows.length) return no(`The change did not go through: ${rows.map((x) => `${x.step} ${x.end}`).join(", ")}.`);
+  const titles = stepNames(move?.order ?? [], basename(r.cwd)).titles, name = (step: string): string => titles[step] ?? step;
+  const waits = move?.moved?.find((x) => x.step === move.waits), forward = !!move?.moved?.length, rows = forward ? move!.moved! : move?.rolled_back ?? [];
+  if (waits) return no(`It waits at ${name(waits.step)}: ${waits.end === "held" ? "its new build is there, on hold" : "nobody knows whether its new build is there"}. The steps before it stay. ${waits.end === "held" ? "Accept that build, then" : "Look at it, then"} put the change live again to go on with the rest, or take the change back.`);
+  if (rows.length) return no(`The change did not go through: ${rows.map((x) => `${name(x.step)} ${forward && x.end === "held" ? "did not pass, and its new build is not there" : x.end}`).join(", ")}.`);
   if (r.signal || typeof r.exit !== "number") return no("The move was stopped before it ended, so part of it may be there. Its card says how far it got.");
   return no(said.trim() ? deploySay({ exit: r.exit, stdout: "", stderr: said }).say : `The command ended with code ${r.exit} and its answer was not kept.`);
 }
@@ -179,7 +188,7 @@ export function mount(ctx: RouteCtx): void {
       const all = settled(lines), changes = all.filter((l) => l.kind === "program");
       const newest = new Map(changes.map((l) => [`${String(l.data["program"])} ${l.target} ${l.environment}`, l.id]));
       // running: its process is still there (a start without one was cut off); now: what the places of the newest move of each place hold today
-      const programs = changes.map((l) => ({ ...l, running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) }));
+      const programs = changes.map((l) => ({ ...l, ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key)), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) }));
       return { repo: key, environments: standings(lines), history: all.filter((l) => l.kind !== "program"), programs };
     });
     // can_decide: this viewer may accept, roll back and move a change here, by the one rule every button of the Hub goes by (work.ts ownerHere)

@@ -21,11 +21,15 @@ const WHERE = { terminal: "in a terminal", record: "in the goal's record" } as c
 
 export interface PlanViewProps {
   plan: GoalPlan | null; err: { status: number; message: string } | null; loading: boolean; now: number; busy: boolean;
+  /** nothing works on the goal: it was held until somebody says go, and is continued after that */ held?: boolean;
   /** what the last send came to, and the words that were sent and are not read yet */
   said: { t: string; bad: boolean } | null; sent: readonly string[];
   /** the words, as `loki answer` takes them; the view says which line they are about */
   onSend: (words: { change: string } | { go: true }, about: string) => void; onRetry: () => void;
 }
+/** Nothing more comes of asking again: a plan that was shown does not wait any more, or this goal cannot be read here. A changed line takes the plan off the page
+ *  until Loki has planned again, and then it waits once more. Pure. */
+export const planOver = (plan: GoalPlan | null, err: PlanViewProps["err"]): boolean => (plan === null ? err?.status === 403 || err?.status === 404 : !!plan.shown && !plan.waiting);
 type Edit = { id: string; kind: "change" | "drop" } | "add" | null;
 
 function Line({ l, edit, text, busy, setEdit, setText, send }: { l: PlanLine; edit: Edit; text: string; busy: boolean; setEdit: (e: Edit) => void; setText: (t: string) => void; send: () => void }) {
@@ -58,13 +62,13 @@ function Line({ l, edit, text, busy, setEdit, setText, send }: { l: PlanLine; ed
   );
 }
 
-/** The step, drawn. Four states: reading, could not read, nothing waiting (a plan was shown and the build went on), and the plan itself. A goal with no plan shown draws nothing. */
-export function PlanView({ plan, err, loading, now, busy, said, sent, onSend, onRetry }: PlanViewProps) {
+/** The step, drawn. Five states: reading, could not read, planning again (what was sent stays on the page), nothing waiting (a plan was shown and the build went on), and the plan itself. A goal with no plan shown draws nothing. */
+export function PlanView({ plan, err, loading, now, busy, held, said, sent, onSend, onRetry }: PlanViewProps) {
   const [edit, setEdit] = useState<Edit>(null), [text, setText] = useState("");
   if (err && (err.status === 403 || err.status === 404)) return null; // the goal page says where goals can be read
   if (!plan && err) return <div className="card"><h3>The plan</h3><div className="err" role="alert">{err.message} <button type="button" className="btn" onClick={onRetry}>Try again</button></div></div>;
   if (!plan) return loading ? <div className="card"><Loading what="Reading the plan" rows={2} /></div> : null;
-  if (!plan.waiting) return plan.shown ? <p className="note">No plan is waiting for your go. It was shown {WHERE[plan.shown.on] ?? "to you"} {ago(plan.shown.at)}.</p> : null;
+  if (!plan.waiting) return plan.shown ? <p className="note">No plan is waiting for your go. It was shown {WHERE[plan.shown.on] ?? "to you"} {ago(plan.shown.at)}.</p> : said && !said.bad ? <p className="note" role="status">Loki is planning again with your change. The new plan shows here, and its time starts over.</p> : null;
   const left = leftOf(plan.shown?.until, now), live = plan.lines.filter((l) => l.state !== "dropped").length;
   const send = (): void => {
     if (!edit || busy) return;
@@ -78,8 +82,8 @@ export function PlanView({ plan, err, loading, now, busy, said, sent, onSend, on
     <div className="card lead" aria-labelledby="plan-h">
       <div className="ihead"><h3 id="plan-h">The plan, before it builds</h3><span className={labelClass("BLOCKED")}>Waiting for your go</span></div>
       <p className="plain">
-        Loki shows its plan first, so you can change a line or drop it. {left === null ? "It builds when you say go." : left === "now" ? "The time is up, so it starts building about now." : <>It builds by itself in <b role="timer">{left}</b>.</>}{" "}
-        A changed line makes Loki plan again, and the time starts over.
+        Loki shows its plan first, so you can change a line or drop it. {left === null ? (held ? "Press Go, then continue the goal below: it builds after that." : "It builds when you say go.") : left === "now" ? "The time is up, so it starts building about now." : <>It builds by itself in <b role="timer">{left}</b>.</>}{" "}
+        {held ? "A changed line makes Loki plan again when you continue the goal." : `A changed line makes Loki plan again${left === null ? "" : ", and the time starts over"}.`}
       </p>
       {plan.lines.length === 0 ? <p className="plain">The plan has no line to show yet.</p> : <ul className="lines" style={{ listStyle: "none", padding: 0, marginBottom: 0 }}>{plan.lines.map((l) => <Line key={l.id} l={l} edit={edit} text={text} busy={busy} setEdit={setEdit} setText={setText} send={send} />)}</ul>}
       {edit === "add" ? (
@@ -107,18 +111,18 @@ export function PlanView({ plan, err, loading, now, busy, said, sent, onSend, on
 }
 
 const POLL_MS = 5000;
-/** Reads the plan of one goal, again every few seconds while it waits, and sends the words. stamp changes when the goal's own read changes, which reads the plan once more. */
-export function PlanStep({ id, repo, stamp, onWaiting }: { id: string; repo: string; stamp: string; /** told whenever the plan starts or stops waiting for a go, so the page can say so in its next step */ onWaiting?: (waiting: boolean) => void }) {
+/** Reads the plan of one goal, again every few seconds until it is over (planOver), and sends the words. stamp changes when the goal's own read changes, which reads the plan once more. */
+export function PlanStep({ id, repo, stamp, held, onWaiting }: { id: string; repo: string; stamp: string; held?: boolean; /** told whenever the plan starts or stops waiting for a go, so the page can say so in its next step */ onWaiting?: (waiting: boolean) => void }) {
   const [plan, setPlan] = useState<GoalPlan | null>(null), [err, setErr] = useState<PlanViewProps["err"]>(null), [loading, setLoading] = useState(true);
   const [now, setNow] = useState(() => Date.now()), [busy, setBusy] = useState(false), [said, setSaid] = useState<PlanViewProps["said"]>(null), [sent, setSent] = useState<string[]>([]);
-  const waiting = plan?.waiting === true, shownAt = useRef<string | null>(null);
+  const waiting = plan?.waiting === true, over = planOver(plan, err), shownAt = useRef<string | null>(null);
   useEffect(() => { onWaiting?.(waiting); }, [waiting, onWaiting]);
   const read = useCallback((): void => {
     getGoalPlan(id, repo).then((p) => { setPlan(p); setErr(null); setLoading(false); if (p.shown?.at !== shownAt.current || !p.waiting) { shownAt.current = p.shown?.at ?? null; setSent([]); } })
       .catch((e: unknown) => { setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); setLoading(false); });
   }, [id, repo]);
   useEffect(() => { read(); }, [read, stamp]);
-  useEffect(() => { if (!waiting) return; const t = setInterval(read, POLL_MS); return () => clearInterval(t); }, [waiting, read]);
+  useEffect(() => { if (over) return; const t = setInterval(read, POLL_MS); return () => clearInterval(t); }, [over, read]);
   useEffect(() => { if (!waiting) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, [waiting]);
   const [late, setLate] = useState(false);
   useEffect(() => { const t = setTimeout(() => setLate(true), 300); return () => clearTimeout(t); }, []);
@@ -128,5 +132,5 @@ export function PlanStep({ id, repo, stamp, onWaiting }: { id: string; repo: str
       .catch((e: unknown) => { setSaid({ t: (e as Error).message, bad: true }); if (e instanceof HttpError && e.status === 409) read(); })
       .finally(() => setBusy(false));
   };
-  return <PlanView plan={plan} err={err} loading={loading && late} now={now} busy={busy} said={said} sent={sent} onSend={onSend} onRetry={() => { setLoading(true); setErr(null); read(); }} />;
+  return <PlanView plan={plan} err={err} loading={loading && late} now={now} busy={busy} held={held} said={said} sent={sent} onSend={onSend} onRetry={() => { setLoading(true); setErr(null); read(); }} />;
 }

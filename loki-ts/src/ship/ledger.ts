@@ -181,8 +181,8 @@ export function stepsNow(move: ReadLine, records: readonly (readonly ReadLine[])
   });
   return Object.fromEntries(put.map((x) => {
     const there = standings(x.of).find((s) => s.target === x.line.target && s.environment === x.line.environment);
-    // a repository that changes in two steps holds its last one, and that one holds the first
-    const holds = put.slice(put.indexOf(x)).some((y) => y.of === x.of && y.line.commit === there?.commit);
+    // a repository that changes in two steps holds its last one, and that one holds the first; a take-back names the build it took off, and what came back is in its `now`
+    const holds = put.slice(put.indexOf(x)).some((y) => y.of === x.of && (y.line.kind === "rollback" ? nowOf(y.line)?.commit : y.line.commit) === there?.commit);
     return [x.step, there && holds ? there.state : "gone"];
   }));
 }

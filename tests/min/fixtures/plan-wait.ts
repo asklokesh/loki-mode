@@ -91,7 +91,7 @@ await leg("W5 LOKI_PLAN_WAIT unset builds at once, as before; LOKI_CONFIRM=1 hol
 });
 
 // ---- the Hub routes ----
-const BIN = join(T, "loki-stub"); writeFileSync(BIN, "#!/bin/sh\nexit 0\n"); chmodSync(BIN, 0o755);
+const BIN = join(T, "loki-stub"); writeFileSync(BIN, `#!/bin/sh\n[ "$1" = status ] && exec "${process.execPath}" "${join(LK, "cli.ts")}" "$@"\nexit 0\n`); chmodSync(BIN, 0o755);
 let n = 0;
 const mk = () => { const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true }); execFileSync("git", ["init", "-q", join(dir, "repo")]); return createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, startBin: BIN } as never); };
 const call = async (t: ReturnType<typeof mk>, method: string, path: string, body?: unknown) => { const r = await t.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", ...(method === "GET" ? {} : { "content-type": "application/json" }) }, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) }), { requestIP: () => ({ address: "127.0.0.1" }) }); const text = await r.text(); let json: any = {}; try { json = JSON.parse(text); } catch { /* not JSON */ } return { status: r.status, json, text }; };
@@ -107,10 +107,15 @@ await leg("W6 GET shows waiting and until; POST with no change is 400, a change 
   const bad = await call(t, "POST", `/v1/programs/${id}/plan`, { change: "make it nicer" }); eq([bad.status, bad.json.code], [400, "not_a_change"], "words that are no change");
   const good = await call(t, "POST", `/v1/programs/${id}/plan`, { change: "change L1: one and more" }); eq(good.status, 200, good.text.slice(0, 200)); ok(typeof good.json.applies === "string", "applies");
   eq(rg.readProgram(R, HUB)!.rec.answers.map((a: any) => [a.source, a.text]), [["the plan step of the Loki Hub", "change L1: one and more"]], "written as an answer");
+  // the waiting plan is one thing that waits for a person, everywhere it is counted
+  const row = async (): Promise<any> => (await call(t, "GET", "/v1/programs")).json.programs.find((x: any) => x.program_id === id);
+  const { needsOfGoal } = await import(join(ROOT, "packages/control-plane/src/server/routes/needs.ts")), { goalBucket } = await import(join(ROOT, "packages/control-plane/src/server/routes/programs.ts"));
+  const seen = async (): Promise<unknown[]> => { const g = await row(); return [g.plan_waits, goalBucket(g), goalBucket(g) === "needs" ? needsOfGoal({ ...g, bucket: "needs" }, () => null).map((n: any) => [n.kind, n.actions[0].label]) : []]; };
+  eq(await seen(), [true, "needs", [["hold", "Look at the plan"]]], "it is counted once in Needs you");
   const go = await call(t, "POST", `/v1/programs/${id}/plan`, { go: true }); eq(go.status, 200, "go");
   const q: any = rg.readProgram(R, HUB); rg.startPart(q, "p1", { run_id: "e10-a1", worktree: null }); rg.writeProgram(q.path, q.rec);
   const late = await call(t, "POST", `/v1/programs/${id}/plan`, { change: "change L1: late" }); eq([late.status, late.json.code], [409, "plan_not_waiting"], "after the build started");
-  eq((await call(t, "GET", `/v1/programs/${id}/plan`)).json.waiting, false, "no longer waiting");
+  eq((await call(t, "GET", `/v1/programs/${id}/plan`)).json.waiting, false, "no longer waiting"); eq((await seen()).slice(0, 2), [false, "running"], "and nothing waits any more");
 });
 
 process.stdout.write(`${out.join("\n")}\n`);
