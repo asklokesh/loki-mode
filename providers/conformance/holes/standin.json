@@ -1,0 +1,55 @@
+{
+  "adapter": "standin",
+  "scanner_version": "standin-1",
+  "stand_in": true,
+  "checks": [
+    {
+      "id": 1,
+      "name": "a known bad package is listed once per alias group, with its fixed versions",
+      "result": "pass",
+      "why": "three ids of one hole are one row with the smallest CVE id as its name; two groups stay two"
+    },
+    {
+      "id": 2,
+      "name": "a clean package is not listed, and a clean candidate version is listed as clean",
+      "result": "pass",
+      "why": "no row for the clean package; the fixed version answers with an empty list"
+    },
+    {
+      "id": 3,
+      "name": "base, head and versions come from one answer with one sha256",
+      "result": "pass",
+      "why": "one value held base, head and versions; its sha256 is the hash of the rest"
+    },
+    {
+      "id": 4,
+      "name": "empty output with a clean exit is a failure",
+      "result": "pass",
+      "why": "bad answer, not an empty list of holes"
+    },
+    {
+      "id": 5,
+      "name": "no network is a failure that may be retried, never an empty result",
+      "result": "pass",
+      "why": "network failure, retryable"
+    },
+    {
+      "id": 6,
+      "name": "a private name never leaves",
+      "result": "pass",
+      "why": "the private name is in no request or input, its candidate and the unknown one have no key, and one name is counted as withheld"
+    },
+    {
+      "id": 7,
+      "name": "an ignore file in the folder changes nothing",
+      "result": "pass",
+      "why": "the same holes with and without ignore files, and no ignore file reached a program's folder"
+    },
+    {
+      "id": 8,
+      "name": "free advisory text never comes back",
+      "result": "pass",
+      "why": "the answer holds ids, versions and severity only"
+    }
+  ]
+}
