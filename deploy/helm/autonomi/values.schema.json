@@ -132,6 +132,24 @@
       }
     },
 
-    "pdb": { "type": "object" }
+    "pdb": { "type": "object" },
+
+    "boxes": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "namespace": { "type": "string" },
+        "createNamespace": { "type": "boolean" },
+        "runtimeClassName": { "type": "string" },
+        "allowContainerLevel": { "type": "boolean" },
+        "endMinutes": { "type": "integer", "minimum": 1 },
+        "sandboxApiVersion": { "type": "string", "minLength": 1 },
+        "installId": { "type": "string" },
+        "nodeSelector": { "type": "object" },
+        "tolerations": { "type": "array" },
+        "networkPolicy": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+        "admission": { "type": "object", "properties": { "enabled": { "type": "boolean" } } }
+      }
+    }
   }
 }

@@ -38,7 +38,10 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccountName: {{ include "autonomi.serviceAccountName" . }}
+      serviceAccountName: {{ include "autonomi.workerServiceAccountName" . }}
+      {{- if include "autonomi.boxes.on" . }}
+      automountServiceAccountToken: true
+      {{- end }}
       # On SIGTERM `loki queue work` stops the running item's run and leaves
       # the item leased; its Hub lease expires and another worker leases it
       # again (loki-ts/src/commands/queue.ts controlWork).
@@ -77,6 +80,9 @@ spec:
             # Exit 20 on a deterministic failure, as in the Job.
             - name: LOKI_DURABLE_STATE
               value: "1"
+            {{- if include "autonomi.boxes.on" . }}
+            {{- include "autonomi.boxes.env" . | nindent 12 }}
+            {{- end }}
             {{- with .Values.queue.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

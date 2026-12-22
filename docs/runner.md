@@ -64,6 +64,10 @@ The folder of each piece of work stays under `/workspace/.loki`. Nothing removes
 
 If you edit files in the folder of a run that was killed, your edits stay yours: they are not taken in as the run's change, and the receipt names them. When one of them is code, the checks ran with it there, so the run is held for you to look at and not called verified.
 
+## Where its sessions run
+
+In 13.4.0 a runner's sessions run in the runner itself. The container and Kubernetes box drivers, the stop that reaches boxes and the settings are described in [runtime.md](runtime.md).
+
 ## Stop a goal
 
 | From | How |

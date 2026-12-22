@@ -31,9 +31,9 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccountName: {{ include "autonomi.serviceAccountName" . }}
+      serviceAccountName: {{ if include "autonomi.boxes.on" . }}{{ include "autonomi.stopper" . }}{{ else }}{{ include "autonomi.serviceAccountName" . }}{{ end }}
       {{- $sat := get .Values.controlplane "automountServiceAccountToken" }}
-      automountServiceAccountToken: {{ if and (kindIs "bool" $sat) (not $sat) }}false{{ else }}true{{ end }}
+      automountServiceAccountToken: {{ if and (kindIs "bool" $sat) (not $sat) (not (include "autonomi.boxes.on" .)) }}false{{ else }}true{{ end }}
       securityContext:
         {{- toYaml .Values.security.podSecurityContext | nindent 8 }}
       containers:
@@ -88,6 +88,9 @@ spec:
             - name: LOKI_CONTROL_DB
               value: {{ .Values.config.controlDb | quote }}
             {{- include "autonomi.controlTokenEnv" . | nindent 12 }}
+            {{- if include "autonomi.boxes.on" . }}
+            {{- include "autonomi.boxes.env" . | nindent 12 }}
+            {{- end }}
             {{- if include "autonomi.on" (list .Values "controlplane" "tenancy") }}
             # Organisations, roles and scoped API tokens (docs/authentication.md).
             - name: LOKI_TENANCY
