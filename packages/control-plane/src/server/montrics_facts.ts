@@ -1,0 +1,177 @@
+// The one read of the Hub's runs that every number on the Montrics page is counted from. It reads the runs of the caller's view once, groups them into pieces of work
+// with the same key GET /v1/work uses (routes/work.ts groupOf), joins what became of each pull request once, and hands the result to the pure measures module
+// (loki-ts/src/measures), which counts it. Nothing here counts a measure: a figure and the rows behind it come from the same rowsOf call (routes/montrics.ts).
+import { and, eq, inArray } from "drizzle-orm";
+import type { CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
+import { STAY_DAYS } from "../../../../loki-ts/src/metrics/scorecard.ts";
+import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
+import { causeOf } from "../../../../loki-ts/src/measures/compute.ts";
+import type { Deploy, Facts, MeasureId, Period, Piece, Pr, Scope, Try } from "../../../../loki-ts/src/measures/types.ts";
+import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
+import { within, type View } from "../db/company.ts";
+import type { Db } from "../db/migrate.ts";
+import { changes, events, prOutcomes, prState, runs, scorecards, teamRepos, workAcks } from "../db/schema.ts";
+import { currentActor } from "./auth.ts";
+import { effectiveVerdict } from "./integrity.ts";
+import { titleOf } from "./runs.ts";
+import { groupOf, pausedRuns, waitingOf } from "./routes/work.ts";
+
+const DAY_MS = 86_400_000;
+export const FACTS_TTL_MS = 30_000;
+type Run = typeof runs.$inferSelect;
+const keyOf = (r: { sourceId: string; runId: string }): string => `${r.sourceId}/${r.runId}`;
+const chunk = <T,>(xs: T[], n = 400): T[][] => { const out: T[][] = []; for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n)); return out; };
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+/** The repository a piece of work is in, lower case: the one its runs recorded, else the one its issue reference names. */
+const repoOf = (r: Run): string | null => {
+  if (r.originRepo) return r.originRepo.toLowerCase();
+  const m = /^([\w.-]+\/[\w.-]+)#\d+$/.exec(r.issueRef ?? "");
+  return m ? m[1]!.toLowerCase() : null;
+};
+
+/** What the scorecard rows and the accuracy ledger say became of each pull request: reverted and stayed, by the pull request's address. */
+function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Map<string, { reverted: boolean | null; stayed: boolean | null }> {
+  const out = new Map<string, { reverted: boolean | null; stayed: boolean | null }>();
+  const want = new Set(urls);
+  const cards = view ? (view.orgs.length ? db.select().from(scorecards).where(inArray(scorecards.orgId, [...view.orgs])).all() : []) : db.select().from(scorecards).all();
+  for (const c of cards) {
+    let parts: CardParts;
+    try { parts = JSON.parse(c.body) as CardParts; } catch { continue; }
+    for (const r of parts.rows ?? []) {
+      if (!want.has(r.pr_url) || r.outcome?.state !== "merged") continue; // a card's stayed is false for a pull request that never merged; only a merge says anything here
+      out.set(r.pr_url, { reverted: typeof r.outcome.reverted === "boolean" ? r.outcome.reverted : null, stayed: r.stayed });
+    }
+  }
+  for (const part of chunk([...want])) {
+    for (const o of db.select().from(prOutcomes).where(inArray(prOutcomes.prUrl, part)).all()) {
+      const reverted = o.override === "reverted" ? true : o.override === "not_reverted" ? false : o.revert === "reverted" ? true : o.revert === "none" ? false : null;
+      const have = out.get(o.prUrl);
+      let stayed: boolean | null = have?.stayed ?? null;
+      if (have === undefined || stayed === null) {
+        if (o.state === "merged" && reverted === true) stayed = false;
+        else if (o.state === "merged" && reverted === false && o.mergedAt && o.revertCheckedAt && Date.parse(o.revertCheckedAt) - Date.parse(o.mergedAt) >= STAY_DAYS * DAY_MS) stayed = true;
+      }
+      out.set(o.prUrl, { reverted: have?.reverted ?? reverted, stayed });
+    }
+  }
+  return out;
+}
+
+const deployStatus = (s: string | null): Deploy["status"] | null => {
+  if (s === "succeeded" || s === "deployed") return "live";
+  if (s === "rolled_back" || s === "deploy_rolled_back") return "taken_back";
+  if (s === "failed" || s === "deploy_failed") return "failed";
+  return null; // a deploy that is only started is not yet one the page counts
+};
+
+function build(db: Db, view: View | undefined, now: number): Facts {
+  const rows = db.select().from(runs).where(view ? within(view, runs.orgId, runs.originRepo) : undefined).all();
+  rows.sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? "") || a.sourceId.localeCompare(b.sourceId) || a.runId.localeCompare(b.runId)); // oldest first
+  const groups = new Map<string, Run[]>();
+  for (const r of rows) { const g = groupOf(r); const l = groups.get(g); if (l) l.push(r); else groups.set(g, [r]); }
+  const newest = [...groups.values()].map((l) => l[l.length - 1]!);
+
+  // the Hub's own receive time of the last line of every try that has not ended
+  const heard = new Map<string, string>();
+  const open = new Set(rows.filter((r) => !r.endedAt).map(keyOf));
+  if (open.size) for (const x of db.$client.query("select e.source_id s, e.run_id r, max(e.received_at) m from events e join runs u on u.source_id = e.source_id and u.run_id = e.run_id where u.ended_at is null group by e.source_id, e.run_id").all() as { s: string; r: string; m: string }[]) if (open.has(`${x.s}/${x.r}`)) heard.set(`${x.s}/${x.r}`, x.m);
+
+  // the title and the outcome of each piece's newest try
+  const wantKeys = new Set(newest.map(keyOf));
+  const titles = new Map<string, string | null>(), outcomes = new Map<string, Record<string, unknown>>();
+  for (const x of db.select({ s: events.sourceId, r: events.runId, d: events.data }).from(events).where(and(eq(events.type, "stage.completed"), eq(events.stage, "intake"))).all()) if (wantKeys.has(`${x.s}/${x.r}`) && !titles.has(`${x.s}/${x.r}`)) titles.set(`${x.s}/${x.r}`, titleOf(x.d as Record<string, unknown>));
+  for (const x of db.select({ s: events.sourceId, r: events.runId, d: events.data, q: events.seq }).from(events).where(eq(events.type, "outcome")).orderBy(events.seq).all()) if (wantKeys.has(`${x.s}/${x.r}`)) outcomes.set(`${x.s}/${x.r}`, x.d as Record<string, unknown>);
+
+  const prUrls = [...new Set([...groups.values()].map((l) => l.findLast((r) => !!r.prUrl)?.prUrl).filter((u): u is string => !!u))];
+  const states = new Map<string, { state: string; mergedAt: string | null; checkedAt: string }>();
+  for (const part of chunk(prUrls)) for (const x of db.select().from(prState).where(inArray(prState.prUrl, part)).all()) states.set(x.prUrl, { state: x.state, mergedAt: x.mergedAt, checkedAt: x.checkedAt });
+  const ledger = new Map<string, { state: string | null; mergedAt: string | null; checkedAt: string }>();
+  for (const part of chunk(prUrls)) for (const x of db.select().from(prOutcomes).where(inArray(prOutcomes.prUrl, part)).all()) ledger.set(x.prUrl, { state: x.state, mergedAt: x.mergedAt, checkedAt: x.checkedAt });
+  const outcome = outcomesOf(db, view, prUrls);
+
+  const teamsOf = new Map<string, string[]>();
+  for (const t of db.select().from(teamRepos).all()) { const k = `${t.orgId}/${t.repo.toLowerCase()}`; const l = teamsOf.get(k); if (l) l.push(t.teamId); else teamsOf.set(k, [t.teamId]); }
+  const acks = new Map(db.select().from(workAcks).all().map((a) => [a.workId, a]));
+  const paused = new Map(pausedRuns(db, currentActor()).map((p) => [`${p.source_id}/${p.run_id}`, p]));
+
+  const pieces: Piece[] = [];
+  for (const [id, list] of groups) {
+    const latest = list[list.length - 1]!;
+    const prRun = list.findLast((r) => !!r.prUrl);
+    const url = prRun?.prUrl ?? null;
+    const seen = url ? states.get(url) ?? null : null, kept = url ? ledger.get(url) ?? null : null;
+    const state = seen?.state ?? kept?.state ?? null;
+    const pr: Pr | null = url ? {
+      url, state: state === "merged" || state === "open" || state === "closed" ? state : null, merged_at: seen?.mergedAt ?? kept?.mergedAt ?? null,
+      reverted: outcome.get(url)?.reverted ?? null, stayed: state === "merged" ? outcome.get(url)?.stayed ?? null : null, checked_at: seen?.checkedAt ?? kept?.checkedAt ?? null,
+    } : null;
+    const verdict = (r: Run): string => String(effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }) ?? "UNKNOWN");
+    const sayOutcome = outcomes.get(keyOf(latest)) ?? null;
+    const delivered = pr?.state === "merged", openPr = pr?.state === "open";
+    const tries: Try[] = list.map((r, i) => {
+      const k = keyOf(r), last = !r.endedAt ? heard.get(k) ?? null : null, isNewest = r === latest;
+      const stateOf: Try["state"] = r.endedAt ? "ended" : paused.has(k) ? "paused" : last !== null && now - Date.parse(last) > LOST_AFTER_MS ? "lost" : "running";
+      const said = isNewest && r.endedAt && !delivered && !openPr ? causeOf(sayOutcome, currentLabel(verdict(r))) : null;
+      const money = r.tampered === 1 ? { usd: null, partial: 0 } : { usd: r.costUsd, partial: r.partialUsd }; // a tampered try's money is left out of every sum
+      return {
+        source_id: r.sourceId, run_id: r.runId, n: i + 1, started_at: r.startedAt, ended_at: r.endedAt, last_heard_at: last, state: stateOf, label: currentLabel(verdict(r)), model: r.model, person: r.startedBy ?? r.actor,
+        usd: money.usd, partial_usd: money.partial, agent_sessions: r.totalSessions, trace_id: r.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null,
+      };
+    });
+    let waiting: Piece["waiting"] = null;
+    const p = paused.get(keyOf(latest));
+    if (!latest.endedAt && p) waiting = { on: "paused", since: p.at, why: p.why ?? "The watch paused the run" };
+    else if (latest.endedAt) {
+      const w = waitingOf({ verdict: verdict(latest), pr: pr?.state, hasPr: !!url, outcome: sayOutcome });
+      const a = acks.get(id);
+      if (w.waiting && !(a && a.runId === latest.runId)) waiting = { on: w.waiting.on, since: latest.endedAt, why: w.waiting.why };
+    }
+    const repo = repoOf(latest), org = latest.orgId;
+    pieces.push({
+      id, title: titles.get(keyOf(latest)) ?? latest.issueRef ?? latest.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: list[0]!.startedAt,
+      goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? null, tries, pr, waiting,
+    });
+  }
+
+  const pieceOfChange = new Map<string, string>();
+  for (const [id, list] of groups) for (const r of list) if (r.changeId) pieceOfChange.set(r.changeId, id);
+  const deploys: Deploy[] = [];
+  for (const c of db.select().from(changes).where(view ? within(view, changes.orgId, changes.repo) : undefined).all()) {
+    const status = deployStatus(c.deployStatus);
+    if (status && c.deployAt) deploys.push({ id: c.changeId, piece_id: pieceOfChange.get(c.changeId) ?? null, org: c.orgId, repo: c.repo?.toLowerCase() ?? null, env: c.deployEnv, at: c.deployAt, status });
+  }
+
+  const lateBy = new Map<string, string>();
+  for (const p of pieces) { const t = p.tries[p.tries.length - 1]!; if (t.state === "lost" && t.last_heard_at) { const have = lateBy.get(t.source_id); if (!have || t.last_heard_at > have) lateBy.set(t.source_id, t.last_heard_at); } }
+  const removed = db.$client.query(`select count(*) n from audit where action = 'run.remove'${view ? ` and org_id in (${view.orgs.map(() => "?").join(",") || "null"})` : ""}`).get(...(view ? view.orgs : [])) as { n: number };
+  const lastRun = rows.reduce((m, r) => (r.lastEventAt && r.lastEventAt > m ? r.lastEventAt : m), "");
+  return {
+    now: iso(now), pieces, deploys, read_at: { runs: lastRun || iso(now), prs: [...states.values()].map((s) => s.checkedAt).sort().pop() ?? null },
+    late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removed.n,
+  };
+}
+
+const cache = new WeakMap<object, Map<string, { at: number; facts: Facts }>>();
+/** Every piece of work in the caller's view with its tries, pull request, deploys and what became of them. Read once and kept 30 seconds per view; a caller that
+ *  names `now` (a fixture, a check that must see the store as it is) gets a fresh read. */
+export function factsOf(db: Db, view: View | undefined, now?: number): Facts {
+  if (now !== undefined) return build(db, view, now);
+  const at = Date.now(), key = JSON.stringify(view ?? null);
+  let per = cache.get(db.$client);
+  if (!per) { per = new Map(); cache.set(db.$client, per); }
+  const hit = per.get(key);
+  if (hit && at - hit.at < FACTS_TTL_MS) return hit.facts;
+  const facts = build(db, view, at);
+  per.set(key, { at, facts });
+  return facts;
+}
+
+/** The address that lists the rows behind a figure, carrying the scope and the period the figure was made under. */
+export function address(scope: Scope, p: Period): (id: MeasureId, more?: Record<string, string>) => string {
+  return (id, more = {}) => {
+    const q = new URLSearchParams({ measure: id, from: p.from, to: p.to });
+    for (const [k, v] of Object.entries({ ...scope, ...more })) if (typeof v === "string" && v !== "") q.set(k, v);
+    return `/v1/montrics/rows?${q}`;
+  };
+}

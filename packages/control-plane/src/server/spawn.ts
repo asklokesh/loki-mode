@@ -138,7 +138,7 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
   if (workspace !== undefined && f.roleArgs.length > 0) return { ok: false, error: "workspace runs do not take role models; set them per repo in loki.yaml" };
   // A workspace run is `loki workspace run <name> <ref>` (the existing multi-repo path). Otherwise free text goes as an explicit brief, never auto-detected as a PRD path.
   if (workspace !== undefined) return { ok: true, argv: [bin, "workspace", "run", workspace, target], cwd, env: f.env };
-  return { ok: true, argv: issue ? [bin, "start", target, ...f.flags] : [bin, "start", "--brief", target, ...f.flags], cwd, env: f.env, ...(newApp !== undefined ? { newApp } : {}) };
+  return { ok: true, argv: issue ? [bin, "start", target, ...f.flags] : [bin, "start", "--brief", target, ...f.flags], cwd, env: { ...f.env, LOKI_TRACE_ID: randomBytes(16).toString("hex") }, ...(newApp !== undefined ? { newApp } : {}) };
 }
 
 /** The run options a start carries (provider, model, budget, workspace, per-role models), each validated against its allowlist. flags holds

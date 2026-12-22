@@ -73,9 +73,13 @@ export const runs = sqliteTable("runs", {
   trigger: text("trigger"), // hub | queue | github:<event> | ci | cli
   loginKind: text("login_kind"), // subscription | oauth_token | api_key | bedrock | vertex | foundry
   orgId: text("org_id"), // #991: the tenant the run belongs to (tenancy.ts tenantOf): the organisation holding its repository, else the owner's
+  traceId: text("trace_id"), // from run.started: the 32 hex the run's spans share
+  goalId: text("goal_id"), // from run.started: the long goal the run is a part of
+  labelVersion: integer("label_version"), // from run.started: which wording of the labels the run was named under
 }, (t) => [
   primaryKey({ columns: [t.sourceId, t.runId] }),
   index("runs_started").on(t.startedAt),
+  index("runs_ended").on(t.endedAt),
   index("runs_verdict").on(t.verdict),
   index("runs_group").on(t.groupId),
   index("runs_change").on(t.changeId),
@@ -464,6 +468,7 @@ export const queueItems = sqliteTable("queue_items", {
   result: text("result"),
   orgId: text("org_id"), // #991: the tenant of its repository
   leaseEpoch: integer("lease_epoch").notNull().default(0), // raised by every lease; a write carrying an older one is refused
+  traceId: text("trace_id"), // set at enqueue, sent with the claimed item, so the run it becomes joins one trace
 }, (t) => [
   index("queue_items_pick").on(t.state, sql`${t.priority} desc`, t.createdAt),
   index("queue_items_lease").on(t.state, t.leaseExpiresAt),
@@ -719,3 +724,18 @@ export const stops = sqliteTable("stops", {
   liftedAt: text("lifted_at"),
   liftedBy: text("lifted_by"),
 }, (t) => [index("stops_open").on(t.kind, t.target, t.liftedAt)]);
+
+// The newest comparison of the Hub's numbers with each other (GET /v1/montrics/check): how many differences and the report as the check wrote it.
+export const montricsChecks = sqliteTable("montrics_checks", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  checkedAt: text("checked_at").notNull(),
+  differences: integer("differences").notNull(),
+  body: text("body").notNull(),
+});
+// Whether an organisation's page may be split by person. No row: names are off.
+export const montricsSettings = sqliteTable("montrics_settings", {
+  orgId: text("org_id").primaryKey(),
+  peopleNames: integer("people_names").notNull().default(0),
+  setBy: text("set_by").notNull(),
+  setAt: text("set_at").notNull(),
+});

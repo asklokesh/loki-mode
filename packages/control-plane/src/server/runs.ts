@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { LOGIN_KINDS, readRunnerBaseId, SESSIONS } from "../../../../loki-ts/src/e10ext/runner_report.ts";
 import { changeIdFor, conflictReasonOf, fold, partialCost } from "../../../../loki-ts/src/engine10/events.ts";
-import { currentLabel, RETIRED_LABELS, type EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
+import { currentLabel, labelVersionOf, RETIRED_LABELS, type EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, prState, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
@@ -62,6 +62,7 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
     // the id every newer run records), so every attempt at one issue is one Change whatever Loki wrote the older rows. A task with no issue is a Change of its own.
     changeId: str(sd.change_id) && str(sd.change_id) !== runId ? str(sd.change_id)! : changeIdFor({ issueRef: str(sd.issue_ref), originRepo: str(sd.origin_repo), runId }),
     ...runnerColumns(sd), // RELEASE C: the runner and who started it, as run.started recorded them
+    traceId: /^[0-9a-f]{32}$/.test(String(sd.trace_id ?? "")) ? String(sd.trace_id) : null, goalId: str(sd.goal_id), labelVersion: labelVersionOf(sd), // read once here, so removing old events cannot move a rate
   };
 }
 /** RELEASE C: the runner columns of a run from its run.started data (e10ext/runner_report.ts recordedRunner); every field checked and capped, null when

@@ -109,8 +109,11 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // #1028, #1029: the company of the token's organisation. The handler asks for a role in it (routes/company.ts)
   ["GET", "/v1/company", "org:read"],
   ["PUT", "/v1/company/members/:user", "org:read"],
-  ["GET", "/v1/company/analytics", "runs:read"],
-  ["GET", "/v1/company/analytics/rows", "runs:read"],
+  ["GET", "/v1/montrics", "runs:read"], // the one answer for every number (routes/montrics.ts)
+  ["GET", "/v1/montrics.csv", "runs:read"],
+  ["GET", "/v1/montrics/*", "runs:read"],
+  ["POST", "/v1/montrics/check", "org:admin"],
+  ["PUT", "/v1/montrics/settings", "org:admin"],
   ["PUT", "/v1/scorecards", "runs:write"], // the caller's own organisation's repositories only (routes/company.ts)
   ["DELETE", "/v1/company/members/:user", "org:read"],
   ["PUT", "/v1/org/members/:user/scope", "org:admin"],
