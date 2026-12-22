@@ -15,6 +15,7 @@ import { loadEvents } from "../runs.ts";
 import { itemState, runView } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 import type { GoalView } from "./programs.ts";
+import type { QueueEnd } from "./queue.ts";
 import { repositories } from "./ship.ts";
 import { goalsSeenBy, listWork, ownerHere, ownView, pausedRuns, type Odd } from "./work.ts";
 
@@ -47,7 +48,7 @@ export interface Need {
 }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open";
+  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open";
   label: string; primary: boolean; method: "POST" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
@@ -98,13 +99,19 @@ const THIS_MACHINE = "The person who runs this Hub does this from their own mach
 const runPath = (r: { source_id: string; run_id: string }): string => `/v1/runs/${encodeURIComponent(r.source_id)}/${encodeURIComponent(r.run_id)}`;
 /** The buttons for one need, by the case it is in. instead is set on every button this viewer cannot press: stop, retry and resume are the owner's on this machine (canAct),
  *  while any person who may write runs marks one as not trusted (canDistrust, routes/trust.ts). */
-export function actionsOf(a: { run: { source_id: string; run_id: string } | null; on: string | null; lines: ResultLines | null; odd: Odd | null; prUrl: string | null; canAct: boolean; canDistrust?: boolean }): NeedAction[] {
+export function actionsOf(a: { run: { source_id: string; run_id: string } | null; on: string | null; lines: ResultLines | null; odd: Odd | null; prUrl: string | null; canAct: boolean; canDistrust?: boolean; /** its queue item, when the queue holds it or comes back to it */ queue?: QueueEnd | null; /** why this viewer cannot use the queue here, null when they can */ noQueue?: string | null }): NeedAction[] {
   const out: NeedAction[] = [], instead = a.canAct ? null : THIS_MACHINE;
   const post = (id: NeedAction["id"], label: string, primary: boolean, path: string, ask: NeedAction["ask"] = []): NeedAction => ({ id, label, primary, method: "POST", path, body: {}, ask, confirm: null, instead });
   if (a.run) {
     const base = runPath(a.run);
     if (a.odd?.kind === "edited") out.push({ ...post("not_trusted", "Do not trust this run", true, `${base}/distrust`, [{ name: "why", label: "Why", required: true }]), instead: a.canAct || a.canDistrust ? null : THIS_MACHINE });
     else if (a.on === "paused" || a.odd?.kind === "paused") { out.push(post("go_on", "Let it go on", true, `${base}/resume`)); out.push(post("stop", "Stop it", false, `${base}/stop`)); }
+    else if (a.queue) {
+      // a held item is a person's to put back or take out; one that is not now needs nobody, so it only offers the way out
+      const at = `/v1/queue/items/${encodeURIComponent(a.queue.item)}`, off = a.noQueue ?? null;
+      if (a.queue.ending !== "not_now") out.push({ ...post("put_back", "Put it back in the queue", true, `${at}/unhold`), instead: off, confirm: a.queue.ending === "unknown" ? "Look first whether what Loki sent arrived. Put back, Loki goes on from where it stopped." : null });
+      out.push({ ...post("stop", "Take it out of the queue", false, `${at}/cancel`), instead: off, confirm: "Loki will not go on with this work. What it did so far stays." });
+    }
     else if ((a.on === "start_again" || a.on === null) && a.lines?.can_rerun) out.push(post("start_again", a.lines.left_count > 1 ? `Have Loki fix these ${a.lines.left_count}` : "Start it again", true, `${base}/retry`));
     else if ((a.on === "review" || (a.on === "start_again" && a.lines?.who === "you")) && a.prUrl) out.push({ id: "open_pr", label: "Review the pull request", primary: true, method: "LINK", path: a.prUrl, body: null, ask: [], confirm: null, instead: null });
     out.push({ id: "open", label: "Open it", primary: false, method: "LINK", path: `#run/${encodeURIComponent(a.run.source_id)}/${encodeURIComponent(a.run.run_id)}`, body: null, ask: [], confirm: null, instead: null });
@@ -144,6 +151,13 @@ export function needsOfWatch(ctx: RouteCtx, actor: ReturnType<typeof currentActo
 /** True for a person who may write runs: they may mark one as not trusted from any machine (routes/trust.ts asks the same). An agent's or a service's credential may not. */
 export const mayDistrust = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("runs:write")); };
 
+/** Why this viewer cannot put an item back in the queue or take it out from here; null when they can (auth.ts: work:start, and never an agent's or a service's credential). */
+export const noQueue = (ctx: Pick<RouteCtx, "queue">): string | null => {
+  const a = currentActor();
+  if (a && a.kind !== "owner" && (a.kind === "service" || !a.scopes.includes("work:start"))) return "A person who may start work on this Hub puts it back in the queue or takes it out.";
+  return ctx.queue ? null : "The queue of this Hub is off, so nothing can be put back from here.";
+};
+
 const PAGE = 50;
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
@@ -172,9 +186,9 @@ export function mount(ctx: RouteCtx): void {
     for (const x of w.work) {
       if (x.waiting?.on === "paused") continue;
       const run = { source_id: x.latest.source_id, run_id: x.latest.run_id };
-      const base = { id: x.id, title: x.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.lines, odd: x.odd };
+      const base = { id: x.id, title: x.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.lines, odd: x.odd };
       const open: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct });
-      const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: x.lines, odd: x.odd, prUrl: x.pr?.url ?? null, canAct, canDistrust });
+      const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: x.lines, odd: x.odd, prUrl: x.pr?.url ?? null, canAct, canDistrust, queue: x.queue, noQueue: noQueue(ctx) });
       if (x.waiting?.on === "answer") {
         items.push({ ...base, kind: "question", question: blockedCard(loadEvents(db, run.source_id, run.run_id), "SPEC_CONFLICT"), actions: open });
         continue;

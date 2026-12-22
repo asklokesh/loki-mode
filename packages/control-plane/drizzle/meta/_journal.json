@@ -232,6 +232,13 @@
       "when": 1797910200000,
       "tag": "0032_endings",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1797913800000,
+      "tag": "0033_montrics",
+      "breakpoints": true
     }
   ]
 }

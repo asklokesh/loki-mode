@@ -13,6 +13,12 @@ import { askedView } from "../auth.ts";
 import { covers, type View } from "../../db/company.ts";
 import { audit } from "../audit.ts";
 import type { Hono } from "hono";
+import { rowsOf } from "../../../../../loki-ts/src/measures/compute.ts";
+import { factsOf } from "../montrics_facts.ts";
+import type { RouteCtx } from "./index.ts";
+import type { GoalView } from "./programs.ts";
+import { goalsSeenBy } from "./work.ts";
+import { STAY_DAYS } from "../../../../../loki-ts/src/metrics/scorecard.ts";
 import { byLabelVersion, labelVersionOf } from "../../../../../loki-ts/src/engine10/types.ts";
 
 export interface Stats {
@@ -48,7 +54,7 @@ export interface Stats {
 
 type Run = typeof runs.$inferSelect;
 /** The run fields the outcome metrics read: a stored runs row, or runs.ts projectRun over a local events.jsonl (loki stats --outcomes). */
-export type OutcomeRow = Pick<Run, "originRepo" | "startedAt" | "endedAt" | "verdict" | "tampered" | "attested" | "sigChecked" | "costUsd" | "totalSessions" | "fixRounds" | "escalations" | "inputTokens" | "cacheReadTokens" | "cacheCreationTokens" | "wallS" | "size"> & { /** The label definition the run started under (labelVersions); absent reads 0 */ labelVersion?: number };
+export type OutcomeRow = Pick<Run, "originRepo" | "startedAt" | "endedAt" | "verdict" | "tampered" | "attested" | "sigChecked" | "costUsd" | "totalSessions" | "fixRounds" | "escalations" | "inputTokens" | "cacheReadTokens" | "cacheCreationTokens" | "wallS" | "size"> & { /** The label definition the run started under (labelVersions); absent reads 0 */ labelVersion?: number | null };
 type VerdictFields = Pick<Run, "verdict" | "tampered" | "attested" | "sigChecked">;
 
 /** FC-08 effective verdict: a tampered log reads TAMPERED, an unattested or unchecked success is never counted as plain VERIFIED (L3, L7). */
@@ -74,15 +80,15 @@ export function labelVersions<R extends { sourceId: string; runId: string }>(db:
   return rows.map((r) => ({ ...r, labelVersion: at.get(`${r.sourceId}/${r.runId}`) ?? 0 }));
 }
 /** The rows a number about labels is read from: those of the newest label definition among them. A number is never carried from one version to another. */
-const oneLabelVersion = <R extends { labelVersion?: number }>(rows: readonly R[]): readonly R[] => byLabelVersion(rows, (r) => r.labelVersion ?? 0)[0]?.rows ?? [];
+const oneLabelVersion = <R extends { labelVersion?: number | null }>(rows: readonly R[]): readonly R[] => byLabelVersion(rows, (r) => r.labelVersion ?? 0)[0]?.rows ?? [];
 
-export function computeStats(db: Db, since: string | null, keep: (r: { sourceId: string; runId: string; originRepo: string | null; orgId: string | null }) => boolean = () => true): Stats {
+export function computeStats(db: Db, since: string | null, keep: (r: { sourceId: string; runId: string; originRepo: string | null; orgId: string | null }) => boolean = () => true, goals: readonly GoalView[] = []): Stats {
   const all = db.select().from(runs).all().filter((r) => (!since || (r.startedAt !== null && r.startedAt >= since)) && keep(r)); // HUB FILTERS R2: keep is the view's repository, runner, person and model filter
   const by: Record<string, number> = {};
-  let finished = 0, running = 0, blocked = 0, verified = 0, unchecked = 0, failed = 0, satisfied = 0, other = 0;
+  let finished = 0, verified = 0, unchecked = 0, failed = 0, satisfied = 0, other = 0;
   let mUsd = 0, mRuns = 0, pUsd = 0, pRuns = 0;
   for (const r of all) {
-    if (r.endedAt) finished++; else running++;
+    if (r.endedAt) finished++;
     const verdict = displayVerdict(r);
     if (verdict) {
       by[verdict] = (by[verdict] ?? 0) + 1;
@@ -93,10 +99,13 @@ export function computeStats(db: Db, since: string | null, keep: (r: { sourceId:
       else if (k === "failed") failed++;
       else if (k === "other") other++;
     }
-    if (r.verdict === "SPEC_CONFLICT") blocked++;
     if (r.costUsd !== null) { mUsd += r.costUsd; mRuns++; }
     else if (r.totalSessions > 0) { pUsd += r.partialUsd; pRuns++; }
   }
+  // running now and waiting on a person are the Montrics measures of those names, over the runs this count keeps
+  const mine = new Set(all.map((r) => `${r.sourceId}/${r.runId}`)), facts = factsOf(db, undefined, undefined, goals), always = { from: "1970-01-01T00:00:00.000Z", to: new Date(Date.parse(facts.now) + 1).toISOString() };
+  const live = (id: "running" | "waiting"): number => rowsOf(id, facts, {}, always).filter((r) => r.source_id === null || r.run_id === null || mine.has(`${r.source_id}/${r.run_id}`)).length;
+  const running = live("running"), blocked = live("waiting");
   const rateOf = (rows: readonly Run[]): number | null => {
     const k = rows.map(outcomeClass).filter((c) => c === "verified" || c === "unchecked" || c === "failed");
     return k.length ? k.filter((c) => c === "verified").length / k.length : null;
@@ -263,8 +272,8 @@ export function outcomesReport(rows: readonly OutcomeRow[]) {
 // from pr_outcomes (the refresh pass in server/repos.ts), else from the pr_state cache (merge state only, revert not determined), else unknown.
 // The window (since) is on the Change's first_seen; repo is the Change's repo (origin of its latest run, "(unknown)" when none).
 export const LEDGER_MIN_SAMPLE = 10;
-/** A merge must be this old before "no revert found" can count as kept (LOKI_CP_ACCURACY_MIN_AGE_DAYS, whole days, default 7). */
-export const LEDGER_MIN_AGE_DAYS = 7;
+/** A merge must be this old before "no revert found" can count as kept (LOKI_CP_ACCURACY_MIN_AGE_DAYS, whole days, default STAY_DAYS: the 14 days "it lasted" means everywhere). */
+export const LEDGER_MIN_AGE_DAYS = STAY_DAYS;
 export const ledgerMinAgeDays = (env: NodeJS.ProcessEnv = process.env): number => {
   const v = env.LOKI_CP_ACCURACY_MIN_AGE_DAYS;
   return v !== undefined && /^[0-9]{1,4}$/.test(v) ? Number(v) : LEDGER_MIN_AGE_DAYS;
@@ -445,13 +454,15 @@ export function viewFilter(db: Db, q: (k: string) => string | undefined, view?: 
   return (r) => (!view || covers(view, r.orgId, r.originRepo)) && (!repo || (r.originRepo ?? "").toLowerCase() === repo) && (!keys || keys.has(`${r.sourceId}\0${r.runId}`));
 }
 // Typed by the two fields it reads (not RouteCtx) so `loki stats --outcomes` can import this file without type-checking the whole route registry.
-export function mount(ctx: { app: Hono; db: Db }): void {
+export function mount(ctx: { app: Hono; db: Db } | RouteCtx): void {
   ctx.app.get("/v1/stats", (c) => {
     const since = c.req.query("since") ?? null;
     if (since !== null && badSince(since)) return c.json({ error: "since must be an ISO date or timestamp" }, 400);
     const asked = askedView(c, ctx.db); // #991: a person of an organisation counts its runs, and of those the repositories they are held to
     if (asked instanceof Response) return asked;
-    return c.json(computeStats(ctx.db, since === null ? null : new Date(since).toISOString(), viewFilter(ctx.db, (k) => c.req.query(k), asked.view)));
+    // a goal stands for its parts only where nothing picks runs, as on Work
+    const goals = "act" in ctx && !asked.view && !["since", "repo", "runner", "actor", "model"].some((k) => c.req.query(k)) ? goalsSeenBy(ctx, c) : [];
+    return c.json(computeStats(ctx.db, since === null ? null : new Date(since).toISOString(), viewFilter(ctx.db, (k) => c.req.query(k), asked.view), goals));
   });
   ctx.app.get("/v1/stats/outcomes", (c) => {
     const since = c.req.query("since") ?? null, repo = c.req.query("repo") ?? null;

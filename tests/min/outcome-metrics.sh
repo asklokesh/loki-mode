@@ -692,4 +692,12 @@ res="$(env -u LOKI_DIR bun "$T/every-run.ts" "$ROOT" "$ER" "$A" "$B" "$C" "$ER/n
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$res"
 [ "$(grep -c '^PASS ' <<< "$res")" = 7 ] || bad "every run: expected 7 legs: $(tail -5 <<< "$res")"
 
+# Montrics measures (loki-ts/src/measures): the auditors' hand case (19 pieces, 25 tries, 3 unpriced, one issue tried three times, two spellings of one
+# repository) read through the one definition table; docs/montrics.md must equal what MEASURES prints. Pure: no Hub, a throwaway HOME.
+MH="$(mktemp -d "${TMPDIR:-/tmp}/loki-run.XXXXXXXX")"
+mres="$(HOME="$MH" TMPDIR="$MH" bun --no-env-file "$ROOT/tests/min/fixtures/measures.ts" "$ROOT" 2>&1)"
+rm -rf "$MH"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$mres"
+[ "$(grep -c '^PASS ' <<< "$mres")" = 27 ] || bad "measures: expected 27 legs: $(tail -5 <<< "$mres")"
+
 finish

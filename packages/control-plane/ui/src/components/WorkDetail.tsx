@@ -10,12 +10,12 @@ import { href, withQuery } from "../lib/router";
 import { labelClass, labelText } from "../lib/pages";
 import { applyUndo, planUndo } from "../lib/ship";
 import { FourLines } from "./FourLines";
-import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
+import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, skippedSay, stageCosts, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
 import { Icon } from "./Icon";
 import { Record, recordIds } from "./Record";
 import { AppProof } from "./AppProof";
 import { Rounds } from "./Rounds";
-import { Timeline } from "./Timeline";
+import { TraceTimeline } from "./TraceTimeline";
 import { RunTabs, type RunTab } from "./RunTabs";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
 import { useAct, useStartWatch, type StartWatch } from "../lib/data";
@@ -264,7 +264,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   const eyebrow = [running ? "Running" : null, r.issue_ref ?? repoName(r), r.task_source, r.model].filter(Boolean).join(" · ");
   const prSafe = safeHttpsHref(r.pr_url), prNum = prNumber(r.pr_url);
   const newer = !workPage && work && !(work.latest.source_id === r.source_id && work.latest.run_id === r.run_id) ? work : null;
-  const tl = stages.length > 0 || running ? <Timeline stages={timelineOf(folded, running, r.pr_url)} current={running ? now.name : null} /> : null;
+  const tl = stages.length > 0 || running ? <div className="card" id="trace"><h2>Path and timeline</h2><TraceTimeline source={r.source_id} run={r.run_id} tick={r.last_seq} />{skippedSay(folded) ? <p className="sub">{skippedSay(folded)}</p> : null}</div> : null;
 
   const chip = running ? (paused ? <span className="chip warn">PAUSED</span> : <span className="chip run">{now.name}</span>)
     : <span className={labelClass(lines ? lines.label : labelOf(r))}>{labelText(lines ? lines.label : labelOf(r))}</span>;
@@ -505,7 +505,7 @@ function Buttons({ actions, onChanged, openHref, sw, onRetry }: { actions: NeedA
   if (instead.length > 0 && actions.every((a) => a.instead)) return <>{instead.map((x) => <p key={x} className="msg">{x}</p>)}</>;
   const main = actions.find((a) => a.primary) ?? actions[0]!;
   const ordered = [main, ...actions.filter((a) => a !== main)];
-  return <div className="btns">{ordered.map((a) => <ActionBtn key={a.id} a={a} primary={a === main} onChanged={onChanged} openHref={openHref} sw={sw} onRetry={onRetry} />)}</div>;
+  return <div className="btns">{ordered.map((a) => <ActionBtn key={a.id} a={a} primary={a === main && a.id !== "stop"} onChanged={onChanged} openHref={openHref} sw={sw} onRetry={onRetry} />)}</div>;
 }
 
 /** The top of a finished run's Overview: the label and the four lines, then the one main button the server offered. Without lines the page says so and
@@ -732,12 +732,13 @@ export function Seen({ work, newer = false, onChange }: { work: WorkItem; /** th
     setBusy(true); setBad(null);
     try { await f(); onChange(false); } catch (e) { if (e instanceof HttpError && e.code === "newer_attempt") onChange(true); else setBad((e as Error).message); } finally { setBusy(false); }
   };
-  if (!newer && !work.ack && work.bucket !== "needs") return null;
+  const later = work.queue?.ending === "not_now" ? work.queue.why : null;
+  if (!newer && !work.ack && !later && work.bucket !== "needs") return null;
   return (
     <div className="seen">
       {newer ? <p role="status">A newer attempt arrived while you were reading, so nothing was marked. It is the one shown now.</p> : null}
       {work.ack ? <p>Marked as seen by {work.ack.by} {ago(work.ack.at)}. A new attempt brings it back to Needs you. <button className="linkish" disabled={busy} onClick={() => void act(() => unackWork(work.id))}>Put it back</button></p>
-        : work.bucket !== "needs" ? null : <><p><b>Needs you.</b> {work.waiting?.why}</p><button className="btn" disabled={busy} title="Takes it out of Needs you for everyone, until a new attempt arrives" onClick={() => void act(() => ackWork(work.id, work.latest.run_id))}>Mark as seen</button></>}
+        : work.bucket !== "needs" ? (later ? <p>{later}</p> : null) : <><p><b>Needs you.</b> {work.waiting?.why}</p><button className="btn" disabled={busy} title="Takes it out of Needs you for everyone, until a new attempt arrives" onClick={() => void act(() => ackWork(work.id, work.latest.run_id))}>Mark as seen</button></>}
       {bad ? <p className="msg bad" role="alert">{bad}</p> : null}
     </div>
   );

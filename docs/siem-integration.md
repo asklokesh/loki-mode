@@ -88,34 +88,27 @@ those settings never sent anything. For a Splunk collector use the stream above 
 
 ## OpenTelemetry vendor templates (Datadog, Honeycomb)
 
-The OTEL bridge (`src/observability/otel-bridge.js`, a process you start by
-hand; see [OTEL-COLLECTOR.md](OTEL-COLLECTOR.md)) sends traces to
-`LOKI_OTEL_ENDPOINT`; with `LOKI_OTEL_GENAI=1` it exports each finished run
-under `.loki/runs/` as spans. `loki start` alone sends nothing. Traces are for
-observability; they are not an audit record. The settings below are recipes to
-copy into your shell.
+`loki start` sends traces to `LOKI_TRACE_ENDPOINT` (OTLP over HTTP) when it is set, and
+nothing otherwise. Traces are for observability; they are not an audit record. The
+settings below are recipes to copy into your shell.
 
 ### Datadog
 
 ```bash
 # Local Datadog Agent OTLP receiver
-export LOKI_OTEL_ENDPOINT=http://localhost:4318
-export LOKI_SERVICE_NAME=loki-mode
+export LOKI_TRACE_ENDPOINT=http://localhost:4318
 ```
 
 ### Honeycomb
 
 ```bash
-export LOKI_OTEL_ENDPOINT=https://api.honeycomb.io   # or https://api.eu1.honeycomb.io
-export LOKI_SERVICE_NAME=loki-mode
-export OTEL_EXPORTER_OTLP_HEADERS="x-honeycomb-team=YOUR_API_KEY,x-honeycomb-dataset=loki"
+export LOKI_TRACE_ENDPOINT=https://api.honeycomb.io   # or https://api.eu1.honeycomb.io
+export LOKI_TRACE_HEADERS="x-honeycomb-team=YOUR_API_KEY,x-honeycomb-dataset=loki"
 ```
 
-`OTEL_EXPORTER_OTLP_HEADERS` is not read by Loki's own code. It takes effect
-only when the optional `@opentelemetry` packages are installed, because their
-exporter reads it; Loki's built-in fallback exporter sends no extra headers. A
-vendor that needs an API key header therefore needs those packages, or a local
-agent or collector that holds the key.
+`OTEL_EXPORTER_OTLP_HEADERS` is read when `LOKI_TRACE_HEADERS` is unset. Both are
+kept out of every session. `LOKI_OTEL_ENDPOINT`, the older name of
+`LOKI_TRACE_ENDPOINT`, still works and each run says the new name in one line.
 
 ## GitHub Enterprise SAML SSO
 
@@ -138,11 +131,11 @@ and a `verify.sh` an auditor can run. Build framework reporting in your SIEM.
 
 - The stream has no UDP syslog: a lost message could not be sent again.
 - A run the Hub marks stopped because its process is gone has no end record in the stream; the action `run.stopped` says so.
-- The CEF and HEC module has no caller.
+- There is no CEF or HEC sender.
 
 ## See Also
 
 - [Audit Logging](audit-logging.md)
 - [Authentication Guide](authentication.md)
-- [OTEL-COLLECTOR.md](OTEL-COLLECTOR.md)
+- [Trace settings](environment-variables.md)
 - [Network Security](network-security.md)
