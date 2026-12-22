@@ -36,6 +36,7 @@ export function inFilter(r: Pick<HoleRow, "state">, f: string): boolean {
   return !GONE.has(r.state) && !FIXING.has(r.state) && r.state !== "declined" && r.state !== "does not apply";
 }
 /** The one plain first sentence, from the server's counts. Pure. */
+const NOT_READ = "Nothing has been scanned yet, so Loki cannot say whether there are known holes.";
 export function lede(c: HoleCounts): string {
   if (!c.open && !c.waiting && !c.came_back) return c.gone ? `No open hole. ${c.gone} fixed.` : "No known hole in what was read.";
   const parts = [`${c.open} open hole${s(c.open)}`];
@@ -130,15 +131,16 @@ export function Holes({ repo }: { repo?: string }) {
     { key: "eff", label: "What it does", cell: (g) => g.say ?? stepSay(g) },
     { key: "go", label: "Fix", w: 90, cell: (g) => !(g.actions ?? []).length ? null : <Button small kind="main" busy={busy === g.key} onClick={() => fix([g.key], g.key)}>Fix</Button> },
   ];
+  const read = all.length > 0 || a.repos.some((r) => !!r.scanned_at); // with no scan yet, "no known hole" would be a claim nobody checked
   return (
     <>
     {repo ? null : repoTabs("holes")}
     <section className="lk-scroll" aria-label="Known holes"><div className="lk-pad">
-      {repo ? <div className="lk-head"><div className="lk-grow"><p className="lk-facts">{lede(a.counts)}</p></div><div className="lk-acts">
+      {repo ? <div className="lk-head"><div className="lk-grow"><p className="lk-facts">{read ? lede(a.counts) : NOT_READ}</p></div><div className="lk-acts">
         {a.can?.scan === false ? null : <Button busy={busy === "scan"} onClick={scan}>Scan now</Button>}
         {repo ? null : <Button kind="main" disabled={!safe.length} reason="No safe step is waiting" busy={busy === "all"} onClick={() => fix(safe.map((g) => g.key), "all")}>Fix all safe ones</Button>}
         <Button href={`/v1/holes/report?format=csv${repo ? `&repo=${encodeURIComponent(repo)}` : ""}`} icon="get">Report</Button>
-      </div></div> : <PageHead title="Known holes" facts={lede(a.counts)} actions={<>
+      </div></div> : <PageHead title="Known holes" facts={read ? lede(a.counts) : NOT_READ} actions={<>
         {a.can?.scan === false ? null : <Button busy={busy === "scan"} onClick={scan}>Scan now</Button>}
         {repo ? null : <Button kind="main" disabled={!safe.length} reason="No safe step is waiting" busy={busy === "all"} onClick={() => fix(safe.map((g) => g.key), "all")}>Fix all safe ones</Button>}
         <Button href={`/v1/holes/report?format=csv${repo ? `&repo=${encodeURIComponent(repo)}` : ""}`} icon="get">Report</Button>
@@ -151,11 +153,11 @@ export function Holes({ repo }: { repo?: string }) {
           {r.names_not_asked_about ? `. ${r.names_not_asked_about} name${s(r.names_not_asked_about)} not asked about` : ""}.
         </Note>
       ))}
-      <FactList items={[["Open", <Count key="o" n={a.counts.open} />], ["Past the date", <Count key="p" n={a.counts.past_fix_by} hot={a.counts.past_fix_by > 0} />], ["Fixed", <Count key="g" n={a.counts.gone} />], ["Came back", <Count key="c" n={a.counts.came_back} hot={a.counts.came_back > 0} />], ["Not judged", <Count key="n" n={a.counts.not_judged} />]]} />
+      {read ? <FactList items={[["Open", <Count key="o" n={a.counts.open} />], ["Past the date", <Count key="p" n={a.counts.past_fix_by} hot={a.counts.past_fix_by > 0} />], ["Fixed", <Count key="g" n={a.counts.gone} />], ["Came back", <Count key="c" n={a.counts.came_back} hot={a.counts.came_back > 0} />], ["Not judged", <Count key="n" n={a.counts.not_judged} />]]} /> : null}
       <Segmented label="Show" value={f} options={FILTERS.map(([value, label]) => ({ value, label }))} onChange={setF} />
       <DataTable<HoleRow> label="Known holes" columns={cols} rows={rows} rowId={(r) => r.key} flush
         summary={(r) => ({ icon: SEV[r.severity]?.[1] ?? "dash", tone: SEV[r.severity]?.[2], title: `${r.name} ${(r.versions ?? []).join(", ")}`.trim(), facts: `${r.state} · ${r.say}` })}
-        empty={<Empty icon="check" title={all.length ? "Nothing here" : "No known hole"}>{all.length ? "No hole is in this state." : "Nothing was found in what was read. Scan now reads again."}</Empty>} />
+        empty={!read ? <Empty icon="list" title="Not scanned yet">Press Scan now, and Loki reads the package files of {repo ? "this repository" : "your repositories"}.</Empty> : <Empty icon="check" title={all.length ? "Nothing here" : "No known hole"}>{all.length ? "No hole is in this state." : "Nothing was found in what was read. Scan now reads again."}</Empty>} />
       {groups.length ? <>
         <h2>What Loki proposes</h2>
         <DataTable<HoleGroup> label="Proposed fixes" columns={gcols} rows={groups} rowId={(g) => g.key} flush summary={(g) => ({ icon: "pr", title: g.steps[0] ? `${g.steps[0].name} ${g.steps[0].from} to ${g.steps[0].to ?? "no fix"}` : g.key, facts: `${KIND[g.kind]} · ${g.say ?? stepSay(g)}` })} />
