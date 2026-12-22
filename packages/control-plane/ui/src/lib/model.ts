@@ -1,5 +1,5 @@
 // Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and the weekly spend table. No fetches, no React.
-import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type RunStatement, type WorkCaps, type WorkItem, type WorkPr } from "../api";
+import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type RunStatement, type WhoAmI, type WorkCaps, type WorkItem, type WorkPr } from "../api";
 
 export type ListView = "needs" | "running" | "delivered" | "history" | "all";
 export type View = ListView | "causes" | "spend" | "setup" | "org";
@@ -412,12 +412,15 @@ export function tenancyFrom(status: number, body: unknown): boolean {
   if (status === 200) return typeof b.kind === "string";
   return status === 403 && (b.code === "scope_missing" || b.code === "scope_undeclared");
 }
-export type OrgTab = "members" | "tokens" | "audit";
-export const ORG_TABS: [OrgTab, string][] = [["members", "Members"], ["tokens", "API tokens"], ["audit", "Audit"]];
+export type OrgTab = "members" | "endpoints" | "retention" | "tenants" | "tokens" | "audit";
+export const ORG_TABS: [OrgTab, string][] = [["members", "People and roles"], ["endpoints", "Allowed endpoints"], ["retention", "Retention"], ["tenants", "Organisations"], ["tokens", "API tokens"], ["audit", "Audit"]];
 export const isOrgTab = (s: string | undefined): s is OrgTab => ORG_TABS.some(([k]) => k === s);
-/** The terminal command that does what the read-only views cannot (no HTTP route writes members or tokens in this release). */
+/** Whether these pages are for the person signed in: the Hub's owner, or somebody whose role holds org:admin. The server refuses the rest as well; this keeps a
+ *  person who may not use them from being shown a way in. */
+export const mayAdminister = (who: WhoAmI | null): boolean => who?.kind === "owner" || (who?.scopes ?? []).includes("org:admin");
+/** The terminal command that does what a page does not. */
 export const ORG_CLI: Record<"members" | "tokens", string> = {
-  members: "loki control tenancy member add <org> <user> --role <owner|admin|member|viewer>",
+  members: "loki control tenancy member add <org> <user> --role <owner|admin|operator|member|viewer>",
   tokens: "loki control tenancy token create <name> --org <org> --user <user>",
 };
 /** What a view says when its route refuses: who may see it, never a blank page. what: "the member list"; need: who the route is open to. */

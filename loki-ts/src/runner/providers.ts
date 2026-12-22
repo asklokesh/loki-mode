@@ -1388,8 +1388,10 @@ export const adapterNameOf = (provider: string, env: NodeJS.ProcessEnv): string 
 export function adapterIdentity(provider: string, env: NodeJS.ProcessEnv = process.env): { adapter: string; adapter_version: string; endpoint: string } {
   const adapter = adapterNameOf(provider, env);
   const version = containerNeeded(provider, env) ? agentPins()[adapter] : sessionBinaryVersion(env);
-  return { adapter, adapter_version: version || "unknown", endpoint: (provider === "claude" ? claudeEndpoint(env) : opencodeEndpoint(env)) || "unknown" };
+  return { adapter, adapter_version: version || "unknown", endpoint: endpointOf(provider, env) };
 }
+/** The host of the model endpoint alone, asked before a run starts (e10ext/budget_cap.ts), or "unknown". */
+export const endpointOf = (provider: string, env: NodeJS.ProcessEnv = process.env): string => (provider === "claude" ? claudeEndpoint(env) : opencodeEndpoint(env)) || "unknown";
 const hostOf = (url: string | undefined): string => { try { return new URL(url ?? "").hostname; } catch { return ""; } };
 function opencodeEndpoint(env: NodeJS.ProcessEnv): string {
   const access = opencodeAccess(env);

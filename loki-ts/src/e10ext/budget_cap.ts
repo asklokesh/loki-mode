@@ -137,7 +137,7 @@ type BudgetStatus = { name: string; state: string; headroom_usd_micros?: number 
 type Usage = Record<string, unknown>;
 export type BudgetVerdict = null | { deny: string } | { remainingUsd: number | null; offline: boolean; unchecked: string[] };
 /** The decision for one run start (see budgetStart). checkJs and fetchImpl are seams for tests. */
-export async function budgetGate(repoDir: string, runId: string, env: NodeJS.ProcessEnv, o: { checkJs?: string; fetchImpl?: typeof fetch; timeoutMs?: number } = {}): Promise<BudgetVerdict> {
+export async function budgetGate(repoDir: string, runId: string, env: NodeJS.ProcessEnv, o: { checkJs?: string; fetchImpl?: typeof fetch; timeoutMs?: number; /** the agent this run builds with */ provider?: string } = {}): Promise<BudgetVerdict> {
   if (!policiesMentionBudgets(repoDir, env)) return null;
   const { spawnSync } = await import("node:child_process"), { REPO_ROOT } = await import("../util/paths.ts");
   const checkJs = o.checkJs ?? join(REPO_ROOT, "src/policies/check.js"), timeout = o.timeoutMs ?? 30000;
@@ -187,10 +187,12 @@ async function adminCapStart(repoDir: string, cap: { usd: number; source: CapSou
     const url = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env);
     if (!url) return null;
     const { actorOf } = await import("../util/run_identity.ts"), { githubRepoFromUrl, readOriginUrl } = await import("../util/engine_origin.ts");
-    const q = new URLSearchParams({ person: actorOf(repoDir, null, env).who ?? "", repo: githubRepoFromUrl(readOriginUrl(repoDir)) ?? "" });
+    const { endpointOf } = await import("../runner/providers.ts");
+    const endpoint = endpointOf(o.provider ?? env.LOKI_PROVIDER ?? "claude", env); // where the build's code would go, held to the endpoints an admin allows (#1003)
+    const q = new URLSearchParams({ person: actorOf(repoDir, null, env).who ?? "", repo: githubRepoFromUrl(readOriginUrl(repoDir)) ?? "", endpoint });
     const r = await (o.fetchImpl ?? fetch)(`${url.replace(/\/+$/, "")}/v1/caps/check?${q}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(5000) }).catch(() => null);
     if (!r?.ok) { // an older Hub has no such route
-      if (!r && env.LOKI_CONTROL_URL) process.stderr.write("loki: the Hub did not answer, so an admin's spend cap was not checked\n");
+      if (!r && env.LOKI_CONTROL_URL) process.stderr.write("loki: the Hub did not answer, so an admin's spend cap and allowed endpoints were not checked\n");
       return null;
     }
     const c = (await r.json()) as { left_usd?: unknown; stop?: unknown; warnings?: unknown };

@@ -351,7 +351,7 @@ export type ViewFilter = Readonly<Partial<Record<"repo" | "runner" | "actor" | "
 export const filterQs = (f: ViewFilter = {}, extra: Record<string, string | null | undefined> = {}): string => { const p = new URLSearchParams(); for (const [k, v] of Object.entries({ ...extra, ...f })) if (v) p.set(k, v); const s = p.toString(); return s ? `?${s}` : ""; };
 export const getStats = (since: string | null, f: ViewFilter = {}): Promise<StatsReport> => get<StatsReport>(`/v1/stats${filterQs(f, { since })}`);
 
-// ---- Organisation (lane A4 routes, mounted only with LOKI_TENANCY=1). Read only: members and tokens change through `loki control tenancy`. ----
+// ---- Organisation (mounted only with LOKI_TENANCY=1). `org` is asked for by the Hub's owner, who may open any; a token's own is used whatever is asked. ----
 export interface WhoAmI { kind: "owner" | "user" | "service"; actor?: string; org?: string; user?: string | null; role?: string; scopes?: string[]; token_id?: string }
 /** What GET /v1/whoami said: status and body, read with a plain fetch (no /health follow-up), so tenancy off costs one request and nothing else. */
 export async function probeWhoami(): Promise<{ status: number; body: unknown }> {
@@ -361,13 +361,50 @@ export async function probeWhoami(): Promise<{ status: number; body: unknown }> 
   } catch { return { status: 0, body: null }; }
 }
 export interface Member { user_id: string; role: string; email: string | null; name: string | null }
-export const getMembers = (): Promise<{ org: string; members: Member[] }> => get("/v1/org/members");
+type InOrg = string | undefined;
+export const getMembers = (org?: InOrg): Promise<{ org: string; members: Member[] }> => get(`/v1/org/members${filterQs({}, { org })}`);
+/** add: a person this Hub does not know yet is added; without it they are refused. */
+export const setRole = (org: InOrg, user: string, role: string, add = false): Promise<unknown> => sendJson("PUT", `/v1/org/members/${encodeURIComponent(user)}${filterQs({}, { org })}`, { role, ...(add ? { add } : {}) });
+export const removeMember = (org: InOrg, user: string): Promise<unknown> => sendJson("DELETE", `/v1/org/members/${encodeURIComponent(user)}${filterQs({}, { org })}`, {});
+export interface AllowedEndpoint { host: string; set_by: string; set_at: string }
+export const getEndpoints = (org?: InOrg): Promise<{ org: string; endpoints: AllowedEndpoint[] }> => get(`/v1/org/endpoints${filterQs({}, { org })}`);
+export const setEndpoints = (org: InOrg, hosts: string[]): Promise<{ endpoints: AllowedEndpoint[] }> => sendJson("PUT", `/v1/org/endpoints${filterQs({}, { org })}`, { hosts });
+/** Days each kind of record is kept; null: until somebody sets it. */
+export type Retention = Record<"runs" | "events" | "audit" | "facts", number | null>;
+export const getRetention = (org?: InOrg): Promise<{ org: string; retention: Retention }> => get(`/v1/org/retention${filterQs({}, { org })}`);
+export const setRetention = (org: InOrg, r: Partial<Retention>): Promise<{ retention: Retention }> => sendJson("PUT", `/v1/org/retention${filterQs({}, { org })}`, r);
+export interface Tenant { id: string; name: string; owner: boolean; people: number; repos: string[] }
+export const getTenants = (): Promise<{ orgs: Tenant[] }> => get("/v1/orgs");
+export const addTenant = (id: string, name: string): Promise<{ orgs: Tenant[] }> => sendJson("POST", "/v1/orgs", { id, name });
+export const addTenantRepo = (id: string, repo: string): Promise<{ orgs: Tenant[] }> => sendJson("POST", `/v1/orgs/${encodeURIComponent(id)}/repos`, { repo });
 /** Never a token value or its hash: the server stores only the hash and returns neither. */
 export interface TokenRow { id: string; name: string; org_id: string; user_id: string | null; role: string | null; scopes: string[]; created_at: string; expires_at: string | null; revoked_at: string | null; last_used_at: string | null }
-export const getTokens = (): Promise<{ org: string; tokens: TokenRow[] }> => get("/v1/org/tokens");
-export interface AuditRow { id: number; ts: string; actor: string; kind: string; target: string | null; result: string; detail: string | null }
-export const listAudit = (cursor: string | null, limit = 50, f: ViewFilter = {}): Promise<{ actions: AuditRow[]; total: number; next_cursor: string | null }> =>
-  get(`/v1/audit${filterQs({ actor: f.actor, kind: f.kind, since: f.since, until: f.until }, { limit: String(limit), cursor })}`); // HUB FILTERS R2: actor, kind, since, until
+export const getTokens = (org?: InOrg): Promise<{ org: string; tokens: TokenRow[] }> => get(`/v1/org/tokens${filterQs({}, { org })}`);
+/** One record of the audit export (server audit_export.ts FIELDS): the same rows `loki audit export` writes. */
+export interface AuditRecord {
+  type: string; ts: string; id: string | null; actor: string | null; action: string | null; target: string | null; result: string | null; detail: string | null; repo: string | null; issue: string | null; started_by: string | null; session: string | null;
+  trigger: string | null; login_kind: string | null; runner: string | null; provider: string | null; model: string | null; loki_version: string | null; pr_url: string | null; cost_usd: number | null;
+}
+export interface AuditFilter { person?: string; run?: string; action?: string; since?: string }
+export interface AuditPage { records: AuditRecord[]; next_cursor: string | null; facets?: { people: string[]; actions: string[] } }
+const auditQs = (f: AuditFilter, extra: Record<string, string | null | undefined>): string => filterQs({}, { person: f.person, run: f.run, action: f.action, since: f.since, ...extra });
+export const getAuditRecords = (f: AuditFilter = {}, cursor: string | null = null, org?: InOrg): Promise<AuditPage> => get(`/v1/audit/records${auditQs(f, { cursor, org })}`);
+/** The records that match, as a file the browser saves; with no filter, every row `loki audit export` writes. A plain link would carry no sign-in. */
+export async function downloadAudit(format: "csv" | "jsonl", f: AuditFilter = {}, org?: InOrg): Promise<void> {
+  const res = await fetch(`${base()}/v1/audit/export${auditQs(f, { format, org })}`, { headers: authHeaders() });
+  await failIfNotOk(res);
+  const url = URL.createObjectURL(await res.blob());
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `loki-audit.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
 
 // Loki Hub contract (fixed API; the Server lane implements the routes). Every call rejects with HttpError, and a view reads status 404 as
 // "this control service does not serve this yet": an older server answers 404 for all four, and the page says so instead of crashing.

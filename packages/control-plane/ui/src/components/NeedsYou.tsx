@@ -3,11 +3,12 @@
 // kind and opens them one at a time. What is waiting is the server's answer (GET /v1/needs); an answer goes where chat sends one.
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { actOnGoal, getNeeds, postDecision, type Need, type NeedKind, type NeedsAnswer } from "../api";
+import { useAct } from "../lib/data";
 import { ago, safeHttpsHref } from "../lib/model";
 import { labelClass } from "../lib/pages";
 import { href } from "../lib/router";
 import { firstSentence, QuestionCard } from "./QuestionCard";
-import { EmptyState, Loading } from "./Shell";
+import { EmptyState, Loading, Said } from "./Shell";
 
 const GROUPS: { kind: NeedKind; title: string; word: string; cls: string }[] = [
   { kind: "question", title: "Questions", word: "QUESTION", cls: labelClass("BLOCKED") },
@@ -15,32 +16,10 @@ const GROUPS: { kind: NeedKind; title: string; word: string; cls: string }[] = [
   { kind: "hold", title: "On hold", word: "ON HOLD", cls: labelClass("NOT_PROVEN") },
 ];
 const s = (n: number): string => (n === 1 ? "" : "s");
-type Said = { t: string; bad: boolean } | null;
-
-/** One action and what came of it, said beside the button that did it. */
-function useAct(onDone: () => void): { busy: boolean; msg: Said; act: (f: () => Promise<string>) => Promise<void> } {
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<Said>(null);
-  const act = async (f: () => Promise<string>): Promise<void> => {
-    setBusy(true);
-    setMsg(null);
-    try {
-      setMsg({ t: await f(), bad: false });
-      onDone();
-    } catch (e) {
-      setMsg({ t: (e as Error).message, bad: true });
-    } finally {
-      setBusy(false);
-    }
-  };
-  return { busy, msg, act };
-}
-const Status = ({ msg }: { msg: Said }) => (msg ? <p className={`msg${msg.bad ? " bad" : ""}`} role="status">{msg.t}</p> : null);
-
 /** Items of a finished run that wait for a yes. The same yes as "approve 1" in chat; a no is given on the work's own page, where the edit can be read. */
 function Items({ n, onDone }: { n: Need; onDone: () => void }) {
   const [given, setGiven] = useState<ReadonlySet<string>>(new Set());
-  const { busy, msg, act } = useAct(onDone);
+  const { busy, said: msg, act } = useAct(onDone);
   const left = n.items.filter((i) => !given.has(i.id));
   const yes = (items: Need["items"]): void => void act(async () => {
     for (const i of items) {
@@ -64,28 +43,28 @@ function Items({ n, onDone }: { n: Need; onDone: () => void }) {
         <a className="btn" href={`${n.link}/open`}>Read the edits first</a>
         {left.length > 1 ? <button type="button" className="btn pri" disabled={busy} onClick={() => yes(left)}>Approve all {left.length}</button> : null}
       </div>
-      <Status msg={msg} />
+      <Said said={msg} />
     </>
   );
 }
 
 /** A line Loki proposes to leave out of a goal: agreed or kept with the words the goal's record takes from anyone (loki-ts plan/ledger.ts lineChanges). */
 function Drop({ n, onDone }: { n: Need; onDone: () => void }) {
-  const { busy, msg, act } = useAct(onDone);
-  const [said, setSaid] = useState(false);
+  const { busy, said: msg, act } = useAct(onDone);
+  const [sent, setSent] = useState(false);
   const goal = n.goal!;
   const tell = (text: string): void => void act(async () => {
     const r = await actOnGoal(goal.program_id, "steer", goal.repo, { text });
-    setSaid(true);
+    setSent(true);
     return `Sent. ${r.applies ?? ""}`.trim();
   });
   return (
     <>
       <div className="btns">
-        <button type="button" className="btn pri" disabled={busy || said} onClick={() => tell(`keep ${goal.lines[0]}`)}>Keep the line</button>
-        <button type="button" className="btn" disabled={busy || said} onClick={() => tell(`accept drop ${goal.lines[0]}`)}>Leave it out</button>
+        <button type="button" className="btn pri" disabled={busy || sent} onClick={() => tell(`keep ${goal.lines[0]}`)}>Keep the line</button>
+        <button type="button" className="btn" disabled={busy || sent} onClick={() => tell(`accept drop ${goal.lines[0]}`)}>Leave it out</button>
       </div>
-      <Status msg={msg} />
+      <Said said={msg} />
     </>
   );
 }

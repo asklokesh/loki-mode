@@ -12,6 +12,8 @@
 //   K1 store.ts page: the tenant left out of the query (987 route). K2 Knowledge.tsx: why_stale not drawn (987 states). K3 a missing measurement drawn as 0 (987 states).
 //   D1 Deploys.tsx wordOf: a rolled back deploy drawn as accepted (1016 history). D2 an unsigned line drawn as any other (1016 history). D3 a rate of nothing drawn as 0% (1016 scorecard).
 //   M1 moves.ts: a damaged log left out without a word (1024 route). M2 Moves.tsx: a held slice's reason dropped (1024 states).
+//   A1 endpoints.ts endpointStop: an endpoint nobody named lets the run start (1003 endpoints). A2 auth.ts: /v1/audit/records given runs:read (1003 role). A3 audit_export.ts
+//   matches: the filter not applied to the export (1003 audit). A4 recordPage: the cursor's marks not kept (1003 audit pages). A5 Org.tsx: mayAdminister always true (1003 viewer).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -428,6 +430,125 @@ await leg("1024 states: the page draws a slice in each state with its tests, whe
   for (const w of ["old-billing to python3", "2 of 5 slices proven equal. 1 runs its new code somewhere, 1 of them in production.", "PROVEN EQUAL All 12 recorded tests gave the same result with the old code deleted. production: the new code since 2026-12-21, by ana", "tax rates", "staging: the old code since 2026-12-21, by ana", "ON HOLD It stopped: 2 recorded tests differ. The old code everywhere", "TESTS RECORDED The new code is not written yet.", "none yet NOT STARTED Nothing was recorded from the old code yet.", "1 plan nobody went on with", "A move in crm could not be read (mod-9)."]) ok(t.includes(w), `missing: ${w} in ${t}`);
   const say = (o: Record<string, unknown>): string => text(draw(MovesView, { ...on, ...o })).replace(/^An old system moved.*?runs it\. /, "");
   eq([say({ moves: null }), say({ moves: [] }).split(". ")[0], say({ err: { status: 403, message: "x" } }).split(". ")[0], say({ err: { status: 0, message: "The Hub did not answer." } })], ["Reading the moves on this computer", "No old system is being moved on this computer", "Moves are read from the folders of the computer that runs this Hub", "The Hub did not answer. Try again"], "the four states");
+});
+
+// ---- #1003: administration and audit ----
+const orgsOf = (h: ReturnType<typeof hub>) => {
+  tenancy.createOrg(h.db, { id: "acme", name: "Acme" });
+  tenancy.addProjectRepos(h.db, { orgId: "acme", repos: ["acme/shop"] });
+  return { ada: h.person("ada", "admin", "acme"), vic: h.person("vic", "viewer", "acme") };
+};
+const lines = (t: string): any[] => t.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+await leg("1003 role: an admin reads and changes people, endpoints, retention and audit of their own organisation; a viewer, a member and an operator are refused each of them, and only the owner makes an organisation", async () => {
+  const h = hub();
+  const { ada, vic } = orgsOf(h);
+  const pages = ["/v1/org/endpoints", "/v1/org/retention", "/v1/orgs", "/v1/org/tokens", "/v1/audit/records", "/v1/audit/export"];
+  for (const [who, token] of [["viewer", vic], ["member", h.person("mia", "member", "acme")], ["operator", h.person("oli", "operator", "acme")]] as const) {
+    const got = [];
+    for (const p of pages) got.push((await h.ask("GET", p, undefined, token)).status);
+    got.push((await h.ask("PUT", "/v1/org/endpoints", { hosts: [] }, token)).status, (await h.ask("PUT", "/v1/org/members/mia", { role: "admin" }, token)).status);
+    eq(got, Array(8).fill(403), `a ${who}`);
+  }
+  for (const p of pages) eq((await h.ask("GET", p, undefined, ada)).status, 200, `an admin: ${p}`);
+  eq((await h.ask("PUT", "/v1/org/members/smm", { role: "member" }, ada)).status, 400, "a name nobody knows, when a role was to be changed");
+  eq([(await h.ask("PUT", "/v1/org/members/sam", { role: "member", add: true }, ada)).status, (await h.ask("GET", "/v1/org/members", undefined, ada)).json.members.map((m: any) => m.user_id).includes("sam")], [200, true], "an admin adds a person");
+  eq((await h.ask("GET", "/v1/orgs", undefined, ada)).json.orgs.map((o: any) => [o.id, o.people > 0, o.repos]), [["acme", true, ["acme/shop"]]], "an admin sees their own organisation only");
+  eq((await h.ask("POST", "/v1/orgs", { id: "x", name: "X" }, ada)).status, 403, "an admin makes none");
+  eq((await h.ask("POST", "/v1/orgs", { id: "beta", name: "Beta" })).json.orgs.map((o: any) => o.id).sort(), ["acme", "beta", "main"], "the owner does");
+  eq([(await h.ask("POST", "/v1/orgs/beta/repos", { repo: "acme/shop" })).status, (await h.ask("POST", "/v1/orgs/beta/repos", { repo: "beta/app" })).json.orgs.find((o: any) => o.id === "beta").repos], [400, ["beta/app"]], "a repository belongs to one");
+  eq((await h.ask("GET", "/v1/org/members?org=acme")).json.members.length, 5, "the owner opens any of them");
+  eq((await h.ask("GET", "/v1/org/endpoints?org=beta", undefined, ada)).json.org, "acme", "an admin's own is used whatever is asked");
+  h.close();
+});
+await leg("1003 endpoints: with no list nothing is held; with one, a run that would send code elsewhere, or cannot say where, is stopped before it starts, and the run asks with its own endpoint", async () => {
+  const h = hub();
+  const { ada } = orgsOf(h);
+  const ask = async (q: string): Promise<string | null> => (await h.ask("GET", `/v1/caps/check?person=mia&repo=acme/shop${q}`)).json.stop;
+  eq(await ask("&endpoint=api.elsewhere.com"), null, "no list");
+  eq((await h.ask("PUT", "/v1/org/endpoints", { hosts: ["API.Example.com", "*.models.example.net"] }, ada)).json.endpoints.map((e: any) => e.host), ["*.models.example.net", "api.example.com"], "set");
+  eq([await ask("&endpoint=api.example.com"), await ask("&endpoint=eu.models.example.net")], [null, null], "listed");
+  eq([await ask("&endpoint=api.elsewhere.com"), await ask("&endpoint=models.example.net.evil.com"), await ask("&endpoint=unknown"), await ask("")].map((x) => /lets? (?:it|code) go only to/.test(x ?? "")), [true, true, true, true], "anything else");
+  eq((await h.ask("GET", "/v1/caps/check?repo=ana/own&endpoint=api.elsewhere.com")).json.stop, null, "another organisation's work");
+  for (const bad of ["https://api.example.com", "api.example.com/v1", "user@api.example.com", "*", ""]) eq((await h.ask("PUT", "/v1/org/endpoints", { hosts: [bad] }, ada)).status, 400, `refused: ${bad}`);
+  eq(h.db.$client.query("select count(*) n from actions where kind = 'endpoints.set' and org_id = 'acme'").get().n, 6, "each change and refusal is on record");
+  const { budgetStart } = await import(join(LK, "e10ext/budget_cap.ts"));
+  const repo = join(T, "endpoint-checkout");
+  mkdirSync(repo, { recursive: true });
+  for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/acme/shop.git"]]) Bun.spawnSync(["git", "-C", repo, ...a]);
+  const real = process.stderr.write.bind(process.stderr);
+  let said = "";
+  process.stderr.write = ((x: string) => { said += x; return true; }) as typeof process.stderr.write;
+  const fetchImpl = ((u: string, i: RequestInit) => { const r = new Request(u, i); r.headers.set("host", "127.0.0.1"); return h.app.fetch(r, { requestIP: () => ({ address: "127.0.0.1" }) }); }) as unknown as typeof fetch;
+  const start = (base: string) => budgetStart(repo, "r", { usd: 0, source: "default" }, { HOME, PATH: process.env.PATH, LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_CONTROL_TOKEN: OWNER, ANTHROPIC_BASE_URL: base }, { fetchImpl, provider: "claude" });
+  let codes: unknown[] = [];
+  try {
+    codes = [await start("https://api.example.com"), await start("https://api.elsewhere.com")];
+  } finally {
+    process.stderr.write = real;
+  }
+  eq(codes, [null, 3], `a start: ${said}`);
+  ok(said.includes("loki: run not started: it would send code to api.elsewhere.com, and an admin of acme lets it go only to *.models.example.net, api.example.com"), said);
+  h.close();
+});
+await leg("1003 audit: the page and the export hold the same records; a person, a run and an action each narrow both the same way, and every page of the list is read once and in order", async () => {
+  const h = hub();
+  const { ada } = orgsOf(h);
+  for (let i = 0; i < 70; i++) await h.ship("src-a", `e10-n${i}`, [{ type: "run.started", ts: `2026-12-19T10:${String(i % 60).padStart(2, "0")}:00Z`, data: { origin_repo: "acme/shop", actor: i % 2 ? "mia" : "bo", task_source: "text" } }, { type: "run.completed", ts: `2026-12-19T12:${String(i % 60).padStart(2, "0")}:00Z`, data: { verdict: "FAILED", not_proven: [] } }]);
+  await h.ask("POST", "/v1/runs/src-a/e10-n1/decisions", { item: "x", decision: "fair" }, ada);
+  await h.ask("PUT", "/v1/org/retention", { audit: 400 }, ada);
+  const id = (r: any): string => `${r.type} ${r.action} ${r.id}`;
+  const all = async (q: string): Promise<any[]> => {
+    const got: any[] = [];
+    let cursor: string | null = null;
+    do {
+      const p = (await h.ask("GET", `/v1/audit/records?${q}${cursor ? `&cursor=${cursor}` : ""}`, undefined, ada)).json;
+      got.push(...p.records);
+      cursor = p.next_cursor;
+    } while (cursor);
+    return got;
+  };
+  const file = async (q: string): Promise<any[]> => lines((await h.ask("GET", `/v1/audit/export?${q}`, undefined, ada)).text);
+  // each reading is itself an audit row, so the export's own rows are left out of both
+  const plain = (rs: any[]): string[] => rs.filter((r) => r.action !== "audit.export").map(id);
+  for (const q of ["", "person=mia", "run=e10-n1", "action=run.end", "action=run.", "person=ada", "since=2026-12-19T12:30:00Z", "person=mia&action=run.start"]) {
+    const page = plain(await all(q));
+    eq([...page].sort(), plain(await file(q)).sort(), `the same rows: ${q || "no filter"}`);
+    eq(new Set(page).size, page.length, "once each");
+    ok(page.length > 0, `nothing matched: ${q}`);
+  }
+  const times = (await all("action=run.end")).map((r) => r.ts);
+  eq(times, [...times].sort().reverse(), "the newest first");
+  eq([(await all("person=mia&action=run.start")).length, (await all("run=e10-n1")).map((r) => r.action).sort()], [35, ["run.decision", "run.end", "run.start"]], "what the filters pick");
+  const f = (await h.ask("GET", "/v1/audit/records", undefined, ada)).json.facets;
+  ok(f.people.includes("mia") && f.people.includes("user:ada@acme") && f.actions.includes("retention.set"), JSON.stringify(f));
+  h.close();
+});
+await leg("1003 pages: each admin page draws what it changes in plain words; an organisation's admin is offered no new organisation; the audit page names each record's person and action and offers the export", async () => {
+  const { OrgView } = await view("Org.tsx");
+  const acts = Object.fromEntries(["onRole", "onAdd", "onRemove", "onEndpoints", "onRetention", "onTenant", "onRepo", "onFilter", "onOlder", "onExport"].map((k) => [k, async () => undefined]));
+  const admin = { kind: "user", actor: "user:ada@acme", role: "admin", scopes: ["org:admin"] };
+  const page = (tab: string, data: Record<string, unknown>, o: Record<string, unknown> = {}): string => draw(OrgView, { tab, who: admin, data, loading: false, page: 0, setPage: () => undefined, q: "", setQ: () => undefined, acts, ...o });
+  const has = (t: string, words: string[]): void => { for (const w of words) ok(t.includes(w), `missing: ${w} in ${t}`); };
+  has(text(page("members", { members: [{ user_id: "mia", role: "member", email: "mia@example.com", name: "Mia" }, { user_id: "ana", role: "owner", email: null, name: null }] })), ["Signed in as user:ada@acme, role admin.", "Mia mia mia@example.com", "Remove", "ana owner kept on the command line", "Add a person Email or user name", "operator Also starts and stops work."]);
+  has(text(page("endpoints", { endpoints: [] })), ["No list is set, so a run may send code to whichever model it was given.", "Allow it"]);
+  has(text(page("endpoints", { endpoints: [{ host: "api.example.com", set_by: "user:ada@acme", set_at: "2026-12-20T00:00:00Z" }] })), ["A run starts only when its model is behind one of these.", "api.example.com user:ada@acme 2026-12-20 Remove"]);
+  const kept = page("retention", { retention: { runs: null, events: 90, audit: null, facts: null } });
+  has(text(kept), ["How many days each kind of record is kept.", "Logs of finished runs", "Save"]);
+  ok(kept.includes('value="90"') && kept.includes('placeholder="Kept"'), "the days as they are");
+  const tenants = { tenants: [{ id: "ana", name: "Ana", owner: true, people: 1, repos: [] }, { id: "acme", name: "Acme", owner: false, people: 3, repos: ["acme/shop"] }] };
+  ok(!text(page("tenants", tenants)).includes("Add an organisation"), "an admin is offered one");
+  has(text(page("tenants", tenants, { who: { kind: "owner" } })), ["Acme acme 3 acme/shop", "every repository no other one has", "Add an organisation"]);
+  const record = { type: "run", id: "s/e10-1", ts: "2026-12-20T00:00:00Z", actor: "mia", action: "run.start", target: "s/e10-1", result: null, detail: null, repo: "acme/shop", issue: null, started_by: "cli", session: "attended", trigger: "cli", login_kind: "subscription", runner: null, provider: "claude", model: "a-model", loki_version: "13.0.0", pr_url: null, cost_usd: null };
+  has(text(page("audit", { audit: { records: [record], next_cursor: "x", facets: { people: ["mia"], actions: ["run.start"] } } }, { filter: { person: "mia" } })), ["everything about run", "mia run.start s/e10-1", "repository: acme/shop", "Show older records", "every record that matches the 1 filter above", "Save as a table"]);
+  has(text(page("audit", { audit: { records: [], next_cursor: null, facets: { people: [], actions: [] } } })), ["Nothing has been recorded yet.", "the same rows loki audit export writes"]);
+  ok(text(page("members", {}, { loading: true })).includes("Reading the member list"), "loading");
+});
+await leg("1003 viewer: a person who is no admin is shown one sentence instead of these pages, and no way to them in the sidebar", async () => {
+  const { NotAdmin } = await view("Org.tsx");
+  const { mayAdminister } = await import(join(UI, "src/lib/model.ts"));
+  const viewer = { kind: "user", actor: "user:vic@acme", role: "viewer", scopes: ["runs:read", "org:read"] };
+  eq([mayAdminister(viewer), mayAdminister(null), mayAdminister({ kind: "owner" }), mayAdminister({ ...viewer, scopes: ["org:admin"] })], [false, false, true, true], "who may");
+  eq(text(draw(NotAdmin, { who: viewer })), "These pages are for admins. Your role here is viewer. Ask an admin of your organisation if you need them. See all work", "the sentence");
 });
 
 console.log(out.join("\n"));

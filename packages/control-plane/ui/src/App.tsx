@@ -21,7 +21,7 @@ import { Moves } from "./components/Moves";
 import { GetStarted } from "./components/GetStarted";
 import { getService } from "./api";
 import { useData, readGoals, useGoals, usePrState, useRedChecks, useRepoKnown, useTableLabels, useTenancy, useTheme, useWork } from "./lib/data";
-import { isRunning, releaseLine, runKey, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
+import { isRunning, mayAdminister, releaseLine, runKey, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
 import { href, HUB_TITLES, parse, useRoute } from "./lib/router";
 
 const isListView = (v: View): v is ListView => v in VIEWS;
@@ -148,9 +148,9 @@ export function App() {
   );
 
   return (
-    <Shell view={isPage ? view : listView} hub={hub} repoPage={route.repo ?? null} onSearch={() => setPalOpen(true)} who={tenancy.who} release={release} redChecks={red} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || !!route.work || !!route.goal) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on}>
+    <Shell view={isPage ? view : listView} hub={hub} repoPage={route.repo ?? null} onSearch={() => setPalOpen(true)} who={tenancy.who} release={release} redChecks={red} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || !!route.work || !!route.goal) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on && mayAdminister(tenancy.who)}>
       {main}
-      <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={paletteActions({ repos, org: tenancy.on, onNew: () => setNewOpen(true), onToggleTheme: toggleTheme })} />
+      <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), onNew: () => setNewOpen(true), onToggleTheme: toggleTheme })} />
       <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo ?? repo} onStarted={d.reload} />
     </Shell>
   );

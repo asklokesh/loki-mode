@@ -324,6 +324,14 @@ export const spendCaps = sqliteTable("spend_caps", {
   setAt: text("set_at").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.scope, t.subject] })]);
 
+// The model endpoints an organisation's runs may send code to (#1003, db/endpoints.ts). No row for an organisation, no limit. host may begin with "*.".
+export const allowedEndpoints = sqliteTable("allowed_endpoints", {
+  orgId: text("org_id").notNull(),
+  host: text("host").notNull(),
+  setBy: text("set_by").notNull(),
+  setAt: text("set_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.host] })]);
+
 // Where the audit records are sent as they come (#861, server/audit_stream.ts). org_id '' : every organisation's. secret_ref names a place, never the secret.
 export const auditSinks = sqliteTable("audit_sinks", {
   id: text("id").primaryKey(),

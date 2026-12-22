@@ -81,6 +81,11 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/org/sign-in", "org:admin"],
   ["GET", "/v1/org/caps", "org:admin"], // #862
   ["PUT", "/v1/org/caps", "org:admin"],
+  ["GET", "/v1/org/endpoints", "org:admin"], // #1003
+  ["PUT", "/v1/org/endpoints", "org:admin"],
+  ["GET", "/v1/orgs", "org:admin"], // an admin's own; every one for the owner, who alone makes them
+  ["POST", "/v1/orgs", "machine"],
+  ["POST", "/v1/orgs/:id/repos", "machine"],
   ["GET", "/v1/caps/check", "runs:ingest"], // asked before a run spends anything: the owner, or the run token of a queue worker's run, as /v1/cost/usage
   ["GET", "/v1/org/retention", "org:admin"], // #992
   ["PUT", "/v1/org/retention", "org:admin"],
@@ -123,6 +128,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/ask/messages/:id/cancel", "machine"],
   ["GET", "/v1/audit", "org:admin"], // #991: the organisation's own rows
   ["GET", "/v1/audit/summary", "org:admin"],
+  ["GET", "/v1/audit/records", "org:admin"], // #1003: the export's own records, a page at a time
   ["GET", "/v1/audit/export", "org:admin"], // #850
   ["GET", "/v1/audit/streams", "org:admin"], // #861: an address the Hub sends to is the owner's to set
   ["PUT", "/v1/audit/streams/:id", "machine"],

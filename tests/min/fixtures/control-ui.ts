@@ -747,10 +747,11 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (shell(false).includes("Organisation") || shell(false).includes("#org")) throw new Error("tenancy off: Organisation appears in the sidebar");
     if (!shell(true).includes('href="#org/members"')) throw new Error("tenancy on: no Organisation link");
   });
+  const noActs = Object.fromEntries(["onRole", "onAdd", "onRemove", "onEndpoints", "onRetention", "onTenant", "onRepo", "onFilter", "onOlder", "onExport"].map((k) => [k, async () => undefined]));
   await leg("organisation (E1): a 403 on members says what this token may not see and how to do it from the terminal; the owner's 400 is explained", () => {
-    const view = (err: unknown, tab = "members") => draw(og.OrgView, { tab, who: { kind: "user", actor: "user:rita@acme", role: "viewer", scopes: ["runs:read"] }, data: { err }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
+    const view = (err: unknown, tab = "members") => draw(og.OrgView, { tab, who: { kind: "user", actor: "user:rita@acme", role: "admin", scopes: ["runs:read"] }, data: { err }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, acts: noActs });
     const html = view({ status: 403, code: "scope_missing", message: "this token lacks the org:read scope" });
-    if (!html.includes("The signed-in token may not see the member list. It is open to tokens with the org:read scope.")) throw new Error("no plain 403 sentence");
+    if (!html.includes("The signed-in token may not see the member list. It is open to admins of the organisation and the owner of this Hub.")) throw new Error("no plain 403 sentence");
     if (html.includes("Loading") || !html.includes("loki control tenancy member add")) throw new Error("a spinner, or no terminal command");
     const owner = view({ status: 400, code: "owner_no_org" }, "tokens");
     if (!owner.includes("You are signed in as the owner of this Control Plane. The owner belongs to no organisation, so the API tokens cannot be shown here.") || !owner.includes("loki control tenancy token create")) throw new Error("the owner's 400 is not explained");
@@ -761,9 +762,9 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const bad = '<img src=x onerror=alert(1)><script>alert(2)</script><a href="javascript:alert(3)">x</a>';
     eq([model.safePrHref("javascript:alert(1)"), model.safePrHref("acme/api#12"), model.safePrHref("/acme/api/pull/1"), model.safePrHref("http://github.com/a/b/pull/1"), model.safePrHref("https://u:p@github.com/a/b/pull/1")], [null, null, null, null, null], "refused");
     eq(model.safePrHref("https://github.com/acme/api/pull/12"), "https://github.com/acme/api/pull/12", "a real pull request URL");
-    const members = draw(og.OrgView, { tab: "members", who: null, data: { members: [{ user_id: "u1", role: "member", email: bad, name: bad }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
-    const tokens = draw(og.OrgView, { tab: "tokens", who: null, data: { tokens: [{ id: "t1", name: bad, org_id: "acme", user_id: null, role: "viewer", scopes: ["runs:read"], created_at: "2026-12-01T00:00:00Z", expires_at: null, revoked_at: null, last_used_at: null }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
-    const audit = draw(og.OrgView, { tab: "audit", who: null, data: { audit: { actions: [{ id: 1, ts: "2026-12-01T00:00:00Z", actor: bad, kind: bad, target: bad, result: "ok", detail: bad }], total: 1, next_cursor: null } }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
+    const members = draw(og.OrgView, { tab: "members", who: null, data: { members: [{ user_id: "u1", role: "member", email: bad, name: bad }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, acts: noActs });
+    const tokens = draw(og.OrgView, { tab: "tokens", who: null, data: { tokens: [{ id: "t1", name: bad, org_id: "acme", user_id: null, role: "viewer", scopes: ["runs:read"], created_at: "2026-12-01T00:00:00Z", expires_at: null, revoked_at: null, last_used_at: null }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, acts: noActs });
+    const audit = draw(og.OrgView, { tab: "audit", who: null, data: { audit: { records: [{ type: "action", id: "1", ts: "2026-12-01T00:00:00Z", actor: bad, action: bad, target: bad, result: "ok", detail: bad, repo: bad, issue: null, started_by: null, session: null, trigger: null, login_kind: null, runner: null, provider: null, model: null, loki_version: null, pr_url: "javascript:alert(1)", cost_usd: null }], next_cursor: null, facets: { people: [bad], actions: [bad] } } }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, acts: noActs });
     const page = draw(rc.RecordView, { c: detail({ request_ref: bad, approvals: [fact("2026-12-01T01:00:00Z", { approver: bad, decision: bad }, true), fact("2026-12-01T01:00:00Z", { approver: bad }, false)] }), err: null });
     for (const [w, h] of [["members", members], ["tokens", tokens], ["audit", audit], ["signed record", page]] as const) {
       if (/<img|<script|href="javascript|<[^>]*\sonerror=/i.test(h) || !h.includes("&lt;img src=x onerror=alert(1)&gt;")) throw new Error(`${w}: server text became markup or a link, or was not shown as text`);
@@ -1193,18 +1194,18 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(wd.ranOn({ runner: null, actor: null, started_by: null }), null, "nothing recorded: no tile");
   });
   // HUB FILTERS R2 (written, not run). Defects: FilterBar.tsx choicesOf drops runners (the runner count reads 0); Spend.tsx runMatches ignores runner (match
-  // row reads 2); Org.tsx auditSpecs drops the kind groups (kinds read 2); api.ts listAudit drops kind (the path lacks kind=run.).
+  // row reads 2); Admin.tsx auditSpecs drops the action groups (actions read 2); api.ts getAuditRecords drops action (the path lacks action=run.).
   await leg("hub wiring: Changes, Spend, Why runs fail and the audit log share the filter choices, filter runs the server's way, and send their filters", async () => {
-    const fb = await import(join(ui, "components/FilterBar.tsx")), sp = await import(join(ui, "components/Spend.tsx")), org = await import(join(ui, "components/Org.tsx"));
+    const fb = await import(join(ui, "components/FilterBar.tsx")), sp = await import(join(ui, "components/Spend.tsx")), org = await import(join(ui, "components/Admin.tsx"));
     const rows = [{ origin_repo: "a/b", runner: { id: "rn_x", name: "pod-1" }, actor: "ana", model: "sonnet", started_at: "2026-12-09T00:00:00Z" }, { origin_repo: "c/d", runner: null, actor: "bo", model: "haiku", started_at: "2026-11-01T00:00:00Z" }];
     const f = (...v: string[]) => ({ values: v.map((value) => ({ value, n: 1 })), more: false }), c = fb.choicesOf({ repos: f("c/d", "a/b"), actors: f("bo", "ana"), models: f("sonnet", "haiku"), runners: { values: [{ value: "rn_x", name: "pod-1", n: 3 }, { value: "rn_y", name: null, n: 1 }], more: false } });
     eq([c, fb.choicesOf(undefined).repos], [{ repos: ["a/b", "c/d"], runners: [["rn_x", "pod-1"], ["rn_y", "rn_y"]], actors: ["ana", "bo"], models: ["haiku", "sonnet"] }, []], "the server's facets, each by name");
     eq([c.repos.length, c.runners.length, c.actors.length, c.models.length, fb.viewSpecs(c, ["runner", "since"], 0).map((x: { key: string }) => x.key).join(",")], [2, 2, 2, 2, "runner,since"], "choices");
     eq([rows.filter((r) => sp.runMatches(r, { runner: "rn_x" })).length, rows.filter((r) => sp.runMatches(r, { repo: "C/D" })).length, rows.filter((r) => sp.runMatches(r, { since: "2026-12-01" })).length], [1, 1, 1], "client match");
-    eq(org.auditSpecs([{ actor: "owner", kind: "run.start" }, { actor: "owner", kind: "runner.seen" }], 0)[1].options.length, 4, "kinds and groups");
-    sent = []; answer = () => json({ actions: [], total: 0, next_cursor: null });
-    await api.listAudit(null, 50, { actor: "ana", kind: "run.", since: "2026-12-01" });
-    eq(sent.map((x) => x.path), ["/v1/audit?limit=50&actor=ana&kind=run.&since=2026-12-01"], "audit query");
+    eq(org.auditSpecs({ people: ["owner"], actions: ["run.start", "runner.seen"] }, 0)[1].options.length, 4, "actions and groups");
+    sent = []; answer = () => json({ records: [], next_cursor: null });
+    await api.getAuditRecords({ person: "ana", action: "run.", run: "e10-1", since: "2026-12-01" });
+    eq(sent.map((x) => x.path), ["/v1/audit/records?person=ana&run=e10-1&action=run.&since=2026-12-01"], "audit query");
   });
   // ---- Repository page: Open issues card (RepoIssues.tsx, lib/issues.ts) against GET /v1/repos/issues and POST /v1/repos/start-issues ----
   // Planted defects (Builder 4, 2026-12-10; each applied alone to a committed tree, run with a throwaway HOME, restored with git checkout):

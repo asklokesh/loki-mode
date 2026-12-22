@@ -2,6 +2,7 @@
 // (WorkDetail.tsx) owns the run's receipt; the app proof is a record of its own, made after the run, with its own route (server routes/proof_page.ts).
 import { useEffect, useRef, useState } from "react";
 import { getAppProof, shareAppProof, unshareAppProof, type AppProofAnswer, type LineState } from "../api";
+import { useAct } from "../lib/data";
 import { labelClass } from "../lib/pages";
 import { Icon } from "./Icon";
 
@@ -60,27 +61,18 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare }: AppPr
 /** Loads the run's app proof. A run that has none, a run of another machine and an older server all draw nothing: the Proof tab then holds the receipt only. */
 export function AppProof({ source, run }: { source: string; run: string }) {
   const [a, setA] = useState<AppProofAnswer | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
+  const { busy, said, act } = useAct();
   useEffect(() => {
     let live = true;
     setA(null);
-    setMsg(null);
     getAppProof(source, run).then((x) => { if (live) setA(x); }).catch(() => undefined);
     return () => { live = false; };
   }, [source, run]);
   if (!a?.proof) return null;
-  const act = async (f: () => Promise<AppProofAnswer>, done: string): Promise<void> => {
-    setBusy(true);
-    try {
-      setA(await f());
-      setMsg({ t: done, bad: false });
-    } catch (e) {
-      setMsg({ t: (e as Error).message, bad: true });
-    } finally {
-      setBusy(false);
-    }
-  };
-  return <AppProofCard a={a} busy={busy} msg={msg} origin={(globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? ""}
-    onShare={(videos) => void act(() => shareAppProof(source, run, videos), "The page is made.")} onUnshare={() => void act(() => unshareAppProof(source, run), "The page is taken down.")} />;
+  const change = (f: () => Promise<AppProofAnswer>, done: string): void => void act(async () => {
+    setA(await f());
+    return done;
+  });
+  return <AppProofCard a={a} busy={busy} msg={said} origin={(globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? ""}
+    onShare={(videos) => change(() => shareAppProof(source, run, videos), "The page is made.")} onUnshare={() => change(() => unshareAppProof(source, run), "The page is taken down.")} />;
 }
