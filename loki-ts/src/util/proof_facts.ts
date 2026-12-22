@@ -3,7 +3,7 @@
 // places the statement, what was assigned to each of its variables, and the names of the change among them. Anything it cannot read is null, which never
 // counts. New file: check_result.ts says how a run ended; nothing else reads why one case of it failed. Pure: the caller gives it the files.
 import { posix } from "node:path";
-import { blankComments, CALL_DOES_NOT_FIT, caseLines, codeText, declaresName, type FailureClass, failureClassOf, moduleToken, stripAnsi } from "./check_result.ts";
+import { blankComments, CALL_DOES_NOT_FIT, caseLines, codeText, declaredNames, declaresName, type FailureClass, failureClassOf, moduleToken, stripAnsi } from "./check_result.ts";
 import { type Span, symbolSpans } from "./context_pack.ts";
 import type { Candidate } from "./label_gate.ts";
 import { type MutationProof, type MutationTest } from "./mutation_proof.ts";
@@ -132,22 +132,79 @@ export interface ChangeNames {
   invented: string[];
   /** Kept because the base commit declares it. */
   modified: string[];
+  /** The task without the words that name no symbol (taskText). */
   task: string;
+  /** The names of the changed code, as the base commit has them, that the task writes as code names: what it asks about. */
+  asked: string[];
+  /** For each thing a changed file declares, the names its text uses. */
+  uses: ReadonlyMap<string, ReadonlySet<string>>;
 }
 const lastPart = (s: string): string => s.split(/[^\w$]+/).filter(Boolean).pop() ?? s;
+const FILE_NAME = /(?<![\w$])[\w./@-]*[\w-]\.(?:[cm]?[jt]sx?|py|go|rs|java|kts?|scala|cs|rb|php|swift|c|cc|cpp|h|hpp|lua|exs?|sh|json|ya?ml|toml|html?|css|md|txt)(?![\w$(])/g;
+/** The task as its symbols are read: the name of a file that was there says where to work, and a plain word between the brackets of a call is a parameter. */
+const taskText = (task: string, files: readonly ChangedFile[]): string =>
+  task.replace(FILE_NAME, (m) => (files.some((f) => f.base === null && (f.path === m || f.path.endsWith(`/${m.replace(/^\.\//, "")}`) || f.path === m.replace(/^\.\//, ""))) ? m : " "))
+    .replace(/(?<=[\w$])\(([^()\n]*)\)/g, (_, args: string) => `(${args.replace(/(?<![\w$."'`])[a-z]+(?![\w$."'`(])/g, " ")})`);
+/** The names a Python file sets at its edge, and a Go package's constants and variables, that now have another value: no declaration reader sees one. */
+function changedValues(f: ChangedFile): string[] {
+  const go = f.path.endsWith(".go"); if ((!go && !f.path.endsWith(".py")) || f.base === null || f.head === null) return [];
+  const read = (src: string): Map<string, string> => {
+    const code = codeText(src, f.path), out = new Map<string, string>();
+    for (const m of code.matchAll(go ? /^(?:(?:const|var)[ \t]+|\t)([A-Za-z_]\w*)(?:[ \t]+[\w.[\]*]+)?[ \t]*=(?!=)/gm : /^([A-Za-z_]\w*)\s*(?::[^=\n]+)?=(?!=)/gm)) {
+      if (go && m[0].startsWith("\t") && !/^(?:const|var) \([^)]*$/m.test(code.slice(0, m.index).split(/^\)/m).pop()!)) continue; // an indented one belongs to a const or var block
+      const from = m.index + m[0].length; out.set(m[1]!, src.slice(from, expressionEnd(code, from)));
+    }
+    return out;
+  };
+  const was = read(f.base);
+  return [...read(f.head)].filter(([n, v]) => was.has(n) && was.get(n) !== v).map(([n]) => n);
+}
+/** Whether what is declared under `from` uses `to`, itself or through the changed code. */
+function usesName(c: ChangeNames, from: string, to: string): boolean {
+  const seen = new Set([from]), work = [from];
+  for (let n = work.pop(); n !== undefined; n = work.pop()) for (const x of c.uses.get(n) ?? []) { if (x === to) return true; if (!seen.has(x) && c.uses.has(x)) { seen.add(x); work.push(x); } }
+  return false;
+}
+/** Whether the task speaks of a name in any form of its words: "--version" for "the version", "/users" for "a user". */
+function speaksOf(task: string, name: string): boolean {
+  const text = task.toLowerCase(), words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+  return words.length === 0 ? task.includes(name) : words.some((w) => (w.length < 5 ? new RegExp(`(?<![a-z])${w}(?:s|es|ed|ing)?(?![a-z])`).test(text) : text.includes(w.slice(0, Math.max(4, w.length - 2)))));
+}
+/** Whether every word of a name stands in the task as it is. */
+export const saysName = (task: string, name: string): boolean => { const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2); return words.length > 0 && words.every((w) => new RegExp(`(?<![a-z0-9])${w}(?![a-z0-9])`, "i").test(task)); };
+/** The routes, flags and commands a text asks for that only the change's code writes and the task does not speak of. `run`: whether the text starts a program. */
+function madeUpWords(c: ChangeNames, text: string, run: boolean): string[] {
+  const has = (side: "base" | "head", w: string): boolean => c.files.some((f) => f[side] !== null && new RegExp(`["'\`]${escapeRegex(w)}(?:["'\`=/?:]|$)`, "m").test(f[side]!));
+  const found = [...text.matchAll(/(?:\$\{[^}]*\}|["'`]|:\d+)(\/[A-Za-z][\w-]*)/g), ...text.matchAll(/(?<![\w$-])(--?[A-Za-z][\w-]*)/g), ...(run ? text.matchAll(/(?<=[[(,]\s*)["'`]([A-Za-z][\w:-]*)["'`]|(?<=\s)([a-z][\w:-]*)(?=\s|$)/g) : [])].map((m) => (m[1] ?? m[2])!);
+  return [...new Set(found)].filter((w) => has("head", w) && !has("base", w) && !speaksOf(c.task, w));
+}
+const RUNS_PROGRAM = /\b(?:exec\w*|spawn\w*|run\w*|Popen|check_output|check_call|Command|invoke)\s*\(/;
+/** A name that is only looked at: its text, its kind, or how many parameters it has, and never what it gives. */
+const LOOKED_BEFORE = /(?:\b(?:String|repr|str|type|callable|dir|vars|id|inspect\.\w+)\s*\(|\btypeof\s+|\$\{)\s*(?:[\w$]+\??\.)*$/, LOOKED_AFTER = /^\s*\??\.\s*(?:length|name|toString|__\w+__)(?![\w$])/;
+const isFunction = (c: ChangeNames, name: string): boolean => { const n = escapeRegex(name); return c.files.some((f) => new RegExp(`\\b(?:function\\s*\\*?|def|class|fn|fun|func(?:\\s*\\([^)]*\\))?)\\s+${n}(?![\\w$])|(?<![\\w$.])${n}\\s*(?::[^=\\n]+)?=\\s*(?:async\\s*)?(?:function\\b|\\([^()]*\\)\\s*(?::[^={\\n]+)?=>|[\\w$]+\\s*=>)`).test(f.head ?? "")); };
+/** The kept names that say nothing of what was asked (Candidate.rests_on.beside). `used`: the names some place does more with than look at; `all`: every name the check holds. */
+const besideOf = (c: ChangeNames, kept: readonly string[], used: ReadonlySet<string>, all: ReadonlySet<string>): string[] => kept.filter((k) => {
+  const n = lastPart(k);
+  if (!used.has(n) && isFunction(c, n)) return true;
+  return c.asked.length > 0 && !c.asked.some((a) => a === n || all.has(a) || usesName(c, a, n) || usesName(c, n, a)) && !taskNames(c.task, n);
+});
 /** The change's symbols split by what a check may rest on. kept: a changed file of the base commit declares it (a name that moved between them included), or the
  *  task writes it as a code name. invented: the rest. */
-export function changeNames(symbols: readonly string[], files: readonly ChangedFile[], task: string): ChangeNames {
+export function changeNames(declared: readonly string[], files: readonly ChangedFile[], said: string): ChangeNames {
+  const symbols = [...new Set([...declared, ...files.flatMap(changedValues)])], task = taskText(said, files);
   const has = (s: string, side: "base" | "head"): boolean => files.some((f) => f[side] !== null && declaresName(f.path, f[side]!, lastPart(s)));
   const modified = symbols.filter((s) => has(s, "base") || (!has(s, "head") && files.some((f) => f.base !== null && new RegExp(`(?<![\\w$])${escapeRegex(lastPart(s))}(?![\\w$])`).test(codeText(f.base, f.path))))); // a form no reader knows as a declaration, on neither commit: the base commit using the name is what is left
   const kept = symbols.filter((s) => modified.includes(s) || taskNames(task, lastPart(s)));
-  return { files, kept, invented: symbols.filter((s) => !kept.includes(s)), modified, task };
+  const uses = new Map<string, Set<string>>();
+  for (const f of files) if (f.head !== null) { const lines = codeText(f.head, f.path).split("\n"); for (const x of symbolSpans(f.path, f.head)) { const n = lastPart(x.name), at = uses.get(n) ?? new Set<string>(); for (const w of lines.slice(x.start - 1, x.end).join("\n").match(WORD) ?? []) if (w !== n) at.add(w); uses.set(n, at); } }
+  const asked = [...new Set(files.flatMap((f) => (f.base === null ? [] : [...declaredNames(f.path, f.base)])))].filter((n) => taskNames(task, n));
+  return { files, kept, invented: symbols.filter((s) => !kept.includes(s)), modified, task, asked, uses };
 }
 /** Whether a name a test reads out of a changed module is one the change made up: that file did not have it before, and the task does not name it. */
 const newIn = (c: ChangeNames, f: ChangedFile, name: string): boolean =>
   f.head !== null && !c.kept.some((k) => lastPart(k) === name) && !taskNames(c.task, name) && new RegExp(`(?<![\\w$])${escapeRegex(name)}(?![\\w$])`).test(f.head) && !(f.base !== null && new RegExp(`(?<![\\w$])${escapeRegex(name)}(?![\\w$])`).test(blankComments(f.base, f.path)));
 /** Whether the base commit lacks a name of the change: a check of it has to fail with a stand-in for it too. */
-const addedName = (c: ChangeNames, n: string): boolean => !c.modified.some((m) => lastPart(m) === lastPart(n));
+const addedName = (c: ChangeNames, n: string): boolean => !c.modified.some((m) => lastPart(m) === lastPart(n)) && c.files.some((f) => f.head !== null && (declaresName(f.path, f.head, lastPart(n)) || (f.base === null && moduleToken(f.path) === lastPart(n))));
 /** Whether a name a failure says is missing is one the task asked for or the base commit has: false when the change made it up, null when it is neither (a package, a file). */
 const askedFor = (c: ChangeNames, n: string): boolean | null =>
   c.kept.some((k) => lastPart(k) === n) || taskNames(c.task, n) ? true : c.invented.some((s) => lastPart(s) === n) || c.files.some((f) => newIn(c, f, n) || (f.base === null && moduleToken(f.path) === n)) ? false : null;
@@ -159,8 +216,8 @@ const newMember = (c: ChangeNames, name: string): boolean => {
 
 // ---- the statement and what it rests on -------------------------------------------------------------------------------------------------------------------
 /** The test side of a repository: the text of one file of the change's commit, or null when it has none, and whether a path is on the test side. */
-export interface TestFiles { read: (path: string) => string | null; isTestSide: (path: string) => boolean }
-export interface Rests { statement: { text: string; line: number } | null; rests_on: { kept: string[]; invented: string[] } | null; path: string | null }
+export interface TestFiles { read: (path: string) => string | null; isTestSide: (path: string) => boolean; /** Whether `name` of the file the change adds at `path` is a second one: the base commit declares it elsewhere, and no product code loads that file. */ isSecond?: (path: string, name: string) => boolean }
+export interface Rests { statement: { text: string; line: number } | null; rests_on: Candidate["rests_on"]; path: string | null }
 interface Source { path: string; raw: string[]; code: string[]; whole: string; spans: Span[]; cases: [number, number][] | null; assigned: Assigned[]; bound: Map<string, Binding> }
 interface Piece { src: Source; from: number; to: number; at: number } // lines [from, to] of a file, 1-based, read in the region of line `at`
 
@@ -312,7 +369,7 @@ export function restsOf(o: { test: string; places: readonly Frame[]; said?: stri
   const own = stated.filter((p) => !stated.some((q) => q !== p && q.src === p.src && p.from <= q.from && q.to <= p.to && (p.from < q.from || q.to < p.to)));
   const first = own.find((p) => p.src.path === o.test) ?? own[0], missing = missingNames(o.said ?? "");
   if (!first && missing.length === 0) return { statement: null, rests_on: null, path: null };
-  const names = new Set<string>(missing), caller = new Set<string>(), texts: string[] = [], invented = new Set<string>(), done = new Set<string>();
+  const names = new Set<string>(missing), caller = new Set<string>(), texts: string[] = [], invented = new Set<string>(), second = new Set<string>(), alias = new Map<string, string>(), used = new Set<string>(missing), done = new Set<string>();
   const queue: { s: Source; code: string; raw: string; at: number; only?: "invented" }[] = [];
   const push = (s: Source, from: number, to: number, at: number): void => { queue.push({ s, code: s.code.slice(from - 1, to).join("\n"), raw: s.raw.slice(from - 1, to).join("\n"), at }); };
   for (const p of [...own, ...pieces]) push(p.src, p.from, p.to, p.at);
@@ -323,15 +380,17 @@ export function restsOf(o: { test: string; places: readonly Frame[]; said?: stri
   const productName = (name: string, only?: "invented"): void => { if (only) { if (o.change.invented.some((x) => lastPart(x) === name) || newMember(o.change, name)) invented.add(name); } else names.add(name); };
   for (let steps = 0; queue.length > 0 && steps < 400; steps++) {
     const q = queue.shift()!, s = q.s, bound = s.bound, region = regionOf(s, q.at), whole = s.whole, raw = s.raw.join("\n");
-    if (!q.only) texts.push(q.raw);
+    if (!q.only) { texts.push(q.raw); for (const w of madeUpWords(o.change, q.raw, RUNS_PROGRAM.test(q.raw))) invented.add(w); }
     for (const m of q.raw.matchAll(/(?<=[[(,]\s*)(["'`])([A-Za-z_$][\w$]*)\1/g)) if (o.change.invented.some((x) => lastPart(x) === m[2]!)) invented.add(m[2]!); // calc["triple"], getattr(calc, "triple"), run(["calc", "triple"])
     const offset = (line: number): number => s.code.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0), inRegion: [number, number] = [offset(region[0]), offset(region[1] + 1)];
     const all = s.assigned, others = (s.cases ?? []).filter(([a]) => a !== region[0]);
     for (const m of q.code.matchAll(WORD)) {
       const name = m[0], before = q.code.slice(0, m.index).trimEnd(), member = /(?:\.|::|->)$/.test(before) && !/\.\.\.$/.test(before), after = q.code.slice(m.index + name.length);
+      if (!q.only && !LOOKED_AFTER.test(after) && !LOOKED_BEFORE.test(q.code.slice(0, m.index))) used.add(name);
       if (NO_NAMES.has(name) || (!member && /^\s*:(?!:)/.test(after) && /[{,]$/.test(before))) continue; // `{ total: 3 }` names a key
       if (member && !/(?:^|[^\w$])(?:self|this|cls)\.$/.test(before)) {
         const owner = /([\w$]+)\??\.$/.exec(before)?.[1], from = owner === undefined ? undefined : bound.get(owner);
+        if (from && from.name === null && o.change.files.some((f) => f.base === null && sharesModule(f, from.module) && o.files.isSecond?.(f.path, name))) { second.add(name); continue; }
         productName(name, q.only);
         if (from && from.name === null) for (const f of o.change.files) if (sharesModule(f, from.module) && newIn(o.change, f, name)) invented.add(name);
         if (/^\s*\(/.test(after) && newMember(o.change, name)) invented.add(name);
@@ -349,6 +408,9 @@ export function restsOf(o: { test: string; places: readonly Frame[]; said?: stri
         for (const x of given) queue.push({ s, code: whole.slice(x.from, x.to), raw: raw.slice(x.from, x.to), at: here.length > 0 ? q.at : lineAt(x.from), ...(q.only ? { only: q.only } : {}) });
         // what is handed to a call may be changed by it: such a call can only add an invented name, never a kept one
         for (let k = region[0]; k <= Math.min(region[1], q.at) && here.length > 0; k++) if (new RegExp(`[\\w$\\])]\\s*\\([^;]*(?<![\\w$.])${escapeRegex(name)}(?![\\w$])`).test(s.code[k - 1]!) && !/^\s*(?:await\s+)?(?:assert|expect|self\.assert)/.test(s.code[k - 1]!)) queue.push({ s, code: s.code[k - 1]!, raw: s.raw[k - 1]!, at: q.at, only: "invented" });
+        // a count kept inside a function that is handed to a call is what that call did
+        const counts = new RegExp(`\\([^;]*\\{[\\s\\S]*(?<![\\w$.])${escapeRegex(name)}\\s*(?:\\+\\+|--|[+-]=)`);
+        for (let k = region[0] + 1; k < Math.min(region[1], q.at) && here.length > 0 && !q.only; k++) if (new RegExp(`(?<![\\w$.])${escapeRegex(name)}\\s*(?:\\+\\+|--|[+-]=)`).test(s.code[k - 1]!)) { const st = statementOf(s, k, region[0], region[1]); for (const [a, z] of [st.own, ...st.around]) if (a > region[0] && counts.test(s.code.slice(a - 1, z).join("\n"))) push(s, a, z, a); }
         continue;
       }
       if (b) {
@@ -360,6 +422,8 @@ export function restsOf(o: { test: string; places: readonly Frame[]; said?: stri
         const from = o.change.files.filter((f) => sharesModule(f, b.module));
         if (from.length === 0 && !q.only) for (const k of throughCaller(reader, near, b.name, o.change)) caller.add(k);
         const real = b.name === "default" ? from.map((f) => /^[ \t]*export\s+default\s+(?:async\s+)?(?:function\s*\*?\s*|class\s+)?([A-Za-z_$][\w$]*)/m.exec(f.head ?? "")?.[1]).find(Boolean) ?? (from.some((f) => f.base === null) ? moduleName(b.module) : name) : b.name;
+        if (from.length > 0 && from.every((f) => f.base === null && o.files.isSecond?.(f.path, real))) { second.add(real); continue; }
+        alias.set(name, real);
         productName(real, q.only);
         if (from.some((f) => newIn(o.change, f, real)) && !from.some((f) => f.base !== null && declaresName(f.path, f.base, real))) invented.add(real);
         continue;
@@ -376,14 +440,15 @@ export function restsOf(o: { test: string; places: readonly Frame[]; said?: stri
   }
   for (const s of o.change.invented) if (names.has(lastPart(s))) invented.add(lastPart(s));
   for (const n of missing) if (askedFor(o.change, n) === false) invented.add(n);
-  const kept = o.change.kept.filter((s) => names.has(lastPart(s)));
+  for (const [local, real] of alias) if (used.has(local)) used.add(real);
+  const found = o.change.kept.filter((s) => names.has(lastPart(s))), beside = new Set([...second, ...besideOf(o.change, found, used, names)]), kept = found.filter((s) => !beside.has(s));
   kept.push(...missing.filter((n) => askedFor(o.change, n) === true));
   const src = first?.src;
-  if (kept.length === 0) kept.push(...caller);
-  if (kept.length === 0) kept.push(...o.reaches(`${src ? src.raw.filter((l) => /^\s*(?:import|from)\b|\brequire\s*\(/.test(l)).join("\n") : ""}\n${texts.join("\n")}`, o.test));
+  if (kept.length + beside.size === 0) kept.push(...caller, ...o.change.kept.filter((k) => [...names].some((n) => used.has(n) && usesName(o.change, n, lastPart(k)))));
+  if (kept.length + beside.size === 0) kept.push(...o.reaches(`${src ? src.raw.filter((l) => /^\s*(?:import|from)\b|\brequire\s*\(/.test(l)).join("\n") : ""}\n${texts.join("\n")}`, o.test));
   return {
     statement: first ? { text: first.src.raw.slice(first.from - 1, first.to).join("\n").trim(), line: first.at } : null,
-    rests_on: { kept: [...new Set(kept)].filter((k) => !invented.has(lastPart(k))), invented: [...invented] },
+    rests_on: { kept: [...new Set(kept)].filter((k) => !invented.has(lastPart(k))), invented: [...invented], ...(beside.size > 0 ? { beside: [...beside] } : {}) },
     path: src?.path ?? null,
   };
 }
@@ -405,11 +470,21 @@ const onlyKnownMissing = (c: ChangeNames, text: string): boolean => { const m = 
 export function testCandidates(o: { mp: MutationProof; tests: readonly MutationTest[]; reading: Candidate["reading"]; author: Candidate["author"]; change: ChangeNames; files: TestFiles; reaches: Reach }): (Candidate & { test: string; name: string })[] {
   return o.tests.flatMap(({ runner, path: test }) => {
     const run = o.mp.runs?.[test], fb = o.mp.fail_before?.find((f) => f.test === test), counted = (o.mp.failed ?? []).includes(test);
-    const make = (c: Pick<FailingCase, "id" | "frames" | "text"> | null, before: Candidate["before"], standin: Candidate["standin"]): Candidate & { test: string; name: string } => {
+    // on the change, in the folder of the base run (mutation_proof.ts): a run that failed there with no case to name failed for every case
+    const on = run?.there, red = on === undefined || on === "did not run" || on.passed ? [] : failingCases(runner, on.said);
+    const src = red.length > 0 ? new Reader(test, o.files).testSide(test) : null, linesOf = (c: FailingCase): number[] => c.frames.filter((f) => f.path.replace(/^\.\//, "") === test).map((f) => f.line);
+    // it stops there too, at a later line of the same case: what failed without the change passed there, and the later line asks for something else the change made up
+    const later = (c: FailingCase, x: FailingCase): boolean => { const a = linesOf(c), b = linesOf(x); return src !== null && a.length > 0 && b.length > 0 && Math.min(...b) > Math.max(...a) && [...a, ...b].every((l) => l >= 1 && l <= src.raw.length && regionOf(src, l)[0] === regionOf(src, a[0]!)[0]); };
+    const there = (c: FailingCase | null): Candidate["after"] => {
+      if (on === undefined || on === "did not run") return on === undefined ? "pass" : "not run";
+      const id = c?.id ?? "", same = red.filter((x) => x.id === id);
+      return on.passed || (red.length > 0 && red.every((x) => x.id !== "") && id !== "" && same.every((x) => later(c!, x))) ? "pass" : "not there";
+    };
+    const make = (c: FailingCase | null, before: Candidate["before"], standin: Candidate["standin"]): Candidate & { test: string; name: string } => {
       const r = c === null ? { statement: null, rests_on: null } : restsOf({ test, places: c.frames, said: c.text, change: o.change, files: o.files, reaches: o.reaches });
       const text = r.statement === null ? null : { ...r.statement, text: held(r.statement.text) };
       if (before === "missing name" && !onlyKnownMissing(o.change, c?.text ?? "")) before = "crash";
-      return { id: c === null || c.id === "" ? test : `${test} > ${c.id}`, reading: o.reading, author: o.author, before, standin, after: "pass", statement: text, rests_on: r.rests_on, kept_lines_ran: null, test, name: c?.id ?? "" };
+      return { id: c === null || c.id === "" ? test : `${test} > ${c.id}`, reading: o.reading, author: o.author, before, standin, after: there(c), statement: text, rests_on: r.rests_on, kept_lines_ran: null, test, name: c?.id ?? "" };
     };
     if (!run) return [make(null, o.mp.outcome === "no" ? "pass" : "not run", "not needed")];
     const whole = (text: string, cls: FailureClass): FailingCase => ({ id: "", cls, frames: framesOf(stripAnsi(text).split("\n")), text });
@@ -420,7 +495,7 @@ export function testCandidates(o: { mp: MutationProof; tests: readonly MutationT
     const noStand: Candidate["standin"] = fb?.with_stubs === "passes" ? "passes" : fb?.with_stubs === NO_STUB_LANGUAGE ? "not supported" : "did not run";
     const out: ReturnType<typeof make>[] = [];
     for (const c of first) {
-      const same = again?.find((x) => x.id === c.id), standin: Candidate["standin"] = again === null ? noStand : same ? (same.cls === "assertion" ? "assertion" : "did not run") : fb?.with_stubs === "did not run" ? "did not run" : "passes";
+      const same = again?.find((x) => x.id === c.id), standin: Candidate["standin"] = again === null ? noStand : same ? (same.cls === "assertion" || (quoted && fb?.with_stubs === "assertion" && same.cls === c.cls) ? "assertion" : "did not run") : fb?.with_stubs === "did not run" ? "did not run" : "passes";
       if (c.cls === "missing name") {
         const loaded = again !== null && !same && !again.some((x) => first.some((y) => y.id === x.id)) && again.length > 0; // the file did not even load: its cases show themselves only with the stand-ins
         if (loaded) for (const x of again!) out.push(make(x, x.cls === "assertion" ? "assertion" : x.cls, x.cls === "assertion" ? "assertion" : "did not run"));
@@ -428,8 +503,8 @@ export function testCandidates(o: { mp: MutationProof; tests: readonly MutationT
         else out.push(make(c, "missing name", standin));
         continue;
       }
-      const one = make(c, quoted ? "assertion" : c.cls, "not needed");
-      if (one.before === "assertion" && [...(one.rests_on?.kept ?? []), ...(one.rests_on?.invented ?? [])].some((n) => addedName(o.change, n))) one.standin = standin;
+      const one = make(c, quoted ? "assertion" : c.cls, "not needed"), adds = [...(one.rests_on?.kept ?? []), ...(one.rests_on?.invented ?? [])].some((n) => addedName(o.change, n));
+      if (one.before === "assertion" && (adds || again !== null || fb?.with_stubs === "did not run" || fb?.with_stubs === "passes")) one.standin = standin === "passes" && !adds ? "looks" : standin;
       out.push(one);
     }
     if (!counted && fb?.with_stubs !== "passes") for (const c of out) if (c.before === "assertion") c.before = "crash"; // the file's own reading says a failure in it is no assertion
@@ -438,20 +513,26 @@ export function testCandidates(o: { mp: MutationProof; tests: readonly MutationT
 }
 /** One step of a proof script, as proof_rerun.ts ownProofOf hands it over. The statement is the command, read as code (`args`), and when the command runs a test
  *  file of the repository the statement that file failed on; what the step says of itself is never read. */
-export function stepCandidate(o: { cmd: string; args: string; what: string; outcome: string; said: string; standIn: "assertion" | "passes" | "did not run" | undefined; author: "separate" | "change"; change: ChangeNames; files: TestFiles; reaches: Reach }): Candidate {
-  const test = o.cmd.split(/[\s"'`=;|&()<>]+/).map((w) => w.replace(/^\.\//, "").replace(/::.*$/, "")).find((w) => w !== "" && o.files.isTestSide(w) && o.files.read(w) !== null);
-  const r = test === undefined ? { statement: null, rests_on: null } : restsOf({ test, places: framesOf(stripAnsi(o.said).split("\n")), said: o.said, change: o.change, files: o.files, reaches: o.reaches });
-  const named = (list: readonly string[]): string[] => list.filter((s) => new RegExp(`(?<![\\w$])${escapeRegex(lastPart(s))}(?![\\w$])`).test(o.args)), missing = missingNames(o.said), madeUp = missing.filter((n) => askedFor(o.change, n) === false);
-  const invented = new Set([...named(o.change.invented), ...(r.rests_on?.invented ?? []), ...madeUp]), kept = new Set([...named(o.change.kept), ...(r.rests_on?.kept ?? []), ...missing.filter((n) => askedFor(o.change, n) === true)]);
-  if (kept.size === 0) for (const k of o.reaches(o.args, test ?? "")) kept.add(k);
-  const adds = [...kept, ...invented].some((n) => addedName(o.change, n)), standin: Candidate["standin"] = o.author === "change" && adds ? o.standIn ?? "did not run" : "not needed";
+export function stepCandidate(o: { cmd: string; args: string; what: string; outcome: string; said: string; standIn: "assertion" | "passes" | "did not run" | undefined; /** false: it does not pass on the change without what the change made up (proof_rerun.ts) */ there?: boolean; author: "separate" | "change"; change: ChangeNames; files: TestFiles; reaches: Reach }): Candidate {
+  const mine = (w: string | undefined): boolean => w !== undefined && w !== "" && o.files.isTestSide(w) && o.files.read(w) !== null, places = framesOf(stripAnsi(o.said).split("\n"));
+  const test = o.cmd.split(/[\s"'`=;|&()<>]+/).map((w) => w.replace(/^\.\//, "").replace(/::.*$/, "")).find(mine) ?? places.map((p) => p.path.replace(/^\.\//, "")).find(mine); // a command that names a test target and no path: the file its failure stopped in
+  const r = test === undefined ? { statement: null, rests_on: null } : restsOf({ test, places, said: o.said, change: o.change, files: o.files, reaches: o.reaches });
+  const spots = (s: string): RegExpMatchArray[] => [...o.args.matchAll(new RegExp(`(?<![\\w$])${escapeRegex(lastPart(s))}(?![\\w$])`, "g"))], named = (list: readonly string[]): string[] => list.filter((s) => spots(s).length > 0);
+  const missing = missingNames(o.said), madeUp = missing.filter((n) => askedFor(o.change, n) === false), words = new Set(o.args.match(WORD) ?? []);
+  const second = o.change.files.filter((f) => f.base === null && new RegExp(`(?<![\\w$-])${escapeRegex(moduleToken(f.path))}(?![\\w$-])`).test(o.cmd)).flatMap((f) => [...declaredNames(f.path, f.head ?? "")].filter((n) => words.has(n) && o.files.isSecond?.(f.path, n)));
+  const used = new Set([...words].filter((w) => spots(w).some((m) => !LOOKED_BEFORE.test(o.args.slice(0, m.index)) && !LOOKED_AFTER.test(o.args.slice(m.index! + w.length)))));
+  const found = named(o.change.kept), aside = new Set([...second, ...besideOf(o.change, found, used, words), ...(r.rests_on?.beside ?? [])]);
+  const invented = new Set([...named(o.change.invented), ...madeUpWords(o.change, o.cmd, true), ...(r.rests_on?.invented ?? []), ...madeUp]), kept = new Set([...found.filter((k) => !aside.has(k)), ...(r.rests_on?.kept ?? []), ...missing.filter((n) => askedFor(o.change, n) === true)]);
+  if (kept.size + aside.size === 0) for (const k of o.change.kept) if ([...used].some((n) => usesName(o.change, n, lastPart(k)))) kept.add(k);
+  if (kept.size + aside.size === 0) for (const k of o.reaches(o.args, test ?? "")) kept.add(k);
+  const adds = [...kept, ...invented].some((n) => addedName(o.change, n)), looked: Candidate["standin"] = o.standIn === "passes" && !adds ? "looks" : o.standIn ?? (o.author === "change" && adds ? "did not run" : "not needed");
   const before: Candidate["before"] = o.standIn === "assertion" && (adds || o.author === "separate") ? "assertion"
     : o.outcome === "passed without the change" ? "pass"
     : o.outcome === "failed without the change" ? (madeUp.length > 0 ? "missing name" : "assertion")
     : o.outcome === "start failure" ? (onlyKnownMissing(o.change, o.said) ? "missing name" : "crash")
     : o.outcome === "silent failure" ? "crash" : "not run";
-  return { id: `proof step: ${o.what.slice(0, 120)}`, reading: o.author === "separate" ? "separate-step" : "own-step", author: o.author, before, standin, after: "pass",
-    statement: r.statement !== null ? { ...r.statement, text: held(r.statement.text) } : { text: held(o.cmd), line: 1 }, rests_on: { kept: [...kept].filter((k) => !invented.has(lastPart(k))), invented: [...invented] }, kept_lines_ran: null };
+  return { id: `proof step: ${o.what.slice(0, 120)}`, reading: o.author === "separate" ? "separate-step" : "own-step", author: o.author, before, standin: looked, after: o.there === false ? "not there" : "pass",
+    statement: r.statement !== null ? { ...r.statement, text: held(r.statement.text) } : { text: held(o.cmd), line: 1 }, rests_on: { kept: [...kept].filter((k) => !invented.has(lastPart(k))), invented: [...invented], ...(aside.size > 0 ? { beside: [...aside] } : {}) }, kept_lines_ran: null };
 }
 /** The checks a receipt holds: those that stand first, at most HELD_CASES of them. */
 export const heldFirst = (cs: readonly Candidate[], stands: (c: Candidate) => boolean): Candidate[] => [...cs.filter(stands), ...cs.filter((c) => !stands(c))].slice(0, HELD_CASES);

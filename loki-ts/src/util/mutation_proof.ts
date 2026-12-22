@@ -18,7 +18,8 @@ export type MutationOutcome = "yes" | "no" | "inconclusive";
  *  fail-before: it failed on an assertion, also with every added name it calls in place. */
 export interface FailBefore { test: string; class: FailureClass; with_stubs?: FailureClass | "passes" | "did not run" | typeof NO_STUB_LANGUAGE; counted: boolean }
 /** What one test file printed on the base commit, and with the stand-ins in place, with the temporary worktree's path taken off. */
-export interface BaseRun { first: string; stubbed?: string }
+/** `there`: how the file did on the change's own code in that same worktree, with the base commit still checked out and without what the change made up (MutationInput.madeUp). */
+export interface BaseRun { first: string; stubbed?: string; there?: "did not run" | { passed: boolean; said: string } }
 export interface MutationProof { /** per file that was red on the base commit: util/proof_facts.ts reads the failing statements out of it */ runs?: Record<string, BaseRun>; /** per failed file, the cases that failed on the base commit (#873) */ ids?: Record<string, string[]>; fail_before?: FailBefore[]; outcome: MutationOutcome; line: string; failed?: string[]; before?: ProofBefore[]; } // before (AWE-2): each failed file's own base-run output lines, for the proof card; display only, never a verdict input
 export interface ProofBefore { file: string; lines: string[]; } // failed: the files whose run failed on the base (serially confirmed), for a caller that must know WHICH test discriminates
 export interface MutationTest { runner: string; path: string; }
@@ -44,6 +45,11 @@ export interface MutationInput {
   /** #890, headSha mode only: the base commit's source files with a stand-in for every name the change adds. A test that failed because such a name is missing, or
    *  that names one, runs once more with them: it counts only when it still fails, on an assertion. */
   stubs?: readonly Stub[];
+  /** `stubs` make the base commit look like the change (base_stubs.ts lookAlikes), so every test that failed there on an assertion runs once more with them, and once
+   *  on the change in this same worktree: a test that reads the text of the code, the folder it runs in or the last commit tells the two apart and shows no behaviour. */
+  looks?: boolean;
+  /** The changed files whose text differs without what the change made up beside itself (base_stubs.ts withoutMadeUp): the run on the change has these. */
+  madeUp?: readonly { path: string; text: string }[];
   /** The services and variables a test file's own check ran with, for its run on the base; null for a file that needed none. */
   served?: (path: string) => ServedRun | null;
 }
@@ -152,7 +158,7 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
   if (tests.length !== rels.length) return np("a Wall file has no recorded test command"); // N1
   const env0 = i.env ?? process.env, compiled = compiledBudgetOn(env0) && tests.some((t) => COMPILED_RUNNERS.has(t.runner));
   const budgetS = proofBudgetS(tests, env0, i.timeoutS); // PROOF-COMPILED-BUDGET: a compiled stack gets the whole cap by default (a cold go build of the base worktree took 32 s of a 30 s budget on go-chi/chi); an explicit budget still wins
-  const deadline = Date.now() + budgetS * 1000, remaining = (): number => deadline - Date.now();
+  let deadline = Date.now() + budgetS * 1000; const remaining = (): number => deadline - Date.now();
   let parent: string | null = null, wt: string | null = null, added = false;
   try {
     parent = mkdtempSync(join(tmpdir(), "loki-mutproof-")); wt = join(parent, "wt");
@@ -197,7 +203,7 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
       }
       applySide();
     }
-    let pass = 0, fail = 0, notRun = 0; const roots = [...new Set([realpathSync(wt), wt])].sort((a, b) => b.length - a.length);
+    const began = Date.now(); let pass = 0, fail = 0, notRun = 0; const roots = [...new Set([realpathSync(wt), wt])].sort((a, b) => b.length - a.length);
     if (remaining() <= 0) return np("timeout");
     const mk = (): MutationRunner => envd(typeof i.runner === "function" ? i.runner(remaining()) : i.runner), jobs = envJobs((i.env ?? process.env)["LOKI_MUTATION_PROOF_JOBS"]), first = mk();
     const par = jobs > 1 && active.length > 1 && first.runEach !== undefined && !active.some((t) => i.served?.(t.path));
@@ -209,16 +215,16 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
     // confirmed, so the proof list (failed, before, cases) is the serial path's list whatever LOKI_MUTATION_PROOF_JOBS is; stopping at the first confirmed
     // file left one file where the serial path left three, and seal.ts's relevance filter could then drop that one (a false hold behind the opt-in knob).
     // When the deadline passes or the reset fails after at least one failure is confirmed, confirming stops there and what is confirmed is kept.
+    const names = [...new Set((i.stubs ?? []).flatMap((s) => s.names.map((n) => n.slice(n.lastIndexOf(".") + 1))))];
+    const asksFor = (rel: string): boolean => {
+      let src = "";
+      try { src = readFileSync(join(wt as string, rel), "utf8"); } catch { return false; }
+      return names.some((n) => new RegExp(`(?<![\\w$])${escapeRegex(n)}(?![\\w$])`).test(src));
+    };
     /** #890: the class of every base failure, and one more run with stand-ins for a test that names what the change adds. Changes `rs` for the files it decides. */
     const stubRuns = async (): Promise<FailBefore[]> => {
       const out: FailBefore[] = [];
       const stubs = (i.stubs ?? []).filter((s) => !rels.includes(s.path) && !side.some((x) => x.rel === s.path)); // a file already here as the change leaves it needs no stand-in
-      const names = [...new Set(stubs.flatMap((s) => s.names.map((n) => n.slice(n.lastIndexOf(".") + 1))))];
-      const asksFor = (rel: string): boolean => {
-        let src = "";
-        try { src = readFileSync(join(wt as string, rel), "utf8"); } catch { return false; }
-        return names.some((n) => new RegExp(`(?<![\\w$])${escapeRegex(n)}(?![\\w$])`).test(src));
-      };
       const todo: number[] = [];
       for (const [k, t] of active.entries()) {
         const cls = classes[t.path];
@@ -226,8 +232,9 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
         if (!cls || (r.fail === 0 && cls !== "missing name")) continue;
         const asserted = ((r as { assertFail?: number }).assertFail ?? 0) > 0;
         out.push({ test: t.path, class: cls, counted: asserted });
-        if ((!i.headSha && !i.stubs) || (cls !== "missing name" && !(asserted && asksFor(t.path)))) continue;
-        if (stubLanguage(t.path) === null) out[out.length - 1]!.with_stubs = NO_STUB_LANGUAGE;
+        const asks = asksFor(t.path);
+        if ((!i.headSha && !i.stubs) || (cls !== "missing name" && !(asserted && (asks || i.looks)))) continue;
+        if (stubLanguage(t.path) === null && (cls === "missing name" || asks)) out[out.length - 1]!.with_stubs = NO_STUB_LANGUAGE;
         else if (stubs.length > 0) todo.push(k);
       }
       for (const k of todo) {
@@ -248,20 +255,29 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
       }
       return out;
     };
+    /** The change's own code in this worktree, for each file that still counts. A file that was given a new, empty service has a second reason to fail without the change
+     *  (its check on the change may have run on a service somebody filled first), so one that does not pass here is no result at all. */
+    let unfilled = false;
+    const sameRuns = async (): Promise<void> => {
+      const todo = active.flatMap((t, k) => (rs[k]!.fail > 0 && (i.looks || i.served?.(t.path)) ? [k] : [])); if (!i.headSha || todo.length === 0) return;
+      const at = wt as string, laid = git(at, ["reset", "-q", "--hard", i.baseSha]).status === 0 && git(at, ["clean", "-fdxq", ...DEP_DIRS.flatMap((d) => ["-e", d])]).status === 0 && git(at, ["restore", `--source=${i.headSha}`, "--staged", "--worktree", "--", ":/"]).status === 0;
+      for (const k of todo) {
+        const t = active[k]!, r = mk();
+        if (laid) for (const s of i.madeUp ?? []) writeFileSync(join(at, s.path), s.text);
+        const x = laid && remaining() > 0 ? await runIn(r, t) : null, passed = !!x && x.pass > 0 && x.fail === 0 && (x.not_run ?? 0) === 0;
+        if (i.looks && runs[t.path]) runs[t.path]!.there = !x || (!passed && x.fail === 0) ? "did not run" : { passed, said: roots.reduce((y, d) => y.split(`${d}/`).join(""), r.lastOut?.[t.path] ?? "") };
+        if (!passed && i.served?.(t.path)) { rs[k] = { pass: 0, fail: 0, not_run: 1 }; unfilled = true; }
+      }
+    };
     let sure = rs.length, confirmed = 0; // results at index >= sure are concurrent and not confirmed
     if (par) for (let k = 0; k < rs.length; k++) if (rs[k]!.fail > 0) { if (remaining() <= 0) { if (confirmed > 0) { sure = k; break; } return np("timeout"); } if (!reset()) { if (confirmed > 0) { sure = k; break; } return np("could not reset the base worktree"); } rs[k] = await runOne(active[k]!); if (rs[k]!.fail > 0) confirmed++; }
+    if (i.looks) deadline = Math.max(deadline, Date.now() + 2 * (Date.now() - began) + 3_000); // the two runs that tell what a test looks at get as long as the first one took: a slow suite is not held for its time
     const failBefore = await stubRuns();
-    // A test that was given a new, empty service fails without the change for two reasons: the change is not there, or the data is not (its check on the change may have run on a
-    // service somebody filled first). So it counts only when it passes on the change too, in this same worktree, with a service started the same way: only the code differs.
-    let unfilled = false; const own = i.headSha ? active.flatMap((t, k) => (rs[k]!.fail > 0 && i.served?.(t.path) ? [k] : [])) : [];
-    if (own.length) {
-      const there = git(wt, ["reset", "-q", "--hard", i.headSha!]).status === 0 && git(wt, ["clean", "-fdxq", ...DEP_DIRS.flatMap((d) => ["-e", d])]).status === 0;
-      for (const k of own) { const x = there && remaining() > 0 ? await runIn(mk(), active[k]!) : null; if (!x || x.pass < 1 || x.fail > 0 || (x.not_run ?? 0) > 0) { rs[k] = { pass: 0, fail: 0, not_run: 1 }; unfilled = true; } }
-    }
+    await sameRuns();
     for (const r of rs) { pass += r!.pass; fail += r!.fail; notRun += r!.not_run ?? 0; }
     const shown = { runs, ...(failBefore.length ? { fail_before: failBefore } : {}) };
     const onlyNames = !!i.headSha && failBefore.length > 0 && failBefore.every((f) => f.with_stubs === "passes") && !active.some((t, k) => rs[k]!.fail > 0 && !failBefore.some((f) => f.test === t.path));
-    if (onlyNames) return { ...shown, outcome: "no", line: `${LABEL}no (with a stand-in for each name the change adds, its tests pass on the old code: they show that a name is new, not what it does)` };
+    if (onlyNames) return { ...shown, outcome: "no", line: `${LABEL}no (${i.looks && !failBefore.some((f) => f.class === "missing name" || asksFor(f.test)) ? "its tests pass on the old code once that looks like the change: they show how the change looks, not what it does" : "with a stand-in for each name the change adds, its tests pass on the old code: they show that a name is new, not what it does"})` };
     if (unfilled && fail === 0) return np("with a new, empty service the test does not pass on the change either, so failing without it shows nothing");
     if (remaining() <= 0 && fail === 0) return np("timeout");
     const failed = active.filter((_, k) => k < sure && rs[k]!.fail > 0 && (!i.requireAssertion || ((rs[k] as { assertFail?: number }).assertFail ?? 0) > 0)).map((t) => t.path);

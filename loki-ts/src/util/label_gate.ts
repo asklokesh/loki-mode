@@ -1,6 +1,6 @@
 // THE LAST RULE FOR VERIFIED. A change reads VERIFIED only when Loki names one check and holds four things about it: Loki ran it on the code before the change
-// and it failed there on what it asserts; it passes on the change; the reason it failed is not something the change made up; and Loki holds the failing
-// statement. The readings (READINGS) hand in checks with their facts and none of them can give the label: label() is the only function that returns it, and
+// and it failed there on what it asserts, also when that code was made to look like the change; it passes on the change in the same place; the reason it failed
+// is not something the change made up, nor something nobody asked about; and Loki holds the failing statement. The readings (READINGS) hand in checks with their facts and none of them can give the label: label() is the only function that returns it, and
 // the brand on Verified makes the typecheck refuse every other writer. New file: seal.ts decides one road and check_result.ts holds readings, so neither owns
 // the gate every road passes. It reads and writes nothing.
 
@@ -19,12 +19,14 @@ export interface Candidate {
   author: "old" | "separate" | "task" | "change";
   /** How it ended without the change; where a run with stand-ins for the names the change adds was needed, how it ended in that run. */
   before: "assertion" | "missing name" | "crash" | "timeout" | "pass" | "not run";
-  standin: "assertion" | "passes" | "did not run" | "not supported" | "not needed";
-  after: "pass" | "fail" | "not run";
+  standin: "assertion" | "passes" | "looks" | "did not run" | "not supported" | "not needed";
+  /** How it ended on the change. not there: it passed on the change in the checkout, and not in the folder of the run without it, or not without what the change made up beside it. */
+  after: "pass" | "fail" | "not there" | "not run";
   /** The statement that failed, and the line of the check it stands on. */
   statement: { text: string; line: number } | null;
-  /** The names the failure rests on: `kept` is declared by the code before the change or written as a code name by the task, `invented` is neither. */
-  rests_on: { kept: string[]; invented: string[] } | null;
+  /** The names the failure rests on: `kept` is declared by the code before the change or written as a code name by the task, `invented` is neither. `beside`: a kept
+   *  name that says nothing of what was asked here (it is only looked at, it is a second one that no code uses, or the task names another and neither uses the other). */
+  rests_on: { kept: string[]; invented: string[]; beside?: string[] } | null;
   /** The changed lines the failing case ran that lie in a kept symbol or in no symbol; null when they were not measured. */
   kept_lines_ran: string[] | null;
 }
@@ -44,22 +46,31 @@ const STANDIN_WHY: Readonly<Record<Candidate["standin"], string>> = {
   assertion: "",
   "not needed": "",
   passes: "with a stand-in for each name the change adds it passes without the change: it shows that a name is new, not what it does",
+  looks: "with a stand-in that only looks like the change (its text in comments, its files, its parameters) it passes without the change: it shows how the change looks, not what it does",
   "did not run": "it did not run to a result with a stand-in for each name the change adds",
   "not supported": "the names it needs cannot be given a stand-in in its language",
+};
+const AFTER_WHY: Readonly<Record<Candidate["after"], string>> = {
+  pass: "",
+  fail: "it does not pass on the change",
+  "not there": "it does not pass on the change in the folder of the run without it, with what the change made up beside it taken out",
+  "not run": "it was not run again on the change in the folder of the run without it, so it does not pass on the change there",
 };
 /** What is missing for one check, or "" when it stands. */
 export function whyNot(c: Candidate): string {
   if (!(READINGS as readonly string[]).includes(c.reading)) return `"${String(c.reading)}" is not a reading the rule knows`;
-  if (c.after !== "pass") return "it does not pass on the change";
+  if (c.after !== "pass") return AFTER_WHY[c.after] ?? "it does not pass on the change";
   const independent = c.author === "old" || c.author === "separate" || c.author === "task";
-  if (independent && c.before === "missing name" && c.rests_on !== null && c.rests_on.kept.length > 0 && c.rests_on.invented.length === 0) return "";
+  if (independent && c.before === "missing name" && c.standin !== "passes" && c.standin !== "looks" && c.rests_on !== null && c.rests_on.kept.length > 0 && c.rests_on.invented.length === 0) return "";
   if (c.before !== "assertion") return BEFORE_WHY[c.before] ?? "how it ended without the change is not known";
   if (c.standin !== "assertion" && c.standin !== "not needed") return STANDIN_WHY[c.standin] ?? "how it ended with stand-ins is not known";
+  const kept = c.rests_on?.kept ?? [], beside = c.rests_on?.beside ?? [], invented = c.rests_on?.invented ?? [];
+  if (c.author !== "old" && c.author !== "task" && invented.length > 0) return `it rests on ${invented.join(", ")}, which the change made up and the task does not name`;
+  if (c.author !== "task" && kept.length === 0 && beside.length > 0) return `it rests on ${beside.join(", ")}, and that says nothing of what was asked`;
   if (independent) return "";
   if (c.author !== "change") return "who wrote it is not known";
   if (c.statement === null || c.rests_on === null) return "Loki does not hold the statement that failed";
-  if (c.rests_on.invented.length > 0) return `it rests on ${c.rests_on.invented.join(", ")}, which the change made up and the task does not name`;
-  if (c.rests_on.kept.length > 0 || (c.kept_lines_ran ?? []).length > 0) return "";
+  if (kept.length > 0 || (c.kept_lines_ran ?? []).length > 0) return "";
   return c.kept_lines_ran === null ? "it names nothing of the change, and the lines it runs were not measured" : "it names nothing of the change and runs no changed line that was asked for";
 }
 /** The rule: the first check that stands, or why none does. Pure. */

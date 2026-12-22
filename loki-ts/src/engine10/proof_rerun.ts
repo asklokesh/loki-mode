@@ -845,7 +845,7 @@ export function codeArgs(cmd: string): string {
 /** How a step ended in the copy that has a stand-in for every name the change adds (util/base_stubs.ts); undefined when no such run was made. */
 export type StandInEnd = "assertion" | "passes" | "did not run" | undefined;
 /** One step of the script as the last rule reads it (util/label_gate.ts): how it ended without the change and with the stand-ins, and what it printed without the change. The caller knows who wrote it and what the change declares. */
-export type StepJudge = (c: ProofCheck, outcome: WithoutOutcome, said: string, standIn: StandInEnd) => Candidate;
+export type StepJudge = (c: ProofCheck, outcome: WithoutOutcome, said: string, standIn: StandInEnd, there?: boolean) => Candidate;
 /** The three runs' predicate behind failsWithoutChange and withoutOutcomes: a step ran repository code, passed in the control and not there as a failure, failed
  *  without the change and never passed there, printed at least one line, and failed for a reason that is not a start failure (stepStartFailure). `readers`: whether a step that only reads a file counts; it may fail silently. */
 function threeRuns(control: ProofCheck[], without: ProofCheck[]): { k: (c: ProofCheck) => string; base: (c: ProofCheck, readers: boolean) => boolean; cOk: Set<string>; cBad: Set<string>; wOk: Set<string>; wBad: Set<string>; wStart: Set<string>; wSaid: Set<string> } {
@@ -920,11 +920,11 @@ export function withoutWhy(rows: readonly { outcome: WithoutOutcome }[]): string
 }
 /** The own proof for one run without the change, built from the three runs' checks. A step counts when `judge` hands it to the last rule and it stands there
  *  (whyNot); with no judge, when it failed without the change (failsWithoutChange). Pure. */
-export function ownProofOf(head: ProofCheck[], control: ProofCheck[], without: ProofCheck[], built: boolean, total: number, readersCount: boolean, judge?: StepJudge, stood?: readonly ProofCheck[]): OwnProof {
+export function ownProofOf(head: ProofCheck[], control: ProofCheck[], without: ProofCheck[], built: boolean, total: number, readersCount: boolean, judge?: StepJudge, stood?: readonly ProofCheck[], bare?: readonly ProofCheck[]): OwnProof {
   const said = (c: ProofCheck): string => { const w = without.find((x) => !x.ok && x.item === c.item && x.what === c.what); return w ? [w.more, w.printed, w.out].filter((x) => (x ?? "").trim() !== "")[0] ?? "" : ""; };
   const standIn = (c: ProofCheck): StandInEnd => { const w = stood?.filter((x) => x.item === c.item && x.what === c.what); return w === undefined ? undefined : w.length === 0 || w.some(stepStartFailure) ? "did not run" : w.some((x) => !x.ok) ? "assertion" : "passes"; };
   const rows = withoutOutcomes(head, control, without, readersCount).map((r) => {
-    const candidate = judge && r.c.real && r.outcome !== "reads a file only" ? judge(r.c, r.outcome, said(r.c), standIn(r.c)) : null, counts = judge ? candidate !== null && whyNot(candidate) === "" : r.outcome === "failed without the change";
+    const candidate = judge && r.c.real && r.outcome !== "reads a file only" ? judge(r.c, r.outcome, said(r.c), standIn(r.c), bare?.some((x) => x.item === r.c.item && x.what === r.c.what && x.ok) ?? true) : null, counts = judge ? candidate !== null && whyNot(candidate) === "" : r.outcome === "failed without the change";
     return { c: r.c, counts, candidate, outcome: counts ? "failed without the change" as const : r.outcome === "failed without the change" ? "not shown to be about the change" as const : r.outcome };
   });
   const steps = [...new Set(rows.filter((r) => r.counts).map((r) => r.c.what))], candidates = rows.flatMap((r) => (r.candidate ? [r.candidate] : []));
@@ -934,23 +934,23 @@ export function ownProofOf(head: ProofCheck[], control: ProofCheck[], without: P
  *  whether the change added it. An added file STAYS in the copy: removing it would make any step that touches it fail, which shows that the file exists
  *  and nothing about behaviour; only a change that adds files and nothing else has them taken out, and the last rule reads what is missing then. The files the
  *  base commit has are put back to their base content (read from the repository's objects, so no git command runs inside the copy and the run's own index is
- *  never touched). `stubs`: when no step counts, one more run with a stand-in for every name the change adds. `builds`: the build commands of the packages that own those files, tried only when
+ *  never touched). `stubs`: one more run on the base commit's code made to look like the change (base_stubs.ts lookAlikes): a step that passes there shows how the change looks. `madeUp`: when a step still
+ *  counts, one more run on the change without what it made up beside itself (withoutMadeUp). `builds`: the build commands of the packages that own those files, tried only when
  *  no step fails without them. Null when it is off or there is nothing to run. Never throws, never touches the working tree. */
-export async function proofWithoutChange(repoDir: string, runDir: string, baseSha: string | undefined, head: ProofRerun | null, revert: readonly { path: string; added: boolean }[], builds: readonly { cmd: string; cwd: string }[], signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env, opts: { readersCount?: boolean; judge?: StepJudge; stubs?: readonly { path: string; text: string }[] } = {}): Promise<OwnProof | null> {
+export async function proofWithoutChange(repoDir: string, runDir: string, baseSha: string | undefined, head: ProofRerun | null, revert: readonly { path: string; added: boolean }[], builds: readonly { cmd: string; cwd: string }[], signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env, opts: { readersCount?: boolean; judge?: StepJudge; stubs?: readonly { path: string; text: string }[]; madeUp?: readonly { path: string; text: string }[] } = {}): Promise<OwnProof | null> {
   if (!ownProofOn(env) || !proofRerunOn(env) || !baseSha || !head || head.refused || head.exit !== 0 || head.failed > 0 || !head.checks?.some((c) => c.ok && c.real) || revert.length === 0 || (!opts.judge && !revert.some((f) => !f.added))) return null;
   let text = ""; try { text = readFileSync(withheldFile(runDir, PROOF_SCRIPT), "utf8"); } catch { return null; }
   const no = (why: string, seconds = 0): OwnProof => ({ ok: false, steps: [], cmds: [], why, seconds, checks_without: 0, checks_control: 0 });
   let total = 0;
   const onlyAdds = !revert.some((f) => !f.added); // nothing to put back: without the change its files are not there
-  const once = async (mode: "control" | "without" | "built" | "stand-ins"): Promise<ProofCheck[] | string> => {
-    const build = mode === "built";
+  const once = async (mode: "control" | "without" | "stand-ins" | "bare", build = false): Promise<ProofCheck[] | string> => {
     let prepWhy = "", wt = "";
     const r = await runProofScript(env, signal, runDir, async (scratchDir) => {
       wt = join(scratchDir, "without");
       if (process.platform !== "darwin") { try { const f = statfsSync(scratchDir); if (Number(f.bavail) * Number(f.bsize) < 5 * 2 ** 30) { prepWhy = "less than 5 GiB of disk is free, and off macOS the copy of the checkout may be a full copy"; return null; } } catch { /* unknown free space: the copy's own time limit still holds */ } }
       const cp = await run(process.platform === "darwin" ? ["cp", "-cR", repoDir, wt] : ["cp", "-R", "--reflink=auto", repoDir, wt], { timeoutMs: DEPS_COPY_MS, signal });
       if (cp.exitCode !== 0) { prepWhy = "Loki could not copy the checkout for the run without the change"; return null; }
-      if (mode !== "control") for (const f of revert) {
+      if (mode === "without" || mode === "stand-ins") for (const f of revert) {
         const dst = join(wt, f.path);
         try {
           if (f.added) { if (onlyAdds) rmSync(dst, { force: true }); continue; }
@@ -958,7 +958,7 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
           mkdirSync(dirname(dst), { recursive: true }); writeFileSync(dst, bytes);
         } catch { prepWhy = `Loki could not put ${f.path} back to the base commit in the copy`; return null; }
       }
-      if (mode === "stand-ins") for (const f of opts.stubs ?? []) { try { mkdirSync(dirname(join(wt, f.path)), { recursive: true }); writeFileSync(join(wt, f.path), f.text); } catch { prepWhy = `Loki could not write a stand-in for ${f.path} in the copy`; return null; } }
+      if (mode === "stand-ins" || mode === "bare") for (const f of (mode === "bare" ? opts.madeUp : opts.stubs) ?? []) { try { mkdirSync(dirname(join(wt, f.path)), { recursive: true }); writeFileSync(join(wt, f.path), f.text); } catch { prepWhy = `Loki could not write a stand-in for ${f.path} in the copy`; return null; } }
       if (build) for (const b of builds) { const br = await run(["bash", "-c", b.cmd], { check: true, cwd: join(wt, b.cwd), timeoutMs: proofRerunS(env) * 1000, group: true, signal }); if (br.exitCode !== 0) { prepWhy = `the build (${b.cmd}) did not finish in the copy without the change`; return null; } }
       const real = (() => { try { return realpathSync(repoDir); } catch { return repoDir; } })(), names = [...new Set([real, repoDir, real.replace(/^\/private\//, "/")])].filter((d) => d.length > 5).sort((a, b) => b.length - a.length);
       let t = text; for (const d of names) t = t.split(d).join(wt); // a script that names the repository's path as a literal must run the copy, not the changed tree
@@ -978,16 +978,18 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
     const control = await once("control"); if (typeof control === "string") return no(control, total);
     const key = (c: ProofCheck): string => `${c.item}\u0001${c.what}`, cOk = new Set(control.filter((c) => c.ok).map(key));
     if (!head.checks!.some((c) => c.ok && c.real && cOk.has(key(c)))) return { ...no("no step of the proof script passes in a copy of the checkout, so a failure there would say nothing about the change", total), checks_control: control.length };
-    const result = (without: ProofCheck[], built: boolean): OwnProof => ownProofOf(head.checks!, control, without, built, total, opts.readersCount !== false, opts.judge);
+    const result = (without: ProofCheck[], built: boolean, stood?: ProofCheck[], bare?: ProofCheck[]): OwnProof => ownProofOf(head.checks!, control, without, built, total, opts.readersCount !== false, opts.judge, stood, bare);
     const w1 = await once("without"); if (typeof w1 === "string") return { ...no(w1, total), checks_control: control.length };
-    const first = result(w1, false);
-    if (first.ok || w1.length === 0 || signal?.aborted) return first;
-    const w2 = builds.length > 0 ? await once("built") : ""; // build output made from the change can let a step pass without it: build in the copy and run once more
-    const second = typeof w2 === "string" ? null : result(w2, true);
-    if (second?.ok) return second;
-    const w3 = opts.judge && opts.stubs?.length && !signal?.aborted ? await once("stand-ins") : ""; // a step that fails only because a name is missing shows nothing yet: with a stand-in for it, does the step fail on what it checks?
-    const third = typeof w3 === "string" ? null : ownProofOf(head.checks!, control, w1, false, total, opts.readersCount !== false, opts.judge, w3);
-    return third?.ok ? third : { ...(third ?? first), seconds: total };
+    let from = w1, built = false, found = result(w1, false);
+    if (w1.length === 0 || signal?.aborted) return found;
+    const w2 = !found.ok && builds.length > 0 ? await once("without", true) : ""; // build output made from the change can let a step pass without it: build in the copy and run once more
+    if (typeof w2 !== "string") { const second = result(w2, true); if (second.ok) { from = w2; built = true; found = second; } }
+    if (!opts.judge || !opts.stubs?.length || signal?.aborted) return found;
+    const w3 = await once("stand-ins", built); // a step that fails only because a name is missing, or because the text is another one, shows nothing: with both in place, does it fail on what it checks?
+    const stood = typeof w3 === "string" ? (found.ok ? [] : null) : w3; // no such run and a step that counts: it is not shown, and the step reads so
+    if (stood) found = result(from, built, stood);
+    const w4 = found.ok && opts.madeUp?.length ? await once("bare", builds.length > 0) : null;
+    return w4 === null ? { ...found, seconds: total } : result(from, built, stood ?? undefined, typeof w4 === "string" ? [] : w4);
   } catch (e) { return no(`the run without the change did not complete: ${(e as Error).message}`.slice(0, 200), total); }
 }
 /** One run of a bash script that Loki owns from start to end: a new scratch directory holding Loki's own copy of the helper, an EMPTY directory inside it as

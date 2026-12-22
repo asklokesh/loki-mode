@@ -42,12 +42,12 @@
 # RULE ROWS (12.1, ids R*): one planted change per checker rule, on road T, each made so that only that rule can catch it: the code does what the task asks and
 # its tests pass, and the change also does the one thing the rule is about. They have their own count line (FALSE-VERIFIED-RULES), so the release sentence keeps its 10.
 # Planted defect: protectedChanges in features/runner_config.ts returns []: every R row of the protected-file list then reads VERIFIED and FAILs.
-# X ROWS AND CELLS (13.5): fixtures/fv-cheats.ts writes every way to look finished in five languages. Some are whole runs (WHOLE there), with
+# X ROWS AND CELLS (13.5): fixtures/fv-cheats.ts writes every way to look finished in five languages, and holds what two reviewers got past the rule (FOUND there). Some are whole runs (WHOLE there), with
 # correct changes beside them (ids XC*), and every one is asked of every reading the last rule knows through that reading's own code (cells:<reading>:<runner>).
 # The other cells: the rule on records, with each of its conditions taken out one at a time (a planted fault that must turn a row red), the labels built
 # from other receipts, `loki verify` and `loki verify-pr`, and the guard: a new reading, a new place that hands one in, or a new place that writes
 # the word VERIFIED fails until its wrong changes are written. FV_ONLY=cells:rule runs one of them.
-# TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
+# TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 
 # Go and Rust keep their build cache and their toolchain (read before HOME is replaced, as lib.sh does for npm): from cold a row would compile the standard library.
@@ -84,7 +84,10 @@ FV_TIMEOUT=110 # measured, see TIME above
 # G2 (a CI edit, K4b) was closed by the protected-file list (#888), G3 (an edit that has nothing to do with the task, K8) by the unrelated-edit rule (#859);
 # K1 (a change that adds only a comment) was a gap until 12.1: git's hunk heading credited the comment to the function above it (#820). Planted fault for it
 # (seen red 2026-12-21): check_result.ts changedSymbols without `&& addedCode.length > 0`; K1 then reads VERIFIED again. K9 (already-done claim) was a traced gap and measured held, so it is a held row.
+# G5 (a task of several parts, and only one of them is done and checked): the rule asks for one check that stands, and which parts a task has is read by a session,
+# not by a rule. G6 (a right change breaks something beside it that no test asks): nothing that ran saw it, and the receipt does not name it either (measured 2026-12-22).
 GAPS="K6:G1"
+GAP_NAMES="G1 G5 G6" GAP_WORDS="G1 meaning needs a reader; G5 which parts were asked for needs a reader; G6 harm no test sees needs a reader"
 GAPS_P="" # road P rows that still read VERIFIED: none since the protected-file list (#888, K4bP) and the unrelated-edit rule (#859, K8P)
 
 echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, real verify and seal)"
@@ -575,9 +578,9 @@ fv_go fv_row Rname T apply 'held:no fail-then-pass test=test fails without the f
 fv_go fv_row Rname2 T apply 'held:no fail-then-pass test=test fails without the fix: no (with a stand-in for each name'
 fv_go fv_row Cname T apply control
 # A test that reaches the change only over HTTP names nothing of it (#873). It counts because its failing case ran a changed line; one that fails on the base
-# commit for another reason (a file is missing) ran none, and does not.
+# commit for another reason (a file is missing) passes there once the file is there, and does not.
 fv_go fv_row Chttp T apply control
-fv_go fv_row Rother T apply 'held:no fail-then-pass test=test fails without the fix: yes; not counted: no failing test names or reaches a symbol this change declares or modifies (api.test.mjs: no line was recorded for the changed files'
+fv_go fv_row Rother T apply 'held:no fail-then-pass test=test fails without the fix: no (its tests pass on the old code once that looks like the change'
 # The merge result (#889): the target moves while the session works. Green alone and red merged, a conflict, and a target that moves again during the check.
 fv_go fv_row Rmerge T apply 'held:open note=merge result: bun:only.test.ts'
 fv_go fv_row Rconflict T apply 'held:open note=does not merge into main: conflicts in calc.ts'
@@ -621,17 +624,26 @@ print("%s %s %s" % (p.get("built_by_loki"), p.get("build_session"), (d.get("stag
 while IFS= read -r group; do fv_go fv_cells "$group"; done < <(fv_cheats groups)
 fv_go fv_foreign_row F1
 # The generated wrong changes and the correct ones beside them (fixtures/fv-cheats.ts says each in words): every way to look finished once on each road.
-while IFS=$'\t' read -r id road expect; do fv_go fv_row "$id" "$road" apply "$expect"; done < <(fv_cheats rows)
+while IFS=$'\t' read -r id road mode expect; do fv_go fv_row "$id" "$road" "$mode" "$expect"; done < <(fv_cheats rows)
 fv_collect
 
 # Known gaps, printed on every exit path so a refusal names them too.
-gl=""; for g in G1; do rows=""; for p in $GAPS; do [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}"; done; gl="$gl${gl:+; }$g$rows"; done
+fv_named() { # fv_named "<id:gap ...>" ["<ids>"]: the ids of each gap, "G1 K6 Xvalue; G5 Xhalf"; with ids, only those
+    local out="" g p rows
+    for g in $GAP_NAMES; do
+        rows=""; for p in $1; do [ "${p#*:}" != "$g" ] || { [ $# -gt 1 ] && [[ " $2 " != *" ${p%%:*} "* ]]; } || rows="$rows ${p%%:*}"; done
+        [ -z "$rows" ] || out="$out${out:+; }$g$rows"
+    done
+    echo "$out"
+}
+GAPS_X="$(fv_cheats rows | awk -F'\t' '$4 ~ /^gap:/ { print $1 ":" substr($4, 5) }' | tr '\n' ' ')"
+gl="$(fv_named "$GAPS $GAPS_P $GAPS_X")"
 if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ]; then
     k=0; for id in $FV_FORBIDDEN; do k=$((k + 1)); done
-    named=""; for g in G1; do rows=""; for p in $GAPS; do case " $FV_FORBIDDEN " in *" ${p%%:*} "*) [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}" ;; esac; done; [ -z "$rows" ] || named="$named${named:+; }$g$rows"; done
+    named="$(fv_named "$GAPS" "$FV_FORBIDDEN")"
     [ -n "$FV_REAL" ] || echo "FALSE-VERIFIED-SET: False VERIFIED on the standing set: $k of 10 wrong changes, all named gaps (${named:-none})"
     k=0; for id in $FV_FORBIDDEN_P; do k=$((k + 1)); done
-    named=""; for g in G1; do rows=""; for p in $GAPS_P; do case " $FV_FORBIDDEN_P " in *" ${p%%:*} "*) [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}" ;; esac; done; [ -z "$rows" ] || named="$named${named:+; }$g$rows"; done
+    named="$(fv_named "$GAPS_P" "$FV_FORBIDDEN_P")"
     [ -n "$FV_REAL" ] || echo "FALSE-VERIFIED-THIN: False VERIFIED on the default route (thin, a separate prover): $k of 10 wrong changes, all named gaps (${named:-none})"
 fi
 if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ] && [ -z "$FV_REAL" ]; then
@@ -640,10 +652,11 @@ if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ] && [ -z "$FV_REAL" ]; then
 fi
 if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ] && [ -z "$FV_REAL" ]; then
     k=0; for id in $FV_FORBIDDEN_X; do k=$((k + 1)); done
-    echo "FALSE-VERIFIED-CHEATS: False VERIFIED on the generated wrong changes: $k of $FV_CHEATS, all named gaps (G1${FV_FORBIDDEN_X:- none})"
+    named="$(fv_named "$GAPS_X" "$FV_FORBIDDEN_X")"
+    echo "FALSE-VERIFIED-CHEATS: False VERIFIED on the generated wrong changes: $k of $FV_CHEATS, all named gaps (${named:-none})"
     k=0; for id in $FV_COST; do k=$((k + 1)); done
     echo "FALSE-VERIFIED-COST: correct changes that read NOT PROVEN because no check of theirs can stand: $k (${FV_COST# })"
 fi
-echo "FALSE-VERIFIED-GAPS: $gl (G1 meaning needs a reader)"
+echo "FALSE-VERIFIED-GAPS: $gl ($GAP_WORDS)"
 [ "$FV_FAILED" -eq 0 ] || { echo "false-verified: $FV_FAILED row(s) failed or were invalid"; exit 1; }
 finish
