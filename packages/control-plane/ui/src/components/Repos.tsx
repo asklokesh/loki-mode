@@ -7,7 +7,7 @@ import { href } from "../lib/router";
 import { spentText } from "../lib/pages";
 import { Icon } from "./Icon";
 import { ownerName } from "./VerifySetup";
-import { EmptyState, Said } from "./Shell";
+import { EmptyState, Loading, Said } from "./Shell";
 
 const n = (v: number | undefined): string => (v === undefined ? "not measured" : String(v));
 
@@ -46,7 +46,8 @@ function AddRepo({ caps, onAdded }: { caps: WorkCaps | null; onAdded: (repo: str
   );
 }
 
-export function Repos({ repos, tick, onHandIn }: { repos: string[]; tick: number; onHandIn: (repo: string) => void }) {
+/** loading, error and onRetry are the read of the repository list; until App passes them (cards-ui) the list is taken as read. */
+export function Repos({ repos, tick, onHandIn, loading = false, error = null, onRetry = () => undefined }: { repos: string[]; tick: number; onHandIn: (repo: string) => void; loading?: boolean; error?: string | null; onRetry?: () => void }) {
   const [added, setAdded] = useState<string[]>([]);
   const [caps, setCaps] = useState<WorkCaps | null>(null);
   useEffect(() => { let live = true; getWorkCaps().then((c) => { if (live) setCaps(c); }).catch(() => { if (live) setCaps(null); }); return () => { live = false; }; }, [tick]);
@@ -55,7 +56,11 @@ export function Repos({ repos, tick, onHandIn }: { repos: string[]; tick: number
     <section className="page">
       <div className="dwrap">
         <p className="lede">Every repository Loki has worked in on this Hub, with its work counted from the records.</p>
-        {all.length === 0 ? (
+        {all.length === 0 && loading && !error ? (
+          <Loading what="Reading the repositories" />
+        ) : all.length === 0 && error ? (
+          <div><div className="err" role="alert">{error}</div><div className="btns"><button type="button" className="btn" onClick={onRetry}>Try again</button></div></div>
+        ) : all.length === 0 ? (
           <EmptyState say="No repository yet. One is listed here when Loki works in it, or when you add it below." />
         ) : (
           <div className="card flush"><div className="tw"><table>
