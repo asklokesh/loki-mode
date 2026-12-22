@@ -1,6 +1,6 @@
 # CLI reference
 
-Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.4.0. Do not edit by hand.
+Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.6.0. Do not edit by hand.
 Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the full inventory.
 
 | Command | Description |
@@ -25,6 +25,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy environments` | What is in preview, staging and production of each target |
 | `loki deploy to` | Move a build to preview, staging or production |
 | `loki deploy yes` | Say yes to a target, by a named person |
+| `loki deploy program` | Deploy a change across repositories in its order, or take it back in reverse |
 | `loki deploy holds` | What a named person must answer for in a change |
 | `loki deploy approve` | Answer a hold, as the approver named for it |
 | `loki deploy accept` | Take a build that is held in an environment, by a named person with a reason |

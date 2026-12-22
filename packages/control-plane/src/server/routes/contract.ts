@@ -129,7 +129,7 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
     if (b instanceof Response) return b;
     if (!isObj(b.v)) return refuse(400, "the body must be a JSON object { input, repo?, options? }", "bad_body");
     const extraKey = Object.keys(b.v).find((k) => !["input", "repo", "options", "new_app"].includes(k));
-    if (extraKey !== undefined) return refuse(400, `unknown field '${text(extraKey, 40)}' (input, repo, options)`, "bad_body");
+    if (extraKey !== undefined) return refuse(400, `unknown field '${text(extraKey, 40)}' (input, repo, new_app, options)`, "bad_body");
     const { input: rawInput, repo: rawRepo, options: rawOptions } = b.v;
     if (typeof rawInput !== "string" || rawInput.trim() === "") return refuse(400, "input must be an issue ref (owner/repo#N) or a description of the work", "bad_input");
     const input = rawInput.trim();

@@ -83,9 +83,11 @@ export function mount(ctx: RouteCtx): void {
           if (by !== caller.userId) return refuse(403, { error: `You are signed in as ${caller.userId}, so you can say yes only under that name.`, code: "not_you" }, "another person's name", name);
           for (let i = named.length - 1; i >= 0; i--) if (tenantOf(ctx.db, named[i]!.key.split("/").slice(1).join("/")) !== caller.orgId) named.splice(i, 1);
         }
-        if (named.length > 1) return refuse(409, { error: `More than one repository here is called ${repo}. Name it in full: ${named.map((r) => r.key).join(" or ")}.`, code: "repo_ambiguous" }, "ambiguous repository", name);
       }
-      const folder = named[0]?.dir;
+      // the whole name, or a shorter one that only one repository here has: a deploy is never decided for a repository somebody did not mean
+      const exact = named.find((r) => r.key === repo);
+      if (!exact && named.length > 1) return refuse(409, { error: `More than one repository on this machine is called ${repo}. Name it in full: ${named.map((r) => r.key).join(", ")}.`, code: "repo_ambiguous" }, "more than one repository", name);
+      const folder = (exact ?? named[0])?.dir;
       if (!folder) return refuse(404, { error: "This repository is not on this machine, so the Hub cannot reach it.", code: "repo_not_local" }, "repo not local", name);
       const actor = actorLabel(), who = kind === "yes" ? by : personOf(actor).startsWith("error:") ? userInfo().username : actor;
       const base = [ctx.startBin ?? "loki", "deploy"];

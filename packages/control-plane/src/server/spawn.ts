@@ -1,4 +1,5 @@
 // Start-a-run planning and spawning for the UI (CPE-07). A run is started by spawning the same `loki start` path an operator would type (argv array, no shell).
+import { initEmptyRepo } from "../../../../loki-ts/src/util/first_run_repo.ts";
 import { spawn, execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -78,13 +79,14 @@ export const appsDir = (env: NodeJS.ProcessEnv = process.env): string => resolve
 const MADE_APPS = new Set<string>();
 const onlyGit = (dir: string): boolean => { try { return readdirSync(dir).every((n) => n === ".git"); } catch { return false; } };
 export const APP_EXISTS = "A folder with this name is already there. Pick another name.";
-/** Makes the folder of a new app and runs git init in it (argv, no shell). A folder this Hub made and nobody used yet is used again. */
+/** Makes the folder of a new app and starts git in it as a first run in an empty folder does (branch main, a first commit, an identity when git has none): a run is refused where nothing is
+ *  committed. A folder this Hub made and nobody used yet is used again. */
 export async function makeAppFolder(cwd: string): Promise<{ ok: true } | { ok: false; error: string }> {
   if (existsSync(cwd)) return MADE_APPS.has(cwd) && onlyGit(cwd) ? { ok: true } : { ok: false, error: APP_EXISTS };
   try { mkdirSync(dirname(cwd), { recursive: true }); mkdirSync(cwd); } catch (e) { return { ok: false, error: (e as NodeJS.ErrnoException).code === "EEXIST" ? APP_EXISTS : "Loki could not make the folder for the new app. Check that its parent folder can be written, then press Start again." }; }
   MADE_APPS.add(cwd);
-  const r = await runCollect(["git", "init", "-q"], cwd, 30_000);
-  if (r.exit !== 0) { try { rmSync(cwd, { recursive: true }); } catch { /* left empty */ } MADE_APPS.delete(cwd); return { ok: false, error: "git could not start the new app's folder. Check that git is installed, then press Start again." }; }
+  const r = await initEmptyRepo(cwd, { ...process.env, LOKI_AUTO_GIT_INIT: undefined, LOKI_FIRST_RUN_FILES: undefined });
+  if (r.fatal) { try { rmSync(cwd, { recursive: true }); } catch { /* left empty */ } MADE_APPS.delete(cwd); return { ok: false, error: "git could not start the new app's folder. Check that git is installed, then press Start again." }; }
   return { ok: true };
 }
 
