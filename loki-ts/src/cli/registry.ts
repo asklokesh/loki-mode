@@ -264,7 +264,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("report", "HIDE", "both", "Reporting: scorecard, metrics, cost, export, share, release-notes", "Mixed route; only scorecard is Bun", {
     subcommands: [
       sub("scorecard", "What became of the changes Loki labelled, by kind, beside the changes people made here", { flags: [json, bool("--all", "Every repository on this machine that Loki worked in"), bool("--no-refresh", "Do not read the code host first"), bool("--send", "Send the rows to the Hub, for the figures of an organisation and a company"), str("--sample", "<n>", "List closed changes with their links, to check by hand")] }),
-      sub("metrics", "Metrics report"),
+      sub("metrics", "Replaced by loki metrics", { migrate: "loki metrics" }),
       sub("cost", "Cost report"),
       sub("export", "Export session", { positionals: [{ name: "format", type: "enum", values: ["json", "markdown", "csv", "timeline", "vibe-kanban"] }] }),
       sub("share", "Share a report"),
@@ -396,7 +396,8 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("projects", "FOLD", "bash", "Project registry", "Engine-neutral", { migrate: "loki control serve" }),
   cmd("audit", "HIDE", "bash", "Export who or what started each run and what was done through the Hub; quality scans", "Enterprise"),
   cmd("cost", "HIDE", "bash", "Cost report", "Spend so far; loki start --dry-run quotes a run, it does not report spend"),
-  cmd("metrics", "HIDE", "bash", "Metrics", "Duplicates report metrics"),
+  cmd("metrics", "HIDE", "bun", "The six numbers of Montrics: delivered, still standing, waiting, not delivered, time to delivered, cost per delivered piece", "The one reader of the measure table; the Hub page, the API and the CSV count the same rows", {
+    flags: [json, bool("--csv", "Print the figures as CSV"), str("--from", "<day>", "First day, YYYY-MM-DD (UTC)"), str("--to", "<day>", "Last day, YYYY-MM-DD (UTC, included)"), str("--days", "<n>", "The last n days (default 30)"), str("--repo", "<owner/name>", "Only this repository")] }),
   cmd("sentrux", "REMOVED", "bash", "Architecture sensor", "Legacy gate input", { migrate: "Use: loki start" }),
   cmd("magic", "HIDE", "bash", "Magic modules", "Legacy UI generator"),
 
@@ -633,6 +634,9 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Each session's own name, role and the person it acts for, with a credential that only reads", "session.started and session.ended in a run's log; the run page in the Hub", codeOnly("new; the credential is checked in a test, no session has used one against a real Hub")),
   feat("A run marked not trusted: what it taught is withdrawn and the runs that used it are named; what a run learned beside an outsider's issue waits for a check or a person", "loki undo --distrust <run>", codeOnly("new; repository facts only, one planted false fact")),
   feat("A run sent as a trace to your own collector: names, times, cost and labels only", "LOKI_TRACE_ENDPOINT, LOKI_TRACE_HEADERS, LOKI_TRACE_LINK", codeOnly("new; sent to a stand-in listener on this machine only")),
+  feat("One Montrics page: six numbers, the rows behind each, and the same figures in loki metrics, the API and the CSV, all counted from one definition table", "Montrics in the Hub; loki metrics", codeOnly("new; the figures are checked on made-up pieces of work, no real organisation has read the page")),
+  feat("Every run keeps a trace id and a trace of its own, with or without a collector; a collector or a folder only receives a copy", "trace_id in run.started; LOKI_TRACE_FILE", codeOnly("new; the trace is built from the run's own events and sent to a stand-in only")),
+  feat("A check that the numbers agree: each figure against its rows, the page against the CSV, a run's stored row against its events, and this machine against the Hub", "loki doctor --numbers; Numbers agree in the Hub", codeOnly("new; shown on a store with planted differences, not on a real organisation's")),
   feat("What happened to earlier Loki pull requests (merged as delivered or edited, closed, reverted, checks) is recorded and read into the next issue run's brief", "loki runs --outcomes; LOKI_OUTCOMES=off", NO_EVIDENCE),
 ];
 
@@ -707,6 +711,7 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_VPR_TIMEOUT", type: "int", unset: "900", desc: "Seconds one test run in that container may take, from 1 to 3600.", group: "support" },
   { name: "LOKI_VPR_IMAGE", type: "string", unset: "the pinned image Loki pulls once", desc: "A container image already on the machine, in place of that one.", group: "support" },
   { name: "LOKI_TRACE_ENDPOINT", type: "string", unset: "no trace is sent", desc: "The address of a trace collector (OTLP over HTTP). Loki sends the run, its stages, sessions, tools and checks as spans: names, times, cost and labels only, never a task, a file path or a command's text. No session is given this value.", group: "safety" },
+  { name: "LOKI_TRACE_FILE", type: "string", unset: "no copy is written to a folder", desc: "A folder where each run's trace is also written as OTLP JSON lines, for a tool that reads files. The same names, times, cost and labels as LOKI_TRACE_ENDPOINT sends. No session is given this value.", group: "safety" },
   { name: "LOKI_TRACE_HEADERS", type: "string", unset: "none", desc: "Headers sent with each trace request, as name=value pairs separated by commas. Kept out of every session.", group: "safety" },
   { name: "LOKI_TRACE_LINK", type: "string", unset: "no link is shown", desc: "A https address with {trace_id} in it, where the Hub links a run's trace.", group: "hub" },
   { name: "LOKI_WATCH", type: "bool", unset: "on: a session's counts are read after it ends", desc: "Set to 0 to stop the watch that counts refused hosts, denied commands and credential reads for each session.", group: "safety" },
