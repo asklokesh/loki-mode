@@ -102,8 +102,8 @@ await leg("U7 a repository's page draws the setup card above Open issues", () =>
   const h = html(createElement(rp.RepoView, { name: "acme/api", d: { work: { work: [], counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 0, next_cursor: null, hidden: { count: 0, examples: [] } }, workErr: null, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));
   has(h, "Loki verify on pull requests", "Reading GitHub", "ISSUES CARD"); ok(words(h).indexOf("Loki verify on pull requests") < words(h).indexOf("ISSUES CARD"), "the setup card is under the issues");
 });
-await leg("N1 Deploy and connect opens with what the check sends: every line, each with a file that exists; no Trackers or Chat box", () => {
-  const h = html(createElement(cn.Connect));
+await leg("N1 Connections ends with Details, which opens with what the check sends: every line, each with a file that exists; no Trackers or Chat box", () => {
+  const h = html(createElement(cn.ConnectDetails));
   const want = ["It runs on your GitHub runners. Your code is fetched there and stays there.", "It downloads loki-mode from the npm registry, Bun from GitHub or the npm registry, a container image from Docker Hub, and your own dependencies from the package registries your project uses. Packages your repository already lets run install scripts may download their own files.",
     "The pull request's code runs in containers with no network and no token.", "It writes one check on the pull request, through GitHub.", "It calls no model. It sends nothing to Loki's makers.", "This Hub reads the checks from GitHub with the login of the machine it runs on, and stores none of them."];
   has(h, "What the Loki verify check sends, and where", ...want, cn.NETWORK_NOTE); hasNot(h, "Trackers", "Chat", "Slack", "Jira");
@@ -129,9 +129,9 @@ let b: any = null;
 await leg("a browser opens for the legs below", async () => { b = await browser(); });
 if (b) try {
   const ENTRY = join(ui, "control-setup-entry.tsx"); // in memory only, placed beside App.tsx so its imports resolve as App's do
-  const entry = `import { createRoot } from "react-dom/client"; import { createElement as h } from "react"; import { Sprite } from "${ui}/components/Icon"; import { Repo } from "${ui}/components/Repo"; import { GetStarted } from "${ui}/components/GetStarted"; import { Connect } from "${ui}/components/Connect"; import "${ui}/styles.css";
+  const entry = `import { createRoot } from "react-dom/client"; import { createElement as h } from "react"; import { Sprite } from "${ui}/components/Icon"; import { Repo } from "${ui}/components/Repo"; import { GetStarted } from "${ui}/components/GetStarted"; import { ConnectDetails } from "${ui}/components/Connect"; import "${ui}/styles.css";
     const name = new URLSearchParams(location.search).get("p"), at = new URLSearchParams(location.search).get("repo"), no = () => {};
-    const page = name === "repo" ? h(Repo, { name: at, onShowWork: no, onHandIn: no }) : name === "start" ? h(GetStarted, { onNew: no, onSearch: no, firstRepo: at }) : h(Connect);
+    const page = name === "repo" ? h(Repo, { name: at, onShowWork: no, onHandIn: no }) : name === "start" ? h(GetStarted, { onNew: no, onSearch: no, firstRepo: at }) : h(ConnectDetails);
     createRoot(document.getElementById("root")).render(h("main", { className: "main" }, h(Sprite), h("div", { className: "bar" }, h("h1", null, "Loki Hub")), h("div", { id: "view" }, page)));`;
   const made = await Bun.build({ entrypoints: [ENTRY], files: { [ENTRY]: entry }, target: "browser", define: { "process.env.NODE_ENV": '"production"' } } as never).catch((e: unknown) => ({ success: false, logs: (e as AggregateError).errors ?? [e], outputs: [] as any[] }));
   ok(made.success, `bundle failed: ${made.logs.map(String).join("; ").slice(0, 400)}`);

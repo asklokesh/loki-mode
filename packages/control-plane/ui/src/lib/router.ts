@@ -1,4 +1,4 @@
-// Hash routes. Six pages: #needs, #work[/running|delivered|history|all], #repos (and #repo/<name>[/work|issues|checks|knowledge|moves]), #deploys, #montrics[?period=&org=&team=&repo=&by=&open=<rows address>], #settings[/hub|runners|people|access|real|start].
+// Hash routes. Six pages: #needs, #work[/running|delivered|history|all], #repos (and #repo/<name>[/work|issues|checks|knowledge|moves]), #deploys, #montrics[?period=&org=&team=&repo=&by=&open=<rows address>], #settings[/hub|connections|runners|people|access|real|start].
 // Every older address still opens its page (contract 6): #results and its tabs, #spend, #causes, #org/company and #deploys?tab=scorecard open Montrics at the figure they were about, #needs/answer, #running #delivered #history #all, #checks #knowledge #moves (under Repositories), #spend, #causes, #deploys?tab=scorecard, #org/<tab>, #setup, #runners.
 // #run/<source>/<run>[/<section>] (also #runs/..., the link the CLI prints), #work/<change_id>[/<section>] (one piece of work) and #goal/<id> are unchanged. A hash that names no page opens Needs you.
 // A page sets route.hub (and route.repo for #repo); a #work list sets route.show; view stays a list view so every older consumer keeps working.
@@ -13,7 +13,7 @@ const REPO_TABS = new Set<string>(["work", "issues", "checks", "knowledge", "mov
 /** The rows a figure opens: the Montrics address of one measure; the page adds the period and filters it is showing. */
 export const montricsRows = (measure: string): string => `/v1/montrics/rows?measure=${measure}`;
 const RESULT_OPENS: Record<string, string | null> = { spend: "spent", failures: "not_delivered", delivery: "standing_known", company: null };
-const SETTINGS_TABS = new Set<string>(["hub", "runners", "people", "access", "real", "start"]);
+const SETTINGS_TABS = new Set<string>(["hub", "connections", "runners", "people", "access", "real", "start"]);
 
 export type Route = { view: View; run: { source: string; run: string; section: RunSection } | null; work?: { id: string; section: RunSection } | null; org?: OrgTab; hub?: HubPage; repo?: string; /** #goal/<id>: one goal; hub is "goals" too */ goal?: string;
   /** #work/<pill>: which list the Work page shows (default all) */ show?: ListView;

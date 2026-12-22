@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { getHealth, getMontrics, getProviders, getService, restartService, sendJson, setPeopleNames, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
 import { useAct } from "../lib/data";
 import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
-import { Connect } from "./Connect";
+import { Connect, ConnectNotAllowed } from "./Connect";
 import { Access, PeopleLimits } from "./Org";
 import { Real } from "./Real";
 import { Runners } from "./Runners";
@@ -126,10 +126,10 @@ function PeopleNames({ who }: { who: WhoAmI | null }) {
   );
 }
 
-export type SettingsTab = "hub" | "runners" | "people" | "access" | "real" | "start";
-export const SETTINGS_TABS: readonly [SettingsTab, string][] = [["hub", "This Hub"], ["runners", "Runners"], ["people", "People and limits"], ["access", "Access and audit"], ["real", "What is real today"], ["start", "Start here"]];
+export type SettingsTab = "hub" | "connections" | "runners" | "people" | "access" | "real" | "start";
+export const SETTINGS_TABS: readonly [SettingsTab, string][] = [["hub", "This Hub"], ["connections", "Connections"], ["runners", "Runners"], ["people", "People and limits"], ["access", "Access and audit"], ["real", "What is real today"], ["start", "Start here"]];
 /** The tabs a viewer sees: the two admin tabs only with tenancy on and for an admin. */
-export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" || k === "access" ? tenancy && mayAdminister(who) : true)) as [SettingsTab, string][];
+export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" || k === "access" ? tenancy && mayAdminister(who) : k === "connections" ? mayAdminister(who) : true)) as [SettingsTab, string][];
 
 function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
   const [rows, setRows] = useState<ProviderRow[] | null>(null);
@@ -142,7 +142,6 @@ function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
       <div className="card"><h2>Providers</h2>
         {err ? <div className="err">{plainScope(err)}</div> : <ProvidersTable rows={rows} />}
       </div>
-      <details className="card"><summary><b>Deploy and connect</b></summary><Connect /></details>
       <SignOut who={who} />
     </>
   );
@@ -153,11 +152,14 @@ export function Settings({ tab, tick = 0, who, tenancy, start, tenancyState = "r
   const tabs = settingsTabsOf(tenancy, who);
   const shown: SettingsTab = tabs.some(([k]) => k === tab) ? tab : "hub";
   const away = tab !== shown && (tab === "people" || tab === "access");
+  const noConnections = tab === "connections" && shown !== "connections";
   let body: ReactNode;
   if (away && tenancyState === "loading") body = <Loading what="Reading who may use this Hub" />;
   else if (away && tenancyState === "error") body = <div><div className="err" role="alert">{plainScope(tenancyError ?? "Who may use this Hub could not be read.")}</div><div className="btns"><button type="button" className="btn" onClick={onRetry}>Try again</button></div></div>;
+  else if (noConnections) body = <ConnectNotAllowed />;
   else if (away) body = <EmptyState say={tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."} next={<a className="btn" href="#settings/hub">Go to This Hub</a>} />;
   else if (shown === "hub") body = <Hub tick={tick} who={who} />;
+  else if (shown === "connections") body = <Connect />;
   else if (shown === "runners") body = <Runners tick={tick} />;
   else if (shown === "people") body = <><PeopleLimits who={who} tick={tick} /><PeopleNames who={who} /></>;
   else if (shown === "access") body = <Access who={who} />;

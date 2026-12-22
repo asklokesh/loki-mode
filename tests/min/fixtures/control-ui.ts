@@ -1495,6 +1495,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
 // D1 to D13 below. The browser legs open the build control-ui.sh made (LOKI_UI_DIST) in the machine's own Chromium, from fixed answers or from a real
 // empty createApp; with no build or no browser they print SKIP and why, never PASS. LOKI_UI_SHOTS=<folder> also writes pictures (docs/dev/ui-rule.md).
 // Plants run 2026-12-19, each turned its leg red and was restored: App.tsx lists the server's folders again when no run names a repository (D1);
+// D9b (Connections): drop put_back from the buttons in PartRow, or draw Remove on a default row (ignore r.actions), or word a stand-in mark as "passed on the real system"; each run once red, then restored.
 // App.tsx draws the repository page for an unknown name (D2); a second table breakpoint in Settings.tsx (D3); labelTables not called (D3b); labelClass
 // forgets NOT PROVEN (D4); OverviewView draws its tiles for an empty period (D5); the checks link loses its current mark (D6); the palette row is gone
 // (D7); --fg3 back to its old grey (D8); the process ids above Details (D9); redChecks answers 0 when a repository failed (D10); Escape leaves the drawer open (D11).
@@ -1555,7 +1556,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const a = pal.paletteActions({ repos: [], org: false, onNew: () => {}, onToggleTheme: () => {} }) as { label: string }[];
     eq(["Pull request checks", "Changes", "Changes overview", "Get started", "Deploy and connect", "What is real today", "Goals"].map((l) => a.filter((x) => x.label === l).length), [1, 0, 0, 0, 0, 0, 0], "rows");
     ok(["Keys"].every((g) => a.some((x) => (x as { group?: string }).group === g)) && a.filter((x) => (x as { group?: string }).group === "Keys").length >= 5, "the keys are listed in the palette");
-    const st = readFileSync(join(ui, "components/Settings.tsx"), "utf8"); ok(st.includes("<Connect />") && st.includes("<Real />"), "Deploy and connect and What is real today are folds of Settings, not pages");
+    const st = readFileSync(join(ui, "components/Settings.tsx"), "utf8"); ok(st.includes("<Connect />") && st.includes("<Real />"), "Connections and What is real today are in Settings, not pages");
   });
   await leg("frame D9: Settings shows the process ids only under Details, says what it can see of a sign-in, and loads as a row of the table", () => {
     const info = { pid: 15974, keeper_pid: 4242, supervised: true, version: "unknown", installed_version: "unknown", latest_version: null, started_at: null, restarts: [], stopped: null, failed: null };
@@ -1567,6 +1568,33 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     ok(say.includes('<span class="cmd">loki dashboard</span>') && !say.includes("`"), "a command drawn with backticks");
     ok(![model.SERVICE_HINT, model.SERVICE_DOWN, ...["back", "timeout", "unsupervised", "stopped", "error"].map((x) => model.serviceText(x))].some((x) => /dashboard/i.test(x.replace(/`[^`]*`/g, ""))), "a second name for this Hub");
     ok(/<tr><td colSpan="6"|<tr><td colspan="6"/.test(draw(se.ProvidersTable, { rows: null })), "no loading row");
+  });
+  await leg("frame D9b: Connections lists every part by group with the server's titles, the mark in words, a stand-in said to be one, a removed row with Put back, no Remove on a default row, and the notice results", async () => {
+    const cx = await import(join(ui, "components/Connect.tsx")), fx = await import("./hub-pages.ts");
+    const text = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+    const noop = () => {}, on = { test: noop, ask: noop, keep: noop, remove: noop, restore: noop, notify: noop };
+    const h = draw(cx.ConnectionTable, { data: fx.CONNECTIONS, says: {}, asking: null, busy: false, notice: null, on }), t = text(h);
+    const at = fx.CONNECTIONS.groups.map((g: { title: string }) => t.indexOf(g.title)); ok(at.every((i: number) => i >= 0) && at.every((i: number, k: number) => k === 0 || i > at[k - 1]), `groups out of the server's order: ${at}`);
+    for (const w of ["Plain git", "GitHub", "Kubernetes", "Postgres", "A file of keys", "A webhook", "A model endpoint", "passed on a stand-in", "not run", "Key: the gh login on this machine", "Key: needs no key", "Last answered: not asked yet"]) ok(t.includes(w), `missing "${w}"`);
+    ok(t.includes("This is a stand-in, not the real system.") && t.includes("a local folder standing in for the remote"), "a stand-in is not said to be one, or not what it ran against");
+    ok(t.includes("Plain git is what Loki falls back to, so it cannot be removed.") && !h.includes('aria-label="Remove Plain git"'), "a default row offers Remove, or does not say why not");
+    ok(h.includes('aria-label="Test Plain git"') && h.includes('aria-label="Remove GitHub"') && h.includes('aria-label="Put back Kubernetes"') && !h.includes('aria-label="Remove Kubernetes"'), "buttons do not follow the row's actions");
+    ok(t.includes("Removed") && t.includes("and it did not answer") && t.includes("Send a test notice"), "removed row, failed answer or notice button missing");
+    ok(h.includes('class="tw"') && /class="chip (idle|c-rev)"/.test(h) && !/style=/.test(h), "a table outside .tw, or a chip or style of the page's own");
+    const asked = text(draw(cx.ConnectionTable, { data: fx.CONNECTIONS, says: {}, asking: "code-host/github", busy: false, notice: null, on }));
+    ok(asked.includes("Remove GitHub? What it does for you stops until you put it back: Reads the issue and opens a pull request for it.") && asked.includes("Keep it"), "Remove does not ask once, saying what stops");
+    ok(text(draw(cx.ConnectionTable, { data: fx.CONNECTIONS, says: { "code-host/github": "GitHub answered." }, asking: null, busy: false, notice: null, on })).includes("GitHub answered."), "the answer sentence is not shown");
+    const n = text(draw(cx.NoticeLines, { out: { none_set: false, results: [{ channel: "webhook", outcome: "delivered", note: "The webhook took it.", at: "x", stand_in: true }, { channel: "email", outcome: "failed", note: "No mail server answered.", at: "x", stand_in: false }, { channel: "slack", outcome: "unknown", note: "Slack sent no answer.", at: "x", stand_in: false }] } }));
+    ok(n.includes("webhook : delivered. The webhook took it.") && n.includes("email : failed. No mail server answered.") && n.includes("slack : not known. Slack sent no answer."), n);
+    ok(text(draw(cx.NoticeLines, { out: { none_set: true, results: [] } })).includes(cx.NO_CHANNEL), "no channel set is not said");
+    ok(se.settingsTabsOf(false, { kind: "owner", actor: "a" }).map((x: [string, string]) => x[1]).slice(0, 2).join() === "This Hub,Connections", "Connections is not the tab after This Hub");
+    ok(!se.settingsTabsOf(false, { kind: "person", actor: "a", scopes: [] }).some((x: [string, string]) => x[0] === "connections"), "a person who may not change it sees the tab");
+    const away = text(draw(se.Settings, { tab: "connections", who: { kind: "person", actor: "a", scopes: [] }, tenancy: false, start: null })); ok(away.includes(cx.NOT_ALLOWED) && away.includes("Go to This Hub"), "the not allowed sentence or the way back is missing");
+    eq(cx.NOT_ALLOWED, "An admin of the organisation, or the owner of this Hub, sets connections.", "words");
+    eq([router.parse("#settings/connections").hub, router.parse("#settings/connections").tab], ["settings", "connections"], "address");
+    ok(pal.paletteActions({ repos: [], org: false, onNew: noop, onToggleTheme: noop }).some((x: { label: string }) => x.label === "Connections"), "no palette entry");
+    ok(["getConnections", "testConnection", "removeConnection", "restoreConnection", "testNotices"].every((f) => typeof api[f] === "function"), "api");
+    ok(Array.isArray(cx.NETWORK_LINES) && typeof cx.NETWORK_NOTE === "string", "NETWORK_LINES and NETWORK_NOTE stay exported");
   });
   await leg("frame D10: the sidebar's red count is only what was read: red checks of owner/name repositories, ten at most, nothing when a repository failed and none was red", async () => {
     const c = (kind: string | null, conclusion = "neutral") => ({ check: { kind, conclusion } }), asked: string[] = [];
