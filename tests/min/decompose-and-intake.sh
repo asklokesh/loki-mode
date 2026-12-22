@@ -3455,14 +3455,14 @@ fs.mkdirSync(D + "/wk", { recursive: true });
 
 // RP7 a stop cancels the outstanding item and the worker stops: the program is stopped while a worker runs its part; the driver cancels the Hub item, the
 // worker's next heartbeat is refused (409), its run is stopped, and it never pushes or completes (the attempt branch stays at its base, no evidence)
-// 13.1.0 (#955, #958): a cancelled item now keeps who stopped it as its result, so "never completes" is read as: no verdict in it.
+// 13.1.0 (#955, #958): a cancelled item keeps who stopped it, and from where, as its result (queue.ts cancel); a worker that completed would have left a verdict there.
 { const R = repo("rp7"), goal = "stopped while remote", h = hub(), key = rg.programKey(goal).slice(0, 16), run = partRunner({ a: { wait: 60000 } });
   const pd = go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["a works"] })]), h);
   await until(async () => (await items(h)).some((i) => i.state === "queued")); const wp = work(h, run, { env: { LOKI_QUEUE_LEASE_SEC: "10" } });
   await until(async () => run.calls.length > 0); setWanted(R, goal, "stopped", "stopped by loki control stop --all");
   const r = await pd, w = await wp, q = rec(R, goal), a = part(q, "a"), it = (await items(h))[0];
   f.push("RP7 " + [r.rc, q.wanted, it.state, /its Hub item q-[0-9a-f-]+ was cancelled: the program was stopped/.test(r.out), /the lease on .* was lost/.test(w.err), g(R + ".git", "rev-parse", "refs/heads/loki/p-" + key + "/a/a1") === a.base_sha,
-    gok(R + ".git", "rev-parse", "--verify", "-q", "refs/loki/evidence/p-" + key + "/a/a1"), (it.result === null || it.result.verdict === undefined)].join(" ")); h.a.close(); }
+    gok(R + ".git", "rev-parse", "--verify", "-q", "refs/loki/evidence/p-" + key + "/a/a1"), typeof it.result?.by === "string" && it.result.by !== "" && it.result.from === "hub" && !("verdict" in it.result)].join(" ")); h.a.close(); }
 
 // RP8 a usage limit on the worker is not a failed part: the worker sees its run waiting on the provider, stops it and hands the item back as a non-counting
 // event with the reset time; no worker leases it before then, and the driver keeps waiting with nothing counted
@@ -3553,7 +3553,7 @@ grep -qxF 'RP5 0 VERIFIED held VERIFIED (receipt TAMPERED: receipt_sha256 mismat
 grep -qxF 'RP6 130 0 started 1 true running 130 1 1' <<< "$RP" \
     && ok "remote RP6: a halted Hub gets no part (the part keeps its recorded attempt and waits, the program stays running); after the halt is lifted the same attempt is enqueued once" || bad "RP6: $(grep '^RP6 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP7 130 stopped cancelled true true true false true' <<< "$RP" \
-    && ok "remote RP7: a program stopped while a worker runs its part cancels the Hub item; the worker's next heartbeat is refused, its run is stopped, and it never pushes or completes (the attempt branch stays at its base, no evidence)" || bad "RP7: $(grep '^RP7 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+    && ok "remote RP7: a program stopped while a worker runs its part cancels the Hub item; the worker's next heartbeat is refused, its run is stopped, and it never pushes or completes (the attempt branch stays at its base, no evidence), and the item keeps who stopped it" || bad "RP7: $(grep '^RP7 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP8 75 queued 0 true true true 130 started 1' <<< "$RP" \
     && ok "remote RP8: a usage limit on the worker hands the item back as a non-counting event with the reset time (no attempt counted, no worker leases it before the reset); the driver keeps the part's attempt and counts nothing as failed" || bad "RP8: $(grep '^RP8 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP9a verified unchecked unchecked tampered' <<< "$RP" \

@@ -696,11 +696,13 @@ lk="$(links)"
 run_engine done
 lk="$(links)"
 [ "${lk%% *}" = 0 ] && ! grep -q 'LOKI_CHANGE_LINK' <<< "$OUT" && ok "D2: with LOKI_CHANGE_LINK unset a run records no change.linked and says nothing about it" || bad "D2: unset LOKI_CHANGE_LINK gave '$lk'"
-# 13.0 (#932 to #934) prints the model policy line at the start ("model policy: build on sonnet, then opus when the work stalls"): the rule the run follows, not a comparison of results; it is the one line allowed to name a tier.
-OUT_NOPOLICY="$(grep -v '^model policy: ' <<< "$OUT")"
+# 13.0 (#932 to #934) prints the model policy line at the start: the rule the run follows, not a comparison of results. Exactly this line may name a tier; one word more on it and it is read like any other line.
+POLICY_LINE="model policy: build on sonnet, then opus when the work stalls (Loki's default; solving with a move to a stronger model is not measured yet)"
+[ "$(grep -cxF "$POLICY_LINE" <<< "$OUT")" = 1 ] && ok "the model policy is said once, in its own words" || bad "the model policy line: $(grep '^model policy: ' <<< "$OUT")"
+OUT_NOPOLICY="$(grep -vxF "$POLICY_LINE" <<< "$OUT")"
 grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$OUT_NOPOLICY" && { bad "VERIFIED console summary compares models"; printf '%s\n' "$OUT_NOPOLICY" | grep -iE 'opus|parity|top-tier|cost avoided|tier sealed' | sed 's/^/    | /'; } || ok "VERIFIED console summary (default): no opus, parity, top-tier or tier-sealed text (Loki's own cost only)"
 run_engine done --verbose
-grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$(grep -v '^model policy: ' <<< "$OUT")" && bad "VERIFIED console summary (--verbose) compares models" || ok "VERIFIED console summary (--verbose): no opus, parity, top-tier or tier-sealed text"
+grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$(grep -vxF "$POLICY_LINE" <<< "$OUT")" && bad "VERIFIED console summary (--verbose) compares models" || ok "VERIFIED console summary (--verbose): no opus, parity, top-tier or tier-sealed text"
 # 12.0.0: one result, said once: --verbose adds the stage lines to the same four rows and prints no second card of proof and not-proven lines after them.
 grep -qE '^\[[0-9:]+\] verify +done' <<< "$OUT" && grep -qE '^Outcome:[[:space:]]+VERIFIED$' <<< "$OUT" && grep -qE '^Done: +' <<< "$OUT" && grep -qE '^Left: +nothing$' <<< "$OUT" && grep -qE '^Who: +' <<< "$OUT" && grep -qE '^Next: +' <<< "$OUT" && ! grep -qE '^(Proof|Not proven): ' <<< "$OUT" && ok "--verbose: the stage lines and the four rows print, and no second proof card follows" || { bad "--verbose: stage lines, the four rows or a second card are wrong"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 
@@ -2392,8 +2394,10 @@ PRB_LINE="starting from origin/main, not from your branch feature/x, so the pull
 prb_run a tip
 f="$(prb_facts)"; set -- $f
 [ "$(grep -cxF "$PRB_LINE" <<< "$OUT")" = 1 ] && ok "PR-BASE a: the run says once, in one plain line, that it starts from origin/main and names --base-current" || { bad "PR-BASE a: the start sentence is printed $(grep -cxF "$PRB_LINE" <<< "$OUT") times"; sed -n '1,6s/^/    | /p' <<< "$OUT"; }
-[ "$(awk -v l="$PRB_LINE" 'index($0, l) { print NR; exit }' <<< "$OUT")" -le 8 ] 2>/dev/null \
-    && ok "PR-BASE a: the sentence is among the run's first lines, before any stage output" || bad "PR-BASE a: the sentence is not among the first eight lines (the header, model, isolation, adapter, policy and checker lines come first)"
+# The header grew by the isolation, adapter, policy and checker lines (12.0 to 13.0), so the sentence is held to its place: line 8 at the latest, and before the first line about the work itself.
+prb_at="$(awk -v l="$PRB_LINE" 'index($0, l) { print NR; exit }' <<< "$OUT")"; prb_work="$(awk '/^(\[[0-9:]+\] |Candidate |estimate: |loki: the understand call )/ { print NR; exit }' <<< "$OUT")"
+[ -n "$prb_at" ] && [ -n "$prb_work" ] && [ "$prb_at" -le 8 ] && [ "$prb_at" -lt "$prb_work" ] \
+    && ok "PR-BASE a: the sentence is among the run's first lines (line $prb_at), before any stage output (line $prb_work)" || bad "PR-BASE a: the sentence is on line '${prb_at}', the first stage output on line '${prb_work}' (want line 8 at the latest, and before it)"
 has "PR-BASE a: the header names the target as the base" "$OUT" "Loki 10 engine, PR target: origin/main, base: origin/main"
 [ "$1 $2 $3" = "VERIFIED 1 False" ] && ok "PR-BASE a: the run is VERIFIED and its pull request opens ready" || { bad "PR-BASE a: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ "$4 $5 $6" = "yes target-tip origin/main" ] && ok "PR-BASE a: the receipt's base is the origin/main tip and it records the target and the mode" || bad "PR-BASE a: receipt base facts: $f"

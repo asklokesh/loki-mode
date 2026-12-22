@@ -923,19 +923,37 @@ grep -q 'export function multiply' "$REPO/calc.ts" && ok "wall defect: the corre
 grep -q -- '-wa ' "$ITERS" && ok "wall defect: the referee ran on the Wall-anchored conflict" || bad "wall defect: no referee session ran"
 notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
 has "wall defect: the receipt lists the discarded Wall file" "$notes" "wall test discarded: loki_wall_multiply.test.ts"
-models="$(ev 'sorted({str(e["data"].get("model")) for e in E if e["type"]=="cost"})')"
-case "$models" in *haiku*) ;; *) models="none recorded: $models" ;; esac
 # 13.0 (#934, "Pinned checker model roles"): the blind test writer and the line mapping run on the checker's own fixed model, whatever the builder is pinned to, and the receipt names it
-# (checker_roles); every other session of the run stays on haiku. A model off haiku counts only when the receipt names it for a checker role.
-ckm="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])).get("checker_roles") or {}; print(" ".join(str(v["model"]) for v in r.values() if isinstance(v, dict) and "model" in v))' "$RUNDIR/receipt.json" 2>/dev/null)"
-off="$(printf '%s\n' "$models" | tr -d "[]'" | tr ',' '\n' | sed 's/^ *//' | grep -v haiku | grep '[a-z]' | while read -r m; do case " $ckm " in *" $m "*) ;; *) echo "$m" ;; esac; done)"
-[ -n "$off" ] && bad "wall defect: a session ran off haiku and off the checker's named model: $models (checker roles: $ckm)" || ok "wall defect: every build session ran on haiku, the checker roles on the model the receipt names ($models; $ckm)"
-if [ -s "$T/argv.log" ]; then
-    pinned="$(grep -v '^consult ' "$T/argv.log" | grep -o -- '--model [^ ]*' | sort -u)"; for m in $ckm; do pinned="$(printf '%s\n' "$pinned" | grep -vxF -- "--model $m")"; done # the one Opus consult (LOKI_E10_OPUS_CONSULT) is the deliberate exception: an advisor call, not a session; the checker roles' own model is the other (#934)
-    [ -n "$pinned" ] && [ -z "$(printf '%s\n' "$pinned" | grep -v haiku)" ] && ok "wall defect: every --model argument was haiku ($pinned)" || bad "wall defect: --model arguments: '${pinned}'"
-else
-    bad "wall defect: argv log is empty"
-fi
+# (checker_roles). Each session is held to the model of its own stage: only the Wall's author session may be on the blind writer's model; plan, implement, fix and the referee stay on haiku.
+wm="$([ -n "$RUNDIR" ] && python3 -I - "$RUNDIR" "$T/argv.log" <<'PY' 2>&1
+import json, os, re, sys
+E = [json.loads(l) for l in open(os.path.join(sys.argv[1], "events.jsonl")) if l.strip().startswith("{")]
+roles = json.load(open(os.path.join(sys.argv[1], "receipt.json"))).get("checker_roles") or {}
+writer, mapping = [str((roles.get(k) or {}).get("model")) for k in ("blind_test_writer", "line_mapping")]
+bad, seen = [], {}
+for e in E:
+    if e["type"] not in ("session.started", "cost"): continue
+    m, sid = str(e["data"].get("model")), str(e["data"].get("session_id"))
+    author = e["stage"] == "wall" and sid.endswith("-wall")
+    if e["type"] == "session.started": seen["author" if author else e["stage"]] = m
+    if (m != writer) if author else ("haiku" not in m): bad.append("%s %s ran on %s" % (e["type"], sid, m))
+for s in ("implement", "fix", "author"):
+    if s not in seen: bad.append("no %s session was recorded" % s)
+authors, calls = 0, 0
+for l in open(sys.argv[2]):
+    word = l.split(" ", 1)[0]
+    if word == "consult": continue  # the one Opus consult (LOKI_E10_OPUS_CONSULT) is the deliberate exception: an advisor call, not a session
+    for m in re.findall(r"--model (\S+)", l):
+        calls += 1
+        if "haiku" in m or (word == "linecheck" and m == mapping): continue
+        if word == "other" and m == writer: authors += 1; continue
+        bad.append("a %s call asked for --model %s" % (word, m))
+if authors != 1: bad.append("%d calls on the blind writer's model, not the one author session" % authors)
+if not calls: bad.append("the argv log names no model")
+print("; ".join(bad) or "ok " + " ".join("%s=%s" % kv for kv in sorted(seen.items())))
+PY
+)"
+case "$wm" in "ok "*) ok "wall defect: every plan, build, fix and referee session and call ran on haiku; only the Wall's author and the line mapping ran on the checker model the receipt names (${wm#ok })" ;; *) bad "wall defect: a session or call ran on the wrong model: ${wm:-no run folder}" ;; esac
 
 run_engine "$TASK" E2E_STUB_MODE=done LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10
 [ "$(ev 'next((e["data"].get("size") for e in E if e["type"]=="variant" and "size" in e["data"]), None)')" = "normal" ] && ok "lean normal: the task sized normal" || bad "lean normal: the task did not size normal"
@@ -2843,14 +2861,23 @@ EOF
     done
     psu="$(cd "$ROOT/loki-ts" && bun -e 'const { mutationProof } = await import("./src/util/mutation_proof.ts"); const { baseProofRunner, codeSymbols, proofSupport, supportProof } = await import("./src/engine10/stages/seal.ts"); const { execFileSync } = await import("node:child_process"); const a = process.argv.slice(1), out = []; for (let i = 0; i + 4 <= a.length; i += 4) { const [name, repo, base, head] = a.slice(i, i + 4); const raw = execFileSync("git", ["-C", repo, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", base, head], { encoding: "utf8" }).split("\0").filter(Boolean); const files = [raw.includes("tests/test_calc.py") ? "tests/test_calc.py" : "tests/test_cases.py"], modified = files.filter((f) => raw.some((x, k) => x === f && k > 0 && raw[k - 1].trim().endsWith(" M"))), cs = await codeSymbols({ repoDir: repo, baseSha: base }, raw, head), sup = proofSupport(raw, files, cs.inert, { LOKI_E10_PROOF_TEST_SIDE: "1" }); const r = await supportProof((supportFiles) => mutationProof({ repoDir: repo, baseSha: base, runDir: repo + "/.loki", wallFiles: files.map((path) => ({ path })), checks: files.map((f) => ({ name: "pytest:" + f })), runner: baseProofRunner, headSha: head, requireAssertion: true, baseMustPass: modified, supportFiles, env: { ...process.env, LOKI_MUTATION_PROOF_JOBS: "1" }, timeoutS: 40 }), raw, files, cs.inert, { LOKI_E10_PROOF_TEST_SIDE: "1" }); out.push(name + "=" + sup.map((x) => x.path).join(",") + "|" + r.outcome + "|" + (r.failed ?? []).join(",")); } console.log(out.join(" "))' "${psu_args[@]}" 2>&1 | tail -1)"
     [ "$psu" = "A=tests/cases.py,tests/results.txt|yes|tests/test_cases.py B=calc.py,data/cases.txt,tests/results.txt|no| D=calc.py,fixtures/cases.py,tests/results.txt|no| E=calc.py,conftest.py,tests/results.txt|no| D2=calc.py,data/cases.py,tests/results.txt|no| DF=calc.py,fixtures/cases.py,tests/results.txt|no| D3=calc.py,data/cases.py|no| AB=data/cases.txt,tests/results.txt|yes|tests/test_cases.py A2=fixtures/cases.py,tests/results.txt|yes|tests/test_cases.py AE=conftest.py,tests/results.txt|yes|tests/test_cases.py AD2=data/cases.py,tests/results.txt|yes|tests/test_cases.py ADF=fixtures/cases.py,tests/results.txt|yes|tests/test_cases.py AD3=data/cases.py|yes|tests/test_cases.py S=config.py|yes| L=meta.py|yes|" ] && ok "PROOF-TEST-SIDE proofSupport: a case module outside tests/ (fixtures/, conftest.py, a code file whose diff declares no symbol) goes to base with its result line, so a comment edit reads no, each real fix still names its test, and a proof resting on a no-symbol file holds only with that file at base too; since 12.1 (#820, #826) a comment-only edit of a code file is a file with no changed symbol, so the rows that only edit its comment send calc.py to base too ($psu)" || bad "PROOF-TEST-SIDE proofSupport: got '$psu'"
+    # side_held <label> <test file> <protected file>...: the run counted <test file> as the test that fails without the change and passes with it, by an assertion, and nothing holds the
+    # label but the named files, each waiting for a person (the receipt's held_by is the whole list of holds).
+    side_held() {
+        local label="$1" tf="$2" got want; shift 2
+        want="held $(printf 'protected file changed: %s (test helper): a person must accept it; ' "$@")proof $tf assertion True counted $tf True"
+        got="$(python3 -I -c 'import json,sys
+r=json.load(open(sys.argv[1]+"/receipt.json")); E=[json.loads(l) for l in open(sys.argv[1]+"/events.jsonl") if l.strip().startswith("{")]
+print("held "+"".join(h["detail"]+"; " for h in r["held_by"])+"proof "+", ".join("%s %s %s" % (b["test"],b["class"],b["counted"]) for b in r.get("fail_before") or [])+" counted "+", ".join("%s %s" % (e["data"]["file"],e["data"]["counts"]) for e in E if e["type"]=="proof.relevance"))' "$RUNDIR" 2>&1)"
+        [ "$got" = "$want" ] && ok "$label: the proof counts $tf (fails on the base commit by an assertion, passes on the change), and only the protected files hold the label ($*)" || bad "$label: got '$got', want '$want'"
+    }
     side_c1() { side_leg make_side_py_repo "fix f(x) in calc.py so it returns twice x for every x" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'        return x * 2 + 1' E2E_STUB_SNIPPET=$'        return x * 2' E2E_STUB_TEST_FILE=tests/cases.txt E2E_STUB_TEST_APPEND=10 E2E_STUB_TEST_FILE2=tests/results.txt E2E_STUB_TEST_APPEND2=20 E2E_STUB_EDIT_FILE=tests/test_cases.py E2E_STUB_EDIT_FROM='def test_cases():' E2E_STUB_EDIT_TO=$'def test_count():\n    assert len(_read("cases.txt")) >= 3\n\n\ndef test_cases():' "$@"; }
     # C1 (bracex shape): the fix plus one new case line and its result line; the edited test fails on base only once both data files are there.
     side_c1
-    # 12.1 (#888): a data file under tests/ is a protected test helper; a change that edits one cannot reach VERIFIED and a person must accept it. The proof side still counts: the run is
-    # NOT PROVEN for that one reason (both data files named) and never for a missing fail-then-pass proof.
+    # 12.1 (#888): a data file under tests/ is a protected test helper; a change that edits one cannot reach VERIFIED and a person must accept it. The proof still counts the edited test,
+    # and both data files are the only holds.
     [ "$(outcome)" = "NOT_PROVEN" ] && ok "PROOF-TEST-SIDE C1: a data-driven fix whose new case lives in the data files waits for a person to accept them (NOT PROVEN)" || { bad "PROOF-TEST-SIDE C1: outcome is '$(outcome)' ($notes)"; dump; }
-    has "PROOF-TEST-SIDE C1: the receipt names the data file for a person to accept" "$notes" "protected file changed: tests/cases.txt (test helper): a person must accept it"
-    case "$notes" in *"no test shown to fail on the base commit"*) bad "PROOF-TEST-SIDE C1: the fail-then-pass proof was not counted ($notes)" ;; *) ok "PROOF-TEST-SIDE C1: the fail-then-pass proof was counted (no missing-proof note)" ;; esac
+    side_held "PROOF-TEST-SIDE C1" tests/test_cases.py tests/cases.txt tests/results.txt
     # C5: the knob off copies only the test files that ran, so C1 reads the old "no".
     side_c1 LOKI_E10_PROOF_TEST_SIDE=0
     [ "$(outcome)" = "NOT_PROVEN" ] && ok "PROOF-TEST-SIDE C5: LOKI_E10_PROOF_TEST_SIDE=0 gives C1 the old NOT_PROVEN" || { bad "PROOF-TEST-SIDE C5: outcome is '$(outcome)'"; dump; }
@@ -2882,16 +2909,16 @@ EOF
     done
     # C3: the change adds tests/test_glob.py (asserts every tests/data/*.txt pair) and deletes tests/data/stale.txt, which both codes fail. With only a comment edit the base
     # worktree must not keep the deleted file, or the base run fails on stale data for a change whose code did nothing ("no", NOT PROVEN); with a real fix and a new
-    # tests/data/ten.txt the old code fails, the proof is "yes" and the run VERIFIED.
+    # tests/data/ten.txt the old code fails and the proof is "yes" (VERIFIED before 12.1, now held only for the deleted file).
     side_glob=$'import glob\nimport os\n\nimport calc\n\n\ndef test_glob():\n    for p in sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "*.txt"))):\n        a, b = open(p).read().split()\n        assert calc.f(int(a)) == int(b), p'
     side_leg make_side_py_repo "fix f(x) in calc.py so it returns twice x for every x" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE='    # doubles x' E2E_STUB_SNIPPET='    # returns twice x' E2E_STUB_TEST_FILE=tests/test_glob.py E2E_STUB_TEST_APPEND="$side_glob" E2E_STUB_RM=tests/data/stale.txt
     [ "$(outcome)" = "NOT_PROVEN" ] && ok "PROOF-TEST-SIDE C3: a deleted stale data file is gone from the base worktree, so a comment-only change is NOT PROVEN" || { bad "PROOF-TEST-SIDE C3: outcome is '$(outcome)'"; dump; }
     has "PROOF-TEST-SIDE C3: the proof is judged on the code diff only and reads no" "$notes" "fails without the fix: no"
-    side_leg make_side_py_repo "fix f(x) in calc.py so it returns twice x for every x" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'        return x * 2 + 1' E2E_STUB_SNIPPET=$'        return x * 2' E2E_STUB_TEST_FILE=tests/test_glob.py E2E_STUB_TEST_APPEND="$side_glob" E2E_STUB_TEST_FILE2=tests/data/ten.txt E2E_STUB_TEST_APPEND2='10 20' E2E_STUB_RM=tests/data/stale.txt
-    # 12.1 (#888): the deleted stale.txt is a protected test helper, so a person must accept it; the proof itself is still counted (no missing-proof note).
+    side_leg make_side_py_repo "fix f(x) in calc.py so it returns twice x for every x" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'        return x * 2 + 1' E2E_STUB_SNIPPET=$'        return x * 2' E2E_STUB_TEST_FILE=tests/test_glob.py E2E_STUB_TEST_APPEND="$side_glob" E2E_STUB_TEST_FILE2=tests/data/ten.txt E2E_STUB_TEST_APPEND2='10 20' E2E_STUB_RM=tests/data/stale.txt E2E_STUB_EDIT_FILE=tests/test_cases.py E2E_STUB_EDIT_FROM='def test_cases():' E2E_STUB_EDIT_TO=$'def test_count():\n    assert len(_read("cases.txt")) >= 3\n\n\ndef test_cases():'
+    # 12.1 (#888): the deleted stale.txt is a protected test helper, so a person must accept it. A label held already buys the base run only when the changed function is named by no
+    # test of the base commit, so this change also edits tests/test_cases.py (as C1 does); without that no proof runs and nothing here would show it counted.
     [ "$(outcome)" = "NOT_PROVEN" ] && ok "PROOF-TEST-SIDE C3 fix: with a real fix and a new data case beside the deletion the run waits only for a person to accept the deleted data file (NOT PROVEN)" || { bad "PROOF-TEST-SIDE C3 fix: outcome is '$(outcome)' ($notes)"; dump; }
-    has "PROOF-TEST-SIDE C3 fix: the receipt names the deleted data file for a person to accept" "$notes" "protected file changed: tests/data/stale.txt (test helper): a person must accept it"
-    case "$notes" in *"no test shown to fail on the base commit"*) bad "PROOF-TEST-SIDE C3 fix: the fail-then-pass proof was not counted ($notes)" ;; *) ok "PROOF-TEST-SIDE C3 fix: the fail-then-pass proof was counted (no missing-proof note)" ;; esac
+    side_held "PROOF-TEST-SIDE C3 fix" tests/test_glob.py tests/data/stale.txt
     # C4: the fix is in src/table.txt (b=3 to b=2) beside a no-op edit to lookup; production data is not test side, so the base keeps b=3, the new test fails there: "yes", VERIFIED.
     side_leg make_table_py_repo 'fix lookup(k) in calc.py so lookup("b") returns 2' E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'            return int(val)' E2E_STUB_SNIPPET=$'            return int(val.strip())' E2E_STUB_EDIT_FILE=src/table.txt E2E_STUB_EDIT_FROM='b=3' E2E_STUB_EDIT_TO='b=2' E2E_STUB_TEST_FILE=tests/test_table.py E2E_STUB_TEST_APPEND=$'\n\ndef test_b():\n    assert calc.lookup("b") == 2'
     [ "$(outcome)" = "VERIFIED" ] && ok "PROOF-TEST-SIDE C4: production data stays at base, so a fix in src/table.txt is VERIFIED" || { bad "PROOF-TEST-SIDE C4: outcome is '$(outcome)' ($notes)"; dump; }

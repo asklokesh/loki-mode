@@ -127,7 +127,6 @@ def sessions_env(mode, env, tmp):
         env["LOKI_CLAUDE_CLI"] = str(STUB_BIN / "claude")
         env["E2E_STUB_MODE"] = "done"
         env["LOKI_E10_PLAN"] = "0"
-        env["LOKI_ALLOW_UNPINNED_AGENT"] = "1"  # the stub is no release of the agent Loki was tested with (#945)
         return env
     refuse = tmp / "bin" / "claude"
     refuse.parent.mkdir(parents=True, exist_ok=True)
