@@ -110,6 +110,9 @@ export function Person({ name }: { name: string }) {
   return <span className="lk-line" data-testid="person"><span className="lk-face" title={name}>{name.slice(0, 1).toUpperCase()}</span><span className="lk-cut">{name.split(" ")[0]}</span></span>;
 }
 
+/** A repository in a table: its own name, with the owner in the tip, so the part that tells two rows apart is never the part cut off. */
+export const RepoName = ({ repo }: { repo: string | null | undefined }) => <span className="lk-cut" title={(repo ?? "").replace(/^github\.com\//, "")}>{(repo ?? "").split("/").pop()}</span>;
+
 export function Note({ tone = "warn", icon, children }: { tone?: "warn" | "bad" | "ok"; icon?: IconId; children: ReactNode }) {
   return <div className={`lk-note${tone === "warn" ? "" : ` lk-${tone}`}`} data-testid="note" role={tone === "bad" ? "alert" : "status"}>{icon ? <Icon id={icon} tone={tone} /> : null}<span>{children}</span></div>;
 }

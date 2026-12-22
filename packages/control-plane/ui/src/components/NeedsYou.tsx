@@ -11,7 +11,7 @@ import { questionOf, setQuery, useRoute, withQuery } from "../lib/router";
 import { BulkBar, DataTable, FilterBar, type Column, type Group } from "./Table";
 import { Button, MenuButton, SidePanel, Tabs, TextArea, TextField, toast, Select } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
-import { FactList, Empty, ErrorNote, Note, Person, Proof, Tag, Time, type ProofLabel } from "./Status";
+import { FactList, Empty, ErrorNote, Note, Person, Proof, RepoName, Tag, Time, type ProofLabel } from "./Status";
 import { PromiseList } from "./Run";
 import { PausedPlaces } from "./PausedPlaces";
 import { firstSentence, QuestionCard } from "./QuestionCard";
@@ -282,7 +282,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
   const columns: Column<Need>[] = [
     { key: "what", label: "What", cell: (n, ctx) => { const [i, t] = GROUP_MARK[groupOf(n)]; return <span className="lk-line">{ctx.slot(<Icon id={i} tone={t} />)}<a className="lk-name lk-cut" href={n.link} title={titleOf(n)}>{titleOf(n)}</a>{n.goal ? <Tag>Long goal</Tag> : null}{n.repeats && n.repeats > 1 ? <Tag>{n.repeats} times</Tag> : null}</span>; } },
     { key: "why", label: "Why", w: 264, from: 1280, cell: (n) => <Why n={n} /> },
-    { key: "repo", label: "Repository", w: 148, from: 1280, cell: (n) => <span className="lk-cut">{repoName(n.repo)}</span> },
+    { key: "repo", label: "Repository", w: 148, from: 1280, cell: (n) => <RepoName repo={n.repo} /> },
     { key: "by", label: "Asked by", w: 112, from: 1400, cell: (n) => (n.asked_by ? <Person name={n.asked_by} /> : "") },
     { key: "at", label: "Waiting", w: 80, num: true, cell: (n) => <Time at={n.at} ago={false} /> },
     { key: "act", label: "", w: 156, num: true, cell: (n) => <Button small onClick={() => look(n)}>{firstLabel(n)}</Button> },

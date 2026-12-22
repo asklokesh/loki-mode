@@ -89,7 +89,7 @@ function Dashboard({ tick }: { tick: number }) {
   const more = info ? <MenuButton ariaLabel="More actions for this Hub" items={[{ label: "Restart", icon: "run", harm: true, disabled: busy || !info.supervised, hint: SERVICE_HINT, onSelect: () => void restart() }, { label: "Stop", icon: "stop", harm: true, disabled: busy || !info.supervised, onSelect: () => setConfirm(true) }]} /> : null;
   return (
     <>
-      <PageHead title="This Hub" facts={info ? <span>{info.version === "unknown" ? "Version not known" : info.version}</span> : undefined} actions={more} />
+      <PageHead title="This Hub" actions={more} />
       {err ? <ErrorNote what="This Hub's version could not be read." who={plainScope(err)} action={<Button onClick={() => void load()}>Try again</Button>} details={err} />
         : info === null ? <Loading what="Reading this Hub's version" rows={2} />
         : (

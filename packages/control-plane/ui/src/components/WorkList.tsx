@@ -4,7 +4,7 @@
 // A title opens the full page (#work/<id>); a click on the rest of a row or the key o opens the panel; j and k, x and Enter are the table's own (Table.tsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ackWork, getViews, getWorkCsv, getWorkItem, saveView, type PieceState, type ProofLabel, type SavedView, type WorkIndexQuery, type WorkItem, type WorkSort } from "../api";
-import { ageText, countText, durText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Person, Proof, StateMark, stateIcon, STATE_WORD, Tag, Time, type ProofLabel as ProofWord, type WorkState } from "./Status";
+import { ageText, countText, durText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Person, Proof, RepoName, StateMark, stateIcon, STATE_WORD, Tag, Time, type ProofLabel as ProofWord, type WorkState } from "./Status";
 import { BulkBar, ColumnsMenu, DataTable, FilterBar, ViewMenu, usePhone, type Column, type FilterDef } from "./Table";
 import { Button, Checkbox, Dialog, SidePanel, Tabs, TextField, toast, type TabItem } from "./Controls";
 import { PromiseList } from "./Run";
@@ -117,8 +117,8 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
       const i = r.item!, t = titleOf(i), why = i.closed_because ? CLOSED_WORD[i.closed_because] : "", n = issueNo(i);
       return <span className="lk-line"><a className="lk-name lk-cut" href={workHref(i)} title={t}>{t}</a>{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{n ? <span className="lk-f3">{n}</span> : null}{why ? <span className="lk-f3 lk-cut">{why}</span> : null}</span>;
     } },
-    ...(show("repo") ? [{ key: "repo", label: "Repository", w: 132, from: from(1280), cell: (r: Row) => (r.goal ? shortRepo(r.goal.origin ?? r.goal.repo) : shortRepo(r.item!.origin_repo)) }] : []),
-    ...(show("proof") ? [{ key: "proof", label: "Proof", w: 168, from: from(1280), cell: (r: Row) => (r.item ? proofOf(r.item, ["merged", "closed"].includes(workState(r.item))) : null) }] : []),
+    ...(show("repo") ? [{ key: "repo", label: "Repository", w: 148, from: from(1280), cell: (r: Row) => <RepoName repo={r.goal ? r.goal.origin ?? r.goal.repo : r.item!.origin_repo} /> }] : []),
+    ...(show("proof") ? [{ key: "proof", label: "Proof", w: 200, from: from(1280), cell: (r: Row) => (r.item ? proofOf(r.item, ["merged", "closed"].includes(workState(r.item))) : null) }] : []),
     ...(show("by") ? [{ key: "by", label: "Asked by", w: 100, from: from(1400), cell: (r: Row) => (r.item?.asked_by ? <Person name={r.item.asked_by} /> : null) }] : []),
     { key: "updated", label: "Updated", w: 104, num: true, sortable: true, cell: (r) => (r.item ? <Time at={r.item.updated_at ?? r.item.latest.started_at} /> : null) },
     ...(show("cost") ? [{ key: "cost", label: "Cost", w: 96, num: true, sortable: true, from: from(1400), cell: (r: Row) => (r.item ? <Money usd={r.item.cost_usd_total} /> : null) }] : []),

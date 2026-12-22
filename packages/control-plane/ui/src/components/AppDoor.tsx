@@ -52,8 +52,6 @@ function SayYes({ repo, target, commit, onDone }: { repo: string; target: string
 const FIRST: Record<"preview" | "staging", string> = { preview: "Put it in preview first", staging: "Put it in staging first" };
 /** What a move said, or why it failed, as a note. */
 export const Told = ({ said }: { said: { t: string; bad: boolean } | null }) => (said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null);
-/** The server's own button words, except the one act that had two names. */
-const wordOf = (a: NeedAction): string => (a.id === "take_back" ? "Take back" : a.label);
 
 /** One put button: press reads the plan, the yes sends its digest. Production also asks for the word. A yes that could not work is not offered: the plan says what is
  *  missing, with the button for that step when a person can take it here. */
@@ -72,15 +70,15 @@ function Put({ repo, target, a, onDone, environment = ENV_OF[a.id] ?? "staging" 
     });
   };
   return (
-    <div className="lk-sect" data-testid="put">
-      <div className="lk-line"><Button busy={read.busy} aria-expanded={!!plan} onClick={() => (plan ? setPlan(null) : look())}>{wordOf(a)}</Button></div>
+    <div data-testid="put">
+      <div className="lk-line"><Button busy={read.busy} aria-expanded={!!plan} onClick={() => (plan ? setPlan(null) : look())}>{a.label}</Button></div>
       {plan ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); yes(); }}>
           {again ? <Note>{PLAN_CHANGED}</Note> : null}
           <p>This is what would change in {environment}. Nothing is changed until you say yes.</p>
           <PlanText plans={plan.plans} environment={environment} />
           {needsWord && can ? <TextField label={`Type ${environment} to confirm`} type="text" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
-          <div className="lk-line">{can ? <Button type="submit" kind="main" busy={send.busy} disabled={!ready}>{`Yes, ${wordOf(a).toLowerCase()}`}</Button> : null}<Button onClick={() => setPlan(null)}>{can ? "Cancel" : "Close"}</Button></div>
+          <div className="lk-line">{can ? <Button type="submit" kind="main" busy={send.busy} disabled={!ready}>{`Yes, ${a.label.toLowerCase()}`}</Button> : null}<Button onClick={() => setPlan(null)}>{can ? "Cancel" : "Close"}</Button></div>
         </form>
       ) : null}
       {plan && step === "yes" ? <SayYes repo={repo} target={target} commit={plan.plans[0]!.commit} onDone={look} /> : null}
@@ -97,13 +95,13 @@ function Back({ a, onDone }: { a: NeedAction; onDone: () => void }) {
   const { busy, said, act } = useAct(onDone);
   const ready = a.ask.every((f) => !f.required || (asked[f.name] ?? "").trim() !== "");
   return (
-    <div className="lk-sect" data-testid="back">
-      <div className="lk-line"><Button kind="harm" aria-expanded={open} onClick={() => setOpen(!open)}>{wordOf(a)}</Button></div>
+    <div data-testid="back">
+      <div className="lk-line"><Button kind="harm" aria-expanded={open} onClick={() => setOpen(!open)}>{a.label}</Button></div>
       {open ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (ready) void act(() => doAction(a, asked)).then((ok) => { if (ok) setOpen(false); }); }}>
           <p>{a.confirm ?? "This takes the last deploy back, code and data."}</p>
           {a.ask.map((f) => <TextField key={f.name} label={f.label} type="text" required={f.required} value={asked[f.name] ?? ""} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} autoComplete="off" />)}
-          <div className="lk-line"><Button type="submit" kind="harm" busy={busy} disabled={!ready}>{wordOf(a)}</Button><Button onClick={() => setOpen(false)}>Cancel</Button></div>
+          <div className="lk-line"><Button type="submit" kind="harm" busy={busy} disabled={!ready}>{a.label}</Button><Button onClick={() => setOpen(false)}>Cancel</Button></div>
         </form>
       ) : null}
       <Told said={said} />
@@ -116,7 +114,7 @@ export const NOT_THIS = "This is the app as it is on the main copy, not this cha
 export function DoorActions({ repo, door, onDone = () => undefined }: { repo: string; door: DoorOf; onDone?: () => void }) {
   const instead = [...new Set(door.actions.map((a) => a.instead).filter((x): x is string => !!x))];
   return (
-    <div className="lk-sect" data-testid="door-actions">
+    <div className="lk-door" data-testid="door-actions">
       {door.actions.filter((a) => !a.instead).map((a) => (ENV_OF[a.id] ? <Put key={a.id} repo={repo} target={door.target} a={a} onDone={onDone} /> : a.id === "take_back" ? <Back key={a.label} a={a} onDone={onDone} /> : null))}
       {instead.map((x) => <p key={x} className="lk-f2 lk-sm">{x}</p>)}
     </div>
