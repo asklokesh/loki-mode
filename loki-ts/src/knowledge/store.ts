@@ -115,6 +115,9 @@ function readerChange(what: "source" | "item", id: string, was: string[][], is: 
   return [{ what, id, change: "readers", gained: minus(is.flat(), was.flat()), lost: minus(was.flat(), is.flat()) }];
 }
 
+/** The state an item is served with: a current item of a source in the list given is stale. Takes that list as one parameter. */
+const STATE_NOW = "case when i.state = 'current' and i.source_id in (select value from json_each(?)) then 'stale' else i.state end";
+
 export class KnowledgeStore {
   constructor(
     readonly db: Database,
@@ -164,6 +167,12 @@ export class KnowledgeStore {
 
   noteSync(id: string, commit: string | null, note: string | null): void {
     this.db.query("update knowledge_sources set synced_at = ?, commit_sha = ?, note = ? where tenant = ? and id = ?").run(this.at(), commit, note, this.tenant, id);
+  }
+
+  /** Somebody looked whether a repository moved since it was read: it did not (null), or nobody could say, and why. */
+  noteLook(id: string, note: string | null): void {
+    if (note === null) this.db.query("update knowledge_sources set synced_at = ?, note = null where tenant = ? and id = ?").run(this.at(), this.tenant, id);
+    else this.db.query("update knowledge_sources set note = ? where tenant = ? and id = ?").run(clean(note, 500), this.tenant, id);
   }
 
   removeSource(id: string): void {
@@ -285,25 +294,26 @@ export class KnowledgeStore {
     this.db.query("delete from knowledge_items where tenant = ? and id = ?").run(this.tenant, id);
   }
 
-  /** Items that match every word of the text, or, when none does, any of them; best first. Only rows under the source keys given are ever looked at. */
-  search(allowed: readonly { source: string; keys: readonly string[] }[], words: readonly string[], states: readonly ItemState[], limit: number): ItemRow[] {
+  /** Items that match every word of the text, or, when none does, any of them; best first. Only rows under the source keys given are ever looked at. A
+   *  current item of an `aged` source (pushed to and not read since) counts as stale here and in page(). */
+  search(allowed: readonly { source: string; keys: readonly string[] }[], words: readonly string[], states: readonly ItemState[], limit: number, aged: readonly string[] = []): ItemRow[] {
     const terms = [...new Set(words.map((w) => w.replace(/"/g, "")).filter((w) => w.trim() !== ""))].slice(0, 24).map((w) => `"${w}"`);
     if (terms.length === 0 || allowed.length === 0) return [];
     const pairs = JSON.stringify(allowed.flatMap((a) => a.keys.map((k) => `${a.source}/${k}`)));
     const find = (match: string): ItemRow[] => this.db.query(`select i.* from knowledge_fts f join knowledge_items i on i.n = f.rowid
-      where knowledge_fts match ? and i.tenant = ? and i.source_id || '/' || i.access_key in (select value from json_each(?)) and i.state in (select value from json_each(?))
-      order by bm25(knowledge_fts, 4.0, 1.0), i.at desc limit ?`).all(match, this.tenant, pairs, JSON.stringify(states), limit) as ItemRow[];
+      where knowledge_fts match ? and i.tenant = ? and i.source_id || '/' || i.access_key in (select value from json_each(?)) and ${STATE_NOW} in (select value from json_each(?))
+      order by bm25(knowledge_fts, 4.0, 1.0), i.at desc limit ?`).all(match, this.tenant, pairs, JSON.stringify(aged), JSON.stringify(states), limit) as ItemRow[];
     const all = find(terms.join(" "));
     return all.length > 0 ? all : find(terms.join(" OR "));
   }
 
   /** One page of the items under the source keys given, what needs a look first (stale, then current, then retired), the newest first; and how many there are. */
-  page(allowed: readonly { source: string; keys: readonly string[] }[], states: readonly ItemState[], limit: number, offset: number): { rows: ItemRow[]; total: number } {
+  page(allowed: readonly { source: string; keys: readonly string[] }[], states: readonly ItemState[], limit: number, offset: number, aged: readonly string[] = []): { rows: ItemRow[]; total: number } {
     const pairs = JSON.stringify(allowed.flatMap((a) => a.keys.map((k) => `${a.source}/${k}`)));
-    const from = "from knowledge_items i where i.tenant = ? and i.source_id || '/' || i.access_key in (select value from json_each(?)) and i.state in (select value from json_each(?))";
-    const given = [this.tenant, pairs, JSON.stringify(states)] as const;
+    const from = `from knowledge_items i where i.tenant = ? and i.source_id || '/' || i.access_key in (select value from json_each(?)) and ${STATE_NOW} in (select value from json_each(?))`;
+    const given = [this.tenant, pairs, JSON.stringify(aged), JSON.stringify(states)] as const;
     const total = (this.db.query(`select count(*) n ${from}`).get(...given) as { n: number }).n;
-    const rows = this.db.query(`select i.* ${from} order by case i.state when 'stale' then 0 when 'current' then 1 else 2 end, i.at desc, i.n limit ? offset ?`).all(...given, limit, offset) as ItemRow[];
+    const rows = this.db.query(`select i.* ${from} order by case ${STATE_NOW} when 'stale' then 0 when 'current' then 1 else 2 end, i.at desc, i.n limit ? offset ?`).all(...given, JSON.stringify(aged), limit, offset) as ItemRow[];
     return { rows, total: Number(total) };
   }
 

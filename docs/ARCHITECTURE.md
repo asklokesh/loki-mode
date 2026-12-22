@@ -303,8 +303,14 @@ curl -fsS -X POST "$LOKI_CONTROL_URL/v1/knowledge/push" -H "authorization: Beare
   -H 'content-type: application/json' -d '{"repo":"owner/repo","branch":"main","commit":"<full id>"}'
 ```
 
-A push nobody told Loki about is not known: run `loki knowledge sync` once a day
-as well. The index is files on the machine of the Hub, so a second Hub needs its
+A push nobody told Loki about is found by asking. Every fifteen minutes the Hub
+asks each repository it has not looked at in that time which commit its branch is
+at, and reads the ones that moved, as if the push had been reported. A checkout a
+person works in is compared with the commit it is at, and read again only when it
+has no edits and holds what was read before; until then `loki knowledge sources`
+says that it moved. Without a Hub, `loki knowledge index` does the same once and
+`--watch` goes on. A host that does not answer is named beside its repositories.
+The index is files on the machine of the Hub, so a second Hub needs its
 own. With many repositories install the search index: without it git reads one
 after the other for three seconds, and the answer says how many it reached.
 

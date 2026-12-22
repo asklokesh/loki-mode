@@ -13,7 +13,7 @@ import { z } from "zod";
 import { KnowledgeRefusal, signedIn, type Who } from "../../../../../loki-ts/src/knowledge/access.ts";
 import { CodeIndex } from "../../../../../loki-ts/src/knowledge/code_index.ts";
 import { DATA_NOTICE, FIND, Knowledge, type Find } from "../../../../../loki-ts/src/knowledge/knowledge.ts";
-import { anyWaiting, readPush, recordPush } from "../../../../../loki-ts/src/knowledge/pushes.ts";
+import { anyWaiting, dueForLook, LOOK_EVERY_MS, readPush, recordPush } from "../../../../../loki-ts/src/knowledge/pushes.ts";
 import { INDEX_FILE, knowledgeDir, KnowledgeStore, lastMeasured, LOCAL, type ItemState } from "../../../../../loki-ts/src/knowledge/store.ts";
 import { dbOf, isPgUrl } from "../../db/migrate.ts";
 import { getProvider } from "../../db/people.ts";
@@ -160,8 +160,14 @@ export function mount(ctx: RouteCtx): void {
   });
   // ---- push events (#1027): from a webhook receiver (role intake), a step of the repository's own pipeline, or the Hub's owner ----
   const file = isPgUrl(process.env.LOKI_CONTROL_DB) ? process.env.LOKI_CONTROL_DB! : sqlite.filename;
+  let lookedAt = 0;
+  /** Reads what waits; and, every LOOK_EVERY_MS, lets the reader ask the repositories whether one moved without telling the Hub (Knowledge.readPushes). */
   const readWaiting = (): void => {
-    if (file !== ":memory:" && file !== "" && anyWaiting(sqlite)) indexApart(ctx.startBin ?? "loki", file);
+    if (file === ":memory:" || file === "") return;
+    const look = Date.now() - lookedAt >= LOOK_EVERY_MS && dueForLook(sqlite).length > 0;
+    if (!look && !anyWaiting(sqlite)) return;
+    if (look) lookedAt = Date.now();
+    indexApart(ctx.startBin ?? "loki", file);
   };
   ctx.app.post("/v1/knowledge/push", async (c) => {
     if (!network && !mutationAllowed(c)) return c.json({ error: "loopback JSON requests only" }, 403);
@@ -180,7 +186,7 @@ export function mount(ctx: RouteCtx): void {
     readWaiting();
     return c.json({ ok: true, source: r.source.name, commit: p.commit, state: r.state }, r.state === "done" ? 200 : 202);
   });
-  // a push whose reader died, or that failed, is taken again without waiting for the next one
+  // a push whose reader died, or that failed, is taken again without waiting for the next one, and a push nobody reported is found
   const timer = setInterval(() => {
     try {
       readWaiting();
