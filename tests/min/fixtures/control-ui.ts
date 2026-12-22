@@ -1927,25 +1927,25 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const file = (p: string): Response => new Response(Bun.file(join(dist, p === "/" ? "index.html" : p)));
     const json = (x: unknown, status = 200): Response => new Response(JSON.stringify(x), { status, headers: { "content-type": "application/json" } });
     // Montrics from fixed data: six numbers, each with exactly as many rows as it counts. `montricsPlant` drops one delivered row so a number and its list differ.
-    const MON: [string, string, number, string, string][] = [["delivered", "Delivered", 11, "11", "work"], ["standing_known", "Still standing", 11, "9 of 11", "work"], ["waiting", "Waiting now", 4, "4", "work"],
+    const MON: [string, string, number, string, string][] = [["delivered", "Delivered", 11, "11", "work"], ["kept", "Merged as delivered and still standing", 2, "Not enough yet: 2 of 3 settled (10 are needed)", "work"], ["waiting", "Waiting now", 4, "4", "work"],
       ["not_delivered", "Not delivered", 7, "7", "work"], ["time_to_delivered", "Time to delivered", 11, "2h 10m", "work"], ["spent", "Spent", 3, "Not measured", "session"]];
     let montricsPlant = false;
     const monRows = (id: string): Record<string, unknown>[] => {
       const spec = MON.find((m) => m[0] === id), n = spec ? spec[2] - (montricsPlant && id === "delivered" ? 1 : 0) : 0;
       return Array.from({ length: n }, (_, i) => ({ kind: spec?.[4] ?? "work", id: `${id}-${i}`, piece_id: `p${i}`, title: `Piece ${i + 1}`, org: null, repo: "acme/api", result: id === "spent" ? "Ended" : "Delivered", tries: 1, n: 1, usd: id === "spent" ? null : 1.5, priced: id !== "spent", at: ago(i + 1), source_id: "src-api", run_id: `r${i}`, trace_id: null, pr_url: null, ms: null }));
     };
-    const fig = (m: (typeof MON)[number]) => ({ id: m[0], name: m[1], value: m[0] === "spent" ? null : m[2], n: m[2], of: m[0] === "standing_known" ? 11 : null, text: m[3], note: "", change: null, rows: `/v1/montrics/rows?measure=${m[0]}`, unmeasured: m[0] === "spent" ? "Not measured: no price was recorded for these sessions." : null });
+    const fig = (m: (typeof MON)[number]) => ({ id: m[0], name: m[1], value: m[0] === "spent" ? null : m[2], n: m[2], of: m[0] === "kept" ? 3 : null, text: m[3], note: "", change: null, rows: `/v1/montrics/rows?measure=${m[0]}`, unmeasured: m[0] === "spent" ? "Not measured: no price was recorded for these sessions." : null });
     const montricsAs = (u: URL): Response | null => {
       if (u.pathname === "/v1/montrics/rows") { const id = u.searchParams.get("measure") ?? "", rows = monRows(id), spec = MON.find((m) => m[0] === id); return json({ measure: id, name: spec?.[1] ?? id, say: "What this number counts.", total: rows.length, rows, next_cursor: null }); }
       if (/^\/v1\/runs\/[^/]+\/[^/]+\/trace$/.test(u.pathname)) {
         const sp = (id: string, kind: string, name: string, a: number, b: number, ok = true) => ({ id, parent: null, kind, name, start: ago(a), end: ago(b), ok, usd: null, model: null, agent: null, session: kind === "session" ? "s1" : null });
         return json({ trace_id: "0123456789abcdef0123456789abcdef", link: null, goal_id: "goal-1", work_id: "work-1", spans: [sp("a", "session", "Agent: build", 3, 2), sp("b", "model_call", "Model call", 2.9, 2.5), sp("c", "check", "Check: tests", 2.4, 2.2, false), sp("d", "act", "Outside: pull request", 2.1, 2)], missing: ["No model calls were recorded for this run."] });
       }
-      if (u.pathname === "/v1/montrics/split") { const of = (i: number) => fig(MON[i]!); return json({ by: u.searchParams.get("by"), rows: ["acme/api", "acme/web"].map((key) => ({ key, delivered: of(0), not_delivered: of(3), waiting: of(2), spent: of(5), per_delivered: "Not measured", time: "2h 10m" })), note: "" }); }
+      if (u.pathname === "/v1/montrics/split") { const of = (i: number) => fig(MON[i]!); return json({ by: u.searchParams.get("by"), rows: ["acme/api", "acme/web"].map((key) => ({ key, delivered: of(0), not_delivered: of(3), waiting: of(2), spent: of(5), kept: of(1), per_delivered: "Not measured", time: "2h 10m" })), note: "" }); }
       if (u.pathname === "/v1/montrics/check") return json({ checked_at: ago(0.05), compared: 12, not_compared: 0, differences: [], say: "Everything agrees" });
       if (u.pathname === "/v1/montrics") {
-        const six = MON.map(fig), week = (i: number) => ({ from: ago(24 * 7 * (13 - i)), to: ago(24 * 7 * (12 - i)), delivered: i % 4, not_delivered: i % 3, spent_usd: 0, so_far: i === 12 });
-        return json({ period: { from: ago(720), to: ago(0) }, before: { from: ago(1440), to: ago(720) }, days: 30, scope: {}, tz: "UTC", read_at: { runs: ago(0), prs: ago(0) }, late: [], say: "11 pieces of work were delivered; 7 were not.", six, cost_per_delivered: "Not measured",
+        const six = MON.map(fig), week = (i: number) => ({ from: ago(24 * 7 * (13 - i)), to: ago(24 * 7 * (12 - i)), delivered: i % 4, not_delivered: i % 3, settled: i % 4, kept: i % 2, spent_usd: 0, so_far: i === 12 });
+        return json({ period: { from: ago(720), to: ago(0) }, before: { from: ago(1440), to: ago(720) }, days: 30, scope: {}, tz: "UTC", read_at: { runs: ago(0), prs: ago(0) }, late: [], say: "11 pieces of work were delivered; 7 were not.", six, cost_per_delivered: "Not measured", cost_per_kept: "Not enough yet",
           activity: { sessions: fig(["sessions", "Sessions", 23, "23", "session"]), pieces: 18, running: fig(["running", "Running now", 1, "1", "session"]), lost: fig(["lost", "Lost", 0, "0", "session"]), repositories: 2, people: 3 }, weeks: Array.from({ length: 13 }, (_, i) => week(i)),
           causes: [{ cause: "A check failed", whose: "the change", n: 4, rows: "/v1/montrics/rows?measure=not_delivered&cause=check" }, { cause: "Not known", whose: "not known", n: 3, rows: "/v1/montrics/rows?measure=not_delivered&cause=unknown" }], waits: [{ on: "review", n: 4, oldest: ago(30), rows: "/v1/montrics/rows?measure=waiting&wait=review" }],
           deploys: { made: fig(["deploys", "Deploys", 0, "0", "deploy"]), taken_back: fig(["rollbacks", "Taken back", 0, "0", "deploy"]), held: fig(["deploys_held", "Held", 0, "0", "deploy"]) }, time_buckets: [{ label: "under 1 day", n: 8 }, { label: "1 to 3 days", n: 3 }], removed: null,
@@ -1953,9 +1953,12 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       }
       return null;
     };
+    let learnReads = 0, learnRefuse = false; const learnPosts: string[] = [];
     const fixed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (q) => {
       const u = new URL(q.url);
       const mon = montricsAs(u); if (mon) return mon;
+      if (u.pathname === "/v1/learning") { learnReads++; return json(learnAnswer()); }
+      if (u.pathname.startsWith("/v1/learning/") && q.method === "POST") { learnPosts.push(u.pathname); return u.pathname === "/v1/learning/alone/allow" && learnRefuse ? json({ error: "docs has 3 of the 10 settled changes that are needed.", code: "refused" }, 409) : json({ ok: true, say: `Done: ${u.pathname.split("/").pop()}.` }); }
       if (u.pathname === "/v1/verify-pr/checks") return json({ repo: u.searchParams.get("repo"), read_at: ago(0), truncated: false, prs: u.searchParams.get("repo") === "acme/web" ? checked : [] });
       if (u.pathname === "/v1/verify-pr/setup") return json({ repo: u.searchParams.get("repo"), default_branch: "main", installed: u.searchParams.get("repo") === "acme/web" ? { version: "11.249.0", no_action: false, runs_on: null, require_verified: false } : null, version: "11.250.0", file: vp.initWorkflow("11.250.0"), file_no_action: vp.initWorkflow("11.250.0", { runsOn: "ubuntu-latest" }), link: vp.newFileLink("github.com", "acme/api", "main", vp.initWorkflow("11.250.0")), fit: null });
       if (u.pathname === "/v1/stream") return new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(": open\n\n")) }), { headers: { "content-type": "text/event-stream" } });
@@ -2129,7 +2132,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const bad: string[] = [], crooked: string[] = [], goalsPage = !/Stand-in for the Goals page/.test((await import("node:fs")).readFileSync(join(ui, "components/Goals.tsx"), "utf8"));
         const at: [string, string, string][] = [["empty", `${E}#needs`, "text=A check on your pull requests"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
           ["needs", `${W}#needs`, "article.card"], ["repositories", `${W}#repos`, ".tw td.num"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".fourlines"], ["attempts", `${W}#work/chg-one/history`, ".tw td"], ["runners", `${W}#runners`, ".tw td"],
-          ["montrics", `${F}#montrics`, ".six .num"], ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, ".tw td"], ["repository-checks", `${F}#repo/acme%2Fapi/checks`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb/checks`, "#vs-h"],
+          ["montrics", `${F}#montrics`, ".six .num"], ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, ".tw td"], ["repository-knowledge", `${F}#repo/acme%2Fapi/knowledge`, '[data-testid="learned-note"]'], ["repository-checks", `${F}#repo/acme%2Fapi/checks`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb/checks`, "#vs-h"],
           ...newer.PAGES.map(([name, hash, ready]): [string, string, string] => [name, `${standIn.url}${hash}`, ready]),
           ["needs-goal", `${F}#needs`, "article.card"], ["all-goal", `${F}#all`, ".list a.row[data-goal]"], ["goal", `${F}#goal/${gid}`, goalsPage ? ".dh h2" : ".body > *"]]; // until the Goals page replaces its stand-in, the loading text is all there is to wait for
         await Promise.all(([[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]] as const).map(async ([w, theme]) => {
@@ -2343,6 +2346,19 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         try { const w = (await ph.evaluate(() => ({ inner: innerWidth, scroll: document.documentElement.scrollWidth }))) as { inner: number; scroll: number }; if (w.scroll > w.inner) wrong.push(`sideways scroll at 375: ${w.scroll} > ${w.inner}`); } finally { await ph.close(); }
         if (wrong.length) throw new Error(wrong.slice(0, 8).join(" ;; "));
       });
+      // Night leg (13.22.0). Plant: Learning.tsx posts twice, or does not read again, and the counts differ.
+      await leg("learning U5 U6 U8: by keyboard, Try it and Allow each post once, show the server's sentence and read again; a 409 shows the server's sentence; no sideways scroll at 375 px", async () => {
+        const p = await open(`${F}#repo/acme%2Fapi/knowledge`, 375, "light", '[data-testid="learned-note"]');
+        try {
+          const press = async (name: string, say: string): Promise<void> => { const reads = learnReads, posts = learnPosts.length; await p.getByRole("button", { name, exact: true }).first().press("Enter"); await p.waitForSelector(`text=${say}`); await p.waitForTimeout(400); eq([learnPosts.length - posts, learnReads > reads], [1, say.startsWith("Done")], `${name}: one post, then read again`); };
+          await press("Try it", "Done: try.");
+          await press("Allow", "Done: allow.");
+          learnRefuse = true;
+          await press("Allow", "docs has 3 of the 10 settled changes that are needed.");
+          const w = (await p.evaluate(() => ({ inner: innerWidth, scroll: document.documentElement.scrollWidth }))) as { inner: number; scroll: number };
+          ok(w.scroll <= w.inner, `sideways scroll at 375: ${w.scroll} > ${w.inner}`);
+        } finally { learnRefuse = false; await p.close(); }
+      });
       await leg("frame D11: by keyboard on a phone, the first Tab offers to skip to the page, the search and Start come next, then the three places of the bar and More with the other three by name, Enter opens one, and the search dialog takes the focus and gives it back on Escape", async () => {
         const p = await open(`${F}#needs`, 375, "light", "article.card");
         const focus = (): Promise<string> => p.evaluate(() => { const e = document.activeElement as HTMLElement; return ["skip", "main", "gsearch"].find((c) => e.classList.contains(c)) ?? e.tagName; });
@@ -2365,6 +2381,39 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   worked.close?.(); process.env.HOME = was.home; if (was.tmp === undefined) delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; else process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = was.tmp; rmSync(box, { recursive: true, force: true });
 }
 
+// What Loki learned and may do alone (13.22.0): a repository's Knowledge tab, drawn from GET /v1/learning. Night legs U1 to U4 and U7.
+// Plants: Learning.tsx draws Allow when `can` is empty (U4); Montrics.tsx drops the kept tile (U1); it drops the cost line (U2).
+function learnAnswer(can: string[] | null = null, act = true): Record<string, unknown> {
+  const tally = { runs: ["e10-a"], n: 3, recurred: 0, verified: 3, settled: 2, kept: 2, taken_back: 0 };
+  const note = (id: string, kind_say: string, c: string[]) => ({ id, state: "ready", state_say: "Ready to try", kind: "lesson", kind_say, text: `Run the linter first (${id})`, evidence: "The mistake came back in 2 of 5 runs.", observe: tally, trial: tally, can: can ?? c, why: null, created_at: "2026-12-20T00:00:00Z" });
+  const record = { category: "docs", settled: 10, kept: 10, taken_back: 0, meets: true, say: "docs: 10 of the newest 10 merged as delivered and stayed, none taken back." };
+  return { repo: "acme/api", local: true, can_act: act, people: { since: "2026-06-25", merged: 212, reverted: 9, say: "People merged 212 changes here since 2026-06-25 and reverted 9 within 14 days. This is people's own record, not Loki's." },
+    loop: { mode: "watch", mode_say: "Loki counts and applies nothing.", runs_read: 5, waiting: 1, say: "Loki read 5 runs here.", note: "", candidates: [note("c1", "a note for the next session", ["try"]), note("c2", "advice about your setup (Loki never applies it)", [])] },
+    alone: { repo: "acme/api", say: "Loki may merge nothing by itself here.", kinds: [{ category: "docs", allowed: false, by: null, at: null, taken_back: { at: "2026-12-01T00:00:00Z", why: "it was reverted", pr_url: "https://github.com/acme/api/pull/4", by: null }, record, can: can ?? ["allow"], say: "Loki does not merge docs changes by itself." }],
+      log: [{ at: "2026-12-01T00:00:00Z", act: "take_back", category: "docs", by: null, why: "it was reverted", pr_url: null, record: null }] } };
+}
+await leg("learning U1 to U4 and U7: the kept number leads with its sentence and the cost line; the three sections; no button that the server did not offer; loading, empty, error and no checkout", async () => {
+  const L = await import(join(ui, "components/Learning.tsx")), m = await import(join(ui, "components/Montrics.tsx"));
+  const view = (data: unknown, err: unknown = null): string => renderToStaticMarkup(createElement(L.LearningView, { data, err, busy: false, said: null, onRetry() {}, onAct() {} }));
+  const h = view(learnAnswer());
+  for (const t of ["What Loki learned here", "What Loki may do alone here", "What people&#x27;s own changes show", "Run the linter first (c1)", "Loki never applies it", "taken back", "People, not Loki", ">Try it<", ">Allow<", "your branch rule merges it", "https://github.com/acme/api/pull/4"]) ok0(h.includes(t), `the tab lacks: ${t}`);
+  for (const [why, a] of [["can is empty", learnAnswer([])], ["can_act is false", learnAnswer(null, false)]] as const) ok0(!/>(Try it|Take it back|Allow|Take back)</.test(view(a)), `a button while ${why}`);
+  ok0(view(null).includes('data-testid="loading"'), "loading");
+  ok0(view(null, { status: 500, message: "The store is locked." }).includes("The store is locked.") && view(null, { status: 500, message: "x" }).includes(">Try again<"), "error with the retry button");
+  ok0(view(null, { status: 403, message: "no" }).includes('data-testid="not-allowed"'), "not allowed here");
+  ok0(view({ repo: "a/b", local: false, say: "No checkout of it is on this machine." }).includes("No checkout of it is on this machine."), "local false");
+  const empty = learnAnswer() as { loop: { candidates: unknown[] }; alone: { kinds: unknown[] }; people: unknown };
+  empty.loop.candidates = []; empty.alone.kinds = []; empty.people = null;
+  ok0((view(empty).match(/>Read again</g) ?? []).length === 3, "each empty section has its button");
+  const fig = (id: string, text: string) => ({ id, name: id === "kept" ? "Merged as delivered and still standing" : id, value: 2, n: 2, of: 3, text, note: "", change: null, rows: `/v1/montrics/rows?measure=${id}`, unmeasured: null });
+  const page = { period: { from: "2026-11-22T00:00:00.000Z", to: "2026-12-22T00:00:00.000Z" }, days: 30, scope: {}, read_at: { runs: new Date().toISOString(), prs: null }, late: [], say: "", cost_per_delivered: "$2.25", cost_per_kept: "Not enough yet",
+    six: [fig("delivered", "4"), fig("kept", "Not enough yet: 2 of 3 settled (10 are needed)"), fig("waiting", "3"), fig("not_delivered", "2"), fig("time_to_delivered", "5h"), fig("spent", "$9.00")],
+    activity: { sessions: fig("sessions", "7"), pieces: 6, running: fig("running", "1"), lost: fig("lost", "0"), repositories: 2, people: 3 }, weeks: [{ from: "2026-12-14T00:00:00Z", to: "2026-12-21T00:00:00Z", delivered: 3, not_delivered: 1, settled: 3, kept: 2, spent_usd: 4.5, so_far: false }],
+    causes: [], waits: [], deploys: { made: fig("deploys", "0"), taken_back: fig("rollbacks", "0"), held: fig("deploys_held", "0") }, time_buckets: [], removed: null, check: { checked_at: null, differences: null, say: "" }, filters: { orgs: [], teams: [], repos: [] }, people_names: false, definitions: [] };
+  const mon = renderToStaticMarkup(createElement(m.MontricsView, { page, needs: null, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), here: {}, onOpen() {}, onFilter() {}, said: null, share() {}, csv() {} }));
+  for (const t of ["Not enough yet: 2 of 3 settled (10 are needed)", "Cost per such change: Not enough yet", "Merged as delivered and stood", "measure%3Dkept"]) ok0(mon.includes(t), `Montrics lacks: ${t}`);
+});
+
 // Montrics (the page of numbers): its addresses, its filters and its states. The numbers are the Hub's (the montrics legs of control-hub.ts); the page prints them as sent.
 await leg("montrics page: the old Results addresses open it at their figure, the menu names it, and the page prints what it is sent, with the empty state and the filters from the address", async () => {
   const router = await import(join(ui, "lib/router.ts")), nav = await import(join(ui, "lib/nav.ts")), m = await import(join(ui, "components/Montrics.tsx"));
@@ -2379,13 +2428,13 @@ await leg("montrics page: the old Results addresses open it at their figure, the
   eq(m.askedOf({ open: "https://x/y", period: "9", by: "person" }), { period: "30", from: "", to: "", org: "", team: "", repo: "", by: "person", open: "" }, "an address that is no rows address is dropped");
   const fig = (id: string, n: number, text: string, change: string | null = null) => ({ id, name: id, value: n, n, of: null, text, note: `note ${id}`, change, rows: `/v1/montrics/rows?measure=${id}`, unmeasured: null });
   const page = { period: { from: "2026-11-22T00:00:00.000Z", to: "2026-12-22T00:00:00.000Z" }, before: { from: "a", to: "b" }, days: 30, scope: {}, tz: "UTC", read_at: { runs: new Date().toISOString(), prs: null }, late: [], say: "Loki delivered 4 pieces of work.",
-    six: [fig("delivered", 4, "4", "2 more than the 30 days before"), fig("standing_known", 0, "Too early to say"), fig("waiting", 3, "3 now"), fig("not_delivered", 2, "2"), fig("time_to_delivered", 4, "5h"), fig("spent", 4, "$9.00")], cost_per_delivered: "$2.25",
-    activity: { sessions: fig("sessions", 7, "7"), pieces: 6, running: fig("running", 1, "1"), lost: fig("lost", 0, "0"), repositories: 2, people: 3 }, weeks: [{ from: "2026-12-14T00:00:00Z", to: "2026-12-21T00:00:00Z", delivered: 3, not_delivered: 1, spent_usd: 4.5, so_far: false }],
+    six: [fig("delivered", 4, "4", "2 more than the 30 days before"), fig("kept", 2, "Not enough yet: 2 of 3 settled (10 are needed)"), fig("waiting", 3, "3 now"), fig("not_delivered", 2, "2"), fig("time_to_delivered", 4, "5h"), fig("spent", 4, "$9.00")], cost_per_delivered: "$2.25", cost_per_kept: "$4.50",
+    activity: { sessions: fig("sessions", 7, "7"), pieces: 6, running: fig("running", 1, "1"), lost: fig("lost", 0, "0"), repositories: 2, people: 3 }, weeks: [{ from: "2026-12-14T00:00:00Z", to: "2026-12-21T00:00:00Z", delivered: 3, not_delivered: 1, settled: 3, kept: 2, spent_usd: 4.5, so_far: false }],
     causes: [{ cause: "Not known", whose: "not known", n: 2, rows: "/v1/montrics/rows?measure=not_delivered&cause=Not+known" }], waits: [], deploys: { made: fig("deploys", 0, "0"), taken_back: fig("rollbacks", 0, "0"), held: fig("deploys_held", 0, "0") }, time_buckets: [], removed: null,
     check: { checked_at: null, differences: null, say: "Not checked yet" }, filters: { orgs: [], teams: [], repos: ["a/b"] }, people_names: false, definitions: [] };
   const draw = (p: unknown): string => renderToStaticMarkup(createElement(m.MontricsView, { page: p, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), onOpen() {}, onBy() {}, onFilter() {}, said: null, share() {}, csv() {} }));
   const h = draw(page);
-  for (const t of ["Loki delivered 4 pieces of work.", "2 more than the 30 days before", "Too early to say", "$2.25", "Cost per delivered piece", "Waiting on people", "Are we delivering, week by week?", "Why was work not delivered?", "Is cost under control?", "The same as a table", "Where does it go well, and where not?", "All times are UTC"])
+  for (const t of ["Loki delivered 4 pieces of work.", "2 more than the 30 days before", "Not enough yet: 2 of 3 settled (10 are needed)", "$2.25", "Cost per delivered piece", "Waiting on people", "Are we delivering, week by week?", "Why was work not delivered?", "Is cost under control?", "The same as a table", "Where does it go well, and where not?", "All times are UTC"])
     ok0(h.includes(t), `the page lacks: ${t}`);
   ok0(!h.includes("People</button>"), "People is offered only when the Hub says names are on");
   ok0(draw({ ...page, people_names: true }).includes(">People</button>"), "People is offered when the Hub says names are on");
