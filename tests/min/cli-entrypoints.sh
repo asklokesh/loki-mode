@@ -1034,4 +1034,16 @@ rs_e="$(ht "$T/rs856-empty" '"$L" receipt show')"; mkdir -p "$T/rs856-empty"; rs
 [[ "$rs_e" == *"Missing run id"*$'\nrc=2' ]] && ok "receipt show with no run id and no receipts still says Missing run id (exit 2)" || bad "receipt show with no receipts: $rs_e"
 # ---- LAUNCH lane legs end ----
 
+# ---- parts legs (13.12.0) ----
+# loki doctor --parts lists the parts from result files; the fixture covers a broken file, off and on, a default part and stand-in endpoints.
+# Plant: in loki-ts/src/util/parts.ts drop the `!isDefault` guard on removable; the default-part leg of the fixture fails.
+mkdir -p "$T/parts/home"
+parts_fx="$(env HOME="$T/parts/home" bun "$ROOT/tests/min/fixtures/parts.ts" "$ROOT" "$T/parts/work" 2>&1)"
+[[ "$parts_fx" != *"bad:"* && "$parts_fx" == *"can build"* ]] && ok "parts fixture: list, broken file, off and on, default refused, endpoint verdicts" || bad "parts fixture: $parts_fx"
+parts_j="$(ht "$T/parts" 'HOME="'"$T"'/parts/home" LOKI_PARTS_ROOT="'"$T"'/parts/work/install" "$L" doctor --parts --json')"
+[[ "$parts_j" == *'"parts"'* && "$parts_j" == *'"version"'* && "$parts_j" == *$'\nrc=0' ]] && ok "loki doctor --parts --json prints the version and the parts" || bad "doctor --parts --json: $parts_j"
+parts_d="$(ht "$T/parts" 'HOME="'"$T"'/parts/home" LOKI_PARTS_ROOT="'"$T"'/parts/work/install" "$L" doctor --parts deploy/basic --off')"
+[[ "$parts_d" == *"cannot be removed"*$'\nrc=1' ]] && ok "loki doctor --parts <default part> --off is refused" || bad "doctor --parts default --off: $parts_d"
+# ---- parts legs end ----
+
 finish
