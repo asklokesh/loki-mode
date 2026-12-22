@@ -11,7 +11,8 @@ process.env["LOKI_PARTS_ROOT"] = join(T, "parts");
 const cp = (p: string): string => join(ROOT, "packages/control-plane/src", p);
 const { createApp } = await import(cp("server/app.ts"));
 const { riskOf, sayWrong } = await import(cp("server/risk_reading.ts"));
-const { repositories, doorsOf } = await import(cp("server/routes/ship.ts"));
+const { repositories, doorsOf, matrixOf } = await import(cp("server/routes/ship.ts"));
+const { standings: ledgerStandings } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
 
 const lines: string[] = [];
 const eq = (a: unknown, b: unknown, what: string): void => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: got ${JSON.stringify(a)}, wanted ${JSON.stringify(b)}`); };
@@ -128,6 +129,34 @@ await leg("Take back is one button for each place with an earlier build, and say
   const two = backs((_t, e) => (e === "preview" ? null : "a".repeat(40)));
   eq(two.map((a: { label: string; body: { environment: string } }) => [a.label, a.body.environment]), [["Take back staging", "staging"], ["Take back live", "production"]], "one for each");
   eq(/in staging back to build aaaaaaaaaaaa,/.test(two[0]!.confirm), true, two[0]!.confirm);
+});
+await leg("S9 deploys: a place the app does not have is not offered, a build that is live at the head is not offered again, and each place reads in one of six words with who and how long", () => {
+  const sha = (c: string) => c.repeat(40), now = (commit: string, state = "live") => ({ commit, state, healthy: true, url: null });
+  const L = (id: string, kind: string, at: string, environment: string, commit: string, data: Record<string, unknown>, by: string | null = "ann") => ({ v: 1, id, kind, at, target: "web", environment, commit, by, data, trusted: true });
+  const lines = [
+    L("s1", "deploy", "2026-12-22T10:00:00.000Z", "staging", sha("a"), { end: "started", pid: 1, now: now(sha("a"), "unknown") }),
+    L("s1", "deploy", "2026-12-22T10:00:42.000Z", "staging", sha("a"), { end: "accepted", asked_by: "maren", now: now(sha("a")) }),
+    L("p1", "deploy", "2026-12-22T10:05:00.000Z", "production", sha("a"), { end: "accepted", now: now(sha("a")) }),
+    L("p2", "rollback", "2026-12-22T10:10:00.000Z", "production", sha("b"), { end: "rolled back", reason: "slow", now: now(sha("a")) }),
+    L("v1", "deploy", "2026-12-22T10:20:00.000Z", "preview", sha("c"), { end: "failed", decision: { reason: "health check failed" }, now: { commit: null, state: "unknown", healthy: false, url: null } }),
+  ] as never[];
+  const standing = ledgerStandings(lines), back = (_t: string, e: string) => (e === "production" ? sha("a") : null), all = () => ["preview", "staging", "production"] as never;
+  const ids = (d: { actions: { id: string; body: { environment: string } }[] }[]) => d[0]!.actions.map((a) => `${a.id}@${a.body.environment}`);
+  eq(ids(doorsOf("r", standing, true, back, { environmentsOf: () => ["preview", "production"] as never })), ["put_live@production", "take_back@production"], "no staging, no put in staging");
+  eq(ids(doorsOf("r", standing, true, back, { environmentsOf: all, head: sha("a") })), ["take_back@production"], "live at the head: not offered again");
+  eq(ids(doorsOf("r", standing, true, back, { environmentsOf: all, head: sha("d") })), ["put_staging@staging", "put_live@production", "take_back@production"], "a newer head is offered");
+  const m = matrixOf(lines, standing, doorsOf("r", standing, true, back, { environmentsOf: all, head: sha("d") }), all)[0]!.cells.map((c: { environment: string; state: string; who: string | null; took_s: number | null; acts: { id: string }[] }) => [c.environment, c.state, c.who, c.took_s, c.acts.map((a) => a.id)]);
+  eq(m, [["preview", "failed", "ann", null, []], ["staging", "live", "maren", 42, ["put_staging"]], ["production", "taken_back", "ann", null, ["put_live", "take_back"]]], "the places");
+  eq(matrixOf([], [], [], () => ["staging"] as never)[0]?.cells ?? "none", "none", "no app, no row");
+});
+await leg("S13 providers: what each provider was used for and when it last answered come from the runs of the caller's organisation only", async () => {
+  const { providerUse } = await import(cp("server/routes/providers.ts")), { Database } = await import("bun:sqlite");
+  const q = new Database(":memory:");
+  q.run("create table runs (provider text, model text, org_id text, last_event_at text, ended_at text, started_at text)");
+  for (const r of [["claude", "m1", "red", "2026-12-22T10:00:00Z"], ["claude", "m1", "red", "2026-12-22T11:00:00Z"], ["claude", "m2", "blue", "2026-12-22T12:00:00Z"], ["opencode", null, "red", "2026-12-21T09:00:00Z"]] as const) q.run("insert into runs values (?, ?, ?, ?, null, null)", [...r]);
+  const red = providerUse(q, "red", "claude"), all = providerUse(q, null, "claude");
+  eq([red.claude, red.opencode?.models, red.opencode?.is_default, red.codex], [{ runs: 2, last_answered_at: "2026-12-22T11:00:00Z", models: [{ model: "m1", runs: 2 }], is_default: true }, [], false, undefined], "the organisation's own runs");
+  eq([all.claude?.runs, all.claude?.last_answered_at], [3, "2026-12-22T12:00:00Z"], "the owner sees every run");
 });
 void hub.stop(true);
 console.log(lines.join("\n"));

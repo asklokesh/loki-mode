@@ -39,7 +39,7 @@
 //   R11 spawn.ts planMany: drop GIT_CEILING_DIRECTORIES from a managed start's env; "B3 start-issues: exact argv, cwd and env" fails (one issue).
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!);
 process.env.LOKI_WORKSPACE_FILE = join(T, "workspace.json");
@@ -1568,6 +1568,31 @@ await leg("roles: a viewer does none of the acts, a member answers and decides, 
   const row = t.db.$client.query("select actor, result, detail from actions where kind = 'act.stop' order by id desc limit 1").get() as { actor: string; result: string; detail: string };
   eq([row.result, row.actor, row.detail.includes("viewer")], ["refused", "user:x@acme", true], "the refusal is kept with the person and the role");
   eq((t.db.$client.query("select count(*) n from actions where kind = 'act.stop'").get() as { n: number }).n, before + 1, "only the refusal is written");
+  t.close();
+});
+
+await leg("S4 change: the files of a piece of work and the patch of one file come from git in its folder, masked and cut at 200 lines unless more are asked for; with no folder here there is no patch, and a path outside the change is refused", async () => {
+  const t = mk();
+  await put(t, "sd", "w-diff", { repo: "acme/api", title: "Paging", verdict: "FAILED" });
+  const { dir, runDir } = repoFor(t, "sd", "w-diff");
+  writeFileSync(join(dir, "src/b.ts"), 'export const b = 2;\nconst k = "AKIAIOSFODNN7EXAMPLE";\n');
+  git(dir, "add", "src"); git(dir, "commit", "-qm", "head two");
+  const receipt = JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8"));
+  writeFileSync(join(runDir, "receipt.json"), JSON.stringify({ ...receipt, head_sha: git(dir, "rev-parse", "HEAD") }));
+  const id = (await call(t, "/v1/work")).json.work[0].change_id as string;
+  const list = await call(t, `/v1/work/${id}/diff`);
+  eq([list.status, list.json.here, list.json.files.map((f: any) => f.path).sort(), list.json.code], [200, true, ["src/a.ts", "src/b.ts"], null], "the file list");
+  const b = await call(t, `/v1/work/${id}/diff?file=src%2Fb.ts`);
+  ok(b.json.patch?.lines.some((l: string) => l === "+export const b = 2;") && !b.text.includes("AKIAIOSFODNN7EXAMPLE"), `b.ts patch masked: ${b.text.slice(0, 300)}`);
+  const a = await call(t, `/v1/work/${id}/diff?file=src%2Fa.ts`), more = await call(t, `/v1/work/${id}/diff?file=src%2Fa.ts&lines=1000`);
+  eq([a.json.patch.truncated, a.json.patch.lines.length, more.json.patch.truncated, more.json.patch.lines.length > 300], [true, 200, false, true], "cut at 200 lines, whole when asked");
+  const out = await Promise.all(["src%2Fnope.ts", "..%2F..%2Fetc%2Fpasswd", "%2Fetc%2Fpasswd"].map(async (f) => (await call(t, `/v1/work/${id}/diff?file=${f}`)).status));
+  eq(out, [404, 404, 404], "a path outside the change is refused");
+  await put(t, "sn", "w-none", { repo: "acme/api", title: "No folder", verdict: "FAILED" });
+  const nid = (await call(t, "/v1/work")).json.work.find((w: any) => w.title === "No folder").change_id as string;
+  const nolist = await call(t, `/v1/work/${nid}/diff`), nopatch = await call(t, `/v1/work/${nid}/diff?file=src%2Fa.ts`);
+  eq([nolist.json.here, nolist.json.files, nolist.json.code, nopatch.json.patch, nopatch.json.code], [false, [], "no_patch_here", null, "no_patch_here"], "no folder here");
+  eq((await call(t, "/v1/work/nothing/diff")).status, 404, "an unknown piece of work");
   t.close();
 });
 

@@ -1,7 +1,9 @@
 // Settings, Connections (contract C6). New file: no route owned the parts of a Hub. The list, Test, Remove and Put back are the loki binary's own
 // commands (`doctor --parts`, `control notify test`), run with a fixed argv and no shell, so the command line and the Hub say the same thing.
 // This file adds only what the Hub itself saw (src/db/connections.ts) and the actions each row may offer. Output that is not the expected JSON is a
-// 502, never an invented row. A key is never read here: key_where names a place, and nothing a part says is shown as more than text.
+// 502, never an invented row. A key is never given back: key_where names a place, and nothing a part says is shown as more than text. S13: a person may
+// hand over the key of one connection (PUT .../key); it goes to the key store the Hub already has (ship/secret_stores.ts), is never in an answer, a log, an event
+// or an audit row, and is passed to the part's own test as the setting the part reads. Test all runs every test one after another.
 import { spawn } from "node:child_process";
 import type { Context } from "hono";
 import { actorLabel, currentActor } from "../actor.ts";
@@ -15,6 +17,8 @@ import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { needsYouLink } from "../../shipper/discover.ts";
 import { channelsOf, EVERYONE, questionLink, questionState, sendForQuestion } from "../notices.ts";
 import { childEnv } from "../spawn.ts";
+import { secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
+import { audit } from "../audit.ts";
 import { ttlCache, type RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
 
@@ -49,17 +53,19 @@ const BAD = "loki did not return the parts in a form the Hub can read, so none a
 export interface ConnectionRow {
   id: string; kind: Kind; name: string; title: string; is_default: boolean; stand_in: boolean;
   can: string[]; cannot: { call: string; why: string }[]; key_where: string | null;
+  /** whether a key was handed over here for this part: never the key, and never the name of the setting it goes to */
+  key_kept: boolean;
   mark: "real" | "stand-in" | "not run"; mark_words: string; against: string | null; checked_at: string | null;
   last_answered_at: string | null; last_answer: "answered" | "did not answer" | "not called" | null; last_note: string | null;
   off: boolean; actions: ("test" | "remove" | "put_back")[]; remove_instead: string | null;
 }
 
 /** Run `<bin> <argv>` and return stdout. A part's command exits non-zero when a test fails, so the exit code is not the signal; the JSON is. */
-function runLoki(bin: string, argv: string[]): Promise<string> {
+function runLoki(bin: string, argv: string[], more: NodeJS.ProcessEnv = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     let out = "";
     let child: ReturnType<typeof spawn>;
-    try { child = spawn(bin, argv, { stdio: ["ignore", "pipe", "ignore"], shell: false, env: childEnv() }); } catch (e) { return reject(new Error(`could not run loki: ${(e as Error).message}`)); }
+    try { child = spawn(bin, argv, { stdio: ["ignore", "pipe", "ignore"], shell: false, env: { ...childEnv(), ...more } }); } catch (e) { return reject(new Error(`could not run loki: ${(e as Error).message}`)); }
     child.stdout?.on("data", (d: Buffer) => { if (out.length < MAX_OUT) out += d.toString("utf8"); });
     child.on("error", (e) => reject(new Error(`could not run loki: ${e.message}`)));
     child.on("close", () => resolve(out));
@@ -75,7 +81,13 @@ function parseJson(raw: string): Record<string, unknown> {
   throw new Error(BAD);
 }
 
-export function rowsOf(raw: string, stored: ReturnType<typeof readConnections>): ConnectionRow[] {
+/** The setting each part of the list reads its key from (the first it names), for the key route; the list itself never says it. */
+export function secretNameOf(raw: string, id: string): string | null {
+  const j = parseJson(raw);
+  const p = Array.isArray(j.parts) ? j.parts.map(obj).find((x) => x?.id === id) : null;
+  return strs(p?.secret_names)[0] ?? null;
+}
+export function rowsOf(raw: string, stored: ReturnType<typeof readConnections>, kept: (id: string) => boolean = () => false): ConnectionRow[] {
   const j = parseJson(raw);
   if (!Array.isArray(j.parts)) throw new Error(BAD);
   const rows: ConnectionRow[] = [];
@@ -89,7 +101,7 @@ export function rowsOf(raw: string, stored: ReturnType<typeof readConnections>):
     rows.push({
       id, kind: kind as Kind, name, title, is_default: def, stand_in: o.stand_in === true, can: strs(o.can),
       cannot: (Array.isArray(o.cannot) ? o.cannot : []).flatMap((c) => { const x = obj(c); const call = str(x?.call), why = str(x?.why); return call !== null && why !== null ? [{ call, why }] : []; }),
-      key_where: str(o.key_where), mark: mark as ConnectionRow["mark"], mark_words: MARK_WORDS[mark]!, against: str(o.against), checked_at: str(o.checked_at),
+      key_where: str(o.key_where), key_kept: kept(id), mark: mark as ConnectionRow["mark"], mark_words: MARK_WORDS[mark]!, against: str(o.against), checked_at: str(o.checked_at),
       last_answered_at: s?.lastAnsweredAt ?? null, last_answer: answer, last_note: s?.lastNote ?? null, off,
       actions: [...(kind === "model" ? [] : ["test" as const]), ...(removable && !def && !off ? ["remove" as const] : []), ...(off ? ["put_back" as const] : [])],
       remove_instead: str(o.remove_instead),
@@ -99,6 +111,17 @@ export function rowsOf(raw: string, stored: ReturnType<typeof readConnections>):
 }
 
 const asBad = (m: string): Error => new Error(m);
+
+/** Where the key of one connection is kept in the key store, and the one document it is: { SETTING_NAME: value }. */
+const keyOf = (id: string): string => `connections/${id.replace("/", "-")}.key`;
+const SETTING = /^[A-Z][A-Z0-9_]{1,63}$/;
+function keptFor(id: string): Record<string, string> {
+  try {
+    const doc = secretStore(process.env).read(keyOf(id));
+    const j = doc ? (JSON.parse(doc) as unknown) : null;
+    return j && typeof j === "object" && !Array.isArray(j) ? Object.fromEntries(Object.entries(j as Record<string, unknown>).filter((e): e is [string, string] => SETTING.test(e[0]) && typeof e[1] === "string" && e[1] !== "")) : {};
+  } catch { return {}; }
+}
 
 export function mount(ctx: RouteCtx): void {
   const bin = (): string => ctx.startBin ?? "loki";
@@ -149,31 +172,84 @@ export function mount(ctx: RouteCtx): void {
   ctx.app.get("/v1/connections", async (c) => {
     const no = shared(c); if (no) return no;
     try {
-      return c.json(await cached("parts", async () => ({ rows: rowsOf(await runLoki(bin(), ["doctor", "--parts", "--json"]), readConnections(ctx.db)), groups: GROUPS, read_at: new Date().toISOString() })));
+      return c.json(await cached("parts", async () => ({ rows: rowsOf(await runLoki(bin(), ["doctor", "--parts", "--json"]), readConnections(ctx.db), (id) => Object.keys(keptFor(id)).length > 0), groups: GROUPS, read_at: new Date().toISOString() })));
     } catch (e) { return err(c, e); }
   });
+
+  /** One part's own test, with the key a person handed over for it (when there is one) as the setting the part reads. The answer holds no key. */
+  const testOne = async (t: { id: string; kind: Kind; name: string }): Promise<{ id: string; ok: boolean; called?: false; note: string; at: string }> => {
+    const key = keptFor(t.id);
+    let ok: boolean, note: string, at: string, called = true;
+    if (t.kind === "notices") {
+      const n = notices(await runLoki(bin(), ["control", "notify", "test", "--channel", t.name, "--json"], key));
+      const mine = n.results.filter((r) => r["channel"] === t.name);
+      ok = mine.length > 0 && mine.every((r) => r["outcome"] === "delivered");
+      note = mine.length === 0 ? "that channel is not set, so nothing was sent" : mine.map((r) => String(r["note"])).join(" ");
+      at = String(mine[0]?.["at"] ?? new Date().toISOString());
+    } else {
+      const j = parseJson(await runLoki(bin(), ["doctor", "--parts", t.id, "--test", "--json"], key));
+      const n = str(j.note), a = str(j.at);
+      if (j.id !== t.id || typeof j.ok !== "boolean" || n === null || a === null) throw asBad("the test did not answer in a form the Hub can read");
+      ok = j.ok; note = n; at = a; called = !(ok && j.called === false);
+    }
+    // what a part says about itself may repeat a setting it was given: no value of the key leaves here
+    for (const v of Object.values(key)) if (v.length >= 4) note = note.split(v).join("[kept]");
+    recordAnswer(ctx.db, t.id, called ? ok : "not called", redactSecrets(note));
+    fresh();
+    return { id: t.id, ok, ...(called ? {} : { called: false as const }), note: redactSecrets(note), at };
+  };
 
   ctx.app.post("/v1/connections/:kind/:name/test", async (c) => {
     const no = act(c); if (no) return no;
     const t = target(c); if (t instanceof Response) return t;
+    try { return c.json(await testOne(t)); } catch (e) { return err(c, e); }
+  });
+
+  // Test all: every connection that can be tested, one after another (a part's test may call a real system, so none runs beside another). One that cannot be read
+  // is a row with ok false and its reason; the others still run.
+  ctx.app.post("/v1/connections/test", async (c) => {
+    const no = act(c); if (no) return no;
     try {
-      let ok: boolean, note: string, at: string, called = true;
-      if (t.kind === "notices") {
-        const n = notices(await runLoki(bin(), ["control", "notify", "test", "--channel", t.name, "--json"]));
-        const mine = n.results.filter((r) => r["channel"] === t.name);
-        ok = mine.length > 0 && mine.every((r) => r["outcome"] === "delivered");
-        note = mine.length === 0 ? "that channel is not set, so nothing was sent" : mine.map((r) => String(r["note"])).join(" ");
-        at = String(mine[0]?.["at"] ?? new Date().toISOString());
-      } else {
-        const j = parseJson(await runLoki(bin(), ["doctor", "--parts", t.id, "--test", "--json"]));
-        const n = str(j.note), a = str(j.at);
-        if (j.id !== t.id || typeof j.ok !== "boolean" || n === null || a === null) throw asBad("the test did not answer in a form the Hub can read");
-        ok = j.ok; note = n; at = a; called = !(ok && j.called === false);
+      const rows = rowsOf(await runLoki(bin(), ["doctor", "--parts", "--json"]), readConnections(ctx.db)).filter((r) => r.actions.includes("test") && !r.off);
+      const results: { id: string; ok: boolean; called?: false; note: string; at: string }[] = [];
+      for (const r of rows) {
+        try { results.push(await testOne({ id: r.id, kind: r.kind, name: r.name })); } catch (e) { results.push({ id: r.id, ok: false, note: redactSecrets((e as Error).message.slice(0, 300)), at: new Date().toISOString() }); }
       }
-      recordAnswer(ctx.db, t.id, called ? ok : "not called", note);
-      fresh();
-      return c.json({ id: t.id, ok, ...(called ? {} : { called }), note, at });
+      return c.json({ results, at: new Date().toISOString() });
     } catch (e) { return err(c, e); }
+  });
+
+  // Hand over the key of one connection. The value goes straight to the key store and is never answered, logged, audited or put in an event; the answer says only that
+  // a key is kept, and how its test went. A key that fails its test is kept all the same, so a person can see the answer and replace it; DELETE forgets it.
+  ctx.app.put("/v1/connections/:kind/:name/key", async (c) => {
+    const no = act(c); if (no) return no;
+    const t = target(c); if (t instanceof Response) return t;
+    let b: Record<string, unknown> | null = null;
+    try { b = obj(JSON.parse(await c.req.text())); } catch { /* refused below */ }
+    const value = typeof b?.value === "string" ? b.value.trim() : "";
+    if (!b || !value || value.length > 8000 || /[\u0000-\u001f\u007f]/.test(value)) return refuse(c, 400, "send the key as value: one line of text, up to 8000 characters");
+    try {
+      const raw = await runLoki(bin(), ["doctor", "--parts", "--json"]), row = rowsOf(raw, readConnections(ctx.db)).find((r) => r.id === t.id);
+      if (!row) return refuse(c, 404, "no such connection");
+      const name = secretNameOf(raw, t.id);
+      if (!name || !SETTING.test(name)) return refuse(c, 409, "this connection takes no key");
+      const doc = { ...keptFor(t.id), [name]: value };
+      try { secretStore(process.env).write(keyOf(t.id), `${JSON.stringify(doc)}\n`); } catch (e) { return refuse(c, 409, `The key could not be kept: ${redactSecrets((e as Error).message).split(value).join("[kept]").slice(0, 200)}`); }
+      audit(ctx.db, { kind: "connection.key", target: t.id, result: "ok", detail: `A key was handed over for ${t.id} by ${actorLabel()}.` });
+      fresh();
+      let test: Awaited<ReturnType<typeof testOne>> | { ok: false; note: string } | null = null;
+      if (row.actions.includes("test")) { try { test = await testOne(t); } catch (e) { test = { ok: false, note: redactSecrets((e as Error).message.split(value).join("[kept]").slice(0, 300)) }; } }
+      return c.json({ id: t.id, kept: true, test });
+    } catch (e) { return err(c, e); }
+  });
+
+  ctx.app.delete("/v1/connections/:kind/:name/key", (c) => {
+    const no = act(c); if (no) return no;
+    const t = target(c); if (t instanceof Response) return t;
+    try { secretStore(process.env).remove(keyOf(t.id)); } catch (e) { return refuse(c, 409, `The key could not be forgotten: ${redactSecrets((e as Error).message).slice(0, 200)}`); }
+    audit(ctx.db, { kind: "connection.key", target: t.id, result: "removed", detail: `The key was forgotten by ${actorLabel()}.` });
+    fresh();
+    return c.json({ id: t.id, kept: false });
   });
 
   ctx.app.delete("/v1/connections/:kind/:name", async (c) => {

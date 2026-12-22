@@ -735,7 +735,7 @@ await leg("R4 with no earlier version nothing is taken back, and the deploy is h
   eq([r.end, now(dir, "preview").state], ["held", "held"], JSON.stringify(r.say));
   has(r.say, "no earlier healthy version", "why");
   has(r.say, "this build should not stay", "what is said");
-  eq(r.say.some((l: string) => l.startsWith("rolling back")), false, "a take-back that cannot happen is not announced");
+  eq(r.say.some((l: string) => l.startsWith("taking it back")), false, "a take-back that cannot happen is not announced");
 });
 
 await leg("R5 a second rollback goes further back, never to the build the first one took away", async () => {
@@ -1292,6 +1292,12 @@ await leg("WA loki deploy watch names its repository in full, shows a job file n
   } finally { process.stderr.write = w; process.stdout.write = o; hub.stop(true); }
   eq(asked.map((x) => x.repo), [repoId(dir).key, repoId(dir).key, repoId(dir).key], "the whole name each time");
   has([said], "what it does: Do this", "the words"); has([said], `--on --sha256 ${shown.sha256}`, "the way on");
+});
+
+await leg("S13b a target that names no plan command can still be moved: its plan is ok, lists nothing, says so, and is not unsupported", async () => {
+  const { commandDeploy } = await import(src("ship/adapters/command.ts"));
+  const r = await commandDeploy.plan({ id: "plan", repoDir: T, recordDir: T, target: { name: "web", environments: ["staging"], provider: "command", command: { deploy: ["true"], rollback: ["true"] } }, environment: "staging", commit: "a".repeat(40), secrets: {}, env: process.env });
+  if (!(r.ok === true && r.changes.length === 0 && r.unlisted === true && r.unsupported === undefined && /names no plan command/.test(r.note))) throw new Error(JSON.stringify(r));
 });
 
 server.stop(true);

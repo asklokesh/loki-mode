@@ -6,7 +6,7 @@ import { healthTries } from "../record.ts";
 
 export interface CommandSpec { deploy: string[]; rollback: string[]; plan?: string[]; health?: string[]; remove?: string[] } // argv, no shell; {commit} {environment} {target} filled in
 export type Said = DeployResult & { unsupported?: true };
-export interface OpenPlan { ok: boolean; changes: string[]; note: string; unsupported?: true }
+export interface OpenPlan { ok: boolean; changes: string[]; note: string; unsupported?: true; unlisted?: true }
 
 const NO_WAIT = 2_147_483_647; // runStep needs a number; Loki sets no wait of its own, so this is the largest the timer takes
 const first = (s: string): string => s.trim().split("\n")[0]!.slice(0, 200);
@@ -42,7 +42,7 @@ async function put(r: DeployRequest, verb: "deploy" | "rollback", done: string):
 
 async function plan(r: DeployRequest): Promise<OpenPlan> {
   const argv = specOf(r)?.plan;
-  if (!argv || argv.length === 0) return { ok: true, changes: [], note: `target ${r.target.name} names no plan command, so Loki cannot say what a deploy would change`, unsupported: true };
+  if (!argv || argv.length === 0) return { ok: true, changes: [], note: `target ${r.target.name} names no plan command, so Loki cannot list what a deploy would change; its deploy command still makes the move`, unlisted: true };
   const got = await run(r, argv);
   if (got.code !== 0) return { ok: false, changes: [], note: `the plan command ended with exit ${got.code}: ${first(got.stderr || got.stdout) || "it said nothing"}` };
   const changes = got.stdout.split("\n").map((l) => l.trim()).filter(Boolean);

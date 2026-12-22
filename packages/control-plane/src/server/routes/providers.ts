@@ -1,5 +1,6 @@
 // GET /v1/providers (CPE-15): which provider CLIs are installed, their versions, which auth env var NAMES are set (never values), and the model tiers.
 // Behind the /v1 token guard. Every probe is bounded by a timeout; nothing here reads or returns a secret value.
+import type { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -110,6 +111,22 @@ export async function listProviders(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unk
   return { providers: rows, catalog_updated: cat.updated, probe_timeout_ms: timeoutMs };
 }
 
+/** What each provider was used for, from the runs this Hub holds for the caller's organisation (S13): how many runs, on which models, and when one last wrote an event,
+ *  which is when the provider last answered. A provider no run used has no entry. The owner of the Hub sees every run. */
+export interface ProviderUse { runs: number; last_answered_at: string | null; models: { model: string; runs: number }[]; is_default: boolean }
+export function providerUse(sqlite: Database, org: string | null, defaultName: string): Record<string, ProviderUse> {
+  const rows = sqlite.query(`select provider, model, count(*) n, max(coalesce(last_event_at, ended_at, started_at)) at from runs where provider is not null and provider != ''${org === null ? "" : " and org_id = ?"} group by provider, model`).all(...(org === null ? [] : [org])) as { provider: string; model: string | null; n: number; at: string | null }[];
+  const out: Record<string, ProviderUse> = {};
+  for (const r of rows) {
+    const u = (out[r.provider] ??= { runs: 0, last_answered_at: null, models: [], is_default: r.provider === defaultName });
+    u.runs += r.n;
+    if (r.at && (!u.last_answered_at || r.at > u.last_answered_at)) u.last_answered_at = r.at;
+    if (r.model) u.models.push({ model: r.model, runs: r.n });
+  }
+  for (const u of Object.values(out)) u.models.sort((a, b) => b.runs - a.runs || a.model.localeCompare(b.model));
+  return out;
+}
+
 // ---- who steps in when a model stops (E5): the order the repository's policy file gives, and which hosts a person said yes to ----
 export interface StandInsAnswer {
   from: string;
@@ -127,7 +144,10 @@ export function mount(ctx: RouteCtx): void {
     if (!probeAllowed(ctx, c)) return c.json({ error: "loopback only without a token" }, 403);
     const t = Number.parseInt(process.env.LOKI_PROVIDER_PROBE_TIMEOUT_MS ?? "", 10);
     const ms = t > 0 ? t : DEFAULT_TIMEOUT_MS;
-    return c.json(await cached(String(ms), () => listProviders(ms)));
+    const read = (await cached(String(ms), () => listProviders(ms))) as { providers: { id: string }[] } & Record<string, unknown>;
+    // the machine's probe is shared; what the runs show is the caller's own organisation's, so it is added here and never cached
+    const a = currentActor(), use = providerUse(ctx.db.$client, a && a.kind !== "owner" ? a.orgId : null, process.env["LOKI_PROVIDER"] || "claude");
+    return c.json({ ...read, providers: read.providers.map((p) => ({ ...p, use: use[p.id] ?? null })) });
   });
   const orgOf = (c: Context): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : c.req.query("org") || ownerOrg(ctx.db) || null; };
   const answer = (org: string | null): StandInsAnswer => {
