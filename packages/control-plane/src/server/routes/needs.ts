@@ -17,7 +17,7 @@ import type { RouteCtx } from "./index.ts";
 import type { GoalView } from "./programs.ts";
 import type { QueueEnd } from "./queue.ts";
 import { repositories } from "./ship.ts";
-import { goalWaits, goalsSeenBy, listWork, ownerHere, ownView, pausedRuns, refusedRuns, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
+import { goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
 
 /** question: something only a person can say. approval: a yes. hold: Loki stopped and a person has to look or do something elsewhere. */
 export type NeedKind = "question" | "approval" | "hold";
@@ -56,7 +56,7 @@ export interface NeedAction {
   label: string; primary: boolean; method: "POST" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
-export interface NeedsAnswer { items: Need[]; /** Something odd: edited records, paused runs, runs with refused requests; the first two are also in items. */ odd: Need[]; total: number; next_cursor: string | null; /** what this person may do; a viewer may do neither */ can: { answer: boolean }; /** what waits on other people, for one who may answer nothing */ others: number }
+export interface NeedsAnswer { items: Need[]; /** Something odd: edited records, paused runs, runs with refused requests; the first two are also in items. */ odd: Need[]; total: number; next_cursor: string | null; /** what this person may do; a viewer may do neither */ can: { answer: boolean; start: boolean }; /** what waits on other people, for one who may answer nothing */ others: number }
 
 type Rec = Record<string, unknown>;
 const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);
@@ -106,9 +106,9 @@ export function actionsOf(a: { run: { source_id: string; run_id: string } | null
       out.push({ ...post("stop", "Take it out of the queue", false, `${at}/cancel`), instead: off, confirm: "Loki will not go on with this work. What it did so far stays." });
     }
     else if ((a.on === "start_again" || a.on === null) && a.lines?.can_rerun) out.push(post("start_again", a.lines.left_count > 1 ? `Have Loki fix these ${a.lines.left_count}` : "Start it again", true, `${base}/retry`));
-    else if ((a.on === "review" || (a.on === "start_again" && a.lines?.who === "you")) && a.prUrl) out.push({ id: "open_pr", label: "Review the pull request", primary: true, method: "LINK", path: a.prUrl, body: null, ask: [], confirm: null, instead: null });
+    else if (!a.distrusted && (a.on === "review" || (a.on === "start_again" && a.lines?.who === "you")) && a.prUrl) out.push({ id: "open_pr", label: "Review the pull request", primary: true, method: "LINK", path: a.prUrl, body: null, ask: [], confirm: null, instead: null });
     const look = a.on === "look";
-    out.push({ id: "open", label: look ? "Open your app" : "Open it", primary: look, method: "LINK", path: a.link ?? `#run/${encodeURIComponent(a.run.source_id)}/${encodeURIComponent(a.run.run_id)}`, body: null, ask: [], confirm: null, instead: null });
+    out.push({ id: "open", label: look ? "Open its page" : "Open it", primary: look, method: "LINK", path: a.link ?? `#run/${encodeURIComponent(a.run.source_id)}/${encodeURIComponent(a.run.run_id)}`, body: null, ask: [], confirm: null, instead: null });
     if (a.seen) out.push(seenAction(a.seen.work, a.seen.run_id));
   }
   return out;
@@ -160,13 +160,13 @@ export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   app.get("/v1/needs", (c) => {
     const actor = currentActor();
-    const answer = !actor || actor.kind === "owner" || actor.scopes.includes("runs:write");
+    const start = mayStart(ctx, c), answer = !actor || actor.kind === "owner" || actor.scopes.includes("runs:write");
     const canAct = ownerHere(ctx, c), canDistrust = mayDistrust(), first = !c.req.query("cursor");
     // the ship records are files of this machine, so only its owner reads them; they are counted on every page and listed with the first
     const deploys = canAct ? heldDeployNeeds(ctx) : [];
     const w = listWork(db, { goals: goalsSeenBy(ctx, c), bucket: "needs", view: ownView(), limit: PAGE, cursor: c.req.query("cursor") || undefined, heldDeploys: deploys.map((n) => n.repo ?? ""), withOdd: first });
     const total = w.counts.needs;
-    if (!answer) return c.json({ items: [], odd: [], total: 0, next_cursor: null, can: { answer }, others: total } satisfies NeedsAnswer);
+    if (!answer) return c.json({ items: [], odd: [], total: 0, next_cursor: null, can: { answer, start }, others: total } satisfies NeedsAnswer);
     const card = (run: string): QuestionCard | null => {
       const row = ctx.sqlite?.query("select source_id s from runs where run_id = ? order by started_at desc limit 1").get(run) as { s: string } | null | undefined;
       return row ? blockedCard(loadEvents(db, row.s, run), "SPEC_CONFLICT") : null;
@@ -184,7 +184,7 @@ export function mount(ctx: RouteCtx): void {
       if (x.waiting?.on === "paused") continue;
       const run = { source_id: x.latest.source_id, run_id: x.latest.run_id };
       const signIn = x.lines?.command === SIGN_IN_COMMAND;
-      const base = { id: x.id, title: x.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.") : [], app: x.app };
+      const base = { id: x.id, title: x.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.") : [], app: x.app };
       const seen = { work: x.id, run_id: run.run_id };
       const asked: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct, link: base.link });
       const open: NeedAction[] = [...asked, seenAction(seen.work, seen.run_id)];
@@ -209,6 +209,6 @@ export function mount(ctx: RouteCtx): void {
       return { id: `odd:${o.id}`, kind: "hold", title: o.title, repo: o.origin_repo, why: o.odd.say, at: o.at, link: `#run/${encodeURIComponent(o.run.source_id)}/${encodeURIComponent(o.run.run_id)}`, run: o.run, question: null, items: [], pr_url: null, goal: null,
         lines, odd: o.odd, steps: [], app: null, actions: actionsOf({ run: o.run, on: null, lines, odd: o.odd, prUrl: null, canAct, canDistrust, distrusted: shown.has(`${o.run.source_id}/${o.run.run_id}`) }) } satisfies Need;
     }) : [];
-    return c.json({ items, odd: oddNeeds, total, next_cursor: w.next_cursor, can: { answer }, others: 0 } satisfies NeedsAnswer);
+    return c.json({ items, odd: oddNeeds, total, next_cursor: w.next_cursor, can: { answer, start }, others: 0 } satisfies NeedsAnswer);
   });
 }

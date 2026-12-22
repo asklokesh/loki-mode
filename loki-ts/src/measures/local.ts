@@ -17,8 +17,9 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
   const groups = new Map<string, Piece>(), commands = new Set<string>();
   const runs = repoRuns(repoDir).map((r) => ({ r, evs: readEvents(join(r.dir, "events.jsonl")) })).filter((x) => x.evs.length > 0);
   const rows = runs.map(({ r, evs }) => ({ evs, row: projectRun(evs, "local", r.id) })).sort((a, b) => (a.row.startedAt ?? "").localeCompare(b.row.startedAt ?? "") || (a.row.runId < b.row.runId ? 1 : -1));
+  const ids = new Set(rows.map((x) => x.row.runId));
   for (const { evs, row } of rows) {
-    const id = groupOf(row as Parameters<typeof groupOf>[0]), last = evs[evs.length - 1], ended = row.endedAt !== null;
+    const id = groupOf(row as Parameters<typeof groupOf>[0], (_source, id) => ids.has(id)), last = evs[evs.length - 1], ended = row.endedAt !== null;
     const label = effectiveVerdict({ verdict: row.verdict, tampered: row.tampered === 1, attested: row.attested === 1, sig_checked: row.sigChecked === 1 }) ?? (ended ? "UNKNOWN" : "running");
     const title = titleOf(evs.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data);
     const paused = !ended && /pause/.test(last?.type ?? "");

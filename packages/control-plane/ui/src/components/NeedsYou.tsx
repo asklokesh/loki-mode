@@ -158,7 +158,7 @@ function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone
       {n.steps && n.steps.length > 0 ? <ol className="steps">{n.steps.map((t, i) => <li key={i}>{t}</li>)}</ol> : null}
       {goal && goal.lines.length > 0 ? <Drop n={n} onDone={finish} /> : null}
       {actions.length > 0 ? <ActionButtons actions={actions} onDone={finish} /> : null}
-      {pressed ? <p className="msg" role="status">Done. This card goes when the run has moved on.</p> : null}
+      {pressed ? <p className="msg" role="status">{actions.some((a) => a.id === "seen") ? "Done. If this card stays, something still waits on you. Mark as seen takes it away." : "Done. This card goes when the run has moved on."}</p> : null}
     </article>
   );
 }
@@ -171,7 +171,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, top = nu
   let body: React.ReactNode;
   if (!a) body = error ? <div className="err" role="alert">{error} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : <Loading what="Reading what waits on you" />;
   else if (!a.can.answer) body = <EmptyState say={`${a.others} thing${s(a.others)} wait${a.others === 1 ? "s" : ""} on other people.`} next={<a className="btn" href="#work">See the work</a>} />;
-  else if (a.items.length === 0) body = <EmptyState say="Nothing is waiting on you." next={<a className="btn pri" href="#settings/start">Start something</a>} />;
+  else if (a.items.length === 0) body = <EmptyState say="Nothing is waiting on you." next={a.can.start === false ? <a className="btn" href="#work">See the work</a> : <a className="btn pri" href="#settings/start">Start something</a>} />;
   else body = a.items.map((n) => <Card key={`${n.id} ${n.goal?.repo ?? ""}`} n={n} stamp={a} onDone={onDone} />);
   return (
     <section className="page"><div className="dwrap narrow">

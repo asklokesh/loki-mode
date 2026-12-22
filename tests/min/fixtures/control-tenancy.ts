@@ -525,7 +525,7 @@ await leg("every /v1 route this server registers declares a scope (ROUTE_SCOPES)
   const declared = new Set(auth.ROUTE_SCOPES.map(([m, p]: [string, string]) => `${m} ${p}`));
   const reg = (t.app.routes as { method: string; path: string }[]).filter((r) => r.path.startsWith("/v1/") && r.method !== "ALL").map((r) => `${r.method} ${r.path}`);
   ok(reg.length > 40, `only ${reg.length} routes seen`);
-  eq([...new Set(reg.filter((r) => !declared.has(r)))], [], "undeclared routes");
+  eq([...new Set(reg.filter((r) => !declared.has(r) && !declared.has(r.replace(/\/[^/]+$/, "/*"))))], [], "undeclared routes");
   eq(auth.requiredScope("GET", "/v1/runs/a/b/artifact/x/y.json"), "machine", "wildcard pattern");
   eq(auth.requiredScope("GET", "/v1/runs/a/b/events"), "runs:read", "per-run read");
   eq(auth.requiredScope("HEAD", "/v1/runs"), "runs:read", "HEAD is GET");

@@ -299,7 +299,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
               <div className="eyebrow">Your app</div>
               <p className="plain"><b>{app.name}</b>{app.folder ? ", in this folder on the machine that runs this Hub." : ", on the machine that runs this Hub."}</p>
               {app.folder ? <CopyCommand cmd={app.folder} label="Copy the folder" /> : null}
-              <div className="btns"><a className="btn pri" href={to("proof")}>Open your app</a></div>
+              {running ? null : <div className="btns"><a className="btn" href={to("proof")}>See its proof</a></div>}
             </div>
           ) : null}
           {workPage && work && onSeen ? <Seen work={work} newer={arrived} onChange={onSeen} /> : null}

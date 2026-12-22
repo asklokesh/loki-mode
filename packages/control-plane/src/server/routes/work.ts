@@ -106,6 +106,7 @@ export interface AppRef { name: string; folder: string }
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string; /** with kind edited: which of the two it is */ record?: "edited" | "unsigned"; /** with kind paused or refused: the places that were refused, at most 20 */ places?: string[] }
 export const EDITED_SAY = "This run's record was changed after Loki signed it. Do not merge it.";
 export const UNSIGNED_SAY = "This run says it is done, but its record is not signed, so nothing here shows that it is. Do not merge it on this record alone.";
+export const DISTRUSTED_SAY = "A person marked this run as not trusted. Do not merge it.";
 /** What stands out about a record that does not hold: changed after it was signed, or never signed. */
 export const recordSay = (verdict: string): string => (verdict.toUpperCase().startsWith("UNVERIFIED") ? UNSIGNED_SAY : EDITED_SAY);
 export const refusedSay = (n: number): string => `Loki refused ${n} ${n === 1 ? "request" : "requests"} to places it was not allowed to reach.`;
@@ -114,7 +115,8 @@ const OK_VERDICT = /^(VERIFIED|ALREADY_SATISFIED)/, INTEGRITY_VERDICT = /^(TAMPE
  *  a record that was edited or is unverified, a run the watch paused, a question, a merged or closed pull request (ends the wait), a pull request a person has to review,
  *  TESTED items to decide, a turn that is Loki's (it waits in Needs you because nobody else will press it), a stop by a person, and a finished run with nothing left.
  *  A later attempt replaces the work's newest attempt, and a person's acknowledgement (stored with who and when) holds for that attempt only.
- *  A record a person marked as not trusted no longer waits; a question with an answer that stands is being worked on; a finished new app of this Hub waits to be looked at. */
+ *  A person's mark "not trusted" comes before every advice to use the work: an edited record that has it no longer waits, an open pull request or items to approve wait with
+ *  "do not merge it", and nothing it made is called delivered. A question with an answer that stands is being worked on; a finished new app of this Hub waits to be looked at. */
 export function waitingOf(a: { verdict: string; pr: string | null | undefined; hasPr: boolean; outcome: { command?: unknown; ended?: unknown; next?: unknown; label?: unknown } | null; paused?: string | null; app?: boolean; distrusted?: boolean; answered?: boolean }): { bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null } {
   const v = a.verdict.toUpperCase(), who = whoOf(a);
   if (a.distrusted && INTEGRITY_VERDICT.test(v)) return { bucket: "history", waiting: null };
@@ -124,12 +126,14 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
   if (v.startsWith("SPEC_CONFLICT")) return { bucket: "needs", waiting: { on: "answer", why: "Loki has one question for you." } };
   if (a.hasPr && a.pr === "merged") return { bucket: "delivered", waiting: null };
   if (a.hasPr && a.pr === "closed") return { bucket: "history", waiting: null };
+  if (a.distrusted && who === "you" && a.outcome?.command !== SIGN_IN_COMMAND) return { bucket: "needs", waiting: { on: "check", why: DISTRUSTED_SAY } };
   if (who === "you" && a.hasPr) return { bucket: "needs", waiting: { on: "review", why: a.pr ? "Review and merge the pull request." : "The Hub has not read its pull request from GitHub yet. Look at it there to see whether it still needs you." } };
   if (a.outcome?.command === SIGN_IN_COMMAND) return { bucket: "needs", waiting: { on: "start_again", why: "Your AI provider did not take the sign-in. Sign in again or add credit, then start it again." } };
   if (who === "you") return { bucket: "needs", waiting: { on: "decide", why: "The run left items that need a decision." } };
   if (who === "loki") return { bucket: "needs", waiting: { on: "start_again", why: "Loki's turn. Start it again; it works on what is left." } };
   if (STOPPED_VERDICT.test(v) || a.outcome?.ended === "stopped") return { bucket: "history", waiting: null };
-  if (OK_VERDICT.test(v) && !a.hasPr && a.app) return { bucket: "needs", waiting: { on: "look", why: "Your app is built and its checks pass. Open it and try it, then mark it as seen." } };
+  if (OK_VERDICT.test(v) && !a.hasPr && a.distrusted) return { bucket: "history", waiting: null };
+  if (OK_VERDICT.test(v) && !a.hasPr && a.app) return { bucket: "needs", waiting: { on: "look", why: "Your app is built and its checks pass. Try it on the machine that runs this Hub, then mark it as seen." } };
   if (OK_VERDICT.test(v) && !a.hasPr) return { bucket: "delivered", waiting: null };
   if (typeof a.outcome?.command === "string" && a.outcome.command) return { bucket: "needs", waiting: { on: "next_step", why: typeof a.outcome.next === "string" && a.outcome.next ? a.outcome.next : "The run ended with a step Loki can take." } };
   return { bucket: "history", waiting: null };
@@ -177,6 +181,10 @@ export function afterQueue(lines: ResultLines | null, q: QueueEnd | null): Resul
   if (!lines || !q) return lines;
   return { ...lines, who: q.ending === "not_now" ? "loki" : "you", next: q.why, command: null };
 }
+
+/** The run's own lines once a person marked it as not trusted: written before that, they may still say to merge it. The turn of a run Loki starts again stays Loki's. Pure. */
+export const afterMark = (lines: ResultLines | null, distrusted: boolean): ResultLines | null =>
+  !lines || !distrusted || lines.who !== "you" || lines.command === SIGN_IN_COMMAND ? lines : { ...lines, next: DISTRUSTED_SAY.replace(/\.$/, ""), command: null };
 
 /** The same rule once the queue's own ending is known. ended: what waitingOf said of a run that ended, null for one that has not. An item held for a person, or one nobody
  *  can tell about, waits on them unless its pull request is settled or the run itself asks something first; an item that is not now, or back in the queue, waits on nobody:
@@ -229,8 +237,21 @@ export function refusedRuns(db: Db): Map<string, { n: number; places: string[] }
 }
 
 const issueKeyOf = (r: Row): string | null => (r.issueRef ? (canonicalIssueRef(r.issueRef, r.originRepo) ?? r.issueRef.toLowerCase()) : null);
-/** One piece of work: every attempt at one issue (any spelling of its reference), else every run of one change id (a brief's retry joins the run it retries), else the run alone. */
-export const groupOf = (r: Row): string => { const i = issueKeyOf(r); return i ? `issue:${i}` : r.changeId && r.changeId !== r.runId ? `change:${r.changeId}` : `run:${keyOf(r)}`; };
+/** True when the change id of a run is the id of another run of the same source: the run is a retry of that one (routes/control.ts retry of a task given in words). */
+export type IsRun = (source: string, changeId: string) => boolean;
+/** One piece of work: every attempt at one issue (any spelling of its reference), else the first run of a task given in words with every retry of it, else every run of one
+ *  change id, else the run alone. The key of a retry is the key of its first run, so starting it again moves the same piece on. */
+export const groupOf = (r: Row, isRun: IsRun): string => {
+  const i = issueKeyOf(r);
+  if (i) return `issue:${i}`;
+  if (!r.changeId || r.changeId === r.runId) return `run:${keyOf(r)}`;
+  return isRun(r.sourceId, r.changeId) ? `run:${r.sourceId}/${r.changeId}` : `change:${r.changeId}`;
+};
+/** The IsRun of a store, read once: over every run it holds, so a filtered list and a person's own list name a piece as the whole list does. */
+export function retriedRuns(db: Db): IsRun {
+  const first = new Set((db.$client.query("select distinct r.source_id s, r.change_id c from runs r join runs f on f.source_id = r.source_id and f.run_id = r.change_id where r.change_id <> r.run_id").all() as { s: string; c: string }[]).map((x) => `${x.s}/${x.c}`));
+  return (source, changeId) => first.has(`${source}/${changeId}`);
+}
 const asCursor = (r: Row): string => Buffer.from(JSON.stringify([r.startedAt ?? "", r.sourceId, r.runId])).toString("base64url");
 /** True when run a is after the cursor in the list's order (newest start first, then source and run id). */
 function afterCursor(r: Row, cursor: string): boolean {
@@ -284,7 +305,7 @@ export function standReader(db: Db, now = Date.now()): (a: { id: string; latest:
     if (!r.endedAt && a.paused) return { ...read, bucket: "needs", waiting: { on: "paused", why: a.paused }, later: null, queue: null, ack: null, answered: false };
     const answered = !!r.endedAt && a.verdict.toUpperCase().startsWith("SPEC_CONFLICT") && answerStands(db, r.sourceId, r.runId, now);
     const queue = queueEnd(r), w = withQueue(r.endedAt ? waitingOf({ verdict: a.verdict, pr: a.pr, hasPr: a.hasPr, outcome: a.outcome, app: !!made, distrusted, answered }) : null, queue, a.pr);
-    const ack = w.waiting ? acks.get(a.id) : undefined;
+    const ack = w.waiting ? acks.get(a.id) ?? acks.get(`change:${r.changeId}`) : undefined; // a mark given while a retry was still a piece of its own is kept under its change id
     if (ack && ack.runId === r.runId) return { ...read, bucket: "history", waiting: null, later: w.later, queue, ack: { by: ack.actor, at: ack.at }, answered };
     return { ...read, ...w, queue, ack: null, answered };
   };
@@ -300,7 +321,8 @@ export function listWork(db: Db, q: WorkQuery) {
   const rows = db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.sourceId), asc(runs.runId)).all();
   const verdictOf = (r: Row): string => String(effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }) ?? "UNKNOWN");
   const groups = new Map<string, Row[]>();
-  for (const r of rows) { const g = groupOf(r); const list = groups.get(g) ?? []; list.push(r); groups.set(g, list); }
+  const isRun = retriedRuns(db);
+  for (const r of rows) { const g = groupOf(r, isRun); const list = groups.get(g) ?? []; list.push(r); groups.set(g, list); }
   if (q.change !== undefined) for (const [g, list] of groups) if (g !== q.change && !list.some((r) => changeOf(r) === q.change || r.runId === q.change)) groups.delete(g);
   // runner, person and model keep a piece that has an attempt by them; the period keeps a piece whose newest attempt started in it.
   const by = runFilterSql({ ...q, since: undefined });
@@ -309,7 +331,7 @@ export function listWork(db: Db, q: WorkQuery) {
   const latests = [...groups.values()].map((l) => l[0]!);
 
   // A single run with no issue, no pull request and a text task may be a Loki command typed as a task: its title and seal decide (hiddenRun).
-  const maybeHidden = latests.filter((r) => groups.get(groupOf(r))!.length === 1 && !r.issueRef && !r.prUrl && (r.taskSource === null || r.taskSource === "text"));
+  const maybeHidden = latests.filter((r) => groups.get(groupOf(r, isRun))!.length === 1 && !r.issueRef && !r.prUrl && (r.taskSource === null || r.taskSource === "text"));
   const titles = new Map<string, string | null>();
   const readTitles = (rs: Row[]): void => { for (const [k, evs] of eventsOf(db, rs.filter((r) => !titles.has(keyOf(r))), and(eq(events.type, "stage.completed"), eq(events.stage, "intake")))) titles.set(k, titleOf(evs[0]?.data as Record<string, unknown> | undefined)); for (const r of rs) if (!titles.has(keyOf(r))) titles.set(keyOf(r), null); };
   readTitles(maybeHidden);
@@ -402,7 +424,7 @@ export function listWork(db: Db, q: WorkQuery) {
     const latest = w.latest, lp = parseRun(latest), l = label(latest), costs = w.list.map((r) => r.costUsd), prRun = prOf(w.list), pr = prRun?.prUrl ? prs.get(prRun.prUrl) : undefined;
     return {
       id: w.id, change_id: changeOf(latest), issue_ref: latest.issueRef, title: titleFor(w), origin_repo: w.list.map((r) => r.originRepo).find((o) => !!o) ?? null,
-      label: l.label, reason: l.reason, holds: l.holds, bucket: w.bucket, waiting: w.waiting, queue, ack: w.ack, odd: w.odd, app: w.app, trust: w.trust, lines: latest.endedAt ? afterQueue(resultLines(db, latest.sourceId, latest.runId, prRun ? pr?.state ?? null : null), queue) : null, attempts: w.list.length,
+      label: l.label, reason: l.reason, holds: l.holds, bucket: w.bucket, waiting: w.waiting, queue, ack: w.ack, odd: w.odd, app: w.app, trust: w.trust, lines: latest.endedAt ? afterMark(afterQueue(resultLines(db, latest.sourceId, latest.runId, prRun ? pr?.state ?? null : null), queue), w.trust === "not_trusted") : null, attempts: w.list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? r6((costs as number[]).reduce((a, b) => a + b, 0)) : null,
       pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
       latest: {
@@ -492,25 +514,32 @@ export function runChecks(db: Db, source: string, run: string, withDiff: boolean
 /** The file or check a hold line names: the text after its first ": " when a known rule matched it (kind is not "other"), as displayLabel's items do. */
 const fileOfLine = (kind: string, raw: string): string | null => (kind !== "other" && kind !== "disclosure" && raw.includes(": ") ? raw.slice(raw.indexOf(": ") + 2).trim().slice(0, 160) || null : null);
 
-/** What this Hub can do from the page that asked: act (the run action routes are registered here and the caller is on this machine), queue (the
+/** What this Hub can do from the page that asked: act (the run action routes are registered here and the caller is the owner on this machine), queue (the
  *  work queue routes are on) and, for one attempt, repo_local (its repository folder is on this machine; null when no attempt was named). The UI's
  *  canDo reads these to draw a control that cannot succeed as disabled, with the reason. */
 export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null; /** this viewer may start work from this page */ start: boolean; /** when start is false: one line that says who can */ start_who: string | null }
 /** What the caller may read of their own organisation, undefined for the owner, who sees every one. The marks of /ack are written in it, so a company's
  *  reader makes none in another. */
 export const ownView = (): View | undefined => viewOf(currentActor()) ?? undefined;
-/** The goals GET /v1/programs read in the folders of this machine, for the person whose machine it is; a scoped token sees only runs. */
 /** True for the person whose machine this is: the owner, asking from this machine on the Hub's own router. Only they stop, resume, retry or decide a deploy from the page. */
 export const ownerHere = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0]): boolean => {
   const a = currentActor();
   return ctx.act === ctx.app && ctx.peerIsLoopback(c) && (!a || a.kind === "owner");
 };
+/** True for a person who may start work from this page: the owner on this machine, or, on a Hub other machines reach, one who may hand work to its queue. On a Hub only this
+ *  machine reaches, POST /v1/start is the owner's alone (auth.ts ROUTE_SCOPES and REMOTE_SCOPES), so nobody else is offered it there. */
+export const mayStart = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0]): boolean => {
+  const who = currentActor();
+  return ownerHere(ctx, c) || (ctx.act !== ctx.app && !!ctx.queue && (!who || who.kind === "owner" || who.scopes.includes("work:start")));
+};
+/** The goals GET /v1/programs read in the folders of this machine, for the person whose machine it is; a scoped token sees only runs. */
 export const goalsSeenBy = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0]): readonly GoalView[] => (ownerHere(ctx, c) ? ctx.goals?.rows ?? [] : []);
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const capsOf = (c: Parameters<RouteCtx["peerIsLoopback"]>[0], at: { source_id: string; run_id: string } | null): WorkCaps => {
-    const act = ctx.act === ctx.app && ctx.peerIsLoopback(c), who = currentActor(), start = act || (!!ctx.queue && (!who || who.kind === "owner" || who.scopes.includes("work:start")));
-    return { act, queue: !!ctx.queue, repo_local: at ? runFolderOf(db, at.source_id, at.run_id) !== null : null, start, start_who: start ? null : "Only the owner of this Hub, on the machine that runs it, or a person who was given leave to start work can start it." };
+    const act = ownerHere(ctx, c), start = mayStart(ctx, c);
+    const start_who = start ? null : ctx.act === ctx.app ? "Only the owner of this Hub, on the machine that runs it, can start work here." : "Only the owner of this Hub, on the machine that runs it, or a person who was given leave to start work can start it.";
+    return { act, queue: !!ctx.queue, repo_local: at ? runFolderOf(db, at.source_id, at.run_id) !== null : null, start, start_who };
   };
   // Reading the list is what keeps its pull requests true, on a shared Hub too: no page has to ask for that on the machine that runs Loki.
   const readPrs = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]): boolean => probeAllowed(ctx, c) && !!ctx.prs?.read().checking;
@@ -550,7 +579,7 @@ export function mount(ctx: RouteCtx): void {
     if (!probeAllowed(ctx, c)) return c.json({ error: "this needs the Hub's token or a request from this machine", code: "ack_refused" }, 403);
     const w = listWork(db, { include_hidden: true, view: ownView(), change: c.req.param("id") }).work[0];
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
-    db.delete(workAcks).where(eq(workAcks.workId, w.id)).run();
+    db.delete(workAcks).where(inArray(workAcks.workId, [w.id, `change:${w.change_id}`])).run();
     audit(db, { kind: "work.unack", target: w.id, result: "ok" });
     return c.json({ ok: true, work_id: w.id });
   });
@@ -574,7 +603,7 @@ export function mount(ctx: RouteCtx): void {
     const mine = w && w.latest.run_id === run && w.latest.source_id === source ? w : null;
     const lines = mine ? mine.lines : resultLines(db, source, run);
     const odd = mine?.odd ?? null;
-    return c.json({ lines, odd, actions: actionsOf({ run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, lines: mine ? lines : null, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c), canDistrust: mayDistrust(), queue: mine?.queue ?? null, noQueue: noQueue(ctx) }) });
+    return c.json({ lines, odd, actions: actionsOf({ run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, lines: mine ? lines : null, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c), canDistrust: mayDistrust(), distrusted: mine?.trust === "not_trusted", queue: mine?.queue ?? null, noQueue: noQueue(ctx) }) });
   });
   // DB reads plus, for a named changed file, a git diff in the run's discovered checkout. The diff is read only for the owner on a server where the
   // bearer token is the gate or the peer is loopback (probeAllowed, as the spawning reads); a scoped token gets the items with diff null.

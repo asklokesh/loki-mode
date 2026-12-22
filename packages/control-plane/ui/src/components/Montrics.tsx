@@ -199,7 +199,7 @@ export function MontricsView({ page, asked, q, onOpen, onBy, onFilter, said, sha
           </div>
           <div className="card">
             <h2>What is waiting on us?</h2>
-            <p className="sub">{page.waits.length ? "Work that stands still until a person acts, now." : "Nothing is waiting on a person."}</p>
+            <p className="sub">{page.waits.length ? "Work that stands still until a person acts, now." : waiting?.note.includes("held") ? `No work is waiting on a person. ${waiting.note}.` : "Nothing is waiting on a person."}</p>
             {page.waits.length ? <Bars aria="Waiting on" onOpen={onOpen} items={page.waits.map((w) => ({ key: w.on, label: WAIT_WORD[w.on] ?? CAP(w.on), note: oldestText(w.oldest), n: w.n, text: String(w.n), rows: w.rows }))} /> : null}
           </div>
           <div className="card">

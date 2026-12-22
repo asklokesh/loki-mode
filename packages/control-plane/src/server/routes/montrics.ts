@@ -15,7 +15,8 @@ import { currentActor, viewOf } from "../auth.ts";
 import { address, factsOf } from "../montrics_facts.ts";
 import { lastCheck } from "./drift.ts";
 import type { RouteCtx } from "./index.ts";
-import { goalsSeenBy } from "./work.ts";
+import { heldDeployNeeds } from "./needs.ts";
+import { goalsSeenBy, ownerHere } from "./work.ts";
 
 const DAY_MS = 86_400_000, HOUR_MS = 3_600_000, ROWS_PAGE = 200;
 const BY = ["repo", "team", "model", "org", "person"] as const;
@@ -47,7 +48,7 @@ const namesOn = (db: Db, orgIds: readonly string[]): boolean => {
   return orgIds.every((o) => on.has(o));
 };
 
-interface Asked { view: View | undefined; scope: Scope; p: Period; f: Facts; names: boolean }
+interface Asked { view: View | undefined; scope: Scope; p: Period; f: Facts; names: boolean; /** the deploys held on this machine that Needs you counts and Waiting on people does not */ heldDeploys: number }
 /** The view, filters, period and facts of one request, or the answer that refuses it. */
 function ask(ctx: RouteCtx, c: Context): Asked | Response {
   const { db } = ctx;
@@ -66,7 +67,9 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
     scope[k] = k === "repo" ? v.toLowerCase() : v;
   }
   if (scope.person !== undefined && !names) return err(c, 403, "People's names are off for this organisation. An admin turns them on in the Montrics settings.", "names_off");
-  return { view, scope, p, f, names };
+  // a deploy has a repository and nothing else the filters name; only the owner on this machine has them in Needs you (routes/work.ts GET /v1/work)
+  const only = scope.repo, heldDeploys = !ownerHere(ctx, c) || scope.org || scope.team || scope.model || scope.person ? 0 : heldDeployNeeds(ctx).filter((n) => !only || n.repo?.toLowerCase() === only || n.repo?.toLowerCase().endsWith(`/${only}`)).length;
+  return { view, scope, p, f, names, heldDeploys };
 }
 
 const piecesOf = (a: Asked, ids: readonly string[]): Map<string, Asked["f"]["pieces"][number]> => { const want = new Set(ids); return new Map(a.f.pieces.filter((x) => want.has(x.id)).map((x) => [x.id, x])); };
@@ -78,7 +81,8 @@ function page(db: Db, a: Asked) {
   const days = Math.max(1, Math.round((Date.parse(p.to) - Date.parse(p.from)) / DAY_MS));
   const before: Period = { from: new Date(Date.parse(p.from) - (Date.parse(p.to) - Date.parse(p.from))).toISOString(), to: p.from };
   const fig = (id: MeasureId): Figure => figure(id, f, s, p, addr);
-  const six = SIX.map(fig);
+  const held = a.heldDeploys ? `${a.heldDeploys} held ${a.heldDeploys === 1 ? "deploy is" : "deploys are"} counted in Needs you, not here` : "";
+  const six = SIX.map(fig).map((x) => (x.id === "waiting" && held ? { ...x, note: x.n ? `${x.note}; ${held}` : held } : x));
   const delivered = six[0]!, spent = six[5]!;
   const per = delivered.n === 0 ? "Nothing delivered" : spent.value === null ? "Not measured" : usdText(spent.value / delivered.n);
 

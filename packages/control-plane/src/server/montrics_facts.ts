@@ -14,7 +14,7 @@ import { changes, events, localRepos, orgs, prOutcomes, runs, scorecards, teamRe
 import { effectiveVerdict } from "./integrity.ts";
 import { titleOf } from "./runs.ts";
 import { goalOfChange, type GoalView } from "./routes/programs.ts";
-import { goalWaits, groupOf, hiddenRun, pausedRuns, pausedSay, prReads, standReader } from "./routes/work.ts";
+import { goalWaits, groupOf, hiddenRun, pausedRuns, pausedSay, prReads, retriedRuns, standReader } from "./routes/work.ts";
 
 const DAY_MS = 86_400_000;
 export const FACTS_TTL_MS = 30_000;
@@ -88,7 +88,8 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   const rows = db.select().from(runs).where(view ? within(view, runs.orgId, runs.originRepo) : undefined).all();
   rows.sort((a, b) => cmp(a.startedAt ?? "", b.startedAt ?? "") || cmp(b.sourceId, a.sourceId) || cmp(b.runId, a.runId)); // oldest first, exactly the reverse of Work's order, so the newest try is the same one
   const groups = new Map<string, Run[]>();
-  for (const r of rows) { const g = groupOf(r); const l = groups.get(g); if (l) l.push(r); else groups.set(g, [r]); }
+  const isRun = retriedRuns(db);
+  for (const r of rows) { const g = groupOf(r, isRun); const l = groups.get(g); if (l) l.push(r); else groups.set(g, [r]); }
   // a Loki command line that was recorded as a task is not work: Work does not list it (routes/work.ts hiddenRun), so nothing here counts it
   const paused = new Map(pausedRuns(db, null).map((p) => [`${p.source_id}/${p.run_id}`, p]));
   const titles = titlesOf(db, new Set([...[...groups.values()].map((l) => keyOf(l[l.length - 1]!)), ...paused.keys()]));
@@ -152,7 +153,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     if (goal && waiting?.on !== "paused") waiting = null; // the goal's row asks for all of its parts; a part the watch paused is asked for by itself, as in Needs you
     pieces.push({
       id, title: titles.get(keyOf(latest)) ?? latest.issueRef ?? latest.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: list[0]!.startedAt,
-      goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? null, tries, pr, waiting, later, ...(goal?.open || s.answered ? { goes_on: true } : {}), ...(s.app ? { app: true } : {}),
+      goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? null, tries, pr, waiting, later, ...(goal?.open || s.answered ? { goes_on: true } : {}), ...(s.app ? { app: true } : {}), ...(s.distrusted && prRun === latest ? { distrusted: true } : {}),
     });
     if (goal) { const p = pieces[pieces.length - 1]!, have = partOf.get(goal.id); if (!have || (latest.startedAt ?? "") > (have.tries[have.tries.length - 1]!.started_at ?? "")) partOf.set(goal.id, p); }
   }

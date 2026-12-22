@@ -30,9 +30,10 @@
 # VERSION, then commits the result itself.
 #
 # RELEASE GATE: --ship runs the fast local checks (syntax, typecheck, version-consistency,
-# release-notes) and refuses on a failure. The full tests under tests/min/ run locally
-# (bash scripts/local-ci.sh); run them before cutting a release. GitHub runs no
-# test workflow, and publishing never waits on a test job.
+# release-notes) and refuses on a failure. What to run by hand before a ship, and the
+# full tests (bash scripts/local-ci.sh) that run beside the next one, are in
+# docs/dev/release-checklist.md. GitHub runs no test workflow, and publishing never
+# waits on a test job.
 #
 # Files intentionally NOT bumped by this script (left to the maintainer):
 #   - vscode-extension/package.json: CLAUDE.md marks this DEPRECATED since

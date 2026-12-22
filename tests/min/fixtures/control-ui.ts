@@ -35,7 +35,7 @@ await leg("S2: nothing in the pages decides a list, counts one or keeps what was
 await leg("S3: Mark as seen names the attempt on screen; a newer attempt is said and opened, nothing is hidden; once marked, who and when with a way back; nothing is drawn for work that waits on nobody", async () => {
   const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js")), { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
   const { Seen } = await import(join(ui, "components/WorkDetail.tsx")), api = await import(join(ui, "api.ts")), draw = (o: Record<string, unknown>): string => renderToStaticMarkup(createElement(Seen, { work: { id: "issue:acme/api#1", bucket: "needs", waiting: { on: "review", why: "Its pull request is open." }, ack: null, latest: { run_id: "r2" }, ...o }, onChange: () => {} }));
-  const h = draw({}); ok0(h.includes("<b>Needs you.</b> Its pull request is open.") && h.includes(">Mark as seen</button>"), `the button: ${h}`);
+  const text = (x: string): string => x.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(), h = draw({}); ok0(text(h) === "Needs you. Its pull request is open. Mark as seen", `the button: ${h}`);
   const seen = draw({ bucket: "history", waiting: null, ack: { by: "ana", at: new Date().toISOString() } }); ok0(seen.includes("Marked as seen by ana just now") && seen.includes(">Put it back</button>") && !seen.includes(">Mark as seen<"), `who and when: ${seen}`);
   eq(draw({ bucket: "delivered", waiting: null }), "", "nothing waits");
   const was = globalThis.fetch, sent: unknown[] = []; let status = 200, body: unknown = { ok: true, by: "ana", at: "t" };
@@ -513,8 +513,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
   await leg("service: #settings opens the Settings page", async () => {
     const router = await import(join(ui, "lib/router.ts"));
-    eq(router.parse("#settings").view, "setup", "#settings");
-    eq(router.parse("#setup").view, "setup", "#setup");
+    for (const at of ["#settings", "#setup"]) eq([router.parse(at).hub, router.parse(at).tab], ["settings", "hub"], at);
   });
   rmSync(sdir, { recursive: true, force: true });
 }
