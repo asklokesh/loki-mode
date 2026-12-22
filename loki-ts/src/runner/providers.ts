@@ -1,5 +1,6 @@
 // Provider invocation module. Port of providers/loader.sh + the per-provider
-// shell configs (claude.sh, opencode.sh). Supported providers: claude, opencode.
+// shell configs (claude.sh, opencode.sh), plus the agents reached through the Agent
+// Client Protocol (runner/provider_acp.ts), which have no shell config.
 //
 // Bash sources (the single source of truth -- keep references current when
 // the shell side changes):
@@ -64,7 +65,8 @@ import type {
 import { createAdapter } from "./agent_adapter.ts";
 import { agentPins, PROVIDER_DEFAULT_MODEL, canonicalSessionPin, catalogModelIds, claudeContextWindow, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
 import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthroughEnv } from "../providers/model_routes.ts";
-import { opencodeAccess, opencodeAdapter } from "./provider_opencode.ts";
+import { opencodeAdapter } from "./provider_opencode.ts";
+import { agentAccess, PROTOCOL_AGENTS, protocolAdapter } from "./provider_acp.ts";
 import { AGENT_SEEN_ENV, type AgentSeen, type PinState } from "../supply/supply_guard.ts";
 import { LOGIN_OUTSIDE, standInLogin, type ModelAccess } from "./container_network.ts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
@@ -126,6 +128,9 @@ export async function resolveAdapter(name: ProviderName): Promise<AgentAdapter> 
       return claudeCliAdapter();
     case "opencode":
       return opencodeAdapter();
+    case "codex":
+    case "gemini":
+      return protocolAdapter(PROTOCOL_AGENTS[name]);
     default: {
       // Defensive: TS exhaustiveness should make this unreachable, but a
       // bad cast at the call site (e.g. user-supplied name) lands here.
@@ -625,7 +630,7 @@ function containerProblem(provider: string, env: Readonly<Record<string, string 
   return typeof h === "string" ? { text: `${h}; reinstall Loki so autonomy/sandbox.sh and autonomy/seccomp-sandbox.json are whole` } : null;
 }
 /** What a container session of this provider is given to reach its model, or why it cannot be given it. */
-export const containerAccess = (provider: string, env: NodeJS.ProcessEnv): ModelAccess | { why: string } => provider === "claude" ? claudeAccess(env) : opencodeAccess(env);
+export const containerAccess = (provider: string, env: NodeJS.ProcessEnv): ModelAccess | { why: string } => provider === "claude" ? claudeAccess(env) : agentAccess(provider, env);
 /** Claude Code's own endpoint and login for a container session. A login that is a header (an API key, a setup token, a gateway or route token) stays with
  *  the proxy outside: the session holds a stand-in the proxy exchanges on the way to the model. A cloud that signs each request needs its keys inside. */
 export function claudeAccess(env: NodeJS.ProcessEnv): ModelAccess | { why: string } {
@@ -1480,15 +1485,15 @@ export const adapterNameOf = (provider: string, env: Readonly<Record<string, str
 export function adapterIdentity(provider: string, env: NodeJS.ProcessEnv = process.env): { adapter: string; adapter_version: string; adapter_pin: PinState | "not compared"; endpoint: string } {
   const adapter = adapterNameOf(provider, env), seen = agentSeen(env);
   const version = seen?.adapter === adapter ? seen.version : containerNeeded(provider, env) ? agentPins()[adapter] : sessionBinaryVersion(env);
-  return { adapter, adapter_version: version || "unknown", adapter_pin: seen?.adapter === adapter ? seen.pin : "not compared", endpoint: (provider === "claude" ? claudeEndpoint(env) : opencodeEndpoint(env)) || "unknown" };
+  return { adapter, adapter_version: version || "unknown", adapter_pin: seen?.adapter === adapter ? seen.pin : "not compared", endpoint: (provider === "claude" ? claudeEndpoint(env) : agentEndpoint(provider, env)) || "unknown" };
 }
 /** What the run's start found when it held the agent against its pin (engine10/supervisor.ts settleAgent), carried to every process of the run. */
 function agentSeen(env: Readonly<Record<string, string | undefined>>): AgentSeen | null {
   try { return env[AGENT_SEEN_ENV] ? JSON.parse(env[AGENT_SEEN_ENV]!) as AgentSeen : null; } catch { return null; }
 }
 const hostOf = (url: string | undefined): string => { try { return new URL(url ?? "").hostname; } catch { return ""; } };
-function opencodeEndpoint(env: NodeJS.ProcessEnv): string {
-  const access = opencodeAccess(env);
+function agentEndpoint(provider: string, env: NodeJS.ProcessEnv): string {
+  const access = agentAccess(provider, env);
   return "endpoint" in access ? access.endpoint.replace(/:\d+$/, "") : "";
 }
 /** The host Claude Code sends the session to: a model route or base URL when one is set, the cloud it was told to use, else Anthropic's API. */

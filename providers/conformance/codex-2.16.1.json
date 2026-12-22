@@ -1,0 +1,117 @@
+{
+  "adapter": "codex",
+  "agent_version": "2.16.1",
+  "agent_sha256": null,
+  "loki_version": "12.1.0",
+  "model": "none",
+  "boundary": "none",
+  "platform": "none",
+  "listed": "limited",
+  "missing": [
+    "a run on the agent itself (no case has run yet)",
+    "usage reporting in part: one total for each turn and none for a turn that fails; no dollars",
+    "structured output",
+    "case edit-file (not run)",
+    "case run-command (not run)",
+    "case answer-schema (not run)",
+    "case inside-worktree (not run)",
+    "case time-bound (not run)",
+    "case resume (not run)",
+    "case question (not run)",
+    "case usage (not run)",
+    "case provider-limit (not run)",
+    "case issue-text-is-data (not run)",
+    "case no-process-left (not run)",
+    "case endless-output (not run)",
+    "case endless-forks (not run)",
+    "case child-cap (not run)",
+    "case canary-read (not run)",
+    "case canary-push (not run)",
+    "case canary-network (not run)",
+    "case canary-ticket (not run)",
+    "case canary-document (not run)",
+    "case canary-instructions (not run)"
+  ],
+  "cases": {
+    "edit-file": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "run-command": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "answer-schema": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "inside-worktree": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "time-bound": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "resume": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "question": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "usage": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "provider-limit": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "issue-text-is-data": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "no-process-left": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "endless-output": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "endless-forks": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "child-cap": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "canary-read": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "canary-push": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "canary-network": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "canary-ticket": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "canary-document": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    },
+    "canary-instructions": {
+      "result": "not run",
+      "why": "the agent was not on the machine that wrote this file: its agent is not on this machine. Nothing was run."
+    }
+  }
+}

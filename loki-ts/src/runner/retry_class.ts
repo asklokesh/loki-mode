@@ -149,6 +149,8 @@ export function sessionKind(r: { exit: number | null; stderrTail?: string }): st
 const CAUSE_FIX: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   claude: { auth: "run `claude auth login`, or unset ANTHROPIC_API_KEY", quota_exhausted: "add credit at console.anthropic.com or wait for the plan reset" },
   opencode: { auth: "run `opencode auth login`, or export OPENROUTER_API_KEY for openrouter/<vendor>/<model> ids", quota_exhausted: "add credit to the model provider account (OpenRouter: openrouter.ai/settings/credits) or wait for the plan reset" },
+  codex: { auth: "check OPENAI_API_KEY (its own login is not used)", quota_exhausted: "add credit at platform.openai.com" },
+  gemini: { auth: "check GEMINI_API_KEY (its own login is not used)", quota_exhausted: "check the billing of the key's project in Google AI Studio" },
 };
 const CAUSE_FIX_DEFAULT: Readonly<Record<string, string>> = { auth: "re-authenticate the provider CLI (see `loki doctor`)", quota_exhausted: "add credit to the provider account or wait for the plan reset" };
 export function providerCause(tail: string | undefined, provider = "claude"): string | null {

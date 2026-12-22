@@ -34,7 +34,7 @@ import { tokenFreeEnv } from "../util/safe_git.ts";
 import { doctorLines } from "../util/repo_record.ts";
 import { GATEWAY_LANE_LOSS, gatewayLaneLabel } from "../providers/model_routes.ts";
 import { stripJsonc } from "../util/js_resolve.ts";
-import { PROVIDERS } from "../runner/types.ts";
+import { isProtocolProvider, PROTOCOL_KEYS, protocolKeyName, PROVIDERS } from "../runner/types.ts";
 
 // ---------- Setup requirements per execution path -----------------------------
 // The table lives in autonomy/lib/setup-requirements.json (one source for doctor, loki setup,
@@ -1149,6 +1149,15 @@ const jsonProbeImpl: {
   requirements: () => Promise<RequirementsReport & { first_task_ready: boolean }>;
 } = { sentrux: checkSentrux, memory: checkMemoryHealth, requirements: requirementsSection };
 
+/** What a run on the agent LOKI_PROVIDER names needs on this machine, when that agent is in the sandbox image and not on PATH: its API key. null for any
+ *  other provider. The container itself is checked when a run starts. */
+export function imageAgentCheck(env: NodeJS.ProcessEnv = process.env): { ok: boolean; detail: string } | null {
+  const provider = env["LOKI_PROVIDER"] ?? "";
+  if (!isProtocolProvider(provider)) return null;
+  const key = protocolKeyName(provider, env);
+  return key ? { ok: true, detail: `${provider} runs in Loki's sandbox image, with the key in ${key}` } : { ok: false, detail: `No API key for ${provider}. Fix: export ${PROTOCOL_KEYS[provider][0]}` };
+}
+
 export async function buildDoctorJson(): Promise<DoctorJson> {
   const rows = await runAllToolChecks();
   // Strip the displayName field for JSON output -- bash JSON has bare names.
@@ -1174,7 +1183,8 @@ export async function buildDoctorJson(): Promise<DoctorJson> {
     (p) => checks.find((c) => c.command === p)?.found === true,
   );
   const sdkReady = !anyProviderFound && claudeSdkReady(process.env); // L034: same pass the text path prints for the bundled SDK
-  const aiProvider: AiProviderCheck = {
+  const inImage = imageAgentCheck();
+  const aiProvider: AiProviderCheck = inImage ? { found: inImage.ok, status: inImage.ok ? "pass" : "fail", required: "required", detail: inImage.detail } : {
     found: anyProviderFound,
     status: anyProviderFound || sdkReady ? "pass" : "fail",
     required: "required",
@@ -1279,7 +1289,7 @@ export type ProviderAuthRow = { provider: string; auth_path: string };
 export const AUTH_PROVIDERS = PROVIDERS;
 export function providerAuthPath(provider: string, env: Record<string, string | undefined>): string {
   const home = env.HOME || homedir(); const set = (k: string) => !!env[k]?.trim();
-  const own = provider === "claude" ? ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] : PROVIDER_API_KEY_VARS;
+  const own = provider === "claude" ? ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] : isProtocolProvider(provider) ? PROTOCOL_KEYS[provider] : PROVIDER_API_KEY_VARS;
   const v = own.find(set); if (v) return `${v === "CLAUDE_CODE_OAUTH_TOKEN" ? "oauth_token" : "api_key"}:${v}`;
   if (provider === "opencode" && existsSync(join(env.XDG_DATA_HOME || join(home, ".local", "share"), "opencode", "auth.json"))) return "cli_login:opencode";
   return provider === "claude" ? "cli_login:claude" : "none";
@@ -1627,7 +1637,13 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
       }
     }
   }
-  if (!anyProvider) {
+  const inImage = imageAgentCheck();
+  if (inImage) {
+    process.stdout.write(`  ${badge(inImage.ok ? "pass" : "fail")}  ${inImage.detail}\n`);
+    bump(tally, inImage.ok ? "pass" : "fail");
+    if (!inImage.ok) tally.blockers.push(inImage.detail);
+  }
+  if (!anyProvider && !inImage) {
     // The bundled Claude Agent SDK runs the main loop with no separate CLI, but
     // only when genuinely usable (binary extracted + credentials + SDK loop
     // active). Parity by construction: rather than reimplement that predicate in
@@ -1678,6 +1694,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   const explicitProvider = process.env["LOKI_PROVIDER"] ?? "";
   if (
     explicitProvider !== "" &&
+    !inImage &&
     tally.fail === 0 &&
     (await commandExists(explicitProvider)) === null &&
     !(explicitProvider === "claude" && sdkOnly)

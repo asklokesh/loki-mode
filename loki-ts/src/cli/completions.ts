@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { GLOBAL_FLAGS, allNames, visibleCommands, type CmdSpec, type DynKind, type FlagSpec, type PositionalSpec } from "./registry.ts";
 import { REPO_ROOT } from "../util/paths.ts";
+import { PROTOCOL_PROVIDERS } from "../runner/types.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 
 export type Shell = "bash" | "zsh" | "fish";
@@ -276,7 +277,7 @@ export function completeKind(kind: string, opts: { home?: string; cwd?: string }
     case "providers": {
       const dir = join(REPO_ROOT, "providers");
       if (!existsSync(dir)) return [];
-      return readdirSync(dir).filter((f) => f.endsWith(".sh") && !["loader.sh", "models.sh"].includes(f)).map((f) => f.slice(0, -3)).sort();
+      return readdirSync(dir).filter((f) => f.endsWith(".sh") && !["loader.sh", "models.sh"].includes(f)).map((f) => f.slice(0, -3)).concat(PROTOCOL_PROVIDERS).sort();
     }
     case "models": {
       try {

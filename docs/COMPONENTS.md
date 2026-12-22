@@ -149,7 +149,7 @@ shared by both the bash route and loki-ts.
 - `models.sh`, `model_catalog.json` - Model name registry and catalog.
 - `managed.py` - Managed provider client.
 
-Note: codex, cline, aider and gemini were removed; selecting one exits 2 with a
+Note: cline and aider were removed; selecting one exits 2 with a
 one-line migration message (`loki_removed_provider_message` in `loader.sh`).
 
 **Public interface:**

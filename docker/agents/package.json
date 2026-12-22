@@ -1,0 +1,12 @@
+{
+  "name": "loki-sandbox-agents",
+  "description": "The coding agents Loki reaches through the Agent Client Protocol, as docker/Dockerfile.sandbox installs them. npm ci checks every package against the sha512 in package-lock.json. To move a pin: change it here and in agent_pins (providers/model_catalog.json), run npm install --package-lock-only in this folder, and run the conformance suite again.",
+  "private": true,
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.16.1",
+    "@google/gemini-cli": "0.74.1"
+  },
+  "overrides": {
+    "@openai/codex": "0.178.0"
+  }
+}

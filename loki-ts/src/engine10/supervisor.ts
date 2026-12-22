@@ -39,7 +39,7 @@ import { baseLine, finishRunBranch, prBasePlan, worktreeCommand } from "../util/
 import { identityLine, noticeOf, outcomeData, policyGate, prGate, ranUnder, resultFrom, resultOfRun, runBaseOverride, settleResult, summaryCache, summaryTokens, type PolicyGate } from "../util/run_outputs.ts";
 
 export { backstopS, BACKSTOP_GRACE_S }; // re-exported: callers import the backstop math from here, its home before r4
-import { createStuckWatch, stuckMinutes } from "../util/slack_events.ts";
+import { createStuckWatch, stuckMinutes } from "../util/slack_events.ts"; import { agentModelVar, isProtocolProvider } from "../runner/types.ts";
 import { encodeEstimate, sizedQuoteLine } from "../runner/router/cost_preview.ts";
 export const START_LINE = "Loki 10 engine";
 /** BARE-SESSION D8: the run output's one sentence for a bare build session (the receipt field waits for a release that carries a calibration run). */
@@ -475,7 +475,7 @@ async function settleAgent(provider: string): Promise<number | null> {
   let seen: import("../supply/supply_guard.ts").AgentSeen, why: string | null;
   if (containerAsked(process.env)) {
     const image = pv.sandboxImage(process.env);
-    seen = sg.agentInImage(adapter, provider, image, (await import("../runner/container_check.ts")).dockerClientEnv());
+    seen = sg.agentInImage(adapter, provider, image, (await import("../runner/container_check.ts")).dockerClientEnv(), isProtocolProvider(provider) ? (await import("../runner/provider_acp.ts")).PROTOCOL_AGENTS[provider].command("")[0]! : provider);
     why = sg.pinRefusal(seen, `the ${provider} in the image ${image}`, "Build it again with loki sandbox build", process.env);
   } else {
     const doc = await import("../commands/doctor.ts"), af = await import("../runner/agent_fetch.ts"), named = (process.env.LOKI_CLAUDE_CLI ?? "").trim() !== "";
@@ -801,8 +801,8 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (isoTier.tier.startsWith("container") && !containerAsked(process.env)) setBoundary("none", true, null); // an agent that runs only in a container, chosen after the isolation was settled: its checks go there too
   if (!isoTier.refuse) { const refused = await settleAgent(provider); if (refused !== null) return refused; }
   if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\n`); noteRefusal("unsupported_flag"); return 2; } // asked for the OS sandbox and it is not here: never a weaker run than asked for
-  if (provider === "opencode") process.env.LOKI_OPENCODE_MODEL = (await import("../runner/provider_opencode.ts")).opencodeModel(process.env); // the one model whose endpoint its sessions may reach, named on every record
   if (containerAsked(process.env) && (await import("./stages/prove.ts")).proveOn(process.env)) process.stderr.write("loki: LOKI_E10_PROVE is off for this run: its scripts start servers on this machine, and this run's checks are in containers (--isolation worktree,host turns it on)\n");
+  const modelVar = agentModelVar(provider); if (modelVar) process.env[modelVar] = (await import("../runner/provider_acp.ts")).agentModel(provider, process.env); // the one model whose endpoint its sessions may reach, named on every record
   if (isoTier.asked === "auto") process.env.LOKI_OS_SANDBOX = isoTier.tier === "process with OS sandbox" ? "on" : "off"; // auto is decided once, here: every worker and session inherits the answer the run printed, never a probe of its own
   let localReason: import("../util/one_line_goal.ts").LocalReason | null = null;
   if (!noPr && sealPatch === null) { const pp = await olg.publishPlan(readOriginUrl(repoDir), () => import("./preflight.ts").then((m) => m.ghReady(process.env as Record<string, string>))); localReason = pp.reason; noPr = pp.noPr; const note = olg.publishNote(pp.reason); if (note) process.stderr.write(`${note}\n`); }

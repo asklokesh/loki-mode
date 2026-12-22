@@ -311,9 +311,9 @@ opencode auth login
 
 ### Removed Provider
 
-**Symptom:** `loki: provider 'codex' is no longer supported. ...` and exit code 2.
+**Symptom:** `loki: provider 'cline' is no longer supported. ...` and exit code 2.
 
-**Solution:** codex, cline, aider and gemini were removed. Use `--provider claude`
+**Solution:** cline and aider were removed. Use `--provider claude`
 or `--provider opencode` (opencode reaches OpenRouter models with
 `OPENROUTER_API_KEY`), or unset `LOKI_PROVIDER`:
 ```bash

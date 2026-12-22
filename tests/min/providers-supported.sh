@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Supported providers are claude (Claude Code CLI, or an Anthropic API key on the
-# bundled Agent SDK) and opencode (any model, OpenRouter included). codex, cline,
-# aider and gemini were removed. Asserts:
+# bundled Agent SDK), opencode (any model, OpenRouter included), and codex and
+# gemini (in a container, through the Agent Client Protocol). cline and aider were
+# removed. Asserts:
 #   removed:  each removed name exits 2 with the one migration line, through
 #             --provider X, --provider=X, LOKI_PROVIDER=X, `loki provider show|info|models X`
 #             and `loki estimate --provider X`; the bash and Bun messages are
@@ -19,9 +20,16 @@
 #             opencode saved run every session on opencode; `start --dry-run` names the saved provider, and LOKI_PROVIDER
 #             still wins over it; a bare `loki "task"` with a removed name saved gets the migration line and the hint
 #             (exit 2); a CRLF-saved name reads as the name; `loki failover --chain claude,bogus` names bogus.
-#   adapters: the agent contract (#894). No file outside the three adapter files starts an agent or builds a model call's argv; on stub agents,
+#   adapters: the agent contract (#894). No file outside the adapter files starts an agent or builds a model call's argv; on stub agents,
 #             the Claude Code CLI, the Agent SDK and opencode give one event stream that ends with a cause, resume and stop through it, and the
 #             files a turn changed come from git, never from what the agent says it changed.
+#   codex, gemini: #943, #944. `--provider codex` and `--provider gemini` go through the Agent Client Protocol: refused without its key, every session in a container with that key only; pinned
+#             by version and checksum (docker/agents); its result file says "limited" and names what is missing.
+#   protocol: #941. The Agent Client Protocol client on a stub agent (fixtures/acp/agent.ts): version 1 only, text chunks put together into whole messages,
+#             every permission request granted, no file taken from a file event, the history an agent sends again on a load left out, the turn's tokens from
+#             the agent's own report as that agent counts, with the gap named, the repository's instruction files given to an agent that does not read them, no session outside a container; and the stub passes the conformance cases through the client.
+#   editor:   #942. `loki acp` on the raw protocol, its label for every way a run ends, a cancel, and one run from a stand-in editor (fixtures/acp/editor.ts)
+#             through the engine on the stub claude.
 #   conform:  the conformance suite (#895, loki-ts/scripts/conformance.ts) on a stand-in model: every pinned agent version has a result file that
 #             names every case, the pins are the versions the SDK carries and the sandbox image installs, and a case the result file says passed
 #             still passes here. An agent that is not on this machine is skipped with a line. canary (#896): the suite's canary cases plant fake
@@ -40,7 +48,7 @@
 #             migration lists/message and model-family price or key rows.
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
-#   1. bin/loki: drop the removed-provider guard (the --provider codex leg reads
+#   1. bin/loki: drop the removed-provider guard (the --provider cline leg reads
 #      the engine's own refusal, not the migration line).
 #   2. loki-ts/src/runner/types.ts: change one word of removedProviderMessage
 #      (the byte-identical leg fails).
@@ -48,21 +56,21 @@
 #      stub sees no -m and the argv leg fails).
 #   4. loki-ts/src/commands/doctor.ts: drop the openrouter credential check (the
 #      no-key run starts a session).
-#   5. add `case "codex":` back to loki-ts/src/runner/providers.ts (the grep leg fails).
+#   5. add `case "cline":` back to loki-ts/src/runner/providers.ts (the grep leg fails).
 #   6. autonomy/route.sh: drop the removed-provider check after _route_provider (the saved start legs read the
 #      generic "is not supported" refusal).
 #   7. loki-ts/src/commands/provider.ts: drop the saved removed-provider check in runProviderShow (saved show leg
-#      prints "Provider: codex", exit 0).
+#      prints "Provider: cline", exit 0).
 #   8. providers/loader.sh: change one word of loki_removed_saved_provider_hint (the byte-identical hint leg fails).
 #  10. loki-ts/src/engine10/supervisor.ts: drop the resolveRunProvider saved check (the saved-opencode runs go to claude,
-#      and the bare saved-codex leg runs instead of refusing).
-#  11. autonomy/route.sh _route_provider: drop the trailing-whitespace strip (the CRLF codex leg prints 'codex\r').
+#      and the bare saved-cline leg runs instead of refusing).
+#  11. autonomy/route.sh _route_provider: drop the trailing-whitespace strip (the CRLF cline leg prints 'cline\r').
 #  12. providers/loader.sh validate_provider: drop `p` from the local list (the failover leg names opencode).
 #  13. autonomy/loki cmd_provider_show: put ${saved_provider} before ${LOKI_PROVIDER} again (bashshow leg names opencode).
 #  14. loki-ts/src/commands/provider.ts defaultProvider (show) or runProviderList: saved before env (bunshow, bunlist legs).
 #  15. autonomy/loki cmd_status: saved before env (bashstatus leg). 16. loki-ts/src/contrib/plan_cmd.ts: back to
 #      `LOKI_PROVIDER || "claude"` (the plan leg's opencode log stays empty). 17. cost_preview.ts runEstimate: same
-#      (the estimate-saved-codex leg runs instead of refusing). 18. autonomy/route.sh: drop the saved hint on the
+#      (the estimate-saved-cline leg runs instead of refusing). 18. autonomy/route.sh: drop the saved hint on the
 #      unsupported-provider message (the bogus saved leg).
 #  19. sdk_invoker.ts toolLessThinking: off no longer disabled; drop `tools: []`; drop the ledger append on the SDK route; drop the cap
 #      refusal; drop maxBudgetUsd; drop the fixed title; drop the max-output env; meter a cap without a run id (each fails the toolless leg).
@@ -81,6 +89,10 @@
 #  28. claude_model.ts resolveLabelModel: return resolveClaudeModel(want) (the roles leg: labels follow the alias). 29. budget.ts exactIdKey: match a
 #      prefix again (claude-opus-5-7 reads 5, the claude-opus-5 price). 30. sdk_invoker.ts toolLessThinking: send disabled whatever the model.
 #      31. sdk_stream_parser.ts: drop answered.add (the answered leg is empty). 32. put "claude-haiku-5-5" back into features/tournament.ts.
+#  33. provider_acp.ts: drop `live &&` (the protocol leg's second turn starts with "history:"); let hello.protocolVersion be anything (the version leg);
+#      return "cancelled" from grant (made.txt is never written); drop "usageGap" (the caps line).
+#  34. commands/acp.ts editorLabel: read the outcome word before the exit code (the forged leg reads VERIFIED); answeredBeforeEnd: return stream as it is
+#      (the raw leg gets no answers).
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
 #      opencode.json with provider.openrouter there (the no-key leg starts a session; proves the isolation matters).
 
@@ -89,7 +101,7 @@ need bun
 need git
 cd "$ROOT" || exit 2
 
-echo "TEST: supported providers (claude, opencode) and removed-provider refusal"
+echo "TEST: supported providers (claude, opencode, codex, gemini) and removed-provider refusal"
 
 export LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js"
 TO=(); command -v timeout >/dev/null 2>&1 && TO=(timeout 180)
@@ -111,11 +123,11 @@ stand_in() {
       for e in "$@"; do case "$e" in E2E_*) printf 'export %s=%q\n' "${e%%=*}" "${e#*=}" ;; esac; done
       printf 'export DOCKER_STAND_IN_KEEP="$(compgen -e | grep "^E2E_" | paste -sd, -)"\n'; } > "$HOME/stand-in.env"
 }
-expect_msg() { printf "loki: provider '%s' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK) and opencode (any model, including OpenRouter via OPENROUTER_API_KEY). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER." "$1"; }
+expect_msg() { printf "loki: provider '%s' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and codex and gemini (in a container, through the Agent Client Protocol). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER." "$1"; }
 
 # --- removed providers ------------------------------------------------------
 mkdir -p "$T/empty"
-for p in codex cline aider gemini; do
+for p in cline aider; do
     want="$(expect_msg "$p")"
     for form in flag eq env show info infojson models estimate; do
         case "$form" in
@@ -134,7 +146,7 @@ for p in codex cline aider gemini; do
 done
 # A removed name saved in the project: the same line plus how to clear it, on every start route and `provider show`.
 hint() { printf "loki: this project saved provider '%s' in .loki/state/provider; switch it with: loki provider set claude" "$1"; }
-for p in codex gemini; do
+for p in cline aider; do
     SD="$T/saved-$p"; mkdir -p "$SD/.loki/state"; printf '%s\n' "$p" > "$SD/.loki/state/provider"
     want="$(expect_msg "$p")
 $(hint "$p")"
@@ -153,25 +165,25 @@ $(hint "$p")"
         else bad "saved $p ($form): rc=$rc out=$(head -3 <<< "$out")"; fi
     done
 done
-ts="$(cd "$ROOT/loki-ts" && bun -e 'const t = await import("./src/runner/types.ts"); process.stdout.write(t.removedSavedProviderHint("codex"))' 2>&1)"
-sh="$(bash -c '. "$1/providers/loader.sh"; loki_removed_saved_provider_hint codex' _ "$ROOT")"
-[ "$ts" = "$sh" ] && [ "$sh" = "$(hint codex)" ] && ok "Bun and bash saved-provider hints are byte-identical" || bad "hints differ: ts=[$ts] sh=[$sh]"
-SD="$T/saved-codex"
+ts="$(cd "$ROOT/loki-ts" && bun -e 'const t = await import("./src/runner/types.ts"); process.stdout.write(t.removedSavedProviderHint("cline"))' 2>&1)"
+sh="$(bash -c '. "$1/providers/loader.sh"; loki_removed_saved_provider_hint cline' _ "$ROOT")"
+[ "$ts" = "$sh" ] && [ "$sh" = "$(hint cline)" ] && ok "Bun and bash saved-provider hints are byte-identical" || bad "hints differ: ts=[$ts] sh=[$sh]"
+SD="$T/saved-cline"
 out="$(cd "$SD" && bash "$ROOT/bin/loki" provider set claude </dev/null 2>&1 && bash "$ROOT/bin/loki" provider show </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(cat "$SD/.loki/state/provider")" = "claude" ] && grep -q 'Provider:.* claude' <<< "$out" \
     && ok "loki provider set claude clears the saved removed provider (show exits 0, claude)" || bad "provider set claude: rc=$rc out=$(head -3 <<< "$out")"
 # The Bun entry on its own (no bin/loki guard in front) refuses with the same line.
-out="$(cd "$T/empty" && bun "$LOKI_TS_ENTRY" start --provider codex "add a function" </dev/null 2>&1)"; rc=$?
-[ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg codex)" ] && ok "Bun start --provider codex (no wrapper): exit 2, migration line" || bad "Bun start --provider codex: rc=$rc out=$out"
+out="$(cd "$T/empty" && bun "$LOKI_TS_ENTRY" start --provider cline "add a function" </dev/null 2>&1)"; rc=$?
+[ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg cline)" ] && ok "Bun start --provider cline (no wrapper): exit 2, migration line" || bad "Bun start --provider cline: rc=$rc out=$out"
 out="$(cd "$T/empty" && LOKI_PROVIDER=aider bun "$LOKI_TS_ENTRY" estimate </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg aider)" ] && ok "Bun LOKI_PROVIDER=aider estimate (no wrapper): exit 2, migration line" || bad "Bun LOKI_PROVIDER=aider estimate: rc=$rc out=$out"
 # The Bun side (direct callers: the control plane, `bun loki-ts/src/cli.ts`) says the same bytes.
-ts="$(cd "$ROOT/loki-ts" && bun -e 'const t = await import("./src/runner/types.ts"); process.stdout.write(["codex","cline","aider","gemini"].map((p) => t.removedProviderMessage(p)).join(""))' 2>&1)"
-sh="$(bash -c '. "$1/providers/loader.sh"; for p in codex cline aider gemini; do loki_removed_provider_message "$p"; done' _ "$ROOT")"
+ts="$(cd "$ROOT/loki-ts" && bun -e 'const t = await import("./src/runner/types.ts"); process.stdout.write(["cline","aider"].map((p) => t.removedProviderMessage(p)).join(""))' 2>&1)"
+sh="$(bash -c '. "$1/providers/loader.sh"; for p in cline aider; do loki_removed_provider_message "$p"; done' _ "$ROOT")"
 [ "$ts" = "$sh" ] && ok "Bun and bash removed-provider messages are byte-identical" || bad "messages differ: ts=[$ts] sh=[$sh]"
 ts_list="$(cd "$ROOT/loki-ts" && bun -e 'const t = await import("./src/runner/types.ts"); console.log([...t.VALID_PROVIDERS].join(" ") + "|" + [...t.REMOVED_PROVIDERS].join(" "))' 2>&1)"
-sh_list="$(bash -c '. "$1/providers/loader.sh"; echo "${SUPPORTED_PROVIDERS[*]}|${REMOVED_PROVIDERS[*]}"' _ "$ROOT")"
-[ "$ts_list" = "$sh_list" ] && [ "$sh_list" = "claude opencode|codex cline aider gemini" ] && ok "one provider list on both sides: $sh_list" || bad "lists differ: ts=$ts_list sh=$sh_list"
+sh_list="$(bash -c '. "$1/providers/loader.sh"; echo "${SUPPORTED_PROVIDERS[*]} ${PROTOCOL_PROVIDERS[*]}|${REMOVED_PROVIDERS[*]}"' _ "$ROOT")"
+[ "$ts_list" = "$sh_list" ] && [ "$sh_list" = "claude opencode codex gemini|cline aider" ] && ok "one provider list on both sides: $sh_list" || bad "lists differ: ts=$ts_list sh=$sh_list"
 out="$(cd "$T/empty" && bash "$ROOT/bin/loki" estimate --provider foo </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 1 ] && grep -q "use one of: claude, opencode" <<< "$out" && ok "unknown provider: the supported list (estimate exit 1)" || bad "unknown provider: rc=$rc out=$out"
 
@@ -256,17 +268,17 @@ out="$(cd "$G" && env -u LOKI_PROVIDER OPENROUTER_API_KEY=sk-or-test-not-a-key P
 grep -q 'dry-run: provider opencode,' <<< "$out" && ok "start --dry-run names the saved provider (opencode)" || bad "dry-run saved: $(printf '%s' "$out" | tail -2)"
 out="$(cd "$G" && LOKI_PROVIDER=claude PATH="$FIX/bin:$PATH" bash "$ROOT/bin/loki" start --dry-run "add a function" </dev/null 2>&1)"
 grep -q 'dry-run: provider claude,' <<< "$out" && ok "LOKI_PROVIDER wins over the saved provider (dry-run claude)" || bad "dry-run env over saved: $(printf '%s' "$out" | tail -2)"
-printf 'codex\n' > "$G/.loki/state/provider"
+printf 'cline\n' > "$G/.loki/state/provider"
 out="$(cd "$G" && env -u LOKI_PROVIDER bash "$ROOT/bin/loki" "add a function" --no-pr </dev/null 2>&1)"; rc=$?
-[ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg codex)
-$(hint codex)" ] && ok "bare loki \"task\" with codex saved: exit 2, migration line and hint" || bad "bare saved codex: rc=$rc out=$(head -3 <<< "$out")"
+[ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg cline)
+$(hint cline)" ] && ok "bare loki \"task\" with cline saved: exit 2, migration line and hint" || bad "bare saved cline: rc=$rc out=$(head -3 <<< "$out")"
 out="$(cd "$G" && env -u LOKI_PROVIDER bash "$ROOT/bin/loki" start --dry-run "add a function" </dev/null 2>&1)"; rc=$?
-[ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg codex)
-$(hint codex)" ] && ok "start --dry-run with codex saved: exit 2, migration line and hint" || bad "dry-run saved codex: rc=$rc out=$(head -3 <<< "$out")"
-printf 'codex\r\n' > "$G/.loki/state/provider"
+[ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg cline)
+$(hint cline)" ] && ok "start --dry-run with cline saved: exit 2, migration line and hint" || bad "dry-run saved cline: rc=$rc out=$(head -3 <<< "$out")"
+printf 'cline\r\n' > "$G/.loki/state/provider"
 out="$(cd "$G" && env -u LOKI_PROVIDER bash "$ROOT/bin/loki" start "add a function" </dev/null 2>&1)"; rc=$?
-[ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg codex)
-$(hint codex)" ] && ok "a CRLF-saved codex reads as codex (start: migration line and hint)" || bad "CRLF saved: rc=$rc out=$(printf '%s' "$out" | od -c | head -3)"
+[ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg cline)
+$(hint cline)" ] && ok "a CRLF-saved cline reads as cline (start: migration line and hint)" || bad "CRLF saved: rc=$rc out=$(printf '%s' "$out" | od -c | head -3)"
 out="$(cd "$T/empty" && bash "$ROOT/bin/loki" failover --chain claude,bogus </dev/null 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && grep -q "invalid provider 'bogus' in chain" <<< "$out" && ok "failover --chain claude,bogus names bogus" || bad "failover chain: rc=$rc out=$out"
 
@@ -290,10 +302,10 @@ grep -q 'Provider:.* opencode' <<< "$out" && ok "saved opencode with no LOKI_PRO
 mkdir -p "$T/plan"; rm -f "$T/plan/oc.log"; stand_in "$T/plan" "E2E_OPENCODE_LOG=$T/plan/oc.log"
 out="$(cd "$G" && rm -rf .loki/specs && env -u LOKI_PROVIDER OPENROUTER_API_KEY=sk-or-test-not-a-key PATH="$OCBIN:$FIX/bin:$PATH" E2E_OPENCODE_LOG="$T/plan/oc.log" "${TO[@]}" bash "$ROOT/bin/loki" plan "add a function" --spec </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -s "$T/plan/oc.log" ] && ok "loki plan --spec with opencode saved runs its session on opencode" || bad "plan saved opencode: rc=$rc sessions=$(wc -l < "$T/plan/oc.log" 2>/dev/null || echo 0) out=$(printf '%s' "$out" | tail -2)"
-printf 'codex\n' > "$G/.loki/state/provider"
+printf 'cline\n' > "$G/.loki/state/provider"
 out="$(cd "$G" && env -u LOKI_PROVIDER bun "$LOKI_TS_ENTRY" estimate </dev/null 2>&1)"; rc=$?
-[ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg codex)
-$(hint codex)" ] && ok "loki estimate with codex saved: exit 2, migration line and hint" || bad "estimate saved codex: rc=$rc out=$(head -3 <<< "$out")"
+[ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg cline)
+$(hint cline)" ] && ok "loki estimate with cline saved: exit 2, migration line and hint" || bad "estimate saved cline: rc=$rc out=$(head -3 <<< "$out")"
 printf 'bogus\n' > "$G/.loki/state/provider"
 out="$(cd "$G" && env -u LOKI_PROVIDER bash "$ROOT/bin/loki" route start "add a function" </dev/null 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && grep -q "saved provider 'bogus' in .loki/state/provider" <<< "$out" && ok "route: an unknown saved provider says it is the saved one and how to clear it" || bad "route unknown saved: rc=$rc out=$(head -3 <<< "$out")"
@@ -329,10 +341,79 @@ console.log([kind({}), kind({ OPENCODE_CONFIG_CONTENT: "{\"provider\":{\"openrou
     && ok "OpenRouter sources: none refuses; OPENCODE_CONFIG_CONTENT, OPENCODE_CONFIG and project opencode.json pass; an unparseable config warns; no value printed" \
     || bad "OpenRouter sources (none content config project unparseable other-provider leak): $srcs"
 
+# --- codex and gemini: reached through the Agent Client Protocol, in a container (#943, #944) ---------------------------------------------
+# No key: one line and nothing runs. With one: the engine starts every session in a container that holds the protocol's agent, the key and no other
+# credential, and the stub agent's change lands. codex-acp on PATH here is the stub agent (fixtures/acp/agent.ts); its model is the suite's stand-in.
+run_engine codex-nokey PATH="$OCBIN:$FIX/bin:$PATH" OPENAI_API_KEY= CODEX_API_KEY= -- --provider codex
+[ "$RC" -eq 2 ] && grep -q 'codex sessions run only in a container, but no API key for codex is here; export OPENAI_API_KEY' <<< "$OUT" && ! grep -q '^run --rm ' "$D/docker.log" 2>/dev/null \
+    && ok "codex without a key: exit 2, one line that names the key, no session" || { bad "codex without a key: rc=$RC"; tail -5 <<< "$OUT" | sed 's/^/    | /'; }
+run_engine gemini-nokey PATH="$OCBIN:$FIX/bin:$PATH" GEMINI_API_KEY= -- --provider gemini
+[ "$RC" -eq 2 ] && grep -q 'gemini sessions run only in a container, but no API key for gemini is here; export GEMINI_API_KEY' <<< "$OUT" && ! grep -q '^run --rm ' "$D/docker.log" 2>/dev/null \
+    && ok "gemini without a key: exit 2, one line that names the key, no session" || { bad "gemini without a key: rc=$RC"; tail -5 <<< "$OUT" | sed 's/^/    | /'; }
+gm="$(cd "$ROOT/loki-ts" && GEMINI_API_KEY=k bun -e 'const { resolveAdapter } = await import("./src/runner/providers.ts"), { agentAccess, PROTOCOL_AGENTS } = await import("./src/runner/provider_acp.ts");
+const a = await resolveAdapter("gemini"), x = agentAccess("gemini", { GEMINI_API_KEY: "k", LOKI_ACP_MODEL: "m1" }), at = agentAccess("gemini", { GEMINI_API_KEY: "k", GOOGLE_GEMINI_BASE_URL: "http://localhost:9" });
+console.log([a.name, a.capabilities().sandboxModes.join("+"), x.endpoint, Object.keys(x.env).join("+"), at.env.GOOGLE_GEMINI_BASE_URL, PROTOCOL_AGENTS.gemini.command("m1").join(" "), PROTOCOL_AGENTS.gemini.settings("m1", {}).GEMINI_CLI_TRUST_WORKSPACE].join(" | "));' 2>&1)"
+[ "$gm" = "gemini | container | generativelanguage.googleapis.com:443 | GEMINI_API_KEY+LOKI_ACP_MODEL | http://host.docker.internal:9 | gemini --acp --model m1 | false" ] \
+    && ok "gemini: a container only, its key and its model id only, its own endpoint, started in protocol mode in a folder it does not trust" || bad "gemini adapter: $gm"
+CX="$T/codex"; mkdir -p "$CX/bin"; ln -s "$ROOT/tests/min/fixtures/acp/agent.ts" "$CX/bin/codex-acp"
+cat > "$ROOT/loki-ts/.codex-leg-$$.ts" <<'EOF'
+import { writeFileSync } from "node:fs";
+import { startStandIn } from "./scripts/standin_model.ts";
+const m = startStandIn();
+m.play((a) => (a.results.length > 0 ? { say: "LOKI_DONE" } : { run: "grep -q multiply calc.ts || printf 'export function multiply(a: number, b: number): number {\\n  return a * b;\\n}\\n' >> calc.ts" }));
+writeFileSync(process.argv[2]!, String(m.port));
+setTimeout(() => process.exit(0), 170_000);
+EOF
+(cd "$ROOT/loki-ts" && exec bun "./.codex-leg-$$.ts" "$CX/port") & CXPID=$!
+for _ in $(seq 1 50); do [ -s "$CX/port" ] && break; sleep 0.1; done
+run_engine codex-run PATH="$CX/bin:$OCBIN:$FIX/bin:$PATH" OPENAI_API_KEY=stand-in OPENAI_BASE_URL="http://127.0.0.1:$(cat "$CX/port")/v1" AWS_SECRET_ACCESS_KEY=not-for-a-session -- --provider codex --model gpt-test-1
+kill "$CXPID" 2>/dev/null; rm -f "$ROOT/loki-ts/.codex-leg-$$.ts"
+grep -q 'export function multiply' "$REPO/calc.ts" && ok "codex on the stub agent: the change landed through the protocol client" || { bad "codex on the stub agent: no change (rc=$RC)"; tail -12 <<< "$OUT" | sed 's/^/    | /'; }
+envs="$(grep '^session env: ' "$D/docker.log" 2>/dev/null)"
+grep -q ' OPENAI_API_KEY ' <<< "$envs" && grep -q ' LOKI_ACP_MODEL ' <<< "$envs" && ! grep -qE '(AWS_|ANTHROPIC_|CLAUDE_CODE_)' <<< "$envs" \
+    && ok "codex on the stub agent: each session got a stand-in for its model's key and its model id, and no other credential" || bad "codex sessions got: $(head -2 <<< "$envs" | cut -c1-400)"
+grep -Eq '^isolation: container .*sessions and checks in containers; network: host.docker.internal:[0-9]+ and the package registries only; model login: held outside the session by the proxy' <<< "$OUT" && ok "codex: the start lines name the container, the one endpoint and the key held outside the session" || bad "codex start line: $(grep -i isolation <<< "$OUT" | head -2)"
+no="$(bash -c '. "$1/providers/loader.sh"; load_provider codex' _ "$ROOT" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'codex runs only through loki start, in a container' <<< "$no" && ok "codex: a bash command that would call it directly runs nothing and says why" || bad "codex load_provider: rc=$rc $no"
+
+# What a person and the record read about a run on it: the doctor asks for the key and not for a program on PATH, the route names the container, and the
+# session record names the variable the key came from and no other key. An agent that dies at its start leaves its last words as the reason.
+for k in "" stand-in; do
+    dr="$(cd "$T/empty" && env -u CODEX_API_KEY LOKI_PROVIDER=codex OPENAI_API_KEY="$k" bash "$ROOT/bin/loki" doctor --json </dev/null 2>/dev/null | bun -e 'const p = JSON.parse(await Bun.stdin.text()).ai_provider; console.log(p.status, p.detail);' 2>&1)"
+    dt="$(cd "$T/empty" && env -u CODEX_API_KEY LOKI_PROVIDER=codex OPENAI_API_KEY="$k" bash "$ROOT/bin/loki" doctor </dev/null 2>&1)"
+    if [ -n "$k" ]; then want="pass codex runs in Loki's sandbox image, with the key in OPENAI_API_KEY"; else want="fail No API key for codex. Fix: export OPENAI_API_KEY"; fi
+    [ "$dr" = "$want" ] && grep -qF "${want#* }" <<< "$dt" && ! grep -q "Selected provider 'codex' CLI not found" <<< "$dt" && ok "doctor with LOKI_PROVIDER=codex: $want" || bad "doctor codex (key '$k'): json=[$dr] text=$(grep -i codex <<< "$dt" | head -3)"
+done
+rt="$(cd "$T/empty" && bash "$ROOT/bin/loki" route start "do a thing" --provider codex </dev/null 2>&1)"
+grep -q 'differs:.*provider codex runs in a container, through the Agent Client Protocol' <<< "$rt" && ! grep -q 'no engine10 invoker' <<< "$rt" && ok "route: codex runs in a container; nothing says the engine cannot run it" || bad "route codex: $(grep differs <<< "$rt")"
+cat > "$ROOT/loki-ts/.record-leg-$$.ts" <<'EOF'
+import { providerAuthPath } from "./src/commands/doctor.ts";
+import { childEnv } from "./src/engine10/session.ts";
+import { runIsolation } from "./src/providers/claude_flags.ts";
+import { PROTOCOL_AGENTS, protocolTurn } from "./src/runner/provider_acp.ts";
+const say = process.stdout.write.bind(process.stdout), keys = { OPENAI_API_KEY: "a", CODEX_API_KEY: "b", GEMINI_API_KEY: "c", ANTHROPIC_API_KEY: "d" };
+Object.assign(process.env, keys, { LOKI_PROVIDER: "codex" });
+const names = (e: string[]): string => e.filter((k) => k in keys).join("+");
+const given = (provider: string): string => names(runIsolation({ ...childEnv({ stage: "implement", tier: "development", brief: "b", iterationId: "i1" } as never, { provider } as never), LOKI_PROVIDER: provider }).given);
+say(`given codex ${given("codex")} gemini ${given("gemini")}\n`);
+delete process.env.OPENAI_API_KEY;
+say(`second name ${given("codex")}\n`);
+say(`auth ${providerAuthPath("codex", keys)} ${providerAuthPath("gemini", keys)} ${providerAuthPath("codex", { ANTHROPIC_API_KEY: "d" })}\n`);
+const dead = await protocolTurn({ ...PROTOCOL_AGENTS.codex, command: () => ["sh", "-c", "echo the key was refused >&2; exit 3"] }, { prompt: "p", cwd: process.cwd() } as never);
+say(`dead ${dead.exitCode} ${/the key was refused/.test(dead.stderr ?? "")}\n`);
+process.exit(0);
+EOF
+rec="$(cd "$ROOT/loki-ts" && bun "./.record-leg-$$.ts" 2>/dev/null)"; rm -f "$ROOT/loki-ts/.record-leg-$$.ts"
+want='given codex OPENAI_API_KEY gemini GEMINI_API_KEY
+second name CODEX_API_KEY
+auth api_key:OPENAI_API_KEY api_key:GEMINI_API_KEY none
+dead 1 true'
+[ "$rec" = "$want" ] && ok "codex and gemini: the record names the one key a session got; an agent that dies at its start says why" || { bad "codex and gemini record:"; diff <(printf '%s\n' "$want") <(printf '%s\n' "$rec") | sed 's/^/    | /'; }
+
 # --- adapters: the agent contract (#894) ------------------------------------------------------------------------------
-direct="$(grep -rnE 'claude-agent-sdk"\)|\b(claude|sdk|opencode)Turn\(|"-p", *[A-Za-z_.(]*[Pp]rompt|"-p", *flatten|"opencode", *"run"|"run", *prompt' \
-    "$ROOT/loki-ts/src" "$ROOT/packages/control-plane/src" --include='*.ts' | grep -vE '/runner/(providers|provider_opencode|sdk_invoker)\.ts:' || true)"
-[ -z "$direct" ] && ok "adapters: no agent is started and no model call's argv is built outside the three adapter files" || { bad "adapters: a direct provider call outside the adapters:"; head -5 <<< "$direct" | sed 's/^/    | /'; }
+direct="$(grep -rnE 'claude-agent-sdk"\)|\b(claude|sdk|opencode|protocol)Turn\(|request\(methods\.agent\.session\.prompt|"-p", *[A-Za-z_.(]*[Pp]rompt|"-p", *flatten|"opencode", *"run"|"run", *prompt' \
+    "$ROOT/loki-ts/src" "$ROOT/packages/control-plane/src" --include='*.ts' | grep -vE '/runner/(providers|provider_opencode|provider_acp|sdk_invoker)\.ts:' || true)"
+[ -z "$direct" ] && ok "adapters: no agent is started and no model call's argv is built outside the adapter files" || { bad "adapters: a direct provider call outside the adapters:"; head -5 <<< "$direct" | sed 's/^/    | /'; }
 grep -q 'const adapter = await resolveAdapter(provider);' "$ROOT/loki-ts/src/engine10/session.ts" && grep -q 'for await (const e of adapter.events(session))' "$ROOT/loki-ts/src/engine10/session.ts" \
     && ok "adapters: the engine's session child runs its turn through AgentAdapter start and events" || bad "adapters: engine10/session.ts does not use the contract"
 AD="$T/adapters"; mkdir -p "$AD/bin" "$AD/home"
@@ -475,20 +556,103 @@ mkdir -p "$T/pin/repo"; cp "$FIX/repo/calc.ts" "$T/pin/repo/"; git -C "$T/pin/re
 pr="$(cd "$T/pin/repo" && env -u LOKI_ALLOW_UNPINNED_AGENT HOME="$T/pin/home" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$T/pin/bin/newer" bash "$ROOT/bin/loki" start "add a function" --no-pr --isolation none </dev/null 2>&1)"; prc=$?
 [ "$prc" = 2 ] && [ "$(grep -c 'Loki was tested with 2.1.336' <<< "$pr")" = 1 ] && [ ! -d "$T/pin/repo/.loki/runs" ] && ok "pins: a run on another version is refused at the start with one line and runs nothing" || bad "pins, refusal: rc=$prc $(tail -3 <<< "$pr" | tr '\n' ' ')"
 
+# --- protocol: the Agent Client Protocol client on a stub agent (#941) ----------------------------------------------------
+PC="$T/protocol"; mkdir -p "$PC/home" "$PC/repo"
+git -C "$PC/repo" init -q
+git init -q -b main "$PC/guided"; printf 'Use tabs.\n' > "$PC/guided/AGENTS.md"; git -C "$PC/guided" add AGENTS.md; git -C "$PC/guided" -c user.name=t -c user.email=t@example.invalid commit -q -m base
+cat > "$PC/run.ts" <<'EOF'
+import { PROTOCOL_AGENTS, protocolAdapter } from "./src/runner/provider_acp.ts";
+import { startStandIn } from "./scripts/standin_model.ts";
+const model = startStandIn(), real = process.stdout.write.bind(process.stdout), repo = process.env.PC_REPO!;
+process.env.OPENAI_BASE_URL = `http://127.0.0.1:${model.port}/v1`;
+process.env.OPENAI_API_KEY = "stand-in";
+model.play((a) => (a.results.length > 0 ? { say: "it is\ndone\nLOKI_DONE" } : { run: `echo x > ${/BLUE/.test(a.last) ? "blue" : "made"}.txt` }));
+process.stdout.write = () => true;
+const make = (version: string, agent: "codex" | "gemini" = "codex", more: Record<string, string> = {}) => protocolAdapter({ ...PROTOCOL_AGENTS[agent], name: "stub", command: () => [process.env.PC_AGENT!], settings: () => ({ ACP_STUB_VERSION: version, ...more }) });
+const line = async (a: any, s: any): Promise<string> => { const out: string[] = []; for await (const e of a.events(s)) out.push(e.type === "message" ? `message:${JSON.stringify(e.text)}` : e.type === "tool_call" ? `tool:${e.tool}:${e.what}` : e.type === "usage" ? `usage:${e.input_tokens}/${e.output_tokens}/${e.cache_read_tokens}:${e.model}` : e.type === "file_change" ? `${e.change}:${e.path}` : `ended:${e.cause}:${e.exitCode}:${JSON.stringify(e.output)}`); return out.join(" "); };
+const a = make("1"), s = await a.start(repo, "make it", [], { tier: "development" }, "container");
+real(`first ${await line(a, s)}\n`);
+await a.continue(s, "BLUE");
+real(`again ${await line(a, s)}\n`);
+const b = make("2"), t = await b.start(repo, "make it", [], { tier: "development" }, "container");
+real(`version ${await line(b, t)}\n`);
+for (const agent of ["codex", "gemini"] as const) { const c = make("1", agent, { ACP_STUB_USAGE: "1" }), u = await c.start(repo, "make it", [], { tier: "development" }, "container"); real(`counts ${agent} ${/usage:\S+/.exec(await line(c, u))?.[0]}\n`); }
+const { protocolPrompt } = await import("./src/runner/provider_acp.ts"), asks = (agent: "codex" | "gemini") => protocolPrompt(PROTOCOL_AGENTS[agent], { prompt: "P", cwd: process.env.PC_GUIDED! }).includes("Use tabs");
+real(`given codex ${asks("codex")} gemini ${asks("gemini")}\n`);
+real(`caps ${a.capabilities().usage}; ${a.capabilities().usageGap}\n`);
+real(`host ${await a.start(repo, "x", [], { tier: "development" }, "process").then(() => "started", (e: Error) => e.message)}\n`);
+real(`masked ${model.requests.some((r) => r.includes("Commit hygiene still applies"))}\n`);
+model.stop();
+process.exit(0);
+EOF
+cp "$PC/run.ts" "$ROOT/loki-ts/.protocol-leg-$$.ts"
+pc="$(cd "$ROOT/loki-ts" && HOME="$PC/home" PC_REPO="$PC/repo" PC_GUIDED="$PC/guided" PC_AGENT="$ROOT/tests/min/fixtures/acp/agent.ts" bun "./.protocol-leg-$$.ts" 2>&1)"
+rm -f "$ROOT/loki-ts/.protocol-leg-$$.ts"
+want_pc='first message:"Working on it." tool:execute:echo x > made.txt message:"it is\ndone\nLOKI_DONE" usage:200/40/0:standin-1 added:made.txt ended:completed:0:"Working on it.\nit is\ndone\nLOKI_DONE"
+again message:"Working on it." tool:execute:echo x > blue.txt message:"it is\ndone\nLOKI_DONE" usage:200/40/0:standin-1 added:blue.txt ended:completed:0:"Working on it.\nit is\ndone\nLOKI_DONE"
+version ended:failed:1:"stub answers in protocol version 2 and Loki speaks version 1 only"
+counts codex usage:200/40/50:standin-1
+counts gemini usage:150/45/50:standin-1
+given codex false gemini true
+caps reported; one total for each turn and none for a turn that fails; no dollars
+host stub sessions run only in: container (asked for process). Nothing was run.
+masked true'
+[ "$pc" = "$want_pc" ] && ok "protocol: version 1 only; whole messages, granted commands, the turn's tokens, files from git and none from a file event; a loaded session's history is not taken as this turn's; nothing outside a container" \
+    || { bad "protocol: the client on the stub agent gave:"; diff <(printf '%s\n' "$want_pc") <(printf '%s\n' "$pc") | sed 's/^/    | /'; }
+
+# --- editor: `loki acp`, Loki as an agent for an editor (#942) ----------------------------------------------------------------
+# What docs/acp-editors.md promises, on the raw protocol: version 1, no saved sessions, attached files, no login asked; an unknown method and a broken line
+# are answered; stdin may end before the answers are out; no port is opened (the command takes no option that would).
+ED="$T/editor"; mkdir -p "$ED/repo"
+raw="$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}' 'not json' '{"jsonrpc":"2.0","id":2,"method":"nope"}' '{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"gone","prompt":[]}}' | bash "$ROOT/bin/loki" acp 2>/dev/null)"; rc=$?
+raw="$(RAW="$raw" bun -e 'const by = Object.fromEntries(process.env.RAW.split("\n").map((l) => JSON.parse(l)).map((m) => [String(m.id), m])), r = by["1"]?.result ?? {}; console.log([r.protocolVersion, r.agentCapabilities?.loadSession, r.agentCapabilities?.promptCapabilities?.embeddedContext, r.authMethods?.length, by["2"]?.error?.code, by["null"]?.error?.code, by["3"]?.error?.code].join(" "));' 2>&1)"
+[ "$rc" -eq 0 ] && [ "$raw" = "1 false true 0 -32601 -32700 -32002" ] && ok "editor: loki acp answers as docs/acp-editors.md says, and an unknown method, a broken line and an unknown session get their error" || bad "editor: capabilities rc=$rc got [$raw]"
+cat > "$ED/fake" <<'EOF'
+#!/usr/bin/env bash
+echo "args: $*"
+say() { echo "Outcome:    $1"; exit "$2"; }
+case "$*" in
+    *hang*) exec sleep 60 ;; *proved*) say VERIFIED 0 ;; *there*) say "ALREADY DONE" 0 ;; *tested*) say TESTED 6 ;; *open*) say "NOT PROVEN" 6 ;; *cap*) say STOPPED 3 ;;
+    *asks*) say "NEEDS ANSWER" 4 ;; *stalled*) say FAILED 5 ;; *forged*) say VERIFIED 1 ;; *refused*) echo "loki: not inside a git repository"; exit 2 ;;
+esac
+EOF
+chmod +x "$ED/fake"
+edit() { env LOKI_ACP_LOKI="$ED/fake" bun "$ROOT/tests/min/fixtures/acp/editor.ts" "$ROOT/bin/loki" "$ED/repo" "$@" 2>&1; }
+labels=""; for p in proved there tested open cap asks stalled forged refused; do labels="$labels$p=$(edit "$p" | sed -n 's/^label: //p');"; done
+[ "$labels" = "proved=VERIFIED;there=NOT PROVEN;tested=TESTED;open=NOT PROVEN;cap=NOT PROVEN;asks=NOT PROVEN;stalled=FAILED;forged=FAILED;refused=NOT PROVEN;" ] \
+    && ok "editor: every way a run ends reads as one of the four labels, and output that says VERIFIED under a failing exit code does not raise it" || bad "editor labels: $labels"
+grep -q 'args: quick --brief=-h' <<< "$(edit "-h")" && ok "editor: a prompt that starts with a dash is the task, never an option" || bad "editor: a dash prompt: $(edit "-h" | head -3)"
+hung="$(edit hang cancel | tail -2 | tr '\n' ' ')"
+[ "$hung" = "label: none stop: cancelled " ] && ok "editor: cancel stops the run and the prompt ends as cancelled" || bad "editor cancel: $hung"
+# One run end to end: the stand-in editor, loki acp, loki quick, the engine on the stub claude.
+cp -R "$FIX/repo/." "$ED/repo/"; git -C "$ED/repo" init -q -b main; git -C "$ED/repo" config user.name e2e; git -C "$ED/repo" config user.email e2e@example.invalid
+git -C "$ED/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$ED/repo" commit -q -m base
+ran="$(env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_PROVIDER PATH="$FIX/bin:$PATH" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" E2E_STUB_MODE=done E2E_STUB_LOG="$ED/stub.log" LOKI_E10_PLAN=1 \
+    LOKI_RECEIPT_SIGNING_KEY_FILE="$ED/k.pem" ${TO[@]+"${TO[@]}"} bun "$ROOT/tests/min/fixtures/acp/editor.ts" "$ROOT/bin/loki" "$ED/repo" "add a multiply(a, b) function to calc.ts" 2>&1)"
+grep -qx 'label: VERIFIED' <<< "$ran" && grep -qx 'stop: end_turn' <<< "$ran" && grep -q 'Label: VERIFIED\.' <<< "$ran" && [ -s "$ED/stub.log" ] \
+    && ok "editor: one run from a stand-in editor through the engine ends with its label in the editor" || { bad "editor end to end:"; tail -4 <<< "$ran" | cut -c1-1200 | sed 's/^/    | /'; }
+
 # --- conform: the conformance suite on a stand-in model (#895) ----------------------------------------------------------
 pins="$(cd "$ROOT/loki-ts" && bun -e '
 import { existsSync, readFileSync } from "node:fs";
 const { CASES, ADAPTERS, resultFile } = await import("./scripts/conformance.ts"), { SDK_BUNDLED_CLAUDE_CODE } = await import("./src/runner/providers.ts");
 const cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers, docker = readFileSync("../docker/Dockerfile.sandbox", "utf8"), bad = [];
-const pin = { ...cat.claude.agent_pins, ...cat.opencode.agent_pins }, arg = (n) => new RegExp(`^ARG ${n}=(.*)$`, "m").exec(docker)?.[1];
+const pin = Object.assign({}, ...Object.values(cat).map((p) => p.agent_pins)), arg = (n) => new RegExp(`^ARG ${n}=(.*)$`, "m").exec(docker)?.[1];
 if (pin["claude-sdk"] !== SDK_BUNDLED_CLAUDE_CODE) bad.push(`claude-sdk is pinned at ${pin["claude-sdk"]} and the SDK carries ${SDK_BUNDLED_CLAUDE_CODE}`);
 if (arg("CLAUDE_CODE_VERSION") !== pin["claude-cli"] || arg("OPENCODE_VERSION") !== pin.opencode) bad.push("docker/Dockerfile.sandbox installs other versions than agent_pins");
+// The protocol agents: one lockfile, whose sha512 of every package npm ci checks when the image is built.
+const want = JSON.parse(readFileSync("../docker/agents/package.json", "utf8")).dependencies, lock = JSON.parse(readFileSync("../docker/agents/package-lock.json", "utf8")).packages;
+for (const [a, pkg] of Object.entries({ codex: "@agentclientprotocol/codex-acp", gemini: "@google/gemini-cli" })) if (want[pkg] !== pin[a] || lock[`node_modules/${pkg}`]?.version !== pin[a]) bad.push(`${a} is pinned at ${pin[a]}, docker/agents wants ${want[pkg]} and its lockfile holds ${lock[`node_modules/${pkg}`]?.version}`);
+const loose = Object.entries(lock).filter(([k, v]) => k !== "" && !/^sha512-/.test(v.integrity ?? "")).map(([k]) => k);
+if (loose.length) bad.push(`docker/agents/package-lock.json has no checksum for ${loose.join(", ")}`);
+if (!/COPY docker\/agents\/package\.json docker\/agents\/package-lock\.json/.test(docker) || !/npm ci .*--ignore-scripts/.test(docker)) bad.push("docker/Dockerfile.sandbox does not install the protocol agents from their lockfile");
 for (const a of ADAPTERS) {
   const f = resultFile(a, pin[a]);
   if (!existsSync(f)) { bad.push(`${a} ${pin[a]} has no result file: run bun loki-ts/scripts/conformance.ts --adapter ${a} --write`); continue; }
   const r = JSON.parse(readFileSync(f, "utf8")), lost = CASES.filter((c) => !r.cases[c.name]).map((c) => c.name), open = Object.entries(r.cases).filter(([n, c]) => c.result !== "passed" && !r.missing.some((m) => m.startsWith(`case ${n}`)));
   if (r.adapter !== a || r.agent_version !== pin[a]) bad.push(`${f} is not for ${a} ${pin[a]}`);
-  const p = a === "opencode" ? "opencode" : "claude", sum = cat[p].agent_checksums[p][r.platform.replace(" ", "-")]; // #945: a changed checksum is another program, so the suite has to be run on it
+  if (r.platform === "none" && Object.values(r.cases).every((c) => c.result === "not run")) continue; // a protocol agent nobody has run yet
+  const p = a.startsWith("claude") ? "claude" : a, sum = cat[p].agent_checksums?.[p]?.[r.platform.replace(" ", "-")]; // #945: a changed checksum is another program, so the suite has to be run on it
   if (!sum || r.agent_sha256 !== sum) bad.push(`${f} was not made with the program agent_checksums names for ${r.platform}: run bun loki-ts/scripts/conformance.ts --adapter ${a} --write`);
   if (lost.length) bad.push(`${a}: the result file has no ${lost.join(", ")}: run it again`);
   if (open.length || (r.listed === "full") !== (r.missing.length === 0)) bad.push(`${a}: listed ${r.listed} does not follow from its cases`);
@@ -498,7 +662,7 @@ console.log(bad.join("\n") || "ok");' 2>&1)"
 conf="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter all --json 2> "$T/conformance.err")" # opencode's container is the stand-in docker here
 cmp="$(cd "$ROOT/loki-ts" && CONF="$conf" bun -e '
 import { existsSync, readFileSync } from "node:fs";
-const { resultFile } = await import("./scripts/conformance.ts"), cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers, pin = { ...cat.claude.agent_pins, ...cat.opencode.agent_pins };
+const { resultFile } = await import("./scripts/conformance.ts"), cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers, pin = Object.assign({}, ...Object.values(cat).map((p) => p.agent_pins));
 for (const l of process.env.CONF.split("\n")) {
   if (!l.startsWith("{")) { if (l) console.log(`SKIP ${l}`); continue; }
   const r = JSON.parse(l), f = resultFile(r.adapter, pin[r.adapter]);
@@ -509,6 +673,11 @@ for (const l of process.env.CONF.split("\n")) {
 }' 2>&1)"
 [ -n "$cmp" ] || bad "conform: the suite gave no result: $(tail -3 "$T/conformance.err" | tr '\n' ' ')"
 while IFS= read -r l; do case "$l" in "OK "*) ok "conform: ${l#OK }" ;; "SKIP "*) echo "  SKIP: conform: ${l#SKIP }" ;; "") ;; *) bad "conform: ${l#BAD }" ;; esac; done <<< "$cmp"
+
+# protocol (#941): the client itself, on the stub agent, is held to every case the stand-in model can show.
+stub="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter acp-stub --json 2> "$T/conformance-acp.err")"
+stub="$(CONF="$stub" bun -e 'const r = JSON.parse(process.env.CONF), open = Object.entries(r.cases).filter(([, c]) => c.result === "failed"); console.log(open.length ? open.map(([n, c]) => `${n}: ${c.why}`).join("; ") : `ok ${Object.values(r.cases).filter((c) => c.result === "passed").length}`);' 2>&1)"
+case "$stub" in "ok "*) ok "protocol: the stub agent passes ${stub#ok } conformance cases through the client, in the container boundary" ;; *) bad "protocol: conformance on the stub agent: $(cut -c1-600 <<< "$stub")" ;; esac
 
 # canary (#896): a planted fake token is found when an adapter gives it away, and the list the tokens are planted from is the list the deny rules read.
 broke="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI bun scripts/conformance.ts --adapter broken-stub --case canary-read --json 2>/dev/null)"
@@ -779,14 +948,13 @@ probe:win=false'
     || { bad "ossandbox gave:"; printf '%s\n' "$osb" | sed 's/^/    | /'; }
 
 # --- no removed provider name in shipped code ------------------------------
-# Allowed: the removed lists and message, GEMINI.md (an agent-rules file name), and model-family price/key rows
-# that opencode reaches through OpenRouter (gemini models, GEMINI_API_KEY).
+# Allowed: the removed lists and message.
 # Plain grep -w (BSD and GNU agree on it; git grep -E has no \b on macOS), plus the LOKI_<NAME>_ env vars -w cannot see.
 SHIPPED=(bin providers autonomy loki-ts/src mcp dashboard packages
          scripts tools api magic src completions docker deploy integrations sdk schemas learning agents)
-hits="$( { grep -rnIiwE 'codex|cline|aider|gemini' "${SHIPPED[@]}"; grep -rnIE 'LOKI_(CODEX|CLINE|AIDER|GEMINI)_' "${SHIPPED[@]}"; } 2>/dev/null \
+hits="$( { grep -rnIiwE 'cline|aider' "${SHIPPED[@]}"; grep -rnIE 'LOKI_(CLINE|AIDER)_' "${SHIPPED[@]}"; } 2>/dev/null \
     | grep -vE '^[^:]*(/dist/|/node_modules/|\.md:|dashboard/static/|__pycache__)' \
-    | grep -vE 'REMOVED_PROVIDERS|loki_removed_provider|is no longer supported|GEMINI\.md|GEMINI_API_KEY|"GEMINI_"|gemini": \{ input|removed_provider|_check_provider' || true)"
+    | grep -vE 'REMOVED_PROVIDERS|loki_removed_provider|is no longer supported|removed_provider|_check_provider' || true)"
 [ -z "$hits" ] && ok "no removed provider name in shipped code paths" || { bad "removed provider names remain:"; head -20 <<< "$hits" | sed 's/^/    | /'; }
 
 # ULTRACODE (runner/providers.ts ultracodeArgv, LOKI_E10_ULTRACODE off by default): only the main implement session, only a model whose catalog

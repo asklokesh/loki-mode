@@ -17,7 +17,7 @@ import { claudeEffortLevels, noteRoleModel, PROVIDER_DEFAULT_MODEL, roleModel, s
 import { passedTwice, recordSessionCost, resultCostPath, spendNow, tokensUnmeasured, UNMETERED } from "./cost.ts"; import { readEvents } from "./events.ts"; import { runIsolation } from "../providers/claude_flags.ts"; import { quotedUsd } from "../runner/router/cost_preview.ts";
 import { hooks } from "./hooks.ts";
 import { readSessionId, writeSessionId } from "../runner/session_resume.ts";
-import type { AdapterEvent, AdapterSandbox } from "../runner/types.ts";
+import { agentModelVar, type AdapterEvent, type AdapterSandbox } from "../runner/types.ts";
 import { egressDown, egressPlan, egressUp, IMAGE_ROOT, modelAddress, registryEnv } from "../runner/container_network.ts";
 import { borrowedTrees, dockerClientEnv, runLabel } from "../runner/container_check.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
@@ -57,7 +57,7 @@ export function resolveModel(provider: string): string {
   if (routed) return routed;
   const pinned = provider === "claude" ? sessionPinModel(e) : undefined; // LOKI_SESSION_MODEL: the whole-run pin, ahead of the per-tier vars
   if (pinned) return pinned;
-  if (provider === "opencode") return (e.LOKI_OPENCODE_MODEL ?? "").trim() || "opencode default (unreported)"; // opencode takes -m from LOKI_OPENCODE_MODEL only
+  const own = agentModelVar(provider); if (own) return (e[own] ?? "").trim() || `${provider} default (unreported)`; // an agent other than Claude Code takes its model from its own variable only
   if (provider !== "claude") return `${provider} (model not recorded)`;
   return e.LOKI_CLAUDE_MODEL_DEVELOPMENT || e.LOKI_MODEL_DEVELOPMENT || PROVIDER_DEFAULT_MODEL;
 }
@@ -168,7 +168,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   // #827: a brief over ARGV_PROMPT_MAX bytes reaches the session child as a file next to its iteration log, never as one environment string (Linux caps one
   // at 128 KiB); a smaller one stays in LOKI_E10_BRIEF, as before.
   delete env["LOKI_E10_BRIEF_FILE"];
-  const brief = maskForModel(opts.brief); // #741: the one gate every session's text passes, on the claude and the opencode route alike
+  const brief = maskForModel(opts.brief); // #741: the one gate every session's text passes, whatever the agent
   if (Buffer.byteLength(brief) > ARGV_PROMPT_MAX) {
     const f = join(opts.cwd ?? process.cwd(), ".loki", `iteration-${opts.iterationId}.brief`);
     mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, brief, { mode: 0o600 });
@@ -207,7 +207,8 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   const lim = childBudgetLimit(cfg.remaining?.() ?? null); if (lim !== null) env["LOKI_BUDGET_LIMIT"] = lim; if (effort) env["LOKI_E10_EFFORT"] = effort; // lim: the SDK maxBudgetUsd (claude_flags.ts) then caps this one call at what is left
   if (routerEnabled() && !ADVISOR_MARKED_STAGES.has(opts.stage)) env["LOKI_ADVISOR_SCOPE"] = "off"; else delete env["LOKI_ADVISOR_SCOPE"]; // CH-02: only with the router on, so router-off envs stay byte-identical
   delete env["LOKI_E10_ROLE_MODEL"]; // ROLE-MODELS: never inherited; only a role pin on this call sets it
-  if (opts.roleModel && cfg.provider === "opencode") env["LOKI_OPENCODE_MODEL"] = opts.roleModel; // opencode takes -m from LOKI_OPENCODE_MODEL only (provider_opencode.ts)
+  const modelVar = agentModelVar(cfg.provider);
+  if (opts.roleModel && modelVar) env[modelVar] = opts.roleModel; // an agent other than Claude Code takes its model from its own variable only
   else if (opts.roleModel) env["LOKI_E10_ROLE_MODEL"] = opts.roleModel; // providers.ts claudeModelFor returns it first: exact, past the tier mapping, LOKI_MAX_TIER and the override
   const pin = opts.roleModel ?? routerSessionPin(env, cfg.provider, cfg.advisor, opts); // ROLE-MODELS: a role pin skips the router floor (exact); ROUTER-1 (runner/router/session_route.ts): identical to opts.model with the router off or a user override set
   if (pin && pin !== PROVIDER_DEFAULT_MODEL) { // the label is a record, never a --model value
@@ -244,7 +245,7 @@ export function launchSession(executor: SessionExecutor, cmd: string, args: stri
       const cwd = resolve(o.cwd ?? process.cwd()), flags = sandboxHardeningFlags();
       if (typeof flags === "string") throw new Error(`container session refused: ${flags}`); // the run start refused this already; never started with less
       const name = `loki-session-${(o.sessionId ?? "s").replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 40)}-${randomUUID().slice(0, 8)}`, provider = o.provider ?? "claude", image = sandboxImage(o.env);
-      const access = containerAccess(provider, provider === "claude" ? o.env : { ...process.env, LOKI_OPENCODE_MODEL: o.env["LOKI_OPENCODE_MODEL"] }); // the person's own settings, for the model this call runs
+      const modelVar = agentModelVar(provider), access = containerAccess(provider, provider === "claude" ? o.env : { ...process.env, ...(modelVar ? { [modelVar]: o.env[modelVar] } : {}) }); // the person's own settings, for the model this call runs
       if ("why" in access) throw new Error(`container session refused: ${access.why}`);
       const plan = egressPlan(access, cwd), egress = egressUp(name, plan, image), logins = plan.logins;
       const model = access.gateway && access.addressIn ? access.addressIn(modelAddress(egress.proxy)) : {};
@@ -432,7 +433,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
   return {
     run(opts: SessionRunOptions): Promise<SessionResult & { stderrTail: string }> {
       opts = withRoleModel(opts, cfg.provider); // ROLE-MODELS: a set role replaces the call's model exactly (never capped, never dropped on opencode); unset, nothing changes
-      if (opts.roleModel === undefined) { if (cfg.provider === "opencode" && opts.model) opts = { ...opts, model: undefined }; else if (cfg.provider === "claude" && opts.model) opts = { ...opts, model: capToSessionPin(opts.model) }; } // a stage pin (Wall's claude tier) cannot reach opencode; a LOKI_SESSION_MODEL run never starts a session above its pin (runner/model_rank.ts)
+      if (opts.roleModel === undefined) { if (cfg.provider !== "claude" && opts.model) opts = { ...opts, model: undefined }; else if (cfg.provider === "claude" && opts.model) opts = { ...opts, model: capToSessionPin(opts.model) }; } // a stage pin (Wall's claude tier) cannot reach opencode; a LOKI_SESSION_MODEL run never starts a session above its pin (runner/model_rank.ts)
       const start = Date.now();
       // A signal aborted before run() never fires the listener below, so it never spawns.
       if (opts.signal.aborted || sessionsCancelled()) return Promise.resolve({ exit: null, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: true, stderrTail: "" });

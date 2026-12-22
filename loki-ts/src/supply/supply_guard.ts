@@ -239,9 +239,10 @@ export function pinRefusal(seen: AgentSeen, where: string, fix: string, env: Rea
   return `${where} ${what}. ${fix}, or run with --allow-unpinned-agent, and the statement then says unpinned agent. Nothing was run.`;
 }
 const IMAGE_PROBE = 'bin="$(command -v "$1")" || exit 3; "$1" --version 2>/dev/null | head -n 1; uname -m; { readlink -f "$bin"; find /usr/lib/node_modules -type f \\( -name "claude*" -o -name "opencode*" \\) -size +20M 2>/dev/null; } | sort -u | while IFS= read -r f; do sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; done | cut -d" " -f1';
-/** The agent an image holds: its version, and the checksum of every program its launcher may start. */
-export function agentInImage(adapter: string, provider: string, image: string, dockerEnv: NodeJS.ProcessEnv): AgentSeen {
-  const cli = provider === "claude" ? "claude" : provider, r = spawnSync("docker", ["run", "--rm", "--network", "none", "--read-only", "--entrypoint", "sh", image, "-c", IMAGE_PROBE, "loki-pin", cli], { env: dockerEnv, encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "ignore"] });
+/** The agent an image holds: its version, and the checksum of every program its launcher may start. program: what the adapter starts, the provider's own
+ *  name for most. */
+export function agentInImage(adapter: string, provider: string, image: string, dockerEnv: NodeJS.ProcessEnv, program: string = provider): AgentSeen {
+  const r = spawnSync("docker", ["run", "--rm", "--network", "none", "--read-only", "--entrypoint", "sh", image, "-c", IMAGE_PROBE, "loki-pin", program], { env: dockerEnv, encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "ignore"] });
   const [said = "", arch = "", ...sums] = (r.stdout ?? "").split("\n").map((l) => l.trim());
   return comparePin(adapter, provider, { version: /\d+\.\d+\.\d+/.exec(said)?.[0] ?? null, sha256: sums.filter((x) => /^[0-9a-f]{64}$/.test(x)) }, `linux-${/^(aarch64|arm64)$/.test(arch) ? "arm64" : "x64"}`);
 }

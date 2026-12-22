@@ -108,8 +108,8 @@ flags live in its own `providers/<name>.sh`.
 | **Claude Code** (CLI, or the Anthropic Agent SDK with an API key) | Yes | false | `--provider claude` (default) |
 | **opencode** (75+ model providers, OpenRouter included) | No | false | `--provider opencode` |
 
-codex, cline, aider and gemini were removed; selecting one exits 2 with one
-migration line naming claude and opencode.
+cline and aider were removed; selecting one exits 2 with one
+migration line naming the ones Loki supports.
 
 **opencode** is the model-agnostic route: it reaches 75+ model providers, so it
 is the path to cheap/open models, including every OpenRouter model as

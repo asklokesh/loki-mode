@@ -4,12 +4,13 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { probeAllowed, ttlCache, type RouteCtx } from "./index.ts";
-import { PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
+import { PROTOCOL_KEYS, PROTOCOL_PROVIDERS, PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
 
 const ORDER = PROVIDERS; // the CLI's one list (loki-ts/src/runner/types.ts)
-const AUTH_ENV: Record<string, string[]> = {
+const AUTH_ENV: Record<string, readonly string[]> = {
   claude: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"],
   opencode: ["OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"],
+  ...PROTOCOL_KEYS,
 };
 const DEFAULT_TIMEOUT_MS = 3000;
 
@@ -58,7 +59,7 @@ function providersDir(): string | null {
 }
 
 interface CatalogModel { id?: string; alias?: string; tier?: string }
-interface CatalogProvider { models?: CatalogModel[]; latest_planning?: string; latest_development?: string; latest_fast?: string }
+interface CatalogProvider { agent_pins?: Record<string, string>; models?: CatalogModel[]; latest_planning?: string; latest_development?: string; latest_fast?: string }
 
 function loadCatalog(dir: string | null): { providers: Record<string, CatalogProvider>; updated: string | null } {
   if (!dir) return { providers: {}, updated: null };
@@ -70,9 +71,10 @@ function loadCatalog(dir: string | null): { providers: Record<string, CatalogPro
 
 export async function listProviders(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown> {
   const cat = loadCatalog(providersDir());
-  const names = [...ORDER];
+  const agents: readonly string[] = PROTOCOL_PROVIDERS, names = [...ORDER, ...agents];
   const rows = await Promise.all(names.map(async (name) => {
-    const probe = await probeCli(name, timeoutMs);
+    const inImage = agents.includes(name); // in the sandbox image at its pinned version, never on this machine's PATH
+    const probe: ProbeResult = inImage ? { installed: false, version: cat.providers[name]?.agent_pins?.[name] ?? null, probe: "not_found" } : await probeCli(name, timeoutMs);
     const envNames = AUTH_ENV[name] ?? [];
     const envSet = envNames.filter((n) => (process.env[n] ?? "") !== "");
     const cp = cat.providers[name];
@@ -83,6 +85,7 @@ export async function listProviders(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unk
     return {
       id: name,
       installed: probe.installed,
+      ...(inImage ? { in_image: true } : {}),
       version: probe.version,
       probe: probe.probe,
       auth_env_names: envNames,

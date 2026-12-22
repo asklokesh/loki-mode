@@ -1,16 +1,29 @@
-// Shared provider types: the agent contract providers.ts and provider_opencode.ts implement,
+// Shared provider types: the agent contract providers.ts, provider_opencode.ts and provider_acp.ts implement,
 // and the provider and tier names start.ts and engine10 read.
 
 // The one provider list (selection order: providers/loader.sh SUPPORTED_PROVIDERS and auto_detect_provider). Dependency-free so any
 // caller (loki start, estimate, doctor, failover, the control plane) imports it instead of restating it.
 export const PROVIDERS = ["claude", "opencode"] as const;
-export type ProviderName = (typeof PROVIDERS)[number];
-export const VALID_PROVIDERS: ReadonlySet<string> = new Set(PROVIDERS);
+/** Agents Loki reaches through the Agent Client Protocol (provider_acp.ts). They live in the sandbox image, not on this machine, so they are never picked
+ *  by looking at PATH: a run uses one only when it is named. Mirror of PROTOCOL_PROVIDERS in providers/loader.sh. */
+export const PROTOCOL_PROVIDERS = ["codex", "gemini"] as const;
+export type ProtocolProvider = (typeof PROTOCOL_PROVIDERS)[number];
+export type ProviderName = (typeof PROVIDERS)[number] | ProtocolProvider;
+export const isProtocolProvider = (name: string): name is ProtocolProvider => (PROTOCOL_PROVIDERS as readonly string[]).includes(name);
+/** The variables that may hold the person's API key for each of them, best first. The session gets the first name only. A login of the agent's own is never
+ *  read: only an API key may be used by another program under the terms Loki read (docs/coding-agents.md). */
+export const PROTOCOL_KEYS: Readonly<Record<ProtocolProvider, readonly [string, ...string[]]>> = { codex: ["OPENAI_API_KEY", "CODEX_API_KEY"], gemini: ["GEMINI_API_KEY"] };
+/** The variable that holds the key a run on this agent uses; undefined when none is set, and for any other provider. */
+export const protocolKeyName = (provider: string, env: Readonly<Record<string, string | undefined>>): string | undefined => isProtocolProvider(provider) ? PROTOCOL_KEYS[provider].find((k) => env[k]?.trim()) : undefined;
+/** Every name --provider and LOKI_PROVIDER take. */
+export const VALID_PROVIDERS: ReadonlySet<string> = new Set([...PROVIDERS, ...PROTOCOL_PROVIDERS]);
+/** The variable that carries the model id of a provider that is not Claude Code, passed to its agent as given; null for claude and an unknown name. */
+export const agentModelVar = (provider: string): "LOKI_OPENCODE_MODEL" | "LOKI_ACP_MODEL" | null => provider === "opencode" ? "LOKI_OPENCODE_MODEL" : isProtocolProvider(provider) ? "LOKI_ACP_MODEL" : null;
 /** Providers that were supported once; each is refused with one migration line. Mirror of REMOVED_PROVIDERS in providers/loader.sh. */
-export const REMOVED_PROVIDERS: ReadonlySet<string> = new Set(["codex", "cline", "aider", "gemini"]);
+export const REMOVED_PROVIDERS: ReadonlySet<string> = new Set(["cline", "aider"]);
 /** Byte-identical to loki_removed_provider_message in providers/loader.sh (tests/min/providers-supported.sh compares them). */
 export const removedProviderMessage = (name: string): string =>
-  `loki: provider '${name}' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK) and opencode (any model, including OpenRouter via OPENROUTER_API_KEY). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.\n`;
+  `loki: provider '${name}' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and codex and gemini (in a container, through the Agent Client Protocol). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.\n`;
 /** Byte-identical to loki_removed_saved_provider_hint in providers/loader.sh: the second line when the removed name came from .loki/state/provider. */
 export const removedSavedProviderHint = (name: string): string =>
   `loki: this project saved provider '${name}' in .loki/state/provider; switch it with: loki provider set claude\n`;
@@ -22,8 +35,8 @@ export type SessionTier = "planning" | "development" | "fast" | string;
 
 // --- The agent contract -----------------------------------------------------------------------------------------------------
 // Every coding agent Loki can run is reached through this one interface. The core (engine10, the checker, the record, deploy) calls nothing else, so a
-// new agent is a new adapter and no change anywhere else. Implemented in providers.ts (Claude Code CLI, Claude Agent SDK) and provider_opencode.ts,
-// over the session mechanics they share (agent_adapter.ts).
+// new agent is a new adapter and no change anywhere else. Implemented in providers.ts (Claude Code CLI, Claude Agent SDK), provider_opencode.ts and
+// provider_acp.ts (every agent that speaks the Agent Client Protocol), over the session mechanics they share (agent_adapter.ts).
 
 /** Where a session runs, as its adapter needs to know it. */
 export type AdapterSandbox = "process" | "os-sandbox" | "container";
@@ -33,6 +46,8 @@ export interface AdapterCapabilities {
   resume: boolean;
   /** "reported": the agent gives token counts, so usage events carry them. "absent": it gives none and no usage event is sent. */
   usage: "reported" | "absent";
+  /** What the usage events leave out, in words a person can read; absent when they leave out nothing. */
+  usageGap?: string;
   /** The agent itself holds an answer to ModelPolicy.schema. */
   structuredOutput: boolean;
   sandboxModes: readonly AdapterSandbox[];
@@ -77,7 +92,7 @@ export interface AdapterSession {
 }
 
 export interface AgentAdapter {
-  /** "claude-cli", "claude-sdk", "opencode": the name records and result files use. */
+  /** "claude-cli", "claude-sdk", "opencode", "codex", "gemini": the name records and result files use. */
   readonly name: string;
   readonly provider: ProviderName;
   capabilities(): AdapterCapabilities;

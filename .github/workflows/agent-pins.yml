@@ -11,6 +11,7 @@ on:
       - 'providers/model_catalog.json'
       - 'providers/conformance/**'
       - 'docker/Dockerfile.sandbox'
+      - 'docker/agents/**'
       - 'loki-ts/data/agent-sdk/**'
       - 'loki-ts/scripts/conformance.ts'
       - '.github/workflows/agent-pins.yml'

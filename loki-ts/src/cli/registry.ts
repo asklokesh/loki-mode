@@ -18,6 +18,8 @@
 // `migrate` holds a command for FOLD ("loki status") and a sentence for REMOVED
 // ("Use: loki status").
 
+import { PROTOCOL_PROVIDERS, VALID_PROVIDERS } from "../runner/types"; // no .ts: the Hub page reads this file too, and its compiler refuses the ending
+
 export type CmdClass = "KEEP" | "HIDE" | "FOLD" | "REMOVED";
 export type DynKind = "providers" | "models" | "branches" | "runs" | "issues" | "workspaces";
 export type ValueType = "bool" | "enum" | "string" | "int" | "path" | "dynamic";
@@ -306,7 +308,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("dashboard", "FOLD", "bash", "Operations UI server", "Overlaps Control Plane", { migrate: "loki control open", subcommands: [sub("start", "Start"), sub("stop", "Stop"), sub("status", "Status"), sub("url", "Print URL"), sub("open", "Open in browser")] }),
   cmd("config", "KEEP", "bash", "Manage configuration", "Mixed legacy keys", { subcommands: [sub("show", "Show config"), sub("list", "List config (alias of show)"), sub("init", "Create config"), sub("edit", "Edit config"), sub("path", "Print config path"), sub("set", "Set a value"), sub("get", "Get a value")] }),
   cmd("mcp", "HIDE", "bun", "Launch the MCP server (stdio)", "Engine-neutral", { flags: [str("--transport", "<stdio|http>", "stdio (default) or loopback http"), port, bool("--read-only", "Offer only the read tools")], subcommands: [sub("lsp", "Language-server grounding server (symbols, references, diagnostics)", { flags: [str("--transport", "<stdio|http>", "stdio (default) or loopback http"), port] }), sub("install", "Register loki-mode in an MCP client config", { flags: [str("--client", "<name>", "claude, cursor, vscode or windsurf"), bool("--project", "Project-level config"), bool("--global", "User-level config"), bool("--print", "Print, write nothing")] })] }),
-  cmd("acp", "HIDE", "bash", "Run Loki as an ACP agent", "Engine-neutral"),
+  cmd("acp", "HIDE", "bun", "Run Loki as an agent inside your editor (Agent Client Protocol); each run ends with VERIFIED, TESTED, NOT PROVEN or FAILED", "Engine-neutral", { evidence: codeOnly("a stub editor drives one stub run to its label; no real editor has driven a real run yet") }),
   cmd("stop", "KEEP", "bash", "Stop execution immediately, or at the next stage boundary with --graceful", "Session control", { flags: [bool("--graceful", "Stop at the next stage boundary (what loki cancel does; loki pause still pauses for loki resume)"), bool("--all", "Stop every loki runner on this machine")], evidence: suite("cli-entrypoints, 11.213.0 tree: stop --graceful writes the stage-boundary cancel request (only --graceful)") }),
   cmd("pause", "FOLD", "both", "Pause after the current session", "Session control; Bun writes the Loki 10 run request, bash keeps the legacy PAUSE file", { migrate: "loki stop --graceful" }),
   cmd("resume", "FOLD", "both", "Resume a paused or interrupted run", "Session control; Bun clears a Loki 10 pause, bash keeps the legacy resume", { migrate: "loki start" }),
@@ -508,6 +510,8 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("The agent a run starts is held to the version and checksum its adapter was tested with, and the statement names it", "loki start (--allow-unpinned-agent); adapter_version and adapter_pin in the receipt's ran_under", NO_EVIDENCE),
   feat("A person can cap the child sessions of a session", "LOKI_MAX_CHILD_SESSIONS", NO_EVIDENCE),
   feat("The model's login is held by a proxy outside the session where it is a header, and the statement says where it was", "loki start; model_login in the receipt's ran_under", NO_EVIDENCE),
+  feat("Codex builds a run in a container, through the Agent Client Protocol, with the same checks and record", "loki start --provider codex", codeOnly("the protocol client passes the conformance cases on a stub agent; Codex itself has not been run")),
+  feat("Gemini CLI builds a run in a container, through the Agent Client Protocol, with the same checks and record", "loki start --provider gemini", codeOnly("the protocol client passes the conformance cases on a stub agent; Gemini CLI itself has not been run")),
   feat("One record per repository, found from its remote and shared by every clone", "~/.loki/repos/<host>/<owner>/<name>", realRun("three runs from different folders appended to one record")),
   feat("A start outside a checkout runs in a worktree based on the remote default branch, never on local commits", "loki start owner/repo#N", realRun("each real run named the origin commit it started from")),
   feat("The worktree is removed at the end once the pull request holds the work", "loki start owner/repo#N", realRun("removed at the end of three real runs")),
@@ -571,7 +575,7 @@ export const FEATURES: readonly FeatureSpec[] = [
  *  docs/environment-variables.md is generated from this list (bun loki-ts/scripts/gen-command-lists.ts settings), and tests/min/cli-entrypoints.sh
  *  fails when the page differs, when a name here is read by no code, or when the count of names the code reads moves without this list being looked at. */
 export const SETTINGS: readonly SettingSpec[] = [
-  { name: "LOKI_PROVIDER", flag: "--provider", type: "enum", values: ["claude", "opencode"], unset: "the provider saved with loki provider set, else claude", desc: "Which coding provider runs the work. opencode is unproven: no run of it has been finished and priced. Any other name exits 2 with the replacement.", group: "run" },
+  { name: "LOKI_PROVIDER", flag: "--provider", type: "enum", values: ["claude", "opencode", ...PROTOCOL_PROVIDERS], unset: "the provider saved with loki provider set, else claude", desc: "Which coding provider runs the work. opencode, codex and gemini are unproven: no run of them has been finished and priced. Any other name exits 2 with the replacement.", group: "run" },
   { name: "LOKI_SESSION_MODEL", flag: "--session-model", type: "enum", values: ["small", "medium", "high"], unset: "medium: a Claude run uses Sonnet", desc: "Pin every session to one tier; each provider supplies its own latest model in that class.", group: "models" },
   { name: "LOKI_PRD_FILE", type: "path", unset: "no file", desc: "Path to a spec file, in place of the argument to loki start.", group: "run" },
   { name: "LOKI_NO_RESUME", flag: "--fresh", type: "bool", unset: "a stopped run goes on from where it stopped", desc: "Set to 1 to start a new run instead.", group: "run" },
@@ -601,6 +605,7 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_MODEL_ROUTE", type: "string", unset: "the Claude models", desc: "Route the Claude harness to another model: kind is openrouter, ollama, lmstudio, llamacpp, vllm or custom.", group: "models" },
   { name: "LOKI_MODEL_BASE_URL", type: "string", unset: "none", desc: "The base URL a custom route needs.", group: "models" },
   { name: "LOKI_MODEL_OVERRIDE", type: "string", unset: "the provider's own choice", desc: "Use this model for every session. A route such as ollama/qwen3-coder works too.", group: "models" },
+  { name: "LOKI_ACP_MODEL", flag: "--model", type: "string", unset: "the first model the catalog lists for that agent", desc: "The model id passed to an agent reached through the Agent Client Protocol (docs/coding-agents.md).", group: "models" },
   { name: "LOKI_OPENCODE_MODEL", flag: "--model", type: "string", unset: "opencode's own choice", desc: "The model id passed to opencode, for example openrouter/deepseek/deepseek-v3.2.", group: "models" },
   { name: "LOKI_ALLOW_AGENT_GITHUB_TOKEN", type: "bool", unset: "off: the GitHub tokens in your environment are withheld from the agent", desc: "Set to 1 to give the agent those tokens.", group: "safety" },
   { name: "LOKI_ENTERPRISE", type: "bool", unset: "off", desc: "Set to true for a company install: usage reports turn off (docs/PRIVACY.md).", group: "safety" },
@@ -670,10 +675,11 @@ const TOPICS: Record<string, string> = {
   providers: `Providers
 
 Supported providers: claude (Claude Code CLI, or an Anthropic API key through
-the Agent SDK) and opencode (any model, including OpenRouter; no run of it has
-been finished and priced here yet).
+the Agent SDK), opencode (any model, including OpenRouter), and codex and gemini
+(in a container, through the Agent Client Protocol). No run of any but claude has
+been finished and priced here yet. docs/coding-agents.md says what each one needs.
   loki provider list           Providers and install status
-  loki provider set opencode   Switch provider (claude, opencode)`,
+  loki provider set opencode   Switch provider (${[...VALID_PROVIDERS].join(", ")})`,
   "exit-codes": `Exit codes
 
   0   success

@@ -2,13 +2,13 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 55 are the settings Loki supports. The code reads 1234 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 56 are the settings Loki supports. The code reads 1234 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
 | Variable | Also set by | When unset | What it does |
 | --- | --- | --- | --- |
-| `LOKI_PROVIDER` | `--provider` | the provider saved with loki provider set, else claude | Which coding provider runs the work. opencode is unproven: no run of it has been finished and priced. Any other name exits 2 with the replacement. One of: claude, opencode. |
+| `LOKI_PROVIDER` | `--provider` | the provider saved with loki provider set, else claude | Which coding provider runs the work. opencode, codex and gemini are unproven: no run of them has been finished and priced. Any other name exits 2 with the replacement. One of: claude, opencode, codex, gemini. |
 | `LOKI_PRD_FILE` | - | no file | Path to a spec file, in place of the argument to loki start. |
 | `LOKI_NO_RESUME` | `--fresh` | a stopped run goes on from where it stopped | Set to 1 to start a new run instead. |
 | `LOKI_E10_FIX_RESUME` | - | on: the plan session continues into implement | Set to 0 to start a fresh session for each step instead. |
@@ -59,6 +59,7 @@ These 55 are the settings Loki supports. The code reads 1234 `LOKI_` names in al
 | `LOKI_MODEL_ROUTE` | - | the Claude models | Route the Claude harness to another model: kind is openrouter, ollama, lmstudio, llamacpp, vllm or custom. |
 | `LOKI_MODEL_BASE_URL` | - | none | The base URL a custom route needs. |
 | `LOKI_MODEL_OVERRIDE` | - | the provider's own choice | Use this model for every session. A route such as ollama/qwen3-coder works too. |
+| `LOKI_ACP_MODEL` | `--model` | the first model the catalog lists for that agent | The model id passed to an agent reached through the Agent Client Protocol (docs/coding-agents.md). |
 | `LOKI_OPENCODE_MODEL` | `--model` | opencode's own choice | The model id passed to opencode, for example openrouter/deepseek/deepseek-v3.2. |
 
 ## The Hub

@@ -78,7 +78,7 @@ export OPENROUTER_API_KEY=sk-or-...
 loki start ./prd.md --provider opencode --model openrouter/deepseek/deepseek-v3.2
 ```
 
-codex, cline, aider and gemini are no longer supported; selecting one exits 2 with a line naming claude and opencode.
+cline and aider are no longer supported; selecting one exits 2 with a line naming the ones Loki supports.
 
 ---
 

@@ -199,6 +199,37 @@
         }
       ]
     },
+    "codex": {
+      "_comment": "Reached through the Agent Client Protocol (loki-ts/src/runner/provider_acp.ts). Model ids read from learn.chatgpt.com/docs/models on 2026-12-21; none has been called from here.",
+      "agent_pins": {
+        "_comment": "The codex-acp package; docker/agents/package-lock.json holds it, the Codex build it drives and the sha512 of every package.",
+        "codex": "2.16.1"
+      },
+      "effort": {"flag": "model_reasoning_effort", "levels": ["low", "medium", "high"], "default": "medium", "cli": "codex 0.178.0", "_comment": "A key of Codex's own config, not a command line flag (provider_acp.ts codexConfig). Read in its config reference, not run."},
+      "latest_planning": "gpt-6.3-astra",
+      "latest_development": "gpt-6.2-sol",
+      "latest_fast": "gpt-6-luna",
+      "models": [
+        {"id": "gpt-6.2-sol", "tier": "development"},
+        {"id": "gpt-6.3-astra", "tier": "planning"},
+        {"id": "gpt-6-luna", "tier": "fast"}
+      ]
+    },
+    "gemini": {
+      "_comment": "Reached through the Agent Client Protocol (loki-ts/src/runner/provider_acp.ts). Model ids read from aistudio.google.com/docs/models on 2026-12-21; none has been called from here. It has no effort setting to pass.",
+      "agent_pins": {
+        "_comment": "The @google/gemini-cli package; docker/agents/package-lock.json holds it and its sha512.",
+        "gemini": "0.74.1"
+      },
+      "latest_planning": "gemini-3.1-pro-preview",
+      "latest_development": "gemini-3.8-flash",
+      "latest_fast": "gemini-3.5-flash-lite",
+      "models": [
+        {"id": "gemini-3.8-flash", "tier": "development"},
+        {"id": "gemini-3.1-pro-preview", "tier": "planning"},
+        {"id": "gemini-3.5-flash-lite", "tier": "fast"}
+      ]
+    },
     "generic": {
       "_comment": "Fallback for ANY provider not named above (bring-your-own endpoint). All three tiers collapse to one open model, declared via tier_fallback. Override per tier with LOKI_<PROVIDER>_MODEL_<TIER> or wholesale with LOKI_<PROVIDER>_MODEL.",
       "latest_planning": "openrouter/deepseek/deepseek-v3.2",

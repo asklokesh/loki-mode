@@ -24,6 +24,7 @@ import { createHash } from "node:crypto";
 import { treeFingerprint } from "../util/anti_loop.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { defaultBudgetsOn } from "../engine10/types.ts";
+import { agentModelVar } from "../runner/types.ts";
 
 export type ConsultTrigger = "stop" | "red-verify" | "open-choice";
 export const CONSULT_FILE = "opus-consult.json";
@@ -152,7 +153,8 @@ export function builderModel(env: NodeJS.ProcessEnv = process.env): string {
 export function judgeModel(env: NodeJS.ProcessEnv = process.env, floor?: string): string | null {
   const pin = roleValue("advisor", env);
   if (pin) return resolveLabelModel(pin); // the judge's answer can hold a label, so an alias is the pinned model of its family
-  const b = familyOf(providerOf(env) === "opencode" ? roleModel("dev", env) || env.LOKI_OPENCODE_MODEL : builderModel(env)); // an opencode run on a non-Claude model has no API path for a tool-less call
+  const agentVar = agentModelVar(providerOf(env));
+  const b = familyOf(agentVar ? roleModel("dev", env) || env[agentVar] : builderModel(env)); // an opencode run on a non-Claude model has no API path for a tool-less call
   if (b < 0) return null;
   const cap = FAMILIES.indexOf((env.LOKI_MAX_TIER ?? "").trim().toLowerCase() as (typeof FAMILIES)[number]);
   let r = Math.min(b + 1, FAMILIES.length - 1);

@@ -144,6 +144,7 @@ export interface Capability {
   source: string;
 }
 
+import { PROTOCOL_PROVIDERS, type ProviderName } from "../runner/types.ts";
 export { PROVIDERS, type ProviderName } from "../runner/types.ts";
 
 const E10_COMMON = "loki-ts/src/engine10/session.ts (detached spawn, killGroupWithGrace, recordCost, watchBudget), loki-ts/src/providers/provider_guard.ts, loki-ts/src/e10ext/budget_cap.ts";
@@ -152,6 +153,7 @@ const U = "unknown" as const;
 export const CAPABILITIES: Capability[] = [
   { provider: "claude", engine: "engine10", invocation: "Agent SDK query() (default) or claude CLI via loki-ts/src/runner/providers.ts", cost: "measured", budgetKill: "post-iteration", cancelProcessGroup: "yes", sandboxFlags: [], receipt: "yes", resume: "yes", guardScan: "native", killBlocking: "native", source: `${E10_COMMON}; loki-ts/src/runner/providers.ts (LOKI_E10_RESUME_SESSION, claude only)` },
   { provider: "opencode", engine: "engine10", invocation: "opencode run --auto [-m provider/model] --format json", cost: "estimated", budgetKill: "none", cancelProcessGroup: "yes", sandboxFlags: providerSandboxFlags("opencode"), receipt: "yes", resume: "no", guardScan: "post-iteration", killBlocking: "none", source: `${E10_COMMON}; loki-ts/src/runner/provider_opencode.ts; loki-ts/src/providers/provider_cost.ts (writeReportedCost: the tokens of each step, priced from the table); docs/v10/GUIDE.md provider table` },
+  ...PROTOCOL_PROVIDERS.map((provider): Capability => ({ provider, engine: "engine10", invocation: "Agent Client Protocol, version 1, in a container", cost: "estimated", budgetKill: "none", cancelProcessGroup: "yes", sandboxFlags: [], receipt: "yes", resume: "no", guardScan: "post-iteration", killBlocking: "none", source: `${E10_COMMON}; loki-ts/src/runner/provider_acp.ts; loki-ts/src/providers/provider_cost.ts (writeReportedCost: the total of each turn, priced from the table); docs/coding-agents.md` })),
 ];
 
 export const capabilitiesFor = (provider: string): Capability[] => CAPABILITIES.filter((c) => c.provider === provider);

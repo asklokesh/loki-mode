@@ -22,7 +22,7 @@ Yes, Loki Mode is entirely free. It is source-available under the BUSL-1.1 licen
 - **Anthropic API key through the Agent SDK** (same claude provider, no CLI login)
 - **opencode** (any model, including OpenRouter; sequential)
 
-codex, cline, aider and gemini were removed; selecting one exits 2 with a line naming claude and opencode.
+cline and aider were removed; selecting one exits 2 with a line naming the ones Loki supports.
 
 ---
 

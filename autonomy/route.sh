@@ -394,6 +394,8 @@ $(loki_removed_saved_provider_hint "$R_PROVIDER")"
         R_MODEL="$LOKI_OPENCODE_MODEL"
     elif [ "$R_PROVIDER" = "opencode" ]; then
         R_MODEL="opencode default (unreported)"
+    elif loki_is_protocol_provider "$R_PROVIDER"; then
+        R_MODEL="${LOKI_ACP_MODEL:-the first $R_PROVIDER model in the catalog}"
     elif [ "$R_PROVIDER" = "claude" ] && [ -n "${LOKI_CLAUDE_MODEL_DEVELOPMENT:-}${LOKI_MODEL_DEVELOPMENT:-}${LOKI_CLAUDE_MODEL_PLANNING:-}${LOKI_MODEL_PLANNING:-}${LOKI_CLAUDE_MODEL_FAST:-}${LOKI_MODEL_FAST:-}" ]; then
         R_MODEL="${LOKI_CLAUDE_MODEL_DEVELOPMENT:-${LOKI_MODEL_DEVELOPMENT:-claude (provider default)}}"
     elif [ "$R_PROVIDER" = "claude" ]; then
@@ -510,7 +512,12 @@ _route_adapter_and_diffs() {
         opencode)
             R_CAPDIFF+=("provider $R_PROVIDER has no Claude Code Task-tool subagents (providers/$R_PROVIDER.sh)") ;;
         *)
-            R_CAPDIFF+=("provider $R_PROVIDER has no engine10 invoker") ;;
+            if loki_is_protocol_provider "$R_PROVIDER"; then
+                R_CAPDIFF+=("provider $R_PROVIDER runs in a container, through the Agent Client Protocol, with no Claude Code Task-tool subagents (docs/coding-agents.md)")
+            else
+                R_CAPDIFF+=("provider $R_PROVIDER has no engine10 invoker")
+            fi
+            ;;
     esac
 }
 

@@ -2191,6 +2191,9 @@ cmd_status() {
         opencode)
             capability="model-agnostic mode"
             ;;
+        codex | gemini)
+            capability="in a container, through the Agent Client Protocol"
+            ;;
     esac
     echo -e "${CYAN}Provider:${NC} $current_provider ($capability)"
     echo -e "${DIM}  Switch with: loki provider set <$(loki_supported_providers_joined "|")>${NC}"
@@ -2487,6 +2490,9 @@ cmd_provider_show() {
         opencode)
             echo -e "${GREEN}Status:${NC}   Model-agnostic mode (75+ providers, MCP)"
             ;;
+        codex | gemini)
+            echo -e "${GREEN}Status:${NC}   In a container, through the Agent Client Protocol (limited; docs/coding-agents.md)"
+            ;;
     esac
 
     if [ -z "$positional_arg" ] && [ -n "${LOKI_PROVIDER:-}" ]; then
@@ -2523,8 +2529,11 @@ cmd_provider_set() {
         exit 1
     fi
 
-    # Check if CLI is installed
-    if ! command -v "$new_provider" &> /dev/null; then
+    # Check if CLI is installed. An agent reached through the Agent Client Protocol is in the sandbox image, never on this machine.
+    if loki_is_protocol_provider "$new_provider"; then
+        echo "$new_provider runs in Loki's sandbox image (loki sandbox build) and needs its API key in the environment: docs/coding-agents.md"
+        echo ""
+    elif ! command -v "$new_provider" &> /dev/null; then
         echo -e "${YELLOW}Warning: '$new_provider' CLI not found in PATH${NC}"
         echo ""
         case "$new_provider" in
@@ -2579,6 +2588,13 @@ cmd_provider_list() {
     [ "$current" = "opencode" ] && marker=" ${CYAN}(current)${NC}"
     echo -e "  opencode - opencode (multi-provider)  $opencode_status$marker"
 
+    local agent
+    for agent in "${PROTOCOL_PROVIDERS[@]}"; do
+        marker=""
+        [ "$current" = "$agent" ] && marker=" ${CYAN}(current)${NC}"
+        echo -e "  $(printf '%-8s' "$agent") - in a container, Agent Client Protocol  ${DIM}in the sandbox image${NC}$marker"
+    done
+
     echo ""
     echo -e "Set provider: ${CYAN}loki provider set <name>${NC}"
 }
@@ -2618,6 +2634,30 @@ cmd_provider_info() {
             echo "  - MCP server support"
             echo ""
             echo "Status:      Model-agnostic mode"
+            ;;
+        codex)
+            echo "Name:        Codex"
+            echo "Vendor:      OpenAI"
+            echo "Program:     codex-acp, in Loki's sandbox image (loki sandbox build)"
+            echo "Protocol:    Agent Client Protocol, version 1"
+            echo ""
+            echo "Needs:"
+            echo "  - Docker, and OPENAI_API_KEY in the environment (its own login is not used)"
+            echo "  - A model id: --model <id>, else the first in the catalog"
+            echo ""
+            echo "Status:      Limited: see docs/coding-agents.md"
+            ;;
+        gemini)
+            echo "Name:        Gemini CLI"
+            echo "Vendor:      Google"
+            echo "Program:     gemini --acp, in Loki's sandbox image (loki sandbox build)"
+            echo "Protocol:    Agent Client Protocol, version 1"
+            echo ""
+            echo "Needs:"
+            echo "  - Docker, and GEMINI_API_KEY in the environment (its own login is not used)"
+            echo "  - A model id: --model <id>, else the first in the catalog"
+            echo ""
+            echo "Status:      Limited: see docs/coding-agents.md"
             ;;
         *)
             echo -e "${RED}Unknown provider: $provider${NC}"
@@ -5684,6 +5724,14 @@ _loki_airgap_audit() {
                 [ -n "$model_host" ] || model_host="remote model provider (no local model configured)"
                 model_note="Remote model gateway. Set $model_var to an ollama/ model id for zero-egress inference."
             fi
+            ;;
+        codex)
+            model_host="${OPENAI_BASE_URL:-https://api.openai.com}"
+            model_note="Codex inference, from a container that can reach only this host and the package registries."
+            ;;
+        gemini)
+            model_host="${GOOGLE_GEMINI_BASE_URL:-https://generativelanguage.googleapis.com}"
+            model_note="Gemini inference, from a container that can reach only this host and the package registries."
             ;;
         *)
             model_host="unknown (provider '$provider')"
@@ -10015,7 +10063,7 @@ with open(failover_file, 'w') as f: json.dump(d, f, indent=2)
                 # Validate each provider in chain
                 local IFS=','
                 for p in $new_chain; do
-                    if ! validate_provider "$p"; then
+                    if ! validate_provider "$p" || loki_is_protocol_provider "$p"; then # never picked by itself: only a run that names it uses it
                         echo -e "${RED}Error: invalid provider '$p' in chain${NC}"; return 1
                     fi
                 done
@@ -11664,8 +11712,9 @@ main() {
             exit 2
             ;;
         acp)
-            # ACP agent over stdio; stdout is protocol-only. See docs/acp-editors.md.
-            LOKI_ACP_LOKI="${LOKI_ACP_LOKI:-$_LOKI_SCRIPT_DIR/loki}" exec python3 "$_LOKI_SCRIPT_DIR/acp-agent.py"
+            # Bun-only (loki-ts/src/commands/acp.ts); bin/loki routes here only when bun is absent.
+            echo "loki acp needs the Bun runtime (install bun, then start it again from your editor)" >&2
+            exit 2
             ;;
         migrate)
             # CLI consolidation (Phase B): 'migrate' -> 'modernize migrate'.

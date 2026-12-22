@@ -1,18 +1,18 @@
-// PARITY-COST: cost measurement for the non-Claude provider (opencode) in engine10.
+// PARITY-COST: cost measurement for the providers other than Claude Code in engine10.
 // Claude writes result-cost-<iter>.json itself. These providers do not, so cost.ts read them as "not measured" (usd null),
 // which meant the per-run dollar cap (e10ext/budget_cap.ts) never applied. This module writes the SAME result-cost file
 // shape (see cost.ts header) so the existing cost event, efficiency record and cap path work unchanged:
-// opencode reports tokens per step in its JSON events, so a session is priced from those (writeReportedCost); one that reported none is priced from
+// opencode reports tokens per step in its JSON events and a protocol agent one total per turn, so a session is priced from those (writeReportedCost); one that reported none is priced from
 // prompt/response sizes and the table: estimated=true.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CostResult } from "../engine10/cost.ts";
-import type { AdapterEvent } from "../runner/types.ts";
+import { PROTOCOL_PROVIDERS, type AdapterEvent } from "../runner/types.ts";
 import { partialUsagePath } from "../runner/budget.ts";
 import { median } from "../util/cost_breakdown.ts";
 import { estimateTokens, priceFor, usdFor } from "../providers/price_table.ts";
 
-export const ESTIMATED_PROVIDERS: ReadonlySet<string> = new Set(["opencode"]);
+export const ESTIMATED_PROVIDERS: ReadonlySet<string> = new Set(["opencode", ...PROTOCOL_PROVIDERS]);
 
 export interface ProviderCostRecord {
   total_cost_usd: number | null; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number;
