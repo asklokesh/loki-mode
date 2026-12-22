@@ -3,6 +3,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
+import { takesBack } from "../../../../loki-ts/src/commands/undo_apply.ts";
 import { signedIn, type Who as Reader } from "../../../../loki-ts/src/knowledge/access.ts";
 import { CodeIndex } from "../../../../loki-ts/src/knowledge/code_index.ts";
 import { Knowledge } from "../../../../loki-ts/src/knowledge/knowledge.ts";
@@ -237,8 +238,8 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       let p: { actions?: unknown; warnings?: unknown };
       try { p = JSON.parse(plan.stdout) as typeof p; } catch { return line("The plan could not be read.", false, "The plan could not be read."); }
       const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-      const acts = list(p.actions), what = [...acts, ...list(p.warnings)].join(" ");
-      if (acts.length === 0) return line("There is nothing to undo for this run.", false, "There is nothing to undo for this run.");
+      const acts = list(p.actions).filter((a) => !a.endsWith("--close-pr")), what = [...acts, ...list(p.warnings)].join(" ");
+      if (!takesBack(p)) return line("There is nothing to undo for this run.", false, "There is nothing to undo for this run.");
       const tail = " It never pushes: the remote branch stays, and the pull request stays open.";
       if (!apply) return line(what + tail, on, on ? null : UNDO_OFF);
       if (!on) return line(what + tail, false, UNDO_OFF);

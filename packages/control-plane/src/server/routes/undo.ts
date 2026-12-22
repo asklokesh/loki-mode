@@ -1,6 +1,7 @@
 // POST /v1/runs/:source/:run/undo: what undoing a run's change would do (loki undo <run> --plan --json), and, only on a machine that turned it on
 // (LOKI_UNDO=1 in the Hub's environment), doing it (loki undo <run> --yes). New file: no route owned undoing a change. It runs the same command the
 // terminal runs, in the run's own folder, so both say the same thing; nothing here edits git itself.
+import { takesBack } from "../../../../../loki-ts/src/commands/undo_apply.ts";
 import { audit } from "../audit.ts";
 import { runFolderOf } from "../repos.ts";
 import { runCollect } from "../spawn.ts";
@@ -39,7 +40,7 @@ export function mount(ctx: RouteCtx): void {
     const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
     const lines = [...list(p.actions), ...list(p.warnings)];
     const stat = typeof p.diffstat === "string" ? /(\d+) files? changed/.exec(p.diffstat) : null;
-    const why = list(p.actions).length === 0 ? "There is nothing to undo for this run." : on ? null : OFF;
+    const why = !takesBack(p) ? "There is nothing to undo for this run." : on ? null : OFF;
     const plan: UndoPlanView = { files: stat ? Number(stat[1]) : null, lines, can_apply: why === null, why_not: why, command };
     return c.json({ plan });
   });

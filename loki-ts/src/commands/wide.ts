@@ -138,7 +138,7 @@ function nextStep(v: View, items: readonly WideItem[]): string[] {
     }
     case "way_waiting": return [`Next: read the way above. Change it with loki wide way ${id} --edit <file>, or approve it for all the rest with loki wide way ${id} --approve`];
     case "held": return v.held && v.held.repos.length === 0 ? [`Next: let it go on with loki wide go ${id}, or stop it with loki wide stop ${id}`] : [`Next: decide what happens to each that did not make it: loki wide again ${id} <repo> --note "<what to try>", or loki wide go ${id} --leave-out <repo> --stand <repo> --again <repo>, or --rest again|leave-out|stand for all of them.`];
-    case "pilot": case "rolling": return [`It goes on by itself. Look again with: loki wide show ${id}   Stop it with: loki wide stop ${id}`];
+    case "pilot": case "rolling": return [`It goes on as long as the command that carries it, or a Hub on this machine, is running. If that was stopped: loki wide run ${id}`, `Look again with: loki wide show ${id}   Stop it with: loki wide stop ${id}`];
     default: return v.stage === "done" ? [`To take it back: loki wide undo ${id}`] : [];
   }
 }
@@ -146,7 +146,7 @@ function nextStep(v: View, items: readonly WideItem[]): string[] {
 function describe(v: View, items: readonly WideItem[], o: { hits: number; all: boolean; place: string | undefined }): string[] {
   const L: string[] = [`${v.id}: ${flat(v.text, 200)}`, STAGE_WORDS[v.stage], ""];
   if (v.stopped) L.splice(2, 0, `Stopped by ${shortWho(v.stopped.by)}: ${flat(v.stopped.reason, 200)}`);
-  if (v.held) L.splice(2, 0, `Held because ${flat(v.held.why, 300)}${v.held.repos.length ? ` (${v.held.repos.join(", ")})` : ""}`);
+  if (v.held) L.splice(2, 0, `Held. ${flat(v.held.why, 300)}${v.held.repos.length ? ` (${v.held.repos.join(", ")})` : ""}`);
   if (v.can && !v.can.start && v.can.why_not) L.splice(2, 0, `This Hub cannot start runs: ${v.can.why_not}`);
   if (v.stage === "scoping" && v.counts.sources === 0) return [...L, ...nextStep(v, items)];
   L.push(readLine(v));
@@ -166,7 +166,7 @@ function describe(v: View, items: readonly WideItem[], o: { hits: number; all: b
   }
   if (worked.some((i) => i.state !== "none")) {
     const c = v.counts;
-    L.push("", `Progress: ${c.good} good, ${c.not_good} not good, ${c.running} running, ${c.waiting} waiting. Pull requests: ${c.pr_open} open, ${c.pr_merged} merged, ${c.pr_closed} closed. ${c.spent_usd === null ? (c.unpriced ? `Cost not measured for ${plural(c.unpriced, "run")}.` : "") : `Spent $${c.spent_usd.toFixed(2)}.`}`.trimEnd());
+    L.push("", `Progress: ${c.good} good, ${c.not_good} not good, ${c.running} running, ${c.waiting} waiting, ${Math.max(0, c.in - c.good - c.not_good - c.running - c.waiting)} not started. Pull requests: ${c.pr_open} open, ${c.pr_merged} merged, ${c.pr_closed} closed. ${c.spent_usd === null ? (c.unpriced ? `Cost not measured for ${plural(c.unpriced, "run")}.` : "") : `Spent $${c.spent_usd.toFixed(2)}.`}`.trimEnd());
     L.push(...worked.filter((i) => i.state !== "none").map((i) => `  ${i.repo}: ${boardWords(i)}${i.note ? `   note: ${flat(i.note, 100)}` : ""}`));
   }
   if (v.way) {

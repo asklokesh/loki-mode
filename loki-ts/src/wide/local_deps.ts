@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { takesBack } from "../commands/undo_apply.ts";
 import { judgeModel, judgeOff } from "../features/opus_consult.ts";
 import { isKept } from "../knowledge/pushes.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
@@ -268,7 +269,6 @@ export function localDeps(envIn: NodeJS.ProcessEnv = process.env): WideDeps {
           if (r.done) story.did.push(r.done);
           if (r.pr_url) story.did.push(`opened ${r.pr_url}`);
           for (const l of r.left) story.tripped.push(hl.leftLine(l));
-          if (r.next?.say) story.tripped.push(r.next.say);
         }
       } catch { /* the story is what could be read */ }
       const clean = (l: string): string => redactSecrets(l).replace(/\s+/g, " ").trim().slice(0, 400);
@@ -283,14 +283,14 @@ export function localDeps(envIn: NodeJS.ProcessEnv = process.env): WideDeps {
       let plan: { actions?: unknown; warnings?: unknown } | null = null;
       try { plan = JSON.parse(p.out) as { actions?: unknown; warnings?: unknown }; } catch { plan = null; }
       if (!plan || p.code !== 0) return { ...base, what: "Loki could not work out what taking this back would do.", can: false, why_not: tidy(p.err || p.out) || "loki undo gave no answer.", command: null };
-      const actions = Array.isArray(plan.actions) ? plan.actions.map(String) : [];
+      const actions = Array.isArray(plan.actions) ? plan.actions.map(String).filter((a) => !a.endsWith("--close-pr")) : []; // a wide undo has no such flag
       const what = `${actions.length ? actions.join("; ") : "Nothing in this run is left to take back"}. It never pushes, leaves any pushed branch alone and leaves the pull request open.`;
+      if (!takesBack(plan)) return { ...base, what, can: false, why_not: "There is nothing left to take back.", command: null };
       if (env["LOKI_UNDO"] !== "1") return { ...base, what, can: false, why_not: "Taking a change back is off on this machine. Turn it on with LOKI_UNDO=1.", command };
-      if (actions.length === 0) return { ...base, what, can: false, why_not: "There is nothing left to take back.", command: null };
       if (!apply) return { ...base, what, can: true, why_not: null, command };
       const a = await run(["undo", t.run_id, "--yes"], item.folder, { LOKI_UNDO: "1" });
       return a.code === 0
-        ? { ...base, what: `Taken back. ${tidy(a.out)}`.trim(), can: true, why_not: null, command: null }
+        ? { ...base, what: `Taken back: ${what}`, can: true, why_not: null, command: null }
         : { ...base, what, can: false, why_not: tidy(a.err || a.out) || "loki undo did not finish.", command };
     },
 
