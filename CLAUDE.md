@@ -144,3 +144,4 @@ loki_run_tmp_cleanup() {
 - `docs/dev/project-structure.md` - directory map, codebase knowledge graph, key functions, critical data flow, the MCP server (`loki-ts/src/mcp`, 43 tools, list in `docs/dev/mcp-capabilities.md`).
 - `docs/dev/architecture-reference.md` - the Loki 10 checks (verify, proof, cross-review, seal, deep verify), legacy healing, memory system, metrics, v8 harness knobs, RARV-C closure env vars.
 - `docs/dev/release-checklist.md` - full version-bump file list, dashboard build, pre-publish validation, distribution channels, local CI details.
+- `internal/benchmarks/HISTORY.md` (local file, not in git) - every benchmark so far: scores, costs, times, comparisons, corrected results, method. Read parts 1 and 2 first, then search it for the set, arm or version; the raw tables are in `internal/benchmarks/data/`. Read it before running, planning or quoting any benchmark, and add each new result to it.
