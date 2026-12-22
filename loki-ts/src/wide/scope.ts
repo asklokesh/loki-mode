@@ -9,6 +9,7 @@ import { LOCAL, type SourceRow } from "../knowledge/store.ts";
 import { fence } from "../util/pr_lessons.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
+import { changeTry } from "./counts.ts";
 import { LOKI } from "./types.ts";
 import type { Hit, ScopeRead, Sign, WideDeps, WideItem, WideRecord } from "./types.ts";
 
@@ -299,15 +300,16 @@ export function partsOf(folder: string, hits: Hit[]): { path: string; hits: numb
 const extOf = (p: string): string => { const n = p.split("/").at(-1) ?? ""; const i = n.lastIndexOf("."); return i > 0 ? n.slice(i).toLowerCase() : ""; };
 /** Up to 5 repositories placed out to ask a person about: first those that share an owner with one placed in, then those with the most files of the kinds the lines in
  *  the "in" repositories are in, ties by name. Each is marked sampled; others lose the mark. Returns the names. */
-export function sampleOut(items: WideItem[]): string[] {
+export async function sampleOut(items: WideItem[]): Promise<string[]> {
   const ins = items.filter((i) => i.place === "in");
   const owners = new Set(ins.flatMap((i) => i.owners));
   const kinds = new Set(ins.flatMap((i) => i.hits.map((h) => extOf(h.path))).filter((e) => e !== ""));
   const outs = items.filter((i) => i.place === "out");
   const counted = new Map<WideItem, number>();
-  const count = (i: WideItem): number => {
+  const count = async (i: WideItem): Promise<number> => {
     let n = counted.get(i);
     if (n === undefined) {
+      await new Promise<void>((r) => setImmediate(r)); // one repository at a time, so a Hub goes on answering meanwhile
       n = 0;
       if (i.folder !== null && kinds.size > 0) {
         try { for (const f of safeGit(i.folder, ["ls-files"], { timeout: 20_000 }).split("\n")) if (kinds.has(extOf(f))) n++; } catch { /* not readable now: counts as none */ }
@@ -317,10 +319,14 @@ export function sampleOut(items: WideItem[]): string[] {
     return n;
   };
   const byName = (a: WideItem, b: WideItem): number => (a.repo.toLowerCase() < b.repo.toLowerCase() ? -1 : a.repo.toLowerCase() > b.repo.toLowerCase() ? 1 : 0);
-  const rank = (list: WideItem[]): WideItem[] => list.map((i) => [i, count(i)] as const).sort((a, b) => b[1] - a[1] || byName(a[0], b[0])).map(([i]) => i);
+  const rank = async (list: WideItem[]): Promise<WideItem[]> => {
+    const rows: (readonly [WideItem, number])[] = [];
+    for (const i of list) rows.push([i, await count(i)]);
+    return rows.sort((a, b) => b[1] - a[1] || byName(a[0], b[0])).map(([i]) => i);
+  };
   const shared = outs.filter((i) => i.owners.some((o) => owners.has(o))).sort(byName);
-  let picked = rank(shared).slice(0, 5);
-  if (picked.length < 5) picked = [...picked, ...rank(outs.filter((i) => !picked.includes(i))).slice(0, 5 - picked.length)];
+  let picked = (await rank(shared)).slice(0, 5);
+  if (picked.length < 5) picked = [...picked, ...(await rank(outs.filter((i) => !picked.includes(i)))).slice(0, 5 - picked.length)];
   const names = new Set(picked.map((i) => i.repo));
   for (const i of items) { if (names.has(i.repo)) i.sampled = true; else if (i.sampled) delete i.sampled; }
   return picked.map((i) => i.repo);
@@ -369,13 +375,13 @@ export async function widen(rec: WideRecord, k: Knowledge, who: Reader, from: "f
     ].join("\n"));
     added = reply === null ? [] : signsIn(reply, rec.signs, "found");
   }
-  if (added.length === 0) return { signs: rec.signs, moved: [] };
 
-  const reads = await k.reading(() => readSources(k, who, added, rec.only));
+  const reads = added.length === 0 ? [] : await k.reading(() => readSources(k, who, added, rec.only));
   const signs = [...rec.signs, ...added];
   const moved: string[] = [];
   const byRepo = new Map(rec.items.map((i) => [i.repo, i]));
   const fresh: SourceRead[] = [];
+  const met = (r: SourceRead): string => added.filter((s) => r.hits.some((h) => h.sign === s.id)).map((s) => s.query).slice(0, 3).join(", ");
   for (const r of reads) {
     if (r.cause !== null || r.hits_total === 0) continue;
     const item = byRepo.get(r.repo);
@@ -384,7 +390,7 @@ export async function widen(rec: WideRecord, k: Knowledge, who: Reader, from: "f
     if (!loki || item.place === "in") { takeHits(item, r); continue; }
     if (from === "pilot") {
       takeHits(item, r);
-      if (item.place === "out") { item.place = "unsure"; item.placed_by = LOKI; item.reason = `The pilot removed ${added.map((s) => s.query).slice(0, 3).join(", ")}, and ${r.hits[0]?.path ?? "a file"} here still has it.`.slice(0, 300); moved.push(item.repo); }
+      if (item.place === "out") { item.place = "unsure"; item.placed_by = LOKI; item.reason = `The pilot removed ${met(r)}, and ${r.hits[0]?.path ?? "a file"} here still has it.`.slice(0, 300); moved.push(item.repo); }
       continue;
     }
     const placed = (await placeItems(rec.text, signs, [joined(item, r)], ask))[0]!;
@@ -394,7 +400,7 @@ export async function widen(rec: WideRecord, k: Knowledge, who: Reader, from: "f
   }
   if (fresh.length > 0) {
     const placed = from === "pilot"
-      ? fresh.map((r) => ({ ...(freshItem(r)), place: "unsure" as const, reason: `Found after the pilot: ${r.hits[0]?.path ?? "a file"} has ${added.map((s) => s.query).slice(0, 3).join(", ")}.` }))
+      ? fresh.map((r) => ({ ...(freshItem(r)), place: "unsure" as const, reason: `Found after the pilot: ${r.hits[0]?.path ?? "a file"} has ${met(r)}.` }))
       : await placeItems(rec.text, signs, fresh, ask);
     for (const p of placed) { rec.items.push(p); moved.push(p.repo); }
     rec.items.sort((a, b) => a.repo.toLowerCase().localeCompare(b.repo.toLowerCase()));
@@ -411,7 +417,7 @@ export async function widen(rec: WideRecord, k: Knowledge, who: Reader, from: "f
   rec.read = { sources: rec.items.length, read: rec.items.length - unread, unread };
   rec.signs = signs;
   const names = [...new Set(moved)];
-  (rec.rounds ??= []).push({ n: rec.rounds.length + 1, from, signs_added: added.map((s) => s.query), moved: names, at: new Date().toISOString() });
+  if (added.length > 0 || names.length > 0) (rec.rounds ??= []).push({ n: rec.rounds.length + 1, from, signs_added: added.map((s) => s.query), moved: names, at: new Date().toISOString() });
   return { signs: added, moved: names };
 }
 const freshItem = (s: SourceRead): WideItem => ({
@@ -426,14 +432,14 @@ export async function lookAgain(rec: WideRecord, k: Knowledge, who: Reader): Pro
   const repos: NonNullable<WideRecord["left"]>["repos"] = [];
   for (const r of reads) {
     if (r.cause !== null) continue;
-    const places = r.hits.filter((h) => h.kind === undefined).length;
+    const places = new Set(r.hits.filter((h) => h.kind === undefined).map((h) => `${h.path}:${h.line}`)).size; // a line two words find is one place
     if (places === 0) continue;
     const item = byRepo.get(r.repo);
-    const last = item?.tries.at(-1) ?? null;
+    const last = item === undefined ? undefined : changeTry(item);
     const what = item === undefined ? "new"
       : item.place === "out" ? "out"
       : item.state === "left_out" ? "left_out"
-      : last !== null && last.pr_state === "closed" ? "said_no"
+      : last?.pr_state === "closed" ? "said_no"
       : "open";
     repos.push({ repo: r.repo, places, what });
   }

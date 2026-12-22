@@ -16,15 +16,14 @@
 // anyone else emits no receipt.sealed, so without this check the decisions would stay current and be applied to code the receipt never covered.
 // Storage: tables run_decisions and run_ready (migration 0015, declared in schema.ts too), read and written through the raw SQLite handle.
 import { spawnSync } from "node:child_process";
-import { closeSync, fstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { DISPLAY_READY, displayLabel } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { DEFAULT_PUSH_SH, runPrReady, runReceiptStatus } from "../../../../../loki-ts/src/engine10/stages/pr.ts";
-import { computeReceiptHash } from "../../../../../loki-ts/src/engine10/verify_cmd.ts";
-import { wallChild } from "../../../../../loki-ts/src/util/check_result.ts";
+import { headCovered, sealedHeadOf } from "../../../../../loki-ts/src/util/sealed_head.ts";
 import { githubRepoFromUrl, readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts";
 import { policyGate, type PolicyGate } from "../../../../../loki-ts/src/util/run_outputs.ts";
 import { stopOrderOf } from "../../../../../loki-ts/src/util/run_control.ts";
@@ -38,11 +37,12 @@ import { PUBLISH_ARGV, runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
 
+export { headCovered, sealedHeadOf };
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SHA256 = /^[0-9a-f]{64}$/, SHA1 = /^[0-9a-f]{40}$/;
 const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]{0,9})$/;
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
-export const MAX_BODY = 8_000, MAX_ITEM = 300, MAX_NOTE = 1_000, MAX_RECEIPT_BYTES = 20_000_000;
+export const MAX_BODY = 8_000, MAX_ITEM = 300, MAX_NOTE = 1_000;
 export const DECISIONS = ["fair", "not_fair"] as const;
 export type Decision = (typeof DECISIONS)[number];
 /** Roles whose scoped token may mark a run ready (approve). The owner of this Control Plane always may. A member may decide items, not approve. */
@@ -138,68 +138,6 @@ export function acceptedComment(who: string, receipt: string, items: readonly { 
   who = quiet(who, 200);
   return [`Loki Hub: ${who} checked ${items.length === 1 ? "the item" : `the ${items.length} items`} that held this pull request and accepted ${items.length === 1 ? "it" : "them"} on ${at.slice(0, 10)}, for receipt sha256:${receipt.slice(0, 12)}.`, "", ...items.map(line), "",
     "The signed receipt is unchanged (its verdict stays NOT PROVEN). The loki/receipt status stays pending: it is ready to merge on your review."].join("\n");
-}
-
-export type SealedHead = { head: string; wallFiles: { path: string; sha256: string }[] };
-/** The commit the run's receipt sealed, read from this server's own copy of the run (<repo>/.loki/runs/<run>/receipt.json, contained as the verify
- *  route contains it), never from the caller or GitHub. The receipt must hash to its own receipt_sha256, that sha must be the run's current receipt
- *  (the last receipt.sealed this server recorded), and it must name this run. Anything else is an error: ready fails closed. */
-export function sealedHeadOf(repoDir: string, run: string, receiptSha: string): SealedHead | { error: string } {
-  let file: string;
-  try {
-    const root = realpathSync(join(repoDir, ".loki", "runs")), runDir = realpathSync(join(root, run));
-    if (runDir !== join(root, run)) return { error: "the run directory is not where this server expects it" };
-    file = realpathSync(join(runDir, "receipt.json"));
-    if (!file.startsWith(runDir + sep)) return { error: "the receipt is outside the run directory" };
-  } catch { return { error: "the run's receipt.json is not on this machine" }; }
-  let text: string;
-  try {
-    const fd = openSync(file, "r");
-    try {
-      const size = fstatSync(fd).size;
-      if (size > MAX_RECEIPT_BYTES) return { error: "the run's receipt.json is too large" };
-      const buf = Buffer.alloc(size); let got = 0;
-      while (got < size) { const n = readSync(fd, buf, got, size - got, got); if (n <= 0) break; got += n; }
-      text = buf.subarray(0, got).toString("utf8");
-    } finally { closeSync(fd); }
-  } catch { return { error: "the run's receipt.json cannot be read" }; }
-  let r: Record<string, unknown>;
-  try { const p = JSON.parse(text) as unknown; if (!p || typeof p !== "object" || Array.isArray(p)) return { error: "the run's receipt.json is not a receipt" }; r = p as Record<string, unknown>; } catch { return { error: "the run's receipt.json is not valid JSON" }; }
-  let computed: string;
-  try { computed = computeReceiptHash(r); } catch { return { error: "the run's receipt.json cannot be hashed" }; }
-  if (r["receipt_sha256"] !== computed) return { error: "the run's receipt.json does not hash to its receipt_sha256" };
-  if (computed !== receiptSha) return { error: "the run's receipt.json is not the receipt this server recorded as current" };
-  if (r["run_id"] !== run) return { error: "the run's receipt.json names another run" };
-  const head = r["head_sha"];
-  if (typeof head !== "string" || !SHA1.test(head)) return { error: "the receipt names no commit" };
-  const w = (r["wall"] as { files?: unknown } | undefined)?.files;
-  const wallFiles = Array.isArray(w) ? (w as unknown[]).filter((f): f is { path: string; sha256: string } => !!f && typeof (f as { path?: unknown }).path === "string" && typeof (f as { sha256?: unknown }).sha256 === "string").map((f) => ({ path: f.path, sha256: f.sha256 })) : [];
-  return { head, wallFiles };
-}
-
-/** Read-only git in the run's checkout: argv only, no hooks or pager, GIT_* from the server's environment dropped. */
-function readGit(repoDir: string, args: readonly string[]): { out: string; code: number } {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("GIT_") && k !== "LOKI_CONTROL_TOKEN") env[k] = v;
-  env.GIT_TERMINAL_PROMPT = "0"; env.GIT_OPTIONAL_LOCKS = "0";
-  try {
-    const r = spawnSync("git", ["-C", repoDir, "-c", "core.hooksPath=/dev/null", "--no-pager", ...args], { env, encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 });
-    return { out: r.stdout ?? "", code: r.status ?? 1 };
-  } catch { return { out: "", code: 1 }; }
-}
-
-/** Whether a pull request head is the commit the receipt sealed: the sealed head itself, or this run's Wall child of it (present in this checkout,
- *  one parent which is the sealed head, the Loki-Wall-Publish trailer of this run, and only the receipt's Wall files with their sealed bytes, which is
- *  the engine's own wallChild rule run against that commit). Anything else, a commit this checkout does not have included, is not covered. */
-export async function headCovered(repoDir: string, run: string, sealed: SealedHead, prHead: string): Promise<boolean> {
-  if (!SHA1.test(prHead)) return false;
-  if (prHead === sealed.head) return true;
-  if (sealed.wallFiles.length === 0) return false;
-  if (readGit(repoDir, ["cat-file", "-e", `${prHead}^{commit}`]).code !== 0) return false;
-  const parents = readGit(repoDir, ["rev-list", "--parents", "-n", "1", prHead]);
-  if (parents.code !== 0 || parents.out.trim() !== `${prHead} ${sealed.head}`) return false;
-  const at = (a: string): string => (a === "HEAD" ? prHead : a === "HEAD^" ? `${prHead}^` : a.startsWith("HEAD:") ? `${prHead}:${a.slice(5)}` : a);
-  return wallChild(async (args) => readGit(repoDir, args.map(at)), run, repoDir, sealed.wallFiles);
 }
 
 export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void {

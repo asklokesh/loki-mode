@@ -77,6 +77,10 @@ export function seenBy(rec: WideRecord, repos: readonly string[] | null): WideRe
   const mine = lower(repos);
   const seen = (r: string): boolean => mine.has(r.toLowerCase());
   const hidden = hiddenNames(rec, repos), say = masker(hidden), sayOr = (s: string | null): string | null => (s === null ? null : say(s));
+  // A word that was looked for later came out of some repository: it is shown to somebody who may read one that has it, and to nobody else.
+  const signs = hidden.length === 0 ? rec.signs : rec.signs.filter((s) => (s.from !== "found" && s.from !== "pilot") || rec.items.some((i) => seen(i.repo) && i.hits.some((h) => h.sign === s.id)));
+  const words = new Set(signs.map((s) => s.query));
+  const from = rec.example ? rec.example.ref.split(rec.example.kind === "commit" ? "@" : rec.example.kind === "issue" ? "#" : ":")[0]! : "";
   const items = rec.items.filter((i) => seen(i.repo)).map((i) => ({
     ...i, needs: i.needs.filter(seen), reason: say(i.reason), pilot_why: sayOr(i.pilot_why), note: sayOr(i.note),
     tries: i.tries.map((t) => ({ ...t, note: sayOr(t.note), said: sayOr(t.said), why: t.why === undefined ? t.why : sayOr(t.why), owner_said: t.owner_said === undefined ? t.owner_said : sayOr(t.owner_said) })),
@@ -93,12 +97,13 @@ export function seenBy(rec: WideRecord, repos: readonly string[] | null): WideRe
   return {
     ...rec,
     items,
+    signs,
     waves,
     left,
     // A forecast of the whole change says how big it is: a reader held to some of it is not given it.
     forecast: rec.forecast === undefined ? undefined : null,
-    rounds: rec.rounds === undefined ? undefined : rec.rounds.map((r) => ({ ...r, moved: r.moved.filter(seen) })),
-    example: rec.example === undefined || rec.example === null || hidden.length === 0 ? rec.example : { ...rec.example, ref: say(rec.example.ref) },
+    rounds: rec.rounds === undefined ? undefined : rec.rounds.map((r) => ({ ...r, signs_added: r.signs_added.filter((q) => words.has(q)), moved: r.moved.filter(seen) })),
+    example: rec.example === undefined || rec.example === null || seen(from) ? rec.example : { ...rec.example, ref: "" },
     only: rec.only === null ? null : rec.only.filter(seen),
     read: { sources: items.length, read: items.length - unread, unread },
     held: held === null || hidden.length === 0 ? held : { ...held, why: heldWhy(held.wave, held.repos.length) },
@@ -237,11 +242,11 @@ const spanOf = (minutes: number): string => (minutes < 90 ? `${Math.max(1, Math.
 export function forecastText(f: WideForecast, plan: { pilot: number; at_once: number }): string {
   const lead = `${plural(f.runs, "run", "runs")}, ${plan.at_once} at once.`;
   if (f.from === "nothing yet" || f.usd_low === null || f.usd_high === null || f.minutes_low === null || f.minutes_high === null) {
-    return `${lead} No figure yet: this Hub has no finished run. The first ${Math.max(1, plan.pilot > 0 ? plan.pilot : plan.at_once)} will give one.`;
+    return `${lead} No figure yet: no finished run is known here. The first runs will give one.`;
   }
   const money = f.usd_low === f.usd_high ? usd(f.usd_low) : `${usd(f.usd_low)} to ${usd(f.usd_high)}`;
   const time = f.minutes_low === f.minutes_high ? spanOf(f.minutes_low) : `${spanOf(f.minutes_low)} to ${spanOf(f.minutes_high)}`;
-  const basis = f.from === "the pilot" ? `from the ${plural(f.n, "run", "runs")} of the pilot` : `from your last ${plural(f.n, "run", "runs")} on this Hub`;
+  const basis = f.from === "the pilot" ? `from the ${plural(f.n, "run", "runs")} of the pilot` : `from your last ${plural(f.n, "run", "runs")} here`;
   return `${lead} About ${money} and about ${time} of run time, ${basis}.`;
 }
 

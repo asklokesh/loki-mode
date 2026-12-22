@@ -14,7 +14,7 @@ You make five decisions: what to add, what to change, Go, approve the way, and m
 
 3. Write the change once, in the start box on Work, third choice "In every repository it applies to". An optional second field takes an example: a commit where the change was already done by hand (`commit:<repo>@<sha>`), an issue (`issue:<repo>#<n>`) or a file (`file:<repo>:<path>`). From a terminal: `loki wide "<the change>"`, with `--example` for the example (the example is read with the sign-in of a Hub, so it needs one running on this machine). The text of the change is frozen when it is made.
 
-4. Read the scope. Loki reads every repository you may read and says, for example, "287 of 287 read: 41 need it, 9 I am not sure about, 237 do not." It has already looked more than once: for the words of your sentence, then for other wordings it learned from what it found (a wrapper around the old call, a constant the change removes) and for repositories that declare they depend on the ones found. The rounds are listed on the page and in `loki wide show`. A repository whose only lines are in vendored, generated or lock files is "not sure", never "need it". For a repository with several packages the lines are grouped by package. Under the list Loki asks you to check a sample of five it left out: "This one needs it" adds a sign and reads everything again. A model never puts a repository with a found line out, and never puts one in without a cited line.
+4. Read the scope. Loki reads every repository you may read and says, for example, "287 of 287 read: 41 need it, 9 I am not sure about, 237 do not." It has already looked more than once: for the words of your sentence, then for other wordings it learned from what it found (a wrapper around the old call, a constant the change removes) and for repositories that declare they depend on the ones found. The rounds are listed on the page and in `loki wide show`. A repository whose only lines are in vendored, generated or lock files is "not sure", never "need it". For a repository with several packages the lines are grouped by package. Under the list Loki asks you to check a sample of five it left out: "This one needs it" puts it in with your reason. A model never puts a repository with a found line out, and never puts one in without a cited line.
 
 5. See the plan with its numbers before Go. "41 runs, 3 at once. About $X to $Y and about H hours, from your last 20 runs on this machine", or, when this machine has no finished run, "No figure yet: the first 3 will give one." These are the model costs the runs recorded, nothing else. The plan also shows the pull requests each owner would get. Two fields are empty unless you set them: stop starting runs at an amount (`--stop-at`), and at most N open pull requests for one owner (`--per-owner`). Press Go.
 
@@ -22,7 +22,7 @@ You make five decisions: what to add, what to change, Go, approve the way, and m
 
 7. The rest run in order. A library others depend on goes first, and the repositories that depend on it wait until its pull request is merged, not just verified. The card names the owners it waits for. "The others can go now" lets them start anyway, with an optional version to use that goes into their briefs as data (`loki wide go <id> --others --use-version "<version>"`). A repository nothing depends on never waits. When many fail for the same reason, you get one card for the reason, not one per repository. A start that the machine refuses, for a lost sign-in or a full disk, holds the change once and uses up no try.
 
-8. Owners get a pull request that explains itself. Once the way is approved, Loki posts one comment on each pull request: what this is, who asked and when, why this repository (the lines found), how it was done and that it was tried first elsewhere, what was checked, how to ask for a change (an ordinary review comment, which Loki answers on the same branch) and how to say no (close it: Loki does not reopen it and you see the owner's last words under "The owner said no"). A host that does not allow a comment is told so on the row and nothing is posted. You mark the verified drafts ready for review in one act: "Mark the N verified ready for review", or `loki wide ready <id>`.
+8. Owners get a pull request that explains itself. Once the way is approved, Loki posts one comment on each pull request: what this is, who asked and when, why this repository (the lines found), how it was done and that it was tried first elsewhere, what was checked, how to ask for a change (an ordinary review comment, or a commit on the branch) and how to say no (close it: Loki does not reopen it and you see the owner's last words under "The owner said no"). A host that does not allow a comment is told so on the row and nothing is posted. You mark the verified drafts ready for review in one act: "Mark the N verified ready for review", or `loki wide ready <id>`.
 
 9. Anyone asks "are we done". The board, `loki wide show` and Montrics print the same line: how many are in scope, merged, open by owner with their age, left out with reasons, what was spent and what that is per merged pull request.
 
@@ -47,8 +47,10 @@ A run starts in a checkout on the machine that runs it, and a copy Loki keeps up
 4. The way. When the pilot ends, Loki writes a short text from what the runs did and what tripped them, and under it what the pilot did not show. A person edits it if needed and approves it under their name. Its hash is kept on every later try and in the run's environment. After approval it cannot be edited; a new wide change is the way to change it.
 5. Waves. The rest go in waves, in dependency order from the edges the repositories declare about each other (manifests and the catalogue file). A repository starts only when every repository it needs that is in scope has its pull request merged, or was left out by a person, or a person let the others go. A wave that is not all good holds the change.
 6. Held. For each repository that did not end good you choose: send it again with a note, leave it out, or let it stand. Sending again makes the next try of the same piece of work, under the same change id. Letting it stand keeps the label as it is and is written on the try with your name. A pull request the owner closed is never sent again by "all"; sending it again is a person's act, with a note.
-7. Answering owners. On by default (`--no-answer` turns it off): a review that asks for changes, or a red check, on an open pull request of the change starts one more try on the same branch, once for each head it sees.
+7. What the owners say. Loki does not answer a review by itself in this release. The pull request is an ordinary one: anybody can comment on it or push to its branch.
 8. Done. When the last wave ends, Loki searches again and writes where the old way still is. Pull request states keep being read.
+
+The last search reads each repository as it was last synced to this machine. A pull request merged a moment ago is counted once its repository is synced; Look again reads them once more.
 
 ## Labels
 
@@ -85,7 +87,7 @@ Undo lists, for each repository that has a run, what taking it back would do, th
 ```
 loki wide "<the change>"           make one and print the scope, the plan and its figures
      [--only a,b] [--sign <words>] [--pilot-count N] [--wave-size N|auto] [--at-once N] [--ask-each-wave] [--no-draft]
-     [--example commit:<repo>@<sha> | issue:<repo>#<n> | file:<repo>:<path>] [--stop-at <usd>] [--per-owner N] [--no-answer]
+     [--example commit:<repo>@<sha> | issue:<repo>#<n> | file:<repo>:<path>] [--stop-at <usd>] [--per-owner N]
 loki wide list [--all]
 loki wide show [<id>] [--place in|out|unsure|unread] [--repo <name>] [--hits N] [--all]
 loki wide scope <id> [--in <repo>] [--out <repo>] --why "..." [--pilot a,b] [--go]
@@ -105,9 +107,9 @@ loki wide diff <id> --repo <name>  the change one of the first few made
 
 `show` prints, near the top, the one line everybody gets: "41 in scope: 37 merged, 3 open (payments 2, search 1), 1 the owner said no. Spent $S, $T per merged. The old way is in 4 places in 3 repositories." Before the first search at the end it says "not searched again yet". `--json` on a command that reads gives one JSON object with the same `headline`, the plan, the rounds, `left` and the counts by owner.
 
-`ready`, `go` and the other acts are a person's: an agent seat is refused with exit 4. `look` and `diff` only read.
+`ready`, `go` and the other acts are a person's: an agent seat is refused with exit 4. `look` writes what it found on the record, so it is a person's too; `diff` only reads.
 
-With a Hub running on the machine the command calls its routes, so there is never a second driver. Without one, the command itself carries the change and has to stay open, or be picked up again with `loki wide run`; `--no-wait` returns at once. Without a Hub the owners' comment, the pull request state and the answers to review comments go through `gh` on this machine, so they work for GitHub pull requests only; an example needs a Hub.
+With a Hub running on the machine the command calls its routes, so there is never a second driver. Without one, the command itself carries the change and has to stay open, or be picked up again with `loki wide run`; `--no-wait` returns at once. Without a Hub the owners' comment and the pull request state go through `gh` on this machine, so they work for GitHub pull requests only; an example needs a Hub.
 
 ## Numbers
 
@@ -128,20 +130,22 @@ Montrics counts these runs like any other. The link on the page opens it held to
 | `POST /v1/wide/:id/stop` | `{ reason }` | 200 |
 | `POST /v1/wide/:id/undo` | `{ apply?, repos? }` | `{ plan }`; 409 `undo_off` with apply when it is off |
 | `GET /v1/wide/:id/diff` | `?repo=<name>` | `{ repo, run_id, diff, cut }` |
-| `POST /v1/wide/:id/ready` | `{ repos? }` | `{ marked, not: [{ repo, why }] }`; person only |
-| `POST /v1/wide/:id/look` | | the view, with `left` read again |
+| `POST /v1/wide/:id/ready` | `{ repos? }` | `{ marked, not: [{ repo, why }] }`; person only; 409 before the way is approved |
+| `POST /v1/wide/:id/look` | | the view, with `left` read again; person only |
 
 Reads need the `runs:read` scope, starting one `work:start`, and the other writes `runs:write`. A person held to some repositories reaches these routes and sees only theirs.
 
 ## Settings of a plan
 
-`pilot` 3, `wave_size` unset (Loki proposes 5, then doubling), `ask_each_wave` off, `at_once` 3, `draft_pr` on (always on for the pilot), `answer_owners` on. `stop_at_usd` and `per_owner_open` are empty and are set by a person only. Loki sets no limit of its own; every one can be set to anything before Go.
+`pilot` 3, `wave_size` unset (Loki proposes 5, then doubling), `ask_each_wave` off, `at_once` 3, `draft_pr` on (always on for the pilot). `stop_at_usd` and `per_owner_open` are empty and are set by a person only; they can be changed while the change is running or held. Loki sets no limit of its own; every one can be set to anything before Go.
 
 ## What is not done yet
 
 - No wide change has been tried on real repositories yet.
 - Items do not run on runners yet, and the record is a file of this machine, not a shared store.
 - Several similar diffs are not grouped for review.
+- A review comment or a red check from an owner is not answered automatically, and a repository that came out good cannot be sent again.
+- A sign cannot be added after the first reading. Give it with `--sign` when the change is made.
 - A coordinated feature across a few repositories, a deploy in order and taking back in reverse, and a change kept as a standing rule are later releases.
 
 `loki workspace affected` is gone: `loki wide` replaces it. `loki workspace run` still works.

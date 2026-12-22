@@ -262,5 +262,3 @@ export function ownerFull(rec: WideRecord, item: WideItem): { owner: string; ope
   }
   return null;
 }
-/** The row's own words for an item that waits because of ownerFull. */
-export const ownerWait = (rec: WideRecord, item: WideItem): string | null => { const f = ownerFull(rec, item); return f ? `waits: ${f.owner} has ${f.open} open` : null; };

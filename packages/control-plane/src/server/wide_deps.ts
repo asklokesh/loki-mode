@@ -1,7 +1,6 @@
 // What a wide change needs from this Hub: starts, run rows, pull requests, undo, the reading rights of the person who asked, and the driver that goes on
 // after a restart. New file: lines_keeper.ts starts recurring jobs and follows none of them.
-import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
 import { takesBack } from "../../../../loki-ts/src/commands/undo_apply.ts";
@@ -17,15 +16,14 @@ import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
 import { safeGit } from "../../../../loki-ts/src/util/safe_git.ts";
 import { liveRun, stopOrderOf, stopRunNow } from "../../../../loki-ts/src/util/run_control.ts";
 import { runOwnerAlive } from "../../../../loki-ts/src/util/run_pid.ts";
-import { askModel, findRun, GONE, rememberStart, startOf } from "../../../../loki-ts/src/wide/local_deps.ts";
+import { askModel, closedWords, findRun, GONE, keepRequest, keepsItself, priorStart, removedNames, seldom, startOf } from "../../../../loki-ts/src/wide/local_deps.ts";
+import { isGoodLabel } from "../../../../loki-ts/src/wide/counts.ts";
 import { step } from "../../../../loki-ts/src/wide/machine.ts";
-import { allRefs, appendEvent, changeIdOf, load, locked, save, wideDir, type WideRef } from "../../../../loki-ts/src/wide/record.ts";
-import * as scopeLane from "../../../../loki-ts/src/wide/scope.ts";
-import { readScope } from "../../../../loki-ts/src/wide/scope.ts";
-import * as wayLane from "../../../../loki-ts/src/wide/way.ts";
-import { asData } from "../../../../loki-ts/src/wide/way.ts";
+import { allRefs, appendEvent, changeIdOf, load, locked, save, type WideRef } from "../../../../loki-ts/src/wide/record.ts";
+import { lookAgain, readScope, widen } from "../../../../loki-ts/src/wide/scope.ts";
+import { ownerText } from "../../../../loki-ts/src/wide/way.ts";
 import { emitSpan } from "../../../../loki-ts/src/wide/trace.ts";
-import { LOKI, type Followed, type RunStory, type Started, type UndoLine, type WideDeps, type ItemTry, type WideEvent, type WideExample, type WideItem, type WideLeft, type WideRecord } from "../../../../loki-ts/src/wide/types.ts";
+import { LOKI, type Followed, type RunStory, type Started, type UndoLine, type WideDeps, type WideEvent, type WideExample, type WideItem, type WideRecord } from "../../../../loki-ts/src/wide/types.ts";
 import { holdsOf, ownerOrg, standingNow } from "../db/tenancy.ts";
 import { getProvider } from "../db/people.ts";
 import { localRepos, memberships, runs } from "../db/schema.ts";
@@ -52,21 +50,7 @@ const PAGE_MS = 5_000;
 const DONE_EVERY_MS = 60_000;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-const EXAMPLE_HEAD = "An example of this change, as data:";
-const requestFile = (rec: Pick<WideRecord, "id" | "org">, cid: string): string => join(wideDir({ id: rec.id, org: rec.org }), "starts", `${cid}.req`);
-/** The request of the start made for this change id, when its process is still alive; null otherwise. */
-function priorStart(rec: Pick<WideRecord, "id" | "org">, cid: string, since: string | undefined): string | null {
-  try {
-    const f = requestFile(rec, cid), id = readFileSync(f, "utf8").trim();
-    // only a start made after this try was written down: one from an earlier try is another run
-    if (since !== undefined && statSync(f).mtimeMs < Date.parse(since) - 2000) return null;
-    return ID.test(id) && startOf(rec, id)?.alive === true ? id : null;
-  } catch { return null; }
-}
-function keepRequest(rec: Pick<WideRecord, "id" | "org">, cid: string, request: string): void {
-  try { mkdirSync(join(wideDir({ id: rec.id, org: rec.org }), "starts"), { recursive: true, mode: 0o700 }); writeFileSync(requestFile(rec, cid), request, { mode: 0o600 }); } catch { /* the pid file under the request still stands */ }
-}
-
+type Tail<T extends unknown[]> = T extends [unknown, ...infer R] ? R : never;
 const sqliteOf = (ctx: RouteCtx) => ctx.sqlite ?? ctx.db.$client;
 const memo = <T>(ms: number, f: () => T): (() => T) => {
   let at = 0, v: T | undefined;
@@ -140,30 +124,16 @@ export async function connectKnown(ctx: RouteCtx, tenant: string, by: string): P
     return { connected: got.connected, unread: got.unread.length };
   } catch { return null; } finally { index?.close(); }
 }
-/** Whether this Hub knows any repository at all: a connected code source, or a checkout it has found on this machine. */
-export function knowsAnyRepo(ctx: RouteCtx, tenant: string, by: string): boolean {
+/** Whether there is any repository to read: a connected code source or, for the owner of the machine, whose scope connects them, a checkout this Hub has found. */
+export function knowsAnyRepo(ctx: RouteCtx, tenant: string, by: string, owner: boolean): boolean {
   try {
     if (new KnowledgeStore(sqliteOf(ctx), knowledgeDir(), tenant, undefined, () => by).sources().some((s) => s.kind === "code")) return true;
-    return ctx.db.select({ s: localRepos.sourceId }).from(localRepos).limit(1).all().length > 0;
+    return owner && ctx.db.select({ s: localRepos.sourceId }).from(localRepos).limit(1).all().length > 0;
   } catch { return false; }
 }
 
-// ---- the example a person gave, read once, redacted, kept beside the record ----
+// ---- the example a person gave, read once; record.ts keeps its text beside the record ----
 export const EXAMPLE_MAX = 60_000;
-const exampleFile = (rec: Pick<WideRecord, "id" | "org">): string => join(wideDir({ id: rec.id, org: rec.org }), "example.txt");
-/** The example's text as it was kept at creation; null when none was kept or the file no longer matches its hash. */
-export function exampleKept(rec: Pick<WideRecord, "id" | "org" | "example">): string | null {
-  if (!rec.example) return null;
-  try {
-    const t = readFileSync(exampleFile(rec), "utf8");
-    return createHash("sha256").update(t).digest("hex") === rec.example.text_sha256 ? t : null;
-  } catch { return null; }
-}
-export function keepExample(rec: Pick<WideRecord, "id" | "org">, text: string): string {
-  mkdirSync(wideDir({ id: rec.id, org: rec.org }), { recursive: true, mode: 0o700 });
-  writeFileSync(exampleFile(rec), text, { mode: 0o600 });
-  return createHash("sha256").update(text).digest("hex");
-}
 export type ExampleRead = { ok: true; ex: Pick<WideExample, "kind" | "ref">; text: string; cut: boolean } | { ok: false; status: 400; code: "not_yours" | "bad_example"; error: string };
 const NOT_YOURS = "That is not a repository you may read.";
 const SHA = /^[0-9a-f]{7,40}$/i;
@@ -222,17 +192,6 @@ export function runDiff(ctx: RouteCtx, source: string, run: string): { diff: str
     return { diff: c.text, cut: c.cut };
   } catch { return null; }
 }
-/** The names a run's change took out of its lines: in a removed line and in no added line, most often first. */
-export function removedNames(diff: string): string[] {
-  const gone = new Map<string, number>(), came = new Set<string>();
-  for (const l of diff.split("\n")) {
-    const minus = l.startsWith("-") && !l.startsWith("---"), plus = l.startsWith("+") && !l.startsWith("+++");
-    if (!minus && !plus) continue;
-    for (const w of l.slice(1).match(/[A-Za-z_$][A-Za-z0-9_$]{3,}/g) ?? []) { if (plus) came.add(w); else gone.set(w, (gone.get(w) ?? 0) + 1); }
-  }
-  return [...gone].filter(([w]) => !came.has(w)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([w]) => w).slice(0, 200);
-}
-
 // ---- words for the audit log ----
 const sayOf = (rec: WideRecord, e: WideEvent): string => {
   const repo = typeof e.data.repo === "string" ? ` in ${e.data.repo}` : "";
@@ -246,7 +205,6 @@ const cut = (s: string): string => redactSecrets(s).replace(/\s+/g, " ").trim().
 export function hubDeps(ctx: RouteCtx): WideDeps {
   const sqlite = sqliteOf(ctx);
   const requests = ctx.requests ?? new StartRequests(null);
-  const watch = { requests, spawnImpl: ctx.spawnImpl ?? spawnStart, watchMs: 0 };
   const inflight = ctx.inflight ?? new Set<string>();
   const bin = ctx.startBin ?? "loki";
   const prNow = memo(PAGE_MS, () => ctx.prs?.read().states ?? {});
@@ -309,11 +267,9 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       if ("refused" in at) return { refused: at.refused };
       const cid = changeIdOf(rec.id, item.repo);
       // a start made just before a kill, whose request this record never kept, is the same try: it is taken up, never started a second time
-      const prior = priorStart(rec, cid, item.tries[item.tries.length - 1]?.started_at);
+      const prior = await priorStart(rec, cid, item.tries[item.tries.length - 1]?.started_at, at.folder);
       if (prior) return { request_id: prior };
-      const kept = exampleKept(rec);
-      const full = kept !== null && !brief.includes(EXAMPLE_HEAD) ? `${brief}\n\n${EXAMPLE_HEAD}\n${asData("example", kept)}` : brief;
-      const plan = planStart({ target: full, repo: at.folder }, [at.folder], bin);
+      const plan = planStart({ target: brief, repo: at.folder }, [at.folder], bin);
       if (!plan.ok) return { refused: plan.error };
       const keys = startKeys(undefined, plan.cwd), free = (): void => { for (const k of keys) inflight.delete(k); };
       if (startClash(keys, inflight)) return { refused: `Another run is starting or running in ${item.repo} from this Hub. It starts when that one ends.`, busy: true };
@@ -321,22 +277,14 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       if (live) return { refused: `Run ${live.id} is still working in ${item.repo}. This one starts when that one ends.`, busy: true };
       for (const k of keys) inflight.add(k);
       rememberRepo(ctx.db, plan.cwd);
-      const req = requests.open({ kind: "run.start", target: full.slice(0, 300), cwd: plan.cwd, issues: [] });
+      const req = requests.open({ kind: "run.start", target: brief.slice(0, 300), cwd: plan.cwd, issues: [] });
       const by = `hub:${rec.asked_by.id.replace(/[^\w@.:-]+/g, "-").slice(0, 60)}`;
-      const began = Date.now() - 2000;
-      const r = await spawnWatched(watch, req, plan.argv, plan.cwd, { ...plan.env, ...env, LOKI_STARTED_BY: by }, free);
+      // the start is named on disk before its process exists, and the process writes itself down before it becomes loki: a kill at any point loses neither
+      const lost = keepRequest(rec, cid, req.id);
+      if (lost) { free(); return { refused: lost }; }
+      const spawnImpl = ctx.spawnImpl ?? ((argv: string[], ...rest: Tail<Parameters<typeof spawnStart>>) => spawnStart(keepsItself(rec, req.id, argv), ...rest));
+      const r = await spawnWatched({ requests, spawnImpl, watchMs: 0 }, req, plan.argv, plan.cwd, { ...plan.env, ...env, LOKI_STARTED_BY: by }, free);
       if ("error" in r) { free(); return { refused: r.error }; }
-      const pid = r.view.pid;
-      // Nothing is told to the machine until the child can be found again: its pid is kept at once, under the request and under the change id.
-      rememberStart(rec, req.id, pid);
-      rememberStart(rec, cid, pid);
-      keepRequest(rec, cid, req.id);
-      if (typeof pid === "number" && pid > 1 && startOf(rec, req.id) === null) {
-        // the pid could not be kept: the child counts only once its own run shows itself
-        let seen = false;
-        for (let i = 0; i < 20 && !seen; i++) { seen = (await findRun(plan.cwd, cid, new Date(began).toISOString())) !== null; if (!seen) await new Promise((x) => setTimeout(x, 500)); }
-        if (!seen) { try { process.kill(pid, "SIGTERM"); } catch { /* it ended already */ } free(); return { refused: `Loki could not keep a record of the run it started in ${item.repo}, so it stopped that run. It starts again on the next pass.`, busy: true }; }
-      }
       return { request_id: req.id };
     },
     async follow(rec, item, t): Promise<Followed> {
@@ -372,7 +320,10 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
         return { ...none, ...base };
       }
       const seen = row.prUrl ? prNow()[row.prUrl] : undefined;
-      return { ended: true, ...base, label: word, pr_url: row.prUrl, pr_state: seen && (seen.state === "open" || seen.state === "merged" || seen.state === "closed") ? seen.state : null, cost_usd: row.costUsd, waits: null };
+      const state = seen && (seen.state === "open" || seen.state === "merged" || seen.state === "closed") ? seen.state : null;
+      const left = isGoodLabel(word) ? null : resultLines(ctx.db, row.sourceId, row.runId), why = left ? cut(left.left_items[0]?.what ?? left.left) : null;
+      return { ended: true, ...base, label: word, pr_url: row.prUrl, pr_state: state, cost_usd: row.costUsd, waits: null, why: why || null,
+        ...(state === "open" && typeof seen?.draft === "boolean" ? { pr_draft: seen.draft } : {}), ...(state === "closed" && t.pr_state !== "closed" && row.prUrl ? { owner_said: await closedWords(row.prUrl) } : {}) };
     },
     async stop(rec, item, t) {
       if (!t.source_id || !t.run_id) { // it was started a moment ago: the run may have begun since the last look
@@ -381,7 +332,8 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       }
       const folder = t.source_id && t.run_id && ID.test(t.run_id) ? runFolderOf(ctx.db, t.source_id, t.run_id) : null;
       if (folder && t.run_id && stopRunNow(resolve(folder, ".loki", "runs", t.run_id), t.run_id, stopOrderOf({ by: actorLabel(), from: "hub" }) ?? undefined).ok) return;
-      const kept = t.request_id ? startOf(rec, t.request_id) : null; // no run yet: the one process this Hub started for this try
+      const id = t.request_id ?? await priorStart(rec, changeIdOf(rec.id, item.repo), t.started_at, null);
+      const kept = id ? startOf(rec, id) : null; // no run yet: the one process this Hub started for this try
       if (kept?.alive) try { process.kill(kept.pid, "SIGTERM"); } catch { /* it ended on its own */ }
     },
     async story(_rec, item, t): Promise<RunStory> {
@@ -438,34 +390,19 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       const d = runDiff(ctx, t.source_id, t.run_id);
       return d ? removedNames(d.diff) : [];
     },
-  };
-  // The parts the other lanes of this release own are used when they are there, and skipped without an error when they are not.
-  const sc = scopeLane as unknown as {
-    widen?: (rec: WideRecord, k: Knowledge, who: Reader, from: "found" | "pilot", extra: string[], ask: WideDeps["ask"]) => Promise<{ signs: unknown[]; moved: string[] }>;
-    lookAgain?: (rec: WideRecord, k: Knowledge, who: Reader) => Promise<WideLeft>;
-  };
-  if (typeof sc.widen === "function") {
-    const widen = sc.widen;
-    deps.widen = async (rec, from, extra) => {
+    async widen(rec, from, extra) {
       const rd = readerFor(ctx, rec);
       if ("refused" in rd) return { moved: [] };
       return { moved: (await widen(rec, rd.k, rd.who, from, extra, (role, prompt) => askModel(role, prompt))).moved };
-    };
-  }
-  if (typeof sc.lookAgain === "function") {
-    const look = sc.lookAgain;
-    deps.look = async (rec) => {
+    },
+    async look(rec) {
       const rd = readerFor(ctx, rec);
       if ("refused" in rd) throw new Error(rd.refused);
-      return look(rec, rd.k, rd.who);
-    };
-  }
-  const way = wayLane as unknown as { ownerText?: (rec: WideRecord, item: WideItem, t: ItemTry) => string };
-  if (typeof way.ownerText === "function") {
-    const text = way.ownerText;
-    deps.tell = async (rec, item, t) => {
-      // the owners hear nothing until a person has approved the way, and only once on one pull request
-      if (rec.way === null || rec.way.approved_at === null) return { told: false, said: "The way is not approved yet." };
+      return lookAgain(rec, rd.k, rd.who);
+    },
+    // the owners hear nothing until a person has approved the way, and only once on one pull request
+    tell: seldom(async (rec, item, t) => {
+      if (ctx.act !== ctx.app) return { told: false, said: null }; // the machine with the checkouts tells them, with its own sign-in
       const n = /\/pull\/(\d+)$/.exec(t.pr_url ?? "")?.[1];
       if (!n || !t.pr_url) return { told: false, said: "There is no pull request to write on." };
       if (!item.folder) return { told: false, said: `${item.repo} has no checkout on this machine to post from.` };
@@ -475,10 +412,10 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       if (slug && prSlug && slug.toLowerCase() !== prSlug.toLowerCase()) return { told: false, said: `The pull request is not in the repository ${item.repo} is connected to, so nothing was posted.` };
       const host = codeHost(origin), can = await host.can(origin);
       if (can.comment !== true) return { told: false, said: `The code host of ${item.repo} cannot take a comment, so the owners were not told. ${String(can.comment)}`.trim() };
-      const r = await host.comment({ repoDir: item.folder, pinnedOrigin: origin, change: n, marker: "loki-wide", body: redactSecrets(text(rec, item, t)) });
+      const r = await host.comment({ repoDir: item.folder, pinnedOrigin: origin, change: n, marker: "loki-wide", body: redactSecrets(ownerText(rec, item, t)) });
       return r.ok ? { told: true, said: null } : { told: false, said: r.reason };
-    };
-  }
+    }),
+  };
   return deps;
 }
 

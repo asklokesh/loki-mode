@@ -8,9 +8,8 @@ import { openLayer } from "../knowledge/knowledge.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { localDeps, markReady, runDiff } from "../wide/local_deps.ts";
-import { act, open as openWide, step, undo as undoMachine } from "../wide/machine.ts";
-import { byOwner, headline, isGood, reasonGroups, summary } from "../wide/counts.ts";
-import { sampleOut } from "../wide/scope.ts";
+import { act, look as lookMachine, mayTell, open as openWide, step, undo as undoMachine } from "../wide/machine.ts";
+import { byOwner, changeTry, forecastText, headline, isGood, reasonGroups, summary } from "../wide/counts.ts";
 import { allRefs, listRecords, load, locked, readEvents, type WideRef } from "../wide/record.ts";
 import type { ActAnswer, AfterEnd, Sign, UndoLine, WideAct, WideDeps, WideEvent, WideItem, WideLeft, WidePlan, WideRecord, WideStage, WideSummary, Who } from "../wide/types.ts";
 
@@ -18,7 +17,7 @@ const TEXT_MAX = 100_000; // the Hub's TASK_MAX: the whole brief of a run is the
 export const WIDE_COMMANDS = ["list", "show", "scope", "go", "way", "again", "stop", "undo", "run", "events", "look", "ready", "diff"] as const;
 export const WIDE_USAGE = `One change, every repository:
        loki wide "<what to change>" [--only a,b] [--sign <words>] [--pilot-count N] [--wave-size N|auto] [--at-once N] [--ask-each-wave] [--no-draft]
-                [--example commit:<repo>@<sha> | issue:<repo>#<n> | file:<repo>:<path>] [--stop-at <usd>] [--per-owner N] [--no-answer]
+                [--example commit:<repo>@<sha> | issue:<repo>#<n> | file:<repo>:<path>] [--stop-at <usd>] [--per-owner N]
                                 find every connected repository the change applies to, show why for each, and wait for you
        loki wide list [--all]                  the changes in progress (--all: finished and stopped ones too)
        loki wide show [<id>] [--place in|out|unsure|unread] [--repo <name>] [--hits N] [--all]   what was found and where each repository is now
@@ -47,7 +46,7 @@ const flat = (s: string, max = 160): string => { const t = s.replace(/\s+/g, " "
 
 // ---- arguments ----
 const VALUED = new Set(["--only", "--sign", "--pilot", "--pilot-count", "--wave-size", "--at-once", "--in", "--out", "--why", "--again", "--leave-out", "--stand", "--rest", "--note", "--reason", "--edit", "--repo", "--place", "--state", "--wave", "--owner", "--hits", "--after", "--example", "--use-version", "--stop-at", "--per-owner"]);
-const BARE = new Set(["--json", "--all", "--go", "--approve", "--apply", "--ask-each-wave", "--no-ask-each-wave", "--no-draft", "--draft", "--no-answer", "--others", "--no-wait", "--help", "-h"]);
+const BARE = new Set(["--json", "--all", "--go", "--approve", "--apply", "--ask-each-wave", "--no-ask-each-wave", "--no-draft", "--draft", "--others", "--no-wait", "--help", "-h"]);
 interface Args { words: string[]; order: [string, string][]; flags: Map<string, string[]>; bad: string | null }
 function parse(argv: readonly string[]): Args {
   const p: Args = { words: [], order: [], flags: new Map(), bad: null };
@@ -87,7 +86,6 @@ function planOf(p: Args): Partial<WidePlan> | string {
   const per = count(one(p, "--per-owner"), "--per-owner");
   if (typeof per === "string") return per;
   if (per !== undefined) { if (per < 1) return "--per-owner takes a whole number, one or more"; plan.per_owner_open = per; }
-  if (p.flags.has("--no-answer")) plan.answer_owners = false;
   return plan;
 }
 /** --example commit:<repo>@<sha>, issue:<repo>#<n> or file:<repo>:<path>. A string answer is the refusal. */
@@ -142,7 +140,8 @@ function readLine(v: View): string {
   return `Read ${c.read} of ${c.sources} repositories${c.unread ? `, ${c.unread} could not be read` : ""}: ${c.in} need this change, ${c.unsure} I am not sure about, ${c.out} do not${c.left_out ? `, ${c.left_out} left out by you` : ""}.`;
 }
 const LEFT_WORDS: Record<WideLeft["repos"][number]["what"], string> = { open: "in an open pull request", left_out: "left out by a person", said_no: "the owner said no", new: "in a repository added since", out: "in one that was not in scope" };
-const tryOf = (i: WideItem): WideItem["tries"][number] | undefined => i.tries.at(-1);
+/** The newest try that made the change: a pass that answers an owner never stands for it. */
+const tryOf = changeTry;
 function boardWords(i: WideItem): string {
   const t = tryOf(i);
   if (i.state === "left_out") return `left out${i.reason ? ` (${flat(i.reason, 100)})` : ""}`;
@@ -152,21 +151,10 @@ function boardWords(i: WideItem): string {
   return `${t.label ?? "ended with no label"}${pr}${t.said ? `; ${flat(t.said, 120)}` : ""}${t.n > 1 ? ` (try ${t.n})` : ""}${t.stood ? `; ${shortWho(t.stood)} let it stand` : ""}`;
 }
 
-const money = (n: number): string => `$${n < 10 ? n.toFixed(2) : Math.round(n).toLocaleString("en-US")}`;
-const span = (low: number, high: number, one: (n: number) => string): string => (one(low) === one(high) ? one(low) : `${one(low)} to ${one(high)}`);
-const timeOf = (m: number): string => (m < 90 ? `${Math.max(1, Math.round(m))} minutes` : `${(m / 60).toFixed(1)} hours`);
-/** The cost and time of the runs still to come, in words; from the record's own forecast, never a figure of this command's. */
-function forecastWords(v: View, runs: number): string {
-  const f = v.forecast, plan = v.plan;
-  const head = `${plural(runs, "run")}, ${plan.at_once} at once.`;
-  if (!f || f.from === "nothing yet" || f.usd_low === null || f.usd_high === null) return `${head} No figure yet: this machine has no finished run to go by. The first ${plan.pilot} will give one.`;
-  const time = f.minutes_low !== null && f.minutes_high !== null ? ` and about ${span(f.minutes_low * f.runs, f.minutes_high * f.runs, timeOf)}` : "";
-  return `${head} About ${span(f.usd_low, f.usd_high, money)}${time}, from ${f.from === "the pilot" ? `the first ${f.n} that ended` : `your last ${f.n} runs here`}.`;
-}
+const money = (n: number): string => `$${n.toFixed(2)}`;
 const planLimits = (v: View): string[] => [
   ...(v.plan.stop_at_usd ? [`Stops starting runs at ${money(v.plan.stop_at_usd)}.`] : []),
   ...(v.plan.per_owner_open ? [`At most ${v.plan.per_owner_open} open pull requests for one owner.`] : []),
-  ...(v.plan.answer_owners === false ? ["Loki does not answer review comments or red checks on its own."] : []),
 ];
 const readyNow = (items: readonly WideItem[]): WideItem[] => items.filter((i) => isGood(i) && tryOf(i)?.pr_state === "open" && tryOf(i)?.pr_draft === true);
 
@@ -212,13 +200,14 @@ function describe(v: View, items: readonly WideItem[], o: { hits: number; all: b
   if (v.example) L.push("", `An example was given: ${v.example.kind} ${flat(v.example.ref, 120)} (read as data, fingerprint ${v.example.text_sha256.slice(0, 12)}).`);
   if (v.rounds?.length) L.push("", `Searched ${plural(v.rounds.length, "more time")} with other words:`, ...v.rounds.map((r) => `  Round ${r.n}, from what was ${r.from === "found" ? "found" : r.from === "pilot" ? "changed by the first few" : "added by a person"}: ${r.signs_added.length ? `looked for ${r.signs_added.map((x) => `"${flat(x, 60)}"`).join(", ")}` : "no new words"}; ${r.moved.length ? `moved ${r.moved.slice(0, 8).join(", ")}${r.moved.length > 8 ? ` and ${r.moved.length - 8} more` : ""}` : "moved nothing"}.`));
   if (v.stage === "scope_waiting" && (!listed || listed === "out")) {
-    const sample = sampleOut(items.filter((i) => i.place === "out"));
+    const sample = items.filter((i) => i.sampled && i.place === "out").map((i) => i.repo);
     if (sample.length) L.push("", `Check these ${sample.length} I left out: ${sample.join(", ")}.`, `  If one of them needs the change: loki wide scope ${v.id} --in <repo> --why "<reason>"`);
   }
   if ((v.stage === "scope_waiting" || v.stage === "way_waiting") && v.counts.in > 0) {
-    L.push("", `The plan: ${forecastWords(v, v.counts.in)}`, ...planLimits(v).map((l) => `  ${l}`));
+    const pilot = v.waves.find((w) => w.n === 0)?.repos.length ?? 0;
+    L.push("", `The plan: ${v.forecast ? forecastText(v.forecast, { ...v.plan, pilot }) : `${plural(v.counts.in, "run")}, ${v.plan.at_once} at once.`}`, ...planLimits(v).map((l) => `  ${l}`));
     if (v.by_owner?.length) L.push("  By owner:", ...v.by_owner.slice(0, 12).map((b) => `    ${b.owner}: ${plural(b.repos, "repository", "repositories")}${b.open ? `, ${b.open} open now` : ""}`), ...(v.by_owner.length > 12 ? [`    and ${v.by_owner.length - 12} more owners`] : []));
-    L.push(`  The first ${v.plan.pilot} are draft pull requests and nobody is told until you approve the way.`);
+    if (pilot > 0) L.push(`  ${pilot === 1 ? "The first one is a draft pull request" : `The first ${pilot} are draft pull requests`} and nobody is told until you approve the way.`);
   }
   if (v.held?.kind === "waits_merge" && v.held.waits?.length) L.push("", ...v.held.waits.map((w) => `  ${w.repo} waits for its pull request to be merged${w.pr_url ? ` (${w.pr_url})` : ""}${w.owners.length ? `, owners: ${w.owners.slice(0, 4).join(", ")}` : ""}`));
   if (v.stage === "held") {
@@ -289,10 +278,10 @@ function localBackend(env: NodeJS.ProcessEnv): Backend {
       if (i.text.trim() === "") return { refused: "Say what to change, in a sentence." };
       if (i.text.length > TEXT_MAX) return { refused: `The text is ${i.text.length} characters; the limit is ${TEXT_MAX}.` };
       const layer = await openLayer(env, { create: false }).catch(() => null);
-      if (!layer) return { refused: "Connect repositories first: loki knowledge add <folder or address>" };
+      if (!layer) return { refused: "Add repositories first: loki knowledge add <folder or address>" };
       const n = layer.k.store.sources().filter((s) => s.kind === "code").length;
       layer.close();
-      if (n === 0) return { refused: "Connect repositories first: loki knowledge add <folder or address>" };
+      if (n === 0) return { refused: "Add repositories first: loki knowledge add <folder or address>" };
       return { id: openWide({ text: i.text, by: personOf(), org: null, asker: null, only: i.only, signs: i.signs, plan: i.plan, at: deps.now() }, deps).id };
     },
     list: async (all) => listRecords(null).filter((r) => all || (r.stage !== "done" && r.stage !== "stopped")).map((r) => summary(r)),
@@ -305,12 +294,8 @@ function localBackend(env: NodeJS.ProcessEnv): Backend {
         if (!rec) return { refused: `No wide change ${id}.` };
         const no = notYours(rec);
         if (no) return { refused: no };
-        if (!deps.look) return { refused: "This machine cannot search again." };
-        const left = await deps.look(rec);
-        rec.left = left;
-        rec.seq += 1;
-        deps.emit(rec, { seq: rec.seq, at: deps.now(), kind: "wide.left.read", by: personOf(), data: { places: left.places, repos: left.repos.length } });
-        deps.save(rec);
+        if (rec.stage === "scoping" || rec.signs.length === 0) return { refused: "There is nothing to look for again yet: Loki has no words for this change." };
+        await lookMachine(rec, deps, personOf());
         return { ...summary(rec), headline: headline(rec), by_owner: byOwner(rec) };
       });
       return res.ok ? res.value : { refused: `Another process is working on this change (${res.held_by}). Wait for it, or look with: loki wide show` };
@@ -323,13 +308,14 @@ function localBackend(env: NodeJS.ProcessEnv): Backend {
         if (!rec) return { refused: `No wide change ${id}.`, code: "no_repo" as string | null };
         const no = notYours(rec);
         if (no) return { refused: no, code: "not_yours" as string | null };
+        if (!mayTell(rec)) return { refused: "Pull requests are marked ready once the way is approved.", code: "not_waiting" as string | null };
         const want = repos ? new Set(repos.map((r) => r.toLowerCase())) : null;
         const marked: string[] = [], not: { repo: string; why: string }[] = [], ready = new Set(readyNow(rec.items).map((i) => i.repo.toLowerCase()));
         for (const w of want ?? []) if (!rec.items.some((i) => i.repo.toLowerCase() === w)) not.push({ repo: w, why: "This change has no such repository." });
         for (const item of rec.items.filter((i) => !want || want.has(i.repo.toLowerCase()))) {
           if (!ready.has(item.repo.toLowerCase())) { if (want) not.push({ repo: item.repo, why: "It has no verified draft pull request." }); continue; }
           const t = tryOf(item)!;
-          const r = await markReady(t.pr_url ?? "", env);
+          const r = item.folder && t.run_id && t.pr_url ? await markReady(item.folder, t.run_id, t.pr_url, null, env) : { ok: false, said: "Its run is not on this machine." };
           if (r.ok) { t.pr_draft = false; marked.push(item.repo); } else not.push({ repo: item.repo, why: r.said ?? "It could not be marked ready." });
         }
         if (marked.length) { rec.seq += 1; deps.emit(rec, { seq: rec.seq, at: deps.now(), kind: "wide.ready", by: personOf(), data: { repos: marked } }); }
@@ -343,7 +329,7 @@ function localBackend(env: NodeJS.ProcessEnv): Backend {
       if (!rec) return { refused: `No wide change ${id}. See them with: loki wide list` };
       if (notYours(rec)) return { refused: notYours(rec)! };
       const item = rec.items.find((i) => i.repo.toLowerCase() === repo.toLowerCase());
-      const t = item ? [...item.tries].reverse().find((x) => x.run_id) : undefined;
+      const t = item ? [...item.tries].reverse().find((x) => x.run_id && x.kind !== "answer") : undefined;
       if (!item || !t?.run_id || !item.folder) return { refused: `${repo} has no run to show a change from.` };
       const d = runDiff(item.folder, t.run_id);
       return d ? { repo: item.repo, run_id: t.run_id, ...d } : { refused: `Run ${t.run_id} left no branch in ${item.folder} to read a change from.` };
@@ -531,7 +517,7 @@ async function createFlow(b: Backend, p: Args, json: boolean): Promise<number> {
   const example = exampleOf(p);
   if (typeof example === "string") return fail(example, 2);
   const made = await b.create({ text, only, signs: signsOf(p), plan, example });
-  if ("refused" in made) return fail(made.refused, made.refused.startsWith("Connect repositories") ? 4 : 2);
+  if ("refused" in made) return fail(made.refused, made.refused.startsWith("Add repositories first") ? 4 : 2);
   const say = (s: string): void => void (json ? process.stderr.write(`${s}\n`) : out(s));
   say(`Started ${made.id}. Reading the repositories.`);
   if (b.hub) for (;;) { const v = await b.view(made.id); if (v && v.stage !== "scoping") break; await sleep(1000); } else await b.carry(made.id, say);
@@ -545,7 +531,7 @@ export async function runWide(argv: readonly string[], env: NodeJS.ProcessEnv = 
   const json = p.flags.has("--json");
   if (p.flags.has("--help") || p.flags.has("-h")) { out(WIDE_USAGE.trimEnd()); return 0; }
   if (p.bad) return fail(`unknown or incomplete flag '${p.bad}'\n${WIDE_USAGE}`, 2);
-  const writes = sub === null || ["scope", "go", "way", "again", "stop", "undo", "run", "ready"].includes(sub);
+  const writes = sub === null || ["scope", "go", "way", "again", "stop", "undo", "run", "ready", "look"].includes(sub);
   const readsOnly = sub === "way" && !p.flags.has("--edit") && !p.flags.has("--approve");
   if (writes && !readsOnly && agentSeated(env)) return fail("An agent cannot start, decide, stop or take back a wide change. A person does that: run it yourself, or ask the person to.", 4);
   if (sub === null && p.words.join(" ").trim() === "") return fail(`say what to change\n${WIDE_USAGE}`, 2);

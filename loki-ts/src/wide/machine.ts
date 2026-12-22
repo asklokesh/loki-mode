@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { create, type CreateIn } from "./record.ts";
 import { changeTry, forecast, isGood, isGoodLabel, isStood, pilotPast } from "./counts.ts";
+import { sampleOut } from "./scope.ts";
 import { blockedBy, mergeWaits, ownerFull, pickPilot, proposeWaves, waitsOf, withNeeds } from "./waves.ts";
 import { answerNote, briefFor, editWay, headOfAnswer, runEnvFor, writeWay } from "./way.ts";
 import { changeIdOf } from "./record.ts";
@@ -101,14 +102,15 @@ const itemsHash = (rec: WideRecord): string =>
 
 /** What a try that did not make it says about itself, when the follow gave it in a field of its own; else the line a refused or unfinished run left. */
 function reasonOf(f: Followed, t: ItemTry): string | null {
-  const own = (f as Followed & { why?: string | null }).why;
-  if (typeof own === "string" && own.trim() !== "") return own.trim();
+  if (typeof f.why === "string" && f.why.trim() !== "") return f.why.trim();
   if (isGoodLabel(f.label)) return null;
   return f.waits !== null && f.waits.trim() !== "" ? f.waits.trim() : t.said;
 }
 
+/** What a follow may change on a try. */
+const seenOf = (t: ItemTry): string => JSON.stringify([t.source_id, t.run_id, t.label, t.pr_url, t.pr_state, t.pr_draft, t.owner_said, t.cost_usd, t.said, t.ended_at, t.why]);
 function applyFollowed(rec: WideRecord, deps: Clock, item: WideItem, t: ItemTry, f: Followed): boolean {
-  const before = JSON.stringify([t.source_id, t.run_id, t.label, t.pr_url, t.pr_state, t.cost_usd, t.said, t.ended_at, t.why]);
+  const before = seenOf(t);
   if (f.source_id !== null) t.source_id = f.source_id;
   if (f.run_id !== null) t.run_id = f.run_id;
   if (f.pr_url !== null) {
@@ -117,6 +119,8 @@ function applyFollowed(rec: WideRecord, deps: Clock, item: WideItem, t: ItemTry,
     if (t.pr_opened_at === undefined || t.pr_opened_at === null) t.pr_opened_at = deps.now();
   }
   if (f.pr_state !== null) t.pr_state = f.pr_state;
+  if (f.pr_draft !== undefined) t.pr_draft = f.pr_draft;
+  if (typeof f.owner_said === "string" && f.owner_said.trim() !== "") t.owner_said = f.owner_said.trim();
   if (f.cost_usd !== null) t.cost_usd = f.cost_usd;
   if (t.ended_at === null) {
     t.said = f.ended && f.label !== null ? null : f.waits; // a try that ended with no label keeps the reason
@@ -130,7 +134,7 @@ function applyFollowed(rec: WideRecord, deps: Clock, item: WideItem, t: ItemTry,
       ev(rec, deps, "wide.item.ended", LOKI, { repo: item.repo, n: t.n, label: t.label, run_id: t.run_id, pr_url: t.pr_url, cost_usd: t.cost_usd, ...(t.kind === "answer" ? { kind: "answer" } : {}), ...(t.said !== null ? { said: t.said } : {}) });
     }
   }
-  return JSON.stringify([t.source_id, t.run_id, t.label, t.pr_url, t.pr_state, t.cost_usd, t.said, t.ended_at, t.why]) !== before;
+  return seenOf(t) !== before;
 }
 
 /** A try that was saved and has no request id: a start that a kill or a crash cut off. The run it began, if any, is found by the change id. A run that an
@@ -193,7 +197,7 @@ function setForecast(rec: WideRecord, deps: Pick<WideDeps, "past">): void {
 
 /** A refusal that comes from the machine, not from the repository: the host sign-in is gone or the disk is full. Starting again later is the right answer. */
 const MACHINE_TROUBLE = /not signed in|sign(?:ed)?[- ]in|log(?:ged)? in|gh auth|authenticat|bad credentials|credentials|HTTP 401|token (?:has )?expired|publickey|could not read (?:username|password)|ENOSPC|no space left|not enough (?:free )?(?:disk )?space|disk (?:is )?full|out of (?:disk )?space|disk space/i;
-export const isMachineTrouble = (sentence: string): boolean => MACHINE_TROUBLE.test(sentence);
+const isMachineTrouble = (sentence: string): boolean => MACHINE_TROUBLE.test(sentence);
 
 type StartResult = "started" | "ended" | "busy" | { machine: string };
 const isMachine = (r: StartResult): r is { machine: string } => typeof r === "object";
@@ -278,7 +282,7 @@ async function startPhase(rec: WideRecord, deps: WideDeps, members: WideItem[]):
 // ---------------------------------------------------------------- the owners: told once, answered
 
 /** Owners are told, and answered, only after a person approved the way; with no pilot there is no way to approve, and the approval of the scope is the one. */
-function mayTell(rec: WideRecord): boolean {
+export function mayTell(rec: WideRecord): boolean {
   if (wayApproved(rec)) return true;
   const pilot = rec.waves.find((w) => w.n === 0);
   return rec.scope_approved !== null && pilot !== undefined && pilot.repos.length === 0;
@@ -364,22 +368,13 @@ function gateFailure(rec: WideRecord): { w: Wave; why: string; repos: string[] }
     if (bad.length > 0) {
       const total = waveItems(rec, w).filter((i) => i.state !== "left_out").length;
       const head = w.n === 0 ? "Pilot" : `Wave ${w.n}`;
-      const same = sameReason(bad);
-      return { w, why: `${head}: ${bad.length} of ${total} did not come out good.${same}`, repos: bad.map((i) => i.repo) };
+      return { w, why: `${head}: ${bad.length} of ${total} did not come out good.`, repos: bad.map((i) => i.repo) };
     }
     if (rec.plan.ask_each_wave && w.n >= 1 && last !== undefined && last.n > w.n) return { w, why: `Wave ${w.n} is in. The next one waits for you.`, repos: [] };
   }
   return null;
 }
-/** When most of those that did not make it say the same thing, the card says so once. */
-function sameReason(bad: readonly WideItem[]): string {
-  const by = new Map<string, number>();
-  for (const i of bad) { const t = changeTry(i); const w = (t?.why ?? t?.said ?? "").replace(/\s+/g, " ").trim(); if (w !== "") by.set(w, (by.get(w) ?? 0) + 1); }
-  const top = [...by].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
-  return top !== undefined && top[1] >= 2 ? ` ${top[1]} of ${bad.length} did not make it for the same reason: ${top[0].slice(0, 300)}` : "";
-}
-
-/** Whether the repositories others waited for are merged, left out or let go: the hold of kind waits_merge is over. */
+/** Whether a repository others waited for is merged, left out or let go: the ones that wait only for it start, and the rest are held again. */
 function mergeDone(rec: WideRecord, repo: string): boolean {
   const it = findItem(rec, repo);
   if (!it || it.state === "left_out" || it.place !== "in" || isStood(it)) return true;
@@ -520,6 +515,7 @@ export async function step(rec: WideRecord, deps: WideDeps): Promise<boolean> {
       rec.read = { sources: r.read.sources, read: r.read.read, unread: r.read.sources - r.read.read };
       ev(rec, deps, "wide.scope.read", LOKI, { sources: rec.read.sources, read: rec.read.read, unread: rec.read.unread, signs: rec.signs.length });
       await widenFound(rec, deps);
+      await sampleOut(rec.items);
       await replan(rec, deps, LOKI, null);
       setForecast(rec, deps);
       ev(rec, deps, "wide.scope.proposed", LOKI, { pilot: rec.waves[0]?.repos ?? [], waves: rec.waves.filter((w) => w.n > 0).map((w) => ({ n: w.n, repos: w.repos })) });
@@ -557,7 +553,7 @@ export async function step(rec: WideRecord, deps: WideDeps): Promise<boolean> {
     case "held": {
       let changed = await refresh(rec, deps);
       const h = rec.held;
-      if (h !== null && h.kind === "waits_merge" && h.waits !== undefined && h.waits.every((x) => mergeDone(rec, x.repo))) {
+      if (h !== null && h.kind === "waits_merge" && h.waits !== undefined && h.waits.some((x) => mergeDone(rec, x.repo))) {
         rec.held = null;
         setStage(rec, resumeStage(rec), deps.now());
         ev(rec, deps, "wide.let_go", LOKI, { wave: h.wave, stood: [], left_out: [], again: false, merged: true });
@@ -658,7 +654,6 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
       item.place = s.to;
       item.placed_by = by;
       item.reason = s.reason.trim();
-      item.sampled = undefined;
       pending.push({ kind: "wide.scope.changed", data: { repo: item.repo, to: s.to, reason: item.reason } });
     }
     const pilotWas = w.plan.pilot;

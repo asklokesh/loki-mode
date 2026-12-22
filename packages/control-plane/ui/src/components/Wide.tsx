@@ -105,10 +105,13 @@ function Label({ i }: { i: WideItem }): ReactElement {
 }
 
 // ---- one repository: a row, and under it the evidence ----
+/** A repository can be placed while the scope waits, and, when it was not in the pilot, while the way waits: the pilot may have shown one that was left out. */
+const mayPlace = (v: WideView, i: WideItem): boolean => v.can.act && (v.stage === "scope_waiting" || (v.stage === "way_waiting" && i.wave !== 0));
+
 function ScopeEdit({ id, v, item, done }: { id: string; v: WideView; item: WideItem; done: () => void }): ReactElement | null {
   const [why, setWhy] = useState("");
   const { busy, said, act } = useAct(done);
-  if (v.stage !== "scope_waiting" || !v.can.act || item.place === "unread") return null;
+  if (!mayPlace(v, item) || item.place === "unread") return null;
   const send = (to: "in" | "out", ok: string): void => { void act(async () => { await changeScope(id, { set: [{ repo: item.repo, to, reason: why.trim() }] }); setWhy(""); return ok; }); };
   const pilot = v.waves[0]?.repos ?? [], inPilot = pilot.includes(item.repo);
   return (
@@ -117,7 +120,7 @@ function ScopeEdit({ id, v, item, done }: { id: string; v: WideView; item: WideI
       <div className="acts">
         {item.place !== "in" ? <button type="button" className="btn" disabled={busy || !why.trim()} onClick={() => send("in", `${item.repo} needs the change.`)}>It needs the change</button> : null}
         {item.place !== "out" ? <button type="button" className="btn" disabled={busy || !why.trim()} onClick={() => send("out", `${item.repo} is left out.`)}>Leave it out</button> : null}
-        {item.place === "in" && v.can.whole ? (
+        {item.place === "in" && v.can.whole && v.stage === "scope_waiting" ? (
           <button type="button" className="btn ghost" disabled={busy} onClick={() => void act(async () => { await changeScope(id, { pilot: inPilot ? pilot.filter((r) => r !== item.repo) : [...pilot, item.repo] }); return inPilot ? "Taken out of the pilot." : "Added to the pilot."; })}>
             {inPilot ? "Take out of the pilot" : "Add to the pilot"}
           </button>
@@ -181,7 +184,7 @@ function Row({ id, v, item, open, toggle, done }: { id: string; v: WideView; ite
 function UnsureBar({ id, v, repos, done }: { id: string; v: WideView; repos: string[]; done: () => void }): ReactElement | null {
   const [why, setWhy] = useState("");
   const { busy, said, act } = useAct(done);
-  if (v.stage !== "scope_waiting" || !v.can.act || (repos.length < 2 && !said)) return null;
+  if ((v.stage !== "scope_waiting" && v.stage !== "way_waiting") || !v.can.act || (repos.length < 2 && !said)) return null;
   const send = (to: "in" | "out"): void => { void act(async () => { await changeScope(id, { set: repos.map((repo) => ({ repo, to, reason: why.trim() })) }); setWhy(""); return `${plural(repos.length, "repository", "repositories")} ${to === "in" ? "put in" : "left out"}.`; }); };
   return (
     <div className="wbar">
@@ -241,29 +244,32 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
 }
 
 // ---- the plan: the pilot and the waves, and the settings before anyone presses Go ----
-function PlanSettings({ id, v, done }: { id: string; v: WideView; done: () => void }): ReactElement | null {
+/** Every setting while the scope waits; after Go only the two limits, which take effect at once. */
+function PlanSettings({ id, v, done, open }: { id: string; v: WideView; done: () => void; open?: boolean }): ReactElement | null {
   const p = v.plan;
   const [pilot, setPilot] = useState(String(p.pilot)), [size, setSize] = useState(p.wave_size === null ? "" : String(p.wave_size)), [at, setAt] = useState(String(p.at_once));
   const [ask, setAsk] = useState(p.ask_each_wave), [draft, setDraft] = useState(p.draft_pr);
   const [stop, setStop] = useState(p.stop_at_usd ? String(p.stop_at_usd) : ""), [perOwner, setPerOwner] = useState(p.per_owner_open ? String(p.per_owner_open) : "");
   const { busy, said, act } = useAct(done);
-  if (v.stage !== "scope_waiting" || !v.can.whole) return null;
+  if (v.stage === "scoping" || isOver(v.stage) || !v.can.whole || !v.can.act) return null;
+  const first = v.stage === "scope_waiting";
   const num = (t: string): number | null => (/^\d+$/.test(t.trim()) ? Number(t) : null);
   const amount = (t: string): number | null => (/^\d+(\.\d{1,2})?$/.test(t.trim()) ? Number(t) : null);
-  const ok = num(pilot) !== null && num(at) !== null && (size.trim() === "" || num(size) !== null) && (stop.trim() === "" || amount(stop) !== null) && (perOwner.trim() === "" || num(perOwner) !== null);
+  const ok = num(pilot) !== null && num(at) !== null && (size.trim() === "" || num(size) !== null) && (stop.trim() === "" || (amount(stop) ?? 0) > 0) && (perOwner.trim() === "" || (num(perOwner) ?? 0) > 0);
+  const limits = { stop_at_usd: stop.trim() === "" ? null : amount(stop), per_owner_open: perOwner.trim() === "" ? null : num(perOwner) };
   return (
-    <details>
-      <summary>Plan settings</summary>
+    <details open={open}>
+      <summary>{first ? "Plan settings" : "Limits"}</summary>
       <div className="fields" style={{ marginTop: 10, maxWidth: 560 }}>
-        <label>Repositories in the pilot<input inputMode="numeric" value={pilot} onChange={(e) => setPilot(e.target.value)} /></label>
+        {first ? <><label>Repositories in the pilot<input inputMode="numeric" value={pilot} onChange={(e) => setPilot(e.target.value)} /></label>
         <label>Repositories per wave (empty: Loki proposes the sizes)<input inputMode="numeric" value={size} onChange={(e) => setSize(e.target.value)} /></label>
-        <label>Runs at once<input inputMode="numeric" value={at} onChange={(e) => setAt(e.target.value)} /></label>
+        <label>Runs at once<input inputMode="numeric" value={at} onChange={(e) => setAt(e.target.value)} /></label></> : null}
         <label>Stop starting runs at this amount in USD (empty: no stop)<input inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} /></label>
         <label>At most this many open pull requests per owner (empty: no limit)<input inputMode="numeric" value={perOwner} onChange={(e) => setPerOwner(e.target.value)} /></label>
-        <label className="tick"><input type="checkbox" checked={ask} onChange={(e) => setAsk(e.target.checked)} /> Ask me before each wave</label>
-        <label className="tick"><input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /> Open pull requests as drafts</label>
+        {first ? <><label className="tick"><input type="checkbox" checked={ask} onChange={(e) => setAsk(e.target.checked)} /> Ask me before each wave</label>
+        <label className="tick"><input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /> Open pull requests as drafts</label></> : null}
       </div>
-      <div className="acts"><button type="button" className="btn" disabled={busy || !ok} onClick={() => void act(async () => { await changeScope(id, { plan: { pilot: num(pilot)!, wave_size: size.trim() === "" ? null : num(size), at_once: num(at)!, ask_each_wave: ask, draft_pr: draft, stop_at_usd: stop.trim() === "" ? null : amount(stop), per_owner_open: perOwner.trim() === "" ? null : num(perOwner) } }); return "The plan is changed."; })}>Save the plan</button></div>
+      <div className="acts"><button type="button" className="btn" disabled={busy || !ok} onClick={() => void act(async () => { await changeScope(id, { plan: first ? { pilot: num(pilot)!, wave_size: size.trim() === "" ? null : num(size), at_once: num(at)!, ask_each_wave: ask, draft_pr: draft, ...limits } : limits }); return first ? "The plan is changed." : "The limits are changed."; })}>{first ? "Save the plan" : "Save the limits"}</button></div>
       <Said said={said} />
     </details>
   );
@@ -286,7 +292,7 @@ function Plan({ id, v, done }: { id: string; v: WideView; done: () => void }): R
         </ul>
       )}
       <p className="note">A repository goes after the ones it depends on. {p.ask_each_wave ? "Loki asks before each wave." : "Loki goes on to the next wave when every repository in one came out good. If one does not, it waits for you."} Up to {plural(p.at_once, "run", "runs")} at once. {p.draft_pr ? "Pull requests are opened as drafts." : "Pull requests are opened ready for review."}</p>
-      <PlanSettings id={id} v={v} done={done} />
+      {v.held?.kind === "amount" ? null : <PlanSettings id={id} v={v} done={done} />}
     </div>
   );
 }
@@ -422,8 +428,8 @@ function BeforeGo({ v }: { v: WideView }): ReactElement {
 
 /** Up to five repositories Loki left out that look most like the ones it took in, each with a way to say it needs the change. */
 function LeftOutCheck({ id, v, tick, done }: { id: string; v: WideView; tick: number; done: () => void }): ReactElement | null {
-  const r = useItems(id, { place: "out" }, tick);
-  const [word, setWord] = useState<Record<string, string>>({});
+  const r = useItems(id, { place: "out", sampled: 1 }, tick);
+  const [why, setWhy] = useState<Record<string, string>>({});
   const { busy, said, act } = useAct(done);
   const sample = r.items.filter((i) => i.sampled);
   if (v.stage !== "scope_waiting" || sample.length === 0) return null;
@@ -431,7 +437,7 @@ function LeftOutCheck({ id, v, tick, done }: { id: string; v: WideView; tick: nu
   return (
     <details>
       <summary>Check these {sample.length} I left out</summary>
-      <p className="note">These do not contain the words Loki looked for, but they are the closest to the ones that do. If one of them needs the change, say what to look for in it.</p>
+      <p className="note">These do not contain the words Loki looked for, but they are the closest to the ones that do. If one of them needs the change, say why and it goes in.</p>
       <div className="tw"><table>
         <thead><tr><th>Repository</th><th>Owner</th><th>Why it is out</th>{can ? <th>If it needs the change</th> : null}</tr></thead>
         <tbody>{sample.map((i) => (
@@ -440,8 +446,8 @@ function LeftOutCheck({ id, v, tick, done }: { id: string; v: WideView; tick: nu
             <td>{i.owners.length ? i.owners.join(", ") : <span className="hint wnone">none named</span>}</td>
             <td>{i.reason || "No word was found."}</td>
             {can ? <td>
-              <input aria-label={`A word to look for in ${i.repo}`} value={word[i.repo] ?? ""} onChange={(e) => setWord((w) => ({ ...w, [i.repo]: e.target.value }))} placeholder="One word or name" autoComplete="off" />
-              {" "}<button type="button" className="btn" disabled={busy || !(word[i.repo] ?? "").trim()} onClick={() => void act(async () => { await changeScope(id, { set: [{ repo: i.repo, to: "in", reason: `A person said it needs the change; look for ${(word[i.repo] ?? "").trim()}` }] }); return `${i.repo} needs the change.`; })}>This one needs it</button>
+              <input aria-label={`Why ${i.repo} needs the change`} value={why[i.repo] ?? ""} onChange={(e) => setWhy((w) => ({ ...w, [i.repo]: e.target.value }))} placeholder="Your reason, one line" autoComplete="off" />
+              {" "}<button type="button" className="btn" disabled={busy || !(why[i.repo] ?? "").trim()} onClick={() => void act(async () => { await changeScope(id, { set: [{ repo: i.repo, to: "in", reason: (why[i.repo] ?? "").trim() }] }); return `${i.repo} needs the change.`; })}>This one needs it</button>
             </td> : null}
           </tr>
         ))}</tbody>
@@ -510,7 +516,8 @@ function PlainHold({ id, v, done }: { id: string; v: WideView; done: () => void 
     <div className="wsec">
       <h3>{v.held?.kind === "amount" ? "Stopped at your amount" : "Waiting for this machine"}</h3>
       <p className="lede">{v.held?.why}</p>
-      {can ? <div className="wbar"><button type="button" className="btn pri" disabled={busy} onClick={() => void act(async () => { await letGo(id, {}); return "Going on."; })}>Go on</button><span className="hint">{v.held?.kind === "amount" ? "Raise the amount in Plan settings first if you want more runs to start." : "Fix what the sentence says, then go on from the same repository."}</span></div> : <p className="note">Only the person who asked, or an admin, can go on.</p>}
+      {can && v.held?.kind === "amount" ? <><p className="note">Raise the amount or empty it, and the change goes on by itself. Nothing already done is lost.</p><PlanSettings id={id} v={v} done={done} open /></>
+        : can ? <div className="wbar"><button type="button" className="btn pri" disabled={busy} onClick={() => void act(async () => { await letGo(id, {}); return "Going on."; })}>Go on</button><span className="hint">Fix what the sentence says, then go on from the same repository.</span></div> : <p className="note">Only the person who asked, or an admin, can go on.</p>}
       <Said said={said} />
     </div>
   );
@@ -543,7 +550,7 @@ function Board({ id, v, tick, done }: { id: string; v: WideView; tick: number; d
       {said_no.length ? (
         <details open>
           <summary>The owner said no ({said_no.length})</summary>
-          <p className="note">Loki does not open these again. You can leave each out, or send it again with a note from the list below.</p>
+          <p className="note">Loki does not open these again by itself, and choosing "again" for all leaves them out of it.</p>
           <div className="tw"><table>
             <thead><tr><th>Repository</th><th>Owner</th><th>Their last words</th></tr></thead>
             <tbody>{said_no.map(({ i, t }) => <tr key={i.repo}><td>{i.repo}</td><td>{i.owners.join(", ") || <span className="hint wnone">none named</span>}</td><td>{t!.owner_said ? <q>{t!.owner_said}</q> : <span className="hint">No comment was left.</span>}</td></tr>)}</tbody>

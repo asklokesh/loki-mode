@@ -7,7 +7,7 @@ import { hubGet } from "./pages";
 export type { AfterEnd, Sign, UndoLine, WideCounts, WideEvent, WideExample, WideForecast, WideItem, WidePlan };
 /** headline and by_owner come from the server (counts.headline, counts.byOwner); an older Hub sends neither. */
 export type WideView = WideSummary & { headline?: string; by_owner?: { owner: string; repos: number; open: number }[]; needs: Need[]; can: { act: boolean; whole: boolean; start: boolean; why_not: string | null } };
-export interface ItemQuery { place?: string; state?: string; wave?: number; owner?: string; repo?: string; cursor?: string; limit?: number }
+export interface ItemQuery { place?: string; state?: string; wave?: number; owner?: string; repo?: string; sampled?: 1; cursor?: string; limit?: number }
 
 const enc = encodeURIComponent;
 const qs = (q: Readonly<Record<string, string | number | undefined | null>>): string => {
@@ -123,7 +123,7 @@ const EVENT_WORDS: Record<WideEvent["kind"], string> = {
   "wide.done": "Finished",
   "wide.undo.planned": "Looked at what taking it back would do",
   "wide.undo.applied": "Took it back",
-  "wide.scope.widened": "searched again with other words", "wide.owner.told": "told the owners", "wide.ready": "marked ready for review", "wide.left.read": "searched for what is left", "wide.answer.started": "started an answer to the owners",
+  "wide.scope.widened": "Searched again with other words", "wide.owner.told": "Told the owners", "wide.ready": "Marked ready for review", "wide.left.read": "Searched for what is left", "wide.answer.started": "Started an answer to the owners",
 };
 export const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
@@ -139,8 +139,8 @@ export function eventSentence(e: Pick<WideEvent, "kind" | "data">): string {
   return `${EVENT_WORDS[e.kind] ?? e.kind}${repo ? `: ${repo}` : ""}${why ? ` (${why})` : ""}.`;
 }
 
-/** The newest try of an item, or null. */
-export const lastTry = (i: Pick<WideItem, "tries">): WideItem["tries"][number] | null => i.tries[i.tries.length - 1] ?? null;
+/** The newest try that made the change, or null: a pass that answers an owner never stands for it (counts.ts changeTry). */
+export const lastTry = (i: Pick<WideItem, "tries">): WideItem["tries"][number] | null => [...i.tries].reverse().find((t) => t.kind !== "answer") ?? null;
 
 /** What an item is doing, in words. Pure. */
 export function stateWord(i: Pick<WideItem, "place" | "state" | "wave" | "tries">): string {
@@ -166,12 +166,12 @@ const span = (lo: number, hi: number): string => {
 /** The numbers before Go as table rows: [what, value]. Every figure is the record's own; with no forecast the row says so. Pure. */
 export function beforeGo(v: Pick<WideSummary, "plan" | "counts" | "forecast" | "waves"> & { by_owner?: WideView["by_owner"] }): [string, string][] {
   const c = v.counts, f: WideForecast | null | undefined = v.forecast, pilot = v.waves[0]?.repos.length ?? 0;
-  const rows: [string, string][] = [["Runs", `${plural(f?.runs ?? c.in, "run", "runs")}, ${v.plan.at_once} at once.${pilot ? ` The first ${pilot} are drafts and nobody is told.` : ""}`]];
-  if (!f || f.from === "nothing yet" || f.usd_low === null || f.usd_high === null) rows.push(["Cost and time", "No figure yet: this Hub has no finished run. The pilot will give one."]);
+  const rows: [string, string][] = [["Runs", `${plural(f?.runs ?? c.in, "run", "runs")}, ${v.plan.at_once} at once.${pilot ? ` ${pilot === 1 ? "The first one is a draft" : `The first ${pilot} are drafts`} and nobody is told until you approve the way.` : ""}`]];
+  if (!f || f.from === "nothing yet" || f.usd_low === null || f.usd_high === null) rows.push(["Cost and time", "No figure yet: this Hub has no finished run. The first runs will give one."]);
   else {
     const src = f.from === "the pilot" ? "the pilot" : `your last ${plural(f.n, "run", "runs")} on this Hub`;
     rows.push(["Cost", `About ${money(f.usd_low)} to ${money(f.usd_high)}, from ${src}.`]);
-    if (f.minutes_low !== null && f.minutes_high !== null) rows.push(["Time", `${span(f.minutes_low, f.minutes_high)} for each run.`]);
+    if (f.minutes_low !== null && f.minutes_high !== null) rows.push(["Time", `${span(f.minutes_low, f.minutes_high).replace(/^a/, "A")} of run time in all.`]);
   }
   if (v.by_owner?.length) rows.push(["Pull requests per owner", v.by_owner.map((o) => `${o.owner} ${o.repos}${o.open ? ` (${o.open} open now)` : ""}`).join(", ")]);
   if (v.plan.stop_at_usd) rows.push(["Stops at", money(v.plan.stop_at_usd)]);
@@ -182,7 +182,7 @@ export function beforeGo(v: Pick<WideSummary, "plan" | "counts" | "forecast" | "
 /** Not-good items filed by the run's own reason, the largest group first; a group of one is not a group. Pure. */
 export function whyGroups(items: readonly WideItem[]): { why: string; repos: string[] }[] {
   const m = new Map<string, string[]>();
-  for (const i of items) { const w = (lastTry(i)?.why ?? "").trim(); if (w) m.set(w, [...(m.get(w) ?? []), i.repo]); }
+  for (const i of items) { const t = lastTry(i), w = (t?.why ?? t?.said ?? "").trim(); if (w) m.set(w, [...(m.get(w) ?? []), i.repo]); }
   return [...m].map(([why, repos]) => ({ why, repos })).filter((g) => g.repos.length > 1).sort((a, b) => b.repos.length - a.repos.length);
 }
 
@@ -195,7 +195,7 @@ export function daysOpen(t: { pr_opened_at?: string | null } | null, now = Date.
 /** What is left of the old way, in one sentence. Pure. */
 export function leftSentence(l: WideRecord["left"] | undefined): string {
   if (!l) return "Not searched again yet.";
-  if (l.places === 0) return "The old way is in 0 places.";
+  if (l.places === 0) return "The old way is in 0 places: none was found in any repository that was read.";
   return `The old way is in ${plural(l.places, "place", "places")} in ${plural(l.repos.length, "repository", "repositories")}.`;
 }
 export const LEFT_WORD: Record<NonNullable<WideRecord["left"]>["repos"][number]["what"], string> = { open: "A pull request is open", left_out: "Left out by a person", said_no: "The owner said no", new: "New since the scope", out: "Was never in scope" };

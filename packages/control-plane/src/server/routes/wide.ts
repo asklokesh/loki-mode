@@ -2,11 +2,11 @@
 // campaigns.ts a sealed list for queue workers. Only a person decides here (an agent's credential, a run token and a service are refused), every answer is
 // held to the repositories the caller may read, and the driver that moves a change on is started with the routes and goes on after a restart.
 import type { Context } from "hono";
-import * as countsLane from "../../../../../loki-ts/src/wide/counts.ts";
-import { counts, eventsSeenBy, hiddenNames, isGood, seenBy, summary } from "../../../../../loki-ts/src/wide/counts.ts";
-import { act as machineAct, open as openWide, undo as machineUndo } from "../../../../../loki-ts/src/wide/machine.ts";
+import { byOwner, changeTry, counts, eventsSeenBy, headline, hiddenNames, isGood, reasonGroups, seenBy, summary } from "../../../../../loki-ts/src/wide/counts.ts";
+import { markReady } from "../../../../../loki-ts/src/wide/local_deps.ts";
+import { act as machineAct, look as machineLook, mayTell, open as openWide, undo as machineUndo } from "../../../../../loki-ts/src/wide/machine.ts";
 import { allRefs, load, locked, readEvents, listRecords, WIDE_ID, type WideRef } from "../../../../../loki-ts/src/wide/record.ts";
-import { ITEM_PLACES, ITEM_STATES, LOKI, type ActAnswer, type AfterEnd, type Sign, type UndoLine, type WideAct, type WideEvent, type WideItem, type WidePlan, type WideRecord, type WideSummary, type Who } from "../../../../../loki-ts/src/wide/types.ts";
+import { ITEM_PLACES, ITEM_STATES, type ActAnswer, type AfterEnd, type Sign, type UndoLine, type WideAct, type WideEvent, type WideItem, type WidePlan, type WideRecord, type WideSummary, type Who } from "../../../../../loki-ts/src/wide/types.ts";
 import { lastReadable, signedIn } from "../../../../../loki-ts/src/knowledge/access.ts";
 import { KnowledgeStore, knowledgeDir } from "../../../../../loki-ts/src/knowledge/store.ts";
 import { actorLabel, currentActor } from "../actor.ts";
@@ -14,8 +14,10 @@ import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
 import { getProvider } from "../../db/people.ts";
 import { holdsOf, ownerOrg } from "../../db/tenancy.ts";
-import { hubDeps, keepExample, knowsAnyRepo, readExample, runDiff, startDriver, STARTS_ELSEWHERE, UNDO_OFF } from "../wide_deps.ts";
+import { hubDeps, knowsAnyRepo, readExample, runDiff, startDriver, STARTS_ELSEWHERE, UNDO_OFF } from "../wide_deps.ts";
 import { TASK_MAX, START_BODY_MAX } from "../spawn.ts";
+import { runFolderOf } from "../repos.ts";
+import { runView } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 import type { Need, NeedAction } from "./needs.ts";
 import { mutationAllowed } from "./memory.ts";
@@ -23,7 +25,7 @@ import { mutationAllowed } from "./memory.ts";
 /** can.act: this viewer may decide here. can.whole: about the whole change too (go, the way, stop), not only about repositories they are held to. can.start: this
  *  Hub starts the runs itself; why_not says why it does not. */
 export type WideView = WideSummary & { needs: Need[]; can: { act: boolean; whole: boolean; start: boolean; why_not: string | null };
-  /** The one line every reader gets (counts.ts headline), and who has how many (counts.ts byOwner); empty when this build has neither. */
+  /** The one line every reader gets (counts.ts headline), and who has how many (counts.ts byOwner). */
   headline: string; by_owner: { owner: string; repos: number; open: number }[] };
 export interface WideList { read_at: string; wide: WideView[] }
 export interface WideItems { items: WideItem[]; next: string | null }
@@ -31,13 +33,6 @@ export interface WideEvents { events: WideEvent[] }
 export interface WideUndo { plan: UndoLine[] }
 export interface WideDiff { repo: string; run_id: string; diff: string; cut: boolean }
 export interface WideReady { marked: string[]; not: { repo: string; why: string }[] }
-
-/** The parts of the counts file that the machine lane adds; used when they are there. */
-const lane = countsLane as unknown as {
-  headline?: (rec: WideRecord) => string;
-  byOwner?: (rec: WideRecord) => { owner: string; repos: number; open: number }[];
-  reasonGroups?: (items: readonly WideItem[]) => { why: string; repos: string[] }[];
-};
 
 type Actor = ReturnType<typeof currentActor>;
 /** Who asks, as far as a wide change cares: the owner of the machine (all records), or a person or service of one organisation. */
@@ -90,12 +85,7 @@ function seenIn(ctx: RouteCtx, s: Seat, rec: WideRecord): WideRecord {
   if (s.owner) return rec;
   const can = readableTo(ctx, s), shown = shownTo(ctx, s, rec), seen = seenBy(rec, shown);
   const items = seen.items.map((i) => (i.hits.length === 0 || can.has(i.repo.toLowerCase()) ? i : { ...i, hits: [] }));
-  if (shown === null) return { ...seen, items };
-  // what is left of the old way, and the example, name repositories: only those they may be shown
-  const names = new Set(shown);
-  const left = seen.left ? (() => { const repos = seen.left!.repos.filter((r) => names.has(r.repo.toLowerCase())); return { ...seen.left!, repos, places: repos.reduce((n, r) => n + r.places, 0) }; })() : seen.left;
-  const ex = seen.example && ![...names].some((n) => seen.example!.ref.toLowerCase().startsWith(n)) ? { ...seen.example, ref: "" } : seen.example;
-  return { ...seen, items, ...(seen.left !== undefined ? { left } : {}), ...(seen.example !== undefined ? { example: ex } : {}) };
+  return { ...seen, items };
 }
 
 const net = (ctx: RouteCtx): boolean => ctx.act !== ctx.app;
@@ -120,8 +110,10 @@ function cardOf(ctx: RouteCtx, seat: Seat, rec: WideRecord): Need[] {
     return [{ ...base, kind: "approval", why: `Loki found ${n.in} of ${n.read} repositories it read that need this change.${unsure} ${whole ? "Look at the list, then say go." : "Look at the list."}`, actions: [look, ...stop] }];
   }
   if (rec.stage === "way_waiting") return [{ ...base, kind: "approval", why: "The first repositories are done. Loki wrote down what they showed. Read it and approve it before the rest start.", actions: [look, ...stop] }];
+  if (seen.held?.kind === "waits_merge" && !whole) return []; // nothing went wrong and it is not theirs to decide
+  if (seen.held?.kind === "amount") return whole ? [{ ...base, kind: "hold", why: `${seen.held.why} Raise the amount or take it off to go on.`, actions: [look, ...stop] }] : [];
   const go = (id: NeedAction["id"], label: string, body: Record<string, unknown>): NeedAction => needAction(id, label, false, `/v1/wide/${rec.id}/go`, body, elsewhere);
-  if (seen.held?.kind === "waits_merge" && whole) {
+  if (seen.held?.kind === "waits_merge") {
     // the library is verified and not merged: its dependents wait, and the person may let them go before the merge
     const waits = seen.held.waits ?? [], mine = (r: string): number => seen.items.filter((i) => i.place === "in" && i.state !== "left_out" && i.needs.some((x) => x.toLowerCase() === r.toLowerCase())).length;
     const said = waits.slice(0, 3).map((w) => `${w.repo} is verified and waits for ${w.owners.length ? w.owners.slice(0, 3).join(", ") : "its owners"} to merge it. ${mine(w.repo)} ${mine(w.repo) === 1 ? "repository depends" : "repositories depend"} on it and ${mine(w.repo) === 1 ? "starts" : "start"} after that.`);
@@ -134,7 +126,7 @@ function cardOf(ctx: RouteCtx, seat: Seat, rec: WideRecord): Need[] {
     : [go("start_again", "Send them again", { all: "again" }), go("leave_out", "Leave them out", { all: "leave_out" }), go("accept", "Let them stand", { all: "stand" })];
   // ended wrong for the same reason: said once, with how many, so twelve of a kind read as one thing to decide
   const bad = seen.items.filter((i) => seen.held?.repos.some((r) => r.toLowerCase() === i.repo.toLowerCase()));
-  const groups = (lane.reasonGroups ? lane.reasonGroups(bad) : []).filter((g) => g.repos.length > 1);
+  const groups = reasonGroups(bad).filter((g) => g.repos.length > 1);
   const same = groups.slice(0, 3).map((g) => `${g.repos.length} of ${bad.length} did not make it for the same reason: ${g.why}`).join(". ");
   return [{ ...base, kind: "hold", why: `${seen.held?.why ?? "Loki stopped and waits for you."}${same ? ` ${same}.` : ""}`, actions: [look, ...decide, ...stop] }];
 }
@@ -170,7 +162,7 @@ const viewOf = (ctx: RouteCtx, seat: Seat, rec: WideRecord): WideView => {
   delete sum.asker;
   const elsewhere = net(ctx);
   return { ...(sum as WideSummary), needs: cardOf(ctx, seat, rec), can: { act: actsOn(seat, rec), whole: wholeOf(seat, rec), start: !elsewhere, why_not: elsewhere ? STARTS_ELSEWHERE : null },
-    headline: lane.headline ? lane.headline(seen) : "", by_owner: lane.byOwner ? lane.byOwner(seen) : [] };
+    headline: headline(seen), by_owner: byOwner(seen) };
 };
 
 const bodyOf = async (c: Context): Promise<Record<string, unknown> | null> => {
@@ -192,7 +184,7 @@ const signsOf = (v: unknown): Sign[] | null => {
   return out;
 };
 const wholeN = (v: unknown, min: number): boolean => typeof v === "number" && Number.isInteger(v) && v >= min;
-/** A plan with only the fields that are set, or null when one of them cannot be. Nothing is capped: any whole number at least 1 (a pilot may be 0). */
+/** A plan with only the fields that are set, or null when one of them cannot be. Nothing is capped: any whole number at least 1 (a pilot may be 0), any amount above 0. */
 const planOf = (v: unknown): Partial<WidePlan> | null => {
   if (v === undefined || v === null) return {};
   if (typeof v !== "object" || Array.isArray(v)) return null;
@@ -201,6 +193,8 @@ const planOf = (v: unknown): Partial<WidePlan> | null => {
   if (p.wave_size !== undefined) { if (p.wave_size !== null && !wholeN(p.wave_size, 1)) return null; out.wave_size = p.wave_size as number | null; }
   if (p.ask_each_wave !== undefined) { if (typeof p.ask_each_wave !== "boolean") return null; out.ask_each_wave = p.ask_each_wave; }
   if (p.at_once !== undefined) { if (!wholeN(p.at_once, 1)) return null; out.at_once = p.at_once as number; }
+  if (p.stop_at_usd !== undefined) { if (p.stop_at_usd !== null && !(typeof p.stop_at_usd === "number" && Number.isFinite(p.stop_at_usd) && p.stop_at_usd > 0)) return null; out.stop_at_usd = p.stop_at_usd as number | null; }
+  if (p.per_owner_open !== undefined) { if (p.per_owner_open !== null && !wholeN(p.per_owner_open, 1)) return null; out.per_owner_open = p.per_owner_open as number | null; }
   if (p.draft_pr !== undefined) { if (typeof p.draft_pr !== "boolean") return null; out.draft_pr = p.draft_pr; }
   return out;
 };
@@ -264,16 +258,12 @@ export function mount(ctx: RouteCtx): void {
     const tenant = seat.owner ? ownerOrg(ctx.db) ?? "" : seat.org ?? "";
     // The Repositories page and the search are one list: only a Hub that knows no repository at all has nothing to read. What it knows as a checkout is
     // connected when the scope is read (wide_deps scope), so no other command comes first.
-    if (!knowsAnyRepo(ctx, tenant, by.id)) return refuse(c, 409, "nothing_connected", "Add repositories first: open Repositories and press Add many.", {}, undefined, false);
+    if (!knowsAnyRepo(ctx, tenant, by.id, seat.owner)) return refuse(c, 409, "nothing_connected", "Add repositories first: open Repositories and press Add many.", {}, undefined, false);
     const ex = b.example === undefined || b.example === null ? null : b.example;
     if (ex !== null && (typeof ex !== "object" || Array.isArray(ex))) return c.json({ error: "example is { kind: commit, issue or file, ref }", code: "bad_example" }, 400);
     const given = ex === null ? null : await readExample(ctx, { org: seat.org, asker: seat.userId, asked_by: by }, (ex as Record<string, unknown>).kind, (ex as Record<string, unknown>).ref);
     if (given && !given.ok) return refuse(c, given.status, given.code, given.error);
-    const rec = openWide({ text, by, org: seat.org, asker: seat.userId, only, signs, plan, at: deps.now() }, deps);
-    if (given && given.ok) { // kept and saved in the same tick as the record was made, before the driver can read it
-      rec.example = { kind: given.ex.kind, ref: given.ex.ref, text_sha256: keepExample(rec, given.text) };
-      deps.save(rec);
-    }
+    const rec = openWide({ text, by, org: seat.org, asker: seat.userId, only, signs, plan, at: deps.now(), example: given?.ok ? { ...given.ex, text: given.text } : null }, deps);
     listCache.clear();
     driver.kick();
     return c.json({ id: rec.id, ...(given && given.ok && given.cut ? { example_cut: true } : {}) }, 201);
@@ -310,6 +300,7 @@ export function mount(ctx: RouteCtx): void {
     if (place) items = items.filter((i) => i.place === place);
     if (state) items = items.filter((i) => i.state === state);
     if (wave !== undefined && wave !== "") items = items.filter((i) => (wave === "none" ? i.wave === null : i.wave === Number(wave)));
+    if (c.req.query("sampled") === "1") items = items.filter((i) => i.sampled === true);
     if (owner) items = items.filter((i) => i.owners.some((o) => o.toLowerCase() === owner));
     const from = Math.max(Number.parseInt(c.req.query("cursor") ?? "0", 10) || 0, 0);
     const size = Math.min(Math.max(Number.parseInt(c.req.query("limit") ?? "50", 10) || 50, 1), 500);
@@ -416,33 +407,27 @@ export function mount(ctx: RouteCtx): void {
     const only = b.repos === undefined ? null : strs(b.repos);
     if (b.repos !== undefined && !only) return c.json({ error: "repos is a list of repository names" }, 400);
     const want = only ? new Set(only.map((r) => r.toLowerCase())) : null;
-    const ref = { id: rec.id, org: rec.org }, peer = c.env as { requestIP?: (r: Request) => unknown } | undefined;
-    const headers: Record<string, string> = { "content-type": "application/json", host: c.req.header("host") ?? "127.0.0.1" };
-    for (const h of ["authorization", "origin"]) { const v = c.req.header(h); if (v !== undefined) headers[h] = v; }
-    const states = ctx.prs?.read().states ?? {};
+    if (!mayTell(rec)) return refuse(c, 409, "not_waiting", "Pull requests are marked ready once the way is approved.", {}, id);
+    const ref = { id: rec.id, org: rec.org };
     const done = await locked(ref, `hub:${process.pid}`, async (): Promise<WideReady | null> => {
       const fresh = load(ref);
       if (!fresh) return null;
       const limit = limitOf(seat, fresh), out: WideReady = { marked: [], not: [] };
       for (const item of fresh.items) {
-        const t = item.tries[item.tries.length - 1];
-        if (!t || !isGood(item) || t.pr_url === null || t.pr_state === "merged" || t.pr_state === "closed") continue;
+        const t = changeTry(item);
+        if (!t || !isGood(item) || t.pr_url === null || t.pr_state !== "open") continue;
         const low = item.repo.toLowerCase();
         if ((limit && !limit.includes(low)) || (want && !want.has(low))) continue;
-        const draft = states[t.pr_url]?.draft;
-        if (draft === false) { out.not.push({ repo: item.repo, why: "It is not a draft any more." }); continue; }
-        if (!t.source_id || !t.run_id || !ID.test(t.source_id) || !ID.test(t.run_id)) { out.not.push({ repo: item.repo, why: "No run of it is known here." }); continue; }
-        let status = 500, body: Record<string, unknown> = {};
-        try {
-          const r = await ctx.act.fetch(new Request(`http://${headers.host}/v1/runs/${encodeURIComponent(t.source_id)}/${encodeURIComponent(t.run_id)}/ready`, { method: "POST", headers, body: "{}" }), { requestIP: () => peer?.requestIP?.(c.req.raw) ?? null });
-          status = r.status;
-          try { const j = await r.json(); if (j && typeof j === "object") body = j as Record<string, unknown>; } catch { /* no JSON */ }
-        } catch { /* the act could not be reached */ }
-        if (status === 200 && body.ok === true) {
+        if (t.pr_draft === false) { if (want) out.not.push({ repo: item.repo, why: "It is not a draft any more." }); continue; }
+        const v = t.source_id && t.run_id && ID.test(t.source_id) && ID.test(t.run_id) ? runView(ctx.db, t.source_id, t.run_id) : null, folder = v ? runFolderOf(ctx.db, t.source_id!, t.run_id!) : null;
+        if (!v?.receipt || !folder) { out.not.push({ repo: item.repo, why: "Its run is not on this machine." }); continue; }
+        const r = await markReady(folder, t.run_id!, t.pr_url, v.receipt);
+        if (r.ok) {
+          t.pr_draft = false;
           out.marked.push(item.repo);
           fresh.seq += 1;
           deps.emit(fresh, { seq: fresh.seq, at: deps.now(), kind: "wide.ready", by, data: { repo: item.repo, run_id: t.run_id, pr_url: t.pr_url } });
-        } else out.not.push({ repo: item.repo, why: (typeof body.error === "string" ? body.error : "The pull request was not marked ready.").slice(0, 300) });
+        } else out.not.push({ repo: item.repo, why: r.said ?? "The pull request was not marked ready." });
       }
       if (out.marked.length > 0) deps.save(fresh);
       return out;
@@ -456,21 +441,16 @@ export function mount(ctx: RouteCtx): void {
   // ---- search again for what is left of the old way (reads only; the answer is kept on the record) ----
   base.post("/v1/wide/:id/look", async (c) => {
     const id = c.req.param("id") ?? "";
-    const seat = reader(c); if (seat instanceof Response) return seat;
-    if (!net(ctx) && !mutationAllowed(c)) return refuse(c, 403, "loopback_only", "loopback JSON requests only", {}, id);
+    const p = person(c, id); if (p instanceof Response) return p;
+    const { seat, by } = p;
     const rec = find(seat, id);
     if (!rec) return notFound(c);
-    if (!deps.look) return c.json({ error: "This version cannot search again yet.", code: "look_off" }, 409);
-    const ref = { id: rec.id, org: rec.org }, look = deps.look;
+    if (rec.stage === "scoping" || rec.signs.length === 0) return refuse(c, 409, "not_waiting", "There is nothing to look for again yet: Loki has no words for this change.", {}, id, false);
+    const ref = { id: rec.id, org: rec.org };
     const done = await locked(ref, `hub:${process.pid}`, async () => {
       const fresh = load(ref);
       if (!fresh) return null;
-      try {
-        fresh.left = await look(fresh);
-      } catch (e) { return { failed: `The repositories could not be searched: ${(e as Error).message.slice(0, 200)}` }; }
-      fresh.seq += 1;
-      deps.emit(fresh, { seq: fresh.seq, at: deps.now(), kind: "wide.left.read", by: seat.person ?? LOKI, data: { places: fresh.left.places, repos: fresh.left.repos.length } });
-      deps.save(fresh);
+      try { await machineLook(fresh, deps, by); } catch (e) { return { failed: `The repositories could not be searched: ${(e as Error).message.slice(0, 200)}` }; }
       return { rec: fresh };
     });
     if (!done.ok) return refuse(c, 409, "busy", BUSY(done.held_by), {}, id);

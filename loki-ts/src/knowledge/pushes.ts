@@ -156,7 +156,7 @@ export function moveClone(source: SourceRow, env: NodeJS.ProcessEnv): string {
     const branch = String(source.config.branch);
     git([...at, "fetch", "-q", "--no-tags", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], url, env);
     git([...at, "checkout", "-q", "--force", "--detach", `refs/remotes/origin/${branch}`], url, env);
-    git([...at, "clean", "-ffdq"], url, env);
+    git([...at, "clean", "-ffdq", "-e", "/.loki/"], url, env); // a run may be working from this copy: its records stay
     return git([...at, "rev-parse", "HEAD"], url, env);
   } catch (e) {
     throw new Error(`could not read ${source.name} from its host (git said: ${reason(e)})`);

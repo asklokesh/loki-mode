@@ -113,7 +113,7 @@ const dbFlag: FlagSpec = { name: "--db", type: "path", desc: "Database path" };
 const noWait = bool("--no-wait", "Return as soon as it has started what it can");
 const widePlan: FlagSpec[] = [str("--pilot-count", "<n>", "How many to try first (3)"), str("--wave-size", "<n|auto>", "How many in each wave after that"), str("--at-once", "<n>", "How many runs at once (3)"),
   bool("--ask-each-wave", "Wait for me before each wave"), bool("--no-draft", "Open pull requests ready for review, not as drafts"),
-  str("--stop-at", "<usd>", "Stop starting runs at this amount (empty: no limit)"), str("--per-owner", "<n>", "At most this many open pull requests for one owner (empty: no limit)"), bool("--no-answer", "Do not answer review comments and red checks by itself")];
+  str("--stop-at", "<usd>", "Stop starting runs at this amount (empty: no limit)"), str("--per-owner", "<n>", "At most this many open pull requests for one owner (empty: no limit)")];
 const fromSource: FlagSpec = { name: "--from-source", type: "bool", desc: "From a source checkout: act on this machine's Hub even when it belongs to another installed Loki" };
 const runId: PositionalSpec = { name: "id", type: "dynamic", dynamic: "runs" };
 
