@@ -16,7 +16,8 @@ a check or a verdict.
 
   loki improve                         the ranked causes for this repository (same as: loki improve causes)
   loki improve why <run|latest>        who is responsible for one run, step by step
-  loki improve loop                    candidate changes, their counts and history (the first use starts the loop here)
+  loki improve loop                    candidate changes, their counts and history
+                                       (the loop starts by itself and applies nothing until a person tries a note)
   loki improve loop promote <id>       apply one lesson candidate; rollback <id> takes it back
   loki improve loop off|observe|enforce  the one switch for the loop
   loki improve mark <run> <item> right|wrong [--note <text>]   mark the blame (item: blame) or a reviewer finding (its number)

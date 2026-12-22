@@ -1,8 +1,9 @@
 // loki improve loop: a ranked cause becomes a candidate change on this machine, watched first, applied only on counted evidence, taken back if
 // it does not help. New file: no module owns candidate changes and their counts. Imports CORE (improve.ts, blame.ts) and the lesson store it
 // applies through (pr_lessons.ts, used inside function bodies only: pr_lessons.ts imports this module back). Never improve_causes.ts or
-// improve_data.ts. Writes only under ~/.loki/improve/<repo key>/ (loop.json, history.jsonl) and ~/.loki/improve/switch.json. No model call,
-// no network call; it never changes a label, a check or a verdict.
+// improve_data.ts. It starts by itself at the first step (observe: it counts and applies nothing). Writes only under the repository's improve
+// store (loop.json, history.jsonl) and ~/.loki/improve/switch.json. What became of the runs' pull requests is read from the repository record
+// (measures/kept.ts). No model call, no network call; it never changes a label, a check or a verdict.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -14,6 +15,9 @@ import { atomicWriteJson, withFileLockSync } from "../util/atomic.ts";
 import { cleanQuoted } from "../util/redact.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { isDemoted, loadLessons, runLessonLine } from "../util/pr_lessons.ts";
+import { isSettled, keptAsDelivered, settledOf, stayedOf, takenBack } from "../measures/kept.ts";
+import { readOutcomes, recordDir, repoId, type RunOutcome } from "../util/repo_record.ts";
+import { sessionProblem } from "../ship/ledger.ts";
 import type { BlameLayer } from "./blame.ts";
 import {
   fixPlaceOf, improveDir, improveMaxOpen, improveMinObserve, improveMinTrial, improveWindow, loopMode, readRunDir, recordBlameKey, recordOf,
@@ -21,7 +25,7 @@ import {
 } from "./improve.ts";
 
 export type CandidateState = "observe" | "ready" | "trial" | "kept" | "rolled_back" | "retired";
-export interface Tally { runs: string[]; n: number; recurred: number; verified: number }
+export interface Tally { runs: string[]; n: number; recurred: number; verified: number; settled: number; kept: number; taken_back: number } // the last three are counted at each step from the repository record's outcomes by run id; parseLedger reads a missing one as 0
 /** One later counted run of a candidate: which tally it is in, whether the target came back, whether the run was VERIFIED. */
 export interface TallyRow { run: string; in: "observe" | "trial"; back: boolean; verified: boolean }
 export interface Candidate {
@@ -49,11 +53,11 @@ export interface SeenRun {
   status: "ok" | "blamed" | "skipped"; run_kind: string; key: string | null; model: string | null; started_at: string | null; steps: string[];
 }
 export interface LoopLedger { v: 1; recent: SeenRun[]; candidates: Candidate[]; waiting?: number }   // ~/.loki/improve/<repo key>/loop.json; recent = the runs already tallied, at most LOKI_IMPROVE_WINDOW rows; waiting: qualifying causes with no free place
-export interface LoopEvent { at: string; id: string; from: CandidateState | null; to: CandidateState; by: "loop" | "person"; mode: RuleMode; reason: string; observe: Tally; trial: Tally }   // history.jsonl, append only
+export interface LoopEvent { at: string; id: string; from: CandidateState | null; to: CandidateState; by: "loop" | "person"; who?: string; mode: RuleMode; reason: string; observe: Tally; trial: Tally }   // history.jsonl, append only
 
 /** The file reads the loop makes, one seam so a test can count them (C2b) or make one throw (C9). */
-export interface LoopIo { exists(p: string): boolean; read(p: string): string; readRun(runsDir: string, runId: string): RunInput; now(): Date }
-export const loopIo: LoopIo = { exists: (p) => existsSync(p), read: (p) => readFileSync(p, "utf8"), readRun: (d, id) => readRunDir(d, id), now: () => new Date() };
+export interface LoopIo { exists(p: string): boolean; read(p: string): string; readRun(runsDir: string, runId: string): RunInput; outcomes(repoDir: string, env: NodeJS.ProcessEnv): Map<string, RunOutcome>; now(): Date }
+export const loopIo: LoopIo = { exists: (p) => existsSync(p), read: (p) => readFileSync(p, "utf8"), readRun: (d, id) => readRunDir(d, id), outcomes: (repo, env) => readOutcomes(recordDir(repoId(repo), env)), now: () => new Date() };
 
 /** Later counted runs a candidate in observe may see before it is retired for want of reach. */
 export const RETIRE_AFTER = 10;
@@ -71,7 +75,7 @@ const envOff = (env: NodeJS.ProcessEnv): boolean => (env["LOKI_IMPROVE_LOOP"] ??
 const lessonsBlocked = (env: NodeJS.ProcessEnv): "none" | "user" | null => (env["LOKI_NO_PR_LESSONS"] === "1" ? "none" : env["LOKI_PR_LESSONS"] === "1" ? "user" : null);
 const sha12 = (s: string): string => createHash("sha256").update(s).digest("hex").slice(0, 12);
 export const candidateId = (kind: CandidateKind, layer: BlameLayer, cause: string, target: string): string => `c-${sha12(`${kind}\0${layer}\0${cause}\0${target}`)}`;
-const emptyTally = (): Tally => ({ runs: [], n: 0, recurred: 0, verified: 0 });
+const emptyTally = (): Tally => ({ runs: [], n: 0, recurred: 0, verified: 0, settled: 0, kept: 0, taken_back: 0 });
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
@@ -87,7 +91,7 @@ function parseLedger(raw: string): LoopLedger | null {
     status: (["ok", "blamed", "skipped"].includes(String(r["status"])) ? r["status"] : "skipped") as SeenRun["status"], run_kind: typeof r["run_kind"] === "string" ? r["run_kind"] : "unknown",
     key: strOrNull(r["key"]), model: strOrNull(r["model"]), started_at: strOrNull(r["started_at"]), steps: strs(r["steps"]),
   }));
-  const tally = (t: unknown): Tally => (isObj(t) ? { runs: strs(t["runs"]), n: Number(t["n"]) || 0, recurred: Number(t["recurred"]) || 0, verified: Number(t["verified"]) || 0 } : emptyTally());
+  const tally = (t: unknown): Tally => (isObj(t) ? { runs: strs(t["runs"]), n: Number(t["n"]) || 0, recurred: Number(t["recurred"]) || 0, verified: Number(t["verified"]) || 0, settled: Number(t["settled"]) || 0, kept: Number(t["kept"]) || 0, taken_back: Number(t["taken_back"]) || 0 } : emptyTally());
   const candidates: Candidate[] = [];
   for (const c of (j["candidates"] as unknown[]).filter(isObj)) {
     if (typeof c["id"] !== "string" || !KINDS.has(String(c["kind"])) || !STATES.has(String(c["state"])) || typeof c["target"] !== "string" || typeof c["cause"] !== "string") return null;
@@ -113,9 +117,21 @@ export function seenOf(repoDir: string, input: RunInput, rec: ImproveRecord = re
   };
 }
 
-const tallyOf = (rows: readonly TallyRow[], tally: "observe" | "trial", wrong: ReadonlySet<string>): Tally => {
-  const r = rows.filter((x) => x.in === tally && !wrong.has(x.run));
-  return { runs: r.map((x) => x.run), n: r.length, recurred: r.filter((x) => x.back).length, verified: r.filter((x) => x.verified).length };
+/** What became of each run's pull request, by run id, for the runs whose pull request has settled. */
+type Results = ReadonlyMap<string, { kept: boolean; taken_back: boolean }>;
+function resultsOf(repoDir: string, env: NodeJS.ProcessEnv, now: number): Results {
+  const out = new Map<string, { kept: boolean; taken_back: boolean }>();
+  try {
+    for (const [run, o] of loopIo.outcomes(repoDir, env)) {
+      const x = settledOf(o, stayedOf(o, now));
+      if (isSettled(x)) out.set(run, { kept: keptAsDelivered(x), taken_back: takenBack(x) });
+    }
+  } catch { /* no record: nothing has settled */ }
+  return out;
+}
+const tallyOf = (rows: readonly TallyRow[], tally: "observe" | "trial", wrong: ReadonlySet<string>, results: Results): Tally => {
+  const r = rows.filter((x) => x.in === tally && !wrong.has(x.run)), done = r.flatMap((x) => results.get(x.run) ?? []);
+  return { runs: r.map((x) => x.run), n: r.length, recurred: r.filter((x) => x.back).length, verified: r.filter((x) => x.verified).length, settled: done.length, kept: done.filter((x) => x.kept).length, taken_back: done.filter((x) => x.taken_back).length };
 };
 /** A run that may teach or test a candidate: a task to tell runs apart, not an evaluation or test run, and not a blame a person marked wrong. */
 const usable = (r: SeenRun, wrong: ReadonlySet<string>): boolean => r.task_sha256 !== null && r.run_kind !== "eval" && r.run_kind !== "test" && !wrong.has(r.run_id);
@@ -141,14 +157,24 @@ function tallyRun(c: Candidate, r: SeenRun, wrong: ReadonlySet<string>): boolean
   return true;
 }
 
-/** The trial test: the target came back less often than while observed, and VERIFIED is not lower. Integer cross products, no float. */
-function didNotGetWorse(trial: Tally, obs: Tally): boolean {
+/** The trial test: the target came back less often than while observed, VERIFIED is not lower, and, when both sides have settled pull requests, the
+ *  share merged as delivered and stayed is not lower. Integer cross products, no float. */
+function holdsUp(trial: Tally, obs: Tally): boolean {
   if (trial.n === 0 || obs.n === 0) return false;
-  return trial.recurred * obs.n < obs.recurred * trial.n && trial.verified * obs.n >= obs.verified * trial.n;
+  return trial.recurred * obs.n < obs.recurred * trial.n && trial.verified * obs.n >= obs.verified * trial.n
+    && (trial.settled === 0 || obs.settled === 0 || trial.kept * obs.settled >= obs.kept * trial.settled);
 }
+/** The evidence the test rested on, in counts, as the end of a sentence (no closing period). */
+function restsOn(trial: Tally, obs: Tally): { joined: boolean; say: string } {
+  if (trial.settled === 0) return { joined: false, say: "No pull request of a run with it has settled yet, so this rests on labels only" };
+  const withIt = `${trial.kept} of ${trial.settled} settled pull requests of runs with it merged as delivered and stayed`;
+  if (obs.settled === 0) return { joined: true, say: `${withIt}; none of a run before it has settled yet, so this rests on labels only` };
+  return { joined: true, say: `${withIt}, against ${obs.kept} of ${obs.settled} before` };
+}
+const withEvidence = (head: string, trial: Tally, obs: Tally): string => { const e = restsOn(trial, obs); return e.joined ? `${head}, and ${e.say}` : `${head}. ${e.say}`; };
 
-interface Ctx { now: string; mode: RuleMode; wrong: ReadonlySet<string>; blocked: "none" | "user" | null; minObserve: number; minTrial: number; maxOpen: number; repoDir: string }
-type Move = { c: Candidate; from: CandidateState | null; to: CandidateState; by: "loop" | "person"; reason: string };
+interface Ctx { now: string; mode: RuleMode; wrong: ReadonlySet<string>; results: Results; blocked: "none" | "user" | null; minObserve: number; minTrial: number; maxOpen: number; repoDir: string }
+type Move = { c: Candidate; from: CandidateState | null; to: CandidateState; by: "loop" | "person"; who?: string; reason: string };
 
 function move(c: Candidate, to: CandidateState, reason: string, ctx: Ctx, moves: Move[], by: "loop" | "person" = "loop"): void {
   moves.push({ c, from: c.state, to, by, reason });
@@ -161,7 +187,7 @@ function transitions(l: LoopLedger, ctx: Ctx, moves: Move[]): void {
   const lessonStore = l.candidates.some((c) => c.kind === "lesson" && (c.state === "trial" || c.state === "kept")) ? loadLessons(ctx.repoDir) : [];
   for (const c of l.candidates) {
     if (!LIVE.has(c.state) || (c.kind === "lesson" && ctx.blocked)) continue;
-    c.observe = tallyOf(c.rows, "observe", ctx.wrong); c.trial = tallyOf(c.rows, "trial", ctx.wrong);
+    c.observe = tallyOf(c.rows, "observe", ctx.wrong, ctx.results); c.trial = tallyOf(c.rows, "trial", ctx.wrong, ctx.results);
     const live = c.source_runs.map((r, i) => ({ r, t: c.source_tasks[i] ?? r })).filter((x) => !ctx.wrong.has(x.r));
     if (live.length < 2 || new Set(live.map((x) => x.t)).size < 2) { move(c, "retired", "fewer than 2 of its source runs are left after a blame was marked wrong", ctx, moves); continue; }
     if (c.kind === "lesson" && (c.state === "trial" || c.state === "kept")) {
@@ -174,11 +200,14 @@ function transitions(l: LoopLedger, ctx: Ctx, moves: Move[]): void {
         else move(c, "retired", `it reached ${c.observe.n} later runs and came back in only ${c.observe.recurred}`, ctx, moves);
       } else if (c.later >= RETIRE_AFTER) move(c, "retired", `it reached only ${c.observe.n} of ${c.later} later runs`, ctx, moves);
     } else if (c.state === "trial" && c.trial.n >= ctx.minTrial) {
-      if (didNotGetWorse(c.trial, c.observe)) move(c, "kept", `it did not get worse: ${countWords(c.observe)} runs before, ${countWords(c.trial)} with it`, ctx, moves);
-      else move(c, "rolled_back", `with it the target ${countWords(c.trial)} runs, against ${c.observe.recurred} of ${c.observe.n} before, or fewer runs were VERIFIED`, ctx, moves);
+      if (holdsUp(c.trial, c.observe)) move(c, "kept", withEvidence(`it did not get worse: ${countWords(c.observe)} runs before, ${countWords(c.trial)} with it`, c.trial, c.observe), ctx, moves);
+      else move(c, "rolled_back", withEvidence(`with it the target ${countWords(c.trial)} runs (${c.trial.verified} VERIFIED), against ${c.observe.recurred} of ${c.observe.n} before (${c.observe.verified} VERIFIED)`, c.trial, c.observe), ctx, moves);
     } else if (c.state === "kept") {
-      const rows = c.rows.filter((x) => x.in === "trial" && !ctx.wrong.has(x.run)).slice(-ctx.minTrial), newest = tallyOf(rows, "trial", ctx.wrong);
-      if (newest.n >= ctx.minTrial && !didNotGetWorse(newest, c.observe)) move(c, "rolled_back", `on its newest ${newest.n} runs with it the target ${countWords(newest)}, not less often than before, or fewer runs were VERIFIED`, ctx, moves);
+      // the newest runs with it, and the newest of them that have settled (results arrive weeks after the run)
+      const rows = c.rows.filter((x) => x.in === "trial" && !ctx.wrong.has(x.run));
+      const last = tallyOf(rows.slice(-ctx.minTrial), "trial", ctx.wrong, ctx.results), done = tallyOf(rows.filter((x) => ctx.results.has(x.run)).slice(-ctx.minTrial), "trial", ctx.wrong, ctx.results);
+      const newest: Tally = { ...last, settled: done.settled, kept: done.kept, taken_back: done.taken_back };
+      if (newest.n >= ctx.minTrial && !holdsUp(newest, c.observe)) move(c, "rolled_back", withEvidence(`on its newest ${newest.n} runs with it the target ${countWords(newest)} (${newest.verified} VERIFIED), against ${c.observe.recurred} of ${c.observe.n} before (${c.observe.verified} VERIFIED)`, newest, c.observe), ctx, moves);
     }
   }
   if (ctx.mode === "enforce" && !ctx.blocked && !l.candidates.some((c) => c.state === "trial")) {
@@ -244,7 +273,9 @@ function proposals(l: LoopLedger, ctx: Ctx): { fresh: Proposal[] } {
 
 /** The step's work on a ledger it already holds the lock for. Pure but for the run reads (through loopIo) and the lesson store reads. */
 export function stepLedger(l: LoopLedger, repoDir: string, env: NodeJS.ProcessEnv, mode: RuleMode, maxRuns: number): { moves: Move[]; changed: boolean } {
-  const ctx: Ctx = { now: loopIo.now().toISOString(), mode, wrong: new Set(), blocked: lessonsBlocked(env), minObserve: improveMinObserve(env), minTrial: improveMinTrial(env), maxOpen: improveMaxOpen(env), repoDir };
+  const at = loopIo.now();
+  const ctx: Ctx = { now: at.toISOString(), mode, wrong: new Set(), results: resultsOf(repoDir, env, at.getTime()), blocked: lessonsBlocked(env), minObserve: improveMinObserve(env), minTrial: improveMinTrial(env), maxOpen: improveMaxOpen(env), repoDir };
+  const before = new Map(l.candidates.map((c) => [c.id, JSON.stringify([c.observe, c.trial])]));
   const window = improveWindow(env), dir = runsRoot(env, repoDir), seen = new Set(l.recent.map((r) => r.run_id));
   let ids: string[] = [];
   try { ids = listRunIds(dir).slice(-window); } catch { ids = []; }
@@ -271,8 +302,8 @@ export function stepLedger(l: LoopLedger, repoDir: string, env: NodeJS.ProcessEn
   if ((l.waiting ?? 0) !== waiting) { changed = true; if (waiting) l.waiting = waiting; else delete l.waiting; }
   transitions(l, ctx, moves);
   for (const c of l.candidates) { // the tallies shown are the ones the rows give now (a wrong mark takes a run out)
-    const o = tallyOf(c.rows, "observe", ctx.wrong), t = tallyOf(c.rows, "trial", ctx.wrong);
-    if (JSON.stringify(o) !== JSON.stringify(c.observe) || JSON.stringify(t) !== JSON.stringify(c.trial)) { c.observe = o; c.trial = t; changed = true; }
+    c.observe = tallyOf(c.rows, "observe", ctx.wrong, ctx.results); c.trial = tallyOf(c.rows, "trial", ctx.wrong, ctx.results);
+    if (before.get(c.id) !== JSON.stringify([c.observe, c.trial])) changed = true;
   }
   return { moves, changed: changed || moves.length > 0 };
 }
@@ -281,7 +312,7 @@ function writeOut(repoDir: string, l: LoopLedger, moves: readonly Move[], mode: 
   mkdirSync(improveDir(repoDir), { recursive: true });
   atomicWriteJson(ledgerPath(repoDir), l);
   if (!moves.length) return;
-  const lines = moves.map((m) => JSON.stringify({ at: now, id: m.c.id, from: m.from, to: m.to, by: m.by, mode, reason: m.reason, observe: m.c.observe, trial: m.c.trial } satisfies LoopEvent)).join("\n") + "\n";
+  const lines = moves.map((m) => JSON.stringify({ at: now, id: m.c.id, from: m.from, to: m.to, by: m.by, ...(m.who ? { who: m.who } : {}), mode, reason: m.reason, observe: m.c.observe, trial: m.c.trial } satisfies LoopEvent)).join("\n") + "\n";
   appendFileSync(historyPath(repoDir), lines);
 }
 
@@ -296,16 +327,15 @@ function readHeld(repoDir: string): Held {
   return { ledger: newLedger(), existed: false };
 }
 
-/** One step of the loop over new run folders. Never throws; null when the switch is off or there is no ledger and create is not set.
- *  Order of reads: the environment, then whether loop.json exists, and only then anything else (C2b). At run end (wait false) a held lock
- *  means another step is running: this one does nothing and the next step catches up. */
-export function stepLoop(repoDir: string, env: NodeJS.ProcessEnv = process.env, o: { create?: boolean; maxRuns?: number; wait?: boolean } = {}): LoopLedger | null {
+/** One step of the loop over new run folders; the first one makes the ledger. Never throws; null when the switch is off or the lock is held.
+ *  With the switch off nothing is read or written (C2b). At run end (wait false) a held lock means another step is running: this one does nothing
+ *  and the next step catches up. */
+export function stepLoop(repoDir: string, env: NodeJS.ProcessEnv = process.env, o: { maxRuns?: number; wait?: boolean } = {}): LoopLedger | null {
   return stepLoopDetail(repoDir, env, o).ledger;
 }
-export function stepLoopDetail(repoDir: string, env: NodeJS.ProcessEnv = process.env, o: { create?: boolean; maxRuns?: number; wait?: boolean } = {}): { ledger: LoopLedger | null; busy: boolean } {
+export function stepLoopDetail(repoDir: string, env: NodeJS.ProcessEnv = process.env, o: { maxRuns?: number; wait?: boolean } = {}): { ledger: LoopLedger | null; busy: boolean } {
   try {
     if (envOff(env)) return { ledger: null, busy: false };
-    if (!loopIo.exists(ledgerPath(repoDir)) && !o.create) return { ledger: null, busy: false };
     const mode = loopMode(env);
     if (mode === "off") return { ledger: null, busy: false };
     const maxRuns = o.maxRuns ?? (o.wait ? improveWindow(env) : RUN_END_MAX);
@@ -331,7 +361,7 @@ export function liveLessonCandidates(repoDir: string, env: NodeJS.ProcessEnv = p
   } catch { return []; }
 }
 
-// ---- the command: loki improve loop [promote|rollback <id>] [off|observe|enforce] [--json] [--detail]
+// ---- the one view and the one act (the Hub and the command line), then the command: loki improve loop [promote|rollback <id>] [off|observe|enforce]
 
 const STATE_PLAIN: Readonly<Record<CandidateState, string>> = {
   observe: "Watching", ready: "Ready to try", trial: "On trial", kept: "Kept", rolled_back: "Taken back", retired: "Retired",
@@ -339,53 +369,135 @@ const STATE_PLAIN: Readonly<Record<CandidateState, string>> = {
 const KIND_PLAIN: Readonly<Record<CandidateKind, string>> = { lesson: "a note for the next session", setup_fact: "advice about your setup (Loki never applies it)", route_raise: "advice about the model (Loki never applies it)" };
 const MODE_PLAIN: Readonly<Record<RuleMode, string>> = {
   off: "The improvement loop is off here: nothing is read, applied or written.",
-  observe: "The improvement loop is on in observe mode: Loki counts, and a change reaches a run only when you promote it.",
+  observe: "The improvement loop is on in observe mode: Loki counts, and a note reaches a run only when a person tries it.",
   enforce: "The improvement loop is on in enforce mode: Loki tries a ready lesson by itself, one at a time, and takes it back when it does not help.",
 };
 const ORDER: readonly CandidateState[] = ["trial", "kept", "ready", "observe", "rolled_back", "retired"];
+const NOTE = "What the counts mean: they compare runs before and after, on different tasks, with small counts. This is not a controlled test, so Loki only reports the counts and never says a change helped.";
+const COLD = "Loki has read no run here yet, so there is nothing to learn from.";
+const BUSY = "Another Loki process is updating the loop; try again in a moment.";
+
+export interface CandidateView { id: string; state: CandidateState; state_say: string; kind: CandidateKind; kind_say: string; text: string; evidence: string; observe: Tally; trial: Tally; can: ("try" | "take_back")[]; why: string | null; created_at: string }
+export interface LoopView { mode: RuleMode; mode_say: string; runs_read: number; candidates: CandidateView[]; waiting: number; say: string; note: string }
+
+/** The counts behind one candidate, as sentences. */
+function evidenceOf(c: Candidate, env: NodeJS.ProcessEnv): string {
+  const out = [`Seen on ${c.source_runs.length} runs over ${new Set(c.source_tasks).size} tasks.`];
+  if (c.kind !== "lesson") out.push(c.observe.n === 0 ? "No later run counted yet." : `Later runs counted: ${c.observe.n}; the same problem ${countWords(c.observe)}.`);
+  else if (c.state === "observe") out.push(c.observe.n === 0 ? `No later run has matched it yet; it needs ${improveMinObserve(env)} before it can be tried.` : `Later runs it would have applied to: ${c.observe.n} of the ${improveMinObserve(env)} it needs; the mistake ${countWords(c.observe)}.`);
+  else {
+    out.push(`Before the note, the mistake ${countWords(c.observe)} runs (${c.observe.verified} VERIFIED). With the note, it ${countWords(c.trial)} runs (${c.trial.verified} VERIFIED).`);
+    if (c.trial.n > 0) out.push(`${restsOn(c.trial, c.observe).say}.`);
+    if (c.state === "trial") out.push(`It needs ${improveMinTrial(env)} runs with the note before Loki decides.`);
+    if (c.state === "kept") out.push("Kept: it did not get worse. Loki keeps checking it on the newest runs and takes it back if that changes.");
+  }
+  return out.join(" ");
+}
+
+function viewOf(l: LoopLedger | null, mode: RuleMode, env: NodeJS.ProcessEnv): LoopView {
+  const base = { mode, mode_say: MODE_PLAIN[mode], note: NOTE };
+  if (!l) return { ...base, runs_read: 0, candidates: [], waiting: 0, say: "" };
+  const blocked = lessonsBlocked(env), onTrial = l.candidates.some((c) => c.state === "trial");
+  const sorted = [...l.candidates].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
+  const candidates = sorted.map((c): CandidateView => ({
+    id: c.id, state: c.state, state_say: STATE_PLAIN[c.state], kind: c.kind, kind_say: KIND_PLAIN[c.kind], text: c.text, evidence: evidenceOf(c, env), observe: c.observe, trial: c.trial,
+    can: mode === "off" ? [] : c.state === "ready" && !c.advise_only && !onTrial && !blocked ? ["try"] : c.state === "trial" || c.state === "kept" ? ["take_back"] : [],
+    why: !LIVE.has(c.state) && c.reason ? `${c.reason}.` : null, created_at: c.created_at,
+  }));
+  const waiting = l.waiting ?? 0, read = l.recent.length, counted = l.recent.filter((r) => r.status !== "skipped").length;
+  const say: string[] = [];
+  if (blocked === "user") say.push("LOKI_PR_LESSONS=1 is set: every matching lesson is already in every brief, so the loop has no lesson to decide here. Advice is still counted.");
+  if (blocked === "none") say.push("LOKI_NO_PR_LESSONS=1 is set: no lesson candidate is counted or applied. Advice is still counted.");
+  if (read === 0) say.push(COLD);
+  else {
+    say.push(`It has read ${read} run${read === 1 ? "" : "s"} here (${counted} finished and not skipped).`);
+    if (!l.candidates.length) say.push("No candidate yet: a cause has to end 2 runs on 2 different tasks here first.");
+  }
+  if (waiting) say.push(`${waiting} more cause${waiting === 1 ? "" : "s"} qualify and wait for a free place (at most ${improveMaxOpen(env)} are watched at once).`);
+  return { ...base, runs_read: read, candidates, waiting, say: say.join(" ") };
+}
+
+/** Steps the loop and gives what both readers print. With the loop off nothing is read or written. */
+function look(repoDir: string, env: NodeJS.ProcessEnv): { view: LoopView; ledger: LoopLedger | null; busy: boolean } {
+  const r = stepLoopDetail(repoDir, env, { wait: true });
+  const mode: RuleMode = envOff(env) ? "off" : loopMode(env);
+  let ledger = r.ledger;
+  if (!ledger && r.busy) { try { ledger = parseLedger(loopIo.read(ledgerPath(repoDir))); } catch { ledger = null; } }
+  const view = viewOf(ledger, mode, env);
+  if (!ledger && mode !== "off") view.say = r.busy ? BUSY : "The loop's files could not be written under ~/.loki.";
+  return { view, ledger, busy: r.busy };
+}
+
+/** The loop as the Hub and the command line say it. Steps the loop, makes the ledger when there is none, never throws. */
+export function loopView(repoDir: string, env: NodeJS.ProcessEnv = process.env): LoopView {
+  try { return look(repoDir, env).view; } catch { return { mode: "off", mode_say: "The improvement loop could not be read here.", runs_read: 0, candidates: [], waiting: 0, say: "", note: NOTE }; }
+}
+
+/** A person tries a ready note or takes one back. Refused in an agent session; `by` is kept on the history line. */
+export function decide(repoDir: string, id: string, what: "try" | "take_back", by: string, env: NodeJS.ProcessEnv = process.env): { ok: boolean; say: string } {
+  const no = (say: string): { ok: boolean; say: string } => ({ ok: false, say });
+  try {
+    const session = sessionProblem(env);
+    if (session) return no(session);
+    const mode = envOff(env) ? "off" : loopMode(env);
+    if (mode === "off") return no("the loop is off, so nothing is applied or taken back. Turn it on with: loki improve loop observe");
+    return withFileLockSync(ledgerPath(repoDir), () => {
+      const l = readHeld(repoDir).ledger, c = l.candidates.find((x) => x.id === id);
+      if (!c) return no(`no candidate ${cleanQuoted(id, 120)} here. See them with: loki improve loop`);
+      const ctx: Ctx = { now: loopIo.now().toISOString(), mode, wrong: new Set(), results: new Map(), blocked: lessonsBlocked(env), minObserve: improveMinObserve(env), minTrial: improveMinTrial(env), maxOpen: improveMaxOpen(env), repoDir };
+      const moves: Move[] = [];
+      let say: string;
+      if (what === "try") {
+        if (c.advise_only) return no(`${c.id} is advice only: Loki never applies it to a run. Act on it yourself: ${c.text}`);
+        if (ctx.blocked === "none") return no("LOKI_NO_PR_LESSONS=1 is set, so no lesson reaches a brief; unset it to try one");
+        if (ctx.blocked === "user") return no("LOKI_PR_LESSONS=1 is set, so every matching lesson is already in every brief; there is nothing to promote");
+        if (c.state !== "ready") return no(`${c.id} is ${STATE_PLAIN[c.state].toLowerCase()}. Only a ready candidate can be tried: it needs ${ctx.minObserve} later runs it would have applied to, and its target back in ${MIN_BACK} of them`);
+        const other = l.candidates.find((x) => x.state === "trial");
+        if (other) return no(`${other.id} is already on trial; with two notes in one brief neither count could be read. Take it back first: loki improve loop rollback ${other.id}`);
+        move(c, "trial", "promoted by a person", ctx, moves, "person");
+        say = `${c.id} is on trial: from the next run on, a brief it matches carries "${c.text}". Loki decides after ${ctx.minTrial} runs with it, and takes it back by itself if the target does not come back less often.`;
+      } else {
+        if (c.state !== "trial" && c.state !== "kept") return no(`${c.id} is ${STATE_PLAIN[c.state].toLowerCase()}, not on trial or kept, so there is nothing to take back`);
+        move(c, "rolled_back", "taken back by a person", ctx, moves, "person");
+        say = `${c.id} is taken back: no brief carries it from the next run on.`;
+      }
+      for (const m of moves) m.who = cleanQuoted(by, 80);
+      writeOut(repoDir, l, moves, mode, ctx.now);
+      return { ok: true, say };
+    }, { timeoutMs: 10_000 });
+  } catch { return no("another Loki process is updating the loop; try again in a moment"); }
+}
 
 function readHistory(repoDir: string, max: number): LoopEvent[] {
   if (max <= 0) return [];
   try { return readFileSync(historyPath(repoDir), "utf8").split("\n").filter(Boolean).slice(-max).flatMap((x) => { try { return [JSON.parse(x) as LoopEvent]; } catch { return []; } }); } catch { return []; }
 }
 
-/** The plain text of `loki improve loop`: sentences first; --detail adds ids, layer, cause, target, the tallies and the history. Counts only:
+/** The plain text of `loki improve loop`: the view's sentences; --detail adds ids, layer, cause, target, the tallies and the history. Counts only:
  *  it never says that a change fixed or helped anything. */
-export function renderLoop(l: LoopLedger, mode: RuleMode, o: { detail: boolean; env: NodeJS.ProcessEnv; history: readonly LoopEvent[] }): string {
-  const out: string[] = [MODE_PLAIN[mode]];
-  const blocked = lessonsBlocked(o.env);
-  if (blocked === "user") out.push("LOKI_PR_LESSONS=1 is set: every matching lesson is already in every brief, so the loop has no lesson to decide here. Advice is still counted.");
-  if (blocked === "none") out.push("LOKI_NO_PR_LESSONS=1 is set: no lesson candidate is counted or applied. Advice is still counted.");
-  const counted = l.recent.filter((r) => r.status !== "skipped").length;
-  out.push(`It has read ${l.recent.length} run${l.recent.length === 1 ? "" : "s"} here (${counted} finished and not skipped).`);
-  const sorted = [...l.candidates].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
-  const live = sorted.filter((c) => LIVE.has(c.state)), closed = sorted.filter((c) => !LIVE.has(c.state));
-  if (!l.candidates.length) out.push("", "No candidate yet: a cause has to end 2 runs on 2 different tasks here first.");
-  const block = (c: Candidate, i: number): string[] => {
-    const lines = [`  ${i}. ${STATE_PLAIN[c.state]}: ${KIND_PLAIN[c.kind]}.`, `     "${c.text}"`];
-    lines.push(`     Seen on ${c.source_runs.length} runs over ${new Set(c.source_tasks).size} tasks.`);
-    if (c.kind === "lesson") {
-      if (c.state === "observe") lines.push(c.observe.n === 0 ? `     No later run has matched it yet; it needs ${improveMinObserve(o.env)} before it can be tried.` : `     Later runs it would have applied to: ${c.observe.n} of the ${improveMinObserve(o.env)} it needs; the mistake ${countWords(c.observe)}.`);
-      else lines.push(`     Before the note, the mistake ${countWords(c.observe)} runs (${c.observe.verified} VERIFIED). With the note, it ${countWords(c.trial)} runs (${c.trial.verified} VERIFIED).`);
-      if (c.state === "ready") lines.push(`     Try it: loki improve loop promote ${c.id}`);
-      if (c.state === "trial") lines.push(`     It needs ${improveMinTrial(o.env)} runs with the note before Loki decides. Take it back any time: loki improve loop rollback ${c.id}`);
-      if (c.state === "kept") lines.push("     Kept: it did not get worse. Loki keeps checking it on the newest runs and takes it back if that changes.", `     Take it back: loki improve loop rollback ${c.id}`);
-    } else lines.push(c.observe.n === 0 ? "     No later run counted yet." : `     Later runs counted: ${c.observe.n}; the same problem ${countWords(c.observe)}.`);
-    if (!LIVE.has(c.state) && c.reason) lines.push(`     Why: ${c.reason}.`);
-    if (o.detail) {
-      lines.push(`     id ${c.id}, kind ${c.kind}, layer ${c.layer}, cause ${JSON.stringify(c.cause)}, target ${JSON.stringify(c.target.replace("\0", " | "))}${c.also.length ? `, ${c.also.length} more lesson ids with the same runs` : ""}`);
-      lines.push(`     observe ${JSON.stringify(c.observe)}, trial ${JSON.stringify(c.trial)}, later runs ${c.later}, source runs ${c.source_runs.join(" ")}`);
+export function renderLoop(v: LoopView, o: { detail: boolean; ledger: LoopLedger; history: readonly LoopEvent[] }): string {
+  const out: string[] = [v.mode_say];
+  if (v.say) out.push(v.say);
+  const live = v.candidates.filter((c) => LIVE.has(c.state)), closed = v.candidates.filter((c) => !LIVE.has(c.state));
+  const block = (c: CandidateView, i: number): string[] => {
+    const lines = [`  ${i}. ${c.state_say}: ${c.kind_say}.`, `     "${c.text}"`, `     ${c.evidence}`];
+    if (c.can.includes("try")) lines.push(`     Try it: loki improve loop promote ${c.id}`);
+    if (c.can.includes("take_back")) lines.push(`     Take it back any time: loki improve loop rollback ${c.id}`);
+    if (c.why) lines.push(`     Why: ${c.why}`);
+    const full = o.detail ? o.ledger.candidates.find((x) => x.id === c.id) : undefined;
+    if (full) {
+      lines.push(`     id ${full.id}, kind ${full.kind}, layer ${full.layer}, cause ${JSON.stringify(full.cause)}, target ${JSON.stringify(full.target.replace("\0", " | "))}${full.also.length ? `, ${full.also.length} more lesson ids with the same runs` : ""}`);
+      lines.push(`     observe ${JSON.stringify(full.observe)}, trial ${JSON.stringify(full.trial)}, later runs ${full.later}, source runs ${full.source_runs.join(" ")}`);
     }
     return lines;
   };
   if (live.length) { out.push("", "Candidates:"); live.forEach((c, i) => out.push(...block(c, i + 1))); }
-  if (l.waiting) out.push("", `${l.waiting} more cause${l.waiting === 1 ? "" : "s"} qualify and wait for a free place (at most ${improveMaxOpen(o.env)} are watched at once).`);
   const shownClosed = o.detail ? closed : closed.slice(0, 5);
   if (shownClosed.length) { out.push("", "Closed:"); shownClosed.forEach((c, i) => out.push(...block(c, live.length + i + 1))); }
-  out.push("", "What the counts mean: they compare runs before and after, on different tasks, with small counts. This is not a controlled test, so Loki only reports the counts and never says a change helped.");
+  out.push("", v.note);
   if (o.detail && o.history.length) {
     out.push("", "History (newest last):");
-    for (const h of o.history) out.push(`  ${h.at} ${h.id} ${h.from ?? "new"} -> ${h.to} by ${h.by} (${h.mode}): ${h.reason}`);
+    for (const h of o.history) out.push(`  ${h.at} ${h.id} ${h.from ?? "new"} -> ${h.to} by ${h.who ?? h.by} (${h.mode}): ${h.reason}`);
   }
   return out.join("\n") + "\n";
 }
@@ -417,56 +529,17 @@ export const runLoop: LaneMain = async (argv) => {
   }
 
   if (sub === "promote" || sub === "rollback") {
-    const id = pos[1]!;
-    if (!loopIo.exists(ledgerPath(repoDir))) { process.stderr.write("loki improve loop: there is no loop in this repository yet. Start it with: loki improve loop\n"); return 2; }
-    const mode = envOff(env) ? "off" : loopMode(env);
-    if (mode === "off") { process.stderr.write("loki improve loop: the loop is off, so nothing is applied or taken back. Turn it on with: loki improve loop observe\n"); return 2; }
-    let rc = 0, msg = "";
-    try {
-      withFileLockSync(ledgerPath(repoDir), () => {
-        const h = readHeld(repoDir), l = h.ledger, c = l.candidates.find((x) => x.id === id);
-        const fail = (m: string): void => { rc = 2; msg = m; };
-        if (!h.existed) return fail("the loop's ledger could not be read; run loki improve loop to start it again");
-        if (!c) return fail(`no candidate ${say(id)} here. See them with: loki improve loop`);
-        const ctx: Ctx = { now: loopIo.now().toISOString(), mode, wrong: new Set(), blocked: lessonsBlocked(env), minObserve: improveMinObserve(env), minTrial: improveMinTrial(env), maxOpen: improveMaxOpen(env), repoDir };
-        const moves: Move[] = [];
-        if (sub === "promote") {
-          if (c.advise_only) return fail(`${c.id} is advice only: Loki never applies it to a run. Act on it yourself: ${c.text}`);
-          if (ctx.blocked === "none") return fail("LOKI_NO_PR_LESSONS=1 is set, so no lesson reaches a brief; unset it to try one");
-          if (ctx.blocked === "user") return fail("LOKI_PR_LESSONS=1 is set, so every matching lesson is already in every brief; there is nothing to promote");
-          if (c.state !== "ready") return fail(`${c.id} is ${STATE_PLAIN[c.state].toLowerCase()}. Only a ready candidate can be tried: it needs ${ctx.minObserve} later runs it would have applied to, and its target back in ${MIN_BACK} of them`);
-          const other = l.candidates.find((x) => x.state === "trial");
-          if (other) return fail(`${other.id} is already on trial; with two notes in one brief neither count could be read. Take it back first: loki improve loop rollback ${other.id}`);
-          move(c, "trial", "promoted by a person", ctx, moves, "person");
-          msg = `${c.id} is on trial: from the next run on, a brief it matches carries "${c.text}". Loki decides after ${ctx.minTrial} runs with it, and takes it back by itself if the target does not come back less often.`;
-        } else {
-          if (c.state !== "trial" && c.state !== "kept") return fail(`${c.id} is ${STATE_PLAIN[c.state].toLowerCase()}, not on trial or kept, so there is nothing to take back`);
-          move(c, "rolled_back", "taken back by a person", ctx, moves, "person");
-          msg = `${c.id} is taken back: no brief carries it from the next run on.`;
-        }
-        writeOut(repoDir, l, moves, mode, ctx.now);
-      }, { timeoutMs: 10_000 });
-    } catch { process.stderr.write("loki improve loop: another Loki process is updating the loop; try again in a moment\n"); return 2; }
-    (rc ? process.stderr : process.stdout).write(`${rc ? "loki improve loop: " : ""}${msg}\n`);
-    return rc;
+    const by = (env["LOKI_ACTOR"] ?? env["USER"] ?? "").trim() || "a person at the command line";
+    const r = decide(repoDir, pos[1]!, sub === "promote" ? "try" : "take_back", by, env);
+    (r.ok ? process.stdout : process.stderr).write(`${r.ok ? "" : "loki improve loop: "}${r.say}\n`);
+    return r.ok ? 0 : 2;
   }
 
-  const r = stepLoopDetail(repoDir, env, { create: true, wait: true });
-  const mode: RuleMode = envOff(env) ? "off" : loopMode(env);
-  let l = r.ledger;
-  if (!l) {
-    if (r.busy) { process.stderr.write("loki improve loop: another Loki process is updating the loop; try again in a moment\n"); return 0; }
-    if (mode !== "off") { process.stderr.write("loki improve loop: the loop's files could not be written under ~/.loki/improve\n"); return 0; }
-    let raw: string | null = null;
-    try { raw = loopIo.exists(ledgerPath(repoDir)) ? loopIo.read(ledgerPath(repoDir)) : null; } catch { raw = null; }
-    l = raw ? parseLedger(raw) : null;
-    if (!l) {
-      if (json) process.stdout.write(JSON.stringify({ schema: "loki.improve.loop/1", mode, ledger: null, history: [] }, null, 2) + "\n");
-      else process.stdout.write(`${MODE_PLAIN.off}\nTurn it on here: loki improve loop observe\n`);
-      return 0;
-    }
-  }
-  const history = readHistory(repoDir, detail || json ? 50 : 0);
-  process.stdout.write(json ? JSON.stringify({ schema: "loki.improve.loop/1", mode, ledger: l, history }, null, 2) + "\n" : renderLoop(l, mode, { detail, env, history }));
+  const { view, ledger, busy } = look(repoDir, env);
+  if (!ledger && view.mode !== "off") { process.stderr.write(`loki improve loop: ${busy ? BUSY : view.say}\n`); return 0; }
+  const history = ledger ? readHistory(repoDir, detail || json ? 50 : 0) : [];
+  if (json) process.stdout.write(JSON.stringify({ schema: "loki.improve.loop/1", mode: view.mode, ledger, history, view }, null, 2) + "\n");
+  else if (!ledger) process.stdout.write(`${view.mode_say}\nTurn it on here: loki improve loop observe\n`);
+  else process.stdout.write(renderLoop(view, { detail, ledger, history }));
   return 0;
 };
