@@ -41,7 +41,8 @@ made="$(bash "$ROOT/tests/fixtures/wide/make_company.sh" "$CO" 2>&1)"; mrc=$?
 n="$(find "$CO/repos" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
 [ "$n" = 39 ] && ok "company: 39 checkouts on disk, the fortieth source has no folder" || bad "company: $n checkouts on disk, not 39"
 
-out="$(bun "$ROOT/tests/min/fixtures/wide.ts" "$ROOT" "$CO" 2>&1)"; rc=$?
+# The HOME is set before bun starts: os.homedir() keeps the one the process began with.
+out="$(HOME="$CO/home" bun "$ROOT/tests/min/fixtures/wide.ts" "$ROOT" "$CO" 2>&1)"; rc=$?
 while IFS= read -r line; do
     case "$line" in
         PASS\ *) ok "${line#PASS }" ;;
