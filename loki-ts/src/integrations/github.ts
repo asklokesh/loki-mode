@@ -3,10 +3,10 @@
 // the same pinned origin, token scoping, timeouts and URL checks. The pr stage keeps calling those helpers directly inside util/outbox.ts runOnce,
 // byte for byte as before; this adapter is the interface later lanes (campaigns, delivery) call. A gitlab.com origin is routed by runPushPr itself.
 import { spawn } from "node:child_process";
-import type { AdapterResult, HostAsk, HostCall, HostCan, SourceControlAdapter, PipelineAdapter } from "./adapter.ts";
+import type { AdapterResult, HostAsk, HostCall, HostCan, Listed, SourceControlAdapter, PipelineAdapter } from "./adapter.ts";
 import { HOST_CALLS, originRefusal, signedBy } from "./adapter.ts";
 import { DEFAULT_PUSH_SH, runPrReady, runPushPr, runReceiptStatus } from "../engine10/stages/pr.ts";
-import { slugOnHost } from "../util/code_host.ts";
+import { ghHost, loginCommand, slugOnHost } from "../util/code_host.ts";
 
 /** One gh call: fixed argv, no shell. Everything gh returns is data. */
 export type GhExec = (argv: string[], env?: NodeJS.ProcessEnv) => Promise<{ code: number; stdout: string; stderr: string }>;
@@ -24,6 +24,8 @@ const CHANGE = /^\d{1,9}$/;
 const MARKER = /^[A-Za-z0-9_.:-]{1,100}$/;
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
 const NO_GH = "gh is not signed in on this machine, so GitHub cannot be reached. Sign it in with: gh auth login";
+const OWNER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const SIGNED_OUT = /gh auth login|not logged in|authentication|HTTP 401|bad credentials|requires? authentication/i;
 const text = (v: unknown, n: number): string => (typeof v === "string" ? v.slice(0, n) : "");
 
 /** scriptPath: the push script (tests inject a stub). gh: the one gh runner (tests inject a stub). Failures are final for the call (the script's own exit
@@ -117,6 +119,32 @@ export function githubAdapter(o: { scriptPath?: string; gitlabScriptPath?: strin
         .filter((x) => Number.isInteger(x.number) && typeof x.headRefName === "string" && (!a.branchPrefix || x.headRefName.startsWith(a.branchPrefix)))
         .map((x) => ({ change: String(x.number), url: typeof x.url === "string" && /^https:\/\//.test(x.url) ? x.url : null, title: text(x.title, 500), head: String(x.headRefName), draft: x.isDraft === true }));
       return { ok: true, value: rows };
+    },
+    /** gh lists an organisation's repositories and a person's alike, paging itself; only what the sign-in may read comes back. The address of each is made here
+     *  from its owner/name, never taken from what GitHub sent. */
+    async listRepositories(a): Promise<AdapterResult<Listed[]>> {
+      const env = a.env ?? process.env, host = ghHost(env);
+      if (!OWNER.test(a.owner)) return fail("the owner name is not one Loki will send to gh");
+      if (host === null || a.host.toLowerCase() !== host) return fail("this is not the GitHub server gh is set to (GH_HOST), so it was not asked");
+      const r = await gh(["repo", "list", a.owner, "--limit", "1000000", "--json", "nameWithOwner,isArchived,isFork,isEmpty,diskUsage"], env);
+      if (r.code !== 0) {
+        if (SIGNED_OUT.test(r.stderr)) return fail(`gh is not signed in on this machine, so GitHub cannot be reached. Sign it in with: ${loginCommand(host)}`);
+        if (/could not resolve to an? (organization|user)|HTTP 404|not found/i.test(r.stderr)) return fail(`GitHub has no owner named ${a.owner} that this sign-in can see`);
+        const limited = /rate limit|HTTP 429|secondary rate/i.test(r.stderr);
+        return fail(`gh repo list failed (${limited ? "GitHub rate limit" : `gh exit ${r.code}`})`, limited || r.code !== 1);
+      }
+      let rows: unknown;
+      try { rows = JSON.parse(r.stdout.slice(0, 100_000_000)); } catch { return { ok: false, reason: "gh repo list returned unreadable output", retryable: true, unsure: true }; }
+      if (!Array.isArray(rows)) return { ok: false, reason: "gh repo list returned no list", retryable: true, unsure: true };
+      const seen = new Set<string>(), listed: Listed[] = [];
+      for (const x of rows as { nameWithOwner?: unknown; isArchived?: unknown; isFork?: unknown; isEmpty?: unknown; diskUsage?: unknown }[]) {
+        const name = typeof x.nameWithOwner === "string" ? x.nameWithOwner : "";
+        if (!SLUG.test(name) || seen.has(name.toLowerCase())) continue; // a name that is not owner/name is not a repository Loki will clone
+        seen.add(name.toLowerCase());
+        listed.push({ name, address: `https://${host}/${name}.git`, folder: null, archived: x.isArchived === true, fork: x.isFork === true, empty: x.isEmpty === true,
+          size_kb: typeof x.diskUsage === "number" && Number.isFinite(x.diskUsage) && x.diskUsage >= 0 ? Math.round(x.diskUsage) : null });
+      }
+      return { ok: true, value: listed };
     },
     async event(a) {
       if (!signedBy(a.headers, a.body, a.secret)) return { ok: true, value: null };
