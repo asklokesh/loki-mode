@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { downloadMontricsCsv, getMontricsRows, type MontricsRows as MontricsRowsAnswer } from "../api";
 import { Loading } from "./Shell";
-import { TraceTimeline } from "./TraceTimeline";
+import { TraceTimeline } from "./Run";
 
 type RowView = MontricsRowsAnswer["rows"][number];
 const KIND_HEAD: Record<RowView["kind"], string> = { work: "Work", session: "Session", deploy: "Deploy" };
