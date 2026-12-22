@@ -227,8 +227,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/queue/items/:id/fail", "queue:work"],
   ["POST", "/v1/queue/items/:id/cancel", "work:start"], // #860: of its own organisation
   ["POST", "/v1/queue/items/:id/release", "queue:work"],
-  ["POST", "/v1/queue/items/:id/hold", "queue:work"], // 13.6.0: the ending held, as the release row
-  ["POST", "/v1/queue/items/:id/unhold", "work:start"], // 13.6.0: a person puts a held item back, as the cancel row; an agent's credential cannot
+  ["POST", "/v1/queue/items/:id/hold", "queue:work"], // the ending held, as the release row
+  ["POST", "/v1/queue/items/:id/unhold", "work:start"], // a person puts a held item back, as the cancel row; an agent's credential cannot
   ["GET", "/v1/queue/settings", "machine"], // F4 (#828): the Hub halt switch and open-item caps, owner only
   ["POST", "/v1/queue/settings", "machine"],
   // lane B2 campaigns (mounted only with LOKI_QUEUE=control on the server, behind the queue's guard): owner only in this release

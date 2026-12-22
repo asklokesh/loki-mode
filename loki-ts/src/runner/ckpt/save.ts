@@ -38,7 +38,7 @@ export async function saveCheckpoint(o: { run: string; attempt: string; runDir: 
   return row;
 }
 
-/** Not called by anything yet: resume on another machine from the store is not joined in 13.6.0. */
+/** Not called by anything yet: resume on another machine from the store is not joined yet. */
 export async function latestCheckpoint(store: CheckpointStore, run: string): Promise<{ name: string; bytes: Uint8Array } | null> {
   const all = await store.list(`runs/${run}/`);
   if (!all.length) return null;

@@ -1,4 +1,4 @@
-// Fixture for the checks lane of 13.6.0: the four wall probes, conformance checks 6, 7 and 8, and the text-only label.
+// Fixture for the checks lane: the four wall probes, conformance checks 6, 7 and 8, and the text-only label.
 // Usage: bun runtime2-checks.ts <repo root>. Prints "ok <name>" / "bad <name>" lines and exits 1 on any bad.
 // New file: the lane's own fixture. Every pass here is a stand-in pass: the box is an object in memory that answers by its command, no daemon, no real wall.
 import { mkdtempSync, rmSync } from "node:fs";

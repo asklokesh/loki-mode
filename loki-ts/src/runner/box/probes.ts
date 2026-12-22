@@ -1,4 +1,4 @@
-// The four wall probes (13.6.0 contract section 6): from inside a new box, can it look up a name, reach a raw address, reach the metadata address, or reach
+// The four wall probes: from inside a new box, can it look up a name, reach a raw address, reach the metadata address, or reach
 // another box. Each is one plain sh job that prints `open` or `closed` as its last line. A probe whose job is lost, or that gives no last line, is not_run:
 // never closed. New file: no module owned a check made from inside a box; conformance.ts and session_box.ts call it.
 import type { BoxDriver } from "./types.ts";

@@ -1,4 +1,4 @@
-// One model session in one box made through the box driver (13.6.0). The same code runs for every driver: the session's work goes in as a git bundle of a
+// One model session in one box made through the box driver. The same code runs for every driver: the session's work goes in as a git bundle of a
 // snapshot, the session runs as a detached job, its output is read from an offset, the box's end time is renewed while this process watches, and the work
 // comes back as a bundle that is checked into a bare repository before it touches the work folder. A box lives for one session.
 // New file: no file owned a session that runs through the driver; engine10/session.ts launches this through `loki engine10 box-session`.
@@ -250,7 +250,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
     created = true; // the box may exist even though the answer was lost; the end below stops and deletes it by id
     return await finish(result("refused", null, plain(e), null));
   }
-  // c. the wall probes: recorded and printed, never a reason to refuse in 13.6.0
+  // c. the wall probes: recorded and printed, never a reason to refuse yet
   try {
     const probes = await wallProbes(d, id, {});
     note("box.probed", { box: id, at: probes.at, ms: probes.ms, probes: probes.probes });
