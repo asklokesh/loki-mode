@@ -5,7 +5,8 @@ import { HttpError } from "../api";
 import { getChangeUpdate, startUpdate, type ChangeUpdate } from "../lib/calls";
 import { useAct } from "../lib/data";
 import { ago } from "../lib/model";
-import { Loading, Said } from "./Shell";
+import { Button } from "./Controls";
+import { ErrorNote, Loading, Note } from "./Status";
 
 export const UPDATE_NOT_ALLOWED = "Your sign-in may not read or update this change.";
 export const UPDATE_NONE = "This Hub does not say whether this change can be updated.";
@@ -13,15 +14,15 @@ const EVERY_MS = 3000;
 
 export interface UpdateViewProps { u: ChangeUpdate | null | undefined; error: { status: number; message: string } | null; onRetry: () => void; onPress: () => void; busy?: boolean; said?: { t: string; bad: boolean } | null; /** when the answer that stood at the press was written: that one is old */ before?: string | null }
 export function UpdateView({ u, error, onRetry, onPress, busy = false, said = null, before }: UpdateViewProps) {
-  if (error && (error.status === 403 || error.status === 404)) return <p className="note">{UPDATE_NOT_ALLOWED}</p>;
-  if (u === undefined) return error ? <div className="err" role="alert">{error.message} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : <Loading what="Reading whether it can be updated" rows={1} />;
-  if (u === null) return <p className="note">{UPDATE_NONE}</p>;
+  if (error && (error.status === 403 || error.status === 404)) return <p className="lk-f3 lk-sm">{UPDATE_NOT_ALLOWED}</p>;
+  if (u === undefined) return error ? <ErrorNote title="Not read" what={error.message} action={<Button onClick={onRetry}>Try again</Button>} /> : <Loading what="Reading whether it can be updated" rows={1} />;
+  if (u === null) return <p className="lk-f3 lk-sm">{UPDATE_NONE}</p>;
   const running = u.last?.state === "running", started = said !== null && !said.bad, last = u.last && !(started && (running || u.last.at === before)) ? u.last : null; // one state at a time: a press puts the old answer away, the new one takes the place of what the press said
   return (
     <div>
-      {u.can ? <div className="btns"><button type="button" className="btn" disabled={busy || running} onClick={onPress}>Bring it up to date and check again</button><p className="note">When its target has moved, this starts a run that merges it in and checks again. It uses your model, as any run does.</p></div> : <p className="plain">{u.why ?? "It cannot be updated from here."}</p>}
-      {last ? <p className={last.state === "not_updated" ? "msg bad" : "plain"} role="status">{last.say} <span className="note">{ago(last.at)}</span></p> : null}
-      {last && started ? null : <Said said={said} />}
+      {u.can ? <div className="lk-line"><Button busy={busy || running} onClick={onPress}>Bring it up to date and check again</Button><p className="lk-f3 lk-sm">When its target has moved, this starts a run that merges it in and checks again. It uses your model, as any run does.</p></div> : <p className="lk-text">{u.why ?? "It cannot be updated from here."}</p>}
+      {last ? <Note tone={last.state === "not_updated" ? "bad" : "ok"}>{last.say} <span className="lk-f3 lk-sm">{ago(last.at)}</span></Note> : null}
+      {last && started || !said ? null : <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note>}
     </div>
   );
 }

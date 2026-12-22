@@ -1,76 +1,132 @@
-// Repositories (#repos): one row per repository this Hub knows, with the counts the server gives for it, and Add a repository (POST /v1/repos/add).
-// New file: the side bar no longer lists repositories, so no page did. Each row reads its own counts (GET /v1/work?repo=) and fails alone.
-import { useEffect, useState } from "react";
-import { getWorkCaps, sendJson, type WorkCaps } from "../api";
-import { useAct, useWork } from "../lib/data";
+// Repositories (#repos): one table of the repositories this Hub knows, each with its work counted from one read of the work index, and Add a repository
+// (POST /v1/repos/add). Tabs: Repositories, Checks, Knowledge, Moves (the last three are the all-repository lists). readAllWork reads the index page by page;
+// Repo.tsx reads one repository the same way.
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { getWorkIndex, sendJson, type PieceState, type ProofLabel, type WorkCaps, type WorkIndexQuery, type WorkItem } from "../api";
+import { useAct } from "../lib/data";
 import { href } from "../lib/router";
-import { spentText } from "../lib/pages";
-import { Icon } from "./Icon";
+import { Button, Dialog, TextField, Tabs } from "./Controls";
+import { Empty, ErrorNote, Money, NotAllowed, Note, Time, type ProofLabel as ProofWord } from "./Status";
+import { DataTable, FilterBar, type Column, type FilterDef } from "./Table";
 import { ownerName } from "./VerifySetup";
-import { EmptyState, Loading, Said } from "./Shell";
 
-const n = (v: number | undefined): string => (v === undefined ? "not measured" : String(v));
+export const PROOF_WORD: Record<ProofLabel, ProofWord> = { verified: "Verified", tested: "Tested", not_proven: "Not proven", failed: "Failed", not_checked: "Not checked yet" };
+export const DAY30 = 30 * 86_400_000;
 
-function Row({ repo, tick, onHandIn }: { repo: string; tick: number; onHandIn: (repo: string) => void }) {
-  const w = useWork({ repo }, tick, 1), c = w.data?.counts;
-  return (
-    <tr>
-      <td><a className="lnk" href={href.repo(repo)} style={{ fontWeight: 500 }}>{repo}</a></td>
-      {w.data ? (
-        <>
-          <td className="num">{n(c?.needs)}</td><td className="num">{n(c?.running)}</td><td className="num">{n(c?.delivered)}</td><td className="num">{n(c?.all)}</td><td className="num">{spentText(w.data.results)}</td>
-        </>
-      ) : <td colSpan={5}>{w.error ? <span className="hint">{w.error}</span> : <span className="hint">Loading</span>}</td>}
-      <td><button type="button" className="btn" onClick={() => onHandIn(repo)} aria-label={`Hand in work to ${repo}`}><Icon id="plus" />Hand in work</button></td>
-    </tr>
-  );
+/** Every piece of work the index holds for the question, page by page (the server sorts and counts; this joins its pages). */
+export async function readAllWork(q: WorkIndexQuery): Promise<{ work: WorkItem[]; caps: WorkCaps | null }> {
+  const out: WorkItem[] = [];
+  let cursor: string | null = null, caps: WorkCaps | null = null;
+  for (let pages = 0; pages < 400; pages++) {
+    const r = await getWorkIndex({ ...q, state: "all", limit: 500, cursor });
+    out.push(...r.work); caps ??= r.caps ?? null; cursor = r.next_cursor;
+    if (!cursor) break;
+  }
+  return { work: out, caps };
 }
 
-/** Add a repository: it is cloned onto the machine that runs this Hub. Drawn only when the Hub said it can act here. */
-function AddRepo({ caps, onAdded }: { caps: WorkCaps | null; onAdded: (repo: string) => void }) {
+export interface RepoCount { repo: string; waiting: number; running: number; merged30: number; all: number; spent30: number | null; last: string | null }
+const inLast30 = (w: WorkItem, now: number): boolean => { const t = Date.parse(w.updated_at ?? w.latest.started_at ?? ""); return Number.isFinite(t) && now - t <= DAY30; };
+
+/** One row per repository, counted from the pieces of work (a repository with no work yet has zeros and no spend). */
+export function countRepos(work: readonly WorkItem[], repos: readonly string[], now = Date.now()): RepoCount[] {
+  const by = new Map<string, RepoCount>();
+  const at = (repo: string): RepoCount => { let c = by.get(repo); if (!c) { c = { repo, waiting: 0, running: 0, merged30: 0, all: 0, spent30: null, last: null }; by.set(repo, c); } return c; };
+  for (const r of repos) at(r);
+  for (const w of work) {
+    const repo = w.origin_repo ?? w.folder; if (!repo) continue;
+    const c = at(repo), s: PieceState | undefined = w.state;
+    c.all++;
+    if (s === "waiting") c.waiting++;
+    if (s === "running") c.running++;
+    if (s === "merged" && inLast30(w, now)) c.merged30++;
+    if (inLast30(w, now) && typeof w.cost_usd_total === "number") c.spent30 = (c.spent30 ?? 0) + w.cost_usd_total;
+    const t = w.updated_at ?? w.latest.started_at ?? null;
+    if (t && (!c.last || t > c.last)) c.last = t;
+  }
+  return [...by.values()];
+}
+
+/** Add a repository: it is copied onto the machine that runs this Hub. A viewer who cannot add one is told who can. */
+function AddDialog({ caps, onClose, onAdded }: { caps: WorkCaps | null; onClose: () => void; onAdded: (repo: string) => void }) {
   const [v, setV] = useState("");
   const { busy, said, act } = useAct();
-  const name = ownerName(v);
-  if (!caps?.act) return <p className="note">To add a repository, open this Hub on the machine that runs it, or run <span className="cmd">gh repo clone owner/name</span> there.</p>;
+  const name = ownerName(v), can = !!caps?.act;
+  const go = (): void => { if (name && !busy) void act(async () => { const r = await sendJson<{ repo: string; folder: string }>("POST", "/v1/repos/add", { repo: name }); setV(""); onAdded(r.repo); return `${r.repo} is on this machine now.`; }); };
   return (
-    <form className="blk" onSubmit={(e) => { e.preventDefault(); if (name && !busy) void act(async () => { const r = await sendJson<{ repo: string; folder: string }>("POST", "/v1/repos/add", { repo: name }); setV(""); onAdded(r.repo); return `${r.repo} is on this machine now.`; }); }}>
-      <h2>Add a repository</h2>
-      <div className="fields" style={{ maxWidth: 560, marginTop: 10 }}>
-        <label>Repository on GitHub<input value={v} onChange={(e) => setV(e.target.value)} placeholder="owner/name" autoCapitalize="none" autoComplete="off" spellCheck={false} aria-invalid={v.trim() !== "" && !name} /></label>
-      </div>
-      {v.trim() && !name ? <p className="msg bad" role="alert">Write it as owner/name, the way it reads in its GitHub address.</p> : null}
-      <div className="btns"><button type="submit" className="btn pri" disabled={busy || !name}>{busy ? "Adding" : "Add it"}</button></div>
-      <Said said={said} />
-      <p className="note">Loki copies it onto this machine with the GitHub login this machine already has.</p>
-    </form>
+    <Dialog title="Add a repository" slim onClose={onClose} foot={can ? <><Button onClick={onClose}>Close</Button><Button kind="main" busy={busy} disabled={!name} onClick={go}>Add it</Button></> : <Button onClick={onClose}>Close</Button>}>
+      {can ? (
+        <form onSubmit={(e) => { e.preventDefault(); go(); }}>
+          <TextField autoFocus label="Repository on GitHub" help="Loki copies it onto this machine with the GitHub login this machine already has." value={v} onChange={(e) => setV(e.target.value)} placeholder="owner/name" autoCapitalize="none" autoComplete="off" spellCheck={false}
+            error={v.trim() && !name ? "Write it as owner/name, the way it reads in its GitHub address." : undefined} aria-invalid={v.trim() !== "" && !name} />
+          {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
+        </form>
+      ) : <NotAllowed>Adding a repository copies it onto the machine that runs this Hub. Open the Hub on that machine, or ask its owner to add it.</NotAllowed>}
+    </Dialog>
   );
 }
 
-/** loading, error and onRetry are the read of the repository list; until App passes them (cards-ui) the list is taken as read. */
+export type RepoTop = "repos" | "checks" | "knowledge" | "moves";
+export const repoTabs = (current: RepoTop, n?: number) => (
+  <Tabs label="Repository lists" current={current} tabs={[{ id: "repos", label: "Repositories", href: href.hub("repos"), count: n }, { id: "checks", label: "Checks", href: href.hub("checks") }, { id: "knowledge", label: "Knowledge", href: href.hub("knowledge") }, { id: "moves", label: "Moves", href: href.hub("moves") }]} />
+);
+
+/** The filter buttons of a list whose filters live in the address: each spec reads its value from the query and writes it back. */
+export function filtersOf(specs: readonly { key: string; label: string; options: { value: string; label: string }[] }[], query: Readonly<Record<string, string>> | undefined, set: (q: Record<string, string | null>) => void): FilterDef[] {
+  return specs.map((f) => ({ ...f, value: query?.[f.key] ? [query[f.key]!] : [], onChange: (v: string[]) => set({ [f.key]: v[0] ?? null }) }));
+}
+
+type SortKey = "repo" | "waiting" | "running" | "merged30" | "all" | "spent30" | "last";
+const compare = (a: RepoCount, b: RepoCount, key: SortKey): number => {
+  if (key === "repo") return a.repo.localeCompare(b.repo);
+  if (key === "last") return (a.last ?? "").localeCompare(b.last ?? "");
+  return (a[key] ?? -1) - (b[key] ?? -1);
+};
+
+/** loading, error and onRetry are the read of the repository list; until App passes them the list is taken as read. */
 export function Repos({ repos, tick, onHandIn, loading = false, error = null, onRetry = () => undefined }: { repos: string[]; tick: number; onHandIn: (repo: string) => void; loading?: boolean; error?: string | null; onRetry?: () => void }) {
-  const [added, setAdded] = useState<string[]>([]);
-  const [caps, setCaps] = useState<WorkCaps | null>(null);
-  useEffect(() => { let live = true; getWorkCaps().then((c) => { if (live) setCaps(c); }).catch(() => { if (live) setCaps(null); }); return () => { live = false; }; }, [tick]);
-  const all = [...new Set([...added, ...repos])].sort((a, b) => a.localeCompare(b));
+  const [work, setWork] = useState<WorkItem[] | null>(null), [caps, setCaps] = useState<WorkCaps | null>(null), [err, setErr] = useState<string | null>(null);
+  const [added, setAdded] = useState<string[]>([]), [dlg, setDlg] = useState(false), [q, setQ] = useState(""), [again, setAgain] = useState(0);
+  const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" } | null>(null);
+  useEffect(() => {
+    let live = true;
+    readAllWork({}).then((r) => { if (live) { setWork(r.work); setCaps(r.caps); setErr(null); } }).catch((e: unknown) => { if (live) setErr((e as Error).message || "Could not read the work."); });
+    return () => { live = false; };
+  }, [tick, again]);
+  const rows = useMemo(() => {
+    const all = countRepos(work ?? [], [...new Set([...added, ...repos])]), words = q.trim().toLowerCase();
+    const shown = words ? all.filter((r) => r.repo.toLowerCase().includes(words)) : all;
+    const by = sort ?? { key: "waiting" as SortKey, dir: "desc" as const };
+    return [...shown].sort((a, b) => (sort ? 0 : compare(b, a, "waiting") || compare(b, a, "last")) || (compare(a, b, by.key) * (by.dir === "asc" ? 1 : -1)) || a.repo.localeCompare(b.repo));
+  }, [work, repos, added, q, sort]);
+  const onSort = (key: string): void => setSort((s) => ({ key: key as SortKey, dir: s?.key === key && s.dir === "desc" ? "asc" : "desc" }));
+  const cols: Column<RepoCount>[] = [
+    { key: "repo", label: "Repository", sortable: true, cell: (r) => <a className="lk-name lk-cut" href={href.repo(r.repo)} title={r.repo}>{r.repo}</a> },
+    { key: "waiting", label: "Waiting", w: 96, num: true, sortable: true, cell: (r) => r.waiting },
+    { key: "running", label: "Running", w: 96, num: true, sortable: true, from: 1280, cell: (r) => r.running },
+    { key: "merged30", label: "Merged (30 d)", w: 128, num: true, sortable: true, from: 1280, cell: (r) => r.merged30 },
+    { key: "all", label: "All work", w: 96, num: true, sortable: true, from: 1400, cell: (r) => r.all },
+    { key: "spent30", label: "Spent (30 d)", w: 128, num: true, sortable: true, from: 1280, cell: (r) => <Money usd={r.spent30} missing="not measured" /> },
+    { key: "last", label: "Last work", w: 112, sortable: true, cell: (r) => <Time at={r.last} /> },
+    { key: "act", label: "", w: 80, num: true, cell: (r) => <span className="lk-late"><Button small onClick={() => onHandIn(r.repo)} aria-label={`Start work in ${r.repo}`}>Start</Button></span> },
+  ];
+  const failed = err ?? error, waiting = work === null && !err, none = !waiting && rows.length === 0;
+  const add = <Button kind="main" icon="plus" onClick={() => setDlg(true)}>Add a repository</Button>;
+  const retry = useCallback(() => { setErr(null); setAgain((n) => n + 1); onRetry(); }, [onRetry]);
   return (
-    <section className="page">
-      <div className="dwrap">
-        <p className="lede">Every repository Loki has worked in on this Hub, with its work counted from the records.</p>
-        {all.length === 0 && loading && !error ? (
-          <Loading what="Reading the repositories" />
-        ) : all.length === 0 && error ? (
-          <div><div className="err" role="alert">{error}</div><div className="btns"><button type="button" className="btn" onClick={onRetry}>Try again</button></div></div>
-        ) : all.length === 0 ? (
-          <EmptyState say="No repository yet. One is listed here when Loki works in it, or when you add it below." />
-        ) : (
-          <div className="card flush"><div className="tw"><table>
-            <thead><tr><th>Repository</th><th className="num">Needs you</th><th className="num">Running</th><th className="num">Delivered</th><th className="num">All work</th><th className="num">Spent</th><th><span className="sr">Actions</span></th></tr></thead>
-            <tbody>{all.map((r) => <Row key={r} repo={r} tick={tick} onHandIn={onHandIn} />)}</tbody>
-          </table></div></div>
-        )}
-        <AddRepo caps={caps} onAdded={(r) => setAdded((o) => [r, ...o.filter((x) => x !== r)])} />
-      </div>
-    </section>
+    <>
+      {repoTabs("repos", rows.length || undefined)}
+      <>
+          <FilterBar filters={[]} search={{ value: q, onChange: setQ, placeholder: "Search in list" }} right={add} />
+          <div className="lk-scroll" tabIndex={0} aria-label="List of repositories">
+            <DataTable label="Repositories" columns={cols} rows={rows} rowId={(r) => r.repo} sort={sort ?? { key: "waiting", dir: "desc" }} onSort={onSort} hrefOf={(r) => href.repo(r.repo)}
+              loading={(waiting || loading) && rows.length === 0 && !failed}
+              error={failed && rows.length === 0 ? <ErrorNote title="The repositories could not be read" what={failed} who="The Hub may be down, or you may be signed out." action={<Button onClick={retry}>Try again</Button>} /> : undefined}
+              empty={none ? <Empty icon="repo" title={q.trim() ? "No repository matches that" : "No repository yet"} action={q.trim() ? <Button onClick={() => setQ("")}>Clear the search</Button> : add}>{q.trim() ? "Try a shorter name." : "One is listed here when Loki works in it, or when you add it."}</Empty> : undefined}
+              summary={(r) => ({ icon: "repo", title: r.repo, facts: `${r.waiting} waiting · ${r.all} work · ${r.last ? "last work " : "no work yet"}${r.last ? new Date(r.last).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : ""}`, href: href.repo(r.repo) })} />
+          </div>
+      </>
+      {dlg ? <AddDialog caps={caps} onClose={() => setDlg(false)} onAdded={(r) => setAdded((o) => [r, ...o.filter((x) => x !== r)])} /> : null}
+    </>
   );
 }
-

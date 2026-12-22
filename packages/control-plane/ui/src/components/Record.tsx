@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 import { getChange, HttpError, type ChangeDetail, type ChangeFact } from "../api";
 import { accessText, ago, factFields, signedLine, splitFacts, UNSIGNED_KIND, type KindFact } from "../lib/model";
 import { Icon } from "./Icon";
-import { Loading } from "./Shell";
+import { Button } from "./Controls";
+import { ErrorNote, Loading, Note } from "./Status";
 
 const GROUP_PAGE = 25;
 const OWNER_ONLY = "the owner of this Control Plane (its LOKI_CONTROL_TOKEN) only";
@@ -17,37 +18,37 @@ function FactLines({ items, signedGroup }: { items: KindFact[]; signedGroup: boo
   const [n, setN] = useState(GROUP_PAGE);
   if (items.length === 0) return null;
   return (
-    <div className="lines" data-group={signedGroup ? "signed" : "unsigned"}>
+    <div data-group={signedGroup ? "signed" : "unsigned"}>
       {items.slice(0, n).map((x, i) => (
-        <div className="ln" key={i}>
-          <span className={`st ${signedGroup ? "ok" : "idle"}`}>{signedGroup ? <Icon id="done" /> : null}</span>
+        <div className="lk-line" key={i}>
+          <Icon id={signedGroup ? "check" : "dash"} tone={signedGroup ? "ok" : "f3"} />
           <span>{signedGroup ? signedLine(x) : UNSIGNED_KIND[x.kind]}</span>
-          <span className="ev">{ago(x.f.ts)}</span>
-          {!signedGroup ? <span className="why mono">{factFields(x.f.data).map(([k, v]) => `${k}: ${v}`).join("  ")}</span> : null}
+          <span className="lk-f3 lk-sm">{ago(x.f.ts)}</span>
+          {!signedGroup ? <span className="lk-f3 lk-mono lk-cut">{factFields(x.f.data).map(([k, v]) => `${k}: ${v}`).join("  ")}</span> : null}
         </div>
       ))}
-      {items.length > n ? <button className="more" onClick={() => setN((k) => k + GROUP_PAGE)}>Show {Math.min(GROUP_PAGE, items.length - n)} more of {items.length - n}</button> : null}
+      {items.length > n ? <Button small onClick={() => setN((k) => k + GROUP_PAGE)}>{`Show ${Math.min(GROUP_PAGE, items.length - n)} more of ${items.length - n}`}</Button> : null}
     </div>
   );
 }
 
 /** The record, pure in its props: the signed entries, then the others under a closed fold. c null: still reading, or err says why not. */
 export function RecordView({ c, err }: { c: ChangeDetail | null; err: Err | null }) {
-  if (!c) return err ? <div className="err" role="status">{accessText("the signed record", OWNER_ONLY, err)}</div> : <Loading what="Reading the signed record" rows={3} />;
+  if (!c) return err ? <ErrorNote title="The signed record could not be read" what={accessText("the signed record", OWNER_ONLY, err)} /> : <Loading what="Reading the signed record" rows={3} />;
   const { signed, unsigned } = splitFacts(c);
   return (
     <>
-      {c.tampered ? <div className="blk first"><h4>Why this label</h4><div className="find"><span className="k DEFECT">TAMPERED</span><span>A run log of this change was changed after it was sealed. Its label and its record cannot be trusted.</span></div></div> : null}
-      <div className="blk first">
-        <h4>Signed record <span>{signed.length} entr{signed.length === 1 ? "y" : "ies"} from signed, untampered run logs</span></h4>
+      {c.tampered ? <Note tone="bad" icon="alert"><span>A run log of this change was changed after it was sealed. Its label and its record cannot be trusted.</span></Note> : null}
+      <div className="lk-sect">
+        <h2 className="lk-h2">Signed record <span className="lk-f3">{signed.length} entr{signed.length === 1 ? "y" : "ies"} from signed, untampered run logs</span></h2>
         <FactLines items={signed} signedGroup />
-        {signed.length === 0 ? <p className="note">No decision, approval, deploy or link of this change is in a signed run log.</p> : null}
-        {c.deploy ? <p className="plain">Deploy {c.deploy.status}{c.deploy.environment ? ` in ${c.deploy.environment}` : ""}.</p> : null}
+        {signed.length === 0 ? <p className="lk-f3 lk-sm">No decision, approval, deploy or link of this change is in a signed run log.</p> : null}
+        {c.deploy ? <p className="lk-text">Deploy {c.deploy.status}{c.deploy.environment ? ` in ${c.deploy.environment}` : ""}.</p> : null}
       </div>
       {unsigned.length > 0 ? (
-        <details className="grp unsigned">
-          <summary><span className="gt">Not part of the signed record</span><span className="gc">{unsigned.length}</span>
-            <span className="gn">These entries are not in a signed, untampered run log. They are listed so nothing is hidden; none counts as a decision, an approval or a deploy.</span></summary>
+        <details>
+          <summary>Not part of the signed record ({unsigned.length})</summary>
+          <p className="lk-f3 lk-sm">These entries are not in a signed, untampered run log. They are listed so nothing is hidden; none counts as a decision, an approval or a deploy.</p>
           <FactLines items={unsigned} signedGroup={false} />
         </details>
       ) : null}
@@ -79,5 +80,5 @@ export function Record({ ids, tick }: { ids: readonly string[]; tick: number }) 
     });
     return () => { live = false; };
   }, [key, tick]); // eslint-disable-line react-hooks/exhaustive-deps -- key is ids
-  return <><RecordView c={c} err={err} />{c && err ? <p className="msg bad" role="status">{ids.length > 1 ? "Part of the record could not be read. " : ""}{accessText("the signed record", OWNER_ONLY, err)}</p> : null}</>;
+  return <><RecordView c={c} err={err} />{c && err ? <p className="lk-f2" role="status">{ids.length > 1 ? "Part of the record could not be read. " : ""}{accessText("the signed record", OWNER_ONLY, err)}</p> : null}</>;
 }

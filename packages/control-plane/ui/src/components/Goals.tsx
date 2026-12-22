@@ -2,20 +2,23 @@
 // what is proven, its parts, its pull request, and how to tell it something or stop it. New file: no component owns a program (WorkList and Changes own runs).
 // It reads GET /v1/programs and GET /v1/programs/:id, which read the program's own record through `loki status`; nothing is kept on either side.
 // GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
 import { actOnGoal, getPrState, getRunDetail, giveGrant, HttpError, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type PrStates, type QuestionCard as Card } from "../api";
 import { useAct, useStartWatch } from "../lib/data";
-import { duration, goalWait, type GoalRow } from "../lib/model";
-import { hubGet, labelClass, labelText, usd } from "../lib/pages";
+import { duration, goalWait, labelWord, type GoalRow } from "../lib/model";
+import { hubGet, labelText, usd } from "../lib/pages";
 import { href, useRoute } from "../lib/router";
 import { GitHubCard } from "./GitHubCard";
 import { RepoDoor } from "./AppDoor";
-import { Icon, type IconId } from "./Icon";
+import { Button, Checkbox, ConfirmDialog, Fold, PageHead, TextArea, TextField } from "./Controls";
+import { Icon, type IconId, type Tone } from "./Icon";
 import { PlanStep } from "./PlanStep";
 import { cardOf, firstSentence, hasMore } from "./QuestionCard";
 import { choiceOptions, NO_CHOICE, RunChoices, type RunChoice } from "./RunChoices";
-import { EmptyState, Loading, Said } from "./Shell";
+import { DataTable, type Column, type Group } from "./Table";
+import { Empty, ErrorNote, FactList, Loading, Note, Proof, Tag, type ProofLabel, type WorkState } from "./Status";
+import { useFrame } from "./Shell";
 import { dollarText } from "../lib/issues";
 
 // ---- the routes' answers: the program object of `loki status --json` (loki-ts/src/commands/status.ts ProgramStatus) and what the Hub adds ----
@@ -111,15 +114,14 @@ export function nextOf(g: Goal): string {
   if (g.state === "unknown") return "Open the Hub on that computer to follow it.";
   return g.state === "waiting" ? "Nothing to do. It goes on by itself." : "Nothing to do now.";
 }
-type Tone = "ok" | "warn" | "run" | "idle";
-/** The chip of a goal, and the icon beside it. The colours are the one chip rule's (labelClass). */
-export function chipOf(g: Goal): { word: string; cls: string; tone: Tone; icon: IconId } {
-  if (g.state === "finished") return g.acceptance.total > 0 && countOf(g).proven === g.acceptance.total ? { word: "Finished", cls: labelClass("VERIFIED"), tone: "ok", icon: "done" } : { word: "Finished", cls: labelClass("NOT_PROVEN"), tone: "warn", icon: "why" };
-  if (goalWait(g)) return { word: "Needs you", cls: labelClass("BLOCKED"), tone: "warn", icon: "inbox" };
-  if (stopping(g)) return { word: "Stopping", cls: labelClass(""), tone: "run", icon: "pause" };
-  if (isStopped(g)) return { word: "Stopped", cls: labelClass(""), tone: "idle", icon: "pause" };
-  if (g.state === "running") return { word: "Running", cls: labelClass("RUNNING"), tone: "run", icon: "run" };
-  return g.state === "waiting" ? { word: "Waiting", cls: labelClass(""), tone: "idle", icon: "run" } : { word: "Not known", cls: labelClass(""), tone: "idle", icon: "why" };
+/** The word and the mark of a goal that has no State mark of its own (finished, stopped, stopping, not known), and for the one that has. */
+export function chipOf(g: Goal): { word: string; tone: Tone; icon: IconId } {
+  if (g.state === "finished") return g.acceptance.total > 0 && countOf(g).proven === g.acceptance.total ? { word: "Finished", tone: "ok", icon: "check" } : { word: "Finished", tone: "warn", icon: "half" };
+  if (goalWait(g)) return { word: "Needs you", tone: "warn", icon: "needs" };
+  if (stopping(g)) return { word: "Stopping", tone: "f3", icon: "pause" };
+  if (isStopped(g)) return { word: "Stopped", tone: "f3", icon: "pause" };
+  if (g.state === "running") return { word: "Running", tone: "ac", icon: "running" };
+  return g.state === "waiting" ? { word: "Waiting", tone: "f3", icon: "queued" } : { word: "Not known", tone: "f3", icon: "dash" };
 }
 /** What it cost so far. A run without a price is named, never counted as nothing. */
 export function costOf(g: Goal): string {
@@ -129,46 +131,56 @@ export function costOf(g: Goal): string {
 }
 /** The registry's own word on long goals: code only until a real run is recorded (loki-ts/src/cli/registry.ts, `loki start --program`). */
 export const unprovenYet = (): boolean => { const f = REGISTRY.find((c) => c.name === "start")?.flags?.find((x) => x.name === "--program"); return !f || evidenceOf(f).cls === "code-only"; };
-export const NEW_LINE = "Long goals are new: no run on a real project has been recorded yet. Each finished part carries its own proof.";
+const NEW_LINE = "Long goals are new: no run on a real project has been recorded yet. Each finished part carries its own proof.";
 export const NOT_HERE = "Goals are read from the folders on the machine that serves the Hub, so open the Hub there.";
 
 // ---- one goal ----
-const FG2 = { color: "var(--fg2)" };
 /** The part an id names: the one whose receipt is asked for, else the one that counts now (an id planned again in a later round is in the list twice). */
 const partOf = (g: Goal, id: string, receipt?: string): GoalPart | undefined => { const ps = g.parts.filter((p) => p.id === id); return ps.find((p) => receipt && p.receipt === receipt) ?? ps.find((p) => p.state !== "superseded") ?? ps.at(-1); };
 /** A part's name, linked to its run's page when the Hub has that run. */
-const PartName = ({ p }: { p: GoalPart }) => (p.run ? <a className="lnk" style={{ textDecoration: "underline" }} href={href.run(p.run.source_id, p.run.run_id)}>{p.title}</a> : <>{p.title}</>);
+const PartName = ({ p }: { p: GoalPart }) => (p.run ? <a href={href.run(p.run.source_id, p.run.run_id)}>{p.title}</a> : <>{p.title}</>);
 /** The label of a part's result: the Hub's own when it has the run (it checks the receipt), else the receipt's. None while it has no result, and none for a
  *  lost part, whose proof was for work that is gone. */
 const resultOf = (p: GoalPart): string | null => { const l = p.run?.label ?? p.label ?? null; return p.run_id && p.state !== "lost" && l && l.toUpperCase() !== "RUNNING" ? l : null; };
 /** A line counted as proven whose proof the Hub found changed after it was sealed. */
 const brokenProof = (g: Goal, l: GoalLine): boolean => l.state === "proven" && !!l.proven_by && tampered(partOf(g, l.proven_by.part, l.proven_by.receipt));
 const tampered = (p: GoalPart | undefined): boolean => /^TAMPERED/i.test(p ? resultOf(p) ?? "" : "");
+/** The Proof mark of a result label (the one display mapper, lib/model.ts labelWord); a label with no mark of its own is a Tag with its words. */
+const PROOF_OF: Record<string, ProofLabel> = { VERIFIED: "Verified", TESTED: "Tested", "NOT PROVEN": "Not proven", FAILED: "Failed", TAMPERED: "Failed" };
+const ResultMark = ({ label }: { label: string }) => { const p = PROOF_OF[labelWord(label)]; return p ? <Proof label={p} /> : <Tag>{labelText(label)}</Tag>; };
+/** What came of an act, as a note; focus goes to it when the sender asks, so a screen reader hears it. */
+const Told = ({ t, bad, hold }: { t: string; bad: boolean; hold?: RefObject<HTMLDivElement | null> }) => <div ref={hold} tabIndex={-1}><Note tone={bad ? "bad" : "ok"}>{t}</Note></div>;
+/** One section of the goal's page. */
+function Sect({ title, count, id, children }: { title: string; count?: string; id: string; children: ReactNode }) {
+  return <section className="lk-sect" aria-label={title} data-testid={id}><h2>{title}{count ? <> <span className="lk-f3">{count}</span></> : null}</h2>{children}</section>;
+}
 
+/** The marks of a list of lines: a mark, the words, the state, and under them why. */
+function LineList({ rows, label }: { rows: { id: string; icon: IconId; tone: Tone; text: string; word: ReactNode; why?: ReactNode }[]; label: string }) {
+  return (
+    <ul className="lk-left" aria-label={label} data-testid="goal-lines">
+      {rows.map((r) => <li key={r.id}><Icon id={r.icon} tone={r.tone} /><div><span>{r.text}</span>{r.why ? <p className="lk-f2 lk-sm">{r.why}</p> : null}</div><span className="lk-sm">{r.word}</span></li>)}
+    </ul>
+  );
+}
 function Promises({ g }: { g: Goal }) {
   const a = g.acceptance, n = countOf(g), lines: GoalLine[] | null = a.lines ?? null, over = g.state === "finished";
   const say: Record<GoalLine["state"], string> = { proven: "Proven", open: over ? "Not proven" : "Not proven yet", dropped: "Dropped" };
   const rows = lines ?? a.dropped.map((d): GoalLine => ({ ...d, state: "dropped", proven_by: null }));
   return (
-    <div className="card">
-      <div className="ihead"><h3>What the goal promised</h3>{a.total ? <span className="dim" style={FG2}>{n.proven} of {n.total} proven{n.changed ? `, ${n.changed} to check` : ""}</span> : null}</div>
-      {a.total === 0 ? <p className="plain">{over ? "No line was written down for this goal." : "Loki writes the lines here when it plans the first parts."}</p>
-        : lines ? null : <p className="plain">{n.open ? `${n.open} ${n.open === 1 ? "line is" : "lines are"} not proven${over ? "" : " yet"}. ` : ""}The words of each line are in the goal's own record, named under Details.</p>}
-      {rows.length ? (
-        <ul className="lines" style={{ listStyle: "none", padding: 0, marginBottom: 0 }}>{rows.map((l) => {
-          const by = l.proven_by ? partOf(g, l.proven_by.part, l.proven_by.receipt) : undefined, broken = brokenProof(g, l);
-          return (
-            <li key={l.id} className="ln">
-              <span className={`st ${l.state === "proven" ? (broken ? "warn" : "ok") : "idle"}`}>{l.state === "proven" ? <Icon id={broken ? "why" : "done"} /> : l.state === "dropped" ? <Icon id="x" /> : null}</span>
-              <span className="clip">{l.text}</span>
-              <span className="ev" style={{ fontFamily: "var(--sans)" }}>{broken ? "Check this" : <span className={l.state === "proven" ? "g" : undefined}>{say[l.state]}</span>}</span>
-              {l.state === "proven" ? <span className="why">{broken ? "The proof was changed after it was sealed, so do not rely on it: " : "Proven by "}{by ? <PartName p={by} /> : "an earlier part"}</span>
-                : l.state === "dropped" ? <span className="why">{l.reason ? `Why: ${l.reason}` : "No reason was written down."}</span> : null}
-            </li>
-          );
-        })}</ul>
-      ) : null}
-    </div>
+    <Sect title="What the goal promised" id="goal-promises" count={a.total ? `${n.proven} of ${n.total} proven${n.changed ? `, ${n.changed} to check` : ""}` : undefined}>
+      {a.total === 0 ? <p className="lk-f2">{over ? "No line was written down for this goal." : "Loki writes the lines here when it plans the first parts."}</p>
+        : lines ? null : <p className="lk-f2">{n.open ? `${n.open} ${n.open === 1 ? "line is" : "lines are"} not proven${over ? "" : " yet"}. ` : ""}The words of each line are in the goal's own record, named under Details.</p>}
+      {rows.length ? <LineList label="What the goal promised" rows={rows.map((l) => {
+        const by = l.proven_by ? partOf(g, l.proven_by.part, l.proven_by.receipt) : undefined, broken = brokenProof(g, l);
+        return {
+          id: l.id, text: l.text, icon: l.state === "proven" ? (broken ? "alert" : "check") : l.state === "dropped" ? "x" : "dash", tone: l.state === "proven" ? (broken ? "warn" : "ok") : "f3",
+          word: broken ? "Check this" : say[l.state],
+          why: l.state === "proven" ? <>{broken ? "The proof was changed after it was sealed, so do not rely on it: " : "Proven by "}{by ? <PartName p={by} /> : "an earlier part"}</>
+            : l.state === "dropped" ? (l.reason ? `Why: ${l.reason}` : "No reason was written down.") : undefined,
+        };
+      })} /> : null}
+    </Sect>
   );
 }
 
@@ -178,27 +190,23 @@ const ORDER_WORD: Record<GoalPart["state"], string> = { done: "is done", running
 function Order({ g, id, statement }: { g: Goal; id: string; statement?: string }) {
   const p = partOf(g, id, statement);
   if (!p) return <>an order this page does not know ({id})</>;
-  return <><PartName p={p} />{statement && p.run ? <> (<a className="lnk" style={{ textDecoration: "underline" }} href={href.run(p.run.source_id, p.run.run_id, "proof")}>its statement</a>)</> : null}</>;
+  return <><PartName p={p} />{statement && p.run ? <> (<a href={href.run(p.run.source_id, p.run.run_id, "proof")}>its statement</a>)</> : null}</>;
 }
-function LedgerRow({ g, l }: { g: Goal; l: LedgerLine }) {
+function ledgerRow(g: Goal, l: LedgerLine): { id: string; icon: IconId; tone: Tone; text: string; word: ReactNode; why: ReactNode } {
   const broken = !!l.shown_by && tampered(partOf(g, l.shown_by.order, l.shown_by.statement));
   const asks = l.state === "open" && !!l.proposed_drop;
   const word = broken ? "Check this" : l.state === "shown" ? "Shown" : l.state === "dropped" ? "Left out" : asks ? "Needs you" : g.state === "finished" ? "Not shown" : "Not shown yet";
   const orders = l.carried_by.filter((id) => partOf(g, id));
-  return (
-    <li className="ln">
-      <span className={`st ${broken || asks ? "warn" : l.state === "shown" ? "ok" : "idle"}`}>{l.state === "shown" ? <Icon id={broken ? "why" : "done"} /> : l.state === "dropped" ? <Icon id="x" /> : null}</span>
-      <span className="clip">{l.text}</span>
-      <span className="ev" style={{ fontFamily: "var(--sans)" }}><span className={l.state === "shown" && !broken ? "g" : undefined}>{word}</span></span>
-      <span className="why clip">
-        {l.state === "shown" && l.shown_by ? <>{broken ? "The proof was changed after it was sealed, so do not rely on it: " : "Shown by "}<Order g={g} id={l.shown_by.order} statement={l.shown_by.statement} /></> : null}
-        {l.state === "dropped" ? `${l.dropped?.reason ? `Why: ${l.dropped.reason.replace(/[.\s]+$/, "")}. ` : ""}Agreed by ${l.dropped?.agreed_by ?? "a person"}${l.dropped?.at ? ` on ${l.dropped.at.slice(0, 10)}` : ""}.` : null}
-        {asks ? <>Loki proposes to leave it out: {l.proposed_drop!.replace(/[.\s]+$/, "")}. It stays until you agree. </> : null}
-        {l.state === "open" && orders.length ? orders.map((id, i) => <span key={id}>{i ? "; " : ""}<Order g={g} id={id} /> {ORDER_WORD[partOf(g, id)!.state]}</span>) : null}
-        {l.state === "open" && !orders.length && !asks ? "No order carries it yet." : null}
-      </span>
-    </li>
+  const why = (
+    <>
+      {l.state === "shown" && l.shown_by ? <>{broken ? "The proof was changed after it was sealed, so do not rely on it: " : "Shown by "}<Order g={g} id={l.shown_by.order} statement={l.shown_by.statement} /></> : null}
+      {l.state === "dropped" ? `${l.dropped?.reason ? `Why: ${l.dropped.reason.replace(/[.\s]+$/, "")}. ` : ""}Agreed by ${l.dropped?.agreed_by ?? "a person"}${l.dropped?.at ? ` on ${l.dropped.at.slice(0, 10)}` : ""}.` : null}
+      {asks ? <>Loki proposes to leave it out: {l.proposed_drop!.replace(/[.\s]+$/, "")}. It stays until you agree. </> : null}
+      {l.state === "open" && orders.length ? orders.map((id, i) => <span key={id}>{i ? "; " : ""}<Order g={g} id={id} /> {ORDER_WORD[partOf(g, id)!.state]}</span>) : null}
+      {l.state === "open" && !orders.length && !asks ? "No order carries it yet." : null}
+    </>
   );
+  return { id: l.id, text: l.text, word, why, icon: l.state === "shown" ? (broken ? "alert" : "check") : l.state === "dropped" ? "x" : asks ? "half" : "dash", tone: broken || asks ? "warn" : l.state === "shown" ? "ok" : "f3" };
 }
 /** The goal line by line, from its ledger: what is shown and by which order, what is left and who works on it, what was left out and who agreed. */
 function LedgerLines({ g, ledger }: { g: Goal; ledger: Ledger }) {
@@ -206,12 +214,11 @@ function LedgerLines({ g, ledger }: { g: Goal; ledger: Ledger }) {
   const rank = { open: 0, shown: 1, dropped: 2 } as const;
   const lines = [...ledger.lines].sort((a, b) => Number(!!b.proposed_drop) - Number(!!a.proposed_drop) || rank[a.state] - rank[b.state]);
   return (
-    <div className="card">
-      <div className="ihead"><h3>The goal, line by line</h3>{total ? <span className="dim" style={FG2}>{ledger.shown} of {total} shown</span> : null}</div>
-      <p className="plain">{total === 0 ? (g.state === "finished" ? "No line was written down for this goal." : "Loki writes the lines here before it plans the first orders.")
+    <Sect title="The goal, line by line" id="goal-ledger" count={total ? `${ledger.shown} of ${total} shown` : undefined}>
+      <p className="lk-f2">{total === 0 ? (g.state === "finished" ? "No line was written down for this goal." : "Loki writes the lines here before it plans the first orders.")
         : `${ledger.open ? `${ledger.open} ${ledger.open === 1 ? "line is" : "lines are"} left` : "Nothing is left"}${ledger.dropped ? `, and ${ledger.dropped} ${ledger.dropped === 1 ? "was" : "were"} left out with agreement` : ""}.`}</p>
-      <ul className="lines" style={{ listStyle: "none", padding: 0, marginBottom: 0 }}>{lines.map((l) => <LedgerRow key={l.id} g={g} l={l} />)}</ul>
-    </div>
+      {lines.length ? <LineList label="The goal, line by line" rows={lines.map((l) => ledgerRow(g, l))} /> : null}
+    </Sect>
   );
 }
 /** Who has to do something for the goal to go on, now. The answers themselves are given below, or on Needs you with everything else that waits. */
@@ -221,21 +228,21 @@ function Needed({ g, ledger }: { g: Goal; ledger: Ledger }) {
   const drops = ledger.lines.filter((l) => l.proposed_drop).length;
   const said = asks.filter((a) => a.kind !== "drop").map((a) => a.text);
   const you = wait !== null || asks.length > 0;
+  const words = [wait ? `${wait.say.charAt(0).toUpperCase()}${wait.say.slice(1)}` : "", wait?.kind !== "ask" && asks.some((a) => a.kind === "drop") ? `${drops || 1} line${s(drops || 1)} Loki wants to leave out` : ""].filter(Boolean).join(", and ");
   return (
-    <div className={you ? "card lead" : "card"}>
-      <h3>Who is needed now</h3>
-      {!you ? <p className="plain">{g.state === "finished" ? "Nobody. The goal is finished." : isStopped(g) ? "Nobody, until someone continues it." : "Nobody. It goes on by itself."}</p> : <>
-        <p className="plain"><b>You.</b> {[wait ? `${wait.say.charAt(0).toUpperCase()}${wait.say.slice(1)}` : "", wait?.kind !== "ask" && asks.some((a) => a.kind === "drop") ? `${drops || 1} line${s(drops || 1)} Loki wants to leave out` : ""].filter(Boolean).join(", and ") || "Loki asked something about the goal"}.</p>
-        {said.length ? <ul className="plainlist">{said.map((t) => <li key={t} className="clip">{t}</li>)}</ul> : null}
-        <div className="btns"><a className="btn" href={href.hub("needs")}>Everything waiting on you</a></div>
+    <Sect title="Who is needed now" id="goal-needed">
+      {!you ? <p className="lk-f2">{g.state === "finished" ? "Nobody. The goal is finished." : isStopped(g) ? "Nobody, until someone continues it." : "Nobody. It goes on by itself."}</p> : <>
+        <p><b>You.</b> {words || (g.plan_waits ? "Its plan needs your go" : "Loki asked something about the goal")}.</p>
+        {said.length ? <ul className="lk-left" aria-label="What Loki asked">{said.map((t) => <li key={t}><Icon id="ask" tone="warn" /><span>{t}</span><span /></li>)}</ul> : null}
+        <div><Button href={href.hub("needs")}>Everything waiting on you</Button></div>
       </>}
-    </div>
+    </Sect>
   );
 }
 
-const GROUPS: { name: string; /** once the goal is finished */ over?: string; /** while it is stopped */ still?: string; has: GoalPart["state"][]; tone: Tone; icon: IconId | null }[] = [
-  { name: "Running", still: "Stopped midway", has: ["running"], tone: "run", icon: null }, { name: "Done", has: ["done"], tone: "ok", icon: "done" },
-  { name: "Not started", has: ["not started"], tone: "idle", icon: null }, { name: "Needs another try", over: "Left out of the result", has: ["held", "lost"], tone: "warn", icon: "pause" },
+const GROUPS: { name: string; /** once the goal is finished */ over?: string; /** while it is stopped */ still?: string; has: GoalPart["state"][]; tone: Tone; icon: IconId }[] = [
+  { name: "Running", still: "Stopped midway", has: ["running"], tone: "ac", icon: "running" }, { name: "Done", has: ["done"], tone: "ok", icon: "check" },
+  { name: "Not started", has: ["not started"], tone: "f3", icon: "queued" }, { name: "Needs another try", over: "Left out of the result", has: ["held", "lost"], tone: "warn", icon: "pause" },
 ];
 /** Why a part stands where it stands, in plain words, worked out from its state: the record's own note is written for a terminal, and is under Details. */
 function noteOf(g: Goal, p: GoalPart): string | null {
@@ -253,36 +260,31 @@ function noteOf(g: Goal, p: GoalPart): string | null {
   if (names) return `Waits for ${names}.`;
   return p.run_id && !over ? "It did not finish before the goal paused, and runs again when the goal goes on." : null;
 }
+const partId = (p: GoalPart): string => `${p.wave}-${p.id}`;
 function Parts({ g }: { g: Goal }) {
   const live = liveParts(g), done = live.filter((p) => p.state === "done").length, again = g.parts.length - live.length;
+  const groups: Group<GoalPart>[] = GROUPS.flatMap(({ name, over, still, has }) => { const ps = live.filter((p) => has.includes(p.state)); return ps.length ? [{ id: name, label: (g.state === "finished" ? over : isStopped(g) ? still : null) ?? name, count: ps.length, rows: ps }] : []; });
+  const mark = (p: GoalPart): { icon: IconId; tone: Tone } => { const x = GROUPS.find((q) => q.has.includes(p.state))!; return { icon: x.icon, tone: x.tone === "ac" && isStopped(g) ? "f3" : x.tone }; };
+  const columns: Column<GoalPart>[] = [
+    { key: "title", label: "Part", cell: (p) => <span className="lk-line"><Icon id={mark(p).icon} tone={mark(p).tone} spin={mark(p).icon === "running" && !isStopped(g)} /><span className="lk-cut"><PartName p={p} /></span></span> },
+    { key: "result", label: "Result", w: 150, cell: (p) => { const l = resultOf(p); return l ? <ResultMark label={l} /> : null; } },
+    { key: "note", label: "Why", from: 1280, cell: (p) => <span className="lk-f2 lk-cut">{noteOf(g, p)}</span> },
+  ];
   return (
-    <div className="card">
-      <div className="ihead"><h3>Parts</h3>{live.length ? <span className="dim" style={FG2}>{done} of {live.length} done</span> : null}</div>
-      {live.length === 0 ? <p className="plain">{g.state === "finished" ? "No part was recorded." : "Loki is still planning. Each part shows here as soon as it is planned."}</p> : null}
-      {GROUPS.map(({ name, over, still, has, tone, icon }) => { const ps = live.filter((p) => has.includes(p.state)); return ps.length === 0 ? null : (
-        <div key={name} className="blk" style={{ marginTop: 18 }}>
-          <h4 style={{ margin: 0 }}>{(g.state === "finished" ? over : isStopped(g) ? still : null) ?? name}</h4>
-          <ul className="lines" style={{ listStyle: "none", padding: 0, marginBottom: 0 }}>{ps.map((p) => {
-            const label = resultOf(p), note = noteOf(g, p);
-            return (
-              <li key={`${p.wave}-${p.id}`} className="ln">
-                <span className={`st ${tone === "run" && isStopped(g) ? "idle" : tone}`}>{icon ? <Icon id={icon} /> : null}</span>
-                <span className="clip"><PartName p={p} /></span>
-                {label ? <span className={labelClass(label)}>{labelText(label)}</span> : <span />}
-                {note ? <span className="why clip">{note}</span> : null}
-              </li>
-            );
-          })}</ul>
-        </div>
-      ); })}
-      {again ? <p className="note" style={FG2}>{again} earlier part{s(again)} {again === 1 ? "was" : "were"} planned again and {again === 1 ? "is" : "are"} not listed.</p> : null}
-    </div>
+    <Sect title="Parts" id="goal-parts" count={live.length ? `${done} of ${live.length} done` : undefined}>
+      <DataTable label="Parts of the goal" columns={columns} rows={live} rowId={partId} groups={groups.length ? groups : undefined} wrap
+        summary={(p) => ({ ...mark(p), spin: mark(p).icon === "running" && !isStopped(g), title: p.title, facts: noteOf(g, p) ?? (resultOf(p) ? labelText(resultOf(p)) : ""), href: p.run ? href.run(p.run.source_id, p.run.run_id) : undefined })}
+        empty={<p className="lk-f2">{g.state === "finished" ? "No part was recorded." : "Loki is still planning. Each part shows here as soon as it is planned."}</p>} />
+      {again ? <p className="lk-f3 lk-sm">{again} earlier part{s(again)} {again === 1 ? "was" : "were"} planned again and {again === 1 ? "is" : "are"} not listed.</p> : null}
+    </Sect>
   );
 }
 
+/** Which button of the page is the one filled button: the plan's Go, else Continue, else the answer. */
+export type Lead = "plan" | "continue" | "answer" | null;
 /** What waits for a person: one question at a time with its answers, the others named below it. The answer goes into the goal's own record, where the next
  *  round reads it (a part's run is never started again by hand, so this is not the run page's QuestionCard, which does that). */
-function Waiting({ g, onActed, onAnswered }: { g: Goal } & Pick<Acts, "onActed" | "onAnswered">) {
+function Waiting({ g, lead, onActed, onAnswered }: { g: Goal; lead: Lead } & Pick<Acts, "onActed" | "onAnswered">) {
   const [at, setAt] = useState<string | null>(null), wait = goalWait(g), qs = wait ? g.questions : g.questions.filter((x) => x.answered !== undefined);
   // the question on screen stays while it is open, whatever a newer read puts before it: nobody answers a question that was swapped under their hand
   const q = qs.find((x) => x.run_id === at) ?? openQuestions(g).find((x) => qs.includes(x)) ?? null, on = q?.run_id ?? null;
@@ -297,18 +299,18 @@ function Waiting({ g, onActed, onAnswered }: { g: Goal } & Pick<Acts, "onActed" 
   }, [source, id]);
   const [drafts, setDrafts] = useState<Record<string, { text: string; own: boolean }>>({}), { text, own } = drafts[on ?? ""] ?? { text: "", own: false }; // one for each question, so moving between them loses nothing
   const write = (d: Partial<{ text: string; own: boolean }>): void => { if (on) setDrafts((all) => ({ ...all, [on]: { ...(all[on] ?? { text: "", own: false }), ...d } })); };
-  const [busy, setBusy] = useState(false), [msg, setMsg] = useState<{ t: string; bad: boolean; on: string } | null>(null), said = useRef<HTMLParagraphElement>(null);
+  const [busy, setBusy] = useState(false), [msg, setMsg] = useState<{ t: string; bad: boolean; on: string } | null>(null), said = useRef<HTMLDivElement>(null);
   useEffect(() => { if (msg) said.current?.focus(); }, [msg]);
   if (!msg && !q && wait?.kind !== "folder") return null; // a sign-in, credit or the limit: the card above says what to do, and the one below does it
-  const note = msg && (!msg.bad || msg.on === on) ? <p ref={said} tabIndex={-1} className={`msg${msg.bad ? " bad" : ""}`} role="status">{on && msg.on !== on ? "Your answer to the question before this one was sent." : msg.t}</p> : null;
+  const note = msg && (!msg.bad || msg.on === on) ? <Told hold={said} bad={msg.bad} t={on && msg.on !== on ? "Your answer to the question before this one was sent." : msg.t} /> : null;
   if (!q) {
     const [what, how] = (g.held ?? "").split(/ Tell Loki where its checkout is: /), cmd = how?.replace(/, then run loki start$/, ""), up = (x: string): string => x.charAt(0).toUpperCase() + x.slice(1);
     return (
-      <div className="card lead"><h3>Waiting on you</h3>
-        {!wait ? <p className="plain">Nothing more now.</p> : <p className="plain">{up(g.held ? what! : wait.say)}{g.held ? "" : "."}</p>}
-        {cmd ? <><p className="plain">Tell Loki where that repository is. Run this in the goal's folder, with the other folder's path filled in:</p><div className="raw">{cmd}</div></> : null}
+      <Sect title="Waiting on you" id="goal-waiting">
+        {!wait ? <p className="lk-f2">Nothing more now.</p> : <p>{up(g.held ? what! : wait.say)}{g.held ? "" : "."}</p>}
+        {cmd ? <><p>Tell Loki where that repository is. Run this in the goal's folder, with the other folder's path filled in:</p><pre className="lk-code">{cmd}</pre></> : null}
         {note}
-      </div>
+      </Sect>
     );
   }
   const part = partOf(g, q.part), rest = openQuestions(g).filter((x) => x !== q), c = card?.id === q.run_id ? card.card : null, choices = c?.choices ?? [], typed = own || text !== "" || !(choices.length || c?.decidable);
@@ -318,45 +320,44 @@ function Waiting({ g, onActed, onAnswered }: { g: Goal } & Pick<Acts, "onActed" 
     catch (e) { setMsg({ t: (e as Error).message, bad: true, on: q.run_id }); } finally { setBusy(false); }
   };
   return (
-    <div className="card lead">
-      <h3>Waiting on you</h3>
-      {part ? <p className="sub" style={FG2}>About the part: {part.title}</p> : null}
-      <p className="plain qsum" style={{ marginTop: 12, fontWeight: 600 }}>{c?.summary ?? q.question}</p>
-      {q.answered !== undefined ? <p className="plain">You answered: <b>{q.answered}</b></p> : <>
-      {choices.length || c?.decidable ? (
-        <div className="btns qchoices">
-          {choices.map((x) => <button key={x} type="button" className="btn qbtn" disabled={busy} onClick={() => void send({ text: x })}>{x}</button>)}
-          {c?.decidable ? <button type="button" className={`btn qbtn qdecide${choices.length ? "" : " pri"}`} disabled={busy} onClick={() => void send({ decide: true })}>Let Loki decide</button> : null}
-        </div>
-      ) : null}
-      {c?.decidable ? <p className="qhelp" style={FG2}>Let Loki decide: it picks the safest option from the goal and the project, and tells you what it chose.</p> : null}
-      {typed ? (
-        <form onSubmit={(e) => { e.preventDefault(); if (text.trim() && !busy) void send({ text: text.trim() }); }}>
-          <label className="f">Your answer<textarea className="inp" style={{ minHeight: 76, fontWeight: 400 }} value={text} onChange={(e) => write({ text: e.target.value })} placeholder="Say it in a sentence or two" /></label>
-          <div className="btns"><button type="submit" className="btn pri" disabled={busy || !text.trim()}>Send the answer</button></div>
-        </form>
-      ) : <button type="button" className="linkish" disabled={busy} onClick={() => write({ own: true })}>Write your own answer</button>}
+    <Sect title="Waiting on you" id="goal-waiting">
+      {part ? <p className="lk-f2 lk-sm">About the part: {part.title}</p> : null}
+      <p><b>{c?.summary ?? q.question}</b></p>
+      {q.answered !== undefined ? <p>You answered: <b>{q.answered}</b></p> : <>
+        {choices.length || c?.decidable ? (
+          <div className="lk-line" role="group" aria-label="Answers to choose from">
+            {choices.map((x) => <Button key={x} disabled={busy} onClick={() => void send({ text: x })}>{x}</Button>)}
+            {c?.decidable ? <Button kind={choices.length || lead !== "answer" ? "quiet" : "main"} disabled={busy} onClick={() => void send({ decide: true })}>Let Loki decide</Button> : null}
+          </div>
+        ) : null}
+        {c?.decidable ? <p className="lk-help">Let Loki decide: it picks the safest option from the goal and the project, and tells you what it chose.</p> : null}
+        {typed ? (
+          <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (text.trim() && !busy) void send({ text: text.trim() }); }}>
+            <TextArea label="Your answer" value={text} onChange={(e) => write({ text: e.target.value })} placeholder="Say it in a sentence or two" />
+            <div><Button type="submit" kind={lead === "answer" ? "main" : "quiet"} disabled={busy || !text.trim()}>Send the answer</Button></div>
+          </form>
+        ) : <div><Button kind="plain" small disabled={busy} onClick={() => write({ own: true })}>Write your own answer</Button></div>}
       </>}
-      {c && hasMore(c) ? <details className="qdetails"><summary>Details</summary><div className="raw">{c.details}</div></details> : null}
+      {c && hasMore(c) ? <details><summary>Details</summary><pre className="lk-code">{c.details}</pre></details> : null}
       {note}
       {rest.length ? (
-        <div className="blk"><h4 style={{ margin: 0 }}>Also waiting</h4>
-          <ul className="plainlist">{rest.map((x) => <li key={x.run_id}>{x.question} <button type="button" className="linkish" style={{ marginTop: 0 }} disabled={busy} onClick={() => setAt(x.run_id)} aria-label={`Answer this one: ${x.question}`}>Answer this one</button></li>)}</ul>
+        <div><h3 className="lk-label">Also waiting</h3>
+          <ul className="lk-left" aria-label="Also waiting">{rest.map((x) => <li key={x.run_id}><Icon id="ask" tone="warn" /><span>{x.question}</span><Button kind="plain" small disabled={busy} onClick={() => setAt(x.run_id)} aria-label={`Answer this one: ${x.question}`}>Answer this one</Button></li>)}</ul>
         </div>
       ) : null}
-    </div>
+    </Sect>
   );
 }
 
 const post = (g: Goal, verb: "steer" | "answer" | "stop", body: object): ReturnType<typeof actOnGoal> => actOnGoal(g.program_id, verb, g.repo, body);
 
-/** What a person did, for the loader: stopped it, set it going again (null: that start was refused), answered a question, or anything else worth reading again for. */
-interface Acts { onStopped?: (g: Goal) => void; onContinued?: (g: Goal, going: boolean) => void; onAnswered?: (g: Goal, run: string, text: string) => void; onActed?: () => void }
+/** What a person did, for the loader: stopped it, set it going again (null: that start was refused), answered a question, sent the plan a go or a change, or anything else worth reading again for. */
+interface Acts { onStopped?: (g: Goal) => void; onContinued?: (g: Goal, going: boolean) => void; onAnswered?: (g: Goal, run: string, text: string) => void; onPlanSent?: (g: Goal) => void; onActed?: () => void }
 
 const AMOUNT = /^(?:[1-9][0-9]{0,5}|0)(?:\.[0-9]{1,2})?$/; // what POST /v1/start takes (server/spawn.ts BUDGET)
 /** Continue a stopped goal. The goal's record keeps its parts and its answers, not the limit, the provider or the models of the start before: they are asked
  *  for again here, and a goal held at its limit does not go on until a person sets a new one or says there is none. */
-function Continue({ g, going, onContinued, onActed }: { g: Goal; /** set going a moment ago, and the machine has not said so yet */ going: boolean } & Acts) {
+function Continue({ g, going, lead, onContinued, onActed }: { g: Goal; /** set going a moment ago, and the machine has not said so yet */ going: boolean; lead: Lead } & Acts) {
   const sw = useStartWatch(), wait = goalWait(g), spent = wait?.kind === "limit", left = openQuestions(g).length;
   const [limit, setLimit] = useState(""), [none, setNone] = useState(false), [choice, setChoice] = useState<RunChoice>(NO_CHOICE);
   const amount = dollarText(limit), wrong = amount !== "" && !(AMOUNT.test(amount) && Number(amount) > 0), busy = sw.busy || going, ready = !busy && !wrong && (!spent || none || amount !== "");
@@ -368,49 +369,40 @@ function Continue({ g, going, onContinued, onActed }: { g: Goal; /** set going a
   };
   const bad = sw.view?.phase === "refused" || sw.view?.phase === "exited";
   return (
-    <form className="card" onSubmit={(e) => { e.preventDefault(); if (ready) void goOn(); }}>
-      <h3>Continue this goal</h3>
-      <p className="plain">It goes on where it stopped. {!left ? "Parts that are done are not done again." : wait ? "Answer the question first, or it stops there again." : `It left ${left} question${s(left)} open: continue it first, then answer here.`}</p>
-      <div className="fields" style={{ marginTop: 14, maxWidth: 420 }}>
-        <label>{spent ? "New limit, in USD" : "Stop at this cost (USD)"}<input inputMode="decimal" value={limit} disabled={none} onChange={(e) => setLimit(e.target.value)} placeholder={spent ? "More than before" : "No limit"} aria-describedby="goal-limit" aria-invalid={wrong || undefined} /></label>
-      </div>
-      {spent ? <label className="plain" style={{ display: "flex", gap: 10, alignItems: "center", cursor: "pointer" }}><input type="checkbox" checked={none} onChange={(e) => setNone(e.target.checked)} style={{ width: 16, height: 16 }} />Go on with no limit</label> : null}
-      <p className="note" id="goal-limit" style={FG2}>{wrong ? "Write the limit as an amount in dollars, such as 5 or 7.50." : spent ? `What was spent under the old limit counts toward the new one, so set more than that one. Cost so far: ${costOf(g)}.` : "A limit you set before is not carried over, so set it again here if you want one. What was spent under it still counts."}</p>
+    <form className="lk-sect lk-read" aria-label="Continue this goal" data-testid="goal-continue" onSubmit={(e) => { e.preventDefault(); if (ready) void goOn(); }}>
+      <h2>Continue this goal</h2>
+      <p>It goes on where it stopped. {!left ? "Parts that are done are not done again." : wait ? "Answer the question first, or it stops there again." : `It left ${left} question${s(left)} open: continue it first, then answer here.`}</p>
+      <TextField label={spent ? "New limit, in USD" : "Stop at this cost (USD)"} width="s" inputMode="decimal" value={limit} disabled={none} onChange={(e) => setLimit(e.target.value)} placeholder={spent ? "More than before" : "No limit"}
+        error={wrong ? "Write the limit as an amount in dollars, such as 5 or 7.50." : undefined}
+        help={spent ? `What was spent under the old limit counts toward the new one, so set more than that one. Cost so far: ${costOf(g)}.` : "A limit you set before is not carried over, so set it again here if you want one. What was spent under it still counts."} />
+      {spent ? <Checkbox label="Go on with no limit" checked={none} onChange={setNone} /> : null}
       <details><summary>Provider and models</summary>
-        <p className="plain">A provider or a model you chose before is not carried over either. Default is what this folder is set up to use.</p>
-        <div className="fields" style={{ marginTop: 12 }}><RunChoices value={choice} onChange={setChoice} /></div>
+        <p className="lk-f2">A provider or a model you chose before is not carried over either. Default is what this folder is set up to use.</p>
+        <div className="lk-sect"><RunChoices value={choice} onChange={setChoice} /></div>
       </details>
-      <div className="btns"><button type="submit" className={`btn${wait && !spent ? "" : " pri"}`} disabled={!ready}>{busy ? "Continuing" : "Continue"}</button></div>
-      {sw.view || going ? <p className={`msg${bad ? " bad" : ""}`} role="status">{sw.view && (bad || sw.view.phase === "queued") ? sw.view.text : "Continuing. Loki reads where it stopped, and the next part shows here when it starts."}</p> : null}
+      <div><Button type="submit" kind={lead === "continue" ? "main" : "quiet"} busy={busy} disabled={!ready}>{busy ? "Continuing" : "Continue"}</Button></div>
+      {sw.view || going ? <Told bad={bad} t={sw.view && (bad || sw.view.phase === "queued") ? sw.view.text : "Continuing. Loki reads where it stopped, and the next part shows here when it starts."} /> : null}
     </form>
   );
 }
 /** Tell a goal at work something, or stop it. onStop: it was stopped, and what the route says that does. */
 function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => void } & Acts) {
   const [text, setText] = useState(""), [busy, setBusy] = useState(false), [asking, setAsking] = useState(false), [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
-  const stop = useRef<HTMLButtonElement>(null), sure = useRef<HTMLButtonElement>(null), was = useRef(false), n = steerLength(text), over = n > STEER_MAX;
-  useEffect(() => { if (asking) sure.current?.focus(); else if (was.current) stop.current?.focus(); was.current = asking; }, [asking]);
+  const n = steerLength(text), over = n > STEER_MAX;
   const act = async (f: () => Promise<string | null>): Promise<void> => {
     setBusy(true); setMsg(null);
     try { const t = await f(); setMsg(t ? { t, bad: false } : null); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); setAsking(false); }
   };
   return (
-    <div className="card">
-      <h3>Step in</h3>
-      <form onSubmit={(e) => { e.preventDefault(); if (text.trim() && !over && !busy) void act(async () => { const { applies } = await post(g, "steer", { text: text.trim() }); setText(""); onActed?.(); return `Sent. ${applies ?? "Read before the next round of parts."}`; }); }}>
-        <label className="f" style={{ marginTop: 12 }}>Tell it something
-          <textarea className="inp" style={{ minHeight: 76, fontWeight: 400 }} value={text} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two" aria-describedby="goal-tell" /></label>
-        <p className="note" id="goal-tell" style={FG2}>{over ? `That is ${n} characters. Shorten it to ${STEER_MAX} to send it.` : "Read before the next round of parts."}</p>
-        {asking ? null : <div className="btns"><button type="submit" className="btn" disabled={busy || over || !text.trim()}>Send</button><button type="button" ref={stop} className="btn ghost" disabled={busy} onClick={() => { setMsg(null); setAsking(true); }}><Icon id="pause" />Stop</button></div>}
+    <Sect title="Step in" id="goal-step-in">
+      <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (text.trim() && !over && !busy) void act(async () => { const { applies } = await post(g, "steer", { text: text.trim() }); setText(""); onActed?.(); return `Sent. ${applies ?? "Read before the next round of parts."}`; }); }}>
+        <TextArea label="Tell it something" value={text} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two"
+          error={over ? `That is ${n} characters. Shorten it to ${STEER_MAX} to send it.` : undefined} help="Read before the next round of parts." />
+        <div className="lk-line"><Button type="submit" disabled={busy || over || !text.trim()}>Send</Button><Button kind="harm" icon="pause" disabled={busy} onClick={() => { setMsg(null); setAsking(true); }}>Stop</Button></div>
       </form>
-      {asking ? (
-        <div role="group" aria-label="Stop this goal?" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setAsking(false); } }}>
-          <p className="plain"><b>Stop this goal?</b> No new part starts. A part that is running finishes its own work first.</p>
-          <div className="btns"><button type="button" ref={sure} className="btn bad" disabled={busy} onClick={() => void act(async () => { onStop((await post(g, "stop", {})).effect ?? ""); return null; })}>{busy ? "Stopping" : "Stop the goal"}</button><button type="button" className="btn" onClick={() => setAsking(false)}>Keep going</button></div>
-        </div>
-      ) : null}
-      {msg ? <p className={`msg${msg.bad ? " bad" : ""}`} role={msg.bad ? "alert" : "status"}>{msg.t}</p> : null}
-    </div>
+      {asking ? <ConfirmDialog title="Stop this goal?" say="No new part starts. A part that is running finishes its own work first." verb="Stop the goal" busy={busy} onClose={() => setAsking(false)} onConfirm={() => void act(async () => { onStop((await post(g, "stop", {})).effect ?? ""); return null; })} /> : null}
+      {msg ? <Told t={msg.t} bad={msg.bad} /> : null}
+    </Sect>
   );
 }
 
@@ -418,59 +410,63 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
 export const planHeld = (g: Goal): boolean => isStopped(g) && g.wanted === "held" && g.plan_waits === true;
 /** The goal's page draws the plan step: while the goal goes on, and when it is held by its plan. */
 export const showsPlan = (g: Goal): boolean => g.state !== "finished" && (!isStopped(g) || planHeld(g));
-function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrStates | null; going: boolean; back: Back; children?: ReactNode } & Acts) {
+/** The State mark of a goal that has one of the six states; a goal that finished, stopped or is not known is marked by a Tag (stateTag). */
+const stateOf = (g: Goal): WorkState | null => (g.state === "finished" || stopping(g) || isStopped(g) ? null : goalWait(g) ? "waiting" : g.state === "running" ? "running" : g.state === "waiting" ? "waiting" : null);
+function Detail({ g, prs, going, back, notes, codeOnly, ...acts }: { g: Goal; prs: PrStates | null; going: boolean; back: Back; notes?: ReactNode; codeOnly: boolean } & Acts) {
   // What a stop does, in the route's words, for as long as it is true; the focus goes there, because the button that had it is gone. The same when a goal goes on.
   const [effect, setEffect] = useState<{ t: string; ending: boolean } | null>(null), now = useRef<HTMLParagraphElement>(null), ending = stopping(g), still = isStopped(g), did = useRef<"stop" | "go" | null>(null);
   useEffect(() => {
     if ((did.current === "stop" || (did.current === "go" && !still)) && (!document.activeElement || document.activeElement === document.body)) now.current?.focus();
     if (going) did.current = "go"; else if (!still || did.current === "stop") did.current = null;
   }, [effect, still, going]);
-  const heldPlan = planHeld(g);
-  const first = g.state !== "finished" && (g.state === "waiting" || still || goalWait(g) !== null); // a paused or waiting goal shows its one next step before anything else
-  const next = <p className="plain" ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>;
-  const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), more = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, kept = g.parts.filter((p) => p.receipt), wrote = g.parts.filter((p) => p.note);
+  const heldPlan = planHeld(g), lead: Lead = g.plan_waits && showsPlan(g) ? "plan" : still ? "continue" : goalWait(g)?.kind === "question" ? "answer" : null;
+  const [more, setMore] = useState(false);
+  const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), rest = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, kept = g.parts.filter((p) => p.receipt), wrote = g.parts.filter((p) => p.note), mark = stateOf(g);
+  useFrame({ title, repo: g.repo });
+  const next = <p ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>;
   return (
-    <div className="in">
-      <div className="ihead"><a className="back" href={back.href}><Icon id="back" />{back.label}</a><button type="button" className="btn ghost" onClick={acts.onActed}>Refresh</button></div>
-      {children}
-      {g.state === "finished" ? <RepoDoor repo={g.repo} /> : null}
-      {first ? <div className="ask"><h2>Next step</h2>{next}</div> : null}
-      <div className="dh">
-        <p className="meta" style={{ ...FG2, marginTop: 4 }}>{g.repo}</p>
-        <h2 tabIndex={-1}>{title}</h2>
-        {!more ? null : more.length > 700 ? <details><summary>The whole goal</summary><p className="plain pre-wrap">{whole}</p></details> : <p className="plain pre-wrap">{more}</p>}
+    <div className="lk-split" data-testid="goal-page">
+      <PageHead title={title} state={mark ?? undefined}
+        facts={<>{mark ? null : <span className="lk-mark" data-testid="goal-state"><Icon id={chip.icon} tone={chip.tone} /><span>{chip.word}</span></span>}{codeOnly ? <Tag>Preview</Tag> : null}<span className="lk-f3">{g.repo}</span></>}
+        actions={<><Button kind="plain" icon="back" href={back.href}>{back.label}</Button><Button onClick={acts.onActed}>Refresh</Button></>} />
+      <div className="lk-grow">
+        {notes}
+        {g.state === "finished" ? <RepoDoor repo={g.repo} /> : null}
+        {!rest ? null : rest.length > 700 ? <details><summary>The whole goal</summary><p className="lk-text">{whole}</p></details> : <Sect title="The goal" id="goal-text"><p className="lk-text">{rest}</p></Sect>}
+        <Sect title="Result" id="goal-result"><p role="status">{sentenceOf(g)}</p></Sect>
+        <Sect title="What to do now" id="goal-next">{next}</Sect>
+        {showsPlan(g) ? <PlanStep id={g.program_id} repo={g.repo} held={heldPlan} stamp={`${g.wave} ${g.parts.length} ${g.state} ${g.wanted ?? ""}`} waits={g.plan_waits === true} onMoved={acts.onActed} onSent={() => acts.onPlanSent?.(g)} /> : null}
+        {g.ledger ? <Needed g={g} ledger={g.ledger} /> : null}
+        <Waiting g={g} lead={lead} onActed={acts.onActed} onAnswered={acts.onAnswered} />
+        {still ? <Continue g={g} going={going} lead={lead} {...acts} /> : null}
+        {g.ledger ? <LedgerLines g={g} ledger={g.ledger} /> : <Promises g={g} />}
+        <Parts g={g} />
+        <Grants g={g} />
+        {g.pull_request ? <GitHubCard merge={null} prUrl={g.pull_request.url} prDraft={g.pull_request.draft} prState={prs?.states[g.pull_request.url] ?? null} checking={prs?.checking ?? false} /> : null}
+        {still || ending || g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host) ? null : <StepIn g={g} {...acts} onStop={(t) => { const then: Goal = { ...g, wanted: "stopped" }; did.current = "stop"; setEffect({ t, ending: stopping(then) }); acts.onStopped?.(g); }} />}
+        <section className="lk-sect" aria-label="Details" data-testid="goal-details">
+          <Fold label="Details" open={more} onToggle={() => setMore(!more)} />
+          {more ? <>
+            <FactList items={[
+              ["Preview", codeOnly ? NEW_LINE : ""], ["Cost so far", costOf(g)], ["Time", g.elapsed_s === null ? "no part has started yet" : `${duration(g.elapsed_s)} since the first part started`],
+              ["Rounds", `${g.wave} planned; a round is a set of parts planned together`], ["From people", g.answers ? `${g.answers} answer${s(g.answers)} or direction${s(g.answers)} given` : "no answer or direction given yet"],
+              ["Started by", `${o.this_host ? "this computer" : "another computer"} (${o.host}), process ${o.pid}${o.alive === true ? ", working now" : o.alive === false ? ", no longer running" : ""}`],
+              ["Record", g.record], ["Next, from the command line", g.next], ["Recorded reason", g.stop_reason && g.state !== "finished" ? g.stop_reason : ""],
+              ["Continue it from a terminal", still ? "loki start --program with the same goal, in its folder" : ""],
+            ]} />
+            {kept.length ? <div><h3 className="lk-label">Receipts</h3><ul className="lk-left" aria-label="Receipts">{kept.map((p) => <li key={partId(p)}><Icon id="file" tone="f3" /><span className="lk-cut">{p.title}: <code>{p.receipt}</code></span><span /></li>)}</ul></div> : null}
+            {wrote.length ? <div><h3 className="lk-label">What Loki wrote about the parts</h3><ul className="lk-left" aria-label="What Loki wrote about the parts">{wrote.map((p) => <li key={partId(p)}><Icon id="file" tone="f3" /><span>{p.title}: <code>{p.note}</code></span><span /></li>)}</ul></div> : null}
+          </> : null}
+        </section>
       </div>
-      <div className="card">
-        <span className={chip.cls}>{chip.word}</span>
-        <p className="qsum" style={{ marginTop: 12, fontWeight: 600 }} role="status">{sentenceOf(g)}</p>
-        {first ? null : next}
-      </div>
-      {showsPlan(g) ? <PlanStep id={g.program_id} repo={g.repo} held={heldPlan} stamp={`${g.wave} ${g.parts.length} ${g.state} ${g.wanted ?? ""}`} waits={g.plan_waits === true} onMoved={acts.onActed} /> : null}
-      {g.ledger ? <Needed g={g} ledger={g.ledger} /> : null}
-      <Waiting g={g} onActed={acts.onActed} onAnswered={acts.onAnswered} />
-      {still ? <Continue g={g} going={going} {...acts} /> : null}
-      {g.ledger ? <LedgerLines g={g} ledger={g.ledger} /> : <Promises g={g} />}
-      <Parts g={g} />
-      <Grants g={g} />
-      {g.pull_request ? <GitHubCard merge={null} prUrl={g.pull_request.url} prDraft={g.pull_request.draft} prState={prs?.states[g.pull_request.url] ?? null} checking={prs?.checking ?? false} /> : null}
-      <details className="card">
-        <summary>Details</summary>
-        <dl className="kv" style={{ marginTop: 14 }}>
-          <dt>Cost so far</dt><dd>{costOf(g)}</dd>
-          <dt>Time</dt><dd>{g.elapsed_s === null ? "no part has started yet" : `${duration(g.elapsed_s)} since the first part started`}</dd>
-          <dt>Rounds</dt><dd>{g.wave} planned; a round is a set of parts planned together</dd>
-          <dt>From people</dt><dd>{g.answers ? `${g.answers} answer${s(g.answers)} or direction${s(g.answers)} given` : "no answer or direction given yet"}</dd>
-          <dt>Started by</dt><dd>{o.this_host ? "this computer" : "another computer"} ({o.host}), process {o.pid}{o.alive === true ? ", working now" : o.alive === false ? ", no longer running" : ""}</dd>
-          <dt>Record</dt><dd className="mono">{g.record}</dd>
-          <dt>Next, from the command line</dt><dd>{g.next}</dd>
-          {g.stop_reason && g.state !== "finished" ? <><dt>Recorded reason</dt><dd>{g.stop_reason}</dd></> : null}
-          {still ? <><dt>Continue it from a terminal</dt><dd><span className="cmd">loki start --program</span> with the same goal, in its folder</dd></> : null}
-        </dl>
-        {kept.length ? <div className="blk"><h3>Receipts</h3><ul className="plainlist">{kept.map((p) => <li key={`${p.wave}-${p.id}`} className="clip">{p.title}: <span className="mono">{p.receipt}</span></li>)}</ul></div> : null}
-        {wrote.length ? <div className="blk"><h3>What Loki wrote about the parts</h3><ul className="plainlist">{wrote.map((p) => <li key={`${p.wave}-${p.id}`} className="clip">{p.title}: <span className="mono">{p.note}</span></li>)}</ul></div> : null}
-      </details>
-      {still || ending || g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host) ? null : <StepIn g={g} {...acts} onStop={(t) => { const then: Goal = { ...g, wanted: "stopped" }; did.current = "stop"; setEffect({ t, ending: stopping(then) }); acts.onStopped?.(g); }} />}
-      {g.change_id && g.parts.some((p) => p.run) ? <p className="note"><a href={href.work(g.change_id)} style={{ ...FG2, textDecoration: "underline" }}>All of its runs, as one piece of work</a></p> : null}
+      <aside className="lk-rail" aria-label="About the goal" data-testid="goal-rail">
+        <FactList rail items={[
+          ["Repository", g.repo], ["Pull request", g.pull_request ? <a href={g.pull_request.url} target="_blank" rel="noreferrer">{g.pull_request.draft ? "Draft" : "Open"}</a> : ""],
+          ["Cost", costOf(g)], ["Time", g.elapsed_s === null ? "" : duration(g.elapsed_s)], ["Rounds", g.wave ? String(g.wave) : ""],
+          ["Started by", `${o.this_host ? "this computer" : o.host}`],
+          ["Runs", g.change_id && g.parts.some((p) => p.run) ? <a href={href.work(g.change_id)}>All of its runs</a> : ""],
+        ]} />
+      </aside>
     </div>
   );
 }
@@ -491,7 +487,7 @@ const ACTIONS = ["pr.open", "deploy.preview", "package.add", "merge:main"];
 function GiveForm({ goal, repo, onGiven }: { goal: string; repo: string; onGiven: () => void }) {
   const [open, setOpen] = useState(false), [actions, setActions] = useState<string[]>(["pr.open"]), [repos, setRepos] = useState(repo), [until, setUntil] = useState(""), [limit, setLimit] = useState("5"), [usd, setUsd] = useState("");
   const { busy, said, act } = useAct(onGiven);
-  if (!open) return <div className="btns"><button type="button" className="btn" onClick={() => setOpen(true)}>Give leave</button></div>;
+  if (!open) return <div><Button onClick={() => setOpen(true)}>Give leave</Button></div>;
   const give = (): void => void act(async () => {
     const day = until.length === 10 ? `${until}T23:59:59Z` : until;
     await giveGrant({ goal, actions, repos: repos.split(",").map((x) => x.trim()).filter(Boolean), targets: [], until: day, limit: Number(limit), limit_usd: usd.trim() === "" ? null : Number(usd) });
@@ -499,18 +495,16 @@ function GiveForm({ goal, repo, onGiven }: { goal: string; repo: string; onGiven
     return "Given.";
   });
   return (
-    <div className="blk">
-      <div className="fields">
-        <fieldset style={{ border: 0, padding: 0, margin: 0 }}><legend className="sub">What it may do</legend>
-          {ACTIONS.map((a) => <label key={a} style={{ display: "block", fontSize: 13 }}><input type="checkbox" checked={actions.includes(a)} onChange={(e) => setActions(e.target.checked ? [...actions, a] : actions.filter((x) => x !== a))} /> {actionWord(a)}</label>)}
-        </fieldset>
-        <label>Repositories (comma separated)<input className="inp" value={repos} onChange={(e) => setRepos(e.target.value)} /></label>
-        <label>Until (date)<input className="inp" type="date" value={until} onChange={(e) => setUntil(e.target.value)} /></label>
-        <label>How many times<input className="inp" type="number" min={1} value={limit} onChange={(e) => setLimit(e.target.value)} /></label>
-        <label>Most to spend in dollars (optional)<input className="inp" type="number" min={0} value={usd} onChange={(e) => setUsd(e.target.value)} /></label>
-      </div>
-      <div className="btns"><button type="button" className="btn pri" disabled={busy || actions.length === 0 || until === "" || !(Number(limit) >= 1)} onClick={give}>Give</button><button type="button" className="btn" disabled={busy} onClick={() => setOpen(false)}>Cancel</button></div>
-      <Said said={said} />
+    <div className="lk-sect lk-read">
+      <fieldset className="lk-sect"><legend className="lk-label">What it may do</legend>
+        {ACTIONS.map((a) => <Checkbox key={a} label={actionWord(a)} checked={actions.includes(a)} onChange={(on) => setActions(on ? [...actions, a] : actions.filter((x) => x !== a))} />)}
+      </fieldset>
+      <TextField label="Repositories (comma separated)" value={repos} onChange={(e) => setRepos(e.target.value)} />
+      <TextField label="Until (date)" type="date" width="s" value={until} onChange={(e) => setUntil(e.target.value)} />
+      <TextField label="How many times" type="number" min={1} width="s" value={limit} onChange={(e) => setLimit(e.target.value)} />
+      <TextField label="Most to spend in dollars (optional)" type="number" min={0} width="s" value={usd} onChange={(e) => setUsd(e.target.value)} />
+      <div className="lk-line"><Button kind="quiet" busy={busy} disabled={actions.length === 0 || until === "" || !(Number(limit) >= 1)} onClick={give}>Give</Button><Button kind="plain" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button></div>
+      {said ? <Told t={said.t} bad={said.bad} /> : null}
     </div>
   );
 }
@@ -519,13 +513,13 @@ export function GrantsView({ grants, error, goal, repo, onChanged }: { grants: G
   const { busy, said, act } = useAct(onChanged);
   const back = (id: string): void => void act(async () => { await takeBackGrant(id); return "Taken back."; });
   return (
-    <div className="card"><h3>What it may do without asking</h3>
-      {!grants ? (error ? <div className="err" role="alert">{error}</div> : <Loading what="Reading its leave" />) : grants.length === 0 ? <p className="plain">No limits were set here, so it opens pull requests as your policy says. Once you give leave, it opens them alone only inside what you gave; any other is a draft.</p> : (
-        <ul className="plainlist">{grants.map((gr) => { const l = grantLine(gr); return <li key={gr.id}>{l.say} {l.live ? <button type="button" className="btn" disabled={busy} onClick={() => back(gr.id)}>Take back</button> : null}</li>; })}</ul>
+    <Sect title="What it may do without asking" id="goal-grants">
+      {!grants ? (error ? <ErrorNote title="Its leave could not be read" what={error} /> : <Loading what="Reading its leave" rows={2} />) : grants.length === 0 ? <p className="lk-f2">No limits were set here, so it opens pull requests as your policy says. Once you give leave, it opens them alone only inside what you gave; any other is a draft.</p> : (
+        <ul className="lk-left" aria-label="Leave given">{grants.map((gr) => { const l = grantLine(gr); return <li key={gr.id}><Icon id={l.live ? "check" : "dash"} tone={l.live ? "ok" : "f3"} /><span>{l.say}</span>{l.live ? <Button small disabled={busy} onClick={() => back(gr.id)}>Take back</Button> : <span />}</li>; })}</ul>
       )}
-      <Said said={said} />
+      {said ? <Told t={said.t} bad={said.bad} /> : null}
       <GiveForm goal={goal} repo={repo} onGiven={onChanged} />
-    </div>
+    </Sect>
   );
 }
 function Grants({ g }: { g: Goal }) {
@@ -550,19 +544,18 @@ const away = (r: Read<unknown> | null | undefined): boolean => r?.status === 403
 export function GoalsView({ list, id, repo = null, one = null, prs = null, codeOnly = unprovenYet(), going = false, back, ...acts }: GoalsViewProps) {
   const row = pick(list.data?.programs ?? [], id, repo);
   const open = one?.data && (row ? keyOf(one.data) === keyOf(row) : one.data.program_id === id) ? one.data : row;
-  const fresh = codeOnly ? <p className="note info" style={{ marginTop: 4 }}>{NEW_LINE}</p> : null;
-  const gone = <a className="btn" href={back.href}>{back.label}</a>;
-  if ((away(list) && !list.data) || (away(one) && !open)) return <section className="page"><div className="dwrap"><EmptyState say={NOT_HERE} next={gone} /></div></section>;
+  const gone = <Button href={back.href}>{back.label}</Button>;
+  if ((away(list) && !list.data) || (away(one) && !open)) return <div className="lk-pad" data-testid="goal-page"><Empty icon="lock" title="Goals are not shown here" action={gone} center>{NOT_HERE}</Empty></div>;
+  if (open) {
+    const notes = one?.error ? <Note icon="alert">Could not read this goal again. {one.error}</Note> : null;
+    return <Detail key={keyOf(open)} g={open} prs={prs} going={going} back={back} notes={notes} codeOnly={codeOnly} {...acts} />;
+  }
   return (
-    <section className="detail" aria-label="The goal">
-      {open ? <Detail key={keyOf(open)} g={open} prs={prs} going={going} back={back} {...acts}>{fresh}{one?.error ? <div className="note warn" role="status">Could not read this goal again. {one.error}</div> : null}</Detail>
-        : (
-          <div className="in"><a className="back" href={back.href}><Icon id="back" />{back.label}</a>
-            {!one || (one.loading && !one.error) ? <Loading what="Reading the goal" rows={5} />
-              : <EmptyState say={one.status === 404 ? "This goal is not shown on this machine now. Its folder may be gone, or a newer goal took its place." : one.error ?? "The goal could not be read."} next={<div className="btns" style={{ justifyContent: "center", marginTop: 0 }}>{gone}</div>} />}
-          </div>
-        )}
-    </section>
+    <div className="lk-pad" data-testid="goal-page">
+      {!one || (one.loading && !one.error) ? <Loading what="Reading the goal" rows={5} />
+        : one.status === 404 ? <Empty icon="inbox" title="This goal is not shown here" action={gone} center>This goal is not shown on this machine now. Its folder may be gone, or a newer goal took its place.</Empty>
+        : <ErrorNote what={one.error ?? "The goal could not be read."} action={gone} />}
+    </div>
   );
 }
 
@@ -585,6 +578,11 @@ function read(path: string, every: number, force = false): void {
 /** A stop the route accepted, put into what was read before it, so the page does not say the goal is working until the next read is in. */
 function patchStopped(g: Goal): void {
   const f = (x: Goal): Goal => (keyOf(x) === keyOf(g) ? { ...x, wanted: "stopped", stop_reason: "stopped by you in the Loki Hub" } : x);
+  reads = Object.fromEntries(Object.entries(reads).map(([k, v]) => [k, !v.data ? v : { ...v, data: k === LIST ? { ...(v.data as GoalsAnswer), programs: (v.data as GoalsAnswer).programs.map(f) } : f(v.data as Goal) }])); told();
+}
+/** A go or a changed line the route accepted: the plan no longer waits, whatever was read before it says, so the page does not show the old plan until the next read is in. */
+function patchPlanSent(g: Goal): void {
+  const f = (x: Goal): Goal => (keyOf(x) === keyOf(g) ? { ...x, plan_waits: false } : x);
   reads = Object.fromEntries(Object.entries(reads).map(([k, v]) => [k, !v.data ? v : { ...v, data: k === LIST ? { ...(v.data as GoalsAnswer), programs: (v.data as GoalsAnswer).programs.map(f) } : f(v.data as Goal) }])); told();
 }
 /** The questions answered on this page say so until the machine no longer lists them: a status takes a while, and a second, different answer would be stored too. */
@@ -616,6 +614,7 @@ export function Goals({ tick, id, back }: { tick: number; id: string; back: Back
   const acted = useCallback((): void => look(true), [look]);
   const onStopped = useCallback((g: Goal): void => { patchStopped(g); look(true); }, [look]);
   const onContinued = useCallback((g: Goal, going: boolean): void => { if (going) goalSetGoing(g.goal, g.repo); else goalNotStarted(g.goal); }, []);
+  const onPlanSent = useCallback((g: Goal): void => { patchPlanSent(g); look(true); }, [look]);
   const onAnswered = useCallback((g: Goal, run: string, text: string): void => { answered = { ...answered, [answerKey(g, run)]: text }; told(); }, []);
-  return <GoalsView list={all} id={id} one={one} prs={prs} repo={repo} back={back} going={!!coming && coming.repo !== null && isDue(coming, one?.data ?? row ?? { goal: "", repo: "" })} onStopped={onStopped} onContinued={onContinued} onAnswered={onAnswered} onActed={acted} />;
+  return <GoalsView list={all} id={id} one={one} prs={prs} repo={repo} back={back} going={!!coming && coming.repo !== null && isDue(coming, one?.data ?? row ?? { goal: "", repo: "" })} onStopped={onStopped} onContinued={onContinued} onAnswered={onAnswered} onPlanSent={onPlanSent} onActed={acted} />;
 }

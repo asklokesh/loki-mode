@@ -165,17 +165,18 @@ export function restartsLine(rs: { at: string; exit: number | null; signal: stri
 }
 
 // ---- Run page sections and grouping (the run page shows the big picture first; each section has its own address) ----
-export type RunSection = "overview" | "promised" | "open" | "change" | "proof" | "rounds" | "cost" | "history" | "record";
-/** The four tabs a work page draws. */
-export const SECTIONS: [RunSection, string][] = [["overview", "Overview"], ["open", "To check"], ["change", "Change"], ["proof", "Proof"]];
-const OLD_SECTIONS: readonly string[] = ["overview", "promised", "open", "change", "proof", "rounds", "cost", "history", "record"];
-/** Every address ever drawn still opens: the nine old names are accepted, and tabOf folds them onto the four. */
+export type RunSection = "overview" | "promised" | "open" | "change" | "activity" | "proof" | "rounds" | "cost" | "history" | "record";
+/** The four tabs a work page draws (Promises, Change, Activity, Record); the top of the page (result, what to do now) is always there. */
+export type RunTab = "open" | "change" | "activity" | "proof";
+export const SECTIONS: [RunTab, string][] = [["open", "Promises"], ["change", "Change"], ["activity", "Activity"], ["proof", "Record"]];
+const OLD_SECTIONS: readonly string[] = ["overview", "promised", "open", "change", "activity", "proof", "rounds", "cost", "history", "record"];
+/** Every address ever drawn still opens: the old names are accepted, and tabOf folds them onto the four tabs. */
 export const isSection = (s: string | undefined): s is RunSection => !!s && OLD_SECTIONS.includes(s);
-/** The tab an address opens, and whether it also unfolds Details (rounds, cost and attempts live there now). promised opens To check, record opens Proof. */
-export function tabOf(s: RunSection): { tab: RunSection; details: boolean } {
-  if (s === "promised") return { tab: "open", details: false };
-  if (s === "record") return { tab: "proof", details: false };
-  if (s === "rounds" || s === "cost" || s === "history") return { tab: "overview", details: true };
+/** The tab an address opens, and whether it also unfolds the record's folds (rounds, cost and attempts live there now). overview, promised and open open Promises; proof and record open Record. */
+export function tabOf(s: RunSection): { tab: RunTab; details: boolean } {
+  if (s === "overview" || s === "promised" || s === "open") return { tab: "open", details: false };
+  if (s === "record" || s === "proof") return { tab: "proof", details: false };
+  if (s === "rounds" || s === "cost" || s === "history") return { tab: "proof", details: true };
   return { tab: s, details: false };
 }
 

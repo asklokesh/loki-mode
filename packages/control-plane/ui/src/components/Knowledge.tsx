@@ -1,107 +1,91 @@
-// What Loki knows about your repositories, where each fact came from and what is stale (#987). New file: Settings.tsx shows one repository's instruction
-// files; nothing showed the facts of the knowledge layer (loki-ts/src/knowledge/). Drawn from GET /v1/knowledge and GET /v1/knowledge/facts. A fact is text
-// somebody else wrote: it is drawn as text, and its link only when it is https.
-import { useCallback, useEffect, useRef, useState } from "react";
+// What Loki knows about your repositories, where each fact came from and what is stale (#knowledge, and the Knowledge tab of one repository). Drawn from GET /v1/knowledge
+// and GET /v1/knowledge/facts. A fact is text somebody else wrote: it is drawn as text, and its link only when it is https.
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { getFacts, getKnownSources, HttpError, syncKnowledge, type FactsAnswer, type FactState, type KnownFact, type KnownSource } from "../api";
-import { ago, day, safeHttpsHref } from "../lib/model";
-import { labelClass } from "../lib/pages";
+import { day, safeHttpsHref } from "../lib/model";
 import { setQuery, useRoute } from "../lib/router";
-import { FilterBar, filterValues, type FilterSpec } from "./FilterBar";
+import { Button, Fold } from "./Controls";
+import { filtersOf, repoTabs } from "./Repos";
 import { firstSentence } from "./QuestionCard";
-import { EmptyState, Loading, Say } from "./Shell";
+import { Tile, Tiles } from "./Chart";
+import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
+import { DataTable, FilterBar, type Column } from "./Table";
+import { Icon } from "./Icon";
 
 const KIND: Record<KnownSource["kind"], string> = { code: "Repository on this computer", code_host: "Issues and reviews", tracker: "Tickets", documents: "Documents" };
-const STATE: Record<FactState, { word: string; cls: string; means: string }> = {
-  current: { word: "FRESH", cls: labelClass("VERIFIED"), means: "Nothing it is about has changed since." },
-  stale: { word: "STALE", cls: labelClass("NOT_PROVEN"), means: "What it is about has changed since. It is marked whenever it is used." },
-  retired: { word: "RETIRED", cls: labelClass(""), means: "Its check failed, or it was taken back. It is not used any more." },
+const STATE: Record<FactState, { word: string; icon: "check" | "half" | "x"; tone: "ok" | "warn" | "f3"; means: string }> = {
+  current: { word: "Fresh", icon: "check", tone: "ok", means: "Nothing it is about has changed since." },
+  stale: { word: "Stale", icon: "half", tone: "warn", means: "What it is about has changed since. It is marked whenever it is used." },
+  retired: { word: "Retired", icon: "x", tone: "f3", means: "Its check failed, or it was taken back. It is not used any more." },
 };
 const s = (n: number): string => (n === 1 ? "" : "s");
 
-/** One count of the last measurement, with what it was measured on. */
-function Count({ title, m, none }: { title: string; m: { cases: number; served: number } | null; none: string }) {
-  return (
-    <div className="card fact">
-      <div className="k">{title}</div>
-      <div className={`v ${m ? (m.served ? "bad" : "ok") : ""}`} style={m ? undefined : { fontSize: 22 }}>{m ? m.served : "Not measured"}</div>
-      <div className="s">{m ? `of ${m.cases} planted case${s(m.cases)}` : none}</div>
-    </div>
-  );
+const measure = (label: string, m: { cases: number; served: number } | null): ReactNode => (
+  <Tile label={label} state={m ? "value" : "missing"} value={m ? m.served : undefined} sample={m ? `of ${m.cases} planted case${s(m.cases)}` : "The check has not run on this computer."} />
+);
+
+function sourceColumns(onSync: (id: string | null) => void, busy: string | null): Column<KnownSource>[] {
+  return [
+    { key: "name", label: "Source", cell: (x) => <><a className="lk-name lk-cut" href={`#knowledge?source=${encodeURIComponent(x.name)}`}>{x.name}</a>{x.behind || x.note ? <span className="lk-f3 lk-xs"> {x.behind ? "It has changed since it was read. " : ""}{x.note ?? ""}</span> : null}</> },
+    { key: "kind", label: "Kind", w: 200, from: 1280, cell: (x) => KIND[x.kind] ?? x.kind },
+    { key: "read", label: "Read", w: 112, cell: (x) => (x.synced_at ? <Time at={x.synced_at} /> : "never") },
+    { key: "fresh", label: "Fresh", w: 80, num: true, cell: (x) => x.items.current },
+    { key: "stale", label: "Stale", w: 80, num: true, cell: (x) => x.items.stale },
+    { key: "retired", label: "Retired", w: 88, num: true, from: 1280, cell: (x) => x.items.retired },
+    { key: "act", label: "", w: 96, num: true, cell: (x) => <span className="lk-late"><Button small disabled={busy !== null} onClick={() => onSync(x.id)}>Read again</Button></span> },
+  ];
 }
 
-function Sources({ sources, busy, onSync }: { sources: readonly KnownSource[]; busy: string | null; onSync: (id: string | null) => void }) {
-  return (
-    <div className="card">
-      <div className="ihead"><h2>Where it comes from</h2><button type="button" className="btn" disabled={busy !== null} onClick={() => onSync(null)}>{busy === "all" ? "Reading" : "Read all again"}</button></div>
-      <div className="tw"><table>
-        <thead><tr><th>Source</th><th>Kind</th><th>Read</th><th className="num">Fresh</th><th className="num">Stale</th><th className="num">Retired</th></tr></thead>
-        <tbody>{sources.map((x) => (
-          <tr key={x.id}>
-            <td><a className="lnk" href={`#knowledge?source=${encodeURIComponent(x.name)}`}>{x.name}</a>{x.behind || x.note ? <div className="sub">{x.behind ? "It has changed since it was read. " : ""}{x.note ?? ""}</div> : null}</td>
-            <td>{KIND[x.kind] ?? x.kind}</td>
-            <td>{x.synced_at ? ago(x.synced_at) : "never"}</td>
-            <td className="num">{x.items.current}</td><td className="num">{x.items.stale}</td><td className="num">{x.items.retired}</td>
-          </tr>
-        ))}</tbody>
-      </table></div>
-    </div>
-  );
-}
-
-function Fact({ f }: { f: KnownFact }) {
-  const link = safeHttpsHref(f.url);
-  const title = firstSentence(f.title, 160);
-  const more = f.text.trim() !== f.title.trim() || title !== f.title.trim();
-  return (
-    <tr>
-      <td>{link ? <a className="lnk" href={link} target="_blank" rel="noopener noreferrer">{title}</a> : title}
-        {f.state !== "current" && f.why_stale ? <div className="sub">{f.why_stale}</div> : null}
-        {more || f.path ? <details><summary>Details</summary><div className="raw">{[f.path, more ? f.text.slice(0, 2000) : null].filter(Boolean).join("\n\n")}</div></details> : null}</td>
-      <td>{f.source}</td>
-      <td>{day(f.date) || "not dated"}</td>
-      <td className="mono">{f.commit ? f.commit.slice(0, 7) : "none"}</td>
-      <td><span className={STATE[f.state].cls} title={STATE[f.state].means}>{STATE[f.state].word}</span></td>
-    </tr>
-  );
-}
+const factColumns: Column<KnownFact>[] = [
+  { key: "fact", label: "Fact", cell: (f) => {
+    const link = safeHttpsHref(f.url), title = firstSentence(f.title, 160), more = f.text.trim() !== f.title.trim() || title !== f.title.trim();
+    return (
+      <>
+        {link ? <a className="lk-name" href={link} target="_blank" rel="noopener noreferrer">{title}</a> : <span className="lk-name">{title}</span>}
+        {f.state !== "current" && f.why_stale ? <span className="lk-f3 lk-xs lk-line">{f.why_stale}</span> : null}
+        {more || f.path ? <details><summary>Details</summary><pre className="lk-code">{[f.path, more ? f.text.slice(0, 2000) : null].filter(Boolean).join("\n\n")}</pre></details> : null}
+      </>
+    );
+  } },
+  { key: "source", label: "Source", w: 200, from: 1280, cell: (f) => f.source },
+  { key: "date", label: "Changed", w: 120, cell: (f) => day(f.date) || <span className="lk-f3" title="Not dated">-</span> },
+  { key: "commit", label: "Commit", w: 96, from: 1400, cell: (f) => (f.commit ? <span className="lk-mono">{f.commit.slice(0, 7)}</span> : <span className="lk-f3" title="No commit">-</span>) },
+  { key: "state", label: "State", w: 112, cell: (f) => <span className="lk-mark" title={STATE[f.state].means}><Icon id={STATE[f.state].icon} tone={STATE[f.state].tone} /><span>{STATE[f.state].word}</span></span> },
+];
 
 export interface KnowledgeViewProps {
   sources: readonly KnownSource[] | null; facts: FactsAnswer | null; /** status 409: who may read a source was checked too long ago */ err: { status: number; message: string } | null; loading: boolean;
-  busy: string | null; msg: { t: string; bad: boolean } | null; onSync: (id: string | null) => void; onRetry: () => void; onMore: () => void; filtered: boolean; bar?: React.ReactNode; /** drawn inside a repository page: no page frame of its own */ embedded?: boolean;
+  busy: string | null; msg: { t: string; bad: boolean } | null; onSync: (id: string | null) => void; onRetry: () => void; onMore: () => void; filtered: boolean; bar?: ReactNode; /** drawn inside a repository page: no tabs of the all-repository lists */ embedded?: boolean;
 }
 /** The page, pure in its props. */
 export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync, onRetry, onMore, filtered, bar = null, embedded = false }: KnowledgeViewProps) {
-  const said = msg ? <p className={`msg${msg.bad ? " bad" : ""}`} role="status">{msg.t}</p> : null;
-  let body: React.ReactNode;
-  if (err?.status === 403 || err?.status === 404) body = <EmptyState say="What Loki knows is read from the computer that runs this Hub, by the person it belongs to. Open the Hub there." next={<a className="btn" href="#all">See all work</a>} />;
-  else if (err?.status === 409) body = <><EmptyState say="Who may read these sources was checked too long ago, so nothing is shown until it is checked again." next={<button type="button" className="btn pri" disabled={busy !== null} onClick={() => onSync(null)}>{busy ? "Reading" : "Read them again"}</button>} /><details><summary>Details</summary><div className="raw">{err.message}</div></details>{said}</>;
-  else if (err && !facts) body = <div className="err" role="alert">{err.message} <button type="button" className="btn" onClick={onRetry}>Try again</button></div>;
+  const [fold, setFold] = useState(false);
+  const said = msg ? <Note tone={msg.bad ? "bad" : "ok"}>{msg.t}</Note> : null;
+  let body: ReactNode;
+  if (err?.status === 403 || err?.status === 404) body = <Empty icon="lock" title="Not shown from here" action={<Button href="#work">See all work</Button>}>What Loki knows is read from the computer that runs this Hub, by the person it belongs to. Open the Hub there.</Empty>;
+  else if (err?.status === 409) body = <><Empty icon="clock" title="Checked too long ago" action={<Button kind="main" busy={busy !== null} onClick={() => onSync(null)}>Read them again</Button>}>Who may read these sources was checked too long ago, so nothing is shown until it is checked again.</Empty><details><summary>Details</summary><pre className="lk-code">{err.message}</pre></details>{said}</>;
+  else if (err && !facts) body = <ErrorNote what={err.message} who="The Hub may be down." action={<Button onClick={onRetry}>Try again</Button>} />;
   else if (!sources || !facts) body = <Loading what="Reading what is known" rows={5} />;
-  else if (sources.length === 0) body = <EmptyState say="Loki has not been connected to anything to learn from yet." next={<p className="plain"><Say text="In a terminal, run `loki knowledge add` with a folder, or a place such as `github:owner/name`." /></p>} />;
-  else body = <>
-    <div className="grid2">
-      <Count title="Stale facts given as true" m={facts.measured?.stale ?? null} none="The check has not run on this computer." />
-      <Count title="Facts shown to someone who may not read them" m={facts.measured?.leaks ?? null} none="The check has not run on this computer." />
-    </div>
-    <p className="note">{facts.measured ? `Measured ${ago(facts.measured.at)} on cases Loki plants to catch itself. They say nothing about the facts below. ` : ""}<Say text="Measure again with `loki knowledge check`." /></p>
-    <Sources sources={sources} busy={busy} onSync={onSync} />
-    {said}
-    <div className="card">
-      <div className="ihead"><h2>What is known</h2><span className="sub">{facts.total} fact{s(facts.total)}</span></div>
+  else if (sources.length === 0) body = <Empty icon="book" title="Nothing to learn from yet">Loki has not been connected to a folder or a place such as a code host to learn from. Connect one in Settings, Connections.</Empty>;
+  else body = (
+    <>
+      <Tiles flat>{measure("Stale facts given as true", facts.measured?.stale ?? null)}{measure("Facts shown to someone who may not read them", facts.measured?.leaks ?? null)}</Tiles>
+      {facts.measured ? <p className="lk-f3 lk-xs">Measured <Time at={facts.measured.at} /> on cases Loki plants to catch itself. They say nothing about the facts below.</p> : null}
+      {said}
+      <Fold label="Where it comes from" open={fold} onToggle={() => setFold((o) => !o)} count={sources.length} />
+      {fold ? <><DataTable label="Sources" flush columns={sourceColumns(onSync, busy)} rows={[...sources]} rowId={(x) => x.id} summary={(x) => ({ icon: "book", title: x.name, facts: `${KIND[x.kind] ?? x.kind} · ${x.items.current} fresh · ${x.items.stale} stale` })} />
+        <div><Button small busy={busy === "all"} disabled={busy !== null} onClick={() => onSync(null)}>Read all again</Button></div></> : null}
       {bar}
-      {facts.facts.length === 0 ? <div className="empty">{filtered ? "No fact matches. Clear a filter to see more." : "Nothing was learned from these sources yet. Read them again to look once more."}</div> : (
-        <div className="tw"><table>
-          <thead><tr><th>Fact</th><th>Source</th><th>Date</th><th>Commit</th><th>State</th></tr></thead>
-          <tbody>{facts.facts.map((f) => <Fact key={f.id} f={f} />)}</tbody>
-        </table></div>
-      )}
-      {facts.next_cursor ? <button type="button" className="more" disabled={loading} onClick={onMore}>{loading ? "Loading" : `Show more of ${facts.total}`}</button> : null}
-      <p className="note">Fresh: nothing it is about has changed. Stale: that has changed since. Retired: its check failed, or it was taken back, so it is not used.</p>
-    </div>
-    {err ? <div className="err" role="alert">Could not refresh: {err.message} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : null}
-  </>;
-  if (embedded) return <div>{body}</div>;
-  return <section className="page"><div className="dwrap"><p className="lede">What Loki can use about your repositories, where each fact came from, and what has changed since.</p>{body}</div></section>;
+      <div className="lk-scroll" tabIndex={0} aria-label="What is known">
+        <DataTable label="What is known" flush columns={factColumns} rows={facts.facts} rowId={(f) => f.id} wrap onNeedMore={facts.next_cursor && !loading ? onMore : undefined}
+          empty={<Empty icon="book" title={filtered ? "No fact matches" : "Nothing was learned yet"} action={filtered ? <Button href="#knowledge">Clear the filters</Button> : <Button busy={busy !== null} onClick={() => onSync(null)}>Read the sources again</Button>}>{filtered ? "Clear a filter to see more." : "Nothing was learned from these sources yet."}</Empty>}
+          summary={(f) => ({ icon: STATE[f.state].icon, tone: STATE[f.state].tone, title: firstSentence(f.title, 160), facts: `${STATE[f.state].word} · ${f.source}` })} />
+        {facts.next_cursor ? <p className="lk-f3 lk-xs">{loading ? "Loading more" : `Showing ${facts.facts.length} of ${facts.total}. Scroll for more.`}</p> : <p className="lk-f3 lk-xs">{facts.total} fact{s(facts.total)}. Fresh: nothing it is about has changed. Stale: it has. Retired: its check failed, so it is not used.</p>}
+      </div>
+      {err ? <ErrorNote title="Could not refresh" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} /> : null}
+    </>
+  );
+  return <>{embedded ? null : repoTabs("knowledge")}{body}</>;
 }
 
 const errOf = (e: unknown): { status: number; message: string } => ({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message });
@@ -118,11 +102,11 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
   const turn = useRef(0);
   const short = repo?.split("/").pop()?.toLowerCase() ?? "";
   const mine = repo && sources ? sources.filter((x) => x.name.toLowerCase() === repo.toLowerCase() || x.name.toLowerCase().endsWith(`/${short}`) || x.name.toLowerCase().includes(`:${repo.toLowerCase()}`)) : null;
-  const specs: FilterSpec[] = [
+  const specs = [
     ...(repo ? [] : [{ key: "source", label: "Source", options: (sources ?? []).map((x) => ({ value: x.name, label: x.name })) }]),
     { key: "state", label: "State", options: (Object.keys(STATE) as FactState[]).map((k) => ({ value: k, label: STATE[k].word.toLowerCase() })) },
   ];
-  const values = { ...filterValues(specs, route.query, "q"), ...(repo && mine && mine[0] ? { source: mine[0].name } : {}) };
+  const keys = new Set([...specs.map((x) => x.key), "q"]), values: Record<string, string> = { ...Object.fromEntries(Object.entries(route.query ?? {}).filter(([k, v]) => keys.has(k) && v)), ...(repo && mine && mine[0] ? { source: mine[0].name } : {}) };
   const key = JSON.stringify(values);
   useEffect(() => {
     const my = ++turn.current;
@@ -151,7 +135,7 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
     setMsg({ t: "Reading the sources again. A large repository can take some minutes.", bad: false });
     syncKnowledge(id).then(() => setMsg({ t: "Read again.", bad: false }), (e: Error) => setMsg({ t: e.message, bad: true })).finally(() => { setBusy(null); retry(); });
   };
-  if (repo && mine && mine.length === 0 && !loading) return <EmptyState say="Loki has no recorded sources for this repository yet." next={<p className="plain"><Say text="In a terminal, run `loki knowledge add` with this repository's folder." /></p>} />;
+  if (repo && mine && mine.length === 0 && !loading) return <Empty icon="book" title="Nothing recorded for this repository yet">Loki has no recorded sources for it. Connect its folder in Settings, Connections.</Empty>;
   return <KnowledgeView embedded={!!repo} sources={mine ?? sources} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0}
-    bar={<FilterBar specs={specs} values={values} onChange={setQuery} textKey="q" textLabel="Search facts" />} />;
+    bar={<FilterBar filters={filtersOf(specs, route.query, setQuery)} search={{ value: values["q"] ?? "", onChange: (v) => setQuery({ q: v || null }), placeholder: "Search facts" }} />} />;
 }
