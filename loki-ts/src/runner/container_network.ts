@@ -1,7 +1,8 @@
-// What a container session on an agent other than Claude Code may reach: its model's endpoint and the package registries, through a filtering proxy that runs
+// What a container session may reach, whatever agent runs it: its model's endpoint and the package registries, through a filtering proxy that runs
 // outside the session (autonomy/sandbox.sh _session_egress). A login for a private registry stays with that proxy: the session asks it for a package and the
-// proxy adds the login, on reads only. New file: session.ts starts sessions and sandbox.sh runs the proxy; nothing owned which hosts and logins it gets.
+// proxy adds the login, on reads only. So does the model's own login, where it is a header: the session holds a stand-in, and the proxy puts the real one in. New file: session.ts starts sessions and sandbox.sh runs the proxy; nothing owned which hosts and logins it gets.
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -29,7 +30,31 @@ export interface RegistryLogin {
   /** npm scopes this registry serves ("@acme"); "" for the default registry. */
   scopes: string[];
 }
-export type EgressPlan = { hosts: string[]; endpoint: string; logins: RegistryLogin[] };
+/** The model calls of a session, taken through the proxy: where they go, and the real login behind each stand-in the session was given. */
+export interface ModelGateway { url: string; held: Record<string, string> }
+/** What a container session needs to use its model, as one adapter's own settings say it. */
+export interface ModelAccess {
+  /** "host:port" the session may reach for its model. */
+  endpoint: string;
+  /** What the session is given: its model's own settings, with a stand-in where the login was. */
+  env: Record<string, string>;
+  /** Absent: the login is inside the session, and `login` says why. */
+  gateway?: ModelGateway;
+  /** The settings that send the model's calls to the proxy's address, over `env`. */
+  addressIn?: (url: string) => Record<string, string>;
+  /** Where the login is, in the words of the statement. */
+  login: string;
+}
+/** Where the session image holds its own Loki (docker/Dockerfile.sandbox). */
+export const IMAGE_ROOT = "/opt/loki-mode";
+export const LOGIN_OUTSIDE = "held outside the session by the proxy";
+const STAND_IN_MARK = randomBytes(8).toString("hex");
+/** The stand-in a session holds in place of its n-th login. It is worth nothing anywhere but at the session's own proxy, and it differs from one run to
+ *  the next: the proxy also answers on Docker's own network, where another container or user of this machine must not be able to guess it. */
+export const standInLogin = (n: number): string => ["loki", "login", "held", "outside", "the", "session", String(n), STAND_IN_MARK].join("-");
+/** The place of the model on the proxy at `proxy`. */
+export const modelAddress = (proxy: string): string => `${proxy}/_model`;
+export type EgressPlan = { hosts: string[]; endpoint: string; logins: RegistryLogin[]; gateway?: ModelGateway };
 
 const isUrl = (u: string): boolean => /^https?:\/\/[^\s]+$/.test(u);
 const trimmed = (u: string): string => u.replace(/\/+$/, "");
@@ -71,8 +96,12 @@ function pythonLogin(env: NodeJS.ProcessEnv): RegistryLogin[] {
     return [];
   }
 }
-/** Everything one session may reach. endpoint: "host:port" of its model. */
-export const egressPlan = (endpoint: string, cwd: string, env: NodeJS.ProcessEnv = process.env): EgressPlan => ({ hosts: [...REGISTRY_HOSTS], endpoint, logins: [...npmLogins(env, cwd), ...pythonLogin(env)] });
+/** Everything one session may reach: the registries, its model, and any host the person listed in LOKI_SANDBOX_ALLOW_HOSTS. */
+export const egressPlan = (access: Pick<ModelAccess, "endpoint" | "gateway">, cwd: string, env: NodeJS.ProcessEnv = process.env): EgressPlan => ({
+  hosts: [...REGISTRY_HOSTS, ...listedHosts(env)], endpoint: access.endpoint, logins: [...npmLogins(env, cwd), ...pythonLogin(env)], ...(access.gateway ? { gateway: access.gateway } : {}),
+});
+/** The hosts the person let every sandboxed session reach. */
+export const listedHosts = (env: Readonly<Record<string, string | undefined>>): string[] => (env["LOKI_SANDBOX_ALLOW_HOSTS"] ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
 
 /** The package-manager settings that send a session's private packages through the proxy at `proxy` (http://name:port). Holds no login. */
 export function registryEnv(logins: readonly RegistryLogin[], proxy: string): Record<string, string> {
@@ -96,6 +125,7 @@ export function egressUp(name: string, plan: EgressPlan, image: string, env: Nod
   const r = script(["session-egress-up", name], {
     ...env, LOKI_SANDBOX_IMAGE: image, LOKI_SANDBOX_ALLOW_HOSTS: plan.hosts.join(","), LOKI_EGRESS_ENDPOINT: plan.endpoint,
     LOKI_EGRESS_UPSTREAMS: JSON.stringify(Object.fromEntries(plan.logins.map((l) => [l.name, { url: l.url, auth: l.auth }]))),
+    LOKI_EGRESS_MODEL: plan.gateway ? JSON.stringify(plan.gateway) : "",
   });
   const args = r.out.split("\n").filter(Boolean), proxy = args.find((a) => a.startsWith("HTTP_PROXY="))?.slice("HTTP_PROXY=".length);
   if (r.status !== 0 || !proxy || !args.some((a) => a.startsWith("--network="))) throw new Error(`container session refused: its filtering proxy did not start${r.err ? ` (${r.err.split("\n").pop()!.slice(0, 200)})` : ""}`);

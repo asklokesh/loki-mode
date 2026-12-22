@@ -2902,7 +2902,7 @@ ru = json.load(open(glob.glob(sys.argv[1] + "/.loki/runs/*/receipt.json")[0])).g
 print(j.get("isolation"), "|", rs.get("isolation"), "|", bool(rs.get("network")) and bool(rs.get("push")), "|", ru.get("isolation"), "|", bool(ru.get("network")) and bool(ru.get("push")))
 PY
 )"
-[ "$IRES" = "process, no OS sandbox | process, no OS sandbox | True | process, no OS sandbox | True" ] && ok "the isolation tier is in the --json result, on run.started with the network and push words, and in the receipt's ran_under" || bad "isolation tier records: $IRES"
+[ "$IRES" = "process, no sandbox | process, no sandbox | True | process, no sandbox | True" ] && ok "the isolation tier is in the --json result, on run.started with the network and push words, and in the receipt's ran_under" || bad "isolation tier records: $IRES"
 
 # SESSION-KEEP (#827): the person's own keep list (session.keep_env in ~/.config/loki-mode/settings.json, never a repository file) keeps a
 # secret-looking name in every session; its NAMES (never values) and count are recorded; a repository's loki.yaml, .loki/config.yaml,
@@ -3033,19 +3033,110 @@ masks="$(cd "$ROOT/loki-ts" && mkdir -p "$CB/masks" && CB="$CB" bun -e 'const s 
 [ "$masks" = "repo/.env:true:false .git/config:true:false true" ] && ok "boundary: .env and a git config that carries a login are laid over, read-only, by copies without them" || bad "boundary, masks: $masks"
 grep -q '^registry=http://127.0.0.1:[0-9]*/_loki/npm[0-9]/ scope=http://127.0.0.1:[0-9]*/_loki/npm[0-9]/$' <<< "$seen" && ! grep -qE 'planted-login|evil' "$CB/home/docker.log" \
     && ok "boundary: private packages go through the proxy; no login is on a docker command line or in the session" || bad "boundary, registry: $(tail -1 <<< "$seen") / $(grep -oE 'planted-login-[a-z]|evil[^ ]*' "$CB/home/docker.log" | head -3 | tr '\n' ' ')"
-eg="$(cd "$ROOT/loki-ts" && CB="$CB" bun -e 'const n = await import("./src/runner/container_network.ts"); const p = n.egressPlan("openrouter.ai:443", process.env.CB + "/repo", { HOME: process.env.CB + "/home", NPM_TOKEN: "t", PIP_INDEX_URL: "https://u:pw@pypi.acme.example/simple" });
+eg="$(cd "$ROOT/loki-ts" && CB="$CB" bun -e 'const n = await import("./src/runner/container_network.ts"); const p = n.egressPlan({ endpoint: "openrouter.ai:443" }, process.env.CB + "/repo", { HOME: process.env.CB + "/home", NPM_TOKEN: "t", PIP_INDEX_URL: "https://u:pw@pypi.acme.example/simple" });
 console.log(p.logins.map((l) => `${l.url}|${l.auth}|${l.scopes.join(",")}`).join(" "), JSON.stringify(n.registryEnv(p.logins, "http://px:3128")).includes("pw"));' 2>&1)"
 [ "$eg" = "https://registry.npmjs.org|Bearer planted-login-a| https://npm.acme.example|Bearer planted-login-b|@acme https://pypi.acme.example/simple|Basic dTpwdw==| false" ] \
     && ok "boundary: registry logins come only from the person's own settings; a registry only the repository names gets none" || bad "boundary, logins: $eg"
 sed -n "/^    cat <<'PYEOF'\$/,/^PYEOF\$/p" "$ROOT/autonomy/sandbox.sh" | sed '1d;$d' > "$CB/proxy.py"
-px="$(cd "$CB" && ALLOW_HOSTS=registry.npmjs.org BLOCKED_CIDRS="10.0.0.0/8 127.0.0.0/8" LOKI_EGRESS_ENDPOINT=model.lan:8080 LOKI_EGRESS_UPSTREAMS='{"npm0":{"url":"https://npm.acme.example/r","auth":"Bearer z"}}' python3 -c '
+px="$(cd "$CB" && ALLOW_HOSTS=registry.npmjs.org BLOCKED_CIDRS="10.0.0.0/8 127.0.0.0/8" LOKI_EGRESS_ENDPOINT=model.lan:8080 LOKI_EGRESS_UPSTREAMS='{"npm0":{"url":"https://npm.acme.example/r","auth":"Bearer z"}}' LOKI_EGRESS_MODEL='{"url":"https://model.acme.example/v1","held":{"stand-in-0":"the-login"}}' python3 -c '
 import proxy as p
 pub, priv = (lambda h: ["93.184.216.34"]), (lambda h: ["10.0.0.5"])
 print(p.check_target("registry.npmjs.org", pub)[0], p.check_target("registry.npmjs.org", priv)[0], p.check_target("example.com", pub)[0], p.check_target("registry.npmjs.org", pub, 22)[0], p.check_target("model.lan", priv, 8080)[0], p.check_target("model.lan", priv, 443)[0])
-r = p.gateway_request("GET", "/_loki/npm0/left-pad"); print(r[0], r[1], r[2], b"GET /r/left-pad HTTP/1.1" in r[3] and b"Authorization: Bearer z" in r[3], p.gateway_request("PUT", "/_loki/npm0/left-pad"), p.gateway_request("GET", "/_loki/other/x"))' 2>&1)"
+r = p.gateway_request("GET", "/_loki/npm0/left-pad"); print(r[0], r[1], r[2], b"GET /r/left-pad HTTP/1.1" in r[3] and b"Authorization: Bearer z" in r[3], p.gateway_request("PUT", "/_loki/npm0/left-pad"), p.gateway_request("GET", "/_loki/other/x"))
+m = p.model_request(b"POST http://px:3128/_model/messages HTTP/1.1\r\nHost: px:3128\r\nAuthorization: Bearer stand-in-0\r\nConnection: keep-alive\r\nX-Other: kept", "/_model/messages"); print(m[0], m[1], m[2], m[3].decode().split("\r\n")[:-2])
+p.MODEL = {}; print(p.model_request(b"GET /_model/x HTTP/1.1", "/_model/x"))' 2>&1)"
 [ "$px" = "True False False False True False
-npm.acme.example 443 True True None None" ] && ok "boundary: the proxy lets out only the listed hosts and the one endpoint, never a private address behind a listed name; it adds a registry login to reads and refuses a publish" || bad "boundary, proxy: $px"
+npm.acme.example 443 True True None None
+model.acme.example 443 True ['POST /v1/messages HTTP/1.1', 'Host: model.acme.example', 'Authorization: Bearer the-login', 'X-Other: kept', 'Connection: close']
+None" ] && ok "boundary: the proxy lets out only the listed hosts and the one endpoint, never a private address behind a listed name; it adds a registry login to reads and refuses a publish; it puts the model's login in place of the stand-in, for that model only" || bad "boundary, proxy: $px"
 ocb="$(cd "$CB/repo" && PATH="$CB/bin:$PATH" bash -c '. "$1/providers/opencode.sh"; LOKI_IN_CONTAINER=0 provider_invoke hello; echo "rc=$?"' _ "$ROOT" 2>&1)"
 [[ "$ocb" == *"opencode sessions run only in a container, and this command would run one directly on this machine. Nothing was run."*$'\n'"rc=2" ]] && ok "boundary: a bash command that would run opencode directly on this machine is refused with one line" || bad "boundary, bash: $ocb"
 
+# CONTAINER (#929, #863, #229): with nothing asked, a Claude Code run works in a worktree of its own and its sessions and checks are processes on this
+# machine, as in 12.1. Asked for with --isolation worktree,container, its sessions, its checks, the proof re-run and the closing check are all in containers
+# behind the proxy, with the model's login held outside, and with no Docker it is refused. --isolation none runs in the checkout. The stub model and the
+# stand-in docker; the boundary itself is the conformance suite's.
+# Plants: supervisor.ts ISOLATION_DEFAULT = "none" (the worktree leg); providers.ts CLAUDE_BOUNDARY_DEFAULT = "container" (the default leg); container_check.ts
+# checksInContainer: return false (the checks leg); claudeAccess: give the real key (the login leg).
+CD="$T/cdefault"; CDF="$ROOT/tests/min/fixtures/e2e"; mkdir -p "$CD/bin" "$CD/home"
+printf '#!/usr/bin/env bash\n[ -f "$HOME/down" ] && export DOCKER_STAND_IN_DOWN=1\nexport DOCKER_STAND_IN_OPEN=1 DOCKER_STAND_IN_LOG="$HOME/docker.log" E2E_STUB_MODE=done E2E_STUB_LOG="$HOME/stub.log" DOCKER_STAND_IN_KEEP=E2E_STUB_MODE,E2E_STUB_LOG\nexec "%s" "$@"\n' "$ROOT/tests/min/fixtures/docker/bin/docker" > "$CD/bin/docker"
+chmod +x "$CD/bin/docker"
+cd_repo() { cp -R "$CDF/repo" "$1"; git -C "$1" init -q -b main; git -C "$1" config user.name e2e; git -C "$1" config user.email e2e@example.invalid; git -C "$1" add calc.ts calc.test.ts bunfig.toml; git -C "$1" commit -q -m base; printf 'mine\n' > "$1/mine.txt"; }
+cd_run() { # cd_run <repo> [loki flags...]
+    local r="$1"; shift
+    (cd "$r" && env -u LOKI_ISOLATION -u LOKI_OS_SANDBOX HOME="$CD/home" ANTHROPIC_API_KEY=planted-model-login PATH="$CD/bin:$CDF/bin:$PATH" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$CDF/bin/claude" LOKI_E10_PLAN=1 \
+        E2E_STUB_MODE=done E2E_STUB_LOG="$CD/home/stub.log" LOKI_RECEIPT_SIGNING_KEY_FILE="$CD/k.pem" bash "$ROOT/bin/loki" start "add a multiply(a, b) function to calc.ts" --no-pr "$@" </dev/null 2>&1); }
+cd_repo "$CD/a"; cda_before="$(git -C "$CD/a" status --porcelain; git -C "$CD/a" rev-parse HEAD; cat "$CD/a"/*)"
+cda="$(cd_run "$CD/a" --isolation worktree,container)"; cda_after="$(git -C "$CD/a" status --porcelain; git -C "$CD/a" rev-parse HEAD; cat "$CD/a"/*)"
+cda_wt="$(sed -n 's/^Worktree: kept at \([^ ]*\) (branch .*/\1/p' <<< "$cda" | head -1)"; cda_rc="$(ls "$cda_wt"/.loki/runs/*/receipt.json 2>/dev/null | head -1)"
+grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$cda" && [ -d "$cda_wt" ] && grep -q 'export function multiply' "$cda_wt/calc.ts" && [ "$cda_before" = "$cda_after" ] \
+    && ok "container: asked for, a run works in its own worktree, is VERIFIED there, and the checkout is as it was" || { bad "container, worktree: '$cda_wt'"; tail -12 <<< "$cda" | sed 's/^/    | /'; }
+python3 -I - "$cda_rc" <<'PY' && ok "container: the statement names the container, the one endpoint and the login held outside" || bad "container, statement: $(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("ran_under"))' "$cda_rc" 2>&1 | cut -c1-500)"
+import json, sys
+r = json.load(open(sys.argv[1]))["ran_under"]
+sys.exit(0 if r["isolation"] == "container (docker stand-in loki-mode:sandbox)" and "api.anthropic.com:443" in r["network"] and r["model_login"] == "held outside the session by the proxy" else 1)
+PY
+cdl="$CD/home/docker.log"
+[ "$(grep -c '^run .*--name loki-session-.*engine10 session' "$cdl")" -gt 0 ] && [ "$(grep -c '^run .*--name loki-check-.*--network none .*bun test' "$cdl")" -gt 0 ] && [ "$(grep -c '^run .*--name loki-check-.*loki-run-marker .*loki-proof.sh' "$cdl")" -gt 0 ] \
+    && ok "container: sessions, test files and suites, and the re-run of the proof each run in a container; the checks have no network" || bad "container, checks: $(grep -oE 'name loki-[a-z]+' "$cdl" | sort | uniq -c | tr '\n' ' ')"
+! grep -q 'planted-model-login' "$cdl" && ! grep '^session env: ' "$cdl" | grep -qE 'GH_TOKEN|GITHUB_TOKEN' && [ "$(grep -c '^run --detach .*-egress ' "$cdl")" = "$(grep -c '^run .*engine10 session$' "$cdl")" ] \
+    && ok "container: every session has its own proxy, and the model's login is on no command line" || bad "container, login"
+cd_repo "$CD/b"; cdb_n="$(grep -c '^run ' "$cdl")"; cdb_was="$(git -C "$CD/b" rev-parse HEAD; cat "$CD/b"/*)"; cdb="$(cd_run "$CD/b")"
+cdb_wt="$(sed -n 's/^Worktree: kept at \([^ ]*\) (branch .*/\1/p' <<< "$cdb" | head -1)"
+grep -qx 'isolation: process, no sandbox' <<< "$cdb" && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$cdb" && [ -d "$cdb_wt" ] && [ "$cdb_was" = "$(git -C "$CD/b" rev-parse HEAD; cat "$CD/b"/*)" ] && [ "$(grep -c '^run ' "$cdl")" = "$cdb_n" ] \
+    && ok "container: with nothing asked Claude Code runs as a process on this machine, in a worktree of its own, with Docker there and not used" || { bad "container, the default: '$cdb_wt'"; tail -8 <<< "$cdb" | sed 's/^/    | /'; }
+touch "$CD/home/down"; cd_repo "$CD/d"; cdd="$(cd_run "$CD/d" --isolation container)"; cdd_rc=$?
+[ "$cdd_rc" = 2 ] && [[ "$cdd" == *"--isolation container runs each session in a container, but Docker is installed but its daemon is not running"*"Nothing was run."* ]] \
+    && ok "container: asked for with no container program, the run is refused, never run weaker" || { bad "container, no Docker: rc=$cdd_rc"; tail -8 <<< "$cdd" | sed 's/^/    | /'; }
+rm "$CD/home/down"; cd_repo "$CD/c"; cdc="$(cd_run "$CD/c" --isolation none)"
+grep -qx 'isolation: process, no sandbox' <<< "$cdc" && [ -n "$(ls "$CD/c/.loki/runs" 2>/dev/null)" ] && ok "container: --isolation none runs on this machine, in the checkout, and says process, no sandbox" || bad "container, --isolation none: $(grep -i '^isolation' <<< "$cdc")"
+cds="$(cd "$CD/a" && env -u LOKI_ISOLATION HOME="$CD/home" bash "$ROOT/bin/loki" status 2>&1 | head -3)"
+[[ "$cds" == *"$(basename "$cda_wt")"* ]] && ok "container: loki status in the checkout shows the run that worked in its own worktree" || bad "container, status: $cds"
+printf 'loki: isolated run: working in its own worktree /x/worktrees/e10-1-a (from' > "$CD/l"
+cdm="$(cd "$CD/a" && env -u LOKI_ISOLATION HOME="$CD/home" CD="$CD" SRC="$ROOT/loki-ts/src/mcp/tools_run.ts" bun -e 'const v = await import(process.env.SRC); const r = v.v10Status("", process.env.CD + "/a"); console.log(r.run_id, r.verdict, v.runInWorktree(process.env.CD + "/l"));' 2>&1 | tr '\n' ' ')"
+[ "$cdm" = "$(basename "$cda_wt") VERIFIED e10-1-a " ] && ok "container: the MCP run tools find a run that works in its own worktree" || bad "container, MCP: $cdm"
+# A command as docker is told to run it: the tree writable, its packages and git folder read-only, a report file in the temp folder, no login, and a tool of this machine by its name.
+cdk="$(cd "$ROOT/loki-ts" && CD="$CD" bun -e '
+const c = await import("./src/runner/container_check.ts"), fs = await import("node:fs"), os = await import("node:os"), path = await import("node:path");
+const repo = fs.realpathSync(process.env.CD + "/a"), rep = fs.mkdtempSync(path.join(os.tmpdir(), "loki-rep-")); fs.mkdirSync(repo + "/node_modules/x", { recursive: true });
+const p = c.checkRunArgv({ cmd: process.execPath, args: ["test", `--out=${rep}/r.xml`], cwd: repo, env: { PATH: `${repo}/node_modules/.bin:/usr/bin`, NPM_TOKEN: "t", GH_TOKEN: "g", KEEP: "v", JAVA_HOME: "/opt/none" }, timeoutMs: 1000, image: "img", hardening: ["--cap-drop=ALL"], label: "loki.run=x", name: "n" });
+const a = p.args, m = a.filter((x) => x.startsWith("type=")).map((x) => x.replaceAll(repo, "<repo>").replaceAll(fs.realpathSync(rep), "<rep>").replaceAll(rep, "<rep>")).sort();
+console.log(m.join(" "), "|", a.slice(a.indexOf("loki-check") + 1).join(" ").replaceAll(rep, "<rep>"), "|", ["KEEP", "NPM_TOKEN", "GH_TOKEN", "JAVA_HOME"].filter((k) => a.includes(k)).join(","), "|", a.includes("none") && a.includes("--read-only"));
+fs.rmSync(rep, { recursive: true }); fs.rmSync(repo + "/node_modules", { recursive: true });' 2>&1)"
+[ "$cdk" = "type=bind,src=<rep>,dst=<rep> type=bind,src=<repo>,dst=<repo> type=bind,src=<repo>/.git,dst=<repo>/.git,readonly type=bind,src=<repo>/node_modules,dst=<repo>/node_modules,readonly type=tmpfs,dst=<repo>/node_modules/.cache,tmpfs-mode=1777 type=tmpfs,dst=<repo>/node_modules/.vite,tmpfs-mode=1777 type=tmpfs,dst=<repo>/node_modules/.vite-temp,tmpfs-mode=1777 | timeout -k 2 6 bun test --out=<rep>/r.xml | KEEP | true" ] \
+    && ok "container check: the tree is writable, packages and the git folder are read-only, the report comes back, no login or path of this machine goes in" || bad "container check argv: $cdk"
+
+# A base worktree Loki makes in the temp folder has the run's packages linked in: the tree they are in is shown read-only, at the path the link names, and a link
+# to another folder of this machine is not followed. The worktree's own .git file is read-only: rewritten, git on this machine would run what it names.
+# Mutation: borrowedTrees returns [] (borrowed goes false); drop its same-repository test (stranger goes false); drop the .git loop in checkRunArgv (gitfile).
+git -C "$CD/a" worktree add -q --detach "$CD/base" HEAD 2>/dev/null; mkdir -p "$CD/a/node_modules/x" "$CD/other/node_modules"; ln -s "$CD/a/node_modules" "$CD/base/node_modules"
+cdw="$(cd "$ROOT/loki-ts" && CD="$CD" bun -e '
+const c = await import("./src/runner/container_check.ts"), s = await import("./src/engine10/session.ts"), fs = await import("node:fs");
+const D = process.env.CD, base = D + "/base", o = (cwd) => ({ cmd: "bun", args: ["test", "calc.test.ts"], cwd, env: {}, image: "img", hardening: [], label: "l=x", name: "n" });
+const ro = (cwd) => c.checkRunArgv(o(cwd)).args.filter((x) => x.startsWith("type=bind") && x.endsWith(",readonly")).map((x) => /dst=([^,]*)/.exec(x)[1]);
+const at = c.checkRunArgv(o(base)).args.filter((x) => x.startsWith("type=bind")).map((x) => /dst=([^,]*)/.exec(x)[1]), link = fs.readlinkSync(base + "/node_modules");
+const session = s.containerMounts(base, {}).filter((m) => m.ro).map((m) => fs.realpathSync(m.dst));
+const out = { workdir: at.includes(base), borrowed: ro(base).some((d) => link.startsWith(d + "/")), gitfile: ro(base).includes(base + "/.git"), session: session.includes(fs.realpathSync(D + "/a/node_modules")) };
+fs.unlinkSync(base + "/node_modules"); fs.symlinkSync(D + "/other/node_modules", base + "/node_modules");
+out.stranger = !c.checkRunArgv(o(base)).args.some((x) => x.includes("/other"));
+console.log(JSON.stringify(out));' 2>&1)"
+[ "$cdw" = '{"workdir":true,"borrowed":true,"gitfile":true,"session":true,"stranger":true}' ] \
+    && ok "container check: a base worktree's linked packages reach its tests and sessions read-only, a link elsewhere does not, and its .git file cannot be rewritten" || bad "container check, linked packages: $cdw"
+git -C "$CD/a" worktree remove --force "$CD/base" 2>/dev/null; rm -rf "$CD/a/node_modules" "$CD/other"
+# Every login a Claude Code session could be handed is a stand-in or empty, a gateway's own headers included, and a model route still names its model inside.
+# Mutation: claudeAccess without the custom-headers block, or without the blanking loop (login goes false); the route written as custom:<model> (route goes null).
+cdh="$(cd "$ROOT/loki-ts" && HOME="$CD/home" bun -e '
+const p = await import("./src/runner/providers.ts"), r = await import("./src/providers/model_routes.ts"), s = await import("./src/engine10/session.ts");
+const env = { HOME: process.env.HOME, ANTHROPIC_API_KEY: "real-one", ANTHROPIC_CUSTOM_HEADERS: "X-Team: real-two\nX-Other: real-three", LOKI_MODEL_ROUTE: "custom/acme/large", LOKI_MODEL_BASE_URL: "https://models.example.invalid", LOKI_MODEL_API_KEY: "real-four" };
+const a = p.claudeAccess(env), given = { ...a.env, ...a.addressIn("http://proxy:3128/_model") };
+const run = s.containerRunArgv({ image: "i", name: "n", cwd: "/w", uid: 1, gid: 1, hardening: [], mounts: [], env, given }), inside = Object.fromEntries(run.names.map((k) => [k, run.clientEnv[k]]));
+console.log(!/real-/.test(JSON.stringify(inside)), Object.values(a.gateway.held).sort().join(","), r.modelRouteModel(inside), r.modelRouteEnv(inside).ANTHROPIC_BASE_URL);' 2>&1)"
+[ "$cdh" = "true real-four,real-three,real-two acme/large http://proxy:3128/_model" ] && ok "container session: a gateway's headers and an unused API key stay outside too, and a model route keeps its model inside" || bad "container session logins: $cdh"
+# From the checkout: a bare loki verify reads the newest run where it worked, never the checkout's own tree, and a file named from this folder is found.
+# Mutation: bin/loki without the run-home question (the bare form has no run line); cli.ts without FILE_VERBS (the file is looked for in the worktree).
+cp "$cda_rc" "$CD/a/copy-receipt.json" 2>/dev/null; cdv() { (cd "$CD/a" && env -u LOKI_ISOLATION HOME="$CD/home" bash "$ROOT/bin/loki" verify "$@" 2>&1); }
+cdv1="$(cdv | head -1)"; cdv2="$(cdv ./copy-receipt.json | sed -n 's/^verdict: //p')"; rm -f "$CD/a/copy-receipt.json"
+[ "$cdv1" = "run: $(basename "$cda_wt")" ] && [ -n "$cdv2" ] && [ "$cdv2" != UNCHECKED ] && ok "container: loki verify typed in the checkout reads the newest run, and a receipt file by the path typed there" || bad "container, verify: '$cdv1' '$cdv2'"
+cda_n="$(cd "$ROOT/loki-ts" && HOME="$CD/home" CDA="$CD/a" bun -e 'const r = await import("./src/util/repo_record.ts"); console.log(r.allRunDirs(process.env.CDA).map((d) => d.split("/").pop()).join(" "))' 2>&1)"
+[[ " $cda_n " == *" $(basename "$cda_wt") "* ]] && ok "container: an audit archive looks at the runs that worked in worktrees of their own" || bad "container, audit: $cda_n"
 finish

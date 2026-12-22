@@ -194,7 +194,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
   for (const r of o.repos ?? []) { const c = ownCheckout(resolve(o.repoDir, r)); if ("error" in c) { d.out(`loki: --repo ${r}: ${c.error}; nothing was run\n`); return 2; } const hc = ownCheckout(o.repoDir); if ("dir" in hc && c.dir === hc.dir) { d.out(`loki: --repo ${r} is this checkout itself; nothing was run\n`); return 2; } named.push(c.dir); }
   const verifyReceipt = d.verifyReceipt ?? (await import("../engine10/verify_cmd.ts")).verifyReceipt;
   const reprove = d.reprove ?? (async (repo: string, runDir: string) => (await import("../engine10/proof_rerun.ts")).rerunProof(repo, runDir, undefined, env));
-  const runCheck = d.runCheck ?? (async (cwd: string, cmd: string) => run(["sh", "-c", cmd], { cwd, group: true, timeoutMs: defaultBudgetsOn(env) ? 600_000 : Infinity })); // NO-DEFAULT-BUDGET: no wall clock of Loki's own; a command silent for cmdSilenceS() is stopped
+  const runCheck = d.runCheck ?? (async (cwd: string, cmd: string) => run(["sh", "-c", cmd], { check: true, cwd, group: true, timeoutMs: defaultBudgetsOn(env) ? 600_000 : Infinity })); // NO-DEFAULT-BUDGET: no wall clock of Loki's own; a command silent for cmdSilenceS() is stopped
   const landDeps = d.landDeps ?? (async (iwt: string, modelDir: string, changed: readonly string[], rid: string) => (await import("../project_model/install.ts")).landingDeps(iwt, modelDir, changed, `land-${rid}`, new AbortController().signal));
   // B1: one driver per folder, taken before the record is opened (openProgram stamps the opener); a part run passes as the owner's child.
   const fc = pid.claimFolder(o.repoDir, progId, { env });

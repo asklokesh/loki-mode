@@ -736,7 +736,8 @@ def _process_start_time(pid):
 def find_live_run(ref):
     """Return the id of a live run for issue ref "owner/repo#N", else None.
 
-    Scans $LOKI_DIR (default .loki)/runs/*/events.jsonl for a run.started whose issue_ref matches and
+    Scans $LOKI_DIR (default .loki)/runs/*/events.jsonl, and the runs of the issue's repository that work in a
+    worktree of their own (~/.loki/repos/<key>/worktrees), for a run.started whose issue_ref matches and
     whose run.pid names a live process. Mirrors runOwnerAlive: the recorded
     start time and run_id must match, so a recycled pid does not read as live.
     """
@@ -744,7 +745,9 @@ def find_live_run(ref):
     try:
         dirs = sorted(runs.iterdir())
     except OSError:
-        return None
+        dirs = []
+    record = Path.home() / ".loki" / "repos" / "github.com" / ref.partition("#")[0].lower()
+    dirs += sorted(record.glob("worktrees/e10-*/.loki/runs/e10-*"))
     for d in dirs:
         try:
             with open(d / "events.jsonl", "r", encoding="utf-8", errors="replace") as fh:

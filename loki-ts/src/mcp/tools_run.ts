@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFi
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
+import { runHome } from "../util/repo_record.ts";
 import { LokiToolError, validatePath, type ToolDef } from "./contract.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -110,6 +111,22 @@ const readEvents = (path: string): Rec[] => readFileSync(path, "utf8").split("\n
   }
 });
 
+/** The id of a run that works in a worktree of its own (the default), from the start line that names it. */
+export function runInWorktree(logPath: string): string | null {
+  try {
+    return /\/worktrees\/(e10-[A-Za-z0-9-]+)/.exec(readFileSync(logPath, "utf8").slice(0, 65536))?.[1] ?? null;
+  }
+  catch {
+    return null;
+  }
+}
+/** Where the run named, or the newest one, keeps its log: this folder, or the one it works in (util/repo_record.ts runHome). */
+const runsRoot = (repo: string, id = ""): { root: string; newest: string | null } => {
+  const here = join(repo, RUNS_REL);
+  const at = id && existsSync(join(here, id, "events.jsonl")) ? null : runHome(repo, id || undefined);
+  return at ? { root: join(at.loki, "runs"), newest: at.runId } : { root: here, newest: runIds(repo).at(-1) ?? null };
+};
+
 // ---- loki_v10_run ----
 export async function v10Run(ref: string, repoPath: string): Promise<Rec> {
   if (typeof ref !== "string" || !ref.trim() || ref.startsWith("-") || ref.includes("\0"))
@@ -145,6 +162,9 @@ export async function v10Run(ref: string, repoPath: string): Promise<Rec> {
     const fresh = runIds(repo).filter((r) => !before.has(r));
     if (fresh.length)
       return { run_id: fresh[fresh.length - 1], pid: proc.pid, log_path: logPath };
+    const elsewhere = runInWorktree(logPath);
+    if (elsewhere)
+      return { run_id: elsewhere, pid: proc.pid, log_path: logPath };
     if (spawnError)
       return { error: `could not start loki: ${spawnError}` };
     if (typeof proc.exitCode === "number")
@@ -166,18 +186,12 @@ export function v10Status(runId: string, repoPath: string): Rec {
   catch (e) {
     return { error: (e as Error).message };
   }
-  let id = runId;
-  if (id) {
-    if (id.includes("/") || id.includes("\\") || id.startsWith(".") || id.includes("\0"))
-      return { error: "invalid run_id" };
-  }
-  else {
-    const ids = runIds(repo);
-    if (!ids.length)
-      return { error: "no v10 runs found under .loki/runs" };
-    id = ids[ids.length - 1]!;
-  }
-  const eventsPath = join(repo, RUNS_REL, id, "events.jsonl");
+  if (runId && (runId.includes("/") || runId.includes("\\") || runId.startsWith(".") || runId.includes("\0")))
+    return { error: "invalid run_id" };
+  const at = runsRoot(repo, runId), id = runId || at.newest;
+  if (!id)
+    return { error: "no v10 runs found under .loki/runs" };
+  const eventsPath = join(at.root, id, "events.jsonl");
   if (!existsSync(eventsPath) || !statSync(eventsPath).isFile())
     return { error: `no events.jsonl for run ${id}` };
   const events = readEvents(eventsPath);

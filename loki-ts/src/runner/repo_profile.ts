@@ -23,6 +23,7 @@
 // DEFAULT OFF (LOKI_REPO_PROFILE). With the flag unset, profileFragment()
 // returns "" and nothing is read or written, so build_prompt parity is exact.
 
+import { checkCommand, sandboxRefused } from "./container_check.ts";
 import { armTimer, cmdSilenceS, defaultBudgetsOn } from "../engine10/types.ts"; import { MAX_STDOUT_BYTES, readStreamCapped } from "../util/shell.ts";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -547,13 +548,13 @@ export function runFormattersRecord(repoDir: string, files: string[], env: NodeJ
     const rec: FormatRecord = { tool: fm.tool, cmd: fm.argv.join(" "), formatted: [], skipped: [], ...(fm !== fm0 ? { fallback: `${fm0.argv.join(" ")} could not start; used ${fm.argv.join(" ")}` } : {}) };
     const ok = check && fm.stdin ? own.filter((f) => {
       const b = safeGitSpawn(repoDir, ["show", `${baseSha}:${f}`], { encoding: "utf8" }); if (b.status !== 0) return true; // new on this run: nothing on base to protect
-      const [c, ...a] = fm.stdin!(f), r = spawnSync(c!, a, { cwd: repoDir, env, input: b.stdout, encoding: "utf8", timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
+      const [c, ...a] = fm.stdin!(f), at = checkCommand(c!, a, { cwd: repoDir, env, stdin: true, timeoutMs: 30000 }), r = spawnSync(at.cmd, at.args, { cwd: repoDir, env: at.env, input: b.stdout, encoding: "utf8", timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
       if (r.error || r.status !== 0) { rec.skipped.push({ file: f, why: r.error ? `formatter not runnable (${(r.error as NodeJS.ErrnoException).code ?? "error"})` : `formatter check exited ${r.status} on the base text` }); return false; }
       if (r.stdout !== b.stdout) { rec.skipped.push({ file: f, why: "base text is not formatter-clean" }); return false; }
       return true;
     }) : own;
     if (ok.length) {
-      const r = spawnSync(fm.argv[0]!, [...fm.argv.slice(1), ...ok.map((f) => `./${f}`)], { cwd: repoDir, env, stdio: "ignore", timeout: 30000 });
+      const at = checkCommand(fm.argv[0]!, [...fm.argv.slice(1), ...ok.map((f) => `./${f}`)], { cwd: repoDir, env, timeoutMs: 30000 }), r = spawnSync(at.cmd, at.args, { cwd: repoDir, env: at.env, stdio: "ignore", timeout: 30000 });
       if (!r.error && r.status === 0) { rec.formatted = ok; formatted.push(...ok); } else rec.error = r.error ? `formatter not runnable: ${fm.argv[0]} (${(r.error as NodeJS.ErrnoException).code ?? "error"})` : `formatter exited ${r.status}`;
     }
     records.push(rec);
@@ -565,7 +566,7 @@ function startsOn(repoDir: string, stdin: (f: string) => string[], f: string, en
   let text: string | null = null;
   if (baseSha) { const b = safeGitSpawn(repoDir, ["show", `${baseSha}:${f}`], { encoding: "utf8" }); if (b.status === 0) text = b.stdout; }
   if (text === null) { try { text = readFileSync(join(repoDir, f), "utf8"); } catch { return false; } }
-  const [c, ...a] = stdin(f), r = spawnSync(c!, a, { cwd: repoDir, env, input: text, encoding: "utf8", timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+  const [c, ...a] = stdin(f), at = checkCommand(c!, a, { cwd: repoDir, env, stdin: true, timeoutMs: 120_000 }), r = spawnSync(at.cmd, at.args, { cwd: repoDir, env: at.env, input: text, encoding: "utf8", timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
   return !r.error && r.status === 0;
 }
 /** FF: the resolved formatter when it starts or has no fallback; else the first fallback that starts; else the resolved one (so its failure is what gets recorded). */
@@ -579,10 +580,12 @@ export function runFormatters(repoDir: string, files: string[], env: NodeJS.Proc
 
 /** Default runner: `sh -c` in repoDir, an explicit scoped env (token-free, no color, no bytecode litter), SIGKILL on timeout. */
 export const shellRunner: BaselineRunner = (cmd, cwd, timeoutMs) => {
-  if (!Number.isFinite(timeoutMs)) { const g = spawnGroupSync("sh", ["-c", cmd], { cwd, env: { ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, timeoutMs }); return { code: g.status, timedOut: g.status === null, out: stripAnsi(g.output), missing: g.status === 127 }; } // NO-DEFAULT-BUDGET: no limit runs under the silence guard (spawnSync has none)
-  const r = spawnSync("sh", ["-c", cmd], { cwd, env: { ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  if (!Number.isFinite(timeoutMs)) { const g = spawnGroupSync("sh", ["-c", cmd], { cwd, env: { ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, timeoutMs }); return { code: g.status, timedOut: g.status === null, out: stripAnsi(g.output), missing: g.status === 127 || sandboxRefused(g.output, g.status) }; } // NO-DEFAULT-BUDGET: no limit runs under the silence guard (spawnSync has none)
+  const at = checkCommand("sh", ["-c", cmd], { cwd, env: { ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, timeoutMs });
+  const r = spawnSync(at.cmd, at.args, { cwd, env: at.env, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
   const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" || (r.status === null && r.signal === "SIGKILL");
-  return { code: r.status, timedOut, out: stripAnsi(`${r.stdout ?? ""}\n${r.stderr ?? ""}`), missing: r.status === 127 };
+  const out = stripAnsi(`${r.stdout ?? ""}\n${r.stderr ?? ""}`);
+  return { code: r.status, timedOut, out, missing: r.status === 127 || sandboxRefused(out, r.status) };
 };
 export const untracked = (repoDir: string): string[] => { try { return safeGit(repoDir, ["ls-files", "--others", "--exclude-standard"]).split("\n").map((l) => l.trim()).filter(Boolean); } catch { return []; } };
 /** Removes every untracked file not in `before` (a run's own byproducts; the diff must stay the agent's). */
@@ -714,7 +717,8 @@ export type AsyncBaselineRunner = (cmd: string, cwd: string, timeoutMs: number) 
 /** shellRunner without blocking the event loop (a stage limit or the run cap must be able to stop it): the same `sh -c`, the same scoped env, its own
  *  process group killed whole at the timeout or when `signal` aborts. A stopped run reads as timed out. */
 export const asyncShellRunner = (signal?: AbortSignal): AsyncBaselineRunner => async (cmd, cwd, timeoutMs) => {
-  const proc = Bun.spawn(["sh", "-c", cmd], { cwd, env: { ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
+  const at = checkCommand("sh", ["-c", cmd], { cwd, env: { ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, timeoutMs });
+  const proc = Bun.spawn([at.cmd, ...at.args], { cwd, env: at.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
   let stopped = false; const kill = (): void => { try { process.kill(-proc.pid, "SIGKILL"); } catch { /* gone */ } }, stop = (): void => { stopped = true; kill(); };
   // NO-DEFAULT-BUDGET: a base run with no limit (Infinity) arms no timer (Bun fires one at once) and stops only after cmdSilenceS() with no output.
   const timer = armTimer(stop, timeoutMs), open = !Number.isFinite(timeoutMs); let last = Date.now(); const touch = (): void => { last = Date.now(); };
@@ -722,7 +726,8 @@ export const asyncShellRunner = (signal?: AbortSignal): AsyncBaselineRunner => a
   if (signal?.aborted) stop(); else signal?.addEventListener("abort", stop, { once: true });
   try {
     const [o, e, code] = await Promise.all([open ? readStreamCapped(proc.stdout as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, touch) : new Response(proc.stdout).text(), open ? readStreamCapped(proc.stderr as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, touch) : new Response(proc.stderr).text(), proc.exited]);
-    return { code: stopped ? null : code, timedOut: stopped, out: stripAnsi(`${o}\n${e}`).slice(-8 * 1024 * 1024), missing: code === 127 };
+    const out = stripAnsi(`${o}\n${e}`).slice(-8 * 1024 * 1024);
+    return { code: stopped ? null : code, timedOut: stopped, out, missing: code === 127 || sandboxRefused(out, code) };
   } finally { timer.clear(); if (quiet) clearInterval(quiet); signal?.removeEventListener("abort", stop); kill(); }
 };
 /** FC-BASELINE-PER-PACKAGE: a baseline per full-suite command verify will run (`specs`: package_suite.ts fullSuiteSpecs, the one source), added to the

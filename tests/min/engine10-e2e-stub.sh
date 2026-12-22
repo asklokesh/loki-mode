@@ -4240,17 +4240,18 @@ RM2N="$(rm2_race)"; [ "$RM2N" = 1 ] && ok "RM2 m: six starts at once on a free f
 RM2N="$(rm2_race)"; [ "$RM2N" = 1 ] && ok "RM2 m2: six starts at once over a dead record admit exactly one" || bad "RM2 m2: $RM2N admitted"
 for p in $RM2_PIDS; do kill "$p" 2>/dev/null; done
 # RM2 end
-# ---- ISOLATION (#232): --isolation worktree runs the whole run in its own git worktree, so the user's checkout is never touched ----
+# ---- ISOLATION (#232, #229): with no flag and no setting (leg a), and with --isolation worktree,host, a run works in its own git worktree, so the user's checkout is never touched ----
 # Stub provider, local bare origin, HOME=$T/home (lib.sh), so every worktree lands under the repository's record, $T/home/.loki/repos/<key>/worktrees
 # (Builder 2, plan 2026-12-09 section 5: based on origin's default branch, removed only through the five cleanup checks). Legs:
 #   a. a run with a pull request, started on a feature branch with a dirty tracked file and an untracked file: VERIFIED, the pull request opens,
 #      the worktree is removed (once the detached deep verify ends, by the reaper through the cleanup checks), the receipt is kept in <record>/runs
 #      and verifies, the record holds one end line saying removed, the run branch stays, the run is based on origin's main (not feature/x), and the
 #      user's HEAD, checked-out ref, branches, every file's bytes, the status (ignored files included) and the stash are identical before and after.
-#   b. two isolated runs on one repository at once (one by the flag, one by the setting LOKI_ISOLATION=worktree): neither is refused as a second
+#   b. two isolated runs on one repository at once (one by the flag, one by the setting LOKI_ISOLATION=worktree,host): neither is refused as a second
 #      run in the folder, both are VERIFIED on two distinct loki/e10-* branches, each kept in its own worktree (--no-pr publishes nothing).
 #   c. a run that does not reach VERIFIED keeps its worktree, the summary names it, and the worktree stays on the run's branch with the work.
-#   d. default off: no isolation line, the run works in the checkout (its run dir is there) and git worktree list has one entry.
+#   d. --isolation none: no isolation line, the run works in the checkout (its run dir is there) and git worktree list has one entry.
+#   f. two runs with pull requests started at once with no flag: each pushes its own branch, and neither branch carries a commit of the other.
 #   e. parity (Builder 2): the same issue on the same fixture run twice, each under its own HOME: in a plain checkout, and as the Hub starts it from a
 #      folder that is not a checkout (Loki's own mirror.git, a worktree under the record): same verdict, display label, acceptance lines and holds,
 #      from the same base commit; the managed run's worktree, record lines, issue record and lease are where the plan puts them, and its pushed
@@ -4300,7 +4301,7 @@ ISOA="$T/iso-a"; iso_repo "$ISOA"
 git -C "$ISOA/repo" checkout -q -b feature/x; printf 'feature work\n' > "$ISOA/repo/feature.txt"; git -C "$ISOA/repo" add feature.txt; git -C "$ISOA/repo" commit -q -m feature
 printf '// my uncommitted edit\n' >> "$ISOA/repo/calc.test.ts"; printf 'mine, untracked\n' > "$ISOA/repo/scratch-note.txt"
 ISOA_BEFORE="$(iso_state "$ISOA/repo")"
-ISOA_OUT="$(iso_run "$ISOA" done -- --isolation worktree)"; ISOA_WT="$(iso_wt "$ISOA_OUT")"
+ISOA_OUT="$(iso_run "$ISOA" done --)"; ISOA_WT="$(iso_wt "$ISOA_OUT")"
 ISOA_REC="$(sed -n -e 's/^Worktree: removed after the pull request opened; receipt kept at \(.*receipt\.json\)$/\1/p' -e 's/^Worktree: .* is checked and removed once the background deep verify ends; receipt kept at \(.*receipt\.json\)$/\1/p' <<< "$ISOA_OUT")"
 ISOA_ID="$(basename "$ISOA_WT")"; ISOA_RD="${ISOA_WT%/worktrees/*}"
 for i in $(seq 1 120); do [ -n "$ISOA_WT" ] && [ ! -e "$ISOA_WT" ] && grep -q "\"ev\":\"end\",\"run_id\":\"$ISOA_ID\"" "$ISOA_RD/runs.jsonl" 2>/dev/null && break; sleep 1; done # the reaper removes it once the detached deep verify ends
@@ -4324,21 +4325,21 @@ grep -q '^loki: 1 uncommitted or untracked change\|^loki: 2 uncommitted or untra
     && ok "ISOLATION a: the summary names the kept receipt and loki verify reads it VERIFIED" || bad "ISOLATION a: kept receipt '$ISOA_REC' missing or not VERIFIED"
 # leg b
 ISOB="$T/iso-b"; iso_repo "$ISOB"; ISOB_BEFORE="$(iso_state "$ISOB/repo")"
-iso_run "$ISOB" done E2E_STUB_SLEEP=8 LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOB/k1.pem" -- --isolation worktree --no-pr > "$ISOB/out1" 2>&1 & ISOB_P1=$!
+iso_run "$ISOB" done E2E_STUB_SLEEP=8 LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOB/k1.pem" -- --isolation worktree,host --no-pr > "$ISOB/out1" 2>&1 & ISOB_P1=$!
 for i in $(seq 1 60); do [ "$(iso_wtn "$ISOB/repo")" = 2 ] && break; sleep 0.5; done
 ISOB_ALIVE="$(kill -0 "$ISOB_P1" 2>/dev/null && echo alive || echo gone)"
-ISOB_OUT2="$(iso_run "$ISOB" done LOKI_ISOLATION=worktree LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOB/k2.pem" -- --no-pr)"; wait "$ISOB_P1"; ISOB_OUT1="$(cat "$ISOB/out1")"
+ISOB_OUT2="$(iso_run "$ISOB" done LOKI_ISOLATION=worktree,host LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOB/k2.pem" -- --no-pr)"; wait "$ISOB_P1"; ISOB_OUT1="$(cat "$ISOB/out1")"
 read -r ISOB_W1 ISOB_B1 <<< "$(iso_kept "$ISOB_OUT1")"; read -r ISOB_W2 ISOB_B2 <<< "$(iso_kept "$ISOB_OUT2")"
 [ "$ISOB_ALIVE" = alive ] && [[ "$ISOB_OUT1" == *$'\nrc=0' ]] && [[ "$ISOB_OUT2" == *$'\nrc=0' ]] && ! grep -q 'already active in this folder' <<< "$ISOB_OUT1$ISOB_OUT2" \
     && ok "ISOLATION b: a second isolated run starts while the first runs, and neither is refused as a second run in the folder" \
     || { bad "ISOLATION b: first run $ISOB_ALIVE at the second start"; printf '%s\n%s\n' "$ISOB_OUT1" "$ISOB_OUT2" | grep -E 'rc=|already active|Outcome:|Worktree:|loki:' | sed 's/^/    | /'; }
 [ -n "$ISOB_B1" ] && [ -n "$ISOB_B2" ] && [ "$ISOB_B1" != "$ISOB_B2" ] && [ "$ISOB_W1" != "$ISOB_W2" ] && [ "$(git -C "$ISOB_W1" symbolic-ref -q --short HEAD)" = "$ISOB_B1" ] && [ "$(git -C "$ISOB_W2" symbolic-ref -q --short HEAD)" = "$ISOB_B2" ] \
     && grep -q 'export function multiply' "$ISOB_W1/calc.ts" && grep -q 'export function multiply' "$ISOB_W2/calc.ts" && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ISOB_OUT1" && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ISOB_OUT2" \
-    && ok "ISOLATION b: both runs are VERIFIED, each on its own loki/e10 branch in its own named worktree (the flag and the setting LOKI_ISOLATION=worktree)" || bad "ISOLATION b: kept '$ISOB_W1 $ISOB_B1' and '$ISOB_W2 $ISOB_B2'"
+    && ok "ISOLATION b: both runs are VERIFIED, each on its own loki/e10 branch in its own named worktree (the flag and the setting LOKI_ISOLATION=worktree,host)" || bad "ISOLATION b: kept '$ISOB_W1 $ISOB_B1' and '$ISOB_W2 $ISOB_B2'"
 [ "$ISOB_BEFORE" = "$(iso_state "$ISOB/repo")" ] && ok "ISOLATION b: the user's checkout is identical after both runs" || bad "ISOLATION b: the user's checkout changed"
 # leg c
 ISOC="$T/iso-c"; iso_repo "$ISOC"; ISOC_BEFORE="$(iso_state "$ISOC/repo")"
-ISOC_OUT="$(iso_run "$ISOC" wrong -- --isolation worktree --no-pr)"; read -r ISOC_W ISOC_B <<< "$(iso_kept "$ISOC_OUT")"
+ISOC_OUT="$(iso_run "$ISOC" wrong -- --isolation worktree,host --no-pr)"; read -r ISOC_W ISOC_B <<< "$(iso_kept "$ISOC_OUT")"
 ISOC_V="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("verdict"))' "$ISOC_W/.loki/runs/${ISOC_B#loki/}/receipt.json" 2>/dev/null)"
 [[ "$ISOC_OUT" != *$'\nrc=0' ]] && [ -n "$ISOC_W" ] && [ -d "$ISOC_W" ] && [ "$(git -C "$ISOC_W" symbolic-ref -q --short HEAD)" = "$ISOC_B" ] && grep -q 'export function multiply' "$ISOC_W/calc.ts" && [ -n "$ISOC_V" ] && [ "$ISOC_V" != VERIFIED ] \
     && ok "ISOLATION c: a $ISOC_V run keeps its worktree, the summary names it, and it stays on $ISOC_B with the work and the receipt" \
@@ -4346,9 +4347,17 @@ ISOC_V="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get
 [ "$ISOC_BEFORE" = "$(iso_state "$ISOC/repo")" ] && ok "ISOLATION c: the user's checkout is identical after the failed run" || bad "ISOLATION c: the user's checkout changed"
 # leg d
 ISOD="$T/iso-d"; iso_repo "$ISOD"
-ISOD_OUT="$(iso_run "$ISOD" done -- --no-pr)"
+ISOD_OUT="$(iso_run "$ISOD" done -- --no-pr --isolation none)"
 ! grep -q '^loki: isolated run\|^Worktree:' <<< "$ISOD_OUT" && [ "$(iso_wtn "$ISOD/repo")" = 1 ] && ls -d "$ISOD/repo/.loki/runs/"e10-* >/dev/null 2>&1 && [[ "$ISOD_OUT" == *$'\nrc=0' ]] \
-    && ok "ISOLATION d: by default a run works in the checkout as before (no worktree, no isolation line, its run dir in the checkout)" || { bad "ISOLATION d: the default run changed"; printf '%s\n' "$ISOD_OUT" | tail -6 | sed 's/^/    | /'; }
+    && ok "ISOLATION d: with --isolation none a run works in the checkout (no worktree, no isolation line, its run dir in the checkout)" || { bad "ISOLATION d: --isolation none"; printf '%s\n' "$ISOD_OUT" | tail -6 | sed 's/^/    | /'; }
+# leg f
+ISOF="$T/iso-f"; iso_repo "$ISOF"
+iso_run "$ISOF" done E2E_STUB_SLEEP=6 LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOF/k1.pem" -- > "$ISOF/out1" 2>&1 & ISOF_P1=$!
+for i in $(seq 1 60); do [ "$(iso_wtn "$ISOF/repo")" = 2 ] && break; sleep 0.5; done
+ISOF_OUT2="$(iso_run "$ISOF" done LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOF/k2.pem" --)"; wait "$ISOF_P1"
+ISOF_BR=($(git -C "$ISOF/origin.git" for-each-ref --format='%(refname:short)' refs/heads/loki/))
+[ "${#ISOF_BR[@]}" = 2 ] && [ "$(git -C "$ISOF/origin.git" rev-list --count "main..${ISOF_BR[0]}")" -ge 1 ] && [ -z "$(comm -12 <(git -C "$ISOF/origin.git" rev-list "main..${ISOF_BR[0]}" | sort) <(git -C "$ISOF/origin.git" rev-list "main..${ISOF_BR[1]}" | sort))" ] \
+    && ok "ISOLATION f: two runs started at once with no flag each publish their own branch, and neither carries a commit of the other" || { bad "ISOLATION f: branches '${ISOF_BR[*]}'"; { cat "$ISOF/out1"; printf '%s\n' "$ISOF_OUT2"; } | grep -E '^(Outcome|PR|rc|loki:|Worktree)' | sed 's/^/    | /'; }
 # leg e: parity, the same issue run in a plain checkout and from a folder that is not a checkout (mirror.git), each under its own HOME
 ISOE="$T/iso-e"; mkdir -p "$ISOE/ghbin" "$ISOE/nowhere"
 cat > "$ISOE/ghbin/gh" <<'SH'
@@ -4387,9 +4396,9 @@ iso_e_run() { # iso_e_run <arm> <cwd> [loki flags...]: stdout to $ISOE/<arm>.out
         ISOE_GH_LOG="$ISOE/gh-$arm.log" LOKI_ISSUE_PREFLIGHT=0 LOKI_RECORD_LOOKUP=0 E2E_STUB_LINECHECK_FILE="$ISOE/linecheck.txt" E2E_STUB_MODE=done E2E_STUB_LOG="$ISOE/stub-$arm.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOE/k.pem" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --json "$@" > "$ISOE/$arm.out" 2> "$ISOE/$arm.err"); echo "$?" > "$ISOE/$arm.rc"
 }
-iso_e_run plain "$ISOE/repo"
+iso_e_run plain "$ISOE/repo" --isolation none
 # a run's claim ends with it, so a second run of issue 7 needs nothing cleared (its gh shows no open pull request)
-iso_e_run managed "$ISOE/nowhere" --isolation worktree --max-cost 5
+iso_e_run managed "$ISOE/nowhere" --isolation worktree,host --max-cost 5
 iso_e_facts() { # iso_e_facts <arm> <runs dir>: verdict | display label | acceptance | holds | base
     python3 -I - "$ISOE/$1.out" "$2" <<'PY'
 import json, os, sys
@@ -4477,7 +4486,7 @@ mkdir -p "$ISOE/home-sig"
 (cd "$ISOE/nowhere" && exec env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u GH_TOKEN -u GITHUB_TOKEN -u LOKI_PROVIDER -u LOKI_ISOLATION -u LOKI_PR_BASE -u LOKI_BASE_CURRENT -u LOKI_E10_BASE \
     HOME="$ISOE/home-sig" GIT_CONFIG_GLOBAL="$ISOE/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$ISOE/ghbin:$FIX/bin:$PATH" GH_CONFIG_DIR="$ISOE/ghcfg-sig" \
     ISOE_GH_LOG="$ISOE/gh-sig.log" LOKI_ISSUE_PREFLIGHT=0 LOKI_RECORD_LOOKUP=0 E2E_STUB_MODE=done E2E_STUB_SLEEP=30 E2E_STUB_LOG="$ISOE/stub-sig.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOE/k.pem" \
-    bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree </dev/null > "$ISOE/sig.out" 2>&1) &
+    bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree,host </dev/null > "$ISOE/sig.out" 2>&1) &
 ISOG_P=$!; ISOG_REC="$ISOE/home-sig/.loki/repos/github.com/acme/fixture"
 for i in $(seq 1 600); do [ -e "$ISOG_REC/issues/7.lease" ] && grep -qs 'export function multiply' "$ISOG_REC"/worktrees/e10-*/calc.ts && break; sleep 0.1; done
 ISOG_HELD="$([ -e "$ISOG_REC/issues/7.lease" ] && echo held || echo none)"; sleep 0.5
@@ -4506,7 +4515,7 @@ git config --file "$ISOE/noid.gitconfig" "url.$ISOE/origin.git.insteadOf" https:
 ISOH_OUT="$(cd "$ISOE/nowhere" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u GH_TOKEN -u GITHUB_TOKEN -u LOKI_PROVIDER -u LOKI_ISOLATION -u LOKI_PR_BASE -u LOKI_BASE_CURRENT -u LOKI_E10_BASE \
     -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL HOME="$ISOE/home-id" GIT_CONFIG_GLOBAL="$ISOE/noid.gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$ISOE/ghbin:$FIX/bin:$PATH" \
     GH_CONFIG_DIR="$ISOE/ghcfg-id" ISOE_GH_LOG="$ISOE/gh-id.log" LOKI_ISSUE_PREFLIGHT=0 LOKI_RECORD_LOOKUP=0 E2E_STUB_LINECHECK_FILE="$ISOE/linecheck.txt" E2E_STUB_MODE=done E2E_STUB_LOG="$ISOE/stub-id.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOE/k.pem" \
-    ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree --no-pr </dev/null 2>&1)"; ISOH_RC=$?
+    ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree,host --no-pr </dev/null 2>&1)"; ISOH_RC=$?
 ISOH_REC="$ISOE/home-id/.loki/repos/github.com/acme/fixture"; ISOH_WT="$(ls -d "$ISOH_REC"/worktrees/e10-* 2>/dev/null | head -1)"
 ISOH_AUTH="$([ -n "$ISOH_WT" ] && git -C "$ISOH_WT" log -1 --format='%an <%ae>|%cn <%ce>')"
 [ "$ISOH_RC" = 0 ] && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ISOH_OUT" && [ "$ISOH_AUTH" = "acme <acme@users.noreply.github.com>|acme <acme@users.noreply.github.com>" ] && [ -z "$(git config --file "$ISOE/noid.gitconfig" --get user.email)" ] \
@@ -4907,6 +4916,82 @@ DE_DIE="$(_LOKI_ORIGIN_PINNED=1 _LOKI_PINNED_ORIGIN="$DE/hook.git" bash "$ROOT/a
 case "$DE_DIE" in *"engine10-push: push refused or failed (rc=1): push failed: "*"rejected by the test hook: branch protection"*"rc=2") ok "DELIVER-ENG A: engine10-push.sh puts git's words on its die line (local origin, a hook that rejects)" ;;
     *) bad "DELIVER-ENG A: die line: $DE_DIE" ;; esac
 # ---- DELIVER-ENG A end ----
+# ---- PUBLISH CLASS (#229): every push or pull request call that fails is one of six classes, read from the host's own answer (an HTTP status, a header, a
+#    validation error, git's "[remote rejected]" line), printed by the push child, and carried to the outcome line, the signed log and the signed publish
+#    record beside the receipt. The host is a stub gh and a bare repository; every class is planted. Mutation: engine10-push.sh _e10_class_of_answer and
+#    _e10_class_of_push made to print "other" turn the policy, auth, no-diff, rate-limit and network cells red.
+PC="$T/pubclass"; mkdir -p "$PC/bin" "$PC/home"
+git init -q --bare -b main "$PC/host.git"; git init -q -b main "$PC/repo"; git -C "$PC/repo" config user.name t; git -C "$PC/repo" config user.email t@example.invalid
+printf 'a\n' > "$PC/repo/a.txt"; git -C "$PC/repo" add a.txt; git -C "$PC/repo" commit -q -m base; git -C "$PC/repo" push -q "$PC/host.git" main
+git -C "$PC/repo" remote add origin https://github.com/acme/fixture.git; git -C "$PC/repo" checkout -q -b loki/e10-pc; printf 'b\n' >> "$PC/repo/a.txt"; git -C "$PC/repo" commit -q -am change
+git config --file "$PC/gitconfig" "url.$PC/host.git.insteadOf" https://github.com/acme/fixture.git; printf 'body\n' > "$PC/body.md"
+cat > "$PC/bin/gh" <<'SH'
+#!/usr/bin/env bash
+# Answers as the REST API does, with a status line, headers and a body, for the case in PC_CASE.
+answer() { printf 'HTTP/2.0 %s\r\n%s\r\n\r\n%s\n' "$1" "$2" "$3"; exit 1; }
+case "$1 $2" in
+    "pr list") [ "$PC_CASE" != list ] || exit 1; exit 0 ;;
+    "repo view") [ "$PC_CASE" != norepo ] || exit 1; echo main; exit 0 ;;
+    "pr create") echo "pull request create failed" >&2; exit 1 ;;
+esac
+case "$*" in
+    *"--include --method POST"*"/pulls"*)
+        case "$PC_CASE" in
+            policy) answer 422 "X-Ratelimit-Remaining: 4000" '{"message":"Validation Failed","errors":[{"message":"An owner of this repository has limited the ability to open a pull request to users that are collaborators on this repository."}]}' ;;
+            auth) answer 401 "X-Ratelimit-Remaining: 40" '{"message":"Bad credentials"}' ;;
+            no-diff) answer 422 "X-Ratelimit-Remaining: 4000" '{"message":"Validation Failed","errors":[{"message":"No commits between main and loki/e10-pc"}]}' ;;
+            rate-limit) answer 403 "X-Ratelimit-Remaining: 0" '{"message":"API rate limit exceeded"}' ;;
+            network) echo "error connecting to the host" >&2; exit 1 ;;
+            server) answer 502 "Server: x" 'Bad Gateway' ;;
+            other) answer 422 "X-Ratelimit-Remaining: 4000" '{"message":"Validation Failed","errors":[{"field":"base","code":"invalid"}]}' ;;
+            late) printf 'HTTP/2.0 201 Created\r\n\r\n{"html_url":"https://github.com/acme/fixture/pull/9"}\n'; exit 0 ;;
+        esac ;;
+    *"--include repos/"*) answer 404 "X: y" '{"message":"Not Found"}' ;;
+    *".permissions.push"*) echo true; exit 0 ;;
+    *".default_branch"*) echo main; exit 0 ;;
+esac
+exit 1
+SH
+chmod +x "$PC/bin/gh"
+pc_push() { # pc_push <case> [origin]: the class the push child prints, then its exit code
+    (cd "$PC/repo" && env -u GH_TOKEN -u GITHUB_TOKEN HOME="$PC/home" GH_CONFIG_DIR="$PC/home/gh" GIT_CONFIG_GLOBAL="$PC/gitconfig" PC_CASE="$1" LOKI_PUSH_RETRY_S=0 PATH="$PC/bin:$PATH" _LOKI_ORIGIN_PINNED=1 _LOKI_PINNED_ORIGIN="${2:-https://github.com/acme/fixture.git}" \
+        bash "$ROOT/autonomy/lib/engine10-push.sh" push-pr "$PC/repo" loki/e10-pc title "$PC/body.md" 2>/dev/null; echo "rc=$?") | grep -E '^(publish-class|created|https|rc)' | tr '\n' ' '; }
+for c in policy auth no-diff rate-limit network other; do
+    got="$(pc_push "$c")"; [ "$got" = "publish-class: $c rc=2 " ] && ok "PUBLISH CLASS: a pull request call that fails as $c is classed $c" || bad "PUBLISH CLASS $c: $got"
+done
+got="$(pc_push server) $(pc_push list) $(pc_push norepo)"; [ "$got" = "publish-class: network rc=2  publish-class: auth rc=2  publish-class: auth rc=2 " ] && ok "PUBLISH CLASS: a host that answers 5xx is network; a list, or a repository, this login may not see is auth" || bad "PUBLISH CLASS server and list: $got"
+got="$(pc_push late)"; [ "$got" = "created https://github.com/acme/fixture/pull/9 rc=0 " ] && ok "PUBLISH CLASS: when the second, structured call opens the pull request, that is the pull request" || bad "PUBLISH CLASS late: $got"
+git init -q --bare -b main "$PC/hook.git"; printf '#!/bin/sh\nexit 1\n' > "$PC/hook.git/hooks/pre-receive"; chmod +x "$PC/hook.git/hooks/pre-receive"
+cat > "$PC/host-answers.py" <<'PY'
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        code = int(self.path.strip("/").split("/")[0]); self.send_response(code); self.send_header("content-length", "0"); self.end_headers()
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H); print(s.server_address[1], flush=True); s.serve_forever()
+PY
+python3 "$PC/host-answers.py" > "$PC/port" & PC_HTTP=$!; for i in $(seq 1 50); do [ -s "$PC/port" ] && break; sleep 0.1; done
+git -C "$PC/repo" remote set-url origin "$PC/hook.git"; pc_h="$(pc_push x "$PC/hook.git")"; git -C "$PC/repo" remote set-url origin https://github.com/acme/fixture.git
+pc_all=""; for want in 401:auth 429:rate-limit 500:network; do
+    git config --file "$PC/gitconfig" --remove-section "url.$(git config --file "$PC/gitconfig" --get-regexp 'insteadof' | sed -E 's/^url\.(.*)\.insteadof .*/\1/')" 2>/dev/null
+    git config --file "$PC/gitconfig" "url.http://127.0.0.1:$(cat "$PC/port")/${want%%:*}/.insteadOf" https://github.com/acme/
+    got="$(pc_push x)"; [ "$got" = "publish-class: ${want#*:} rc=2 " ] || pc_all="$pc_all ${want}=$got"
+done
+kill "$PC_HTTP" 2>/dev/null
+[ "$pc_h" = "publish-class: policy rc=2 " ] && [ -z "$pc_all" ] && ok "PUBLISH CLASS: a push git refuses is classed from git's own answer: a hook is policy, 401 auth, 429 rate-limit, 500 network" || bad "PUBLISH CLASS push: hook='$pc_h'$pc_all"
+pc_u="$(cd "$ROOT/loki-ts" && RD="$PC/run" LOKI_RECEIPT_SIGNING_KEY_FILE="$PC/k.pem" bun -e '
+const h = await import("./src/engine10/hold_labels.ts"), o = await import("./src/engine10/output.ts"), p = await import("./src/engine10/stages/pr.ts"), fs = await import("node:fs");
+const out = [];
+for (const c of o.PUBLISH_CLASSES) {
+  const note = o.notOpenedNote("engine10-push.sh push-pr failed (exit 2): engine10-push: gh pr create failed", c), f = o.prFailureOf([note], "e10-x");
+  const r = h.runResultOf({ runId: "e10-x", events: [{ v: 1, seq: 0, ts: "t", run: "e10-x", type: "run.started", stage: null, data: {} }, { v: 1, seq: 1, ts: "t", run: "e10-x", type: "run.completed", stage: null, data: { verdict: "VERIFIED", not_proven: [note] } }], receipt: { verdict: "VERIFIED", run_id: "e10-x" } });
+  out.push(f.class === c && f.why === "gh pr create failed" && o.endOfRun(r).join("\n").includes(`the pull request could not be opened (${c}): gh pr create failed`) ? c : `BAD ${JSON.stringify([f, r.left])}`);
+}
+fs.mkdirSync(process.env.RD, { recursive: true }); fs.writeFileSync(process.env.RD + "/receipt.json", JSON.stringify({ receipt_sha256: "abc" }));
+p.writePublishRecord(process.env.RD, "e10-x", o.prFailureOf([o.notOpenedNote("x", "auth")], "e10-x")); const w = JSON.parse(fs.readFileSync(process.env.RD + "/receipt-publish.json", "utf8"));
+console.log(out.join(" "), "|", w.class, w.base_receipt_sha256, w.published, typeof w.verification.jwt, "|", p.publishClassOf({ stdout: "x\npublish-class: policy\n" }), p.publishClassOf({ stdout: "" }), p.publishClassOf({ error: Object.assign(new Error("t"), { code: "ETIMEDOUT" }) }));' 2>&1)"
+[ "$pc_u" = "policy auth no-diff rate-limit network other | auth abc false string | policy other network" ] && ok "PUBLISH CLASS: the class is in the outcome line and in the signed publish record beside the receipt; a push child that never answered is network" || bad "PUBLISH CLASS surfaces: $pc_u"
+# ---- PUBLISH CLASS end ----
 # B and C (units, from source): the FireLater#102 holds. seal.ts lists each reviewHolds line twice in held_by ("open note" and "review open"),
 #    which printed "the issue left a choice open and Loki picked one" twice and the review line twice under "2 items left to finish"; a check that
 #    did not run said only "run this check yourself". Now: one line per finding (named), the check line carries its recorded reason, the count is

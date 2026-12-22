@@ -1,6 +1,7 @@
 // GROUP-FIX-UNITS: one bounded repair when group integration stops on a merge conflict or failing suite, run through the same unit
 // launcher, then integration restarts. Max 1 per conflict (a target fixed once and stopping again ends the loop: that is the no-progress stop); 2 per group
 // only with LOKI_E10_DEFAULT_BUDGETS=1, otherwise no count of Loki's own. No check is relaxed.
+import { checkCommand } from "../../runner/container_check.ts";
 import { spawnSync } from "node:child_process";
 import type { Dag, Unit } from "../decompose.ts";
 import type { IntegrateResult } from "../../engine10/integrate.ts";
@@ -42,7 +43,9 @@ export function conflictInfo(repoDir: string, groupBranch: string, unitBranch: s
 /** Brief from the failing-suite output integrate already captured; only re-runs the suite when no output was captured. */
 function suiteTail(repoDir: string, cmd: readonly string[], captured?: string): string {
   if (captured !== undefined) return tailBrief(captured);
-  const s = spawnSync(cmd[0]!, cmd.slice(1), { cwd: repoDir, encoding: "utf8", timeout: 600_000, env: { PATH: process.env["PATH"], HOME: process.env["HOME"], USER: process.env["USER"], LOGNAME: process.env["LOGNAME"], SHELL: process.env["SHELL"], CI: "1", LOKI_NO_BROWSER: "1" } });
+  const env = { PATH: process.env["PATH"], HOME: process.env["HOME"], USER: process.env["USER"], LOGNAME: process.env["LOGNAME"], SHELL: process.env["SHELL"], CI: "1", LOKI_NO_BROWSER: "1" };
+  const at = checkCommand(cmd[0]!, cmd.slice(1), { cwd: repoDir, env, timeoutMs: 600_000 });
+  const s = spawnSync(at.cmd, at.args, { cwd: repoDir, encoding: "utf8", timeout: 600_000, env: at.env });
   return tailBrief(`${String(s.stdout)}\n${String(s.stderr)}`);
 }
 export function tailBrief(text: string): string {

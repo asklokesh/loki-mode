@@ -2,10 +2,11 @@
 // optionally runs the spec-derived functional harness, and ALWAYS stops the PID app-runner recorded. A missing runtime or no
 // detectable app is not_run, never fail (a harness limit is not a code failure).
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ReceiptCheck } from "../engine10/types.ts";
 import { plainTestEnv } from "./check_result.ts";
+import { checkCommand, checksInContainer, SANDBOX_HOLD } from "../runner/container_check.ts";
 import { findPython3 } from "./python.ts";
 import { REPO_ROOT } from "./paths.ts";
 
@@ -72,7 +73,8 @@ export async function appProbe(repoDir: string, lokiDir: string, opts: AppProbeO
   const t0 = Date.now();
   const mk = (name: string, result: AppProbeCheck["result"], reason: string): AppProbeCheck => ({ name, cmd: "autonomy/app-runner.sh", result, duration_s: (Date.now() - t0) / 1000, reason });
   const sh = (script: string): { out: string; status: number | null } => {
-    const r = spawnSync("bash", ["-c", script, "app-probe", repoDir, runner], { cwd: repoDir, env: { ...plainTestEnv(), ...(opts.env ?? {}), ...projectEnv(opts.ownProject) }, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] });
+    const at = checkCommand("bash", ["-c", script, "app-probe", repoDir, runner], { cwd: repoDir, env: { ...plainTestEnv(), ...(opts.env ?? {}), ...projectEnv(opts.ownProject) }, timeoutMs });
+    const r = spawnSync(at.cmd, at.args, { cwd: repoDir, env: at.env, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] });
     return { out: r.stdout ?? "", status: r.error ? null : r.status };
   };
   let pid: number | null = null, url: string | null = null;
@@ -80,8 +82,11 @@ export async function appProbe(repoDir: string, lokiDir: string, opts: AppProbeO
   const logFile = join(dir, "app.log"), was = ((): number => { try { return statSync(logFile).size; } catch { return 0; } })();
   const log = (): string => { try { const b = readFileSync(logFile); return b.subarray(b.length >= was ? was : 0).subarray(-65_536).toString("utf8"); } catch { return ""; } };
   if (!existsSync(runner)) return { checks: [mk("app boot", "not_run", "app-runner.sh not found"), mk("http probe", "not_run", "app not booted")], pid, url };
+  const boxed = checksInContainer(); // the app starts, is asked for its page and ends in one container with no network, so nothing of it is left to reach or to stop here
+  if (boxed && existsSync(join(dir, "app.pid"))) rmSync(join(dir, "app.pid"));
   try {
     const b = sh(BOOT);
+    if (boxed) rmSync(join(dir, "app.pid"), { force: true }); // a process number of the container names nothing on this machine
     const m = b.out.match(/__APP_PROBE__ (-?\d+) (-?\d+) (-?\d+) (\d)/);
     if (!m) {
       checks.push(mk("app boot", "not_run", b.status === null ? "bash unavailable or boot timed out" : "app-runner did not report"), mk("http probe", "not_run", "app not booted"));
@@ -103,7 +108,8 @@ export async function appProbe(repoDir: string, lokiDir: string, opts: AppProbeO
     checks.push(mk("app boot", "pass", "app process started"));
     const health = readJson(join(dir, "health.json"));
     checks.push(hr === 0 && health?.["ok"] === true ? mk("http probe", "pass", "health.json ok") : mk("http probe", "fail", "app-runner health check failed"));
-    if (opts.specText !== undefined && checks[1]?.result === "pass" && url) checks.push(await functionalVerify(opts, url, dir, lokiDir, timeoutMs));
+    if (boxed && opts.specText !== undefined) checks.push(mk("functional verify", "not_run", `the app ran in ${SANDBOX_HOLD}, which has no network to ask it over`));
+    else if (opts.specText !== undefined && checks[1]?.result === "pass" && url) checks.push(await functionalVerify(opts, url, dir, lokiDir, timeoutMs));
     return { checks, pid, url, log: log() };
   } finally {
     if (!opts.skipStop) stopApp(repoDir, { runnerPath: runner, timeoutMs, ownProject: opts.ownProject });

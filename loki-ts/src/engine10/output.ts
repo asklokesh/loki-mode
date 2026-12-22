@@ -169,8 +169,15 @@ function cacheText(c: SummaryInput["cost"]): string {
 }
 /** DELIVER-ENG B: a pull request that was due and not opened: the run's branch, why (the push script's own words, its wrapper prefixes cut), and
  *  the command that publishes the finished run without building it again (util/run_outputs.ts publishFinished, reached by loki start --resume). */
-export interface PrFailure { kind: "failed" | "moved" | "policy" | "policy check" | "secret"; branch: string; why: string; publish: string | null /* null: a second try would meet the same refusal (publishableNote) */ }
+export interface PrFailure { kind: "failed" | "moved" | "policy" | "policy check" | "secret"; /** Why a push or a pull request call failed, as one class. */ class?: PublishClass; branch: string; why: string; publish: string | null /* null: a second try would meet the same refusal (publishableNote) */ }
 export const PR_NOT_OPENED = "PR not opened: ";
+/** #229: what kept a publish from working. policy: a rule of the host or the repository. auth: no login, or one that may not. no-diff: nothing to open a
+ *  pull request for. rate-limit and network: another try may work. autonomy/lib/engine10-push.sh reads it from what the host answered. */
+export const PUBLISH_CLASSES = ["policy", "auth", "no-diff", "rate-limit", "network", "other"] as const;
+export type PublishClass = (typeof PUBLISH_CLASSES)[number];
+const CLASS_MARK = / \[class: ([a-z-]+)\]/;
+/** The note of a pull request that was due and not opened, with its class when the push step gave one. */
+export const notOpenedNote = (reason: unknown, cls: unknown): string => `${PR_NOT_OPENED}${String(reason)}${PUBLISH_CLASSES.some((c) => c === cls) ? ` [class: ${String(cls)}]` : ""}`;
 /** The command that puts a run's work where its pull request is: that pull request's own branch, else a new branch of the run's name. */
 export const pushByHand = (run: string, prBranch: string | null): string => (prBranch && prBranch !== run ? `git push origin ${run}:${prBranch}` : `git push -u origin ${run}`);
 /** True for a "PR not opened" note a publish can fix (the push or the pull request call failed): never a policy deny, a moved draft (continue:) or a
@@ -179,8 +186,8 @@ export const publishableNote = (n: unknown): n is string => typeof n === "string
 export function prFailureOf(notProven: readonly string[], runId: string): PrFailure | null {
   const no = notProven.find((n) => typeof n === "string" && n.startsWith("not pushed: ")); if (no) return { kind: "secret", branch: `loki/${runId}`, why: no.slice("not pushed: ".length), publish: null }; // a secret match (seal.ts secretPushLine): its own words name the place and the command
   const l = notProven.find((n) => typeof n === "string" && n.startsWith(PR_NOT_OPENED)); if (!l) return null;
-  const why = l.slice(PR_NOT_OPENED.length).replace(/^engine10-push(?:-gitlab)?\.sh push-(?:pr|mr) failed \(exit \d+\): /, "").replace(/^engine10-push(?:-gitlab)?: /, "").replace(/[\x00-\x1f\x7f]+/g, " ").trim();
-  return { kind: /^policy denied\b/.test(why) ? (/fail-closed/.test(why) ? "policy check" : "policy") : why.startsWith("continue: ") ? "moved" : "failed", branch: `loki/${runId}`, why: why || "the push script gave no reason", publish: publishableNote(l) ? `loki start --resume ${runId}` : null };
+  const cls = PUBLISH_CLASSES.find((c) => c === CLASS_MARK.exec(l)?.[1]), why = l.replace(CLASS_MARK, "").slice(PR_NOT_OPENED.length).replace(/^engine10-push(?:-gitlab)?\.sh push-(?:pr|mr) failed \(exit \d+\): /, "").replace(/^engine10-push(?:-gitlab)?: /, "").replace(/[\x00-\x1f\x7f]+/g, " ").trim();
+  return { kind: /^policy denied\b/.test(why) ? (/fail-closed/.test(why) ? "policy check" : "policy") : why.startsWith("continue: ") ? "moved" : "failed", ...(cls ? { class: cls } : {}), branch: `loki/${runId}`, why: why || "the push script gave no reason", publish: publishableNote(l) ? `loki start --resume ${runId}` : null };
 }
 /** An outcome on the terminal: the names docs/exit-codes.md lists, with NOT_PROVEN in the words of the label. */
 export const labelWords = (o: string): string => o.replace(/^NOT_PROVEN\b/, "NOT PROVEN");

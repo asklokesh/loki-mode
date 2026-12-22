@@ -277,6 +277,7 @@ fi
 SANDBOX_SH="$SKILL_DIR/autonomy/sandbox.sh"
 EMIT_SH="$SKILL_DIR/events/emit.sh"
 LEARNING_EMIT_SH="$SKILL_DIR/learning/emit.sh"
+_LOKI_DIR_GIVEN="${LOKI_DIR:-}"
 LOKI_DIR="${LOKI_DIR:-.loki}"
 export LOKI_DIR
 
@@ -979,10 +980,11 @@ cmd_start() {
                 echo "  --parallel K          With --label or several refs: K issues at once (default 3, or LOKI_START_PARALLEL)"
                 echo "  --answer \"TEXT\" [RUN] Answer a BLOCKED run; it continues under the same run id (loki answer)"
                 echo "  --detach, -d          Run in the background (alias --bg); follow it with loki status --follow"
-                echo "  --isolation LEVEL     none (default) or worktree: the whole run works in its own git worktree and branch,"
-                echo "                        so your checkout and branch are never touched and two runs can share a repository;"
-                echo "                        kept and named when the run does not publish, removed after its pull request opens"
-                echo "                        (setting: LOKI_ISOLATION=worktree)"
+                echo "  --isolation WHERE     By default a run works in its own git worktree and branch, so your checkout is never touched, and Claude"
+                echo "                        Code's sessions run on this machine; any other agent's run only in containers."
+                echo "                        worktree or checkout says where the run works; container or host where its sessions and checks run,"
+                echo "                        one or both, as worktree,container. In a container they reach only the model and the package"
+                echo "                        registries. none is checkout,host (setting: LOKI_ISOLATION)"
                 echo "  --worktree, -w        Short for --isolation worktree"
                 echo "  --resume [RUN_ID]     Resume an interrupted run at the stage it stopped in"
                 echo "                        Exit 4 means the run cannot be resumed OR the resumed run ended BLOCKED; read the printed line to tell them apart."
@@ -5899,6 +5901,16 @@ print(json.dumps({
 # then execs. On success it never returns. On failure it returns 1 and sets
 # _LOKI_DELEGATE_WHY (the single reason) and _LOKI_DELEGATE_FIX (one fix line) so
 # the caller can print a minimal diagnostic.
+# A run works in a worktree of its own by default, so its .loki is not this folder's: point LOKI_DIR at the newest run's (util/repo_record.ts runHome).
+# A LOKI_DIR the person set, and a folder that holds the newest run itself, are left as they are.
+_loki_follow_run() {
+    local at
+    [ -z "${_LOKI_DIR_GIVEN:-}" ] || return 0
+    at="$(_loki_bun_delegate internal run-home 2>/dev/null)" || return 0
+    [ -d "$at" ] || return 0
+    LOKI_DIR="$at"
+}
+
 _loki_bun_delegate() {
     local cmd="$1"
     shift
@@ -11452,6 +11464,7 @@ main() {
             cmd_pause "$@"
             ;;
         steer)
+            _loki_follow_run
             cmd_steer "$@"
             ;;
         cancel)
@@ -11464,9 +11477,11 @@ main() {
             cmd_status "$@"
             ;;
         why)
+            _loki_follow_run
             cmd_why "$@"
             ;;
         next)
+            _loki_follow_run
             cmd_next "$@"
             ;;
         stats)

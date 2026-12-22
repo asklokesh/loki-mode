@@ -1,7 +1,10 @@
 // E-11 (TS half): PR stage (ENGINE.md sections 4, 6, 7). Runs in the SUPERVISOR (P0), never the worker: the only stage touching GitHub credentials, only through the credentialed push child engine10-push.sh (P4); no LLM, no untrusted text read here. Supervisor calls
 // runPr after the worker exits, passing pinnedOrigin (section 6). push-pr prints a "reused" or "created" marker line before the PR URL; `existing` is true/false from it, and null when the script printed none (local origin, older script).
-import { pushByHand } from "../output.ts";
+import { PUBLISH_CLASSES, pushByHand, type PrFailure, type PublishClass } from "../output.ts";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { canonicalJson, signReceipt } from "../../util/receipt_signer.ts";
+import { maskOutbound } from "../../util/redact.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os"; import { dirname, join } from "node:path";
 import { proveTable } from "./prove.ts";
@@ -67,21 +70,36 @@ export function pushEnv(repoDir: string, pinnedOrigin: string): NodeJS.ProcessEn
   }
   return env;
 }
+/** #229: the receipt is sealed before the push, so a publish that failed goes beside it as its own signed record: the class, why, and the receipt it belongs
+ *  to. A later start that publishes the run removes it (the pull request is then in the log). */
+export const PUBLISH_FILE = "receipt-publish.json";
+export function writePublishRecord(runDir: string, runId: string, f: Pick<PrFailure, "class" | "kind" | "why">): void {
+  const receipt = ((): string | null => { try { return (JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8")) as { receipt_sha256?: string }).receipt_sha256 ?? null; } catch { return null; } })();
+  const body = { schema: "loki.v10.receipt-publish/1", run_id: runId, base_receipt_sha256: receipt, published: false, class: f.class ?? (f.kind === "failed" ? "other" : "policy"), why: maskOutbound(f.why).slice(0, 500) };
+  const sha = createHash("sha256").update(canonicalJson(body)).digest("hex"), sig = signReceipt(`${runId}-publish`, sha);
+  try { writeFileSync(join(runDir, PUBLISH_FILE), `${JSON.stringify({ ...body, publish_sha256: sha, verification: { jwt: sig.jwt, kid: sig.kid } }, null, 2)}\n`); } catch { /* the note in the signed log says the same */ }
+}
 /** The one credentialed push-pr call (env, bot token, spawn, URL check incl. E-41 local://); stage and runScannedPushPr share it. */
-export type PushPrResult = { ok: true; url: string; existing: boolean | null; localOk: boolean } | { ok: false; reason: string; lost?: boolean };
+export type PushPrResult = { ok: true; url: string; existing: boolean | null; localOk: boolean } | { ok: false; reason: string; lost?: boolean; class?: PublishClass };
+/** #229: the class the push child printed for a failed publish (engine10-push.sh, engine10-push-gitlab.sh), "network" for one that never answered. */
+export function publishClassOf(r: { stdout?: string | null; error?: Error | undefined }): PublishClass {
+  if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") return "network";
+  const said = /^publish-class: (\S+)$/m.exec(r.stdout ?? "")?.[1];
+  return PUBLISH_CLASSES.find((c) => c === said) ?? "other";
+}
 /** CLAIM-FENCE: lease (the run's last pushed tip of a claimed branch) and src (the local ref pushed as branch) ride as --lease/--src; exit 6 is a lost claim. */
 export function runPushPr(a: { repoDir: string; branch: string; title: string; bodyFile: string; draft: boolean; pinnedOrigin: string; base?: string | null; scriptPath?: string; gitlabScriptPath?: string; env?: NodeJS.ProcessEnv; lease?: string; src?: string }): PushPrResult {
   if (isGitlabOrigin(a.pinnedOrigin)) return runPushMr(a); const args = [...toPushShellArgs({ cmd: "push-pr", repoDir: a.repoDir, branch: a.branch, title: a.title, bodyFile: a.bodyFile, draft: a.draft }), ...(a.base ? ["--base", a.base] : []), ...(a.lease ? ["--lease", a.lease] : []), ...(a.src ? ["--src", a.src] : [])];
   const env = a.env ?? pushEnv(a.repoDir, a.pinnedOrigin);
   const r = spawnBounded([a.scriptPath ?? DEFAULT_PUSH_SH, ...args], env);
-  if (r.status !== 0) return { ok: false, reason: failReason("engine10-push.sh", "push-pr", r), ...(a.lease && r.status === 6 ? { lost: true } : {}) };
+  if (r.status !== 0) return { ok: false, reason: failReason("engine10-push.sh", "push-pr", r), class: publishClassOf(r), ...(a.lease && r.status === 6 ? { lost: true } : {}) };
   const url = lastNonEmptyLine(r.stdout ?? ""), markers = (r.stdout ?? "").split("\n").map((l) => l.trim());
   // E-41: for a local bare origin (the eval harness) push-pr prints exactly local://<pinned origin>#<branch>; accepted only for an absolute, colon-free pin.
   const localOk = a.pinnedOrigin.startsWith("/") && !a.pinnedOrigin.includes(":") && url === `local://${a.pinnedOrigin}#${a.branch}`;
   if (!localOk && !PR_URL_RE.test(url)) return { ok: false, reason: `engine10-push.sh push-pr printed no valid PR URL (got: ${url || "(empty)"})` };
   return { ok: true, url, localOk, existing: markers.includes("reused") ? true : markers.includes("created") ? false : null }; // null = unknown, never fabricated
 }
-function runPushMr(a: Parameters<typeof runPushPr>[0]): PushPrResult { if (a.base) return { ok: false, reason: "engine10-push-gitlab.sh push-mr has no --base: refusing a stacked push to a gitlab.com origin" }; const r = spawnBounded([a.gitlabScriptPath ?? DEFAULT_PUSH_GITLAB_SH, "push-mr", a.repoDir, a.branch, a.title, a.bodyFile, ...(a.draft ? ["--draft"] : [])], a.env ?? pushEnv(a.repoDir, a.pinnedOrigin)); if (r.status !== 0) return { ok: false, reason: failReason("engine10-push-gitlab.sh", "push-mr", r) }; const url = lastNonEmptyLine(r.stdout ?? ""); return MR_URL_RE.test(url) ? { ok: true, url, localOk: false, existing: null } : { ok: false, reason: `engine10-push-gitlab.sh push-mr printed no valid MR URL (got: ${url || "(empty)"})` }; } // TEN-ADOPTION-09: runPushPr's GitLab twin. push-mr has no --base (refused, never dropped) and prints only the MR URL, so existing stays null (never fabricated).
+function runPushMr(a: Parameters<typeof runPushPr>[0]): PushPrResult { if (a.base) return { ok: false, reason: "engine10-push-gitlab.sh push-mr has no --base: refusing a stacked push to a gitlab.com origin" }; const r = spawnBounded([a.gitlabScriptPath ?? DEFAULT_PUSH_GITLAB_SH, "push-mr", a.repoDir, a.branch, a.title, a.bodyFile, ...(a.draft ? ["--draft"] : [])], a.env ?? pushEnv(a.repoDir, a.pinnedOrigin)); if (r.status !== 0) return { ok: false, reason: failReason("engine10-push-gitlab.sh", "push-mr", r), class: publishClassOf(r) }; const url = lastNonEmptyLine(r.stdout ?? ""); return MR_URL_RE.test(url) ? { ok: true, url, localOk: false, existing: null } : { ok: false, reason: `engine10-push-gitlab.sh push-mr printed no valid MR URL (got: ${url || "(empty)"})` }; } // TEN-ADOPTION-09: runPushPr's GitLab twin. push-mr has no --base (refused, never dropped) and prints only the MR URL, so existing stays null (never fabricated).
 /** PUSH-SCAN: the secret check every push makes on what it sends, whatever the change's risk and whatever verify recorded: verify scans on the high tier only,
  *  and a commit can gain content after it (a restored stash, a commit hook, knowledge files). The one scanner (deep.ts runSecretScan, pushScan) reads a throwaway
  *  folder written from the commits themselves, never the checkout (a finished run has put the user's branch back) and through no filter driver (git-crypt, LFS):
@@ -449,7 +467,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const pr = runOnce({ dir: ctx.runDir, key: idempotencyKey("pr", ctx.runId, ctx.branch), keep: (r) => r.ok, post: () => runPushPr({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, ...(lease ? { lease } : {}), ...(cont ? { src: `refs/heads/${ctx.branch}` } : {}) }) }); // P12-36: push-pr reuses an existing PR, so a pending replay is duplicate-safe
   if (!pr.ok && pr.lost && claim) { im!.writeClaim(ctx.runDir, { ...claim, released: true }); } // lost: this run no longer holds it, so nothing releases or compares it later
   if (!pr.ok && pr.lost && cont) return { status: "failed", data: { claim_lost: true }, reason: `continue: ${cont.branch} changed on origin while this run worked (${/is at (\S+),/.exec(pr.reason)?.[1]?.slice(0, 12) ?? "another commit"}, this run started from ${cont.head_sha.slice(0, 12)}); nothing pushed, this run's work is on ${ctx.branch}` }; // the one deliberate stop (ADR-0007): what someone else pushed is never written over
-  if (!pr.ok) return { status: "failed", data: {}, reason: pr.reason + publishFallback(ctx.runDir, pushBranch, base) };
+  if (!pr.ok) return { status: "failed", data: { publish_class: pr.class ?? "other" }, reason: pr.reason + publishFallback(ctx.runDir, pushBranch, base) };
   const { url, localOk, existing } = pr;
   if (claim && lease && /^[0-9a-f]{40,64}$/.test(pushedSha)) im!.writeClaim(ctx.runDir, { ...claim, tip: pushedSha }); // the run's own last pushed tip: the lease of its next push
   // CLAIM-FENCE side effects (ADR-0007 item 2): before each pull request side effect the claimed branch is read again; once it moved off this run's

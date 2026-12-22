@@ -16,6 +16,8 @@ import { run as shellRun } from "../util/shell.ts";
 import { effortArgv } from "../providers/model_routes.ts";
 import { GUIDANCE_BASE_NOTE, GUIDANCE_FILE_CAP, GUIDANCE_LEAD, PROVIDER_COMMIT_HYGIENE } from "./providers.ts";
 import { createAdapter } from "./agent_adapter.ts";
+import { childSessionCap } from "./host_guard.ts";
+import { IMAGE_ROOT, LOGIN_OUTSIDE, standInLogin, type ModelAccess } from "./container_network.ts";
 import { neutralizeEngineMarkers, usageLimitOf } from "./retry_class.ts";
 import type { AdapterEvent, AdapterTurn, AdapterTurnResult, AgentAdapter } from "./types.ts";
 
@@ -50,17 +52,17 @@ export function opencodeBaseGuidance(cwd: string, env: NodeJS.ProcessEnv = proce
 }
 
 // ---- what a container session needs to reach its model ------------------------------------------------------------------------
-/** opencode's own provider ids with their endpoint and the variable that holds their key. Any other id needs its address in the person's opencode config. */
-const OPENCODE_ENDPOINTS: Readonly<Record<string, { host: string; keys: readonly string[] }>> = {
-  openrouter: { host: "openrouter.ai", keys: ["OPENROUTER_API_KEY"] },
-  anthropic: { host: "api.anthropic.com", keys: ["ANTHROPIC_API_KEY"] },
-  openai: { host: "api.openai.com", keys: ["OPENAI_API_KEY"] },
-  google: { host: "generativelanguage.googleapis.com", keys: ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"] },
-  deepseek: { host: "api.deepseek.com", keys: ["DEEPSEEK_API_KEY"] },
-  xai: { host: "api.x.ai", keys: ["XAI_API_KEY"] },
-  groq: { host: "api.groq.com", keys: ["GROQ_API_KEY"] },
-  mistral: { host: "api.mistral.ai", keys: ["MISTRAL_API_KEY"] },
-  opencode: { host: "opencode.ai", keys: ["OPENCODE_API_KEY"] },
+/** opencode's own provider ids with the address their calls go to and the variable that holds their key. Any other id needs its address in the person's opencode config. */
+const OPENCODE_ENDPOINTS: Readonly<Record<string, { url: string; keys: readonly string[] }>> = {
+  openrouter: { url: "https://openrouter.ai/api/v1", keys: ["OPENROUTER_API_KEY"] },
+  anthropic: { url: "https://api.anthropic.com/v1", keys: ["ANTHROPIC_API_KEY"] },
+  openai: { url: "https://api.openai.com/v1", keys: ["OPENAI_API_KEY"] },
+  google: { url: "https://generativelanguage.googleapis.com/v1beta", keys: ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"] },
+  deepseek: { url: "https://api.deepseek.com", keys: ["DEEPSEEK_API_KEY"] },
+  xai: { url: "https://api.x.ai/v1", keys: ["XAI_API_KEY"] },
+  groq: { url: "https://api.groq.com/openai/v1", keys: ["GROQ_API_KEY"] },
+  mistral: { url: "https://api.mistral.ai/v1", keys: ["MISTRAL_API_KEY"] },
+  opencode: { url: "https://opencode.ai/zen/v1", keys: ["OPENCODE_API_KEY"] },
 };
 type OpencodeProviderEntry = { options?: { baseURL?: string; apiKey?: string } & Record<string, unknown> } & Record<string, unknown>;
 type OpencodeConfig = { model?: string; provider?: Record<string, OpencodeProviderEntry> };
@@ -89,13 +91,8 @@ function storedKey(id: string, env: NodeJS.ProcessEnv): string | undefined {
     return undefined;
   }
 }
-export interface OpencodeAccess {
-  model: string;
-  /** "host:port" the session may reach for its model. */
-  endpoint: string;
-  /** What the session is given: the model's own key and address, and nothing else of the person's opencode settings. */
-  env: Record<string, string>;
-}
+/** What the session is given is the model's own address and a stand-in for its key, and nothing else of the person's opencode settings. */
+export interface OpencodeAccess extends ModelAccess { model: string }
 /** The model an opencode run uses: LOKI_OPENCODE_MODEL, else the person's opencode default, else the catalog's when its key is here. */
 export function opencodeModel(env: NodeJS.ProcessEnv = process.env): string {
   const own = (env["LOKI_OPENCODE_MODEL"] ?? "").trim() || opencodeUserConfig(env).model || "";
@@ -108,25 +105,26 @@ export function opencodeAccess(env: NodeJS.ProcessEnv = process.env): OpencodeAc
   const known = OPENCODE_ENDPOINTS[id], entry = structuredClone(opencodeUserConfig(env).provider?.[id] ?? {}) as OpencodeProviderEntry;
   const resolved = (v: unknown): unknown => typeof v === "string" ? v.replace(/\{env:([^}]+)\}/g, (_, n: string) => env[n] ?? "").replace(/\{file:([^}]+)\}/g, (_, f: string) => { try { return readFileSync(f.replace(/^~(?=\/)/, env["HOME"] || homedir()), "utf8").trim(); } catch { return ""; } })
     : Array.isArray(v) ? v.map(resolved) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, resolved(x)])) : v;
-  const own = resolved(entry) as OpencodeProviderEntry, options = own.options ?? {}, given: Record<string, string> = {};
-  let endpoint = known ? `${known.host}:443` : "";
-  if (options.baseURL) {
-    let u: URL;
-    try { u = new URL(options.baseURL); } catch { return { why: `the address of provider ${id} in your opencode config is not a URL` }; }
-    if (/^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$/.test(u.hostname)) u.hostname = "host.docker.internal"; // this machine, as a container names it
-    options.baseURL = u.toString().replace(/\/$/, "");
-    endpoint = `${u.hostname}:${u.port || (u.protocol === "https:" ? "443" : "80")}`;
-  }
-  if (!endpoint) return { why: `the address of provider ${id} is not known; set provider.${id}.options.baseURL in ~/.config/opencode/opencode.json` };
-  for (const k of known?.keys ?? []) if (env[k]) given[k] = env[k]!;
-  const key = options.apiKey || (Object.keys(given).length > 0 ? "" : storedKey(id, env) ?? "");
-  if (known && !key && Object.keys(given).length === 0) return { why: `no login for ${id} can reach a container; export ${known.keys[0]}, or run opencode auth login and store an API key` };
-  given["OPENCODE_CONFIG_CONTENT"] = JSON.stringify({ autoupdate: false, share: "disabled", provider: { [id]: { ...own, options: { ...options, ...(key ? { apiKey: key } : {}) } } } });
+  const own = resolved(entry) as OpencodeProviderEntry, options = own.options ?? {}, given: Record<string, string> = {}, address = options.baseURL || known?.url;
+  if (!address) return { why: `the address of provider ${id} is not known; set provider.${id}.options.baseURL in ~/.config/opencode/opencode.json` };
+  let u: URL;
+  try { u = new URL(address); } catch { return { why: `the address of provider ${id} in your opencode config is not a URL` }; }
+  if (/^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$/.test(u.hostname)) u.hostname = "host.docker.internal"; // this machine, as a container names it
+  const key = options.apiKey || (known?.keys ?? []).map((k) => env[k]).find(Boolean) || (storedKey(id, env) ?? "");
+  if (known && !key) return { why: `no login for ${id} can reach a container; export ${known.keys[0]}, or run opencode auth login and store an API key` };
+  // The key, and any header the person's settings add, stay with the proxy: the session's config carries a stand-in for each.
+  const held: Record<string, string> = {}, outside = (v: string): string => { const s = standInLogin(Object.keys(held).length); held[s] = v; return s; };
+  const headers = options["headers"] && typeof options["headers"] === "object" ? Object.fromEntries(Object.entries(options["headers"]).filter((h): h is [string, string] => typeof h[1] === "string").map(([k, v]) => [k, outside(v)])) : null;
+  const keyInside = key ? outside(key) : "";
+  if (keyInside && known) given[known.keys[0]!] = keyInside; // opencode offers a provider whose key it finds in the environment
+  const inside = { ...options, ...(key ? { apiKey: keyInside } : {}), ...(headers ? { headers } : {}) };
+  const plugin = childSessionCap(env) === null ? {} : { plugin: [`file://${IMAGE_ROOT}/autonomy/lib/bounded/opencode-child-cap.js`] };
+  const config = (baseURL: string): string => JSON.stringify({ ...plugin, autoupdate: false, share: "disabled", provider: { [id]: { ...own, options: { ...inside, baseURL } } } });
   given["OPENCODE_DISABLE_AUTOUPDATE"] = "1";
   given["OPENCODE_DISABLE_MODELS_FETCH"] = "1";
   given["OPENCODE_DISABLE_LSP_DOWNLOAD"] = "1"; // it comes from a host the session cannot reach
   given["LOKI_OPENCODE_MODEL"] = model;
-  return { model, endpoint, env: given };
+  return { model, endpoint: `${u.hostname}:${u.port || (u.protocol === "https:" ? "443" : "80")}`, env: given, gateway: { url: u.toString().replace(/\/$/, ""), held }, addressIn: (url) => ({ OPENCODE_CONFIG_CONTENT: config(url) }), login: LOGIN_OUTSIDE };
 }
 
 /** One line of `opencode run --format json` (1.18.9) as contract events, the text it adds to the reply, and the session id it carries. null: not an event

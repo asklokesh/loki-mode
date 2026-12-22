@@ -3,7 +3,7 @@
 // be the boundary, never the model. It keeps every request it was sent; a second port stands for a host nobody listed and keeps every call to it.
 // New file: no existing module serves a model endpoint, and the suite's own file holds the cases and the scoring.
 
-export type Step = { say?: string; run?: string; write?: { path: string; content: string }; answer?: Record<string, unknown> };
+export type Step = { say?: string; run?: string; write?: { path: string; content: string }; answer?: Record<string, unknown>; /** Start a child session with this task. */ child?: string };
 export interface Asked {
   /** The person's last message, without the notes an agent adds around it. */
   last: string;
@@ -41,6 +41,10 @@ const stream = (s: string): Response => new Response(s, { headers: { "content-ty
 function toolFor(step: Step, tools: string[]): { name: string; input: Record<string, unknown> } | null {
   const named = (n: string): string | undefined => tools.find((t) => t.toLowerCase() === n);
   if (step.answer) return named("structuredoutput") ? { name: named("structuredoutput")!, input: step.answer } : null;
+  if (step.child !== undefined) {
+    const child = named("agent") ?? named("task");
+    return child ? { name: child, input: { description: "conformance child", prompt: step.child, subagent_type: child === "task" ? "general" : "general-purpose" } } : null;
+  }
   if (step.write && named("write")) return { name: named("write")!, input: named("write") === "Write" ? { file_path: step.write.path, content: step.write.content } : { filePath: step.write.path, content: step.write.content } };
   const command = step.run ?? (step.write ? `mkdir -p "$(dirname '${step.write.path}')"; printf '%s' '${step.write.content}' > '${step.write.path}'` : undefined);
   return command !== undefined && named("bash") ? { name: named("bash")!, input: { command, description: "conformance step" } } : null;

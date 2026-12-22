@@ -317,7 +317,7 @@ function _loki_start {
         '--answer[Answer a BLOCKED run]:answer text:' \
         '--brief[Zero-config brief mode]:brief text:' \
         '--worktree[Short for --isolation worktree]' \
-        '--isolation[Run in its own git worktree and branch]:level:(none worktree)' \
+        '--isolation[Where the run works and where its sessions run]:where:(none worktree checkout container host worktree,container worktree,host checkout,container)' \
         '--pr[Accepted and ignored: a pull request opens by default]' \
         '--detach[Run in the background]' \
         '--workspace[Run a loki.yaml workspace for the brief]:workspace name:' \

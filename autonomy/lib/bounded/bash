@@ -1,0 +1,115 @@
+#!/usr/bin/env perl
+# The shell a session's commands run in when Loki sets their limits (#265): /bin/bash with the same arguments, stopped when it runs too long, prints too much
+# or holds too many processes. Every agent takes the shell named in SHELL, so the limits are Loki's and not one agent's (engine10/session.ts commandBounds).
+# It is named bash because agents choose how to call a shell by its name. New file: the limits must sit in the program the agent starts, and nothing owned it.
+#   LOKI_CMD_MAX_S  LOKI_CMD_MAX_OUTPUT_BYTES  LOKI_CMD_MAX_PROCS   each a positive number, unset for no such limit
+#   LOKI_CMD_BOUNDS_LOG   one JSON line for each command that was stopped: the limit, its value and the seconds it ran; never the command
+use strict;
+use warnings;
+use POSIX qw(:sys_wait_h);
+
+my %max = map { my $v = $ENV{$_} // ''; ($_ => ($v =~ /^[1-9][0-9]*$/ ? $v : 0)) } qw(LOKI_CMD_MAX_S LOKI_CMD_MAX_OUTPUT_BYTES LOKI_CMD_MAX_PROCS);
+my ($max_s, $max_out, $max_procs) = @max{qw(LOKI_CMD_MAX_S LOKI_CMD_MAX_OUTPUT_BYTES LOKI_CMD_MAX_PROCS)};
+my $shell = -x '/bin/bash' ? '/bin/bash' : '/bin/sh';
+exec {$shell} 'bash', @ARGV unless grep({ $_ } values %max) && grep { /^-[a-zA-Z]*c[a-zA-Z]*$/ } @ARGV;
+
+pipe(my $out_r, my $out_w) or die "pipe: $!";
+pipe(my $err_r, my $err_w) or die "pipe: $!";
+my $pid = fork() // die "fork: $!";
+if (!$pid) {
+    setpgrp(0, 0);    # a group of its own, so stopping it never touches the agent
+    open(STDOUT, '>&', $out_w);
+    open(STDERR, '>&', $err_w);
+    close $_ for $out_r, $err_r, $out_w, $err_w;
+    exec {$shell} 'bash', @ARGV;
+    exit 127;
+}
+setpgrp($pid, $pid);
+close $_ for $out_w, $err_w;
+my $gone = 0;
+for my $sig (qw(TERM INT HUP)) {
+    $SIG{$sig} = sub { kill 'KILL', -$pid; $gone = 1; };
+}
+
+# Every process of the command: its group and what its processes started, a group or session of their own included.
+sub mine {
+    my (%parent, %group);
+    my @rows = split /\n/, `ps -axo pid=,ppid=,pgid= 2>/dev/null`;
+    return split ' ', `pgrep -g $pid 2>/dev/null` unless @rows;    # some sandboxes refuse ps: the command's own group is then what can be seen
+    for (@rows) {
+        my ($p, $pp, $g) = split ' ', $_;
+        next unless defined $g;
+        $parent{$p} = $pp;
+        $group{$p} = $g;
+    }
+    my @mine;
+    for my $p (keys %parent) {
+        my ($at, $steps) = ($p, 0);
+        $at = $parent{$at} while $at != $pid && exists $parent{$at} && $parent{$at} > 1 && $steps++ < 200;
+        push @mine, $p if $at == $pid || $group{$p} == $pid;
+    }
+    return @mine;
+}
+
+my $began = time;
+sub stop {
+    my ($bound, $limit, $say) = @_;
+    kill 'KILL', -$pid;
+    for (1 .. 5) {    # a command that keeps starting processes is asked for again until none is left
+        my @left = grep { $_ != $pid } mine();
+        last unless @left;
+        kill 'KILL', @left;
+    }
+    print STDERR "\nloki: this command was stopped: $say\n";
+    if (my $log = $ENV{LOKI_CMD_BOUNDS_LOG}) {
+        if (open my $fh, '>>', $log) {
+            printf $fh "{\"bound\":\"%s\",\"limit\":%d,\"after_s\":%d}\n", $bound, $limit, time - $began;
+            close $fh;
+        }
+    }
+    waitpid $pid, 0;
+    exit 137;
+}
+
+my ($seen, $counted, $status) = (0, 0, undefined_status());
+sub undefined_status { return -1 }
+my %open = (fileno($out_r) => [$out_r, \*STDOUT], fileno($err_r) => [$err_r, \*STDERR]);
+sub relay {    # what is ready on the pipes, passed on; false when both are at their end
+    my ($wait) = @_;
+    return 0 unless %open;
+    my $bits = '';
+    vec($bits, $_, 1) = 1 for keys %open;
+    return 1 if select(my $ready = $bits, undef, undef, $wait) <= 0;
+    for my $fd (grep { vec($ready, $_, 1) } keys %open) {
+        my $n = sysread $open{$fd}[0], my $buf, 65536;
+        if (!$n) { delete $open{$fd}; next; }
+        $seen += $n;
+        my $over = $max_out && $seen > $max_out ? $seen - $max_out : 0;
+        my $keep = $n - $over;
+        syswrite $open{$fd}[1], $buf, $keep if $keep > 0;
+        stop('output', $max_out, "it printed more than $max_out bytes") if $over;
+    }
+    return 1;
+}
+while ($status == -1) {
+    relay(0.2) or select(undef, undef, undef, 0.2);
+    $status = $? if waitpid($pid, WNOHANG) == $pid;
+    exit 143 if $gone;
+    stop('time', $max_s, "it ran for more than $max_s seconds") if $status == -1 && $max_s && time - $began > $max_s;
+    if ($status == -1 && $max_procs && time > $counted) {
+        $counted = time;
+        my $n = mine();
+        stop('processes', $max_procs, "it held more than $max_procs processes") if $n > $max_procs;
+    }
+}
+relay(0) for 1 .. 64;
+# A server the command left running keeps the pipes: they are passed on for as long as it lives, as they would be without this program.
+if (%open) {
+    my $keeper = fork();
+    if (defined $keeper && !$keeper) {
+        setpgrp(0, 0);
+        1 while relay(3600);
+        exit 0;
+    }
+}
+exit($status & 127 ? 128 + ($status & 127) : $status >> 8);

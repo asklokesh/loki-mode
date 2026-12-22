@@ -121,6 +121,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ISSUE: ${{ github.event.issue.number || inputs.issue }}
           LOKI_E10_CAP_S: '2400'
+          # This runner is thrown away after the job, and the steps below read the run from this checkout.
+          LOKI_ISOLATION: 'checkout,host'
           # Never push or open a PR from here; the publish job does that.
           LOKI_DELEGATE_PR: '0'
         run: |

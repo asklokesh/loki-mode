@@ -224,11 +224,11 @@ fi
 grep -q 'export function multiply' "$REPO/calc.ts" && ok "opencode on the stub: the implement session's change landed" \
     || { bad "opencode on the stub: calc.ts has no multiply() (rc=$RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 [ "$RC" -eq 0 ] && ok "opencode on the stub: exit 0" || bad "opencode on the stub exited $RC"
-oc_n="$(wc -l < "$T/opencode/oc.log" 2>/dev/null | tr -d ' ')"; ct_n="$(grep -c '^run --rm ' "$D/docker.log" 2>/dev/null)"; up_n="$(grep -c '^run --detach .*-egress ' "$D/docker.log" 2>/dev/null)"
+oc_n="$(wc -l < "$T/opencode/oc.log" 2>/dev/null | tr -d ' ')"; ct_n="$(grep -c '^run --rm .* --name loki-session-' "$D/docker.log" 2>/dev/null)"; up_n="$(grep -c '^run --detach .*-egress ' "$D/docker.log" 2>/dev/null)"
 [ "${oc_n:-0}" -gt 0 ] && [ "$ct_n" = "$oc_n" ] && [ "$up_n" = "$oc_n" ] && ! grep '^session HOME: ' "$D/docker.log" | grep -qF "$HOME" && ! grep '^session env: ' "$D/docker.log" | grep -qE '(TOKEN|SECRET|AWS_|ANTHROPIC_|CLAUDE_CODE_)' \
     && ok "opencode on the stub: all $oc_n sessions ran in a container of their own, each behind its own proxy, with an empty HOME and no credential but the model's key" \
     || { bad "opencode boundary: sessions=$oc_n containers=$ct_n proxies=$up_n"; grep '^session ' "$D/docker.log" | head -3 | cut -c1-300 | sed 's/^/    | /'; }
-grep -Eq '^isolation: container \(docker stand-in loki-mode:sandbox\); sessions in container, checks on host; network: openrouter.ai:443 and the package registries only' <<< "$OUT" \
+grep -Eq '^isolation: container \(docker stand-in loki-mode:sandbox\); sessions and checks in containers; network: openrouter.ai:443 and the package registries only; model login: held outside the session by the proxy' <<< "$OUT" \
     && ok "opencode on the stub: the start lines name the container and the one endpoint" || { bad "opencode start line: $(grep -i isolation <<< "$OUT" | head -2)"; }
 # S1b FINISH-LINE is claude only: on opencode an implement reply with no finish line is not resumed, gets no finish key and exits done, as before S1b.
 run_engine opencode-nofinish PATH="$OCBIN:$FIX/bin:$PATH" OPENROUTER_API_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/opencode-nofinish/oc.log" E2E_STUB_NOFINISH=once \
@@ -421,6 +421,60 @@ sid="$(sed -n 's/^--session-id //p' "$AD/claude-cli.log" 2>/dev/null | head -1)"
 [ -n "$sid" ] && grep -qx -- "--resume $sid" "$AD/claude-cli.log" && grep -q -- '--session ses_1 .*BLUE' "$AD/opencode.log" \
     && ok "adapters: the second message resumed the first turn's own session on both agents" || bad "adapters: resume ids: $(head -3 "$AD/claude-cli.log" 2>/dev/null | tr '\n' ' ') / $(grep BLUE "$AD/opencode.log" 2>/dev/null)"
 
+# --- bounds: the limits of one command and of child sessions (#265) -------------------------------------------------------
+# With nothing set a Claude Code session is as it was: /bin/bash, no limit of Loki's, no hook for child sessions. Any other agent gets the defaults, a person's
+# own value wins, and a value that is not a number refuses the session. The shell itself stops a command for its time, its output and its processes, passes
+# everything else through, and writes which limit it was. Plants: worker_proc.ts commandBoundsEnv: drop the provider test (the claude cell), drop the ??= (the
+# own cell); bounded/bash: never call stop (the shell cells); host_guard.ts createChildCapHook: return {} (the hook cell); child-cap.sh: exit 0 at the top.
+bnd="$(cd "$ROOT/loki-ts" && mkdir -p "$T/bnd/.loki" && env -u LOKI_MAX_CHILD_SESSIONS -u LOKI_CMD_MAX_S -u LOKI_CMD_MAX_OUTPUT_BYTES -u LOKI_CMD_MAX_PROCS -u BASH_MAX_TIMEOUT_MS BD="$T/bnd" SHELL=/bin/zsh bun -e '
+const s = await import("./src/engine10/session.ts"), p = await import("./src/runner/providers.ts"), g = await import("./src/runner/host_guard.ts"), cwd = process.env.BD;
+const env = (provider) => s.childEnv({ stage: "implement", brief: "b", tier: "development", limitS: 600, iterationId: "b1", cwd, signal: new AbortController().signal }, { provider });
+const say = (e) => [e.SHELL.replace(/^.*\/autonomy\//, "autonomy/"), e.LOKI_CMD_MAX_S ?? "-", e.LOKI_CMD_MAX_OUTPUT_BYTES ?? "-", e.LOKI_CMD_MAX_PROCS ?? "-", e.LOKI_CMD_BOUNDS_LOG ? "log" : "-"].join(" ");
+const hooks = () => { const c = g.hostGuardConfig(cwd, undefined); return JSON.parse(p.hostGuardSettingsJson(c)).hooks.PreToolUse.map((h) => h.matcher).join(","); };
+console.log("claude", say(env("claude")), hooks()); console.log("opencode", say(env("opencode")));
+process.env.LOKI_CMD_MAX_OUTPUT_BYTES = "5"; process.env.LOKI_MAX_CHILD_SESSIONS = "2"; console.log("own", say(env("claude")), hooks()); console.log("own", say(env("opencode")));
+process.env.LOKI_CMD_MAX_OUTPUT_BYTES = "lots"; try { env("claude"); console.log("bad accepted"); } catch (e) { console.log(e.message); }
+const h = g.createChildCapHook(1); console.log(JSON.stringify(await h({})), (await h({})).hookSpecificOutput.permissionDecisionReason === g.childCapRefusal(1));' 2>&1)"
+[ "$bnd" = 'claude /bin/bash - - - - Bash
+opencode autonomy/lib/bounded/bash 590 100000000 192 log
+own autonomy/lib/bounded/bash - 5 - log Bash,Task|Agent
+own autonomy/lib/bounded/bash 590 5 192 log
+LOKI_CMD_MAX_OUTPUT_BYTES must be a positive whole number, got "lots"
+{} true' ] && ok "bounds: nothing changes for Claude Code with nothing set; any other agent gets the defaults; a person's value wins, and one that is not a number is refused" || { bad "bounds: session settings"; sed 's/^/    | /' <<< "$bnd"; }
+bsh() { env -u LOKI_CMD_MAX_S -u LOKI_CMD_MAX_OUTPUT_BYTES -u LOKI_CMD_MAX_PROCS LOKI_CMD_BOUNDS_LOG="$T/bnd/log" "$@"; }
+B="$ROOT/autonomy/lib/bounded/bash"
+b1="$(bsh LOKI_CMD_MAX_S=9 "$B" -c 'echo out; echo err >&2; exit 3' 2>&1; echo "rc=$?")"; b2="$(bsh LOKI_CMD_MAX_OUTPUT_BYTES=1000 "$B" -c 'yes' 2>/dev/null | wc -c | tr -d ' ')"
+bsh LOKI_CMD_MAX_S=1 "$B" -c 'sleep 60' >/dev/null 2>&1; b3=$?; bsh LOKI_CMD_MAX_PROCS=15 LOKI_CMD_MAX_S=30 "$B" -c 'i=0; while [ $i -lt 120 ]; do sleep 61 & i=$((i+1)); sleep 0.03; done; wait' >/dev/null 2>&1; b4=$?
+[ "$b1" = "$(printf 'out\nerr\nrc=3')" ] || [ "$b1" = "$(printf 'err\nout\nrc=3')" ] && [ "$b2" = 1000 ] && [ "$b3 $b4" = "137 137" ] && [ "$(sed -E 's/.*"bound":"([a-z]+)".*/\1/' "$T/bnd/log" | tr '\n' ' ')" = "output time processes " ] \
+    && ok "bounds: the shell passes output and the exit code through, and stops a command for its output, its time and its processes, saying which" || bad "bounds, shell: $b1 / $b2 / $b3 $b4 / $(cat "$T/bnd/log" 2>/dev/null | tr '\n' ' ')"
+cc="$(for i in 1 2 3; do printf '{}' | sh "$ROOT/autonomy/hooks/child-cap.sh" 2 "$T/bnd/children"; echo "$i"; done | tr '\n' ' ')"
+[[ "$cc" == "1 2 "*'"permissionDecision":"deny"'*'LOKI_MAX_CHILD_SESSIONS: this session may start 2 child session(s), and it has. Do the rest here.'*" 3 " ]] && [ "$(grep -c 'child session(s), and it has. Do the rest here.' "$ROOT/autonomy/lib/bounded/opencode-child-cap.js")" = 1 ] \
+    && ok "bounds: the hook of the CLI route lets the allowed child sessions start and refuses the next, naming the cap" || bad "bounds, child sessions: $cc"
+
+# --- pins: the agent a run starts is the one its adapter was tested with (#945) -----------------------------------------------
+# By version and checksum, on this machine and in the image; another program is refused in one line, or runs under the flag and is called an unpinned agent on
+# the statement and the start line. Plants: supply_guard.ts comparePin: return pinned (the version, program and refusal cells); pinRefusal: return null.
+mkdir -p "$T/pin/bin" "$T/pin/home"; printf '#!/bin/sh\necho "2.1.336 (Claude Code)"\n' > "$T/pin/bin/claude"; chmod +x "$T/pin/bin/claude"
+printf '#!/bin/sh\necho "2.9.9 (Claude Code)"\n' > "$T/pin/bin/newer"; chmod +x "$T/pin/bin/newer"
+pn="$(cd "$ROOT/loki-ts" && PB="$T/pin/bin" HOME="$T/pin/home" env -u LOKI_ALLOW_UNPINNED_AGENT -u LOKI_AGENT_SEEN bun -e '
+const g = await import("./src/supply/supply_guard.ts"), p = await import("./src/runner/providers.ts"), r = await import("./src/util/run_outputs.ts"), c = await import("./src/util/claude_model.ts"), b = process.env.PB;
+const sum = c.agentChecksums("claude")["linux-x64"], at = (v, s, plat = "linux-x64") => g.comparePin("claude-cli", "claude", { version: v, sha256: s }, plat);
+console.log(at("2.1.336", ["0", sum]).pin, "|", at("2.1.337", [sum]).pin, "|", at("2.1.336", ["0"]).pin, "|", at("2.1.336", ["0"], "plan9-x64").pin, "|", at(null, []).version);
+const own = g.agentOnHost("claude-cli", "claude", b + "/claude", g.versionOf(b + "/claude")), newer = g.agentOnHost("claude-cli", "claude", b + "/newer", g.versionOf(b + "/newer"));
+console.log(g.pinRefusal(own, "the installed claude", "Do X", {})); console.log(g.pinRefusal(newer, "the installed claude", "Do X", {}));
+console.log(g.pinRefusal(newer, "w", "f", { LOKI_ALLOW_UNPINNED_AGENT: "1" }), /^[0-9a-f]{64}$/.test(own.sha256));
+const id = p.adapterIdentity("claude", { LOKI_ISOLATION: "none", LOKI_E10_INVOKER: "cli", LOKI_AGENT_SEEN: JSON.stringify(newer) }); console.log(id.adapter_version, id.adapter_pin, "|", r.identityLine({ ...id, model: "m", label_definition_version: 1 }).split(";")[0]);
+const m = (await import("./src/providers/provider_guard.ts")).matrixText(); console.log(m.includes("claude-cli 2.1.336, claude-sdk 2.1.336"), m.includes("opencode 1.18.9"));' 2>&1)"
+[ "$pn" = 'pinned | unpinned agent | unpinned agent | version | unknown
+the installed claude is 2.1.336 but not the program Loki was tested with (its checksum differs). Do X, or run with --allow-unpinned-agent, and the statement then says unpinned agent. Nothing was run.
+the installed claude is 2.9.9, and Loki was tested with 2.1.336. Do X, or run with --allow-unpinned-agent, and the statement then says unpinned agent. Nothing was run.
+null true
+2.9.9 unpinned agent | adapter: claude-cli 2.9.9 (unpinned agent)
+true true' ] && ok "pins: an agent is held to its version and checksum, refused in one line when it is another, named an unpinned agent when it is let run, and named on every matrix row" || { bad "pins"; sed 's/^/    | /' <<< "$pn"; }
+mkdir -p "$T/pin/repo"; cp "$FIX/repo/calc.ts" "$T/pin/repo/"; git -C "$T/pin/repo" init -q -b main; git -C "$T/pin/repo" add .; git -C "$T/pin/repo" -c user.name=t -c user.email=t@example.invalid commit -q -m base
+pr="$(cd "$T/pin/repo" && env -u LOKI_ALLOW_UNPINNED_AGENT HOME="$T/pin/home" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$T/pin/bin/newer" bash "$ROOT/bin/loki" start "add a function" --no-pr --isolation none </dev/null 2>&1)"; prc=$?
+[ "$prc" = 2 ] && [ "$(grep -c 'Loki was tested with 2.1.336' <<< "$pr")" = 1 ] && [ ! -d "$T/pin/repo/.loki/runs" ] && ok "pins: a run on another version is refused at the start with one line and runs nothing" || bad "pins, refusal: rc=$prc $(tail -3 <<< "$pr" | tr '\n' ' ')"
+
 # --- conform: the conformance suite on a stand-in model (#895) ----------------------------------------------------------
 pins="$(cd "$ROOT/loki-ts" && bun -e '
 import { existsSync, readFileSync } from "node:fs";
@@ -434,6 +488,8 @@ for (const a of ADAPTERS) {
   if (!existsSync(f)) { bad.push(`${a} ${pin[a]} has no result file: run bun loki-ts/scripts/conformance.ts --adapter ${a} --write`); continue; }
   const r = JSON.parse(readFileSync(f, "utf8")), lost = CASES.filter((c) => !r.cases[c.name]).map((c) => c.name), open = Object.entries(r.cases).filter(([n, c]) => c.result !== "passed" && !r.missing.some((m) => m.startsWith(`case ${n}`)));
   if (r.adapter !== a || r.agent_version !== pin[a]) bad.push(`${f} is not for ${a} ${pin[a]}`);
+  const p = a === "opencode" ? "opencode" : "claude", sum = cat[p].agent_checksums[p][r.platform.replace(" ", "-")]; // #945: a changed checksum is another program, so the suite has to be run on it
+  if (!sum || r.agent_sha256 !== sum) bad.push(`${f} was not made with the program agent_checksums names for ${r.platform}: run bun loki-ts/scripts/conformance.ts --adapter ${a} --write`);
   if (lost.length) bad.push(`${a}: the result file has no ${lost.join(", ")}: run it again`);
   if (open.length || (r.listed === "full") !== (r.missing.length === 0)) bad.push(`${a}: listed ${r.listed} does not follow from its cases`);
 }
@@ -695,7 +751,7 @@ console.log([
   `auto:yes=${JSON.stringify(p.osSandboxSettings({ LOKI_OS_SANDBOX: "auto", HOME: process.env.HOME }, undefined, undefined, yes)?.failIfUnavailable)}`,
   `auto:no=${p.osSandboxSettings({ LOKI_OS_SANDBOX: "auto" }, undefined, undefined, no) === undefined}`,
   `offword=${p.osSandboxSettings({ LOKI_OS_SANDBOX: "off" }) === undefined}`,
-  `tier:off=${p.isolationTier("claude", {}, no).line}`,
+  `tier:off=${p.isolationTier("claude", { LOKI_ISOLATION: "none" }, no).line}`,
   `tier:auto=${p.isolationTier("claude", { LOKI_OS_SANDBOX: "auto" }, no).line}`,
   `tier:on=${p.isolationTier("claude", { LOKI_OS_SANDBOX: "on" }, yes).tier}`,
   `refuse:on=${/^LOKI_OS_SANDBOX=on asks for the OS sandbox, but bwrap not found\. Nothing was run\./.test(p.isolationTier("claude", { LOKI_OS_SANDBOX: "on" }, no).refuse ?? "")}`,
@@ -709,8 +765,8 @@ sdk:on=true,true,false,["/s"],true
 auto:yes=true
 auto:no=true
 offword=true
-tier:off=isolation: process, no OS sandbox
-tier:auto=isolation: process, no OS sandbox (LOKI_OS_SANDBOX=auto: bwrap not found)
+tier:off=isolation: process, no sandbox
+tier:auto=isolation: process, no sandbox (LOKI_OS_SANDBOX=auto: bwrap not found)
 tier:on=process with OS sandbox
 refuse:on=true
 refuse:opencode=true

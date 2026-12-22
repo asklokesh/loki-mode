@@ -15,6 +15,11 @@ export LOKI_TELEMETRY_DISABLED=true DO_NOT_TRACK=1 LOKI_NO_UPDATE_CHECK=1 CI=tru
     LOKI_NO_BROWSER=1 LOKI_DASHBOARD=false LOKI_CONTROL=0 LOKI_DELEGATE_PR=0
 # The suites run on the user defaults (#819): the work road for a text task and the judges on. The e2e stub writes a proof script and answers each judge
 # question with no usable answer, so the rule decides (tests/min/fixtures/e2e/bin/claude); a leg that tests the plain road sets LOKI_E10_ONE_ROAD=0 itself.
+# A run works in a worktree of its own unless it is told otherwise (#229). The suites read a run from the throwaway repository they made and never touch a
+# real Docker, so they say so; the legs that test the default unset this, and those that test the container (#929) ask for it and bring the stand-in docker.
+export LOKI_ISOLATION=none
+# The stub agents are not the programs Loki was tested with (#945); the legs that test the pin unset this.
+export LOKI_ALLOW_UNPINNED_AGENT=1
 # A test that runs inside a container (some CI does) must not bind the dashboard for publishing; legs that test that set it themselves.
 export LOKI_IN_CONTAINER=0
 

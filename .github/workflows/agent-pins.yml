@@ -1,0 +1,63 @@
+name: Agent pins
+
+# A change of the agent an adapter runs on (its version, its checksum, the image it is installed in) runs the conformance suite on that agent before it
+# can merge: make this check required on main. New file: release.yml only publishes, and no other workflow of this repository runs on a pull request.
+# The model is the suite's own stand-in, so there is no key and no paid call; the cases that need a real model are run by hand at release
+# (docs/dev/release-checklist.md). The sessions run in the image this change builds, in real containers.
+
+on:
+  pull_request:
+    paths:
+      - 'providers/model_catalog.json'
+      - 'providers/conformance/**'
+      - 'docker/Dockerfile.sandbox'
+      - 'loki-ts/data/agent-sdk/**'
+      - 'loki-ts/scripts/conformance.ts'
+      - '.github/workflows/agent-pins.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-pins-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.3.13
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install Loki and the pinned agents
+        run: |
+          set -euo pipefail
+          (cd loki-ts && bun install --frozen-lockfile && bun run build)
+          pin() { python3 -c 'import json,sys; p=json.load(open("providers/model_catalog.json"))["providers"]; print({**p["claude"]["agent_pins"], **p["opencode"]["agent_pins"]}[sys.argv[1]])' "$1"; }
+          npm install -g "opencode-ai@$(pin opencode)"
+      - name: Build the session image
+        run: bash autonomy/sandbox.sh build
+      - name: Run every case on every adapter, in containers
+        run: |
+          set -euo pipefail
+          bun loki-ts/scripts/conformance.ts --adapter all --json | tee results.jsonl
+          python3 - <<'PY'
+          import json
+          rows = [json.loads(l) for l in open("results.jsonl") if l.startswith("{")]
+          pins = json.load(open("providers/model_catalog.json"))["providers"]
+          want = {**pins["claude"]["agent_pins"], **pins["opencode"]["agent_pins"]}
+          bad = [a for a in ("claude-cli", "claude-sdk", "opencode") if a not in {r["adapter"] for r in rows}]
+          for r in rows:
+              if r["agent_version"] != want[r["adapter"]]:
+                  bad.append(f"{r['adapter']} ran on {r['agent_version']}, not the pinned {want[r['adapter']]}")
+              if not r["boundary"].startswith("container"):
+                  bad.append(f"{r['adapter']} ran at {r['boundary']}")
+              if any(c["result"] == "failed" for c in r["cases"].values()):
+                  bad.append(f"{r['adapter']}: a case failed")
+          raise SystemExit("; ".join(bad) if bad else 0)
+          PY

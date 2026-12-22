@@ -22,7 +22,7 @@ import { ALIVE_BEAT_MS, readAliveBeat, runOwnerAlive } from "./run_pid.ts";
 import { editsWhileStopped, withStoppedEdits, type StoppedEdits } from "../e10ext/preexisting_dirty.ts";
 import { diffAgainstBase, safeGit } from "./safe_git.ts";
 import { currentBranch, resumeOrigBranch } from "../e10ext/stop_restore.ts";
-import { plainLine, publishableNote, type Outcome } from "../engine10/output.ts";
+import { notOpenedNote, plainLine, publishableNote, type Outcome } from "../engine10/output.ts";
 import { LAST_CHECK_FILE, readAdvice, readMergeState, readReceiptJson, readRunResult, resultBlock, runResultOf, writeRunResult, type LastCheck, type RunResult } from "../engine10/hold_labels.ts";
 import { applyArbitrations } from "./conflict_resume.ts";
 import { deepPid } from "./base_guard.ts";
@@ -444,7 +444,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
     const r = await (await import("../engine10/stages/pr.ts")).runPr({ runId: it.runId, repoDir, runDir, branch: br, pinnedOrigin: pushEnv._LOKI_PINNED_ORIGIN, provider, model, baseSha: typeof base === "string" ? base : "", outputs: () => ({ ...loadRunOutputs(runDir, evs), seal: { ...sealed, verdict, receipt_path: sealed["path"] } }), capHit: () => evs.some((e) => e.type === "cap.hit"), draft: gate.draft, emit: (t: string, _s: unknown, x: Record<string, unknown>) => { if (t === "test.result") recordScan?.(x); } } as never, new AbortController().signal);
     const d = r.data as { pr_url?: string; draft?: boolean; existing?: boolean | null; not_proven?: string[]; push_refused?: PushRefusal };
     if (d.push_refused) return { url: null, draft: false, existing: null, notProven: [String(r.reason)], refused: d.push_refused, ...policy };
-    return r.status !== "completed" ? { url: null, draft: false, existing: null, notProven: [`PR not opened: ${r.reason}`], ...policy } : { url: d.pr_url ?? null, draft: d.draft === true, existing: d.existing ?? null, notProven: d.not_proven, ...policy };
+    return r.status !== "completed" ? { url: null, draft: false, existing: null, notProven: [notOpenedNote(r.reason, (r.data as { publish_class?: unknown }).publish_class)], ...policy } : { url: d.pr_url ?? null, draft: d.draft === true, existing: d.existing ?? null, notProven: d.not_proven, ...policy };
   };
   const supervise = deps.supervise ?? (async (o) => (await import("../engine10/supervisor.ts")).runSupervisor(o));
   const { exitCodeOf } = await import("../engine10/output.ts");
@@ -679,8 +679,10 @@ export function policyFile(repoDir: string, env: NodeJS.ProcessEnv = process.env
  *  file in force (its sha256, or that none was set), and what confines its sessions (claude_flags.ts runIsolation, read from the environment they are
  *  started with). `loki answer` resumes the blocked run itself, and its run.resumed event carries the answer and answer_sha256. */
 export interface RanUnder { actor: string | null; actor_proof: Actor["proof"]; policy_revision: string | null; policy: string; isolation: string; network: string; push: string;
+  /** Where the model's login is, in words: held outside the session, or inside it and why. */
+  model_login: string;
   /** #898: what built the run and where its code was sent. isolation_tier is `isolation` under the name the statement uses; endpoint is a host, or "unknown". */
-  adapter: string; adapter_version: string; model: string; endpoint: string; isolation_tier: string; label_definition_version: number;
+  adapter: string; adapter_version: string; /** #945: whether that is the program its adapter was tested with (supply/supply_guard.ts PinState). */ adapter_pin: string; model: string; endpoint: string; isolation_tier: string; label_definition_version: number;
   /** The models that answered the run's sessions (their cost events' answered_by); on the receipt only, and absent when no agent said. */
   answered_by?: string[];
   budget?: "unmetered" /* only budget_cap.ts budgetStart sets it (LOKI_BUDGET_OFFLINE=1) */ }
@@ -689,11 +691,11 @@ export function ranUnder(repoDir: string, provider: string, env: NodeJS.ProcessE
   let policy: string | null = null;
   if (pf) { try { policy = createHash("sha256").update(readFileSync(pf)).digest("hex"); } catch { /* unreadable: leave null */ } }
   const a = actorOf(repoDir, policy, env), i = runIsolation({ ...env, LOKI_PROVIDER: provider });
-  return { actor: a.who, actor_proof: a.proof, policy_revision: policy, policy: policyWords(policy), isolation: i.isolation, network: i.network, push: i.push, ...adapterIdentity(provider, env), model, isolation_tier: i.isolation, label_definition_version: LABEL_DEFINITION_VERSION, ...(env.LOKI_E10_BUDGET_UNMETERED === "1" ? { budget: "unmetered" as const } : {}) };
+  return { actor: a.who, actor_proof: a.proof, policy_revision: policy, policy: policyWords(policy), isolation: i.isolation, network: i.network, push: i.push, model_login: i.model_login, ...adapterIdentity(provider, env), model, isolation_tier: i.isolation, label_definition_version: LABEL_DEFINITION_VERSION, ...(env.LOKI_E10_BUDGET_UNMETERED === "1" ? { budget: "unmetered" as const } : {}) };
 }
 /** The same facts as the line a run prints when it starts. */
-export const identityLine = (r: Pick<RanUnder, "adapter" | "adapter_version" | "model" | "endpoint" | "label_definition_version">): string =>
-  `adapter: ${r.adapter} ${r.adapter_version}; model: ${r.model}; endpoint: ${r.endpoint}; label definition: version ${r.label_definition_version}`;
+export const identityLine = (r: Pick<RanUnder, "adapter" | "adapter_version" | "adapter_pin" | "model" | "endpoint" | "label_definition_version">): string =>
+  `adapter: ${r.adapter} ${r.adapter_version}${r.adapter_pin === "unpinned agent" ? " (unpinned agent)" : ""}; model: ${r.model}; endpoint: ${r.endpoint}; label definition: version ${r.label_definition_version}`;
 export const STATUS_MARKER = "<!-- loki-status -->";
 /** P12-19 (D06): the Control Plane page for one run, `<base>/#/runs/<sourceId>/<runId>`. null unless base is an http(s) url. */
 export function controlRunLink(base: string | null | undefined, repoDir: string, runId: string): string | null {

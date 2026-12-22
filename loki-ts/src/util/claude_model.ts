@@ -119,6 +119,16 @@ export function agentPins(): Record<string, string> {
     return {};
   }
 }
+/** The sha256 of an agent's program at its pinned version, by "<platform>-<arch>" (agent_checksums); {} when the catalog has none. */
+export function agentChecksums(provider: string): Record<string, string> {
+  try {
+    const path = process.env["LOKI_MODEL_CATALOG"] || resolve(REPO_ROOT, "providers/model_catalog.json");
+    const all = (JSON.parse(readFileSync(path, "utf8")).providers as Record<string, { agent_checksums?: Record<string, unknown> }>)[provider]?.agent_checksums?.[provider];
+    return all && typeof all === "object" ? all as Record<string, string> : {};
+  } catch {
+    return {};
+  }
+}
 /** The model ids one provider's catalog entry lists, in catalog order; [] when it cannot be read. */
 export function catalogModelIds(provider: string): string[] {
   try {

@@ -108,8 +108,8 @@ loki start ./prd.md --provider opencode --model openrouter/deepseek/deepseek-v3.
 # Run in the background
 loki start ./prd.md --background
 
-# Run in its own git worktree
-loki start ./prd.md --isolation worktree
+# Work in this checkout (the default is a git worktree of the run's own)
+loki start ./prd.md --isolation checkout
 
 # Set a $5 budget limit
 loki start ./prd.md --budget 5.00

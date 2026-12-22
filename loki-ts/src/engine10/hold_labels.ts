@@ -57,6 +57,7 @@ export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[]
   { kinds: ["test runner settings not read"], plain: "Loki could not read the settings the tests run with, so it cannot say what the tests load." },
   { kinds: ["link added"], plain: "The change adds a link where a file or folder was expected." },
   { kinds: ["named file elsewhere"], plain: "A file the task names was put in another place." },
+  { kinds: ["container sandbox"], plain: "The container Loki checks in could not do what this needs: it has no network, its packages are read-only, or the image lacks a tool. Name an image that has it in LOKI_SANDBOX_IMAGE, or run with --isolation worktree,host." },
   { kinds: ["ignore rules changed"], plain: "The list of files that stay out of the repository changed during the run, so a new file may be missing from the change." },
   { kinds: ["harness-owned failure"], plain: "A failure came from Loki itself, not from the change." },
   { kinds: ["system interpreter"], plain: "The tests ran on the machine's own Python, not the project's." },
@@ -105,7 +106,7 @@ export const LAYER_BY_KIND: Readonly<Record<string, BlameLayer>> = {
   "hidden or ignored files changed during the run": "model", "unfinished session": "model", "fix round skipped, suite failures unproven": "model", "a check fails": "model",
   "check fails": "model", "config in commit": "model", "review open": "model",
   // environment
-  "fails the same way on base (environment)": "environment", "no runner or no test command": "environment", "test command does not run": "environment", "system interpreter": "environment",
+  "container sandbox": "environment", "fails the same way on base (environment)": "environment", "no runner or no test command": "environment", "test command does not run": "environment", "system interpreter": "environment",
   "verify stopped at the run cap": "environment", "time ran out": "environment",
   // task (3): REVIEW-CONVERGE "review question" is a reviewer and builder disagreement on what the issue means
   "open choice the issue does not decide": "task", "spec conflict": "task", "review question": "task",
@@ -144,11 +145,14 @@ function claimLine(line: string, given: boolean): PlainHold | null {
   if (line.startsWith(`${CLAIM_NOT_MEASURED_LINE}: `) || line === CLAIM_NOT_MEASURED_LINE) return { kind: CLAIM_NOT_MEASURED_KIND, plain: "The session said these failures were already there. Loki did not measure that claim, so it changed nothing.", holds: "no", raw: line };
   return null;
 }
+/** #929: a check the container itself could not run (runner/container_check.ts SANDBOX_HOLD). benchmarks/h2h/h2h.py SANDBOX_SIGNS counts these in a gate run,
+ *  and the holds whose own words say the network, or packages that could be written, were missing. */
+export const SANDBOX_KIND = "container sandbox";
 /** One raw receipt line to its plain sentence, per line (never merged). A line no rule knows keeps its own first sentence, never a generic label. */
 export function plainHold(raw: string, r: { verdict: string | null; heldByKinds: readonly string[] }): PlainHold {
   const line = String(raw ?? "");
   const claim = claimLine(line, r.verdict === "VERIFIED" || r.verdict === "ALREADY_SATISFIED"); if (claim) return claim;
-  const exact = BY_KIND.get(line.trim()), item = openItems({ not_proven: [line] })[0];
+  const exact = BY_KIND.get(line.trim()) ?? (line.includes("the container sandbox") ? BY_KIND.get(SANDBOX_KIND) : undefined), item = openItems({ not_proven: [line] })[0];
   const kind = exact ? exact.kinds[0]! : item ? (item.kind.startsWith("other: ") ? "other" : item.kind) : "disclosure";
   const row = exact ?? BY_KIND.get(kind);
   const plain = row ? row.plain : firstSentence(line, 200);
@@ -167,7 +171,7 @@ export type HoldClass = "work" | "proof" | "decision" | "disclosure";
 export const HOLD_CLASS: Readonly<Record<string, HoldClass>> = {
   "Loki could not finish checking": "proof", "verify stopped at its time limit": "proof", "verify stopped at the run cap": "proof", "suite or check timed out": "proof",
   "suite aborted": "proof", "quick re-verify only": "proof", "reverse-dependent tests dropped": "proof", "base not measured": "proof", "holdout not executed": "proof",
-  "acceptance check did not answer": "proof", "fails the same way on base (environment)": "proof", "no runner or no test command": "proof", "test command does not run": "proof", "test runner settings not read": "proof", "runner config": "decision",
+  "container sandbox": "proof", "acceptance check did not answer": "proof", "fails the same way on base (environment)": "proof", "no runner or no test command": "proof", "test command does not run": "proof", "test runner settings not read": "proof", "runner config": "decision",
   "harness-owned failure": "proof", "system interpreter": "proof", "Wall test not executed or discarded": "proof", "Wall test fails at its committed path": "proof", "sentence without a test": "proof", "review did not run": "proof", "check not run": "proof",
   "app boot": "proof",
   "shared test setup changed": "decision", "shared test stand-in changed": "decision", "test runner settings changed": "decision", "test settings changed": "decision", "link added": "decision", "named file elsewhere": "decision",
@@ -579,7 +583,7 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   const why = good || say ? null : endItem({ events: ev, ended, started, outcome, tampered, sealed: o.receipt !== null || o.events.some((e) => e.type === "receipt.sealed"), cutOff: cutOff ? np.find((n) => /^worker (killed|stopped) by /.test(n)) ?? "" : null });
   const failing = facts.verdict === "FAILED" && !dl.items.some((i) => i.kind === "a check fails") ? (facts.failingChecks ?? []).map((n): DisplayItem => ({ kind: "a check fails", class: "work", what: "a check failed", file: n, todo: "", raw: n })) : [];
   const pr = s(end["pr_url"]) ?? s(o.events.findLast((e) => e.type === "pr.opened")?.data["url"]), clean = (t: string): string => noLocalPaths(t, o.repoDir);
-  const unopened = pr || facts.prExists ? null : prFailureOf(np, o.runId), notOpen: DisplayItem[] = unopened ? [{ ...UNOPENED[unopened.kind], file: unopenedAt(unopened), todo: "", raw: unopened.why }] : [];
+  const unopened = pr || facts.prExists ? null : prFailureOf(np, o.runId), notOpen: DisplayItem[] = unopened ? [{ ...UNOPENED[unopened.kind], ...(unopened.kind === "failed" && unopened.class ? { what: `${UNOPENED.failed.what} (${unopened.class})`, cause: unopened.class === "policy" ? "person" as const : unopened.class === "no-diff" ? "change" as const : "environment" as const } : {}), file: unopenedAt(unopened), todo: "", raw: unopened.why }] : [];
   const items = [...notOpen, ...(given || tampered ? [] : askedFirst([...failing, ...dl.items]).filter((i) => unopened?.kind !== "secret" || (i.kind !== "secret match" && i.file !== "security scan")))], all = why ? [why, ...items] : items; // the failed scan and the seal's hold are the same match: one item
   const left = all.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: clean(plainWords(`${i.what}${i.file ? `: ${i.file}` : ""}`)), cause: i.cause !== undefined ? i.cause : causeOfKind(i.kind), raw: clean(i.raw), ...(i === why ? {} : cleanBasis(basisOfItem(i), clean)) })); // `why` is how the run ended, not a hold
   const label = !tampered && !short && (dl.label === DISPLAY_READY || dl.label === "NOT_PROVEN" || good) && outcome !== "BUDGET_STOP" ? dl.label : outcome;

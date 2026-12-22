@@ -634,30 +634,24 @@ _loki_start_needs_bash() {
             |--mirofish|--mirofish-docker|--mirofish-rounds|--mirofish-timeout|--mirofish-bg \
             |--issue|--no-start|--output|--worktree|-w|--pr|--ship|--detach|-d)
                 return 0 ;;
-            --isolation)
-                # value follows; only worktree/docker/sandbox divert (none stays Bun).
-                _loki_iso_next=1 ;;
-            worktree|wt|docker|sandbox)
-                [ "${_loki_iso_next:-0}" = "1" ] && { unset _loki_iso_next; return 0; }
-                _loki_iso_next=0 ;;
+            --isolation|--isolation=*) # every value reaches the engine, none included: the default is a worktree and containers
+                return 0 ;;
             *)
                 # issue-ref positional: owner/repo#N, a tracker URL, or *#<digits>.
                 case "$a" in
                     */*\#[0-9]*|http*://*/issues/*|http*://*/browse/*) return 0 ;;
-                esac
-                _loki_iso_next=0 ;;
+                esac ;;
         esac
     done
-    unset _loki_iso_next
     return 1
 }
 _loki_attempts_refuse() {
     local _a _iso=0
     for _a in "$@"; do
         case "$_a" in
-            --worktree|-w|--isolation=worktree|--isolation=wt) _iso=2 ;;
+            --worktree|-w|--isolation=*worktree*|--isolation=wt) _iso=2 ;;
             --isolation) _iso=1 ;;
-            worktree|wt) [ "$_iso" = "1" ] && _iso=2 ;;
+            *worktree*|wt) [ "$_iso" = "1" ] && _iso=2 ;;
             *) [ "$_iso" = "1" ] && _iso=0 ;;
         esac
         if [ "$_iso" = "2" ]; then
@@ -835,8 +829,12 @@ case "v10" in
                 if [ "$1" = "verify" ] && [ "$_e10" = "0" ] && case "${2:-}" in ""|e10-*) true ;; *) false ;; esac; then
                     _r10=""
                     for _d in "${LOKI_DIR:-.loki}"/runs/e10-*/; do [ -d "$_d" ] && _r10="$_d"; done
+                    # A run works in a worktree of its own by default, so this folder may hold none of it: ask where the newest one is.
+                    if [ -z "$_r10" ] && _r10b="$(_loki_bun)" && [ -n "$_r10b" ]; then
+                        _r10="$("$_r10b" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" internal run-home ${2:+"$2"} 2>/dev/null)" || _r10=""
+                    fi
                     if [ -n "$_r10" ]; then _e10=1; fi
-                    unset _r10 _d
+                    unset _r10 _r10b _d
                 fi
                 ;;
             # SPEC-FIRST-INTENT: only `plan ... --spec` is a v10 command; every other plan call stays on the legacy CLI.

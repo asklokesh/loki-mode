@@ -465,7 +465,7 @@ const d = rr.ensureRecordTree(process.env, "github.com/acme/fixture"); fs.mkdirS
 const pid = Number(process.env.H_PID), now = Date.now();
 fs.writeFileSync(d + "/issues/7.lease", JSON.stringify({ v: 1, host_id: rawHostId(), pid, pid_start: processStartTime(pid), run_id: "e10-20991231T000000Z-beef", run_dir: "/elsewhere/.loki/runs/e10-20991231T000000Z-beef", heartbeat_at: new Date(now).toISOString(), expires_at: new Date(now + 600000).toISOString() }) + "\n", { mode: 0o600 });')
 MWC_OUT="$(cd "$MWC/nowhere" && env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKEN HOME="$MWC/home" GIT_CONFIG_GLOBAL="$MWC/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$MWC/ghbin:$FIX/bin:$PATH" \
-    E2E_STUB_MODE=done E2E_STUB_LOG="$MWC/stub.log" LOKI_RECORD_LOOKUP=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree --max-cost 3 </dev/null 2>&1)"; MWC_RC=$?
+    E2E_STUB_MODE=done E2E_STUB_LOG="$MWC/stub.log" LOKI_RECORD_LOOKUP=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree,host --max-cost 3 </dev/null 2>&1)"; MWC_RC=$?
 kill "$MWC_HOLDER" 2>/dev/null; wait "$MWC_HOLDER" 2>/dev/null
 MWC_REC="$MWC/home/.loki/repos/github.com/acme/fixture"
 [ "$MWC_RC" = 2 ] && grep -q '^loki: Run e10-20991231T000000Z-beef is working on this now (/elsewhere/.loki/runs/e10-20991231T000000Z-beef, last seen 20[^ ]*), so nothing was started\.$' <<< "$MWC_OUT" \
@@ -475,7 +475,7 @@ MWC_REC="$MWC/home/.loki/repos/github.com/acme/fixture"
 # MW CLI never started: the holder is gone, so the child takes the lease over, then its issue fetch fails (gh answers nothing) before any event: exit 2,
 # the parent removes the unused worktree without --force (the run's .loki/ is excluded), no run line is written, and no lease is left
 MWC_OUT2="$(cd "$MWC/nowhere" && env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKEN HOME="$MWC/home" GIT_CONFIG_GLOBAL="$MWC/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$MWC/ghbin:$FIX/bin:$PATH" \
-    E2E_STUB_MODE=done E2E_STUB_LOG="$MWC/stub.log" LOKI_RECORD_LOOKUP=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree --max-cost 3 </dev/null 2>&1)"; MWC_RC2=$?
+    E2E_STUB_MODE=done E2E_STUB_LOG="$MWC/stub.log" LOKI_RECORD_LOOKUP=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree,host --max-cost 3 </dev/null 2>&1)"; MWC_RC2=$?
 [ "$MWC_RC2" = 2 ] && grep -q 'issue fetch failed' <<< "$MWC_OUT2" && grep -q '^Worktree: removed .*/worktrees/e10-.* (the run did not start)$' <<< "$MWC_OUT2" && [ -z "$(ls -A "$MWC_REC/worktrees" 2>/dev/null)" ] \
     && [ -z "$(git -C "$MWC_REC/mirror.git" worktree list --porcelain | grep '^worktree .*/worktrees/e10-')" ] && [ ! -e "$MWC_REC/issues/7.lease" ] && [ ! -s "$MWC_REC/runs.jsonl" ] && [ ! -s "$MWC/stub.log" ] \
     && ok "MW CLI: a dead holder's lease is taken over; a run refused before its first event (issue fetch failed) leaves no worktree, no lease and no run line" \
@@ -483,7 +483,7 @@ MWC_OUT2="$(cd "$MWC/nowhere" && env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKE
 # MW CLI identity (lead ruling 4): no git identity anywhere and gh not signed in: refused in one sentence before the issue fetch, no worktree, no session
 git config --file "$MWC/noid.gitconfig" "url.$MWC/origin.git.insteadOf" https://github.com/acme/fixture.git; : > "$MWC/gh.log"; mkdir -p "$MWC/home-noid"
 MWC_OUT3="$(cd "$MWC/nowhere" && env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKEN -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL HOME="$MWC/home-noid" GIT_CONFIG_GLOBAL="$MWC/noid.gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$MWC/ghbin:$FIX/bin:$PATH" \
-    E2E_STUB_MODE=done E2E_STUB_LOG="$MWC/stub.log" LOKI_RECORD_LOOKUP=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree </dev/null 2>&1)"; MWC_RC3=$?
+    E2E_STUB_MODE=done E2E_STUB_LOG="$MWC/stub.log" LOKI_RECORD_LOOKUP=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree,host </dev/null 2>&1)"; MWC_RC3=$?
 [ "$MWC_RC3" = 2 ] && grep -q '^loki: git has no user.name and user.email for this run.s commits and gh is not signed in; set them with git config --global user.name ".*Nothing was run\.$' <<< "$MWC_OUT3" \
     && [ -z "$(ls -A "$MWC/home-noid/.loki/repos/github.com/acme/fixture/worktrees" 2>/dev/null)" ] && ! grep -q '^issue view' "$MWC/gh.log" && [ ! -s "$MWC/stub.log" ] && [ -z "$(git config --file "$MWC/noid.gitconfig" --get user.name)" ] \
     && ok "MW CLI identity: no git identity and no gh sign-in: exit 2 with one plain sentence, before the issue fetch; no worktree, no session, no identity written" \
@@ -493,7 +493,7 @@ MWC_OUT3="$(cd "$MWC/nowhere" && env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKE
 MWH="$MWC/home-git"; mkdir -p "$MWH"; git -C "$MWH" init -q -b main && git -C "$MWH" -c user.name=h -c user.email=h@example.invalid commit -q --allow-empty -m home
 mkdir -p "$MWH/.loki/repos/github.com/acme/fixture"; chmod -R 700 "$MWH/.loki"
 MWC_OUT4="$(cd "$MWH/.loki/repos/github.com/acme/fixture" && env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKEN HOME="$MWH" GIT_CONFIG_GLOBAL="$MWC/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$MWC/ghbin:$FIX/bin:$PATH" \
-    E2E_STUB_MODE=done E2E_STUB_LOG="$MWC/stub-h.log" LOKI_RECORD_LOOKUP=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree </dev/null 2>&1)"; MWC_RC4=$?
+    E2E_STUB_MODE=done E2E_STUB_LOG="$MWC/stub-h.log" LOKI_RECORD_LOOKUP=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree,host </dev/null 2>&1)"; MWC_RC4=$?
 grep -q "^loki: this folder is not a checkout of acme/fixture; the run works in a worktree of Loki's own copy under $MWH/.loki/repos/github.com/acme/fixture\$" <<< "$MWC_OUT4" \
     && [ "$(git -C "$MWH" worktree list --porcelain | grep -c '^worktree ')" = 1 ] && [ ! -e "$MWH/.loki/repos/local" ] && [ -z "$(git -C "$MWH" for-each-ref refs/heads/loki/)" ] && [ -d "$MWH/.loki/repos/github.com/acme/fixture/mirror.git" ] \
     && ok "MW CLI records: a start from inside a record under a HOME that is a git repository uses Loki's mirror, never the HOME repository (no worktree, record or branch there)" \

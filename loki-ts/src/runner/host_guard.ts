@@ -264,6 +264,26 @@ export async function runHostGuardScript(input: unknown, cwd: string, compiled: 
   }
 }
 
+/** #265: how many child sessions one session may start, as the person set it (LOKI_MAX_CHILD_SESSIONS); null when unset: no cap. A value that is not a whole
+ *  number is an error, never read as no cap. */
+export function childSessionCap(env: Readonly<Record<string, string | undefined>> = process.env): number | null {
+  const v = (env["LOKI_MAX_CHILD_SESSIONS"] ?? "").trim();
+  if (v === "") return null;
+  if (!/^\d{1,6}$/.test(v)) throw new Error(`LOKI_MAX_CHILD_SESSIONS must be a whole number of child sessions, got ${JSON.stringify(v)}`);
+  return Number(v);
+}
+/** The tools a Claude Code session starts a child session with. */
+export const CHILD_TOOLS = "Task|Agent";
+/** The refusal names the cap, so the session does the rest itself. Byte-identical in autonomy/hooks/child-cap.sh and autonomy/lib/bounded/opencode-child-cap.js. */
+export const childCapRefusal = (cap: number): string => `LOKI_MAX_CHILD_SESSIONS: this session may start ${cap} child session(s), and it has. Do the rest here.`;
+export function createChildCapHook(cap: number): (input: unknown) => Promise<Decision | Record<string, never>> {
+  let started = 0;
+  return async () => {
+    started++;
+    return started > cap ? hostGuardDecision(childCapRefusal(cap)) : {};
+  };
+}
+
 /**
  * The PreToolUse callback for one session in `cwd` (the assigned workspace). Same verdicts as the script, which
  * runs only for a command scriptRuleMayApply names; `onScript` (tests, telemetry) learns each time it does.

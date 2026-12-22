@@ -43,8 +43,8 @@ import { BARE_SYSTEM_PROMPT, LEAN_PREFIX } from "../features/lean_prefix.ts";
 import { adapterEventsOf, consumeSdkStream, createTurnMeter, meterOn, type StopRules, type StreamMsg } from "./sdk_stream_parser.ts";
 import { writeSessionId } from "./session_resume.ts";
 import { createTrimHook } from "./trim.ts";
-import { createConfigFenceHook, createHostGuardHook, HOST_GUARD_SCRIPT, hookTimeoutSeconds, hostGuardConfig, type HostGuardConfig } from "./host_guard.ts";
-import { credentialStorePaths, untrackedSecretFiles } from "../util/credential_env.ts";
+import { CHILD_TOOLS, childSessionCap, createChildCapHook, createConfigFenceHook, createHostGuardHook, HOST_GUARD_SCRIPT, hookTimeoutSeconds, hostGuardConfig, type HostGuardConfig } from "./host_guard.ts";
+import { credentialStorePaths, secretShapedName, untrackedSecretFiles } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { getVersion } from "../version.ts";
 import { sessionBinaryVersion } from "../commands/doctor.ts";
@@ -65,6 +65,8 @@ import { createAdapter } from "./agent_adapter.ts";
 import { agentPins, PROVIDER_DEFAULT_MODEL, canonicalSessionPin, catalogModelIds, claudeContextWindow, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
 import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthroughEnv } from "../providers/model_routes.ts";
 import { opencodeAccess, opencodeAdapter } from "./provider_opencode.ts";
+import { AGENT_SEEN_ENV, type AgentSeen, type PinState } from "../supply/supply_guard.ts";
+import { LOGIN_OUTSIDE, standInLogin, type ModelAccess } from "./container_network.ts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import { cacheTtlFor } from "../util/cost_breakdown.ts";
 import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; import { maskForModel, stripInvisible } from "../util/redact.ts";
@@ -357,12 +359,14 @@ export function hostGuardSettingsJson(config?: HostGuardConfig): string {
   const hookPath = HOST_GUARD_SCRIPT;
   if (!existsSync(hookPath)) throw new Error(`host command guard hook is missing: ${hookPath}`);
   const command = config ? config.argv.map((a) => shellQuote(a)).join(" ") : `bash ${shellQuote(hookPath)}`;
+  const cap = config ? childSessionCap() : null; // the count is kept in the guard's own folder, which the session cannot write
+  const children = cap === null ? [] : [{ matcher: CHILD_TOOLS, hooks: [{ type: "command", command: ["/bin/sh", join(REPO_ROOT, "autonomy", "hooks", "child-cap.sh"), String(cap), join(config!.dir, "children")].map((a) => shellQuote(a)).join(" "), timeout: hookTimeoutSeconds() }] }];
   return JSON.stringify({
     hooks: {
       PreToolUse: [{
         matcher: "Bash",
         hooks: [{ type: "command", command, timeout: hookTimeoutSeconds() }],
-      }],
+      }, ...children],
     },
   });
 }
@@ -495,29 +499,62 @@ function cliSettingsJson(hostGuard: boolean, router: (Partial<NonNullable<Router
 /** ISOLATION TIER (#827, fleet lane 3): where a session runs and what confines it, named so a run never works under a weaker sandbox than the person
  *  was told. Two executors exist (engine10/session.ts launchSession): a process on this machine, and a container per session (#828, fleet lane 7);
  *  the microVM tier is a later lane. */
-export type IsolationTier = "process, no OS sandbox" | "process with OS sandbox" | `container (${string})`;
+export type IsolationTier = "process, no sandbox" | "process with OS sandbox" | `container (${string})`;
 /** CONTAINER TIER (#828): the image every container session starts from. The same name autonomy/sandbox.sh uses (SANDBOX_IMAGE), so `loki sandbox
  *  build` makes it and LOKI_SANDBOX_IMAGE, which `loki sandbox` already reads, overrides it. */
 export const SANDBOX_IMAGE_DEFAULT = "loki-mode:sandbox";
 export const sandboxImage = (env: Readonly<Record<string, string | undefined>>): string => (env["LOKI_SANDBOX_IMAGE"] ?? "").trim() || SANDBOX_IMAGE_DEFAULT;
 /** One isolation value (--isolation or LOKI_ISOLATION) as its two independent parts: where the run works (its own git worktree, or this checkout)
- *  and where each session process runs (a container, or a process here). "worktree,container" (or "worktree+container") asks for both; "none" stands alone. */
-export function parseIsolation(raw: string): { worktree: boolean; container: boolean } | { error: string } {
+ *  and where each session process runs (a container, or a process here). "worktree,container" (or "worktree+container") asks for both, "host" for processes
+ *  on this machine, "checkout" for this checkout, and "none" is this checkout and this machine. With neither container nor host named, the default decides
+ *  where the sessions run (sessionBoundary). */
+export function parseIsolation(raw: string): { worktree: boolean; container: boolean; host: boolean } | { error: string } {
   const toks = raw.toLowerCase().split(/[,+]/).map((t) => t.trim()).filter(Boolean);
-  let worktree = false, container = false;
+  let worktree = false, container = false, host = false, checkout = false;
   for (const t of toks) {
-    if (/^(none|off|0|false|no)$/.test(t)) { if (toks.length > 1) return { error: `none cannot be combined with another value, got '${raw}'` }; }
+    if (/^(none|off|0|false|no)$/.test(t)) {
+      if (toks.length > 1) return { error: `none cannot be combined with another value, got '${raw}'` };
+      host = true;
+    }
     else if (/^(worktree|wt|on|1|true|yes)$/.test(t)) worktree = true;
     else if (/^(container|docker)$/.test(t)) container = true;
+    else if (t === "host") host = true;
+    else if (t === "checkout") checkout = true;
     else return { error: `got '${raw}'` };
   }
-  return { worktree, container };
+  if (worktree && checkout) return { error: `worktree and checkout cannot be combined, got '${raw}'` };
+  if (container && host) return { error: `container and host cannot be combined, got '${raw}'` };
+  return { worktree, container, host };
+}
+/** LOKI_ISOLATION for a run started in a folder its starter made for it and reads afterwards (a queue item's worktree, an attempt): it works there, and the
+ *  boundary of its sessions stays what it was. */
+export function inOwnFolder(env: Readonly<Record<string, string | undefined>>): string {
+  const p = parseIsolation((env["LOKI_ISOLATION"] ?? "").trim());
+  return "error" in p ? env["LOKI_ISOLATION"]! : p.container ? "checkout,container" : p.host ? "none" : "checkout";
 }
 /** True when the run asked for container sessions. The supervisor writes the run's normalized value back into LOKI_ISOLATION once, so every child
  *  run and session reads the same answer the run printed. */
 export const containerAsked = (env: Readonly<Record<string, string | undefined>>): boolean => { const p = parseIsolation((env["LOKI_ISOLATION"] ?? "").trim()); return !("error" in p) && p.container; };
 /** #897: Claude Code has its own sandbox, credential rules and write fence. No other agent has any, so its sessions run only in a container, asked for or not. */
-export const containerNeeded = (provider: string, env: Readonly<Record<string, string | undefined>>): boolean => provider !== "claude" || containerAsked(env);
+export const containerNeeded = (provider: string, env: Readonly<Record<string, string | undefined>>): boolean => provider !== "claude" || sessionBoundary(env).container;
+/** #929: where Claude Code's sessions and checks run when nobody said. "host": as processes on this machine, as in 12.1. The container is asked for with
+ *  --isolation container (or LOKI_ISOLATION) until it has been run in a real container. This is the one place the default lives; no other agent reads it. */
+export type SessionPlace = "host" | "container";
+export const CLAUDE_BOUNDARY_DEFAULT = "host" as SessionPlace;
+/** Where Claude Code's sessions run. Asked for: as asked. Not asked: byDefault, where "container" means a container when this machine can give it one, else a
+ *  process here with why (no container program, no image, no login a container can use). LOKI_OS_SANDBOX set to on or auto is a person's choice of the other
+ *  boundary. */
+export function sessionBoundary(env: Readonly<Record<string, string | undefined>>, ctr: ContainerProbe = containerAvailableOnce, byDefault: SessionPlace = CLAUDE_BOUNDARY_DEFAULT): { container: boolean; asked: boolean; why?: string } {
+  const p = parseIsolation((env["LOKI_ISOLATION"] ?? "").trim());
+  if (!("error" in p) && (p.container || p.host)) return { container: p.container, asked: true };
+  if (sandboxMode(env) !== "off") return { container: false, asked: true };
+  if (env[IN_SESSION_CONTAINER_ENV] === "1") return { container: false, asked: true }; // already inside one
+  if (byDefault === "host") return { container: false, asked: false };
+  const why = containerProblem("claude", env, ctr);
+  return why === null ? { container: true, asked: false } : { container: false, asked: false, why: why.text };
+}
+/** Why the container was not used on a run nobody asked otherwise for: said on the run's line and its statement (engine10/supervisor.ts settleIsolation). */
+export const HOST_REASON_ENV = "LOKI_ISOLATION_REASON";
 /** Set by the container executor on the session process inside, and on no other (engine10/session.ts containerRunArgv; childEnv drops an inherited one). */
 export const IN_SESSION_CONTAINER_ENV = "LOKI_IN_SESSION_CONTAINER";
 export type ContainerProbe = (image: string) => { ok: true; runtime: string; imageVersion: string } | { ok: false; why: string; imageMissing?: boolean };
@@ -572,23 +609,73 @@ export function containerLogin(env: Readonly<Record<string, string | undefined>>
   if (truthy(all["CLAUDE_CODE_USE_BEDROCK"]) && ((all["AWS_BEARER_TOKEN_BEDROCK"] ?? "") !== "" || ((all["AWS_ACCESS_KEY_ID"] ?? "") !== "" && (all["AWS_SECRET_ACCESS_KEY"] ?? "") !== ""))) return "CLAUDE_CODE_USE_BEDROCK";
   return null;
 }
-/** The container tier, or the refusal: never a process run when a container was asked for or the agent needs one. Sessions run in the container; Loki's
- *  own checks (verify, proof reruns, the closing check) still run on this machine, and the line says so. */
-function containerTier(provider: string, env: Readonly<Record<string, string | undefined>>, ctr: ContainerProbe, flags: () => string[] | string = () => sandboxHardeningFlags()): { tier: IsolationTier; asked: "off" | "auto" | "on"; line: string; refuse?: string } {
-  const none: IsolationTier = "process, no OS sandbox", asked = sandboxMode(env), image = sandboxImage(env), claude = provider === "claude";
-  const lead = claude ? "--isolation container runs each session in a container" : `${provider} sessions run only in a container`;
-  const refuse = (why: string) => ({ tier: none, asked, line: `isolation: ${none}`, refuse: `${lead}, but ${why}. Nothing was run.` });
-  if (asked === "on") return refuse(claude ? "LOKI_OS_SANDBOX=on also asks for Claude Code's OS sandbox, which does not run inside the container; set LOKI_OS_SANDBOX=off (the container is the boundary) or drop container" : `LOKI_OS_SANDBOX=on asks for Claude Code's OS sandbox and ${provider} sessions have none; set LOKI_OS_SANDBOX=off (the container is the boundary)`);
-  const c = ctr(image), other = claude ? "drop container" : "use --provider claude";
-  if (!c.ok) return refuse(c.imageMissing ? `${c.why}; build it with \`loki sandbox build\` and run again` : `${c.why}; start Docker and run again, or ${other}`);
+/** What stops a container session of this provider here, or null. missing: the image is not on this machine or is another Loki's, so building it is the fix. */
+function containerProblem(provider: string, env: Readonly<Record<string, string | undefined>>, ctr: ContainerProbe, flags: () => string[] | string = () => sandboxHardeningFlags()): { text: string; missing?: boolean } | null {
+  const image = sandboxImage(env), claude = provider === "claude", asked = containerAsked(env);
+  const c = ctr(image), other = claude ? (asked ? "drop container" : "use --isolation worktree,host") : "use --provider claude";
+  if (!c.ok && !c.imageMissing) return { text: `${c.why}; start Docker and run again, or ${other}` };
+  // The login before the image: a build of some minutes is never started for a session that could not sign in.
+  if (claude && !containerLogin(env)) return { text: "no Claude login reaches a container: the CLI keeps its login in the macOS Keychain or ~/.claude, which the container cannot read. Run `claude setup-token` and export CLAUDE_CODE_OAUTH_TOKEN, or export ANTHROPIC_API_KEY, then run again" };
+  const access = containerAccess(provider, env as NodeJS.ProcessEnv);
+  if ("why" in access) return { text: access.why };
+  if (!c.ok) return { text: `${c.why}; build it with \`loki sandbox build\` and run again`, missing: true };
   const want = getVersion();
-  if (c.imageVersion !== want) return refuse(`the image ${image} was built for Loki ${c.imageVersion || "(no version label)"} and this is Loki ${want}; rebuild it with \`loki sandbox build\``);
-  const h = flags(); if (typeof h === "string") return refuse(`${h}; reinstall Loki so autonomy/sandbox.sh and autonomy/seccomp-sandbox.json are whole`);
-  if (claude && !containerLogin(env)) return refuse("no Claude login reaches a container: the CLI keeps its login in the macOS Keychain or ~/.claude, which the container cannot read. Run `claude setup-token` and export CLAUDE_CODE_OAUTH_TOKEN, or export ANTHROPIC_API_KEY, then run again");
-  const access = claude ? null : opencodeAccess(env as NodeJS.ProcessEnv);
-  if (access && "why" in access) return refuse(access.why);
-  const tier: IsolationTier = `container (${c.runtime} ${image})`;
-  return { tier, asked, line: `isolation: ${tier}; sessions in container, checks on host${access ? `; network: ${access.endpoint} and the package registries only` : ""}` };
+  if (c.imageVersion !== want) return { text: `the image ${image} was built for Loki ${c.imageVersion || "(no version label)"} and this is Loki ${want}; rebuild it with \`loki sandbox build\``, missing: true };
+  const h = flags();
+  return typeof h === "string" ? { text: `${h}; reinstall Loki so autonomy/sandbox.sh and autonomy/seccomp-sandbox.json are whole` } : null;
+}
+/** What a container session of this provider is given to reach its model, or why it cannot be given it. */
+export const containerAccess = (provider: string, env: NodeJS.ProcessEnv): ModelAccess | { why: string } => provider === "claude" ? claudeAccess(env) : opencodeAccess(env);
+/** Claude Code's own endpoint and login for a container session. A login that is a header (an API key, a setup token, a gateway or route token) stays with
+ *  the proxy outside: the session holds a stand-in the proxy exchanges on the way to the model. A cloud that signs each request needs its keys inside. */
+export function claudeAccess(env: NodeJS.ProcessEnv): ModelAccess | { why: string } {
+  const route = modelRouteEnv(env), all: Record<string, string | undefined> = { ...userAuthSettings(env).env, ...env, ...route };
+  const cloud = truthy(all["CLAUDE_CODE_USE_BEDROCK"]) ? "Bedrock" : truthy(all["CLAUDE_CODE_USE_VERTEX"]) ? "Vertex" : truthy(all["CLAUDE_CODE_USE_FOUNDRY"]) ? "Foundry" : null;
+  if (cloud && !route["ANTHROPIC_BASE_URL"]) {
+    const host = claudeEndpoint(env);
+    return host ? { endpoint: `${host}:443`, env: {}, login: `inside the session: ${cloud} signs each request with the login itself` } : { why: `the ${cloud} address is not known; set its region or base URL` };
+  }
+  let base: URL;
+  try { base = new URL(all["ANTHROPIC_BASE_URL"] || "https://api.anthropic.com"); } catch { return { why: "ANTHROPIC_BASE_URL is not a URL" }; }
+  if (/^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$/.test(base.hostname)) base.hostname = "host.docker.internal"; // this machine, as a container names it
+  const held: Record<string, string> = {}, given: Record<string, string> = {};
+  for (const k of ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]) {
+    const v = (all[k] ?? "").trim();
+    if (v !== "") held[given[k] = standInLogin(Object.keys(held).length)] = v;
+  }
+  if (all["ANTHROPIC_CUSTOM_HEADERS"]) { // a gateway's own headers can hold its login: each value stays outside, one header to a line
+    given["ANTHROPIC_CUSTOM_HEADERS"] = all["ANTHROPIC_CUSTOM_HEADERS"].split(/\r?\n/).filter((l) => l.includes(":")).map((l) => {
+      const at = l.indexOf(":"), s = standInLogin(Object.keys(held).length);
+      held[s] = l.slice(at + 1).trim();
+      return `${l.slice(0, at)}: ${s}`;
+    }).join("\n");
+  }
+  for (const [k, v] of Object.entries(all)) if (k.startsWith("ANTHROPIC_") && given[k] === undefined && secretShapedName(k, v)) given[k] = ""; // a login this route does not use (a real API key beside a model route) is not handed in either
+  if (route["ANTHROPIC_MODEL"]) Object.assign(given, { LOKI_MODEL_ROUTE: `custom/${route["ANTHROPIC_MODEL"]}`, LOKI_MODEL_API_KEY: given["ANTHROPIC_AUTH_TOKEN"] ?? "" }); // the session child builds the route again from these
+  return { endpoint: `${base.hostname}:${base.port || (base.protocol === "https:" ? "443" : "80")}`, env: given, gateway: { url: base.toString().replace(/\/$/, ""), held }, addressIn: (url) => ({ ANTHROPIC_BASE_URL: url, ...(route["ANTHROPIC_MODEL"] ? { LOKI_MODEL_BASE_URL: url } : {}) }), login: LOGIN_OUTSIDE };
+}
+/** The container tier, or the refusal: never a process run when a container was asked for or the agent needs one. Loki's own checks run in the same
+ *  container image, with no network (container_check.ts). */
+function containerTier(provider: string, env: Readonly<Record<string, string | undefined>>, ctr: ContainerProbe, flags?: () => string[] | string): TierLine {
+  const none: IsolationTier = "process, no sandbox", asked = sandboxMode(env), image = sandboxImage(env), claude = provider === "claude";
+  const lead = claude ? "--isolation container runs each session in a container" : `${provider} sessions run only in a container`;
+  const refuse = (why: string, missing = false): TierLine => ({ tier: none, asked, line: `isolation: ${none}`, refuse: `${lead}, but ${why}. Nothing was run.`, ...(missing ? { build: true } : {}) });
+  if (asked === "on") return refuse(claude ? "LOKI_OS_SANDBOX=on also asks for Claude Code's OS sandbox, which does not run inside the container; set LOKI_OS_SANDBOX=off (the container is the boundary) or drop container" : `LOKI_OS_SANDBOX=on asks for Claude Code's OS sandbox and ${provider} sessions have none; set LOKI_OS_SANDBOX=off (the container is the boundary)`);
+  const bad = containerProblem(provider, env, ctr, flags);
+  if (bad) return refuse(bad.text, bad.missing);
+  const c = ctr(image), access = containerAccess(provider, env as NodeJS.ProcessEnv);
+  const tier: IsolationTier = `container (${c.ok ? c.runtime : "docker"} ${image})`;
+  return { tier, asked, line: `isolation: ${tier}; sessions and checks in containers${"endpoint" in access ? `; network: ${access.endpoint} and the package registries only; model login: ${access.login}` : ""}` };
+}
+export interface TierLine {
+  tier: IsolationTier;
+  asked: "off" | "auto" | "on";
+  line: string;
+  refuse?: string;
+  /** The image is missing or another Loki's: building it would make the container ready. */
+  build?: true;
+  /** Nobody asked for this machine: why the container was not used. */
+  why?: string;
 }
 export type SandboxProbe = () => { ok: true } | { ok: false; why: string };
 /** Whether Claude Code's own Bash sandbox can run on this host: macOS needs /usr/bin/sandbox-exec, Linux needs bubblewrap (bwrap) and socat on PATH
@@ -618,10 +705,13 @@ const sandboxMode = (env: Readonly<Record<string, string | undefined>>): "off" |
 /** The tier a run's sessions work at, from LOKI_OS_SANDBOX (off, auto or on; default off) and the provider. off: no OS sandbox. on: the sandbox, or
  *  refuse (a host without it is refused with the reason). auto: the sandbox when this host
  *  has it, else no OS sandbox with the reason in the line; never a silent fallback. line: what the run prints and records. */
-export function isolationTier(provider: string, env: Readonly<Record<string, string | undefined>> = process.env, avail: SandboxProbe = osSandboxAvailableOnce, ctr: ContainerProbe = containerAvailableOnce):
-  { tier: IsolationTier; asked: "off" | "auto" | "on"; line: string; refuse?: string } {
-  if (containerNeeded(provider, env)) return containerTier(provider, env, ctr); // #828, #897: the container tier is decided on its own, never mixed with the OS sandbox
-  const asked = sandboxMode(env), none: IsolationTier = "process, no OS sandbox", boxed: IsolationTier = "process with OS sandbox";
+export function isolationTier(provider: string, env: Readonly<Record<string, string | undefined>> = process.env, avail: SandboxProbe = osSandboxAvailableOnce, ctr: ContainerProbe = containerAvailableOnce, byDefault: SessionPlace = CLAUDE_BOUNDARY_DEFAULT): TierLine {
+  if (provider !== "claude" || containerAsked(env)) return containerTier(provider, env, ctr); // #828, #897: the container tier is decided on its own, never mixed with the OS sandbox
+  const b = sessionBoundary(env, ctr, byDefault);
+  if (b.container) return containerTier(provider, env, ctr);
+  const why = b.why ?? (env[HOST_REASON_ENV] ?? "").trim();
+  if (why) return { tier: "process, no sandbox", asked: "off", line: `isolation: process, no sandbox (the container was not used: ${why})`, why, ...(b.why && containerProblem(provider, env, ctr)?.missing ? { build: true as const } : {}) };
+  const asked = sandboxMode(env), none: IsolationTier = "process, no sandbox", boxed: IsolationTier = "process with OS sandbox";
   if (asked === "off") return { tier: none, asked, line: `isolation: ${none}` };
   const a = avail();
   if (a.ok) return { tier: boxed, asked, line: `isolation: ${boxed} (private-registry installs and SSH git inside a session will not work at this tier: their credential files are unreadable in the sandbox)` };
@@ -629,13 +719,13 @@ export function isolationTier(provider: string, env: Readonly<Record<string, str
   return { tier: none, asked, line: `isolation: ${none} (LOKI_OS_SANDBOX=auto: ${a.why})` };
 }
 /** The tier one session runs at, for session.started: "process with OS sandbox" exactly when osSandboxSettings sends a sandbox (a claude session with
- *  LOKI_OS_SANDBOX on, or auto with the host probe passing; the run start turns auto into on or off once), else "process, no OS sandbox". */
+ *  LOKI_OS_SANDBOX on, or auto with the host probe passing; the run start turns auto into on or off once), else "process, no sandbox". */
 export function sessionIsolationTier(provider: string, env: Readonly<Record<string, string | undefined>> = process.env, avail?: SandboxProbe): IsolationTier {
   if (containerNeeded(provider, env)) { // #828: the run start refused anything but a ready container, so this names it
     const c = containerAvailableOnce(sandboxImage(env));
-    return c.ok ? `container (${c.runtime} ${sandboxImage(env)})` : "process, no OS sandbox";
+    return c.ok ? `container (${c.runtime} ${sandboxImage(env)})` : "process, no sandbox";
   }
-  return osSandboxSettings(env, undefined, undefined, avail) !== undefined ? "process with OS sandbox" : "process, no OS sandbox";
+  return osSandboxSettings(env, undefined, undefined, avail) !== undefined ? "process with OS sandbox" : "process, no sandbox";
 }
 /** #291: Claude Code's native Bash sandbox for a worker session, from isolationTier. off, or auto on a host without it: undefined, so nothing is sent.
  *  Otherwise enabled, failIfUnavailable always true (a session that cannot be sandboxed is refused, never run unconfined: auto already fell back
@@ -643,7 +733,7 @@ export function sessionIsolationTier(provider: string, env: Readonly<Record<stri
  *  the user's credential stores (util/credential_env.ts credentialStorePaths), the checkout's own untracked secret files (.env and the like) and the guard config folder unreadable to sandboxed commands (the
  *  folder unwritable too). Shape: SandboxSettings in @anthropic-ai/claude-agent-sdk sdk.d.ts (Options.sandbox, and the sandbox key of the --settings JSON). */
 export function osSandboxSettings(env: Readonly<Record<string, string | undefined>> = process.env, cwd?: string, guardDir?: string, avail?: SandboxProbe): SandboxSettings | undefined {
-  if (containerAsked(env)) return undefined; // #828: inside a container session the container is the boundary; Claude Code's OS sandbox is not sent
+  if (containerNeeded("claude", env)) return undefined; // #828: inside a container session the container is the boundary; Claude Code's OS sandbox is not sent
   const t = isolationTier("claude", env, avail);
   if (t.tier !== "process with OS sandbox" && !t.refuse) return undefined;
   const scratch = env["LOKI_SCRATCH"], denied = [...credentialStorePaths(env as NodeJS.ProcessEnv, cwd), ...(cwd ? untrackedSecretFiles(cwd) : []), ...(guardDir ? [guardDir] : [])];
@@ -1218,6 +1308,7 @@ export async function sdkTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
     // (FC-19) and empty-done (FC-43) resumes on claude, and the CH-03 chain (plan -> implement default on, fix rounds opt-in via LOKI_E10_FIX_RESUME=1). It is read from process.env here, before the LOKI_E10_* strip above applies to the child's env.
     const resumeId = call.resumeId ?? (process.env["LOKI_E10_RESUME_SESSION"] || undefined);
     const permissionOpts = sdkPermissionOptions(call.cwd);
+    const childCap = childSessionCap();
     const sdkGuardConfig = hostGuardRequired(call.cwd) ? hostGuardConfig(call.cwd, process.env["LOKI_SCRATCH"]) ?? undefined : undefined; // GUARD-CONFIG: written before the session starts
     if (hostGuardRequired(call.cwd) && !sdkGuardConfig) throw new Error("host command guard could not write its configuration file");
     const stopSpec = process.env["LOKI_E10_STAGE"] ? parseStopChecks(process.env["LOKI_E10_STOP_CHECKS"]) : null; // read here, before the LOKI_E10_* strip applies to the child's env
@@ -1260,6 +1351,7 @@ export async function sdkTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
                           hooks: [createHostGuardHook(call.cwd, process.env, undefined, process.env["LOKI_SCRATCH"], sdkGuardConfig)], // GUARD-CONFIG: the script reads its settings and credential list from the config file; // in-process; the session's own scratch ($LOKI_SCRATCH, the child env copies it) is a working directory too; validate-bash.sh runs only for a command one of its rules could deny
                           onFailure: "block", // SDK 0.3.317: a guard that throws or returns invalid output blocks the call (SDK default lets it run)
                         }] : []),
+                        ...(childCap !== null ? [{ matcher: CHILD_TOOLS, hooks: [createChildCapHook(childCap)], onFailure: "block" as const }] : []),
                         ...(process.env["LOKI_E10_STAGE"] ? [{
                           matcher: "Edit|Write|MultiEdit", // .loki/ run state (every engine10 stage) and the E1 config and lockfile fence (when on); session.ts restores whatever else a session changes
                           hooks: [createConfigFenceHook(call.cwd)],
@@ -1382,13 +1474,17 @@ export function claudeSdkAdapter(): AgentAdapter {
 }
 
 /** The adapter a run uses, by name; nothing is probed. */
-export const adapterNameOf = (provider: string, env: NodeJS.ProcessEnv): string => (provider !== "claude" ? provider : env["LOKI_E10_INVOKER"] === "cli" ? "claude-cli" : "claude-sdk");
+export const adapterNameOf = (provider: string, env: Readonly<Record<string, string | undefined>>): string => (provider !== "claude" ? provider : env["LOKI_E10_INVOKER"] === "cli" ? "claude-cli" : "claude-sdk");
 /** What builds a run and where its code is sent (#898): the adapter, the version of the agent behind it, and the host of the model endpoint. "unknown" is
  *  said, never left out. In a container the agent is the one the image installs, at the pinned version. */
-export function adapterIdentity(provider: string, env: NodeJS.ProcessEnv = process.env): { adapter: string; adapter_version: string; endpoint: string } {
-  const adapter = adapterNameOf(provider, env);
-  const version = containerNeeded(provider, env) ? agentPins()[adapter] : sessionBinaryVersion(env);
-  return { adapter, adapter_version: version || "unknown", endpoint: (provider === "claude" ? claudeEndpoint(env) : opencodeEndpoint(env)) || "unknown" };
+export function adapterIdentity(provider: string, env: NodeJS.ProcessEnv = process.env): { adapter: string; adapter_version: string; adapter_pin: PinState | "not compared"; endpoint: string } {
+  const adapter = adapterNameOf(provider, env), seen = agentSeen(env);
+  const version = seen?.adapter === adapter ? seen.version : containerNeeded(provider, env) ? agentPins()[adapter] : sessionBinaryVersion(env);
+  return { adapter, adapter_version: version || "unknown", adapter_pin: seen?.adapter === adapter ? seen.pin : "not compared", endpoint: (provider === "claude" ? claudeEndpoint(env) : opencodeEndpoint(env)) || "unknown" };
+}
+/** What the run's start found when it held the agent against its pin (engine10/supervisor.ts settleAgent), carried to every process of the run. */
+function agentSeen(env: Readonly<Record<string, string | undefined>>): AgentSeen | null {
+  try { return env[AGENT_SEEN_ENV] ? JSON.parse(env[AGENT_SEEN_ENV]!) as AgentSeen : null; } catch { return null; }
 }
 const hostOf = (url: string | undefined): string => { try { return new URL(url ?? "").hostname; } catch { return ""; } };
 function opencodeEndpoint(env: NodeJS.ProcessEnv): string {

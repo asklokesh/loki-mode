@@ -16,6 +16,7 @@
 #                              blocks link-local and private ranges (default: unset)
 #   LOKI_SANDBOX_CPUS     - CPU limit (default: 2)
 #   LOKI_SANDBOX_MEMORY   - Memory limit (default: 4g)
+#   LOKI_SANDBOX_PIDS     - Process limit (default: 256)
 #   LOKI_SANDBOX_READONLY - Mount project as read-only (default: false)
 #
 # Security Features:
@@ -55,6 +56,7 @@ SANDBOX_IMAGE="${LOKI_SANDBOX_IMAGE:-loki-mode:sandbox}"
 SANDBOX_NETWORK="${LOKI_SANDBOX_NETWORK:-bridge}"
 SANDBOX_CPUS="${LOKI_SANDBOX_CPUS:-2}"
 SANDBOX_MEMORY="${LOKI_SANDBOX_MEMORY:-4g}"
+SANDBOX_PIDS="${LOKI_SANDBOX_PIDS:-256}"
 SANDBOX_READONLY="${LOKI_SANDBOX_READONLY:-false}"
 
 # Host port for the sandbox's dashboard and API: the Control Plane listens on
@@ -1104,6 +1106,10 @@ ENDPOINT = os.environ.get("LOKI_EGRESS_ENDPOINT", "").strip().lower()
 # added here and never enters the session. Reads only, so a login that could publish cannot be used to publish.
 UPSTREAMS = json.loads(os.environ.get("LOKI_EGRESS_UPSTREAMS") or "{}")
 GATEWAY = "/_loki/"
+# The session's own model: {"url": ..., "held": {stand-in: login}}. A session asks for http://<this proxy>/_model/<path> with a stand-in where its login
+# would be; the login is put in here, in the request's headers only, so it never enters the session and works for no other host.
+MODEL = json.loads(os.environ.get("LOKI_EGRESS_MODEL") or "{}")
+MODEL_PATH = "/_model"
 
 
 def ip_blocked(ip):
@@ -1173,6 +1179,43 @@ def gateway(c, method, path):
         c.sendall(d)
 
 
+def model_request(head, path):
+    """(host, port, use TLS, request head) of one model call, or None when this session's model does not go through here."""
+    if not MODEL.get("url"):
+        return None
+    scheme, _, tail = MODEL["url"].partition("://")
+    netloc, _, base = tail.partition("/")
+    host, _, port = netloc.partition(":")
+    lines = head.decode("latin1").split("\r\n")
+    full = "/" + "/".join(x for x in (base.strip("/"), path[len(MODEL_PATH):].lstrip("/")) if x)
+    out = ["%s %s HTTP/1.1" % (lines[0].split()[0], full), "Host: %s" % netloc]
+    for line in lines[1:]:
+        name, _, value = line.partition(":")
+        if name.strip().lower() in ("host", "connection", "keep-alive", "proxy-connection", "proxy-authorization"):
+            continue
+        for held, login in MODEL.get("held", {}).items():
+            value = value.replace(held, login)
+        out.append(name + ":" + value)
+    out.append("Connection: close")
+    return host, int(port or (443 if scheme == "https" else 80)), scheme == "https", ("\r\n".join(out) + "\r\n\r\n").encode("latin1")
+
+
+def model_call(c, head, path, rest):
+    req = model_request(head, path)
+    if req is None:
+        c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+        return
+    host, port, tls, data = req
+    up = socket.create_connection((host, port), timeout=20)
+    if tls:
+        up = ssl.create_default_context().wrap_socket(up, server_hostname=host)
+    up.settimeout(None)  # a model can think for minutes before its next byte
+    up.sendall(data + rest)
+    t = threading.Thread(target=pipe, args=(c, up), daemon=True)
+    t.start()
+    pipe(up, c)
+
+
 def pipe(a, b):
     try:
         while True:
@@ -1209,6 +1252,10 @@ def handle(c):
             rest_out = b""
         else:
             u, _, path = target.split("://", 1)[-1].partition("/")
+            asked = target if target.startswith("/") else "/" + path
+            if asked == MODEL_PATH or asked.startswith(MODEL_PATH + "/"):
+                model_call(c, head, asked, rest)
+                return
             if target.startswith(GATEWAY) or ("/" + path).startswith(GATEWAY):
                 gateway(c, method, target if target.startswith(GATEWAY) else "/" + path)
                 return
@@ -1221,6 +1268,7 @@ def handle(c):
             c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
             return
         up = socket.create_connection((info, port), timeout=20)
+        up.settimeout(None)
         if method.upper() == "CONNECT":
             c.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
         else:
@@ -1250,13 +1298,13 @@ PYEOF
 }
 
 # Echo the docker run hardening flags, one token per line: resource limits
-# (LOKI_SANDBOX_CPUS, LOKI_SANDBOX_MEMORY, swap off, 256 processes), no new
+# (LOKI_SANDBOX_CPUS, LOKI_SANDBOX_MEMORY, swap off, LOKI_SANDBOX_PIDS), no new
 # privileges, every capability dropped, and the seccomp profile when it is
 # there. The one list for `loki sandbox start` and for the container session
 # tier (#828, loki-ts engine10/session.ts reads it through `sandbox.sh
 # hardening-flags` and refuses a session when the seccomp line is missing).
 _sandbox_hardening_args() {
-    printf '%s\n' "--cpus=$SANDBOX_CPUS" "--memory=$SANDBOX_MEMORY" "--memory-swap=$SANDBOX_MEMORY" "--pids-limit=256" \
+    printf '%s\n' "--cpus=$SANDBOX_CPUS" "--memory=$SANDBOX_MEMORY" "--memory-swap=$SANDBOX_MEMORY" "--pids-limit=$SANDBOX_PIDS" \
         "--security-opt=no-new-privileges:true" "--cap-drop=ALL"
     local seccomp_profile="$SKILL_DIR/autonomy/seccomp-sandbox.json"
     if [[ -f "$seccomp_profile" ]]; then
@@ -1283,7 +1331,7 @@ _sandbox_egress_proxy_args() {
         --network=bridge --cap-drop=ALL --security-opt=no-new-privileges:true \
         --read-only --pids-limit=128 --memory=256m \
         --env "ALLOW_HOSTS=$hosts" --env "BLOCKED_CIDRS=$EGRESS_BLOCKED_CIDRS" \
-        --env "PROXY_PORT=$EGRESS_PROXY_PORT" --env LOKI_EGRESS_ENDPOINT --env LOKI_EGRESS_UPSTREAMS \
+        --env "PROXY_PORT=$EGRESS_PROXY_PORT" --env LOKI_EGRESS_ENDPOINT --env LOKI_EGRESS_UPSTREAMS --env LOKI_EGRESS_MODEL \
         --add-host host.docker.internal:host-gateway \
         --volume "$script:/egress-proxy.py:ro" \
         --entrypoint python3 "$SANDBOX_IMAGE" /egress-proxy.py
@@ -1338,7 +1386,8 @@ _sandbox_egress_down() {
 
 # One container session's way out (loki-ts runner/container_network.ts): its own internal network and filtering proxy, named after the session.
 # session-egress-up NAME prints the docker run fragments of _sandbox_egress_container_args; the hosts come from LOKI_SANDBOX_ALLOW_HOSTS, the model
-# endpoint and the registry logins from LOKI_EGRESS_ENDPOINT and LOKI_EGRESS_UPSTREAMS (environment only, never an argument).
+# endpoint, the registry logins and the model's own login from LOKI_EGRESS_ENDPOINT, LOKI_EGRESS_UPSTREAMS and LOKI_EGRESS_MODEL (environment only,
+# never an argument).
 # session-egress-down NAME prints each host:port the proxy refused, then removes both.
 _session_egress() {
     local way="$1" name="$2" hosts net
@@ -1350,7 +1399,7 @@ _session_egress() {
         _sandbox_egress_down
         return 0
     fi
-    export LOKI_EGRESS_ENDPOINT="${LOKI_EGRESS_ENDPOINT:-}" LOKI_EGRESS_UPSTREAMS="${LOKI_EGRESS_UPSTREAMS:-}"
+    export LOKI_EGRESS_ENDPOINT="${LOKI_EGRESS_ENDPOINT:-}" LOKI_EGRESS_UPSTREAMS="${LOKI_EGRESS_UPSTREAMS:-}" LOKI_EGRESS_MODEL="${LOKI_EGRESS_MODEL:-}"
     hosts=$(_sandbox_egress_hosts) || return 1
     net=$(_sandbox_egress_up "$hosts") || { _sandbox_egress_down; return 1; }
     _sandbox_egress_container_args "$net"

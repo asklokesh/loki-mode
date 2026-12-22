@@ -3,6 +3,7 @@
 // in the same thread, and a thread reply starts a follow-up run carrying the answer (engine10 has no in-place
 // resume: BLOCKED is terminal, --resume only resumes a publish-phase run, so the answer rides along as task context).
 // Tokens come only from env (SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET); they are never logged or stored.
+import { managedRunIds, runHome } from "../util/repo_record.ts";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
@@ -150,7 +151,7 @@ export async function handleSlackEvent(state: InboundState, deps: InboundDeps, p
 
 function blockedQuestion(repoDir: string, runId: string): string | undefined {
   try {
-    const why = conflictReasonOf(readEvents(join(repoDir, ".loki", "runs", runId, "events.jsonl")));
+    const why = conflictReasonOf(readEvents(join(runHome(repoDir, runId)?.loki ?? join(repoDir, ".loki"), "runs", runId, "events.jsonl")));
     return typeof why === "string" ? why.replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 500) : undefined;
   } catch { return undefined; }
 }
@@ -188,7 +189,7 @@ type SpawnFn = (cmd: string, args: string[], opts: { cwd: string; env: NodeJS.Pr
 type ExecFn = (cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; timeout: number }, cb: (err: Error | null, stdout: string, stderr?: string) => void) => unknown;
 export function spawnRunDeps(repoDir: string, env: NodeJS.ProcessEnv, cliPath: string = join(REPO_ROOT, "bin", "loki"), spawnFn: SpawnFn = spawn as SpawnFn, execFn: ExecFn = execFile as unknown as ExecFn): Pick<InboundDeps, "startRun" | "steer"> {
   const runsDir = join(repoDir, ".loki", "runs");
-  const list = (): string[] => (existsSync(runsDir) ? readdirSync(runsDir) : []);
+  const list = (): string[] => [...(existsSync(runsDir) ? readdirSync(runsDir) : []), ...managedRunIds(repoDir)];
   return {
     async startRun(task) {
       const before = new Set(list());

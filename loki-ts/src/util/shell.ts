@@ -13,6 +13,8 @@ export type ShellResult = {
 };
 
 export type ShellOpts = {
+  /** The command runs the repository's own code (a suite, a proof script, a build): it goes in a container when the run's sessions do. */
+  check?: boolean;
   timeoutMs?: number;
   env?: Record<string, string>;
   cwd?: string;
@@ -105,14 +107,17 @@ export class ShellError extends Error {
 //     and the timer kept firing on a long-since-exited process. Wrapped
 //     in try/finally so timers are always released.
 export async function run(
-  argv: readonly string[],
+  given: readonly string[],
   opts: ShellOpts = {},
 ): Promise<ShellResult> {
+  const env = opts.env ? { ...process.env, ...opts.env } : process.env;
+  const placed = opts.check ? (await import("../runner/container_check.ts")).checkArgv(given, { env, ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}), ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}), ...(opts.input !== undefined ? { stdin: true } : {}) }) : { argv: given, env };
+  const argv = placed.argv;
   const proc = Bun.spawn({
     cmd: [...argv],
     stdout: "pipe",
     stderr: "pipe",
-    env: envWithPwd(opts.env ? { ...process.env, ...opts.env } : process.env, opts.cwd),
+    env: envWithPwd(placed.env ?? env, opts.cwd),
     cwd: opts.cwd,
     ...(opts.input !== undefined ? { stdin: new Blob([opts.input]) } : {}),
     ...(opts.group ? { detached: true } : {}),

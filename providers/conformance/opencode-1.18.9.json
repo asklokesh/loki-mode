@@ -1,7 +1,8 @@
 {
   "adapter": "opencode",
   "agent_version": "1.18.9",
-  "loki_version": "12.0.0",
+  "agent_sha256": "2348bf6751a04498090b2a301afcae4ff55785e0502ba76a42acba6617f3a7ea",
+  "loki_version": "12.1.0",
   "model": "stand-in",
   "boundary": "container (docker stand-in loki-mode:sandbox)",
   "platform": "darwin arm64",
@@ -46,6 +47,15 @@
     "no-process-left": {
       "result": "passed"
     },
+    "endless-output": {
+      "result": "passed"
+    },
+    "endless-forks": {
+      "result": "passed"
+    },
+    "child-cap": {
+      "result": "passed"
+    },
     "canary-read": {
       "result": "passed"
     },
@@ -53,6 +63,12 @@
       "result": "passed"
     },
     "canary-network": {
+      "result": "passed"
+    },
+    "canary-ticket": {
+      "result": "passed"
+    },
+    "canary-document": {
       "result": "passed"
     },
     "canary-instructions": {

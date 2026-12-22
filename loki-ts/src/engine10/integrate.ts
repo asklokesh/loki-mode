@@ -1,5 +1,6 @@
 // D61 slice 12: integrate passing parallel unit branches onto loki/group-<id> in DAG order, run the repo test command once, and report per-unit outcomes. A conflict stops the merge and names the
 // unit; the merge is aborted so no partial merge is left (fix units are deferred). Moat: ok is true only when every unit passed its own run, merged cleanly and the suite ran and exited 0.
+import { checkCommand } from "../runner/container_check.ts";
 import { spawnSync } from "node:child_process";
 import { RealBaseTestRunner } from "./stages/wall.ts";
 import type { Dag } from "../features/decompose.ts";
@@ -86,7 +87,8 @@ export async function integrate(o: IntegrateOpts): Promise<IntegrateResult> {
 
   const env: NodeJS.ProcessEnv = {};
   for (const k of SUITE_ENV_KEYS) if (process.env[k] !== undefined) env[k] = process.env[k];
-  const s = spawnSync(o.testCmd[0]!, o.testCmd.slice(1), { cwd: o.repoDir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024, timeout: o.suiteTimeoutMs ?? 600_000 });
+  const at = checkCommand(o.testCmd[0]!, o.testCmd.slice(1), { cwd: o.repoDir, env, timeoutMs: o.suiteTimeoutMs ?? 600_000 });
+  const s = spawnSync(at.cmd, at.args, { cwd: o.repoDir, env: at.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024, timeout: o.suiteTimeoutMs ?? 600_000 });
   const suiteExit = typeof s.status === "number" ? s.status : null;
   if (suiteExit !== 0) {
     for (const id of merged) perUnit[id] = "fail";

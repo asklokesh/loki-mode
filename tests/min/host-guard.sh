@@ -872,7 +872,7 @@ iso="$(cd "$ROOT/loki-ts" && env -u LOKI_OS_SANDBOX -u LOKI_ISOLATION bun -e '
 const f = await import("./src/providers/claude_flags.ts"), c = await import("./src/util/credential_env.ts"), i = await import("./src/util/run_identity.ts");
 const base: NodeJS.ProcessEnv = { PATH: "/bin", HOME: "/h", MY_SETTING: "value-not-to-record" }; c.hardenCredentialEnv(base);
 const plain = f.runIsolation(base), held = f.runIsolation({ ...base, GH_TOKEN: "ghp_real" }), said = JSON.stringify([plain, held]);
-console.log([plain.isolation === "process, no OS sandbox", plain.network.startsWith("open"), /SSH/.test(plain.push), held.push.includes("GH_TOKEN"), plain.given.includes("MY_SETTING") && plain.given.includes("PATH"), /unknown/.test(said), /value-not-to-record|ghp_/.test(said), i.policyWords(null), i.policyWords("ab12")].join("|"));' 2>&1 | tail -1)"
+console.log([plain.isolation === "process, no sandbox", plain.network.startsWith("open"), /SSH/.test(plain.push), held.push.includes("GH_TOKEN"), plain.given.includes("MY_SETTING") && plain.given.includes("PATH"), /unknown/.test(said), /value-not-to-record|ghp_/.test(said), i.policyWords(null), i.policyWords("ab12")].join("|"));' 2>&1 | tail -1)"
 [ "$iso" = "true|true|true|true|true|false|false|no policies file was set for this run|policies file, sha256 ab12" ] && ok "the run record names the isolation, the network, the push rights, the variables given and the policy, with no unknown and no value" || bad "run record gave: $iso"
 
 finish

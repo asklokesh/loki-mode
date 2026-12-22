@@ -64,7 +64,7 @@ def start_proxy(opts):
     time.sleep(0.3)
 
 
-def profile(mounts, home, proxy_port):
+def profile(mounts, home, proxy_port, network):
     q = json.dumps
     outside = os.environ.get("DOCKER_STAND_IN_HIDE") or os.environ.get("HOME", "")
     rules = ["(version 1)", "(allow default)", "(deny file-write*)", "(deny file-read-data (subpath %s))" % q(os.path.realpath(outside))]
@@ -76,7 +76,9 @@ def profile(mounts, home, proxy_port):
             rules.append("(deny file-write* (subpath %s))" % q(dst))
             if src != dst and os.path.basename(src) == "empty":
                 rules.append("(deny file-read-data (literal %s))" % q(dst))
-    if proxy_port:
+    if network == "none":  # a container with no network still has its own loopback
+        rules += ["(deny network-outbound)", "(allow network-outbound (remote ip \"localhost:*\"))", "(allow network-outbound (remote unix-socket))"]
+    elif proxy_port:
         rules += ["(deny network-outbound)", "(allow network-outbound (remote tcp \"localhost:%s\"))" % proxy_port, "(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))", "(allow network-outbound (remote unix-socket))"]
     return "\n".join(rules)
 
@@ -89,35 +91,49 @@ def run_session(opts, command):
         proxy = json.load(open(path(name + "-egress", ".json")))["port"]
     except OSError:
         pass
+    entry = dict(opts).get("--entrypoint", "bun")
     for k, v in opts:
         if k == "--mount":
             m = dict(x.partition("=")[::2] for x in v.split(","))
+            if m.get("type") == "tmpfs":
+                continue
             mounts.append((m["src"], m["dst"], "readonly" in m))
         if k == "--env":
             n, eq, val = v.partition("=")
             val = val if eq else os.environ.get(n, "")
             val = home if val == "/tmp" else val.replace("http://%s-egress:3128" % name, "http://127.0.0.1:%s" % proxy)
-            env[n] = val
+            env[n] = val + ":" + os.environ["PATH"] if n == "PATH" else val  # the image's own folders hold nothing here
     env["NO_PROXY"] = ""  # the proxy itself is on 127.0.0.1 here
+    if any(n.startswith("CLAUDE_CODE_") for n in env):
+        env.setdefault("CLAUDE_CODE_TMPDIR", home)  # Claude Code keeps its command output under /tmp, which is the container's own there and this machine's here
     env["BUN_OPTIONS"] = "--no-env-file"  # a file laid over with an empty one is unreadable here, and bun stops at a .env it may not read
     for n in filter(None, os.environ.get("DOCKER_STAND_IN_KEEP", "").split(",")):
         if n in os.environ:
             env[n] = os.environ[n]
-    cwd = dict(opts)["--workdir"]
+    cwd = dict(opts).get("--workdir", "/")
     laid = {dst: src for src, dst, _ in mounts if src != dst}
     command = [laid.get(c, c).replace(IMAGE_LOKI + "/loki-ts", root + "/loki-ts") for c in command]
-    argv = [shutil.which("bun") or "bun"] + command
+    env = {n: laid.get(v, v).replace(IMAGE_LOKI + "/autonomy/", root + "/autonomy/") for n, v in env.items()}  # the image's own scripts are this checkout's here
+    if "timeout" in command and not shutil.which("timeout"):  # GNU timeout is in the image, not on every machine
+        at = command.index("timeout")
+        command = command[:at] + command[at + 4:]
+    argv = [shutil.which(entry) or entry] + command
     if sys.platform == "darwin" and os.environ.get("DOCKER_STAND_IN_OPEN") != "1":
-        argv = ["/usr/bin/sandbox-exec", "-p", profile(mounts, home, proxy)] + argv
+        argv = ["/usr/bin/sandbox-exec", "-p", profile(mounts, home, proxy, dict(opts).get("--network"))] + argv
     log("session env: " + " ".join(sorted(env)))
     log("session HOME: " + home)
-    p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, start_new_session=True)  # as a container: only rm ends it for certain
+    stdin = None if ("--interactive", "") in opts else subprocess.DEVNULL
+    p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=stdin, start_new_session=True)  # as a container: only rm ends it for certain
     with open(path(name, ".json"), "w") as f:
         json.dump({"pid": p.pid, "home": home}, f)
     signal.signal(signal.SIGTERM, lambda *_: p.send_signal(signal.SIGTERM))
     try:
         return p.wait()
     finally:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)  # a container ends with its first command, and everything in it
+        except OSError:
+            pass
         shutil.rmtree(home, ignore_errors=True)
 
 
@@ -130,6 +146,8 @@ elif args[:2] == ["image", "inspect"]:
     print(open(os.path.join(root, "VERSION")).read().strip())
 elif args[:1] == ["network"]:
     pass
+elif args[:1] == ["ps"]:
+    pass  # every container this one started is ended by its own docker run
 elif args[:1] == ["logs"]:
     print(open(path(args[1], ".log")).read(), end="")
 elif args[:1] == ["rm"]:
@@ -142,7 +160,7 @@ elif args[:1] == ["rm"]:
             if os.path.exists(path(n, ext)):
                 os.unlink(path(n, ext))
 elif args[:1] == ["run"]:
-    opts, image, command = options(args, {"--detach", "--rm", "--init", "--read-only"})
+    opts, image, command = options(args, {"--detach", "--rm", "--init", "--read-only", "--interactive"})
     if ("--detach", "") in opts:
         start_proxy(opts)
     else:

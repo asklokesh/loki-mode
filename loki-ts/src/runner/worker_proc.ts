@@ -75,6 +75,33 @@ export function bareBashTimeoutEnv(env: NodeJS.ProcessEnv, limitS: number): void
   env["BASH_MAX_TIMEOUT_MS"] = String(max);
   env["BASH_DEFAULT_TIMEOUT_MS"] = String(Math.min(pos("BASH_DEFAULT_TIMEOUT_MS") ?? 120_000, max));
 }
+/** #265 COMMAND BOUNDS: the limits of one command, held by the shell the agent starts (autonomy/lib/bounded/bash), so they are the core's on every agent. A
+ *  person sets any of them (LOKI_CMD_MAX_S, LOKI_CMD_MAX_OUTPUT_BYTES, LOKI_CMD_MAX_PROCS); an agent other than Claude Code, which has no bounds of its own that
+ *  Loki knows, gets these defaults. Claude Code keeps its own Bash time limit, and with nothing set its session is as it was. Returns the shell's name to
+ *  start, or null when no bound applies. */
+export const BOUND_DEFAULTS = { LOKI_CMD_MAX_OUTPUT_BYTES: "100000000", LOKI_CMD_MAX_PROCS: "192" } as const; // 192: under the container's own 256, so the command is stopped and named before the session itself cannot start a process
+const BOUND_NAMES = ["LOKI_CMD_MAX_S", "LOKI_CMD_MAX_OUTPUT_BYTES", "LOKI_CMD_MAX_PROCS"] as const;
+export const BOUNDED_SHELL = "autonomy/lib/bounded/bash", BOUNDS_LOG_ENV = "LOKI_CMD_BOUNDS_LOG";
+export function commandBoundsEnv(env: NodeJS.ProcessEnv, o: { provider: string; limitS: number; root: string; log: string }): void {
+  delete env[BOUNDS_LOG_ENV];
+  for (const k of BOUND_NAMES) if (env[k] !== undefined && !/^[1-9]\d{0,14}$/.test(env[k]!.trim())) throw new Error(`${k} must be a positive whole number, got ${JSON.stringify(env[k])}`);
+  if (o.provider !== "claude") {
+    const own = Number(env["BASH_MAX_TIMEOUT_MS"]), ms = Number.isFinite(own) && own > 0 ? own : bareBashMaxMs(o.limitS, env);
+    if (Number.isFinite(ms)) env["LOKI_CMD_MAX_S"] ??= String(Math.ceil(ms / 1000));
+    for (const [k, v] of Object.entries(BOUND_DEFAULTS)) env[k] ??= v;
+  }
+  if (!BOUND_NAMES.some((k) => env[k])) return;
+  rmSync(o.log, { force: true }); // what an earlier session of the same name left
+  env["SHELL"] = join(o.root, BOUNDED_SHELL);
+  env[BOUNDS_LOG_ENV] = o.log;
+}
+/** What the bounded shell stopped in one session, for session.ended: the limit, its value and how long the command had run. */
+export function boundsHit(log: string | undefined): { bound: string; limit: number; after_s: number }[] {
+  if (!log) return [];
+  try {
+    return readFileSync(log, "utf8").split("\n").filter(Boolean).slice(0, 20).map((l) => JSON.parse(l) as { bound: string; limit: number; after_s: number });
+  } catch { return []; }
+}
 const RETRY_WATCHDOG_MIN_VERSION = "2.1.336", RETRY_WATCHDOG_FLOOR_MS = 30_000, RETRY_WATCHDOG_MAX_MS = 600_000;
 /** RETRY-WATCHDOG: let Claude Code wait out a 429/529 burst or a short usage limit inside the session (it keeps its context and cache) instead of ending it. Only for a claude session whose binary
  *  (`binVersion`, from its own --version) is 2.1.336 or later: before that a subagent at some usage limits sleeps until the reset. The wait W = min(10 min, stall threshold - 60 s, stage limit - 10 s) so a

@@ -1552,10 +1552,14 @@ export function mirrorBase(slug: string, env: NodeJS.ProcessEnv = process.env): 
   return m.ok ? { ok: true, base: { kind: "mirror", git: m.mirror, record }, branch: m.branch, sha: m.sha } : m;
 }
 /** The commit a new worktree starts from: origin's default branch after a fetch (under mirror.lock). A checkout with no origin remote starts from
- *  its HEAD commit, said in `note`. Never the checkout's working tree. */
-export function freshStart(b: ManagedBase): { ok: true; sha: string; ref: string; note: string | null } | { ok: false; error: string } {
+ *  its HEAD commit, said in `note`; so does a run that opens no pull request (fromHead). Never the checkout's working tree. */
+export function freshStart(b: ManagedBase, fromHead = false): { ok: true; sha: string; ref: string; note: string | null } | { ok: false; error: string } {
   if (b.kind === "mirror") { const m = ensureMirror(b.record, run1(b.git, ["config", "--get", "remote.origin.url"]).out); return m.ok ? { ok: true, sha: m.sha, ref: `origin/${m.branch}`, note: null } : m; }
   return withMirrorLock(b.record, () => {
+    if (fromHead) {
+      const h = run1(b.git, ["rev-parse", "--verify", "HEAD^{commit}"]);
+      if (h.code === 0) return { ok: true as const, sha: h.out, ref: "your current commit", note: null };
+    }
     if (run1(b.git, ["remote", "get-url", "origin"]).code !== 0) {
       const h = run1(b.git, ["rev-parse", "--verify", "HEAD^{commit}"]);
       return h.code === 0 ? { ok: true as const, sha: h.out, ref: "HEAD", note: "this checkout has no origin remote, so the run starts from its HEAD commit (its uncommitted edits are not part of it)" } : { ok: false as const, error: "this repository has no commit to start from" };

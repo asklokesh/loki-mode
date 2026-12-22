@@ -69,6 +69,27 @@ gh pr create \
   --head loki/session-20260215-143022-12345
 ```
 
+## Where a run works
+
+A run works in a git worktree of its own, on its own branch, and your checkout, its index and your uncommitted files stay as they are. The run prints
+where the worktree is, removes it once the pull request holds the work, and keeps it, with the reason, otherwise. `loki status`, `loki verify`,
+`loki answer` and `loki stop` typed in the checkout find the newest run there. `--isolation checkout` works in the checkout instead.
+
+## When the pull request cannot be opened
+
+The outcome line names the kind of failure, and the signed record beside the receipt (`receipt-publish.json`) keeps it:
+
+| Class | What it means |
+| --- | --- |
+| policy | the host or the repository refuses it by a rule: a hook, branch protection, pull requests from collaborators only |
+| auth | there is no login, or the login may not do it |
+| no-diff | the branch holds nothing the base does not |
+| rate-limit | the host asked for fewer calls; try later |
+| network | the host did not answer, or answered with a server error |
+| other | none of these; the host's own words follow |
+
+The finished work is on the run's branch either way: `loki start --resume <run>` publishes it without building it again.
+
 ## After the pull request opens
 
 A Loki pull request keeps moving with one command, from any folder:

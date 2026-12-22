@@ -920,10 +920,12 @@ const p = await import("./src/runner/providers.ts"), s = await import("./src/eng
 const up = () => ({ ok: true, runtime: "docker 29.1.0", imageVersion: v }), old = () => ({ ok: true, runtime: "docker 29.1.0", imageVersion: "1.0.0" });
 const down = () => ({ ok: false, why: "Docker is installed but its daemon is not running (docker info failed)" }), gone = () => ({ ok: false, why: "the image loki-mode:sandbox is not on this machine", imageMissing: true });
 const no = () => ({ ok: false, why: "x" }), key = { LOKI_ISOLATION: "container", ANTHROPIC_API_KEY: "x" };
-const r = (env, ctr, prov = "claude") => p.isolationTier(prov, env, no, ctr);
+const r = (env, ctr, prov = "claude") => p.isolationTier(prov, env, no, ctr), b = (env, ctr) => p.isolationTier("claude", env, no, ctr, "container"); // b: the container as the default
 console.log([
-  `parse=${["container", "docker", "worktree,container", "container+worktree", "worktree", "none"].map((x) => JSON.stringify(p.parseIsolation(x))).join(" ")}`,
-  `parse:bad=${"error" in p.parseIsolation("sandbox")}:${"error" in p.parseIsolation("none,container")}`,
+  `parse=${["container", "docker", "worktree,container", "container+worktree", "worktree", "worktree,host", "checkout", "none"].map((x) => { const i = p.parseIsolation(x); return [i.worktree, i.container, i.host].map(Number).join(""); }).join(" ")}`,
+  `parse:bad=${["sandbox", "none,container", "host,container", "worktree,checkout"].map((x) => "error" in p.parseIsolation(x)).join(":")}`,
+  `mode:default=${JSON.stringify(s.isolationMode(null, {}))}`,
+  `mode:setting=${JSON.stringify(s.isolationMode("worktree", { LOKI_ISOLATION: "worktree,host" }))}`,
   `mode:flag=${JSON.stringify(s.isolationMode("worktree,container", {}))}`,
   `mode:nested=${JSON.stringify(s.isolationMode(null, { LOKI_ISOLATED_WORKTREE: "/w", LOKI_ISOLATION: "container" }))}`,
   `mode:unit=${JSON.stringify(s.isolationMode(null, { LOKI_UNIT_ID: "u1", LOKI_ISOLATION: "worktree,container" }))}`,
@@ -942,30 +944,44 @@ console.log([
   `ossb:on=${(r({ ...key, LOKI_OS_SANDBOX: "on" }, up).refuse ?? "").includes("LOKI_OS_SANDBOX=off")}`,
   `ossb:auto=${r({ ...key, LOKI_OS_SANDBOX: "auto" }, up).refuse === undefined}`,
   `nosandbox=${p.osSandboxSettings({ ...key, LOKI_OS_SANDBOX: "on" }, undefined, undefined, () => ({ ok: true })) === undefined}`,
-  `process=${r({}, up).line}`,
+  `default=${r({ ANTHROPIC_API_KEY: "x" }, up).line}:${p.sessionBoundary({ ANTHROPIC_API_KEY: "x" }, up).container}`,
+  `boxed=${b({ ANTHROPIC_API_KEY: "x" }, up).line}`,
+  `boxed:down=${b({ ANTHROPIC_API_KEY: "x" }, down).line}`,
+  `boxed:nologin=${b({}, up).refuse === undefined}:${/^isolation: process, no sandbox \(the container was not used: no Claude login reaches a container/.test(b({}, up).line)}`,
+  `boxed:gone=${b({ ANTHROPIC_API_KEY: "x" }, gone).build}:${b({}, gone).build}`,
+  `host=${r({ LOKI_ISOLATION: "worktree,host", ANTHROPIC_API_KEY: "x" }, up).line}`,
+  `host:why=${r({ LOKI_ISOLATION: "none", LOKI_ISOLATION_REASON: "a reason", ANTHROPIC_API_KEY: "x" }, up).line}`,
 ].join("\n"));' 2>&1)"
-    want_ctr='parse={"worktree":false,"container":true} {"worktree":false,"container":true} {"worktree":true,"container":true} {"worktree":true,"container":true} {"worktree":true,"container":false} {"worktree":false,"container":false}
-parse:bad=true:true
-mode:flag={"mode":"worktree","container":true}
-mode:nested={"mode":"none","container":true}
-mode:unit={"mode":"none","container":true}
+    want_ctr='parse=010 010 110 110 100 101 000 001
+parse:bad=true:true:true:true
+mode:default={"mode":"worktree","container":null,"named":false}
+mode:setting={"mode":"worktree","container":false,"named":true}
+mode:flag={"mode":"worktree","container":true,"named":true}
+mode:nested={"mode":"none","container":true,"named":true}
+mode:unit={"mode":"none","container":true,"named":true}
 mode:bad=true
-ready=isolation: container (docker 29.1.0 loki-mode:sandbox); sessions in container, checks on host
+ready=isolation: container (docker 29.1.0 loki-mode:sandbox); sessions and checks in containers; network: api.anthropic.com:443 and the package registries only; model login: held outside the session by the proxy
 ready:refuse=true
 down=true
 gone=true
 old=true
 nologin=true
 oauth=true
-opencode=isolation: container (docker 29.1.0 loki-mode:sandbox); sessions in container, checks on host; network: openrouter.ai:443 and the package registries only
+opencode=isolation: container (docker 29.1.0 loki-mode:sandbox); sessions and checks in containers; network: openrouter.ai:443 and the package registries only; model login: held outside the session by the proxy
 opencode:down=opencode sessions run only in a container, but Docker is installed but its daemon is not running (docker info failed); start Docker and run again, or use --provider claude. Nothing was run.
 opencode:nomodel=true
 opencode:nokey=true
 ossb:on=true
 ossb:auto=true
 nosandbox=true
-process=isolation: process, no OS sandbox'
-    [ "$ctr" = "$want_ctr" ] && ok "container tier: --isolation container parses alone or with worktree, survives nesting, prints 'container (<runtime> <image>); sessions in container, checks on host', and refuses (never a weaker tier) on no runtime, a missing or stale image, no login or a forced OS sandbox; opencode needs it unasked and refuses without a runtime, a model or a key" \
+default=isolation: process, no sandbox:false
+boxed=isolation: container (docker 29.1.0 loki-mode:sandbox); sessions and checks in containers; network: api.anthropic.com:443 and the package registries only; model login: held outside the session by the proxy
+boxed:down=isolation: process, no sandbox (the container was not used: Docker is installed but its daemon is not running (docker info failed); start Docker and run again, or use --isolation worktree,host)
+boxed:nologin=true:true
+boxed:gone=true:undefined
+host=isolation: process, no sandbox
+host:why=isolation: process, no sandbox (the container was not used: a reason)'
+    [ "$ctr" = "$want_ctr" ] && ok "container tier: --isolation container parses alone or with worktree, survives nesting, is not used by Claude Code unasked (as the default it would say why where the machine cannot give one), and refuses (never a weaker tier) on no runtime, a missing or stale image, no login or a forced OS sandbox; opencode needs it unasked and refuses without a runtime, a model or a key" \
         || { bad "container tier selection or refusal"; diff <(printf '%s\n' "$want_ctr") <(printf '%s\n' "$ctr") | sed 's/^/    | /'; }
 else
     echo "  SKIP: container tier legs: need bun and loki-ts/node_modules"
@@ -1001,7 +1017,8 @@ console.log([
   `nohome=${!a.some((x) => x.includes("/Users/me") || x.includes("docker.sock"))}`,
   `tail=${a.slice(a.indexOf("--entrypoint")).join(" ")}`,
   `refuse=${typeof p.sandboxHardeningFlags(() => ({ status: 0, out: "--cpus=2\n--memory=4g\n--pids-limit=256\n--cap-drop=ALL\n--security-opt=no-new-privileges:true\n" }))}`,
-  `executor=${s.sessionExecutor({ LOKI_ISOLATION: "worktree,container" })}:${s.sessionExecutor({})}`,
+  `executor=${s.sessionExecutor({ LOKI_ISOLATION: "worktree,container" })}:${s.sessionExecutor({ LOKI_ISOLATION: "worktree,host" })}`,
+  `network=${seq("--network", "none")}`,
 ].join("\n"));' 2>&1)"
     want_cx='mounts=/w/repo-wt /w/repo/.git /w/repo/.git/config:ro /w/repo/.git/hooks:ro /w/repo/.git/info:ro /w/repo/.git/worktrees:ro /w/repo/.git/worktrees/repo-wt /w/repo/.git/worktrees/repo-wt/commondir:ro /w/repo/.git/worktrees/repo-wt/gitdir:ro /w/repo/.git/worktrees/repo-wt/config.worktree:ro /w/repo-wt/.git:ro
 fixed=true
@@ -1013,7 +1030,8 @@ novalue=true
 nohome=true
 tail=--entrypoint bun img:t --no-env-file --config=/dev/null /opt/loki-mode/loki-ts/dist/loki.js engine10 session
 refuse=string
-executor=container:process'
+executor=container:process
+network=true'
     [ "$cx" = "$want_cx" ] && ok "container session argv: shared hardening, read-only root with a /tmp tmpfs, the person's uid, no tty, values off argv, strict name allowlist (no PATH, HOME, toolchain or registry token), host-only LOKI_ paths dropped, git config/hooks/pointers read-only over a writable common dir, the image's own Loki as the command, and a missing seccomp line refused" \
         || { bad "container session argv"; diff <(printf '%s\n' "$want_cx") <(printf '%s\n' "$cx") | sed 's/^/    | /'; }
 else
