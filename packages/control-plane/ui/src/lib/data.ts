@@ -5,6 +5,7 @@ import { getNeeds, getPrState, getRepoIssues, getStartRequest, getWork, getWorks
 import { stageWord } from "./detail";
 import { repoName, startView, tenancyFrom, type GoalRow, type PrView } from "./model";
 import { hubGet, isRedCheck, type CheckLike } from "./pages";
+import { pulse } from "./pulse";
 
 export interface Data { runs: RunRow[]; repos: string[]; /** source id to folder name, for runs that name no repository */ folders: Readonly<Record<string, string>>; error: string | null; /** this tab holds no sign-in the Hub takes: nothing can be read until the person signs in */ signedOut: boolean; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean }
 
@@ -213,11 +214,11 @@ export function useTheme(): [Theme, () => void] {
 
 /** Lane E1: whether the server reports tenancy on, asked once per page load (GET /v1/whoami, a plain fetch). who is the signed-in token when the
  *  server said who it is (null on a 403: tenancy is on but this token may not ask). Off until the answer comes, so nothing flickers in. */
-export function useTenancy(): { on: boolean; who: WhoAmI | null } {
-  const [t, setT] = useState<{ on: boolean; who: WhoAmI | null }>({ on: false, who: null });
+export function useTenancy(): { on: boolean; who: WhoAmI | null; state: "loading" | "ready" | "error" } {
+  const [t, setT] = useState<{ on: boolean; who: WhoAmI | null; state: "loading" | "ready" | "error" }>({ on: false, who: null, state: "loading" });
   useEffect(() => {
     let alive = true;
-    void probeWhoami().then(({ status, body }) => { if (alive && tenancyFrom(status, body)) setT({ on: true, who: status === 200 ? (body as WhoAmI) : null }); });
+    void probeWhoami().then(({ status, body }) => { if (alive) setT(tenancyFrom(status, body) ? { on: true, who: status === 200 ? (body as WhoAmI) : null, state: "ready" } : { on: false, who: null, state: status === 0 || status >= 500 ? "error" : "ready" }); });
     return () => { alive = false; };
   }, []);
   return t;
@@ -298,6 +299,7 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
     setSaid(null);
     try {
       setSaid({ t: await f(), bad: false });
+      pulse();
       onDone?.();
       return true;
     } catch (e) {

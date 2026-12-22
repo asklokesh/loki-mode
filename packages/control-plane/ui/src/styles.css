@@ -488,7 +488,7 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
   .side .brand,.side .foot{display:none}
   .side .nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));width:100%}
   .nav a{min-height:60px;justify-content:center;border-radius:0;font-size:10.5px;padding:6px 0}
-  .nav a .n{right:calc(50% - 22px)}
+  .nav a .n{right:auto;left:calc(50% + 6px);top:3px;padding:0 6px;line-height:16px}
   .grid2{grid-template-columns:minmax(0,1fr)}
   .tl{grid-template-columns:76px minmax(0,1fr) 62px 54px;gap:8px}
   .fact .v{font-size:28px}
@@ -519,6 +519,9 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
 .steerbar .cnt{color:var(--fg3);font-size:12.5px;font-variant-numeric:tabular-nums}
 .steerbar .cnt.bad{color:var(--bad)}
 .contract .grid2{margin-top:12px}
+.steps{margin:10px 0 0;padding-left:22px;color:var(--fg2);max-width:66ch}
+.steps li{margin:3px 0}
+.ihead .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .plainlist{margin:6px 0 0;padding-left:18px;color:var(--fg2);font-size:14px}
 .plainlist li{margin:4px 0}
 .steer{margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
