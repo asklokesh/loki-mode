@@ -9,6 +9,9 @@
 // GET  /v1/programs/:id            that Goal, and on each part `run`: the Hub's own row for the part's run, or null. ?repo=<name> when two folders hold the same goal.
 // POST /v1/programs/:id/steer      { text, repo? }: one direction. While the goal's driver is the only run in the folder: the inbox `loki steer` writes, read before the
 //                                  next round (plan/record.ts takeSteer). Else the goal's record, where `loki answer` puts one: a single run would empty the inbox first.
+// GET  /v1/programs/:id/plan       { program_id, text, lines, shown, waiting, how }: the plan a goal waits to build, and the words that change a line or say go (LOKI_PLAN_WAIT).
+// POST /v1/programs/:id/plan       { repo?, change?, go? }: those words, written to the goal's record as `loki answer --text` writes them; 400 when they change nothing,
+//                                  409 once the build has started.
 // POST /v1/programs/:id/answer     { run_id, text } or { run_id, decide: true }: a part's question, answered in the goal's record as `loki answer <run>` does. The
 //                                  run's own answer route cannot do it: it leaves a file only `loki answer` in a single run's folder reads, and no part is resumed by hand.
 // POST /v1/programs/:id/stop       { repo? }: marks the goal stopped in its record, as `loki stop` does. No process is signalled: the driver reads it before the next part.
@@ -24,6 +27,7 @@ import type { Context } from "hono";
 import { openProgramRecords, setProgramFields } from "../../../../../loki-ts/src/commands/control.ts";
 import { DECIDE_ANSWER } from "../../../../../loki-ts/src/engine10/events.ts";
 import { recordProgramAnswer } from "../../../../../loki-ts/src/features/blocked_answer.ts";
+import { goalLines, lineChanges } from "../../../../../loki-ts/src/plan/ledger.ts";
 import { programRecordPath, programRunIds, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { registeredCheckouts } from "../../../../../loki-ts/src/util/repo_record.ts";
@@ -263,7 +267,7 @@ export function registerPrograms(ctx: RouteCtx): void {
   });
 
   type Acting = { c: Context; id: string; f: Found; body: Rec; done: (status: number, result: string, body: Rec, detail?: string) => Response };
-  const action = (kind: "steer" | "answer" | "stop", run: (a: Acting) => Promise<Response> | Response): void => {
+  const action = (kind: "steer" | "answer" | "stop" | "plan", run: (a: Acting) => Promise<Response> | Response): void => {
     act.post(`/v1/programs/:id/${kind}`, async (c) => {
       const id = c.req.param("id") ?? "";
       const done: Acting["done"] = (st, result, body, detail) => { audit(db, { kind: `goal.${kind}`, target: `program-${id}`.slice(0, 300), result, detail: detail ?? (typeof body.code === "string" ? body.code : undefined) }); return c.json(body, st as 200); };
@@ -300,6 +304,32 @@ export function registerPrograms(ctx: RouteCtx): void {
     }
     status.forget(f.dir);
     return done(same ? 200 : 202, same ? "deduped" : "ok", { ok: true, ...(same ? { deduped: true } : rev === null ? {} : { rev }), applies: drives ? "Read before the next round of parts." : IDLE("message") }, JSON.stringify({ sha256: clean.sha256, chars: clean.chars, rev, preview: redactSecrets(clean.text).slice(0, 200) }));
+  });
+
+  const PLAN_HOW = ["change L1: <new words>", "drop L1: <why>", "add line: <words>", "go"];
+  /** The build has started: some part has an attempt, a run or a result, so a line can no longer be changed before it. */
+  const built = (rec: ProgramRecord): boolean => rec.waves.some((w) => Object.values(w.parts ?? {}).some((x) => !!x.attempt || !!x.run_id || x.state === "started" || x.state === "done"));
+
+  act.get("/v1/programs/:id/plan", (c) => {
+    const no = refuse(c); if (no) return no;
+    const id = c.req.param("id") ?? "", f = locate(db, repoDir, id, c.req.query("repo"));
+    if ("error" in f) return c.json({ error: f.error, code: f.code }, f.status);
+    const rec = f.rec as unknown as ProgramRecord, shown = rec.plan?.shown ?? null;
+    let text = ""; try { text = readFileSync(f.path.replace(/\.json$/, ".plan.md"), "utf8"); } catch { /* the plan is not shown yet */ }
+    const waiting = !!shown?.waits && !built(rec) && rec.wanted !== "stopped" && !f.complete;
+    return c.json({ program_id: id, text, lines: goalLines(rec).map((l) => ({ id: l.id, text: l.text, state: l.state })), shown: shown ? { at: shown.at, on: shown.on, waits: shown.waits, until: shown.until ?? null } : null, waiting, how: PLAN_HOW });
+  });
+
+  action("plan", async ({ id, f, body, done }) => {
+    const words = body.go === true ? "go" : typeof body.change === "string" ? body.change.trim() : "";
+    const ids = JSON.stringify({ ids: { goal: id, work: `program-${id}`, run: `prog-${id}`, session: null } });
+    if (!lineChanges(words).length) return done(400, "refused", { error: `Loki did not read a change in that. Write one of: ${PLAN_HOW.join(" | ")}`, code: "not_a_change" }, ids);
+    if (built(f.rec as unknown as ProgramRecord)) return done(409, "refused", { error: "The build has started, so a line can no longer be changed before it. Use the message box: the next round reads it.", code: "plan_not_waiting" }, ids);
+    const no = unheard(f, id, "answer"); if (no) return done(409, "refused", no, ids);
+    const r = await recordProgramAnswer(f.dir, words, "the plan step of the Loki Hub");
+    if (typeof r === "string") return done(500, "error", { error: "Your words could not be written in the goal's record, so nothing was sent. Send them again.", code: "write_failed" }, ids);
+    status.forget(f.dir);
+    return done(200, "ok", { ok: true, applies: driving(f, id) ? "Read within 5 seconds: a changed line makes Loki plan again and the time starts over, and go builds now." : IDLE("answer") }, JSON.stringify({ ids: { goal: id, work: `program-${id}`, run: `prog-${id}`, session: null }, preview: redactSecrets(words).slice(0, 200) }));
   });
 
   action("answer", async ({ id, f, body, done }) => {
