@@ -7,7 +7,7 @@ import { CODE_HOSTS, codeHost, codeHostSays } from "../../../loki-ts/src/integra
 import { HOST_CALLS } from "../../../loki-ts/src/integrations/adapter.ts";
 
 const out: string[] = [], say = (ok: boolean, d: string): void => { out.push(`${ok ? "OK" : "NO"} ${d}`); };
-for (const kind of ["git", "stand-in"] as const) for (const r of await runCodeHostConformance(kind)) say(r.ok, `${kind}: ${r.check}${r.ok ? "" : ` (${r.note})`}`);
+for (const kind of ["git", "stand-in", "company"] as const) for (const r of await runCodeHostConformance(kind)) say(r.ok, `${kind}: ${r.check}${r.ok ? "" : ` (${r.note})`}`);
 
 // registry
 const says = await codeHostSays("/srv/git/r.git");

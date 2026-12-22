@@ -12,9 +12,13 @@ export type ItemState = (typeof ITEM_STATES)[number];
 /** person: the actor label; loki: "loki". */
 export interface Who { kind: "person" | "loki"; id: string }
 export const LOKI: Who = { kind: "loki", id: "loki" };
-export interface Sign { id: string; kind: "text" | "symbol" | "references"; query: string; why: string }
+export interface Sign { id: string; kind: "text" | "symbol" | "references"; query: string; why: string;
+  /** Who thought of it; absent: the first reading of the sentence. */
+  from?: "person" | "model" | "found" | "pilot" }
 /** text is redacted and cut to 200 characters by the index. */
-export interface Hit { sign: string; path: string; line: number; text: string }
+export interface Hit { sign: string; path: string; line: number; text: string;
+  /** Absent: the repository's own code. */
+  kind?: "vendored" | "generated" }
 export interface WideItem {
   /** The knowledge source's name; compared in lower case with the repositories a person is held to. */
   repo: string;
@@ -42,6 +46,12 @@ export interface WideItem {
   tries: ItemTry[];
   /** The person's note for the next try. */
   note: string | null;
+  /** The package folders the lines are in, most lines first. */
+  parts?: { path: string; hits: number }[];
+  /** An "out" repository a person is asked to look at. */
+  sampled?: boolean;
+  /** Open pull requests of others in it: a note only. */
+  open_elsewhere?: number;
 }
 export type PrState = "open" | "merged" | "closed";
 export interface ItemTry {
@@ -63,6 +73,17 @@ export interface ItemTry {
   note: string | null;
   /** Why no run began, or what a run that has not ended waits for. */
   said: string | null;
+  /** The run's own reason when it did not make it, copied; equal reasons are asked about once. */
+  why?: string | null;
+  /** answer: a pass on what an owner asked for, or on red checks, on the pull request that is open. Absent: change. */
+  kind?: "change" | "answer";
+  /** The pull request is a draft (pr_state is open). */
+  pr_draft?: boolean;
+  pr_opened_at?: string | null;
+  /** When the owners' comment was posted. */
+  told_at?: string | null;
+  /** The owner closed it without merging: their last words, as data. */
+  owner_said?: string | null;
   /** The person who let this result stand although it is not good, so nobody is asked about it again. Its label stays what it is. */
   stood?: Who;
 }
@@ -71,7 +92,20 @@ export interface Way {
   approved_by: Who | null; approved_at: string | null;
 }
 /** wave_size null: Loki proposes the sizes. */
-export interface WidePlan { pilot: number; wave_size: number | null; ask_each_wave: boolean; at_once: number; draft_pr: boolean }
+export interface WidePlan { pilot: number; wave_size: number | null; ask_each_wave: boolean; at_once: number; draft_pr: boolean;
+  /** Set by a person only: stop starting runs at this amount. */
+  stop_at_usd?: number | null;
+  /** Set by a person only: at most this many open pull requests per owner. */
+  per_owner_open?: number | null;
+  /** Answer review comments and red checks on the open pull requests; absent: yes. */
+  answer_owners?: boolean }
+export interface WideExample { kind: "commit" | "issue" | "file"; ref: string; text_sha256: string }
+/** One more search: what it looked for beside the first words, and which repositories it moved. */
+export interface WideRound { n: number; from: "found" | "pilot" | "person"; signs_added: string[]; moved: string[]; at: string }
+/** Where the old way still is. */
+export interface WideLeft { at: string; places: number; repos: { repo: string; places: number; what: "open" | "left_out" | "said_no" | "new" | "out" }[] }
+/** What the runs still to come may cost and take, from runs that ended. n: how many it rests on. */
+export interface WideForecast { runs: number; usd_low: number | null; usd_high: number | null; minutes_low: number | null; minutes_high: number | null; from: "this hub" | "the pilot" | "nothing yet"; n: number }
 export const PLAN_DEFAULT: WidePlan = { pilot: 3, wave_size: null, ask_each_wave: false, at_once: 3, draft_pr: true };
 export interface Wave { n: number; repos: string[]; started_at: string | null; ended_at: string | null; let_go_by: Who | null }
 export interface WideRecord {
@@ -88,7 +122,8 @@ export interface WideRecord {
   only: string[] | null;
   asked_by: Who; asked_at: string;
   stage: WideStage; stage_since: string;
-  held: { why: string; wave: number; repos: string[] } | null;
+  /** kind absent: wave. waits: the pull requests that others wait for. */
+  held: { why: string; wave: number; repos: string[]; kind?: "wave" | "waits_merge" | "machine" | "amount"; waits?: { repo: string; pr_url: string | null; owners: string[] }[] } | null;
   stopped: { by: Who; at: string; reason: string } | null;
   /** Given at creation, or written by Loki while scoping. */
   signs: Sign[];
@@ -102,6 +137,12 @@ export interface WideRecord {
   trace_id: string;
   /** Number of the last event. */
   seq: number;
+  example?: WideExample | null;
+  rounds?: WideRound[];
+  left?: WideLeft | null;
+  forecast?: WideForecast | null;
+  /** The version dependents are to use, as the person wrote it when the others were let go. */
+  use_version?: string | null;
 }
 export const WIDE_EVENT_KINDS = [
   "wide.created", "wide.scope.read", "wide.scope.proposed", "wide.scope.changed", "wide.scope.approved",
@@ -109,6 +150,7 @@ export const WIDE_EVENT_KINDS = [
   "wide.way.written", "wide.way.edited", "wide.way.approved",
   "wide.held", "wide.let_go", "wide.item.again", "wide.item.left_out",
   "wide.stopped", "wide.done", "wide.undo.planned", "wide.undo.applied",
+  "wide.scope.widened", "wide.owner.told", "wide.ready", "wide.left.read", "wide.answer.started",
 ] as const;
 export type WideEventKind = (typeof WIDE_EVENT_KINDS)[number];
 /** An event about one repository has data.repo, so a reader held to some repositories is shown only theirs. */
@@ -146,6 +188,18 @@ export interface WideDeps {
   undo(rec: WideRecord, item: WideItem, t: ItemTry, apply: boolean): Promise<UndoLine>;
   /** A model's answer as text, or null when no model answers. The prompt is masked before it leaves. */
   ask(role: AskRole, prompt: string): Promise<string | null>;
+  /** One more search with other words (scope.ts widen); extra: the names the pilot's changes removed. Changes rec.signs, rec.items and rec.rounds. */
+  widen?(rec: WideRecord, from: "found" | "pilot", extra: string[]): Promise<{ moved: string[] }>;
+  /** Names in the lines a pilot's change removed, redacted. */
+  removed?(rec: WideRecord, item: WideItem, t: ItemTry): Promise<string[]>;
+  /** Search every source again for what is left of the old way (scope.ts lookAgain). */
+  look?(rec: WideRecord): Promise<WideLeft>;
+  /** Cost and minutes of runs that ended here before, newest first. */
+  past?(rec: WideRecord): { usd: number; minutes: number }[];
+  /** Tell the owners once, on the pull request itself. said: why nothing could be posted. */
+  tell?(rec: WideRecord, item: WideItem, t: ItemTry): Promise<{ told: boolean; said: string | null }>;
+  /** Whether an owner's comment or a red check on the open pull request has no answer yet, at which head. */
+  unanswered?(rec: WideRecord, item: WideItem, t: ItemTry): Promise<{ head: string; what: string } | null>;
 }
 
 export type AfterEnd = "again" | "leave_out" | "stand";
@@ -154,9 +208,9 @@ export type WideAct =
   | { act: "scope"; set?: { repo: string; to: "in" | "out"; reason: string }[]; pilot?: string[]; plan?: Partial<WidePlan>; go?: boolean }
   | { act: "way"; text?: string; approve?: boolean }
   /** all: the same decision for every item that has none. */
-  | { act: "go"; items?: { repo: string; do: AfterEnd; note?: string }[]; all?: AfterEnd; note?: string }
+  | { act: "go"; items?: { repo: string; do: AfterEnd; note?: string }[]; all?: AfterEnd; note?: string; /** the others can go before the merge */ others?: boolean; use_version?: string }
   | { act: "stop"; reason: string };
-export type ActCode = "not_waiting" | "nothing_in" | "unsure_left" | "undecided" | "no_reason" | "no_repo" | "not_yours" | "bad_plan" | "bad_way" | "ended";
+export type ActCode = "not_waiting" | "nothing_in" | "unsure_left" | "undecided" | "no_reason" | "no_repo" | "bad_example" | "not_yours" | "bad_plan" | "bad_way" | "ended";
 export type ActAnswer = { ok: true } | { ok: false; status: 400 | 403 | 404 | 409; code: ActCode; error: string; repos?: string[] };
 
 export interface WideCounts {

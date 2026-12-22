@@ -116,6 +116,7 @@ const EVENT_WORDS: Record<WideEvent["kind"], string> = {
   "wide.done": "Finished",
   "wide.undo.planned": "Looked at what taking it back would do",
   "wide.undo.applied": "Took it back",
+  "wide.scope.widened": "searched again with other words", "wide.owner.told": "told the owners", "wide.ready": "marked ready for review", "wide.left.read": "searched for what is left", "wide.answer.started": "started an answer to the owners",
 };
 export const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
