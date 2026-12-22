@@ -1402,7 +1402,7 @@ await leg("JOIN goals: a goal and its parts are one row and one count on the goa
   const q = async (s: string) => { const j = await get(s); return [j.goals.length, j.work.map((x: any) => x.change_id)]; };
   eq([await q("q=invoice"), await q("q=csv"), await q("actor=ann"), await q("repo=acme/web"), await q("repo=acme/api")], [[1, []], [0, [`program-${id}`]], [0, [`program-${id}`]], [1, []], [1, [(await get("q=api%239")).work[0].change_id]]], "search, person and repository");
   eq([(await get("label=work")).goals.length, (await get("limit=1&cursor=x")).goals.length], [0, 0], "a label is a run's, and goals stand on the first page only");
-  who = { kind: "service", label: "x", orgId: "acme", tokenId: "", userId: null, role: "viewer", scopes: ["runs:read"] }; eq((await get()).goals, [], "a scoped token"); t.close();
+  who = { kind: "service", label: "x", orgId: "acme", tokenId: "", userId: null, role: "viewer", scopes: ["runs:read"], repos: null, company: null }; eq((await get()).goals, [], "a scoped token"); t.close();
 });
 
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
