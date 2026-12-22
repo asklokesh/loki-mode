@@ -8,7 +8,7 @@
   "default": false,
   "stand_in": false,
   "can": [
-    "Read an issue.",
+    "Read issues, open and update pull requests, and read their checks and reviews.",
     "Push the branch and open a draft pull request, or reuse the open one.",
     "Update a pull request and mark it ready.",
     "Post a comment once, however many times it is asked.",

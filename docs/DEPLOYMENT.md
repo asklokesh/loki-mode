@@ -420,7 +420,7 @@ loki verify --url https://todo.example.com
 
 - `loki start` runs first. Only a start that exits 0 reaches the deploy; a non-zero start prints `not deploying` and returns its own code. The exception is
   `--destination preview`: a build that ended FAILED, at a cap, stalled or NOT PROVEN gets a preview that says it is unproven, and the start still returns its own code.
-- Each deploy target needs your yes once (`loki policy approve deploy:web-preview`); Loki asks for it on a terminal. The rule for previews is in `docs/DEPLOY-PLAN.md`.
+- Each deploy target needs your yes once (`loki policy approve deploy:vercel-preview`); Loki asks for it on a terminal. The rule for previews is in `docs/DEPLOY-PLAN.md`.
 - `--deploy` runs `loki deploy --execute` with `--destination`, `--canary`, `--env-file`, `--domain`, `--health-url`, `--health-match` and `--auto-rollback` passed through. The deploy still refuses without a VERIFIED receipt for this exact HEAD.
 - The deploy is its own step in TypeScript (`loki-ts/src/ship`). It starts after the build and every check session has ended. Provider logins in the environment (`VERCEL_TOKEN`, `FLY_API_TOKEN`, `NETLIFY_AUTH_TOKEN`, `CLOUDFLARE_API_TOKEN`, `WRANGLER_*` tokens and the like) are taken out of the environment before the build starts, so no model session and no check command of the run can read them, and they come back only in the environment of the provider command the deploy step starts. They are not written to any record. Loki does not mint a short-lived token for the provider; if you want one, set it for the one command (`FLY_API_TOKEN=$(fly tokens create deploy -x 1h) loki start ... --deploy`).
 - `--workspace` and `--deploy` can be combined: see `docs/WORKSPACES.md`.
@@ -495,7 +495,7 @@ loki deploy history
 A build that was taken back needs a new yes to go to production again, and a yes said to a rehearsal does not count once the target has a real
 provider. A database needs a yes to the target itself, said without `--commit`.
 
-A yes and an answer are signed by this machine's key and bound to one build. They show who said it on this machine; they do not show that a second
+A yes and an answer are signed by this machine's key and bound to one build and to the target as it was written then: when the target's commands or settings change, production asks again. They show who said it on this machine; they do not show that a second
 person looked. An agent session is refused both commands. That holds for a session that keeps to its rules; a program that runs as you, outside a
 container, could still use your key.
 
@@ -525,8 +525,8 @@ The default deploy target is Kubernetes and the default database is Postgres, bo
 | `provider` of a target | What it does |
 |---|---|
 | `kubernetes` | Sets the image of one deployment to the commit's image and waits for the rollout with `kubectl`; a rollback sets the image of the earlier commit. Needs a `kubernetes` block: `namespace`, `deployment`, `image` (with `{commit}` in it) and optionally `container`, `context`, `rollout_s`. A target with more than one environment must hold `{environment}` in its namespace, deployment or context, so a preview never replaces production. A kubeconfig is a secret of step `deploy`. |
-| `gitops` | Commits plain Kubernetes files to a repository, and the Argo CD or Flux you run applies them; Loki changes nothing in the cluster. Needs a `gitops` block: `repo`, `path`, `image` (with `{commit}` in it), `port`, and optionally `branch`, `namespace`, `host`, `gateway`, `replicas`. A target with more than one environment holds `{environment}` in its path and namespace, and in its host when it has one. Loki cannot see when the new build runs, so every such deploy waits for a person: look, then `loki deploy accept`. |
-| `command` | Runs commands of your own, each a list of the program and its arguments, with no shell. Needs a `command` block with `deploy` and `rollback`, and optionally `plan`, `health` and `remove`; `{commit}`, `{environment}` and `{target}` are filled in. |
+| `gitops` | Commits plain Kubernetes files to a repository, and the Argo CD or Flux you run applies them; Loki changes nothing in the cluster. Needs a `gitops` block: `repo`, `path`, `image` (with `{commit}` in it), `port`, and optionally `branch`, `namespace`, `host`, `gateway`, `replicas`. A target with more than one environment holds `{environment}` in its path and namespace, and in its host when it has one. Loki cannot see when the new build runs, so every such deploy waits for a person: look, then `loki deploy accept`. A rollback puts the earlier files back and waits the same way; data the deploy changed goes back when a person accepts that rollback, not before, because the new build may still be running on it. Each environment has its own copy to work in, so two may be deployed at once. A file of that name that does not carry the Loki label, a link, or a file git ignores is never replaced: the deploy stops and names it. |
+| `command` | Runs commands of your own, each a list of the program and its arguments, with no shell. Needs a `command` block with `deploy` and `rollback`, and optionally `plan`, `health` and `remove`; `{commit}`, `{environment}` and `{target}` are filled in. `health` runs after each deploy and each rollback, as often as `LOKI_DEPLOY_HEALTH_ATTEMPTS` allows; when it keeps failing, the build is held or taken back like any build that does not answer. No command of Loki calls `remove` yet. |
 | `local` | Runs the build on this machine. Needs a `local` block with `start` (the program and its arguments) and `port`, and holds one environment. The link works on this machine only. |
 | `pipeline` | Starts a workflow of your own pipeline and watches it. |
 | `cli` | Runs your host's own command line tool in this folder (below). |
@@ -536,7 +536,7 @@ A target that names a database and no database provider gets `postgres`. Postgre
 
 `loki deploy plan` says what a deploy would put where and changes nothing: no record, no push, no process. It is refused to an agent session, because a plan of the `command` provider runs a command of yours with the keys of the deploy step.
 
-`secrets_from` on a target reads the keys of its steps from a Kubernetes Secret that is already there: `{ "kubernetes_secret": "web-deploy", "namespace": "shop", "steps": ["deploy"] }`, with `context` when it is not the current one. The values are read when the step runs and are never written to a file, a record or an agent session. A value stored with `loki deploy secrets` wins over one of the same name.
+`secrets_from` on a target reads the keys of its steps from a Kubernetes Secret that is already there: `{ "kubernetes_secret": "web-deploy", "namespace": "shop", "steps": ["deploy"] }`, with `context` when it is not the current one. The values are read when the step runs and are never written to a file, a record or an agent session. A value stored with `loki deploy secrets` wins over one of the same name. A value shorter than 4 characters cannot be hidden in the output, so the step stops and names the key.
 
 Every part Loki uses outside itself can be seen, tested, removed and put back: on the Hub's page Settings, Connections, or with `loki doctor --parts`, then `loki doctor --parts <id> --test`, `--off` or `--on`. A provider that was removed is refused in one sentence, for a move, a rollback and `loki deploy --execute` alike, until it is put back.
 

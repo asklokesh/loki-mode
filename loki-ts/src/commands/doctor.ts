@@ -2273,12 +2273,16 @@ async function runTextQuiet(deps: DoctorDeps = {}): Promise<number> {
 
 async function runPartsOrModel(argv: readonly string[]): Promise<number | null> {
   const json = argv.includes("--json");
+  const odd = argv.find((a) => a.startsWith("-") && !["--json", "--model", "--parts", "--test", "--off", "--on"].includes(a));
+  if (odd) { process.stderr.write(`loki doctor --parts and --model do not know the option ${odd}. Use: loki doctor --parts [<id> --test | --off | --on] [--json], or loki doctor --model <name or address> [--json]\n`); return 1; }
   const out = (v: unknown, text: string): void => { process.stdout.write(json ? JSON.stringify(v, null, 2) + "\n" : text.endsWith("\n") ? text : text + "\n"); };
   const mi = argv.indexOf("--model");
   if (mi >= 0) {
     const spec = argv[mi + 1];
     if (!spec || spec.startsWith("--")) { process.stderr.write("Usage: loki doctor --model <name or address> [--json]\n"); return 1; }
-    const { probeModel } = await import("../providers/model_probe.ts");
+    const { modelTarget, probeModel } = await import("../providers/model_probe.ts");
+    const to = modelTarget(spec);
+    if (!json && to.base) process.stderr.write(`Asking ${to.host} what it serves, then for one tool call${to.key ? `, with the key in ${to.keyFrom}` : ""}. A model that is not loaded yet can take a minute.\n`);
     const p = await probeModel(spec);
     out(p, `${p.endpoint}: ${p.verdict}\n  ${p.note}\n  Tool call: ${p.tool_call}. Use numbers: ${p.usage}.${p.model ? ` Model: ${p.model}.` : ""}`);
     return p.verdict === "can build" || p.verdict === "tests and small edits only" ? 0 : 1;
@@ -2291,15 +2295,16 @@ async function runPartsOrModel(argv: readonly string[]): Promise<number | null> 
   const wantTest = argv.includes("--test");
   const wantOff = argv.includes("--off");
   const wantOn = argv.includes("--on");
+  if (wantOn && wantOff) { process.stderr.write("Say one of --off and --on\n"); return 1; }
   if (!id) {
     if (wantTest || wantOff || wantOn) { process.stderr.write("Say which part: loki doctor --parts <id> --test | --off | --on. The ids are listed by loki doctor --parts\n"); return 1; }
     const list = parts.listParts();
-    out({ version: getVersion(), parts: list }, parts.renderParts(list));
+    out({ version: getVersion(), parts: list }, `${parts.renderParts(list)}Test one: loki doctor --parts <id> --test. Remove it or put it back: --off, --on.\n`);
     return 0;
   }
   if (wantOff || wantOn) {
-    const r = parts.setPartOff(id, wantOff && !wantOn);
-    out({ id, off: r.ok ? wantOff && !wantOn : parts.listParts().find((x) => x.id === id)?.off ?? false, ok: r.ok, note: r.note }, r.note);
+    const r = parts.setPartOff(id, wantOff);
+    out({ id, off: r.ok ? wantOff : parts.listParts().find((x) => x.id === id)?.off ?? false, ok: r.ok, note: r.note }, r.note);
     return r.ok ? 0 : 1;
   }
   if (wantTest) {

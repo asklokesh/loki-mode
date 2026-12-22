@@ -80,7 +80,8 @@ export async function shipPartTest(id: string, cwd: string, env: NodeJS.ProcessE
   if (!SECRET_STORES.includes(name)) return { ok: false, note: `Loki has no secret store ${name} (it has ${SECRET_STORES.join(", ")})` };
   try {
     const bad = secretStoreConformance(secretStore({ ...env, LOKI_SECRET_STORE: name }));
-    return bad.length ? { ok: false, note: bad.join("; ") } : { ok: true, note: `the ${name} store kept a document, gave it back unchanged, replaced it and forgot it` };
+    const threw = new Set(bad.map((b) => /: threw "(.*)"$/s.exec(b)?.[1] ?? b)); // a tool that is not there fails every check the same way: said once
+    return bad.length ? { ok: false, note: bad.length > 1 && threw.size === 1 ? `the ${name} store did not work: ${[...threw][0]}` : bad.join("; ") } : { ok: true, note: `the ${name} store kept a document, gave it back unchanged, replaced it and forgot it` };
   } catch (e) {
     return { ok: false, note: said(e) };
   }

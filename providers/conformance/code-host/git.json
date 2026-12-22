@@ -2,10 +2,10 @@
   "contract": "code-host",
   "loki_version": "13.12.0",
   "removable": false,
-  "remove_instead": null,
+  "remove_instead": "Nothing to remove: it is git itself, used when no code host is there.",
   "adapter": "git",
   "title": "Plain git (no code host service)",
-  "default": true,
+  "default": false,
   "stand_in": false,
   "can": [
     "Push the work as a branch to the remote Loki was given.",

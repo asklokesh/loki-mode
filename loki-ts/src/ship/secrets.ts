@@ -124,7 +124,7 @@ export function putSecret(p: Place, a: { name: string; value: string; steps: Ste
   const why = secretProblem({ ...a, environment: p.environment });
   if (why) throw new Error(why);
   if (!a.value || a.value.length > 16_384 || a.value.includes("\0")) throw new Error(`${a.name} is empty or longer than 16 KB, so it was not stored`);
-  if (a.value.length < MASK_MIN) throw new Error(`${a.name} is shorter than ${MASK_MIN} characters, so it could not be told from other text and masked: it was not stored`);
+  if (a.value.trim().length < MASK_MIN) throw new Error(`${a.name} is shorter than ${MASK_MIN} characters, so it could not be told from other text and masked: it was not stored`);
   const key = storeKey(env);
   const expires_at = a.lifetime_s === null ? null : new Date(now.getTime() + a.lifetime_s * 1000).toISOString();
   change(p, env, now, (s) => {
@@ -156,7 +156,7 @@ export function secretsFor(p: Place, step: Step, env: NodeJS.ProcessEnv = proces
 
 /** The values one step gets: the keys of the Secret a target named for it (secrets_from, read only; its steps default to deploy), then the stored values on top,
  *  so a value a person stored wins. A production place never gives tests a value, as secretProblem says. Throws one plain sentence when the Secret cannot be read
- *  or holds a name a step may not take, so a step never runs with half its keys. */
+ *  or holds a name a step may not take or a value too short to mask, so a step never runs with half its keys. */
 export function stepSecrets(p: Place, target: { secrets_from?: SecretsFromSpec } | null, step: Step, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Record<string, string> {
   const stored = secretsFor(p, step, env, now);
   const from = target?.secrets_from;
@@ -167,7 +167,8 @@ export function stepSecrets(p: Place, target: { secrets_from?: SecretsFromSpec }
   for (const [name, value] of Object.entries(named)) {
     if (!NAME.test(name)) continue; // a key that cannot be an environment variable, such as tls.crt, is not a value for a step
     if (RESERVED.has(name)) throw new Error(`the Secret ${from.kubernetes_secret} holds a key named ${name}, which the step itself needs, so no value was given; rename the key`);
-    if (value.length >= MASK_MIN) taken[name] = value;
+    if (value !== "" && value.trim().length < MASK_MIN) throw new Error(`the key ${name} of the Secret ${from.kubernetes_secret} is shorter than ${MASK_MIN} characters, so it could not be kept out of what a step prints and no value was given; make it longer, or take it out of the Secret`);
+    taken[name] = value;
   }
   return { ...taken, ...stored };
 }
@@ -185,13 +186,13 @@ export function testValues(repoDir: string, env: NodeJS.ProcessEnv = process.env
   return out;
 }
 
-/** The text with every given value, each line of a value of several lines (not the frame lines of a PEM key), and their common encodings, replaced by
+/** The text with every given value, also without the spaces and the newline around it, each line of a value of several lines (not the frame lines of a PEM key), and their common encodings, replaced by
  *  [NAME], the longest first, so a value that begins with another one leaves no tail; nothing else is changed. */
 export function maskExact(text: string, values: Record<string, string>): string {
   const named = new Map<string, string>();
   for (const [name, v] of Object.entries(values)) {
     const lines = v.includes("\n") ? v.split(/\r?\n/).filter((l) => l.length >= 8 && !/^-----(BEGIN|END) [A-Z0-9 ]+-----$/.test(l)) : [];
-    const forms = [v, ...lines].flatMap((x) => [x, encodeURIComponent(x), Buffer.from(x).toString("base64"), Buffer.from(x).toString("base64").replace(/=+$/, ""), Buffer.from(x).toString("base64url"), JSON.stringify(x).slice(1, -1)]);
+    const forms = [v, v.trim(), ...lines].flatMap((x) => [x, encodeURIComponent(x), Buffer.from(x).toString("base64"), Buffer.from(x).toString("base64").replace(/=+$/, ""), Buffer.from(x).toString("base64url"), JSON.stringify(x).slice(1, -1)]);
     for (const f of forms) if (f.length >= MASK_MIN && !named.has(f)) named.set(f, name);
   }
   let out = text;

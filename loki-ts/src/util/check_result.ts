@@ -1550,14 +1550,15 @@ const isMoneyLine = (l: string): boolean => !isComment(l) && hasMoneyWord(l) && 
 const isPlainDoc = (path: string): boolean => DOC_FILE.test(path) && !MANIFEST_LINE.some(([re]) => re.test(path));
 /** Pure: what the lines of this change say, by kind. Test files and plain documents are not read for these rules. */
 function readLines(files: DiffFile[]): Hit[] {
-  const hits: Hit[] = [], came = new Set<string>();
-  for (const f of files) for (const l of linesOf(f.addedText)) came.add(squash(l));
+  const hits: Hit[] = [], code = files.filter((f) => !isTestFile(f.path) && !isPlainDoc(f.path)), count = (fs: DiffFile[]): Map<string, number> => { const m = new Map<string, number>(); for (const f of fs) for (const l of linesOf(f.addedText)) if (!isComment(l)) m.set(squash(l), (m.get(squash(l)) ?? 0) + 1); return m; };
   for (const f of files) {
     if (isTestFile(f.path) || isPlainDoc(f.path) || f.text !== "read") continue;
     const add = linesOf(f.addedText), rem = linesOf(f.removedText), at = (a: number[] | undefined, i: number): number | null => a?.[i] ?? null;
     const dep = f.deps ? (f.addedAt?.[0] ?? null) : depLinesChanged(f);
     if (dep !== false) hits.push({ kind: "dependency", text: `dependency added or changed: ${f.path}`, place: { path: f.path, line: dep, why: "A package this project depends on is added or changed here." } });
-    const gone = rem.findIndex((l) => isCheckLine(l) && !came.has(squash(l)));
+    // a check is back only where it still guards the same code: in this file, or, when this file went away, in the code that came for it; each new line stands for one removed line
+    const back = count(f.status === "deleted" ? code : [f]), taken = (l: string): boolean => { const n = back.get(squash(l)) ?? 0; back.set(squash(l), n - 1); return n > 0; };
+    const gone = rem.findIndex((l) => isCheckLine(l) && !taken(l));
     if (gone >= 0) hits.push({ kind: "check", text: `a sign-in, owner, role, permission or validation check is removed or weakened: ${f.path}`, place: { path: f.path, line: at(f.removedAt, gone), why: "A check on who may do this, or on what is accepted, is removed here and does not come back." } });
     const shape = DATA_PATH.test(f.path) ? 0 : -1, ddl = [...add.map((l, i) => [l, f.addedAt, i] as const), ...rem.map((l, i) => [l, f.removedAt, i] as const)];
     const dataAt = ddl.find(([l]) => !isComment(l) && DATA_DDL.test(l)) ?? rem.map((l, i) => [l, f.removedAt, i] as const).find(([l]) => !isComment(l) && DATA_RULE.test(l));
@@ -1583,7 +1584,7 @@ export function classifyRisk(files: DiffFile[], env: NodeJS.ProcessEnv = process
   const hits = readLines(files), unread = files.filter((f) => f.text === "unread"), eff = files.map((f) => (f.deps || isTestFile(f.path) || isPlainDoc(f.path) || f.text !== "read" ? f : depLinesChanged(f) === false ? f : { ...f, deps: true }));
   for (const k of ["dependency", "check", "data", "money"] as const) { const t = hits.filter((h) => h.kind === k).map((h) => h.text); if (t.length) seenHigh.push(`${t.slice(0, 3).join("; ")}${t.length > 3 ? ` (+${t.length - 3})` : ""}`); }
   const unlocked = manifestsWithoutLock(eff); if (unlocked.length) seenHigh.push(`manifest changed without its lockfile: ${unlocked.slice(0, 3).join(", ")}`);
-  if (unread.length) seenMed.push(`${unread.length} file${unread.length === 1 ? "" : "s"} could not be read line by line: ${unread.slice(0, 3).map((f) => f.path).join(", ")}`);
+  if (unread.length) seenMed.push(`${unread.length} file${unread.length === 1 ? "" : "s"} with a change that could not be read line by line: ${unread.slice(0, 3).map((f) => f.path).join(", ")}`);
   if (critical.length) high.push(`critical class: ${critical.slice(0, 3).join(", ")}${critical.length > 3 ? ` (+${critical.length - 3})` : ""}`);
   if (sensitive.length) high.push(`sensitive paths: ${sensitive.slice(0, 5).join(", ")}${sensitive.length > 5 ? ` (+${sensitive.length - 5})` : ""}`);
   if (testsDeleted.length) high.push(`test files deleted: ${testsDeleted.join(", ")}`);
@@ -1612,7 +1613,10 @@ export function classifyRisk(files: DiffFile[], env: NodeJS.ProcessEnv = process
   const reading: RiskAssessment["reading"] = computed === "low" && tier === "low" && allRead && seen.length === 0 ? "routine" : "look";
   const look: Place[] = [];
   const pathPlace = (f: DiffFile, why: string): Place => ({ path: f.path, line: f.addedAt?.[0] ?? f.removedAt?.[0] ?? null, why });
-  for (const p of [...files.filter((f) => f.critical).map((f) => pathPlace(f, `This file is critical (${f.critical}).`)), ...hits.map((h) => h.place), ...unread.map((f) => ({ path: f.path, line: null, why: "This file could not be read line by line, so no one has looked at it." })), ...files.filter((f) => SENSITIVE.some(([, re]) => re.test(f.path)) && !isTestFile(f.path)).map((f) => pathPlace(f, "The path of this file marks it as sensitive."))]) if (look.length < 3 && !look.some((q) => q.path === p.path && q.line === p.line && q.why === p.why)) look.push(p);
+  for (const p of [...files.filter((f) => f.critical).map((f) => pathPlace(f, `This file is critical (${f.critical}).`)), ...hits.map((h) => h.place), ...unread.map((f) => ({ path: f.path, line: null, why: "What changed in this file could not be read line by line (its content, its name or its mode), so no one has looked at it." })), ...files.filter((f) => SENSITIVE.some(([, re]) => re.test(f.path)) && !isTestFile(f.path)).map((f) => pathPlace(f, "The path of this file marks it as sensitive."))]) {
+    const same = look.find((q) => q.path === p.path && q.line === p.line); // one place is listed once, with everything there is to say about it
+    if (same) { if (!same.why.includes(p.why)) same.why = `${same.why} ${p.why}`; } else if (look.length < 3) look.push({ ...p });
+  }
   return {
     version: 1, tier, computed, reasons,
     stats: { files: files.length, lines, sensitive, ...(critical.length ? { critical } : {}), tests_modified: testsModified, tests_deleted: testsDeleted, api },
@@ -1873,12 +1877,19 @@ export function ignoreRuleChanges(repoDir: string, snap: unknown, baseSha?: stri
 
 /** Pure: what a unified patch says about each file: counts, status, the added and removed lines with their line numbers, and whether it is binary (its lines cannot be read). */
 interface PatchFile { path: string; status: NonNullable<DiffFile["status"]>; added: number; deleted: number; addedText: string; removedText: string; addedAt: number[]; removedAt: number[]; binary: boolean }
+/** A name git put in quotes, as it is on disk: \303\251 is one byte each, and \" \\ \t \n stand for the character. */
+const unquoted = (q: string): string => Buffer.concat([...q.matchAll(/\\([0-7]{3})|\\(.)|([^\\]+)/gs)].map((m) => (m[1] ? Buffer.from([parseInt(m[1], 8)]) : Buffer.from(m[2] ? ({ t: "\t", n: "\n", r: "\r", a: "\x07", b: "\b", f: "\f", v: "\v" } as Record<string, string>)[m[2]] ?? m[2] : m[3]!)))).toString("utf8");
+/** The two names of a "diff --git" line, either of which git may have quoted; null when they cannot be told apart. */
+function namesOf(l: string): [string, string] | null {
+  const plain = /^a\/(.+?) b\/(.+)$/.exec(l), m = /^(?:"a\/((?:[^"\\]|\\.)+)"|a\/(.+?)) (?:"b\/((?:[^"\\]|\\.)+)"|b\/(.+))$/.exec(l);
+  return !l.includes('"') && plain ? [plain[1]!, plain[2]!] : m ? [m[1] !== undefined ? unquoted(m[1]) : m[2]!, m[3] !== undefined ? unquoted(m[3]) : m[4]!] : null;
+}
 function parsePatch(patch: string): PatchFile[] {
   const out: PatchFile[] = [];
   for (const chunk of patch.split(/^diff --git /m).slice(1)) {
-    const lines = chunk.split("\n"), head = /^a\/(.+?) b\/(.+)$/.exec(lines[0] ?? "");
-    if (!head) { out.push({ path: (/ "?b\/(.+?)"?$/.exec(lines[0] ?? "")?.[1] ?? lines[0] ?? "").slice(0, 300), status: "modified", added: 0, deleted: 0, addedText: "", removedText: "", addedAt: [], removedAt: [], binary: true }); continue; } // a name git had to quote: the change is there, and it was not read
-    let status: NonNullable<DiffFile["status"]> = "modified", inHunk = false, binary = false, oldP = head[1]!, newP = head[2]!, oldN = 0, newN = 0;
+    const lines = chunk.split("\n"), head = namesOf(lines[0] ?? "");
+    if (!head) { out.push({ path: (/ "?b\/(.+?)"?$/.exec(lines[0] ?? "")?.[1] ?? lines[0] ?? "").slice(0, 300), status: "modified", added: 0, deleted: 0, addedText: "", removedText: "", addedAt: [], removedAt: [], binary: true }); continue; } // names that cannot be told apart: the change is there, and it was not read
+    let status: NonNullable<DiffFile["status"]> = "modified", inHunk = false, binary = false, oldP = head[0], newP = head[1], oldN = 0, newN = 0;
     const f: PatchFile = { path: "", status, added: 0, deleted: 0, addedText: "", removedText: "", addedAt: [], removedAt: [], binary: false };
     for (const l of lines.slice(1)) {
       if (!inHunk) {
@@ -1898,8 +1909,9 @@ function parsePatch(patch: string): PatchFile[] {
   return out;
 }
 
-/** The read state of one file: "read" when its lines are in addedText and removedText, "unread" when the file changed and they could not be read. */
-const readState = (p: { binary: boolean }): "read" | "unread" => (p.binary ? "unread" : "read");
+/** The read state of one file: "read" when its lines are in addedText and removedText, "unread" when the file changed and they could not be read, or when it changed with no line
+ *  to read (a new name or a new mode). */
+const readState = (p: { binary: boolean; status?: DiffFile["status"]; added: number; deleted: number }): "read" | "unread" => (p.binary || (p.status === "modified" && p.added + p.deleted === 0) ? "unread" : "read");
 
 /** Pure: DiffFiles from a unified patch (`gh pr diff`, `git diff`), for grading a diff that is not in a local checkout. Same critical rules as diffFiles; no dependency tagging (needs the old and new text), classifyRisk reads the dependency lines itself. */
 export function diffFilesFromPatch(patch: string, rules: { glob: string; source: string }[]): DiffFile[] {

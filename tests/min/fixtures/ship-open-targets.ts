@@ -3,7 +3,7 @@
 // server as the app, its PID recorded and stopped here. Every pass is a stand-in pass and says so. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // Usage: HOME=<tmp>/home bun ship-open-targets.ts <repo root> <tmp dir>
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [ROOT, T] = process.argv.slice(2) as [string, string];
@@ -85,6 +85,20 @@ await leg("O2 the command target fills in the three names, runs no shell, and sa
   const rm = await commandDeploy.remove(lone);
   yes(h.unsupported && !h.ok && pl.unsupported && rm.unsupported && h.note.includes("names no health command"), `unsupported verbs say so: ${h.note}`);
 });
+await leg("O11 the health command a target names runs after a deploy and after a rollback, and one that fails is said and holds the build", async () => {
+  const env = { ...process.env, LOKI_DEPLOY_HEALTH_ATTEMPTS: "2", LOKI_DEPLOY_HEALTH_INTERVAL: "0" };
+  const asked = join(T, "health-asked");
+  const withHealth = (what: string) => request(fresh(), { command: { ...cmd.command, health: ["bash", "-c", `echo asked >> "${asked}"; ${what}`] } }, { env });
+  const good = await commandDeploy.deploy(withHealth("exit 0"));
+  yes(good.ok && !good.unhealthy && good.note.includes("the health command passed") && readFileSync(asked, "utf8") === "asked\n", `a passing health command is run once and said: ${JSON.stringify(good)}`);
+  for (const verb of ["deploy", "rollback"] as const) {
+    const bad = await commandDeploy[verb](withHealth(`echo "db is down with $SECRET_TOKEN" >&2; exit 7`));
+    yes(bad.ok && bad.unhealthy === true && bad.note.includes("the health command ended with exit 7: db is down") && !bad.note.includes(SECRET), `${verb}: the build is there and not healthy: ${JSON.stringify(bad)}`);
+  }
+  eq(readFileSync(asked, "utf8"), "asked\n".repeat(5), "a failing health command is asked again as often as the health address is");
+  const none = await commandDeploy.deploy(request(fresh(), { command: { deploy: cmd.command.deploy, rollback: cmd.command.rollback } }));
+  yes(none.ok && !none.unhealthy, `no health command, no verdict: ${JSON.stringify(none)}`);
+});
 
 // ---------- gitops ----------
 const bare = join(T, "config.git");
@@ -119,7 +133,7 @@ await leg("O4 plan lists the files and the image change and commits nothing; the
   yes(dep.metadata.labels["app.kubernetes.io/managed-by"] === "loki" && dep.metadata.labels["loki/commit"] === A && dep.metadata.labels["loki/environment"] === "staging" && dep.metadata.labels["loki/target"] === "web", "Loki's label, the target, the environment and the commit are there");
   yes(dep.metadata.namespace === "web-staging" && dep.spec.template.spec.containers[0]!.image === `registry.example.test/web:${A}`, "the image holds the commit and the namespace the environment");
   const next = await gitopsDeploy.plan(request(dir, t, { commit: B }));
-  yes(next.changes.includes(`image registry.example.test/web:${A} becomes registry.example.test/web:${B}`), `plan names the image change: ${JSON.stringify(next.changes)}`);
+  yes(next.changes.includes(`change the image from registry.example.test/web:${A} to registry.example.test/web:${B}`), `plan names the image change: ${JSON.stringify(next.changes)}`);
   yes((await gitopsDeploy.rollback(request(dir, t, { commit: B }))).ok, "rollback works");
   eq(count(), "2", "a rollback is a new commit");
   yes(git(bare2, "show", "main:apps/web/staging/deployment.yaml").includes(`web:${B}`), "the earlier image is back as the head");
@@ -130,7 +144,7 @@ await leg("O5 remove deletes only files that carry Loki's label, then commits", 
   const dir = fresh();
   const t = gspec({ repo: bare3 });
   yes((await gitopsDeploy.deploy(request(dir, t))).ok, "deploy works");
-  const wc = join(dir, "gitops", "web");
+  const wc = join(dir, "gitops", "web.staging");
   writeFileSync(join(wc, "apps/web/staging/keep.yaml"), '{"kind":"ConfigMap","metadata":{"name":"theirs"}}\n');
   git(wc, "add", "--", "apps/web/staging/keep.yaml");
   git(wc, "commit", "--quiet", "-m", "the team adds a file of its own");
@@ -162,6 +176,67 @@ await leg("O6 without a git identity it refuses in one sentence; with no address
   spawnSync("chmod", ["755", join(shim, "git")]);
   const cut = await gitopsDeploy.deploy(request(dir, t, { commit: B, env: { ...process.env, PATH: `${shim}:${process.env["PATH"]}` } }));
   yes(!cut.ok && cut.unsure === true && cut.note.includes("does not know whether commit"), `a cut push answers unsure: ${JSON.stringify(cut)}`);
+});
+/** A bare configuration repository whose first commit the team made. */
+const teamRepo = (name: string, make: (dir: string) => void): string => {
+  const at = join(T, `${name}.git`), seed = join(T, `${name}-seed`);
+  git(T, "init", "--quiet", "--bare", "-b", "main", at);
+  git(T, "clone", "--quiet", at, seed);
+  make(seed);
+  git(seed, "add", "-A");
+  git(seed, "commit", "--quiet", "-m", "the team's own");
+  git(seed, "push", "--quiet", "origin", "HEAD:main");
+  return at;
+};
+await leg("O12 a file of the team's own at a path Loki would write is never replaced: plan and deploy refuse and name it", async () => {
+  const theirs = '{"kind":"Deployment","metadata":{"name":"theirs"}}\n';
+  const at = teamRepo("theirs", (d) => { mkdirSync(join(d, "apps/web/staging"), { recursive: true }); writeFileSync(join(d, "apps/web/staging/deployment.yaml"), theirs); });
+  const t = gspec({ repo: at });
+  for (const verb of ["plan", "deploy", "rollback"] as const) {
+    const r = await gitopsDeploy[verb](request(fresh(), t));
+    yes(!r.ok && r.note.includes("apps/web/staging/deployment.yaml") && r.note.includes("Loki did not write"), `${verb} refuses and names the file: ${JSON.stringify(r)}`);
+  }
+  eq([git(at, "rev-list", "--count", "main"), git(at, "show", "main:apps/web/staging/deployment.yaml")], ["1", theirs.trim()], "the team's file is as it was");
+});
+await leg("O13 files git would not take are said, never read as there: a folder in .gitignore, and a folder that is a link out of the repository", async () => {
+  const ignored = teamRepo("ignored", (d) => writeFileSync(join(d, ".gitignore"), "apps/\n"));
+  const outside = join(T, "outside");
+  mkdirSync(outside, { recursive: true });
+  const linked = teamRepo("linked", (d) => symlinkSync(outside, join(d, "apps")));
+  for (const [at, why] of [[ignored, "git ignores"], [linked, "is a link"]] as const) {
+    for (const verb of ["plan", "deploy", "rollback"] as const) {
+      const r = await gitopsDeploy[verb](request(fresh(), gspec({ repo: at })));
+      yes(!r.ok && r.note.includes(why) && !r.note.includes("already hold"), `${verb}: ${JSON.stringify(r)}`);
+    }
+    eq(git(at, "rev-list", "--count", "main"), "1", "nothing was committed");
+  }
+  eq(readdirSync(outside), [], "nothing was written outside the working copy");
+});
+await leg("O14 two environments of one target moved at once both arrive, and a plan beside a deploy disturbs nothing", async () => {
+  const at = teamRepo("both", (d) => writeFileSync(join(d, "README"), "x\n"));
+  const t = gspec({ repo: at });
+  for (let i = 0; i < 4; i++) {
+    const commit = String(i).repeat(40), dir = join(T, "both-record");
+    mkdirSync(dir, { recursive: true });
+    const got = await Promise.all([...["preview", "staging", "production"].map((environment) => gitopsDeploy.deploy(request(dir, t, { environment, commit }))), gitopsDeploy.plan(request(dir, t, { commit: B }))]);
+    yes(got.every((g) => g.ok), `all said they worked: ${JSON.stringify(got.map((g) => g.note))}`);
+    for (const e of ["preview", "staging", "production"]) yes(git(at, "show", `main:apps/web/${e}/deployment.yaml`).includes(`web:${commit}`), `round ${i}: what was said to be pushed for ${e} is there`);
+    yes(readdirSync(join(dir, "gitops")).every((n) => !n.includes("plan")), `a plan leaves no folder: ${readdirSync(join(dir, "gitops")).join(", ")}`);
+  }
+});
+await leg("O15 the name and email git has for the app's own repository are enough, and a plan says when there is none", async () => {
+  const empty = join(T, "no-identity"), repo = join(T, "own-identity");
+  mkdirSync(repo, { recursive: true });
+  git(repo, "init", "--quiet", "-b", "main");
+  const env = { ...process.env, HOME: empty };
+  const at = teamRepo("who", (d) => writeFileSync(join(d, "README"), "x\n"));
+  const none = await gitopsDeploy.plan(request(fresh(), gspec({ repo: at }), { env, repoDir: repo }));
+  yes(none.ok && none.changes.length > 0 && none.note.includes("git has no name and email on this machine"), `the plan says a deploy could not commit: ${JSON.stringify(none)}`);
+  git(repo, "config", "user.name", "App Person");
+  git(repo, "config", "user.email", "app@example.invalid");
+  const r = await gitopsDeploy.deploy(request(fresh(), gspec({ repo: at }), { env, repoDir: repo }));
+  yes(r.ok, r.note);
+  eq(git(at, "log", "-1", "--format=%an %ae", "main"), "App Person app@example.invalid", "committed as the app repository's own person");
 });
 
 // ---------- local ----------

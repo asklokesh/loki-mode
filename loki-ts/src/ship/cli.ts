@@ -188,8 +188,8 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
   }
   if (a.has("--json")) {
     out(JSON.stringify({ plans: rows }));
-  } else {
-    if (!rows.length) out("No target is set up. List one under production.targets in .loki/policies.json (docs/DEPLOYMENT.md).");
+  } else if (!rows.length) out(targets.length ? `${named ? `Target ${named} has no` : "No target has a"} ${only} environment: ${targets.map((t) => `${t.name} has ${t.environments.join(", ")}`).join("; ")}.` : "No target is set up. List one under production.targets in .loki/policies.json (docs/DEPLOYMENT.md).");
+  else {
     for (const r of rows) {
       out(`${r.target} ${r.environment} (${r.provider}), build ${short(r.commit)}:`);
       if (r.unsupported) out(`  ${r.note}`);
@@ -200,7 +200,8 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
       }
       if (r.keys_from) out(`  keys come from ${r.keys_from}; no value is shown`);
     }
-    out("Nothing was changed, recorded or asked for.");
+    const theirs = rows.filter((r) => r.provider === "command" && !r.unsupported).length > 0;
+    out(theirs ? "Loki changed, recorded and asked for nothing itself. The plan command is your own, and Loki does not know what it did." : "Nothing was changed, recorded or asked for.");
   }
   return rows.some((r) => !r.ok && !r.unsupported) ? 1 : 0;
 }
@@ -368,8 +369,8 @@ function historyCmd(p: Place, a: Args): number {
   }
   if (!lines.length) out("Nothing has been deployed through Loki here.");
   for (const l of lines) {
-    const d = l.data as { end?: string; decision?: { reason?: string } | null; checks?: AfterDeploy | null; data?: { note?: string } | null; rolled_back?: { to?: string | null; data?: { note?: string } } | null; reason?: string; class?: string; link?: string; id?: string; finding?: { plain?: string }; withdrawn?: boolean };
-    const said = [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, l.kind !== "program" && d.rolled_back && `went back to ${short(d.rolled_back.to ?? null)}; ${d.rolled_back.data?.note ?? ""}`, d.finding && `${d.withdrawn ? "no longer accepts" : "accepts"} the safety finding: ${d.finding.plain}`, d.reason, d.class, d.link, l.kind === "database" ? d.id : null, l.kind === "program" ? programSays(l.data) : null].filter(Boolean).join("; ");
+    const d = l.data as { end?: string; decision?: { reason?: string } | null; checks?: AfterDeploy | null; data?: { note?: string } | null; rolled_back?: { to?: string | null; unseen?: boolean; data?: { note?: string } } | null; data_back?: { note?: string }; reason?: string; class?: string; link?: string; id?: string; finding?: { plain?: string }; withdrawn?: boolean };
+    const said = [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, l.kind !== "program" && d.rolled_back && `${d.rolled_back.unseen ? "the files went back to" : "went back to"} ${short(d.rolled_back.to ?? null)}; ${d.rolled_back.data?.note ?? ""}`, d.data_back?.note && `data: ${d.data_back.note}`, d.finding && `${d.withdrawn ? "no longer accepts" : "accepts"} the safety finding: ${d.finding.plain}`, d.reason, d.class, d.link, l.kind === "database" ? d.id : null, l.kind === "program" ? programSays(l.data) : null].filter(Boolean).join("; ");
     out(`${l.at}  ${l.kind.padEnd(8)}  ${[l.target, l.environment].filter(Boolean).join(" ") || "-"}  ${short(l.commit)}${l.by ? `  by ${l.by}` : ""}${said ? `  ${said}` : ""}${l.trusted ? "" : "  (NOT SIGNED by a key this machine knows: it opens nothing)"}`);
   }
   return 0;

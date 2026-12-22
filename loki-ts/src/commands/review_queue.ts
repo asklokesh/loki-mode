@@ -132,7 +132,7 @@ function readyBlock(e: QueueEntry): string {
 
 function waitingBlock(e: QueueEntry): string {
   const word = e.tier === "low" && e.reading !== "routine" ? "look" : e.tier; // the reader could not tell: say look, never ready
-  return [`#${e.pr.number} NEEDS REVIEW ${word} risk: ${e.reasons.join("; ")}`, ...e.look.map((p) => `  look at ${p.path}${p.line === null ? "" : `:${p.line}`}: ${p.why}`)].join("\n");
+  return [`#${e.pr.number} NEEDS REVIEW ${word} risk: ${e.reasons.map((r) => r.replace(/^risk tier \w+: /, "")).join("; ")}`, ...e.look.map((p) => `  look at ${p.path}${p.line === null ? "" : `:${p.line}`}: ${p.why}`)].join("\n");
 }
 
 async function mark(es: QueueEntry[], d: ReviewQueueDeps, repo: string[]): Promise<void> {

@@ -216,7 +216,8 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 .card{background:var(--panel);border-radius:24px;padding:22px 24px;margin-top:14px;box-shadow:var(--sh);min-width:0}
 .card.flush{padding:6px 8px}
 .card h2,.card h3{font-size:16px;font-weight:700}
-.page>.dwrap>h2,.page>.dwrap>h3{font-size:18px;font-weight:700;margin:34px 4px 0}
+.page>.dwrap>h2,.page>.dwrap>h3{font-size:18px;font-weight:700;margin:34px 4px 0;overflow-wrap:anywhere}
+.tabs+section>.lede:first-child{margin:18px 4px 14px}
 .page>.dwrap>.card+.lede{margin-top:16px}
 .page>.dwrap>h2+.lede,.page>.dwrap>h3+.lede{margin:6px 4px 0}
 .card.lead{background:linear-gradient(135deg,var(--panel) 55%,var(--acbg))}

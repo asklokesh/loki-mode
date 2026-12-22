@@ -5,12 +5,12 @@
 // (loki-ts/src/commands/control.ts), docker/Dockerfile.control-plane, the chart at deploy/helm/control-plane, and the runner settings LOKI_CONTROL_URL and
 // LOKI_CONTROL_TOKEN (loki-ts/src/e10ext/ship_hook.ts).
 import { useEffect, useRef, useState } from "react";
-import { getConnections, HttpError, removeConnection, restoreConnection, testConnection, testNotices, type Connections, type ConnectionRow, type NoticeRecord, type PartMark } from "../api";
+import { getConnections, HttpError, removeConnection, restoreConnection, testConnection, testNotices, type Connections, type ConnectionRow, type NoticeRecord, type NoticeTest, type PartMark } from "../api";
 import { useAct } from "../lib/data";
 import { plainScope } from "../lib/model";
 import { labelClass } from "../lib/pages";
 import { Icon } from "./Icon";
-import { EmptyState, Loading, Said } from "./Shell";
+import { EmptyState, Loading, Said, Say } from "./Shell";
 
 /** What leaves the network when the check runs, one line each, and the file in the loki-mode repository that shows it. docs/verify-pr.md has the same
  *  lines: change both together. A line that is not proven is taken out, not softened. */
@@ -123,6 +123,7 @@ function PartRow({ r, says, asking, busy, on }: { r: ConnectionRow; says: string
         <p className="sub">{r.can[0] ?? "What it does is not described yet."}{r.cannot[0] ? ` Its limit: ${r.cannot[0].why}` : ""}</p>
         {r.stand_in ? <p className="sub">This is a stand-in, not the real system.</p> : r.mark === "stand-in" ? <p className="sub">So far it was tried on a stand-in, not on the real system.</p> : null}
         {note ? <p className="msg" role="status">{note}</p> : null}
+        {r.kind === "model" ? <p className="sub"><Say text="Test one from a terminal, by its address: `loki doctor --model http://localhost:11434`" /></p> : null}
         {r.remove_instead && !can.includes("remove") && !r.off ? <p className="sub">{r.remove_instead}</p> : null}
         <details><summary>Details</summary>
           {r.can.length > 1 ? <ul className="plainlist">{r.can.slice(1).map((c) => <li key={c}>{c}</li>)}</ul> : null}
@@ -131,8 +132,8 @@ function PartRow({ r, says, asking, busy, on }: { r: ConnectionRow; says: string
         </details>
       </td>
       <td data-label="Key">{r.key_where ?? "Needs no key"}</td>
-      <td data-label="Last answered">{r.last_answered_at ? `${when(r.last_answered_at)}${r.last_answer === "did not answer" ? ", and it did not answer" : ""}` : "Not asked yet"}</td>
-      <td data-label="Result"><span className={markClass(r.mark)}>{r.mark_words || MARK_FALLBACK[r.mark]}</span></td>
+      <td data-label="Last tested">{r.last_answered_at ? `${when(r.last_answered_at)}, and it ${r.last_answer === "did not answer" ? "did not pass" : "passed"}` : "Not tested yet"}</td>
+      <td data-label="Tried before release"><span className={markClass(r.mark)}>{r.mark_words || MARK_FALLBACK[r.mark]}</span></td>
       <td data-label="Actions">
         {asking ? (
           <div className="acts" role="group" aria-label={`Remove ${r.title}`}>
@@ -156,15 +157,18 @@ function PartRow({ r, says, asking, busy, on }: { r: ConnectionRow; says: string
 export const noticeWords: Record<NoticeRecord["outcome"], string> = { delivered: "delivered", failed: "failed", unknown: "not known" };
 export const NO_CHANNEL = "No channel is set, so there is nowhere to send a notice. Set a webhook, an email address, Slack or Teams for this Hub, then try again.";
 
-export function NoticeLines({ out }: { out: { results: NoticeRecord[]; none_set: boolean } | null }) {
+const dot = (t: string): string => (/[.!?]$/.test(t.trim()) ? t.trim() : `${t.trim()}.`);
+
+export function NoticeLines({ out }: { out: NoticeTest | null }) {
   if (!out) return null;
-  if (out.none_set || out.results.length === 0) return <p className="msg" role="status">{NO_CHANNEL}</p>;
-  return <ul className="plainlist" role="status">{out.results.map((n) => <li key={n.channel}><b>{n.channel}</b>: {noticeWords[n.outcome]}. {n.note}{n.stand_in ? " This was a stand-in, not the real service." : ""}</li>)}</ul>;
+  const silent = out.silent ?? [];
+  if (out.results.length === 0 && silent.length === 0) return <p className="msg" role="status">{NO_CHANNEL}</p>;
+  return <ul className="plainlist" role="status">{out.results.map((n) => <li key={n.channel}><b>{n.channel}</b>: {noticeWords[n.outcome]}. {dot(n.note)}{n.stand_in ? " This was a stand-in, not the real service." : ""}</li>)}{silent.map((n) => <li key={n.channel}><b>{n.channel}</b>: nothing sent. {dot(n.note)}</li>)}</ul>;
 }
 
 /** The groups and their rows, in the server's order with the server's titles. Pure: every state comes in as props. */
 export function ConnectionTable({ data, says, asking, busy, notice, on }: {
-  data: Connections; says: Record<string, string>; asking: string | null; busy: boolean; notice: { results: NoticeRecord[]; none_set: boolean } | null;
+  data: Connections; says: Record<string, string>; asking: string | null; busy: boolean; notice: NoticeTest | null;
   on: { test: (r: ConnectionRow) => void; ask: (r: ConnectionRow) => void; keep: () => void; remove: (r: ConnectionRow) => void; restore: (r: ConnectionRow) => void; notify: () => void };
 }) {
   return (
@@ -176,7 +180,7 @@ export function ConnectionTable({ data, says, asking, busy, notice, on }: {
           <section key={g.kind} className="card" aria-labelledby={`cx-${g.kind}`}>
             <h2 id={`cx-${g.kind}`}>{g.title}</h2>
             <div className="tw"><table><caption className="sr">{g.title}</caption>
-              <thead><tr><th>Part</th><th>Key</th><th>Last answered</th><th>Result</th><th>Actions</th></tr></thead>
+              <thead><tr><th>Part</th><th>Key</th><th>Last tested</th><th>Tried before release</th><th>Actions</th></tr></thead>
               <tbody>{rows.map((r) => <PartRow key={r.id} r={r} says={says[r.id] ?? null} asking={asking === r.id} busy={busy} on={{ test: () => on.test(r), ask: () => on.ask(r), keep: on.keep, remove: () => on.remove(r), restore: () => on.restore(r) }} />)}</tbody>
             </table></div>
             {g.kind === "notices" ? (
@@ -198,26 +202,26 @@ export function Connect() {
   const [err, setErr] = useState<{ text: string; denied: boolean } | null>(null);
   const [says, setSays] = useState<Record<string, string>>({});
   const [asking, setAsking] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ results: NoticeRecord[]; none_set: boolean } | null>(null);
+  const [notice, setNotice] = useState<NoticeTest | null>(null);
   const { busy, said, act } = useAct();
   const alive = useRef(true);
   const load = (): Promise<void> => getConnections().then((d) => { if (alive.current) { setData(d); setErr(null); } }).catch((e: Error) => { if (alive.current) setErr({ text: plainScope(e.message), denied: e instanceof HttpError && e.status === 403 }); });
   useEffect(() => { alive.current = true; void load(); return () => { alive.current = false; }; }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const then = (f: () => Promise<string>): void => void act(async () => { const t = await f(); await load(); return t; });
   const on = {
-    test: (r: ConnectionRow) => then(async () => { const a = await testConnection(r); setSays((s) => ({ ...s, [r.id]: a.note })); return a.ok ? `${r.title} answered.` : `${r.title} did not answer.`; }),
+    test: (r: ConnectionRow) => then(async () => { const a = await testConnection(r); setSays((s) => ({ ...s, [r.id]: a.note })); return a.ok ? `${r.title} passed its test.` : `${r.title} did not pass its test.`; }),
     ask: (r: ConnectionRow) => setAsking(r.id),
     keep: () => setAsking(null),
     remove: (r: ConnectionRow) => then(async () => { await removeConnection(r); setAsking(null); setSays((s) => ({ ...s, [r.id]: "Loki does not use it until you put it back." })); return `${r.title} is removed.`; }),
     restore: (r: ConnectionRow) => then(async () => { await restoreConnection(r); setSays((s) => ({ ...s, [r.id]: "Loki may use it again." })); return `${r.title} is back.`; }),
-    notify: () => then(async () => { const a = await testNotices(); setNotice(a); const sent = a.results.filter((n) => n.outcome === "delivered").length; return a.none_set ? "No test notice was sent." : sent === a.results.length ? "The test notice was delivered." : `The test notice was delivered on ${sent} of ${a.results.length} channels.`; }),
+    notify: () => then(async () => { const a = await testNotices(); setNotice(a); const sent = a.results.filter((n) => n.outcome === "delivered").length; return a.none_set ? "No test notice was sent." : sent === 0 ? "The test notice was not delivered. Each channel says why above." : sent === a.results.length ? "The test notice was delivered." : `The test notice was delivered on ${sent} of ${a.results.length} channels.`; }),
   };
   let body;
   if (err?.denied) body = <EmptyState say={/only its owner/.test(err.text) ? SHARED_HUB : NOT_ALLOWED} next={<a className="btn" href="#settings/hub">Go to This Hub</a>} />;
   else if (err && !data) body = <div><div className="err" role="alert">{`The outside parts could not be read. ${err.text}`}</div><div className="btns"><button type="button" className="btn" onClick={() => void load()}>Try again</button></div></div>;
   else if (data === null) body = <Loading what="Reading the outside parts this Hub uses" rows={3} />;
   else if (data.rows.length === 0) body = <EmptyState say={NO_PARTS} next={<button type="button" className="btn" onClick={() => void load()}>Read again</button>} />;
-  else body = <><p className="lede">Every outside part this Hub and the loki command use. Test one to see whether it answers, remove one you do not want used, and put it back when you do.</p><ConnectionTable data={data} says={says} asking={asking} busy={busy} notice={notice} on={on} /><Said said={said} /></>;
+  else body = <><p className="lede">Every outside part this Hub and the loki command use. Test one to see whether it works, remove one you do not want used, and put it back when you do.</p><ConnectionTable data={data} says={says} asking={asking} busy={busy} notice={notice} on={on} /><Said said={said} /></>;
   return (
     <section aria-label="Connections">
       {body}

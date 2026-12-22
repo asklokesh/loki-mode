@@ -39,7 +39,8 @@ say("all four channels delivered", rs.length === 4 && rs.every((r: { outcome: st
 const hook = hits.find((h) => h.path === "/hook")!, ts = hook.headers["webhook-timestamp"] ?? "", id = hook.headers["webhook-id"] ?? "";
 say("webhook: both signatures check on the same body", hook.headers["x-loki-signature"] === `sha256=${createHmac("sha256", SECRET).update(hook.body).digest("hex")}` && hook.headers["webhook-signature"] === `v1,${createHmac("sha256", SECRET).update(`${id}.${ts}.${hook.body}`).digest("base64")}` && id === "n_1" && /^\d+$/.test(ts));
 const slack = hits.find((h) => h.path === "/slack")!, teams = hits.find((h) => h.path === "/teams")!;
-say("slack and teams bodies carry the four lines", /Done: the change is made/.test(JSON.parse(slack.body).text) && /Next: merge it/.test(JSON.parse(teams.body).text));
+const chat = JSON.parse(slack.body);
+say("slack and teams bodies carry the four lines, each once", chat.text === "Loki run r1: VERIFIED" && /Done: the change is made/.test(chat.attachments[0].text) && !chat.attachments[0].text.includes("VERIFIED") && /Next: merge it/.test(JSON.parse(teams.body).text));
 const mail = mails[0] ?? "";
 say("mail: the catcher got the four lines, the link on its own line, and the sign-in", /^Done: the change is made$/m.test(mail) && /^To: me@stand-in\.test$/m.test(mail) && auths[0] === `\0loki\0${PASS}` && /^http:\/\/127\.0\.0\.1:47821\/needs$/m.test(mail));
 say("the link carries no answer, no token and no query anywhere", ![hook.body, slack.body, teams.body, mail].some((t) => /answer|token|abc123|\?/.test(t.replace(/Next: merge it/g, ""))));
@@ -60,6 +61,22 @@ say("a named channel that is off says so and sends nothing", t[0].outcome === "f
 rmSync(join(home, ".loki", "parts-off.json"));
 const test = await n.testNotice({ ...env, LOKI_SLACK_WEBHOOK_URL: "", LOKI_TEAMS_WEBHOOK_URL: "" } as NodeJS.ProcessEnv);
 say("the test notice reaches the channels that are set", test.length === 2 && test.every((r: { outcome: string }) => r.outcome === "delivered"));
+// what is set and still sends nothing says why, in the one list and for the one channel
+writeFileSync(join(home, ".loki", "parts-off.json"), JSON.stringify({ off: ["notices/slack"] }));
+const half = { HOME: home, LOKI_CONTROL: "0", LOKI_WEBHOOK_URL: `${base}/hook`, LOKI_SLACK_WEBHOOK_URL: `${base}/slack` } as NodeJS.ProcessEnv;
+const silent = Object.fromEntries((n.silentChannels?.(half) ?? []).map((r: { channel: string; note: string }) => [r.channel, r.note]));
+say("a channel that was removed and one without its key are named, with what to do", /was removed.*Put it back/.test(silent.slack ?? "") && /LOKI_WEBHOOK_SECRET is not/.test(silent.webhook ?? "") && /LOKI_WEBHOOK_SECRET is not/.test((await n.testNotice(half, "webhook"))[0].note));
+const cli = async (e: NodeJS.ProcessEnv): Promise<{ out: string; ms: number }> => { const t0 = Date.now(), p = Bun.spawn(["bun", `${ROOT}/loki-ts/src/cli.ts`, "control", "notify", "test"], { env: { PATH: process.env.PATH, ...e } as Record<string, string>, stdout: "pipe", stderr: "pipe" }); const kill = setTimeout(() => p.kill(), 20_000); const out = await new Response(p.stdout).text(); await p.exited; clearTimeout(kill); return { out, ms: Date.now() - t0 }; };
+const said = await cli(half);
+say("the command says which channels are set and silent, never that none is set", /Nothing was sent/.test(said.out) && /slack: nothing sent/.test(said.out) && /webhook: nothing sent/.test(said.out) && !/No channel/i.test(said.out));
+rmSync(join(home, ".loki", "parts-off.json"));
+// a mail server that takes the call and says nothing: the wait ends, and nobody claims it failed or arrived
+const mute = createServer(() => {}); await new Promise<void>((r) => mute.listen(0, "127.0.0.1", r));
+const slow = await cli({ HOME: home, LOKI_CONTROL: "0", LOKI_SMTP_URL: `smtp://127.0.0.1:${(mute.address() as { port: number }).port}`, LOKI_NOTIFY_EMAIL_TO: "me@stand-in.test", LOKI_E10_NOTIFY_TIMEOUT_MS: "400" });
+say("a mail server that never answers ends the wait and is not known", /email: not sure it arrived, .*LOKI_E10_NOTIFY_TIMEOUT_MS/.test(slow.out) && slow.ms < 15_000);
+mute.close();
+const std = n.webhookHeaders(`whsec_${Buffer.from("0123456789abcdef").toString("base64")}`, "m1", "{}", 100);
+say("a key that starts with whsec_ signs the standard header with the bytes it stands for", std["webhook-signature"] === `v1,${createHmac("sha256", "0123456789abcdef").update("m1.100.{}").digest("base64")}`);
 const none = await n.testNotice({ HOME: home, LOKI_CONTROL: "0" } as NodeJS.ProcessEnv);
 say("no channel set: nothing is sent", none.length === 0);
 const sn = s.noticeFor("blocked", { result: { run_id: "r9", label: "BLOCKED", left: [], who: "you", next: { say: "answer it", command: null }, ended: "finished", cost_usd: null, pr_url: null }, needs: "http://127.0.0.1:47821/needs" } as never);

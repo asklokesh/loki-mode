@@ -10,6 +10,7 @@ import { orgs } from "../../db/schema.ts";
 import { clearRemoved, markRemoved, readConnections, recordAnswer } from "../../db/connections.ts";
 import { childEnv } from "../spawn.ts";
 import { ttlCache, type RouteCtx } from "./index.ts";
+import { originOk } from "./start.ts";
 
 const KINDS = ["code-host", "deploy", "database", "secrets", "notices", "model"] as const;
 type Kind = (typeof KINDS)[number];
@@ -73,7 +74,7 @@ export function rowsOf(raw: string, stored: ReturnType<typeof readConnections>):
       cannot: (Array.isArray(o.cannot) ? o.cannot : []).flatMap((c) => { const x = obj(c); const call = str(x?.call), why = str(x?.why); return call !== null && why !== null ? [{ call, why }] : []; }),
       key_where: str(o.key_where), mark: mark as ConnectionRow["mark"], mark_words: MARK_WORDS[mark]!, against: str(o.against), checked_at: str(o.checked_at),
       last_answered_at: s?.lastAnsweredAt ?? null, last_answer: answer, last_note: s?.lastNote ?? null, off,
-      actions: ["test", ...(removable && !def && !off ? ["remove" as const] : []), ...(off ? ["put_back" as const] : [])],
+      actions: [...(kind === "model" ? [] : ["test" as const]), ...(removable && !def && !off ? ["remove" as const] : []), ...(off ? ["put_back" as const] : [])],
       remove_instead: str(o.remove_instead),
     });
   }
@@ -99,6 +100,7 @@ export function mount(ctx: RouteCtx): void {
   /** The guard of every state-changing route: loopback JSON like the other act routes, and a person, never an agent's credential. */
   const act = (c: Context): Response | null => {
     if (!ctx.local(c)) return refuse(c, 403, "loopback JSON requests only");
+    if (!originOk(c.req.header("origin"))) return refuse(c, 403, "origin not allowed");
     const a = currentActor();
     if (a && isAgentActor(a)) return refuse(c, 403, "an agent's credential cannot change a connection");
     return shared(c);
@@ -108,7 +110,7 @@ export function mount(ctx: RouteCtx): void {
     if (!NAME_RE.test(kind) || !NAME_RE.test(name) || !(KINDS as readonly string[]).includes(kind)) return refuse(c, 404, "no such connection");
     return { id: `${kind}/${name}`, kind: kind as Kind, name };
   };
-  const notices = (raw: string): { results: Record<string, unknown>[]; none_set: boolean } => {
+  const notices = (raw: string): { results: Record<string, unknown>[]; none_set: boolean; silent: { channel: string; note: string }[] } => {
     const j = parseJson(raw);
     if (!Array.isArray(j.results) || typeof j.none_set !== "boolean") throw asBad("the notice test did not answer in a form the Hub can read");
     const results = j.results.map((r) => {
@@ -117,7 +119,8 @@ export function mount(ctx: RouteCtx): void {
       if (!o || channel === null || outcome === null || !OUTCOMES.has(outcome) || note === null || at === null) throw asBad("the notice test did not answer in a form the Hub can read");
       return { channel, outcome, note, at, stand_in: o.stand_in === true };
     });
-    return { results, none_set: j.none_set };
+    const silent = (Array.isArray(j.silent) ? j.silent : []).flatMap((x) => { const o = obj(x), channel = str(o?.channel), note = str(o?.note); return channel !== null && note !== null ? [{ channel, note }] : []; });
+    return { results, none_set: j.none_set, silent };
   };
   const toggled = (raw: string, id: string, off: boolean): { ok: boolean; note: string } => {
     const j = parseJson(raw);

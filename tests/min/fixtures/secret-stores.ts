@@ -244,6 +244,11 @@ await leg("S11 a Secret the team named is read through kubectl (stand-in), its v
   eq(secrets.stepSecrets(box(dir), { secrets_from: spec }, "migrations", env), {}, "steps default to deploy");
   eq(secrets.stepSecrets(box(dir), { secrets_from: { ...spec, steps: ["migrations"] } }, "migrations", env), { DB_PASSWORD: VALUE }, "the steps the team lists");
   eq(secrets.stepSecrets(box(dir, "production"), { secrets_from: { ...spec, steps: ["tests"] } }, "tests", env), {}, "production never gives tests a value");
+  let small = "";
+  writeFileSync(join(d, "k-db-creds"), JSON.stringify({ data: { DB_PASSWORD: b64(VALUE), PIN: b64("71\n") } }));
+  try { secrets.stepSecrets(box(dir), { secrets_from: spec }, "deploy", env); } catch (e) { small = (e as Error).message; }
+  yes(small.includes("the key PIN of the Secret db-creds is shorter than 4 characters") && !small.includes("71"), `a value too short to mask stops the step by name, it is never left out in silence: ${small}`);
+  writeFileSync(join(d, "k-db-creds"), JSON.stringify({ data: { DB_PASSWORD: b64(VALUE), "tls.crt": b64("not-an-env-name") } }));
   secrets.putSecret(box(dir), { name: "DB_PASSWORD", value: `${VALUE}-mine`, steps: ["deploy"], by: "Dana", lifetime_s: null }, env);
   eq(secrets.stepSecrets(box(dir), { secrets_from: spec }, "deploy", env), { DB_PASSWORD: `${VALUE}-mine` }, "a value a person stored is on top");
   eq(secrets.stepSecrets(box(dir), null, "deploy", env), { DB_PASSWORD: `${VALUE}-mine` }, "no target: the stored values only");
@@ -253,6 +258,8 @@ await leg("S11 a Secret the team named is read through kubectl (stand-in), its v
   let odd = "";
   try { stores.namedSecretValues({ name: "Bad Name; rm", namespace: "web" }, env); } catch (e) { odd = (e as Error).message; }
   yes(odd.includes("is not a Kubernetes Secret name"), `a name that is not one: ${odd}`);
+  const { shipPartTest } = await import(join(ROOT, "loki-ts/src/ship/adapters/index.ts")), bare = await shipPartTest("secrets/kubernetes", dir, { ...env, PATH: join(d, "no-programs") });
+  yes(!bare.ok && bare.note.split("kubectl").length === 2, `one thing that is missing is said once: ${bare.note}`);
   const argv = read(join(d, "argv"));
   yes(argv.includes("get secret db-creds") && !argv.includes(VALUE) && !argv.includes(b64(VALUE)), `a command line held the value: ${argv.slice(0, 300)}`);
   const cfg = mkRepoNoPolicy();

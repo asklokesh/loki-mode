@@ -95,7 +95,7 @@ async function plan(r: DeployRequest): Promise<OpenPlan> {
   if (!spec) return { ok: false, changes: [], note: `target ${r.target.name} names no local block (start command and port) in .loki/policies.json` };
   const k = kept(r);
   const running = k !== null && stillOurs(k);
-  if (running && k.commit === r.commit) return { ok: true, changes: [], note: `${r.commit.slice(0, 12)} is already running here; nothing would change` };
+  if (running && k.commit === r.commit) return { ok: true, changes: [], note: `${r.commit.slice(0, 12)} is already running here` };
   const changes = [...(running ? [`stop ${k.commit.slice(0, 12)} (process ${k.pid})`] : []), `start ${r.commit.slice(0, 12)} on port ${spec.port} with: ${spec.start.join(" ")}`];
   return { ok: true, changes, note: `a deploy would run ${r.commit.slice(0, 12)} on this machine only; nothing was changed` };
 }

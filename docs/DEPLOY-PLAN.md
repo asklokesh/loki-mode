@@ -10,7 +10,7 @@
   not, because the build is checked against it. A preview of a build that has not earned VERIFIED is labelled "preview of an unproven build" on its link page, in its
   statement and in the Hub, and its record never verifies as VERIFIED.
 - Production (`loki deploy --execute`, or `--destination production`) still needs a VERIFIED receipt for the exact commit, a clean tree and the policy's permission.
-- Every deploy target needs a person's yes, once: `web-preview`, `web-staging`, `web-production` and so on, whatever the target runs on. Loki asks for it on a terminal;
+- Every deploy target needs a person's yes, once: `vercel-preview`, `vercel-staging`, `vercel-production`, `fly-production` and so on. Loki asks for it on a terminal;
   anywhere else it refuses and names the command, `loki policy approve deploy:<target>`. The yes is kept under `deploy_targets` in `.loki/policies.json` with who said it
   and when. A build session is refused when it tries to give it. A file that holds only the yes sets no policy: what `autonomy`, `actions` and `rules` decide does not change.
 - A target you list under `production.targets` in the same file is allowed by that list, so it is not asked for again: `loki deploy to preview --target web`, or

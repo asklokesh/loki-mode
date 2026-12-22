@@ -1,7 +1,7 @@
 // D51-A4: notices for the v10 engine (PR opened, BLOCKED, finished). One entry point; the sending is util/notify.ts (webhook, email, slack, teams).
 // The Slack payload mirrors autonomy/notify.sh _notify_slack. No address is ever logged.
 import { createHmac } from "node:crypto";
-import { anyChannelSet, cleanLink, sendNotice, type Notice } from "./notify.ts";
+import { anyChannelSet, cleanLink, notifyTimeoutMs, sendNotice, type Notice } from "./notify.ts";
 import { fourLines, labelOf, type RunResult } from "../engine10/hold_labels.ts";
 export type SlackEvent = "pr_opened" | "blocked" | "finished" | "budget" | "stuck";
 /** result: the run's result, on pr_opened, blocked and finished; the message is then notifyText and nothing else. The other fields belong to the two alarms. */
@@ -48,13 +48,8 @@ export async function notifyEvent(env: NodeJS.ProcessEnv, event: SlackEvent, f: 
     const notice = noticeFor(event, needs ? { ...f, needs } : f);
     for (const r of await sendNotice(notice, env)) if (r.outcome !== "delivered") process.stderr.write(`loki: ${r.channel} notice ${r.outcome}: ${r.note}\n`);
   };
-  await Promise.race([send(), new Promise<void>((r) => setTimeout(r, notifyTimeoutMs(env)).unref())]);
-}
-
-/** Only a finite positive value is honored; negative, zero, NaN or junk fall back to 5000. */
-function notifyTimeoutMs(env: NodeJS.ProcessEnv): number {
-  const n = Number(env.LOKI_E10_NOTIFY_TIMEOUT_MS);
-  return Number.isFinite(n) && n > 0 ? n : 5000;
+  // a little longer than one notice may take, so a channel that stays silent is still named above
+  await Promise.race([send(), new Promise<void>((r) => setTimeout(r, notifyTimeoutMs(env) + 250).unref())]);
 }
 
 export const STUCK_MIN_DEFAULT = 15;

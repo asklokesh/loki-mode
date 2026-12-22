@@ -2,7 +2,7 @@
   "contract": "deploy",
   "adapter": "rehearsal",
   "title": "Rehearsal on this machine",
-  "default": true,
+  "default": false,
   "stand_in": true,
   "can": [
     "Rehearse a deploy and a rollback as files under this repository's record; nothing leaves this machine.",

@@ -9,7 +9,7 @@ import { sendMail } from "./notify_email.ts";
 export type Delivery = "delivered" | "failed" | "unknown";
 /** extra: the exact body today's webhook or Slack message carries, when the caller has one; the other channels build theirs from the lines. */
 export interface Notice { id: string; kind: "question" | "finished" | "blocked" | "pr_opened" | "alarm" | "test"; title: string; lines: [name: string, text: string][]; link: string | null; extra?: { webhook?: Record<string, unknown>; slack?: unknown } }
-export interface Notifier { readonly channel: string; address(env: NodeJS.ProcessEnv): string | null; where(env: NodeJS.ProcessEnv): string; send(to: string, notice: Notice, env: NodeJS.ProcessEnv): Promise<{ outcome: Delivery; note: string }> }
+export interface Notifier { readonly channel: string; address(env: NodeJS.ProcessEnv): string | null; where(env: NodeJS.ProcessEnv): string; /** what is still missing when only half of its settings are there */ missing?(env: NodeJS.ProcessEnv): string | null; send(to: string, notice: Notice, env: NodeJS.ProcessEnv): Promise<{ outcome: Delivery; note: string }> }
 export interface NoticeRecord { channel: string; outcome: Delivery; note: string; at: string; stand_in: boolean }
 
 /** The Hub names its pages after the # (#needs/answer), so that part stays when it is a page of the Hub and is dropped when it is anything else. */
@@ -29,10 +29,11 @@ async function post(url: string, body: string, headers: Record<string, string>):
   } catch { return { outcome: "failed", note: "the address could not be reached" }; }
 }
 
-/** The signature headers of a webhook body. x-loki-signature is today's; webhook-id, webhook-timestamp and webhook-signature follow the Standard Webhooks form (v1, HMAC-SHA256 over id.timestamp.body, base64). */
+/** The signature headers of a webhook body. x-loki-signature covers the body only, so it does not show how old a message is; webhook-id, webhook-timestamp and
+ *  webhook-signature follow the Standard Webhooks form (v1, HMAC-SHA256 over id.timestamp.body, base64; a key that starts with whsec_ is base64 after that word). */
 export function webhookHeaders(secret: string, id: string, body: string, nowSec = Math.floor(Date.now() / 1000)): Record<string, string> {
-  const mac = (s: string): ReturnType<typeof createHmac> => createHmac("sha256", secret).update(s);
-  return { "x-loki-signature": `sha256=${mac(body).digest("hex")}`, "webhook-id": id, "webhook-timestamp": String(nowSec), "webhook-signature": `v1,${mac(`${id}.${nowSec}.${body}`).digest("base64")}` };
+  const mac = (s: string, key: string | Buffer = secret): ReturnType<typeof createHmac> => createHmac("sha256", key).update(s);
+  return { "x-loki-signature": `sha256=${mac(body).digest("hex")}`, "webhook-id": id, "webhook-timestamp": String(nowSec), "webhook-signature": `v1,${mac(`${id}.${nowSec}.${body}`, secret.startsWith("whsec_") ? Buffer.from(secret.slice(6), "base64") : secret).digest("base64")}` };
 }
 
 const slackUrl = (env: NodeJS.ProcessEnv): string | null => env[env.LOKI_SLACK_WEBHOOK_ENV || "LOKI_SLACK_WEBHOOK_URL"] || null;
@@ -41,6 +42,7 @@ export const NOTIFIERS: Record<string, Notifier> = {
   webhook: {
     channel: "webhook",
     address: (env) => (env.LOKI_WEBHOOK_URL && env.LOKI_WEBHOOK_SECRET ? env.LOKI_WEBHOOK_URL : null),
+    missing: (env) => (env.LOKI_WEBHOOK_URL && !env.LOKI_WEBHOOK_SECRET ? "LOKI_WEBHOOK_URL is set and LOKI_WEBHOOK_SECRET is not; messages are signed with it, so none is sent without it" : null),
     where: () => "LOKI_WEBHOOK_URL holds the address and LOKI_WEBHOOK_SECRET holds the key that signs each message",
     async send(to, n, env) {
       const body = JSON.stringify(n.extra?.webhook ?? { schema_version: 1, source: "loki-mode", event: n.kind, timestamp: new Date().toISOString(), title: n.title, lines: Object.fromEntries(n.lines), link: n.link });
@@ -50,6 +52,7 @@ export const NOTIFIERS: Record<string, Notifier> = {
   email: {
     channel: "email",
     address: (env) => (env.LOKI_SMTP_URL && env.LOKI_NOTIFY_EMAIL_TO ? env.LOKI_SMTP_URL : null),
+    missing: (env) => (env.LOKI_SMTP_URL && !env.LOKI_NOTIFY_EMAIL_TO ? "LOKI_SMTP_URL is set and LOKI_NOTIFY_EMAIL_TO is not, so there is nobody to send to" : null),
     where: () => "LOKI_SMTP_URL holds the mail server (with the sign-in, when it needs one), LOKI_NOTIFY_EMAIL_TO who gets the mail and LOKI_NOTIFY_EMAIL_FROM who it is from",
     send: (to, n, env) => sendMail(to, { from: env.LOKI_NOTIFY_EMAIL_FROM || "loki@localhost", to: (env.LOKI_NOTIFY_EMAIL_TO ?? "").split(",").map((x) => x.trim()).filter(Boolean), subject: n.title, title: n.title, lines: n.lines, link: n.link }),
   },
@@ -57,7 +60,7 @@ export const NOTIFIERS: Record<string, Notifier> = {
     channel: "slack",
     address: (env) => slackUrl(env),
     where: () => "LOKI_SLACK_WEBHOOK_URL holds the address (or LOKI_SLACK_WEBHOOK_ENV names the setting that does)",
-    send: (to, n) => post(to, JSON.stringify(n.extra?.slack ?? { text: text(n), attachments: [{ color: n.kind === "finished" ? "#36a64f" : "#ff9800", text: text(n), footer: "Loki Mode", ts: Math.floor(Date.now() / 1000) }] }), {}),
+    send: (to, n) => post(to, JSON.stringify(n.extra?.slack ?? { text: n.title, attachments: [{ color: n.kind === "finished" ? "#36a64f" : "#ff9800", text: text({ ...n, title: "" }).trim(), footer: "Loki Mode", ts: Math.floor(Date.now() / 1000) }] }), {}),
   },
   teams: {
     channel: "teams",
@@ -71,10 +74,26 @@ export const notifier = (channel: string): Notifier | null => NOTIFIERS[channel]
 /** True when at least one channel is set and not turned off. */
 export const anyChannelSet = (env: NodeJS.ProcessEnv = process.env): boolean => Object.values(NOTIFIERS).some((n) => n.address(env) && !partOff(`notices/${n.channel}`, env));
 
+/** Channels a person set that send nothing, and why: one that was removed, or one with half of its settings. */
+export const silentChannels = (env: NodeJS.ProcessEnv = process.env): { channel: string; note: string }[] => Object.values(NOTIFIERS).flatMap((n) => {
+  const note = n.address(env) ? (partOff(`notices/${n.channel}`, env) ? `it is set, and ${offSentence(`notices/${n.channel}`)}` : null) : n.missing?.(env) ?? null;
+  return note ? [{ channel: n.channel, note }] : [];
+});
+
+/** How long one notice may take: LOKI_E10_NOTIFY_TIMEOUT_MS. Only a finite positive value is honored; negative, zero, NaN or junk fall back to 5000. */
+export function notifyTimeoutMs(env: NodeJS.ProcessEnv): number {
+  const n = Number(env.LOKI_E10_NOTIFY_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 ? n : 5000;
+}
+
 async function one(n: Notifier, notice: Notice, env: NodeJS.ProcessEnv): Promise<NoticeRecord> {
   const to = n.address(env) ?? "", at = new Date().toISOString(), stand_in = loopback(to);
   let r: { outcome: Delivery; note: string };
-  try { r = await n.send(to, notice, env); } catch { r = { outcome: "failed", note: "the send stopped before it finished" }; }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const wait = notifyTimeoutMs(env);
+  try {
+    r = await Promise.race([n.send(to, notice, env), new Promise<typeof r>((d) => { timer = setTimeout(() => d({ outcome: "unknown", note: `no answer came in ${wait / 1000} seconds (LOKI_E10_NOTIFY_TIMEOUT_MS sets how long Loki waits)` }), wait); })]);
+  } catch { r = { outcome: "failed", note: "the send stopped before it finished" }; } finally { clearTimeout(timer); }
   const secrets = [to, env.LOKI_WEBHOOK_SECRET, env.LOKI_SMTP_URL, env.LOKI_NOTIFY_EMAIL_TO].filter((s): s is string => !!s && s.length > 3);
   const note = redactSecrets(secrets.reduce((t, s) => t.split(s).join("[hidden]"), r.note));
   return { channel: n.channel, outcome: r.outcome, note, at, stand_in };
@@ -94,6 +113,6 @@ export async function testNotice(env: NodeJS.ProcessEnv = process.env, channel?:
   const n = notifier(channel), at = new Date().toISOString();
   if (!n) return [{ channel, outcome: "failed", note: `there is no channel called ${channel}; the four are ${Object.keys(NOTIFIERS).join(", ")}`, at, stand_in: false }];
   if (partOff(`notices/${channel}`, env)) return [{ channel, outcome: "failed", note: offSentence(`notices/${channel}`), at, stand_in: false }];
-  if (!n.address(env)) return [{ channel, outcome: "failed", note: `${channel} is not set: ${n.where(env)}`, at, stand_in: false }];
+  if (!n.address(env)) return [{ channel, outcome: "failed", note: n.missing?.(env) ?? `${channel} is not set: ${n.where(env)}`, at, stand_in: false }];
   return [await one(n, notice, env)];
 }

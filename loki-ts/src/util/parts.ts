@@ -4,9 +4,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { REPO_ROOT } from "./paths.ts";
 import { atomicWriteText } from "./atomic.ts";
-import { partsOff, partsOffFile } from "./parts_off.ts";
+import { offSentence, partsOff, partsOffFile } from "./parts_off.ts";
 import { codeHostTest } from "../integrations/code_hosts.ts";
 import { testNotice } from "./notify.ts";
+import { sessionProblem } from "../ship/ledger.ts";
 
 export type PartKind = "code-host" | "deploy" | "database" | "secrets" | "notices" | "model";
 export type PartMark = "real" | "stand-in" | "not run";
@@ -51,7 +52,7 @@ function fromFile(root: string, kind: PartKind, file: string, off: string[]): Pa
   const markOk = markIn === "real" || markIn === "stand-in" || markIn === "not run";
   if (!markOk) problems.push("the mark is not one of real, stand-in, not run");
   const cannot = Array.isArray(j["cannot"]) ? (j["cannot"] as unknown[]).flatMap((c) => { const o = c as { call?: unknown; why?: unknown } | null; return o && typeof o.call === "string" && typeof o.why === "string" ? [{ call: o.call, why: o.why }] : []; }) : [];
-  const isDefault = j["default"] === true;
+  const isDefault = j["default"] === true, removable = j["removable"] === true && !isDefault;
   const mark: PartMark = problems.length === 0 && markOk ? (markIn as PartMark) : "not run";
   const checked = typeof j["checked_at"] === "string" ? j["checked_at"] : null;
   return {
@@ -68,7 +69,8 @@ function fromFile(root: string, kind: PartKind, file: string, off: string[]): Pa
     checked_at: mark === "not run" ? null : checked,
     loki_version: typeof j["loki_version"] === "string" ? j["loki_version"] : null,
     failed: [...strs(j["failed"]), ...problems],
-    removable: j["removable"] === true && !isDefault,
+    removable,
+    off: base.off && removable, // a name typed into parts-off.json by hand turns nothing off that no switch is read for
     remove_instead: typeof j["remove_instead"] === "string" ? j["remove_instead"] : null,
   };
 }
@@ -94,7 +96,12 @@ export async function testPart(id: string, cwd: string, env: NodeJS.ProcessEnv =
   const [kind, ...rest] = id.split("/");
   const name = rest.join("/");
   if (!PART_KINDS.includes(kind as PartKind) || !name) return { id, ok: false, note: `no part is called ${id}; run: loki doctor --parts`, at };
-  if (!listParts(env).some((p) => p.id === id)) return { id, ok: false, note: `no part is called ${id}; run: loki doctor --parts`, at };
+  const part = listParts(env).find((p) => p.id === id);
+  if (!part) return { id, ok: false, note: `no part is called ${id}; run: loki doctor --parts`, at };
+  const got = await testOf(id, kind as PartKind, name, cwd, env, at);
+  return part.off && kind !== "notices" ? { ...got, note: `${got.note.replace(/[.]$/, "")}. ${offSentence(id)}` } : got; // a notice test says it itself
+}
+async function testOf(id: string, kind: PartKind, name: string, cwd: string, env: NodeJS.ProcessEnv, at: string): Promise<{ id: string; ok: boolean; note: string; at: string }> {
   try {
     if (kind === "code-host") return { id, ...(await codeHostTest(name, cwd, env)), at };
     if (kind === "deploy" || kind === "database" || kind === "secrets") {
@@ -118,9 +125,11 @@ export async function testPart(id: string, cwd: string, env: NodeJS.ProcessEnv =
 }
 
 export function setPartOff(id: string, off: boolean, env: NodeJS.ProcessEnv = process.env): { ok: boolean; note: string } {
+  const session = sessionProblem(env);
+  if (session) return { ok: false, note: `${id} was left as it is: ${session}` };
   const part = listParts(env).find((p) => p.id === id);
   if (!part) return { ok: false, note: `no part is called ${id}; run: loki doctor --parts` };
-  if (off && (part.default || !part.removable)) return { ok: false, note: part.remove_instead ? `${id} cannot be removed. ${part.remove_instead}` : `${id} cannot be removed because it is a default part or nothing reads the switch for it.` };
+  if (off && (part.default || !part.removable)) return { ok: false, note: part.remove_instead ? `${id} cannot be removed. ${part.remove_instead}` : part.default ? `${id} cannot be removed because Loki uses it when nothing else is chosen.` : `${id} cannot be removed: Loki has no switch for it. To stop using it, take it out of the settings that name it.` };
   const now = partsOff(env);
   const next = off ? [...new Set([...now, id])] : now.filter((x) => x !== id);
   const file = partsOffFile(env);

@@ -1,7 +1,8 @@
 // A deploy target that is a commit of plain Kubernetes files (no file owned this target): a working copy of the configuration repository is kept under
-// <recordDir>/gitops/<target>; a Deployment, a Service and, when host is set, an HTTPRoute are rendered as plain objects (JSON text is valid YAML) and committed.
+// <recordDir>/gitops/<target>.<environment> (a plan gets a throwaway one); a Deployment, a Service and, when host is set, an HTTPRoute are rendered as plain objects (JSON text is valid YAML) and committed.
 // The team's own Argo CD or Flux applies them; Loki changes nothing in a cluster.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ensureSub } from "../../util/repo_record.ts";
 import { runStep } from "../secrets.ts";
@@ -16,7 +17,8 @@ const specOf = (r: DeployRequest): GitopsSpec | undefined => (r.target as { gito
 const first = (s: string): string => s.trim().split("\n")[0]!.slice(0, 200);
 const bare = (url: string): string => url.replace(/\/\/[^/@\s]*@/, "//"); // no password or token of an address goes into a sentence
 const no = (note: string, more: Partial<Said> = {}): Said => ({ ok: false, ref: null, url: null, note, ...more });
-const NOTE = "the team's own Argo CD or Flux applies the files; Loki changed nothing in the cluster";
+const NOTE_AFTER = "your team's own Argo CD or Flux then applies them";
+const NOTE = "Your team's own Argo CD or Flux applies the files; Loki changed nothing in the cluster";
 const NO_IDENTITY = "git has no name and email on this machine, so Loki cannot commit the files; set them with git config --global user.name and user.email, then try again";
 
 interface Files { dir: string; files: Record<string, string> } // path inside the repository -> text
@@ -45,10 +47,10 @@ const gitIn = (r: DeployRequest, cwd: string) => async (...args: string[]): Prom
   return { ok: got.code === 0, out: got.stdout, err: got.stderr, code: got.code };
 };
 
-/** The working copy, made or brought level with the branch of the configuration repository. */
-async function copy(r: DeployRequest, g: GitopsSpec): Promise<{ wc: string; git: ReturnType<typeof gitIn>; branch: string } | string> {
+/** The working copy `name`, made or brought level with the branch of the configuration repository. No two moves share one, so none commits another's files. */
+async function copy(r: DeployRequest, g: GitopsSpec, name: string): Promise<{ wc: string; git: ReturnType<typeof gitIn>; branch: string } | string> {
   const root = ensureSub(r.recordDir, "gitops");
-  const wc = join(root, r.target.name);
+  const wc = join(root, name);
   const branch = g.branch ?? "main";
   const home = gitIn(r, r.repoDir);
   let git = gitIn(r, existsSync(join(wc, ".git")) ? wc : r.repoDir);
@@ -67,8 +69,45 @@ async function copy(r: DeployRequest, g: GitopsSpec): Promise<{ wc: string; git:
   if ((await git("rev-parse", "--verify", "--quiet", `origin/${branch}`)).ok) await git("checkout", "--quiet", "--force", "-B", branch, `origin/${branch}`);
   else if ((await git("rev-parse", "--verify", "--quiet", "HEAD")).ok) await git("checkout", "--quiet", "--force", "-B", branch);
   else await git("symbolic-ref", "HEAD", `refs/heads/${branch}`);
-  await git("clean", "--quiet", "-fd");
+  await git("clean", "--quiet", "-ffdx");
   return { wc, git, branch };
+}
+
+/** Why Loki may not write its files in this working copy, or null: a file of the team's own is there, the way there is a link, or git ignores it. */
+async function stops(git: ReturnType<typeof gitIn>, wc: string, f: Files, g: GitopsSpec): Promise<string | null> {
+  for (const path of Object.keys(f.files)) {
+    const parts = path.split("/").filter((s) => s && s !== ".");
+    for (let i = 1; i <= parts.length; i++) {
+      const at = parts.slice(0, i).join("/");
+      const is = lstatSync(join(wc, at), { throwIfNoEntry: false });
+      if (!is) break;
+      if (is.isSymbolicLink()) return `${at} in ${bare(g.repo)} is a link, and Loki writes only to real folders and files of the repository; name another path in the gitops block`;
+      if (i < parts.length ? !is.isDirectory() : !is.isFile()) return `${at} in ${bare(g.repo)} is not a ${i < parts.length ? "folder" : "file"}, so Loki cannot put its files there; name another path in the gitops block`;
+      if (i === parts.length && !carriesLabel(readFileSync(join(wc, at), "utf8"))) return `${at} is already in ${bare(g.repo)} and Loki did not write it, so it was left as it is; name another path in the gitops block`;
+    }
+    if ((await git("check-ignore", "--quiet", "--", path)).ok) return `git ignores ${path} in ${bare(g.repo)} (a .gitignore names it), so it would never be committed; name another path, or take that line out`;
+  }
+  return null;
+}
+/** Does HEAD hold each file with exactly this content, and none of the dropped ones? Asked of git, never taken from the files on disk. */
+async function holds(git: ReturnType<typeof gitIn>, add: readonly string[], drop: readonly string[]): Promise<boolean> {
+  for (const p of add) {
+    const [there, want] = [await git("rev-parse", "--verify", "--quiet", `HEAD:${p}`), await git("hash-object", "--", p)];
+    if (!there.ok || !want.ok || there.out.trim() !== want.out.trim()) return false;
+  }
+  for (const p of drop) if ((await git("rev-parse", "--verify", "--quiet", `HEAD:${p}`)).ok) return false;
+  return true;
+}
+/** `-c` words with the name and email a commit is made under: this machine's, else those of the app's own repository; null when git has neither. */
+async function identity(r: DeployRequest, git: ReturnType<typeof gitIn>): Promise<string[] | null> {
+  const out: string[] = [];
+  for (const k of ["user.name", "user.email"]) {
+    let v = (await git("config", k)).out.trim();
+    if (!v) v = (await gitIn(r, r.repoDir)("config", k)).out.trim();
+    if (!v) return null;
+    out.push("-c", `${k}=${v}`);
+  }
+  return out;
 }
 
 const stale = (wc: string, f: Files): string[] => {
@@ -80,53 +119,70 @@ const readOr = (p: string): string | null => { try { return readFileSync(p, "utf
 async function plan(r: DeployRequest): Promise<OpenPlan> {
   const g = specOf(r);
   if (!g) return { ok: false, changes: [], note: `target ${r.target.name} names no gitops block in .loki/policies.json` };
-  const c = await copy(r, g);
-  if (typeof c === "string") return { ok: false, changes: [], note: c };
-  const f = render(r, g);
-  const changes: string[] = [];
-  for (const [path, text] of Object.entries(f.files)) {
-    const now = readOr(join(c.wc, path));
-    if (now === null) changes.push(`add ${path}`);
-    else if (now !== text) {
-      changes.push(`change ${path}`);
-      const was = imageIn(now), will = imageIn(text);
-      if (path.endsWith("deployment.yaml") && was !== will) changes.push(`image ${was ?? "none"} becomes ${will}`);
+  const own = `${r.target.name}.${r.environment}.plan-${randomBytes(6).toString("hex")}`;
+  try {
+    const c = await copy(r, g, own);
+    if (typeof c === "string") return { ok: false, changes: [], note: c };
+    const f = render(r, g);
+    const stop = await stops(c.git, c.wc, f, g);
+    if (stop) return { ok: false, changes: [], note: stop };
+    const changes: string[] = [];
+    for (const [path, text] of Object.entries(f.files)) {
+      const now = readOr(join(c.wc, path));
+      if (now === null) changes.push(`add ${path}`);
+      else if (now !== text) {
+        changes.push(`change ${path}`);
+        const was = imageIn(now), will = imageIn(text);
+        if (path.endsWith("deployment.yaml") && was !== will) changes.push(`change the image from ${was ?? "none"} to ${will}`);
+      }
     }
+    for (const p of stale(c.wc, f)) changes.push(`delete ${p}`);
+    if (!changes.length) return { ok: true, changes, note: `${bare(g.repo)} already holds these files` };
+    return { ok: true, changes, note: `a deploy would commit these files to ${bare(g.repo)}; ${NOTE_AFTER}${(await identity(r, c.git)) ? "" : `. As it is now a deploy would stop: ${NO_IDENTITY}`}` };
+  } finally {
+    rmSync(join(r.recordDir, "gitops", own), { recursive: true, force: true });
   }
-  for (const p of stale(c.wc, f)) changes.push(`delete ${p}`);
-  return { ok: true, changes, note: `${changes.length ? "a deploy would commit these files" : "the repository already holds these files"} to ${bare(g.repo)}; nothing was committed or pushed. ${NOTE}` };
 }
 
+const TRIES = 5; // how often a commit is made again on top of a branch that moved while it was pushed
 async function send(r: DeployRequest, did: string, message: string, change: (wc: string, f: Files) => { add: string[]; drop: string[] }): Promise<Said> {
   const g = specOf(r);
   if (!g) return no(`target ${r.target.name} names no gitops block in .loki/policies.json`);
-  const c = await copy(r, g);
-  if (typeof c === "string") return no(c);
-  const { wc, git, branch } = c;
-  const who = await Promise.all([git("config", "user.name"), git("config", "user.email")]);
-  if (who.some((w) => !w.ok || !w.out.trim())) return no(NO_IDENTITY);
-  const f = render(r, g);
-  const { add, drop } = change(wc, f);
-  for (const p of add) {
-    mkdirSync(join(wc, p, ".."), { recursive: true });
-    writeFileSync(join(wc, p), f.files[p]!);
-  }
-  if (add.length) await git("add", "--", ...add);
-  if (drop.length) await git("rm", "--quiet", "--ignore-unmatch", "--", ...drop);
-  const staged = await git("diff", "--cached", "--quiet");
-  const hash = async (): Promise<string> => first((await git("rev-parse", "HEAD")).out).slice(0, 12);
-  if (staged.code === 0) return { ok: true, unseen: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `the repository ${bare(g.repo)} already holds these files for ${r.commit.slice(0, 12)} in ${r.environment}; no new commit was made. ${NOTE}` };
-  const made = await git("commit", "--quiet", "-m", message);
-  if (!made.ok) return no(`git could not commit the files: ${first(made.err || made.out) || `exit ${made.code}`}`);
-  const sha = (await git("rev-parse", "HEAD")).out.trim();
-  const pushed = await git("push", "--quiet", "origin", `HEAD:refs/heads/${branch}`);
-  if (!pushed.ok) {
+  const here = { ok: true, unseen: true as const, ref: r.id, url: r.target.url?.[r.environment] ?? null };
+  for (let tries = 1; ; tries++) {
+    const c = await copy(r, g, `${r.target.name}.${r.environment}`);
+    if (typeof c === "string") return no(c);
+    const { wc, git, branch } = c;
+    const who = await identity(r, git);
+    if (!who) return no(NO_IDENTITY);
+    const f = render(r, g);
+    const { add, drop } = change(wc, f);
+    const stop = add.length ? await stops(git, wc, f, g) : null;
+    if (stop) return no(stop);
+    for (const p of add) {
+      mkdirSync(join(wc, p, ".."), { recursive: true });
+      writeFileSync(join(wc, p), f.files[p]!);
+    }
+    for (const x of [...(add.length ? [await git("add", "--", ...add)] : []), ...(drop.length ? [await git("rm", "--quiet", "--ignore-unmatch", "--", ...drop)] : [])]) {
+      if (!x.ok) return no(`git would not take the files, so nothing was committed: ${first(x.err || x.out) || `exit ${x.code}`}`);
+    }
+    if ((await git("diff", "--cached", "--quiet")).code === 0) {
+      if (!(await holds(git, add, drop))) return no(`${bare(g.repo)} does not hold these files and git found nothing to commit, so nothing was changed; look at the repository's own git settings`);
+      return { ...here, note: `${bare(g.repo)} already holds these files for ${r.commit.slice(0, 12)} in ${r.environment}, so no new commit was made. ${NOTE}` };
+    }
+    const base = (await git("rev-parse", "--verify", "--quiet", `origin/${branch}`)).out.trim();
+    const made = await git(...who, "commit", "--quiet", "-m", message);
+    if (!made.ok) return no(`git could not commit the files: ${first(made.err || made.out) || `exit ${made.code}`}`);
+    const sha = (await git("rev-parse", "HEAD")).out.trim();
+    if (!(await holds(git, add, drop))) return no(`commit ${sha.slice(0, 12)} does not hold the files as Loki wrote them, so it was not pushed; look at the repository's own git hooks`);
+    const pushed = await git("push", "--quiet", "origin", `${sha}:refs/heads/${branch}`);
+    if (pushed.ok) return { ...here, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: commit ${sha.slice(0, 12)} pushed to ${bare(g.repo)}. ${NOTE}` };
     const there = await git("ls-remote", "origin", `refs/heads/${branch}`);
     if (!there.ok) return no(`the push was cut and the repository cannot be reached to check, so Loki does not know whether commit ${sha.slice(0, 12)} arrived. ${NOTE}`, { unsure: true });
-    if (there.out.split(/\s/)[0] === sha) return { ok: true, unseen: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: commit ${sha.slice(0, 12)} is in ${bare(g.repo)}. ${NOTE}` };
-    return no(`the push of commit ${sha.slice(0, 12)} to ${bare(g.repo)} was refused: ${first(pushed.err) || `exit ${pushed.code}`}`);
+    const head = there.out.split(/\s/)[0] ?? "";
+    if (head === sha) return { ...here, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: commit ${sha.slice(0, 12)} is in ${bare(g.repo)}. ${NOTE}` };
+    if (head === base || tries >= TRIES) return no(`the push of commit ${sha.slice(0, 12)} to ${bare(g.repo)} was refused: ${first(pushed.err) || `exit ${pushed.code}`}`);
   }
-  return { ok: true, unseen: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: commit ${await hash()} pushed to ${bare(g.repo)}. ${NOTE}` };
 }
 
 const write = (wc: string, f: Files): { add: string[]; drop: string[] } => ({ add: Object.keys(f.files), drop: stale(wc, f) });

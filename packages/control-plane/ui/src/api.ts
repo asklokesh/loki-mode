@@ -692,7 +692,7 @@ export interface DeployChecks { health: { status: string; url: string | null; no
 /** One line of the ship record. data depends on the kind; every field may be missing on an older line. */
 export interface ShipLine {
   id: string; kind: "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program"; at: string; target: string | null; environment: ShipEnvironment | null; commit: string | null; by: string | null; /** its signature holds on this machine */ trusted: boolean;
-  data: { end?: string; verified?: boolean; rehearsal?: boolean; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; data?: { note?: string } } | null; reason?: string; class?: string; note?: string; link?: string; held_for?: string; finding?: { plain?: string }; withdrawn?: boolean; /** a yes: where it was said (for example slack:U123); present only when the person is a named approver */ via?: string };
+  data: { end?: string; verified?: boolean; rehearsal?: boolean; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; /** Loki put the earlier files back and cannot see when they run */ unseen?: boolean; data?: { note?: string } } | null; /** what accepting did to the data that waited for it */ data_back?: { note?: string } | null; reason?: string; class?: string; note?: string; link?: string; held_for?: string; finding?: { plain?: string }; withdrawn?: boolean; /** a yes: where it was said (for example slack:U123); present only when the person is a named approver */ via?: string };
 }
 /** One move or take-back of a change across repositories, as the signed record keeps it (loki-ts/src/ship/program_deploy.ts). A step names the folder it changes; ship is the id of that step's own line. */
 export interface ProgramRow { step: string; ship: string | null; end: string }
@@ -801,9 +801,10 @@ export interface ConnectionRow {
 }
 export interface Connections { rows: ConnectionRow[]; groups: { kind: PartKind; title: string }[]; read_at: string }
 export interface NoticeRecord { channel: string; outcome: "delivered" | "failed" | "unknown"; note: string; at: string; stand_in: boolean }
+export interface NoticeTest { results: NoticeRecord[]; none_set: boolean; /** set by a person and still sent nothing, with the reason */ silent?: { channel: string; note: string }[] }
 const partPath = (r: { kind: string; name: string }): string => `/v1/connections/${encodeURIComponent(r.kind)}/${encodeURIComponent(r.name)}`;
 export const getConnections = (): Promise<Connections> => get<Connections>("/v1/connections");
 export const testConnection = (r: { kind: string; name: string }): Promise<{ id: string; ok: boolean; note: string; at: string }> => sendJson("POST", `${partPath(r)}/test`, {});
 export const removeConnection = (r: { kind: string; name: string }): Promise<{ id: string; off: true; note: string }> => sendJson("DELETE", partPath(r), {});
 export const restoreConnection = (r: { kind: string; name: string }): Promise<{ id: string; off: false; note: string }> => sendJson("POST", `${partPath(r)}/restore`, {});
-export const testNotices = (channel?: string): Promise<{ results: NoticeRecord[]; none_set: boolean }> => sendJson("POST", "/v1/notices/test", channel ? { channel } : {});
+export const testNotices = (channel?: string): Promise<NoticeTest> => sendJson("POST", "/v1/notices/test", channel ? { channel } : {});

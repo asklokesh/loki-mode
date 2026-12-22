@@ -47,7 +47,7 @@ export const DEPLOY_HELP: readonly string[] = [
   "  loki deploy previews            The previews of this project",
   "  loki deploy down <id|address>   Remove one preview and its database",
   "",
-  "Every deploy target (web-preview, web-production, ...)",
+  "Every deploy target (SERVICE-preview, SERVICE-production; SERVICE is who hosts it)",
   "needs your yes once. Loki asks on a terminal; elsewhere run",
   "'loki policy approve deploy:<target>'. It is kept in .loki/policies.json.",
   "",

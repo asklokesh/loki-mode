@@ -2,7 +2,7 @@
   "contract": "database",
   "adapter": "rehearsal",
   "title": "Rehearsal database on this machine",
-  "default": true,
+  "default": false,
   "stand_in": true,
   "can": [
     "Create the database of an environment.",

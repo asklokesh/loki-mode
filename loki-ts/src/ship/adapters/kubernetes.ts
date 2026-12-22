@@ -36,6 +36,7 @@ async function planImage(r: DeployRequest): Promise<DeployPlan> {
   const deployment = here(k.deployment), namespace = here(k.namespace), container = k.container ? here(k.container) : deployment;
   const base = ["kubectl", ...(k.context ? ["--context", here(k.context)] : []), "-n", namespace];
   const got = await runStep([...base, "get", "deployment", deployment, "-o", "json"], { cwd: r.repoDir, secrets: r.secrets, timeoutMs: 30_000, env: r.env });
+  if (got.code === 127) return { ok: false, changes: [], note: `kubectl did not start (${line(got.stderr) || "it is not on this machine"}), so nothing is known about the cluster and a deploy would not work either` };
   let now: string | null = null;
   if (got.code === 0) {
     try {
@@ -44,7 +45,7 @@ async function planImage(r: DeployRequest): Promise<DeployPlan> {
     } catch { now = null; }
   }
   const where = `deployment ${deployment} in ${namespace}`;
-  if (now === image) return { ok: true, changes: [], note: `${where} already runs ${image}; nothing would change` };
+  if (now === image) return { ok: true, changes: [], note: `${where} already runs ${image}` };
   const change = `set the image of ${where} to ${image}${now ? ` (it runs ${now} now)` : ""}`;
   return { ok: true, changes: [change], note: now ? "read from the cluster; nothing was changed" : `the image there now could not be read (${line(got.stderr || got.stdout) || `kubectl exit ${got.code}`}); nothing was changed` };
 }

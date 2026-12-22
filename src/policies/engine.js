@@ -798,6 +798,7 @@ function targetErrors(t, at) {
   if (t.local !== undefined) localErrors(t.local, t.environments, at + '.local').forEach(function (e) { errors.push(e); });
   else if (t.provider === 'local') errors.push(at + '.local is required: it names the start command and the port');
   if (t.secrets_from !== undefined) secretsFromErrors(t.secrets_from, at + '.secrets_from').forEach(function (e) { errors.push(e); });
+  if (t.url !== undefined && t.provider === 'local') errors.push(at + '.url does not go with provider local: the app answers on the port you named on this machine');
   if (t.url !== undefined) textMapErrors(t.url, ENVIRONMENTS, [], at + '.url').forEach(function (e) { errors.push(e); });
   if (isMap(t.url)) ENVIRONMENTS.forEach(function (e) { if (t.url[e] !== undefined && !/^https?:\/\/[^\s/@]+(\/[^\s]*)?$/.test(t.url[e])) errors.push(at + '.url.' + e + ' must be an http or https address with no user name in it'); });
   if (t.health_path !== undefined && !(isText(t.health_path) && t.health_path[0] === '/')) errors.push(at + '.health_path must start with /');

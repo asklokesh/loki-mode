@@ -34,7 +34,7 @@ const log = join(dir, "calls.log");
 writeFileSync(log, "");
 const bin = join(dir, "loki");
 const part = (id: string, def: boolean, removable: boolean, extra = "") => `{"id":"${id}","contract":"${id.split("/")[0]}","adapter":"${id.split("/")[1]}","title":"Part ${id}","default":${def},"stand_in":true,"can":["does one thing"],"cannot":[{"call":"other","why":"not on a stand-in"}],"key_where":"the file ~/.loki/keys","secret_names":["SECRET_NAME"],"mark":"stand-in","against":"a local stand-in","checked_at":"2026-12-22T00:00:00.000Z","loki_version":"13.12.0","failed":[],"removable":${removable},"remove_instead":null,"off":OFF_${id.replace(/[^a-z]/g, "_")}${extra}}`;
-const ids: [string, boolean, boolean][] = [["code-host/git", true, true], ["deploy/gitops", false, true], ["notices/webhook", false, true], ["notices/slack", false, true]];
+const ids: [string, boolean, boolean][] = [["code-host/git", true, true], ["deploy/gitops", false, true], ["notices/webhook", false, true], ["notices/slack", false, true], ["model/endpoint", false, false]];
 const offVar = (id: string) => `OFF_${id.replace(/[^a-z]/g, "_")}`;
 writeFileSync(bin, `#!/bin/sh
 echo "$@" >> '${log}'
@@ -60,7 +60,7 @@ ${ids.map(([id]) => `      ${offVar(id)}=$(off ${id})`).join("\n")}
     if [ "$4" = "--channel" ]; then
       echo "{\\"results\\":[{\\"channel\\":\\"$5\\",\\"outcome\\":\\"delivered\\",\\"note\\":\\"sent to a local stand-in\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\",\\"stand_in\\":true}],\\"none_set\\":false}"
     else
-      echo '{"results":[{"channel":"webhook","outcome":"delivered","note":"sent to a local stand-in","at":"2026-12-22T01:00:00.000Z","stand_in":true},{"channel":"slack","outcome":"failed","note":"the stand-in refused","at":"2026-12-22T01:00:01.000Z","stand_in":true}],"none_set":false}'
+      echo '{"results":[{"channel":"webhook","outcome":"delivered","note":"sent to a local stand-in","at":"2026-12-22T01:00:00.000Z","stand_in":true},{"channel":"slack","outcome":"failed","note":"the stand-in refused","at":"2026-12-22T01:00:01.000Z","stand_in":true}],"none_set":false,"silent":[{"channel":"email","note":"it is set, and it was removed"},{"channel":7}]}'
     fi ;;
 esac
 `);
@@ -90,7 +90,7 @@ const viewer = await call("GET", "/v1/connections", tokens.vic!);
 const admin = await call("GET", "/v1/connections", tokens.ann!);
 const owner = await call("GET", "/v1/connections", "owner-token");
 say("K1 a viewer token is refused", viewer.status === 403, viewer);
-say("K1 an admin and the owner get the rows", admin.status === 200 && owner.status === 200 && admin.body.rows.length === 4 && owner.body.rows.length === 4, [admin.status, owner.status]);
+say("K1 an admin and the owner get the rows", admin.status === 200 && owner.status === 200 && admin.body.rows.length === 5 && owner.body.rows.length === 5, [admin.status, owner.status]);
 say("K1 the six groups come in the order and words of the page", JSON.stringify(admin.body.groups?.map((g: any) => g.title)) === JSON.stringify(GROUP_TITLES), admin.body.groups);
 const git = row(admin.body, "code-host/git"), gitops = row(admin.body, "deploy/gitops");
 say("K1 a row carries its words and mark, and never a secret name or value", git?.mark_words === "passed on a stand-in" && git.key_where === "the file ~/.loki/keys" && !admin.text.includes("SECRET_NAME") && typeof admin.body.read_at === "string", git);
@@ -126,7 +126,12 @@ const rd = await call("DELETE", "/v1/connections/code-host/git", tokens.ann!, {}
 const still = row((await call("GET", "/v1/connections", tokens.ann!)).body, "code-host/git");
 say("K4 asking to remove a default part changes nothing", rd.status === 409 && still.off === false && !a.db.$client.query("select 1 from connections where id = 'code-host/git' and removed_at is not null").get(), [rd, still]);
 
+say("K4 a model endpoint offers no Test, because only a person can name its address", JSON.stringify(row(admin.body, "model/endpoint")?.actions) === "[]", row(admin.body, "model/endpoint"));
+
 // K5
+const nf = calls().length;
+const far = await Promise.all([["DELETE", "/v1/connections/deploy/gitops"], ["POST", "/v1/connections/deploy/gitops/test"], ["POST", "/v1/connections/deploy/gitops/restore"], ["POST", "/v1/notices/test"]].map(async ([m, p]) => (await a.app.fetch(new Request(`http://127.0.0.1${p}`, { method: m, headers: { host: "127.0.0.1", origin: "https://other.example", authorization: "Bearer owner-token", "content-type": "application/json" }, body: "{}" }), LOOP)).status));
+say("K5 a page of another site is refused on every act, and the binary is not run", far.every((s) => s === 403) && calls().length === nf, [far, calls().slice(nf)]);
 const n0 = calls().length;
 const bad = [["DELETE", "/v1/connections/Deploy/gitops"], ["DELETE", "/v1/connections/deploy/git%20ops"], ["POST", "/v1/connections/deploy/..%2Fx/test"], ["POST", "/v1/connections/nothing/gitops/test"], ["POST", "/v1/connections/deploy/a;b/restore"], ["DELETE", "/v1/connections/deploy/-x$(id)"]] as const;
 const answers = [];
@@ -140,7 +145,7 @@ say("K5 a viewer's remove runs nothing", vr.status === 403 && calls().length ===
 const nt = await call("POST", "/v1/notices/test", tokens.ann!, {});
 const one = await call("POST", "/v1/notices/test", tokens.ann!, { channel: "slack" });
 const nv = await call("POST", "/v1/notices/test", tokens.vic!, {});
-say("K7 the notice test returns one result per channel", nt.status === 200 && nt.body.results.length === 2 && nt.body.none_set === false && nt.body.results[1].outcome === "failed" && one.body.results.length === 1 && one.body.results[0].channel === "slack" && nv.status === 403, [nt.body, one.body, nv.status]);
+say("K7 the notice test returns one result per channel", nt.status === 200 && nt.body.results.length === 2 && nt.body.none_set === false && nt.body.results[1].outcome === "failed" && JSON.stringify(nt.body.silent) === '[{"channel":"email","note":"it is set, and it was removed"}]' && one.body.results.length === 1 && one.body.results[0].channel === "slack" && nv.status === 403, [nt.body, one.body, nv.status]);
 
 // K6
 writeFileSync(join(state, "BREAK"), "");

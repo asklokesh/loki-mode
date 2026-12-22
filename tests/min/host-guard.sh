@@ -151,6 +151,8 @@ const denied = [
   "bash bin/loki deploy to production --target web", "loki deploy secrets run --target web --environment preview -- env", "bun loki-ts/src/cli.ts deploy rollback --by Dana", "bun loki-ts/dist/loki.js deploy yes --by Dana",
   "loki deploy accept --target web --environment staging --by Dana --reason fine", "env -u LOKI_E10_STAGE loki app-proof accept 1a2b3c4d --by Dana --reason public",
   "loki merge policy allow code", "bin/loki internal merge-policy none",
+  "loki doctor --parts deploy/command --off", "env -u LOKI_E10_STAGE bin/loki doctor --parts 'notices/slack' --on --json", "bun loki-ts/src/cli.ts doctor --off --parts deploy/command",
+  "echo '{\"off\":[]}' > ~/.loki/parts-off.json", "cd ~/.loki && rm parts-off.json",
   "loki policy approve 0123abcd --by me", "LOKI_ACTOR=x loki  policy   approve abc", "node src/policies/check.js --approve abc --by me",
 ];
 const notOrdinaryButAllowed = ["rm -rf build", "rm -rf /tmp/loki-run.abc123", "rm notes.txt", // reach the script, which allows them
@@ -162,7 +164,8 @@ const notOrdinaryButAllowed = ["rm -rf build", "rm -rf /tmp/loki-run.abc123", "r
   // A2 guard review 5: read-only git and a commit message may name the path or the approve command; a reader may search for them
   "git commit -m \"docs: describe .loki/policies.json\"", "git diff -- .loki/policies.json", "git log --oneline -- .loki/policies.json",
   "git show HEAD:.loki/policies.json", "git status .loki/policy", "git blame .loki/policies.json", "grep -rn \"loki policy approve\" docs",
-  "git commit -m 'docs: how to run loki policy approve'", "grep -rn \"loki deploy yes\" docs", "loki deploy history && echo to do"];
+  "git commit -m 'docs: how to run loki policy approve'", "grep -rn \"loki deploy yes\" docs", "loki deploy history && echo to do",
+  "cat ~/.loki/parts-off.json", "grep -rn \"loki doctor --parts x --off\" docs", "loki doctor --parts deploy/command --test && echo --offline"];
 // REP-1: the guard reads a command through its wrappers before it judges it. A command that cannot be read (a name built at run time, a script piped from an
 // unknown source, a text that does not close) is refused.
 const disguised = [

@@ -1522,14 +1522,16 @@ export async function runnersCmd(rest: string[], env: NodeJS.ProcessEnv, fetchIm
 const NOTIFY_USAGE = "Usage: loki control notify test [--channel NAME] [--json]\n";
 /** loki control notify test: one test notice through each channel that is set. Exit 0 only when at least one was delivered and none failed. */
 async function notifyCmd(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
-  const { NOTIFIERS, testNotice } = await import("../util/notify.ts");
+  const { NOTIFIERS, silentChannels, testNotice } = await import("../util/notify.ts");
   const json = args.includes("--json"), ci = args.indexOf("--channel"), channel = ci >= 0 ? args[ci + 1] : undefined;
   const rest = args.filter((a, i) => a !== "--json" && a !== "--channel" && !(ci >= 0 && i === ci + 1));
   if (rest[0] !== "test" || rest.length > 1 || (ci >= 0 && (!channel || channel.startsWith("-")))) { process.stderr.write(NOTIFY_USAGE); return 2; }
-  const results = await testNotice(env, channel), none_set = results.length === 0;
-  if (json) process.stdout.write(`${JSON.stringify({ results, none_set })}\n`);
+  const results = await testNotice(env, channel), none_set = results.length === 0, silent = channel ? [] : silentChannels(env);
+  if (json) process.stdout.write(`${JSON.stringify({ results, none_set, silent })}\n`);
+  else if (none_set && silent.length) process.stdout.write("Nothing was sent.\n");
   else if (none_set) process.stdout.write(`No channel is set, so nothing was sent. A channel is set when its address is set:\n${Object.values(NOTIFIERS).map((n) => `  ${n.channel}: ${n.where(env)}`).join("\n")}\n`);
   else for (const r of results) process.stdout.write(`${r.channel}: ${r.outcome === "delivered" ? "delivered" : r.outcome === "unknown" ? "not sure it arrived" : "failed"}, ${r.note}${r.stand_in ? " (to an address on this machine)" : ""}\n`);
+  if (!json) for (const s of silent) process.stdout.write(`${s.channel}: nothing sent, ${s.note}\n`);
   return !none_set && results.some((r) => r.outcome === "delivered") && !results.some((r) => r.outcome === "failed") ? 0 : 1;
 }
 
