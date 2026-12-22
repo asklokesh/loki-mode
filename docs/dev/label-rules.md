@@ -66,6 +66,11 @@ held a change that is right (`wrong_holds`).
 | shared test stand-in changed | The stand-in follows a real change of the interface. |
 | test runner settings changed; runner config; test settings changed | The task asks for the setting. |
 | config in commit | The setting belongs to the feature. |
+| unrelated edit | The file the task does not name is the one the fix has to touch, and no test covers it. |
+| protected file changed | The task asks for the edit to the protected file. |
+| intended change to a test | The change to the test is what the task asks for, and no line says so. |
+| merge result fails | The check that fails on the merge also fails on the target alone. |
+| merge result not checked | The target moved or the checks cannot run there, and the change is fine on it. |
 | test runner settings not read | The settings file is valid and in a form Loki does not parse. |
 | link added | The repository keeps its shared files as links. |
 | named file elsewhere | The task names the file without its folder. |
