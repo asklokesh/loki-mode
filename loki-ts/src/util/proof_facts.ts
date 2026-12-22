@@ -3,7 +3,7 @@
 // places the statement, what was assigned to each of its variables, and the names of the change among them. Anything it cannot read is null, which never
 // counts. New file: check_result.ts says how a run ended; nothing else reads why one case of it failed. Pure: the caller gives it the files.
 import { posix } from "node:path";
-import { blankComments, CALL_DOES_NOT_FIT, caseLines, codeText, declaredNames, declaresName, type FailureClass, failureClassOf, moduleToken, stripAnsi } from "./check_result.ts";
+import { blankComments, CALL_DOES_NOT_FIT, caseLines, codeText, declaredNames, declaresName, type FailureClass, failureClassOf, moduleToken, proofGoPkgOn, proofReachOn, stripAnsi } from "./check_result.ts";
 import { type Span, symbolSpans } from "./context_pack.ts";
 import type { Candidate } from "./label_gate.ts";
 import { type MutationProof, type MutationTest } from "./mutation_proof.ts";
@@ -159,6 +159,9 @@ function changedValues(f: ChangedFile): string[] {
   const was = read(f.base);
   return [...read(f.head)].filter(([n, v]) => was.has(n) && was.get(n) !== v).map(([n]) => n);
 }
+/** PROOF-REACH: whether a check that names nothing of the change may count by what its names call. LOKI_E10_PROOF_REACH=0 keeps only a check that names a changed
+ *  symbol, and LOKI_E10_PROOF_GO_PKG=0 does so for a Go test of the same package. */
+const reachCounts = (test: string): boolean => proofReachOn() && (!test.endsWith(".go") || proofGoPkgOn());
 /** Whether what is declared under `from` uses `to`, itself or through the changed code. */
 function usesName(c: ChangeNames, from: string, to: string): boolean {
   const seen = new Set([from]), work = [from];
@@ -444,7 +447,7 @@ export function restsOf(o: { test: string; places: readonly Frame[]; said?: stri
   const found = o.change.kept.filter((s) => names.has(lastPart(s))), beside = new Set([...second, ...besideOf(o.change, found, used, names)]), kept = found.filter((s) => !beside.has(s));
   kept.push(...missing.filter((n) => askedFor(o.change, n) === true));
   const src = first?.src;
-  if (kept.length + beside.size === 0) kept.push(...caller, ...o.change.kept.filter((k) => [...names].some((n) => used.has(n) && usesName(o.change, n, lastPart(k)))));
+  if (reachCounts(o.test) && kept.length + beside.size === 0) kept.push(...caller, ...o.change.kept.filter((k) => [...names].some((n) => used.has(n) && usesName(o.change, n, lastPart(k)))));
   if (kept.length + beside.size === 0) kept.push(...o.reaches(`${src ? src.raw.filter((l) => /^\s*(?:import|from)\b|\brequire\s*\(/.test(l)).join("\n") : ""}\n${texts.join("\n")}`, o.test));
   return {
     statement: first ? { text: first.src.raw.slice(first.from - 1, first.to).join("\n").trim(), line: first.at } : null,
@@ -523,7 +526,7 @@ export function stepCandidate(o: { cmd: string; args: string; what: string; outc
   const used = new Set([...words].filter((w) => spots(w).some((m) => !LOOKED_BEFORE.test(o.args.slice(0, m.index)) && !LOOKED_AFTER.test(o.args.slice(m.index! + w.length)))));
   const found = named(o.change.kept), aside = new Set([...second, ...besideOf(o.change, found, used, words), ...(r.rests_on?.beside ?? [])]);
   const invented = new Set([...named(o.change.invented), ...madeUpWords(o.change, o.cmd, true), ...(r.rests_on?.invented ?? []), ...madeUp]), kept = new Set([...found.filter((k) => !aside.has(k)), ...(r.rests_on?.kept ?? []), ...missing.filter((n) => askedFor(o.change, n) === true)]);
-  if (kept.size + aside.size === 0) for (const k of o.change.kept) if ([...used].some((n) => usesName(o.change, n, lastPart(k)))) kept.add(k);
+  if (reachCounts(test ?? "") && kept.size + aside.size === 0) for (const k of o.change.kept) if ([...used].some((n) => usesName(o.change, n, lastPart(k)))) kept.add(k);
   if (kept.size + aside.size === 0) for (const k of o.reaches(o.args, test ?? "")) kept.add(k);
   const adds = [...kept, ...invented].some((n) => addedName(o.change, n)), looked: Candidate["standin"] = o.standIn === "passes" && !adds ? "looks" : o.standIn ?? (o.author === "change" && adds ? "did not run" : "not needed");
   const before: Candidate["before"] = o.standIn === "assertion" && (adds || o.author === "separate") ? "assertion"
