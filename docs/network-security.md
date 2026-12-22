@@ -258,14 +258,20 @@ loki enterprise endpoint acme                                 # what is listed
 Or on the Hub: Organisation, Allowed endpoints, or `GET` and `PUT /v1/org/endpoints` (`{"host": "...", "allowed": true}`). Every change is in the audit log.
 
 - A run asks the Hub for the list when it starts. The build sessions, the checking sessions and Loki's own judge calls of that run are all held to it. When you list only your own model, the judge calls that go to Claude are not made, and what they would have settled is read by rules instead.
-- It covers runs, and Ask in the Hub. Commands that ask a model without a run, such as `loki verify-pr` and `loki issues run --triage`, do not read the list yet.
+- It covers runs on every provider, Loki's own loop included, Ask in the Hub, `loki verify-pr respond` (`loki address`) and `loki issues run`, with or without `--triage`. Those two ask for the list before their first model call and stop with one line when the model's endpoint is not on it. A plain `loki verify-pr` calls no model.
 - The last list the Hub gave is kept on the machine for each repository. When the Hub is away, or refuses the token, that list holds. With `LOKI_ENTERPRISE=true` and a Hub named in `LOKI_CONTROL_URL`, a run also does not start when no list was ever read.
 - Every receipt names the endpoint its code went to.
 - This holds people who use Loki as it is installed. It is not a firewall: close the network as well where it matters.
 
 ### A model of your own
 
-opencode reaches any endpoint that speaks the common chat API, in a container that can reach that endpoint and nothing else. Name it in your own `~/.config/opencode/opencode.json` and start with it:
+Loki's own loop reaches any endpoint that speaks the common chat API, in a container that can reach that endpoint and the package registries, with no agent program installed ([coding-agents.md](coding-agents.md)):
+
+```bash
+OPENAI_BASE_URL=https://llm.example.com:8443/v1 OPENAI_API_KEY="$OWN_LLM_KEY" loki start --provider loki --model coder owner/repo#123
+```
+
+opencode does it too. Name the endpoint in your own `~/.config/opencode/opencode.json` and start with it:
 
 ```json
 { "provider": { "own": { "npm": "@ai-sdk/openai-compatible", "options": { "baseURL": "https://llm.example.com:8443/v1", "apiKey": "{env:OWN_LLM_KEY}" }, "models": { "coder": {} } } } }

@@ -60,6 +60,8 @@ export interface IssuesRunDeps {
   lokiDir: string;
   gh: (args: readonly string[]) => GhResult;
   triage: (slug: string, issue: GhIssue) => Promise<Triage>;
+  /** #997: why the organisation does not let issues be sent to this model, or null. Asked once, before the first triage or split. */
+  hold?: () => Promise<string | null>;
   decompose: (slug: string, issue: GhIssue, triageReason: string, note?: string) => Promise<string>; // the model's JSON split, validated here
   runner: QueueDeps["runner"];
   estimate: () => EstimateResult;
@@ -825,6 +827,12 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
     return 0;
   }
 
+  const refused = await d.hold?.() ?? null;
+  if (refused !== null) {
+    d.err(`${who}: nothing was run: ${refused}\n`);
+    return 3;
+  }
+
   // 2. consent before anything billed (`loki start` on named issues asks none, as a single `loki start owner/repo#N` asks none)
   if (!a.yes && !(a.fromStart && (a.numbers || !d.isTTY))) { // a label on a terminal still shows the count and asks once; unattended, the label is the consent
     if (!d.isTTY) {
@@ -1459,6 +1467,7 @@ function issuesDeps(repoDir: string, lokiDir: string, userEnv: NodeJS.ProcessEnv
       return { rc: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? (r.error ? String(r.error) : "") };
     }),
     triage: inject?.triage ?? makeSessionTriage(repoDir, lokiDir, provider),
+    hold: inject?.hold ?? (async () => (await (await import("../e10ext/budget_cap.ts")).holdToEndpoints(repoDir, process.env, { provider })).refused),
     decompose: inject?.decompose ?? makeSessionDecompose(repoDir, lokiDir, provider),
     // A worktree slice keeps its run branch: a dependent slice stacks on it. The sweep after the batch saves and removes them. opts.env is an overlay
     // (a managed run's id, record and cap settings); a value "" there unsets that variable for the child.
