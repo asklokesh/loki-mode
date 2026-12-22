@@ -52,14 +52,16 @@ export function closureStop(b: VerifiedBounds, s: { rounds: number; elapsedS: nu
 export const closureMoved = (before: number, after: number, verdictAfter: string): boolean => verdictAfter === "VERIFIED" || (verdictAfter === "NOT_PROVEN" && after < before);
 /** The independent reviewer's findings on a receipt's NOT PROVEN list (flags and blocks), in receipt order. A first-time flag is still not read by the label rule; the review state of the implement loop is (reviewHolds). */
 export const reviewerFlags = (notProven: readonly unknown[]): string[] => notProven.filter((n): n is string => typeof n === "string" && /^cross-review (flag|block) \(/.test(n));
+/** The follow-up review never said which earlier findings are closed. open_unsaid: it did not, and a question for the person was added to the list since (machine.ts holdQuestion). */
+const openUnsaid = (o: Record<string, unknown>): boolean => o["follow"] === true && Number(o["findings"] ?? 0) > 0 && (o["still_open"] === null || o["open_unsaid"] === true);
 /** The review state of the implement loop (implement output `review_state`) read as holds on the label: a change no review read, a last review that blocked, a follow-up that did not say which findings are closed, and each earlier finding the follow-up still lists. Anything that is not that shape gives []. Pure. */
 export function reviewHolds(s: unknown): string[] {
   if (!s || typeof s !== "object") return [];
-  const o = s as Record<string, unknown>, level = typeof o["level"] === "string" ? o["level"] : "", findings = typeof o["findings"] === "number" ? o["findings"] : 0, open = o["still_open"];
+  const o = s as Record<string, unknown>, level = typeof o["level"] === "string" ? o["level"] : "", open = o["still_open"];
   if (o["changed_unread"] === true) return [`changed after the last review: the code changed after the ${level || "last"} review and no review read that change`];
   const out: string[] = [];
   if (level === "block") out.push("review block open: the last review of this change in the run was a block");
-  if (o["follow"] === true && findings > 0 && open === null) out.push("the follow-up review did not say which earlier findings are closed");
+  if (openUnsaid(o)) out.push("the follow-up review did not say which earlier findings are closed");
   if (Array.isArray(open)) for (const t of open) if (typeof t === "string") out.push(`reviewer finding still open after the fix: ${t}`);
   return out;
 }
@@ -70,8 +72,8 @@ export function reviewHolds(s: unknown): string[] {
  *  that read had more findings than its capped notes show). Pure. */
 export function reviewReread(s: unknown, tree: string): { from: string; findings: string[] } | null {
   if (!s || typeof s !== "object" || reviewHolds(s).length === 0) return null;
-  const o = s as Record<string, unknown>, from = o["tree"], open = o["still_open"], findings = typeof o["findings"] === "number" ? o["findings"] : 0;
-  if (typeof from !== "string" || !/^[0-9a-f]{40,64}$/.test(from) || from === tree || (o["follow"] === true && findings > 0 && open === null)) return null;
+  const o = s as Record<string, unknown>, from = o["tree"], open = o["still_open"];
+  if (typeof from !== "string" || !/^[0-9a-f]{40,64}$/.test(from) || from === tree || openUnsaid(o)) return null;
   const rd = (o["read"] ?? {}) as { notes?: unknown; reasons?: unknown }, notes = Array.isArray(rd.notes) ? rd.notes : [], needOwn = o["level"] === "block" || o["changed_unread"] === true;
   if (needOwn && notesCapped(notes.length, Array.isArray(rd.reasons) ? rd.reasons.length : 0)) return null; // the read's notes are a capped view: a finding past the cap could never be named still open
   const own = needOwn ? notes.filter((n): n is string => typeof n === "string").map(reviewNoteBody) : [], rejudge = [...new Set([...(Array.isArray(open) ? open : []).filter((t): t is string => typeof t === "string" && !QUESTION_HOLD.test(t)), ...own])];

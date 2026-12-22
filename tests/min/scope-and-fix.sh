@@ -874,14 +874,20 @@ ND_FIX="$(cat "$T"/nd.prompt.fix* 2>/dev/null)"; [ -n "$ND_FIX" ] || ND_FIX="$(p
 [ "$(outcome)" = VERIFIED ] && [ "$(ev '[e["data"]["result"] for e in E if e["type"]=="test.result" and e["data"].get("name")=="bun:loki_wall_multiply.test.ts"][-1]')" = pass ] && ok "what next ND10: the blind test is back in the tree for the next check, which passes it" || { bad "what next ND10: the blind test did not run after the fix round"; dump; }
 has "what next ND10: the builder is told an independent check failed, without what it runs" "$ND_FIX" "withheld"
 NDU="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
-import { blindChecks, builderWords, decisionLine, nextStepOf, offeredSteps, ruleStep } from "./src/engine10/fix_in_run.ts";
-import { linesNotShown } from "./src/engine10/stages/implement.ts";
+import { blindChecks, builderWords, decisionLine, nextStepOf, offeredSteps, openItemsAsk, openItemsOf, ruleStep } from "./src/engine10/fix_in_run.ts";
+import { linesNotShown, THIN_FIX_LINE } from "./src/engine10/stages/implement.ts";
+import { reviewHolds, reviewReread } from "./src/engine10/closure.ts";
 const s = (o) => ({ signal: null, stalled: false, grace: false, round: 1, tried: new Set(), canAsk: true, nextModel: "opus", ...o });
 console.log("offered", offeredSteps(s({})).length, offeredSteps(s({ signal: "x" })).join(","), offeredSteps(s({ signal: "x", canAsk: false, tried: new Set(["another_approach"]) })).join(","));
 console.log("rule", [s({}), s({ signal: "x", stalled: true }), s({ signal: "x", stalled: true, nextModel: null }), s({ signal: "x", stalled: true, nextModel: null, grace: true })].map((x) => ruleStep(x).next).join(","));
 console.log("answer", nextStepOf({ next: "ask_person", reason: "r" }, ["ask_person"]), nextStepOf({ next: "hold" }, ["hold"]), nextStepOf("hold", ["hold"]), JSON.stringify(nextStepOf({ next: "hold", reason: " r\n" }, ["hold"])));
 const blind = blindChecks({ wall: { files: [{ path: "loki_wall_x.test.ts" }] }, verify: { blind_checks: ["bun:secret.test.ts"] } });
 console.log("words", builderWords("check fails", "bun:secret.test.ts", blind).includes("secret"), builderWords("check fails", "bun:own.test.ts", blind));
+const oi = openItemsAsk("t", openItemsOf([{ kind: "check fails", detail: "bun:secret.test.ts", cause: "change" }]), [], ["bun:secret.test.ts failed", "lint failed"], blind).evidence.join("\n");
+console.log("openitems", oi.includes("secret"), oi.includes("lint failed"));
+console.log("thin", THIN_FIX_LINE.includes("loki-proof.sh"));
+const unsaid = { level: "flag", findings: 2, follow: true, open_unsaid: true, still_open: ["QUESTION: which one?"], tree: "a".repeat(40) };
+console.log("unsaid", reviewHolds(unsaid).length, reviewReread(unsaid, "b".repeat(40)));
 const lines = linesNotShown([{ item: "2", what: "opens the vault", ok: false, out: "vault says no" }, { item: "1", what: "a", ok: true }], ["first line", "second line"]);
 console.log("lines", lines.includes("- item 2: second line"), lines.includes("vault"), lines.includes("first line"));
 console.log(decisionLine({ type: "next.decided", data: { next: "hold", reason: "r", fallback: true } })); console.log(decisionLine({ type: "route.escalated", data: { from: "haiku", to: "sonnet", reason: "stuck" } }), decisionLine({ type: "cost", data: {} }));
@@ -890,6 +896,9 @@ has "what next unit: every step is offered while the work moves; after a stall g
 has "what next unit: the rule goes on, moves up at a stall, holds with no next model, and keeps its one more round" "$NDU" "rule send_back,change_model,hold,send_back"
 has "what next unit: a question with no text, a step with no reason and a bare word are no answer" "$NDU" 'answer null null null {"next":"hold","reason":"r"}'
 has "what next unit: a blind check's name never reaches the builder; its own test does" "$NDU" "words false bun:own.test.ts"
+has "what next unit: the model that writes the builder's instruction does not read a blind check either" "$NDU" "openitems false true"
+has "what next unit: the author's fix turn is not told where the proof script is" "$NDU" "thin false"
+has "what next unit: a question added for the person leaves the hold of a follow-up that never said what is closed" "$NDU" "unsaid 2 null"
 has "what next unit: a proof that failed reaches the builder as the text of the line only" "$NDU" "lines true false false"
 has "what next unit: the run view says when the rule decided" "$NDU" "what next: stop here: r (the rule decided: no model gave a usable answer)"
 has "what next unit: the run view shows a move, and nothing for other events" "$NDU" "moved from haiku to sonnet: stuck null"

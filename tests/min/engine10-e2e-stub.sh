@@ -3693,15 +3693,15 @@ case "$TWF" in *" pa=script rounds=1 restored=calc.ts created=prover-made.txt "*
 tw_cfg; echo wrong > "$TWD/cfg/first"; echo fixit > "$TWD/cfg/fix"; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'
 tw_engine failing; TWF="$(tw_facts)"; TWFIX="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-impl-pf$' | head -1)"
 case "$TWF" in *" pa=script rounds=2 "*" undone=false "*" reruns=3 last=0/0 "*)
-    [ "$TWSESS" = "author prover author-fix prover-resume " ] && [ -n "$TWFIX" ] && grep -qF 'Do not edit $LOKI_SCRATCH/loki-proof.sh' "$TWDIR/prompts/$TWFIX" && grep -qF 'item one' "$TWDIR/prompts/$TWFIX" \
-        && ok "THIN-WRAP stub run 9: a failing check gives one author turn (its text names the check and says not to edit the proof), then one prover resume, then a passing run of Loki's copy; no second author turn" || bad "THIN-WRAP stub run 9 sessions: '$TWSESS', fix prompt '$TWFIX'" ;;
+    [ "$TWSESS" = "author prover author-fix prover-resume " ] && [ -n "$TWFIX" ] && [ ! -e "$TWDIR/author-saw-proof" ] && grep -qF 'Do not write a proof script' "$TWDIR/prompts/$TWFIX" && grep -qF 'item one' "$TWDIR/prompts/$TWFIX" \
+        && ok "THIN-WRAP stub run 9: a failing check gives one author turn (its text names the line, and the proof script is out of its scratch directory), then one prover resume, then a passing run of Loki's copy; no second author turn" || bad "THIN-WRAP stub run 9 sessions: '$TWSESS', fix prompt '$TWFIX'" ;;
     *) bad "THIN-WRAP stub run 9 gave: $TWF (sessions '$TWSESS')" ;; esac
 # Cell 10: the author's one fix turn breaks a check that passed. The turn is undone, fix_turn.undone is true, the finding handed back is still open, and the run is NOT PROVEN held by review open.
 tw_cfg; echo break > "$TWD/cfg/fix"; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "multiply-docs" calc.ts'
 tw_engine undo LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG; TWF="$(tw_facts)"
 case "$TWF" in "NOT_PROVEN thin=true "*" rounds=1 "*" undone=true "*" open=yes "*" leak=no")
     TWFIX="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-impl-pf$' | head -1)"
-    [ "$TWSESS" = "author prover author-fix " ] && [ -n "$TWFIX" ] && grep -qF 'stub reviewer concern' "$TWDIR/prompts/$TWFIX" && ! grep -qF 'add a check for it to $LOKI_SCRATCH/loki-proof.sh' "$TWDIR/prompts/$TWFIX" && grep -qF 'Do not edit $LOKI_SCRATCH/loki-proof.sh' "$TWDIR/prompts/$TWFIX" && ok "THIN-WRAP stub run 10 (the hand-back carries the reviewer finding, no add-a-check sentence and the do-not-edit line): a fix turn that breaks a passing check is undone (nothing of it is committed), no prover resume follows, and the run is NOT PROVEN held by review open" || bad "THIN-WRAP stub run 10 sessions: '$TWSESS'" ;;
+    [ "$TWSESS" = "author prover author-fix " ] && [ -n "$TWFIX" ] && grep -qF 'stub reviewer concern' "$TWDIR/prompts/$TWFIX" && ! grep -qF 'add a check for it to $LOKI_SCRATCH/loki-proof.sh' "$TWDIR/prompts/$TWFIX" && grep -qF 'Do not write a proof script' "$TWDIR/prompts/$TWFIX" && ok "THIN-WRAP stub run 10 (the hand-back carries the reviewer finding, no add-a-check sentence and the do-not-edit line): a fix turn that breaks a passing check is undone (nothing of it is committed), no prover resume follows, and the run is NOT PROVEN held by review open" || bad "THIN-WRAP stub run 10 sessions: '$TWSESS'" ;;
     *) bad "THIN-WRAP stub run 10 gave: $TWF (sessions '$TWSESS')" ;; esac
 # Cell 11: the prover leaves no script while the author leaves its own passing one. The author's script never counts; the run is NOT PROVEN with the new note and
 # never VERIFIED, and no author turn asks for a script. Plant: noOwnProofNotes ignores `independent` and this leg reads VERIFIED (the line check marks both MET).
@@ -4998,7 +4998,7 @@ DEPY
 tw_cfg; echo note > "$TWD/cfg/fix"; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
 tw_engine rounds LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG; DE_RR="$(de_rr)"; DE_FIX2="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-impl-pf-pf$' | head -1)"
 [ "$DE_RR" = "rounds=1 undone=false reads=3 follows=2 closing=0 fix_undone=false" ] && [ "$TWSESS" = "author prover author-fix author-fix prover-resume " ] \
-    && [ -n "$DE_FIX2" ] && grep -qF 'stub reviewer concern' "$TWDIR/prompts/$DE_FIX2" && grep -qF 'Do not edit $LOKI_SCRATCH/loki-proof.sh' "$TWDIR/prompts/$DE_FIX2" \
+    && [ -n "$DE_FIX2" ] && grep -qF 'stub reviewer concern' "$TWDIR/prompts/$DE_FIX2" && grep -qF 'Do not write a proof script' "$TWDIR/prompts/$DE_FIX2" \
     && ok "DELIVER-ENG D: a fix turn the follow-up review still flags gets one more author turn with the finding; the next follow-up read that does not lower the count ends the loop ($DE_RR)" \
     || bad "DELIVER-ENG D: extra round: $DE_RR sessions '$TWSESS' fix2 '$DE_FIX2'"
 rm -f "$TWD/cfg/fix2"; tw_engine rounds0 LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG LOKI_E10_REVIEW_EXTRA_ROUNDS=0; DE_RR0="$(de_rr)"
@@ -6198,7 +6198,7 @@ case "$FIR_FACTS | $FH" in "NOT_PROVEN sessions=1 head_ok=yes dirty=kept "*"| li
 fir_run hookmeet "${FIR_SEAL[@]}" FIR_MEET=1; unset FIR_PREP
 case "$FIR_FACTS" in "VERIFIED sessions=1 head_ok=yes dirty=kept "*) git -C "$FIR_REPO" show "$(fir_tip):calc.test.ts" | grep -q 'licence: MIT' && [ -z "$(git -C "$FIR_REPO" for-each-ref refs/loki/refused)" ] && ok "commit hook F7: the session meets the hook, so the paid round is kept and the run reads VERIFIED" || bad "commit hook F7: the tip has no licence line or a refused ref is left" ;; *) bad "commit hook F7: $FIR_FACTS" ;; esac
 cat > "$T/hookunit.ts" <<'TS'
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs"; import { execFileSync } from "node:child_process"; import { join } from "node:path";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"; import { execFileSync } from "node:child_process"; import { join } from "node:path";
 const S = process.env.HU_SRC!, D = process.env.HU_DIR!, R = join(D, "repo"), git = (d: string, ...a: string[]): string => execFileSync("git", ["-C", d, ...a], { encoding: "utf8" }).trim();
 const seal = await import(`${S}/engine10/stages/seal.ts`), ir = await import(`${S}/commands/issues_run.ts`), m = await import(`${S}/engine10/machine.ts`);
 mkdirSync(R, { recursive: true }); git(R, "init", "-q", "-b", "main"); git(R, "config", "user.name", "e2e"); git(R, "config", "user.email", "e2e@example.invalid");
@@ -6217,11 +6217,16 @@ let n = 0, seen: unknown = null; const st = (name: string, run: () => Promise<un
 const stages: Record<string, unknown> = { implement: st("implement", async () => ({ status: "completed", data: { exit: "done" } })), verify: st("verify", async () => (n++ ? { status: "failed", data: {}, reason: "cut" } : { status: "completed", data: { checks: [{ name: "x", result: "pass", n: 1 }], failures_grouped: [], not_proven: [] } })), commit: st("commit", async () => ({ status: "completed", data: { committed: true, hook_rewrote: true } })) };
 const D2 = join(D, "m"); mkdirSync(D2, { recursive: true }); stages.seal = { ...st("seal", async () => ({ status: "completed", data: {} })), run: async (c: { outputs: () => Record<string, { not_proven?: unknown }> }) => { seen = c.outputs().verify?.not_proven; return { status: "completed", data: {} }; } };
 process.env.LOKI_JUDGE = "0"; await m.runMachine({ ...ctx, repoDir: R, runDir: D2, deep: false, capS: 2000, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now() } } as never, { load: async (x: string) => (stages[x] ?? null) as never, flow: ["implement", "verify", "commit", "seal"] as never, startedAtMs: Date.now() });
-console.log("CUT", n, JSON.stringify(seen)); process.exit(0);
+console.log("CUT", n, JSON.stringify(seen));
+// a run stopped inside a fix round goes on: the blind test it had taken out of the tree is back before verify looks
+const blindTest = join(R, "loki_wall_x.test.ts"), D3 = join(D, "m3"); let back = ""; mkdirSync(D3, { recursive: true }); stages.verify = st("verify", async () => { try { back = readFileSync(blindTest, "utf8"); } catch { back = "missing"; } return { status: "completed", data: { checks: [], failures_grouped: [], not_proven: [] } }; });
+await m.runMachine({ ...ctx, repoDir: R, runDir: D3, deep: false, capS: 2000, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now() } } as never, { load: async (x: string) => (stages[x] ?? null) as never, flow: ["verify"] as never, startedAtMs: Date.now(), restored: { implement: { exit: "done" }, wall: { files: [{ path: "loki_wall_x.test.ts" }], readOnlyFiles: [{ path: blindTest, content: "blind" }] } } as never });
+console.log("BACK", back); process.exit(0);
 TS
 HU="$(cd "$ROOT/loki-ts" && HU_SRC="$ROOT/loki-ts/src" HU_DIR="$T/hookunit" bun "$T/hookunit.ts" 2>&1)"
 has "commit hook H6: a file name is progress, a time, a line number or a random word is not" "$HU" "KEY true false true"
 has "commit hook H8: a part whose worktree is removed leaves its refused work under a ref, on no branch, and one command brings it back" "$HU" "PART failed no ticket main | export const a = 2;"
+has "blind tests: a run stopped inside a fix round has them back in the tree before its next check" "$HU" "BACK blind"
 has "commit hook H9: when the verify after the hook's rewrite does not end, the label says so" "$HU" 'CUT 2 ["the files changed around the commit (the repository'"'"'s commit hook) and Loki did not finish checking them again"]'
 # A TEST THAT NEEDS A DATABASE PROVES THE CHANGE TOO, and what the result says is left (FireLater#129: Loki started the database for the check, not for the same
 # test on the code before the change). initdb and pg_ctl are the stand-ins above; node runs the tests. Plants (each makes the named leg fail):

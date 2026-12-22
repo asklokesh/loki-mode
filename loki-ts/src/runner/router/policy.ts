@@ -9,7 +9,7 @@ import { catalogTierRank, chooseSessionModel, claudeModelsNamedElsewhere, PROVID
 import type { RunContext, SessionResult, SessionRunOptions } from "../../engine10/types.ts";
 import { REDO_CHALLENGE } from "../../util/conflict_resume.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
-import { redactSecrets } from "../../util/redact.ts";
+import { redactSecrets, sanitizeReason } from "../../util/redact.ts";
 import { findConfig, loadSchema, validate, type Json } from "../../workspace/config.ts";
 import { presetExecutor, routerEnabled } from "./flag.ts";
 import { repoHistoryFloor } from "./history.ts";
@@ -67,10 +67,12 @@ const catalogClaude = (env: Env): Json => {
 /** Two names of one model: an alias and its id are the same. */
 export const sameModel = (a: string, b: string): boolean => a === b || resolveClaudeModel(a) === resolveClaudeModel(b);
 
+/** The roles that are one call with no tools: they run on a Claude model whatever agent the adapter starts. */
+const PLAIN_CALL_ROLES: ReadonlySet<string> = new Set(["what-next", "line-mapping"]);
 export type PolicyFile = Partial<Record<string, Partial<Record<PolicyRole, string[]>>>>;
 /** The model_policy block of a loki.yaml text: {} when it has none, or why it cannot be used. A block that cannot be read is an error, never no policy. */
 export function parseModelPolicy(text: string): { policy: PolicyFile } | { error: string } {
-  if (!/^model_policy[ \t]*:/m.test(text)) return { policy: {} };
+  if (!/(?:^|[{,])\s*["']?model_policy["']?\s*:/m.test(text)) return { policy: {} }; // the key in any form YAML allows, so a quoted one is never read as no policy
   let data: unknown;
   try {
     data = (globalThis as unknown as { Bun: { YAML: { parse(s: string): unknown } } }).Bun.YAML.parse(text);
@@ -86,9 +88,10 @@ export function parseModelPolicy(text: string): { policy: PolicyFile } | { error
     for (const [role, models] of Object.entries(roles ?? {})) {
       const at = `model_policy.${adapter}.${role}`;
       if (!models || models.length === 0) return { error: `${at} allows no model; name at least one, or remove the line to use the default` };
-      if (adapter !== "claude") continue;
+      const plainCall = PLAIN_CALL_ROLES.has(role);
+      if (adapter !== "claude" && !plainCall) continue;
       const bad = models.map((m) => unknownClaudeModel(m)).find((x) => x !== null);
-      if (bad) return { error: `${at}: ${bad}` };
+      if (bad) return { error: `${at}: ${bad}${adapter === "claude" ? "" : "; this role is a call with no tools, which runs on a Claude model on every adapter"}` };
       const down = models.findIndex((m, i) => i > 0 && (catalogTierRank(m) ?? 0) > (catalogTierRank(models[i - 1]!) ?? 0));
       if (down > 0) return { error: `${at} must list the weakest model first, and ${models[down]} is weaker than ${models[down - 1]} before it` };
     }
@@ -127,7 +130,11 @@ function checkerFor(role: CheckerRole, env: Env, adapter: string, runModel: stri
   if ((adapter !== "claude" && !reading) || (env["LOKI_MODEL_ROUTE"] ?? "").trim() !== "") return pick(runModel, "own");
   const pinned = typeof block[role] === "string" ? (block[role] as string) : resolveLabelModel("sonnet");
   const family = TIERS[tierOf(pinned)] ?? "sonnet";
-  if (claudeModelsNamedElsewhere(family, e)) return pick(reading ? pinned : family, "own"); // a plain call needs a full id, a session takes the family name
+  if (claudeModelsNamedElsewhere(family, e)) {
+    const siteName = adapter === "claude" && runModel !== "" && runModel !== PROVIDER_DEFAULT_MODEL && unknownClaudeModel(runModel) !== null;
+    if (siteName) return pick(runModel, "own"); // the run is on a name only this gateway or cloud knows: it may serve no other
+    return pick(reading ? pinned : family, "own"); // a plain call needs a full id, a session takes the family name
+  }
   const cap = ceilingOf(env);
   if (cap !== null && tierOf(pinned) > cap) return pick(resolveLabelModel(TIERS[cap]!), "override", `LOKI_MAX_TIER=${TIERS[cap]}`);
   return pick(pinned, "pinned");
@@ -291,7 +298,7 @@ export function escalateBuild(ctx: BuildCtx, stage: "implement" | "fix", reason:
   const from = buildModelNow(ctx);
   const to = nextBuildModel(ctx);
   if (to === null) return null;
-  const moved: Escalation = { from, to, reason: redactSecrets(reason).slice(0, 300), by, stage };
+  const moved: Escalation = { from, to, reason: sanitizeReason(redactSecrets(reason)).slice(0, 300), by, stage };
   if (ctx.build) ctx.build.model = to;
   ctx.emit("route.escalated", stage, { unit: "run", trigger, ...moved });
   return moved;

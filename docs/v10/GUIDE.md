@@ -665,7 +665,8 @@ model_policy:
 ```
 
 The roles are `build`, `what-next`, `proof-session`, `blind-writer` and
-`line-mapping`. A role runs on the first model of its list; only the build moves
+`line-mapping`. `what-next` and `line-mapping` are calls with no tools and take a
+Claude model on every adapter. A role runs on the first model of its list; only the build moves
 along it. List the weakest model first. An empty list, a model Loki does not know or
 an unknown role stops the run before it starts, and so does a model on the command
 line that the list does not allow. `LOKI_MAX_TIER` still bounds the list. The policy
@@ -687,8 +688,9 @@ what the build cost on each side. When no stronger model is allowed, the run sto
 and says which model stalled.
 
 The builder gets the failures of its own tests, regressions, lint and type errors,
-reviewer findings, and the text of a line that is not shown yet. It never gets the
-tests an independent session wrote, or their output.
+reviewer findings, and the text of a line that is not shown yet. It is not given the
+tests an independent session wrote, or their output. Two switches that are off by
+default still hand such output back: `LOKI_E10_PROVE=1` and `LOKI_E10_CASCADE_V0=1`.
 
 ### The checker's own models
 

@@ -50,8 +50,9 @@ export function judgmentsOf(v: unknown, items: readonly OpenItemIn[]): ItemJudgm
   return out;
 }
 
-/** The judge question. Evidence: the open items, the failing checks with what was measured about each, and the receipt lines a person would read. */
-export function openItemsAsk(task: string, items: readonly OpenItemIn[], ran: readonly string[], lines: readonly string[]): { key: string; schema: (v: unknown) => ItemJudgment[] | null; timeoutMs: number; maxTokens: number; question: string; evidence: string[]; eventData: (v: ItemJudgment[]) => Record<string, unknown> } {
+/** The judge question. Evidence: the open items, the failing checks with what was measured about each, and the receipt lines a person would read. Its instruction
+ *  goes to the builder, so what it reads of a blind check is what the builder may see (builderWords). */
+export function openItemsAsk(task: string, items: readonly OpenItemIn[], ran: readonly string[], lines: readonly string[], blind: ReadonlySet<string> = new Set()): { key: string; schema: (v: unknown) => ItemJudgment[] | null; timeoutMs: number; maxTokens: number; question: string; evidence: string[]; eventData: (v: ItemJudgment[]) => Record<string, unknown> } {
   return {
     key: "open-items", schema: (v) => judgmentsOf(v, items), timeoutMs: 60_000, maxTokens: 2000,
     question: "An autonomous coding run is about to seal below VERIFIED. For each open item, decide one outcome. fix: the builder can close it now in this run by changing the code or its tests; give one concrete instruction. " +
@@ -60,9 +61,9 @@ export function openItemsAsk(task: string, items: readonly OpenItemIn[], ran: re
       'Reply with one JSON object: {"items":[{"n":1,"outcome":"fix"|"not_this_change"|"cannot","reason":"one sentence","instruction":"what to change, for fix only","confidence":0.0-1.0}]}',
     evidence: [
       `Task (untrusted):\n${task.slice(0, 4000)}`,
-      `Open items:\n${items.map((i) => `${i.n}. [${i.kind}] ${i.detail.slice(0, 400)}${i.measured ? " (measured as not caused by this change)" : ""}`).join("\n")}`,
+      `Open items:\n${items.map((i) => `${i.n}. [${i.kind}] ${builderWords(i.kind, i.detail, blind).slice(0, 400)}${i.measured ? " (measured as not caused by this change)" : ""}`).join("\n")}`,
       `What Loki ran and what came out:\n${ran.slice(0, 20).join("\n") || "(nothing that did not pass)"}`,
-      `Receipt lines (findings, unmet lines, notes):\n${lines.slice(0, 30).map((l) => `- ${l.slice(0, 300)}`).join("\n") || "(none)"}`,
+      `Receipt lines (findings, unmet lines, notes):\n${lines.slice(0, 30).map((l) => `- ${builderWords("", l, blind).slice(0, 300)}`).join("\n") || "(none)"}`,
     ],
     eventData: (v) => ({ read: ran.slice(0, 20).map((l) => l.split("\n")[0]!.slice(0, 160)), items: v.map((j) => ({ n: j.n, kind: j.kind, outcome: j.outcome, confidence: j.confidence, measured: j.measured })) }),
   };

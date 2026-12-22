@@ -166,6 +166,9 @@ say("file", p.build.join(">") + " " + p.source + " start=" + startSettings(p, D,
 say("refused", r({ LOKI_SESSION_MODEL: "opus" }, "opus", f).error);
 say("checker", [who(d), who(p), who(r({ LOKI_SESSION_MODEL: "haiku" }, "haiku"))].every((x, _, a) => x === a[0]) + " " + who(d));
 say("gateway", who(r({ ...D, ANTHROPIC_BASE_URL: "http://gateway.test" }, "sonnet")));
+say("sitemodel", who(r({ LOKI_MODEL_OVERRIDE: "qwen3-coder", ANTHROPIC_BASE_URL: "http://gateway.test" }, "qwen3-coder")));
+say("quoted", err("\"model_policy\":\n  claude:\n    build: []\n"));
+say("plaincall", err("model_policy:\n  opencode:\n    build: [openai/gpt-5]\n    line-mapping: [openai/gpt-5]\n"));
 console.log(policyLines(r({ ...D, LOKI_ROLE_TEST: "opus" }, "sonnet")).at(-1));
 writeFileSync(f, block("line-mapping: [opus]"));
 say("mapping", who(r(D, "sonnet", f)).split(",")[2]);
@@ -190,6 +193,9 @@ has "policy: loki.yaml names the start and the next model, and there is none aft
 has "policy: a model the file does not allow is refused before the run" "$PO" "refused the model opus is not allowed for build on claude by policy.yaml (model_policy.claude.build: haiku, sonnet)"
 has "checker: the three roles run on the pinned model whatever builds" "$PO" "checker true claude-sonnet-5-5:pinned,claude-sonnet-5-5:pinned,claude-sonnet-5-5:pinned"
 has "checker: a gateway uses its own model" "$PO" "gateway sonnet:own,sonnet:own,"
+has "checker: a gateway run on a name only that gateway knows is checked on it, never on one it may not serve" "$PO" "sitemodel qwen3-coder:own,qwen3-coder:own,qwen3-coder:own"
+has "policy: a quoted key is the same block, never no policy" "$PO" "quoted model_policy.claude.build allows no model"
+has "policy: a call with no tools takes a Claude model on every adapter" "$PO" "plaincall model_policy.opencode.line-mapping: unknown model 'openai/gpt-5'"
 has "checker: a model a person names is printed as theirs and not calibrated" "$PO" "named by the test role; checker model not calibrated"
 has "checker: loki.yaml can name the model that reads the lines" "$PO" "mapping claude-opus-5-5:override"
 has "policy: a run reads the policy it started with, not the file as it is now" "$PO" "carried haiku>sonnet claude-sonnet-5-5"

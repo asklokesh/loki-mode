@@ -152,6 +152,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   const outputs: Partial<Record<StageName, Obj>> = {};
   const partials: Partial<Record<StageName, Obj>> = {}; // latest evidence a running stage published (verify), kept if the stage is stopped
   let capHit = false, fatal: string | null = null; if (opts.restored) Object.assign(outputs, opts.restored);
+  if (opts.restored?.wall && !opts.restored.commit) restoreReadOnly((opts.restored.wall.readOnlyFiles as ReadOnlyFile[] | undefined) ?? []); // a run stopped inside a fix round left its blind tests out of the tree (stages/fix.ts hideBlindTests): they are back before anything is checked
   let limited: UsageLimitHit | null = null; const limitCtl = new AbortController(); // USAGE-LIMIT: the first limit hit; aborting limitCtl cuts every running stage
   let startMs = opts.startedAtMs ?? ctx.clock.now(); // moved forward by the time a person took to answer (holdClock)
   if (ctx.startedAtMs === undefined) ctx.startedAtMs = startMs;
@@ -467,7 +468,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (capReached() || fatal || limited) break;
       const open = fir.openItemsOf(ev.reasons), kinds = open.map((i) => i.kind);
       let work: { kind: string; why: string; detail: string }[] = [], legacy: ReturnType<typeof closurePlan> | null = null;
-      const js = useJudge && open.length ? (open.every((i) => i.measured) ? fir.judgmentsOf({ items: [] }, open) : await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as EventType, st as StageName | null, d) }, fir.openItemsAsk(String(outputs.intake?.task ?? ""), open, fir.checkEvidence(outputs as Parameters<typeof fir.checkEvidence>[0], cachedRerun(ctx.repoDir, ctx.runDir)), ev.notProven))) : null;
+      const js = useJudge && open.length ? (open.every((i) => i.measured) ? fir.judgmentsOf({ items: [] }, open) : await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as EventType, st as StageName | null, d) }, fir.openItemsAsk(String(outputs.intake?.task ?? ""), open, fir.checkEvidence(outputs as Parameters<typeof fir.checkEvidence>[0], cachedRerun(ctx.repoDir, ctx.runDir)), ev.notProven, blindChecks(outputs as Parameters<typeof blindChecks>[0])))) : null;
       if (js) {
         for (const j of js) judged.set(`${j.kind}\n${j.detail}`, j);
         const blind = blindChecks(outputs as Parameters<typeof blindChecks>[0]);
@@ -604,7 +605,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   /** Puts one question for the person on the result of finished work: it holds the label as their decision, never as work to run again. */
   const holdQuestion = (question: string, inPlaceOf?: string): void => {
     const rs = (outputs.implement?.review_state ?? {}) as Obj, open = (Array.isArray(rs.still_open) ? (rs.still_open as string[]) : []).filter((x) => x !== inPlaceOf);
-    outputs.implement = { ...outputs.implement, review_state: { ...rs, still_open: [...open, `${QUESTION_HOLD_LEAD}${question}`.slice(0, 300)] } };
+    outputs.implement = { ...outputs.implement, review_state: { ...rs, ...(rs.still_open === null ? { open_unsaid: true } : {}), still_open: [...open, `${QUESTION_HOLD_LEAD}${question}`.slice(0, 300)] } }; // open_unsaid: the hold of a follow-up that never said what is closed stays beside the question
   };
   /** Reviewer findings the builder answered with a written reason become questions for the person, and the next review is told so. The findings it moved. */
   const putToPerson = (work: readonly { kind: string; detail: string }[], answers: ReadonlyMap<number, string>): string[] => {

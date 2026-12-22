@@ -58,6 +58,7 @@ if [ "$st" = implement ]; then
     *-impl-pf | *-impl-pf-pf | *-impl-pf-pf-pf)
       case "$prompt" in *"CHECK WRONG <item number>"*) ;; *) logit implement-other; exec "$real" "$@" ;; esac # only the thin route's fix turns carry this line (REVIEW-ROUNDS: -pf-pf is the next one)
       logit author-fix
+      [ -f "${LOKI_SCRATCH:-/nonexistent}/loki-proof.sh" ] && [ -n "${TW_LOG:-}" ] && : > "$(dirname "$TW_LOG")/author-saw-proof" # the proof an independent session wrote is never in the author's reach
       fixcfg="$cfg/fix"; case "${LOKI_ITERATION:-}" in *-pf-pf) [ -f "$cfg/fix2" ] && fixcfg="$cfg/fix2" ;; esac
       case "$(cat "$fixcfg" 2>/dev/null)" in
         fixit) python3 -I -c 's=open("calc.ts").read(); i=s.rfind("return a + b;"); open("calc.ts","w").write(s[:i]+"return a * b;"+s[i+13:]) if i >= 0 else None' ;;

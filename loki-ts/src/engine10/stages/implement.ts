@@ -82,7 +82,7 @@ export function combinedHandBack(found: string[], unmetText: string): string {
 }
 /** THIN-WRAP (#712): on the thin route the author never writes or repairs the proof. The one fix turn's text is combinedHandBack's with the proof sentence taken
  *  out of the review paragraph and this line after it, so a hand-back of failing checks alone carries it too. "" when there is nothing to hand back. */
-export const THIN_FIX_LINE = "Fix the product. Do not edit $LOKI_SCRATCH/loki-proof.sh and do not add checks to it; Loki runs its own copy. If a check is wrong against the issue, say so on a line starting CHECK WRONG <item number>: and leave it.";
+export const THIN_FIX_LINE = "Fix the product. Do not write a proof script; Loki runs its own and withholds it. If one of these lines asks for something the issue does not, say so on a line starting CHECK WRONG <item number>: and leave it.";
 const HANDBACK_PROOF_CLAUSE = ", add a check for it to $LOKI_SCRATCH/loki-proof.sh under the acceptance item it belongs to, and run the proof again until it passes";
 export function thinHandBack(found: string[], failing: string): string { const t = combinedHandBack(found, failing).replace(HANDBACK_PROOF_CLAUSE, ""); return t ? `${t}\n\n${THIN_FIX_LINE}` : ""; }
 /** What the author is told when an independent proof failed: the text of each line of the request that is not shown yet. Never what the proof runs, nor its output. */
@@ -336,6 +336,11 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   const sd = d.scratch, o = ctx.outputs();
   for (const f of [join(sd.dir, PROOF_SCRIPT), join(ctx.runDir, PROOF_SCRIPT)]) rmSync(f, { force: true }); // the proof Loki counts is the prover's: a script the author left never counts here
   const measure = (): Promise<{ pr: ProofRerun | null; pb: ProofBase | null }> => measureProof(ctx, signal, d.proofRounds);
+  // The author's session shares the scratch directory with the prover: the script leaves it before the author works (Loki holds its own copy, and T7 puts that back for the prover)
+  const toAuthor = async (found: string[], failing: string, text: string): Promise<boolean> => {
+    if (existsSync(join(ctx.runDir, PROOF_SCRIPT))) rmSync(join(sd.dir, PROOF_SCRIPT), { force: true });
+    return d.author!(found, failing, text);
+  };
   const base = { issue: d.issue, cardLine: d.cardLine, knownText: d.knownText, hasAuthor: d.author !== null, scratch: sd, ...(d.pathAppend?.length ? { pathAppend: d.pathAppend } : {}), limitS: d.limitS, signal };
   const ids: string[] = [], restored: string[] = [], created: string[] = [], note = (r: ProofAuthorRun): void => { ids.push(r.iterationId); restored.push(...r.restored); created.push(...r.created); };
   // REVIEW-BESIDE-PROOF: the first review's model call starts now, on the tree the implementer left; it is always settled before this function returns
@@ -364,7 +369,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   let fix: ThinProofResult["fix_turn"] = null, stillOpen: string[] | null = null, pr2: ProofRerun | null = null, pb2: ProofBase | null = null, wrong: string[] = [];
   if (text && d.author && !signal.aborted) {
     const pre = snapshotDiff(ctx.repoDir, ctx.baseSha);
-    if (await d.author(handFound, failing, text)) {
+    if (await toAuthor(handFound, failing, text)) {
       const paths = turnChangedPaths(pre, snapshotDiff(ctx.repoDir, ctx.baseSha)); wrong = checkWrongLines(d.reply());
       if (pr1 && !signal.aborted && existsSync(join(ctx.runDir, PROOF_SCRIPT))) ({ pr: pr2, pb: pb2 } = await measure()); // never keepProofScript here: an author edit to the scratch copy never reaches Loki's
       const regressed = pr1 && pr2 ? regressedChecks(pr1.checks, pr2.checks) : [];
@@ -381,7 +386,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     const again = await d.follow(t); if (!again.length || signal.aborted || ctx.overCap?.() === true) break; // the follow-up read itself costs: check the cap again before the author turn
     if (again.length < best) { best = again.length; still = 0; } else if (++still >= noProgressRounds()) break;
     const text = thinHandBack(again, ""), pre = snapshotDiff(ctx.repoDir, ctx.baseSha), before = pr2 ?? pr1;
-    if (!text || !(await d.author(again, "", text))) break;
+    if (!text || !(await toAuthor(again, "", text))) break;
     const paths = turnChangedPaths(pre, snapshotDiff(ctx.repoDir, ctx.baseSha)); wrong = [...wrong, ...checkWrongLines(d.reply())];
     let prN: ProofRerun | null = null, pbN: ProofBase | null = null;
     if (before && !signal.aborted && existsSync(join(ctx.runDir, PROOF_SCRIPT))) ({ pr: prN, pb: pbN } = await measure());
