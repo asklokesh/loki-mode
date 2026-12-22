@@ -25,7 +25,6 @@ import { errorsById, failedCount } from "./failures.ts";
 import { holdItemId } from "./hold_labels.ts"; import { type Candidate, whyNot } from "../util/label_gate.ts"; import type { ServedRun } from "../util/mutation_proof.ts";
 import type { ItemSettledData, RunContext, StageName } from "./types.ts";
 import { isTestFile } from "../util/test_file_text.ts";
-import { escapeRegex } from "../util/regex_escape.ts";
 
 /** RW-02 TITLE STAND-IN (LOKI_E10_TITLE_ACCEPTANCE, default on; 0/off/false/no opts out): the lines of a run on the proof road whose task has no acceptance
  *  list of its own. The plan's intent-card "Acceptance:" lines when a plan session ran for its own reasons (a large or hard task, consent); otherwise the
