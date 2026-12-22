@@ -20,6 +20,7 @@ import { programCompositeLines, programHolds, sealProgramComposite, type Program
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { confirmRequested, issueAcceptance } from "../util/intent_card.ts";
 import { trustedKeys } from "../util/receipt_record.ts";
+import { notCounted, readProof } from "../util/label_gate.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { RUN_OWNER_ENV } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -174,7 +175,7 @@ async function programStateOf(repoDir: string, progRef: string, rec: R.ProgramRe
   }
   const state: ProgramState = {
     parts: parts.map(({ w, x }) => ({ id: x.id, title: x.title, parent: null, wave: w, outcome: (x.result?.verdict ? currentLabel(x.result.verdict) : null) ?? (x.state === "done" ? "VERIFIED" : x.state === "held" || x.state === "lost" ? `${x.state.toUpperCase()}${x.note ? ` (${x.note})` : ""}` : `NOT RUN (${x.state})`),
-      pr: null, cost: x.closing ? "-" : typeof x.usd === "number" ? `$${x.usd.toFixed(2)}` : x.result ? "NOT RECORDED" : "-", usd: !x.closing && typeof x.usd === "number" ? x.usd : null, /* the closing check runs no session */ ...partialSpend(x), landed: x.state === "done", superseded_by: x.superseded_by ?? null, ...(x.withdrawn ? { withdrawn: true } : {}), lines: x.lines ?? [], receipt: x.result?.receipt ?? null, ...(x.closing ? { closing: true } : {}) })),
+      pr: null, cost: x.closing ? "-" : typeof x.usd === "number" ? `$${x.usd.toFixed(2)}` : x.result ? "NOT RECORDED" : "-", usd: !x.closing && typeof x.usd === "number" ? x.usd : null, /* the closing check runs no session */ ...partialSpend(x), landed: x.state === "done", superseded_by: x.superseded_by ?? null, ...(x.withdrawn ? { withdrawn: true } : {}), lines: x.lines ?? [], receipt: x.result?.receipt ?? null, proof: x.result?.receipt ? readProof(rg.readJson(resolve(repoDir, x.result.receipt))) : null, ...(x.closing ? { closing: true } : {}) })),
     acceptance: rec.acceptance.map((l) => ({ id: l.id, text: l.text, state: lineProven(l) ? "proven" : l.state === "proven" ? "open" : l.state, proven_by: lineProven(l) ? l.proven_by?.receipt ?? null : null, reason: l.reason })),
     oracle, closing: closing ? { id: closing.id, outcome: currentLabel(closing.result?.verdict ?? "NOT RUN"), integrated, receipt: closing.result?.receipt ?? null } : null,
     complete: o.complete ?? rec.complete, uncovered: rg.inventoryAccount(rec).uncovered, stopped: o.stopped, nothingToCompare: nothing };
@@ -544,6 +545,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
      *  worktree here; its commits were fetched into this checkout). */
     const settle = (x: R.ProgramPart, r: RunResult, a: { runId: string; receipt: string | null; head: string; tip: string; wt: string | null }): Promise<ProgramStopNote | null> | null => {
       const { runId, receipt, head, tip, wt } = a, c = cOf(x);
+      const off = r.verdict === "VERIFIED" && receipt ? notCounted(rg.readJson(resolve(o.repoDir, receipt))) : null; // judged again from the receipt before it lands: what the run said of itself is not enough
+      if (off !== null) r = { ...r, rc: 6, verdict: `NOT_PROVEN (the run said VERIFIED; not counted: ${off})` };
       spend(x, r);
       d.out(`loki: program ${progId}: part ${x.id}: ${labelWords(r.verdict ?? `exit ${r.rc}`)}, cost ${typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : "not measured"}\n`);
       if (r.verdict !== "VERIFIED" || !receipt || !/^[0-9a-f]{40,64}$/.test(head)) { rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: r.verdict ?? null, rc: r.rc, head_sha: head || null, receipt }, c.ref); if (wt) keep(wt, runId, c.mb); return null; } // held; its worktree stays for a look
@@ -1032,7 +1035,7 @@ function programStatement(repoDir: string, p: R.Program, progId: string, goal: s
       try {
         const bytes = readFileSync(resolve(repoDir, x.result!.receipt!)), receipt = `receipts/${x.id}.json`;
         writeFileSync(join(dir, receipt), bytes);
-        return [{ part: x.id, phase: x.phase ?? null, verdict: x.result!.verdict, receipt, receipt_sha256: createHash("sha256").update(bytes).digest("hex") }];
+        return [{ part: x.id, phase: x.phase ?? null, verdict: x.result!.verdict, proof: readProof(JSON.parse(bytes.toString("utf8"))), receipt, receipt_sha256: createHash("sha256").update(bytes).digest("hex") }];
       } catch { return []; } // a receipt that is gone proves nothing: the step is held for it
     });
     const label = /^(VERIFIED|FAILED)\b/.exec(acc.labels[name] ?? "")?.[1] as "VERIFIED" | "FAILED" | undefined;

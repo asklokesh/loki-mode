@@ -83,6 +83,13 @@ export function readProof(receipt: unknown): ProofBlock | null {
 }
 /** What a label built from other receipts rests on: the record in each of them. */
 export const partsOf = (receipts: readonly unknown[]): Facts => ({ children: receipts.map(readProof) });
+/** Why a receipt that reads VERIFIED is not counted: the reason its record gives when it is judged again, or null when a check in it stands or it reads otherwise. */
+export function notCounted(receipt: unknown): string | null {
+  if ((receipt as { verdict?: unknown } | null | undefined)?.verdict !== "VERIFIED") return null;
+  const p = readProof(receipt);
+  return p === null ? NO_RECORD : p.stands ? null : p.why;
+}
+export const NO_RECORD = "its receipt holds no record of a check that fails without the change";
 /** The record for a receipt. Every part has to stand, and there has to be one. */
 export function proofBlock(facts: Facts): ProofBlock {
   if (!("children" in facts)) { const r = proofStands(facts); return { stands: r.ok, by: r.by, why: r.why, candidates: [...facts] }; }
@@ -90,7 +97,7 @@ export function proofBlock(facts: Facts): ProofBlock {
   const bad = children.findIndex((c) => !c?.stands);
   const why = children.length === 0 ? "there is no part to rest on"
     : bad < 0 ? `each of its ${children.length} part(s) has a check that stands`
-    : `part ${bad + 1} of ${children.length}: ${children[bad]?.why ?? "its receipt holds no record of a check that fails without the change"}`;
+    : `part ${bad + 1} of ${children.length}: ${children[bad]?.why ?? NO_RECORD}`;
   return { stands: children.length > 0 && bad < 0, by: null, why, candidates: [], children };
 }
 /** The only function that returns VERIFIED: `wanted` as it is, except VERIFIED, which is given only when `facts` hold a check that stands, and is `lower` otherwise. */

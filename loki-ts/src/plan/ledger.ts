@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { prLines, splitCost, splitCostText, type SliceResult } from "../commands/issues_epic.ts";
 import { exitCodeOf, labelCol, labelWords } from "../engine10/output.ts";
 import { readJudgments } from "../features/opus_consult.ts";
+import { label, notCounted, type ProofBlock, type Verified } from "../util/label_gate.ts";
 import { acceptDrop, addAcceptance, judgeDir, lineOf, nowIso, writeProgram, type AcceptanceLine, type GoalAsk, type OrderInput, type Program, type ProgramRecord } from "./record.ts";
 
 const oneLine = (s: string): string => s.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
@@ -205,7 +206,7 @@ export function ledgerText(l: GoalLedger, each = true): string[] {
 // ---------- the label ----------
 /** One order's row in the program record (a SliceResult plus where it sits in the program). `landed` is true only when the part's
  *  commit is in the program's target tip; a missing value is not landed. A re-scoped part stays in the account with `superseded_by`. */
-export interface OrderRow extends SliceResult { wave: number; landed?: boolean; superseded_by?: string | null; lines?: string[]; receipt?: string | null; withdrawn?: boolean /* a person changed the lines while it waited: it is in the account and never a reason against the label */; closing?: boolean /* a closing part (re-proves on the final tree): judged only through ProgramState.closing */ }
+export interface OrderRow extends SliceResult { wave: number; landed?: boolean; superseded_by?: string | null; lines?: string[]; receipt?: string | null; proof?: ProofBlock | null /* the last rule's record in that receipt; null when it holds none */; withdrawn?: boolean /* a person changed the lines while it waited: it is in the account and never a reason against the label */; closing?: boolean /* a closing part (re-proves on the final tree): judged only through ProgramState.closing */ }
 /** One goal line: proven only with the receipt that proved it (proven_by); dropped only with a written reason. */
 export interface ProgramLine { id: string; text: string; state: "proven" | "open" | "dropped"; proven_by?: string | null; reason?: string | null }
 /** The sealed old-behaviour tests: their hashes, the commit they were sealed at, whether the old system could be run here, and whether the sealed
@@ -225,15 +226,15 @@ export interface ProgramState {
   nothingToCompare?: boolean; // no existing code to keep (an empty inventory): the oracle rule does not apply and the account says so
 }
 /** The program's label, with exact labels only (never a prefix: "VERIFIED (not merged)" is not VERIFIED). VERIFIED needs all of: at least one
- *  part, every part VERIFIED and landed or superseded by a VERIFIED landed successor holding every goal line it held, at least one goal line, every
+ *  part, every part VERIFIED and landed, its receipt holding a check that stands (util/label_gate.ts), or superseded by a VERIFIED landed successor holding every goal line it held, at least one goal line, every
  *  line proven by a receipt and none open or dropped, no uncovered inventory file, the oracle sealed, run and green on the final tree (unless
  *  nothingToCompare: no existing code to keep), the closing part exactly VERIFIED or ALREADY_SATISFIED (a re-prove that changes nothing seals the
  *  latter) on one integrated tree, the planner's complete, and no early stop. The closing part's own row is judged only as the closing part. FAILED: nothing was proven (no VERIFIED landed part and no
  *  proven line). NOT PROVEN: the rest. `caps` lists every reason it is not VERIFIED; `account` lists every part that is not VERIFIED and landed, with its
  *  receipt path. Cost uses splitCost over every part (superseded ones ran too). */
-export function programOutcome(s: ProgramState, planUsd: readonly (number | null)[] = [], env: NodeJS.ProcessEnv = process.env): { outcome: "VERIFIED" | "NOT_PROVEN" | "FAILED"; rc: number; caps: string[]; account: string[]; lines: string } {
+export function programOutcome(s: ProgramState, planUsd: readonly (number | null)[] = [], env: NodeJS.ProcessEnv = process.env): { outcome: Verified | "NOT_PROVEN" | "FAILED"; rc: number; caps: string[]; account: string[]; lines: string } {
   const byId = new Map(s.parts.map((p) => [p.id, p]));
-  const verified = (p: OrderRow): boolean => p.outcome === "VERIFIED" && p.landed === true;
+  const landed = (p: OrderRow): boolean => p.outcome === "VERIFIED" && p.landed === true, unproven = (p: OrderRow): string | null => notCounted({ verdict: "VERIFIED", proof: p.proof }), verified = (p: OrderRow): boolean => landed(p) && unproven(p) === null;
   const satisfied = (p: OrderRow, seen: Set<string> = new Set()): boolean => {
     if (verified(p)) return true;
     if (!p.superseded_by || seen.has(p.id)) return false;
@@ -243,7 +244,8 @@ export function programOutcome(s: ProgramState, planUsd: readonly (number | null
   };
   const caps: string[] = [];
   if (s.parts.length === 0) caps.push("no part ran");
-  for (const p of s.parts) if (!p.closing && !p.withdrawn && p.id !== s.closing?.id && !satisfied(p)) caps.push(`part ${p.id}: ${labelWords(oneLine(p.outcome))}${p.outcome === "VERIFIED" ? " but not landed" : ""}${p.superseded_by ? `, superseded by ${p.superseded_by} without a VERIFIED successor holding its lines` : ""}`);
+  else if (s.parts.every((p) => p.closing || p.withdrawn)) caps.push("no part changed anything");
+  for (const p of s.parts) if (!p.closing && !p.withdrawn && p.id !== s.closing?.id && !satisfied(p)) caps.push(`part ${p.id}: ${labelWords(oneLine(p.outcome))}${landed(p) ? ` but not counted: ${oneLine(unproven(p) ?? "")}` : p.outcome === "VERIFIED" ? " but not landed" : ""}${p.superseded_by ? `, superseded by ${p.superseded_by} without a VERIFIED successor holding its lines` : ""}`);
   if (s.acceptance.length === 0) caps.push("no goal line was recorded");
   for (const l of s.acceptance) {
     if (l.state === "dropped") caps.push(`goal line ${l.id} was dropped with your agreement${l.reason ? `: ${oneLine(l.reason)}` : ""}`);
@@ -260,7 +262,7 @@ export function programOutcome(s: ProgramState, planUsd: readonly (number | null
   if (s.stopped) caps.push(`stopped: ${oneLine(s.stopped)}`);
   if (caps.length === 0) caps.push(...(s.joint_holds ?? []).map(oneLine));
   const proven = s.parts.some(verified) || s.acceptance.some((l) => l.state === "proven" && !!l.proven_by);
-  const outcome = caps.length === 0 ? "VERIFIED" : proven ? "NOT_PROVEN" : "FAILED";
+  const outcome = label(caps.length === 0 ? "VERIFIED" : proven ? "NOT_PROVEN" : "FAILED", { children: s.parts.filter((p) => !p.closing && verified(p)).map((p) => p.proof ?? null) });
   const account = s.parts.filter((p) => !p.closing && p.id !== s.closing?.id && !verified(p)).map((p) => `${p.id} (wave ${p.wave}): ${oneLine(p.outcome)}${p.superseded_by ? `, superseded by ${p.superseded_by}` : ""}, receipt ${p.receipt ?? "none"}`);
   const urls = [...new Set(s.parts.filter((p) => p.pr).map((p) => p.pr!))];
   const reason = caps.length ? `${caps[0]}${caps.length > 1 ? ` (+${caps.length - 1} more)` : ""}` : null;

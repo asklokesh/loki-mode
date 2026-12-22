@@ -998,6 +998,7 @@ export const hasExogenousProof = (checks: ReadonlyArray<{ name?: string; result?
 export const CODE_FILE_EXT = /\.(?:[cm]?[jt]sx?|py|go)$/;
 const DECL_RE = /\b(?:function\*?|def|class|fn|func|fun|type|interface|struct|enum|trait|object)\s+([A-Za-z_$][\w$]*)/g;
 const VAR_DECL_RE = /^(?:export\s+(?:default\s+)?(?:declare\s+)?)?(?:const|let|var|val)\s+([A-Za-z_$][\w$]*)/; // only at column 0: an indented const/let/var is a local, not a changed symbol
+const EXPORT_DECL_RE = /^(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=(?!=)/; // a CommonJS module declares the name it hands out (declaredNames reads it the same way)
 /** Drops comment text so a word in a comment is never a symbol or a test reference. Over-stripping only costs a false NOT PROVEN. */
 const stripComments = (src: string): string =>
   src.replace(/\/\*[\s\S]*?\*\//g, " ").split("\n").map((l) => (/^\s*\*/.test(l) ? "" : l.replace(/\/\/.*$/, "").replace(/(^|\s)#.*$/, "$1"))).join("\n");
@@ -1092,7 +1093,7 @@ const declNames = (line: string): string[] => {
   const out: string[] = [];
   const code = stripComments(line);
   for (const re of [DECL_RE, GO_METHOD_RE]) for (const m of code.matchAll(re)) out.push(m[1]!);
-  const v = VAR_DECL_RE.exec(code);
+  const v = VAR_DECL_RE.exec(code), ex = EXPORT_DECL_RE.exec(code); if (ex) out.push(ex[1]!);
   if (v) out.push(v[1]!);
   const m = METHOD_RE.exec(code);
   if (m) out.push(m[1]!);

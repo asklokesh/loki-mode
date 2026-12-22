@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import { judgeJsonOutcome } from "../runner/sdk_invoker.ts";
 import { resolveLabelModel } from "../util/claude_model.ts";
+import { label, type ProofBlock, proofBlock, type Verified } from "../util/label_gate.ts";
 import { lokiDir, REPO_ROOT } from "../util/paths.ts";
 import { getVersion } from "../version.ts";
 import { bootGate } from "./boot_gate.ts";
@@ -15,7 +16,7 @@ import { CHANGE_HELP } from "./help.ts";
 import { recordLines, verificationRecord, type VerificationRecord } from "./record.ts";
 
 const EXIT = { VERIFIED: 0, CONCERNS: 1, BLOCKED: 2, ERROR: 3, USAGE: 64 } as const;
-type Verdict = "VERIFIED" | "CONCERNS" | "BLOCKED";
+type Verdict = Verified | "CONCERNS" | "BLOCKED";
 
 const log = (m: string): void => void process.stderr.write(`[verify] ${m}\n`);
 const err = (m: string): void => void process.stderr.write(`[verify][error] ${m}\n`);
@@ -146,14 +147,28 @@ function scopeOf(d: Diff): Record<string, unknown> {
 }
 
 // ---- the verdict ----
-/** A check that applied and could not finish is never read as VERIFIED, and neither is a change that is not there. */
-function verdictOf(d: Diff, f: Findings, blockOn: readonly string[]): { verdict: Verdict; exit: number } {
+/** What the gates leave open: a check that applied and could not finish is never read as VERIFIED, and neither is a change that is not there. The last rule (util/label_gate.ts) then asks for a test that shows the change. */
+function verdictOf(d: Diff, f: Findings, blockOn: readonly string[]): { verdict: Verdict | "VERIFIED"; exit: number } {
   if (f.found.some((x) => x.severity !== "Info" && blockOn.includes(x.severity.toLowerCase()))) return { verdict: "BLOCKED", exit: EXIT.BLOCKED };
   if (f.found.some((x) => x.severity !== "Info")) return { verdict: "CONCERNS", exit: EXIT.CONCERNS };
   if (!d.inGit) return { verdict: "CONCERNS", exit: EXIT.BLOCKED };
   if (d.resolved && d.names.length === 0) return { verdict: "CONCERNS", exit: EXIT.ERROR };
   if (!d.resolved || f.rows.some((g) => g.status === "inconclusive")) return { verdict: "CONCERNS", exit: EXIT.CONCERNS };
   return { verdict: "VERIFIED", exit: EXIT.VERIFIED };
+}
+
+/** The tests of the change and the ones around it, each run on the change and on the code before it. Nothing could be run reads as no check. */
+async function checksOf(d: Diff): Promise<ProofBlock> {
+  const top = git(["rev-parse", "--show-toplevel"]);
+  if (!top) return proofBlock([]);
+  const { changeChecks, maskProof } = await import("../engine10/stages/seal.ts");
+  try {
+    return maskProof(proofBlock(await changeChecks(top, d.mergeBase, d.head, join(top, ".loki"))));
+  }
+  catch (e) {
+    log(`the tests could not be run on ${d.mergeBase.slice(0, 12)}: ${(e as Error).message}`);
+    return proofBlock([]);
+  }
 }
 
 // ---- the model's reading, which decides nothing ----
@@ -221,6 +236,8 @@ interface Evidence {
   deterministic_gates: Findings["rows"];
   llm_review: Review;
   findings: (Finding & { id: string; blocking: boolean })[];
+  /** The last rule's record: which test fails on the merge base and passes on the change, or why none shows it. Null when the gates already decided. */
+  proof: ProofBlock | null;
   verification: VerificationRecord | { schema_version: "1.0"; error: string; label: string };
   [more: string]: unknown;
 }
@@ -234,6 +251,7 @@ function reportOf(e: Evidence, path: string): string {
     "# Autonomi Verify report", "",
     `Verdict: **${e.verdict}** (exit ${e.exit_code})`, "",
     `Verification: ${e.verification.label}`, "",
+    ...(e.proof ? [`Shown by: ${e.proof.why}`, ""] : []),
     `Tool: loki verify ${e.produced_by.tool_version}  |  LLM review: ${r.status === "reviewed" ? `${r.finding_count} finding(s)` : r.status}`, "",
     "## Subject", "",
     `- Repo: ${s.repo}`,
@@ -384,7 +402,10 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
     await bootGate(".", o.out, f);
   }
   specGate(".", f);
-  const { verdict, exit } = verdictOf(d, f, o.blockOn);
+  const gates = verdictOf(d, f, o.blockOn);
+  if (gates.verdict === "VERIFIED") log("every gate holds; running the tests on the code before the change");
+  const proof = gates.verdict === "VERIFIED" ? await checksOf(d) : null;
+  const verdict = label(gates.verdict, proof?.candidates ?? [], "CONCERNS"), exit = verdict === "CONCERNS" && proof ? EXIT.CONCERNS : gates.exit;
   const human = o.json ? process.stderr : process.stdout; // with --json, stdout is the document and nothing else
   human.write("receipt: not checked by this verifier (a run's receipt is checked by: loki verify <run id>)\n");
   const completed = now();
@@ -410,6 +431,7 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
     findings: f.found.map((x) => ({ id: `${x.source}::${x.message.slice(0, 80)}`, ...x, blocking: o.blockOn.includes(x.severity.toLowerCase()) })),
     suppressed: [],
     scope,
+    proof,
     verification,
   };
   const path = join(o.out, "evidence.json");
@@ -428,6 +450,7 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
     ...(o.explain ? explain(evidence) : []),
     ...("checks" in verification ? recordLines(verification, path) : []),
     `VERDICT: ${verification.label}`,
+    ...(proof ? [`Shown by: ${proof.why}`] : []),
     `Evidence: ${o.out}/evidence.json`,
     `Report:   ${o.out}/report.md`,
     ...(extra ? [extra] : []),

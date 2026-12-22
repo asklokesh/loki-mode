@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { dirname, join } from "node:path";
 import { jsonTooDeep, signReceipt } from "../../util/receipt_signer.ts";
 import { currentLabel, LABEL_DEFINITION_VERSION, type Wanted } from "../../engine10/types.ts";
-import { label, type ProofBlock, proofBlock, readProof } from "../../util/label_gate.ts";
+import { label, NO_RECORD, type ProofBlock, proofBlock, readProof } from "../../util/label_gate.ts";
 import type { VerifyDeps } from "../../engine10/verify_cmd.ts";
 
 export interface GroupUnit {
@@ -74,7 +74,7 @@ export function sealGroup(runDir: string, rh: RecHash): GroupSeal {
     if (!isObj(sub) || typeof sub["receipt_sha256"] !== "string" || rh(sub) !== sub["receipt_sha256"]) return fail(`unit ${id} sub-receipt unreadable or its hash does not recompute`);
     const verdict = String(sub["verdict"] ?? "");
     if (!PASSING.has(verdict)) { allUnitsPass = false; notProven.push(`group: unit ${id} verdict ${verdict || "unknown"}`); }
-    if (verdict === "VERIFIED") { const own = readProof(sub); proofs.push(own); if (!own?.stands) { allUnitsPass = false; notProven.push(`group: unit ${id} reads VERIFIED, and ${own?.why ?? "its receipt holds no record of a check that fails without the change"}`); } }
+    if (verdict === "VERIFIED") { const own = readProof(sub); proofs.push(own); if (!own?.stands) { allUnitsPass = false; notProven.push(`group: unit ${id} reads VERIFIED, and ${own?.why ?? NO_RECORD}`); } }
     units.push({
       index, unit_id: id, sub_receipt_sha256: sha(bytes), receipt_sha256: sub["receipt_sha256"], events_file_sha256: existsSync(ep) ? sha(readFileSync(ep)) : null, verdict,
       goal: text(u["goal"], 200), files: (Array.isArray(u["files"]) ? u["files"] : []).map((f) => text(f, 200)).filter(Boolean).slice(0, 50), tests: num(u["tests"]), tokens: num(u["tokens"]), model: text(u["model"], 64),

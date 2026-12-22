@@ -29,7 +29,7 @@ import { crossPackageTestEdits, crossPackageTestNote, flagOutsideScope, outsideS
 import { canonicalJson, collectToolchain, kidOf, loadSigningKey, signReceipt } from "../../util/receipt_signer.ts";
 import { appendReceiptFact, recordRunVerdict } from "../../util/pr_lessons.ts"; import { getVersion } from "../../version.ts";
 import { sealEvidence } from "../../features/visual_evidence.ts";
-import { isTestFile } from "../testmap.ts"; import { EXEC_SPEC_TELEMETRY_FILE } from "../../features/exec_spec.ts";
+import { buildTestMap, impactedRefs, isTestFile } from "../testmap.ts"; import { EXEC_SPEC_TELEMETRY_FILE } from "../../features/exec_spec.ts";
 import { crossReview, type CrossReview, issueLineCheck, isUnmetNote, minVerdict, modelReviewRan, reviewExtraLimitS, reviewOfChange, reviewReceipt, sameChange, splitFlags, buildReviewOf, changedSinceReview, noReviewNote } from "./xreview.ts";
 import { cascadeV0On } from "../../util/wall_knobs.ts";
 import { LABEL_DEFINITION_VERSION, STAGE_BUDGETS, type RunnerName, type Obj, type PushRefusal, type Receipt, type ReceiptCheck, type RunContext, type Stage, type StageName, type StageResult, type TestRef, type Verdict, type Wanted } from "../types.ts";
@@ -216,6 +216,18 @@ async function oldTests(ctx: RunContext, vraw: Obj[], pctx: ProvenanceCtx, head:
   if (tests.length === 0) return [];
   const mp = await mutationProof({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, runDir: ctx.runDir, wallFiles: tests.map(({ path }) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir), headSha: head, requireAssertion: true, stubs: addedStubs(cs.files), served: servedLikeCheck(ctx.repoDir, ctx.runDir) });
   return plain(testCandidates({ mp, tests, reading: "old-test", author: "old", ...changeFacts(ctx, cs, task, head) }));
+}
+const CHANGE_TESTS = 20;
+/** The checks of a change that no run of this engine made (`loki verify <base>`): each test file the change adds or edits, then the tests that were there and read
+ *  the changed code, run on the change and on the code before it. Both hand in what the last rule reads (util/label_gate.ts); the first that stands ends it. */
+export async function changeChecks(repoDir: string, baseSha: string, head: string, runDir: string): Promise<Candidate[]> {
+  const ctx = { repoDir, baseSha, runDir, emit: () => {} } as unknown as RunContext; // the readers below take these four of it
+  const rawDiff = (await safeGitRun(repoDir, ["diff-tree", "-r", "-z", "--raw", "--no-renames", baseSha, head], { timeoutMs: 20000 })).stdout.split("\0"), at = (st: string): string[] => rawDiff.filter((f, i) => i % 2 === 1 && f && rawDiff[i - 1]!.trim().split(" ").pop() === st);
+  const added = at("A"), modified = at("M"), cs = await codeSymbols(ctx, rawDiff, head), refs = impactedRefs(buildTestMap(repoDir), rawDiff.filter((f, i) => i % 2 === 1 && f));
+  const mine = refs.filter((r) => added.includes(r.path) || modified.includes(r.path)).slice(0, CHANGE_TESTS), old = refs.filter((r) => !mine.includes(r)).slice(0, OLD_TESTS), pctx: ProvenanceCtx = { addedFiles: added, modifiedFiles: modified, wallFiles: [] };
+  const onHead = (l: typeof refs): Obj[] => l.map((r) => { const x = baseProofRunner(60_000, undefined, repoDir).run(repoDir, [r]); return { name: `${r.runner}:${r.path}`, result: x.pass > 0 && x.fail === 0 ? "pass" : "fail", n: x.pass + x.fail }; });
+  const own = (await failThenPass(ctx, onHead(mine), pctx, head, cs, "", new Set(), rawDiff)).candidates;
+  return own.some((c) => whyNot(c) === "") ? own : [...own, ...await oldTests(ctx, onHead(old), pctx, head, cs, "", rawDiff)];
 }
 /** #769: which test files a round of work on a finding changed that fail, on an assertion, on the code as it was before that round (`from`) and passed in the last
  *  verify, on the code after it (`head`). [] when none does or it could not be measured. */

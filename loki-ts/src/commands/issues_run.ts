@@ -35,7 +35,7 @@ import { rawHostId } from "../util/outbox.ts"; import { writeRunPid } from "../u
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { answered, PASS_STOPPED, credArgs, ensureMirror, gitSh, originDefault } from "./issues_watch.ts";
 import { ghHost, GITHUB, hostUrl, pageRe, slugOnHost } from "../util/code_host.ts";
-import { REPO_ROOT } from "../util/paths.ts"; import { EARLY_DRAFT_MARK, receiptOfComment, trustedKeys } from "../util/receipt_record.ts"; import { runIdOfComment } from "../util/receipt_surface.ts";
+import { type ProofBlock, readProof } from "../util/label_gate.ts"; import { REPO_ROOT } from "../util/paths.ts"; import { EARLY_DRAFT_MARK, receiptOfComment, trustedKeys } from "../util/receipt_record.ts"; import { runIdOfComment } from "../util/receipt_surface.ts";
 
 export interface GhIssue {
   number: number;
@@ -1098,7 +1098,7 @@ async function runOneEpic(d: EpicDeps, slug: string, e: { issue: GhIssue; plan: 
     const prUrl = prUrlIn(res.output);
     const budget = res.rc === 3 || /^Outcome:\s+BUDGET_STOP\b/m.test(res.output);
     const verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
-    const r: SliceResult = { id: s.id, title: s.title, parent, outcome: verdict, pr: prUrl, cost: typeof res.costUsd === "number" ? `$${res.costUsd.toFixed(2)}` : res.partial ? partialCostText(res.partial.usd, res.partial.measured, res.partial.total, 2) : "NOT RECORDED", branch: res.runId ? `loki/${res.runId}` : null, rc: res.rc, usd: typeof res.costUsd === "number" ? res.costUsd : null, ...(typeof res.costUsd !== "number" && res.partial ? { partial: res.partial } : {}), budget, ...(/^SPEC_CONFLICT\b/.test(verdict) && slicePrintedReason(res.output) ? { reason: slicePrintedReason(res.output) } : {}), ...(res.runId ? { runId: res.runId } : {}), worktree: wt, task };
+    const r: SliceResult = { id: s.id, title: s.title, parent, outcome: verdict, pr: prUrl, cost: typeof res.costUsd === "number" ? `$${res.costUsd.toFixed(2)}` : res.partial ? partialCostText(res.partial.usd, res.partial.measured, res.partial.total, 2) : "NOT RECORDED", branch: res.runId ? `loki/${res.runId}` : null, rc: res.rc, usd: typeof res.costUsd === "number" ? res.costUsd : null, ...(typeof res.costUsd !== "number" && res.partial ? { partial: res.partial } : {}), budget, ...(/^SPEC_CONFLICT\b/.test(verdict) && slicePrintedReason(res.output) ? { reason: slicePrintedReason(res.output) } : {}), ...(res.runId ? { runId: res.runId, proof: proofIn(join(receiptsDir, "receipts", res.runId, "receipt.json")) } : {}), worktree: wt, task };
     d.out(`${tag} ${s.id} ${verdict}  pr ${prUrl ?? "none"}  cost ${r.cost}\n`);
     return r;
   };
@@ -1191,9 +1191,9 @@ async function runPartsLocal(o: EpicCoreIn, d: EpicDeps, plan: Extract<Decomposi
       return { rc: r.rc, verdict: r.verdict ?? null, runId: r.runId ?? null };
     } });
   const rows: SliceResult[] = order.map((s) => {
-    const ran = got.get(s.id); if (ran) return ran;
-    const x = rec.findPart(prog.rec, safe.get(s.id)!);
-    return x?.state === "done" ? { id: s.id, title: s.title, parent: null, outcome: x.result?.verdict ?? "VERIFIED", pr: null, cost: "-", branch: null } // done and landed in an earlier run of the same parts
+    const ran = got.get(s.id), x = rec.findPart(prog.rec, safe.get(s.id)!), proof = x?.result?.receipt ? proofIn(resolve(o.repoDir, x.result.receipt)) : null;
+    if (ran) return { ...ran, proof };
+    return x?.state === "done" ? { id: s.id, title: s.title, parent: null, outcome: x.result?.verdict ?? "VERIFIED", pr: null, cost: "-", branch: null, proof } // done and landed in an earlier run of the same parts
       : { id: s.id, title: s.title, parent: null, outcome: `SKIPPED (${x?.note ?? "not run"})`, pr: null, cost: "-", branch: null };
   });
   try { writeFileSync(join(o.runDir, "epic.json"), JSON.stringify({ issue: null, task: o.issue.title, size: "large", reasons: [o.why], slices: plan.slices, results: rows }, null, 2) + "\n"); } catch { /* the printed tree still reports every part */ }
@@ -1294,6 +1294,8 @@ export function wholeRunTooLarge(pr: string | null | undefined, res: Pick<RunRes
 const prUrlIn = (text: string): string | null => (pageRe("pull", false).exec(text) ?? /local:\/\/\/[^\s#]+#[A-Za-z0-9._\/-]+/.exec(text))?.[0] ?? null; // local://: a run published to a local bare origin (engine10-push.sh, E-41)
 
 
+/** The last rule's record in the receipt at `path` (util/label_gate.ts), judged again; null when there is none. */
+const proofIn = (path: string): ProofBlock | null => { try { return readProof(JSON.parse(readFileSync(path, "utf8"))); } catch { return null; } };
 /** An engine10 run in a worktree writes its receipt under <wt>/.loki/runs/<id>; copy it out before the worktree is removed (also an isolated run, engine10/supervisor.ts runIsolated). */
 export function keepReceipt(wt: string, runId: string, runDir: string, err: (s: string) => void): void {
   const src = join(wt, ".loki", "runs", runId);
