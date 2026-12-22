@@ -2,7 +2,8 @@
 // round and in total (#949). New file: the Cost tab (WorkDetail.tsx) splits money by stage, which says nothing about rounds. Drawn from the run's events
 // (lib/detail.ts roundsOf) and its statement; a test's own content is never here, only that it did not pass.
 import type { RunDetail, RunRow, RunStatement } from "../api";
-import { NEXT_STEP, roundMoney, roundTotal, type Round, type RoundMove } from "../lib/detail";
+import { NEXT_STEP, roundMoney, roundTotal, type Round, type RoundMove, type Story, type StoryAskedItem, type StoryRound } from "../lib/detail";
+import { safeHttpsHref } from "../lib/model";
 import { firstSentence } from "./QuestionCard";
 
 const s = (n: number): string => (n === 1 ? "" : "s");
@@ -39,21 +40,73 @@ function One({ r, last, running }: { r: Round; last: boolean; running: boolean }
   );
 }
 
+const sizeWords = (z: StoryRound["size"]): string => (z ? `${z.files} file${s(z.files)}, +${z.added} -${z.removed} lines` : "not measured");
+/** One argued round, from the numbers the engine stored; nothing is counted here. */
+function Argued({ r }: { r: StoryRound }) {
+  return (
+    <li>{r.loop === "review" ? "After review" : "To close open items"} (round {r.n}): {r.raised} raised, {r.closed === null ? "closed not measured" : `${r.closed} closed`}, {r.declined} declined. Size {sizeWords(r.size)}.{r.again.length > 0 ? <> Changed again: <span className="mono">{r.again.join(", ")}</span>.</> : null}{r.kept ? "" : " Undone."}</li>
+  );
+}
+function Held({ f }: { f: StoryAskedItem }) { return <li className="clip">{f.words}{f.why_not ? ` (${f.why_not})` : ""}</li>; }
+
+/** The story of how the change was argued over: each round on expand, the findings that hold it and where they point, and what the asked reader said. */
+function Argument({ story, prUrl }: { story: Story; prUrl: string | null }) {
+  const files = safeHttpsHref(prUrl ? `${prUrl.replace(/\/+$/, "")}/files` : null);
+  const a = story.asked;
+  return (
+    <>
+      {story.rounds && story.rounds.rounds.length > 0 ? (
+        <details><summary>Each round</summary><ol className="plainlist">{story.rounds.rounds.map((r) => <Argued key={`${r.loop}${r.n}`} r={r} />)}</ol></details>
+      ) : null}
+      {story.findings.length > 0 ? (
+        <div className="blk">
+          <h4>Findings that hold this change</h4>
+          <ul className="plainlist">{story.findings.map((f) => {
+            const at = f.path ? `${f.path}${f.line ? `:${f.line}` : ""}` : null;
+            return <li key={f.n}>{f.text} {at ? (files ? <a className="lnk mono" href={files} target="_blank" rel="noopener noreferrer">{at}</a> : <span className="mono">{at}</span>) : <span>{f.says}</span>}</li>;
+          })}</ul>
+        </div>
+      ) : null}
+      {a ? (
+        <div className="blk">
+          <h4>Is this what was asked</h4>
+          <p className="plain">{a.read ? a.say : `The reader did not read this change: ${a.why ?? "no reason was recorded"}.`}</p>
+          {a.read && (a.held.length > 0 || a.said.length > 0 || a.unsure.length > 0) ? (
+            <details><summary>Details</summary>
+              {a.held.length > 0 ? <><p className="sub">Held</p><ul className="plainlist">{a.held.map((f, i) => <Held key={i} f={f} />)}</ul></> : null}
+              {a.said.length > 0 ? <><p className="sub">Said, held nothing</p><ul className="plainlist">{a.said.map((f, i) => <Held key={i} f={f} />)}</ul></> : null}
+              {a.unsure.length > 0 ? <><p className="sub">Unsure</p><ul className="plainlist">{a.unsure.map((t, i) => <li key={i} className="clip">{t}</li>)}</ul></> : null}
+            </details>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 /** The Rounds tab, pure in its props. built: the run, for what its statement says built it. cut: more events than the page reads, so the figures may be low. */
-export function Rounds({ rounds, built, running, cut }: { rounds: readonly Round[]; built: RunDetail | RunRow; running: boolean; cut: boolean }) {
+export function Rounds({ rounds, built, running, cut, story = null }: { rounds: readonly Round[]; built: RunDetail | RunRow; running: boolean; cut: boolean; story?: Story | null }) {
   const st = built as RunStatement;
   const moves = rounds.reduce((t, r) => t + r.moves.length, 0);
   const back = rounds.length - 1;
   const total = roundTotal(rounds);
+  const engine = story?.rounds?.line ?? null; // the engine's own sentence; the page words it only for runs sealed by an older Loki
+  const prUrl = (built as RunRow).pr_url ?? (built as RunDetail).delivery?.pr_url ?? null;
   return (
     <>
       <div className="card lead">
         <h3>Why it took what it took</h3>
-        <p className="plain">{back === 0 ? (running ? "Nothing has gone back to the builder so far." : "It was built in one round. Nothing went back to the builder.") : `Work went back to the builder ${back === 1 ? "once" : `${back} times`}.`} {moves === 0 ? "It stayed on one model." : `It moved to a stronger model ${moves === 1 ? "once" : `${moves} times`}.`}</p>
+        {engine ? (
+          <p className="plain">{engine}{moves === 0 ? "" : ` It moved to a stronger model ${moves === 1 ? "once" : `${moves} times`}.`}</p>
+        ) : (
+          <p className="plain">{back === 0 ? (running ? "Nothing has gone back to the builder so far." : "It was built in one round. Nothing went back to the builder.") : `Work went back to the builder ${back === 1 ? "once" : `${back} times`}.`} {moves === 0 ? "It stayed on one model." : `It moved to a stronger model ${moves === 1 ? "once" : `${moves} times`}.`}</p>
+        )}
+        {story ? <Argument story={story} prUrl={prUrl} /> : null}
         <dl className="kv" style={{ marginTop: 12 }}>
           <dt>Built with</dt><dd>{st.adapter ? `${st.adapter}${st.adapter_version ? ` ${st.adapter_version}` : ""}` : "not recorded"}</dd>
           <dt>Model</dt><dd>{built.model ?? "not recorded"}</dd>
           <dt>{running ? "Spent so far" : "Spent"}</dt><dd>{roundMoney(total)}</dd>
+          {story?.odd_input ? <><dt>Odd input</dt><dd>{story.odd_input}</dd></> : null}
         </dl>
         {cut ? <p className="note">This run has more events than the page reads, so rounds and dollars may be missing.</p> : null}
       </div>
