@@ -792,7 +792,7 @@ export async function downloadMontricsCsv(path: string, name = "montrics.csv"): 
   try { const a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
 }
 
-// Connections (Settings, Connections): every outside part, read from the server, which asks the loki command (release 13.12.0, contract C6).
+// Connections (Settings, Connections): every outside part, read from the server, which asks the loki command (release 13.11.0, contract C6).
 export type PartKind = "code-host" | "deploy" | "database" | "secrets" | "notices" | "model";
 export type PartMark = "real" | "stand-in" | "not run";
 export interface ConnectionRow {

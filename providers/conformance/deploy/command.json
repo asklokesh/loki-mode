@@ -11,7 +11,7 @@
   "mark": "stand-in",
   "against": "a small script on this machine acting as the team's command",
   "checked_at": "2026-12-22T07:22:57Z",
-  "loki_version": "13.12.0",
+  "loki_version": "13.11.0",
   "failed": [],
   "removable": true,
   "remove_instead": null

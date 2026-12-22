@@ -1,6 +1,6 @@
 {
   "contract": "code-host",
-  "loki_version": "13.12.0",
+  "loki_version": "13.11.0",
   "removable": false,
   "remove_instead": "To stop using it, sign the gh program out: gh auth logout",
   "adapter": "github",

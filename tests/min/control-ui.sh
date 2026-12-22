@@ -481,7 +481,7 @@ for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:contr
     case "$res" in *PASS*) ;; *) bad "$tag driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 done
 
-# Release 13.12.0: the Connections routes (list, test, remove, put back, test notice) against a throwaway home; its page is drawn by frame leg D9b of control-ui.ts and the axe leg D8.
+# Release 13.11.0: the Connections routes (list, test, remove, put back, test notice) against a throwaway home; its page is drawn by frame leg D9b of control-ui.ts and the axe leg D8.
 TEST_NAME="Hub connections routes (control-connections.ts)"; echo "TEST: $TEST_NAME"
 if [ ! -f "$ROOT/tests/min/fixtures/control-connections.ts" ]; then echo "SKIP: tests/min/fixtures/control-connections.ts does not exist yet (its lane has not landed)"; else
     mkdir -p "$T/connections/home"

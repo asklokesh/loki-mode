@@ -1036,7 +1036,7 @@ rs_e="$(ht "$T/rs856-empty" '"$L" receipt show')"; mkdir -p "$T/rs856-empty"; rs
 [[ "$rs_e" == *"Missing run id"*$'\nrc=2' ]] && ok "receipt show with no run id and no receipts still says Missing run id (exit 2)" || bad "receipt show with no receipts: $rs_e"
 # ---- LAUNCH lane legs end ----
 
-# ---- parts legs (13.12.0) ----
+# ---- parts legs (13.11.0) ----
 # loki doctor --parts lists the parts from result files; the fixture covers a broken file, off and on, a default part and stand-in endpoints.
 # Plant: in loki-ts/src/util/parts.ts drop the `!isDefault` guard on removable; the default-part leg of the fixture fails.
 mkdir -p "$T/parts/home"

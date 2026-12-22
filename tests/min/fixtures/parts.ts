@@ -14,7 +14,7 @@ const dir = join(W, "install", "providers", "conformance");
 mkdirSync(join(dir, "deploy"), { recursive: true });
 mkdirSync(join(dir, "notices"), { recursive: true });
 writeFileSync(join(dir, "older-file.json"), "{}");
-const part = (contract: string, adapter: string, extra: Record<string, unknown>) => ({ contract, adapter, title: adapter, default: false, stand_in: false, can: ["a thing"], cannot: [], key_where: null, secret_names: [], mark: "not run", against: null, checked_at: null, loki_version: "13.12.0", failed: [], removable: true, remove_instead: null, ...extra });
+const part = (contract: string, adapter: string, extra: Record<string, unknown>) => ({ contract, adapter, title: adapter, default: false, stand_in: false, can: ["a thing"], cannot: [], key_where: null, secret_names: [], mark: "not run", against: null, checked_at: null, loki_version: "13.11.0", failed: [], removable: true, remove_instead: null, ...extra });
 writeFileSync(join(dir, "deploy", "alpha.json"), JSON.stringify(part("deploy", "alpha", { mark: "stand-in", against: "a local stand-in", checked_at: "2026-12-22T00:00:00Z" })));
 writeFileSync(join(dir, "deploy", "basic.json"), JSON.stringify(part("deploy", "basic", { default: true, removable: false, remove_instead: "Pick another target" })));
 writeFileSync(join(dir, "notices", "broken.json"), "{ not json");

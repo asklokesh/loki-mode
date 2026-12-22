@@ -16,7 +16,7 @@
   "mark": "stand-in",
   "against": "a stand-in endpoint served from the fixture process (tests/min/fixtures/parts.ts)",
   "checked_at": "2026-12-22T07:21:45Z",
-  "loki_version": "13.12.0",
+  "loki_version": "13.11.0",
   "failed": [],
   "removable": false,
   "remove_instead": "Leave it alone; nothing calls this part unless you run loki doctor --model."

@@ -20,7 +20,7 @@
   "mark": "not run",
   "against": null,
   "checked_at": null,
-  "loki_version": "13.12.0",
+  "loki_version": "13.11.0",
   "failed": [],
   "removable": false,
   "remove_instead": "Nothing to remove: it is always there so a change can be tried safely."

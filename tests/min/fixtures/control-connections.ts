@@ -33,7 +33,7 @@ mkdirSync(state, { recursive: true });
 const log = join(dir, "calls.log");
 writeFileSync(log, "");
 const bin = join(dir, "loki");
-const part = (id: string, def: boolean, removable: boolean, extra = "") => `{"id":"${id}","contract":"${id.split("/")[0]}","adapter":"${id.split("/")[1]}","title":"Part ${id}","default":${def},"stand_in":true,"can":["does one thing"],"cannot":[{"call":"other","why":"not on a stand-in"}],"key_where":"the file ~/.loki/keys","secret_names":["SECRET_NAME"],"mark":"stand-in","against":"a local stand-in","checked_at":"2026-12-22T00:00:00.000Z","loki_version":"13.12.0","failed":[],"removable":${removable},"remove_instead":null,"off":OFF_${id.replace(/[^a-z]/g, "_")}${extra}}`;
+const part = (id: string, def: boolean, removable: boolean, extra = "") => `{"id":"${id}","contract":"${id.split("/")[0]}","adapter":"${id.split("/")[1]}","title":"Part ${id}","default":${def},"stand_in":true,"can":["does one thing"],"cannot":[{"call":"other","why":"not on a stand-in"}],"key_where":"the file ~/.loki/keys","secret_names":["SECRET_NAME"],"mark":"stand-in","against":"a local stand-in","checked_at":"2026-12-22T00:00:00.000Z","loki_version":"13.11.0","failed":[],"removable":${removable},"remove_instead":null,"off":OFF_${id.replace(/[^a-z]/g, "_")}${extra}}`;
 const ids: [string, boolean, boolean][] = [["code-host/git", true, true], ["deploy/gitops", false, true], ["notices/webhook", false, true], ["notices/slack", false, true], ["model/endpoint", false, false]];
 const offVar = (id: string) => `OFF_${id.replace(/[^a-z]/g, "_")}`;
 writeFileSync(bin, `#!/bin/sh
@@ -45,7 +45,7 @@ case "$1 $2" in
   "doctor --parts")
     if [ "$3" = "--json" ]; then
 ${ids.map(([id]) => `      ${offVar(id)}=$(off ${id})`).join("\n")}
-      echo '{"version":"13.12.0","parts":['
+      echo '{"version":"13.11.0","parts":['
       ${ids.map(([id, d, r], i) => `${i ? "echo ','; " : ""}printf '%s' "${part(id, d, r).replace(/"/g, '\\"').replace(new RegExp(`OFF_${id.replace(/[^a-z]/g, "_")}`), `$${offVar(id)}`)}"`).join("\n      ")}
       echo ']}'
       exit 0
