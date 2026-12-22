@@ -1,0 +1,116 @@
+// The one place every number of Montrics is defined: its name, its plain sentence, the event it is counted from, its count rule and what it does not measure.
+// A figure, a list of rows, the page, the CSV and `loki metrics` all read this table, so no two of them can count differently. rows() takes facts already
+// narrowed to the scope (compute.ts scoped); the count of a figure is always the length of its rows.
+import { STAY_DAYS } from "../metrics/scorecard.ts";
+import type { Deploy, Facts, Measure, MeasureId, Period, Piece, Row, Scope, Try } from "./types.ts";
+
+export { STAY_DAYS };
+export const LOST_AFTER_MS = 30 * 60_000;
+/** Under this many in the denominator no percent is written, only "8 of 9". */
+export const PCT_MIN = 10;
+/** A change against the period before gets a percent only when both periods have at least this many. */
+export const CHANGE_PCT_MIN = 20;
+export const DAY_MS = 86_400_000;
+
+const at = (t: string | null): number => (t === null ? NaN : Date.parse(t));
+export const inPeriod = (t: string | null, p: Period): boolean => { const v = at(t); return Number.isFinite(v) && v >= Date.parse(p.from) && v < Date.parse(p.to); };
+export const newestTry = (p: Piece): Try | null => p.tries[p.tries.length - 1] ?? null;
+const micros = (usd: number): number => Math.round(usd * 1e6);
+export const tampered = (t: Try): boolean => t.label.toUpperCase().startsWith("TAMPERED");
+const verified = (t: Try): boolean => /^(VERIFIED|ALREADY_SATISFIED)\b/i.test(t.label) && !tampered(t);
+/** A try with no end that nothing was heard from for LOST_AFTER_MS (by the time the Hub received its last line), or one already marked lost. */
+export function isLost(t: Try, now: string): boolean {
+  if (t.ended_at !== null) return false;
+  if (t.state === "lost") return true;
+  if (t.state !== "running") return false;
+  const heard = at(t.last_heard_at ?? t.started_at);
+  return Number.isFinite(heard) && Date.parse(now) - heard > LOST_AFTER_MS;
+}
+const mergedIn = (p: Piece, per: Period): boolean => p.pr?.state === "merged" && inPeriod(p.pr.merged_at, per);
+
+function workRow(p: Piece, result: string, when: string | null, ms: number | null = null): Row {
+  const last = newestTry(p);
+  let usd = 0, priced = true;
+  for (const t of p.tries) { if (tampered(t)) continue; usd += t.usd ?? t.partial_usd; if (t.usd === null) priced = false; }
+  return { kind: "work", id: p.id, piece_id: p.id, title: p.title, org: p.org, repo: p.repo, result, tries: p.tries.length, n: null, usd: p.tries.length ? micros(usd) / 1e6 : null, priced, at: when, source_id: last?.source_id ?? null, run_id: last?.run_id ?? null, trace_id: last?.trace_id ?? null, pr_url: p.pr?.url ?? null, ms };
+}
+function sessionRow(p: Piece, t: Try, result: string, when: string | null): Row {
+  const left = tampered(t);
+  return { kind: "session", id: `${t.source_id}/${t.run_id}`, piece_id: p.id, title: p.title, org: p.org, repo: p.repo, result, tries: p.tries.length, n: t.n, usd: left ? null : micros(t.usd ?? t.partial_usd) / 1e6, priced: t.usd !== null, at: when, source_id: t.source_id, run_id: t.run_id, trace_id: t.trace_id, pr_url: p.pr?.url ?? null, ms: null };
+}
+function deployRow(d: Deploy, f: Facts): Row {
+  const p = f.pieces.find((x) => x.id === d.piece_id);
+  return { kind: "deploy", id: d.id, piece_id: d.piece_id, title: p?.title ?? `Deploy to ${d.env ?? "an environment"}`, org: d.org, repo: d.repo, result: d.status === "taken_back" ? "taken back" : d.status === "held" ? "held for a yes" : d.status, tries: 0, n: null, usd: null, priced: true, at: d.at, source_id: null, run_id: null, trace_id: null, pr_url: null, ms: null };
+}
+
+const deliveredRows = (f: Facts, p: Period): Row[] =>
+  f.pieces.filter((x) => mergedIn(x, p)).map((x) => workRow(x, "delivered", x.pr!.merged_at, whenAsked(x) !== null ? Date.parse(x.pr!.merged_at!) - Date.parse(whenAsked(x)!) : null))
+    .sort((a, b) => (a.at ?? "").localeCompare(b.at ?? "") || a.id.localeCompare(b.id));
+const pieceOf = (f: Facts, r: Row): Piece | undefined => f.pieces.find((x) => x.id === r.id);
+const endedIn = (x: Piece, p: Period): boolean => { const t = newestTry(x); return t !== null && inPeriod(t.ended_at, p); };
+const finishedNoPr = (x: Piece, p: Period): boolean => { const t = newestTry(x); return t !== null && x.pr === null && verified(t) && inPeriod(t.ended_at, p); };
+const notDelivered = (x: Piece, p: Period): boolean => {
+  const t = newestTry(x);
+  if (t === null || !inPeriod(t.ended_at, p)) return false;
+  if (x.pr !== null && (x.pr.state === "merged" || x.pr.state === "open" || x.pr.state === null)) return false;
+  return !finishedNoPr(x, p) && !waits(x);
+};
+const waits = (x: Piece): boolean => x.waiting !== null && x.pr?.state !== "merged";
+const liveTries = (f: Facts): { p: Piece; t: Try }[] => f.pieces.flatMap((p) => { const t = newestTry(p); return t ? [{ p, t }] : []; });
+const stayedKnown = (r: Row, f: Facts): boolean => { const x = pieceOf(f, r); return x?.pr != null && (x.pr.stayed !== null || x.pr.reverted === true); };
+const stayDays = (f: Facts, r: Row): boolean => r.at !== null && Date.parse(f.now) - Date.parse(r.at) >= STAY_DAYS * DAY_MS;
+const whenAsked = (x: Piece): string | null => x.asked_at ?? x.tries[0]?.started_at ?? null;
+
+function def(m: Omit<Measure, "now" | "unit" | "kind"> & Partial<Pick<Measure, "now" | "unit" | "kind">>): Measure {
+  return { now: false, unit: "count", kind: "work", ...m };
+}
+const D = STAY_DAYS;
+
+export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
+  delivered: def({ id: "delivered", name: "Delivered", say: "Pieces of work whose pull request was merged in the period. A piece is one issue or task with every try at it, counted once, on the day it was merged.",
+    event: "pull request merged", rule: "Pieces whose pull request is merged, by the day it was merged. A pull request that could not be read is counted under pr_not_read, never here.", unmeasured: "Pull requests that could not be read are not counted as delivered or as not delivered.",
+    rows: (f, _s, p) => deliveredRows(f, p) }),
+  standing_known: def({ id: "standing_known", name: "Still standing", say: `Delivered pieces merged ${D} or more days ago whose outcome could be read. The number shown is how many of them are still standing.`,
+    event: "pull request outcome read", rule: `Delivered pieces whose pull request was merged ${D} or more days ago and whose outcome was read (stayed or reverted known).`, unmeasured: "Pieces merged less than the stay period ago, and repositories whose pull requests could not be read.",
+    rows: (f, _s, p) => deliveredRows(f, p).filter((r) => stayedKnown(r, f)) }),
+  standing: def({ id: "standing", name: "Still standing, held", say: `Delivered pieces merged ${D} or more days ago and not taken back since.`, event: "pull request outcome read", rule: "Rows of standing_known whose pull request stayed and was not reverted.", unmeasured: "Pieces too early to say and pieces not read.",
+    rows: (f, _s, p) => deliveredRows(f, p).filter((r) => { const x = pieceOf(f, r); return stayedKnown(r, f) && x?.pr?.stayed === true && x.pr.reverted !== true; }) }),
+  taken_back: def({ id: "taken_back", name: "Taken back", say: `Delivered pieces that were reverted or rolled back within ${D} days of the merge.`, event: "pull request outcome read", rule: "Rows of standing_known whose pull request did not stay or was reverted.", unmeasured: "Pieces too early to say and pieces not read.",
+    rows: (f, _s, p) => deliveredRows(f, p).filter((r) => { const x = pieceOf(f, r); return stayedKnown(r, f) && (x?.pr?.stayed === false || x?.pr?.reverted === true); }) }),
+  too_early: def({ id: "too_early", name: "Too early to say", say: `Delivered pieces merged less than ${D} days ago.`, event: "pull request merged", rule: `Delivered pieces merged less than ${D} days before the time of reading, with no outcome yet.`, unmeasured: "Nothing: these are named, not left out.",
+    rows: (f, _s, p) => deliveredRows(f, p).filter((r) => { const x = pieceOf(f, r); return !stayDays(f, r) && !stayedKnown(r, f) && x?.pr?.reverted !== true; }) }),
+  pr_not_read: def({ id: "pr_not_read", name: "Pull request not read", say: "Pieces with a pull request whose state could not be read, so what became of them is not known.", event: "pull request read", rule: "Pieces with a pull request whose state is not read and whose newest try ended in the period.",
+    unmeasured: "Whether these were delivered.", rows: (f, _s, p) => f.pieces.filter((x) => x.pr !== null && x.pr.state === null && endedIn(x, p)).map((x) => workRow(x, "pull request not read", newestTry(x)?.ended_at ?? null)) }),
+  finished_no_pr: def({ id: "finished_no_pr", name: "Finished, no pull request", say: "Pieces whose newest try ended in the period with a verified result and no pull request, so nothing was merged.", event: "run ended", rule: "Newest try ended in the period with a verified label and no pull request.", unmeasured: "Whether the work was used.",
+    rows: (f, _s, p) => f.pieces.filter((x) => finishedNoPr(x, p)).map((x) => workRow(x, "finished, no pull request", newestTry(x)!.ended_at)) }),
+  waiting: def({ id: "waiting", name: "Waiting on people", say: "Pieces of work that cannot go on until a person answers, reviews or decides. Counted now, not over the period.", event: "run waiting or paused", now: true, rule: "Pieces with something they wait on and no merged pull request, oldest first. A paused run counts here.", unmeasured: "How long a person will take.",
+    rows: (f, s) => f.pieces.filter((x) => waits(x) && (!s.wait || x.waiting!.on === s.wait)).sort((a, b) => (a.waiting!.since ?? "").localeCompare(b.waiting!.since ?? "") || a.id.localeCompare(b.id)).map((x) => workRow(x, x.waiting!.why || x.waiting!.on, x.waiting!.since)) }),
+  not_delivered: def({ id: "not_delivered", name: "Not delivered", say: "Pieces of work whose newest try ended in the period without a merged or open pull request.", event: "run ended", rule: "Newest try ended in the period, no merged or open pull request, not finished with no pull request, not waiting. Each row carries a cause and whose it is; Not known is always a cause.",
+    unmeasured: "Pull requests that could not be read.", rows: (f, s, p) => f.pieces.filter((x) => notDelivered(x, p) && (!s.cause || (newestTry(x)!.cause ?? "Not known") === s.cause))
+      .map((x) => workRow(x, newestTry(x)!.cause ?? "Not known", newestTry(x)!.ended_at)).sort(byAtDesc) }),
+  time_to_delivered: def({ id: "time_to_delivered", name: "Time to delivered", say: "From the moment the work was asked for to the merge, for the pieces delivered in the period. The middle case, and the slowest tenth.", event: "pull request merged", unit: "ms",
+    rule: "Delivered pieces with a known first try, merge time minus first try start, slowest first; the value is the median.", unmeasured: "Pieces delivered with no recorded start.",
+    rows: (f, _s, p) => deliveredRows(f, p).filter((r) => r.ms !== null && r.ms >= 0).sort((a, b) => b.ms! - a.ms! || a.id.localeCompare(b.id)) }),
+  spent: def({ id: "spent", name: "Spent", say: "What the models cost for every session started in the period, failed work included. A session with no price counts for its known part and is named.", event: "session started", kind: "session", unit: "usd",
+    rule: "Tries by the day they started; the value is the sum of each try's price, else its priced part, in whole millionths of a dollar. The money of a try whose record was edited is left out and named.", unmeasured: "People's review time and machines are not in it; sessions with no price are in it only for their known part.",
+    rows: (f, _s, p) => f.pieces.flatMap((x) => x.tries.filter((t) => inPeriod(t.started_at, p)).map((t) => sessionRow(x, t, t.label, t.started_at))).sort(bySpend) }),
+  unpriced: def({ id: "unpriced", name: "No full price", say: "Sessions started in the period whose cost was not measured in full.", event: "session started", kind: "session", rule: "Rows of spent whose try has no price.", unmeasured: "What these sessions cost beyond their known part.",
+    rows: (f, s, p) => MEASURES.spent.rows(f, s, p).filter((r) => !r.priced) }),
+  sessions: def({ id: "sessions", name: "Sessions", say: "Each time Loki started work on a piece. A piece tried three times is one piece and three sessions.", event: "session started", kind: "session", rule: "Tries by the day they started.", unmeasured: "Sessions of machines that have not sent their lines yet.",
+    rows: (f, _s, p) => f.pieces.flatMap((x) => x.tries.filter((t) => inPeriod(t.started_at, p)).map((t) => sessionRow(x, t, t.label, t.started_at))).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id)) }),
+  running: def({ id: "running", name: "Running now", say: "Sessions that are working at this moment.", event: "session started", kind: "session", now: true, rule: "Pieces whose newest try is running and was heard from in the last 30 minutes.", unmeasured: "Machines that stopped sending lines show under lost.",
+    rows: (f) => liveTries(f).filter(({ t }) => t.state === "running" && t.ended_at === null && !isLost(t, f.now)).map(({ p, t }) => sessionRow(p, t, "running", t.started_at)) }),
+  lost: def({ id: "lost", name: "Lost", say: "Sessions with no end that nothing has been heard from for 30 minutes.", event: "session started", kind: "session", now: true, rule: "Newest try has no end and the Hub last heard from it more than 30 minutes ago, by the Hub's receive time.", unmeasured: "Whether the work is still going on a machine that cannot reach the Hub.",
+    rows: (f) => liveTries(f).filter(({ t }) => isLost(t, f.now)).map(({ p, t }) => sessionRow(p, t, "lost", t.last_heard_at ?? t.started_at)) }),
+  deploys: def({ id: "deploys", name: "Deploys", say: "Deploys recorded in the period.", event: "deploy recorded", kind: "deploy", rule: "Deploys by the day they were made.", unmeasured: "Deploys made outside Loki.",
+    rows: (f, _s, p) => f.deploys.filter((d) => inPeriod(d.at, p)).map((d) => deployRow(d, f)).sort(byAtDesc) }),
+  rollbacks: def({ id: "rollbacks", name: "Deploys taken back", say: "Deploys in the period that were rolled back afterwards.", event: "deploy taken back", kind: "deploy", rule: "Deploys in the period with the status taken back.", unmeasured: "Rollbacks made outside Loki.",
+    rows: (f, _s, p) => f.deploys.filter((d) => d.status === "taken_back" && inPeriod(d.at, p)).map((d) => deployRow(d, f)).sort(byAtDesc) }),
+  deploys_held: def({ id: "deploys_held", name: "Deploys held", say: "Deploys in the period that are held until a person says yes.", event: "deploy held", kind: "deploy", rule: "Deploys in the period with the status held.", unmeasured: "Nothing.",
+    rows: (f, _s, p) => f.deploys.filter((d) => d.status === "held" && inPeriod(d.at, p)).map((d) => deployRow(d, f)).sort(byAtDesc) }),
+};
+function byAtDesc(a: Row, b: Row): number { return (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id); }
+function bySpend(a: Row, b: Row): number { return (b.usd ?? 0) - (a.usd ?? 0) || (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id); }
+
+/** The six numbers the page leads with, in its order. */
+export const SIX: readonly MeasureId[] = ["delivered", "standing_known", "waiting", "not_delivered", "time_to_delivered", "spent"];
