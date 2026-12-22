@@ -9,7 +9,7 @@
 #   jobs:
 #     loki:
 #       permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-#       uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.18.0
+#       uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.19.0
 # It may be called on pull_request, or on pull_request_target from the file `loki verify-pr init --attest` writes. On
 # pull_request a pull request can change the calling file on its own branch; on pull_request_target GitHub runs the file of the
 # default branch, which it cannot. The usual danger of pull_request_target, pull request code running next to a write token, is
@@ -43,7 +43,7 @@ on:
         description: 'loki-mode npm version to install: an exact x.y.z release (never latest). Keep it equal to the tag this workflow is called at.'
         type: string
         required: false
-        default: '13.18.0'
+        default: '13.19.0'
       require-verified:
         description: 'Fail the report job and the "Loki verify" check unless the result is VERIFIED on the default branch (a TESTED result then blocks a merge that requires the check).'
         type: boolean
