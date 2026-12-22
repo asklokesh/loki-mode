@@ -20,6 +20,7 @@ import { mount as costLedger } from "./cost_ledger.ts";
 import { mount as doctor } from "./doctor.ts";
 import { mount as drift } from "./drift.ts";
 import { mount as grants } from "./grants.ts";
+import { mount as holes } from "./holes.ts";
 import { mount as fleet } from "./fleet.ts";
 import { mount as improve } from "./improve.ts";
 import { mount as knowledge } from "./knowledge.ts";
@@ -106,7 +107,7 @@ export interface RouteCtx {
  *  wrapper for a new server; exit(0) ends it. stateFile is where the stop record goes. */
 export interface ServiceCtl { keeperPid: number | null; stateFile?: string; startedAt: number; exit: (code: number) => void; leaving?: () => boolean }
 
-export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, company, sso, scim, service, improve, changes, queue, campaigns, work, needs, ship, moves, proofPage, montrics, drift, registerDecisions, registerRunners, registerContract, registerSteer, registerPrograms, grants, trust, safety, stop, outside, undo, connections, lines, views];
+export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, company, sso, scim, service, improve, changes, queue, campaigns, work, needs, ship, moves, proofPage, montrics, drift, registerDecisions, registerRunners, registerContract, registerSteer, registerPrograms, grants, trust, safety, stop, outside, undo, connections, lines, views, holes];
 
 export function registerRoutes(ctx: RouteCtx): void {
   const shared: RouteCtx = { ...ctx, inflight: ctx.inflight ?? new Set<string>(), requests: ctx.requests ?? new StartRequests(ctx.requestsDir ?? null), prs: ctx.prs ?? prReader(ctx.db, ctx.ghImpl), goals: ctx.goals ?? { rows: [] } };

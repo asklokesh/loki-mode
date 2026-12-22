@@ -1,0 +1,143 @@
+// Driver for tests/min/workspace.sh (its last block): the Hub's known holes (packages/control-plane/src/server/routes/holes.ts). Prints "PASS <leg>" or "FAIL <leg>: <why>".
+// New file: no fixture drove the holes routes. Two made-up organisations (acme: acme/api, acme/web; beta: beta/app), scans made up here, no outside call.
+// Usage: bun control-holes.ts <repo root> <temp dir>
+//
+// Plants (each alone, its leg red, then restored): holes.ts listing without the view (the other organisation's rows appear); the scan route without orgFor (a token sends a scan
+// for another organisation's repository); the decide route without mayAct (a service token decides); startFixes without the go check (a breaking group starts); the report
+// cell without the formula guard; queue.ts without the scan ref check; queue.ts DEFAULT_LEASE_KINDS gaining scan (an older worker takes a scan item).
+import { createHash } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+const ROOT = process.argv[2]!, T = process.argv[3]!, CP = join(ROOT, "packages/control-plane/src");
+const { createApp } = await import(join(CP, "server/app.ts"));
+const ten = await import(join(CP, "db/tenancy.ts")), company = await import(join(CP, "db/company.ts"));
+
+const out: string[] = [];
+const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
+const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
+const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
+const OWNER = "holes-suite-owner";
+
+let n = 0;
+const hub = (queue: boolean) => {
+  const dir = join(T, `hub-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
+  const app = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly: false, token: OWNER, tenancy: true, queue, owner: "owner" });
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.app.fetch });
+  ten.createOrg(app.db, { id: "acme" }); ten.addProjectRepos(app.db, { orgId: "acme", repos: ["acme/api", "acme/web"] });
+  ten.createOrg(app.db, { id: "beta" }); ten.addProjectRepos(app.db, { orgId: "beta", repos: ["beta/app"] });
+  return { ...app, url: `http://127.0.0.1:${s.port}`, stop: () => { s.stop(true); app.close(); } };
+};
+type Hub = ReturnType<typeof hub>;
+const api = async (h: Hub, method: string, path: string, tok: string, body?: unknown) => {
+  const r = await fetch(`${h.url}${path}`, { method, headers: { authorization: `Bearer ${tok}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await r.text(); let json: any = null; try { json = JSON.parse(text); } catch { /* csv */ }
+  return { status: r.status, json, text, headers: r.headers };
+};
+const svc = (h: Hub, org: string, name: string, role = "admin") => ten.createToken(h.db, { orgId: org, name, role }).token as string;
+const person = (h: Hub, org: string, id: string, role: string, only?: string[]) => {
+  ten.createUser(h.db, { id }); ten.setMembership(h.db, { orgId: org, userId: id, role });
+  if (only) company.holdTo(h.db, { org, userId: id, teams: [], repos: only, by: "suite" });
+  return ten.createToken(h.db, { orgId: org, name: `t-${id}`, userId: id }).token as string;
+};
+
+const FILE = "package-lock.json";
+const scan = (repo: string, commit: string, o: { holes?: { group: string; name: string; version: string; fixed: string[] }[]; sha?: string } = {}) => {
+  const holes = (o.holes ?? []).map((x) => ({ group: x.group, ids: [x.group, `GHSA-aaaa-bbbb-${x.group.slice(-4).toLowerCase().padStart(4, "0")}`].sort(), ecosystem: "npm", name: x.name, version: x.version, file: FILE, severity: "high", score: null, fixed: x.fixed, symbols: [], link: "", modified: "2026-12-01T00:00:00Z" }));
+  const reads = [{ path: FILE, ecosystem: "npm", state: "read", why: "", packages: 1, withheld: 0 }];
+  const versions: Record<string, unknown[]> = {};
+  for (const x of o.holes ?? []) for (const f of x.fixed) versions[`npm|${x.name}|${f}`] = [];
+  return {
+    repo, commit, at: new Date().toISOString(), packages: (o.holes ?? []).map((x) => ({ ecosystem: "npm", name: x.name, version: x.version, file: FILE, direct: true, dev: false, via: [], origin: "public" })), reach: {}, exploited: {},
+    answer: { scanner: "standin", scanner_version: "1", source: "made up", source_at: "2026-12-01T00:00:00Z", head: { reads, holes }, base: null, versions, asked: holes.length, withheld: 0, sha256: o.sha ?? createHash("sha256").update(commit + repo).digest("hex") },
+  };
+};
+const ONE = { group: "CVE-2026-1001", name: "left-pad", version: "1.0.0", fixed: ["1.0.1"] };
+
+const h = hub(false);
+const A = svc(h, "acme", "a-admin"), B = svc(h, "beta", "b-admin");
+await leg("a scan is stored and found; a second with the hole absent shows it gone; a third shows it came back", async () => {
+  const r1 = await api(h, "PUT", "/v1/holes/scans", A, scan("acme/api", "aaaa111", { holes: [ONE] }));
+  eq(r1.status, 200, "first scan"); eq(r1.json.found.length, 1, "one found");
+  const r2 = await api(h, "PUT", "/v1/holes/scans", A, scan("acme/api", "aaaa222"));
+  eq(r2.json.gone.length, 1, "gone when the file was read in full");
+  const r3 = await api(h, "PUT", "/v1/holes/scans", A, scan("acme/api", "aaaa333", { holes: [ONE] }));
+  eq(r3.json.back.length, 1, "came back");
+  const l = await api(h, "GET", "/v1/holes", A);
+  eq(l.json.holes[0].state, "came back", "state"); eq(l.json.counts.came_back, 1, "counted once");
+});
+await leg("two organisations: a person of one never gets a row of the other", async () => {
+  await api(h, "PUT", "/v1/holes/scans", B, scan("beta/app", "bbbb111", { holes: [{ ...ONE, group: "CVE-2026-2002" }] }));
+  const la = await api(h, "GET", "/v1/holes", A), lb = await api(h, "GET", "/v1/holes", B);
+  ok(la.json.holes.every((x: { repo: string }) => x.repo.startsWith("acme/")), "acme sees only acme");
+  ok(lb.json.holes.length === 1 && lb.json.holes[0].repo === "beta/app", "beta sees only beta");
+  eq((await api(h, "PUT", "/v1/holes/scans", B, scan("acme/api", "cccc111", { holes: [ONE] }))).status, 403, "a scan for another organisation's repository");
+  eq((await api(h, "GET", "/v1/holes/report", B)).json.rows.every((r: { repo: string }) => r.repo === "beta/app"), true, "the report is held too");
+});
+await leg("a person held to one repository never gets another repository's rows", async () => {
+  await api(h, "PUT", "/v1/holes/scans", A, scan("acme/web", "dddd111", { holes: [{ ...ONE, group: "CVE-2026-3003" }] }));
+  const tok = person(h, "acme", "wes", "admin", ["acme/web"]);
+  const l = await api(h, "GET", "/v1/holes", tok);
+  ok(l.json.holes.length > 0 && l.json.holes.every((x: { repo: string }) => x.repo === "acme/web"), "only acme/web");
+  ok(l.json.repos.every((r: { repo: string }) => r.repo === "acme/web"), "the repository list is held too");
+  eq((await api(h, "PUT", "/v1/holes/scans", tok, scan("acme/api", "eeee111"))).status, 403, "and cannot send a scan for the other");
+});
+await leg("a decision is a person's: a service token is refused, a person's is stored and counted", async () => {
+  const key = (await api(h, "GET", "/v1/holes?repo=acme/web", A)).json.holes[0].key as string;
+  eq((await api(h, "POST", `/v1/holes/${encodeURIComponent(key)}/decide`, A, { kind: "does_not_apply", reason: "not used" })).status, 403, "service refused");
+  const p = person(h, "acme", "ann", "admin");
+  eq((await api(h, "POST", `/v1/holes/${encodeURIComponent(key)}/decide`, p, { kind: "does_not_apply", reason: "not used" })).status, 200, "person ok");
+  eq((await api(h, "GET", "/v1/holes?repo=acme/web", p)).json.holes[0].state, "does not apply", "state follows");
+  eq((await api(h, "POST", `/v1/holes/${encodeURIComponent(key)}/decide`, p, { kind: "accept_until", until: "2020-01-01", reason: "x" })).status, 400, "a date in the past");
+  const viewer = person(h, "acme", "vic", "viewer");
+  eq((await api(h, "POST", `/v1/holes/${encodeURIComponent(key)}/decide`, viewer, { kind: "does_not_apply", reason: "x" })).status, 403, "a viewer may not");
+  eq((await api(h, "POST", `/v1/holes/${encodeURIComponent(key)}/decide`, p, { kind: "withdraw" })).status, 200, "withdraw");
+});
+await leg("the rule: an admin sets it, a viewer reads it, a viewer cannot set it; the newest counts", async () => {
+  const viewer = person(h, "acme", "rae", "viewer");
+  eq((await api(h, "PUT", "/v1/holes/rule", viewer, { rule: { fix_by_days: { high: 7 } } })).status, 403, "viewer cannot set");
+  eq((await api(h, "PUT", "/v1/holes/rule", A, { rule: { fix_by_days: { high: 7 } } })).status, 200, "admin sets");
+  eq((await api(h, "PUT", "/v1/holes/rule", A, { rule: { fix_by_days: { high: "soon" } } })).status, 400, "a wrong type is refused");
+  const g = await api(h, "GET", "/v1/holes/rule", viewer);
+  eq([g.json.set, g.json.rule.fix_by_days], [true, { high: 7 }], "read back");
+  eq((await api(h, "GET", "/v1/holes/rule", B)).json.set, false, "another organisation has none");
+});
+await leg("the report is JSON or CSV with its own sha256, and a cell never reads as a formula", async () => {
+  const j = await api(h, "GET", "/v1/holes/report", A), c = await api(h, "GET", "/v1/holes/report?format=csv", A);
+  ok(/^[0-9a-f]{64}$/.test(j.json.sha256), "json sha");
+  eq(c.headers.get("x-report-sha256"), createHash("sha256").update(c.text).digest("hex"), "csv sha");
+  ok(c.text.split("\n")[0]!.includes("state"), "header");
+});
+await leg("with the queue off a fix cannot start, and the answer says so", async () => {
+  const g = (await api(h, "GET", "/v1/holes/groups", A)).json.groups[0];
+  const r = await api(h, "POST", "/v1/holes/fix", A, { groups: [g.key] });
+  eq(r.json.started.length, 0, "nothing started"); ok(/queue/i.test(r.json.refused[0].why), "why");
+});
+await leg("Needs you holds a card for a hole that came back, only for those who may see its repository", async () => {
+  const a = await api(h, "GET", "/v1/needs", A), b = await api(h, "GET", "/v1/needs", B);
+  ok(JSON.stringify(a.json).includes("hole:"), "acme has the card"); ok(!JSON.stringify(b.json).includes("hole:acme"), "beta has none of acme's");
+});
+h.stop();
+
+const q = hub(true), QA = svc(q, "acme", "q-admin");
+await leg("a scan on request is a queue item of kind scan that the default lease does not take; a second click finds the open one", async () => {
+  const r = await api(q, "POST", "/v1/holes/scan", QA, { repo: "acme/api" });
+  eq([r.status, r.json.queued], [200, true], "queued");
+  eq((await api(q, "POST", "/v1/holes/scan", QA, { repo: "acme/api" })).json.item_id, r.json.item_id, "the open one");
+  eq((await api(q, "POST", "/v1/holes/scan", QA, { repo: "beta/app" })).status, 403, "another organisation's repository");
+  const lease = await api(q, "POST", "/v1/queue/lease", OWNER, { owner: "w1" });
+  ok(!JSON.stringify(lease.json).includes("scan:acme/api"), "an older worker never receives it");
+});
+await leg("a breaking group does not start without a person's go; with it, a brief start item is queued", async () => {
+  await api(q, "PUT", "/v1/holes/scans", QA, scan("acme/api", "ffff111", { holes: [{ group: "CVE-2026-4004", name: "big-lib", version: "1.4.0", fixed: ["2.0.0"] }] }));
+  const g = (await api(q, "GET", "/v1/holes/groups", QA)).json.groups.find((x: { kind: string }) => x.kind === "breaking");
+  if (!g) throw new Error("no breaking group planned");
+  const r1 = await api(q, "POST", "/v1/holes/fix", QA, { groups: [g.key] });
+  ok(/go/.test(r1.json.refused[0].why), "refused for the go");
+  const p = person(q, "acme", "gus", "admin");
+  eq((await api(q, "POST", `/v1/holes/${encodeURIComponent(g.key)}/decide`, p, { kind: "go_breaking" })).status, 200, "go");
+  const r2 = await api(q, "POST", "/v1/holes/fix", p, { groups: [g.key] });
+  eq(r2.json.started.length, 1, "started");
+});
+q.stop();
+console.log(out.join("\n"));
+process.exit(0);

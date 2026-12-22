@@ -33,7 +33,7 @@ export const queueOn = (env: Record<string, string | undefined>): boolean => (en
 
 // HUB-QUEUE: "answer" is a BLOCKED answer saved on the Hub for a run that ran elsewhere; the worker of its repository runs `loki answer <run>`.
 // F5 (#828): "part" is one attempt of one part of a program whose driver runs on another machine (loki-ts/src/plan/driver.ts startProgram, remote).
-export const KINDS = ["start", "trigger.job", "task", "answer", "part"] as const;
+export const KINDS = ["start", "trigger.job", "task", "answer", "part", "scan"] as const;
 /** What a lease takes when it names no kinds: never a B2 campaign task, which only `loki queue campaign work` runs. */
 const DEFAULT_LEASE_KINDS = ["start", "trigger.job"] as const;
 /** B2: a campaign task item's ref, request and repository, as only the campaign pump writes them (enqueue with o.internal). */
@@ -283,6 +283,9 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     if (!partOriginOk(rq.origin) || typeof rq.base_sha !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(rq.base_sha) || typeof rq.run_id !== "string" || !/^e10-[A-Za-z0-9-]{1,80}$/.test(rq.run_id)) return bad("a part item needs the origin to fetch from (https, ssh or an absolute path, no credential), the base commit and the run id", "bad_part");
     if (typeof rq.change_id !== "string" || !/^program-[0-9a-f]{16}$/.test(rq.change_id) || typeof rq.provider !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(rq.provider)) return bad("a part item needs the program's change id and provider", "bad_part");
     if (!issue || typeof issue.title !== "string" || typeof issue.body !== "string" || issue.title.trim() === "" || typeof rq.slice !== "string" || rq.slice.trim() === "") return bad("a part item carries its task (slice) and its issue file (title and body, its tagged goal lines word for word)", "bad_part");
+  }
+  if (kind === "scan") { // a scan of one repository's dependency files (routes/holes.ts); only a worker that asks for kind scan by name takes it
+    if (repo === null || repo.startsWith("checkout.local/") || ref !== `scan:${repo}`) return bad("a scan item needs ref scan:<owner/name> and that repository", "bad_scan");
   }
   if (kind === "trigger.job") {
     const spec = (request as { spec?: unknown }).spec;

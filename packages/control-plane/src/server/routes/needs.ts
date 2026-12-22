@@ -29,6 +29,7 @@ import { audit } from "../audit.ts";
 import { actorLabel } from "../actor.ts";
 import { refreshRuns, syncWork, waitingRows, type IndexRow } from "../work_index.ts";
 import { goalInRepo } from "./programs.ts";
+import { holeNeeds } from "./holes.ts";
 import { actRefusal, mayAct } from "./decisions.ts";
 import { probeAllowed } from "./index.ts";
 
@@ -93,7 +94,7 @@ export const GROUP_WORDS: Readonly<Record<NeedGroup, string>> = { harm: "Could c
 export interface NeedJob { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "open_app" | "off" | "on" | "run_once";
+  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "open_app" | "off" | "on" | "run_once";
   label: string; primary: boolean; method: "POST" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
@@ -223,6 +224,7 @@ export const groupOfPiece = (r: Pick<IndexRow, "harm" | "waitingOn">): NeedGroup
 export function groupOfNeed(n: Need): NeedGroup {
   if (n.kind === "question") return "questions";
   if (n.id.startsWith("job:")) return "stopped";
+  if (n.id.startsWith("hole:")) return n.kind === "hold" ? "harm" : "yes";
   if (n.id.startsWith("goal:")) return n.kind === "hold" && !n.id.endsWith(":plan") ? "stopped" : "yes";
   return "yes";
 }
@@ -247,6 +249,7 @@ function shortOfNeed(n: Need, now: number, due: string | null): string {
   if (n.id.startsWith("deploy:")) return "build waits for your yes";
   if (n.id.startsWith("watch:")) return "paused by the watch";
   if (n.id.startsWith("job:")) return "a recurring job needs a look";
+  if (n.id.startsWith("hole:")) return n.kind === "approval" ? "a fix waits for your go" : "a known hole needs a look";
   if (n.id.endsWith(":plan")) return due ? `builds by itself in ${inTime(Math.max(0, Date.parse(due) - now))}` : "plan waits for your go";
   if (n.kind === "question") return n.goal?.run_id ? "other parts of the goal go on" : "the goal asks you";
   if (n.kind === "approval") return "Loki proposes to leave a line out";
@@ -287,6 +290,7 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
     const cards: { n: Need; due: string | null }[] = [
       ...goals.flatMap((g) => needsOfGoal(g, card).map((n) => ({ n, due: n.id.endsWith(":plan") ? text((g as { plan_until?: unknown }).plan_until) : null }))),
       ...deploys.map((n) => ({ n, due: null })), ...jobs.map((n) => ({ n, due: null })), ...needsOfWatch(ctx, actor, canAct).map((n) => ({ n, due: null })),
+      ...(ctx.sqlite ? holeCards(ctx.sqlite, view, now) : []).map((n) => ({ n, due: null })),
     ];
     for (const { n, due } of cards) {
       if (f.repo && !sameRepo(n.repo, f.repo) && !(n.jobs ?? n.left_out ?? []).some((x) => sameRepo(x.repo, f.repo!))) continue;
@@ -307,6 +311,11 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
   const groups = Object.fromEntries(NEED_GROUPS.map((g) => [g, 0])) as Record<NeedGroup, number>;
   for (const s of slots) groups[s.group] += s.repeats;
   return { slots, groups, count: slots.reduce((n, s) => n + s.repeats, 0) };
+}
+
+/** The cards of known holes; a store that cannot be read for them leaves the page as it was. */
+function holeCards(sqlite: NonNullable<RouteCtx["sqlite"]>, view: ReturnType<typeof ownView>, now: number): Need[] {
+  try { return holeNeeds(sqlite, view, new Date(now)); } catch { return []; }
 }
 
 /** The ids a person may mark as seen at once: stopped or old pieces of work that still wait, never a harm and never a question or a yes. */

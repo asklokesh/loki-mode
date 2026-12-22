@@ -945,3 +945,81 @@ export const orgInvites = sqliteTable("org_invites", {
   usedBy: text("used_by"),
   revokedAt: text("revoked_at"),
 }, (t) => [index("org_invites_org").on(t.orgId)]);
+
+// Known holes (routes/holes.ts). A finding is one hole of one package in one file of one repository, kept over time (loki-ts/src/supply/findings.ts owns its
+// shape and its rules); lists are JSON text. group_key: the fix group it was last planned in; item_id: the queue item of a fix started for it; change_id: the
+// change that fix became; last_scan_id: the scan that last judged it. Rows are never deleted by a scan: gone is a date.
+export const holeFindings = sqliteTable("hole_findings", {
+  key: text("key").primaryKey(),
+  orgId: text("org_id").notNull(),
+  repo: text("repo").notNull(),
+  file: text("file").notNull(),
+  ecosystem: text("ecosystem").notNull(),
+  name: text("name").notNull(),
+  versions: text("versions").notNull(),
+  holeGroup: text("hole_group").notNull(),
+  ids: text("ids").notNull(),
+  severity: text("severity").notNull(),
+  firstSeverity: text("first_severity").notNull(),
+  score: text("score"),
+  fixed: text("fixed").notNull(),
+  reach: text("reach").notNull(),
+  reachAt: text("reach_at").notNull(),
+  direct: integer("direct"),
+  dev: integer("dev"),
+  via: text("via").notNull(),
+  exploited: text("exploited"),
+  firstSeen: text("first_seen").notNull(),
+  lastSeen: text("last_seen").notNull(),
+  judged: integer("judged").notNull().default(1),
+  goneAt: text("gone_at"),
+  goneCommit: text("gone_commit"),
+  back: integer("back").notNull().default(0),
+  dueAt: text("due_at"),
+  ruleSha: text("rule_sha"),
+  groupKey: text("group_key"),
+  itemId: text("item_id"),
+  changeId: text("change_id"),
+  lastScanId: text("last_scan_id"),
+}, (t) => [index("hole_findings_org_repo").on(t.orgId, t.repo), index("hole_findings_change").on(t.changeId)]);
+
+// One scan of one repository as the Hub stored it. failure_kind: null for a scan that answered; lasting (sign-in, setting, quota, blocked) or passing (network, time).
+export const holeScans = sqliteTable("hole_scans", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  repo: text("repo").notNull(),
+  commitSha: text("commit_sha").notNull(),
+  scanner: text("scanner").notNull(),
+  scannerVersion: text("scanner_version").notNull(),
+  sourceAt: text("source_at").notNull(),
+  reads: text("reads").notNull(),
+  versions: text("versions").notNull().default("{}"), // the answer's versions: what the scanner said of every candidate fix version, which plan() needs
+  asked: integer("asked").notNull().default(0),
+  withheld: integer("withheld").notNull().default(0),
+  answerSha256: text("answer_sha256").notNull(),
+  failureKind: text("failure_kind"),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+}, (t) => [index("hole_scans_org_repo").on(t.orgId, t.repo, t.at)]);
+
+// A person's decision about one finding. Rows are only added; the newest of a finding counts, and a withdraw ends the one before it.
+export const holeDecisions = sqliteTable("hole_decisions", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  findingKey: text("finding_key").notNull(),
+  kind: text("kind").notNull(),
+  reason: text("reason"),
+  until: text("until"),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+}, (t) => [index("hole_decisions_finding").on(t.orgId, t.findingKey, t.at)]);
+
+// An organisation's rule for holes (fix-by days and the rest). Rows are only added; the newest counts; sha256 is findings.ts ruleSha.
+export const holeRules = sqliteTable("hole_rules", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  rule: text("rule").notNull(),
+  sha256: text("sha256").notNull(),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+}, (t) => [index("hole_rules_org").on(t.orgId, t.at)]);

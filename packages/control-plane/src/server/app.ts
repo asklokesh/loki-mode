@@ -23,6 +23,7 @@ import { applyRetention, removeRun } from "../db/prune.ts";
 import { START_WATCH_MS, type runCheck, type spawnStart } from "./spawn.ts";
 import { reconcileDeadRuns } from "./reconcile.ts";
 import { accuracyState, accuracyTick, defaultGh, runFolderOf, syncLocalRepos, type AccuracyPass, type GhRunner } from "./repos.ts";
+import { holesTick } from "./routes/holes.ts";
 import { registerRoutes, type ServiceCtl } from "./routes/index.ts";
 import { hubAnswerItem, hubWorkQueue, stopOf } from "./routes/queue.ts";
 
@@ -60,6 +61,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     keep();
     try { reconcileDeadRuns(db); } catch { /* best effort */ }
     void accTick();
+    try { holesTick(sqlite); } catch { /* best effort */ }
   }, 60_000);
   reconciler.unref();
   // #861: the audit records go to the sinks that are set, a pass every five seconds, one at a time

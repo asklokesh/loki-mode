@@ -141,6 +141,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/montrics/check", "org:admin"],
   ["PUT", "/v1/montrics/settings", "org:admin"],
   ["PUT", "/v1/scorecards", "runs:write"], // the caller's own organisation's repositories only (routes/company.ts)
+  // known holes (routes/holes.ts): a scan comes in as scorecards do; a decision is a person's, and the route refuses an agent's or a service's credential
+  ["PUT", "/v1/holes/scans", "runs:write"], ["GET", "/v1/holes", "runs:read"], ["GET", "/v1/holes/groups", "runs:read"],
+  ["POST", "/v1/holes/scan", "work:start"], ["POST", "/v1/holes/fix", "work:start"], ["POST", "/v1/holes/:key/decide", "runs:write"],
+  ["GET", "/v1/holes/rule", "org:read"], ["PUT", "/v1/holes/rule", "org:admin"], ["GET", "/v1/holes/report", "org:read"],
   ["DELETE", "/v1/company/members/:user", "org:read"],
   ["PUT", "/v1/org/members/:user/scope", "org:admin"],
   ...(["GET", "POST", "PUT", "PATCH", "DELETE"] as const).map((m) => [m, "/scim/v2/*", "org:provision"] as const), // routes/scim.ts
