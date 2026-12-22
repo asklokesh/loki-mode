@@ -50,150 +50,20 @@ Check the features you need and set the corresponding environment variables.
 
 ### Observability (OTEL)
 
-`loki start` does not export traces by itself. The OTEL bridge does: a process
-you start by hand in the project directory and leave running.
+`loki start` sends traces when you give it a collector. Set the address before the run; nothing is sent without it.
 
 ```bash
-# Required: your OTLP/HTTP collector, and the per-run spans
-export LOKI_OTEL_ENDPOINT="http://localhost:4318"
-export LOKI_OTEL_GENAI=1
+# Your OTLP/HTTP collector, and its login headers if it needs them
+export LOKI_TRACE_ENDPOINT="http://localhost:4318"
+export LOKI_TRACE_HEADERS="x-team=loki"
 
-# Optional: custom service name (default: loki-mode)
-export LOKI_SERVICE_NAME="loki-mode-prod"
-
-node "$(npm root -g)/loki-mode/src/observability/otel-bridge.js"
+# Or write the same spans to a folder as OTLP JSON lines
+export LOKI_TRACE_FILE="$HOME/loki-traces"
 ```
 
-**What you get:** for every finished run under `.loki/runs/`, a span for the
-run (`invoke_agent loki`), one per stage (`stage <name>`) and one per tool call
-(`execute_tool <name>`). All runs exported by one bridge process share one trace
-id (`LOKI_TRACE_ID` when set, otherwise random per bridge start). A run is exported once it has finished,
-not while it runs. No metrics are exported.
+**What you get:** a span for the run, one per stage, session, model call, tool and check. A span the collector could not take is kept and sent at the next `loki start`. The Hub also shows a run's trace with no collector. Names, times, cost and labels only, never a task, a file path or a command's text. Details: docs/environment-variables.md.
 
-**Verify:** after a run finishes, its spans appear in your collector or tracing
-backend. Collector config and vendor setup (Grafana, Honeycomb, Datadog):
-[docs/OTEL-COLLECTOR.md](https://github.com/asklokesh/loki-mode/blob/main/docs/OTEL-COLLECTOR.md).
-
-### Policy Engine
-
-Create a `.loki/policies.yaml` file in your project:
-
-```yaml
-policies:
-  pre_execution:
-    - name: project-boundary
-      rule: "file_path must start with project_dir"
-      action: deny
-
-  data:
-    - name: secret-scan
-      type: secret_detection
-      action: deny
-```
-
-No env var needed -- the engine auto-detects the policy file.
-
-**Verify:**
-```bash
-# Print the decision the policy engine makes for an action (pr, deploy, merge, ...)
-loki policy check pr
-```
-
-### Audit Logging
-
-Nothing to configure. Every run writes its event log and signed receipt to
-`.loki/runs/<run id>/`, and the Control Plane records actions taken through it
-in its `actions` table. There is no syslog or SIEM forwarding and no retention
-setting for those rows; see [Audit Logging](Audit-Logging) for how to read and
-export each record. The old dashboard audit log and its settings
-(`LOKI_AUDIT_SYSLOG_*`, `LOKI_AUDIT_MAX_SIZE_MB`, `LOKI_AUDIT_MAX_FILES`) were
-removed with the Python dashboard server.
-
-**Verify:**
-```bash
-# Recent actions recorded by the Control Plane: dashboard actions (start, stop, retry, resume, settings, workspace, merge, checkpoints),
-# answers given with an API token, and every tenancy command that changes the store (organisations, teams, users, members, tokens);
-# the full list of kinds is in Enterprise-Features, Tracked Actions
-curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" "http://127.0.0.1:47821/v1/audit?limit=5"
-
-# A run's event log and receipt
-loki verify <run id>
-```
-
-### Authentication
-
-```bash
-# The owner token: every /v1 request needs it; required for a non-loopback bind
-export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
-
-# Organisations, roles and scoped API tokens in the Control Plane store
-loki enterprise org create acme && loki enterprise org repos acme --add acme/api
-loki enterprise user create alice && loki enterprise member add acme alice --role member
-loki enterprise token create alice-laptop --org acme --user alice   # printed once
-```
-
-In this release runs reach the store only through the owner token: the shipper on each machine that runs Loki uses `LOKI_CONTROL_TOKEN`;
-scoped tokens read their organisation's runs and answer its blocked runs, and per-organisation runner tokens are not built yet.
-See [docs/authentication.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authentication.md). It also has sign-in through an identity provider (OIDC, SAML) and SCIM.
-
-### TLS
-
-```bash
-export LOKI_TLS_CERT="/path/to/cert.pem"
-export LOKI_TLS_KEY="/path/to/key.pem"
-```
-
-### Jira Integration
-
-```bash
-export LOKI_JIRA_URL="https://company.atlassian.net"
-export LOKI_JIRA_EMAIL="user@company.com"
-export LOKI_JIRA_TOKEN="your-api-token"
-export LOKI_JIRA_DONE_TRANSITION="31"   # optional: transition id for a finished run (also STARTED, BLOCKED)
-```
-
-Write-back (`loki-ts/src/integrations/writeback.ts`) comments the run's outcome on
-the issue the run came from and, when a transition id is set, moves it. It does not
-pull changes back from Jira.
-
-### Linear Integration
-
-```bash
-export LOKI_LINEAR_TOKEN="lin_api_your_key"
-export LOKI_LINEAR_DONE_STATE="state-id"   # optional: workflow state id for a finished run (also STARTED, BLOCKED)
-```
-
-Like Jira, Linear write-back is one-way (the outcome is pushed to Linear).
-
-### GitHub Integration
-
-```bash
-export LOKI_GITHUB_SYNC="true"
-# GITHUB_TOKEN is typically set by GitHub Actions automatically
-```
-
-### Slack
-
-`loki slack serve` needs both; the `loki trigger` server's `/slack` endpoint
-needs the signing secret (see `docs/slack.md`).
-
-```bash
-export SLACK_BOT_TOKEN="xoxb-your-bot-token"
-export SLACK_SIGNING_SECRET="your-signing-secret"
-```
-
-**Verify:**
-```bash
-curl -H "Authorization: Bearer $SLACK_BOT_TOKEN" \
-  https://slack.com/api/auth.test
-```
-
-## Environment Variable Reference
-
-### Core
-
-| Variable | Default | Description |
-|----------|---------|-------------|
+----------|---------|-------------|
 | `LOKI_OTEL_ENDPOINT` | -- | OTLP/HTTP endpoint for the OTEL bridge |
 | `LOKI_OTEL_GENAI` | -- | `1`: the bridge exports each finished run's spans |
 | `LOKI_SERVICE_NAME` | `loki-mode` | OTEL service name |

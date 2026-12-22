@@ -3,8 +3,10 @@
 import { and, eq } from "drizzle-orm";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
 import type { NetworkSummary, WatchCounts } from "../../../../../loki-ts/src/util/safe_types.ts";
-import { traceLink } from "../../../../../loki-ts/src/util/trace_export.ts";
-import { runTrust } from "../../db/schema.ts";
+import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
+import { traceIdFor, traceIdOfLog, traceLink } from "../../../../../loki-ts/src/trace/ids.ts";
+import { spansOf, type Span } from "../../../../../loki-ts/src/trace/spans.ts";
+import { runTrust, runs } from "../../db/schema.ts";
 import { currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { runInOrg } from "../auth.ts";
@@ -74,6 +76,44 @@ export function safetyOf(events: readonly EventEnvelope[], trust: TrustRow | nul
   };
 }
 
+/** GET /v1/runs/:source/:run/trace: one run's spans, made by spansOf over the stored events, so the Hub shows a trace with no collector. */
+export interface RunTrace {
+  trace_id: string | null; link: string | null; goal_id: string | null; work_id: string | null;
+  spans: { id: string; parent: string | null; kind: Span["kind"]; name: string; start: string; end: string; ok: boolean; usd: number | null; model: string | null; agent: string | null; session: string | null }[];
+  missing: string[];
+}
+const iso = (nano: string): string => new Date(Number(BigInt(nano) / 1000000n)).toISOString();
+const att = (s: Span, k: string): string | null => { const v = s.attributes[k]; return v === undefined ? null : String(v); };
+/** Plain words for a span: what it was, never a command, a path or a task. */
+function plainName(s: Span): string {
+  const stage = att(s, "loki.stage"), role = att(s, "loki.role");
+  switch (s.kind) {
+    case "run": return "Run";
+    case "stage": return stage ? `Stage: ${stage}` : "Stage";
+    case "session": return stage || role ? `Agent: ${stage ?? role}` : "Agent";
+    case "model_call": return "Model call";
+    case "tool": return att(s, "loki.tool") ? `Tool: ${att(s, "loki.tool")}` : "Tool";
+    case "check": return att(s, "loki.check") ? `Check: ${att(s, "loki.check")}` : "Check";
+    default: return att(s, "loki.act") ? `Outside: ${att(s, "loki.act")}` : s.name;
+  }
+}
+export function traceOf(events: readonly EventEnvelope[], runRow: { issueRef: string | null; originRepo: string | null; changeId: string | null; runId: string; sourceId: string } | undefined, env: NodeJS.ProcessEnv = process.env): RunTrace {
+  const started = events.find((e) => e.type === "run.started")?.data ?? {};
+  const traceId = traceIdOfLog(events), goal = str(started["goal_id"]);
+  const spans = spansOf(events, traceId ?? traceIdFor({}, events[0]?.run ?? ""), goal ?? undefined);
+  const ids = new Set(spans.map((s) => s.spanId));
+  const issue = runRow?.issueRef ? (canonicalIssueRef(runRow.issueRef, runRow.originRepo) ?? runRow.issueRef.toLowerCase()) : null;
+  const work = !runRow ? null : issue ? `issue:${issue}` : runRow.changeId && runRow.changeId !== runRow.runId ? `change:${runRow.changeId}` : `run:${runRow.sourceId}/${runRow.runId}`; // the same key as groupOf in routes/work.ts
+  const missing: string[] = [];
+  if (!traceId) missing.push("This run did not record a trace id, so the id shown to a tracing tool is not known.");
+  if (!spans.some((s) => s.kind === "model_call")) missing.push("No model calls were recorded for this run.");
+  return {
+    trace_id: traceId, link: traceLink(env["LOKI_TRACE_LINK"], traceId), goal_id: goal, work_id: work, missing,
+    spans: spans.map((s) => ({ id: s.spanId, parent: s.parentSpanId && ids.has(s.parentSpanId) ? s.parentSpanId : null, kind: s.kind, name: plainName(s), start: iso(s.startUnixNano), end: iso(s.endUnixNano), ok: s.ok,
+      usd: typeof s.attributes["loki.usd"] === "number" ? (s.attributes["loki.usd"] as number) : null, model: att(s, "loki.model"), agent: att(s, "loki.agent"), session: att(s, "loki.session") })),
+  };
+}
+
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   app.get("/v1/runs/:source/:run/safety", (c) => {
@@ -84,5 +124,13 @@ export function mount(ctx: RouteCtx): void {
     if (events.length === 0) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const row = db.select().from(runTrust).where(and(eq(runTrust.sourceId, source), eq(runTrust.runId, run))).get();
     return c.json(safetyOf(events, row ? { state: row.state, why: row.why, markedBy: row.markedBy, markedAt: row.markedAt } : null));
+  });
+  app.get("/v1/runs/:source/:run/trace", (c) => {
+    const source = c.req.param("source"), run = c.req.param("run"), actor = currentActor();
+    if (actor && actor.kind !== "owner" && !isAgentActor(actor) && !runInOrg(db, source, run, actor)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
+    const events = loadEvents(db, source, run);
+    if (events.length === 0) return c.json({ error: "run not found", code: "run_not_found" }, 404);
+    const row = db.select().from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
+    return c.json(traceOf(events, row));
   });
 }
