@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.14.1 - Modernize goes on again for Python code
+
+### Fixed
+- Since 13.13.0, `loki modernize` stopped after it had written the new code of a Python part, although every recorded test gave the same result on the old and the new code. The run is now pointed at the recorded tests of the old code, which fail without the new code and pass with it, and the part goes on.
+
+### Known limits
+- A part that is run as a program, such as a shell script, is still held after its new code is written, also when all its recorded tests are equal. This was so before 13.13.0 too. The new code stays on its branch and the message names the branch.
+
 ## v13.14.0 - Rounds you can read, findings that say where, and a reader for what was asked
 
 ### What is better
