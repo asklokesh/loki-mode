@@ -700,4 +700,43 @@ rm -rf "$MH"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$mres"
 [ "$(grep -c '^PASS ' <<< "$mres")" = 27 ] || bad "measures: expected 27 legs: $(tail -5 <<< "$mres")"
 
+# ---- odd input count: marked, kept out of estimates, changes nothing else ----
+# A tool-less call whose reported input tokens the characters sent cannot hold (plus the agent frame) is marked on its ledger line. Totals are untouched; the
+# estimate and the run summary say it. 709,665 tokens for 4,120 characters is odd, 40,000 for 4,120 is not.
+# Plant: in providers/provider_cost.ts make oddInput return false; the odd rows fail. Plant: drop the odd filter in bandOf (cost_preview.ts); the estimate row fails.
+OD="$(mktemp -d "${TMPDIR:-/tmp}/loki-run.XXXXXXXX")"
+cat > "$OD/leg.ts" <<'TS'
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, base] = process.argv.slice(2) as [string, string];
+const pc = await import(join(root, "loki-ts/src/providers/provider_cost.ts"));
+const cl = await import(join(root, "loki-ts/src/util/child_ledger.ts"));
+const cp = await import(join(root, "loki-ts/src/runner/router/cost_preview.ts"));
+const rs = await import(join(root, "loki-ts/src/util/run_summary.ts"));
+const out: string[] = [];
+const leg = (name: string, pass: boolean, why: unknown = ""): void => { out.push(`${pass ? "PASS" : "FAIL"} ${name}${pass ? "" : `: ${JSON.stringify(why)}`}`); };
+leg("OD1 709,665 tokens for 4,120 characters is odd", pc.oddInput(709_665, 4_120) === true);
+leg("OD2 40,000 tokens for 4,120 characters is not", pc.oddInput(40_000, 4_120) === false);
+const line = (odd: boolean): Record<string, unknown> => cl.withCharsSent({ phase: "judge", model: "claude-sonnet-4-5", input_tokens: odd ? 709_665 : 40_000, output_tokens: 10, cache_creation_tokens: 0, cache_read_tokens: 0, usd: 1.5, source: "sdk-toolless" }, 4_120);
+const odd = line(true), plain = line(false);
+leg("OD3 the ledger line carries chars_sent, and odd_input only when odd", odd.chars_sent === 4_120 && odd.odd_input === true && plain.chars_sent === 4_120 && plain.odd_input === undefined, { odd, plain });
+const put = (dir: string, rec: Record<string, unknown>): void => { mkdirSync(join(dir, "metrics"), { recursive: true }); writeFileSync(join(dir, "metrics", "child-sessions.jsonl"), `${JSON.stringify({ run_id: "r1", ...rec })}\n`); };
+put(join(base, "a"), { ...odd, odd_input: undefined }); put(join(base, "b"), odd);
+const sa = cl.sumChildLedger(join(base, "a"), "r1"), sb = cl.sumChildLedger(join(base, "b"), "r1");
+leg("OD4 an odd line leaves the run's dollars and tokens unchanged", sa.usd === sb.usd && sa.inputTokens === sb.inputTokens && sa.outputTokens === sb.outputTokens && sa.total === sb.total && sb.usd === 1.5, { sa, sb });
+const so = cl.sumOddInput(join(base, "b"), "r1");
+leg("OD5 the run's odd calls are summed with calls, tokens, characters and phases", so?.calls === 1 && so.input_tokens === 709_665 && so.chars_sent === 4_120 && so.phases[0] === "judge" && so.text === "1 call reported 709,665 input tokens for 4,120 characters sent: as reported by the agent program, not explained by what Loki sent", so);
+leg("OD6 a run with no odd call has none", cl.sumOddInput(join(base, "a"), "r1") === null);
+const run = (usd: number, o = false): Record<string, unknown> => ({ run: `x${usd}`, usd, wallS: 60, ...(o ? { odd: true } : {}) });
+const est = cp.estimateFrom([run(1), run(2), run(3), run(4), run(100, true)]);
+leg("OD7 the estimate with one odd row among five uses four and says one was left out", est.ok === true && est.est.runs === 4 && est.est.usd[1] === 4 && est.est.odd_left_out === 1 && cp.startText(est).includes("1 left out"), est);
+leg("OD8 spendText carries the stored text after the dollars", rs.spendText({ usd: 2, oddInputText: so.text }) === `$2.00 (measured) (${so.text})` && rs.spendText({ usd: 2 }) === "$2.00 (measured)");
+console.log(out.join("\n"));
+TS
+od_res="$(HOME="$OD" TMPDIR="$OD" bun --no-env-file "$OD/leg.ts" "$ROOT" "$OD" 2>&1)"
+rm -rf "$OD"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$od_res"
+[ "$(grep -c '^PASS ' <<< "$od_res")" = 8 ] || bad "odd input: expected 8 legs: $(tail -6 <<< "$od_res")"
+# ---- odd input legs end ----
+
 finish

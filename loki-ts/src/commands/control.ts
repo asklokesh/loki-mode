@@ -125,6 +125,7 @@ const installedVersion = (): string => { try { return readFileSync(join(REPO_ROO
  *  loki-control and the server is stale (staleReason: install gone, dashboard page gone, or another version), SIGTERMs that one PID (the serve
  *  wrapper, which stops its child) and waits for it to exit. Returns the stopped PID or null. */
 export async function restartStaleControlPlane(env: NodeJS.ProcessEnv, current: string = installedVersion(), opts: StaleOpts = {}): Promise<number | null> {
+  if (!mayOwnHub(env, false, opts).ok) return null; // a checkout never retires the Hub of another install
   const alive = opts.alive ?? pidAlive;
   let inst: { pid?: unknown; url?: unknown; version?: unknown; install_path?: unknown; state_file?: unknown };
   try { inst = JSON.parse(readFileSync(recordFile(env, opts), "utf8")); } catch { return null; }
@@ -160,6 +161,26 @@ export function recordFile(env: NodeJS.ProcessEnv, o: { alive?: (pid: number) =>
   } catch { /* no record, or not one of ours to judge: the usual file */ }
   return main;
 }
+
+/** This install is a source checkout (a git work tree), not a packaged install. */
+export const isSourceCheckout = (root: string = REPO_ROOT, exists: (p: string) => boolean = existsSync): boolean => exists(join(root, ".git"));
+
+/** The install path the Hub record of this machine names, when it is not this install and still exists; else null. (`file` is for a caller that already chose a record.) */
+export function hubOfAnotherInstall(env: NodeJS.ProcessEnv, o: { exists?: (p: string) => boolean; file?: string } = {}): string | null {
+  try {
+    const r = JSON.parse(readFileSync(o.file ?? instancePath(env), "utf8")) as { install_path?: unknown };
+    return typeof r.install_path === "string" && r.install_path !== REPO_ROOT && (o.exists ?? existsSync)(r.install_path) ? r.install_path : null;
+  } catch { return null; }
+}
+
+/** From a source checkout, while the Hub of this machine belongs to another install, Loki uses a live Hub and nothing more. By name
+ *  (LOKI_CONTROL_FROM_SOURCE=1 or --from-source) a checkout runs a Hub as before. A machine with no other install recorded is as before. */
+export function mayOwnHub(env: NodeJS.ProcessEnv, byName: boolean, o: { exists?: (p: string) => boolean; root?: string } = {}): { ok: true } | { ok: false; say: string } {
+  if (byName || env.LOKI_CONTROL_FROM_SOURCE === "1" || !isSourceCheckout(o.root, o.exists)) return { ok: true };
+  const other = hubOfAnotherInstall(env, o);
+  return other === null ? { ok: true } : { ok: false, say: `This is a source checkout, and the Hub on this machine belongs to the Loki installed at ${other}, so it is left alone. To run a Hub from here, add --from-source.` };
+}
+const FROM_SOURCE = "--from-source";
 
 /** The URL in a record file when its process is alive, the URL is loopback http and /health answers there as a Control Plane; else null. */
 async function recordedUrl(file: string, o: StaleOpts): Promise<string | null> {
@@ -283,7 +304,7 @@ export async function liveControlPlane(env: NodeJS.ProcessEnv, o: StaleOpts & { 
   if (env.LOKI_CONTROL === "0") return null;
   if (env.LOKI_CONTROL_URL) { const u = hubUrl(env, env.LOKI_CONTROL_URL); return (await healthOf(u, 1000, o.fetchImpl)) ? u : null; }
   const current = o.current ?? installedVersion();
-  if (o.replace !== false) await restartStaleControlPlane(env, current, o);
+  if (o.replace !== false && mayOwnHub(env, false, o).ok) await restartStaleControlPlane(env, current, o);
   const found = await recordedUrl(recordFile(env, o), o);
   if (found) {
     let inst: { install_path?: unknown; version?: unknown } | null = null;
@@ -379,6 +400,7 @@ export interface ClaimOpts extends StaleOpts { current?: string; /** the wait fo
  *  use the one of this version on this database that still runs, else bind the default port when it is free. Anything it cannot prove is
  *  left running and named. A port held by something else is one plain sentence (blocked); nothing ever moves to a random port. */
 export async function claimHubPort(env: NodeJS.ProcessEnv, db: string, o: ClaimOpts = {}): Promise<HubPlan> {
+  if (o.replace !== false && !mayOwnHub(env, false, o).ok) o = { ...o, replace: false };
   const port = defaultPort(env), current = o.current ?? installedVersion(), alive = o.alive ?? pidAlive, log = o.log ?? ((l: string) => void process.stderr.write(`${l}\n`));
   const throwaway = o.throwaway ?? isThrowawayInstall(env), logged = loggedHubPorts(env);
   const recs: { path: string; rec: HubSeen["rec"] & { url?: unknown } }[] = [];
@@ -518,6 +540,8 @@ function takeStartLock(lock: string, maxAgeMs: number, alive: (pid: number) => b
 export async function ensureControlPlane(env: NodeJS.ProcessEnv, o: EnsureOpts = {}): Promise<{ url: string; started: boolean }> {
   const live = await liveControlPlane(env, o);
   if (live) return { url: live, started: false };
+  const own = mayOwnHub(env, false, o);
+  if (!own.ok) throw new Error(own.say);
   if (env.LOKI_CONTROL === "0") throw new Error("the Control Plane is off (LOKI_CONTROL=0)");
   if (env.LOKI_CONTROL_URL) throw new Error(`nothing answers at ${env.LOKI_CONTROL_URL}`);
   const entry = [join(REPO_ROOT, "loki-ts/dist/loki.js"), join(REPO_ROOT, "loki-ts/src/cli.ts")].find((p) => existsSync(p));
@@ -608,12 +632,15 @@ export function openBrowser(url: string, env: NodeJS.ProcessEnv, o: Parameters<t
 const OPEN_USAGE = "Usage: loki control open [--no-open]   (also: loki dashboard)\n\nOpens the dashboard (the Control Plane) in your browser and prints its URL. Starts it first when it is not running.\n  --no-open   print the URL only (LOKI_NO_BROWSER=1 does the same)\n";
 
 /** `loki control open` (and `loki dashboard`): the dashboard's home page, started first when needed. Always prints the URL. */
-async function open(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+async function open(argv: string[], envIn: NodeJS.ProcessEnv): Promise<number> {
+  const args = argv.filter((a) => a !== FROM_SOURCE), env = args.length !== argv.length ? { ...envIn, LOKI_CONTROL_FROM_SOURCE: "1" } : envIn;
   const bad = args.find((a) => a !== "--no-open");
   if (bad !== undefined) { process.stderr.write(`loki control open: unexpected argument '${bad}'\n${OPEN_USAGE}`); return 2; }
   clearStop(env); // an explicit start: a stop or a give-up recorded earlier ends here
   let cp: { url: string; started: boolean };
   try { cp = await ensureControlPlane(env, { cwd: process.cwd() }); } catch (e) {
+    const own = mayOwnHub(env, false);
+    if (!own.ok) { process.stderr.write(`loki control: ${own.say}\n`); return 2; }
     process.stderr.write(`loki control: could not start the dashboard: ${(e as Error).message}; run \`loki control serve\`\n`);
     return 1;
   }
@@ -698,7 +725,9 @@ const cutSleep = (ms: number, cut: () => boolean): Promise<void> => new Promise(
   step();
 });
 
-async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+async function serve(argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
+  const args = argv.filter((a) => a !== FROM_SOURCE), own = mayOwnHub(env, args.length !== argv.length);
+  if (!own.ok) { process.stderr.write(`loki control: ${own.say}\n`); return 2; }
   for (const f of ["--port", "--db"]) {
     if (missingValue(args, f)) { process.stderr.write(`loki control serve: ${f} needs a value\nUsage: loki control serve [--port N] [--db PATH]\n`); return 2; }
   }
@@ -922,7 +951,7 @@ export async function keepControlPlane(env: NodeJS.ProcessEnv, o: KeepOpts): Pro
       const url = rec.url.replace(/\/+$/, ""), h = await healthOf(url, 1000, o.fetchImpl);
       if (h) {
         if (!keeperMatches(h, pid)) return { action: "refused", reason: "the recorded PID is not this dashboard's" };
-        const other = typeof rec.install_path === "string" && rec.install_path !== REPO_ROOT && (o.exists ?? existsSync)(rec.install_path);
+        const other = hubOfAnotherInstall(env, { exists: o.exists, file: rf }) !== null;
         if (other || o.why === "tick") return { action: "reused", url };
       } else if (wrapperPending(rec, pid, stateFileOf(rec, rf))) return { action: "restarting" };
     }
@@ -1650,7 +1679,11 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
   switch (sub) {
     case "serve": return serve(rest, env);
     case "open": return open(rest, env);
-    case "stop": return rejectExtra("stop", rest) ? 2 : stopControlPlane(env);
+    case "stop": {
+      const plain = rest.filter((a) => a !== FROM_SOURCE), own = mayOwnHub(env, plain.length !== rest.length);
+      if (!own.ok) { process.stderr.write(`loki control: ${own.say}\n`); return 2; }
+      return rejectExtra("stop", plain) ? 2 : stopControlPlane(env);
+    }
     case "status": return rejectExtra("status", rest) ? 2 : status(rest, env);
     case "prune": return prune(rest, env);
     case "copy": return copy(rest, env);
