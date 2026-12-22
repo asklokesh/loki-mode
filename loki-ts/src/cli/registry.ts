@@ -468,6 +468,8 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Goals: a long goal run as parts, each with its own proof, each line with its orders and statement, what is left, and who is needed now", "live", "GET /v1/programs, /v1/programs/:id (loopback bind; the folders of this machine)", codeOnly("New in 12.0.0. Tested with made-up goals only. No long goal has been run on a real project and followed here yet.")),
   hub("Start a long goal, answer its question, tell it something or stop it, from the Hub", "live", "POST /v1/start with program, POST /v1/programs/:id/steer, /answer, /stop (loopback bind)", codeOnly("New in 12.0.0. Tested with made-up goals only. No long goal has been started, answered or stopped from the Hub on a real project yet.")),
   hub("Why runs fail", "live", "GET /v1/improve/causes", CONTROL_UI),
+  hub("A finished run's four lines, worded by the engine, with whose turn it is and the buttons this viewer may press", "live", "GET /v1/runs/:source/:run/result; lines and odd on GET /v1/work", codeOnly("New in 13.5.0. Tested with made-up runs only; no real run has been read through it yet")),
+  hub("Needs you counts paused runs and deploys held for a yes, each with its buttons, and lists what is odd", "live", "GET /v1/needs, counts.needs and counts.odd of GET /v1/work", codeOnly("New in 13.5.0. Tested with made-up paused runs and held deploys only")),
   hub("Checking this machine", "live", "GET /v1/doctor (loki doctor --json)", NO_EVIDENCE),
   hub("A CLI reporting to a remote Hub", "live", "LOKI_CONTROL_URL, LOKI_CONTROL_TOKEN; loki control backfill", CONTROL_UI),
   hub("The signed record of a piece of work: its runs, decisions, deploys and approvals", "live", "GET /v1/changes/:id", CONTROL_UI),

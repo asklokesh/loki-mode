@@ -9,13 +9,14 @@ import type { QuestionCard } from "../../../../../loki-ts/src/engine10/events.ts
 import { readShip, standings, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { recordDir } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { blockedCard } from "../answer.ts";
-import { currentActor, runInOrg } from "../auth.ts";
+import { currentActor } from "../auth.ts";
+import { resultLines, type ResultLines } from "../result_lines.ts";
 import { loadEvents } from "../runs.ts";
 import { itemState, runView } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 import type { GoalView } from "./programs.ts";
 import { repositories } from "./ship.ts";
-import { goalsSeenBy, listWork, ownView } from "./work.ts";
+import { goalsSeenBy, listWork, ownerHere, ownView, pausedRuns, type Odd } from "./work.ts";
 
 /** question: something only a person can say. approval: a yes. hold: Loki stopped and a person has to look or do something elsewhere. */
 export type NeedKind = "question" | "approval" | "hold";
@@ -36,8 +37,19 @@ export interface Need {
   items: NeedItem[];
   pr_url: string | null;
   goal: { program_id: string; repo: string; /** the run a part's question came from */ run_id: string | null; /** lines Loki proposes to drop */ lines: string[] } | null;
+  /** The engine's four lines for a finished run; null for a run that has not ended and for what is not a run. */
+  lines: ResultLines | null;
+  /** The buttons this viewer may press, and for one they may not press here, the sentence that says what to do instead. */
+  actions: NeedAction[];
+  odd: Odd | null;
 }
-export interface NeedsAnswer { items: Need[]; total: number; next_cursor: string | null; /** what this person may do; a viewer may do neither */ can: { answer: boolean }; /** what waits on other people, for one who may answer nothing */ others: number }
+/** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
+export interface NeedAction {
+  id: "go_on" | "stop" | "start_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open";
+  label: string; primary: boolean; method: "POST" | "LINK"; path: string; body: Record<string, unknown> | null;
+  ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
+}
+export interface NeedsAnswer { items: Need[]; /** Something odd: edited records, paused runs, runs with refused requests; the first two are also in items. */ odd: Need[]; total: number; next_cursor: string | null; /** what this person may do; a viewer may do neither */ can: { answer: boolean }; /** what waits on other people, for one who may answer nothing */ others: number }
 
 type Rec = Record<string, unknown>;
 const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);
@@ -49,7 +61,7 @@ const sentence = (s: string): string => {
 
 /** What one goal waits for: each open question of its parts, each ask of its ledger nobody answered, and what holds it. */
 export function needsOfGoal(g: GoalView, cardOf: (runId: string) => QuestionCard | null): Need[] {
-  const base = { title: g.goal, repo: g.origin ?? g.repo, at: null, link: `#goal/${encodeURIComponent(g.program_id)}`, run: null, items: [], pr_url: null };
+  const base = { title: g.goal, repo: g.origin ?? g.repo, at: null, link: `#goal/${encodeURIComponent(g.program_id)}`, run: null, items: [], pr_url: null, lines: null, actions: [], odd: null };
   const goal = { program_id: g.program_id, repo: g.repo, run_id: null, lines: [] };
   const out: Need[] = [];
   for (const q of (Array.isArray(g.questions) ? g.questions : []) as Rec[]) {
@@ -80,35 +92,50 @@ export function needsOfGoal(g: GoalView, cardOf: (runId: string) => QuestionCard
   return out;
 }
 
-/** A build that was put in an environment and that nobody accepted: the checks after the deploy left it for a person. */
+const THIS_MACHINE = "The person who runs this Hub does this from their own machine.";
+const runPath = (r: { source_id: string; run_id: string }): string => `/v1/runs/${encodeURIComponent(r.source_id)}/${encodeURIComponent(r.run_id)}`;
+/** The buttons for one need, by the case it is in (docs: contract 3). instead is set on every button this viewer cannot press, because stop, retry, resume and distrust are the owner's on this machine. */
+export function actionsOf(a: { run: { source_id: string; run_id: string } | null; on: string | null; lines: ResultLines | null; odd: Odd | null; prUrl: string | null; canAct: boolean }): NeedAction[] {
+  const out: NeedAction[] = [], instead = a.canAct ? null : THIS_MACHINE;
+  const post = (id: NeedAction["id"], label: string, primary: boolean, path: string, ask: NeedAction["ask"] = []): NeedAction => ({ id, label, primary, method: "POST", path, body: {}, ask, confirm: null, instead });
+  if (a.run) {
+    const base = runPath(a.run);
+    if (a.odd?.kind === "edited") out.push(post("not_trusted", "Do not trust this run", true, `${base}/distrust`, [{ name: "why", label: "Why", required: true }]));
+    else if (a.on === "paused" || a.odd?.kind === "paused") { out.push(post("go_on", "Let it go on", true, `${base}/resume`)); out.push(post("stop", "Stop it", false, `${base}/stop`)); }
+    else if (a.on === "start_again" && a.lines?.can_rerun) out.push(post("start_again", a.lines.left_count > 1 ? `Have Loki fix these ${a.lines.left_count}` : "Start it again", true, `${base}/retry`));
+    else if (a.on === "review" && a.prUrl) out.push({ id: "open_pr", label: "Review the pull request", primary: true, method: "LINK", path: a.prUrl, body: null, ask: [], confirm: null, instead: null });
+    out.push({ id: "open", label: "Open it", primary: false, method: "LINK", path: `#run/${encodeURIComponent(a.run.source_id)}/${encodeURIComponent(a.run.run_id)}`, body: null, ask: [], confirm: null, instead: null });
+  }
+  return out;
+}
+
+/** A build that was put in an environment and that nobody accepted: the checks after the deploy left it for a person. Only the owner on this machine reads these (the ship records are files of this machine), so they may press the buttons. */
 export function needsOfDeploys(repo: string, lines: readonly ReadLine[]): Need[] {
   return standings(lines).filter((x) => x.state === "held").map((x) => {
     const reason = text((lines.findLast((l) => l.id === x.deploy)?.data["decision"] as { reason?: unknown } | null | undefined)?.reason);
+    const body = { repo, target: x.target, environment: x.environment }, ask = [{ name: "reason", label: "Reason", required: true }];
     return {
       id: `deploy:${repo}:${x.target}:${x.environment}`, kind: "hold", title: `${x.target} in ${x.environment}`, repo, at: x.at, link: `#deploys?repo=${encodeURIComponent(repo)}`,
-      why: `A build is there and nobody has accepted it.${reason ? ` ${sentence(reason)}` : ""}`, run: null, question: null, items: [], pr_url: null, goal: null,
-    };
+      why: `A build is there and nobody has accepted it.${reason ? ` ${sentence(reason)}` : ""}`, run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null,
+      actions: [
+        { id: "accept", label: "Accept it", primary: true, method: "POST", path: "/v1/ship/accept", body, ask, confirm: null, instead: null },
+        { id: "roll_back", label: "Roll it back", primary: false, method: "POST", path: "/v1/ship/rollback", body, ask, confirm: "This takes the last deploy back, code and data.", instead: null },
+      ],
+    } satisfies Need;
   });
 }
+/** Every deploy of this machine that waits for a yes. The caller has checked that the viewer is the owner on this machine. */
+export const heldDeployNeeds = (ctx: RouteCtx): Need[] => repositories(ctx.repoDir, null).flatMap(({ key }) => needsOfDeploys(key, readShip(recordDir(key))));
 
-/** A run the watch paused (loki-ts util/drift_watch.ts, event watch.paused) that nobody has resumed or finished since: a hold, in the watch's own sentence.
- *  A pause holds a live run at its next stage, and going on writes no run.resumed: the next stage that starts is what says it went on.
- *  Only the newest pause of a run counts. A person of one organisation sees the runs of theirs. */
-export function needsOfWatch(ctx: RouteCtx, actor: ReturnType<typeof currentActor>): Need[] {
-  const rows = ctx.db.$client.query(`select p.source_id s, p.run_id r, p.ts ts, p.data d from events p where p.type = 'watch.paused'
-    and p.seq = (select max(x.seq) from events x where x.source_id = p.source_id and x.run_id = p.run_id and x.type = 'watch.paused')
-    and not exists (select 1 from events y where y.source_id = p.source_id and y.run_id = p.run_id and y.seq > p.seq and y.type in ('run.resumed', 'run.completed', 'stage.started'))
-    order by p.ts desc limit 100`).all() as { s: string; r: string; ts: string; d: string }[];
-  const out: Need[] = [];
-  for (const x of rows) {
-    if (actor && actor.kind !== "owner" && !runInOrg(ctx.db, x.s, x.r, actor)) continue;
-    let why: string | null = null;
-    try { why = text((JSON.parse(x.d) as Rec).why); } catch { /* an unreadable line says nothing */ }
-    const origin = ctx.db.$client.query("select origin_repo o from runs where source_id = ? and run_id = ?").get(x.s, x.r) as { o: string | null } | null | undefined;
-    out.push({ id: `watch:${x.s}/${x.r}`, kind: "hold", title: "Loki paused this run", repo: origin?.o ?? null, why: sentence(why ?? "The watch saw something that stands out and paused the run"), at: x.ts,
-      link: `#run/${encodeURIComponent(x.s)}/${encodeURIComponent(x.r)}`, run: { source_id: x.s, run_id: x.r }, question: null, items: [], pr_url: null, goal: null });
-  }
-  return out;
+/** A run the watch paused that nobody has resumed or finished since: a hold, in the watch's own sentence (work.ts pausedRuns reads them). */
+export function needsOfWatch(ctx: RouteCtx, actor: ReturnType<typeof currentActor>, canAct = true): Need[] {
+  return pausedRuns(ctx.db, actor).map((x) => {
+    const origin = ctx.db.$client.query("select origin_repo o from runs where source_id = ? and run_id = ?").get(x.source_id, x.run_id) as { o: string | null } | null | undefined;
+    const run = { source_id: x.source_id, run_id: x.run_id }, why = sentence(x.why ?? "The watch saw something that stands out and paused the run");
+    const odd: Odd = { kind: "paused", say: why };
+    return { id: `watch:${x.source_id}/${x.run_id}`, kind: "hold", title: "Loki paused this run", repo: origin?.o ?? null, why, at: x.at, link: `#run/${encodeURIComponent(x.source_id)}/${encodeURIComponent(x.run_id)}`, run, question: null, items: [], pr_url: null, goal: null,
+      lines: null, odd, actions: actionsOf({ run, on: "paused", lines: null, odd, prUrl: null, canAct }) } satisfies Need;
+  });
 }
 
 const PAGE = 50;
@@ -117,38 +144,45 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/needs", (c) => {
     const actor = currentActor();
     const answer = !actor || actor.kind === "owner" || actor.scopes.includes("runs:write");
-    const w = listWork(db, { goals: goalsSeenBy(ctx, c), bucket: "needs", view: ownView(), limit: PAGE, cursor: c.req.query("cursor") || undefined });
+    const canAct = ownerHere(ctx, c), first = !c.req.query("cursor");
+    // the ship records are files of this machine, so only its owner reads them; they are counted on every page and listed with the first
+    const deploys = canAct ? heldDeployNeeds(ctx) : [];
+    const w = listWork(db, { goals: goalsSeenBy(ctx, c), bucket: "needs", view: ownView(), limit: PAGE, cursor: c.req.query("cursor") || undefined, heldDeploys: deploys.length, withOdd: first });
     const total = w.counts.needs;
-    if (!answer) return c.json({ items: [], total: 0, next_cursor: null, can: { answer }, others: total } satisfies NeedsAnswer);
+    if (!answer) return c.json({ items: [], odd: [], total: 0, next_cursor: null, can: { answer }, others: total } satisfies NeedsAnswer);
     const card = (run: string): QuestionCard | null => {
       const row = ctx.sqlite?.query("select source_id s from runs where run_id = ? order by started_at desc limit 1").get(run) as { s: string } | null | undefined;
       return row ? blockedCard(loadEvents(db, row.s, run), "SPEC_CONFLICT") : null;
     };
     const items = w.goals.flatMap((g) => needsOfGoal(g, card));
-    // the ship records are files of this machine, so only its owner reads them, and once: with the first page
-    if ((!actor || actor.kind === "owner") && ctx.act === ctx.app && ctx.peerIsLoopback(c) && !c.req.query("cursor")) {
-      items.push(...repositories(ctx.repoDir, null).flatMap(({ key }) => needsOfDeploys(key, readShip(recordDir(key)))));
-    }
-    // a run the watch paused is one hold, in the watch's sentence: it replaces the plain row work.ts would show for the same run
-    const paused = c.req.query("cursor") ? [] : needsOfWatch(ctx, actor);
-    const isPaused = (r: { source_id: string; run_id: string }): boolean => paused.some((n) => n.run?.source_id === r.source_id && n.run?.run_id === r.run_id);
+    if (first) items.push(...deploys);
+    // a run the watch paused is one hold, in the watch's sentence: it replaces the plain row work.ts lists for the same run
+    const paused = first ? needsOfWatch(ctx, actor, canAct) : [];
     items.push(...paused);
     for (const x of w.work) {
-      if (isPaused(x.latest)) continue;
+      if (x.waiting?.on === "paused") continue;
       const run = { source_id: x.latest.source_id, run_id: x.latest.run_id };
-      const base = { id: x.id, title: x.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null };
+      const base = { id: x.id, title: x.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.lines, odd: x.odd };
+      const open: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct });
+      const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: x.lines, odd: x.odd, prUrl: x.pr?.url ?? null, canAct });
       if (x.waiting?.on === "answer") {
-        items.push({ ...base, kind: "question", question: blockedCard(loadEvents(db, run.source_id, run.run_id), "SPEC_CONFLICT") });
+        items.push({ ...base, kind: "question", question: blockedCard(loadEvents(db, run.source_id, run.run_id), "SPEC_CONFLICT"), actions: open });
         continue;
       }
       // a TESTED run waits for a yes to each item; chat asks for the same ones
       const v = x.waiting?.on === "decide" || x.waiting?.on === "review" ? runView(db, run.source_id, run.run_id) : null;
       const state = v && v.receipt && v.label === DISPLAY_READY && ctx.sqlite ? itemState(ctx.sqlite, v) : null;
-      const open = state?.items.filter((i) => i.decision !== "fair") ?? [];
-      if (open.length > 0) items.push({ ...base, kind: "approval", why: `${open.length === 1 ? "One thing needs" : `${open.length} things need`} a yes from a person before it can be merged.`, items: open.map((i) => ({ id: i.id, plain: i.plain, file: i.file })) });
-      else if (state?.all_fair) items.push({ ...base, kind: "approval", why: base.pr_url ? "Everything that held it is approved. Review the pull request, then merge it." : "Everything that held it is approved. Open its page to publish it." });
-      else items.push({ ...base, kind: x.waiting?.on === "review" ? "approval" : "hold" });
+      const left = state?.items.filter((i) => i.decision !== "fair") ?? [];
+      if (left.length > 0) items.push({ ...base, kind: "approval", why: `${left.length === 1 ? "One thing needs" : `${left.length} things need`} a yes from a person before it can be merged.`, items: left.map((i) => ({ id: i.id, plain: i.plain, file: i.file })), actions: open });
+      else if (state?.all_fair) items.push({ ...base, kind: "approval", why: base.pr_url ? "Everything that held it is approved. Review the pull request, then merge it." : "Everything that held it is approved. Open its page to publish it.", actions: full });
+      else items.push({ ...base, kind: x.waiting?.on === "review" ? "approval" : "hold", actions: full });
     }
-    return c.json({ items, total: total + paused.filter((n) => !w.work.some((x) => x.latest.source_id === n.run?.source_id && x.latest.run_id === n.run?.run_id)).length, next_cursor: w.next_cursor, can: { answer }, others: 0 } satisfies NeedsAnswer);
+    // something odd: each of them as a hold of its own, with the buttons its case has
+    const oddNeeds: Need[] = first ? w.odd_list.map((o) => {
+      const lines = resultLines(db, o.run.source_id, o.run.run_id);
+      return { id: `odd:${o.id}`, kind: "hold", title: o.title, repo: o.origin_repo, why: o.odd.say, at: o.at, link: `#run/${encodeURIComponent(o.run.source_id)}/${encodeURIComponent(o.run.run_id)}`, run: o.run, question: null, items: [], pr_url: null, goal: null,
+        lines, odd: o.odd, actions: actionsOf({ run: o.run, on: null, lines, odd: o.odd, prUrl: null, canAct }) } satisfies Need;
+    }) : [];
+    return c.json({ items, odd: oddNeeds, total, next_cursor: w.next_cursor, can: { answer }, others: 0 } satisfies NeedsAnswer);
   });
 }
