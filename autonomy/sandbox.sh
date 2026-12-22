@@ -1375,7 +1375,7 @@ _sandbox_egress_container_args() {
 # Echo the docker run argv for the proxy sidecar (test-visible, no side effects).
 _sandbox_egress_proxy_args() {
     local script="$1" hosts="$2"
-    printf '%s\n' run --detach --name "${CONTAINER_NAME}-egress" \
+    printf '%s\n' run --detach --name "${CONTAINER_NAME}-egress" ${EGRESS_EXTRA_LABELS[@]+"${EGRESS_EXTRA_LABELS[@]}"} \
         --network=bridge --cap-drop=ALL --security-opt=no-new-privileges:true \
         --read-only --pids-limit=128 --memory=256m \
         --env "ALLOW_HOSTS=$hosts" --env "BLOCKED_CIDRS=$EGRESS_BLOCKED_CIDRS" \
@@ -1441,6 +1441,15 @@ _sandbox_egress_down() {
 _session_egress() {
     local way="$1" name="$2" hosts net
     [[ "$name" =~ ^loki-session-[A-Za-z0-9_.-]+$ ]] || { log_error "session egress: not a session name: $name"; return 2; }
+    EGRESS_EXTRA_LABELS=() # session-egress-up NAME [--label k=v ...]: the box labels, role gate, put on the proxy container (argv only)
+    if [[ "$way" == up ]]; then
+        shift 2
+        while [[ $# -gt 0 ]]; do
+            [[ "$1" == --label && "${2:-}" =~ ^loki\.[a-z]+=[A-Za-z0-9_.:-]*$ ]] || { log_error "session egress: not a loki label: ${2:-}"; return 2; }
+            EGRESS_EXTRA_LABELS+=(--label "$2")
+            shift 2
+        done
+    fi
     CONTAINER_NAME="$name"
     unset LOKI_RUN_TMP # each session has its own directory, removed with its proxy
     if [[ "$way" == log ]]; then # one JSON line per request the proxy served or refused: host, port, method, bytes; never a path or header
@@ -2446,7 +2455,7 @@ main() {
             _sandbox_hardening_args
             ;;
         session-egress-up | session-egress-down | session-egress-log)
-            _session_egress "${command##*-}" "${args[0]:-}"
+            _session_egress "${command##*-}" "${args[0]:-}" ${args[@]+"${args[@]:1}"}
             ;;
         help|--help|-h)
             show_help
