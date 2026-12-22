@@ -185,6 +185,11 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/stats/accuracy", "runs:read"], // lane D3: as the outcomes block it details
   ["POST", "/v1/stats/accuracy/override", "machine"], // lane D3: an owner correction, recorded and audited
   ["GET", "/v1/doctor", "machine"],
+  ["GET", "/v1/connections", "org:admin"], // Settings, Connections: the parts of this machine, for the people who may change them
+  ["POST", "/v1/connections/:kind/:name/test", "org:admin"],
+  ["DELETE", "/v1/connections/:kind/:name", "org:admin"],
+  ["POST", "/v1/connections/:kind/:name/restore", "org:admin"],
+  ["POST", "/v1/notices/test", "org:admin"],
   ["GET", "/v1/fleet/runs", "runs:read"],
   ["GET", "/v1/fleet/summary", "runs:read"],
   ["GET", "/v1/improve/causes", "machine"],

@@ -239,6 +239,13 @@
       "when": 1797913800000,
       "tag": "0033_montrics",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1797917400000,
+      "tag": "0034_connections",
+      "breakpoints": true
     }
   ]
 }

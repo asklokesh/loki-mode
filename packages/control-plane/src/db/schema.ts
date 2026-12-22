@@ -745,3 +745,14 @@ export const montricsSettings = sqliteTable("montrics_settings", {
   setBy: text("set_by").notNull(),
   setAt: text("set_at").notNull(),
 });
+
+// One row per part shown in Settings, Connections (routes/connections.ts): when it last answered a Test and whether it was taken off, and by whom.
+export const connections = sqliteTable("connections", {
+  id: text("id").primaryKey(),
+  lastAnsweredAt: text("last_answered_at"),
+  lastAnswer: text("last_answer"),
+  lastNote: text("last_note"),
+  removedAt: text("removed_at"),
+  removedBy: text("removed_by"),
+  updatedAt: text("updated_at").notNull(),
+});
