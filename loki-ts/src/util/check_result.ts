@@ -1464,7 +1464,7 @@ const SEM_RULES: [string, RegExp][] = [
   ["signing call", /\bcosign\s+sign\b|\bjwt\.sign\(|\bcreateSign\(|\bcreateHmac\(|\bhmac\.new\(|\bgpg\b[^\n]*--(detach-)?sign\b|\bminisign\s+-S\b/i],
   ["credential or token", /\bAuthorization:\s*(Bearer|token)\b|\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key)\s*[:=]\s*\S/i],
 ];
-const DOC_FILE = /\.(md|mdx|txt|rst|adoc)$/i;
+export const DOC_FILE = /\.(md|mdx|txt|rst|adoc)$/i;
 /** gitignore-style glob to RegExp: a pattern with a "/" anchors at the root, one without matches any basename, trailing "/" is a directory. */
 export function globToRegExp(glob: string): RegExp {
   let g = glob.trim(); const anchored = g.replace(/\/$/, "").includes("/"), dir = g.endsWith("/");

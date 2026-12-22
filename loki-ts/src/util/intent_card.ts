@@ -218,20 +218,21 @@ export function jobOf(v: unknown): JobRead | null {
  *  the change mixes up what the line needs with what the code does, and calls a stub named Stripe "only a local class". The text rule of engine10/proof_rerun.ts
  *  (outsideNames) only nominates a name; this answer says what it is, and a name in neither list stays held. The building session never answers it. */
 export const NAMES_ASK = `Add one more key to the same JSON object, "names": what the names in the acceptance lines stand for, both the lines the request states and the ones you write. Judge what the request wants. No code for it exists yet, so never judge by what the code may end up doing.
-- outside: every product or service made by somebody else that the finished change has to talk to, or be built on, for a line to be true: a payment, mail, message, search, storage, sign-in or translation service, a database or cache server, a library the request asks for. List it however it is written: in lower case, in backticks, as a call, as an example ("a service such as X"), or as part of a longer name (a line about an XError or an XClient needs the product X, so X is listed here and XError under other). name is the product's own name as the line writes it. packages is what dependency manifests call the packages made for that product, in the languages of this repository; never a general HTTP, mail or test library; an empty list when you know none.
+- outside: every product or service made by somebody else that the finished change has to talk to, or be built on, for a line to be true: a payment, mail, message, search, storage, sign-in or translation service, a database or cache server, a library the request asks for. List it however it is written: in lower case, in backticks, as a call, as an example ("a service such as X"), or as part of a longer name (a line about an XError or an XClient needs the product X, so X is listed here and XError under other). name is the product's own name as the line writes it. packages is what dependency manifests call the packages made for that product, in the languages of this repository, with the plugins made for it; when the line allows another product instead, also the packages of the usual others; never a general library that serves other vendors' products as well (an HTTP, mail, test or sign-in library, a database toolkit); an empty list when you know none. common is true when the name turns up in repositories that do not use the product, because it is also an ordinary word (Square, Segment, Notion) or a site that code and documents link to (GitHub, Google); else false.
 - other: every other word in those lines that is written with a capital inside a sentence or stands in backticks, exactly as written, grouped by what it is, each group with a short why: an error type or another part of the language; a type, function, field, file or path of the code; a tool that only builds, runs or tests the code; a unit, day, month, place, person, human language, format or standard; a label or title; a product whose style or dialect is only followed or printed; sample data.
 - Leave a name out of both lists when you are not sure: a person is asked about it then.
-In this shape: "names":{"outside":[{"name":"...","packages":["..."]}],"other":[{"words":["...","..."],"why":"..."}]}`;
-export interface NamesRead { outside: { name: string; packages: string[] }[]; other: { words: string[]; why: string }[] }
-/** The checked names answer, or undefined: anything but the two lists is no answer, and a group with no why settles nothing. Pure. */
+In this shape: "names":{"outside":[{"name":"...","packages":["..."],"common":true|false}],"other":[{"words":["...","..."],"why":"..."}]}`;
+export interface ProductRead { name: string; packages: string[]; /** the name turns up where the product is not used, so the word alone shows no use of it */ common?: true }
+export interface NamesRead { outside: ProductRead[]; other: { words: string[]; why: string }[] }
+/** The checked names answer, or undefined: anything but the two lists is no answer, an outside entry that names nothing (it said there is a product and not which) makes the whole
+ *  answer none, and a group with no why settles nothing. Pure. */
 export function namesOf(v: unknown): NamesRead | undefined {
   const o = v as Record<string, unknown> | null | undefined;
   if (!o || typeof o !== "object" || !Array.isArray(o["outside"]) || !Array.isArray(o["other"])) return undefined;
   const text = (x: unknown): string => (typeof x === "string" ? oneLine(x, 200) : ""), texts = (x: unknown): string[] => (Array.isArray(x) ? x.map(text).filter(Boolean) : []);
-  return {
-    outside: (o["outside"] as Record<string, unknown>[]).flatMap((x) => (text(x?.["name"]) ? [{ name: text(x["name"]), packages: texts(x["packages"]) }] : [])),
-    other: (o["other"] as Record<string, unknown>[]).flatMap((x) => (text(x?.["why"]) && texts(x["words"]).length ? [{ words: texts(x["words"]), why: text(x["why"]) }] : [])),
-  };
+  const outside = (o["outside"] as unknown[]).map((x): ProductRead => { const p = (typeof x === "string" ? { name: x } : x ?? {}) as Record<string, unknown>; return { name: text(p["name"]), packages: texts(p["packages"]), ...(p["common"] === true ? { common: true as const } : {}) }; });
+  if (outside.some((p) => !/[\p{L}\p{N}]/u.test(p.name))) return undefined;
+  return { outside, other: (o["other"] as Record<string, unknown>[]).flatMap((x) => (text(x?.["why"]) && texts(x["words"]).length ? [{ words: texts(x["words"]), why: text(x["why"]) }] : [])) };
 }
 /** The names answer the run holds: joined onto the intake record by joinUnderstood, never read from a file the building session could write; undefined when there is none. */
 export const runNames = (intake: Record<string, unknown> | undefined): NamesRead | undefined => namesOf(intake?.["line_names"]);
