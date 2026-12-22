@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.13.0 - VERIFIED now rests on one check that shows the change
+
+### Changed
+- **One rule decides VERIFIED, everywhere.** Loki must hold one check that fails on the code before the change, for the reason it states, and passes on the change. The failure has to be about something your request or your existing code names, not about something the change made up. Runs, `loki verify`, pull request checks, long goals and stacked changes all ask this same rule.
+- **A new name is not enough.** A check that fails before the change only because a function or file did not exist yet is run again with an empty stand-in for it. If it then passes, it showed that the name is new, not what it does, and it does not count.
+- **An old test that already passed before the change is no longer proof of the change.** It still has to keep passing.
+- When the rule is not met, the result says which check came closest and what is missing.
+- The receipt keeps a record of the check the label rests on. A label built from other receipts reads their records again.
+
+### What changes for you
+- More weakly tested work reads NOT PROVEN where it read VERIFIED before. The usual fix is a test that calls the function, route or command your request names and checks its result.
+- `loki verify` reads CONCERNS, with the reason, when no test shows the change.
+- In a long goal, a part finished on an older version has no such record and is not counted as VERIFIED until it runs again.
+- `LOKI_EXOGENOUS_PROOF`, `LOKI_E10_FTP_LISTING` and `LOKI_E10_RELEVANCE_PER_CASE` are gone and do nothing.
+
+### Known limits
+- These right changes can still read NOT PROVEN: changed page text, a new function the request does not name, a new flag of a shell script, and some Rust changes.
+- A test that states a wrong expected answer, or leaves out a part of what you asked, can still lead to VERIFIED. Read the tests of a change before you merge it.
+
 ## v13.12.2 - One piece of work keeps one pull request, and a build session cannot read its independent check
 
 ### Fixed
