@@ -21,7 +21,7 @@
         <p>Two ways in:</p>
         <ul>
             <li>An issue to a proven pull request: <code>loki start owner/repo#123</code></li>
-            <li>An idea to a running app proved line by line: <code>loki start "&lt;idea&gt;"</code>, then <code>loki app-proof run</code> (the hosted preview link is not built yet)</li>
+            <li>An idea to a running app proved line by line: <code>loki start "&lt;idea&gt;"</code>, then <code>loki app-proof run</code> (a live preview link: loki deploy --help; not yet tried on a real account)</li>
         </ul>
         <p>Free doors, no model call: <code>loki verify-pr owner/repo#123</code> checks any pull request in a container (needs Docker), and the loki-seal plugin refuses "done" while tests are red (Claude Code only).</p>
         <p>Windows: not tested; use WSL.</p>

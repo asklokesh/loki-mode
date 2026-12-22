@@ -1588,7 +1588,7 @@ _POLICY_PATH='\.loki/polic(y|ies)'
 _POLICY_APPROVE="loki[[:space:]]+[\"']?policy[\"']?[[:space:]]+[\"']?approve|check\\.js[\"']?[[:space:]]+[\"']?--approve"
 # What only a person may do in the production release (loki-ts/src/ship/cli.ts): the command itself refuses inside a session, and that refusal reads a
 # variable a session could unset, so the command is refused here too. Looking (environments, holds, history) stays allowed.
-_PERSON_ONLY="((loki|cli\\.ts|loki\\.js)[\"']?[[:space:]]+[\"']?deploy|internal[\"']?[[:space:]]+[\"']?ship)[\"']?[[:space:]]+[\"']?(to|yes|approve|secrets|database|rollback|incident)([\"'[:space:]]|$)|(policy|internal[\"']?[[:space:]]+[\"']?merge-policy)[\"']?[[:space:]]+[\"']?(allow|none)([\"'[:space:]]|$)"
+_PERSON_ONLY="((loki|cli\\.ts|loki\\.js)[\"']?[[:space:]]+[\"']?deploy|internal[\"']?[[:space:]]+[\"']?ship)[\"']?[[:space:]]+[\"']?(to|yes|approve|secrets|database|rollback|incident|down)([\"'[:space:]]|$)|(policy|internal[\"']?[[:space:]]+[\"']?merge-policy)[\"']?[[:space:]]+[\"']?(allow|none)([\"'[:space:]]|$)"
 _POLICY_READER='^[[:space:]]*(cat|ls|head|tail|wc|grep|egrep|fgrep|jq|stat|cmp|shasum|sha256sum)([[:space:]]|$)'
 _POLICY_GIT_READ='^[[:space:]]*git[[:space:]]+(diff|log|show|status|blame|commit)([[:space:]]|$)'
 _policy_segment_reads() { # $1: one segment; 0 when it can only read (or commit a message)
