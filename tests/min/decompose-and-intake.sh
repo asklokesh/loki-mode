@@ -135,6 +135,8 @@
 #  C1. compact_card.ts createCompactCardHook: answer every SessionStart source; the compact card unit check fails (startup gets the card).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# The record a VERIFIED receipt carries (util/label_gate.ts), for the receipts the legs below write by hand: a split or a program counts no part without one.
+export SHOWN_PROOF='{"candidates":[{"id":"tests/old.test.ts","reading":"old-test","author":"old","before":"assertion","standin":"not needed","after":"pass","statement":null,"rests_on":null,"kept_lines_ran":null}]}'
 need bun
 need git
 need python3
@@ -1820,7 +1822,7 @@ printf '%s\n' "$OUT" | grep -E '^(#25 s[123] (NOT_PROVEN|VERIFIED|SPEC_CONFLICT)
 # --- outcome: the split's aggregate verdict, exit code and cost line (pure) -------------------------------------------
 AGG="$(ROOT="$ROOT" PT="$T" bun --no-env-file --config=/dev/null -e '
 const { epicOutcome } = await import(process.env.ROOT + "/loki-ts/src/commands/issues_epic.ts");
-const shown = { candidates: [{ id: "tests/old.test.ts", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] }; // the record a VERIFIED slice receipt carries; a split counts no slice without one
+const shown = JSON.parse(process.env.SHOWN_PROOF); // the record a VERIFIED slice receipt carries; a split counts no slice without one
 const row = (id, outcome, usd, rc, extra = {}) => ({ id, title: id, parent: null, outcome, pr: null, cost: usd === undefined ? "-" : usd === null ? "NOT RECORDED" : "$" + usd.toFixed(2), usd, rc, ...(outcome === "VERIFIED" ? { proof: shown } : {}), ...extra });
 const cases = {
   no_record: [[row("s1", "VERIFIED", 0.1, 0), row("s2", "VERIFIED", 0.1, 0, { proof: null })], []],
@@ -1917,7 +1919,7 @@ console.log("A " + await sim({}, ir.epicParallel({}, "claude"), true));
 console.log("B " + await sim({ s2: "FAILED (exit 1)", s3: "SPEC_CONFLICT" }, 4, true));
 console.log("C " + await sim({ s1: "SPEC_CONFLICT" }, 4, false));
 console.log("T " + [ir.epicParallel({}, "claude"), ir.epicParallel({ LOKI_EPIC_PARALLEL: "1" }, "claude"), ir.epicParallel({}, "opencode"), ir.epicParallel({ LOKI_EPIC_PARALLEL: "9" }, "claude"), ir.epicParallel({ LOKI_EPIC_PARALLEL: "x" }, "claude")].join(" "));
-const sealed = (o, runId) => { const d = o.cwd + "/.loki/runs/" + runId; mkdirSync(d, { recursive: true }); writeFileSync(d + "/receipt.json", JSON.stringify({ run_id: runId, verdict: "VERIFIED", proof: { candidates: [{ id: "tests/old.test.ts", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] } })); };
+const sealed = (o, runId) => { const d = o.cwd + "/.loki/runs/" + runId; mkdirSync(d, { recursive: true }); writeFileSync(d + "/receipt.json", JSON.stringify({ run_id: runId, verdict: "VERIFIED", proof: JSON.parse(process.env.SHOWN_PROOF) })); };
 const wire = async (envx) => {
   const runDir = process.env.PT + "/run" + (envx.LOKI_EPIC_PARALLEL ?? "d");
   mkdirSync(runDir, { recursive: true });
@@ -1999,7 +2001,7 @@ const scen = async (tag, slices, edit, opt = {}) => {
     edit(id, wt);
     g(wt, "add", "-A", "--", "."); g(wt, "commit", "-q", "-m", "slice " + id); // .loki/ is ignored by the fixture's .gitignore
     const rd = wt + "/.loki/runs/" + runId; mkdirSync(rd, { recursive: true });
-    const body = { schema: "loki.v10.receipt/1", run_id: runId, verdict: "VERIFIED", not_proven: [], proof: { candidates: [{ id: "tests/old.test.ts", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] } };
+    const body = { schema: "loki.v10.receipt/1", run_id: runId, verdict: "VERIFIED", not_proven: [], proof: JSON.parse(process.env.SHOWN_PROOF) };
     writeFileSync(rd + "/receipt.json", JSON.stringify({ ...body, receipt_sha256: receiptSha256(body) }, null, 2));
     const pr = o.pr ? "PR: https://github.com/acme/search/pull/" + (40 + n) : opt.earlyPr === id ? "PR: https://github.com/acme/search/pull/39" : "";
     return { rc: 0, output: pr, verdict: "VERIFIED", costUsd: 0.1, runId };
@@ -2397,8 +2399,9 @@ grep -qF "9. Optimize search performance for large datasets" <<< "$IA7P" && grep
 [ "$(grep -cF "9 things to prove, from the issue (list: loki status)" <<< "$IA7OUT")" = 1 ] && ! grep -qF "Acceptance: Document search query syntax" <<< "$IA7OUT" \
     && ok "issue acceptance e2e: the issue's own nine lines are printed as one line with their count, not one by one" || bad "issue acceptance: the count line is not printed once or the lines are still printed ($(grep -c 'Acceptance:' <<< "$IA7OUT") Acceptance lines)"
 # the change of this run brings a test of its own that fails without it on add(), a name the code already had: without one the lines alone cannot give VERIFIED
-ia_run nine "$T/ia-nine.txt" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts E2E_STUB_REPLACE='(a: number, b: number): number {' E2E_STUB_SNIPPET='(a: number, b: number, c = 0): number {' \
-    E2E_STUB_EDIT_FILE=calc.ts E2E_STUB_EDIT_FROM='return a + b;' E2E_STUB_EDIT_TO='return a + b + c;' E2E_STUB_TEST_APPEND='test("add three", () => { expect(calc.add(1, 2, 4)).toBe(7); });'
+IA_OWN=(E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts E2E_STUB_REPLACE='(a: number, b: number): number {' E2E_STUB_SNIPPET='(a: number, b: number, c = 0): number {'
+    E2E_STUB_EDIT_FILE=calc.ts E2E_STUB_EDIT_FROM='return a + b;' E2E_STUB_EDIT_TO='return a + b + c;' E2E_STUB_TEST_APPEND='test("add three", () => { expect(calc.add(1, 2, 4)).toBe(7); });')
+ia_run nine "$T/ia-nine.txt" "${IA_OWN[@]}"
 IA9="$(ia_facts)"
 [ "$IA9" = 'VERIFIED 9 9 9 0 check []' ] && ok "issue acceptance e2e: all nine MET with evidence keeps VERIFIED" || bad "issue acceptance nine of nine gave: $IA9"
 ia_run noevidence "$T/ia-noevidence.txt"
@@ -2415,17 +2418,17 @@ IACL="$(ia_facts)"
 ia_run fail "$T/ia-missing.txt"
 IAF="$(ia_facts)"
 case "$IAF" in 'NOT_PROVEN 9 0 0 1 check ["acceptance not reviewed: '*) ok "issue acceptance e2e: a line check that cannot answer (after one retry) caps NOT_PROVEN with one 'acceptance not reviewed' line" ;; *) bad "issue acceptance failed check gave: $IAF" ;; esac
-IA_ON=0 ia_run off "$T/ia-seven.txt"
+IA_ON=0 ia_run off "$T/ia-seven.txt" "${IA_OWN[@]}"
 IAOFF="$(ia_facts)"
 [ "$IAOFF" = 'VERIFIED 0 0 0 0 nocheck []' ] && [ ! -s "$IAD.linecheck" ] && ok "issue acceptance e2e: with LOKI_E10_ISSUE_ACCEPTANCE=0 no check runs and the receipt keys and label are as before the check existed" || bad "issue acceptance default off gave: $IAOFF"
 # RW-02 TITLE STAND-IN changed this leg's expectation (was 'VERIFIED 0 0 0 0 nocheck []' with no check call): an issue in prose has its title line as the
 # one acceptance line (no plan session is added), so the check runs against that line. The old expectation is the opt-out leg below.
-IA_BODY='Fix the off-by-one in paginate(): the last item of every page is dropped.' ia_run nolist "$T/ia-seven.txt"
+IA_BODY='Fix the off-by-one in paginate(): the last item of every page is dropped.' ia_run nolist "$T/ia-seven.txt" "${IA_OWN[@]}"
 IANL="$(ia_facts)"
 IANLS="$(python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r.get("issue_acceptance_source"), r["issue_acceptance"][0]["line"])' "$IARUN/receipt.json" 2>&1)"
 [ "$IANL" = 'VERIFIED 1 1 1 0 check []' ] && [ -s "$IAD.linecheck" ] && [ "$IANLS" = "title $EPIC_TITLE" ] && ! grep -q '^plan' "$IAD.stub.log" \
     && ok "issue acceptance e2e: an issue with no list has its title as the one line (receipt source title), the check runs against it, and no plan session is added" || bad "issue acceptance with no list gave: $IANL; source and line '$IANLS'; plan sessions $(grep -c '^plan' "$IAD.stub.log" 2>/dev/null)"
-IA_BODY='Fix the off-by-one in paginate(): the last item of every page is dropped.' ia_run nolist-off "$T/ia-seven.txt" LOKI_E10_TITLE_ACCEPTANCE=0
+IA_BODY='Fix the off-by-one in paginate(): the last item of every page is dropped.' ia_run nolist-off "$T/ia-seven.txt" LOKI_E10_TITLE_ACCEPTANCE=0 "${IA_OWN[@]}"
 IANLO="$(ia_facts)"
 [ "$IANLO" = 'VERIFIED 0 0 0 0 nocheck []' ] && [ ! -s "$IAD.linecheck" ] && ! grep -q '"issue_acceptance"' "$IARUN/events.jsonl" 2>/dev/null \
     && ok "issue acceptance e2e: with LOKI_E10_TITLE_ACCEPTANCE=0 an issue with no list runs no check and keeps the keys and label it had" || bad "issue acceptance with no list, title stand-in off, gave: $IANLO"
@@ -2770,7 +2773,7 @@ const ac = new AbortController(); ac.abort();
 const st = await pn.planRound({ ...B(), signal: ac.signal, sessions: stub([{ exit: 1, tail: q }]), env: {} }); r5.push(st.kind + ":" + st.cause);
 console.log("PW5 " + r5.join(" "));
 // PW6 programOutcome: exact labels; every cap reason is named; superseded parts stay in the account
-const V = (id, more = {}) => ({ id, title: id, parent: null, outcome: "VERIFIED", pr: null, cost: "$1.00", usd: 1, wave: 1, landed: true, receipt: "r/" + id, lines: ["L1"], ...more });
+const V = (id, more = {}) => ({ id, title: id, parent: null, outcome: "VERIFIED", pr: null, cost: "$1.00", usd: 1, wave: 1, landed: true, receipt: "r/" + id, proof: JSON.parse(process.env.SHOWN_PROOF), lines: ["L1"], ...more });
 const good = { parts: [V("w1-1"), V("close", { wave: 2 })], acceptance: [{ id: "L1", text: "x", state: "proven", proven_by: "r/close" }], oracle: { files: [{ path: "t/a", sha256: "ab" }], sealed_commit: "c0", ran: true, green_on_final: true }, closing: { id: "close", outcome: "VERIFIED", integrated: true }, complete: true };
 const lab = (s) => lg.programOutcome(s, [], {}).outcome;
 const g = lg.programOutcome(good, [0.5], {});
@@ -2833,7 +2836,7 @@ const mkRunner = (beh = {}) => { const fn = async (task, o) => {
   const dir = cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
   const log = new ev.EventLog(dir + "/events.jsonl", runId); for (const e of b.events ?? [{ type: "run.completed", data: { verdict } }]) log.append(e.type, null, e.data);
   if (verdict === "VERIFIED") { for (const [n, c] of Object.entries(b.write ?? { [id + ".txt"]: id })) { fs.mkdirSync(path.dirname(cwd + "/" + n), { recursive: true }); fs.writeFileSync(cwd + "/" + n, c + "\n"); g(cwd, "add", n); } if (b.merge) g(cwd, "merge", "-q", "--no-edit", "-X", "theirs", b.merge); g(cwd, "commit", "-q", "--allow-empty", "-m", "part " + id); }
-  if (verdict) fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict, head_sha: g(cwd, "rev-parse", "HEAD"), checks: b.checks ?? [], issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) }));
+  if (verdict) fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict, head_sha: g(cwd, "rev-parse", "HEAD"), checks: b.checks ?? [], proof: JSON.parse(process.env.SHOWN_PROOF), issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) }));
   return { rc: b.rc ?? (verdict === "VERIFIED" ? 0 : 1), output: "", verdict, costUsd: 0.5, runId };
 }; fn.calls = []; fn.peak = 0; return fn; };
 // Loki's re-run of a part's kept proof (every receipt row passes unless fail(runDir, line, tree) says it fails) and of a recorded check command.
@@ -3423,7 +3426,7 @@ const partRunner = (beh = {}) => { const fn = async (task, o) => {
   const dir = cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
   const log = new ev.EventLog(dir + "/events.jsonl", runId); log.append("run.completed", null, { verdict: "VERIFIED" });
   fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "commit", "-q", "-m", "part " + id);
-  fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: b.verdict ?? "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
+  fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: b.verdict ?? "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], proof: JSON.parse(process.env.SHOWN_PROOF), issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
   return { rc: 0, output: "", verdict: b.verdict ?? "VERIFIED", costUsd: 0.25, runId };
 }; fn.calls = []; return fn; };
 const work = (h, runner, more = {}) => { const errs = []; return queueCmd.runQueue(["work", "--once", "--any-repo", "--no-pr"], { lokiDir: D + "/wk/.loki", governor: async () => ({ ok: true, hold: false, reason: "ok" }), out: () => {}, err: (s) => errs.push(s), runner,
@@ -3622,7 +3625,7 @@ const runner = async (task, o) => { const issue = JSON.parse(fs.readFileSync(o.e
   const tagged = issue.body.split("\n").filter((l) => /^- \[L\d+\] /.test(l)).map((l) => l.slice(2)); const dir = cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
   new ev.EventLog(dir + "/events.jsonl", runId).append("run.completed", null, { verdict: "VERIFIED" });
   fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "commit", "-q", "-m", "part " + id);
-  fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
+  fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], proof: JSON.parse(process.env.SHOWN_PROOF), issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; };
 const mkReprove = (fail = () => false) => async (tree, runDir) => { const rows = JSON.parse(fs.readFileSync(runDir + "/receipt.json", "utf8")).issue_acceptance; const lines = {}; rows.forEach((r, i) => { lines[String(i + 1)] = fail(r.line) ? { proved: 0, failed: 1 } : { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
 const go = async (R, goal, plan, more = {}) => { const out = []; const rc = await dr.startProgram({ repoDir: R, noPr: more.noPr ?? false, provider: "claude", goal, explicit: true,
@@ -3694,7 +3697,7 @@ const mkRunner = () => { const fn = async (task, o) => { const issue = JSON.pars
   const tagged = issue.body.split("\n").filter((l) => /^- \[L\d+\] /.test(l)).map((l) => l.slice(2)); const dir = cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
   new ev.EventLog(dir + "/events.jsonl", runId).append("run.completed", null, { verdict: "VERIFIED" });
   fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "commit", "-q", "-m", "part " + id);
-  fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
+  fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], proof: JSON.parse(process.env.SHOWN_PROOF), issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
   if (o.env.LOKI_BUDGET_LEDGER) fs.appendFileSync(o.env.LOKI_BUDGET_LEDGER, JSON.stringify({ pid: 1, usd: 0.5 }) + "\n"); // what a real run spends, for the user's cap
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; }; fn.calls = []; return fn; };
 // a goal line "... needs FILE in FOLDER" passes only when FOLDER/FILE sits beside the tree it runs in (the workspace); every other line passes
@@ -3796,7 +3799,7 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   f.push("CHO4 " + [bad.r.rc, bad.st.verdict, bad.st.steps.map((s) => s.name + "=" + s.label).join(","), /^  Held: L2 did not pass with lib72 and web72 side by side$/m.test(bad.r.out), /^Outcome: +NOT PROVEN/m.test(bad.r.out)].join(" "));
   const left = await run3("73", (lib) => ["the new lookup is there", "nobody migrates web", "app uses it needs x.txt in " + lib, "the old lookup is gone"], { noweb: true });
   f.push("CHO5 " + [left.r3.calls.map((c) => c.id).join("+"), part(left.q, "c").state, /it removes an interface that web73 \(package\.json:1\) still uses; no part has migrated it$/.test(part(left.q, "c").note), left.st.verdict, left.q.repos["lib73~contract"] === undefined].join(" "));
-  const cs = await import(ROOT + "/loki-ts/src/util/composite_seal.ts"), step = (name) => ({ name, title: name, label: "VERIFIED", proofs: [{ part: "p", verdict: "VERIFIED" }] }), call = [{ from: "web", to: "lib", name: "@acme/lib" }];
+  const cs = await import(ROOT + "/loki-ts/src/util/composite_seal.ts"), step = (name) => ({ name, title: name, label: "VERIFIED", proofs: [{ part: "p", verdict: "VERIFIED", proof: JSON.parse(process.env.SHOWN_PROOF) }] }), call = [{ from: "web", to: "lib", name: "@acme/lib" }];
   f.push("CHO6 " + [cs.programVerdict({ steps: [step("lib"), step("web")], calls: call, interface_tests: [] }), cs.programVerdict({ steps: [step("lib"), step("web")], calls: call, interface_tests: [{ line: "L1", needs: ["web", "lib"], passed: true }] }), cs.programVerdict({ steps: [step("lib")], calls: call, interface_tests: [] }), cs.programVerdict({ steps: [{ ...step("lib"), proofs: [{ part: "p", verdict: "FAILED" }] }], calls: [], interface_tests: [] })].join(" "));
   const alone = await run3("74", () => ["the new lookup is there", "web uses it", "app uses it", "the old lookup is gone"], { alone: true });
   f.push("CHO7 " + [alone.r.rc, alone.st.verdict, /^Outcome: +NOT PROVEN/m.test(alone.r.out), /^Overall: NOT PROVEN/m.test(alone.r.out), /^Reason: +no check ran with \S+ and \S+ side by side/m.test(alone.r.out), (alone.r.out.match(/\(draft; pushed\)/g) || []).length].join(" "));
@@ -3826,7 +3829,7 @@ const runner = async (task, o) => { const issue = JSON.parse(fs.readFileSync(o.e
   const tagged = issue.body.split("\n").filter((l) => /^- \[L\d+\] /.test(l)).map((l) => l.slice(2)); const dir = cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
   new ev.EventLog(dir + "/events.jsonl", runId).append("run.completed", null, { verdict: "VERIFIED" });
   fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "commit", "-q", "-m", "part " + id);
-  fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
+  fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], proof: JSON.parse(process.env.SHOWN_PROOF), issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; };
 const reprove = async (tree, runDir) => { const rows = JSON.parse(fs.readFileSync(runDir + "/receipt.json", "utf8")).issue_acceptance; const lines = {}; rows.forEach((r, i) => { lines[String(i + 1)] = { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
 const R = repo("base1"), goal = "baseline two parts", out = [];

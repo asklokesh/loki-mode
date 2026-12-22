@@ -181,7 +181,7 @@ fi
 # road, or an issue run) and leaves a change writes $LOKI_SCRATCH/loki-proof.sh as it ends, on every exit path of this stub, as a real session on that road
 # does, unless one is already there (a leg's own wrapper put it). One check per acceptance line ($LOKI_SCRATCH/acceptance.txt, else one line), each the
 # same real behaviour check of the functions the change adds to calc.ts or calc.py: multiply gives 6 for (2, 3) and -6 for (-2, 3); slice_<id> gives its id
-# and milestone_<n> its number (calc.ts); any other added function (subtract, negate, square, scale) is exported and callable, which shows only that it is new. It prints what it got, so a failure without the change is
+# milestone_<n> its number and part_<id> 1 (calc.ts); any other added function (subtract, negate, square, scale) is exported and callable, which shows only that it is new. It prints what it got, so a failure without the change is
 # a real one, not a silent one (proof_rerun.ts failsWithoutChange). A right multiply() proves its lines; a wrong one (E2E_STUB_MODE=wrong) fails them. A
 # change that adds no function to calc.ts or calc.py (stack mode, a settings.py edit) gets no script: the stub cannot know what that change should do.
 _stub_proof_on() {
@@ -207,7 +207,7 @@ _stub_proof() {
     desc="the functions the change adds run: ${names// /, }"
     list="$(printf '"%s",' $names)"; list="[${list%,}]"
     if [ "$src" = calc.py ]; then chk="python3 -c 'import calc; f = lambda n: getattr(calc, n, None); got = {n: (\"missing\" if not callable(f(n)) else [f(n)(2, 3), f(n)(-2, 3)] if n == \"multiply\" else \"callable\") for n in $list}; print(\"calc gives\", got); raise SystemExit(0 if all((v == [6, -6]) if n == \"multiply\" else (v == \"callable\") for n, v in got.items()) else 1)'"
-    else chk="bun -e 'import * as c from \"./calc\"; const m = c as Record<string, unknown>; const got: Record<string, unknown> = {}; let ok = true; for (const n of $list) { const f = m[n] as ((a: number, b: number) => number) | undefined; if (typeof f !== \"function\") { got[n] = \"missing\"; ok = false; } else if (n === \"multiply\") { const v = [f(2, 3), f(-2, 3)]; got[n] = v; ok = ok && JSON.stringify(v) === \"[6,-6]\"; } else { const w = n.startsWith(\"slice_\") ? n.slice(6) : n.startsWith(\"milestone_\") ? Number(n.slice(10)) : null; got[n] = w === null ? \"function\" : (f as unknown as () => unknown)(); ok = ok && (w === null || got[n] === w); } } console.log(\"calc gives \" + JSON.stringify(got)); process.exit(ok ? 0 : 1)'"; fi
+    else chk="bun -e 'import * as c from \"./calc\"; const m = c as Record<string, unknown>; const got: Record<string, unknown> = {}; let ok = true; for (const n of $list) { const f = m[n] as ((a: number, b: number) => number) | undefined; if (typeof f !== \"function\") { got[n] = \"missing\"; ok = false; } else if (n === \"multiply\") { const v = [f(2, 3), f(-2, 3)]; got[n] = v; ok = ok && JSON.stringify(v) === \"[6,-6]\"; } else { const w = n.startsWith(\"slice_\") ? n.slice(6) : n.startsWith(\"milestone_\") ? Number(n.slice(10)) : n.startsWith(\"part_\") ? 1 : null; got[n] = w === null ? \"function\" : (f as unknown as () => unknown)(); ok = ok && (w === null || got[n] === w); } } console.log(\"calc gives \" + JSON.stringify(got)); process.exit(ok ? 0 : 1)'"; fi
   fi
   { printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n'; i=1; while [ "$i" -le "$n_lines" ]; do printf 'loki_cmd %s "%s" %s\n' "$i" "$desc" "$chk"; i=$((i + 1)); done; } > "$LOKI_SCRATCH/loki-proof.sh"
 }
