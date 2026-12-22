@@ -1,7 +1,7 @@
 // The engine's four lines for a finished run, for the Hub. New file: no file owns turning a stored run (its events and receipt) into the lines the engine words.
 // Nothing here words a result: runResultOf builds it from what the run stored, fourLines and LABELS say it, and the Hub shows those words as they are.
 import { and, eq } from "drizzle-orm";
-import { fourLines, labelOf, leftLine, NO_RERUN_NEXT, runResultOf } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { fourLines, HOLD_LABELS, labelOf, leftLine, NO_RERUN_NEXT, plainHold, runResultOf } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { Db } from "../db/migrate.ts";
 import { prState, runs } from "../db/schema.ts";
 import { effectiveVerdict } from "./integrity.ts";
@@ -11,9 +11,9 @@ import { loadEvents } from "./runs.ts";
 export type Who = "you" | "loki" | "nobody";
 export interface ResultLines {
   label: string;
-  done: string; left: string; who: Who; next: string;
+  done: string; left: string; /** the engine's own line when left was put in plain words, else null */ left_raw: string | null; who: Who; next: string;
   command: string | null;
-  left_items: { id: string; what: string; question: string | null }[];
+  left_items: { id: string; what: string; question: string | null; raw: string }[];
   left_count: number;
   can_rerun: boolean;
   ended: "finished" | "stopped" | "not_started" | "unfinished";
@@ -43,14 +43,17 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
     const four = new Map(fourLines(r)), command = r.next.command;
     // a run a person stopped goes on when it is started again, though the engine says the turn is theirs; one stopped by a limit needs a new limit first
     const goesOn = r.ended === "stopped" && !!command && command.startsWith("loki start") && !command.includes("<");
+    // one thing left that the hold table knows is said in the table's plain sentence; the engine's own line stays in left_raw
+    const only = r.left.length === 1 && HOLD_LABELS.some((h) => h.kinds.includes(r.left[0]!.kind)) ? r.left[0]! : null;
+    const engineLeft = four.get("Left") ?? "", plainLeft = only ? plainHold(only.raw, { verdict: r.label, heldByKinds: [] }).plain : null;
     lines = {
-      label: labelOf(r.label).words, done: four.get("Done") ?? "", left: four.get("Left") ?? "", who: r.who, next: r.next.say, command,
-      left_items: r.left.slice(0, 5).map((i) => ({ id: i.id, what: leftLine(i), question: i.question ?? null })), left_count: r.left.length,
+      label: labelOf(r.label).words, done: four.get("Done") ?? "", left: plainLeft ?? engineLeft, left_raw: plainLeft ? engineLeft : null, who: r.who, next: r.next.say, command,
+      left_items: r.left.slice(0, 5).map((i) => ({ id: i.id, what: leftLine(i), question: i.question ?? null, raw: i.raw })), left_count: r.left.length,
       can_rerun: !tampered && ((r.who === "loki" && r.next.say !== NO_RERUN_NEXT) || goesOn), ended: r.ended,
     };
   } catch { return null; }
   if (tampered) lines = { ...lines, label: "TAMPERED", who: "you" };
-  else if (verdict === "UNVERIFIED") lines = { ...lines, label: "UNVERIFIED", done: "the run says it is done, but its record is not signed", left: "a signed record of the run", who: "you", next: "Do not merge it on this record alone: check the change yourself, or start the work again", command: null, can_rerun: false };
+  else if (verdict === "UNVERIFIED") lines = { ...lines, label: "UNVERIFIED", done: "the run says it is done, but its record is not signed", left: "a signed record of the run", left_raw: null, who: "you", next: "Do not merge it on this record alone: check the change yourself, or start the work again", command: null, can_rerun: false };
   else if (/^(VERIFIED|ALREADY_SATISFIED) \(/.test(verdict)) lines = { ...lines, label: verdict.replace(/_/g, " "), done: `${lines.done}; this Hub holds no key to check the signature` };
   if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string);
   cache.set(key, lines);

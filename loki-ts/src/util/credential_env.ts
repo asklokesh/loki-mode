@@ -107,7 +107,7 @@ export function hardenCredentialEnv(env: NodeJS.ProcessEnv, fresh = false): void
 const SECRET_PARTS: ReadonlySet<string> = new Set(["KEY", "SECRET", "SECRETS", "TOKEN", "PASSWORD", "PASSWORDS", "PASSWD", "PASS", "CREDENTIAL", "CREDENTIALS",
   "APIKEY", "PRIVATEKEY", "AUTHTOKEN", "ACCESSTOKEN", "ACCESSKEY", "SECRETKEY", "CLIENTSECRET", "PAT", "PWD"]); // singular TOKEN and KEY only: MAX_OUTPUT_TOKENS and PUBKEYS are settings; PAT: GH_PAT; PWD: MYSQL_PWD (PWD and OLDPWD themselves are the shell's folders)
 const SECRET_WORDS = /PASSWORD|PASSWD|SECRET|CREDENTIAL/; // anywhere in the name: PGPASSWORD, CLIENTSECRET_X
-const SECRET_PREFIX = /^(AWS|AZURE)_/i; // cloud account credentials and their profiles
+const SECRET_PREFIX = /^((AWS|AZURE)_|(LOKI_TRACE|OTEL_EXPORTER_OTLP)_HEADERS$)/i; // cloud account credentials and their profiles; a collector's login headers
 const URL_NAME = /(^|_)(URL|URI|DSN|CONNECTION_STRING|CONN_STR)$/i, URL_WITH_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/\s@:]*:[^/\s@]+@/i; // DATABASE_URL-style names that carry user:password@
 const SWITCH_VALUE = /^(0|1|true|false|on|off|yes|no)$/i; // a switch carries no secret (LOKI_COST_PIPELINE_KEY=0, AWS_SDK_LOAD_CONFIG=1)
 const NEVER_WITHHELD = /^(GIT_CONFIG_(KEY|VALUE)_\d+|LOKI_RECEIPT_SIGNING_KEY_FILE|E2E_[A-Z0-9_]+)$/; // the credential-helper reset above, a key PATH the session child needs to deny reads of it, and the hermetic suites' own stub settings (E2E_*: tests/min hands its stub session values such as E2E_STUB_SECRET, a fake secret it must plant)

@@ -1319,7 +1319,7 @@ Aliases](#deprecated-command-aliases)).
 
 ```bash
 loki report scorecard        # what became of the changes Loki labelled, by kind
-loki report metrics prometheus  # Prometheus text from the Control Plane (was: loki metrics)
+loki report metrics          # the same as loki metrics
 loki report cost             # token cost breakdown     (was: loki cost)
 loki report export json      # export session data      (was: loki export)
 
@@ -1360,7 +1360,6 @@ the live table.
 
 | Deprecated form | Canonical form |
 |---|---|
-| `loki metrics` | `loki report metrics` |
 | `loki cost` | `loki report cost` |
 | `loki export` | `loki report export` |
 | `loki share` | `loki receipt share <run id>` (the session report it shared was removed) |
@@ -1397,10 +1396,11 @@ loki audit test                                                                #
 
 ### `loki metrics`
 
-`loki metrics prometheus` prints the Control Plane's Prometheus text
-(`/v1/metrics`). The session productivity report `loki metrics` used to print
-read the removed legacy loop's state files and is gone; run figures are
-`loki report scorecard` and `loki runs`.
+`loki metrics` prints the six numbers of the Montrics page: from the Hub when
+one is set or running, else from this checkout's own runs, saying which numbers
+need the Hub. `--days`, `--from`, `--to` and `--repo` narrow it; `--json` and
+`--csv` change the form. `loki metrics prometheus` prints the Hub's Prometheus
+text (`/v1/metrics`).
 
 **Examples:**
 
@@ -1720,7 +1720,7 @@ loki start ./prd.md --provider opencode --model openrouter/deepseek/deepseek-v3.
 | `LOKI_TELEMETRY_DISABLED` | (unset) | Set to `true` to hard-disable all anonymous diagnostics (always wins). |
 | `DO_NOT_TRACK` | (unset) | Community convention: set to `1` to hard-disable all anonymous diagnostics. |
 | `LOKI_TELEMETRY_ENDPOINT` | https://us.i.posthog.com | Override the analytics endpoint (used whenever telemetry is enabled). |
-| `LOKI_OTEL_ENDPOINT` | (none) | Self-hosted OpenTelemetry trace endpoint (no default; never egresses to us). |
+| `LOKI_TRACE_ENDPOINT` | (none) | Your own trace collector, OTLP over HTTP (no default; never egresses to us). |
 
 ### Telemetry and privacy
 

@@ -27,9 +27,10 @@ changes. With a human rate of 2%, that takes about 150 changes with no revert. H
 loki report scorecard --all --send    # send the rows of these repositories to the Hub; run it on a schedule
 ```
 
-The Hub adds the rows up for each organisation and for the company they are in, with the definitions above: it runs the same code over more rows. Beside
-them it shows what was built, by label, and what it cost, counted as the work list counts it. Open **Organisation**, then **Company** in the Hub, or
-ask `GET /v1/company/analytics`. Every figure in the answer has `rows`, the address that lists exactly what it counts.
+The Hub adds the rows up for each organisation and for the company they are in, with the definitions above: it runs the same code over more rows. They
+feed "Still standing" on the Hub's **Montrics** page, beside what was delivered, what waits, what was not delivered and what it cost. Open **Montrics** in the
+Hub, run `loki metrics`, or ask `GET /v1/montrics`. Every figure in the answer has `rows`, the address that lists exactly what it counts, and
+[montrics.md](montrics.md) says how each one is counted.
 
 People with a role in the company see it (`loki enterprise company member`, see [authorization.md](authorization.md)); a member of one organisation can ask
 for their own with `?org=<id>`. The names of the files a person edited are not sent. A repository that sent nothing is not in these figures, and the page says

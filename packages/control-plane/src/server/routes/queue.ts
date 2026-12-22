@@ -82,7 +82,7 @@ export function queueLimits(env: Record<string, string | undefined> = process.en
 type Row = {
   id: string; kind: string; repo: string | null; ref: string; request: string; change_id: string | null; dedupe_key: string | null; state: string;
   priority: number; attempts: number; max_attempts: number; lease_owner: string | null; lease_token_sha256: string | null; lease_expires_at: string | null;
-  created_at: string; updated_at: string; leased_at: string | null; finished_at: string | null; last_error: string | null; result: string | null;
+  created_at: string; updated_at: string; leased_at: string | null; finished_at: string | null; last_error: string | null; result: string | null; trace_id?: string | null;
   held_reason?: string | null; held_cause?: string | null; held_at?: string | null; not_now_since?: string | null; losses?: number; last_checkpoint?: string | null; // migration 0032; absent on a store without it
 };
 const parseJson = (s: string | null): unknown => { if (s === null) return null; try { return JSON.parse(s); } catch { return null; } };
@@ -90,7 +90,7 @@ const parseJson = (s: string | null): unknown => { if (s === null) return null; 
 export const itemOut = (r: Row) => ({
   id: r.id, kind: r.kind, repo: r.repo, ref: redactSecrets(r.ref), request: parseJson(r.request), change_id: r.change_id, dedupe_key: r.dedupe_key, state: r.state,
   priority: r.priority, attempts: r.attempts, max_attempts: r.max_attempts, lease_owner: r.lease_owner, lease_expires_at: r.lease_expires_at,
-  created_at: r.created_at, updated_at: r.updated_at, leased_at: r.leased_at, finished_at: r.finished_at, last_error: r.last_error === null ? null : redactSecrets(r.last_error), result: parseJson(r.result),
+  created_at: r.created_at, updated_at: r.updated_at, leased_at: r.leased_at, finished_at: r.finished_at, last_error: r.last_error === null ? null : redactSecrets(r.last_error), result: parseJson(r.result), trace_id: r.trace_id ?? null,
   held_reason: r.held_reason ?? null, held_cause: r.held_cause ?? null, held_at: r.held_at ?? null, not_now_since: r.not_now_since ?? null,
   not_before: r.state === "queued" ? r.lease_expires_at : null, losses: r.losses ?? 0,
   ending: r.state === "queued" && (r.held_reason ?? null) !== null ? "held" : r.state === "queued" && r.lease_expires_at !== null && Date.parse(r.lease_expires_at) > Date.now() ? "not_now" : null,
@@ -323,8 +323,8 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     const id = `q-${randomUUID()}`;
     const joined = handedOver ? (request as { resume: { change_id?: string } }).resume.change_id : undefined;
     const changeId = o.internal ? o.internal.changeId : joined ? joined : kind === "part" ? (request as { change_id: string }).change_id /* a part joins its program's change */ : changeIdFor({ issueRef: ref, originRepo: repo, runId: id });
-    sqlite.query(`insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at, org_id)
-      values (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?)`).run(id, kind, repo, ref, requestText, changeId, key, priority, maxAttempts, now, now, tenantOf(dbOf(sqlite), repo));
+    sqlite.query(`insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at, org_id, trace_id)
+      values (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?, ?)`).run(id, kind, repo, ref, requestText, changeId, key, priority, maxAttempts, now, now, tenantOf(dbOf(sqlite), repo), randomBytes(16).toString("hex"));
     record(sqlite, now, "enqueue", id, "ok", { kind, ref: clip(ref, 300), repo, dedupe_key: key });
     out = { status: 201, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row), deduped: false } };
   }).immediate();
@@ -599,9 +599,32 @@ export function unhold(sqlite: Database, id: string, o: { now?: Date; by?: strin
     if (r.state !== "queued" || (r.held_reason ?? null) === null) { out = { status: 409, body: { error: "the item is not held", code: "not_held", state: r.state } }; return; }
     sqlite.query("update queue_items set held_reason = null, held_cause = null, held_at = null, not_now_since = null, losses = 0, lease_expires_at = null, updated_at = ? where id = ?").run(now, id);
     record(sqlite, now, "unhold", id, "queued", { by: o.by ?? actorLabel(), was: r.held_cause, at: now });
-    out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
+    out = { status: 200, body: { say: "It is back in the queue. Loki goes on with it when its turn comes.", item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
   }).immediate();
   return out;
+}
+
+/** How the queue stands on a run whose item went back to it: held for a person, unknown (nobody can tell whether something it sent arrived), or not now (Loki comes
+ *  back to it by itself). item: the queue item; until: not before this time, when the item says so. */
+export interface QueueEnd { ending: "held" | "unknown" | "not_now"; item: string; why: string; since: string; until: string | null }
+/** The reader every page asks: the item of a run is the one with its trace id, else the one with its change id (an item that starts or goes on with work; the parts of a
+ *  goal share one change id, so they are never matched by it), and only within one organisation. Items are read once for all the runs of a request. */
+export function queueEnds(sqlite: Database): (r: { traceId: string | null; changeId: string | null; orgId: string | null }) => QueueEnd | null {
+  type Q = { id: string; kind: string; change_id: string | null; trace_id: string | null; org_id: string | null; held_reason: string | null; held_cause: string | null; held_at: string | null; not_now_since: string | null; lease_expires_at: string | null; updated_at: string };
+  const byTrace = new Map<string, Q>(), byChange = new Map<string, Q>();
+  try {
+    if (hasEndings(sqlite)) for (const q of sqlite.query("select id, kind, change_id, trace_id, org_id, held_reason, held_cause, held_at, not_now_since, lease_expires_at, updated_at from queue_items where state = 'queued' order by created_at").all() as Q[]) {
+      if (q.trace_id) byTrace.set(`${q.org_id ?? ""}/${q.trace_id}`, q);
+      if (q.change_id && (q.kind === "start" || q.kind === "trigger.job")) byChange.set(`${q.org_id ?? ""}/${q.change_id}`, q);
+    }
+  } catch { /* a store without the queue has no endings to tell */ }
+  return (r) => {
+    const o = r.orgId ?? "", q = (r.traceId ? byTrace.get(`${o}/${r.traceId}`) : undefined) ?? (r.changeId ? byChange.get(`${o}/${r.changeId}`) : undefined);
+    if (!q) return null;
+    if (q.held_reason !== null) return { ending: q.held_cause === "unknown_act" ? "unknown" : "held", item: q.id, why: q.held_reason, since: q.held_at ?? q.updated_at, until: null };
+    const until = q.lease_expires_at, after = until ? ` It waits until ${until.slice(0, 16).replace("T", " ")} UTC at the earliest.` : "";
+    return { ending: "not_now", item: q.id, why: q.not_now_since ? `Not now. Loki comes back to it by itself.${after}` : "It is in the queue. Loki goes on with it when its turn comes.", since: q.not_now_since ?? q.updated_at, until };
+  };
 }
 
 /** Who stops an item: the request's own {by, from} when it comes with the owner's token (chat, the tracker and the command line hold it and name the
@@ -906,6 +929,8 @@ export function hubCancelRun(ctx: RouteCtx, source: string, run: string, stop: S
 /** The answers for this run that a runner has, or will take; an item of another organisation than the run's is never one. */
 const openAnswers = (sqlite: Database, source: string, run: string): { id: string; state: string; request: string }[] => sqlite.query(`select id, state, request from queue_items where kind = 'answer' and ref = ?
   and coalesce(org_id, '') = coalesce((select org_id from runs where source_id = ? and run_id = ?), org_id, '') and state in ${OPEN}`).all(`answer:${run}`, source, run) as { id: string; state: string; request: string }[];
+/** True while an answer to this run is with a runner or waits for one. */
+export const answerOnItsWay = (sqlite: Database, source: string, run: string): boolean => openAnswers(sqlite, source, run).length > 0;
 /** #1030: a runner is working on the run with an answer already. */
 export const runnerHasAnswer = (sqlite: Database, source: string, run: string): boolean => openAnswers(sqlite, source, run).some((x) => x.state === "leased");
 /** #1030: takes back the answers no runner has taken yet. */

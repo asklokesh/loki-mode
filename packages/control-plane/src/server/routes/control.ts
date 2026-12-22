@@ -116,7 +116,7 @@ export function mount(ctx: RouteCtx): void {
 
   /** Spawns one watched start for a request, holding its in-flight keys until the process ends; answers the click with spawn.ts startAnswer. */
   const launch = async (r: StartRequest, argv: string[], cwd: string, done: Done, env: Record<string, string>, keys: string[], extra: Record<string, unknown> = {}): Promise<Response> => {
-    if (startClash(keys, busy)) return done(409, "refused", { error: "a run is already starting or running in this repo, or this issue is already starting from this Hub", code: "in_flight" });
+    if (startClash(keys, busy)) return done(409, "refused", { error: "a run is already starting or running in this repo, or this issue is already starting from this Hub", code: "start_busy", retry_after_s: 20 });
     const free = (): void => { for (const k of keys) busy.delete(k); };
     for (const k of keys) busy.add(k);
     const res = await spawnWatched(watch, r, argv, cwd, env, free);

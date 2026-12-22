@@ -5,7 +5,7 @@ import { WorkList } from "./components/WorkList";
 import { WorkDetail, WorkPage } from "./components/WorkDetail";
 import { NewWork } from "./components/NewWork";
 import { StartBox } from "./components/StartBox";
-import { Results, type ResultsTab } from "./components/Results";
+import { Montrics } from "./components/Montrics";
 import { Settings, type SettingsTab } from "./components/Settings";
 import { Repos } from "./components/Repos";
 import { Palette, paletteActions } from "./components/Palette";
@@ -18,10 +18,12 @@ import { Knowledge } from "./components/Knowledge";
 import { Deploys } from "./components/Deploys";
 import { Moves } from "./components/Moves";
 import { GetStarted } from "./components/GetStarted";
-import { getHealth, getService } from "./api";
+import { StartedLine } from "./components/Started";
+import { getHealth, getService, getWorkCaps } from "./api";
 import { useData, readGoals, useGoals, useRepoKnown, useTableLabels, useTenancy, useTheme, useWork } from "./lib/data";
-import { mayAdminister, mayReadCompany, releaseLine, runKey, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
+import { mayAdminister, releaseLine, runKey, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
 import { menuOf } from "./lib/nav";
+import { usePulse } from "./lib/pulse";
 import { href, HUB_TITLES, parse, useRoute } from "./lib/router";
 
 const isListView = (v: View): v is ListView => v in VIEWS;
@@ -40,7 +42,12 @@ export function App() {
     read(); const t = setInterval(read, 3_600_000);
     return () => { live = false; clearInterval(t); if (again) clearTimeout(again); };
   }, []);
-  const [newOpen, setNewOpen] = useState(false);
+  // may this viewer start work here? read once; an older server (or a failed read) says nothing, and Start is drawn as before
+  const [canStart, setCanStart] = useState(true);
+  const canStartRef = useRef(true); canStartRef.current = canStart;
+  useEffect(() => { let live = true; getWorkCaps().then((c) => { if (live) setCanStart(c?.start !== false); }, () => undefined); return () => { live = false; }; }, []);
+  const [newOpen, setNewOpenRaw] = useState(false);
+  const setNewOpen = (v: boolean): void => { if (!v || canStartRef.current) setNewOpenRaw(v); };
   const [newRepo, setNewRepo] = useState<string | null>(null); // a repository page's "Hand in work" names its repository for the dialog
   const [palOpen, setPalOpen] = useState(false);
   const [repo, setRepo] = useState<string | null>(null);
@@ -83,7 +90,7 @@ export function App() {
   }, []);
 
   // The goals are read apart (lib/data.ts useGoals) and never held up for; once the Hub has read them its lists and counts hold them, so both are asked again then.
-  const goalsRead = useGoals(d.tick), allGoals = goalsRead.data?.programs, tick = `${d.tick} ${goalsRead.data?.read_at ?? ""}`;
+  const goalsRead = useGoals(d.tick), allGoals = goalsRead.data?.programs, pulse = usePulse(), tick = `${d.tick} ${goalsRead.data?.read_at ?? ""} ${pulse}`;
   // Leaving a goal's page is when an answer may have just been sent: read again at once, so Needs you never says a question waits that was answered.
   const wasGoal = useRef(false);
   useEffect(() => { const on = route.hub === "goals" && !!route.goal; if (wasGoal.current && !on) readGoals(true); wasGoal.current = on; }, [route.hub, route.goal]);
@@ -114,27 +121,29 @@ export function App() {
   let main;
   const showWork = (r: string): void => { setRepo(r); location.hash = href.view("all"); };
   const firstRepo = repos.find((r) => r.includes("/")) ?? repos[0] ?? null;
-  // An empty Hub: the one box that starts work first, with Get started under it.
+  // An empty Hub: the one box that starts work first (it draws the line of what was started itself), with Get started under it.
   const freshHub = (
     <div className="body" style={{ overflow: "auto" }}><div style={{ gridColumn: "1/-1" }}>
       <section className="page"><div className="dwrap narrow"><StartBox defaultRepo={null} origins={repos} onStarted={d.reload} autoFocus /></div></section>
-      <GetStarted onNew={() => setNewOpen(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />
+      <GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />
     </div></div>
   );
-  const handIn = (r: string): void => { setNewRepo(r); setNewOpen(true); };
+  const openNew = (): void => setNewOpen(true);
+  // a button on the page always opens the dialog: for a viewer who may not start work it says who can, where a dead button would say nothing
+  const handIn = (r: string): void => { setNewRepo(r); setNewOpenRaw(true); };
   if (hub === "repo" && repoKnown === null) main = <div className="body"><section className="page"><div className="dwrap"><Loading what="Looking for this repository" /></div></section></div>;
   // Turning the check on needs no earlier run, so its card stays for a repository named owner/name.
   else if (hub === "repo" && !repoKnown) main = <div className="body"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
   else if (hub === "repo") main = <div className="body"><Repo key={route.repo} name={route.repo ?? ""} tab={(route.tab ?? "work") as "work" | "issues" | "checks" | "knowledge" | "moves"} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
-  else if (hub === "repos") main = <div className="body"><Repos repos={repos} tick={d.tick} onHandIn={handIn} /></div>;
+  else if (hub === "repos") main = <div className="body"><Repos repos={repos} tick={d.tick} onHandIn={handIn} loading={d.loading} error={d.error} onRetry={d.reload} /></div>;
   else if (hub === "needs" && fresh) main = freshHub;
-  else if (hub === "needs") main = <div className="body"><NeedsYou tick={tick} /></div>;
+  else if (hub === "needs") main = <div className="body"><NeedsYou tick={tick} top={<StartedLine />} /></div>;
   else if (hub === "knowledge") main = <div className="body"><Knowledge /></div>;
   else if (hub === "deploys") main = <div className="body"><Deploys /></div>;
   else if (hub === "moves") main = <div className="body"><Moves /></div>;
   else if (hub === "checks") main = <div className="body"><Checks tick={d.tick} /></div>;
-  else if (hub === "results") main = <div className="body"><Results tab={(route.tab ?? "spend") as ResultsTab} runs={d.runs} tick={d.tick} repo={repo} who={tenancy.who} /></div>;
-  else if (hub === "settings") main = <div className="body"><Settings tab={(route.tab ?? "hub") as SettingsTab} repos={repos} tick={d.tick} who={tenancy.who} tenancy={tenancy.on} start={<GetStarted onNew={() => setNewOpen(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />} /></div>;
+  else if (hub === "montrics") main = <div className="body"><Montrics who={tenancy.who} /></div>;
+  else if (hub === "settings") main = <div className="body"><Settings tab={(route.tab ?? "hub") as SettingsTab} repos={repos} tick={d.tick} who={tenancy.who} tenancy={tenancy.on} tenancyState={tenancy.state} start={<GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />} /></div>;
   else if (d.error && d.runs.length === 0) main = <div className="body"><section className="page"><div className="dwrap"><div className="err" role="alert">{d.error}</div><div className="btns"><button className="btn" onClick={d.reload}>Try again</button></div></div></section></div>;
   else if (fresh && !route.run && !route.work && !route.goal) main = freshHub;
   else main = (
@@ -153,9 +162,9 @@ export function App() {
   );
 
   return (
-    <Shell menu={menu} title={page} onSearch={() => setPalOpen(true)} who={tenancy.who} release={release} down={d.down} needs={needs} open={(!!route.run || !!route.work || !!route.goal) && !hub} onStart={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme}>
+    <Shell menu={menu} title={page} onSearch={() => setPalOpen(true)} who={tenancy.who} release={release} down={d.down} needs={needs} canStart={canStart} open={(!!route.run || !!route.work || !!route.goal) && !hub} onStart={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme}>
       {main}
-      <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), company: tenancy.on && mayReadCompany(tenancy.who), onNew: () => setNewOpen(true), onToggleTheme: toggleTheme })} />
+      <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), onNew: openNew, onToggleTheme: toggleTheme }).filter((x) => canStart || x.go !== openNew)} />
       <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo ?? repo} onStarted={d.reload} />
     </Shell>
   );

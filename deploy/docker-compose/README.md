@@ -26,7 +26,7 @@ Enable the bundled OpenTelemetry Collector and Jaeger for distributed tracing:
 
 ```bash
 # Add the OTEL endpoint to your .env
-echo 'LOKI_OTEL_ENDPOINT=http://otel-collector:4318' >> .env
+echo 'LOKI_TRACE_ENDPOINT=http://otel-collector:4318' >> .env
 
 docker compose --profile observability up -d
 ```

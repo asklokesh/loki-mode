@@ -9,7 +9,7 @@ import { basename, resolve } from "node:path";
 import { parseRemote, writeBatch } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { processStartTime } from "../../../../../loki-ts/src/util/run_pid.ts";
 import { checkMany, hubEnv, makeAppFolder, planMany, planStart, registryRepos, runCheck, spawnStart, START_BODY_MAX, spawnWatched, startAnswer, StartRequests, type RunOpts } from "../spawn.ts";
-import { addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, repoPathsByName, resolveRepo } from "../repos.ts";
+import { addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
 import { goalFolder } from "./programs.ts";
 import { hubStart, hubStartIssues, type QueueResult } from "./queue.ts";
@@ -95,18 +95,19 @@ export function mount(ctx: RouteCtx): void {
     if (p instanceof Response) return p;
     const { plan, target } = p;
     const keys = startKeys(target, plan.cwd), free = () => { for (const k of keys) inflight.delete(k); };
-    if (startClash(keys, inflight)) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return c.json({ error: keys.length > 1 ? "a run of this repository is already starting or running from this folder, or this issue is already starting from this Hub" : "a run is already starting or running in this repo" }, 409); }
+    if (startClash(keys, inflight)) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return c.json({ error: keys.length > 1 ? "a run of this repository is already starting or running from this folder, or this issue is already starting from this Hub" : "a run is already starting or running in this repo", code: "start_busy", retry_after_s: 20 }, 409); }
     for (const k of keys) inflight.add(k); // before the folder is made, so two presses at once cannot both start in it
     if (plan.newApp) {
       const made = await makeAppFolder(plan.cwd);
       if (!made.ok) { free(); audit(db, { kind: "run.start", target, result: "refused", detail: made.error }); return c.json({ error: made.error }, 409); }
+      rememberRepo(db, plan.cwd);
     }
     const issueM = target ? ISSUE_TARGET.exec(target.trim()) : null;
     const b = p.body as RunOpts;
     const req = requests.open({ kind: "run.start", target: target ?? null, cwd: plan.cwd, issues: issueM ? [Number(issueM[2])] : [], opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles } });
     const r = await spawnWatched(watch, req, plan.argv, plan.cwd, { ...plan.env, ...hubEnv(c.req.url) }, free);
     if ("error" in r) { free(); audit(db, { kind: "run.start", target, result: "error", detail: r.error }); return c.json({ error: r.error }, 500); }
-    const a = startAnswer(r.view, plan.newApp ? { folder: plan.cwd } : {});
+    const a = startAnswer(r.view, plan.newApp ? { folder: plan.cwd, app: plan.newApp } : {});
     audit(db, { kind: "run.start", target, result: r.view.state === "refused" ? "refused" : "started", detail: `pid ${r.view.pid}; request ${req.id}; ${r.view.command}${r.view.state === "refused" ? `; ${r.view.reason ?? ""}` : ""}`.slice(0, 2000) });
     return c.json(a.body, a.status);
   };
