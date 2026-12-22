@@ -61,7 +61,7 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
   const inScope = org ? [org] : view ? [...view.orgs] : [...new Set(f.pieces.map((x) => x.org).filter((o): o is string => !!o))];
   const names = namesOn(db, inScope);
   const scope: Scope = {};
-  for (const k of ["org", "team", "repo", "model", "person", "cause", "wait"] as const) {
+  for (const k of ["org", "team", "repo", "model", "person", "goal", "cause", "wait"] as const) {
     const v = c.req.query(k);
     if (v === undefined || v === "") continue;
     if (v.length > 300) return err(c, 400, `${k} is at most 300 characters`, "bad_filter");
@@ -69,8 +69,8 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
   }
   if (scope.person !== undefined && !names) return err(c, 403, "People's names are off for this organisation. An admin turns them on in the Montrics settings.", "names_off");
   // a deploy has a repository and nothing else the filters name; only the owner on this machine has them in Needs you (routes/work.ts GET /v1/work)
-  const only = scope.repo, heldDeploys = !ownerHere(ctx, c) || scope.org || scope.team || scope.model || scope.person ? 0 : heldDeployNeeds(ctx).filter((n) => !only || n.repo?.toLowerCase() === only || n.repo?.toLowerCase().endsWith(`/${only}`)).length;
-  const jobCards = scope.org || scope.team || scope.model || scope.person ? 0 : jobRepos(ctx.jobs?.needs(c) ?? []).filter((rs) => !only || rs.some((r) => r === only || r.endsWith(`/${only}`))).length;
+  const only = scope.repo, heldDeploys = !ownerHere(ctx, c) || scope.org || scope.team || scope.model || scope.person || scope.goal ? 0 : heldDeployNeeds(ctx).filter((n) => !only || n.repo?.toLowerCase() === only || n.repo?.toLowerCase().endsWith(`/${only}`)).length;
+  const jobCards = scope.org || scope.team || scope.model || scope.person || scope.goal ? 0 : jobRepos(ctx.jobs?.needs(c) ?? []).filter((rs) => !only || rs.some((r) => r === only || r.endsWith(`/${only}`))).length;
   return { view, scope, p, f, names, heldDeploys, jobCards };
 }
 
@@ -89,7 +89,7 @@ function page(db: Db, a: Asked) {
   const delivered = six[0]!, spent = six[5]!;
   const per = delivered.n === 0 ? "Nothing delivered" : spent.value === null ? "Not measured" : usdText(spent.value / delivered.n);
 
-  const started = f.pieces.filter((x) => (!s.org || x.org === s.org) && (!s.repo || x.repo === s.repo) && (!s.team || x.teams.includes(s.team)) && x.tries.some((t) => t.started_at !== null && t.started_at >= p.from && t.started_at < p.to && (!s.model || t.model === s.model) && (!s.person || t.person === s.person)));
+  const started = f.pieces.filter((x) => (!s.org || x.org === s.org) && (!s.repo || x.repo === s.repo) && (!s.team || x.teams.includes(s.team)) && (!s.goal || x.goal_id === s.goal) && x.tries.some((t) => t.started_at !== null && t.started_at >= p.from && t.started_at < p.to && (!s.model || t.model === s.model) && (!s.person || t.person === s.person)));
   const tryPeople = new Set<string>();
   for (const x of started) for (const t of x.tries) if (t.person && t.started_at !== null && t.started_at >= p.from && t.started_at < p.to) tryPeople.add(t.person);
 

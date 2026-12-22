@@ -13,6 +13,7 @@ export interface Span { traceId: string; spanId: string; parentSpanId?: string; 
 export const ALLOWED_ATTRIBUTES: ReadonlySet<string> = new Set([
   "loki.run", "loki.stage", "loki.session", "loki.agent", "loki.role", "loki.provider", "loki.model", "loki.exit", "loki.label", "loki.tool", "loki.check", "loki.usd", "loki.input_tokens", "loki.output_tokens",
   "loki.goal", "loki.work", "loki.try", "loki.phase", "loki.act", "loki.outcome", "loki.cache_read_tokens", "loki.cache_write_tokens", "loki.environment", "loki.rehearsal",
+  "loki.sources", "loki.read", "loki.in", "loki.unsure", "loki.wave", "loki.items",
 ]);
 
 const nano = (ms: number): string => (BigInt(Math.round(ms)) * 1000000n).toString();

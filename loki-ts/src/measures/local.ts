@@ -12,6 +12,7 @@ import { projectRun, titleOf } from "../../../packages/control-plane/src/server/
 import { effectiveVerdict } from "../../../packages/control-plane/src/server/integrity.ts";
 import { appFolders, groupOf, hiddenRun, waitingOf } from "../../../packages/control-plane/src/server/routes/work.ts";
 import { currentLabel } from "../engine10/types.ts";
+import { wideOfChange } from "../wide/types.ts";
 import { causeOf } from "./compute.ts";
 import type { Deploy, Facts, Piece, Try } from "./types.ts";
 
@@ -33,7 +34,7 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
       model: row.model, person: personOfRun(row), usd: row.costUsd, partial_usd: row.partialUsd, agent_sessions: row.totalSessions, trace_id: row.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null };
     piece.tries.push(t);
     piece.title = title ?? row.issueRef ?? row.runId;
-    piece.goal_id = row.goalId ?? piece.goal_id;
+    piece.goal_id = row.goalId ?? wideOfChange(row.changeId) ?? piece.goal_id;
     const app = appOf(here, row.originRepo);
     if (app) piece.app = true;
     const waits = ended ? waitingOf({ verdict: label, pr: null, hasPr: piece.pr !== null, outcome, app: !!app }).waiting : paused ? { on: "paused" as const, why: "The watch paused the run" } : null;

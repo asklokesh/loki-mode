@@ -1,7 +1,7 @@
 // The shapes the numbers are made from. Pure data: no database and no fetch lives under loki-ts/src/measures.
 export type MeasureId = "delivered" | "standing_known" | "standing" | "taken_back" | "too_early" | "pr_not_read" | "finished_no_pr" | "waiting" | "not_now" | "not_delivered" | "time_to_delivered" | "spent" | "unpriced" | "sessions" | "running" | "lost" | "deploys" | "rollbacks" | "deploys_held";
 export interface Period { from: string; to: string }
-export interface Scope { org?: string; team?: string; repo?: string; model?: string; person?: string; cause?: string; wait?: string }
+export interface Scope { org?: string; /** the long goal or wide change a piece belongs to (Piece.goal_id) */ goal?: string; team?: string; repo?: string; model?: string; person?: string; cause?: string; wait?: string }
 export type Whose = "the task" | "the setup" | "the change" | "a person" | "Loki" | "not known";
 export interface Try { source_id: string; run_id: string; n: number; started_at: string | null; ended_at: string | null; last_heard_at: string | null; state: "running" | "waiting" | "paused" | "lost" | "ended"; label: string; model: string | null; person: string | null; usd: number | null; partial_usd: number; agent_sessions: number; trace_id: string | null; cause: string | null; whose: Whose | null }
 export interface Pr { url: string; state: "open" | "merged" | "closed" | null; merged_at: string | null; reverted: boolean | null; stayed: boolean | null; checked_at: string | null } // state null = not read
