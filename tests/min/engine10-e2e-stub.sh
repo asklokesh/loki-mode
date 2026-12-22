@@ -1754,8 +1754,8 @@ out.push(`filtered=${await scan("filtered")}`);
 g("update-ref", "refs/remotes/origin/pushed", h1); out.push(`history-public=${await scan("history")}`); g("update-ref", "-d", "refs/remotes/origin/pushed");
 out.push(`noscanner=${await scan("new", { secretScanShPath: `${D}/none.sh` })}`, `nobase=${await scan("docs", { base: null })}`, `noref=${await scan("missing")}`);
 out.push(`command=${(await p.scanBeforePush({ repoDir: R, base, ref: "refs/heads/loki/new", branch: "loki/new" })).refusal?.command}`, `worktrees=${g("worktree", "list").split("\n").length}`);
-// the push script is a stub that logs its arguments and prints a pull request URL: a refused push never calls it, an unfinished scan calls it with --draft
-const log = `${D}/push.log`, stub = `${D}/push.sh`; writeFileSync(stub, `#!/bin/sh\necho "$@" >> "${log}"\necho created\necho https://github.com/acme/calc/pull/9\n`); chmodSync(stub, 0o755); writeFileSync(`${D}/body.md`, "b\n");
+// the push script is a stub that logs its arguments and prints a pull request URL: a refused push never calls it, an unfinished scan calls it with --draft (a run calls it twice: the push alone, then the pull request)
+const log = `${D}/push.log`, stub = `${D}/push.sh`; writeFileSync(stub, `#!/bin/sh\necho "$@" >> "${log}"\necho pushed\necho created\necho https://github.com/acme/calc/pull/9\n`); chmodSync(stub, 0o755); writeFileSync(`${D}/body.md`, "b\n");
 const calls = () => { const t = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("push-pr ")) : []; rmSync(log, { force: true }); return `${t.length}:${t.some((l) => / --draft( |$)/.test(l)) ? "draft" : "ready"}`; };
 const shared = async (n: string, scanBase: string | null) => { const r = await p.runScannedPushPr({ repoDir: R, branch: `loki/${n}`, title: "t", bodyFile: `${D}/body.md`, draft: false, pinnedOrigin: "https://github.com/acme/calc.git", scriptPath: stub, scanBase }); return `${r.ok}/${calls()}/${r.ok ? "" : r.reason.slice(0, 46)}`; };
 out.push(`shared-secret=${await shared("new", base)}`, `shared-clean=${await shared("docs", base)}`, `shared-nobase=${await shared("docs", null)}`);
@@ -1775,7 +1775,7 @@ for want in "new=fail|src/a.ts:2|-" "base-only=pass|-|-" "deletes=pass|-|-" "roo
     "noscanner=not_run|-|not run: security scan (secret-scan.sh not found)" "nobase=not_run|-|not run: security scan (no base commit is recorded, so the added lines are not known)" \
     "noref=not_run|-|not run: security scan (refs/heads/loki/missing could not be read)" "command=git push -u origin loki/new" "worktrees=1" \
     "shared-secret=false/0:ready/not pushed: the security scan matched a secret" "shared-clean=true/1:ready/" "shared-nobase=true/1:draft/" \
-    "runpr-secret=failed/0:ready/fail/true/false" "runpr-broken=completed/1:draft/not_run/false/true" "runpr-recorded-fail=failed/0:ready/-/true/false" "runpr-recorded-pass=failed/0:ready/fail/true/false" "runpr-name=completed/1:draft/pass/false/false"; do
+    "runpr-secret=failed/0:ready/fail/true/false" "runpr-broken=completed/2:draft/not_run/false/true" "runpr-recorded-fail=failed/0:ready/-/true/false" "runpr-recorded-pass=failed/0:ready/fail/true/false" "runpr-name=completed/2:draft/pass/false/false"; do
     grep -qxF -- "$want" <<< "$U" && ok "push scan unit: $want" || bad "push scan unit: want $want, got: $(grep "^${want%%=*}=" <<< "$U" || tail -2 "$PS/err")"
 done
 grep -q 'not run: security scan (secret-scan.sh not found); pushing loki/docs anyway, so check the diff for secrets before you merge' "$PS/err" && ok "push scan unit: an unfinished scan prints its one line" || bad "push scan unit: no line for the unfinished scan: $(tail -3 "$PS/err")"
