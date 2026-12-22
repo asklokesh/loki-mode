@@ -14,7 +14,7 @@ import type { Context } from "hono";
 import { audit } from "../audit.ts";
 import { currentActor, isLoopbackHost } from "../auth.ts";
 import { repoPathsByName } from "../repos.ts";
-import { briefFileArgvOnce, childEnv, makeAppFolder, planStart, registryRepos, START_BODY_MAX, TASK_MAX } from "../spawn.ts";
+import { briefFileArgvOnce, childEnv, dropUnusedApp, makeAppFolder, planStart, registryRepos, START_BODY_MAX, TASK_MAX } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
 
@@ -88,7 +88,9 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
   const bin = ctx.startBin ?? "loki", now = seams.now ?? Date.now, dry = seams.runDryRun ?? runDryRun;
   const store = new Map<string, Preview>();
   let dryRunning = 0;
-  const sweep = (): void => { const t = now(); for (const [k, p] of store) if (t > p.expires + CONTRACT_GRACE_MS) store.delete(k); };
+  // a preview of a new app made its folder; when the preview goes without a start (replaced, changed, expired, pruned) the empty folder goes too, unless another preview still uses it
+  const release = (p: Preview): void => { if (p.newApp !== undefined && p.state === "ready" && ![...store.values()].some((o) => o !== p && o.state !== "started" && o.plan.cwd === p.plan.cwd)) dropUnusedApp(p.plan.cwd); };
+  const sweep = (): void => { const t = now(); for (const [k, p] of store) if (t > p.expires + CONTRACT_GRACE_MS || (t > p.expires && p.newApp !== undefined && p.state === "ready")) { store.delete(k); release(p); } };
 
   // The plan /v1/start would make for this input: the repository resolved as start.ts resolves it (a known path, a unique known folder name, or a
   // name matched through the checkouts and origins this server has seen), then planStart, the Start route's own validator.
@@ -162,10 +164,12 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
         : parsed && parsed.reason ? parsed.reason
         : parsed ? `the dry run exited ${r.exit ?? "without an exit code"}`
         : lastLine(r.stderr) || "the dry run printed no contract (this loki may predate `loki start --dry-run --json`)";
+      if (planned.newApp && ![...store.values()].some((o) => o.plan.cwd === plan.cwd)) dropUnusedApp(plan.cwd);
       return refuse(422, reason, "dry_run_failed", `exit ${r.exit ?? "none"}: ${reason}`, { reason, exit: r.exit });
     }
     const t = now(), id = `ctr_${randomBytes(12).toString("hex")}`;
     const view = { ok: true, id, created_at: new Date(t).toISOString(), expires_at: new Date(t + CONTRACT_TTL_MS).toISOString(), input, repo: basename(plan.cwd), ...(planned.newApp ? { new_app: planned.newApp, folder: plan.cwd } : {}), options, command: plan.argv.slice(1).join(" "), acceptance: parsed.acceptance, merges: parsed.merges, estimate: parsed.estimate, cannot: parsed.cannot, raw: parsed.raw };
+    for (const [k, o] of store) if (o.owner === ownerKey() && o.newApp !== undefined && o.state === "ready") { store.delete(k); if (o.plan.cwd !== plan.cwd) release(o); } // a new preview of a new app replaces the one before it
     store.set(id, { id, owner: ownerKey(), created: t, expires: t + CONTRACT_TTL_MS, input, repoArg, newApp: appArg, options, plan, view, state: "ready" });
     audit(db, { kind: "contract.preview", target: id, result: "ok", detail: view.command });
     return c.json({ ...view, state: "ready" });
