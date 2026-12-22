@@ -63,11 +63,12 @@ check(parseLine(JSON.stringify({ ...good, when: { kind: "alertmanager", senders:
 
 const day = { live_at: "2027-03-01T00:00:00Z", window_h: 24, fired_since: 0, before: 5, after: 2, count_read: true };
 const say = (o: Record<string, unknown>) => closingCheck({ ...day, now: "2027-03-02T00:00:01Z", ...o });
-check(say({ fired_since: 2, now: "2027-03-01T05:00:00Z" }).say === "Still happening: seen 2 times since the fix went live.", "a problem that came again is still happening, inside the window too");
-check(say({ now: "2027-03-01T05:00:00Z" }).state === "live" && say({ now: "2027-03-01T05:00:00Z" }).say === "The fix is live. Watching until 2027-03-02T00:00:00Z.", "inside the window the fix is live");
+check(say({ fired_since: 2, now: "2027-03-01T05:00:00Z" }).say === "Still happening: the alert came 2 times since the fix went live.", "a problem that came again is still happening, inside the window too");
+check(say({ now: "2027-03-01T05:00:00Z" }).state === "live" && say({ now: "2027-03-01T05:00:00Z" }).say === "The fix is live. Watching until 2027-03-02 00:00 UTC.", "inside the window the fix is live");
 check(say({ after: null }).state === "cannot_tell" && say({ after: null }).say === "Cannot tell: the error count could not be read.", "a count that could not be read is cannot tell, never zero");
 check(say({ before: 5, after: 5 }).say === "Still happening: 5 errors before the fix, 5 after.", "errors not below the count before are still happening");
-check(say({}).say === "Stopped: not seen again in 24 hours (5 errors before, 2 after).", "fewer errors after is stopped");
+check(say({}).state === "stopped" && say({}).say === "The alert stopped: it did not come again in 24 hours. 2 errors still counted, 5 before the fix.", "a stop with errors left says the errors that are left");
+check(say({ after: 0 }).say === "Stopped: not seen again in 24 hours (5 errors before, 0 after).", "no errors left is stopped");
 check(say({ count_read: false, before: null, after: null }).say === "Stopped: no alert for it came again in 24 hours.", "with no count, no alert again is stopped");
 check(no({ owner: "" }) && no({ stand_in: "" }), "a missing owner or stand-in without moved_from is refused");
 check(parseLine(JSON.stringify({ ...good, owner: "", stand_in: "", moved_from: "schedules.json:x" }), "nightly.json").ok === true, "an empty owner is allowed with moved_from");

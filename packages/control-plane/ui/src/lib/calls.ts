@@ -11,9 +11,11 @@ const qs = (o: Record<string, string | null | undefined>): string => {
 
 export type ProblemState = "watching" | "fix_proposed" | "live" | "stopped" | "still_happening" | "cannot_tell";
 export interface ProblemView { id: string; title: string; times: number; first_at: string; last_at: string; state: ProblemState; say: string; work: { source_id: string | null; run_id: string | null; pr_url: string | null; label: string | null } | null; live_at: string | null; before: number | null; after: number | null; checked_at: string | null }
-export interface LookAfterAnswer { target: string; on: boolean; waits: boolean; job: string | null; address: string | null; sender: string; sender_at?: string | null; say: string; mark: "stand-in" | "real" | "not run"; can: { switch: boolean }; problems: ProblemView[] }
+export interface LookAfterAnswer { target: string; on: boolean; waits: boolean; job: string | null; address: string | null; sender: string; sender_at?: string | null; say: string; mark: "stand-in" | "real" | "not run"; can: { switch: boolean }; shown?: JobShown | null; problems: ProblemView[] }
+/** A job file nobody said yes to yet, as the person has to read it; the yes names its sha256. */
+export interface JobShown { file: string; sha256: string; what: string; where: string; senders: string[]; leave: { actions: string[]; until?: string; limit?: number; limit_usd?: number }; owner: string; stand_in: string }
 export const getLookAfter = (target: string, repo: string | null): Promise<LookAfterAnswer> => hubGet(`/v1/ship/look-after${qs({ target, repo })}`);
-export const setLookAfter = (target: string, repo: string | null, on: boolean): Promise<LookAfterAnswer> => sendJson("POST", "/v1/ship/look-after", { target, ...(repo ? { repo } : {}), on });
+export const setLookAfter = (target: string, repo: string | null, on: boolean, sha256: string | null = null): Promise<LookAfterAnswer> => sendJson("POST", "/v1/ship/look-after", { target, ...(repo ? { repo } : {}), on, ...(on && sha256 ? { sha256 } : {}) });
 
 export type UpdateState = "running" | "updated" | "not_updated" | "up_to_date";
 export interface ChangeUpdate { can: boolean; why: string | null; last: { at: string; state: UpdateState; say: string } | null }

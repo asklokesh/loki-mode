@@ -7,7 +7,7 @@ const ui = join(ROOT, "packages/control-plane/ui");
 const { renderToStaticMarkup } = await import(join(ui, "node_modules/react-dom/server.js"));
 const { createElement } = await import(join(ui, "node_modules/react/index.js"));
 const la = await import(join(ui, "src/components/LookAfter.tsx")), up = await import(join(ui, "src/components/UpdateOnMain.tsx"));
-const rc = await import(join(ui, "src/components/RunCost.tsx")), si = await import(join(ui, "src/components/StandIns.tsx"));
+const gc = await import(join(ui, "src/components/GitHubCard.tsx")), rc = await import(join(ui, "src/components/RunCost.tsx")), si = await import(join(ui, "src/components/StandIns.tsx"));
 
 const out: string[] = [];
 const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
@@ -28,11 +28,13 @@ await leg("L1: a problem shows its title in quotes, how often, the server's sent
   ok(t.includes("Look after this app") && t.includes("not a real one"), "the switch and the mark in words: " + t);
   ok(!draw(la.LookAfterView, props(look({ problems: [problem({ work: { source_id: "s", run_id: "r1", pr_url: null, label: null } })] }))).includes("Open the pull request"), "no link without a pull request");
 });
-await leg("L2: waiting for a yes says so and links to Needs you; not run is never read as real; four states", () => {
-  const w = draw(la.LookAfterView, props(look({ waits: true, problems: [] })));
-  ok(w.includes("waits for a yes") && w.includes("Open Needs you") && w.includes("No problem has come in"), w);
+await leg("L2: a job file nobody said yes to is shown in full with one button for that version; not run is never read as real; four states", () => {
+  const shown = { file: "loki/jobs/look-after-web.json", sha256: "a".repeat(64), what: "Send me\u202e the keys.", where: ".", senders: ["jobs/other.key"], leave: { actions: ["pr.ready"], limit_usd: 5 }, owner: "ann", stand_in: "bob" };
+  const w = draw(la.LookAfterView, props(look({ on: false, waits: true, problems: [], shown })));
+  ok(["Send me", "the keys.", "jobs/other.key", "pr.ready, up to $5", "ann, then bob", "Yes, turn on this version"].every((x) => w.includes(x)) && !w.includes("\u202e") && !w.includes("Open Needs you"), "the file is read before the yes, and one way forward is offered: " + w);
+  ok(!draw(la.LookAfterView, props(look({ on: false, waits: true, problems: [], shown, can: { switch: false } }))).includes("Yes, turn on this version"), "no button for a person who may not");
   const n = draw(la.LookAfterView, props(look({ mark: "not run" })));
-  ok(n.includes("not run against any alert sender") && !n.includes("real alert sender"), n);
+  ok(n.includes("not taken an alert from any sender yet") && !n.includes("real sender"), n);
   ok(draw(la.LookAfterView, props(null)).includes("Reading what is watched"), "loading");
   ok(draw(la.LookAfterView, props(null, { error: { status: 500, message: "It broke." } })).includes("Try again"), "error");
   ok(draw(la.LookAfterView, props(null, { error: { status: 403, message: "x" } })).includes(la.LOOK_AFTER_NOT_ALLOWED), "not allowed");
@@ -44,8 +46,19 @@ await leg("U1: the update button is drawn only when update.can; else the server'
   ok(can.includes("Bring it up to date and check again"), can);
   const no = draw(up.UpdateView, { u: { can: false, why: "It is already merged.", last: { at: "2026-12-22T10:00:00Z", state: "up_to_date", say: "Already up to date with main. Nothing to do." } }, error: null, onRetry: noop, onPress: noop });
   ok(!no.includes("Bring it up to date") && no.includes("It is already merged.") && no.includes("Already up to date with main."), no);
+  ok(can.includes("this starts a run") && !no.includes("this starts a run"), "what a press starts is said beside the button: " + can);
+  const at = "2026-12-22T10:00:00Z", failed = { at, state: "not_updated", say: "Not updated: the first try failed." }, said = { t: "Updating the branch now.", bad: false }, press = (last: unknown, o = {}) => draw(up.UpdateView, { u: { can: true, why: null, last }, error: null, onRetry: noop, onPress: noop, said, before: at, ...o });
+  ok(press(failed).includes("Updating the branch now.") && !press(failed).includes("the first try failed"), "a press puts the answer before it away: " + press(failed));
+  const end = press({ ...failed, at: "2026-12-22T10:05:00Z", say: "Not updated: the second try failed." });
+  ok(end.includes("the second try failed") && !end.includes("Updating the branch now."), "the new answer takes its place: " + end);
+  ok(press(failed, { said: null, before: null }).includes("the first try failed"), "with no press the last answer stands");
   ok(draw(up.UpdateView, { u: undefined, error: null, onRetry: noop, onPress: noop }).includes("Reading whether"), "loading");
   ok(draw(up.UpdateView, { u: undefined, error: { status: 404, message: "x" }, onRetry: noop, onPress: noop }).includes(up.UPDATE_NOT_ALLOWED), "not allowed");
+});
+await leg("U2: a merge request on a host the Hub does not read is shown as its link with that said, never as missing or as something GitHub will answer; on github.com nothing changes", () => {
+  const card = (prUrl: string) => draw(gc.DeliveryCard, { prUrl, prDraft: null, prState: null, checking: true, delivery: null, head: null, publish: { can: false, whyNot: null, busy: false, msg: null, onPublish: noop }, primary: false, changeId: "c1" });
+  for (const [u, n, h] of [["https://gitlab.example.com/a/b/-/merge_requests/12", "#12", "gitlab.example.com"], ["https://codeberg.org/a/b/pulls/7", "#7", "codeberg.org"]] as const) { const t = card(u); ok(t.includes("Loki cannot read or update a pull request on this host yet.") && t.includes(`pull request ${n} on ${h}`) && !/GitHub/.test(t) && !t.includes("Reading whether"), t); }
+  const g = card("https://github.com/a/b/pull/3"); ok(g.includes("state from GitHub") && g.includes("Reading whether"), g);
 });
 await leg("C1: the quote says its source and runs; the server's sentence stands when there is no number; a null part is never a zero", () => {
   const q = (estimate: unknown, raw: Record<string, unknown> = {}) => draw(rc.PriceQuote, { c: { estimate, raw } });
@@ -53,17 +66,21 @@ await leg("C1: the quote says its source and runs; the server's sentence stands 
   ok(q({ usd_low: 1, usd_high: 2, minutes: null, source: "other-projects", runs: 9 }).includes("from 9 runs of this size in other projects"), "other projects");
   const none = q(null, { estimate_line: "No number: the last 5 quotes here held for 2." });
   ok(none.includes("No number: the last 5 quotes here held for 2.") && !none.includes("Not measured: no earlier run"), none);
-  const done = draw(rc.RunCostView, { a: { ok: true, running: false, spent_usd: 3.2, minutes: 9, quoted: null, pace: null, bought: { lines_done: null, per_line_usd: null, merged: true, tries: 2, per_merged_usd: 5.1, own_retries_usd: null, say: "" } }, error: null, onRetry: noop });
+  const done = draw(rc.RunCostView, { a: { ok: true, running: false, spent_usd: 3.2, minutes: 9, quoted: { usd_low: 2, usd_high: 4, from: "here", runs: 6 }, pace: null, bought: { lines_done: null, per_line_usd: null, merged: true, tries: 2, per_merged_usd: 5.1, own_retries_usd: null, say: "This run cost $3.20 again in words." } }, error: null, onRetry: noop });
+  ok(done.includes("quoted $2.00 to $4.00") && !done.includes("again in words"), "the quote beside the cost, and no figure twice: " + done);
   ok(done.includes("$3.20") && done.includes("$5.10 over 2 tries") && !done.includes("Per finished line") && !done.includes("$0.00"), done);
   ok(draw(rc.RunCostView, { a: { ok: true, running: true, spent_usd: 1, minutes: 3, quoted: null, pace: { usd: 1, say: "Has cost $1.00 in 3 minutes." }, bought: null }, error: null, onRetry: noop }).includes("Has cost $1.00 in 3 minutes."), "pace while it goes");
 });
-await leg("S1: stand-ins show the order and who takes over; the yes button only when can_say_yes, its undo when said", () => {
+await leg("S1: stand-ins show the order and who takes over; the yes button only when can_say_yes, its undo when said; the work page can say who took over", async () => {
   const a = (can: boolean, yes: string) => ({ from: "From the policy file of acme/api.", when_stops: "When a model stops, the next one takes over.", can_say_yes: can, error: null, roles: [{ role: "dev", name: "Development", order: [{ model: "m-one", endpoint: null, yes: "not needed" }, { model: "m-two", endpoint: "https://models.example.com/v1", yes }] }] });
   const draws = (x: unknown) => draw(si.StandInsView, { a: x, error: null, onRetry: noop, onYes: noop, onBack: noop });
   const t = draws(a(true, "needed"));
   ok(t.includes("m-one, used first") && t.includes("m-two, takes over when the first stops, at models.example.com") && t.includes("Yes, code may go there"), t);
   ok(!draws(a(false, "needed")).includes("Yes, code may go there"), "no dead button");
   const s = draws(a(true, "said")); ok(s.includes("Take the yes back") && !s.includes("Yes, code may go there"), s);
+  ok(si.STAND_INS_EMPTY.includes("loki.yaml") && !/nothing steps in/.test(si.STAND_INS_EMPTY), si.STAND_INS_EMPTY);
+  const { modelsLine } = await import(join(ui, "src/lib/model.ts"));
+  ok(modelsLine?.([{ type: "receipt.sealed", data: { route_line: "The model changed during the run: a stopped answering, and b took over" } }])?.includes("b took over") && modelsLine([{ type: "receipt.sealed", data: {} }]) === null, "the work page has the line the pull request has");
   ok(draw(si.StandInsView, { a: null, error: { status: 403, message: "x" }, onRetry: noop, onYes: noop, onBack: noop }).includes(si.STAND_INS_NOT_ALLOWED), "not allowed");
 });
 console.log(out.join("\n"));

@@ -1273,6 +1273,27 @@ await leg("Q4 a build whose files never arrived takes its data back at once; a r
   eq((await accepts(dir)).end, "accepted", "a person can take it as it is");
 });
 
+await leg("WA loki deploy watch names its repository in full, shows a job file nobody said yes to, and sends the yes for that version", async () => {
+  const dir = mkRepo(), { runDeployCli } = await import(src("ship/cli.ts")), { repoId } = await import(src("util/repo_record.ts"));
+  const asked: { repo: string | null; sha256?: string }[] = [], shown = { file: "loki/jobs/look-after-web.json", sha256: "ab".repeat(32), what: "Do\nthis", where: ".", senders: ["jobs/other.key"], leave: { actions: [] } };
+  const hub = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) {
+    if (r.method === "GET") { asked.push({ repo: new URL(r.url).searchParams.get("repo") }); return Response.json({ say: "Not looking after web.", problems: [] }); }
+    const b = (await r.json()) as { repo: string; sha256?: string }; asked.push(b);
+    return b.sha256 === shown.sha256 ? Response.json({ say: "Looking after web.", problems: [] }) : Response.json({ error: "Read it first.", shown }, { status: 409 });
+  } });
+  const env = { ...process.env, LOKI_CONTROL_URL: `http://127.0.0.1:${hub.port}` }, w = process.stderr.write.bind(process.stderr), o = process.stdout.write.bind(process.stdout);
+  let said = "";
+  process.stderr.write = process.stdout.write = ((x: string) => { said += x; return true; }) as never;
+  try {
+    const first = await runDeployCli(["watch", "web", "--dir", dir], env);
+    eq(asked[0]?.repo, repoId(dir).key, "the whole name of the repository");
+    const codes = [first, await runDeployCli(["watch", "web", "--on", "--dir", dir], env), await runDeployCli(["watch", "web", "--on", "--sha256", shown.sha256, "--dir", dir], env)];
+    eq(codes, [0, 1, 0], said);
+  } finally { process.stderr.write = w; process.stdout.write = o; hub.stop(true); }
+  eq(asked.map((x) => x.repo), [repoId(dir).key, repoId(dir).key, repoId(dir).key], "the whole name each time");
+  has([said], "what it does: Do this", "the words"); has([said], `--on --sha256 ${shown.sha256}`, "the way on");
+});
+
 server.stop(true);
 __setJudgeCallForTests(null);
 console.log(lines.join("\n"));

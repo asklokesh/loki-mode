@@ -15,25 +15,26 @@ function sign(secret: string, id: string, ts: string, body: string): Buffer | nu
   return createHmac("sha256", key).update(`${id}.${ts}.${body}`).digest();
 }
 
+/** The three signature headers, or why they cannot be from a sender whatever the body holds. */
+function signedHeaders(h: Headers): { id: string; ts: string; given: Buffer[] } | { why: string } {
+  const id = h.get("webhook-id"), ts = h.get("webhook-timestamp"), sig = h.get("webhook-signature");
+  if (!id || !ts || !sig) return { why: "The call is missing one of webhook-id, webhook-timestamp or webhook-signature." };
+  if (!/^\d{1,12}$/.test(ts)) return { why: "The call's timestamp is not a number of seconds." };
+  if (Math.abs(Date.now() / 1000 - Number(ts)) > TOLERANCE_SEC) return { why: "The call's timestamp is more than 5 minutes from now." };
+  // a v1 signature is 32 bytes: anything else can match no body
+  const given = sig.split(" ").flatMap((part) => { const m = /^v1,(.+)$/.exec(part.trim()), b = m ? Buffer.from(m[1] as string, "base64") : null; return b?.length === 32 ? [b] : []; });
+  return given.length === 0 ? { why: "The call carries no v1 signature." } : { id, ts, given };
+}
+
 export function webhookTrigger(senders: string[], secret: (name: string) => string | null, line = ""): Trigger {
   return {
     kind: "webhook",
     describe: () => `when a signed web call comes from ${senders.length === 1 ? "the sender" : "one of the senders"} ${senders.map((s) => `"${s}"`).join(", ")}`,
+    headersRefuse: (headers) => { const h = signedHeaders(headers); return "why" in h ? h.why : null; },
     async accept(request: Request): Promise<AdapterResult<Firing | null>> {
-      const id = request.headers.get("webhook-id");
-      const ts = request.headers.get("webhook-timestamp");
-      const sig = request.headers.get("webhook-signature");
-      if (!id || !ts || !sig) return refuse("The call is missing one of webhook-id, webhook-timestamp or webhook-signature.");
-      if (!/^\d{1,12}$/.test(ts)) return refuse("The call's timestamp is not a number of seconds.");
-      const off = Math.abs(Date.now() / 1000 - Number(ts));
-      if (off > TOLERANCE_SEC) return refuse("The call's timestamp is more than 5 minutes from now.");
-      const body = await request.text();
-      const given: Buffer[] = [];
-      for (const part of sig.split(" ")) {
-        const m = /^v1,(.+)$/.exec(part.trim());
-        if (m) given.push(Buffer.from(m[1] as string, "base64"));
-      }
-      if (given.length === 0) return refuse("The call carries no v1 signature.");
+      const h = signedHeaders(request.headers);
+      if ("why" in h) return refuse(h.why);
+      const { id, ts, given } = h, body = await request.text();
       // Every sender and every given signature is compared, so the time taken does not say which one matched.
       let proven = false;
       for (const name of senders) {

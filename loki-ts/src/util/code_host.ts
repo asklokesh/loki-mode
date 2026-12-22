@@ -14,6 +14,14 @@ export function cleanHost(v: string): string | null {
   return m && m[1]!.length <= 253 && Number(m[2] ?? 1) <= 65535 ? h : null;
 }
 
+/** True for an address every machine answers for itself, where a cloud keeps the machine's own keys (169.254.0.0/16, fe80::/10, AWS's fd00:ec2::254), however it is
+ *  written: nothing a person names as a server is there, so no code and no key is ever sent to one. */
+export function linkLocal(host: string): boolean {
+  let h = host.trim();
+  try { h = new URL(/^\[|^[^:]*(:\d+)?$/.test(h) ? `http://${h}` : `http://[${h}]`).hostname; } catch { return false; }
+  return /^169\.254\./.test(h) || /^\[(fe[89ab][0-9a-f]:|fd00:ec2::254\]|::ffff:a9fe:)/.test(h) || h === "metadata.google.internal";
+}
+
 type Env = Record<string, string | undefined>;
 
 /** The GitHub server `o/r#N` means: GH_HOST, the gh command line's own setting, else github.com. Null when GH_HOST is set to something that is not a host name. */
@@ -39,7 +47,7 @@ export function slugOnHost(url: string | null | undefined, env: Env = process.en
   const u = (url ?? "").trim();
   if (!host || u === "") return null;
   const name = host.replace(/:\d+$/, "");
-  const web = /^https:\/\/(?:[^@/]+@)?([^/]+)\/([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(u);
+  const web = /^https:\/\/(?:[^@/?#\\\s]+@)?([^/]+)\/([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(u); // a ?, # or \ before the @ ends the host for git
   if (web) return web[1]!.toLowerCase() === host ? web[2]! : null;
   const ssh = /^git@([^/:]+):([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(u) ?? /^ssh:\/\/git@([^/:]+)(?::\d+)?\/([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(u);
   return ssh && ssh[1]!.toLowerCase() === name ? ssh[2]! : null;

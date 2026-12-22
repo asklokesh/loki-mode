@@ -142,6 +142,24 @@ leg(`every claude or opencode a shell or Python command starts is behind the mas
   const policyEnv: Record<string, string | undefined> = { HOME: home };
   co.setPolicy(policyEnv, { org: "org-a", hosts: null, checkers: [], stand_in_yes: ["elsewhere.example"] });
   leg("a yes on a machine with no Hub is its own file, and a policy's list replaces it", co.saidYesFor(host, env) && !co.saidYesFor("not.said.example", env) && !co.saidYesFor(host, policyEnv), "stand-in-yes.json");
+  // The host a person is asked about is the host the calls really go to: their own server, not the name in front of the id; and a host nobody can name still waits.
+  const pr = await import(src("loki-ts/src/runner/providers.ts")), bare = { HOME: home, PATH: process.env.PATH ?? "" };
+  const own8 = { ...bare, OPENAI_BASE_URL: "https://llm.corp.example:8443/v1" };
+  const hostOn = (m: string, e: Record<string, string>): string | null => pr.standInHost?.("loki", m, e) ?? ty.endpointHostOf(m);
+  leg("a bare model id on the person's own server, and openai/x sent there, both wait for a yes to that server; an id with no known host waits too", hostOn("my-model", own8) === "llm.corp.example:8443" && hostOn("openai/x", own8) === "llm.corp.example:8443" && hostOn("openrouter/a/b", { ...bare, OPENROUTER_API_KEY: "k" }) === "openrouter.ai" && hostOn("my-model", bare) !== null && (pr.standInHost?.("claude", "opus", bare) ?? null) === null, JSON.stringify([hostOn("my-model", own8), hostOn("openai/x", own8), hostOn("my-model", bare)]));
+  // A yes taken back in the Hub: its empty answer still replaces the machine's own file, while the Hub is away too.
+  const later: Record<string, string | undefined> = { HOME: home };
+  co.setPolicy(later, { org: "org-a", hosts: null, checkers: [] });
+  co.keepPolicy("acme/api", { org: "org-a", hosts: null, checkers: [] }, env);
+  leg("a yes an organisation took back does not come back from this machine's own file, with the Hub away too", !co.saidYesFor(host, later) && co.keptPolicy("acme/api", env)?.org === "org-a", JSON.stringify({ later, kept: co.keptPolicy("acme/api", env) }));
+  const refused = (f: () => unknown): boolean => { try { f(); return false; } catch { return true; } }, { secureUrl } = await import(src("loki-ts/src/integrations/adapter.ts"));
+  leg("the address where a cloud keeps a machine's keys gets no yes and no key, however it is written", refused(() => co.sayYes("169.254.169.254", env)) && refused(() => ep.sayStandInYes(db, "org-b", "169.254.169.254:80", "someone")) && ["https://169.254.169.254/x", "https://0xa9fea9fe/", "https://[fe80::1]/", "https://[::ffff:169.254.169.254]/"].every((u) => !secureUrl(u)) && secureUrl("https://git.example.com") && secureUrl("http://localhost:3000"), "169.254.169.254 was taken");
+  // What a person reads: a checker that is the stand-in itself, and a run that ended because no model was left.
+  const same = { ...moved.statement, checker: { ...moved.statement.checker, "proof-session": { ...moved.statement.checker["proof-session"], model: strong } } };
+  leg("a stand-in that also checks the change is said in the pull request line", (pol.policyPrLine(same) ?? "").includes(`${strong} then both built and checked this change`) && !(pol.policyPrLine(waits.statement) ?? "").includes("both built and checked"), pol.policyPrLine(same));
+  const op = await import(src("loki-ts/src/engine10/output.ts")), at = (type: string, data: Record<string, unknown>, stage: string | null = null) => ({ v: 1, run: "r", seq: 1, ts: "2026-12-22T00:00:00Z", type, stage, data });
+  const dead = [at("run.started", {}), at("provider.failover", { from: "claude", to: null, reason: "rate_limit" }, "implement"), at("stage.failed", { reason: "exit 1" }, "implement")];
+  leg("a run that ended because every model stopped answering says so, and a sealed one says who took over at its end", /stopped answering \(it hit its rate limit\), and no other model was there/.test(op.reasonOf(dead, false, null, "FAILED") ?? "") && op.modelsLineOf?.([at("run.started", {}), at("receipt.sealed", { route_line: "x took over" })]) === "x took over", op.reasonOf(dead, false, null, "FAILED"));
   rmSync(home, { recursive: true, force: true });
   // The one table: every id of the two old tables resolves to the address and the key name it had.
   const OLD_HOSTS: Record<string, [string, string[], string | null, string | null]> = {

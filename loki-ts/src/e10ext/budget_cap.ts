@@ -204,7 +204,7 @@ export async function holdToEndpoints(repoDir: string, env: NodeJS.ProcessEnv = 
   const policy = hub.policy ?? (hub.answered ? null : ce.keptPolicy(repo, env));
   ce.setPolicy(env, policy);
   if (hub.policy === null && policy?.hosts) process.stderr.write(`loki: the Hub did not say which model endpoints ${policy.org} allows, so the list it gave last holds\n`);
-  else if (!hub.answered && hub.named && policy === null) {
+  else if (!hub.answered && hub.named && !policy?.hosts) {
     if (/^(1|true|yes|on)$/i.test((env.LOKI_ENTERPRISE ?? "").trim())) return { hub, refused: "this is a company install (LOKI_ENTERPRISE) and the Hub did not say which model endpoints code may be sent to" };
     if (env.LOKI_CONTROL !== "0") process.stderr.write("loki: the Hub did not answer, or refused this token, so an admin's spend cap and endpoint list were not checked\n");
   }

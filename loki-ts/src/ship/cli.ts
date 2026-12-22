@@ -15,6 +15,7 @@ import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionPr
 import { branchRule, mergeAnswer, setCategories, statusArgs } from "./merge_policy.ts";
 import { deployProgram, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
+import { repoId } from "../util/repo_record.ts";
 import { adapterRefusal, DEPLOY_ADAPTERS } from "./adapters/index.ts";
 import { namedSecretValues } from "./secret_stores.ts";
 import { isStep, lifetimeS, listSecrets, openForm, putSecret, removeSecret, runStep, secretsFor, stepSecrets, storeFile, STEPS, type Step } from "./secrets.ts";
@@ -40,7 +41,7 @@ const HELP = `loki deploy: moving a proven build to production
   loki deploy rollback --target T --environment E --by NAME --reason TEXT     Take the last deploy back, code and data
   loki deploy incident --commit C --link URL --by NAME    Link an incident to the build that caused it
   loki deploy history [--target T] [--json]               Every deploy, check and rollback
-  loki deploy watch <target> [--on | --off]               Say what looking after this app is doing now, or turn it on or off (asks the Hub)
+  loki deploy watch <target> [--on | --off]               Say what looking after this app is doing now, or turn it on or off (asks the Hub); --sha256 says yes to a job file you read
 
 Targets, approvers and the allow list are in .loki/policies.json under "production" (docs/DEPLOYMENT.md).
 ${NO_ENGINEERS}
@@ -398,22 +399,25 @@ async function watchCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numb
   if (!target) throw new Usage("name the target: loki deploy watch <target> [--on | --off]");
   if (a.has("--on") && a.has("--off")) throw new Usage("say one of --on and --off, not both");
   const url = hubUrl(env, env["LOKI_CONTROL_URL"] || `http://127.0.0.1:${env["LOKI_CONTROL_PORT"] || 47821}`);
-  const repo = originRepo(p.repoDir) ?? "";
+  const repo = repoId(p.repoDir).key; // the whole name: a short one can stand for two repositories of this machine
   const headers = { ...hubHeaders(env, url), accept: "application/json" };
   try {
     const set = a.has("--on") || a.has("--off");
     if (set) byPerson(env); // the press of a person is the yes
     const r = set
-      ? await fetch(`${url}/v1/ship/look-after`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ target, ...(repo ? { repo } : {}), on: a.has("--on") }), signal: AbortSignal.timeout(15_000) })
-      : await fetch(`${url}/v1/ship/look-after?${new URLSearchParams({ target, ...(repo ? { repo } : {}) })}`, { headers, signal: AbortSignal.timeout(15_000) });
-    const d = (await r.json().catch(() => null)) as { say?: string; error?: string; problems?: { title: string; say: string }[] } | null;
+      ? await fetch(`${url}/v1/ship/look-after`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ target, repo, on: a.has("--on"), ...(a.get("--sha256") ? { sha256: a.get("--sha256") } : {}) }), signal: AbortSignal.timeout(15_000) })
+      : await fetch(`${url}/v1/ship/look-after?${new URLSearchParams({ target, repo })}`, { headers, signal: AbortSignal.timeout(15_000) });
+    const d = (await r.json().catch(() => null)) as { say?: string; error?: string; shown?: { file: string; sha256: string; what: string; where: string; senders: string[]; leave: unknown } | null; problems?: { title: string; say: string }[] } | null;
+    const show = (): void => { if (d?.shown) { const s = d.shown; for (const l of [`  file: ${s.file}`, `  what it does: ${s.what}`, `  where: ${s.where}`, `  senders: ${s.senders.join(", ")}`, `  may do by itself: ${JSON.stringify(s.leave)}`, `To say yes to exactly this file: loki deploy watch ${target} --on --sha256 ${s.sha256}`]) err(l.replace(/\s+/g, " ").trimEnd()); } };
     if (!r.ok || !d || typeof d.say !== "string") {
       err(`loki deploy watch: the Hub at ${url} answered ${r.status}${d?.error ? `: ${d.error}` : ""}`);
+      show();
       return 1;
     }
     if (a.has("--json")) out(JSON.stringify(d));
     else {
       out(d.say);
+      show();
       for (const x of d.problems ?? []) out(`  ${x.title}: ${x.say}`);
     }
     return 0;
@@ -424,7 +428,7 @@ async function watchCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numb
   }
 }
 
-const FLAGS = ["--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir"];
+const FLAGS = ["--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir", "--sha256"];
 export const DEPLOY_WORDS = ["environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program", "watch"] as const;
 
 export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {

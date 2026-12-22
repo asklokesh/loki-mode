@@ -11,10 +11,10 @@ import { audit } from "../audit.ts";
 import { ownerOrg, TenancyError } from "../../db/tenancy.ts";
 import { policyFor, sayStandInYes, standInYes, takeStandInYesBack } from "../../db/endpoints.ts";
 import { hasTable } from "../../db/migrate.ts";
-import { endpointHostOf } from "../../../../../loki-ts/src/providers/model_routes.ts";
+import { standInHost } from "../../../../../loki-ts/src/runner/providers.ts";
 import { resolveModelPolicy } from "../../../../../loki-ts/src/runner/router/policy.ts";
 import { PROVIDER_DEFAULT_MODEL } from "../../../../../loki-ts/src/util/claude_model.ts";
-import { saidYesIn, cleanRule } from "../../../../../loki-ts/src/util/company_endpoints.ts";
+import { cleanRule, saidYesIn, sayYes, yesKept } from "../../../../../loki-ts/src/util/company_endpoints.ts";
 import { IMAGE_PROVIDERS, LOOP_READY_VARS, PROTOCOL_KEYS, PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
 
 const ORDER = PROVIDERS; // the CLI's one list (loki-ts/src/runner/types.ts)
@@ -118,7 +118,8 @@ export interface StandInsAnswer {
   error: string | null;
   roles: { role: string; name: string; order: { model: string; endpoint: string | null; yes: "said" | "needed" | "not needed" }[] }[];
 }
-const WHEN_STOPS = "When the model that builds stops answering, the next one in this list takes over. One on another host waits until a person says yes to that host.";
+const NEXT_AGENT = `the next agent installed on that machine (${PROVIDERS.join(", then ")}) is tried once, with its own model on its own host and no yes asked; LOKI_FAILOVER=0 turns that off.`;
+const whenStops = (listed: boolean): string => `When the model that builds stops answering, ${listed ? `the next one in this list takes over. One on another host waits until a person says yes to that host. When no model of the list is left, ${NEXT_AGENT}` : NEXT_AGENT}`;
 
 export function mount(ctx: RouteCtx): void {
   const cached = ttlCache<unknown>();
@@ -133,16 +134,16 @@ export function mount(ctx: RouteCtx): void {
     const adapter = process.env["LOKI_PROVIDER"] || "claude";
     const m = resolveModelPolicy({ env: process.env, adapter, runModel: PROVIDER_DEFAULT_MODEL, repoDir: ctx.repoDir });
     const a = currentActor(), can = !a || a.kind === "owner" || (!isAgentActor(a) && a.kind !== "service" && a.scopes.includes("org:admin"));
-    if ("error" in m) return { from: "", when_stops: WHEN_STOPS, can_say_yes: can, error: m.error, roles: [] };
+    if ("error" in m) return { from: "", when_stops: whenStops(false), can_say_yes: can, error: m.error, roles: [] };
     const policy = policyFor(ctx.db, org);
     // Only the build has stand-ins, and only from a list a person wrote in the policy file: the checkers never move to another model by themselves
     const list = m.source === "file" ? m.build : [];
     const order = list.map((model, i) => {
-      const endpoint = endpointHostOf(model), before = i === 0 ? null : endpointHostOf(list[i - 1]!);
-      return { model, endpoint, yes: i === 0 || endpoint === null || endpoint === before ? "not needed" as const : saidYesIn(policy, endpoint) ? "said" as const : "needed" as const };
+      const endpoint = standInHost(adapter, model), before = i === 0 ? null : standInHost(adapter, list[i - 1]!);
+      return { model, endpoint, yes: i === 0 || endpoint === null || endpoint === before ? "not needed" as const : saidYesIn(policy, endpoint, yesKept()) ? "said" as const : "needed" as const };
     });
     const roles = order.length > 0 ? [{ role: "build", name: "Building", order }] : [];
-    return { from: m.file ? `${m.file} (model_policy)` : m.basis, when_stops: WHEN_STOPS, can_say_yes: can, error: null, roles };
+    return { from: m.file ? `${m.file} (model_policy)` : m.basis, when_stops: whenStops(order.length > 0), can_say_yes: can, error: null, roles };
   };
   ctx.app.get("/v1/providers/stand-ins", (c) => c.json(answer(orgOf(c))));
   // A yes is a person's: JSON only, never an agent or a service. Every yes and every taking back leaves one audit row.
@@ -158,7 +159,7 @@ export function mount(ctx: RouteCtx): void {
     if (!hasTable(ctx.db.$client, "stand_in_yes")) return c.json({ error: "This Hub has not been updated to keep a yes yet." }, 409);
     try {
       const was = standInYes(ctx.db, org).includes(host);
-      if (said) sayStandInYes(ctx.db, org, host, actorLabel()); else takeStandInYesBack(ctx.db, org, host);
+      if (said) sayStandInYes(ctx.db, org, host, actorLabel()); else { takeStandInYesBack(ctx.db, org, host); if (!org) sayYes(host, process.env, false); } // with no organisation a yes said on this machine counts too, so it goes back with it
       audit(ctx.db, { kind, target: host, result: "ok", org, detail: detail(said ? `Yes to a stand-in model on ${host}${was ? " (it was already said)" : ""}.` : `Yes to a stand-in model on ${host} taken back.`) });
       return c.json(answer(org));
     } catch (e) {

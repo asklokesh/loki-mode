@@ -2,7 +2,7 @@
 // caps.ts owns limits on dollars; nothing owned where code may go. The run asks when it starts (GET /v1/caps/check, loki-ts util/company_endpoints.ts).
 import { and, eq } from "drizzle-orm";
 import { LABEL_DEFINITION_VERSION } from "../../../../loki-ts/src/engine10/types.ts";
-import { cleanRule, passes, type CompanyPolicy } from "../../../../loki-ts/src/util/company_endpoints.ts";
+import { cleanRule, noYesTo, passes, type CompanyPolicy } from "../../../../loki-ts/src/util/company_endpoints.ts";
 import { hasTable, type Db } from "./migrate.ts";
 import { checkerCounts, modelEndpoints } from "./schema.ts";
 import { TenancyError } from "./tenancy.ts";
@@ -52,8 +52,8 @@ export function standInYes(db: Db, org: string | null): string[] {
 }
 /** Records the yes. A host that is not a host name is refused. False when the table is not there (a store this version has not updated). */
 export function sayStandInYes(db: Db, org: string | null, host: unknown, by: string, at = new Date()): boolean {
-  const h = typeof host === "string" ? cleanRule(host) : null;
-  if (h === null) return refuse("host must be a host name such as llm.example.com, with a port when only that port is meant: no scheme, user or path");
+  const why = noYesTo(String(host ?? "")), h = cleanRule(String(host ?? ""));
+  if (why !== null || h === null) return refuse(why ?? "host is not a host name");
   if (!hasTable(db.$client, "stand_in_yes")) return false;
   db.$client.query("insert into stand_in_yes (org_id, host, said_by, said_at) values (?, ?, ?, ?) on conflict (org_id, host) do nothing").run(yesOrg(org), h, by, at.toISOString());
   return true;

@@ -3,6 +3,7 @@
 // (PH_T is a folder this run owns; HOME must be inside it). Prints PASS/FAIL lines in the lib.sh format.
 // New file: no fixture owned the stage's choice of road. Planted defects to see red: a changed argument for a GitHub origin (P1, P2); the adapter called twice or with
 // another input (P3); a token name outside secretNames in the adapter env (P4); the synchronous push opening an other host's pull request (P5).
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -51,7 +52,24 @@ const opens = calls.filter((c) => c.what === "open");
 check(opens.length === 1 && r.ok && r.url.endsWith("/merge_requests/3") && r.localOk === false && r.existing === false, "P3 the adapter is called once and its answer maps to the stage's result", JSON.stringify(r));
 const i = (opens[0]?.input ?? {}) as Record<string, unknown>;
 check(i["repoDir"] === D && i["branch"] === "loki/ph" && i["title"] === "T" && i["bodyFile"] === body && i["draft"] === true && i["pinnedOrigin"] === origin && i["base"] === "stack-base", "P3b the adapter gets the stage's own input, a stacked base included");
-const e = (i["env"] ?? {}) as Record<string, string>, allowed = new Set(["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK", "GIT_TERMINAL_PROMPT", "LOKI_STANDIN_TOKEN"]);
+const e = (i["env"] ?? {}) as Record<string, string>, allowed = new Set(["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK", "GIT_TERMINAL_PROMPT", "LOKI_STANDIN_TOKEN", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "GIT_SSL_CAINFO", "SSL_CERT_FILE"]);
 check(Object.keys(e).every((k) => allowed.has(k)) && e["LOKI_STANDIN_TOKEN"] === "tok-123" && e["OTHER_SECRET_PH"] === undefined, "P4 the adapter env holds what git needs and the one token name only", Object.keys(e).join(","));
 await pr.runReceiptStatusLedgered({ repoDir: D, sha: "a".repeat(40), state: "success", description: "d", pinnedOrigin: origin }, { run: "ph-run", runDir: join(D, "run") });
 check(calls.filter((c) => c.what === "status").length === 1, "P6 the receipt status goes through the adapter's setStatus");
+
+// The whole stage on a branch whose pull request is open already: the new head gets the new body and title, and a host that refuses them is said.
+{
+  const R = join(D, "stage"), runDir = join(R, ".loki/runs/e10-ph"), g = (...a: string[]): string => execFileSync("git", ["-C", R, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" }).trim();
+  mkdirSync(runDir, { recursive: true }); execFileSync("git", ["init", "-q", "-b", "main", R]);
+  writeFileSync(join(R, ".git/info/exclude"), ".loki/\n"); writeFileSync(join(R, "a.txt"), "a\n"); g("add", "a.txt"); g("commit", "-qm", "one"); g("remote", "add", "origin", origin);
+  const baseSha = g("rev-parse", "HEAD"); g("checkout", "-q", "-b", "loki/e10-ph"); writeFileSync(join(R, "a.txt"), "b\n"); g("commit", "-qam", "two");
+  const head = g("rev-parse", "HEAD"); let refuse = false;
+  Object.assign(standIn, { openOrUpdatePr: async () => ({ ok: true, value: { url: "https://git.standin.test/acme/calc/-/merge_requests/3", existing: true, local: false } }),
+    updatePr: async (a: Record<string, unknown>) => { calls.push({ what: "update", input: { ...a, text: readFileSync(String(a["bodyFile"]), "utf8") } }); return refuse ? { ok: false, reason: "the host said no", retryable: false } : { ok: true, value: undefined }; } });
+  const stage = () => pr.runPr({ runId: "e10-ph", repoDir: R, runDir, branch: "loki/e10-ph", baseSha, headSha: head, pinnedOrigin: origin, provider: "claude", model: "m", noDeep: true, emit: () => undefined,
+    outputs: () => ({ intake: { base_sha: baseSha, task: "Make a say b" }, verify: { checks: [], changed_files: ["a.txt"] }, seal: { verdict: "NOT_PROVEN", not_proven: ["not run: tests"] } }) }, new AbortController().signal, { pushScriptPath: stub });
+  const ok1 = await stage(), up = calls.filter((c) => c.what === "update"), u = up[0]?.input ?? {};
+  check(ok1.status === "completed" && up.length === 1 && u["url"] === ok1.data["pr_url"] && u["keepDraft"] === true && /Make a say b/.test(String(u["title"])) && String(u["text"]).includes(`built from ${baseSha.slice(0, 7)}`) && !JSON.stringify(ok1.data).includes("kept its old body"), "P7 an open pull request on another host gets the body and title of the new head", JSON.stringify([up.length, u["title"], u["keepDraft"], String(u["text"]).slice(0, 700), ok1.data["not_proven"]]));
+  refuse = true; const no1 = await stage();
+  check(no1.status === "completed" && JSON.stringify(no1.data["not_proven"] ?? []).includes("the open pull request kept its old body: the host said no"), "P7b a host that refuses the new text is said in the result", JSON.stringify(no1.data).slice(0, 500));
+}

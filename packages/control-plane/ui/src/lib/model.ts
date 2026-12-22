@@ -282,7 +282,7 @@ export function notRunWhy(why: string | null | undefined): string | null {
   return `Loki recorded: ${w}`;
 }
 /** The generic reading of a failed push: the run's own line says no more, so the page shows that line open beside it. */
-export const PUSH_FAILED = "Loki could not push the branch to GitHub: the push was refused or failed.";
+export const PUSH_FAILED = "Loki could not push the branch: the push was refused or failed.";
 /** Why the pull request was not opened, in plain words, from the receipt's own line (the words themselves are shown beside it). */
 export function notOpenedPlain(line: string | null | undefined): string {
   const w = (line ?? "").toLowerCase();
@@ -416,6 +416,8 @@ export function builtBy(s: Pick<RunStatement, "adapter" | "adapter_version" | "m
   const adapter = s.adapter ? `${s.adapter}${s.adapter_version ? ` ${s.adapter_version}` : ""}` : "adapter not recorded";
   return `${adapter} on ${s.model || "model not recorded"}, isolation ${s.isolation_tier || "not recorded"}`;
 }
+/** The models line the run's pull request carries (who took over when a model stopped, a checker that is not Loki's own), or null when the run recorded none. */
+export const modelsLine = (events: readonly { type: string; data: Record<string, unknown> }[] | null): string | null => { const l = [...(events ?? [])].reverse().find((e) => e.type === "receipt.sealed")?.data?.["route_line"]; return typeof l === "string" && l !== "" ? l : null; };
 /** Total spend of a piece of work: the server's sum, or "unpriced" when it sent none (never $0 for an unpriced attempt). */
 export const workMoney = (usd: number | null | undefined): string => (typeof usd === "number" && Number.isFinite(usd) ? `$${usd.toFixed(2)} in all` : "unpriced");
 /** A piece of work's title. Work whose run has read no task yet has none (the server sends the run's id then): that is said in words, the id stands in the line below. */

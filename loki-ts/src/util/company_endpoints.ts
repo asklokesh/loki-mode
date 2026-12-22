@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
-import { cleanHost } from "./code_host.ts";
+import { cleanHost, linkLocal } from "./code_host.ts";
 
 /** Set by the start of a run for its own processes, never by a person: the start always writes or removes it. */
 export const COMPANY_ENV = "_LOKI_COMPANY_ENDPOINTS";
@@ -60,7 +60,7 @@ export function policyOf(env: Env = process.env): CompanyPolicy | null {
   }
 }
 export function setPolicy(env: Env, p: CompanyPolicy | null): void {
-  if (p === null || (p.hosts === null && p.checkers.length === 0 && !p.stand_in_yes?.length)) delete env[COMPANY_ENV];
+  if (p === null) delete env[COMPANY_ENV]; // an empty answer is still the organisation's: with it gone, a yes said on this machine would count again
   else env[COMPANY_ENV] = JSON.stringify(p);
 }
 
@@ -74,13 +74,10 @@ function keptAll(env: Env): Record<string, unknown> {
   }
 }
 export const keptPolicy = (repo: string, env: Env = process.env): CompanyPolicy | null => readPolicy(keptAll(env)[repo.toLowerCase()]);
-/** Keeps what the Hub said for this repository; "no list" forgets it. */
+/** Keeps what the Hub said for this repository, an empty answer too: with the Hub away it is still what that organisation said last. */
 export function keepPolicy(repo: string, p: CompanyPolicy, env: Env = process.env): void {
   const all = keptAll(env);
-  const key = repo.toLowerCase();
-  if (p.hosts === null && !(key in all)) return;
-  if (p.hosts === null) delete all[key];
-  else all[key] = p;
+  all[repo.toLowerCase()] = p;
   mkdirSync(join(env["HOME"] || homedir(), ".loki"), { recursive: true, mode: 0o700 });
   writeFileSync(keptFile(env), `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });
 }
@@ -114,7 +111,7 @@ export function uncalibrated(models: readonly string[], isOwn: (model: string) =
 
 // ---- who may step in ----
 const yesFile = (env: Env): string => join(env["HOME"] || homedir(), ".loki", "stand-in-yes.json");
-const yesKept = (env: Env): string[] => {
+export const yesKept = (env: Env = process.env): string[] => {
   try {
     const v = (JSON.parse(readFileSync(yesFile(env), "utf8")) as { hosts?: unknown }).hosts;
     return Array.isArray(v) ? v.filter((h): h is string => typeof h === "string") : [];
@@ -123,19 +120,21 @@ const yesKept = (env: Env): string[] => {
   }
 };
 /** True when a person said yes to a stand-in model on this host, or an admin listed the host as an endpoint of this organisation. Under an organisation's
- *  policy only that organisation's list counts; with no policy (a machine with no Hub) the file stand-in-yes.json under the Loki home does. */
+ *  policy only that organisation's list counts; for a person alone (no Hub, or a Hub with no organisation) the file stand-in-yes.json under the Loki home counts too. */
 export function saidYesIn(p: CompanyPolicy | null, host: string, fileHosts: readonly string[] = []): boolean {
   const h = host.trim().toLowerCase();
   if (h === "") return false;
-  return p ? listed(h, p.stand_in_yes ?? []) || (p.hosts !== null && listed(h, p.hosts)) : listed(h, fileHosts);
+  return (!p?.org && listed(h, fileHosts)) || (p !== null && (listed(h, p.stand_in_yes ?? []) || (p.hosts !== null && listed(h, p.hosts))));
 }
-export const saidYesFor = (host: string, env: Env = process.env): boolean => { const p = policyOf(env); return saidYesIn(p, host, p ? [] : yesKept(env)); };
-/** Records a person's yes on this machine, for a machine with no Hub. */
-export function sayYes(host: string, env: Env = process.env): void {
-  const h = cleanRule(host);
-  if (h === null) throw new Error(`${host.slice(0, 100)} is not a host name`);
+export const saidYesFor = (host: string, env: Env = process.env): boolean => saidYesIn(policyOf(env), host, yesKept(env));
+/** Why a yes to this host is refused, or null. */
+export const noYesTo = (host: string): string | null => (cleanRule(host) === null ? "host must be a host name such as llm.example.com, with a port when only that port is meant: no scheme, user or path" : linkLocal(host) ? `${host} is an address of the machine itself, where a cloud keeps its keys: no model is there, so no yes is kept for it` : null);
+/** Records a person's yes on this machine, for a machine with no Hub, or takes it back. */
+export function sayYes(host: string, env: Env = process.env, said = true): void {
+  const why = said ? noYesTo(host) : null, h = cleanRule(host);
+  if (why !== null || h === null) throw new Error(why ?? `${host.slice(0, 100)} is not a host name`);
   const all = yesKept(env);
-  if (all.some((x) => x === h)) return;
+  if (all.includes(h) === said) return;
   mkdirSync(join(env["HOME"] || homedir(), ".loki"), { recursive: true, mode: 0o700 });
-  writeFileSync(yesFile(env), `${JSON.stringify({ hosts: [...all, h] }, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(yesFile(env), `${JSON.stringify({ hosts: said ? [...all, h] : all.filter((x) => x !== h) }, null, 2)}\n`, { mode: 0o600 });
 }

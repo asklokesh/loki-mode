@@ -118,7 +118,7 @@ export function AppDoor({ repo, door, onDone = () => undefined, notThis = false 
       {at ? <div className="btns"><a className="btn pri" href={at} target="_blank" rel="noopener noreferrer"><Icon id="ext" />Open your app</a></div> : <p className="plain">No running address was recorded for {door.target}.</p>}
       {door.actions.filter((a) => !a.instead).map((a) => (ENV_OF[a.id] ? <Put key={a.id} repo={repo} target={door.target} a={a} onDone={onDone} /> : a.id === "take_back" ? <Back key={a.label} a={a} onDone={onDone} /> : null))}
       {instead.map((x) => <p key={x} className="note">{x}</p>)}
-      <LookAfter target={door.target} repo={repo} />
+      {notThis ? null : <LookAfter target={door.target} repo={repo} />}
       </div>
     </div>
   );

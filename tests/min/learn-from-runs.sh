@@ -794,6 +794,6 @@ done
 mkdir -p "$T/update-head/home"
 res="$(HOME="$T/update-head/home" bun "$ROOT/tests/min/fixtures/update-head.ts" "$ROOT" "$T/update-head" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "update: ${l#PASS }" ;; FAIL\ *) bad "update: ${l#FAIL }" ;; esac; done <<< "$res"
-[ "$(grep -c '^PASS ' <<< "$res")" = 15 ] || bad "update: expected 15 legs: $(tail -5 <<< "$res")"
+[ "$(grep -c '^PASS ' <<< "$res")" = 21 ] || bad "update: expected 21 legs: $(tail -5 <<< "$res")"
 
 finish

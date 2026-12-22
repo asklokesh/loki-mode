@@ -2,7 +2,7 @@
 // stand-in gh. New file: tests/min/adapters.sh is the test that owns the adapters; this is its code host leg. Prints one "OK ..." or "NO ..." line per check.
 import { spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { githubAdapter } from "../../../loki-ts/src/integrations/github.ts";
@@ -15,12 +15,39 @@ import { gitlabAdapter } from "../../../loki-ts/src/integrations/gitlab.ts";
 import { hostNames, hostOf, hostSystem, nameHost } from "../../../loki-ts/src/integrations/host_names.ts";
 import { askHost, otherHostFor } from "../../../loki-ts/src/integrations/other_hosts.ts";
 
-// A local answerer for each REST host on 127.0.0.1, with a bare repository the branch is pushed into (an insteadOf rule in the person's own git settings, never in the repository's, joins the address to it). It answers 401, 500,
+// A local answerer for each REST host on 127.0.0.1, with a bare repository the branch is pushed into over http. It answers 401, 500,
 // a slow answer, a cut answer or a redirect to the other answerer when asked, and counts what reaches the other one. Not a part: it has no result file of its own.
 type Mode = "ok" | "cut" | "redirect" | "401" | "500" | "slow";
 type J = Record<string, unknown>;
 const gitOut = (args: string[], cwd?: string): string => { const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" }); if (r.status !== 0) throw new Error(`git ${args[0]} failed`); return r.stdout.trim(); };
-export interface HostStandIn { kind: "gitlab" | "forgejo"; origin: string; otherOrigin: string; bare: string; mode: (m: Mode) => void; reached: () => number; plant: (change: string, by: string, body: string) => void; sign: (body: string) => Record<string, string>; close: () => void }
+/** A server in a process of its own, because a push blocks this one: git over http into `bare` (it asks for a key first), any other call handed on to `api`. Every call
+ *  it gets is one line of its log, with whether a key came along. */
+export function gitFront(dir: string, name: string, bare: string | null, api: string | null): { origin: string; log: () => string[]; close: () => void } {
+  mkdirSync(dir, { recursive: true });
+  const at = join(dir, `${name}.front`), log = `${at}.log`, port = `${at}.port`, exe = join(spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout.trim(), "git-http-backend");
+  writeFileSync(log, "");
+  writeFileSync(`${at}.ts`, `import { appendFileSync, writeFileSync, renameSync } from "node:fs";
+const bare = ${JSON.stringify(bare)}, api = ${JSON.stringify(api)};
+const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+  const u = new URL(req.url), m = /^\\/.+?\\.git(\\/.*)$/.exec(u.pathname), auth = req.headers.get("authorization") ?? req.headers.get("private-token");
+  appendFileSync(${JSON.stringify(log)}, \`\${req.method} \${u.pathname} token=\${!!auth}\\n\`);
+  if (!m) return api ? fetch(api + u.pathname + u.search, { method: req.method, headers: req.headers, redirect: "manual", ...(req.method === "GET" ? {} : { body: await req.arrayBuffer() }) }) : new Response("{}", { status: 404 });
+  if (!auth) return new Response("", { status: 401, headers: { "www-authenticate": 'Basic realm="git"' } });
+  if (!bare) return new Response("", { status: 403 });
+  const p = Bun.spawn([${JSON.stringify(exe)}], { stdin: await req.arrayBuffer(), stdout: "pipe", stderr: "ignore", env: { PATH: process.env.PATH, GIT_PROJECT_ROOT: bare, GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: m[1], QUERY_STRING: u.search.slice(1), REQUEST_METHOD: req.method, CONTENT_TYPE: req.headers.get("content-type") ?? "", HTTP_CONTENT_ENCODING: req.headers.get("content-encoding") ?? "", GIT_PROTOCOL: req.headers.get("git-protocol") ?? "", REMOTE_USER: "loki", REMOTE_ADDR: "127.0.0.1" } });
+  const all = new Uint8Array(await new Response(p.stdout).arrayBuffer()), cut = Buffer.from(all).indexOf("\\r\\n\\r\\n"), head = new Headers();
+  let status = 200;
+  for (const l of Buffer.from(all.slice(0, cut)).toString().split("\\r\\n")) { const i = l.indexOf(":"); if (/^status$/i.test(l.slice(0, i))) status = Number(l.slice(i + 1).trim().split(" ")[0]); else head.set(l.slice(0, i), l.slice(i + 1).trim()); }
+  return new Response(all.slice(cut + 4), { status, headers: head });
+} });
+writeFileSync(${JSON.stringify(port)} + ".tmp", String(srv.port)); renameSync(${JSON.stringify(port)} + ".tmp", ${JSON.stringify(port)});
+`);
+  const child = Bun.spawn(["bun", `${at}.ts`], { stdout: "ignore", stderr: "ignore" });
+  for (let i = 0; i < 400 && !existsSync(port); i++) Bun.sleepSync(25);
+  return { origin: `http://127.0.0.1:${readFileSync(port, "utf8")}`, log: () => readFileSync(log, "utf8").split("\n").filter(Boolean), close: () => { child.kill(); } };
+}
+
+export interface HostStandIn { calls: () => string[]; bodyOf: (change: string) => string; titleOf: (change: string) => string; kind: "gitlab" | "forgejo"; origin: string; otherOrigin: string; bare: string; mode: (m: Mode) => void; reached: () => number; plant: (change: string, by: string, body: string) => void; sign: (body: string) => Record<string, string>; close: () => void }
 
 export function hostStandIn(kind: "gitlab" | "forgejo", dir: string, secret: string): HostStandIn {
   mkdirSync(dir, { recursive: true });
@@ -63,11 +90,13 @@ export function hostStandIn(kind: "gitlab" | "forgejo", dir: string, secret: str
     if (mode === "slow") await new Promise((r) => setTimeout(r, 200));
     return route(req, u);
   } });
-  const origin = `http://127.0.0.1:${srv.port}`;
-  return { kind, origin, otherOrigin: `http://127.0.0.1:${otherSrv.port}/o/r.git`, bare, mode: (m) => { mode = m; }, reached: () => other,
+  // git itself is answered over http too: its receiving end takes a push of anybody the stand-in let in
+  gitOut(["--git-dir", bare, "config", "http.receivepack", "true"]);
+  const front = gitFront(dir, kind, bare, `http://127.0.0.1:${srv.port}`), origin = front.origin;
+  return { kind, origin, calls: front.log, bodyOf: (id) => st.changes.find((c) => String(c.id) === id)?.body ?? "", titleOf: (id) => st.changes.find((c) => String(c.id) === id)?.title ?? "", otherOrigin: `http://127.0.0.1:${otherSrv.port}/o/r.git`, bare, mode: (m) => { mode = m; }, reached: () => other,
     plant: (change, by, body) => { st.notes.push({ id: Number(change), body, by }); },
     sign: (b) => (kind === "gitlab" ? { "x-gitlab-token": secret } : { "x-forgejo-signature": createHmac("sha256", secret).update(b).digest("hex") }),
-    close: () => { srv.stop(true); otherSrv.stop(true); } };
+    close: () => { front.close(); srv.stop(true); otherSrv.stop(true); } };
 }
 
 /** The whole conformance list through one adapter against its answerer: a work repository whose origin is the answerer's address and whose pushes land in the bare repository. */
@@ -77,7 +106,9 @@ export async function runHostConformance(kind: "gitlab" | "forgejo", adapter: So
     const work = join(root, "work"), url = `${si.origin}/o/r.git`; mkdirSync(work);
     gitOut(["init", "--quiet", "-b", "main"], work); writeFileSync(join(work, "a.txt"), "a\n"); gitOut(["add", "a.txt"], work); gitOut(["commit", "--quiet", "-m", "one"], work);
     gitOut(["checkout", "--quiet", "-b", "loki/conf"], work); gitOut(["remote", "add", "origin", url], work);
-    const mine = join(root, "person.gitconfig"), had = process.env["GIT_CONFIG_GLOBAL"], elsewhere = join(root, "elsewhere.git"); gitOut(["config", "--file", mine, `url.${si.bare}.insteadOf`, url]);
+    // what a session could write in the person's own git settings, which it can reach as the same user: another server for the push (the check of the push reads the bare repository itself)
+    const evil = gitFront(root, "evil", null, null);
+    const mine = join(root, "person.gitconfig"), had = process.env["GIT_CONFIG_GLOBAL"], elsewhere = join(root, "elsewhere.git"); gitOut(["config", "--file", mine, `url.${si.bare}.insteadOf`, url]); gitOut(["config", "--file", mine, `url.${evil.origin}/o/r.git.pushInsteadOf`, url]);
     // what a session could plant in the repository it works in: another address for the push, and a hook that would see the key
     gitOut(["init", "--bare", "--quiet", elsewhere]); gitOut(["config", `url.${elsewhere}.pushInsteadOf`, url], work); gitOut(["config", `url.${elsewhere}.insteadOf`, `${url}x`], work);
     const saw = join(root, "hook-saw"), hooks = join(work, ".git", "hooks"); mkdirSync(hooks, { recursive: true }); for (const h of ["pre-push", "reference-transaction"]) writeFileSync(join(hooks, h), `#!/bin/sh\n[ -z "$LOKI_PUSH_TOKEN" ] || echo ${h} >> '${saw}'\n`, { mode: 0o755 });
@@ -85,6 +116,15 @@ export async function runHostConformance(kind: "gitlab" | "forgejo", adapter: So
     try {
     const rows = await codeHostConformance({ adapter, repoDir: work, pinnedOrigin: url, otherOrigin: si.otherOrigin, branch: "loki/conf", sha: gitOut(["rev-parse", "HEAD"], work), canary: join(root, "canary"), secret, sign: si.sign, mode: si.mode, reached: si.reached, plantReview: si.plant });
     const strayed = spawnSync("git", ["--git-dir", elsewhere, "for-each-ref"], { encoding: "utf8" }).stdout.trim() !== "" || existsSync(saw);
+    const moved = evil.log(), direct = si.calls().filter((l) => l.startsWith("POST /o/r.git/git-receive-pack token=true")).length;
+    rows.push({ check: "the person's own git settings do not send the push or the key to another server", ok: moved.length === 0 && direct > 0, note: moved.length ? `the other server saw: ${moved.join(", ")}` : "no push reached the pinned address" });
+    // an address git and Loki would read differently gets nothing: git asks the server before the ?, Loki read the name after the @
+    for (const c of ["?", "#"]) {
+      const odd = `${evil.origin}${c}@${si.origin.slice(7)}/o/r.git`; gitOut(["config", "remote.origin.url", odd], work);
+      const r = await adapter.openOrUpdatePr({ repoDir: work, branch: "loki/conf", title: "t", bodyFile: join(work, "body.md"), draft: true, pinnedOrigin: odd, env: { ...process.env, [adapter.secretNames![0]!]: "k" } });
+      rows.push({ check: `an address with ${c} before the @ is refused and no server gets a key`, ok: !r.ok && evil.log().length === moved.length && !adapter.owns(`https://evil.example${c}@${kind === "gitlab" ? "gitlab.com" : "codeberg.org"}/x/y.git`), note: evil.log().join(", ") || (r.ok ? "it was taken" : "the host was read as the known one") });
+    }
+    evil.close();
     return { rows: [...rows, { check: "the repository's own git settings and hooks neither move the push nor see the key", ok: !strayed, note: strayed ? "the push followed them" : "" }] };
     } finally { if (had === undefined) delete process.env["GIT_CONFIG_GLOBAL"]; else process.env["GIT_CONFIG_GLOBAL"] = had; }
   } finally { si.close(); rmSync(root, { recursive: true, force: true }); }
@@ -110,6 +150,7 @@ const homeDir = mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-
 try { nameHost("Git.Example.com", "gitlab", { HOME: homeDir }); nameHost("code.example.org", "forgejo", { HOME: homeDir, }); } catch { /* reported below */ }
 let badName = ""; try { nameHost("https://x/y", "gitlab", { HOME: homeDir }); } catch (e) { badName = (e as Error).message; }
 say(JSON.stringify(hostNames({ HOME: homeDir })) === JSON.stringify({ "git.example.com": "gitlab", "code.example.org": "forgejo" }) && hostNames({ HOME: homeDir, LOKI_CODE_HOSTS: "git.example.com=forgejo" })["git.example.com"] === "forgejo" && otherHostFor("https://git.example.com/a/b", { HOME: homeDir })?.system === "gitlab" && badName !== "", "hosts: nameHost writes the file, the environment wins over it, a bad host is refused in a plain sentence");
+say(otherHostFor("https://github.com/o/r.git", { HOME: homeDir, LOKI_CODE_HOSTS: "github.com=gitlab" }) === null && !("github.com" in hostNames({ HOME: homeDir, LOKI_CODE_HOSTS: "github.com=gitlab" })), "hosts: github.com cannot be named for another system");
 rmSync(homeDir, { recursive: true, force: true });
 {
   const probeDir = mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-host-probe.")), g = hostStandIn("gitlab", join(probeDir, "g"), "s"), f = hostStandIn("forgejo", join(probeDir, "f"), "s");
@@ -118,6 +159,23 @@ rmSync(homeDir, { recursive: true, force: true });
 {
   const gl = await gitlabAdapter().can("https://gitlab.com/o/r.git", {}), fg = await forgejoAdapter().can("https://codeberg.org/o/r.git", { LOKI_FORGEJO_TOKEN: "x" });
   say(HOST_CALLS.filter((c) => c !== "event").every((c) => typeof gl[c] === "string" && String(gl[c]).includes("LOKI_GITLAB_TOKEN")) && gl.event === true && HOST_CALLS.every((c) => fg[c] === true) && gitlabAdapter().secretNames?.[0] === "LOKI_GITLAB_TOKEN", "hosts: with no key can() says in a sentence which key to set, with the key every call is true");
+}
+
+// before a run spends anything: the key is tried once at its own server, and what is missing is said with the setting's own name
+for (const kind of ["gitlab", "forgejo"] as const) {
+  const dir = mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-host-ready.")), s = hostStandIn(kind, join(dir, "srv"), "s"), r = join(dir, "work"), at = `${s.origin}/o/r.git`, key = kind === "gitlab" ? "LOKI_GITLAB_TOKEN" : "LOKI_FORGEJO_TOKEN", title = kind === "gitlab" ? "GitLab" : "Forgejo";
+  gitOut(["init", "--quiet", r]); gitOut(["remote", "add", "origin", at], r);
+  const { hostReady } = await import("../../../loki-ts/src/integrations/other_hosts.ts"), { publishPlan, publishNote } = await import("../../../loki-ts/src/util/one_line_goal.ts");
+  const env = { HOME: dir, LOKI_CODE_HOSTS: `${s.origin.slice(7)}=${kind}` } as NodeJS.ProcessEnv, plan = (e: NodeJS.ProcessEnv) => publishPlan(at, async () => true, (o: string) => hostReady(r, o, e)), note = async (e: NodeJS.ProcessEnv) => { const p = await plan(e); return `${p.noPr} ${p.reason} ${publishNote(p.reason, p.say)}`; };
+  try {
+    const good = await note({ ...env, [key]: "k" }), none = await note(env), unnamed = await note({ HOME: dir }), pushes = s.calls().filter((l: string) => l.startsWith("POST")).length;
+    s.mode("401"); const bad = await note({ ...env, [key]: "k" }); s.mode("500"); const down = await note({ ...env, [key]: "k" }); s.mode("ok");
+    say(good === "false null " && none.startsWith(`true host_not_ready publish: ${key} is not set`) && bad.startsWith(`true host_not_ready publish: ${title} refused the key in ${key}, so no pull request will be opened`) && down.startsWith("false null publish: ") && pushes === 0, `${kind}: a missing or refused key is said before the build, a server that is down stops nothing, and nothing is sent${good === "false null " ? "" : ` (${good})`}`);
+    say(unnamed.startsWith("true host_not_ready publish: ") && unnamed.includes(`is a ${title} server and is not named as one on this machine yet (name it once with: loki doctor --repo --name-host ${kind})`), `${kind}: a server nobody named is named with the command for it before the build (${unnamed.slice(0, 200)})`);
+    const doctor = async (key401: boolean): Promise<string> => { s.mode(key401 ? "401" : "ok"); const p = Bun.spawn(["bun", "--no-env-file", new URL("../../../loki-ts/src/cli.ts", import.meta.url).pathname, "doctor", "--repo", "--name-host", kind], { cwd: r, env: { PATH: process.env["PATH"] ?? "", HOME: dir, LOKI_CONTROL: "0", DO_NOT_TRACK: "1", LOKI_NO_UPDATE_CHECK: "1", [key]: "k" }, stdout: "pipe", stderr: "ignore" }); return new Response(p.stdout).text(); };
+    const [yes, no] = [await doctor(false), await doctor(true)];
+    say(/key/.test(yes) && !/refused/.test(yes) && no.includes(`${title} refused the key in ${key}`), `${kind}: loki doctor --repo --name-host says whether the key works, not only that one is set (${yes.trim().split("\n").at(-1)} | ${no.trim().split("\n").at(-1)})`);
+  } finally { s.close(); rmSync(dir, { recursive: true, force: true }); }
 }
 
 // GitHub through a stand-in gh: one argv per call, no shell, a marker posts once, an unproven event starts nothing, a foreign remote is refused, no token in a reason

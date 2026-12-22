@@ -314,7 +314,10 @@ and whether the problem stopped. `--on` turns it on and `--off` turns it off, wh
 hours. It says "Stopped" only when no alert for it came again and, when an error count is connected to the target, the count did not stay as high; when the count
 cannot be read it says it cannot tell, and never says zero. Give it a count over a recent time, such as errors in the last hour: a running total never goes down.
 The address your alert sender calls and the place of the secret it presents are under Details on the app's card in the Hub, which says the same sentences;
-turning it on makes that secret once. An alert needs no Hub token: the secret of its sender is the only thing that lets it in, so keep it like a password. A Hub that listens on this machine only is reached by an alert sender on this machine only.
+turning it on makes that secret once, and writes the job into `loki/jobs/look-after-<target>.json` of the repository. When a file with that name is there already
+and is not the one Loki writes, its words, senders and leave are shown first, and only a yes that names that version turns it on (the button on the card, or
+`loki deploy watch <target> --on --sha256 <sha256>`). An alert needs no Hub token: the secret of its sender is the only thing that lets it in, so keep it like a password. A call that names no secret, or a wrong one, is answered before its body is read; a call signed with the web call headers has to be read first, because the
+signature covers the body. A Hub that listens on this machine only is reached by an alert sender on this machine only.
 
 **Nothing starts without your yes.** A new file, or one that changed, waits on Needs you until a person turns it on. The yes is for that version of the
 file: when it changes, the job waits again. `loki control jobs add` says the yes for the file it writes. While Loki is stopped (`loki stop --all`) no job starts.

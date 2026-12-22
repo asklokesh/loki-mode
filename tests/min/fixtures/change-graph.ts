@@ -515,6 +515,16 @@ await leg("C26 C28 C33 the Control Plane pipeline watch: zero gh calls unconfigu
   } finally { w.close(); }
 });
 
+await leg("C34 a merge request on a host the Hub does not read is not called missing: the answer says it cannot be read or updated here yet", async () => {
+  const w = createApp({ dbPath: join(TMP, "mr.db") }), why = async (id: string) => (await getJ(w.app, `/v1/changes/${id}`)).body.update;
+  try {
+    const url = "https://gitlab.example.com/acme/web/-/merge_requests/12";
+    for (const r of [new Run(rid(90), 26).started({ origin_repo: "gitlab.example.com/acme/web", change_id: "mr-1" }).seal("VERIFIED", url), new Run(rid(91), 26).started({ origin_repo: "acme/web", change_id: "mr-2" }).seal("VERIFIED")]) eq((await ingest(w.app, r.id, r.evs)).status, 200, `ingest ${r.id}`);
+    eq((await getJ(w.app, "/v1/changes/mr-1")).body.pr_url, url, "the stored link");
+    eq([(await why("mr-1")).can, (await why("mr-1")).why, (await why("mr-2")).why], [false, "Loki cannot read or update a pull request on this host yet.", "This change has no pull request yet."], "why it cannot be updated");
+  } finally { w.close(); }
+});
+
 // C14 (review M1): one change_id on many runs (a nightly job with a fixed LOKI_CHANGE_ID). The fold once built an OR per run and failed at run 996.
 await leg("C14 1200 runs with one change_id all ingest, the Change counts 1200, and its detail lists the newest 200 with runs_truncated", async () => {
   const big = createApp({ dbPath: join(TMP, "big.db") });

@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { catalogTierRank, chooseSessionModel, claudeModelsNamedElsewhere, PROVIDER_DEFAULT_MODEL, resolveClaudeModel, resolveLabelModel, roleModel, unknownClaudeModel, type Role } from "../../util/claude_model.ts";
 import type { RunContext, SessionResult, SessionRunOptions } from "../../engine10/types.ts";
-import { agentModelVar } from "../types.ts";
+import { agentModelVar, endpointHostOf } from "../types.ts";
 import { REDO_CHALLENGE } from "../../util/conflict_resume.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
 import { redactSecrets, sanitizeReason } from "../../util/redact.ts";
@@ -93,7 +93,7 @@ export function parseModelPolicy(text: string): { policy: PolicyFile } | { error
       if (!models || models.length === 0) return { error: `${at} allows no model; name at least one, or remove the line to use the default` };
       const plainCall = PLAIN_CALL_ROLES.has(role);
       if (adapter !== "claude" && !plainCall) continue;
-      const bad = models.map((m) => unknownClaudeModel(m)).find((x) => x !== null);
+      const bad = models.map((m) => (adapter === "claude" && !plainCall && endpointHostOf(m) !== null ? `${m} is on another host, and Claude Code runs Claude models only; to build with it, start with --provider opencode and name the models under model_policy.opencode` : unknownClaudeModel(m))).find((x) => x !== null);
       if (bad) return { error: `${at}: ${bad}${adapter === "claude" ? "" : "; this role is a call with no tools, which runs on a Claude model on every adapter"}` };
       const down = models.findIndex((m, i) => i > 0 && (catalogTierRank(m) ?? 0) > (catalogTierRank(models[i - 1]!) ?? 0));
       if (down > 0) return { error: `${at} must list the weakest model first, and ${models[down]} is weaker than ${models[down - 1]} before it` };
@@ -391,6 +391,8 @@ export const policyStatementLines = (s: PolicyStatement): string[] => [
 export function policyPrLine(s: PolicyStatement): string | null {
   const moved = s.escalations.map(escalationLine);
   const other = CHECKER_ROLES.some((r) => s.checker[r].how !== "pinned");
-  const parts = [...(moved.length ? [`Models: ${moved.join("; ")}`] : []), ...(s.stand_ins ?? []).map((c) => standInLine(c).replace(/\.$/, "")), ...(other ? [checkerLine(s.checker).replace(/^c/, "C")] : [])];
+  // A stand-in that is also the checker's model checked its own work, which a reader of the change has to know.
+  const own = [...new Set((s.stand_ins ?? []).flatMap((c) => (c.to && !c.waits_for_yes && CHECKER_ROLES.some((r) => sameModel(s.checker[r].model, c.to!)) ? [c.to] : [])))];
+  const parts = [...(moved.length ? [`Models: ${moved.join("; ")}`] : []), ...(s.stand_ins ?? []).map((c) => standInLine(c).replace(/\.$/, "")), ...own.map((m) => `${m} then both built and checked this change`), ...(other ? [checkerLine(s.checker).replace(/^c/, "C")] : [])];
   return parts.length ? parts.join(". ") : null;
 }

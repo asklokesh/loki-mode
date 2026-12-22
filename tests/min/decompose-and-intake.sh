@@ -3885,7 +3885,7 @@ echo "TEST: the pull request stage on another code host (pr-host.ts)"
 mkdir -p "$T/ph/home"
 PHO="$(ROOT="$ROOT" PH_T="$T/ph" HOME="$T/ph/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/pr-host.ts" 2>&1)"
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$PHO"
-[ "$(grep -c '^  PASS: ' <<< "$PHO")" -eq 9 ] || bad "pull request on another host: expected 9 legs: $(tail -5 <<< "$PHO")"
+[ "$(grep -c '^  PASS: ' <<< "$PHO")" -eq 11 ] || bad "pull request on another host: expected 11 legs: $(tail -5 <<< "$PHO")"
 
 # ---- LANE 1 legs (12.0.0) begin ----
 # ---- LANE 1 legs (12.0.0) end ----

@@ -28,7 +28,10 @@ afterwards. For a branch that is only behind, `loki address <owner/repo#N> --upd
 (from any folder: `loki address <owner/repo#N> --watch --once --update --post`, or Bring it up to
 date and check again on the change in the Hub) merges the target into the branch with one
 merge commit, never a rebase and never a forced push, checks the result again, and pushes
-and comments once per new head only when that run is VERIFIED; the new head has a new
+and comments once per new head only when that run is VERIFIED, or when the new head is
+exactly the merge git makes of the two, every check that ran passes and only the work main
+brought in is unproven: that receipt reads NOT PROVEN, and the comment says so. A pull
+request from a fork is not updated. The new head has a new
 receipt and the old receipt is refused for it. It leaves the review comments and the
 pull request's title and description alone, and when the gate does not
 hold or the merge conflicts nothing is pushed and the branch on the host is as it was.

@@ -7,7 +7,7 @@ import { useAct } from "../lib/data";
 import { EmptyState, Loading, Said } from "./Shell";
 
 export const STAND_INS_NOT_ALLOWED = "Your sign-in may not read who steps in. Ask the person who runs this Hub.";
-export const STAND_INS_EMPTY = "No order of models is set, so nothing steps in when one stops. A repository's policy file sets the order.";
+export const STAND_INS_EMPTY = "No order of models is set. To choose who steps in, name the models in order in the repository's loki.yaml, under model_policy, then the agent (claude or opencode), then build.";
 const YES: Record<"said" | "needed" | "not needed", string> = { said: "Yes said", needed: "Needs a yes", "not needed": "No yes needed" };
 const hostOf = (endpoint: string): string => { try { return new URL(endpoint).host || endpoint; } catch { return endpoint.replace(/^[a-z]+:\/\//i, "").split("/")[0] ?? endpoint; } };
 

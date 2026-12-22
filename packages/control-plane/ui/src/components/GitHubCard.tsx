@@ -1,4 +1,4 @@
-// The On GitHub card: whether the branch merges into its target (the run's merge field) and the pull request's state (GET /v1/pr-state, which
+// The branch card: whether the branch merges into its target (the run's merge field) and the pull request's state (GET /v1/pr-state, which
 // records only open, merged or closed). New file: the card reads two sources the rest of the detail does not, and draws nothing it was not told.
 import type { Delivery, MergeState, Preview, PrStateEntry } from "../api";
 import { ago, hostOf, notOpenedPlain, PUSH_FAILED, safeHttpsHref } from "../lib/model";
@@ -20,9 +20,13 @@ function MergeRow({ m }: { m: MergeState }) {
   return <div className="gh"><span className="dot i" /><span>Loki could not tell whether this merges into {m.target}.{behind}</span><span className="dim">not measured</span></div>;
 }
 
+/** The Hub reads and updates pull requests on github.com only; on any other host it shows the link the run kept and says so. */
+export const NOT_READ_HERE = "Loki cannot read or update a pull request on this host yet.";
+const onGitHub = (url: string): boolean => hostOf(safeHttpsHref(url) ?? "") === "github.com";
 function PrRow({ url, draft, state, checking }: { url: string; draft: boolean | null; state: PrStateEntry | null; checking: boolean }) {
   const safe = safeHttpsHref(url), num = prNumber(url), name = `${draft ? "draft " : ""}pull request${num ? ` #${num}` : ""}`;
   const link = safe ? <a href={safe} target="_blank" rel="noopener noreferrer">{name} on {hostOf(safe)}</a> : <span className="clip">{name}</span>;
+  if (!state && safe && !onGitHub(url)) return <div className="gh"><span className="dot i" /><span>{NOT_READ_HERE}</span><span className="dim">{link}</span></div>;
   if (!state) return <div className="gh"><span className="dot i" /><span>{checking ? "Reading this pull request's state from GitHub." : "Loki has not read this pull request's state from GitHub yet."}</span><span className="dim">{link}</span></div>;
   if (state.state === "merged") return <div className="gh"><span className="dot" /><span><b>Merged</b>{state.merged_at ? ` ${ago(state.merged_at)}` : ""}.</span><span className="dim">{link}</span></div>;
   if (state.state === "closed") return <div className="gh"><span className="dot b" /><span><b>Closed without merging.</b></span><span className="dim">{link}</span></div>;
@@ -34,7 +38,7 @@ export function GitHubCard({ merge, prUrl, prDraft, prState, checking }: { merge
   if (!merge && !prUrl) return null;
   return (
     <div className="card">
-      <h3>On GitHub</h3>
+      <h3>The branch</h3>
       {merge ? <MergeRow m={merge} /> : null}
       {prUrl ? <PrRow url={prUrl} draft={prDraft} state={prState} checking={checking} /> : null}
       {prState ? <p className="note">GitHub state read {ago(prState.checked_at)}.</p> : null}
@@ -50,7 +54,7 @@ export interface PublishAction { can: boolean; whyNot: string | null; busy: bool
 export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, head, publish, primary, changeId }: {
   prUrl: string | null; prDraft: boolean | null; prState: PrStateEntry | null; checking: boolean; delivery: Delivery | null | undefined; head: string | null; publish: PublishAction; primary: boolean; /** the piece of work, whose pull request can be brought up to date from here */ changeId: string | null;
 }) {
-  if (prUrl) return <div className="card"><h3>Pull request</h3><PrRow url={prUrl} draft={prDraft} state={prState} checking={checking} />{changeId && prState?.state !== "merged" && prState?.state !== "closed" ? <UpdateOnMain changeId={changeId} /> : null}{publish.msg ? <p className={`msg${publish.msg.bad ? " bad" : ""}`} role="status">{publish.msg.t}</p> : null}</div>;
+  if (prUrl) return <div className="card"><h3>Pull request</h3><PrRow url={prUrl} draft={prDraft} state={prState} checking={checking} />{changeId && onGitHub(prUrl) && prState?.state !== "merged" && prState?.state !== "closed" ? <UpdateOnMain changeId={changeId} /> : null}{publish.msg ? <p className={`msg${publish.msg.bad ? " bad" : ""}`} role="status">{publish.msg.t}</p> : null}</div>;
   const why = delivery?.not_opened ?? null, plain = notOpenedPlain(why);
   // The generic reason says little on its own, so the run's own line is shown open beside it.
   const generic = plain === PUSH_FAILED;

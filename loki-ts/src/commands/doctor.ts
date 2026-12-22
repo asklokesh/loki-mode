@@ -36,7 +36,7 @@ import { GATEWAY_LANE_LOSS, gatewayLaneLabel } from "../providers/model_routes.t
 import { stripJsonc } from "../util/js_resolve.ts";
 import { ghHost } from "../util/code_host.ts";
 import { hostOf, nameHost } from "../integrations/host_names.ts";
-import { askHost, OTHER_HOSTS, otherHostFor } from "../integrations/other_hosts.ts";
+import { askHost, hostReady, OTHER_HOSTS, otherHostFor } from "../integrations/other_hosts.ts";
 import { remoteParts } from "../integrations/git_plain.ts";
 import { loopModel } from "../runner/agent_loop.ts";
 import { isProtocolProvider, LOOP_PROVIDER, loopTarget, PROTOCOL_KEYS, protocolKeyName, PROVIDERS } from "../runner/types.ts";
@@ -2290,10 +2290,12 @@ async function runPartsOrModel(argv: readonly string[]): Promise<number | null> 
     const to = modelTarget(spec);
     if (argv.includes("--yes-stand-in")) {
       // A person's yes for a machine with no Hub: a stand-in model on this host may be sent the code when the model before it stops.
-      const { endpointHostOf } = await import("../providers/model_routes.ts");
-      const host = to.base ? to.host : endpointHostOf(spec);
+      const { standInHost } = await import("../runner/providers.ts");
+      const host = to.base ? to.host : standInHost((process.env["LOKI_PROVIDER"] ?? "").trim() || "claude", spec);
       if (!host || host === "unknown") { process.stderr.write(`loki doctor: ${spec.trim().slice(0, 100)} names no host to say yes to; give a route name such as ollama/<model> or an address such as http://localhost:11434.\n`); return 1; }
-      (await import("../util/company_endpoints.ts")).sayYes(host);
+      const ce = await import("../util/company_endpoints.ts"), why = ce.noYesTo(host);
+      if (why !== null) { process.stderr.write(`loki doctor: ${why}.\n`); return 1; }
+      ce.sayYes(host);
       out({ host, yes: true }, `Yes recorded on this machine: a stand-in model on ${host} may take over when the model before it stops. Taken back by removing the host from stand-in-yes.json under the Loki home.`);
       return 0;
     }
@@ -2335,20 +2337,22 @@ async function runPartsOrModel(argv: readonly string[]): Promise<number | null> 
 
 const originOf = (dir: string): string => { const r = spawnSync("git", ["-C", dir, "config", "--get", "remote.origin.url"], { encoding: "utf8" }); return r.status === 0 ? (r.stdout ?? "").trim() : ""; };
 /** `loki doctor --repo --name-host <system>`: a person says which system the host of this repository runs. Exit 2 when it cannot be named. */
-function nameRepoHost(system: string | undefined): number {
+async function nameRepoHost(system: string | undefined): Promise<number> {
   const known = OTHER_HOSTS.map((h) => h.system), host = hostOf(originOf(process.cwd()));
   const no = (why: string): number => { process.stderr.write(`loki doctor: ${why}\n`); return 2; };
   if (!system || !known.includes(system.trim().toLowerCase())) return no(`--name-host needs one of: ${known.join(", ")}.`);
   if (!host) return no("this folder has no origin on a server, so there is no host to name.");
-  if (host === "github.com") return no("github.com is known already and cannot be named for another system.");
   try { nameHost(host, system); } catch (e) { return no((e as Error).message); }
-  process.stdout.write(`${host} is named for ${system.trim().toLowerCase()} on this machine. Taken back by removing it from code-hosts.json under the Loki home.\n`);
+  process.stdout.write(`${host} is named for ${system.trim().toLowerCase()} on this machine. Taken back by removing it from code-hosts.json under the Loki home.\n${await hostHint(originOf(process.cwd()))}`);
   return 0;
 }
-/** One line when the host of this repository is not known and says itself which system it runs; empty otherwise. Asks that host only, with no key. */
+/** One line on the code host of this repository when it is not GitHub: whether the key set for it works there, or, for a host nobody named, which system it says
+ *  it runs. Empty otherwise. Asks that host only, and sends it no key before it is named. */
 async function hostHint(remote: string): Promise<string> {
   const host = hostOf(remote), base = remoteParts(remote)?.base;
-  if (!host || !base || host === ghHost() || host === "github.com" || otherHostFor(remote)) return "";
+  if (!host || !base || host === ghHost() || host === "github.com") return "";
+  const known = otherHostFor(remote);
+  if (known) { const no = await hostReady(process.cwd(), remote), title = known.title ?? known.system; return `Code host: ${title} at ${host}. ${no ? `Not ready: ${no.say}.` : `The key in ${known.secretNames?.[0] ?? "its setting"} works for this repository, so Loki opens pull requests there.`}\n`; }
   const system = await askHost(base);
   return system ? `Code host: ${host} answers as ${system}. To use it: loki doctor --repo --name-host ${system}\n` : "";
 }

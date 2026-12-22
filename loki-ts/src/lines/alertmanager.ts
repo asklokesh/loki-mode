@@ -24,43 +24,47 @@ function texts(o: unknown): Record<string, string> {
   return r;
 }
 
-function bearer(request: Request): string | null {
-  const m = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "");
+function bearer(headers: Headers): string | null {
+  const m = /^Bearer\s+(\S+)$/i.exec(headers.get("authorization") ?? "");
   return m ? (m[1] as string) : null;
 }
 
 export function alertmanagerTrigger(senders: string[], secret: (name: string) => string | null, line = ""): Trigger {
   const signed = webhookTrigger(senders, secret, line);
+  const NO_SENDER = "No sender this job names proved this call: it needs an Authorization bearer token or signed webhook headers.";
+  const isSigned = (h: Headers): boolean => !!h.get("webhook-signature");
+  /** The bearer is a secret this job names. Every named secret is compared, so the time taken does not say which one matched. */
+  const bearerProven = (h: Headers): boolean => {
+    const given = bearer(h);
+    if (!given) return false;
+    const g = sha(given);
+    let proven = false;
+    for (const name of senders) { const v = secret(name); if (v && timingSafeEqual(g, sha(v))) proven = true; }
+    return proven;
+  };
   return {
     kind: "alertmanager",
     describe: () => `when an alert sender ${senders.map((s) => `"${s}"`).join(", ")} reports a problem of the app`,
-    async accept(request: Request): Promise<AdapterResult<Firing | null>> {
-      let proven = false;
-      if (request.headers.get("webhook-signature")) {
-        const p = await signed.accept!(request.clone() as unknown as Request);
-        proven = p.ok;
-      } else {
-        const given = bearer(request);
-        if (given) {
-          const g = sha(given);
-          // Every named secret is compared, so the time taken does not say which one matched.
-          for (const name of senders) {
-            const v = secret(name);
-            if (v && timingSafeEqual(g, sha(v))) proven = true;
-          }
-        }
-      }
-      if (!proven) return refuse("No sender this job names proved this call: it needs an Authorization bearer token or signed webhook headers.");
+    headersRefuse: (h) => ((isSigned(h) ? signed.headersRefuse!(h) === null : bearerProven(h)) ? null : NO_SENDER),
+    async accept(request: Request): Promise<AdapterResult<Firing | null> & { proven?: true }> {
+      let text = "";
+      if (isSigned(request.headers)) {
+        const p = await signed.accept!(request);
+        if (!p.ok) return refuse(NO_SENDER);
+        text = p.value?.data ?? "";
+      } else if (bearerProven(request.headers)) text = await request.text();
+      else return refuse(NO_SENDER);
+      const refuseBody = (reason: string): AdapterResult<Firing | null> & { proven: true } => ({ ...refuse(reason), proven: true });
       let j: unknown;
-      try { j = JSON.parse(await request.text()); } catch { return refuse("The body is not the open alert format: it is not JSON."); }
-      if (!isObj(j) || j["version"] !== "4") return refuse('The body is not the open alert format: its version must be "4".');
+      try { j = JSON.parse(text); } catch { return refuseBody("The body is not the open alert format: it is not JSON."); }
+      if (!isObj(j) || j["version"] !== "4") return refuseBody('The body is not the open alert format: its version must be "4".');
       const status = j["status"];
-      if (typeof j["groupKey"] !== "string" || !j["groupKey"] || (status !== "firing" && status !== "resolved")) return refuse("The body is not the open alert format: it needs a groupKey and a status of firing or resolved.");
-      if (!isObj(j["commonLabels"]) || !isObj(j["commonAnnotations"]) || !Array.isArray(j["alerts"])) return refuse("The body is not the open alert format: it needs commonLabels, commonAnnotations and a list of alerts.");
+      if (typeof j["groupKey"] !== "string" || !j["groupKey"] || (status !== "firing" && status !== "resolved")) return refuseBody("The body is not the open alert format: it needs a groupKey and a status of firing or resolved.");
+      if (!isObj(j["commonLabels"]) || !isObj(j["commonAnnotations"]) || !Array.isArray(j["alerts"])) return refuseBody("The body is not the open alert format: it needs commonLabels, commonAnnotations and a list of alerts.");
       const alerts = j["alerts"] as unknown[];
-      if (alerts.length === 0 || alerts.some((a) => !isObj(a) || !isObj(a["labels"]) || !isObj(a["annotations"]) || typeof a["startsAt"] !== "string" || typeof a["fingerprint"] !== "string")) return refuse("The body is not the open alert format: every alert needs labels, annotations, startsAt and a fingerprint.");
+      if (alerts.length === 0 || alerts.some((a) => !isObj(a) || !isObj(a["labels"]) || !isObj(a["annotations"]) || typeof a["startsAt"] !== "string" || typeof a["fingerprint"] !== "string")) return refuseBody("The body is not the open alert format: every alert needs labels, annotations, startsAt and a fingerprint.");
       const starts = (alerts as Record<string, unknown>[]).map((a) => a["startsAt"] as string).filter((s) => !Number.isNaN(Date.parse(s))).sort((a, b) => Date.parse(a) - Date.parse(b));
-      if (starts.length === 0) return refuse("The body is not the open alert format: no alert has a start time that can be read.");
+      if (starts.length === 0) return refuseBody("The body is not the open alert format: no alert has a start time that can be read.");
       const started = new Date(Date.parse(starts[0] as string)).toISOString().replace(/\.\d{3}Z$/, "Z");
       const labels = texts(j["commonLabels"]);
       const notes = texts(j["commonAnnotations"]);

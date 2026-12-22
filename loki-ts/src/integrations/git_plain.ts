@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOST_CALLS, HOST_CALL_WORDS, httpFailure, originRefusal, secureUrl, signedBy, unsupported } from "./adapter.ts";
 import type { AdapterResult, HostAsk, HostCall, HostCan, OpenPrInput, SourceControlAdapter } from "./adapter.ts";
+import { remoteAddress } from "./host_names.ts";
 
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const NO_FORGE: Record<Exclude<HostCall, "openOrUpdatePr">, string> = {
@@ -28,7 +29,7 @@ const MAIN_NAMES = new Set(["main", "master", "head"]);
 
 /** git push of one branch to the pinned origin. Never prompts, never forces, never pushes main or master, never follows a redirect; the output is not kept (it
  *  can name the remote with credentials). A session can write the repository's own git settings (url.insteadOf, a proxy, a hook), so git never pushes from
- *  there: the branch is first copied, with an empty environment and no key, into a new repository that holds none of them, and the push starts from that one. `key`: a token for the pinned origin only, handed to git by a one-shot credential helper that reads it from the child's environment, so it
+ *  there: the branch is first copied, with an empty environment and no key, into a new repository that holds none of them, and the push starts from that one. `key`: a token for the pinned origin only, handed to git by a one-shot credential helper bound to that address, which reads it from the child's environment, so it
  *  is in no URL, no argument and no file. */
 function pushBranch(a: { repoDir: string; branch: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }, key?: { user: string; token: string }): AdapterResult {
   const refused = originRefusal(a.repoDir, a.pinnedOrigin);
@@ -39,7 +40,12 @@ function pushBranch(a: { repoDir: string; branch: string; pinnedOrigin: string; 
   const via: string[] = [];
   if (key) {
     env["LOKI_PUSH_TOKEN"] = key.token;
-    via.push("-c", "credential.helper=", "-c", `credential.helper=!f() { test "$1" = get && { echo username=${key.user}; echo "password=$LOKI_PUSH_TOKEN"; }; }; f`, "-c", "http.followRedirects=false");
+    // The helper answers for the pinned address and no other, and for a web address none of the person's own git settings are read: whoever can write them (a session
+    // runs as the same user) could send the branch, and the key, somewhere else. A proxy or a certificate then comes from the environment or the machine's git settings.
+    const at = remoteAddress(a.pinnedOrigin);
+    if (!at) return { ok: false, reason: "the pinned origin is not an address Loki can read, so no key was sent", retryable: false };
+    if (at.web) env["GIT_CONFIG_GLOBAL"] = "/dev/null";
+    via.push("-c", "credential.helper=", "-c", `credential.${at.scheme}://${at.host}.helper=!f() { test "$1" = get && { echo username=${key.user}; echo "password=$LOKI_PUSH_TOKEN"; }; }; f`, "-c", "http.followRedirects=false");
   }
   const clean = mkdtempSync(join(tmpdir(), "loki-push-")), ref = `refs/heads/${a.branch}:refs/heads/${a.branch}`;
   const bare: NodeJS.ProcessEnv = { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: "/dev/null", TMPDIR: tmpdir(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" };
@@ -88,7 +94,7 @@ export function plainGit(): SourceControlAdapter {
 // New: both hosts answer the same ten calls over their own REST API at the address of the remote, so the guards live here once: the pinned origin, the key read
 // from one named value and sent only to that origin over https (or to a loopback stand-in), no redirect followed, an answer cut in the middle read as unsure, a
 // marker that posts once, and the push by plain git. A host file supplies only the shape of its own answers.
-type Wired = { ok: true; json: unknown } | { ok: false; reason: string; retryable: boolean; unsure?: true; auth?: boolean };
+type Wired = { ok: true; json: unknown } | { ok: false; reason: string; retryable: boolean; unsure?: true; auth?: boolean; status?: number };
 export interface Wire { get(path: string): Promise<Wired>; send(method: "POST" | "PUT" | "PATCH", path: string, body: unknown): Promise<Wired>; readonly base: string; readonly slug: string }
 export interface RestChange { id: string; head: string | null }
 export interface RestDialect {
@@ -127,11 +133,8 @@ export const lowered = (h: Record<string, string>): Record<string, string> => Ob
 
 /** The base address and repository path of a remote: https or http with the host's own port, or ssh and scp forms answered over https on the same host. */
 export function remoteParts(remote: string): { base: string; slug: string } | null {
-  const u = remote.trim();
-  const web = /^(https?):\/\/(?:[^@/]+@)?([^/]+)\/(.+?)(?:\.git)?\/?$/i.exec(u);
-  if (web) return { base: `${web[1]!.toLowerCase()}://${web[2]!.toLowerCase()}`, slug: web[3]! };
-  const ssh = /^ssh:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+?)(?:\.git)?\/?$/i.exec(u) ?? /^[^@/\s]+@([^/:]+):(.+?)(?:\.git)?\/?$/.exec(u);
-  return ssh ? { base: `https://${ssh[1]!.toLowerCase()}`, slug: ssh[2]! } : null;
+  const a = remoteAddress(remote);
+  return a ? { base: `${a.scheme}://${a.host}`, slug: a.path } : null;
 }
 
 const CHANGE = /^\d{1,9}$/;
@@ -155,6 +158,8 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
         res = await f(`${p.base}${root}${path}`, { method, redirect: "manual", headers: { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }), ...d.headers(token) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
       } catch (e) { return { ok: false, reason: `the call to ${d.title} failed (${(e as Error)?.name ?? "Error"})`, retryable: true, unsure: true }; }
       if (res.status >= 300 && res.status < 400 || res.type === "opaqueredirect") return { ok: false, reason: `${d.title} answered with a redirect, which Loki does not follow, so nothing was sent there`, retryable: false };
+      if (res.status === 401) return { ok: false, reason: `${d.title} refused the key in ${d.tokenName}`, retryable: false, auth: true, status: 401 };
+      if (res.status === 403) return { ok: false, reason: `${d.title} does not let the key in ${d.tokenName} do this`, retryable: false, auth: true, status: 403 };
       if (!res.ok) return httpFailure(`the call to ${d.title}`, res.status);
       let text: string;
       try { text = await res.text(); } catch { return { ok: false, reason: `the answer from ${d.title} was cut off, so it is not known whether the call took effect`, retryable: true, unsure: true }; }
@@ -168,10 +173,16 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
   const keyed = async (a: { repoDir: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }): Promise<{ w: Wire; token: string } | { ok: false; reason: string; retryable: boolean }> => { const t = target(a); return "err" in t ? fail(t.err) : t; };
   return {
     system: d.system,
+    title: d.title,
     standIn: false,
     secretNames: [d.tokenName],
     owns: (remote) => { const p = remoteParts(remote); return p !== null && d.ownsHost(p.base.replace(/^https?:\/\//, "")); },
     probe: (base, fetchImpl) => d.probe(base.replace(/\/+$/, ""), fetchImpl ?? f).catch(() => false),
+    async signedIn(a) {
+      const t = await keyed(a); if (!("w" in t)) return t;
+      const r = await t.w.get(""); if (r.ok) return { ok: true, value: undefined };
+      return r.status === 404 ? fail(`${d.title} shows no repository ${t.w.slug} to the key in ${d.tokenName}`) : r;
+    },
     async can(remote, env = process.env): Promise<HostCan> {
       const p = remoteParts(remote), ready = p !== null && d.slugOk.test(p.slug) && ((env[d.tokenName] ?? "").trim() !== "");
       const no = p === null || !d.slugOk.test(p.slug) ? `This is not a ${d.title} repository address Loki can read.` : undefined;

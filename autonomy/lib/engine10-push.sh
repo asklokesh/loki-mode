@@ -401,7 +401,7 @@ _loki_origin_refusal() {
         *github.com*)
             echo "origin names github.com but is not a plain https or ssh OWNER/REPO URL (embedded credentials, extra path segments or unusual characters are refused)" ;;
         *)
-            echo "origin is not on github.com; for your own GitHub server name it: loki start --host HOST (docs/server-hosted-github.md)" ;;
+            echo "origin is not on github.com; for your own GitHub server name it: loki start --host HOST (docs/server-hosted-github.md); for a GitLab or Forgejo server: loki doctor --repo --name-host gitlab (or forgejo)" ;;
     esac
 }
 

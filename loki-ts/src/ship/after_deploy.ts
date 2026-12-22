@@ -178,12 +178,14 @@ export type Closing = { state: "live" | "stopped" | "still_happening" | "cannot_
 export function closingCheck(a: { live_at: string; now: string; window_h?: number; fired_since: number; before: number | null; after: number | null; count_read: boolean }): Closing {
   const h = a.window_h ?? 24;
   const until = new Date(Date.parse(a.live_at) + h * 3_600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
-  if (a.fired_since > 0) return { state: "still_happening", say: `Still happening: seen ${a.fired_since} times since the fix went live.` };
-  if (Date.parse(a.now) < Date.parse(until)) return { state: "live", say: `The fix is live. Watching until ${until}.`, until };
+  const times = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
+  if (a.fired_since > 0) return { state: "still_happening", say: `Still happening: the alert came ${times(a.fired_since, "time")} since the fix went live.` };
+  if (Date.parse(a.now) < Date.parse(until)) return { state: "live", say: `The fix is live. Watching until ${until.slice(0, 16).replace("T", " ")} UTC.`, until };
   if (!a.count_read) return { state: "stopped", say: `Stopped: no alert for it came again in ${h} hours.` };
   if (a.after === null) return { state: "cannot_tell", say: "Cannot tell: the error count could not be read." };
   if (a.before !== null && a.after > 0 && a.after >= a.before) return { state: "still_happening", say: `Still happening: ${a.before} errors before the fix, ${a.after} after.` };
   if (a.before === null && a.after > 0) return { state: "cannot_tell", say: `Cannot tell: no alert for it came again, but there are ${a.after} errors and the count before the fix was not read.` };
+  if (a.after > 0) return { state: "stopped", say: `The alert stopped: it did not come again in ${h} hours. ${times(a.after, "error")} still counted, ${a.before} before the fix.` };
   return { state: "stopped", say: `Stopped: not seen again in ${h} hours (${a.before ?? "an unknown number of"} errors before, ${a.after} after).` };
 }
 

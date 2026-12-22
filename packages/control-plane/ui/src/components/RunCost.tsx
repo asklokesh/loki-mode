@@ -32,11 +32,11 @@ export function RunCostView({ a, error, onRetry }: RunCostViewProps) {
   if (!b && a.spent_usd === null) return <p className="note">Not measured: this run recorded no cost.</p>;
   return (
     <dl className="kv">
-      {a.spent_usd !== null ? <><dt>Cost</dt><dd>{usd(a.spent_usd)}{typeof a.minutes === "number" ? `, ${minutesWord(a.minutes)}` : ""}</dd></> : null}
+      {a.spent_usd !== null ? <><dt>Cost</dt><dd>{usd(a.spent_usd)}{typeof a.minutes === "number" ? `, ${minutesWord(a.minutes)}` : ""}{a.quoted ? `; quoted ${usd(a.quoted.usd_low)} to ${usd(a.quoted.usd_high)}` : ""}</dd></> : null}
       {b?.per_line_usd != null ? <><dt>Per finished line</dt><dd>{usd(b.per_line_usd)}{b.lines_done !== null ? ` over ${b.lines_done} line${b.lines_done === 1 ? "" : "s"}` : ""}</dd></> : null}
       {b?.per_merged_usd != null ? <><dt>Per merged change</dt><dd>{usd(b.per_merged_usd)} over {b.tries} {b.tries === 1 ? "try" : "tries"}</dd></> : null}
       {b?.own_retries_usd != null ? <><dt>Spent on fixing it again in this run</dt><dd>{usd(b.own_retries_usd)}</dd></> : null}
-      {b?.say ? <><dt>In words</dt><dd>{b.say}</dd></> : null}
+      {b && a.spent_usd === null && b.say ? <><dt>In words</dt><dd>{b.say}</dd></> : null}
     </dl>
   );
 }

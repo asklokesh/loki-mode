@@ -103,7 +103,7 @@ export function runPushPr(a: { repoDir: string; branch: string; title: string; b
   return { ok: true, url, localOk, existing: markers.includes("reused") ? true : markers.includes("created") ? false : null }; // null = unknown, never fabricated
 }
 const OTHER_HOST_SYNC = "this origin is not on GitHub, so the synchronous push cannot open its pull request; runPushPrLedgered opens it through the code host adapter";
-const HOST_ENV_KEYS = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK"] as const;
+const HOST_ENV_KEYS = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "GIT_SSL_CAINFO", "SSL_CERT_FILE"] as const;
 /** The environment an other host's adapter gets: what git needs and the token name the adapter lists in secretNames, nothing else of the machine's. */
 export function hostEnv(host: SourceControlAdapter, from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: "0" };
@@ -254,6 +254,12 @@ export function runPrReady(a: { repoDir: string; branch: string; bodyFile: strin
   const r = spawnBounded([a.scriptPath ?? DEFAULT_PUSH_SH, "pr-ready", a.repoDir, a.branch, a.bodyFile, a.url, ...(a.keepDraft ? ["--keep-draft"] : []), ...(a.title ? ["--title", a.title] : [])], env); // #687: a continued draft keeps its draft state until a run proves it
   if (r.status !== 0) return { ok: false, reason: failReason("engine10-push.sh", "pr-ready", r) };
   return { ok: true };
+}
+/** runPrReady for any origin: another code host gets the same body, title and draft state through its adapter, so an open pull request never keeps the text of an older head. */
+export async function refreshPr(a: Parameters<typeof runPrReady>[0]): Promise<ReturnType<typeof runPrReady>> {
+  const host = otherHostFor(a.pinnedOrigin); if (!host) return runPrReady(a);
+  const r = await host.updatePr({ repoDir: a.repoDir, branch: a.branch, bodyFile: a.bodyFile, url: a.url, pinnedOrigin: a.pinnedOrigin, keepDraft: a.keepDraft === true, ...(a.title ? { title: a.title } : {}), env: hostEnv(host, a.env ?? process.env) });
+  return r.ok ? { ok: true } : { ok: false, reason: maskOutbound(r.reason).slice(0, 500) };
 }
 /** RECEIPT-STATUS: the commit status loki/receipt on `sha`, through the push script with the same pinned origin and token scoping as push-pr.
  *  False when it was not set (an origin on another host, a sha that is not 40 hex, or a failed call). Never throws. */
@@ -546,9 +552,9 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
     return fenceNote === null;
   };
   const contNotes: string[] = []; // #687: the same pull request gets this run's body and title; a draft stays a draft until a run proves it
-  if (cont && existing === true && !localOk && stillHeld()) { const rr = runPrReady({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the continued pull request kept its old body: ${rr.reason}`); }
+  if (cont && existing === true && !localOk && stillHeld()) { const rr = await refreshPr({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the continued pull request kept its old body: ${rr.reason}`); }
   else if (cont && existing === false) contNotes.push(`the draft ${cont.pr_url} was no longer open, so this run opened ${url} from the same branch`);
-  else if (!cont && existing === true && !localOk && !otherHost(pinnedOrigin)) { const rr = runPrReady({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the open pull request kept its old body: ${rr.reason}`); } // ADR-0007: the one pull request of this branch is rewritten at the end, never a second one
+  else if (!cont && existing === true && !localOk) { const rr = await refreshPr({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the open pull request kept its old body: ${rr.reason}`); } // ADR-0007: the one pull request of this branch is rewritten at the end, never a second one
   if (draft && !localOk && !otherHost(pinnedOrigin)) recordRunDraft(ctx.runDir, url, pushBranch);
   ctx.emit("pr.opened", "pr", { url, draft, existing });
   const headSha = ctx.headSha ?? safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();

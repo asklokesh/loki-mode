@@ -297,7 +297,7 @@ export function runCostOf(db: Db, source: string, run: string, view?: View, nowM
   const q = quotedBand(evs.find((e) => e.type === "run.started")?.data["quote"], row.size);
   const quoted = q ? { usd_low: q.usd_low, usd_high: q.usd_high, from: q.from, runs: q.runs } : null;
   let pace: RunCostView["pace"];
-  if (spent === null) pace = { usd: null, say: "Not measured: this run has no stored cost." };
+  if (spent === null) pace = { usd: null, say: running ? "Nothing measured yet." : "Not measured: this run has no stored cost." };
   else {
     const at = running && q?.minutes != null && mins !== null && mins >= 1 && q.minutes > mins ? micros(spent * q.minutes / mins) : null;
     pace = at !== null ? { usd: at, say: `Has cost ${usdText(spent)} in ${mins} minutes; at this pace about ${usdText(at)}` } : { usd: null, say: mins === null ? `Has cost ${usdText(spent)}` : `Has cost ${usdText(spent)} in ${mins} minute${mins === 1 ? "" : "s"}` };
@@ -315,7 +315,7 @@ export function runCostOf(db: Db, source: string, run: string, view?: View, nowM
     const fixed = costEvents.filter((e) => e.stage === "fix");
     const retries = row.tampered === 1 ? null : fixed.length > 0 ? micros(fixed.reduce((n, e) => n + (e.data["usd"] as number), 0)) : row.fixRounds === 0 && costEvents.length > 0 ? 0 : null;
     const say = [
-      spent === null ? "This run has no stored cost, so nothing is priced per line." : lines === null ? `This run cost ${usdText(spent)}; it recorded no list of lines to count.` : lines === 0 ? `This run cost ${usdText(spent)} and none of its lines hold.` : `This run cost ${usdText(spent)} for ${lines} line${lines === 1 ? "" : "s"} that hold, ${usdText(perLine!)} a line.`,
+      spent === null ? "This run has no stored cost, so nothing is priced per line." : lines === null ? `This run cost ${usdText(spent)}; it recorded no list of lines to count.` : lines === 0 ? `This run cost ${usdText(spent)} and none of its lines hold.` : `This run cost ${usdText(spent)} for ${lines} line${lines === 1 ? " that holds" : "s that hold"}, ${usdText(perLine!)} a line.`,
       merged === true ? (perMerged !== null ? `The change merged; with ${same.length === 1 ? "its one try" : `all ${same.length} tries, failed ones included,`} it cost ${usdText(perMerged)}.` : "The change merged, but no try has a stored cost.") : merged === false ? "The change has not merged." : "Whether the change merged is not known.",
       retries !== null && retries > 0 ? `${usdText(retries)} of this run went into retries.` : retries === 0 ? "None of it went into retries." : "",
     ].filter((x) => x !== "").join(" ");

@@ -9,7 +9,7 @@ import { capMeter, type BudgetCrossing } from "../e10ext/budget_cap.ts";
 import { resizeCap } from "../util/run_cap.ts"; import { loadProjectApi } from "../project_model/resolve.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
 import { FLOW, runMachine } from "./machine.ts";
 import { withFailover, type FailoverRecord } from "../runner/provider_failover.ts";
-import { endpointHostOf } from "../runner/types.ts";
+import { standInHost } from "../runner/providers.ts";
 import { MODEL_POLICY_ENV, policyInForce, standInFor } from "../runner/router/policy.ts";
 import { saidYesFor } from "../util/company_endpoints.ts";
 import { cancelSessions, createSessionRunner, resolveModel, type EmitFn } from "./session.ts";
@@ -84,7 +84,7 @@ export async function main(args: string[]): Promise<number> {
         return { role: "build", from, to: standInFor(policy, "build", from) };
       },
       makeModelRunner: (m) => createSessionRunner({ provider, model: m, emit: emit as EmitFn, lokiRoot, remaining }),
-      endpointOf: endpointHostOf,
+      endpointOf: (m) => standInHost(provider, m),
       saidYes: (host) => saidYesFor(host),
     });
     const externalPatch = process.env.LOKI_E10_SEAL_EXISTING_PATCH || undefined; // CW-12 B2: only the implement stage may see the diff path; take it here and remove it so no session, check or child inherits it

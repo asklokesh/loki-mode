@@ -23,8 +23,11 @@ export interface Trigger {
   describe(): string;
   /** The first due time after `after` (UTC ISO), or null when there is none. */
   next?(after: string): string | null;
-  /** A signed call from outside; { ok: true, value: null } is a call that starts nothing. */
-  accept?(request: Request): Promise<AdapterResult<Firing | null>>;
+  /** Why the headers alone show that no sender of this job made the call, asked before a byte of the body is read; null when the sender is proven or only the
+   *  body can prove it. A refused call is then answered without its body in memory. */
+  headersRefuse?(headers: Headers): string | null;
+  /** A signed call from outside; { ok: true, value: null } is a call that starts nothing. proven: the sender is known and it is the body that was refused. */
+  accept?(request: Request): Promise<AdapterResult<Firing | null> & { proven?: true }>;
 }
 
 type Opts = { secret: (name: string) => string | null; line?: string };

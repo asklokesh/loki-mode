@@ -276,19 +276,22 @@ export function mount(ctx: RouteCtx): void {
 
   ctx.app.post("/v1/jobs/:id/fire", async (c) => {
     // Without a sign-in (auth.ts JOB_CALL) only an alert may come in, by the secret of its sender; every refusal is then the same one, so it names no job.
-    const known = currentActor() !== null, needsSignIn = (): Response => c.json({ error: "this Loki Hub needs your sign-in: run loki dashboard, or send the token in ~/.loki/control/token", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
+    const known = currentActor() !== null, needsSignIn = (): Response => c.json({ error: "This call was not accepted. Sign in to this Hub, or, for a job that an alert starts, send the secret of its alert sender as a bearer token: the card of the app on Deploys says where that secret is kept.", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     const line = lineOf(c.req.param("id") ?? "");
     if (!line) return known ? notFound(c) : needsSignIn();
     const spec = fileOf(line).spec;
     const kind = spec?.when.kind;
     if (!known && kind !== "alertmanager") return needsSignIn();
     if (!spec || (kind !== "webhook" && kind !== "alertmanager")) return c.json({ error: "This job does not start from a web call.", code: "not_a_web_job" }, 400);
-    const text = await c.req.text();
     // a secret that cannot be read is no secret: the sender then does not match, and the call starts nothing
     const t = trigger(spec.when, { secret: (name) => { try { return secretStore(process.env).read(name)?.trim() || null; } catch { return null; } } });
     if (!t?.accept) return c.json({ error: "This job cannot take a web call.", code: "not_a_web_job" }, 400);
-    const got = await t.accept(new Request(c.req.url, { method: "POST", headers: c.req.raw.headers, body: text }));
-    if (!got.ok) return known ? c.json({ ok: false, error: got.reason }, 401) : needsSignIn();
+    // The headers are asked first, so a caller nobody knows is answered at once and its body never reaches memory. What stays open: a call with fresh signature
+    // headers must be read to be proven, so such a body is held until its signature is checked, and its slower answer can tell that an alert job has this id.
+    const early = t.headersRefuse?.(c.req.raw.headers) ?? null;
+    if (early !== null) return known ? c.json({ ok: false, error: early }, 401) : needsSignIn();
+    const got = await t.accept(new Request(c.req.url, { method: "POST", headers: c.req.raw.headers, body: await c.req.text() }));
+    if (!got.ok) return known || got.proven ? c.json({ ok: false, error: got.reason }, got.proven ? 400 : 401) : needsSignIn();
     const f = got.value;
     if (!f) return c.json({ ok: true, fired: false });
     const problem = (f as { problem?: { key: string; title: string; status: "firing" | "resolved"; alerts: number } }).problem;
