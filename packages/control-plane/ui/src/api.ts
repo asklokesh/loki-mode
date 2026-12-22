@@ -737,7 +737,7 @@ export interface MontricsPage {
 export interface MontricsRows { measure: MeasureId; name: string; say: string; total: number; rows: Row[]; next_cursor: string | null }
 export interface RunTrace {
   trace_id: string | null; link: string | null; goal_id: string | null; work_id: string | null;
-  spans: { id: string; parent: string | null; kind: "run" | "stage" | "session" | "model_call" | "tool" | "check" | "act"; name: string; start: string; end: string; ok: boolean; usd: number | null; model: string | null; agent: string | null; session: string | null }[];
+  spans: { id: string; parent: string | null; kind: "run" | "stage" | "session" | "model_call" | "tool" | "check" | "act"; name: string; start: string; end: string; /** null: not known yet */ ok: boolean | null; usd: number | null; model: string | null; agent: string | null; session: string | null }[];
   missing: string[];
 }
 const mqs = (q: Record<string, string>): string => { const sp = new URLSearchParams(); for (const [k, v] of Object.entries(q)) if (v) sp.set(k, v); const s = sp.toString(); return s ? `?${s}` : ""; };

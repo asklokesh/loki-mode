@@ -37,6 +37,14 @@ check(spans.length > 0 && spans.every((s: { traceId: string }) => s.traceId === 
 check(JSON.stringify(sp.spansOf(events, tid)) === JSON.stringify(spans), "ids are deterministic");
 check(!JSON.stringify(spans).includes("ACME-PRIVATE-TASK") && !JSON.stringify(spans).includes("secret-repo"), "task text and file path appear in no span");
 
+// How it went: a success only for a run that reached its goal, "not known" for an act with no answer and a run with no end; a model's name with its maker leaves, a path does not.
+const spanOf = (evs: unknown[], kind: string) => sp.spansOf(evs, tid).find((s: { kind: string }) => s.kind === kind), ends = (verdict: string) => spanOf([...events.slice(0, -1), ev("run.completed", 40, null, { verdict })], "run").ok;
+check(ends("VERIFIED") === true && ends("ALREADY_SATISFIED") === true && ["NOT_PROVEN", "SPEC_CONFLICT", "TAMPERED", "CANCELLED", "FAILED"].every((v) => ends(v) === false) && spanOf(events.slice(0, -1), "run").ok === null, "a run is a success only when it reached its goal, and not known before it ends");
+const act = (outcome?: string) => spanOf([events[0], ev("act.intent", 1, "pr", { key: "k", act: "push" }), ...(outcome ? [ev("act.result", 2, "pr", { key: "k", outcome })] : []), ev("cost", 3, null, {})], "act");
+check(act().ok === null && act("unknown").ok === null && act("done").ok === true && act("absent").ok === false && /"status":\{"code":0\}/.test(send.bodyOf([act()])), "an outside act with no answer is not known, never failed");
+const modelOf = (model: string) => spanOf([events[0], ev("model.call", 1, "plan", { call_id: "c", model, outcome: "ok" })], "model_call").attributes["loki.model"];
+check(modelOf("maker/model-x") === "maker/model-x" && modelOf("service/maker/model-x:free") === "service/maker/model-x:free" && [SECRET_PATH, "../x/y", "a/b/c/d", "a b/c"].every((m) => modelOf(m) === undefined), "a model keeps its maker's name, and a path is still left out");
+
 const base = mkdtempSync(join(tmpdir(), "loki-safe-trace-"));
 const newRun = (lokiRoot: string, id: string) => { const d = join(lokiRoot, "runs", id); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "events.jsonl"), `${eventsOf(id).map((e) => JSON.stringify(e)).join("\n")}\n`); return d; };
 const play = async (runDir: string, id: string) => { for (const e of eventsOf(id)) send.onAppended(e, runDir); await send.flushTrace({ runDir, runId: id }); };
@@ -90,6 +98,18 @@ try {
   await send.sendPending(rootD);
   check(back.got.length === sentTo, "400: not tried again");
   await back.stop();
+
+  // A folder beside a collector that is away: the folder gets every span once, however often the collector is tried, and the collector gets them all when it is back.
+  const rootI = join(base, "i"), dirI = newRun(rootI, "run-9"), both = join(base, "both"), flaky = await startStandIn("503"), inFolder = (): string[] => readFileSync(join(both, "traces.jsonl"), "utf8").split("\n").filter(Boolean).flatMap((l) => JSON.parse(l).resourceSpans[0].scopeSpans[0].spans.map((s: { spanId: string }) => s.spanId));
+  process.env["LOKI_TRACE_ENDPOINT"] = flaky.url; process.env["LOKI_TRACE_FILE"] = both;
+  await play(dirI, "run-9");
+  for (let i = 0; i < 2; i++) await send.sendPending(rootI, process.env, 5000, true);
+  const keptThen = state(dirI).kept;
+  flaky.mode = "200"; const from = flaky.got.length, r9 = await send.sendPending(rootI, process.env, 5000, true), st9 = state(dirI);
+  const arrived = flaky.got.slice(from).flatMap((g) => JSON.parse(g.body).resourceSpans[0].scopeSpans[0].spans.map((s: { spanId: string }) => s.spanId));
+  check(keptThen === total("run-9") && inFolder().length === total("run-9") && new Set(inFolder()).size === total("run-9"), `a folder beside a collector that is away gets every span once (${inFolder().length} of ${total("run-9")})`);
+  check(r9.sent === total("run-9") && arrived.length === total("run-9") && st9.kept === 0 && st9.dropped === 0 && JSON.stringify(st9.by) === "{}", "the collector gets them all when it is back, and nothing is left over");
+  delete process.env["LOKI_TRACE_FILE"]; await flaky.stop();
 
   // Slow collector: the run's end waits no more than five seconds, spans kept.
   const rootE = join(base, "e"), dirE = newRun(rootE, "run-5");

@@ -14,7 +14,9 @@ import { changes, events, localRepos, orgs, prOutcomes, prState, runs, scorecard
 import { effectiveVerdict } from "./integrity.ts";
 import { titleOf } from "./runs.ts";
 import { queueEnds } from "./routes/queue.ts";
-import { groupOf, pausedRuns, waitingOf, withQueue } from "./routes/work.ts";
+import { needsOfGoal } from "./routes/needs.ts";
+import { goalOfChange, type GoalView } from "./routes/programs.ts";
+import { groupOf, hiddenRun, pausedRuns, waitingOf, withQueue } from "./routes/work.ts";
 
 const DAY_MS = 86_400_000;
 export const FACTS_TTL_MS = 30_000;
@@ -30,7 +32,8 @@ const repoOf = (r: Run): string | null => {
   return m ? m[1]!.toLowerCase() : null;
 };
 
-/** What the scorecard rows and the accuracy ledger say became of each pull request: reverted and stayed, by the pull request's address. */
+/** What the scorecard rows and the accuracy ledger say became of each pull request: reverted and stayed, by the pull request's address. The ledger's rule (routes/stats.ts
+ *  ledgerRows) leads: a person's override decides, then a revert either of them knows, because a card made before the revert cannot know of it. */
 function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Map<string, { reverted: boolean | null; stayed: boolean | null }> {
   const out = new Map<string, { reverted: boolean | null; stayed: boolean | null }>();
   const want = new Set(urls);
@@ -45,14 +48,16 @@ function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Ma
   }
   for (const part of chunk([...want])) {
     for (const o of db.select().from(prOutcomes).where(inArray(prOutcomes.prUrl, part)).all()) {
-      const reverted = o.override === "reverted" ? true : o.override === "not_reverted" ? false : o.revert === "reverted" ? true : o.revert === "none" ? false : null;
-      const have = out.get(o.prUrl);
-      let stayed: boolean | null = have?.stayed ?? null;
-      if (have === undefined || stayed === null) {
-        if (o.state === "merged" && reverted === true) stayed = false;
-        else if (o.state === "merged" && reverted === false && o.mergedAt && o.revertCheckedAt && Date.parse(o.revertCheckedAt) - Date.parse(o.mergedAt) >= STAY_DAYS * DAY_MS) stayed = true;
+      const have = out.get(o.prUrl), merged = o.state === "merged", said = (o.override === "reverted" || o.override === "not_reverted") && (merged || o.state === null) ? o.override : null;
+      const seen = !merged ? null : o.revert === "reverted" ? true : o.revert === "none" ? false : null;
+      const reverted = said ? said === "reverted" : have?.reverted === true || seen === true ? true : have?.reverted ?? seen;
+      let stayed: boolean | null = false;
+      if (reverted !== true) {
+        stayed = have?.reverted === true ? null : have?.stayed ?? null; // a card that called it reverted was overruled, so what it says of staying is too
+        const readAt = said ? o.overrideAt : o.revertCheckedAt;
+        if (stayed === null && merged && reverted === false && o.mergedAt && readAt && Date.parse(readAt) - Date.parse(o.mergedAt) >= STAY_DAYS * DAY_MS) stayed = true;
       }
-      out.set(o.prUrl, { reverted: have?.reverted ?? reverted, stayed });
+      out.set(o.prUrl, { reverted, stayed });
     }
   }
   return out;
@@ -65,11 +70,32 @@ const deployStatus = (s: string | null): Deploy["status"] | null => {
   return null; // a deploy that is only started is not yet one the page counts
 };
 
-function build(db: Db, view: View | undefined, now: number): Facts {
+/** A long goal as Needs you and Work count it: one row that stands for its parts. wait: what it asks of a person, null when it asks nothing; open: it has not ended. */
+interface Standing { id: string; goal: string; repo: string | null; open: boolean; wait: { on: "answer" | "decide" | "held"; why: string } | null }
+const standingOf = (g: GoalView): Standing => {
+  const need = g.bucket === "needs" ? needsOfGoal(g, () => null)[0] : undefined;
+  return { id: g.program_id, goal: g.goal, repo: g.origin?.toLowerCase() ?? null, open: g.bucket === "needs" || g.bucket === "running", wait: need ? { on: need.kind === "question" ? "answer" : need.kind === "approval" ? "decide" : "held", why: need.why } : null };
+};
+
+/** The titles of these runs, by run key: what the intake stage said of the task. */
+function titlesOf(db: Db, want: ReadonlySet<string>): Map<string, string | null> {
+  const out = new Map<string, string | null>();
+  for (const x of db.select({ s: events.sourceId, r: events.runId, d: events.data }).from(events).where(and(eq(events.type, "stage.completed"), eq(events.stage, "intake"))).all()) { const k = `${x.s}/${x.r}`; if (want.has(k) && !out.has(k)) out.set(k, titleOf(x.d as Record<string, unknown>)); }
+  return out;
+}
+
+function build(db: Db, view: View | undefined, now: number, goals: readonly Standing[]): Facts {
   const rows = db.select().from(runs).where(view ? within(view, runs.orgId, runs.originRepo) : undefined).all();
   rows.sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? "") || a.sourceId.localeCompare(b.sourceId) || a.runId.localeCompare(b.runId)); // oldest first
   const groups = new Map<string, Run[]>();
   for (const r of rows) { const g = groupOf(r); const l = groups.get(g); if (l) l.push(r); else groups.set(g, [r]); }
+  // a Loki command line that was recorded as a task is not work: Work does not list it (routes/work.ts hiddenRun), so nothing here counts it
+  const titles = titlesOf(db, new Set([...groups.values()].map((l) => keyOf(l[l.length - 1]!))));
+  const commands = [...groups].filter(([, l]) => l.length === 1 && hiddenRun(l[0]!, titles.get(keyOf(l[0]!)) ?? null, false));
+  for (const part of chunk(commands)) {
+    const sealed = new Set(db.select({ s: events.sourceId, r: events.runId }).from(events).where(and(eq(events.type, "receipt.sealed"), inArray(events.runId, part.map(([, l]) => l[0]!.runId)))).all().map((x) => `${x.s}/${x.r}`));
+    for (const [id, l] of part) if (!sealed.has(keyOf(l[0]!))) groups.delete(id);
+  }
   const newest = [...groups.values()].map((l) => l[l.length - 1]!);
 
   // the Hub's own receive time of the last line of every try that has not ended
@@ -77,10 +103,9 @@ function build(db: Db, view: View | undefined, now: number): Facts {
   const open = new Set(rows.filter((r) => !r.endedAt).map(keyOf));
   if (open.size) for (const x of db.$client.query("select e.source_id s, e.run_id r, max(e.received_at) m from events e join runs u on u.source_id = e.source_id and u.run_id = e.run_id where u.ended_at is null group by e.source_id, e.run_id").all() as { s: string; r: string; m: string }[]) if (open.has(`${x.s}/${x.r}`)) heard.set(`${x.s}/${x.r}`, x.m);
 
-  // the title and the outcome of each piece's newest try
+  // the outcome of each piece's newest try
   const wantKeys = new Set(newest.map(keyOf));
-  const titles = new Map<string, string | null>(), outcomes = new Map<string, Record<string, unknown>>();
-  for (const x of db.select({ s: events.sourceId, r: events.runId, d: events.data }).from(events).where(and(eq(events.type, "stage.completed"), eq(events.stage, "intake"))).all()) if (wantKeys.has(`${x.s}/${x.r}`) && !titles.has(`${x.s}/${x.r}`)) titles.set(`${x.s}/${x.r}`, titleOf(x.d as Record<string, unknown>));
+  const outcomes = new Map<string, Record<string, unknown>>();
   for (const x of db.select({ s: events.sourceId, r: events.runId, d: events.data, q: events.seq }).from(events).where(eq(events.type, "outcome")).orderBy(events.seq).all()) if (wantKeys.has(`${x.s}/${x.r}`)) outcomes.set(`${x.s}/${x.r}`, x.d as Record<string, unknown>);
 
   const prUrls = [...new Set([...groups.values()].map((l) => l.findLast((r) => !!r.prUrl)?.prUrl).filter((u): u is string => !!u))];
@@ -95,7 +120,7 @@ function build(db: Db, view: View | undefined, now: number): Facts {
   const acks = new Map(db.select().from(workAcks).all().map((a) => [a.workId, a]));
   const paused = new Map(pausedRuns(db, null).map((p) => [`${p.source_id}/${p.run_id}`, p]));
 
-  const queueEnd = queueEnds(db.$client);
+  const queueEnd = queueEnds(db.$client), goalBy = new Map(goals.map((g) => [g.id, g])), partOf = new Map<string, Piece>(); // the newest part of each goal
 
   const pieces: Piece[] = [];
   for (const [id, list] of groups) {
@@ -131,11 +156,18 @@ function build(db: Db, view: View | undefined, now: number): Facts {
       // its item is back in the queue, so no process works on it: a try with no end is waiting, never running or lost
       if ((w.later || waiting) && !latest.endedAt) tries[tries.length - 1]!.state = "waiting";
     }
-    const repo = repoOf(latest), org = latest.orgId;
+    const repo = repoOf(latest), org = latest.orgId, goal = goalBy.get(goalOfChange(latest.changeId) ?? "");
+    if (goal && waiting?.on !== "paused") waiting = null; // the goal's row asks for all of its parts; a part the watch paused is asked for by itself, as in Needs you
     pieces.push({
       id, title: titles.get(keyOf(latest)) ?? latest.issueRef ?? latest.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: list[0]!.startedAt,
-      goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? null, tries, pr, waiting, later,
+      goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? null, tries, pr, waiting, later, ...(goal?.open ? { goes_on: true } : {}),
     });
+    if (goal) { const p = pieces[pieces.length - 1]!, have = partOf.get(goal.id); if (!have || (latest.startedAt ?? "") > (have.tries[have.tries.length - 1]!.started_at ?? "")) partOf.set(goal.id, p); }
+  }
+  for (const g of goals) {
+    if (!g.wait) continue;
+    const part = partOf.get(g.id), t = part?.tries[part.tries.length - 1];
+    pieces.push({ id: `goal:${g.id}`, title: g.goal, org: part?.org ?? null, teams: part?.teams ?? [], repo: part?.repo ?? g.repo, asked_at: null, goal_id: g.id, tries: [], pr: null, waiting: { on: g.wait.on, since: t?.ended_at ?? t?.started_at ?? null, why: g.wait.why } });
   }
 
   const pieceOfChange = new Map<string, string>();
@@ -150,8 +182,8 @@ function build(db: Db, view: View | undefined, now: number): Facts {
   const folders = new Map(db.select({ id: localRepos.sourceId, name: localRepos.name }).from(localRepos).all().map((x) => [x.id, x.name])), runnerOf = new Map(newest.map((r) => [keyOf(r), r.runnerName]));
   const lateBy = new Map<string, string>();
   for (const p of pieces) {
-    const t = p.tries[p.tries.length - 1]!;
-    if (t.state !== "lost" || !t.last_heard_at) continue;
+    const t = p.tries[p.tries.length - 1]; // a goal's own row has no try
+    if (t?.state !== "lost" || !t.last_heard_at) continue;
     const name = runnerOf.get(`${t.source_id}/${t.run_id}`) || folders.get(t.source_id), what = `${name ? `${name}` : "A machine"}${p.repo ? ` (${p.repo})` : ""}`, have = lateBy.get(what);
     if (!have || t.last_heard_at > have) lateBy.set(what, t.last_heard_at);
   }
@@ -168,16 +200,21 @@ function build(db: Db, view: View | undefined, now: number): Facts {
 }
 
 const cache = new WeakMap<object, Map<string, { at: number; facts: Facts }>>();
-/** Every piece of work in the caller's view with its tries, pull request, deploys and what became of them. Read once and kept 30 seconds per view; a caller that
- *  names `now` (a fixture, a check that must see the store as it is) gets a fresh read. */
-export function factsOf(db: Db, view: View | undefined, now?: number): Facts {
-  if (now !== undefined) return build(db, view, now);
-  const at = Date.now(), key = JSON.stringify(view ?? null);
+/** The next question reads the store again: called after every request that changed something on this Hub (app.ts), so Montrics and Needs you say the same at once. */
+export const forgetFacts = (db: Db): void => void cache.delete(db.$client);
+/** Every piece of work in the caller's view with its tries, pull request, deploys and what became of them. Kept per view until something changes on this Hub, 30 seconds at
+ *  most (another server of the same store, or a pull request read in the background, may change it too); a caller that names `now` (a fixture, a check that must see the
+ *  store as it is) gets a fresh read. goals: the long goals the caller sees (routes/work.ts goalsSeenBy); each stands for its parts, as on Work and in Needs you. */
+export function factsOf(db: Db, view: View | undefined, now?: number, goals: readonly GoalView[] = []): Facts {
+  const standing = goals.map(standingOf);
+  if (now !== undefined) return build(db, view, now, standing);
+  const at = Date.now(), key = JSON.stringify([view ?? null, standing]);
   let per = cache.get(db.$client);
   if (!per) { per = new Map(); cache.set(db.$client, per); }
   const hit = per.get(key);
   if (hit && at - hit.at < FACTS_TTL_MS) return hit.facts;
-  const facts = build(db, view, at);
+  const facts = build(db, view, at, standing);
+  for (const [k, v] of per) if (at - v.at >= FACTS_TTL_MS) per.delete(k);
   per.set(key, { at, facts });
   return facts;
 }

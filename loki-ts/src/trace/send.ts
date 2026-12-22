@@ -12,7 +12,7 @@ import { spansOf, type Span } from "./spans.ts";
 
 export type Verdict = "accepted" | "retry" | "drop";
 export interface TraceSink { name: string; /** Why the last send was not accepted, in plain words. */ why?: string; send(spans: readonly Span[], signal: AbortSignal): Promise<Verdict> }
-export interface SendState { v: 1; trace_id: string; sent: string[]; kept: number; dropped: number; tries: number; last_try: string | null; last_error: string | null; /** tries in a row that a sink asked to have again; 0 after one that was taken */ fails?: number; /** no try before this time */ not_before?: string | null; /** span ids a sink refused for good: never tried again */ gone?: string[] }
+export interface SendState { v: 1; trace_id: string; sent: string[]; kept: number; dropped: number; tries: number; last_try: string | null; last_error: string | null; /** tries in a row that a sink asked to have again; 0 after one that was taken */ fails?: number; /** no try before this time */ not_before?: string | null; /** span ids every sink refused for good: never tried again */ gone?: string[]; /** by sink, while another sink still has to take them: the span ids it took and the ones it refused, so it is not sent them twice */ by?: Record<string, { took: string[]; refused: string[] }> }
 
 const STATE_FILE = "trace-sent.json";
 const END_MS = 5000;
@@ -28,7 +28,7 @@ const kv = (k: string, v: Attr) => ({ key: k, value: typeof v === "string" ? { s
 /** The OTLP JSON body: one resource (service.name, service.version), one scope (with its version). */
 export function bodyOf(spans: readonly Span[]): string {
   const version = getVersion();
-  return JSON.stringify({ resourceSpans: [{ resource: { attributes: [kv("service.name", "loki"), kv("service.version", version)] }, scopeSpans: [{ scope: { name: "loki", version }, spans: spans.map((s) => ({ traceId: s.traceId, spanId: s.spanId, ...(s.parentSpanId ? { parentSpanId: s.parentSpanId } : {}), name: s.name, kind: 1, startTimeUnixNano: s.startUnixNano, endTimeUnixNano: s.endUnixNano, status: { code: s.ok ? 1 : 2 }, attributes: Object.entries(s.attributes).map(([k, v]) => kv(k, v)) })) }] }] });
+  return JSON.stringify({ resourceSpans: [{ resource: { attributes: [kv("service.name", "loki"), kv("service.version", version)] }, scopeSpans: [{ scope: { name: "loki", version }, spans: spans.map((s) => ({ traceId: s.traceId, spanId: s.spanId, ...(s.parentSpanId ? { parentSpanId: s.parentSpanId } : {}), name: s.name, kind: 1, startTimeUnixNano: s.startUnixNano, endTimeUnixNano: s.endUnixNano, status: { code: s.ok === null ? 0 : s.ok ? 1 : 2 }, attributes: Object.entries(s.attributes).map(([k, v]) => kv(k, v)) })) }] }] });
 }
 
 function headersOf(raw: string | undefined): Record<string, string> {
@@ -116,26 +116,36 @@ function spansFor(events: readonly EventEnvelope[]): { traceId: string; spans: S
 }
 const lastNano = (events: readonly EventEnvelope[]): bigint => { const n = Date.parse(events[events.length - 1]?.ts ?? ""); return Number.isFinite(n) ? BigInt(n) * 1000000n : 0n; };
 
-/** Sends what the state does not hold yet, to every sink. A span is marked sent only when no sink asked to try again and one accepted it;
- *  when every sink refused it for good it is counted as dropped, with the reason. Returns how many spans were accepted. */
+/** Sends each sink what it has not answered for yet. A span is done once every sink took it or refused it for good: sent when one took it, dropped (counted, with the
+ *  reason) when all refused. A sink that took a span is never sent it again while another one still asks for it later. Returns how many spans are newly sent. */
 async function sendSpans(sinks: readonly TraceSink[], spans: readonly Span[], st: SendState, signal: AbortSignal): Promise<number> {
-  const sent = new Set(st.sent), gone = new Set(st.gone ?? []);
-  const todo = spans.filter((s) => !sent.has(s.spanId) && !gone.has(s.spanId));
+  const over = new Set([...st.sent, ...(st.gone ?? [])]);
+  const todo = spans.filter((s) => !over.has(s.spanId));
   if (todo.length === 0) return 0;
   st.tries++; st.last_try = new Date().toISOString();
-  let accepted = 0, retry = false, dropReason: string | null = null, allDrop = true;
+  let retry = false, why: string | null = null;
+  const by = (st.by ??= {}), took = new Map<string, Set<string>>(), refused = new Map<string, Set<string>>();
   for (const sink of sinks) {
-    let v: Verdict = "retry";
-    try { v = await sink.send(todo, signal); } catch { sink.why = "the sink failed"; }
-    if (v === "retry") { retry = true; allDrop = false; st.last_error = sink.why ?? "kept for later"; }
-    else if (v === "accepted") allDrop = false;
-    else dropReason = `${sink.name}: ${sink.why ?? "refused"}`;
+    const mine = (by[sink.name] ??= { took: [], refused: [] }), had = new Set([...mine.took, ...mine.refused]), next = todo.filter((s) => !had.has(s.spanId));
+    if (next.length > 0) {
+      let v: Verdict = "retry";
+      try { v = await sink.send(next, signal); } catch { sink.why = "the sink failed"; }
+      if (v === "retry") { retry = true; why = sink.why ?? "kept for later"; }
+      else {
+        (v === "accepted" ? mine.took : mine.refused).push(...next.map((s) => s.spanId));
+        if (v === "drop") why ??= `${sink.name}: ${sink.why ?? "refused"}`;
+      }
+    }
+    took.set(sink.name, new Set(mine.took)); refused.set(sink.name, new Set(mine.refused));
   }
-  if (retry) { st.fails = (st.fails ?? 0) + 1; st.not_before = new Date(Date.now() + waitMs(st.fails)).toISOString(); return 0; }
-  st.fails = 0; st.not_before = null;
-  if (allDrop) { st.dropped += todo.length; st.gone = [...(st.gone ?? []), ...todo.map((s) => s.spanId)]; st.last_error = dropReason; return 0; }
-  st.sent.push(...todo.map((s) => s.spanId)); accepted = todo.length; st.last_error = dropReason;
-  return accepted;
+  st.last_error = why;
+  if (retry) { st.fails = (st.fails ?? 0) + 1; st.not_before = new Date(Date.now() + waitMs(st.fails)).toISOString(); } else { st.fails = 0; st.not_before = null; }
+  const done = todo.map((s) => s.spanId).filter((id) => sinks.every((k) => took.get(k.name)!.has(id) || refused.get(k.name)!.has(id)));
+  const sent = done.filter((id) => sinks.some((k) => took.get(k.name)!.has(id))), isSent = new Set(sent), gone = done.filter((id) => !isSent.has(id)), isDone = new Set(done);
+  st.sent.push(...sent);
+  if (gone.length > 0) { st.dropped += gone.length; st.gone = [...(st.gone ?? []), ...gone]; }
+  for (const [name, x] of Object.entries(by)) { x.took = x.took.filter((id) => !isDone.has(id)); x.refused = x.refused.filter((id) => !isDone.has(id)); if (x.took.length + x.refused.length === 0) delete by[name]; }
+  return sent.length;
 }
 
 // ---- in a run ----

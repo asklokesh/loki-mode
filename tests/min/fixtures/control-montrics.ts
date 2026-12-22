@@ -6,10 +6,15 @@
 //   M4 the run columns trace_id, goal_id and label_version come from run.started and stay when the run's events are deleted
 //   M6 the five endings: a run whose queue item is held or unknown waits on a person, one that is not now waits on nobody and is not "not delivered", in Montrics and in Work alike; a
 //      button puts a held one back; an item of another organisation, and a store without the endings columns, change nothing; a team and a silent machine are named, never an id
+//   M7 Montrics says what the rest of the Hub says: a known revert or an override over an older card; a goal waits once and a Loki command typed as a task never, as in Work;
+//      this checkout with no Hub counts the same logs as the Hub does; a run that arrives shows at once; an admin mends only their organisation's rows
+//   M8 a person held to some repositories puts a held item of theirs back, and gets a 404 for another's
 //   M5 the page answers a store of 10,000 runs; its time is printed (the target is under 300 ms)
 // Plants (each restored): routes/montrics.ts total taken from a second rowsOf with another period -> M1; viewFor() returning undefined for everyone -> M2; the names_off test removed -> M3;
 // runs.ts projectRun without traceId -> M4; queueEnds without the organisation in its key, or withQueue returning plain -> M6.
-import { mkdirSync } from "node:fs";
+// outcomesOf taking the card before the ledger, factsOf without the goals or without the hiddenRun filter, local.ts without waitingOf, app.ts without forgetFacts, drift.ts mending with true -> M7;
+// unhold off auth.ts HELD_ROUTES -> M8.
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.argv[2]!;
@@ -30,8 +35,8 @@ type Answer = { status: number; body: any };
 const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
 
 const ORGS = [["red", "red/api", ["ann", "bob"]], ["blue", "blue/api", ["cat"]], ["green", "green/api", ["dan"]]] as const;
-function hub(): { a: App; tokens: Record<string, string> } {
-  const a = createApp({ dbPath: ":memory:", token: "owner-token", tenancy: true, owner: "me", answerDir: join(scratch, `answers-${Math.random().toString(36).slice(2)}`) }) as App;
+function hub(more: Record<string, unknown> = {}): { a: App; tokens: Record<string, string> } {
+  const a = createApp({ ...more, dbPath: ":memory:", token: "owner-token", tenancy: true, owner: "me", answerDir: join(scratch, `answers-${Math.random().toString(36).slice(2)}`) }) as App;
   const tokens: Record<string, string> = {};
   for (const [org, repo, people] of ORGS) {
     tn.createOrg(a.db, { id: org });
@@ -188,6 +193,62 @@ for (const [who, token] of askers) {
   const mf = await import(`${cp}/server/montrics_facts.ts`), f = mf.factsOf(h.db, { orgs: ["red"], repos: null }, NOW), comp = await import(`${root}/loki-ts/src/measures/compute.ts`), per = { from: at(30), to: at(-1) };
   const sp = comp.split(f, {}, per, "team", () => "");
   say("M6 a team reads as its name, a silent machine as its runner and repository", f.names.teams["t-1"] === "Payments" && sp[0].key === "t-1" && sp[0].name === "Payments" && JSON.stringify(f.late.map((x: any) => x.what)) === JSON.stringify(["pod-silent (red/api)"]), [f.names, sp.map((x: any) => [x.key, x.name]), f.late]);
+}
+
+// ---- M7: the same as the rest of the Hub ----
+{
+  const { a: h, tokens: t } = hub(), sql = h.db.$client, mf = await import(`${cp}/server/montrics_facts.ts`), work = await import(`${cp}/server/routes/work.ts`), comp = await import(`${root}/loki-ts/src/measures/compute.ts`);
+  const per = { from: at(60), to: at(-1) }, ids = (f: unknown, m: string): string[] => comp.rowsOf(m, f, {}, per).map((r: any) => r.run_id ?? r.piece_id).sort();
+  // what became of a pull request: the card was made before the revert, or is overruled by a person
+  const card = (n: number, reverted: boolean, stayed: boolean) => ({ pr_url: `https://github.com/red/api/pull/${n}`, outcome: { state: "merged", reverted }, stayed });
+  h.db.insert(schema.scorecards).values({ orgId: "red", repo: "red/api", body: JSON.stringify({ rows: [card(1, false, true), card(2, true, false), card(3, false, true), card(4, false, false)] }), sentAt: at(5), sentBy: "ann" }).run();
+  for (const [n, revert, override] of [[1, "reverted", null], [2, "reverted", "not_reverted"], [3, "none", "reverted"], [4, "none", null]] as const) {
+    const url = `https://github.com/red/api/pull/${n}`;
+    await ingest(h, "src-pr", `pr-${n}`, [...eventsOf(`pr-${n}`, "red/api", "verified_no_pr", 30, {}).slice(0, -1), ev(`pr-${n}`, 3, at(30, 10), "run.completed", { verdict: "VERIFIED", pr_url: url, cost_usd: 1 })]);
+    h.db.insert(schema.prState).values({ prUrl: url, state: "merged", mergedAt: at(28), checkedAt: at(0) }).run();
+    h.db.insert(schema.prOutcomes).values({ prUrl: url, repo: "red/api", state: "merged", mergedAt: at(28), revert, override, overrideAt: override ? at(1) : null, revertCheckedAt: at(1), checkedAt: at(1) }).run();
+  }
+  const f1 = mf.factsOf(h.db, undefined, NOW);
+  say("M7 a known revert or a person's override decides over an older card, and a card's rollback still counts", JSON.stringify([ids(f1, "standing"), ids(f1, "taken_back")]) === JSON.stringify([["pr-2"], ["pr-1", "pr-3", "pr-4"]]), f1.pieces.map((x: any) => [x.pr?.url, x.pr?.reverted, x.pr?.stayed]));
+  // a long goal with three failed parts, and a Loki command typed as a task
+  const { a: g } = hub(), gid = "ab".repeat(8);
+  for (const n of [1, 2, 3]) await ingest(g, "src-goal", `part-${n}`, eventsOf(`part-${n}`, "red/api", "failed", 2, { change_id: `program-${gid}`, issue_ref: `red/api#${n}` }));
+  const cmd = [ev("cmd", 0, at(2), "run.started", { provider: "claude", model: "haiku", task_source: "text", origin_repo: "red/api" }), ev("cmd", 1, at(2, 1), "stage.completed", { title: "doctor --json", task: "doctor --json" }, "intake"), ev("cmd", 2, at(2, 2), "run.completed", { verdict: "FAILED" })];
+  await ingest(g, "src-cmd", "cmd", cmd);
+  const goalRow = (bucket: string, o: Record<string, unknown> = {}): any => ({ program_id: gid, goal: "Let teams share one account", bucket, repo: "api", origin: "red/api", ...o });
+  const both = (goals: any[]): unknown[] => { const f = mf.factsOf(g.db, undefined, NOW, goals), w = work.listWork(g.db, { goals }); return [ids(f, "waiting").length, w.counts.needs, ids(f, "not_delivered").length, ids(f, "sessions").length]; };
+  const seen = [both([]), both([goalRow("running")]), both([goalRow("needs", { questions: [{ run_id: "part-1", question: "Which one?" }] })])];
+  say("M7 a goal waits once, as the goal, and its failed parts are not work that was not delivered; a command typed as a task is no session", JSON.stringify(seen) === JSON.stringify([[3, 3, 0, 3], [0, 0, 0, 3], [1, 1, 0, 3]]), seen);
+  // the same logs with no Hub
+  const repo = join(scratch, "checkout"), { a: l } = hub(), local = await import(`${root}/loki-ts/src/measures/local.ts`);
+  const unsigned = eventsOf("l-ok", "red/api", "verified_no_pr", 2), conflict = [...eventsOf("l-ask", "red/api", "failed", 2).slice(0, -2), ev("l-ask", 2, at(2, 5), "run.completed", { verdict: "SPEC_CONFLICT" })];
+  const logs: Record<string, any[]> = { "l-ok": unsigned, "l-ask": conflict, "l-failed": eventsOf("l-failed", "red/api", "failed", 2), "l-open": eventsOf("l-open", "red/api", "not_proven", 2), "l-stop": [...eventsOf("l-stop", "red/api", "failed", 2).slice(0, -2), ev("l-stop", 2, at(2, 5), "outcome", { ended: "stopped", who: "you" }), ev("l-stop", 3, at(2, 6), "run.completed", { verdict: "CANCELLED" })], cmd };
+  for (const [id, evs] of Object.entries(logs)) { const d = join(repo, ".loki/runs", id); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "events.jsonl"), `${evs.map((e) => JSON.stringify(e)).join("\n")}\n`); await ingest(l, "src-local", id, evs); }
+  const here = local.localFacts(repo, NOW), there = mf.factsOf(l.db, undefined, NOW), MS = ["waiting", "not_delivered", "finished_no_pr", "sessions", "spent"];
+  say("M7 this checkout with no Hub counts the same logs as the Hub", MS.every((m) => JSON.stringify(ids(here, m)) === JSON.stringify(ids(there, m))) && ids(here, "waiting").length > 0 && !ids(here, "sessions").includes("cmd"), MS.map((m) => [m, ids(here, m), ids(there, m)]));
+  // a run that arrives shows at once, in Needs you and here
+  const waitsNow = async (): Promise<[number, number]> => [(await call(h, "GET", "/v1/montrics", "owner-token")).body.six[2].n, (await call(h, "GET", "/v1/needs", "owner-token")).body.total];
+  const w0 = await waitsNow(); await ingest(h, "src-new", "new-1", eventsOf("new-1", "red/api", "failed", 1)); const w1 = await waitsNow();
+  say("M7 a run that arrives shows in Montrics as soon as in Needs you", w0[0] === w0[1] && w1[0] === w0[0] + 1 && w1[1] === w1[0], [w0, w1]);
+  // the check mends only what the caller may write
+  await ingest(h, "0123456789abcdef", "blue-1", eventsOf("blue-1", "blue/api", "failed", 1)); await ingest(h, "0123456789abcdef", "red-1", eventsOf("red-1", "red/api", "failed", 1));
+  sql.query("update runs set cost_usd = 9 where run_id in ('blue-1', 'red-1')").run();
+  const cost = (): unknown => sql.query("select run_id r, cost_usd c from runs where run_id in ('blue-1', 'red-1') order by run_id").all(), mended = await call(h, "POST", "/v1/montrics/check", t.ann!, {}), c1 = cost(); await call(h, "POST", "/v1/montrics/check", "owner-token", {});
+  say("M7 an admin's check mends their own organisation's rows and leaves another's to its own", mended.status === 200 && JSON.stringify([c1, cost()]) === JSON.stringify([[{ r: "blue-1", c: 9 }, { r: "red-1", c: 0.5 }], [{ r: "blue-1", c: 0.5 }, { r: "red-1", c: 0.5 }]]), [mended.status, c1, cost()]);
+}
+
+// ---- M8: a person held to some repositories ----
+{
+  const { a: h } = hub({ queue: true }), sql = h.db.$client;
+  tn.addProjectRepos(h.db, { orgId: "red", repos: ["red/web"] });
+  tn.createTeam(h.db, { orgId: "red", id: "api", name: "Api" }); tn.addTeamRepos(h.db, { orgId: "red", teamId: "api", repos: ["red/api"] });
+  tn.createUser(h.db, { id: "eve" }); tn.setMembership(h.db, { orgId: "red", userId: "eve", role: "operator" });
+  (await import(`${cp}/db/company.ts`)).holdTo(h.db, { org: "red", userId: "eve", teams: ["api"], repos: [], by: "ann" });
+  const eve = tn.createToken(h.db, { orgId: "red", name: "eve", userId: "eve" }).token;
+  for (const [id, repo] of [["q-mine", "red/api"], ["q-web", "red/web"]]) sql.query("insert into queue_items (id, kind, repo, ref, request, state, priority, attempts, max_attempts, created_at, updated_at, org_id, held_reason, held_cause, held_at) values (?, 'start', ?, ?, '{}', 'queued', 0, 1, 3, ?, ?, 'red', 'Loki may not write there.', 'access_refused', ?)").run(id!, repo!, `${repo}#1`, at(2), at(1), at(1));
+  const mine = await call(h, "POST", "/v1/queue/items/q-mine/unhold", eve, {}), web = await call(h, "POST", "/v1/queue/items/q-web/unhold", eve, {});
+  const held = sql.query("select id, held_reason is null free from queue_items order by id").all();
+  say("M8 a person held to a repository puts its held item back, and another repository's item is not there for them", mine.status === 200 && web.status === 404 && JSON.stringify(held) === JSON.stringify([{ id: "q-mine", free: 1 }, { id: "q-web", free: 0 }]), [mine.status, mine.body.code, web, held]);
 }
 
 // ---- M5: a store of 10,000 runs ----

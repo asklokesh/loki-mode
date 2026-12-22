@@ -79,7 +79,7 @@ export function safetyOf(events: readonly EventEnvelope[], trust: TrustRow | nul
 /** GET /v1/runs/:source/:run/trace: one run's spans, made by spansOf over the stored events, so the Hub shows a trace with no collector. */
 export interface RunTrace {
   trace_id: string | null; link: string | null; goal_id: string | null; work_id: string | null;
-  spans: { id: string; parent: string | null; kind: Span["kind"]; name: string; start: string; end: string; ok: boolean; usd: number | null; model: string | null; agent: string | null; session: string | null }[];
+  spans: { id: string; parent: string | null; kind: Span["kind"]; name: string; start: string; end: string; /** null: not known yet */ ok: boolean | null; usd: number | null; model: string | null; agent: string | null; session: string | null }[];
   missing: string[];
 }
 const iso = (nano: string): string => new Date(Number(BigInt(nano) / 1000000n)).toISOString();

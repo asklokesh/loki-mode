@@ -3,7 +3,7 @@
 // A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
 import { eq } from "drizzle-orm";
 import type { Context } from "hono";
-import { csvOf, figure, rowsOf, sentence, split, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
+import { csvOf, figure, rowsOf, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
 import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import type { View } from "../../db/company.ts";
@@ -15,6 +15,7 @@ import { currentActor, viewOf } from "../auth.ts";
 import { address, factsOf } from "../montrics_facts.ts";
 import { lastCheck } from "./drift.ts";
 import type { RouteCtx } from "./index.ts";
+import { goalsSeenBy } from "./work.ts";
 
 const DAY_MS = 86_400_000, HOUR_MS = 3_600_000, ROWS_PAGE = 200;
 const BY = ["repo", "team", "model", "org", "person"] as const;
@@ -48,12 +49,13 @@ const namesOn = (db: Db, orgIds: readonly string[]): boolean => {
 
 interface Asked { view: View | undefined; scope: Scope; p: Period; f: Facts; names: boolean }
 /** The view, filters, period and facts of one request, or the answer that refuses it. */
-function ask(db: Db, c: Context, now?: number): Asked | Response {
+function ask(ctx: RouteCtx, c: Context): Asked | Response {
+  const { db } = ctx;
   const p = periodOf(c);
   if (p instanceof Response) return p;
   const view = viewFor(), org = c.req.query("org") || undefined;
   if (org !== undefined && view !== undefined && !view.orgs.includes(org)) return err(c, 404, "no such organisation in your company", "org_not_found");
-  const f = factsOf(db, view, now);
+  const f = factsOf(db, view, undefined, goalsSeenBy(ctx, c));
   const inScope = org ? [org] : view ? [...view.orgs] : [...new Set(f.pieces.map((x) => x.org).filter((o): o is string => !!o))];
   const names = namesOn(db, inScope);
   const scope: Scope = {};
@@ -136,11 +138,11 @@ export function mount(ctx: RouteCtx): void {
   };
 
   app.get("/v1/montrics", (c) => {
-    const a = ask(db, c);
+    const a = ask(ctx, c);
     return a instanceof Response ? a : c.json(page(db, a));
   });
   app.get("/v1/montrics.csv", (c) => {
-    const a = ask(db, c);
+    const a = ask(ctx, c);
     if (a instanceof Response) return a;
     const addr = address(a.scope, a.p);
     return csv(c, csvOf((Object.keys(MEASURES) as MeasureId[]).map((id) => figure(id, a.f, a.scope, a.p, addr)), a.p));
@@ -148,16 +150,16 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/montrics/split", (c) => {
     const by = c.req.query("by") ?? "repo";
     if (!(BY as readonly string[]).includes(by)) return err(c, 400, `by must be one of ${BY.join(", ")}`, "bad_by");
-    const a = ask(db, c);
+    const a = ask(ctx, c);
     if (a instanceof Response) return a;
     if (by === "person" && !a.names) return err(c, 403, "People's names are off for this organisation. An admin turns them on in the Montrics settings.", "names_off");
     const rows = split(a.f, a.scope, a.p, by as By, address(a.scope, a.p));
-    return c.json({ by, rows, note: "Each row counts the same way as the page." });
+    return c.json({ by, rows, note: splitNote(by) });
   });
   app.get("/v1/montrics/rows", (c) => {
     const id = measureOf(c);
     if (id instanceof Response) return id;
-    const a = ask(db, c);
+    const a = ask(ctx, c);
     if (a instanceof Response) return a;
     const from = Math.max(Number.parseInt(c.req.query("cursor") ?? "0", 10) || 0, 0);
     const all = rowsOf(id, a.f, a.scope, a.p);
@@ -166,7 +168,7 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/montrics/rows.csv", (c) => {
     const id = measureOf(c);
     if (id instanceof Response) return id;
-    const a = ask(db, c);
+    const a = ask(ctx, c);
     return a instanceof Response ? a : csv(c, rowsCsv(rowsOf(id, a.f, a.scope, a.p)));
   });
   app.put("/v1/montrics/settings", async (c) => {

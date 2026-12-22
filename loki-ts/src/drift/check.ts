@@ -168,7 +168,8 @@ function checkMeasures(db: Db, kit: Kit, now: number): { diffs: Difference[]; co
   return { diffs, compared, notCompared: 0 };
 }
 
-export function checkHub(db: Db, opts: { mend?: boolean; newest?: number; now?: number; kit?: Kit } = {}): DriftReport {
+/** mend: count a differing runs row again from its events, for every run or only for those it says yes to. */
+export function checkHub(db: Db, opts: { mend?: boolean | ((sourceId: string, runId: string) => boolean); newest?: number; now?: number; kit?: Kit } = {}): DriftReport {
   const now = opts.now ?? Date.now(), kit = opts.kit ?? { ids: [] };
   const differences: Difference[] = [];
   let compared = 0, notCompared = 0;
@@ -179,7 +180,7 @@ export function checkHub(db: Db, opts: { mend?: boolean; newest?: number; now?: 
     let evs: EventEnvelope[];
     try { evs = loadEvents(db, row.sourceId, row.runId); } catch { notCompared++; continue; }
     if (evs.length === 0) { notCompared++; continue; }
-    try { add(checkRunRow(db, row, evs, opts.mend === true, kit)); add(checkRunTrace(row, evs, kit)); } catch { notCompared++; }
+    try { add(checkRunRow(db, row, evs, typeof opts.mend === "function" ? opts.mend(row.sourceId, row.runId) : opts.mend === true, kit)); add(checkRunTrace(row, evs, kit)); } catch { notCompared++; }
   }
   return summary(now, compared, notCompared, differences);
 }

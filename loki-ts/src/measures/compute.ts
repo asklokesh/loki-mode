@@ -10,14 +10,15 @@ type Address = (id: MeasureId, more?: Record<string, string>) => string;
 const same = (v: string | null | undefined, want: string | undefined): boolean => want === undefined || want === "" || (want === NONE ? v == null || v === "" : (v ?? "").toLowerCase() === want.toLowerCase());
 const teamIs = (p: Piece, want: string | undefined): boolean => want === undefined || want === "" || (want === NONE ? p.teams.length === 0 : p.teams.some((t) => t.toLowerCase() === want.toLowerCase()));
 
-/** The facts narrowed to a scope. A repository is one whatever its spelling (lower case). A model or person keeps only that model's or person's tries. Pure; the newest answer for one
+/** The facts narrowed to a scope. A repository is one whatever its spelling (lower case). A model or person keeps only that model's or person's tries,
+ *  and how the work stands now (ended, waiting, running) is counted only where its newest try is. Pure; the newest answer for one
  *  set of facts is kept, because every figure of a page asks for the same one. */
 export function scoped(f: Facts, s: Scope): Facts {
   const key = JSON.stringify([s.org, s.team, s.repo, s.model, s.person]), have = lastScope.get(f);
   if (have?.key === key) return have.facts;
   let pieces: Piece[] = f.pieces.map((p) => ({ ...p, repo: p.repo === null ? null : p.repo.toLowerCase() })).filter((p) => same(p.org, s.org) && teamIs(p, s.team) && same(p.repo, s.repo));
   if (s.model || s.person) {
-    pieces = pieces.map((p) => ({ ...p, tries: p.tries.filter((t) => same(t.model, s.model) && same(t.person, s.person)) })).filter((p) => p.tries.length > 0);
+    pieces = pieces.map((p) => { const tries = p.tries.filter((t) => same(t.model, s.model) && same(t.person, s.person)); return { ...p, tries, ...(tries[tries.length - 1] === p.tries[p.tries.length - 1] ? {} : { elsewhere: true }) }; }).filter((p) => p.tries.length > 0);
   }
   const ids = new Set(pieces.map((p) => p.id)), repos = new Set(pieces.map((p) => p.repo));
   const keep = (d: Deploy): boolean => {
@@ -187,6 +188,9 @@ export function weeks(f: Facts, s: Scope, count = 13): Week[] {
   return out;
 }
 
+/** What the rows of a split mean, said under them. A piece two models worked on has sessions of both, and was delivered by both. */
+export const splitNote = (by: string): string => (by !== "model" && by !== "person" ? "Each row counts the same way as the page."
+  : `Work that waits, runs or was not delivered is counted once, under the ${by} of its newest try. Delivered work is counted under each ${by} that worked on it, so those rows can add up to more than the page.`);
 export interface SplitRow { key: string; /** what people call it; the key when it has no other name */ name: string; delivered: Figure; not_delivered: Figure; waiting: Figure; spent: Figure; per_delivered: string; time: string }
 /** One row per repository, team, model, organisation or person; the most not delivered plus waiting first. */
 export function split(f: Facts, s: Scope, p: Period, by: "repo" | "team" | "model" | "org" | "person", address: Address): SplitRow[] {

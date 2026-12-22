@@ -1,5 +1,5 @@
 // GET /v1/montrics/check answers the stored report and makes a new one when the stored one is older than an hour (no timer: the read is the trigger).
-// POST /v1/montrics/check makes one now, mends what can be counted again from stored events, and stores it in montrics_checks.
+// POST /v1/montrics/check makes one now, mends what can be counted again from stored events in the runs the caller may write, and stores it in montrics_checks.
 // The check itself is loki-ts/src/drift/check.ts; this file only stores, serves and holds the answer to the caller's organisation.
 import { checkHub, loadKit, reportFresh, type DriftReport, type Kit } from "../../../../../loki-ts/src/drift/check.ts";
 import type { Db } from "../../db/migrate.ts";
@@ -28,7 +28,7 @@ function store(db: Db, report: DriftReport): void {
 }
 
 /** Makes a new report and keeps it. A check that throws stores nothing and changes no number. */
-export async function makeReport(db: Db, mend: boolean, now: number = Date.now(), kit?: Kit): Promise<DriftReport> {
+export async function makeReport(db: Db, mend: boolean | ((sourceId: string, runId: string) => boolean), now: number = Date.now(), kit?: Kit): Promise<DriftReport> {
   const report = checkHub(db, { mend, now, kit: kit ?? (await loadKit()) });
   store(db, report);
   return report;
@@ -58,7 +58,8 @@ export function mount(ctx: RouteCtx): void {
   });
   app.post("/v1/montrics/check", async (c) => {
     try {
-      const report = await makeReport(db, true);
+      const who = currentActor(), mine = !who || who.kind === "owner" ? true : (s: string, r: string): boolean => runInOrg(db, s, r, who, true);
+      const report = await makeReport(db, mine);
       audit(db, { kind: "montrics.check", target: "montrics", result: report.say });
       return c.json(heldTo(db, report));
     } catch { return c.json({ error: "the check could not run", code: "check_failed" }, 500); }

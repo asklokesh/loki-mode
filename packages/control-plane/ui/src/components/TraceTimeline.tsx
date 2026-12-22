@@ -41,7 +41,7 @@ export function TraceView({ t, runId }: { t: RunTrace; runId: string }) {
             const wide = Number.isFinite(a) && Number.isFinite(b) ? Math.max(1, Math.min(100 - left, ((b - a) / span) * 100)) : 1;
             return (
               <div className="sp" key={s.id}>
-                <span>{s.name}{s.ok ? "" : " (failed)"}</span>
+                <span>{s.name}{s.ok === false ? " (failed)" : s.ok === null ? " (not known yet)" : ""}</span>
                 <span className="lane"><i className={laneClass(s.kind)} style={{ left: `${left}%`, width: `${wide}%` }} /></span>
                 <span className="mono">{durText(b - a)}</span>
               </div>
