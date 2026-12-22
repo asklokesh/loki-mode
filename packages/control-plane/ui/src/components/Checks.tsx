@@ -286,7 +286,7 @@ export function ChecksView({ known, knownError = null, listing = false, narrow =
   let body: ReactNode;
   if (notHere) body = <div className="empty" style={FG2}>{NOT_HERE}</div>;
   else if (known === null && !picked) body = knownError ? <div className="err" role="alert">{knownError} <button className="btn" onClick={onRefresh}>Try again</button></div> : <Waiting />;
-  else if (asked.length === 0) body = <div className="card"><h3>Which repository?</h3><p className="plain">Loki has not worked in a GitHub repository on this machine yet. Name one to see its pull requests here. Nothing is sent anywhere but GitHub.</p><AddRepo added={added} onAdd={onAdd} onRemove={onRemove} /></div>;
+  else if (asked.length === 0) body = <div className="card"><h2>Which repository?</h2><p className="plain">Loki has not worked in a GitHub repository on this machine yet. Name one to see its pull requests here. Nothing is sent anywhere but GitHub.</p><AddRepo added={added} onAdd={onAdd} onRemove={onRemove} /></div>;
   else if (all.length === 0 && !settled) body = <Waiting />;
   else if (all.length === 0) body = failed.size >= 1 && got.every((g) => !g?.answer) ? null : <div className="empty" style={FG2}>No open pull request{where || " in these repositories"}.{missed}</div>;
   else body = (

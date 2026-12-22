@@ -51,7 +51,7 @@ export function LookAfterView({ a, error, onRetry, onSwitch, busy = false, said 
   if (error && (error.status === 403 || error.status === 404)) return <EmptyState say={LOOK_AFTER_NOT_ALLOWED} />;
   if (!a) return error ? <div className="err" role="alert">{error.message} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : <Loading what="Reading what is watched" rows={2} />;
   return (
-    <section className="blk" aria-label="Look after this app">
+    <div className="blk" role="group" aria-label="Look after this app">
       <label className="plain" style={{ display: "flex", gap: 10, alignItems: "center", cursor: a.can.switch ? "pointer" : "default", flexWrap: "wrap" }}>
         <input type="checkbox" checked={a.on} disabled={!a.can.switch || busy || (!a.on && !!a.shown)} onChange={(e) => onSwitch(e.target.checked)} style={{ width: 16, height: 16 }} />Look after this app
       </label>
@@ -62,7 +62,7 @@ export function LookAfterView({ a, error, onRetry, onSwitch, busy = false, said 
       <Said said={said} />
       {a.problems.length > 0 ? <ul className="lines" style={{ listStyle: "none", padding: 0 }}>{a.problems.map((p) => <Problem key={p.id} p={p} />)}</ul> : a.on ? <EmptyState say={LOOK_AFTER_EMPTY} /> : null}
       {a.address || a.sender_at ? <details><summary>Details</summary><dl className="kv">{a.address ? <><dt>Alerts go to</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{a.address}</dd></> : null}{a.sender_at ? <><dt>The secret it presents is in</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{a.sender_at}</dd><dt>How to send it</dt><dd>As a bearer token: the header Authorization: Bearer, then the secret.</dd></> : null}{a.job ? <><dt>Job</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{a.job}</dd></> : null}</dl></details> : null}
-    </section>
+    </div>
   );
 }
 

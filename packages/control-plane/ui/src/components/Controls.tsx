@@ -112,7 +112,7 @@ function Menu({ anchor, items, onClose, align = "start", search, matchWidth, lab
       </div>
     </div>
   );
-  return createPortal(node, (anchor.closest("dialog, main") as HTMLElement | null) ?? document.body);
+  return createPortal(node, (anchor.closest("dialog, main, nav, header, aside") as HTMLElement | null) ?? document.body);
 }
 export function MenuButton({ label, icon, items, kind = "plain", small, align = "start", ariaLabel, bare, children, search, chevron = !!label && !icon }: { label?: string; icon?: IconId; items: MenuItem[]; kind?: ButtonKind; small?: boolean; align?: "start" | "end"; ariaLabel?: string; bare?: string; children?: ReactNode; search?: boolean; chevron?: boolean }) {
   const [open, setOpen] = useState(false), ref = useRef<HTMLButtonElement>(null);

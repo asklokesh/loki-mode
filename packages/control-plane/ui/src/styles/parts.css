@@ -54,7 +54,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-dot.lk-ok{background:var(--ok)} .lk-dot.lk-warn{background:var(--warn)}
 .lk-face{width:20px;height:20px;border-radius:50%;background:var(--bg-hover);color:var(--fg-2);font-size:var(--t-xs);line-height:20px;text-align:center;font-weight:var(--w-name);flex:none}
 .lk-face.lk-big{width:24px;height:24px;line-height:24px}
-.is-folded .lk-word,.is-folded .lk-group,.is-folded .lk-nav .lk-sub,.is-folded .lk-org{display:none}
+.is-folded .lk-word,.is-folded .lk-side>.lk-group,.is-folded .lk-nav .lk-group,.is-folded .lk-nav .lk-sub,.is-folded .lk-org{display:none}
 .is-folded .lk-nav a{justify-content:center}
 .is-folded .lk-nav .lk-count{position:absolute;top:0;right:0;min-width:16px;padding:0 var(--s-0)}
 .is-folded .lk-brand,.is-folded .lk-who{justify-content:center;padding:0}
@@ -96,6 +96,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-rail2.lk-r104{grid-template-columns:104px minmax(0,1fr)}
 .lk-rail2 dt{color:var(--fg-3)}
 .lk-rail2 dd{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+dialog .lk-rail2 dd{white-space:normal}
 .lk-phone,.lk-phoneonly{display:none}
 /* buttons and marks */
 .lk-btn{vertical-align:middle;display:inline-flex;align-items:center;justify-content:center;gap:var(--s-1);height:var(--ctl);padding:0 var(--s-3);border:1px solid var(--line-strong);border-radius:var(--r-2);font-weight:var(--w-name);white-space:nowrap;background:var(--bg);color:var(--fg);transition:background var(--fast),border-color var(--fast);flex:none;text-decoration:none}
@@ -379,7 +380,7 @@ div.lk-spacer{height:var(--h)}
 .lk-tiles>*{padding:var(--s-3)}
 .lk-menu{left:0;right:0;top:auto;bottom:0;max-width:none;border-radius:var(--r-3) var(--r-3) 0 0;padding:var(--s-2);max-height:80vh}
 .lk-menu [role^=menuitem],.lk-menu a{height:44px}
-dialog.lk-dialog{inset:auto 0 0 0;width:100%;max-width:none;max-height:92vh;border-radius:var(--r-3) var(--r-3) 0 0}
+dialog.lk-dialog,dialog.lk-dialog.lk-slim{inset:auto 0 0 0;width:100%;max-width:none;max-height:92vh;border-radius:var(--r-3) var(--r-3) 0 0}
 dialog.lk-dialog:not(.lk-slim) footer{flex-direction:column-reverse}
 dialog.lk-dialog.lk-slim footer .lk-btn{flex:1}
 .lk-diff{grid-template-columns:minmax(0,1fr)}

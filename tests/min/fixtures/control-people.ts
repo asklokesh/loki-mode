@@ -259,7 +259,7 @@ await leg("an invite link made in the Hub: one use, a role at or below the invit
   const page = await fetch(made.json.url); eq(page.status, 200, "the link opens a page"); ok((await page.text()).includes("Join acme"), "which names the organisation");
   const join = (url: string, body: string) => fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body });
   const first = await join(made.json.url, "name=Nia+Okafor&email=Nia%40Acme.example"); const sess = tokenIn(await first.text()); ok(sess.startsWith("lkt_"), "the person is signed in");
-  const who = await api(h, "GET", "/v1/me", sess); eq([who.json.name, who.json.role, who.json.org], ["Nia Okafor", "operator", "acme"], "with the role invited");
+  const who = await api(h, "GET", "/v1/me", sess); eq([who.json.name, who.json.role, who.json.org, who.json.org_name], ["Nia Okafor", "operator", "acme", "acme"], "with the role invited, in the organisation by its name");
   eq([(await join(made.json.url, "name=Eve&email=eve%40acme.example")).status, (await fetch(made.json.url)).status], [404, 404], "a second use is refused");
   eq((await api(h, "GET", "/v1/org/invites", adm)).json.invites[0].state, "used", "and the list says used");
   const two = await api(h, "POST", "/v1/org/invites", adm, { role: "viewer" }); eq((await api(h, "DELETE", `/v1/org/invites/${two.json.id}`, adm)).status, 200, "taken back"); eq((await join(two.json.url, "name=Eve&email=eve%40acme.example")).status, 404, "a taken-back link opens nothing");

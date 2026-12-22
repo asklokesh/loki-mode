@@ -169,7 +169,7 @@ export function ListRow({ href, onClick, icon, tone, spin, title, facts, right }
 export interface FilterDef { key: string; label: string; options: { value: string; label: string }[]; value: string[]; onChange: (v: string[]) => void; total?: number }
 export function FilterBar({ lead, filters, search, right, compact }: { lead?: ReactNode; filters: FilterDef[]; search?: { value: string; onChange: (v: string) => void; placeholder?: string }; right?: ReactNode; compact?: boolean }) {
   const [dlg, setDlg] = useState(false), phone = usePhone();
-  const small = compact ?? phone, on = filters.filter((f) => f.value.length);
+  const small = compact || phone, on = filters.filter((f) => f.value.length);
   const nameOf = (f: FilterDef): string => f.value.map((v) => f.options.find((o) => o.value === v)?.label ?? v).join(", ");
   const field = search ? (
     <span className="lk-local"><Icon id="search" /><input className="lk-in" type="search" placeholder={search.placeholder ?? "Search in list"} aria-label={search.placeholder ?? "Search in list"} value={search.value} onChange={(e) => search.onChange(e.target.value)} /></span>

@@ -2,7 +2,7 @@
 html,body,#root{height:auto;margin:0}
 body{background:var(--bg)}
 .pp{max-width:1200px;margin:0 auto;padding:var(--s-5)}
-.pp h1{font-size:var(--t-xl);line-height:var(--l-xl);font-weight:var(--w-head);margin:var(--s-4) 0 var(--s-2)}
+.pp>h1{font-size:var(--t-xl);line-height:var(--l-xl);font-weight:var(--w-head);margin:var(--s-4) 0 var(--s-2)}
 .pp>section{margin-top:var(--s-6);padding-top:var(--s-4);border-top:1px solid var(--line)}
 .pp>section>h2{font-size:var(--t-lg);line-height:var(--l-lg);font-weight:var(--w-head);margin-bottom:var(--s-1)}
 .pp>section>p{color:var(--fg-3);margin-bottom:var(--s-3);max-width:80ch}
