@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The stand-in company of tests/min/wide.sh: 40 local git repositories connected to the knowledge layer of a throwaway HOME. New file: no existing
+# The stand-in company of tests/min/wide.sh: 40 local git repositories connected, with one `loki knowledge add <folder>`, to the knowledge layer of a throwaway HOME. New file: no existing
 # fixture builds many repositories; tests/min/workspace.sh builds three by hand for another command.
 #   1  library      oldlog     defines oldlog.write( and is named in the manifests of the twelve
 #  12  users        svc-01 .. svc-12   call oldlog.write( and declare oldlog in package.json (svc-04 holds a line that talks to a model,
@@ -59,6 +59,7 @@ for i in $(seq -w 1 23); do
     repo "plain-$i" "package.json:{\"name\": \"plain-$i\", \"version\": \"1.0.0\"}" "src/index.ts:export const n = $((10#$i));\nexport const w = stream.write(n);"
 done
 
-for d in "$R"/*; do lk knowledge add "$d" >/dev/null; done
+# One act connects every checkout in the folder (it replaces forty single adds); a second call on the same folder adds nothing.
+lk knowledge add "$R" >/dev/null
 rm -rf -- "$R/gone-01"
 printf '%s\n' "$R"

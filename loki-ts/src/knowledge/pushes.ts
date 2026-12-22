@@ -120,12 +120,22 @@ function git(args: readonly string[], url: string, env: NodeJS.ProcessEnv, timeo
 }
 const reason = (e: unknown): string => String((e as { stderr?: unknown }).stderr ?? (e as Error).message).trim().split("\n").at(-1)!.replace(/(:\/\/)[^/@\s]*@/g, "$1").slice(0, 300);
 
+/** The parts of the folder a kept clone lies in (host, then the owner and name); a folder on this machine that holds owner/repo is kept under "local". The first
+ *  part is the host: the name a repository gets is the rest (keptName). */
+export function keptParts(address: string): string[] {
+  const id = parseRemote(address);
+  return id ? [id.host, ...id.segments] : ["local", ...address.replace(/\/+$/, "").replace(/\.git$/, "").split("/").slice(-2)];
+}
+/** The name a repository gets when it is connected from an address Loki keeps a clone of. */
+export const keptName = (address: string): string => keptParts(address).slice(1).join("/");
+/** Where the service keeps the clone of an address: one folder per tenant. */
+export const keptFolder = (dir: string, tenant: string, address: string): string => join(dir, "checkouts", tenant || "local", ...keptParts(address));
+
 /** Clones a repository into the service's own folder, one per tenant. Nobody works in it, so it can be moved to each new commit. */
 export function keepClone(dir: string, tenant: string, url: string, env: NodeJS.ProcessEnv): { location: string; name: string; branch: string } {
   if (/^https?:\/\/[^/]*@/.test(url)) throw new Error("the address must not carry a user name or a token; sign git or gh in instead");
-  const id = parseRemote(url);
-  const parts = id ? [id.host, ...id.segments] : ["local", ...url.replace(/\/+$/, "").replace(/\.git$/, "").split("/").slice(-2)]; // a folder on this machine that holds owner/repo
-  const location = join(dir, "checkouts", tenant || "local", ...parts);
+  const parts = keptParts(url);
+  const location = keptFolder(dir, tenant, url);
   if (!existsSync(join(location, ".git"))) {
     mkdirSync(dirname(location), { recursive: true, mode: 0o700 });
     try {
@@ -146,7 +156,7 @@ export function moveClone(source: SourceRow, env: NodeJS.ProcessEnv): string {
     const branch = String(source.config.branch);
     git([...at, "fetch", "-q", "--no-tags", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], url, env);
     git([...at, "checkout", "-q", "--force", "--detach", `refs/remotes/origin/${branch}`], url, env);
-    git([...at, "clean", "-ffdq"], url, env);
+    git([...at, "clean", "-ffdq", "-e", "/.loki/"], url, env); // a run may be working from this copy: its records stay
     return git([...at, "rev-parse", "HEAD"], url, env);
   } catch (e) {
     throw new Error(`could not read ${source.name} from its host (git said: ${reason(e)})`);

@@ -1,7 +1,7 @@
 {
   "name": "loki-mode",
   "mcpName": "io.github.asklokesh/loki-mode",
-  "version": "13.18.0",
+  "version": "13.19.0",
   "description": "An autonomous software factory that knows what it is supposed to deliver, and proves it did.",
   "keywords": [
     "agent",
@@ -63,6 +63,7 @@
     "SKILL.md",
     "VERSION",
     "assets/",
+    "!assets/lokesh_brand_full.png",
     "tools/",
     "plugins/",
     ".claude-plugin/marketplace.json",
@@ -90,6 +91,7 @@
     "loki-ts/package.json",
     "packages/control-plane/src/",
     "packages/control-plane/drizzle/",
+    "!packages/control-plane/drizzle/meta/*_snapshot.json",
     "packages/control-plane/package.json",
     "packages/control-plane/dist/server.js",
     "packages/control-plane/dist/ask-tools-server.js",

@@ -74,6 +74,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [split, setSplit] = useState(false);
   const [goal, setGoal] = useState(false); // --program: a long goal, worked on in parts
   const [sign, setSign] = useState(""); // for a wide change: the text a repository that needs it contains; empty, Loki works it out
+  const [exKind, setExKind] = useState<"commit" | "issue" | "file">("commit"), [exRef, setExRef] = useState(""); // an example of the change done by hand (optional)
   const [wide, setWide] = useState(false); // the third choice: one change, in every repository it applies to (POST /v1/wide)
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -112,8 +113,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     setBusy(true); setErr(null);
     try {
       if (wide) { // nothing is built here: Loki reads the repositories it knows and the page of the change waits for the person
-        const w = await createWide({ text: text.trim(), ...(sign.trim() ? { signs: [{ id: "s1", kind: "text" as const, query: sign.trim(), why: "given by the person who asked" }] } : {}) });
-        setText(""); setWide(false); setSign(""); onStarted(); onFollow?.(); location.hash = href.wide(w.id);
+        const w = await createWide({ text: text.trim(), ...(sign.trim() ? { signs: [{ id: "s1", kind: "text" as const, query: sign.trim(), why: "given by the person who asked" }] } : {}), ...(exRef.trim() ? { example: { kind: exKind, ref: exRef.trim() } } : {}) });
+        setText(""); setWide(false); setSign(""); setExRef(""); onStarted(); onFollow?.(); location.hash = href.wide(w.id);
         return;
       }
       const r = await sendJson<StartAck>("POST", "/v1/start", body());
@@ -161,13 +162,19 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         </div>
       ) : null}
       <div className="lk-sect">
-        <Field label="Where">{(p) => <Select id={p.id} label="Where" value={pick} disabled={asIssue && read.own} onChange={setPick} options={[{ value: "", label: "A new app" }, ...list.map((c) => ({ value: c.value, label: c.label === c.value ? c.label : `${c.label} (${c.value})` }))]} />}</Field>
+        {wide ? null : <Field label="Where">{(p) => <Select id={p.id} label="Where" value={pick} disabled={asIssue && read.own} onChange={setPick} options={[{ value: "", label: "A new app" }, ...list.map((c) => ({ value: c.value, label: c.label === c.value ? c.label : `${c.label} (${c.value})` }))]} />}</Field>}
         {newApp && words && !wide ? <TextField label="Folder name" value={app || appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" /> : null}
         <Checkbox label="Work on it in parts (a long goal)" checked={goal} onChange={(v) => { setGoal(v); if (v) setWide(false); }} />
         <p className="lk-help" id={`${ids}-goal`}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</p>
         <Checkbox label="In every repository it applies to" checked={wide} onChange={(v) => { setWide(v); if (v) setGoal(false); }} />
         <p className="lk-help" id={`${ids}-wide`}>Loki reads the repositories connected to this machine, shows which ones need this change and the lines that say so, and waits for you before anything is built.</p>
         {wide ? <TextField label="Text to look for (optional)" help="Empty: Loki works it out from what you wrote." value={sign} onChange={(e) => setSign(e.target.value)} placeholder="For example: oldlog.write(" autoComplete="off" /> : null}
+        {wide ? (
+          <div className="lk-fields">
+            <Field label="An example already done by hand (optional)">{(p) => <Select id={p.id} label="An example already done by hand (optional)" value={exKind} onChange={(v) => setExKind(v as "commit" | "issue" | "file")} options={[{ value: "commit", label: "A commit" }, { value: "issue", label: "An issue" }, { value: "file", label: "A file" }]} />}</Field>
+            <TextField label={exKind === "commit" ? "Repository and commit" : exKind === "issue" ? "Repository and issue number" : "Repository and file path"} value={exRef} onChange={(e) => setExRef(e.target.value)} placeholder={exKind === "commit" ? "payments@3f2a9c1" : exKind === "issue" ? "payments#42" : "payments:src/log.ts"} autoComplete="off" />
+          </div>
+        ) : null}
         {goalIssue ? <p className="lk-note lk-bad" role="alert">{wide ? "A change in every repository is written in words, not as an issue link. Say above what should change." : "A long goal is written in words, not as an issue link. Say above what should be true when it is done."}</p> : null}
       </div>
       <div className="lk-sect">

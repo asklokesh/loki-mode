@@ -8,7 +8,7 @@ import { coveredIssues, draftHolds } from "../../../../loki-ts/src/commands/issu
 import { findRun, listRuns as listRecordRuns, parseRemote, readIssue, readLease, recordDir, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { sourceId as shipSourceId } from "../shipper/ship.ts";
 import { appsDir, registryRepos } from "./spawn.ts";
-import { and, asc, desc, eq, gt, isNotNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, sql, type SQL, inArray, lt } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import type { Db } from "../db/migrate.ts";
 import { changes, events, localRepos, prOutcomes, prState, runs } from "../db/schema.ts";
@@ -305,6 +305,11 @@ export function prReader(db: Db, gh: GhRunner = defaultGh, now: () => number = D
     for (const u of urls) { const r = cached.get(u); if (r) states[u] = { state: r.state as PrKind, merged_at: r.mergedAt, checked_at: r.checkedAt, draft: r.draft === null ? null : r.draft === 1 }; }
     return { states, checking: inflight !== null };
   } };
+}
+/** Somebody waits for these pull requests: the next read asks GitHub about them again when their answer is older than a minute, not ten. */
+export function prSoon(db: Db, urls: readonly string[]): void {
+  if (urls.length === 0) return;
+  db.update(prState).set({ checkedAt: new Date(0).toISOString() }).where(and(inArray(prState.prUrl, [...urls]), eq(prState.state, "open"), lt(prState.checkedAt, new Date(Date.now() - PR_RETRY_MS).toISOString()))).run();
 }
 /** GET /v1/pr-state: `{ states: { <pr_url>: { state, merged_at, checked_at, draft } }, checking }` (draft is what GitHub said at checked_at, null when it was not asked). A url with no entry is unknown once checking is false. Loopback only. */
 export function mountPrState(act: Hono, peerIsLoopback: (c: Context) => boolean, prs: PrReader): void {

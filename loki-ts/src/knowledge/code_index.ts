@@ -80,7 +80,7 @@ export class CodeIndex {
   constructor(readonly dir: string, readonly env: NodeJS.ProcessEnv = process.env) {
     if (dir !== ":memory:") mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.db = new Database(dir === ":memory:" ? dir : join(dir, INDEX_FILE), { create: true });
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+    this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;");
     this.db.exec(`create table if not exists occurrences (source_id text not null, pkg text not null, name text not null, tail text not null, path text not null, line integer not null, def integer not null);
       create index if not exists occurrences_name on occurrences (name, def);
       create index if not exists occurrences_symbol on occurrences (pkg, tail, def);

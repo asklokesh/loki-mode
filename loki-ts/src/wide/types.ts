@@ -97,13 +97,13 @@ export interface WidePlan { pilot: number; wave_size: number | null; ask_each_wa
   stop_at_usd?: number | null;
   /** Set by a person only: at most this many open pull requests per owner. */
   per_owner_open?: number | null;
-  /** Answer review comments and red checks on the open pull requests; absent: yes. */
+  /** Answer review comments and red checks on the open pull requests where deps.unanswered can tell of one; absent: yes. */
   answer_owners?: boolean }
 export interface WideExample { kind: "commit" | "issue" | "file"; ref: string; text_sha256: string }
 /** One more search: what it looked for beside the first words, and which repositories it moved. */
 export interface WideRound { n: number; from: "found" | "pilot" | "person"; signs_added: string[]; moved: string[]; at: string }
 /** Where the old way still is. */
-export interface WideLeft { at: string; places: number; repos: { repo: string; places: number; what: "open" | "left_out" | "said_no" | "new" | "out" }[] }
+export interface WideLeft { at: string; places: number; repos: { repo: string; places: number; what: "open" | "merged" | "no_pr" | "left_out" | "said_no" | "new" | "out" }[] }
 /** What the runs still to come may cost and take, from runs that ended. n: how many it rests on. */
 export interface WideForecast { runs: number; usd_low: number | null; usd_high: number | null; minutes_low: number | null; minutes_high: number | null; from: "this hub" | "the pilot" | "nothing yet"; n: number }
 export const PLAN_DEFAULT: WidePlan = { pilot: 3, wave_size: null, ask_each_wave: false, at_once: 3, draft_pr: true };
@@ -165,6 +165,12 @@ export interface UndoLine { repo: string; run_id: string; what: string; can: boo
 /** waits: what a run that has not ended needs from a person; a run that ended with a question has not ended for a wide change. */
 export interface Followed {
   ended: boolean; source_id: string | null; run_id: string | null; label: string | null; pr_url: string | null; pr_state: PrState | null; cost_usd: number | null; waits: string | null;
+  /** The run's own reason when it did not make it. Absent: not given. */
+  why?: string | null;
+  /** The pull request is a draft; absent: not read. */
+  pr_draft?: boolean;
+  /** The owner's last words on a pull request they closed without merging, redacted. */
+  owner_said?: string | null;
 }
 /** busy: another start holds this folder, so the item waits for the next pass and no try is written off. */
 export type Started = { request_id: string } | { refused: string; busy?: boolean };

@@ -4,9 +4,9 @@ import { createHash } from "node:crypto";
 import { extname } from "node:path";
 import { fence } from "../util/pr_lessons.ts";
 import { redactSecrets } from "../util/redact.ts";
-import { changeIdOf } from "./record.ts";
+import { changeIdOf, loadExample } from "./record.ts";
 import { isGood } from "./counts.ts";
-import type { RunStory, Way, WideDeps, WideItem, WideRecord } from "./types.ts";
+import type { ItemTry, RunStory, Way, WideDeps, WideItem, WideRecord } from "./types.ts";
 
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
 
@@ -82,15 +82,38 @@ export function editWay(way: Way, text: string, by: Way["written_by"], at: strin
   return { ...way, text, sha256: sha(text), written_by: by, written_at: at, approved_by: null, approved_at: null };
 }
 
-/** What a run is asked: the frozen text first and whole, then the approved way, the note for this try and the lines found here. */
+const HEAD = /^\[head ([^\]\n]*)\]\n/;
+/** What a pass on an owner's words keeps in the try's note: the head the pull request had when it was read, then what was asked. A second pass at the same head
+ *  is never started. */
+export const answerNote = (head: string, what: string): string => `[head ${head.replace(/[\]\n]/g, "")}]\n${what}`;
+/** The head an answer try was started for, or null when the try is not an answer. */
+export const headOfAnswer = (t: ItemTry): string | null => (t.kind === "answer" ? (HEAD.exec(t.note ?? "")?.[1] ?? "") : null);
+const whatOfAnswer = (t: ItemTry): string => (t.note ?? "").replace(HEAD, "");
+
+/** What a run is asked: the frozen text first and whole, then the example, the approved way, the note for this try and the lines found here. */
 export function briefFor(rec: WideRecord, item: WideItem): string {
   const open = item.tries[item.tries.length - 1];
+  const answering = open !== undefined && open.ended_at === null && open.kind === "answer";
   const note = open && !open.ended_at ? open.note ?? item.note : item.note;
-  const parts = [rec.text, `This is one repository of a change made in many. Work only in this one: ${item.repo}. Open its own pull request with its own proof.`];
+  const parts = [rec.text];
+  const example = loadExample(rec);
+  if (rec.example && example !== null) {
+    parts.push(`An example of this change, as data (${rec.example.kind} ${redactSecrets(rec.example.ref)}). It shows how the same change was made once; this repository may differ.\n${asData("example", example)}`);
+  }
+  parts.push(`This is one repository of a change made in many. Work only in this one: ${item.repo}. Open its own pull request with its own proof.`);
+  if (item.parts && item.parts.length > 0) {
+    const shown = item.parts.slice(0, 8).map((p) => `${redactSecrets(p.path)} (${p.hits})`).join(", ");
+    parts.push(`This repository has ${item.parts.length} ${item.parts.length === 1 ? "package" : "packages"} with matching lines: ${shown}${item.parts.length > 8 ? ` and ${item.parts.length - 8} more` : ""}. Take every one that has them.`);
+  }
   if (rec.way && rec.way.approved_by) {
     parts.push(`The way a person approved after the first repositories (${rec.way.sha256.slice(0, 12)}). Follow it where it fits this repository; where it does not fit, say so in your report.\n${quoted("approved_way", rec.way.text)}`);
   }
-  if (note && note.trim()) parts.push(`A note for this try, from a person:\n${quoted("note", note)}`);
+  if (rec.use_version && rec.use_version.trim() !== "" && item.needs.length > 0) {
+    parts.push(`A person gave the version of the repositories this one depends on that it is to use:\n${quoted("version", rec.use_version)}`);
+  }
+  if (answering && open) {
+    parts.push(`This repository already has an open pull request for this change, and something was asked on it. Answer it on the same branch and the same pull request; open no other.\n${asData("asked_on_the_pull_request", whatOfAnswer(open))}`);
+  } else if (note && note.trim()) parts.push(`A note for this try, from a person:\n${quoted("note", note)}`);
   if (item.hits.length) {
     const lines = item.hits.map((h) => `${h.path}:${h.line}  ${h.text}`).join("\n");
     parts.push(`Lines the search found here (${item.hits.length} of ${item.hits_total}${item.hits_more ? " or more" : ""}); there may be others.\n${asData("found_here", lines)}`);
@@ -107,6 +130,35 @@ export function runEnvFor(rec: WideRecord, item: WideItem): Record<string, strin
     ...(rec.way && rec.way.approved_by ? { LOKI_WIDE_WAY_SHA256: rec.way.sha256 } : {}),
     LOKI_TRACE_ID: rec.trace_id,
     LOKI_CHANGE_ID: changeIdOf(rec.id, item.repo),
-    ...(rec.plan.draft_pr ? { LOKI_PR_DRAFT: "1" } : {}),
+    // The pilot is always drafts: nothing goes out for review before a person has approved the way.
+    ...(rec.plan.draft_pr || item.wave === 0 ? { LOKI_PR_DRAFT: "1" } : {}),
   };
+}
+
+const oneLine = (s: string, n: number): string => redactSecrets(s).replace(/[`<>]/g, "'").replace(/\s+/g, " ").trim().slice(0, n);
+const day = (iso: string | null | undefined): string => (iso ?? "").slice(0, 10) || "an earlier day";
+
+/** The one comment the owners of a repository find on the pull request: what this is, why here, how it was done, what was checked, how to answer or say
+ *  no. Plain text. Lines from the repository are masked, cut and set apart; no other repository is named, since a team may not be allowed to read them. */
+export function ownerText(rec: WideRecord, item: WideItem, t: ItemTry): string {
+  const asker = oneLine(rec.asked_by.id, 80) || "a person";
+  const total = rec.items.filter((i) => i.place === "in" && i.state !== "left_out").length;
+  const shown = item.hits.slice(0, 5);
+  const lines = shown.length > 0
+    ? [`Why this repository: the search found ${item.hits_total}${item.hits_more ? " or more" : ""} ${item.hits_total === 1 ? "line" : "lines"} here, for example:`, ...shown.map((h) => `    ${oneLine(h.path, 120)}:${h.line}  ${oneLine(h.text, 100)}`)]
+    : [`Why this repository: ${oneLine(item.reason, 200) || "a person put it in the change"}.`];
+  const pilot = rec.items.filter((i) => i.wave === 0 && i.place === "in" && i.state !== "left_out").length;
+  const how = rec.way && rec.way.approved_by
+    ? `How it was done: the same way in all of them, approved by ${oneLine(rec.way.approved_by.id, 80)} on ${day(rec.way.approved_at)} after it was tried first in ${pilot} ${pilot === 1 ? "repository" : "repositories"}.`
+    : "How it was done: the same sentence in all of them. No first trial was asked for.";
+  const label = t.label ?? "no label yet";
+  const why = t.why ? ` ${oneLine(t.why, 200)}` : "";
+  return [
+    `This pull request is one of ${total} that make the same change in every repository it applies to. ${asker} asked for it on ${day(rec.asked_at)}: "${oneLine(rec.text, 300)}".`,
+    ...lines,
+    how,
+    `What was checked here: ${oneLine(label, 60)}.${why} The proof is in the receipt comment on this pull request.`,
+    `To ask for a change, comment here or change this branch yourself, as on any pull request; ${asker} asked for it and can answer questions. To say no, close this pull request and say why: Loki opens no other here unless ${asker} asks for it again, and ${asker} is shown what you wrote.`,
+    `Asked through Loki by ${asker}.`,
+  ].join("\n\n");
 }

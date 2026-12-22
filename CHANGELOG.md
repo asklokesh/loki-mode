@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.19.0 - One change, every repository: from the first search to the last merge
+
+### New in a change across repositories
+- Repositories you added by address can now be changed too, not only searched. You no longer need your own checkouts of them.
+- Loki searches wider. It learns other names for the same thing from the lines it finds and from what the first runs removed, and it leaves copied and generated files out of the count.
+- Before you start you see how many runs there will be, what your earlier runs suggest it will cost and take, and up to five repositories Loki left out that look most like the ones it took in.
+- Start from an example: a commit where the change was already done by hand, an issue or a file.
+- See what the first few runs really changed before you approve how it is done.
+- When others depend on a repository, they wait until its pull request is merged. You can let them go sooner, and say which version they should use.
+- When several repositories stop for the same reason, you see the reason once and can choose the same answer for all of them.
+- After you approve, Loki writes one comment on each pull request to tell its owners what it is and how to answer. A closed pull request counts as a no, with the owner's last words beside it.
+- "Mark verified ready for review" takes all verified drafts in one go.
+- "Look again" counts where the old way is still used and says why: a pull request is open, the owner said no, or it was never part of the change.
+- Two limits you can set, both empty until you do: an amount at which no more runs start, and the most open pull requests one owner should have.
+
+### Better in the Hub
+- "Add many" opens in its own window on Repositories, and the list shows repositories that have no work yet.
+
+### Fixed
+- If Loki is stopped in the middle of a change, it takes up the runs it had already started, so a repository is never started twice.
+- A repository is no longer called "not connected" when another Loki process holds the list for a moment. It waits and goes on.
+- The air-gap check in `loki doctor` also names the two addresses the known-holes page reads from.
+
+### Removed
+- The package no longer carries a brand picture and database history files that nothing reads.
+
+### What changes on upgrade
+- `loki wide look` is now an act of a person. An agent's credential is refused.
+- Repositories that depend on another one now wait for its merge. Before, they started when it came out good.
+
+### Known limits
+- Begin with a small change on two or three repositories.
+- Loki does not answer the owners' reviews or failing checks by itself. Use `loki address <pull request>` for that.
+- The words to search for can only be given when you make the change.
+- A repository that came out good cannot be sent again in the same change.
+- Starting from an example needs the Hub.
+- What is left is counted in the copies on your machine, as they were last updated.
+- Runs start only on the machine that runs Loki. A Hub that others reach over a network starts none.
+
 ## v13.18.0 - A new Hub, known security holes fixed across repositories, and less waiting in a run
 
 ### New

@@ -9,10 +9,10 @@ import { ago } from "../lib/model";
 import { labelText, usd } from "../lib/pages";
 import { href, withQuery } from "../lib/router";
 import {
-  boardSentence, changeScope, changeWay, eventSentence, getWide, getWideEvents, getWideItems, isOver, lastTry, letGo, listWide, PLACE_ORDER, PLACE_WORD, prOf, progressParts, scopeSentence,
-  stageSentence, STAGE_WORD, stateWord, stopWide, undoWide, whoName, type AfterEnd, type ItemQuery, type UndoLine, type WideEvent, type WideItem, type WideView, plural } from "../lib/wide";
+  beforeGo, boardSentence, changeScope, changeWay, daysOpen, eventSentence, getWide, getWideDiff, getWideEvents, getWideItems, isOver, lastTry, leftSentence, LEFT_WORD, letGo, listWide, lookAgain, markReady, PLACE_ORDER, PLACE_WORD, prOf, progressParts, scopeSentence,
+  stageSentence, whyGroups, STAGE_WORD, stateWord, stopWide, undoWide, whoName, type AfterEnd, type ItemQuery, type UndoLine, type WideEvent, type WideItem, type WideView, plural } from "../lib/wide";
 import { Button, Checkbox, Fold, PageHead, Select, SidePanel, TextArea, TextField, vars } from "./Controls";
-import { Empty, ErrorNote, Loading, Note, Proof, Tag, Time, type ProofLabel } from "./Status";
+import { Empty, ErrorNote, FactList, Loading, Note, Proof, Tag, Time, type ProofLabel } from "./Status";
 import { DataTable, FilterBar, type Column } from "./Table";
 
 // ---- reading: one read that keeps its last answer while a newer one runs or fails, so nothing vanishes under the reader ----
@@ -104,7 +104,7 @@ function Progress({ v }: { v: WideView }): ReactElement {
   return (
     <div className="lk-sect">
       <span className="lk-track" role="img" aria-label={boardSentence(v.counts, isOver(v.stage))}><span className="lk-fill" style={vars({ "--w": p.done })} /></span>
-      <p className="lk-f2 lk-sm">{boardSentence(v.counts, isOver(v.stage))}</p>
+      {early(v) ? null : <p className="lk-f2 lk-sm">{v.headline || boardSentence(v.counts, isOver(v.stage))}</p>}
     </div>
   );
 }
@@ -133,10 +133,13 @@ function Label({ i }: { i: WideItem }): ReactElement {
 }
 
 // ---- one repository: a row, and beside it the evidence ----
+/** A repository can be placed while the scope waits, and, when it was not in the pilot, while the way waits: the pilot may have shown one that was left out. */
+const mayPlace = (v: WideView, i: WideItem): boolean => v.can.act && (v.stage === "scope_waiting" || (v.stage === "way_waiting" && i.wave !== 0));
+
 function ScopeEdit({ id, v, item, done }: { id: string; v: WideView; item: WideItem; done: () => void }): ReactElement | null {
   const [why, setWhy] = useState("");
   const { busy, said, act } = useAct(done);
-  if (v.stage !== "scope_waiting" || !v.can.act || item.place === "unread") return null;
+  if (!mayPlace(v, item) || item.place === "unread") return null;
   const send = (to: "in" | "out", ok: string): void => { void act(async () => { await changeScope(id, { set: [{ repo: item.repo, to, reason: why.trim() }] }); setWhy(""); return ok; }); };
   const pilot = v.waves[0]?.repos ?? [], inPilot = pilot.includes(item.repo);
   return (
@@ -145,7 +148,7 @@ function ScopeEdit({ id, v, item, done }: { id: string; v: WideView; item: WideI
       <div className="lk-acts">
         {item.place !== "in" ? <Button disabled={busy || !why.trim()} onClick={() => send("in", `${item.repo} needs the change.`)}>It needs the change</Button> : null}
         {item.place !== "out" ? <Button disabled={busy || !why.trim()} onClick={() => send("out", `${item.repo} is left out.`)}>Leave it out</Button> : null}
-        {item.place === "in" && v.can.whole ? (
+        {item.place === "in" && v.can.whole && v.stage === "scope_waiting" ? (
           <Button kind="plain" disabled={busy} onClick={() => void act(async () => { await changeScope(id, { pilot: inPilot ? pilot.filter((r) => r !== item.repo) : [...pilot, item.repo] }); return inPilot ? "Taken out of the pilot." : "Added to the pilot."; })}>
             {inPilot ? "Take out of the pilot" : "Add to the pilot"}
           </Button>
@@ -191,7 +194,7 @@ const early = (v: WideView): boolean => v.stage === "scoping" || v.stage === "sc
 function UnsureBar({ id, v, repos, done }: { id: string; v: WideView; repos: string[]; done: () => void }): ReactElement | null {
   const [why, setWhy] = useState("");
   const { busy, said, act } = useAct(done);
-  if (v.stage !== "scope_waiting" || !v.can.act || (repos.length < 2 && !said)) return null;
+  if ((v.stage !== "scope_waiting" && v.stage !== "way_waiting") || !v.can.act || (repos.length < 2 && !said)) return null;
   const send = (to: "in" | "out"): void => { void act(async () => { await changeScope(id, { set: repos.map((repo) => ({ repo, to, reason: why.trim() })) }); setWhy(""); return `${plural(repos.length, "repository", "repositories")} ${to === "in" ? "put in" : "left out"}.`; }); };
   return (
     <div className="lk-sect">
@@ -222,7 +225,7 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
   const openItem = open ? r.items.find((i) => i.repo === open) ?? null : null;
   const columns: Column<WideItem>[] = [
     { key: "repo", label: "Repository", cell: (i) => <Button kind="plain" small aria-expanded={open === i.repo} onClick={() => setOpen(open === i.repo ? null : i.repo)}>{i.repo}</Button> },
-    { key: "place", label: "Place", w: 140, cell: (i) => <>{PLACE_WORD[i.place]}{i.place === "in" && i.hits_total ? <Hint> ({i.hits_total}{i.hits_more ? "+" : ""})</Hint> : null}</> },
+    { key: "place", label: "Place", w: 190, cell: (i) => <>{PLACE_WORD[i.place]}{i.place === "in" && i.hits_total ? <Hint> ({i.hits_total}{i.hits_more ? "+" : ""})</Hint> : null}</> },
     { key: "owner", label: "Owner", w: 160, cell: (i) => owned(i.owners) },
     ...(early(v)
       ? [{ key: "found", label: "What was found", cell: (i: WideItem) => <>{i.hits[0] ? <span className="lk-mono lk-sm">{i.hits[0].path}:{i.hits[0].line} {i.hits[0].text}</span> : <Hint>{i.reason || "Nothing."}</Hint>}{i.hits_total > 1 ? <Hint> and {i.hits_more ? "at least " : ""}{i.hits_total - 1} more</Hint> : null}</> }]
@@ -240,9 +243,9 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
   return (
     <Sect title="Repositories">
       {v.stage === "scoping" ? null : <p className="lk-say">{scopeSentence(v.counts)}</p>}
-      {v.signs.length ? <p className="lk-f2 lk-sm">Looked for: {v.signs.map((g, k) => <span key={g.id}>{k ? ", " : ""}<span className="lk-code" title={g.why || undefined}>{g.query}</span></span>)}</p> : null}
+      {v.signs.length ? <p className="lk-f2 lk-sm">Found by these words: {v.signs.map((g, k) => <span key={g.id}>{k ? ", " : ""}<span className="lk-code" title={g.why || undefined}>{g.query}</span></span>)}. A repository that does the same thing in other words may not be here, so check the ones left out.</p> : null}
       <FilterBar filters={filters} search={{ value: name, onChange: setName, placeholder: "Find by name" }} />
-      <UnsureBar id={id} v={v} repos={shown.filter((i) => i.place === "unsure").map((i) => i.repo)} done={done} />
+      <UnsureBar key={v.stage} id={id} v={v} repos={shown.filter((i) => i.place === "unsure").map((i) => i.repo)} done={done} />
       {r.loading ? <Loading what="Reading the repositories" /> : r.error && r.items.length === 0 ? (
         <ErrorNote what={r.error} action={<Button onClick={done}>Try again</Button>} />
       ) : shown.length === 0 ? (
@@ -263,22 +266,29 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
 }
 
 // ---- the plan: the pilot and the waves, and the settings before anyone presses Go ----
-function PlanSettings({ id, v, done }: { id: string; v: WideView; done: () => void }): ReactElement | null {
+/** Every setting while the scope waits; after the start only the two limits, which take effect at once. */
+function PlanSettings({ id, v, done, open }: { id: string; v: WideView; done: () => void; open?: boolean }): ReactElement | null {
   const p = v.plan;
   const [pilot, setPilot] = useState(String(p.pilot)), [size, setSize] = useState(p.wave_size === null ? "" : String(p.wave_size)), [at, setAt] = useState(String(p.at_once));
   const [ask, setAsk] = useState(p.ask_each_wave), [draft, setDraft] = useState(p.draft_pr);
+  const [stop, setStop] = useState(p.stop_at_usd ? String(p.stop_at_usd) : ""), [perOwner, setPerOwner] = useState(p.per_owner_open ? String(p.per_owner_open) : "");
   const { busy, said, act } = useAct(done);
-  if (v.stage !== "scope_waiting" || !v.can.whole) return null;
+  if (v.stage === "scoping" || isOver(v.stage) || !v.can.whole || !v.can.act) return null;
+  const first = v.stage === "scope_waiting";
   const num = (t: string): number | null => (/^\d+$/.test(t.trim()) ? Number(t) : null);
-  const ok = num(pilot) !== null && num(at) !== null && (size.trim() === "" || num(size) !== null);
+  const amount = (t: string): number | null => (/^\d+(\.\d{1,2})?$/.test(t.trim()) ? Number(t) : null);
+  const ok = num(pilot) !== null && num(at) !== null && (size.trim() === "" || num(size) !== null) && (stop.trim() === "" || (amount(stop) ?? 0) > 0) && (perOwner.trim() === "" || (num(perOwner) ?? 0) > 0);
+  const limits = { stop_at_usd: stop.trim() === "" ? null : amount(stop), per_owner_open: perOwner.trim() === "" ? null : num(perOwner) };
   return (
-    <Disc label="Plan settings">
-      <TextField label="Repositories in the pilot" inputMode="numeric" value={pilot} onChange={(e) => setPilot(e.target.value)} />
+    <Disc label={first ? "Plan settings" : "Limits"} open={open}>
+      {first ? <><TextField label="Repositories in the pilot" inputMode="numeric" value={pilot} onChange={(e) => setPilot(e.target.value)} />
       <TextField label="Repositories per wave" help="Empty: Loki proposes the sizes." inputMode="numeric" value={size} onChange={(e) => setSize(e.target.value)} />
-      <TextField label="Runs at once" inputMode="numeric" value={at} onChange={(e) => setAt(e.target.value)} />
-      <Checkbox label="Ask me before each wave" checked={ask} onChange={setAsk} />
-      <Checkbox label="Open pull requests as drafts" checked={draft} onChange={setDraft} />
-      <div className="lk-acts"><Button disabled={busy || !ok} onClick={() => void act(async () => { await changeScope(id, { plan: { pilot: num(pilot)!, wave_size: size.trim() === "" ? null : num(size), at_once: num(at)!, ask_each_wave: ask, draft_pr: draft } }); return "The plan is changed."; })}>Save the plan</Button></div>
+      <TextField label="Runs at once" inputMode="numeric" value={at} onChange={(e) => setAt(e.target.value)} /></> : null}
+      <TextField label="Stop starting runs at this amount in USD" help="Empty: no stop." inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} />
+      <TextField label="At most this many open pull requests per owner" help="Empty: no limit." inputMode="numeric" value={perOwner} onChange={(e) => setPerOwner(e.target.value)} />
+      {first ? <><Checkbox label="Ask me before each wave" checked={ask} onChange={setAsk} />
+      <Checkbox label="Open pull requests as drafts" checked={draft} onChange={setDraft} /></> : null}
+      <div className="lk-acts"><Button disabled={busy || !ok} onClick={() => void act(async () => { await changeScope(id, { plan: first ? { pilot: num(pilot)!, wave_size: size.trim() === "" ? null : num(size), at_once: num(at)!, ask_each_wave: ask, draft_pr: draft, ...limits } : limits }); return first ? "The plan is changed." : "The limits are changed."; })}>{first ? "Save the plan" : "Save the limits"}</Button></div>
       <Said said={said} />
     </Disc>
   );
@@ -300,7 +310,7 @@ function Plan({ id, v, done }: { id: string; v: WideView; done: () => void }): R
         </ul>
       )}
       <p className="lk-f2 lk-sm">A repository goes after the ones it depends on. {p.ask_each_wave ? "Loki asks before each wave." : "Loki goes on to the next wave when every repository in one came out good. If one does not, it waits for you."} Up to {plural(p.at_once, "run", "runs")} at once. {p.draft_pr ? "Pull requests are opened as drafts." : "Pull requests are opened ready for review."}</p>
-      <PlanSettings id={id} v={v} done={done} />
+      {v.held?.kind === "amount" ? null : <PlanSettings id={id} v={v} done={done} />}
     </Sect>
   );
 }
@@ -349,20 +359,28 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
   const set = (repo: string, o: Partial<Pick>): void => setPick((p) => ({ ...p, [repo]: { ...(p[repo] ?? { do: "", note: "" }), ...o } }));
   const all = (d: AfterEnd | ""): void => setPick(Object.fromEntries(repos.map((x) => [x, { do: d, note: pick[x]?.note ?? "" }])));
   const undecided = repos.filter((x) => !pick[x]?.do);
+  const groups = whyGroups(repos.map((x) => by.get(x)).filter((i): i is WideItem => !!i));
+  const some = (list: string[], d: AfterEnd | ""): void => setPick((p) => ({ ...p, ...Object.fromEntries(list.map((x) => [x, { do: d, note: p[x]?.note ?? "" }])) }));
   const can = v.can.start && (v.can.whole || v.needs.length > 0); // somebody held to some repositories has a card only when the whole hold is theirs
   const cannot = v.can.start ? "Only the person who asked, or an admin, can decide this." : v.can.why_not;
   const columns: Column<string>[] = [
     { key: "repo", label: "Repository", cell: (repo) => repo },
-    { key: "label", label: "Label", w: 220, cell: (repo) => { const i = by.get(repo), t = i ? lastTry(i) : null; return <>{i ? <Label i={i} /> : <None />} <RunLink t={t} />{t?.said ? <Hint> {t.said}</Hint> : null}</>; } },
+    { key: "label", label: "How it ended", w: 260, cell: (repo) => { const i = by.get(repo), t = i ? lastTry(i) : null; return <>{i ? <Label i={i} /> : <None />} <RunLink t={t} />{t?.why || t?.said ? <Hint> {t.why || t.said}</Hint> : null}</>; } },
     { key: "do", label: "What to do", w: 190, cell: (repo) => <Select value={pick[repo]?.do ?? ""} disabled={!can} options={ChoiceOptions("Choose")} onChange={(d) => set(repo, { do: d as AfterEnd | "" })} /> },
     { key: "note", label: "Your note for the next try", w: 260, cell: (repo) => (pick[repo]?.do === "again" ? <TextField label={`Note for ${repo}`} value={pick[repo]?.note ?? ""} onChange={(e) => set(repo, { note: e.target.value })} placeholder="Optional" autoComplete="off" /> : <None />) },
   ];
   return (
     <Sect title="Needs your decision">
+      {can && groups.length ? groups.map((g) => (
+        <div key={g.why} className="lk-sect">
+          <Note tone="warn" icon="alert">{g.repos.length} of {repos.length} did not make it for the same reason: {g.why.length > 160 ? `${g.why.slice(0, 160)}...` : g.why}</Note>
+          <Select label={`The same choice for the ${g.repos.length} that share this reason`} value="" options={ChoiceOptions(`Choose for all ${g.repos.length}`)} onChange={(d) => some(g.repos, d as AfterEnd | "")} />
+        </div>
+      )) : null}
       {repos.length ? <Grid label="Repositories that need a decision" columns={columns} rows={repos} rowId={(x) => x} /> : null}
       {can ? (
         <div className="lk-acts">
-          {repos.length > 1 ? <Select label="Same for all" value="" options={ChoiceOptions("Choose")} onChange={(d) => all(d as AfterEnd | "")} /> : null}
+          {repos.length > 1 ? <Select label="Same for all" value="" options={ChoiceOptions("Same for all")} onChange={(d) => all(d as AfterEnd | "")} /> : null}
           <Button kind="main" disabled={busy || undecided.length > 0} onClick={() => void act(async () => { await letGo(id, { items: repos.map((x) => ({ repo: x, do: pick[x]!.do as AfterEnd, ...(pick[x]!.do === "again" && pick[x]!.note.trim() ? { note: pick[x]!.note.trim() } : {}) })) }); setPick({}); return "Let it go on."; })}>Go on</Button>
         </div>
       ) : <p className="lk-f2 lk-sm">{cannot}</p>}
@@ -383,6 +401,7 @@ function Actions({ id, v, done }: { id: string; v: WideView; done: () => void })
   if (!goes) return null;
   return (
     <div className="lk-sect">
+      {v.counts.in > 0 ? <BeforeGo v={v} /> : null}
       {v.can.start ? (
         <div className="lk-acts">
           <Button kind="main" disabled={busy || !!blocked} onClick={() => void act(async () => { await changeScope(id, { go: true }); return v.waves[0]?.repos.length ? "Started. The pilot runs first." : "Started."; })}>{v.waves[0]?.repos.length ? `Start with the pilot of ${v.waves[0].repos.length}` : v.counts.in === 0 ? "Start with the pilot" : "Start all the waves"}</Button>
@@ -391,6 +410,165 @@ function Actions({ id, v, done }: { id: string; v: WideView; done: () => void })
       ) : <p className="lk-f2 lk-sm">{v.can.why_not ?? "This Hub does not start runs here."}</p>}
       <Said said={said} />
     </div>
+  );
+}
+
+// ---- before Go: the numbers a person decides on ----
+function BeforeGo({ v }: { v: WideView }): ReactElement {
+  return (
+    <Sect title="Before you start">
+      <FactList items={beforeGo(v)} />
+      <p className="lk-f2 lk-sm">The cost is what the runs recorded as the model's cost. A stop amount and a limit of open pull requests per owner are in Plan settings; both are empty until you set them.</p>
+    </Sect>
+  );
+}
+
+/** Up to five repositories Loki left out that look most like the ones it took in, each with a way to say it needs the change. */
+function LeftOutCheck({ id, v, tick, done }: { id: string; v: WideView; tick: number; done: () => void }): ReactElement | null {
+  const r = useItems(id, { place: "out", sampled: 1 }, tick);
+  const [why, setWhy] = useState<Record<string, string>>({});
+  const { busy, said, act } = useAct(done);
+  const sample = r.items.filter((i) => i.sampled);
+  if (v.stage !== "scope_waiting" || sample.length === 0) return null;
+  const can = v.can.act;
+  const columns: Column<WideItem>[] = [
+    { key: "repo", label: "Repository", cell: (i) => i.repo },
+    { key: "owner", label: "Owner", w: 160, cell: (i) => owned(i.owners) },
+    { key: "why", label: "Why it is out", cell: (i) => i.reason || "No word was found." },
+    ...(can ? [{ key: "needs", label: "If it needs the change", w: 320, cell: (i: WideItem) => (
+      <div className="lk-acts">
+        <TextField label={`Why ${i.repo} needs the change`} value={why[i.repo] ?? ""} onChange={(e) => setWhy((w) => ({ ...w, [i.repo]: e.target.value }))} placeholder="Your reason, one line" autoComplete="off" />
+        <Button disabled={busy || !(why[i.repo] ?? "").trim()} onClick={() => void act(async () => { await changeScope(id, { set: [{ repo: i.repo, to: "in", reason: (why[i.repo] ?? "").trim() }] }); return `${i.repo} needs the change.`; })}>This one needs it</Button>
+      </div>) }] : []),
+  ];
+  return (
+    <Disc label={`Check these ${sample.length} I left out`}>
+      <p className="lk-f2 lk-sm">These do not contain the words Loki looked for, but they are the closest to the ones that do. If one of them needs the change, say why and it goes in.</p>
+      <Grid label="Repositories left out" columns={columns} rows={sample} rowId={(i) => i.repo} />
+      <Said said={said} />
+    </Disc>
+  );
+}
+
+/** One real change of the pilot, as the run made it, so the person sees what "the way" is made from. */
+function PilotDiff({ id, v, tick }: { id: string; v: WideView; tick: number }): ReactElement | null {
+  const r = useItems(id, { place: "in", wave: 0 }, tick);
+  const ended = r.items.filter((i) => lastTry(i)?.run_id && lastTry(i)?.ended_at);
+  const [at, setAt] = useState(0);
+  const pick = ended[Math.min(at, Math.max(0, ended.length - 1))];
+  const d = useRead(() => (pick ? getWideDiff(id, pick.repo) : Promise.resolve(null)), `diff ${id} ${pick?.repo ?? ""}`, null);
+  if (ended.length === 0 || (v.stage !== "way_waiting" && v.stage !== "pilot")) return null;
+  return (
+    <Sect title="What the pilot changed">
+      <p className="lk-f2 lk-sm">{pick.repo}, one of {ended.length}.{ended.length > 1 ? <> <Button small kind="plain" onClick={() => setAt((at + 1) % ended.length)}>Show another</Button></> : null}</p>
+      {d.loading ? <Loading what="Reading the change" rows={2} /> : d.error ? <Note tone="bad">{d.error}</Note> : d.data ? (
+        <>
+          <pre className="lk-code" tabIndex={0} aria-label={`The change made in ${pick.repo}`}>{d.data.diff || "This run left no change to show."}</pre>
+          {d.data.cut ? <p className="lk-f2 lk-sm">The change is long, so this shows its start. <RunLink t={lastTry(pick)} /> has all of it.</p> : null}
+        </>
+      ) : null}
+    </Sect>
+  );
+}
+
+/** A library others depend on is verified and waits for its owners to merge it. */
+function MergeCard({ id, v, done }: { id: string; v: WideView; done: () => void }): ReactElement {
+  const { busy, said, act } = useAct(done);
+  const [version, setVersion] = useState("");
+  const waits = v.held?.waits ?? [];
+  const can = v.can.start && v.can.whole;
+  const columns: Column<(typeof waits)[number]>[] = [
+    { key: "repo", label: "Repository", cell: (w) => w.repo },
+    { key: "pr", label: "Pull request", w: 200, cell: (w) => { const p = prOf({ pr_url: w.pr_url, pr_state: "open" }); return p?.url ? <a href={p.url} target="_blank" rel="noreferrer noopener">{p.text}<span className="lk-sr"> (opens in a new tab)</span></a> : <None />; } },
+    { key: "owners", label: "Owners", w: 200, cell: (w) => owned(w.owners) },
+  ];
+  return (
+    <Sect title="Waiting for a merge">
+      <p className="lk-say">{v.held?.why}</p>
+      {waits.length ? <Grid label="Waiting for a merge" columns={columns} rows={waits} rowId={(w) => w.repo} /> : null}
+      {can ? (
+        <>
+          <p className="lk-f2 lk-sm">They start by themselves within a minute or two of the merge. If you do not want to wait, they can go now.</p>
+          <Disc label="Version to use">
+            <TextField label="A version that is not merged yet" help="If they should use one, write it here. Loki gives it to each run as plain text, not as an order." value={version} onChange={(e) => setVersion(e.target.value)} placeholder="For example: 2.4.0-rc1" autoComplete="off" />
+          </Disc>
+          <div className="lk-acts"><Button kind="main" disabled={busy} onClick={() => void act(async () => { await letGo(id, { others: true, ...(version.trim() ? { use_version: version.trim() } : {}) }); return "The others can go now."; })}>The others can go now</Button></div>
+        </>
+      ) : <p className="lk-f2 lk-sm">Only the person who asked, or an admin, can let the others go.</p>}
+      <Said said={said} />
+    </Sect>
+  );
+}
+
+/** A hold that is no decision about a repository: a machine trouble or an amount. One sentence and one button. */
+function PlainHold({ id, v, done }: { id: string; v: WideView; done: () => void }): ReactElement {
+  const { busy, said, act } = useAct(done);
+  const can = v.can.start && v.can.whole;
+  return (
+    <Sect title={v.held?.kind === "amount" ? "Stopped at your amount" : "Waiting for this machine"}>
+      <p className="lk-say">{v.held?.why}</p>
+      {can && v.held?.kind === "amount" ? <><p className="lk-f2 lk-sm">Raise the amount or empty it, and the change goes on by itself. Nothing already done is lost.</p><PlanSettings id={id} v={v} done={done} open /></>
+        : can ? <div className="lk-acts"><Button kind="main" disabled={busy} onClick={() => void act(async () => { await letGo(id, {}); return "Going on."; })}>Go on</Button><Hint>Fix what the sentence says, then go on from the same repository.</Hint></div> : <p className="lk-f2 lk-sm">Only the person who asked, or an admin, can go on.</p>}
+      <Said said={said} />
+    </Sect>
+  );
+}
+
+/** Pull requests: who has them open and for how long, the ones an owner closed, and one act that marks the verified drafts ready. */
+function Board({ id, v, tick, done }: { id: string; v: WideView; tick: number; done: () => void }): ReactElement | null {
+  const r = useItems(id, { place: "in", state: "ended" }, tick);
+  const { busy, said, act } = useAct(done);
+  const started = v.stage === "rolling" || v.stage === "held" || v.stage === "done";
+  if (!started) return null;
+  type Pair = { i: WideItem; t: NonNullable<ReturnType<typeof lastTry>> };
+  const rows: Pair[] = r.items.flatMap((i) => { const t = lastTry(i); return t?.pr_url ? [{ i, t }] : []; });
+  const drafts = rows.filter((x) => x.t.pr_draft && x.t.pr_state === "open" && x.t.label === "VERIFIED");
+  const said_no = rows.filter((x) => x.t.pr_state === "closed");
+  const open = rows.filter((x) => x.t.pr_state === "open");
+  if (rows.length === 0 && !v.by_owner?.length) return null;
+  const owner: Column<{ owner: string; repos: number; open: number }>[] = [{ key: "owner", label: "Owner", cell: (o) => o.owner }, { key: "repos", label: "Repositories", w: 140, num: true, cell: (o) => o.repos }, { key: "open", label: "Open now", w: 140, num: true, cell: (o) => o.open }];
+  const openCols: Column<Pair>[] = [
+    { key: "repo", label: "Repository", cell: (x) => x.i.repo }, { key: "owner", label: "Owner", w: 160, cell: (x) => owned(x.i.owners) },
+    { key: "pr", label: "Pull request", w: 200, cell: (x) => <><Pr t={x.t} />{x.t.pr_draft ? <Hint> draft</Hint> : null}</> },
+    { key: "for", label: "Open for", w: 120, cell: (x) => { const d = daysOpen(x.t); return d === null ? <None /> : plural(d, "day", "days"); } },
+  ];
+  const noCols: Column<Pair>[] = [
+    { key: "repo", label: "Repository", cell: (x) => x.i.repo }, { key: "owner", label: "Owner", w: 160, cell: (x) => owned(x.i.owners) },
+    { key: "said", label: "Their last words", cell: (x) => (x.t.owner_said ? <q>{x.t.owner_said}</q> : <Hint>No comment was left.</Hint>) },
+  ];
+  return (
+    <Sect title="Pull requests">
+      {drafts.length && v.can.whole ? <div className="lk-acts"><Button kind="main" disabled={busy} onClick={() => void act(async () => { const m = await markReady(id); return `${plural(m.marked.length, "pull request", "pull requests")} marked ready for review.${m.not.length ? ` ${m.not.length} could not be: ${m.not.map((n) => `${n.repo} (${n.why})`).join("; ")}.` : ""}`; })}>Mark the {drafts.length} verified ready for review</Button><Hint>Drafts stay drafts until you do. Owners are told in the pull request itself.</Hint></div> : null}
+      <Said said={said} />
+      {v.by_owner?.length ? <Grid label="Pull requests by owner" columns={owner} rows={v.by_owner} rowId={(o) => o.owner} /> : null}
+      {open.length ? <Disc label={`${plural(open.length, "pull request", "pull requests")} open`}><Grid label="Open pull requests" columns={openCols} rows={open} rowId={(x) => x.i.repo} /></Disc> : null}
+      {said_no.length ? (
+        <Disc label={`The owner said no (${said_no.length})`} open>
+          <p className="lk-f2 lk-sm">Loki does not open these again by itself, and choosing "again" for all leaves them out of it.</p>
+          <Grid label="Pull requests an owner closed" columns={noCols} rows={said_no} rowId={(x) => x.i.repo} />
+        </Disc>
+      ) : null}
+    </Sect>
+  );
+}
+
+/** What is left of the old way, and the words that made the search. */
+function LeftBlock({ id, v, done }: { id: string; v: WideView; done: () => void }): ReactElement | null {
+  const { busy, said, act } = useAct(done);
+  const l = v.left;
+  const late = v.stage === "rolling" || v.stage === "held" || v.stage === "done";
+  if (!late) return null;
+  const columns: Column<NonNullable<typeof l>["repos"][number]>[] = [{ key: "repo", label: "Repository", cell: (x) => x.repo }, { key: "places", label: "Places", w: 120, num: true, cell: (x) => x.places }, { key: "why", label: "Why it is still there", cell: (x) => LEFT_WORD[x.what] }];
+  return (
+    <Sect title="What is left">
+      <p className="lk-say">{leftSentence(l)}{l ? <Hint> Searched {ago(l.at)}.</Hint> : null}</p>
+      {l && l.repos.length ? <Grid label="What is left" columns={columns} rows={l.repos} rowId={(x) => x.repo} /> : null}
+      <div className="lk-acts"><Button kind={l ? "quiet" : "main"} disabled={busy} onClick={() => void act(async () => { const n = await lookAgain(id); return leftSentence(n.left); })}>Look again</Button></div>
+      <Said said={said} />
+      {v.rounds?.length ? <Disc label={`How the search was made (${plural(v.rounds.length, "more round", "more rounds")})`}>
+        <ul>{v.rounds.map((r) => <li key={r.n}>Round {r.n}, {r.from === "found" ? "from the lines it found" : r.from === "pilot" ? "from what the pilot removed" : "from your word"}: {r.signs_added.length ? r.signs_added.join(", ") : "no new word"}{r.moved.length ? `. It moved ${r.moved.join(", ")}.` : "."}</li>)}</ul>
+      </Disc> : null}
+    </Sect>
   );
 }
 
@@ -471,17 +649,22 @@ function One({ id }: { id: string }): ReactElement {
     );
   }
   const waits = v.needs.length > 0;
-  const facts = <><span>{stageSentence(v)}</span>
-    <span>Asked by {whoName(v.asked_by)} {ago(v.asked_at)}. {v.counts.spent_usd === null ? (v.counts.unpriced ? `Cost: not measured for ${plural(v.counts.unpriced, "run", "runs")}.` : "") : `Spent ${usd(v.counts.spent_usd)}.`}</span></>;
+  const facts = <>{v.stage === "held" && (v.held?.kind === "waits_merge" || v.held?.kind === "machine" || v.held?.kind === "amount") ? null : <span>{stageSentence(v)}</span>}
+    <span>Asked by {whoName(v.asked_by)} {ago(v.asked_at)}. {early(v) ? "" : v.counts.spent_usd === null ? (v.counts.unpriced ? `Cost: not measured for ${plural(v.counts.unpriced, "run", "runs")}.` : "") : `Spent ${usd(v.counts.spent_usd)}.`}</span></>;
   return (
     <section className="lk-pad">
       <PageHead title={v.text} facts={facts} actions={<>{BACK}<Button href={withQuery("#montrics", { goal: v.id })}>Results in Montrics</Button></>} />
       <Progress v={v} />
       {r.error ? <Note tone="bad">{r.error} Showing what was read last.</Note> : null}
-      {waits ? v.needs.filter((n) => !v.held?.why || n.why !== v.held.why).map((n) => <Note key={n.id} tone="warn" icon="ask">{n.title === v.text ? null : <b>{n.title} </b>}{n.why || (n.title === v.text ? "This waits for you." : "")}</Note>) : null}
+      {waits && v.held?.kind !== "waits_merge" ? v.needs.filter((n) => !v.held?.why || n.why !== v.held.why).map((n) => <Note key={n.id} tone="warn" icon="ask">{n.title === v.text ? null : <b>{n.title} </b>}{n.why || (n.title === v.text ? "This waits for you." : "")}</Note>) : null}
       <Actions id={id} v={v} done={r.reload} />
-      {v.stage === "held" ? <Held id={id} v={v} tick={r.at} done={r.reload} /> : null}
+      {v.stage === "held" ? (v.held?.kind === "waits_merge" ? <MergeCard id={id} v={v} done={r.reload} /> : v.held?.kind === "machine" || v.held?.kind === "amount" ? <PlainHold id={id} v={v} done={r.reload} /> : <Held id={id} v={v} tick={r.at} done={r.reload} />) : null}
+      {v.stage === "way_waiting" || v.stage === "pilot" ? <PilotDiff id={id} v={v} tick={r.at} /> : null}
       {v.stage === "way_waiting" ? <Way id={id} v={v} done={r.reload} /> : null}
+      {v.stage === "way_waiting" && v.counts.unsure > 0 ? <Note tone="warn" icon="alert">The pilot showed {plural(v.counts.unsure, "repository", "repositories")} Loki had left out, and {v.counts.unsure === 1 ? "it is" : "they are"} not sure now. Look at {v.counts.unsure === 1 ? "it" : "them"} in the list below. The way cannot be approved while any is not sure.</Note> : null}
+      <Board id={id} v={v} tick={r.at} done={r.reload} />
+      <LeftBlock id={id} v={v} done={r.reload} />
+      <LeftOutCheck id={id} v={v} tick={r.at} done={r.reload} />
       <Repositories id={id} v={v} tick={r.at} done={r.reload} />
       <Plan id={id} v={v} done={r.reload} />
       {v.stage !== "way_waiting" ? <Way id={id} v={v} done={r.reload} /> : null}

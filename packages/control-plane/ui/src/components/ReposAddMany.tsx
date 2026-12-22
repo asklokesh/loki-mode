@@ -121,7 +121,6 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
   const primary = phase === "listing" ? "Listing" : phase === "adding" ? "Adding" : fresh && phase !== "done" && left > 0 ? (tight ? `Go on and add ${left}` : phase === "stopped" ? `Continue adding ${left}` : `Add ${left}`) : "List them";
   return (
     <form className="lk-sect" onSubmit={submit}>
-      <h2>Add many</h2>
       <TextField label="A folder that holds your checkouts, or the address of your organisation on your code host" value={place} onChange={(e) => setPlace(e.target.value)} placeholder="https://github.com/acme" autoCapitalize="none" autoComplete="off" spellCheck={false} disabled={phase === "adding"} />
       {news.filter((n) => n.new_rows.length > 0).map((n) => (
         <Note key={n.place} tone="ok" icon="plus">{n.new_rows.length === 1 ? "1 new repository" : `${n.new_rows.length} new repositories`} at {n.place}. <Button small disabled={busy} onClick={() => { setPlace(n.place); void list(n.place, []); }}>Add them</Button></Note>
@@ -139,7 +138,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
           {phase === "done" && todo && todo.failed + todo.waiting > 0 ? <Note tone="warn" icon="alert">{todo.failed + todo.waiting} did not go in. Sign in again or free some space if a row says so, then press List them again; what is added stays.</Note> : null}
         </div>
       ) : null}
-      {phase === "idle" && !rec && !error ? <p className="lk-f2 lk-sm">Loki lists what is there first and adds nothing until you press Add. For now a change in every repository runs in a folder of checkouts; repositories added by address can be searched, not changed.</p> : null}
+      {phase === "idle" && !rec && !error ? <p className="lk-f2 lk-sm">Loki lists what is there first and adds nothing until you press Add. Repositories added by address are copied onto this machine and kept up to date.</p> : null}
       <div className="lk-acts"><Button kind="main" type="submit" disabled={busy || where === ""}>{primary}</Button></div>
     </form>
   );
