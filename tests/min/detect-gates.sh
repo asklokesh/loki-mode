@@ -79,4 +79,16 @@ rc=$?
 [ "$rc" -ne 0 ] && ok "hallucinated-deps: unresolvable dependency fails (rc $rc)" || bad "hallucinated-deps accepted a missing package"
 has "hallucinated-deps names the missing package" "$(cat "$T/db.out")" "zz-hallucinated-plant"
 
+# ---- KNOWN HOLES lane 4 (proof) legs begin ----
+# The proof that a fix worked (loki-ts/src/supply/hole_proof.ts), with a stand-in scanner and a git repository built per row; no network, no model.
+# Rows: a correct fix stands and hands in one check per asked hole; every wrong case of the plan (6.5) gives FAILED or NOT PROVEN with its sentence and hands in nothing; a bump with a
+# login edit hands in no check; a run not asked to fix keeps its label; a run with no dependency file and no advisory has no block.
+mkdir -p "$T/hp-home"
+HP_OUT="$(HOME="$T/hp-home" bun "$ROOT/tests/min/fixtures/holes-proof.ts" "$T/hp" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in "ROW "*": ok") ok "known holes: ${l#ROW }" ;; "ROW "*) bad "known holes: ${l#ROW }" ;; esac
+done <<< "$HP_OUT"
+[ "$(printf '%s\n' "$HP_OUT" | grep -c '^ROW ')" = 16 ] && ok "known holes: all 16 rows ran" || bad "known holes: rows missing: $(printf '%s' "$HP_OUT" | tail -3 | tr '\n' ' ')"
+# ---- KNOWN HOLES lane 4 (proof) legs end ----
+
 finish

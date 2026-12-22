@@ -505,6 +505,27 @@ export async function patchDepsInstall(ctx: Pick<RunContext, "repoDir" | "runId"
   return r.checks;
 }
 
+/** Known holes: the install after an edit to a dependency file, before the checks run, so the checks run on the packages the lockfile names. needed: a
+ *  dependency file of a package with an install command changed; fresh: an install ran for the files as they are now (the last good one is kept, so the same
+ *  files are not installed twice); ok: it passed. Go and Cargo build from the lockfile and have no install command here, so they are never needed. */
+const depsFreshMemo = new Map<string, { ok: boolean }>();
+export async function depsFresh(ctx: Pick<RunContext, "repoDir" | "runId" | "emit">, changed: readonly string[], signal: AbortSignal): Promise<{ needed: boolean; fresh: boolean; ok: boolean }> {
+  const files = changed.filter((f) => DEP_FILE_RE.test(f.slice(f.lastIndexOf("/") + 1)));
+  if (files.length === 0) return { needed: false, fresh: true, ok: true };
+  const model = installApi(ctx.repoDir, loadProjectApi(ctx.repoDir));
+  const dirOf = (f: string): string => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : ".");
+  if (!model || !files.some((f) => model.installFor(dirOf(f)) !== null)) return { needed: false, fresh: true, ok: true };
+  const sum = createHash("sha256");
+  for (const f of [...files].sort()) { sum.update(f); try { sum.update(readFileSync(join(ctx.repoDir, f))); } catch { sum.update("-"); } }
+  const key = `${ctx.repoDir}|${sum.digest("hex")}`, kept = depsFreshMemo.get(key);
+  if (kept) return { needed: true, fresh: true, ok: kept.ok };
+  const r = await patchDepsInstall(ctx, changed, signal);
+  if (r.length === 0) return { needed: true, fresh: false, ok: false };
+  const ok = r.every((c) => c.result === "pass");
+  depsFreshMemo.set(key, { ok });
+  return { needed: true, fresh: true, ok };
+}
+
 /** A program lands a part by rerunning its checks in the integration worktree, a fresh checkout where nothing was ever installed. This installs what a run
  *  installs at intake: each package with no dependencies yet, and each one whose manifest or lockfile the landed part changed. `modelDir` is a checkout whose
  *  run already worked out the packages (the part's own worktree). Returns the installs made; a failed one is named by the caller beside a red check. */

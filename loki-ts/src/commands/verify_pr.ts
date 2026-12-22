@@ -27,6 +27,8 @@ import { HITS_TOKEN } from "../util/runner_boot.ts";
 import { stubLanguage, stubsFor } from "../util/base_stubs.ts";
 import { type Candidate, label, notCounted, partsOf, type ProofBlock, proofBlock, readProof, type Verified, whyNot } from "../util/label_gate.ts";
 import { addedByPr, type BaseFailure, baseFailures, type ChangeAuthors, type CheckSource, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, taskChecks, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence, type TextVersion, usableLines } from "../contrib/verify_pr_f2p.ts";
+import { holeProof } from "../supply/hole_proof.ts";
+import { depFilesAt, isDepFile, type LockText } from "../supply/lock_read.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
@@ -128,6 +130,8 @@ export interface VerifyPrDeps {
   /** The head commit and the target branch's tip as they are now, read again after the checks ran; null when they could not be read. */
   current: (ref: PrRef) => { head: string; target: string } | null;
   checkout: (ref: PrRef, meta: PrMeta, workDir: string) => Checkout;
+  /** Known holes: the dependency files of both sides, read from the checkouts when the pull request changes one. Nothing of the pull request is run. */
+  depFiles?: (base: LockText[], head: LockText[], changed: readonly string[]) => void;
   /** A cmd containing REPORT_TOKEN is run with the token replaced by a fresh in-sandbox path whose file contents come back as `report`. A cmd containing HITS_TOKEN gets an append-only pipe on fd 9 whose stream comes back as `hits` (`H <line>` per line written, `O` past the line cap, a final `E` only if the reader saw it close). */
   sandbox: (dir: string, cmd: string, opts?: SandboxOpts) => SandboxResult;
   packageSuites: (baseDir: string, headDir: string, changed: readonly string[]) => PackageSuites;
@@ -1129,6 +1133,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
   res.merge = { head: meta.headSha, target, state: merged.state, ...(merged.state === "clean" ? { tree: merged.tree } : {}), ...(merged.state === "conflict" ? { files: merged.files } : {}) };
   if (merged.state === "conflict") return np(`the pull request does not merge into its target at ${target.slice(0, 12)}: conflicts in ${few(merged.files, 10)}`);
   if (merged.state === "unknown") return np(`merge result not checked: ${merged.why}, so a label would hold for the pull request alone`);
+  if (deps.depFiles && co.changed.some(isDepFile)) { const b = depFilesAt(co.baseDir, null), h = depFilesAt(co.headDir, null); if (b && h) deps.depFiles(b, h, co.changed); }
   if (merged.state === "same") res.notes.push(`the pull request's head ${meta.headSha.slice(0, 12)} already holds its target at ${target.slice(0, 12)}, so its own tree is the merge result`);
   // Test files the trusted issue supplies (loki-test fences): a fence that cannot be used is NOT PROVEN with the reason, before anything runs.
   const trees = [co.baseDir, co.headDir, ...(merged.state === "clean" ? [merged.dir] : [])];
@@ -2028,8 +2033,15 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   if (rest.length !== 1 || outDir === "") return (err(USAGE), 2);
   const ref = parsePrRef(rest[0]!, host);
   if (!ref) return (err(`loki verify-pr: not a PR url or owner/repo#N: ${rest[0]}${/^https?:/.test(rest[0]!) ? ` (servers accepted: ${host === GITHUB ? "github.com; for a GitHub Enterprise Server set GH_HOST to its host name" : `github.com and ${host} (GH_HOST)`})` : ""}\n`), 2);
-  const deps = realDeps(ref, { outDir, env, out, err }, asked ? { ...inject, labelV2: true } : inject);
+  let seen: { base: LockText[]; head: LockText[]; changed: readonly string[] } | null = null;
+  const deps = realDeps(ref, { outDir, env, out, err }, { depFiles: (base, head, changed) => { seen = { base, head, changed }; }, ...(asked ? { ...inject, labelV2: true } : inject) });
   const result = judgeOnce(ref, deps);
+  const sawDeps = seen as { base: LockText[]; head: LockText[]; changed: readonly string[] } | null;
+  if (sawDeps) { // known holes, the scan half: which holes go, stay and come with this pull request. The label is not changed.
+    const hp = await holeProof({ repoDir: process.cwd(), base: "", task: null, changed: sawDeps.changed, install: { needed: false, fresh: true, ok: true }, rule: null, env, files: sawDeps }).catch(() => null);
+    if (hp && hp.scanner !== "") result.notes.push(`known holes: ${hp.gone.length} go, ${hp.stays.length} stay and ${hp.came.length} come with this pull request (scanner ${hp.scanner}; files were read, nothing of the pull request was run)`);
+    else if (hp) result.notes.push(`known holes were not judged: ${hp.why}`);
+  }
   mkdirSync(deps.outDir, { recursive: true });
   const record = `${JSON.stringify({ label_definition_version: LABEL_DEFINITION_VERSION, ...result }, null, 2)}\n`;
   writeFileSync(join(deps.outDir, "verify-pr-result.json"), record);
