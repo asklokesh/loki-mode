@@ -19,7 +19,8 @@ import { createAdapter } from "./agent_adapter.ts";
 import { childSessionCap } from "./host_guard.ts";
 import { IMAGE_ROOT, LOGIN_OUTSIDE, standInLogin, type ModelAccess } from "./container_network.ts";
 import { neutralizeEngineMarkers, usageLimitOf } from "./retry_class.ts";
-import { MODEL_HOSTS, type AdapterEvent, type AdapterTurn, type AdapterTurnResult, type AgentAdapter } from "./types.ts";
+import { modelHost } from "../providers/model_routes.ts";
+import { type AdapterEvent, type AdapterTurn, type AdapterTurnResult, type AgentAdapter } from "./types.ts";
 
 /** Pure argv builder so the invocation shape is unit-testable without spawning. */
 export function buildOpencodeArgv(prompt: string, env: Record<string, string | undefined> = process.env, resumeId?: string): string[] {
@@ -102,7 +103,7 @@ export function opencodeModel(env: NodeJS.ProcessEnv = process.env): string {
 export function opencodeAccess(env: NodeJS.ProcessEnv = process.env): AgentAccess | { why: string } {
   const model = opencodeModel(env), id = model.split("/")[0]!;
   if (!model.includes("/")) return { why: "no model is named, and a session may reach only its own model's endpoint; name one with --model provider/model" };
-  const known = MODEL_HOSTS[id], entry = structuredClone(opencodeUserConfig(env).provider?.[id] ?? {}) as OpencodeProviderEntry;
+  const known = modelHost(id) ?? undefined, entry = structuredClone(opencodeUserConfig(env).provider?.[id] ?? {}) as OpencodeProviderEntry;
   const resolved = (v: unknown): unknown => typeof v === "string" ? v.replace(/\{env:([^}]+)\}/g, (_, n: string) => env[n] ?? "").replace(/\{file:([^}]+)\}/g, (_, f: string) => { try { return readFileSync(f.replace(/^~(?=\/)/, env["HOME"] || homedir()), "utf8").trim(); } catch { return ""; } })
     : Array.isArray(v) ? v.map(resolved) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, resolved(x)])) : v;
   const own = resolved(entry) as OpencodeProviderEntry, options = own.options ?? {}, given: Record<string, string> = {}, address = options.baseURL || known?.url;
