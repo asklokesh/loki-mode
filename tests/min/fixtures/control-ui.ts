@@ -1388,6 +1388,7 @@ await leg("HUB fix note follows the real pull request state", () => {
   const b = { can: true, whyNot: null, prUrl: "https://github.com/o/r/pull/1", prDraft: true, prState: "open", issue: true, n: 2 };
   must(model.fixNote(b).startsWith("This continues the draft pull request with these 2 items"), "draft open continues");
   must(/starts fresh from the issue, because the pull request is merged/.test(model.fixNote({ ...b, prState: "merged" })), "merged starts fresh");
+  must(model.fixNote({ ...b, issue: false, prDraft: false }).startsWith("This goes on with the open pull request with these 2 items"), "work from words goes on with its open pull request");
   must(/there is no draft pull request/.test(model.fixNote({ ...b, prUrl: null })), "no pull request starts fresh");
   eq(model.fixNote({ ...b, can: false, whyNot: "Cannot do this because x." }), "Cannot do this because x.", "cannot start says why");
 });

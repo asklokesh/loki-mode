@@ -116,7 +116,7 @@ export function actionsOf(a: { run: { source_id: string; run_id: string } | null
       out.push({ ...post("stop", "Take it out of the queue", false, `${at}/cancel`), instead: off, confirm: "Loki will not go on with this work. What it did so far stays." });
     }
     else if ((a.on === "start_again" || a.on === null) && a.lines?.can_rerun) out.push(post("start_again", a.lines.left_count > 1 ? `Have Loki fix these ${a.lines.left_count}` : "Start it again", true, `${base}/retry`));
-    else if (!a.distrusted && (a.on === "review" || (a.on === "start_again" && a.lines?.who === "you")) && a.prUrl) out.push({ id: "open_pr", label: "Review the pull request", primary: true, method: "LINK", path: a.prUrl, body: null, ask: [], confirm: null, instead: null });
+    else if (!a.distrusted && (a.on === "review" || (a.on === "start_again" && !!a.lines && !a.lines.can_rerun)) && a.prUrl) out.push({ id: "open_pr", label: "Review the pull request", primary: true, method: "LINK", path: a.prUrl, body: null, ask: [], confirm: null, instead: null });
     const look = a.on === "look";
     out.push({ id: "open", label: look ? "Open its page" : "Open it", primary: look, method: "LINK", path: a.link ?? `#run/${encodeURIComponent(a.run.source_id)}/${encodeURIComponent(a.run.run_id)}`, body: null, ask: [], confirm: null, instead: null });
     if (a.seen) out.push(seenAction(a.seen.work, a.seen.run_id));

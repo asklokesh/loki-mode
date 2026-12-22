@@ -495,6 +495,7 @@ export function fixNote(o: { can: boolean; whyNot: string | null; prUrl: string 
   if (!o.can) return o.whyNot ?? "Cannot start because this Hub cannot start runs from here.";
   const these = o.n === 1 ? "this item" : `these ${o.n} items`;
   if (o.prUrl && o.prDraft === true && o.prState !== "merged" && o.prState !== "closed" && o.issue) return `This continues the draft pull request with ${these}: the new attempt works on its branch and takes ${these} as its task.`;
+  if (o.prUrl && o.prState !== "merged" && o.prState !== "closed" && !o.issue) return `This goes on with the open pull request with ${these}: the new attempt works on its branch and takes ${these} as its task.`;
   const why = o.prState === "merged" ? "the pull request is merged" : o.prState === "closed" ? "the pull request is closed" : o.prUrl ? "the pull request is not a draft Loki can continue" : "there is no draft pull request to continue";
   return `This starts fresh from the ${o.issue ? "issue" : "task"}, because ${why}. The new attempt is checked from the start.`;
 }

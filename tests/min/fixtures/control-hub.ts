@@ -904,6 +904,7 @@ await leg("HUB retry carries: a Hub start's own options (provider, model, budget
   for (const [run, n, state, more] of [["w-c5", 5, "open", {}], ["w-c6", 6, "closed", {}], ["w-c7", 7, "open", { cancelled: true }]] as const) {
     await put(t, "srcCarry", run, { repo: "Acme/API", verdict: "FAILED", task: `Tidy page ${n}`, pr: PRU(n), end: more }); setPr(t, PRU(n), state);
   }
+  await put(t, "srcCarry", "w-c8", { repo: "Acme/API", verdict: "FAILED", task: "Tidy page 8\n\n## Continue the draft pull request\nWork on what is left:\n- the footer", pr: PRU(8) }); setPr(t, PRU(8), "open");
   t.db.insert(schema.localRepos).values({ sourceId: "srcCarry", realpath: R, name: "carry-co", discoveredAt: ts() }).run();
   // the Hub's own record of how w-c3 was started (spawn.ts StartRequests writes it once the run is found)
   const rq = join(T, `app-${n}`, "requests", "runs"); mkdirSync(rq, { recursive: true });
@@ -916,10 +917,29 @@ await leg("HUB retry carries: a Hub start's own options (provider, model, budget
   eq([c4.r.status, c4.x.argv.slice(1, 4), c4.x.env.LOKI_CHANGE_ID, c4.r.json.change_id], [200, ["start", "--brief", BRIEF], "chg-brief-1", "chg-brief-1"], `brief joins its change ${c4.r.text.slice(0, 200)}`);
   ok(!("LOKI_CHANGE_ID" in c3.x.env), "an issue retry sets no change id (the issue names it)");
   eq(spawned.length - s0, 4, "one spawn each");
-  // Plant: control.ts retry without noNewStart starts w-c5. Words that ended with an open pull request are refused in words; closed, or stopped before the end, they start.
-  const c5 = await post(t, "/v1/runs/srcCarry/w-c5/retry");
-  eq([c5.status, c5.json.code, c5.json.pr_url, c5.json.error, spawned.length - s0], [409, "pull_request_open", PRU(5), "Finish it in the pull request. Started again from the same words, Loki begins from nothing and opens a second one.", 4], "a second pull request is never started");
-  eq([(await one("w-c6")).r.status, (await one("w-c7")).r.status, spawned.length - s0], [200, 200, 6], "a closed pull request, and a stopped run that goes on");
+  // Words go on with their open pull request where they ran; closed, or stopped before the end, they start too.
+  // Plant: control.ts sends the recorded task as it is (the part a continued run added to it makes it other words, so a second pull request): the w-c8 line goes red.
+  const said = []; for (const run of ["w-c5", "w-c6", "w-c7", "w-c8"]) { const x = await one(run); said.push([x.r.status, x.x.argv[3]]); }
+  eq([said, spawned.length - s0], [[[200, "Tidy page 5"], [200, "Tidy page 6"], [200, "Tidy page 7"], [200, "Tidy page 8"]], 8], "each starts with the words the person wrote");
+  // Plant: control.ts retry without noNewStart answers repo_not_local with a sentence about an issue. A machine without the record would open a second one.
+  await put(t, "srcFar", "w-c9", { repo: "Other/Thing", verdict: "FAILED", task: "Tidy page 9", pr: PRU(9) }); setPr(t, PRU(9), "open");
+  const c9 = await post(t, "/v1/runs/srcFar/w-c9/retry");
+  eq([c9.status, c9.json.code, c9.json.pr_url, c9.json.error, spawned.length - s0], [409, "pull_request_open", PRU(9), "Start it again with the same words on the machine it ran on; it goes on with the open pull request.", 8], "a second pull request is never started");
+  t.close();
+});
+
+// Plant: repos.ts wordsFolder returns null for a run in Loki's own copy (what the route did before): the leg goes red.
+await leg("HUB retry words: work given in words that ran in a copy of Loki's own, there or removed since, starts again in the checkout the person used, with their words", async () => {
+  const t = mkHub(), s0 = spawned.length;
+  const WR = join(rec.dir, "worktrees", "wt-wd1"); mkdirSync(WR, { recursive: true }); git(WR, "init", "-q");
+  startLine("hub-wd1", ship.sourceId(WR), WR, "managed"); startLine("hub-wd2", "00000000000000d2", join(rec.dir, "worktrees", "wt-gone"), "managed");
+  const newest = repos.userCheckouts(rec.dir)[0]!;
+  for (const [src, run, n] of [[ship.sourceId(WR), "hub-wd1", 61], ["00000000000000d2", "hub-wd2", 62]] as const) {
+    await put(t, src, run, { repo: "Acme/API", verdict: "NOT_PROVEN", task: `Add paging ${n}`, pr: PRU(n) }); setPr(t, PRU(n), "open");
+    const r = await post(t, `/v1/runs/${src}/${run}/retry`), x = spawned.at(-1)!; x.exit();
+    eq([r.status, x.argv.slice(0, 4), ship.sourceId(x.cwd)], [200, [BIN, "start", "--brief", `Add paging ${n}`], newest.id], `${run}: ${r.text.slice(0, 200)}`);
+  }
+  eq(spawned.length - s0, 2, "one start each");
   t.close();
 });
 
@@ -1126,7 +1146,7 @@ await leg("LANE 7 counts and pages: 620 pieces of work are counted and paged who
   t.close();
 });
 
-// Plant L7-W: nextOfRun without the WORDS_PR_NEXT line (its page) or waitingOf without its words line (who waits): the words legs go red.
+// Plant L7-W: nextOfRun without WORDS_PR_NEXT (its page), waitingOf without its words line (its card) or resultLines without noNewStart (its folder gone): the words legs go red.
 // Plant L7-2: waitingOf returns "needs" for every FAILED run again (the old NEEDS_VERDICT rule): the failure, stopped and closed legs go red.
 await leg("LANE 7 needs you: a question, a pull request nobody closed and a failure Loki can go on with wait on a person; a stopped run, a closed and a merged pull request do not", async () => {
   const t = mk(), R = { repo: "acme/api" };
@@ -1139,25 +1159,27 @@ await leg("LANE 7 needs you: a question, a pull request nobody closed and a fail
   await putPlus(t, "s1", "l7-next", { ...R, issue: "acme/api#7", verdict: "FAILED" }, [{ type: "outcome", data: { label: "FAILED", ended: "finished", cause: "loki", left: 1, next: "Start it again to go on", command: "loki start acme/api#7" } }]);
   await putPlus(t, "s1", "l7-stop", { ...R, issue: "acme/api#8", verdict: "FAILED" }, [{ type: "outcome", data: { label: "FAILED", ended: "stopped", cause: "person", left: 0, next: "Start it again to go on", command: "loki start acme/api#8" } }]);
   await put(t, "s1", "l7-bad", { ...R, issue: "acme/api#9", verdict: "TAMPERED" });
-  // started from words: a new start never reads the pull request it opened (loki-ts issues_run.ts takeStep), so the page never offers one while that is open
+  // started from words: the same words go on with the open pull request on the machine it ran on (loki-ts issues_run.ts takeStep), so the page offers it there and nowhere else
   const open = "reviewer finding still open after the fix: DEFECT: the export drops the last line";
   for (const [run, n, state] of [["l7-words", 10, "open"], ["l7-words-shut", 11, "closed"]] as const) {
     await put(t, `src-${run}`, run, { ...R, task: `Export the invoices as a file ${n}`, verdict: "NOT_PROVEN", pr: PRU(n), sealed: true, notProven: [open] }); setPr(t, PRU(n), state); attest(t, run);
     repoFor(t, `src-${run}`, run, { run_id: run, verdict: "NOT_PROVEN", not_proven: [open], held_by: [{ kind: "review open", detail: open }] });
   }
   const w = Object.fromEntries((await call(t, "/v1/work?limit=200")).json.work.map((x: any) => [x.latest.run_id, [x.bucket, x.waiting?.on ?? null]]).sort());
-  eq(w, { "l7-ask": ["needs", "answer"], "l7-bad": ["needs", "check"], "l7-closed": ["history", null], "l7-fail": ["needs", "start_again"], "l7-merged": ["delivered", null], "l7-next": ["needs", "start_again"], "l7-part": ["needs", "start_again"], "l7-pr": ["needs", "start_again"], "l7-stop": ["history", null], "l7-words": ["needs", "review"], "l7-words-shut": ["history", null] }, "who waits");
+  eq(w, { "l7-ask": ["needs", "answer"], "l7-bad": ["needs", "check"], "l7-closed": ["history", null], "l7-fail": ["needs", "start_again"], "l7-merged": ["delivered", null], "l7-next": ["needs", "start_again"], "l7-part": ["needs", "start_again"], "l7-pr": ["needs", "start_again"], "l7-stop": ["history", null], "l7-words": ["needs", "start_again"], "l7-words-shut": ["history", null] }, "who waits");
   const wordsOf = async (run: string) => { const x = (await call(t, `/v1/runs/src-${run}/${run}/result`)).json; return [x.lines.who, x.lines.next, x.lines.can_rerun, x.actions.map((a: any) => a.label)]; };
-  const finish = "Finish it in the pull request. Started again from the same words, Loki begins from nothing and opens a second one";
-  eq(await wordsOf("l7-words"), ["you", finish, false, ["Review the pull request", "Open it"]], "its page");
-  eq((await call(t, "/v1/needs")).json.items.filter((n: any) => n.run?.run_id === "l7-words").map((n: any) => [n.why, n.actions[0].label]), [[`${finish}.`, "Review the pull request"]], "its card");
+  const goOn = "Start it again with the same words on the machine it ran on; it goes on with the open pull request";
+  eq(await wordsOf("l7-words"), ["loki", goOn, true, ["Start it again", "Open it"]], "its page");
+  eq((await call(t, "/v1/needs")).json.items.filter((n: any) => n.run?.run_id === "l7-words").map((n: any) => [n.why, n.actions[0].label]), [[`${goOn}.`, "Start it again"]], "its card");
+  t.db.$client.query("delete from local_repos where source_id = 'src-l7-words'").run(); // its folder is gone and no record knows it: as on another machine
+  eq(await wordsOf("l7-words"), ["loki", goOn, false, ["Review the pull request", "Open it"]], "on another machine: the same sentence, and no button that would open a second one");
   eq((await wordsOf("l7-words-shut"))[2], true, "once its pull request is closed, the words may be started again");
-  // the same for a run that a limit or an error ended after its pull request was open: it has ended, so a new start begins from nothing too
+  // the same for a run that a limit or an error ended after its pull request was open; one a limit ended needs a higher one, which only the person can give
   for (const [run, n, why, cap] of [["l7-cost", 12, open, { max_cost_usd: 2 }], ["l7-time", 13, "worker killed by the supervisor backstop (cap minus grace)", null], ["l7-cut", 14, "worker stopped by the hang window", null]] as const) {
     const o = { ...R, task: `Export the invoices as a file ${n}`, verdict: cap ? "NOT_PROVEN" : "FAILED", pr: PRU(n), sealed: true, notProven: [why], ...(cap ? { started: cap } : {}) };
     await putPlus(t, `src-${run}`, run, o, cap ? [{ type: "cap.hit", data: { elapsed_s: 1 } }] : []); setPr(t, PRU(n), "open"); attest(t, run);
     repoFor(t, `src-${run}`, run, { run_id: run, verdict: "NOT_PROVEN", not_proven: [open], held_by: [{ kind: "review open", detail: open }] });
-    eq(await wordsOf(run), ["you", finish, false, ["Review the pull request", "Open it"]], `${run}: its page`);
+    eq(await wordsOf(run), run === "l7-cut" ? ["loki", goOn, true, ["Have Loki fix these 2", "Open it"]] : ["you", goOn.replace(" on the machine it ran on;", " on the machine it ran on and a higher limit;"), false, ["Review the pull request", "Open it"]], `${run}: its page`);
   }
   // a later attempt replaces the earlier failure: the old one never waits on its own
   await put(t, "s1", "l7-fail2", { ...R, issue: "acme/api#2", verdict: "FAILED" });

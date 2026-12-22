@@ -641,11 +641,14 @@ ow_start() { # ow_start <issue or goal>: one start; waits until its last check h
     OWO="$(cd "$OW/repo" && env -u LOKI_ISOLATION -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED HOME="$OW/home" CLAUDE_CONFIG_DIR="$OW/home/.claude" GIT_CONFIG_GLOBAL="$OW/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" \
         PATH="$OW/bin:$T/bin-cont:$T/bin:$FIX/bin:$PATH" E2E_STUB_MODE=done E2E_STUB_PROOF=off E2E_STUB_PROVER=none LOKI_RECEIPT_SIGNING_KEY_FILE="$OW/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$1" --max-cost 5 2>&1)"
     for i in $(seq 1 180); do ls "$OW"/home/.loki/repos/github.com/acme/search/worktrees/*/.loki/run.lock >/dev/null 2>&1 || break; sleep 1; done
+    sed -n '/^Next:/{s/^Next: *//p;q;}' <<< "$OWO" >> "$OW/next"
     printf '%s, on %s' "$(sed -n '/^Outcome:/{s/^Outcome: *//p;q;}' <<< "$OWO")" "$(sed -n 's#^loki: Going on with https://github.com/acme/search/pull/\([0-9]*\): .*#\1#p' <<< "$OWO")"
 }
 OWR="$(ow_start acme/search#24); $(ow_start acme/search#24); pulls $(grep -c . "$OW/heads")"; OWR="$OWR / $(ow_start "$OWG"); $(ow_start "$OWG"); pulls $(grep -c . "$OW/heads")"
 [ "$OWR" = "NOT PROVEN, on ; NOT PROVEN, on 1; pulls 1 / NOT PROVEN, on ; NOT PROVEN, on 2; pulls 2" ] \
     && ok "one pull request e2e: an issue and a goal in words, each started twice in the run's own worktree: the second start goes on with the pull request the first one opened, and each has one" || bad "one pull request e2e: $OWR"
+[ "$(sed -n 3p "$OW/next")" = "Start it again with the same words on the machine it ran on; it goes on with the open pull request" ] \
+    && ok "one pull request e2e: the last line of the goal in words says what its second start then does: it goes on with the open pull request" || bad "one pull request e2e: the next lines read $(tr '\n' '|' < "$OW/next" | cut -c1-600)"
 
 # --- CONTINUE-LATEST / CONTINUE-FIX: a continue reads the newest attempt on the draft; a draft left with only reviewer findings reruns as a fix run --------
 # The founder clicked "Have Loki fix these findings" on a NOT PROVEN run with 17 of 17 lines met and 2 findings open; the third attempt was handed the first

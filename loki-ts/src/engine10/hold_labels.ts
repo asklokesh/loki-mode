@@ -231,8 +231,9 @@ export const adviceKey = (it: Pick<DisplayItem, "kind" | "file" | "raw">): strin
 const RERUN_TEXT = /\bloki start\b|\bre-?run\b|\b(run|start|try)\b[^.]*\bagain\b|\brun loki\b/i;
 /** The next step an item gets when the judge says another run cannot help and its sentence still asked for one. */
 export const NO_RERUN_NEXT = "Fix or decide it in the pull request before you merge; another run with the same inputs will not change it";
-/** Work started from words: a new start never reads the pull request it opened (commands/issues_run.ts takeStep), so it is never the advice while that one is open. */
-export const WORDS_PR_NEXT = "Finish it in the pull request. Started again from the same words, Loki begins from nothing and opens a second one";
+/** Work started from words whose pull request is open: the same words go on with it on the machine whose record knows it (commands/issues_run.ts takeStep). The run's
+ *  last line, the Hub's pages and its retry route all say this one sentence. */
+export const WORDS_PR_NEXT = "Start it again with the same words on the machine it ran on; it goes on with the open pull request";
 const cleanText = (v: unknown, n: number): string | null => (typeof v === "string" && v.trim() ? v.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, n) : null);
 /** The advice schema check: {items: [{key, can_another_run_help, next, why}]} for the keys asked, or null. A next sentence that tells the person to run loki
  *  start again while can_another_run_help is false is dropped (that item keeps the fixed sentence). Pure. */
@@ -569,18 +570,17 @@ const stopOf = (events: readonly EventEnvelope[]): string | null => { const x = 
 /** Whose turn it is and the one step they take. Exactly one command, or none when the step is a person's reading. */
 function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; prBranch: string | null /* the branch of the pull request this run goes on with */; signIn: boolean /* the repository is on GitHub and nobody was signed in, so no pull request could be opened */; ranOut: boolean /* the run tried every step it could and none moved the work */; say?: string }): Pick<RunResult, "who" | "next"> {
   const you = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "you", next: { say, command } }), loki = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "loki", next: { say, command } });
-  const start = o.ref ? `loki start ${o.ref}` : null, same = start ? "" : " with the same words";
+  const start = o.ref ? `loki start ${o.ref}` : null, onPr = o.pr && !start, same = start ? "" : ` with the same words${onPr ? " on the machine it ran on" : ""}`, goesOn = onPr ? "; it goes on with the open pull request" : "";
   if (o.say) return { who: o.say === THERE_UNTESTED || o.say === THERE_LOOK ? "you" : "nobody", next: { say: o.say, command: o.ref ? `loki start ${o.ref} --fresh` : null } };
   if (o.waiting) return loki("Wait: Loki is running the whole test suite and starting the app, and updates this result when it is done");
   if (o.stop === "spec conflict") return you("Answer the question, and the run goes on", `loki answer ${o.runId}`);
   if (o.stop === "log changed") return you(`Do not use this result; start it again${same}`, start);
   if (o.stop === "usage limit") return loki("Start it again after the reset; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
-  if (o.pr && !o.ref && (o.stop === "cost limit" || o.stop === "time limit" || o.stop === "cut off")) return you(WORDS_PR_NEXT); // such a run has ended: only an interrupted one goes on
-  if (o.stop === "cost limit" || o.stop === "time limit") return you(`Start it again${same} and a higher limit`, start ? `${start} ${o.stop === "cost limit" ? "--max-cost" : "--max-time"} <higher>` : null);
+  if (o.stop === "cost limit" || o.stop === "time limit") return you(`Start it again${same} and a higher limit${goesOn}`, start ? `${start} ${o.stop === "cost limit" ? "--max-cost" : "--max-time"} <higher>` : null);
   if (o.stop === "provider") return you("Sign in or add credit, then start it again", "claude auth login");
   if (o.stop === "stopped") return you("Start it again; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
   if (o.stop === "no end recorded") return loki("Start it again; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
-  if (o.stop === "cut off") return loki(`Start it again${same}`, start);
+  if (o.stop === "cut off") return loki(onPr ? WORDS_PR_NEXT : `Start it again${same}`, start);
   if (o.stop) return you(`Put that right, then start it again${same}`, start);
   if (o.label === "ALREADY_SATISFIED") return { who: "nobody", next: { say: "Nothing to do: the repository already does this", command: null } };
   if (o.unopened?.kind === "policy") return you(`Ask whoever looks after this repository's Loki policy to allow it; the work is safe on ${o.unopened.branch}`);
@@ -592,8 +592,7 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   const refused = o.items.map((i) => REFUSED_WORK.exec(i.raw)?.[2]).find(Boolean); if (refused) return you("The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout this brings it back", `git cherry-pick -n ${refused}`);
   // TESTED is the person's to read. Else Loki goes on with whatever is open that is not a person's to decide and not for want of something on this machine.
   if (o.label !== DISPLAY_READY && o.items.some((i) => { const c = i.cause ?? causeOfKind(i.kind); return c !== "person" && c !== "environment"; })) {
-    if (o.pr && !o.ref) return you(WORDS_PR_NEXT);
-    if (!o.ranOut) return loki(`Start it again${same}; it works on what is left`, start);
+    if (!o.ranOut) return loki(onPr ? WORDS_PR_NEXT : `Start it again${same}; it works on what is left`, start);
     // The run's own steps ran out: the same start would end the same way, so it is never the advice. One thing blocks it, and it is named.
     const asks = o.items.find((i) => i.kind === "review question");
     if (asks) return you(asks.todo);
