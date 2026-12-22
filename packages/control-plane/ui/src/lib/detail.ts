@@ -156,22 +156,24 @@ export async function downloadReceipt(source: string, run: string): Promise<void
 /** The one source for where a running run is: current_stage mapped onto the shown stages. The bar, the pill and the sentence all read this. */
 // The Wall (engine stage "wall") writes the tests first. It starts beside plan and can stay open as a background job through implement, so it is
 // the current stage at Contract or after Build: it never moves the bar back, and its sentence names the tests, never Verify.
+/** The five steps in plain words, in the order of the engine's five shown stages (STAGES in lib/model.ts). Engine names stay in the raw log and in Record. */
+export const STEP_WORDS = ["Read the task", "Plan", "Build", "Check", "Hand over"] as const;
 export function runningStage(current: string | null | undefined, stages: readonly { stage: string }[]): { index: number; name: string; sentence: string } {
   let at = 0;
   for (const s of stages) at = Math.max(at, stageIndex(s.stage, at));
   const wall = (current ?? "").toLowerCase() === "wall";
   const index = wall ? Math.max(STAGE_MAP.wall!, at) : current ? stageIndex(current, at) : at;
-  const name = STAGES[index] ?? STAGES[0];
+  const name = STEP_WORDS[index] ?? STEP_WORDS[0];
   const sentence = wall ? (index <= STAGE_MAP.wall! ? "Writing the tests the change must pass, before it is built." : "Finishing the tests written first, before the change is checked.")
     : NOW_SENTENCE[name] ?? `Working on ${name.toLowerCase()}.`;
   return { index, name, sentence };
 }
 const NOW_SENTENCE: Record<string, string> = {
-  Preflight: "Reading the task and the repository before any work starts.",
-  Contract: "Turning the task into the lines it will be held to.",
+  "Read the task": "Reading the task and the repository before any work starts.",
+  Plan: "Turning the task into the lines it will be held to.",
   Build: "Building the change.",
-  Verify: "Checking the change against what it promised.",
-  Deliver: "Committing, signing the receipt and opening the pull request.",
+  Check: "Checking the change against what it promised.",
+  "Hand over": "Committing, signing the receipt and opening the pull request.",
 };
 
 const secsOf = (s: TimelineStage, now: number): number | null => {
@@ -183,7 +185,7 @@ export interface ShownStage { name: string; status: "done" | "running" | "waitin
 /** The recorded engine stages folded onto the five shown ones. A shown stage is skipped only when every member was, failed when any member failed. */
 export function foldStages(stages: readonly TimelineStage[], running: boolean, current: string | null | undefined, prUrl: string | null, now = Date.now()): ShownStage[] {
   const at = running ? runningStage(current, stages).index : -1;
-  const out: ShownStage[] = STAGES.map((name) => ({ name, status: "waiting", seconds: null, members: [] }));
+  const out: ShownStage[] = STEP_WORDS.map((name) => ({ name, status: "waiting", seconds: null, members: [] }));
   let prev = 0;
   for (const s of stages) { prev = stageIndex(s.stage, prev); out[prev]!.members.push(s); }
   out.forEach((g, i) => {
@@ -341,7 +343,7 @@ export const roundTotal = (rs: readonly Round[]): Pick<Round, "usd" | "unpriced"
 /** What the run did next, in words; an answer this page does not know is not guessed at. */
 export const NEXT_STEP: Record<string, string> = { send_back: "Sent back to the builder", another_approach: "Started again with a different approach", change_model: "Moved to a stronger model", ask_person: "Asked you", hold: "Stopped working on it" };
 
-const ENGINE_WORD: Record<string, string> = { intake: "Preflight", plan: "Planning", wall: "Writing the tests first", implement: "Building", verify: "Checking", commit: "Committing", seal: "Signing the receipt", pr: "Opening the pull request", prove: "The proof session", review: "Review", fix: "A fix round" };
+const ENGINE_WORD: Record<string, string> = { intake: "Reading the task", plan: "Planning", wall: "Writing the tests first", implement: "Building", verify: "Checking", commit: "Committing", seal: "Signing the receipt", pr: "Opening the pull request", prove: "The proof session", review: "Review", fix: "A fix round" };
 export const stageWord = (s: string | null): string => (s ? ENGINE_WORD[s] ?? `The ${s.replace(/_/g, " ")} step` : "A step");
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 const n = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -368,7 +370,7 @@ export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string |
     case "stage.skipped": { const r = str(d.reason); return `${stageWord(e.stage)} skipped${r ? `: ${clip(r)}` : ""}.`; }
     case "stage.failed": { const r = str(d.reason); return `${stageWord(e.stage)} stopped${r ? `: ${clip(r)}` : ""}.`; }
     case "contract.frozen": { const t = n(d.total) ?? n(d.lines); return t !== null ? `Contract frozen: ${t} acceptance line${t === 1 ? "" : "s"} to prove.` : "Contract frozen."; }
-    case "session.started": return `${e.stage === "prove" ? "Proof" : e.stage === "intake" ? "Preflight" : stageWord(e.stage)} session started${str(d.model) ? ` on ${str(d.model)}` : ""}.`;
+    case "session.started": return `${e.stage === "prove" ? "Proof" : e.stage === "intake" ? "Reading the task" : stageWord(e.stage)} session started${str(d.model) ? ` on ${str(d.model)}` : ""}.`;
     case "session.stalled": return "The session has gone quiet. Loki is watching it.";
     case "proof.rerun": { const p = n(d.proved), f = n(d.failed); return p !== null ? `Proof ran: ${p} passed, ${f ?? 0} failed.` : "Proof ran."; }
     case "next.decided": { // the same words as loki status (loki-ts/src/engine10/fix_in_run.ts decisionLine)
