@@ -7,6 +7,7 @@ import { href } from "../lib/router";
 import { spentText } from "../lib/pages";
 import { Icon } from "./Icon";
 import { ownerName } from "./VerifySetup";
+import { ReposAddMany } from "./ReposAddMany";
 import { EmptyState, Loading, Said } from "./Shell";
 
 const n = (v: number | undefined): string => (v === undefined ? "not measured" : String(v));
@@ -69,6 +70,7 @@ export function Repos({ repos, tick, onHandIn, loading = false, error = null, on
           </table></div></div>
         )}
         <AddRepo caps={caps} onAdded={(r) => setAdded((o) => [r, ...o.filter((x) => x !== r)])} />
+        <ReposAddMany caps={caps} onAdded={() => window.dispatchEvent(new Event("loki-hub-changed"))} />
       </div>
     </section>
   );
