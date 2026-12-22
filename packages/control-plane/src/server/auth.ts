@@ -87,8 +87,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/runs/:source/:run/answers", "runs:read"],
   // Loki Hub reads: /v1/work and /v1/runners filter by the token's organisation's repositories; checks is one run (runOfPath), its diff owner only
   ["GET", "/v1/work", "runs:read"],
+  ["GET", "/v1/work/:id/diff", "runs:read"], // the file list; the route shows a patch to the owner only
   ["GET", "/v1/work/:id", "runs:read"], // one piece of work, filtered to the token's organisation's repositories like the list
   ["GET", "/v1/needs", "runs:read"], // #959: the organisation's waiting work; only one who may answer (runs:write) is shown the items
+  ["POST", "/v1/needs/seen", "runs:write"], ["DELETE", "/v1/needs/seen", "runs:write"], // many at once: the role is asked again in the route (decisions.ts ACTS), and only the reader's own organisation's pieces are found
   ["POST", "/v1/work/:id/ack", "runs:write"],
   ["DELETE", "/v1/work/:id/ack", "runs:write"],
   ["GET", "/v1/runners", "runs:read"],
@@ -208,6 +210,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/doctor", "machine"],
   ["GET", "/v1/connections", "org:admin"], // Settings, Connections: the parts of this machine, for the people who may change them
   ["POST", "/v1/connections/:kind/:name/test", "org:admin"],
+  ["POST", "/v1/connections/test", "org:admin"], // Test all: the same test as the line above, one part after another
   ["DELETE", "/v1/connections/:kind/:name", "org:admin"],
   ["POST", "/v1/connections/:kind/:name/restore", "org:admin"],
   ["POST", "/v1/notices/test", "org:admin"],
@@ -375,7 +378,7 @@ export function runInOrg(db: Db, source: string, run: string, who: ScopedActor, 
 
 /** The routes that look only at what a person held to teams or repositories may see (each filters by viewOf or runInOrg). Any other route spans the
  *  organisation, so it refuses them: a route that is not here is closed to them until someone makes it filter. */
-const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check))?$/, /^\/v1\/needs$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/me$/, /^\/v1\/views(\/[^/]+)?$/, /^\/v1\/session$/, /^\/v1\/org\/endpoints$/];
+const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check))?$/, /^\/v1\/needs(\/seen)?$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/me$/, /^\/v1\/views(\/[^/]+)?$/, /^\/v1\/session$/, /^\/v1\/org\/endpoints$/];
 
 /** True when the store holds any API token. A store whose tenancy tables cannot be read holds none. */
 export const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };
