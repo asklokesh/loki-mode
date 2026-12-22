@@ -179,11 +179,11 @@ export function Settings({ tab, tick = 0, who, tenancy, start, tenancyState = "r
   const narrow = away || noConnections || shown === "hub" || shown === "access" || shown === "start";
   const items: TabItem[] = tabs.map(([k, label]) => ({ id: k, label, href: href.settings(k) }));
   return (
-    <div className="set" data-testid="settings">
-      <nav className="lk-nav nav" aria-label="Settings">
+    <div className="lk-set" data-testid="settings">
+      <nav className="lk-nav" aria-label="Settings">
         {SETTINGS_GROUPS.map(([group, list]) => {
           const mine = list.filter(([k]) => seen.has(k));
-          return mine.length ? <div key={group}><p className="lk-group group">{group}</p>{mine.map(([k, label]) => <a key={k} className="lk-sub sub" href={href.settings(k)} aria-current={shown === k ? "page" : undefined}>{label}</a>)}</div> : null;
+          return mine.length ? <div key={group}><p className="lk-group">{group}</p>{mine.map(([k, label]) => <a key={k} className="lk-sub" href={href.settings(k)} aria-current={shown === k ? "page" : undefined}>{label}</a>)}</div> : null;
         })}
       </nav>
       <div className="lk-view">

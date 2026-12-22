@@ -306,9 +306,11 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
         <FilterBar lead={<span className="lk-f3 lk-sm">{readAt ? `Read from GitHub ` : "Reading GitHub"}{readAt ? <Time at={readAt} now={now} /> : null}</span>} filters={filters}
           right={<Button icon="running" busy={busy} onClick={onRefresh}>Refresh</Button>} />
       )}
+      <div className="lk-pad lk-nobot lk-notes">
       {notHere ? null : [...failed].map(([e, rs]) => <Note key={e} tone="warn">Could not read {rs.join(", ")}. {e}{signIn(e)}</Note>)}
       {knownError && known !== null && !picked ? <Note tone="warn">Could not list every repository Loki has worked in. {knownError} <Button small onClick={onRefresh}>Try again</Button></Note> : null}
       {!some && settled && all.length > 0 ? <Note tone="warn">None of these pull requests has a Loki verify check. <a href={href.repo(all[0]!.repo, "checks")}>Set it up on a repository's page.</a></Note> : null}
+      </div>
       <div className="lk-scroll" tabIndex={0} aria-label="Pull requests" aria-busy={busy}>
         <DataTable label="Pull request checks" columns={columns(now, at, query)} rows={notHere ? [] : rows} rowId={(r) => r.key} openId={open?.key ?? null} hrefOf={undefined} onPeek={(r) => onFilter?.({ pr: r.key })}
           loading={loadingRows && !knownError}
@@ -319,13 +321,13 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
         {!picked && left > 0 && !notHere ? <p className="lk-f3 lk-xs">{left} more {left === 1 ? "repository was" : "repositories were"} not read. Pick one under Repository to read it.</p> : null}
       </div>
       {notHere || asked.length === 0 ? null : (
-        <>
+        <div className="lk-pad">
           <details><summary>How to read this</summary>
             {ORDER.filter((s) => !RARE.includes(s) || all.some((r) => r.state === s)).map((s) => <section key={s} className="lk-field"><Result state={s} /><p className="lk-text lk-f2">{STATES[s].means}</p></section>)}
             <p className="lk-text">Verified and Tested show that tests went from failing to passing. They do not show that the change is complete.</p>
           </details>
           <details><summary>Add a repository</summary><AddRepo added={added} onAdd={onAdd} onRemove={onRemove} /></details>
-        </>
+        </div>
       )}
       {open ? <Detail key={open.key} r={open} checked={all.some((x) => x.repo === open.repo && x.pr.check)} now={now} onClose={close} />
         : query["pr"] ? <SidePanel label="The pull request" title="Pull request" onClose={close}>{noRow(query["pr"])}</SidePanel> : null}

@@ -1,6 +1,5 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { choicesOf, type FilterChoices } from "../components/FilterBar";
 import { getMe, getNeeds, getRepoIssues, getRunners, getStartRequest, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
 import { stageWord } from "./detail";
 import { repoName, startView, tenancyFrom, type GoalRow } from "./model";
@@ -230,7 +229,6 @@ export function useStartWatch(): StartWatch {
 }
 
 /** The filter choices of a page that lists no work itself, from the facets GET /v1/work sends; empty until they load, never an error. */
-export function useFilterChoices(): FilterChoices { return choicesOf(useWork({ limit: 1 }, 0, 1).data?.facets); }
 
 /** The one reader of goals (GET /v1/programs, read through the CLI's own status in each checkout this machine knows). Everything that shows a goal reads here:
  *  the sidebar count, the Needs you rows, the Goals page. One answer is kept for the page's life; it is read again at most once a minute while a page is open

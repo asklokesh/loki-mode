@@ -1,6 +1,6 @@
 // The frame of every page, filled: the parts of components/Controls.tsx (Frame, SideBar, TopBar, PhoneBar) with the six entries, the one badge, views, recent repositories, runner health,
 // the person's menu and where you are; the error boundary around the page; the toasts. A page says what it knows with useFrame.
-// Also what the pages share and the parts do not hold: EmptyState (the Empty part in the words of an unmoved page), Said, Say, PartOfGoal, SignIn and RepoUnknown.
+// Also what the pages share and the parts do not hold: Said, Say, PartOfGoal, SignIn and RepoUnknown.
 // Renders with no browser globals, so it can be drawn to static markup.
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { href, parse } from "../lib/router";
@@ -9,7 +9,7 @@ import { goalIdOf, SERVICE_DOWN } from "../lib/model";
 import type { Density, Said as SaidOf, Theme } from "../lib/data";
 import { Button, Frame, PhoneBar, SideBar, TextField, ToastHost, TopBar, useMedia, type MenuItem, type NavEntry } from "./Controls";
 import { Icon, Logo, Sprite } from "./Icon";
-import { ErrorBoundary } from "./Status";
+import { Empty, ErrorBoundary, Note } from "./Status";
 
 export { Loading } from "./Status";
 
@@ -21,20 +21,16 @@ function useHash(): string {
   return h;
 }
 
-/** An unmoved page with nothing to show: what that means in one sentence, and the one thing to do next. A moved page uses Empty (Status.tsx), which has a title too. */
-export function EmptyState({ say, next = null }: { say: string; next?: ReactNode }) {
-  return <div className="lk-empty lk-center nothing"><Icon id="inbox" /><p className="lk-f2">{say}</p>{next}</div>;
-}
 /** A change whose id is program-<16 hex> is one part of a long goal: the words, and the link to that goal (a link only when asked for one: a row of a list is itself a link). */
 export function PartOfGoal({ changeId, link = true }: { changeId: string | null | undefined; link?: boolean }) {
   const id = goalIdOf(changeId);
   if (!id) return null;
-  return link ? <a className="partof" href={href.goal(id)}>Part of a long goal</a> : <span className="partof">Part of a long goal</span>;
+  return link ? <a className="lk-link" href={href.goal(id)}>Part of a long goal</a> : <span>Part of a long goal</span>;
 }
 /** What came of an action (lib/data.ts useAct); nothing before there is any. */
-export const Said = ({ said }: { said: SaidOf }) => (said ? <p className={`msg${said.bad ? " bad" : ""}`} role="status">{said.t}</p> : null);
+export const Said = ({ said }: { said: SaidOf }) => (said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null);
 /** A sentence that names a command between backticks: the command is drawn as one. */
-export const Say = ({ text }: { text: string }) => <>{text.split("`").map((s, i) => (i % 2 ? <span key={i} className="cmd">{s}</span> : s))}</>;
+export const Say = ({ text }: { text: string }) => <>{text.split("`").map((s, i) => (i % 2 ? <span key={i} className="lk-mono">{s}</span> : s))}</>;
 
 /** A tab the Hub does not know: a link opened from a terminal or another program, or a sign-in that is no longer good. The company sign-in when the Hub has one (GET /health sign_in),
  *  a field for a token, and, under a fold, the one command that signs in on the Hub's own machine (it opens a tab of its own). here: the Hub is on this computer. */
@@ -48,7 +44,7 @@ export function SignIn({ here, signIn = null }: { here: boolean; signIn?: string
     location.reload();
   };
   return (
-    <main className="lk-base lk-signin signin" data-testid="sign-in">
+    <main className="lk-base lk-signin" data-testid="sign-in">
       <Logo />
       <h1>Sign in to Loki Hub</h1>
       <p className="lk-f2">This tab is not signed in to your Loki Hub.</p>
@@ -67,10 +63,10 @@ export function SignIn({ here, signIn = null }: { here: boolean; signIn?: string
  *  from a folder that is gone, or from before the Hub's database, can be missing here. children: what still works for it. */
 export function RepoUnknown({ onHandIn, children = null }: { onHandIn: () => void; children?: ReactNode }) {
   return (
-    <section className="page"><div className="dwrap">
-      <EmptyState say="This Hub has no work under this repository name." next={<button className="btn pri" onClick={onHandIn}>Hand in work</button>} />
+    <div className="lk-scroll"><div className="lk-pad">
+      <Empty title="This Hub has no work under this repository name." action={<Button kind="main" onClick={onHandIn}>Hand in work</Button>} />
       {children}
-    </div></section>
+    </div></div>
   );
 }
 

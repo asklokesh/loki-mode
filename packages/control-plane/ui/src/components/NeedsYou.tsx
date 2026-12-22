@@ -285,7 +285,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
     { key: "repo", label: "Repository", w: 148, from: 1280, cell: (n) => <span className="lk-cut">{repoName(n.repo)}</span> },
     { key: "by", label: "Asked by", w: 112, from: 1400, cell: (n) => (n.asked_by ? <Person name={n.asked_by} /> : "") },
     { key: "at", label: "Waiting", w: 80, num: true, cell: (n) => <Time at={n.at} ago={false} /> },
-    { key: "act", label: "", w: 156, num: true, cell: (n) => <Button small onClick={() => look(n)}>{firstLabel(n)}</Button> },
+    { key: "act", label: "", w: 204, num: true, cell: (n) => <Button small onClick={() => look(n)}>{firstLabel(n)}</Button> },
   ];
   const repos = [...new Set(rows.map((n) => repoName(n.repo)).filter(Boolean))].sort();
   const total = a?.count ?? a?.total ?? 0;
