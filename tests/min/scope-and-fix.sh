@@ -925,9 +925,13 @@ notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(ope
 has "wall defect: the receipt lists the discarded Wall file" "$notes" "wall test discarded: loki_wall_multiply.test.ts"
 models="$(ev 'sorted({str(e["data"].get("model")) for e in E if e["type"]=="cost"})')"
 case "$models" in *haiku*) ;; *) models="none recorded: $models" ;; esac
-printf '%s\n' "$models" | tr -d "[]'" | tr ',' '\n' | grep -v haiku | grep -q '[a-z]' && bad "wall defect: a session ran off haiku: $models" || ok "wall defect: every session ran on haiku ($models)"
+# 13.0 (#934, "Pinned checker model roles"): the blind test writer and the line mapping run on the checker's own fixed model, whatever the builder is pinned to, and the receipt names it
+# (checker_roles); every other session of the run stays on haiku. A model off haiku counts only when the receipt names it for a checker role.
+ckm="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])).get("checker_roles") or {}; print(" ".join(str(v["model"]) for v in r.values() if isinstance(v, dict) and "model" in v))' "$RUNDIR/receipt.json" 2>/dev/null)"
+off="$(printf '%s\n' "$models" | tr -d "[]'" | tr ',' '\n' | sed 's/^ *//' | grep -v haiku | grep '[a-z]' | while read -r m; do case " $ckm " in *" $m "*) ;; *) echo "$m" ;; esac; done)"
+[ -n "$off" ] && bad "wall defect: a session ran off haiku and off the checker's named model: $models (checker roles: $ckm)" || ok "wall defect: every build session ran on haiku, the checker roles on the model the receipt names ($models; $ckm)"
 if [ -s "$T/argv.log" ]; then
-    pinned="$(grep -v '^consult ' "$T/argv.log" | grep -o -- '--model [^ ]*' | sort -u)" # the one Opus consult (LOKI_E10_OPUS_CONSULT) is the deliberate exception: an advisor call, not a session
+    pinned="$(grep -v '^consult ' "$T/argv.log" | grep -o -- '--model [^ ]*' | sort -u)"; for m in $ckm; do pinned="$(printf '%s\n' "$pinned" | grep -vxF -- "--model $m")"; done # the one Opus consult (LOKI_E10_OPUS_CONSULT) is the deliberate exception: an advisor call, not a session; the checker roles' own model is the other (#934)
     [ -n "$pinned" ] && [ -z "$(printf '%s\n' "$pinned" | grep -v haiku)" ] && ok "wall defect: every --model argument was haiku ($pinned)" || bad "wall defect: --model arguments: '${pinned}'"
 else
     bad "wall defect: argv log is empty"
