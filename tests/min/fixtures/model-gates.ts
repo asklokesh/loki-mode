@@ -107,3 +107,58 @@ through += py.filter((l) => l.startsWith("through ")).length;
 direct.push(...py.filter((l) => l.startsWith("direct ")).map((l) => l.slice(7)));
 if (process.env.GATES_LIST) for (const l of py) console.log(`python ${l}`);
 leg(`every claude or opencode a shell or Python command starts is behind the masking command (${through} calls)`, direct.length === 0 && through >= 18, direct.join("; ") || `only ${through} calls found`);
+
+// ---- who steps in when a model stops ----
+{
+  const { mkdtempSync, rmSync, readFileSync: readIt } = await import("node:fs"), { tmpdir } = await import("node:os"), { join } = await import("node:path");
+  const src = (f: string): string => `${root}/${f}`;
+  const [pol, fo, co, mr, ty] = await Promise.all(["loki-ts/src/runner/router/policy.ts", "loki-ts/src/runner/provider_failover.ts", "loki-ts/src/util/company_endpoints.ts", "loki-ts/src/providers/model_routes.ts", "loki-ts/src/runner/types.ts"].map((f) => import(src(f))));
+  const ladder: string[] = JSON.parse(readIt(src("providers/model_catalog.json"), "utf8")).providers.claude.model_policy.build, [weak, strong] = ladder as [string, string];
+  const policy = { adapter: "claude", source: "file", basis: "loki.yaml model_policy", build: [weak, strong], what_next: null, checker: pol.checkerModels({}, "claude", weak) };
+  const home = mkdtempSync(join(tmpdir(), "stand-in-"));
+  const planted = async (o: { endpointOf?: (m: string) => string | null; saidYes?: (h: string) => boolean }) => {
+    const ran: string[] = [], recs: any[] = [], opts = { stage: "implement", signal: new AbortController().signal } as any;
+    const base = { run: async () => ({ exit: 1, killed: false, stderrTail: "HTTP 529 overloaded" }) } as any;
+    const sessions = fo.withFailover({ provider: "claude", base, env: {}, makeRunner: () => base, onFailover: (r: any) => recs.push(r), standIn: () => ({ role: "build", from: weak, to: pol.standInFor(policy, "build", weak) }), makeModelRunner: (m: string) => ({ run: async () => { ran.push(m); return { exit: 0, killed: false }; } }) as any, ...o });
+    await sessions.run(opts);
+    const events = recs.map((r) => ({ type: "provider.failover", stage: r.stage, data: { ...r } }));
+    return { ran, rec: recs[0], statement: pol.policyStatement(policy, null, events) };
+  };
+  const moved = await planted({ endpointOf: () => null, saidYes: () => false });
+  leg("a planted outage moves the stage to the named stand-in and the statement says so", moved.ran[0] === strong && moved.rec.to_model === strong && moved.statement.stand_ins[0]?.to === strong && (pol.policyPrLine(moved.statement) ?? "").includes(`${strong} took over`), JSON.stringify({ ran: moved.ran, rec: moved.rec }));
+  const host = "models.other.example";
+  const waits = await planted({ endpointOf: (m) => (m === strong ? host : null), saidYes: () => false });
+  leg("a stand-in on a new host without its yes does not take over and the record says which host waits", waits.ran.length === 0 && waits.rec.waits_for_yes === host && (pol.policyPrLine(waits.statement) ?? "").includes(`needs a yes for ${host}`), JSON.stringify(waits.rec));
+  const said = await planted({ endpointOf: (m) => (m === strong ? host : null), saidYes: (h) => h === host });
+  leg("the same stand-in takes over once the yes is said for its host", said.ran[0] === strong && said.rec.waits_for_yes === undefined, JSON.stringify(said.rec));
+  const { openDb, hasTable } = await import(src("packages/control-plane/src/db/migrate.ts")), ep = await import(src("packages/control-plane/src/db/endpoints.ts"));
+  const { db } = openDb(":memory:");
+  if (!hasTable(db.$client, "stand_in_yes")) db.$client.exec("create table stand_in_yes (org_id text not null, host text not null, said_by text not null, said_at text not null, primary key (org_id, host))");
+  ep.sayStandInYes(db, "org-b", host, "someone");
+  const own = ep.policyFor(db, "org-b"), other = ep.policyFor(db, "org-a");
+  leg("a second organisation's yes does not count", co.saidYesIn(own, host) && !co.saidYesIn(other, host) && !(other?.stand_in_yes ?? []).includes(host) && ep.takeStandInYesBack(db, "org-b", host) && !co.saidYesIn(ep.policyFor(db, "org-b"), host), JSON.stringify({ own, other }));
+  const env: Record<string, string> = { HOME: home };
+  co.sayYes(host, env);
+  const policyEnv: Record<string, string | undefined> = { HOME: home };
+  co.setPolicy(policyEnv, { org: "org-a", hosts: null, checkers: [], stand_in_yes: ["elsewhere.example"] });
+  leg("a yes on a machine with no Hub is its own file, and a policy's list replaces it", co.saidYesFor(host, env) && !co.saidYesFor("not.said.example", env) && !co.saidYesFor(host, policyEnv), "stand-in-yes.json");
+  rmSync(home, { recursive: true, force: true });
+  // The one table: every id of the two old tables resolves to the address and the key name it had.
+  const OLD_HOSTS: Record<string, [string, string[], string | null, string | null]> = {
+    openrouter: ["https://openrouter.ai/api/v1", ["OPENROUTER_API_KEY"], "chat", null], anthropic: ["https://api.anthropic.com/v1", ["ANTHROPIC_API_KEY"], "messages", null], openai: ["https://api.openai.com/v1", ["OPENAI_API_KEY"], "chat", null],
+    google: ["https://generativelanguage.googleapis.com/v1beta", ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"], "chat", "https://generativelanguage.googleapis.com/v1beta/openai"], deepseek: ["https://api.deepseek.com", ["DEEPSEEK_API_KEY"], "chat", null],
+    xai: ["https://api.x.ai/v1", ["XAI_API_KEY"], "chat", null], groq: ["https://api.groq.com/openai/v1", ["GROQ_API_KEY"], "chat", null], mistral: ["https://api.mistral.ai/v1", ["MISTRAL_API_KEY"], "chat", null], opencode: ["https://opencode.ai/zen/v1", ["OPENCODE_API_KEY"], null, null],
+  };
+  const OLD_ROUTES: Record<string, [string, string | null]> = { openrouter: ["https://openrouter.ai/api", "OPENROUTER_API_KEY"], ollama: ["http://localhost:11434", null], lmstudio: ["http://localhost:1234", null], llamacpp: ["http://localhost:8080", null], vllm: ["http://localhost:8000", null] };
+  const badHosts = Object.entries(OLD_HOSTS).flatMap(([n, [url, keys, wire, chatUrl]]) => {
+    const h = mr.modelHost(n), t = wire ? ty.loopTarget(`${n}/m`, { [keys[keys.length - 1]!]: "k" }) : null;
+    const same = h && h.url === url && h.keys.join() === keys.join() && (h.wire ?? null) === wire && (h.chatUrl ?? null) === chatUrl && (!t || (t.url === (chatUrl ?? url) && t.keyName === keys[keys.length - 1] && t.wire === wire));
+    return same ? [] : [n];
+  });
+  const badRoutes = Object.entries(OLD_ROUTES).flatMap(([n, [url, tokenVar]]) => (mr.MODEL_ROUTES[n]?.baseUrl === url && (mr.MODEL_ROUTES[n]?.tokenVar ?? null) === tokenVar ? [] : [n]));
+  const names = Object.keys(OLD_HOSTS).length + Object.keys(OLD_ROUTES).length;
+  leg(`every id of the two old tables resolves to its own address and key name (${names} names, ${Object.keys(OLD_HOSTS).length} hosts and ${Object.keys(OLD_ROUTES).length} routes)`, badHosts.length === 0 && badRoutes.length === 0 && mr.modelHostNames().join() === Object.keys(OLD_HOSTS).join() && !("MODEL_HOSTS" in ty) && Object.keys(mr.MODEL_ROUTES).join() === Object.keys(OLD_ROUTES).join(), `hosts ${badHosts.join(",")} routes ${badRoutes.join(",")}`);
+  let left = "";
+  try { left = execFileSync("git", ["-C", root, "grep", "-n", "-E", "\\bMODEL_HOSTS\\b", "--", "loki-ts/src", "packages/control-plane/src"], { encoding: "utf8" }).trim(); } catch { /* git grep exits 1 when nothing matches */ }
+  leg("no second list of model hosts is left in the source", left === "", left.split("\n")[0] ?? "");
+}

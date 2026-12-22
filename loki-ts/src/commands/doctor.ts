@@ -1565,7 +1565,7 @@ export function bump(t: Tally, s: Status): void {
 
 function printHelp(): void {
   process.stdout.write(`${BOLD}loki doctor${NC} - Check system prerequisites\n\n`);
-  process.stdout.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--numbers] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]] [--parts [<id> [--test | --off | --on]]] [--model <name or address>]\n\n`);
+  process.stdout.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--numbers] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]] [--parts [<id> [--test | --off | --on]]] [--model <name or address> [--yes-stand-in]]\n\n`);
   process.stdout.write(`Options:\n`);
   process.stdout.write(`  --json    Output machine-readable JSON (includes requirements grouped by execution path)\n`);
   process.stdout.write(`  --quiet   Text mode: print only FAIL and WARN rows plus the Summary footer (also -q); exit code and --json unchanged\n`);
@@ -1583,6 +1583,7 @@ function printHelp(): void {
   process.stdout.write(`  --parts   List every replaceable part with what it may do, what it cannot, where its key lives and its mark.\n`);
   process.stdout.write(`            With an id: --test runs its checks, --off removes it, --on puts it back (add --json for JSON)\n`);
   process.stdout.write(`  --model <name or address>  Say what a model endpoint can do: what it serves, whether it makes a tool call, whether it reports use numbers\n`);
+  process.stdout.write(`  --yes-stand-in             With --model: say yes, on this machine, to a stand-in model on that endpoint's host taking over when the model before it stops\n`);
   process.stdout.write(`  --airgap  Audit network egress: model inference, telemetry and the\n`);
   process.stdout.write(`            update check, REQUIRED or optional, and how to disable\n`);
   process.stdout.write(`            each. Exits non-zero while a required egress remains.\n\n`);
@@ -2273,7 +2274,7 @@ async function runTextQuiet(deps: DoctorDeps = {}): Promise<number> {
 
 async function runPartsOrModel(argv: readonly string[]): Promise<number | null> {
   const json = argv.includes("--json");
-  const odd = argv.find((a) => a.startsWith("-") && !["--json", "--model", "--parts", "--test", "--off", "--on"].includes(a));
+  const odd = argv.find((a) => a.startsWith("-") && !["--json", "--model", "--parts", "--test", "--off", "--on", "--yes-stand-in"].includes(a));
   if (odd) { process.stderr.write(`loki doctor --parts and --model do not know the option ${odd}. Use: loki doctor --parts [<id> --test | --off | --on] [--json], or loki doctor --model <name or address> [--json]\n`); return 1; }
   const out = (v: unknown, text: string): void => { process.stdout.write(json ? JSON.stringify(v, null, 2) + "\n" : text.endsWith("\n") ? text : text + "\n"); };
   const mi = argv.indexOf("--model");
@@ -2282,6 +2283,15 @@ async function runPartsOrModel(argv: readonly string[]): Promise<number | null> 
     if (!spec || spec.startsWith("--")) { process.stderr.write("Usage: loki doctor --model <name or address> [--json]\n"); return 1; }
     const { modelTarget, probeModel } = await import("../providers/model_probe.ts");
     const to = modelTarget(spec);
+    if (argv.includes("--yes-stand-in")) {
+      // A person's yes for a machine with no Hub: a stand-in model on this host may be sent the code when the model before it stops.
+      const { endpointHostOf } = await import("../providers/model_routes.ts");
+      const host = to.base ? to.host : endpointHostOf(spec);
+      if (!host || host === "unknown") { process.stderr.write(`loki doctor: ${spec.trim().slice(0, 100)} names no host to say yes to; give a route name such as ollama/<model> or an address such as http://localhost:11434.\n`); return 1; }
+      (await import("../util/company_endpoints.ts")).sayYes(host);
+      out({ host, yes: true }, `Yes recorded on this machine: a stand-in model on ${host} may take over when the model before it stops. Taken back by removing the host from stand-in-yes.json under the Loki home.`);
+      return 0;
+    }
     if (!json && to.base) process.stderr.write(`Asking ${to.host} what it serves, then for one tool call${to.key ? `, with the key in ${to.keyFrom}` : ""}. A model that is not loaded yet can take a minute.\n`);
     const p = await probeModel(spec);
     out(p, `${p.endpoint}: ${p.verdict}\n  ${p.note}\n  Tool call: ${p.tool_call}. Use numbers: ${p.usage}.${p.model ? ` Model: ${p.model}.` : ""}`);

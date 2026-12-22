@@ -3,7 +3,18 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import type { Context } from "hono";
 import { probeAllowed, ttlCache, type RouteCtx } from "./index.ts";
+import { actorLabel, currentActor } from "../actor.ts";
+import { isAgentActor } from "../agent_actor.ts";
+import { audit } from "../audit.ts";
+import { ownerOrg, TenancyError } from "../../db/tenancy.ts";
+import { policyFor, sayStandInYes, standInYes, takeStandInYesBack } from "../../db/endpoints.ts";
+import { hasTable } from "../../db/migrate.ts";
+import { endpointHostOf } from "../../../../../loki-ts/src/providers/model_routes.ts";
+import { resolveModelPolicy, type ModelPolicy, type PolicyRole } from "../../../../../loki-ts/src/runner/router/policy.ts";
+import { PROVIDER_DEFAULT_MODEL } from "../../../../../loki-ts/src/util/claude_model.ts";
+import { saidYesIn, cleanRule } from "../../../../../loki-ts/src/util/company_endpoints.ts";
 import { IMAGE_PROVIDERS, LOOP_READY_VARS, PROTOCOL_KEYS, PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
 
 const ORDER = PROVIDERS; // the CLI's one list (loki-ts/src/runner/types.ts)
@@ -99,6 +110,18 @@ export async function listProviders(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unk
   return { providers: rows, catalog_updated: cat.updated, probe_timeout_ms: timeoutMs };
 }
 
+// ---- who steps in when a model stops (E5): the order the repository's policy file gives, and which hosts a person said yes to ----
+export interface StandInsAnswer {
+  from: string;
+  when_stops: string;
+  can_say_yes: boolean;
+  error: string | null;
+  roles: { role: string; name: string; order: { model: string; endpoint: string | null; yes: "said" | "needed" | "not needed" }[] }[];
+}
+const ROLE_NAMES: Readonly<Record<PolicyRole, string>> = { build: "Building", "what-next": "Choosing what to do next", "proof-session": "Checking the proof", "blind-writer": "Writing checks blind", "line-mapping": "Mapping lines" };
+const WHEN_STOPS = "When a model stops answering, the next one in its list takes over. One on another host waits until a person says yes to that host.";
+const asked = (m: ModelPolicy, role: PolicyRole): string[] => role === "build" ? m.build : m.order?.[role] ?? (role === "what-next" ? (m.what_next ? [m.what_next] : []) : [m.checker[role as keyof ModelPolicy["checker"]].model]);
+
 export function mount(ctx: RouteCtx): void {
   const cached = ttlCache<unknown>();
   ctx.app.get("/v1/providers", async (c) => {
@@ -107,4 +130,45 @@ export function mount(ctx: RouteCtx): void {
     const ms = t > 0 ? t : DEFAULT_TIMEOUT_MS;
     return c.json(await cached(String(ms), () => listProviders(ms)));
   });
+  const orgOf = (c: Context): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : c.req.query("org") || ownerOrg(ctx.db) || null; };
+  const answer = (org: string | null): StandInsAnswer => {
+    const adapter = process.env["LOKI_PROVIDER"] || "claude";
+    const m = resolveModelPolicy({ env: process.env, adapter, runModel: PROVIDER_DEFAULT_MODEL, repoDir: ctx.repoDir });
+    const a = currentActor(), can = !(a && (isAgentActor(a) || a.kind === "service"));
+    if ("error" in m) return { from: "", when_stops: WHEN_STOPS, can_say_yes: can, error: m.error, roles: [] };
+    const policy = policyFor(ctx.db, org);
+    const roles = (["build", "what-next", "proof-session", "blind-writer", "line-mapping"] as PolicyRole[]).map((role) => {
+      const list = asked(m, role), first = list[0] === undefined ? null : endpointHostOf(list[0]);
+      return { role, name: ROLE_NAMES[role], order: list.map((model, i) => {
+        const endpoint = endpointHostOf(model);
+        return { model, endpoint, yes: i === 0 || endpoint === null || endpoint === first ? "not needed" as const : saidYesIn(policy, endpoint) ? "said" as const : "needed" as const };
+      }) };
+    }).filter((r) => r.order.length > 0);
+    return { from: m.file ? `${m.file} (model_policy)` : m.basis, when_stops: WHEN_STOPS, can_say_yes: can, error: null, roles };
+  };
+  ctx.app.get("/v1/providers/stand-ins", (c) => c.json(answer(orgOf(c))));
+  // A yes is a person's: JSON only, never an agent or a service. Every yes and every taking back leaves one audit row.
+  const change = async (c: Context, said: boolean): Promise<Response> => {
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
+    const a = currentActor();
+    if (a && (isAgentActor(a) || a.kind === "service")) return c.json({ error: "An agent cannot do this for a person.", code: "agent_refused" }, 403);
+    let body: { host?: unknown } = {};
+    try { body = JSON.parse(await c.req.text()) as { host?: unknown }; } catch { /* answered below */ }
+    const org = orgOf(c), host = typeof body.host === "string" ? cleanRule(body.host) : null, kind = said ? "stand_in.yes" : "stand_in.yes_removed";
+    const detail = (say: string): string => JSON.stringify({ trace_id: null, source: null, run: null, goal: null, work: null, session: null, say });
+    if (host === null) return c.json({ error: "host must be a host name such as llm.example.com, with a port when only that port is meant: no scheme, user or path" }, 400);
+    if (!hasTable(ctx.db.$client, "stand_in_yes")) return c.json({ error: "This Hub has not been updated to keep a yes yet." }, 409);
+    try {
+      const was = standInYes(ctx.db, org).includes(host);
+      if (said) sayStandInYes(ctx.db, org, host, actorLabel()); else takeStandInYesBack(ctx.db, org, host);
+      audit(ctx.db, { kind, target: host, result: "ok", org, detail: detail(said ? `Yes to a stand-in model on ${host}${was ? " (it was already said)" : ""}.` : `Yes to a stand-in model on ${host} taken back.`) });
+      return c.json(answer(org));
+    } catch (e) {
+      if (!(e instanceof TenancyError)) throw e;
+      audit(ctx.db, { kind, target: host, result: "refused", org, detail: detail(e.message) });
+      return c.json({ error: e.message }, 400);
+    }
+  };
+  ctx.app.post("/v1/providers/stand-ins/yes", (c) => change(c, true));
+  ctx.app.delete("/v1/providers/stand-ins/yes", (c) => change(c, false));
 }

@@ -29,6 +29,8 @@ export interface CompanyPolicy {
   /** The hosts code may be sent to; null: no list, every endpoint. */
   hosts: string[] | null;
   checkers: CheckerCount[];
+  /** The hosts a person of this organisation said a stand-in model may take over on. Absent: none. */
+  stand_in_yes?: string[];
 }
 
 export const passes = (c: CheckerCount): boolean => c.wrong_cases >= CALIBRATION_WRONG_CASES && c.wrong_verified === 0 && c.label_version === LABEL_DEFINITION_VERSION;
@@ -46,7 +48,8 @@ export function readPolicy(v: unknown): CompanyPolicy | null {
   if (typeof p.org !== "string") return null;
   const hosts = Array.isArray(p.hosts) ? p.hosts.filter((h): h is string => typeof h === "string" && cleanRule(h) !== null) : null;
   const checkers = Array.isArray(p.checkers) ? p.checkers.filter((c) => typeof c?.model === "string" && Number.isInteger(c.wrong_cases) && Number.isInteger(c.wrong_verified) && Number.isInteger(c.label_version)) : [];
-  return { org: p.org, hosts, checkers };
+  const yes = Array.isArray(p.stand_in_yes) ? p.stand_in_yes.filter((h): h is string => typeof h === "string" && cleanRule(h) !== null) : [];
+  return { org: p.org, hosts, checkers, ...(yes.length ? { stand_in_yes: yes } : {}) };
 }
 
 export function policyOf(env: Env = process.env): CompanyPolicy | null {
@@ -57,7 +60,7 @@ export function policyOf(env: Env = process.env): CompanyPolicy | null {
   }
 }
 export function setPolicy(env: Env, p: CompanyPolicy | null): void {
-  if (p === null || (p.hosts === null && p.checkers.length === 0)) delete env[COMPANY_ENV];
+  if (p === null || (p.hosts === null && p.checkers.length === 0 && !p.stand_in_yes?.length)) delete env[COMPANY_ENV];
   else env[COMPANY_ENV] = JSON.stringify(p);
 }
 
@@ -107,4 +110,32 @@ export function uncalibrated(models: readonly string[], isOwn: (model: string) =
   const open = [...new Set(models)].filter((m) => m !== "" && !isOwn(m) && !counts.some((c) => c.model === m && passes(c)));
   if (open.length === 0) return null;
   return `checker model not calibrated: ${open.join(", ")} has no held-out count of ${CALIBRATION_WRONG_CASES} wrong changes with none read as VERIFIED`;
+}
+
+// ---- who may step in ----
+const yesFile = (env: Env): string => join(env["HOME"] || homedir(), ".loki", "stand-in-yes.json");
+const yesKept = (env: Env): string[] => {
+  try {
+    const v = (JSON.parse(readFileSync(yesFile(env), "utf8")) as { hosts?: unknown }).hosts;
+    return Array.isArray(v) ? v.filter((h): h is string => typeof h === "string") : [];
+  } catch {
+    return [];
+  }
+};
+/** True when a person said yes to a stand-in model on this host, or an admin listed the host as an endpoint of this organisation. Under an organisation's
+ *  policy only that organisation's list counts; with no policy (a machine with no Hub) the file stand-in-yes.json under the Loki home does. */
+export function saidYesIn(p: CompanyPolicy | null, host: string, fileHosts: readonly string[] = []): boolean {
+  const h = host.trim().toLowerCase();
+  if (h === "") return false;
+  return p ? listed(h, p.stand_in_yes ?? []) || (p.hosts !== null && listed(h, p.hosts)) : listed(h, fileHosts);
+}
+export const saidYesFor = (host: string, env: Env = process.env): boolean => { const p = policyOf(env); return saidYesIn(p, host, p ? [] : yesKept(env)); };
+/** Records a person's yes on this machine, for a machine with no Hub. */
+export function sayYes(host: string, env: Env = process.env): void {
+  const h = cleanRule(host);
+  if (h === null) throw new Error(`${host.slice(0, 100)} is not a host name`);
+  const all = yesKept(env);
+  if (all.some((x) => x === h)) return;
+  mkdirSync(join(env["HOME"] || homedir(), ".loki"), { recursive: true, mode: 0o700 });
+  writeFileSync(yesFile(env), `${JSON.stringify({ hosts: [...all, h] }, null, 2)}\n`, { mode: 0o600 });
 }
