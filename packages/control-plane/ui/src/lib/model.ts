@@ -553,6 +553,7 @@ export interface GoalRow {
   repo?: string; change_id?: string;
   /** The record's own words: running, held or stopped, and why (the route sends both). Absent from an older route. */
   wanted?: "running" | "held" | "stopped" | null; stop_reason?: string | null;
+  /** Its plan is shown and waits for a person's go, by the record (routes/programs.ts planWaits). */ plan_waits?: boolean;
   /** owner/name of the folder's origin, when the route sends it; repo is the folder's name. */
   origin?: string | null;
 }
@@ -564,14 +565,15 @@ export function goalTitle(goal: string): string {
   return s.length > 110 ? `${s.slice(0, 110).replace(/\s+\S*$/, "")}...` : s;
 }
 /** The one plain sentence of a goal that waits on a person. */
-export function goalWaitLine(g: Pick<GoalRow, "questions" | "waiting_for"> & Partial<Pick<GoalRow, "wanted">>): string {
+export function goalWaitLine(g: Pick<GoalRow, "questions" | "waiting_for"> & Partial<Pick<GoalRow, "wanted" | "plan_waits">>): string {
   const n = g.questions?.length ?? 0;
   if (n > 0) return `Waiting for you: ${n} question${n === 1 ? "" : "s"}.`;
   if (g.waiting_for?.reason === "login") return "Waiting for you: sign in to your provider again.";
+  if (g.plan_waits) return "Waiting for you: its plan, before it builds.";
   return g.wanted === "held" && g.waiting_for?.reason !== "an answer" ? "Waiting for you: it is on hold." : "Waiting for you: an answer.";
 }
 /** The one plain sentence under a goal's row, by the list it is on. The goal's own page says the rest. */
-export function goalLine(g: Pick<GoalRow, "bucket" | "questions" | "waiting_for"> & Partial<Pick<GoalRow, "wanted">>): string {
+export function goalLine(g: Pick<GoalRow, "bucket" | "questions" | "waiting_for"> & Partial<Pick<GoalRow, "wanted" | "plan_waits">>): string {
   if (g.bucket === "needs") return goalWaitLine(g);
   if (g.bucket === "delivered") return "Finished.";
   if (g.bucket === "history") return "Stopped.";

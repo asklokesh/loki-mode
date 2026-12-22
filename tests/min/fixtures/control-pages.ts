@@ -704,6 +704,20 @@ await leg("1016 changes: a change across repositories is one card with its order
   const yes = { id: "y1", kind: "yes", at: "2026-12-21T14:03:00Z", target: "web", environment: "production", commit: null, by: "Mia Chen", trusted: true, data: { via: "slack:U0123" } };
   ok(text(draw(DeploysView, { ...on, repos: [repo([yes], [])] })).includes("Mia Chen, a named approver, said yes, from slack:U0123, on 2026-12-21 14:03 UTC."), "who, where from and when");
   eq(text(draw(DeploysView, { ...on, repos: [repo([], [])] })).includes("Nothing has been deployed"), false, "a repository with a record is not empty");
+  // the home repository is "." in the record: the server names it, and says when one repository moves in two steps; the page never shows the record's own names
+  const { moveEnd, stepNames } = await import(join(CP, "server/routes/ship.ts"));
+  const names = stepNames([".", "caller", "home~contract"], "shop");
+  eq([names, stepNames([".", "home"], "shop").twice], [{ titles: { ".": "shop", caller: "caller", "home~contract": "shop, the contract step" }, twice: true }, false], "the steps in words");
+  const homely = (o: Record<string, unknown> = {}) => { const p = P("h1", "2026-12-21T17:00:00Z", "preview", { ok: false, moved: [row(".", "accepted"), row("caller", "held"), row("home~contract", "not reached")], back: [row(".", "rolled back")] }); return { ...p, data: { ...p.data, order: [".", "caller", "home~contract"] }, ...names, ...o }; };
+  const shown = text(draw(DeploysView, { ...on, canDecide: true, repos: [repo([], [homely()])] }));
+  ok(shown.includes("1 shop Live then taken back") && shown.includes("3 shop, the contract step") && !/ \. (Live|Taken)|~contract/.test(shown), `the card: ${shown.slice(0, 400)}`);
+  eq([pm.placesFor(pm.changesOf([homely()])[0], "live"), pm.placesFor(pm.changesOf([homely({ twice: false })])[0], "live").length], [[{ target: "web", environment: "preview" }], 3], "past preview is not offered when one repository moves in two steps");
+  const did = (step: string, end: string) => ({ ...row(step, end), say: [] }), failed = { ok: false, moved: [did(".", "accepted"), did("caller", "held")], rolled_back: [did(".", "rolled back")], waits: null };
+  const said2 = text(draw(pm.Answer, { a: { ok: false, error: "It stopped.", move: failed, command: null }, titles: names.titles }));
+  ok(said2.includes("caller : did not pass, and its new build is not there") && said2.includes("shop : live") && !said2.includes("waiting for a yes"), `the answer: ${said2}`);
+  const log = join(T, "move.log");
+  writeFileSync(log, `${JSON.stringify({ ...failed, order: [".", "caller", "home~contract"] })}\n`);
+  eq((moveEnd({ log, exit: 1, signal: null, command: "c", cwd: "/work/shop" }) as any).error, "The change did not go through: shop accepted, caller did not pass, and its new build is not there.", "the sentence of a move that failed");
 });
 
 await leg("974 plan: the plan of a waiting goal is lines to change or drop, a time left and one Go; each state has its own sentence; nothing is drawn when nothing waits", async () => {
@@ -716,6 +730,13 @@ await leg("974 plan: the plan of a waiting goal is lines to change or drop, a ti
   eq([v({}), v({ loading: true }), v({ err: { status: 500, message: "The goal's record could not be read." } }).startsWith("The plan The goal's record"), v({ err: { status: 403, message: "x" } }), v({ plan: plan({ waiting: false }) }).startsWith("No plan is waiting for your go."), v({ plan: plan({ waiting: false, shown: null }) }), v({ plan: plan({ shown: { at: "2026-12-21T11:58:00Z", on: "record", waits: true, until: null } }) }).includes("It builds when you say go.")],
     ["", "Reading the plan", true, "", true, "", true], "the four states, and a goal that is not shown a plan");
   ok(v({ plan: plan(), sent: ["change L1"] }).includes("Sent, not read yet: change L1."), "what was sent and is not read yet");
+  // a changed line takes the plan off the page until Loki has planned again: it keeps asking, and says so
+  eq([ps.planOver(plan(), null), ps.planOver(plan({ waiting: false, shown: null }), null), ps.planOver(null, null), ps.planOver(plan({ waiting: false }), null), ps.planOver(null, { status: 404, message: "x" }), ps.planOver(null, { status: 500, message: "x" })], [false, false, false, true, true, false], "when it stops asking");
+  ok(v({ plan: plan({ waiting: false, shown: null }), said: { t: "Sent." } }).includes("Loki is planning again with your change."), "planning again");
+  // LOKI_PLAN_WAIT=go: the goal is held by its plan, and its page still draws the plan
+  const gs = await view("Goals.tsx"), g = (o: Record<string, unknown>) => ({ program_id: "p", state: "stopped", wanted: "held", plan_waits: true, opened_by: { host: "h", pid: 1, this_host: true, alive: false }, ...o });
+  eq([gs.showsPlan(g({})), gs.showsPlan(g({ plan_waits: false })), gs.showsPlan(g({ wanted: "stopped" })), gs.showsPlan(g({ state: "running", wanted: "running" })), gs.showsPlan(g({ state: "finished" }))], [true, false, false, true, false], "a goal held by its plan");
+  ok(v({ held: true, plan: plan({ shown: { at: "2026-12-21T11:58:00Z", on: "record", waits: true, until: null } }) }).includes("Press Go, then continue the goal below"), "what a held goal needs");
 });
 
 // ---- the Hub fix release: one number of what waits, the start line, the pages that tell the truth ----

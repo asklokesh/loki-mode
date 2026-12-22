@@ -142,7 +142,7 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
 /** The command the engine names when the AI provider refused the sign-in (hold_labels.ts nextOfRun): only a person can take it. */
 export const SIGN_IN_COMMAND = "claude auth login";
 /** One thing a goal waits for. kind question: asked in words (a part's question carries its run); approval: lines Loki proposes to drop; hold: a stop that needs a person elsewhere. */
-export interface GoalWait { id: string; kind: "question" | "approval" | "hold"; why: string; asked: string | null; run_id: string | null; lines: string[] }
+export interface GoalWait { id: string; kind: "question" | "approval" | "hold" | "plan"; why: string; asked: string | null; run_id: string | null; lines: string[] }
 const goalText = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);
 const goalSentence = (s: string): string => { const said = s.trim().replace(/[.\s]+$/, ""); return `${said.charAt(0).toUpperCase()}${said.slice(1)}${/[?!]$/.test(said) ? "" : "."}`; };
 /** The one decision of what a goal waits for: each open question of its parts, each ask of its ledger nobody answered, and what holds it when nothing else does.
@@ -158,7 +158,7 @@ export function goalWaits(g: GoalView): GoalWait[] {
   const asks = (ledger?.asks?.open ?? []) as Record<string, unknown>[];
   for (const a of Array.isArray(asks) ? asks : []) {
     const said = goalText(a.text);
-    if (!said || a.kind === "repository" || a.kind === "hold") continue; // what holds the goal is said once, below
+    if (!said || a.kind === "repository" || a.kind === "hold" || a.kind === "plan") continue; // what holds the goal, and its plan, are said once, below
     if (a.kind === "drop") {
       for (const l of (ledger?.lines ?? []).filter((x) => x.proposed_drop)) {
         if (out.some((n) => n.lines[0] === l.id)) continue;
@@ -168,6 +168,7 @@ export function goalWaits(g: GoalView): GoalWait[] {
     }
     out.push({ id: `goal:${g.program_id}:${String(a.id)}`, kind: "question", why: "Loki asked this about the goal itself.", asked: goalSentence(said), run_id: null, lines: [] });
   }
+  if (g.plan_waits === true) out.push({ id: `goal:${g.program_id}:plan`, kind: "plan", why: `Its plan is ready. Read it and change or drop a line, ${g.wanted === "held" ? "then say go and continue the goal." : "or say go. It builds by itself when the time is up."}`, asked: null, run_id: null, lines: [] });
   if (out.length === 0) {
     const waits = (g.waiting_for as { reason?: unknown } | null | undefined)?.reason;
     const why = goalText(g.held) ?? (waits === "login" ? "Sign in to your AI provider again, then it goes on" : goalText(g.stop_reason) ?? "It waits for a person");

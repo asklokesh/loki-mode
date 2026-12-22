@@ -75,7 +75,7 @@ const deployStatus = (s: string | null): Deploy["status"] | null => {
 
 /** A long goal as Needs you and Work count it: it stands for its parts, and waits once for each thing it asks of a person (routes/work.ts goalWaits). open: it has not ended. */
 interface Standing { id: string; goal: string; repo: string | null; open: boolean; waits: { id: string; on: "answer" | "decide" | "held"; why: string; run_id: string | null }[] }
-const ON = { question: "answer", approval: "decide", hold: "held" } as const;
+const ON = { question: "answer", approval: "decide", hold: "held", plan: "decide" } as const;
 const standingOf = (g: GoalView): Standing => ({
   id: g.program_id, goal: g.goal, repo: g.origin?.toLowerCase() ?? null, open: g.bucket === "needs" || g.bucket === "running",
   waits: g.bucket === "needs" ? goalWaits(g).map((w) => ({ id: w.id, on: ON[w.kind], why: w.asked ?? w.why, run_id: w.run_id })) : [],

@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 78 are the settings Loki supports. The code reads 1248 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 80 are the settings Loki supports. The code reads 1248 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -14,6 +14,7 @@ These 78 are the settings Loki supports. The code reads 1248 `LOKI_` names in al
 | `LOKI_E10_FIX_RESUME` | - | on: the plan session continues into implement | Set to 0 to start a fresh session for each step instead. |
 | `LOKI_PR_FORK` | - | on: a repo you cannot push to gets your fork | Set to 0 to stop Loki pushing to your fork when you cannot push to the repo. |
 | `LOKI_E10_ULTRACODE` | - | off: one session builds | Set to 1 to let the build session start many agents of its own. It costs more. |
+| `LOKI_PLAN_WAIT` | - | 0: the build starts at once; 10m for a long goal started from the Hub or by a queue worker | How long a long goal shows its plan and waits for your changes when nobody is at a terminal: a time such as 30s, 10m or 2h, or go to hold it until you say go. |
 
 ## Spend and time
 
@@ -53,6 +54,7 @@ These 78 are the settings Loki supports. The code reads 1248 `LOKI_` names in al
 | `LOKI_SANDBOX_CPUS` | - | 2 | CPUs for each of those containers. |
 | `LOKI_SANDBOX_PIDS` | - | 256 | How many processes each of those containers may hold. |
 | `LOKI_ALLOW_UNPINNED_AGENT` | `--allow-unpinned-agent` | off: an agent program that is not the one Loki was tested with is not run, except a newer Claude Code you installed yourself | Set to 1 to run it all the same; the statement then says unpinned agent. |
+| `LOKI_SECRET_STORE` | - | file | Where the values of loki deploy secrets are kept: a file under ~/.loki/secrets, the system keychain, Kubernetes, or your own vault through the program named in LOKI_SECRET_COMMAND. One of: file, keychain, kubernetes, command. |
 | `LOKI_CMD_MAX_S` | - | Claude Code's own limit; the same time for any other agent | Seconds one command of a session may run before it is stopped. |
 | `LOKI_CMD_MAX_OUTPUT_BYTES` | - | no limit on Claude Code; 100000000 on any other agent | How much one command of a session may print before it is stopped. |
 | `LOKI_CMD_MAX_PROCS` | - | no limit on Claude Code; 192 on any other agent | How many processes one command of a session may hold before it is stopped. |

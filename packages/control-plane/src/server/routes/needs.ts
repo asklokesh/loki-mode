@@ -75,9 +75,9 @@ export function needsOfGoal(g: GoalView, cardOf: (runId: string) => QuestionCard
   const login = (g.waiting_for as { reason?: unknown } | null | undefined)?.reason === "login";
   return goalWaits(g).map((w): Need => {
     const goal = { program_id: g.program_id, repo: g.repo, run_id: w.run_id, lines: w.lines };
-    if (w.kind === "hold") {
-      const go: NeedAction = { id: "continue", label: "Continue it", primary: true, method: "LINK", path: base.link, body: null, ask: [], confirm: null, instead: null };
-      return { ...base, id: w.id, kind: "hold", why: w.why, question: null, goal, actions: [go], steps: login ? signInSteps("Then press Continue it.") : [] };
+    if (w.kind === "hold" || w.kind === "plan") {
+      const go: NeedAction = { id: "continue", label: w.kind === "plan" ? "Look at the plan" : "Continue it", primary: true, method: "LINK", path: base.link, body: null, ask: [], confirm: null, instead: null };
+      return { ...base, id: w.id, kind: "hold", why: w.why, question: null, goal, actions: [go], steps: login && w.kind === "hold" ? signInSteps("Then press Continue it.") : [] };
     }
     if (w.kind === "approval") return { ...base, id: w.id, kind: "approval", why: w.why, question: null, goal };
     return { ...base, id: w.id, kind: "question", why: w.why, question: (w.run_id ? cardOf(w.run_id) : null) ?? typed(w.asked ?? ""), goal };

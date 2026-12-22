@@ -11,7 +11,7 @@ The page is https://shop.example.com/settings?tab=team#people. ${"Say why in the
 /** The same in one line, for a field that holds one. */
 export const LINE = `the "Save" button: it's what people click first (see docs/ui/settings.md)... don't change ../api & keep 50%`;
 
-const GOAL = "2b3c4d5e6f7a8b9c";
+export const GOAL = "2b3c4d5e6f7a8b9c";
 const ledgerLine = (id: string, text: string, state: string, o: Record<string, unknown> = {}) => ({ id, text, state, carried_by: [], ...o });
 const goal = {
   program_id: GOAL, goal: "Let teams share one account, with invites by email and a page that lists every member.", state: "waiting", bucket: "needs", origin: "acme/shop", repo: "acme/shop", waiting_for: { reason: "an answer", resets_at: null }, change_id: `program-${GOAL}`, record: ".loki/milestones/x.json", wave: 2,
