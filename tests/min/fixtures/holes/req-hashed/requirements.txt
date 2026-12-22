@@ -1,0 +1,5 @@
+flask==2.0.0 \
+    --hash=sha256:aaaa \
+    --hash=sha256:bbbb
+Jinja2==3.0.1 ; python_version >= "3.6" \
+    --hash=sha256:cccc

@@ -1,0 +1,1 @@
+{ "name": "demo", "version": "1.0.0", "dependencies": { "lodash": "^4.17.15", "@corp/ui": "^1.0.0", "minimist": "^1.2.0", "alias": "npm:chalk@2.4.2", "w": "*" }, "devDependencies": { "mocha": "^8.0.0", "tool": "github:x/tool" }, "workspaces": ["packages/*"] }

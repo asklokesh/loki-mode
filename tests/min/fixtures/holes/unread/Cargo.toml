@@ -1,0 +1,5 @@
+[package]
+name = "nolock"
+
+[dependencies]
+serde = "1"

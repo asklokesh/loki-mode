@@ -1,0 +1,11 @@
+[tool.poetry]
+name = "demo"
+version = "0.1.0"
+
+[tool.poetry.dependencies]
+python = "^3.9"
+Django = "^3.2"
+mylib = { git = "https://github.com/x/mylib.git" }
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^7.0"
