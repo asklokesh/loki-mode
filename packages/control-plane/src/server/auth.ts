@@ -111,6 +111,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/grants", "work:start"],
   ["POST", "/v1/grants/:id/take-back", "work:start"],
   ["POST", "/v1/grants/check", "runs:ingest"],
+  // what Loki learned in a repository and what it may do alone there (routes/improve.ts): a reader of runs reads; the four acts are a person's, and the route refuses any other credential
+  ["GET", "/v1/learning", "runs:read"],
+  ["POST", "/v1/learning/lessons/:id/try", "work:start"], ["POST", "/v1/learning/lessons/:id/take-back", "work:start"],
+  ["POST", "/v1/learning/alone/allow", "work:start"], ["POST", "/v1/learning/alone/take-back", "work:start"],
   ["GET", "/v1/runs/:source/:run/safety", "runs:read"],
   ["GET", "/v1/runs/:source/:run/trace", "runs:read"],
   ["GET", "/v1/runs/:source/:run/trust", "runs:read"],
