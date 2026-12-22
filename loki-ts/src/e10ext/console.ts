@@ -179,7 +179,7 @@ export class LiveConsole {
     }
     if (e.type === "heartbeat" && d["diff"] && typeof d["diff"] === "object") { const x = d["diff"] as Record<string, unknown>; this.diff = `${Number(x["files"] ?? 0)} files changed, +${Number(x["insertions"] ?? 0)} -${Number(x["deletions"] ?? 0)}`; }
     if (e.type === "test.result") { if (d["result"] === "pass") this.tests.pass++; else if (d["result"] === "fail") this.tests.fail++; }
-    if (e.type === "proof.rerun") { this.proof = `Loki ran the proof itself, round ${Number(d["round"] ?? 1)}: ${d["exit"] === 0 ? "passed" : "did not pass"}, ${Number(d["proved"] ?? 0)} passing and ${Number(d["failed"] ?? 0)} failing checks in ${Number(d["seconds"] ?? 0)}s`; this.note(this.proof); if (Array.isArray(d["statuses"])) this.setLines(d["statuses"] as Record<string, unknown>[], d["source"]); }
+    if (e.type === "proof.rerun") { this.proof = `Loki ran the proof itself, round ${Number(d["round"] ?? 1)}: ${d["exit"] === 0 ? "passed" : "did not pass"}, ${Number(d["proved"] ?? 0)} passing and ${Number(d["failed"] ?? 0)} failing checks${Number(d["not_run"] ?? 0) > 0 ? ` (${Number(d["not_run"])} could not run on this machine)` : ""} in ${Number(d["seconds"] ?? 0)}s`; this.note(this.proof); if (Array.isArray(d["statuses"])) this.setLines(d["statuses"] as Record<string, unknown>[], d["source"]); }
     const decided = decisionLine(e);
     if (decided) this.note(decided);
     if (e.type === "pr.opened" && typeof d["url"] === "string") this.pr = String(d["url"]);
