@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.21.0 - An open reviewer finding holds the label, hung commands stop, less is run again
+
+### Better
+- **A reviewer's finding holds the label.** When a reviewer says the change is wrong, the run reads NOT PROVEN and names that finding first. It closes when the code it points to is changed and the reviewer no longer finds it, or when a check that Loki runs shows the finding is wrong. What the builder says about it does not close it. The same rule holds for `loki start`, `loki verify`, `loki verify-pr`, goals and stacked changes.
+- **You see what was found.** The pull request, the terminal and the Hub show the open finding in plain words, where it is and what Loki did with it. An open finding goes with a pull request into the next run.
+- **A command that hangs is stopped.** When a command prints nothing, uses no processor time and has nothing working under it, Loki stops it and what it started, and records it as "could not run". It is not counted as a failed check. A slow command that still works is left alone.
+- **Less is run again.** After a fix, Loki runs the checks the fix affects and the ones that failed or could not run. One full pass on the final commit runs before the label is given. When Loki cannot tell what a fix affects, it runs everything.
+
+### Replaced
+- The old limit that stopped any command after a long silence. It is used only when Loki cannot read what the command is doing.
+
+### What changes on upgrade
+- A stored result that says VERIFIED with a reviewer's finding still open now reads NOT PROVEN, with the reason. The stored file itself is not changed.
+- Some runs that ended VERIFIED before now end NOT PROVEN or take one more fix round.
+- `loki verify-pr` can be held by a finding in Loki's earlier receipt on the same pull request. Run `loki start` on the pull request to close it.
+
+### Known limits
+- A small, low risk change that gets no model review has no reviewer finding to hold it.
+- A fault that the reviewer files as a note, not as a finding, does not hold the label.
+- A wrong finding about something that already worked before the change stays open until the code there changes. `loki answer` does not close it.
+- A program that only waits on its own timer and prints nothing reads as hung after 120 seconds.
+
 ## v13.20.0 - Open the Hub in any browser, on your network, and with your company sign-in
 
 ### New
