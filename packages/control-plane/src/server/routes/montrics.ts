@@ -119,6 +119,7 @@ function page(db: Db, a: Asked) {
     causes: [...causes.values()].sort((x, y) => y.n - x.n || x.cause.localeCompare(y.cause)),
     waits: [...waits.values()].sort((x, y) => y.n - x.n || x.on.localeCompare(y.on)),
     deploys: { made: fig("deploys"), taken_back: fig("rollbacks"), held: fig("deploys_held") },
+    delivery: { person_acts: fig("person_acts"), opened_to_live: fig("opened_to_live") },
     time_buckets: BUCKETS.map(([label, lo, hi]) => ({ label, n: times.filter((t) => t >= lo && t < hi).length })),
     removed: f.removed_runs > 0 ? `${f.removed_runs} ${f.removed_runs === 1 ? "run was" : "runs were"} removed from this Hub. The numbers above count what is still here.` : null,
     check: lastCheck(db),

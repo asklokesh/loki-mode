@@ -6,10 +6,11 @@ import type { CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
 import { settledOf, STAY_DAYS } from "../../../../loki-ts/src/measures/kept.ts";
 import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
 import { causeOf } from "../../../../loki-ts/src/measures/compute.ts";
-import type { Deploy, Facts, MeasureId, Period, Piece, Pr, Scope, Try } from "../../../../loki-ts/src/measures/types.ts";
+import type { Delivered, Deploy, Facts, MeasureId, Period, Piece, Pr, Scope, Try } from "../../../../loki-ts/src/measures/types.ts";
 import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
 import { wideOfChange } from "../../../../loki-ts/src/wide/types.ts";
 import { personOfRun } from "../../../../loki-ts/src/e10ext/runner_report.ts";
+import type { deliveredFact } from "../../../../loki-ts/src/ship/deliver.ts";
 import type { DeployEnd } from "../../../../loki-ts/src/ship/ledger.ts";
 import { covers, within, type View } from "../db/company.ts";
 import type { Db } from "../db/migrate.ts";
@@ -67,7 +68,7 @@ function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Ma
 }
 
 /** The deploys of one repository's ship record on this machine (routes/ship.ts shipRecords). repo is null for a folder with no remote. */
-export interface ShipRecord { repo: string | null; ends: DeployEnd[] }
+export interface ShipRecord { repo: string | null; ends: DeployEnd[]; delivered?: ReturnType<typeof deliveredFact>[] }
 const deployStatus = (s: string | null): Deploy["status"] | null => {
   if (s === "succeeded" || s === "deployed") return "live";
   if (s === "rolled_back" || s === "deploy_rolled_back") return "taken_back";
@@ -182,9 +183,11 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   // A deploy made on this machine is in its ship record with what became of it since; the same deploy told to a Change keeps its place there and is one deploy.
   const deploys: Deploy[] = [], told = new Map<string, Deploy>(), runAt = new Map<string, { piece: string; source_id: string }>(), actAt = (repo: string | null, env: string | null, at: string): string => JSON.stringify([repo, env, Date.parse(at)]);
   for (const [id, list] of groups) for (const r of list) runAt.set(r.runId, { piece: id, source_id: r.sourceId });
+  const delivered: Delivered[] = [];
   for (const s of ships) {
     const org = tenantOf(db, s.repo);
     if (view && !covers(view, org, s.repo)) continue;
+    for (const d of s.delivered ?? []) delivered.push({ ...d, org, repo: s.repo, piece_id: (d.run_id ? runAt.get(d.run_id)?.piece : undefined) ?? null });
     for (const d of s.ends) {
       const run = d.run ? runAt.get(d.run) : undefined;
       const row: Deploy = { id: d.id, piece_id: run?.piece ?? pieceOfChange.get(d.work ?? "") ?? null, org, repo: s.repo, env: d.environment, at: d.at, status: d.status, run: run ? { source_id: run.source_id, run_id: d.run! } : null, trace_id: d.trace_id };
@@ -215,7 +218,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   const removed = db.$client.query(`select count(*) n from audit where action = 'run.remove'${view ? ` and org_id in (${view.orgs.map(() => "?").join(",") || "null"})` : ""}`).get(...(view ? view.orgs : [])) as { n: number };
   const lastRun = rows.reduce((m, r) => (r.lastEventAt && r.lastEventAt > m ? r.lastEventAt : m), "");
   return {
-    now: iso(now), pieces, deploys, ship_records: ships.length, read_at: { runs: lastRun || iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
+    now: iso(now), pieces, deploys, delivered, ship_records: ships.length, read_at: { runs: lastRun || iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
     late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removed.n, names,
   };
 }

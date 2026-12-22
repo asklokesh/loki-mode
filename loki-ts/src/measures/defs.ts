@@ -53,6 +53,11 @@ function deployRow(d: Deploy, f: Facts): Row {
 const deliveredRows = (f: Facts, p: Period): Row[] =>
   f.pieces.filter((x) => mergedIn(x, p)).map((x) => workRow(x, x.distrusted ? "delivered, marked as not trusted" : "delivered", x.pr!.merged_at, whenAsked(x) !== null ? Date.parse(x.pr!.merged_at!) - Date.parse(whenAsked(x)!) : null))
     .sort((a, b) => (a.at ?? "").localeCompare(b.at ?? "") || a.id.localeCompare(b.id));
+/** Delivered changes that went live in the period and are still counted as live, newest first. n: acts by a person. ms: opened to live. */
+const liveRows = (f: Facts, p: Period): Row[] =>
+  (f.delivered ?? []).filter((d) => !d.taken_back && d.live_at !== null && inPeriod(d.live_at, p))
+    .map((d): Row => ({ kind: "work", id: d.id, piece_id: d.piece_id, title: d.title, org: d.org, repo: d.repo, result: "live", tries: 0, n: d.acts, usd: null, priced: true, at: d.live_at, source_id: null, run_id: d.run_id, trace_id: null, pr_url: null, ms: Date.parse(d.live_at!) - Date.parse(d.opened_at) }))
+    .sort(byAtDesc);
 /** What the one rule (kept.ts) reads of a piece's pull request. */
 const settledPiece = (x: Piece): Settled | null => (x.pr ? { state: x.pr.state, stayed: x.pr.reverted === true ? false : x.pr.stayed, edited: x.pr.edited } : null);
 const KEPT_RESULT = "merged as delivered, still standing";
@@ -144,6 +149,12 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
     rows: (f, _s, p) => f.deploys.filter((d) => d.status === "taken_back" && inPeriod(d.at, p)).map((d) => deployRow(d, f)).sort(byAtDesc) }),
   deploys_held: def({ id: "deploys_held", name: "Deploys held", say: "Deploys in the period that are held until a person says yes.", event: "deploy held", kind: "deploy", rule: "Deploys in the period that are what is there now and wait, as Deploys and Needs you list them.", unmeasured: "Deploys held on another machine: they are listed on Deploys and in Needs you there, and this Hub is not told of them.",
     rows: (f, _s, p) => f.deploys.filter((d) => d.status === "held" && inPeriod(d.at, p)).map((d) => deployRow(d, f)).sort(byAtDesc) }),
+  person_acts: def({ id: "person_acts", name: "Acts by a person per delivered change", say: "How often a person had to act on a change that Loki carried to live, for the changes that went live in the period.", event: "change live",
+    rule: "Delivered changes that went live in the period and were not taken back; the value is the acts by a person summed over them, divided by the number of changes.", unmeasured: "Changes that are not live yet, changes taken back, and repositories where delivery is off.",
+    rows: (f, _s, p) => liveRows(f, p) }),
+  opened_to_live: def({ id: "opened_to_live", name: "Opened to live", say: "From the moment the pull request was opened to the change being live, for the changes that went live in the period. The middle case.", event: "change live", unit: "ms",
+    rule: "Delivered changes that went live in the period and were not taken back, live time minus opening time, slowest first; the value is the median.", unmeasured: "Changes that are not live yet, changes taken back, and repositories where delivery is off.",
+    rows: (f, _s, p) => liveRows(f, p).filter((r) => r.ms !== null && r.ms >= 0).sort((a, b) => b.ms! - a.ms! || a.id.localeCompare(b.id)) }),
 };
 function byAtDesc(a: Row, b: Row): number { return (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id); }
 function bySpend(a: Row, b: Row): number { return (b.usd ?? 0) - (a.usd ?? 0) || (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id); }
