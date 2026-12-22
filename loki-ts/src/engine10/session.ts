@@ -3,7 +3,7 @@ import { REPO_ROOT } from "../util/paths.ts";
 import { maskForModel } from "../util/redact.ts";
 import { readRunning, RUNNING_STALE_S, runningFilePath, runningNow, type RunningCommand } from "../runner/sdk_stream_parser.ts";
 import { createWatchdog, sessionKillsS, stallThresholdS } from "../runner/watchdog.ts";
-import { classifyExitCause, SAFE_BUN_FLAGS } from "../runner/worker_proc.ts"; export { classifyExitCause }; // exit-code table lives with MAX_TURNS_EXIT in worker_proc.ts
+import { classifyExitCause, hangGuard, SAFE_BUN_FLAGS, setWatchSink } from "../runner/worker_proc.ts"; export { classifyExitCause }; // exit-code table lives with MAX_TURNS_EXIT in worker_proc.ts
 import { limitMarkerTail, neutralizeEngineMarkers, sdkAuthCause } from "../runner/retry_class.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { diffShortstat, diffSignature, untrackedList } from "../util/anti_loop.ts"; export { diffShortstat, diffSignature, untrackedList }; // watchdog diff signature lives with the other tree-change detectors
@@ -29,7 +29,7 @@ import { endpointRefusal } from "../util/company_endpoints.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
 import { exitKind, routedCostFields, routerMarkers } from "../runner/router/session_route.ts";
 import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions, SpendNowData } from "./types.ts";
-import { ARGV_PROMPT_MAX, armTimer, SESSION_MODE_ENV } from "./types.ts";
+import { ARGV_PROMPT_MAX, armTimer, hangSampleS, hangWatchS, SESSION_MODE_ENV } from "./types.ts";
 import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { BOUNDED_SHELL, BOUNDS_LOG_ENV, boundsHit, commandBoundsEnv, bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, BOX_KILL_GRACE_MS, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { modelEndpoint, BARE_SESSION_ENV, containerAccess, containerNeeded, engine10StaticPrefix, IN_SESSION_CONTAINER_ENV, isolationTier, parseIsolation, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
 import { allowFor, appendFence, conflictNamed, createdOf, markCreated, fenceEnabled, fenceTask, HARNESS_OUTPUTS_ENV, healRecord, mergeDenials, restoreFenced, snapshotFenced } from "../util/config_fence.ts"; // E1: config and lockfile write fence
 import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/provider_guard.ts"; // PARITY-ENFORCE: non-Claude guardrails
@@ -612,6 +612,11 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       const capUsd = parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"]), effDir = cfg.lokiRoot ? join(cfg.lokiRoot, "metrics", "efficiency") : null, effBase = effDir !== null && capUsd !== null ? calculateCostFromRecords(readEfficiencyDir(effDir)) : 0; const stopBudgetWatch = isGuarded(cfg.provider) && capUsd !== null ? watchBudget(() => (cfg.remaining?.() ?? 1) <= 0 || (effDir !== null && calculateCostFromRecords(readEfficiencyDir(effDir)) - effBase >= capUsd), () => { cfg.emit?.("guard.budget_stop", opts.stage, { provider: cfg.provider }); kill("limit"); }) : () => {}; // PARITY-ENFORCE: live kill on the run cap (LOKI_E10_MAX_COST_USD), not the unset BUDGET_LIMIT
       const watchdog = createWatchdog(Date.now), { stallS: stallKill, loopS: loopKill0 } = sessionKillsS(opts.limitS), bare = bareSession(opts, cfg); // FC-17: 0 (default) never kills; NO-DEFAULT-BUDGET: a session with no time limit ends on silence (1800 s) or on output with no tree change (3600 s)
       const loopKill = loopKillFor(loopKill0, bare, opts.limitS); // FC-17: 0 (default) never kills; NO-DEFAULT-BUDGET: a session with no time limit ends on silence (1800 s) or on output with no tree change (3600 s)
+      // HUNG-NOT-SLOW: the session's own process tree is read by the hang judge. The stall stop below does not fire while the tree works (a tool command that computes, a build that prints
+      // nothing); it fires as before when the tree is hung or cannot be read. Loki stops nothing inside the session: the tool's shell is not a group it recorded. One session.command_idle event per tool command.
+      let idleAt = 0, idleWait: string | null = null, stopTree = (): void => {}, treeOn = executor !== "box"; const idleFresh = (): boolean => Date.now() - idleAt < (hangWatchS() + 3 * hangSampleS()) * 1000;
+      const armTree = (): void => { if (!treeOn) return; stopTree = hangGuard({ pgid, bytes: () => stdout.length + errBytes, onHung: (v) => { idleAt = Date.now(); idleWait = v.waiting_on; setTimeout(armTree, 0); }, onUnsure: (w) => { idleAt = Date.now(); idleWait = w; } }); };
+      armTree(); setWatchSink((w) => cfg.emit?.("command.watch_unsure", opts.stage, { waiting_on: w })); let idleCmd: { tool: string; start: number } | null = null;
       liveUsage.set(sessionId, join(opts.cwd ?? process.cwd(), ".loki"));
       const blind = BLIND_STAGES.has(opts.stage), said = <T extends { what?: string }>(r: T): Omit<T, "what"> => { const { what, ...rest } = r; return blind || what === undefined ? rest : r; }; // what such a session runs is not in the event log
       const pulseOf = (): string => { if (executor !== "box" || !seat.runDir) return ""; try { return ` box ${readFileSync(boxPulseFile(seat.runDir, sessionId), "utf8")}`; } catch { return ""; } }; // the folder here stays still while a box works
@@ -623,7 +628,8 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
         const live = readSessionId(opts.cwd ?? process.cwd(), opts.iterationId); // mirrors the provider session id into the append-only log so a SIGKILL cannot lose it; key absent until known
         cfg.emit?.("heartbeat", opts.stage, { waiting_on: opts.stage, elapsed_s: (Date.now() - start) / 1000, diff, progress: w.cls, ...(live ? { provider_session_id: live } : {}), ...(running ? { running: said(running) } : {}) });
         emitSpend(cfg, opts.stage);
-        if (w.stalledNow) cfg.emit?.("session.stalled", opts.stage, { session_id: sessionId, idle_s: w.idleS, threshold_s: stallThresholdS() }); if (stallKill > 0 && w.idleS >= stallKill) { if (!killed) dogCause = "stalled"; kill("stalled"); } else if (loopKill > 0 && w.diffIdleS >= loopKill) { cfg.emit?.("session.looping", opts.stage, { session_id: sessionId, no_tree_change_s: Math.round(w.diffIdleS), threshold_s: loopKill }); if (!killed) dogCause = "looping"; kill("stalled"); }
+        if (w.stalledNow) cfg.emit?.("session.stalled", opts.stage, { session_id: sessionId, idle_s: w.idleS, threshold_s: stallThresholdS() }); if (running && running.elapsed_s >= hangWatchS() && idleFresh()) { const start = Date.now() - running.elapsed_s * 1000; if (!idleCmd || idleCmd.tool !== running.tool || Math.abs(idleCmd.start - start) > 5000) { idleCmd = { tool: running.tool, start }; cfg.emit?.("session.command_idle", opts.stage, { session_id: sessionId, tool: running.tool, seconds: Math.round(running.elapsed_s), waiting_on: idleWait }); } }
+        if (stallKill > 0 && w.idleS >= stallKill && !(treeOn && !idleFresh())) { if (!killed) dogCause = "stalled"; kill("stalled"); } else if (loopKill > 0 && w.diffIdleS >= loopKill) { cfg.emit?.("session.looping", opts.stage, { session_id: sessionId, no_tree_change_s: Math.round(w.diffIdleS), threshold_s: loopKill }); if (!killed) dogCause = "looping"; kill("stalled"); }
       }, cfg.heartbeatMs ?? HEARTBEAT_MS_DEFAULT);
       opts.signal.addEventListener("abort", onAbort, { once: true });
       const untrack = trackSession(() => kill("aborted"));
@@ -633,7 +639,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
         // "close", not "exit": stdout may still be draining, and the marker is usually last.
         child.on("close", (code) => {
           limitTimer.clear();
-          clearInterval(heartbeatTimer); liveUsage.delete(sessionId);
+          clearInterval(heartbeatTimer); treeOn = false; stopTree(); liveUsage.delete(sessionId);
           stopBudgetWatch();
           if (workRun) { liveInRepo.set(workRun.runDir, Math.max(0, (liveInRepo.get(workRun.runDir) ?? 1) - 1)); recoverSessionWork(cfg, workRun, opts.stage, sessionId, "end"); } // WORK-RECOVERY: every way a session ends (its own exit, a stop rule, the stage limit, the run cap, the watchdog, a cancel) passes here; before the guard and the fence judge the tree
           const guard = finishGuard(guardSnap); // PARITY-ENFORCE: revert destructive changes, fail the iteration

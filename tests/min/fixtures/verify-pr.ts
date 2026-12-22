@@ -67,6 +67,15 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   expect("T1c the own-test command runs vitest from the package's node_modules/.bin with the junit report flags", /PATH="\$PWD\/node_modules\/\.bin:\$PATH" vitest --reporter=junit --outputFile=__LOKI_REPORT__ run 'tests\/calc\.test\.ts'/.test(r.calls.find((c) => c.side === "head")!.cmd), r.calls.find((c) => c.side === "head")!.cmd);
   expect("T1d the suggested Check line names npx vitest and the test file", r.res.suggestedCheck === "npx vitest run tests/calc.test.ts", String(r.res.suggestedCheck));
 }
+// T1e-T1g: Loki's own review of the pull request left a finding open: no VERIFIED and no TESTED over it, by the same rule as every other road.
+{
+  const answer = (s: string, cmd: string): SR => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])));
+  const open = [{ id: "D-0123456789ab", text: "DEFECT: src/calc.ts double: wrong for 0.1", kind: "DEFECT" as const, by: "claude", tree: "c".repeat(40), place: null, expect: null, handed: false, closed: null }];
+  const held = run(trees(BASE, headChange), answer, { findings: () => ({ runId: "e10-1", open }) }), clear = run(trees(BASE, headChange), answer, { findings: () => ({ runId: "e10-1", open: [] }) }), unread = run(trees(BASE, headChange), answer, { findings: () => { throw new Error("HTTP 502"); } });
+  expect("T1e a finding Loki's own review left open on the pull request: NOT PROVEN, exit 4, the finding first", held.res.verdict === "NOT PROVEN" && held.code === 4 && held.res.reasons[0].startsWith("a reviewer's finding is open: ") && held.res.reasons[0].includes("wrong for 0.1"), JSON.stringify(held.res.reasons));
+  expect("T1f a receipt with nothing open changes nothing: TESTED (control)", clear.res.verdict === "TESTED" && clear.code === 5, JSON.stringify(clear.res.reasons));
+  expect("T1g comments that cannot be read: NOT PROVEN, and why", unread.res.verdict === "NOT PROVEN" && /could not be read/.test(unread.res.reasons[0]), JSON.stringify(unread.res.reasons));
+}
 // HIST1-HIST6 (#917): the replay of merged pull requests. Three made-up ones go through the real rules: #11 its test proves it (TESTED), #12 a person merged and a
 // test of the package that passes on base fails on it (FAILED, a wrong hold), #13 has no test (NOT PROVEN, nothing to run).
 {

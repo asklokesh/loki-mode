@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { jsonTooDeep, kidOf, loadSigningKey, receiptShapeProblem } from "../util/receipt_signer.ts";
 import { maskOutbound } from "../util/redact.ts";
 import { CHANGE_EVENT_REQUIRED } from "../engine10/types.ts";
+import { readVerdict } from "../util/label_gate.ts";
 
 export const DSSE_PAYLOAD_TYPE = "application/vnd.in-toto+json";
 export const STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
@@ -76,9 +77,9 @@ export function verifyStatementSig(env: DsseEnvelope, pubFor: (kid: string) => K
   if (!st || typeof st !== "object" || Array.isArray(st) || st["_type"] !== STATEMENT_TYPE) return { ok: false, reason: "payload is not an in-toto Statement v1" }; // S1: a signed null, array or scalar payload no longer throws
   return { ok: true, statement: st, kid };
 }
-/** The run outcome of a parsed receipt or DSSE envelope; "UNREADABLE" when it cannot be read. */
+/** The run outcome of a parsed receipt or DSSE envelope, as the label rule reads it today (a stored VERIFIED with a reviewer finding open reads NOT PROVEN); "UNREADABLE" when it cannot be read. */
 export function outcomeOf(j: Record<string, unknown>): string {
-  try { return String(isEnvelope(j) ? (JSON.parse(Buffer.from(j.payload, "base64").toString()) as { predicate: { verdict: unknown } }).predicate.verdict : j["verdict"]); } catch { return "UNREADABLE"; }
+  try { return readVerdict(isEnvelope(j) ? (JSON.parse(Buffer.from(j.payload, "base64").toString()) as { predicate: Record<string, unknown> }).predicate : j).verdict; } catch { return "UNREADABLE"; } // the one reader of a stored word (util/label_gate.ts): VERIFIED stands only while no reviewer finding is open
 }
 /** A receipt found by run id must describe that run: an envelope's predicate.run_id, or a plain receipt's own run_id (seal always writes one), equals the id. */
 export function envelopeRunIdProblem(j: Record<string, unknown>, runId: string): string | null {

@@ -11,6 +11,7 @@ import { readEvents } from "../engine10/events.ts";
 import { labelWords } from "../engine10/output.ts";
 import { currentLabel, type Obj } from "../engine10/types.ts";
 import { copyTree, ensureSub, withGate } from "../util/repo_record.ts";
+import { DEFECT_OPEN_LEAD, readVerdict } from "../util/label_gate.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { checkAfter, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeHealth, proofAtCommit, proofAtReceipt, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
 import { changeOf, type Change } from "./change.ts";
@@ -128,8 +129,9 @@ export async function verifiedReceipt(repoDir: string, recordDir: string, commit
         continue;
       }
       if (r["head_sha"] !== commit && r["tree"] !== tree) continue;
-      if (!PROVEN.includes(r["verdict"])) {
-        why = `run ${id} ended ${labelWords(currentLabel(String(r["verdict"])))}, not VERIFIED`;
+      const read = readVerdict(r); // the one rule for a stored word: a finding still open lowers a stored VERIFIED
+      if (!PROVEN.includes(read.verdict)) {
+        why = read.why !== null && read.why.startsWith(DEFECT_OPEN_LEAD) ? `run ${id} is not VERIFIED now: ${read.why.replace(/\bDEFECT\b/g, "fault")}` : `run ${id} ended ${labelWords(currentLabel(read.verdict))}, not VERIFIED`;
         continue;
       }
       const v = await (await import("../engine10/verify_cmd.ts")).verifyReceipt(path);

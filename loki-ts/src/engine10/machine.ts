@@ -6,8 +6,8 @@ import { BOX_KILL_GRACE_MS } from "../runner/worker_proc.ts";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { baseDepsLinker } from "../util/base_guard.ts";
 import { isAbsolute, join, relative, resolve } from "node:path"; import { closeToSessions } from "../util/withheld.ts";
 import { noteRegenerated, regenDropOn } from "../e10ext/commit_filter.ts";
-import { readEvents } from "./events.ts"; import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, cascadeIntroducedTail, cascadeWallNote, wallFailedOf } from "../features/attempts.ts"; import { closurePlan, closureMoved, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { judgeOff } from "../features/opus_consult.ts"; import { wallEnabled } from "./sizing.ts";
-import { safeGit, treeDiffStat, treeSnapshot } from "../util/safe_git.ts"; import { growthFact, noteBuilt, recordRound } from "./rounds_record.ts";
+import { readEvents } from "./events.ts"; import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, cascadeIntroducedTail, cascadeWallNote, wallFailedOf } from "../features/attempts.ts"; import { closurePlan, closureMoved, closureRounds, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { judgeOff } from "../features/opus_consult.ts"; import { wallEnabled } from "./sizing.ts";
+import { QUICK_ONLY_NOTE } from "../e10ext/select.ts"; import { safeGit, treeDiffStat, treeSnapshot } from "../util/safe_git.ts"; import { growthFact, noteBuilt, recordRound } from "./rounds_record.ts";
 import { assumptionOf, consultAvailable, judge, neverStopActive, readConsults, type NeverStopRecord } from "../features/opus_consult.ts";
 import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait } from "../runner/retry_class.ts"; import { INTERRUPTED_BRIEF, interruptedSession } from "../runner/session_resume.ts";
 import { LOKI_ASKS } from "./hold_labels.ts"; import { issueAcceptanceOf } from "../util/intent_card.ts"; import { REGISTRY } from "./registry.ts"; import { cachedRerun } from "./proof_rerun.ts"; import { environmentShaped } from "./failures.ts";
@@ -337,7 +337,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       const saved = new Map<number, { verify?: Obj; fix?: Obj }>([[0, { verify: outputs.verify, fix: outputs.fix }]]), first = attemptSignalOf(outputs, impl.exit === "spec_conflict");
       const score = async (i: number): Promise<AttemptSignal> => {
         if (i === 0) return first;
-        delete outputs.fix; // a fresh attempt gets the complete verify, never a fix round's quick one
+        delete outputs.fix; // a fresh attempt gets the complete verify, never a fix round's round-scope one
         const v = await runStage("verify", true);
         saved.set(i, { verify: outputs.verify });
         return v?.status === "completed" ? attemptSignalOf(outputs, false) : { red: true, conflict: false, notProven: ["verify did not complete"] };
@@ -429,6 +429,22 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     if (fatal || capHit || (await runStage("verify", true))?.status !== "completed") return false;
     await proveAgain(); return true;
   };
+  /** THE FULL PASS: the label reads only a complete verify, and the prover's whole run, on the tree of the final commit. Rounds (a fix round, a commit hook round, a closure round)
+   *  measure only what they changed (stages/verify.ts verify_scope "round"), so on every road that reaches the seal stage (first seal, after a closure round, resume) this runs the
+   *  complete verify and the prover's run once when the last verify is not complete on the files of the commit as they stand. outputs.fix is taken away for that call, as the extra attempts do,
+   *  so the verify sees no fix round. A kept reading (sealKept) is read again on the new measurement; one that cannot be is dropped, so the seal stage reads what was measured.
+   *  The test is on the record (verify_scope and tree), never on who calls: no flag, env or road skips it. When the run is stopped or at its cap the pass does not run and
+   *  seal reads the gap (closure.ts fullPassGap). */
+  const fullPass = async (): Promise<void> => {
+    if (outputs.implement?.exit !== "done" || outputs.implement?.already_satisfied === true || outputs.commit === undefined || outputs.commit.failed === true) return;
+    const v = outputs.verify, { editedBetween } = await import("./stages/xreview.ts"), delivered = ((): string[] | null => { try { return safeGit(ctx.repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", ctx.baseSha, "HEAD", "--", ".", ":(exclude).loki"]).split("\0").filter(Boolean); } catch { return null; } })();
+    if (v?.verify_scope === "complete" && v.stopped_at === undefined && typeof v.tree === "string" && delivered !== null && editedBetween(ctx.repoDir, v.tree, "HEAD", delivered, null)?.length === 0) return; // the files of the change, byte for byte: a file the commit left out is no part of what is delivered
+    if (fatal || capHit || capReached()) { sealKept = null; return; }
+    const kept: Obj | undefined = outputs.fix; delete outputs.fix;
+    const ok = await remeasure(); if (kept) outputs.fix = kept;
+    const k = sealKept; sealKept = null;
+    if (ok && k) { const { evaluateSeal } = await import("./stages/seal.ts"), again = await evaluateSeal(sctx, capCtl.signal, k.review); if (!("failed" in again)) sealKept = again; }
+  };
   const proveAgain = async (): Promise<void> => { if (outputs.prove) outputs.prove = await recheckProve(sctx, outputs.prove as unknown as ProveRecord, fatal || capHit ? 0 : unbounded ? proveBudgetS() : Math.floor(softCapS(ctx.capS) - elapsedS() - (STAGE_BUDGETS.commit.limitS + STAGE_BUDGETS.seal.limitS + STAGE_BUDGETS.pr.limitS)), capCtl.signal) as unknown as Obj; };
   /** THE COMMIT, of the run's change and of a closure round's, from the first result of the commit stage. A hook that refuses is answered like any other check:
    *  its words go to the session, the fix is verified and the commit is tried again, until noProgressRounds() rounds in a row brought no refusal the hook had
@@ -450,21 +466,24 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   /** RW-03 closure rounds, and FIX IN RUN (on with the judges; LOKI_JUDGE=off turns it off): after commit and before seal, a run whose reading is FAILED or
    *  NOT PROVEN keeps working. A model (fix_in_run.ts, the "open-items" judge) reads each open item and its evidence and puts it in one outcome: fix now (with
    *  an instruction), not this change's fault, or cannot be done in this run. A round is one session on the fix-now items, a verify on the round's own scope
-   *  (a pass there runs the rest, so VERIFIED rests on a complete verify), the proof re-check, a commit and a new reading. A round that changed nothing, or
+   *  (it runs only what failed, could not run or is affected; VERIFIED rests on the one complete verify of fullPass, never on a round), the proof re-check, a commit and a new reading. A round that changed nothing, or
    *  whose reading did not move (closureMoved, or from FAILED: NOT PROVEN, or fewer items), is undone by a reset
    *  to the head before it, so the published head is the sealed one and the label can only improve. With the judge unavailable: --verified keeps its rule
    *  table (closure.ts closurePlan), the default seals its first reading as before. The kept reading is what the seal stage publishes (sealKept).
    *  A round that was undone does not end the work: nextStep decides whether a different idea or a stronger model gets the same items. */
-  const closeOpenItems = async (): Promise<boolean> => { // true when a round was kept (the published reading is better than the first)
-    const { evaluateSeal, refusedText, shownByRound } = await import("./stages/seal.ts"), fir = await import("./fix_in_run.ts"), { judge } = await import("../features/opus_consult.ts"), { ADJUDICATE_MIN_CONFIDENCE } = await import("./stages/xreview.ts");
-    const bounds = verifiedBounds(), t0 = ctx.clock.now(), spent0 = ctx.cost.read(ctx.repoDir, [...startedIds]), useJudge = !judgeOff(), verified = verifiedOn();
+  let closureFrom: { t0: number; spent0: ReturnType<typeof ctx.cost.read> } | null = null; // where the run's first closure round started: the user's caps count every round of the run
+  let closureNotes: (() => void) | null = null; // the receipt's lines about the rounds, written once the full pass after them was read
+  /** `start`: the reading to go on from (the one the full pass gave after kept rounds); absent, the work is read first. */
+  const closeOpenItems = async (start: import("./stages/seal.ts").SealEvaluation | null = null): Promise<boolean> => { // true when a round was kept (the published reading is better than the first)
+    const { evaluateSeal, refusedText, shownByRound } = await import("./stages/seal.ts"), fir = await import("./fix_in_run.ts"), { judge } = await import("../features/opus_consult.ts"), { ADJUDICATE_MIN_CONFIDENCE, saveLedger } = await import("./stages/xreview.ts");
+    const bounds = verifiedBounds(), { t0, spent0 } = (closureFrom ??= { t0: ctx.clock.now(), spent0: ctx.cost.read(ctx.repoDir, [...startedIds]) }), roundsBefore = closureRounds().filter((r) => r.session).length, useJudge = !judgeOff(), verified = verifiedOn();
     const tokensOf = (c: { inputTokens: number; outputTokens: number }): number => c.inputTokens + c.outputTokens;
     outputs.fix ??= {}; // the holder every reading's snapshot shares: lines added to it below reach whichever reading is published
     const holder: Obj = outputs.fix;
     const note = (line: string): void => { const f = outputs.fix ?? holder; f.not_proven = [...((f.not_proven as string[] | undefined) ?? []), line]; };
     const judged = new Map<string, import("./fix_in_run.ts").ItemJudgment>(), asked = new Set<string>(); let roundsRun = 0, roundsKept = 0, firstVerdict = "";
     const tried = new Set<NextStep>(), earlier: string[] = []; let again: NextDecision | null = null; // the step decided after a round that was undone
-    let ev = await evaluateSeal(sctx, capCtl.signal);
+    let ev = start ?? await evaluateSeal(sctx, capCtl.signal);
     for (let round = 1; ; round++) {
       if ("failed" in ev) { sealKept = null; return false; } // the seal stage evaluates and fails as it always did
       sealKept = ev; if (!firstVerdict) firstVerdict = ev.verdict;
@@ -491,7 +510,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       } else break; // no usable judgment in default mode: the first reading is sealed, as before
       const before = { verdict: ev.verdict, open: legacy ? legacy.items.length : open.length };
       const now = ctx.cost.read(ctx.repoDir, [...startedIds]);
-      const stop = closureStop(bounds, { rounds: roundsRun, elapsedS: (ctx.clock.now() - t0) / 1000, usd: now.usd === null || spent0.usd === null ? null : now.usd - spent0.usd, tokens: tokensOf(now) - tokensOf(spent0) }); // the user's caps only (NO-DEFAULT-BUDGET)
+      const stop = closureStop(bounds, { rounds: roundsBefore + roundsRun, elapsedS: (ctx.clock.now() - t0) / 1000, usd: now.usd === null || spent0.usd === null ? null : now.usd - spent0.usd, tokens: tokensOf(now) - tokensOf(spent0) }); // the user's caps only (NO-DEFAULT-BUDGET)
       if (stop) { recordClosureRound({ round, open_before: kinds, session: false, open_after: kinds, verdict_after: ev.verdict, kept: false, seconds: 0, stop }); break; }
       const r0 = ctx.clock.now(), saved: { verify: Obj | undefined; fix: Obj | undefined; prove: Obj | undefined; commit: Obj | undefined } = { verify: outputs.verify, fix: outputs.fix, prove: outputs.prove, commit: outputs.commit };
       let head0 = ""; try { head0 = safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(); } catch { break; }
@@ -502,6 +521,8 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       try { for (const f of safeGit(ctx.repoDir, ["-c", "core.quotePath=false", "diff", "--name-only", "HEAD", "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean)) { let h = "deleted"; try { h = safeGit(ctx.repoDir, ["hash-object", "--", f]).trim(); } catch { /* deleted in the tree */ } preDirty.set(f, h); } } catch { /* none known */ }
       ctx.emit("loop.repeat", "fix", { reason: "closure round", round, closure: true, items: work.map((w) => w.kind) });
       if (work.length) {
+        for (const d of ev.defects) if (work.some((w) => w.kind === "review defect" && w.detail.startsWith(`${d.id}: `))) d.handed = true; // on the record of this reading and of every later one, also when the round is undone
+        saveLedger(ctx.runDir, ev.defects);
         const moved = again?.next === "change_model" ? escalateBuild(sctx, "fix", again.reason, again.by) : null;
         outputs.fix = { ...outputs.fix, step_back: again?.next === "another_approach", moved_up: moved ?? undefined, ...(again?.next === "another_approach" ? { diagnoses: [...earlier] } : {}), closure_pending: { round, items: work } };
         await runStage("fix", true);
@@ -512,13 +533,14 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       const untouched = work.length > 0 && (() => { try { return safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim() === head0 && safeGit(ctx.repoDir, ["status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).loki"]).trim() === ""; } catch { return false; } })();
       let measured = false; // true only when this round's own complete verify ran to its end: the label is never read again from an older measurement
       if (!untouched) {
-        const keptFix: Obj | undefined = outputs.fix; if (!work.length) delete outputs.fix; // a session's round: verify's quick path on what it changed (e10ext/select.ts quickScope); no session: complete
+        const keptFix: Obj | undefined = outputs.fix; if (!work.length) delete outputs.fix; // a session's round: verify's round scope on what it changed (e10ext/select.ts roundScope, affected); no session: complete
         measured = await remeasure(); if (keptFix) outputs.fix = keptFix;
       }
       const done = untouched ? null : await commitChange(await runStage("commit", false)), c = done?.c ?? null, committed = c?.status === "completed" && outputs.commit?.committed === true; // whatever the session left is committed
       measured = done?.measured ?? measured; const words = typeof c?.data.hook_refused === "string" ? c.data.hook_refused : null, refused = typeof c?.data.refused_sha === "string" ? c.data.refused_sha : null;
       const commitFail = words !== null ? `closure round ${round}: the repository's commit hook refused its change, so it is not in this commit: ${refusedText(words, ctx.runId, true)}` : c?.status === "failed" ? `closure round ${round}: its commit failed (${String((c.data as Obj | undefined)?.commit_error ?? c.reason ?? "git commit failed")}); its change is not in this commit` : null;
       outputs.commit = committed ? { ...outputs.commit, scope_notes: [...new Set([...((saved.commit?.scope_notes as string[] | undefined) ?? []), ...((outputs.commit?.scope_notes as string[] | undefined) ?? [])])] } : saved.commit;
+      if (measured && outputs.verify?.verify_scope === "round") outputs.verify = { ...outputs.verify, not_proven: ((outputs.verify.not_proven as string[] | undefined) ?? []).filter((n) => n !== QUICK_ONLY_NOTE) }; // this reading only decides whether the round moved the work; what is published is read again after the full pass (fullPass), and the verify keeps its scope "round" for seal
       const next = measured && !commitFail ? await evaluateSeal(sctx, capCtl.signal, ev.review) : null, /* CLOSURE-FOLLOW (#842): the review reads only what this round changed since the kept reading */ read = next !== null && !("failed" in next) ? next : null;
       const afterOpen = read ? (legacy ? closurePlan(read.reasons).items.length : fir.openItemsOf(read.reasons).length) : before.open, verdictAfter = read ? read.verdict : next === null ? "not measured" : "FAILED";
       const moved = read !== null && (closureMoved(before.open, afterOpen, verdictAfter) || (!legacy && before.verdict === "FAILED" && (verdictAfter === "NOT_PROVEN" || (verdictAfter === "FAILED" && afterOpen < before.open))));
@@ -556,8 +578,12 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
           }
         }
         if (reverted) sealKept = null;
-        if (undone) { outputs.verify = saved.verify; outputs.prove = saved.prove; outputs.fix = saved.fix ?? holder; outputs.commit = saved.commit ? { ...saved.commit, ...(committed ? { scope_notes: [...((saved.commit.scope_notes as string[] | undefined) ?? []), `closure round ${round} closed nothing and was undone`] } : {}) } : saved.commit; }
-        else { sealKept = null; note(`closure round ${round} closed nothing and could not be undone: its change is in this commit`); } // the seal stage then reads the tree as it is
+        if (undone) { saveLedger(ctx.runDir, ev.defects) /* what the undone round was read as goes with it */; outputs.verify = saved.verify; outputs.prove = saved.prove; outputs.fix = saved.fix ?? holder; outputs.commit = saved.commit ? { ...saved.commit, ...(committed ? { scope_notes: [...((saved.commit.scope_notes as string[] | undefined) ?? []), `closure round ${round} closed nothing and was undone`] } : {}) } : saved.commit; }
+        const stray = undone && !reverted ? (read?.defects ?? []).filter((d) => !d.closed && d.place !== null && !roundPaths.includes(d.place.path) && !(ev as import("./stages/seal.ts").SealEvaluation).defects.some((x) => x.id === d.id)) : [];
+        if (stray.length) { // a finding the round's read made on a file the round did not touch is about the work that stands: it stays, and the reading is made again with it
+          saveLedger(ctx.runDir, [...ev.defects, ...stray]); const re = await evaluateSeal(sctx, capCtl.signal, ev.review); if ("failed" in re) { sealKept = null; return roundsKept > 0; } ev = re; sealKept = re;
+        }
+        if (!undone) { sealKept = null; note(`closure round ${round} closed nothing and could not be undone: its change is in this commit`); } // the seal stage then reads the tree as it is
         if (commitFail) note(commitFail); if (words !== null) (outputs.fix ?? holder).hook_refused = [refusedText(words, ctx.runId, true)];
       } else {
         roundsKept++;
@@ -581,13 +607,14 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (again.next === "hold") { if (again.by === "rule" && nextBuildModel(sctx) === null) note(`${noStrongerLine({ model: buildModelNow(sctx) }, again.reason)} (disclosed, not blocking)`); break; }
       if (again.next === "change_model" && nextBuildModel(sctx) === null) { needsStronger(again.reason); sealKept = null; break; }
     }
-    if (judged.size) { // the receipt says, per item, what the model decided and whether a round closed it; plain words, never a hold by themselves
-      const last = sealKept ?? ("failed" in ev ? null : ev), still = new Set(last ? fir.openItemsOf(last.reasons).map((i) => `${i.kind}\n${i.detail}`) : []); // with no kept reading the last one stands for it: an item is called fixed only when a reading no longer has it
+    const lastEv = ev; closureNotes = !judged.size ? null : () => { // the receipt says, per item, what the model decided and whether a round closed it; plain words, never a hold by themselves
+      const last = sealKept ?? ("failed" in lastEv ? null : lastEv), still = new Set(last ? fir.openItemsOf(last.reasons).map((i) => `${i.kind}\n${i.detail}`) : []); // with no kept reading the last one stands for it: an item is called fixed only when a reading no longer has it
       for (const [k, j] of judged) if (j.outcome === "fix" || still.has(k)) note(fir.outcomeLine(j, asked.has(j.detail) ? "asked" : j.outcome === "fix" ? !still.has(k) : null));
       note(`fix in run: ${roundsRun} round${roundsRun === 1 ? "" : "s"} run, ${roundsKept} kept; the first reading was ${firstVerdict}, the published one is ${sealKept?.verdict ?? "read again at seal"} (disclosed, not blocking)`);
-    }
+    };
     return roundsKept > 0;
   };
+  const saysClosure = (): void => { closureNotes?.(); closureNotes = null; };
   /** WHAT NEXT (#931): one decision after a check that did not pass, by the model the policy names (else the one that judges the run's other questions), with
    *  the rule as fallback. The event says what was decided, why and by whom. */
   const nextStep = async (stage: "fix" | "seal", s: Omit<NextState, "task" | "canAsk" | "model" | "nextModel" | "usd">): Promise<NextDecision> => {
@@ -657,7 +684,14 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (wallJob && todo[0] === "verify") await installWallJob(); // FC-VACUOUS-WALL-GREEN: a Wall green on base no longer ends the run here
       if (todo[0] === "verify" && !outputs.verify && !jumped) scaffoldNow(); // LOKI_E10_SCAFFOLD: the deterministic release-note fragment, before the first verify so verify and the commit see it
       if (todo[0] === "verify" && !outputs.verify && !jumped && !outputs.prove && proveApplies(ctx.provider, outputs)) await proveNow(); // Q1 PROVE: after implement's continue loop and review turn, before verify // LOKI_E10_SCAFFOLD: the deterministic release-note fragment, before the first verify so verify and the commit see it
-      if (todo[0] === "seal" && CLOSURE_ROUNDS_BUILT && (verifiedOn() || !judgeOff()) && !jumped && !capHit && !fatal && (stopped === null || (stopped === "stalled" && !judgeOff())) && outputs.implement?.exit === "done" && outputs.commit !== undefined && outputs.commit.failed !== true) { if (await closeOpenItems() && stopped === "stalled") stopped = null; /* a kept round answered the stall */ if (/^(1|on|true|yes)$/i.test((process.env["LOKI_STANDARDS"] ?? "").trim())) sealKept = null; } // RW-03 and FIX IN RUN; a standards pack (run next) changes what seal reads, so seal then reads again
+      if (todo[0] === "seal" && !jumped) await fullPass(); // the full pass before any reading of the work, and again after the closure rounds below, whichever road reached the seal stage: it does nothing when the last verify was complete on this tree
+      if (todo[0] === "seal" && CLOSURE_ROUNDS_BUILT && (verifiedOn() || !judgeOff()) && !jumped && !capHit && !fatal && (stopped === null || (stopped === "stalled" && !judgeOff())) && outputs.implement?.exit === "done" && outputs.commit !== undefined && outputs.commit.failed !== true) {
+        const keptRound = await closeOpenItems(); if (keptRound && stopped === "stalled") stopped = null; // a kept round answered the stall
+        const { openItemsOf } = await import("./fix_in_run.ts"), itemsNow = (): ReturnType<typeof openItemsOf> => openItemsOf((sealKept as import("./stages/seal.ts").SealEvaluation | null)?.reasons ?? []), known = new Set(itemsNow().map((i) => `${i.kind}\n${i.detail}`));
+        await fullPass(); saysClosure();
+        if (keptRound && itemsNow().some((i) => !i.measured && !known.has(`${i.kind}\n${i.detail}`))) { await closeOpenItems(sealKept); await fullPass(); saysClosure(); } // the rounds measured only what they touched: a break the full pass finds in the rest goes back to the builder, once
+        if (/^(1|on|true|yes)$/i.test((process.env["LOKI_STANDARDS"] ?? "").trim())) sealKept = null;
+      } // RW-03 and FIX IN RUN; a standards pack (run next) changes what seal reads, so seal then reads again
       if (todo[0] === "seal" && hooks.standards && !(capHit || fatal !== null || stopped !== null || capReached())) { const roomS = Math.max(0, unbounded ? STANDARDS_UNBOUNDED_S : Math.floor(softCapS(ctx.capS) - elapsedS() - (STAGE_BUDGETS.seal.limitS + STAGE_BUDGETS.pr.limitS))); let pending: Promise<void> | null = null; try { pending = hooks.standards({ repoDir: ctx.repoDir, runDir: ctx.runDir, baseSha: ctx.baseSha, budgetS: roomS, changed: () => changedFiles(ctx.repoDir, ctx.baseSha), emit: (t, d) => ctx.emit(t as EventType, null, d) }); } catch (e) { process.stderr.write(`loki: standards checks skipped: ${String((e as Error)?.message ?? e).slice(0, 200)}\n`); } if (pending) { const how = await settleWithin(pending, (roomS + STANDARDS_GRACE_S) * 1000); if (how !== "done") process.stderr.write(`loki: standards checks ${how === "timeout" ? `did not finish in ${roomS + STANDARDS_GRACE_S}s` : "failed"}; the run seals without them\n`); } } // D1 STANDARDS PACKS: after commit (and the closure rounds), before seal; null with no pack (nothing awaited); bounded by the time left before seal and pr plus a grace; writes no output, so seal reads what it would have read
       const all = await Promise.allSettled(todo.map((n) => runStage(n, !isTail))), cut = all.find((x) => x.status === "rejected"); // allSettled: a parallel stage cut by a usage limit still settles before the run stops
       if (cut) throw (cut as PromiseRejectedResult).reason;

@@ -45,6 +45,10 @@ export const loopKillS = (env: NodeJS.ProcessEnv = process.env): number => posEn
 export const cmdSilenceS = (env: NodeJS.ProcessEnv = process.env): number => posEnv(env["LOKI_E10_CMD_SILENCE_S"], SILENCE_KILL_S);
 /** The supervisor ends a worker that sent no event for this long while running no process of its own (LOKI_E10_HANG_SILENCE_S). */
 export const HANG_SILENCE_S = 1800;
+/** How long Loki looks at a command that prints nothing before it may call it hung (LOKI_E10_HANG_WATCH_S). It is how long Loki watches, never a limit: a command that works is left alone at any age. */
+export const hangWatchS = (env: NodeJS.ProcessEnv = process.env): number => posEnv(env["LOKI_E10_HANG_WATCH_S"], 120);
+/** How often Loki reads the process table while it watches (LOKI_E10_HANG_SAMPLE_S, seconds). */
+export const hangSampleS = (env: NodeJS.ProcessEnv = process.env): number => posEnv(env["LOKI_E10_HANG_SAMPLE_S"], 10);
 export const hangSilenceS = (env: NodeJS.ProcessEnv = process.env): number => posEnv(env["LOKI_E10_HANG_SILENCE_S"], HANG_SILENCE_S);
 /** A stage or helper budget: the user's value when set, else `dflt` with budgets on, else no limit (Infinity). */
 export const budgetS = (raw: string | undefined, dflt: number, env: NodeJS.ProcessEnv = process.env): number => { const n = Number((raw ?? "").trim()); return (raw ?? "").trim() !== "" && Number.isFinite(n) && n > 0 ? n : budgetsOn(env) ? dflt : Infinity; };

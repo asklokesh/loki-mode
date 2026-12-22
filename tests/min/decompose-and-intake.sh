@@ -475,6 +475,15 @@ console.log(go("feature/search")); console.log(go("loki/better-name"));' 2>&1)"
 [ "$RNU" = "loki: could not go on with https://github.com/acme/search/pull/7: its branch is now called feature/search, and Loki only pushes to a branch whose name starts with loki/. A run now would open a second pull request, so nothing was started. Next: fix that and start again, or add --fresh to start over
 goes on, the push step reads loki/better-name" ] && ok "one pull request: a branch a person renamed outside loki/ stops the start and says why; one renamed inside loki/ is gone on with under its new name" || bad "one pull request, renamed branch: $RNU"
 
+# A pull request gone on with keeps the reviewer findings its last receipt left open: from the receipt by id, from the body by its line. A tree this clone does not hold is read as the head.
+RDC="$(ROOT="$ROOT" RG="$RCI" bun --no-env-file --config=/dev/null -e '
+const m = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts"), sha = require("node:child_process").execFileSync("git", ["-C", process.env.RG, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+const D = { id: "D-0123456789ab", text: "DEFECT: calc.ts multiply: wrong", kind: "DEFECT", by: "claude", tree: "c".repeat(40), place: { path: "calc.ts" }, expect: null, handed: true, closed: null }, dir = process.env.RG + "/.loki/runs/finding";
+const h = m.draftHolds(process.env.RG, { runId: null, body: "## What is open\n- a reviewer found a fault and it is still open: calc.ts: multiply is wrong\n" });
+const r = m.prepareContinue(process.env.RG, dir, { pr: { url: "https://github.com/acme/search/pull/7", branch: "loki/x", runId: null, draft: true, headSha: sha, baseRef: "main", body: "" }, holds: ["x"], holdsFrom: "t", defects: [D] }), c = m.readContinue(dir);
+console.log(r.ok, h.defects.length, c.defects.length, c.defects[0].id, c.defects[0].place.path, c.defects[0].tree === sha, c.defects[0].closed);' 2>&1)"
+[ "$RDC" = "true 1 1 D-0123456789ab calc.ts true null" ] && ok "one pull request: an open reviewer finding goes with it to the next run, by id, still open" || bad "one pull request, open finding: $RDC"
+
 # ONE PULL REQUEST for one branch, on the real push script. The stand-in for gh keeps the pull requests in a JSON file and runs the script's own --jq on it with
 # jq, as gh does, so it prints what GitHub's gh prints; it refuses a second open pull request of a branch in GitHub's words. OP_ODD: an answer gh never gives.
 # Planted defects: _e10_look_pr takes any text for "there is none" (odd); sorts by age alone (older); _e10_die_create without its second look (two).
@@ -2634,6 +2643,40 @@ loki_cmd 1 "the tool answers" sh -c 'loki-pb-no-such-tool --version'
 EOF
 PB10="$(pb_notrun)"
 case "$PB10" in "0  0 1 unmet plain -") ok "run speed: a command a child shell cannot find is a failed check of the product, not one that could not run" ;; *) bad "a child shell's missing command gave: $PB10" ;; esac
+# HUNG-NOT-SLOW: a step the hang watch stopped (no output, no processor time, no child at work, nothing it waits on) prints NOTRUN: it is counted in not_run and its name in
+# not_run_names, never in failed; the next step still runs; a line with a not_run check is never met and its reason reads "could not run". The watch is shortened for the row.
+# Planted defects: the NOTRUN line counted as FAILED (failed reads 1, not_run 0); the line met although one of its checks could not run (status reads met); loki_cmd without its watch (the run never ends).
+pb_hung() { ROOT="$ROOT" PBR="$PBR" PBRUN="$PBRUN" bun --no-env-file --config=/dev/null -e '
+const p = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), w = await import(process.env.ROOT + "/loki-ts/src/runner/worker_proc.ts"), asks = ["Use the tool", "The next step ran"];
+const r = await p.rerunProof(process.env.PBR, process.env.PBRUN, undefined, { ...process.env, LOKI_E10_PROOF_BASE: "0" }), s = p.ruleStatus(asks, r, null);
+console.log([r.not_run ?? 0, (r.not_run_names ?? []).join(","), r.failed, r.lines["2"]?.proved ?? 0, s[0].status, (s[0].reason ?? "").startsWith(w.HUNG_LEAD) ? "lead" : "other", s[1].status, r.not_run_hung ?? 0, p.notRunBrief(r).includes("Do not change what any check asks") ? "brief" : "nobrief"].join("|"));' 2>&1 | tail -1; }
+pb_script <<EOF
+loki_cmd 1 "the tool answers" sh -c 'exec "\$0" -e "setInterval(() => {}, 1000)"' "$(command -v bun)"
+loki_cmd 1 "the folder is there" test -d "\$R"
+loki_cmd 2 "the next step ran" sh -c 'echo second'
+EOF
+PB11="$(LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 pb_hung)"
+case "$PB11" in "1|the tool answers|0|1|unmet|lead|"*"|1|brief") ok "hung step: a step the watch stopped is one not_run (named), never a failed check; the next step still ran; its line reads unmet with the reason could not run: it stopped working" ;; *) bad "a hung step gave: $PB11" ;; esac
+# HUNG-NOT-SLOW: loki_watch gives a session's own command the same watch: a command that works ends with its own exit code and output, one that stopped working is stopped (its group only)
+# and ends with exit 125 and one line naming what it waited on. Plant: loki_watch without the 125 return (the hung leg reads 0).
+ROOT="$ROOT" PBRUN="$PBRUN" bun --no-env-file --config=/dev/null -e 'const p = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"); await Bun.write(process.env.PBRUN + "/watch-check.sh", p.PROOF_HELPER_SH);'
+PBW="$(cd "$PBRUN" && LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 TMPDIR="$T" bash -c '. ./watch-check.sh; loki_watch sh -c "echo out; exit 7" 2>&1; echo "rc=$?"; loki_watch sh -c "exec \"\$0\" -e \"setInterval(() => {}, 1000)\"" "$(command -v bun)" 2>&1; echo "rc=$?"' 2>&1 | tr '\n' ' ')"
+case "$PBW" in "out rc=7 loki_watch: could not run: it stopped working (no output, no processor time and no child process at work for "*" s); it was waiting on nothing Loki could see rc=125 ") ok "hung step: loki_watch passes a command's output and exit code through, and stops one that stopped working with exit 125 and one line saying what it waited on" ;; *) bad "loki_watch gave: $PBW" ;; esac
+# A here-document and a pipe reach the watched step, as they reach a command run without the watch: with its input closed, python3 - would run an empty program and read as passed.
+# And a step that waits for a file another process holds open is left alone until it has it. Plant: _lrun with </dev/null for every step (the first line reads PROVED).
+cat > "$PBRUN/watch-in.sh" <<'WATCHIN'
+. ./watch-check.sh
+loki_cmd 1 "here-document" python3 -I - <<'PY'
+raise SystemExit(3)
+PY
+printf abc | loki_cmd 2 "pipe" grep -q abc
+python3 -I -c 'import fcntl, time; f = open("watch.lock", "w"); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(8)' &
+sleep 1
+loki_cmd 3 "lock" python3 -I -c 'import fcntl; f = open("watch.lock", "a"); fcntl.flock(f, fcntl.LOCK_EX)'
+wait
+WATCHIN
+PBI="$(cd "$PBRUN" && LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 LOKI_PROOF_TOKEN=tok TMPDIR="$T" bash ./watch-in.sh 2>&1 | grep '^LOKI-PROOF' | cut -d' ' -f3,4 | tr '\n' ' ')"
+[ "$PBI" = "FAILED 1: PROVED 2: PROVED 3: " ] && ok "watched step: a here-document and a pipe reach it, and one that waits on a lock held outside it is left alone" || bad "watched step input gave: $PBI"
 PBK="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const p = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), k = p.checkKey;
 const c = (item, what, ok) => ({ item, what: k(what), ok });

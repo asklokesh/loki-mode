@@ -1185,7 +1185,7 @@ f="$(pr_facts)"; set -- $f
 grep -q 'cross-review flag (claude): stub reviewer concern' "$RUNDIR/receipt.json" && ok "reviewer FLAG finding lands on the receipt as NOT PROVEN" || bad "FLAG finding missing from the receipt"
 [ "$2" = True ] && [ "$7" = True ] && ok "draft run 2: result-cost sum equals receipt cost to the cent" || bad "draft run 2 facts: $f"
 
-[ "$6" = VERIFIED ] && ok "F3: a FLAG review without an UNMET line leaves the run VERIFIED" || bad "F3: FLAG run without UNMET gave verdict $6"
+[ "$6" = NOT_PROVEN ] && grep -q "a reviewer's finding is open (D-" "$RUNDIR/receipt.json" && ok "F3: a FLAG review whose finding has no kind holds the run at NOT PROVEN until it is fixed or disproved" || bad "F3: FLAG run with an open finding of no kind gave verdict $6"
 run_pr unmet none LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG "E2E_STUB_REVIEW_EXTRA=UNMET: Acceptance: a filter template and a history entry are saved" LOKI_PR_DRAFT=1
 f="$(pr_facts)"; set -- $f
 [ "$6" = NOT_PROVEN ] && grep -q 'cross-review flag (claude): UNMET: Acceptance: a filter template and a history entry are saved' "$RUNDIR/receipt.json" \
@@ -3731,6 +3731,22 @@ TWNRPY
 case "$TWF" in VERIFIED*) bad "THIN-WRAP stub run 9b: a check that could not run left the run VERIFIED: $TWF" ;;
     *) [ "$TWSESS" = "author prover prover-resume " ] && [ -z "$TWFIX" ] && [ -n "$TWRN" ] && grep -qF 'loki-nosuch-tool' "$TWDIR/prompts/$TWRN" && grep -qF 'Do not change what any check asks' "$TWDIR/prompts/$TWRN" && [ "$TWNR" = "1 loki-nosuch-tool True" ] \
         && ok "THIN-WRAP stub run 9b: a check that could not run sends nothing to the author, resumes the prover once with the missing command named, is counted in the first proof.rerun event (not_run 1), and the run is not VERIFIED" || bad "THIN-WRAP stub run 9b sessions: '$TWSESS', fix prompt '$TWFIX', resume prompt '$TWRN', event '$TWNR', facts: $TWF" ;; esac
+# Cell 9c (HUNG-NOT-SLOW): the first change is wrong and the prover's script has a step that stops working (a process that sleeps with no output, no processor time and no socket). Loki's own run
+# stops that step's group after the watched stretch (shortened here) and records it as one that could not run: it hands nothing to the author (no -impl-pf prompt, no author-fix session), resumes
+# the prover once, counts the step in not_run (never in failed) in the first proof.rerun event, and the run is not VERIFIED. Plant: count a NOTRUN line as FAILED (the author then gets a fix turn:
+# the sessions read "author prover author-fix prover-resume"); drop the hung check from the T4 line (the same).
+tw_cfg; echo wrong > "$TWD/cfg/first"; echo fixit > "$TWD/cfg/fix"; tw_script proof.sh "sh -c 'exec \"\$0\" -e \"setInterval(() => {}, 1000)\"' \"$(command -v bun)\"" 'test -f calc.ts'
+tw_engine nothung LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25; TWF="$(tw_facts)"; TWFIX="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-impl-pf$' | head -1)"; TWRN="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-prv-rn$' | head -1)"
+TWNR="$(python3 -I - "$TWRUN" <<'TWNRPY'
+import json, os, sys
+ev = [json.loads(l) for l in open(os.path.join(sys.argv[1], "events.jsonl"))]
+d = [e["data"] for e in ev if e["type"] == "proof.rerun"]
+print(d[0].get("not_run"), ",".join(d[0].get("not_run_names") or []), d[0].get("failed"), len(d) >= 2)
+TWNRPY
+)"
+case "$TWF" in VERIFIED*) bad "THIN-WRAP stub run 9c: a step that stopped working left the run VERIFIED: $TWF" ;;
+    *) [ "$TWSESS" = "author prover prover-resume " ] && [ -z "$TWFIX" ] && [ -n "$TWRN" ] && grep -qF 'stopped working' "$TWDIR/prompts/$TWRN" && grep -qF 'Do not change what any check asks' "$TWDIR/prompts/$TWRN" && [ "$TWNR" = "1 item one 0 True" ] \
+        && ok "THIN-WRAP stub run 9c: a step that stopped working is stopped and recorded as one that could not run (not_run 1, failed 0 in the first proof.rerun event), sends nothing to the author, resumes the prover once with the brief that says so, and the run is not VERIFIED" || bad "THIN-WRAP stub run 9c sessions: '$TWSESS', fix prompt '$TWFIX', resume prompt '$TWRN', event '$TWNR', facts: $TWF" ;; esac
 # Cell 10: the author's one fix turn breaks a check that passed. The turn is undone, fix_turn.undone is true, the finding handed back is still open, and the run is NOT PROVEN held by review open.
 tw_cfg; echo break > "$TWD/cfg/fix"; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "multiply-docs" calc.ts'
 tw_engine undo LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG; TWF="$(tw_facts)"
@@ -3830,7 +3846,7 @@ DT_REUSE="$DTDIR" dt_engine resume2 E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK
     && ok "DT resume: a default-route run cut in the author's session and started again resumes the same run on the thin route, its prover runs, and it is VERIFIED on Loki's own run" || bad "DT resume gave: cut '$DTCUT', runs $(ls "$DTDIR"/repo/.loki/runs 2>/dev/null | wc -l | tr -d ' '), $DTF ($(grep -E '^(Outcome|Reason|engine10:)' <<< "$DTOUT" | tr '\n' ' ' | cut -c1-400))"
 # DT reviewholds: the reviewer flags two findings and every follow-up says they are still open; the author's fix turn adds only a comment line, so the
 # review reads it again. The prover's checks pass, and the run is still held by review open, never VERIFIED. Plant DT-4 turns it red. (A fix turn that
-# changes nothing gets no follow-up read and reads VERIFIED here, as it does on the author-proof route with LOKI_E10_THIN_WRAP=0: measured 2026-12-17.)
+# changes nothing gets no follow-up read, and the finding stays open on the ledger of reviewer findings, util/label_gate.ts.)
 : > "$DTD/fixedit"; dt_engine reviewholds LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG "E2E_STUB_REVIEW_EXTRA=STILL OPEN: 2"; DTF="$(dt_facts)"; rm -f "$DTD/fixedit"
 case "$DTF" in "VERIFIED "* | "ALREADY_SATISFIED "*) bad "DT reviewholds: a run whose review findings stayed open read $DTF" ;;
     *" thin=true pa=script "*" receipt=met,met own=no noscript=no open=yes") ok "DT reviewholds: a flag still open after the author's fix turn holds a default-route run whose prover's checks pass: $(cut -d' ' -f1 <<< "$DTF"), held by review open ($DTSESS)" ;;
@@ -4028,8 +4044,8 @@ try {
   res("NO-DEFAULT-BUDGET the no-regression differential has no 120 s wall budget unless set; the knob restores it", nr.nrdBudgetS({}) === Infinity && nr.nrdBudgetS(B) === 120 && nr.nrdBudgetS({ LOKI_E10_NRD_BUDGET_S: "30" }) === 30);
   const rp = await import(root + "/loki-ts/src/runner/repo_profile.ts"), base = await rp.asyncShellRunner()("sleep 0.3; echo base-ran", d, Infinity);
   res("NO-DEFAULT-BUDGET intake baselines have no 300 s limit of Loki's own: none by default, a third of a user's run cap, the user's LOKI_E10_BASELINE_CMD_S; the knob restores 300 s; the shared suite budget likewise", rp.baselineCmdS(Infinity, {}) === Infinity && rp.baselineCmdS(600, {}) === 200 && rp.baselineCmdS(Infinity, { LOKI_E10_BASELINE_CMD_S: "50" }) === 50 && rp.baselineCmdS(Infinity, B) === 300 && rp.suiteBaselineBudgetS({}) === Infinity && rp.suiteBaselineBudgetS(B) === 300);
-  const prevSil2 = process.env.LOKI_E10_CMD_SILENCE_S; process.env.LOKI_E10_CMD_SILENCE_S = "0.3"; const tSr = Date.now(), srOk = rp.shellRunner("sleep 0.2; echo intake-ran", d, Infinity), srQuiet = rp.shellRunner("sleep 20", d, Infinity), srWall = Date.now() - tSr; if (prevSil2 === undefined) delete process.env.LOKI_E10_CMD_SILENCE_S; else process.env.LOKI_E10_CMD_SILENCE_S = prevSil2;
-  res("NO-DEFAULT-BUDGET an intake baseline command with no limit runs to its end, and one silent past LOKI_E10_CMD_SILENCE_S is stopped as timed out (the sync runner had no guard)", srOk.code === 0 && srOk.out.includes("intake-ran") && srQuiet.timedOut === true && srWall < 10_000);
+  const prevSil2 = process.env.LOKI_E10_CMD_SILENCE_S, prevW = process.env.LOKI_E10_HANG_WATCH_S, prevS = process.env.LOKI_E10_HANG_SAMPLE_S; process.env.LOKI_E10_CMD_SILENCE_S = "0.3"; process.env.LOKI_E10_HANG_WATCH_S = "1"; process.env.LOKI_E10_HANG_SAMPLE_S = "0.2"; const tSr = Date.now(), srOk = rp.shellRunner("sleep 0.2; echo intake-ran", d, Infinity), srQuiet = rp.shellRunner(`exec "${process.execPath}" -e "setInterval(() => {}, 1000)"`, d, Infinity), srWall = Date.now() - tSr; for (const [k, v] of [["LOKI_E10_CMD_SILENCE_S", prevSil2], ["LOKI_E10_HANG_WATCH_S", prevW], ["LOKI_E10_HANG_SAMPLE_S", prevS]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  res("NO-DEFAULT-BUDGET an intake baseline command with no limit runs to its end, and one that stopped working (no output, no processor time, no child at work) is stopped as timed out and says it hung (HUNG-NOT-SLOW; a silent command that still works is left alone)", srOk.code === 0 && srOk.out.includes("intake-ran") && srQuiet.timedOut === true && srQuiet.hung !== undefined && srWall < 10_000);
   res("NO-DEFAULT-BUDGET a base suite run with no limit runs to its end (a raw Infinity timer cut it at once: fl24 base run incomplete)", base.code === 0 && base.timedOut === false && base.out.includes("base-ran"));
   const se = await import(root + "/loki-ts/src/engine10/stages/seal.ts"), red = [{ name: "pytest:tests/old_test.py", cmd: "x", result: "fail", duration_s: 1, provenance: "exogenous" }, { name: "pytest:tests/new_test.py", cmd: "x", result: "pass", duration_s: 1, provenance: "agent_authored", n: 1 }] as never[];
   const oCut = { implement: { exit: "done" }, verify: { stopped_at: "limit" } }, oFull = { implement: { exit: "done" }, verify: {} };
@@ -6233,10 +6249,10 @@ E2E_STUB_PROVER=0 run_engine done; HC="$(hc_facts)"
 case "$HC" in "NOT_PROVEN not_run "*"check not run=environment"*" True") [ ! -e "$HC_LOG" ] && ok "hold cause HC-1: a test this machine cannot run is held as the machine's, and no session or judge is spent on it ($HC)" || bad "hold cause HC-1: the judge was asked $(grep -c . "$HC_LOG") time(s) ($HC)" ;; *) bad "hold cause HC-1: $HC" ;; esac
 HC_PROVE=1 run_engine done; HC="$(hc_facts)"
 case "$HC" in "VERIFIED pass 1 - "*" True") ok "hold cause HC-2: the proof ran that test on the same files, so nothing is left to check ($HC)" ;; *) bad "hold cause HC-2: $HC" ;; esac
-# HC-8: what the machine is not to blame for. A test that never ends and a file whose tests are all skipped are the change's to answer, and so is a test that
+# HC-8: what the machine is not to blame for. A test that never ends (it sleeps and prints nothing: a loop that burns processor time is working and is left alone, HUNG-NOT-SLOW) and a file whose tests are all skipped are the change's to answer, and so is a test that
 # failed with its service up: the judge is asked. Plant K6: seal.ts notRunCause: return "environment" for every other reason.
 hc_asked() { [ -e "$HC_LOG" ] && echo asked || echo silent; rm -f "$HC_LOG"; }
-rm -f "$HC_LOG"; HC_VAR=MODE HC_TEST='test("never ends", () => { while (true) {} });' LOKI_E10_CMD_SILENCE_S=4 E2E_STUB_PROVER=0 run_engine done; HC="$(hc_asked) $(hc_facts)"
+rm -f "$HC_LOG"; HC_VAR=MODE HC_TEST='test("never ends", () => { Bun.sleepSync(3600000); });' LOKI_E10_CMD_SILENCE_S=4 LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 E2E_STUB_PROVER=0 run_engine done; HC="$(hc_asked) $(hc_facts)"
 case "$HC" in "asked "*" not_run "*"check not run=change"*" True") ok "hold cause HC-8: a test of the change that never ends is the change's to answer, and the judge is asked ($HC)" ;; *) bad "hold cause HC-8 (hang): $HC" ;; esac
 HC_VAR=MODE HC_TEST='test.skip("later", () => { expect(1).toBe(1); });' E2E_STUB_PROVER=0 run_engine done; HC="$(hc_asked) $(hc_facts)"
 case "$HC" in "asked NOT_PROVEN not_run "*"check not run=change"*" True") ok "hold cause HC-8: a test the change wrote as skipped is the change's to answer ($HC)" ;; *) bad "hold cause HC-8 (skipped): $HC" ;; esac

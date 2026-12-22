@@ -20,6 +20,7 @@ import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
 import { baselineCmdS, baselineSuites, rootManifestInstall, suiteBaselineBudgetS } from "../runner/repo_profile.ts";
 import { LOCK_RULES, has, inWorkspace, isYarnBerry, type LockRule } from "../util/lock_ecosystems.ts";
 import { armTimer, cmdSilenceS, defaultBudgetsOn, type RunContext, type RunnerName } from "../engine10/types.ts";
+import { hangGuard, hangReason, watchEnv, type HungInfo } from "../runner/worker_proc.ts";
 import { projectApi, type ProjectApi } from "./api.ts";
 import type { ProjectModel } from "./schema.ts";
 import { fullSuiteSpecs } from "./package_suite.ts";
@@ -130,7 +131,7 @@ function guardTree(repoDir: string, env: Record<string, string>, before: Snap | 
   return true;
 }
 
-interface RunOut { code: number | null; cut: "timeout" | "silent" | "abort" | null; err?: string; tail: string }
+interface RunOut { code: number | null; cut: "timeout" | "silent" | "abort" | null; err?: string; tail: string; hung?: HungInfo }
 
 /** Signals only the group this call spawned; a pid that is not a real positive id is never used (no kill(-0), no kill(-1)). */
 function signalGroup(pid: number | undefined, sig: NodeJS.Signals | 0): boolean {
@@ -141,26 +142,26 @@ async function groupGone(pid: number | undefined): Promise<void> {
   for (let k = 0; k < 40 && signalGroup(pid, 0); k++) await new Promise((r) => setTimeout(r, 50));
 }
 
-/** timeoutMs Infinity arms no timer; then the install stops only after `silenceMs` (default cmdSilenceS()) with no stdout or stderr byte. */
+/** timeoutMs Infinity arms no timer; then a hung install (the judge of runner/worker_proc.ts hangGuard) is stopped, and one it cannot judge only after `silenceMs` (default cmdSilenceS()) with no stdout or stderr byte. An install that works is never stopped. */
 export function runDetached(cmd: string, cwd: string, env: Record<string, string>, signal: AbortSignal, timeoutMs: number, silenceMs: number = cmdSilenceS() * 1000): Promise<RunOut> {
   return new Promise((resolve) => {
     let child;
     try { child = spawn("bash", ["-c", cmd], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { resolve({ code: null, cut: null, err: String(e), tail: "" }); return; }
     const pid = child.pid;
-    let cut: RunOut["cut"] = null, done = false, tail = "";
+    let cut: RunOut["cut"] = null, done = false, tail = "", hung: HungInfo | undefined, seen = 0;
     let lastByte = Date.now();
-    const keep = (c: Buffer): void => { lastByte = Date.now(); tail = (tail + c.toString("utf8")).slice(-TAIL_BYTES); };
+    const keep = (c: Buffer): void => { lastByte = Date.now(); seen += c.length; tail = (tail + c.toString("utf8")).slice(-TAIL_BYTES); };
     child.stdout?.on("data", keep); child.stderr?.on("data", keep);
     const killGroup = (): void => { if (!signalGroup(pid, "SIGKILL")) { try { child.kill("SIGKILL"); } catch { /* gone */ } } };
     const finish = async (r: Omit<RunOut, "tail">): Promise<void> => {
-      if (done) return; done = true; timer.clear(); if (quiet) clearInterval(quiet); signal.removeEventListener("abort", onAbort);
+      if (done) return; done = true; timer.clear(); quiet?.(); signal.removeEventListener("abort", onAbort);
       killGroup(); await groupGone(pid); // a backgrounded orphan must not write after the tree guard looks
       child.stdout?.destroy(); child.stderr?.destroy();
-      resolve({ ...r, tail });
+      resolve({ ...r, tail, ...(hung ? { hung } : {}) });
     };
     const onAbort = (): void => { cut = "abort"; killGroup(); };
     const timer = armTimer(() => { cut = "timeout"; killGroup(); }, timeoutMs); // Infinity arms nothing (a raw setTimeout would fire at once)
-    const quiet = Number.isFinite(timeoutMs) ? undefined : setInterval(() => { if (Date.now() - lastByte >= silenceMs) { cut = "silent"; killGroup(); } }, Math.min(30_000, Math.max(50, Math.floor(silenceMs / 4))));
+    const quiet = Number.isFinite(timeoutMs) ? undefined : hangGuard({ pgid: pid, bytes: () => seen, onHung: (v) => { hung = v; cut = "silent"; killGroup(); }, onUnsure: () => { if (Date.now() - lastByte >= silenceMs) { cut = "silent"; killGroup(); } }, env: watchEnv(silenceMs / 1000) });
     if (signal.aborted) onAbort(); else signal.addEventListener("abort", onAbort, { once: true });
     child.on("error", (e) => { void finish({ code: null, cut, err: String(e) }); });
     child.on("exit", (code) => { void finish({ code, cut }); });
@@ -384,7 +385,7 @@ export async function prepareDeps(input: PrepareInput): Promise<PrepareResult> {
     left -= Date.now() - t0;
     if (!guardTree(input.repoDir, env, before, res)) res.notProven.push(`${name} tree guard not run (git status failed)`);
     if (r.code === 0 && !r.cut) { res.checks.push(mk("pass", dt)); continue; }
-    const why = r.cut === "timeout" ? `install timed out after ${(budget / 1000).toFixed(1)}s` : r.cut === "silent" ? `install stopped after ${cmdSilenceS()}s with no output` : r.cut === "abort" ? "aborted" : r.err ? `install could not start: ${r.err}` : `install exited ${r.code}`;
+    const why = r.cut === "timeout" ? `install timed out after ${(budget / 1000).toFixed(1)}s` : r.cut === "silent" ? (r.hung ? `install ${hangReason(r.hung)}` : `install stopped after ${cmdSilenceS()}s with no output`) : r.cut === "abort" ? "aborted" : r.err ? `install could not start: ${r.err}` : `install exited ${r.code}`;
     const ex = r.cut === "abort" ? "" : excerpt(r.tail), reason = ex ? `${why}: ${ex}` : why;
     res.checks.push(mk("not_run", dt, reason));
     res.notProven.push(`${reason} (${name}; harness-owned)`);

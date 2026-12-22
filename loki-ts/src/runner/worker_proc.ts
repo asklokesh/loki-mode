@@ -8,7 +8,7 @@ import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync,
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { providerCause } from "./retry_class.ts";
-import { armTimer } from "../engine10/types.ts";
+import { armTimer, hangSampleS, hangWatchS } from "../engine10/types.ts";
 import { cmpVersion } from "../commands/doctor.ts";
 import { createSuspendClock, sessionKillsS, stallThresholdS } from "./watchdog.ts";
 
@@ -37,6 +37,215 @@ export function reapLiveGroup(pgid: number | undefined, onReap: () => void): voi
   onReap();
   killGroupWithGrace(pgid);
 }
+// ---- HUNG-NOT-SLOW: tell a command that stopped working from one that is only slow (plan honest-label section 2). One judge, over one process group Loki recorded. ----
+// A command is hung only when, over a whole stretch, it printed no byte, its tree used under 1 s of processor time, no process of the tree started, ended or ran,
+// and nothing it waits on can be named as alive. It is never a time limit: a command that works is left alone at any age. Every reading that fails is "unsure".
+export type HangVerdict = { state: "working" } | { state: "unsure"; waiting_on: string } | { state: "hung"; waiting_on: string | null; idle_s: number };
+export interface HungInfo { waiting_on: string | null; idle_s: number }
+export interface TreeSample { at: number; pids: number[]; cpuS: number; running: boolean; bytes: number }
+interface HangKit {
+  sampleTree(pgid: number, bytes: number): TreeSample | null;
+  namedWaits(pids: readonly number[]): string[] | null;
+  judgeHang(samples: readonly (TreeSample | null)[], waits: readonly string[] | null, stretchS: number): HangVerdict;
+  guard(o: { pgid: number | undefined; bytes: () => number; stretchS: number; sampleS: number; onHung: (v: { waiting_on: string | null; idle_s: number }) => void; onUnsure?: (waiting_on: string) => void; onWatchUnsure?: (waiting_on: string) => void }): () => void;
+}
+/** The whole judge as ONE function that names nothing outside itself: the sync launcher of util/check_result.ts runs the very same text (HANG_KIT_SRC) inside its own process, which cannot import
+ *  this file once Loki is bundled, so there is one copy of the rules, not two. `req` is the module loader (require). Wait names carry a prefix: "cover:" (leave it alone), "unsure:" (left alone, named), "hung:" (names why it is hung). */
+function hangKit(req: (m: string) => any): HangKit { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const cp = req("node:child_process"), fs = req("node:fs");
+  const sh = (cmd: string, args: string[]): { out: string; status: number | null } | null => {
+    try { const r = cp.spawnSync(cmd, args, { encoding: "utf8", timeout: 8000, maxBuffer: 64 * 1024 * 1024 }); return r.error ? null : { out: String(r.stdout ?? ""), status: r.status }; } catch { return null; }
+  };
+  const seconds = (t: string): number => { // [[dd-]hh:]mm:ss[.cc]
+    const m = /^(?:(\d+)-)?([\d:]+)(?:\.(\d+))?$/.exec(t.trim()); if (!m) return NaN;
+    const p = m[2]!.split(":").map(Number); let v = 0; for (const x of p) v = v * 60 + x;
+    return v + (m[1] ? Number(m[1]) * 86400 : 0) + (m[3] ? Number("0." + m[3]) : 0);
+  };
+  interface Row { pid: number; ppid: number; pgid: number; state: string; cpu: number }
+  let tick: number | null = null;
+  const clk = (): number => { if (tick === null) { const r = sh("getconf", ["CLK_TCK"]); const n = r ? Number(r.out.trim()) : NaN; tick = Number.isFinite(n) && n > 0 ? n : 100; } return tick; };
+  const table = (): Row[] | null => {
+    if (process.platform === "linux") {
+      try {
+        const out: Row[] = [];
+        for (const d of fs.readdirSync("/proc") as string[]) {
+          if (!/^\d+$/.test(d)) continue;
+          try { const t = fs.readFileSync(`/proc/${d}/stat`, "utf8") as string, f = t.slice(t.lastIndexOf(")") + 2).split(" "); out.push({ pid: Number(d), ppid: Number(f[1]), pgid: Number(f[2]), state: f[0]!, cpu: (Number(f[11]) + Number(f[12]) + Number(f[13]) + Number(f[14])) / clk() }); } catch { /* it ended */ }
+        }
+        return out.length ? out : null;
+      } catch { return null; }
+    }
+    const r = sh("ps", ["-A", "-o", "pid=,ppid=,pgid=,state=,time="]); if (!r || r.status !== 0) return null;
+    const out: Row[] = [];
+    for (const l of r.out.split("\n")) { const f = l.trim().split(/\s+/); if (f.length < 5) continue; const cpu = seconds(f[4]!); if (!Number.isFinite(cpu)) return null; out.push({ pid: Number(f[0]), ppid: Number(f[1]), pgid: Number(f[2]), state: f[3]!, cpu }); }
+    return out.length ? out : null;
+  };
+  const sampleTree = (pgid: number, bytes: number): TreeSample | null => {
+    const t = table(); if (!t) return null;
+    const mine = new Set<number>(t.filter((r) => r.pgid === pgid).map((r) => r.pid)); if (mine.size === 0) return null;
+    for (let grew = true; grew;) { grew = false; for (const r of t) if (!mine.has(r.pid) && mine.has(r.ppid)) { mine.add(r.pid); grew = true; } }
+    const rows = t.filter((r) => mine.has(r.pid));
+    return { at: Date.now(), pids: rows.map((r) => r.pid).sort((a, b) => a - b), cpuS: rows.reduce((a, r) => a + r.cpu, 0), running: rows.some((r) => "RDU".includes(r.state[0] ?? "")), bytes };
+  };
+  const durS = (w: string): number => { // sleep and timeout arguments: a number, with s m h d on GNU; infinity and the rest give no cover
+    const m = /^(\d+(?:\.\d+)?)([smhd]?)$/.exec(w); if (!m) return NaN; return Number(m[1]) * ({ "": 1, s: 1, m: 60, h: 3600, d: 86400 } as Record<string, number>)[m[2]!]!;
+  };
+  const loopback = (h: string): boolean => /^(127\.|\[?::1\]?$|\[?::ffff:127\.)/i.test(h);
+  const WATCHER = /(?:^|\s)--watch(?:All)?(?:=(?!false|0)\S*)?(?=\s|$)|\bnodemon\b|\bfswatch\b|\binotifywait\b|\bwatchman\b|\b(?:tsc|tsup|esbuild|vite|vitest|jest|webpack|sass|nodemon)\b[^|;&]*\s-w(?=\s|$)/;
+  const splitHP = (a: string): [string, string] => { const i = a.lastIndexOf(":"); return [a.slice(0, i), a.slice(i + 1)]; };
+  /** ps view: sleeps and timeouts that still have time, and a watcher's command line. */
+  const byCommand = (pids: readonly number[]): { waits: string[]; watchers: Set<number> } | null => {
+    const r = sh("ps", ["-o", "pid=,etime=,command=", "-p", pids.join(",")]); if (!r || (r.status !== 0 && r.status !== 1)) return null;
+    const waits: string[] = [], watchers = new Set<number>();
+    for (const l of r.out.split("\n")) {
+      const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(l); if (!m) continue;
+      const words = m[3]!.trim().split(/\s+/), prog = (words[0] ?? "").split("/").pop() ?? "", age = seconds(m[2]!);
+      if (WATCHER.test(m[3]!)) watchers.add(Number(m[1]));
+      let want = NaN;
+      if (prog === "sleep") { const a = words.slice(1).map(durS); want = a.length && a.every(Number.isFinite) ? a.reduce((x, y) => x + y, 0) : NaN; }
+      else if (prog === "timeout" || prog === "gtimeout") { const rest = words.slice(1); let i = 0; while (i < rest.length && rest[i]!.startsWith("-")) i += /^(-s|-k|--signal|--kill-after)$/.test(rest[i]!) ? 2 : 1; want = rest[i] === undefined ? NaN : durS(rest[i]!); }
+      if (Number.isFinite(want) && Number.isFinite(age) && age < want) waits.push(`cover:${prog} ${Math.ceil(want - age)} s left`);
+    }
+    return { waits, watchers };
+  };
+  /** lsof view (macOS): sockets whose other end is outside the tree, and kqueue holders. */
+  const byLsof = (pids: readonly number[], inTree: ReadonlySet<number>): { waits: string[]; kq: Set<number> } | null => {
+    const r = sh("lsof", ["-nP", "-a", "-p", pids.join(","), "-d", "0-65535", "-F", "pftPnTd"]); if (!r || (r.status !== 0 && r.status !== 1)) return null;
+    interface F { pid: number; fd: number; type: string; name: string; dev: string; st: string }
+    const fl: F[] = []; let pid = 0, cur: F | null = null;
+    for (const l of r.out.split("\n")) {
+      const c = l[0], v = l.slice(1);
+      if (c === "p") pid = Number(v);
+      else if (c === "f") { cur = { pid, fd: Number(v), type: "", name: "", dev: "", st: "" }; fl.push(cur); }
+      else if (!cur) continue;
+      else if (c === "t") cur.type = v; else if (c === "n") cur.name = v; else if (c === "d") cur.dev = v; else if (c === "T" && v.startsWith("ST=")) cur.st = v.slice(3);
+    }
+    const waits: string[] = [], kq = new Set<number>(fl.filter((f) => f.type === "KQUEUE").map((f) => f.pid));
+    const mineLocal = new Set<string>(), listenIn = new Set<string>(), devs = new Set<string>(fl.map((f) => f.dev).filter(Boolean));
+    for (const f of fl) if (/^IPv[46]$/.test(f.type)) { const loc = f.name.split("->")[0]!; mineLocal.add(splitHP(loc)[1]); if (f.st === "LISTEN") listenIn.add(splitHP(loc)[1]); }
+    for (const f of fl) {
+      if (/^IPv[46]$/.test(f.type) && (f.st === "ESTABLISHED" || f.st === "SYN_SENT") && f.name.includes("->")) {
+        const [rh, rp] = splitHP(f.name.split("->")[1]!);
+        if (!loopback(rh)) { waits.push(`unsure:the network: ${rh}:${rp}`); continue; }
+        if (listenIn.has(rp)) { waits.push(`hung:port ${rp}, which is idle`); continue; }
+        if (mineLocal.has(rp)) continue; // both ends inside the tree
+        const q = sh("lsof", ["-nP", `-iTCP:${rp}`, "-sTCP:LISTEN", "-F", "p"]); if (!q || (q.status !== 0 && q.status !== 1)) return null;
+        const owners = q.out.split("\n").filter((x) => x[0] === "p").map((x) => Number(x.slice(1)));
+        if (owners.some((x) => inTree.has(x))) waits.push(`hung:port ${rp}, which is idle`); else waits.push(`unsure:a local service on port ${rp}${owners.length ? ` (pid ${owners[0]})` : ""} that this run did not start`);
+      } else if (f.type === "unix" && f.fd > 2 && f.name.startsWith("->") && f.name !== "->(none)" && !devs.has(f.name.slice(2))) waits.push("unsure:a local socket whose other end is outside it");
+    }
+    return { waits, kq };
+  };
+  /** Locks. Linux reads /proc/locks. macOS does not show who holds one, so a file the tree has open for writing that a process outside it has open too may be a lock it waits on: unsure. */
+  const locksOf = (pids: readonly number[], inTree: ReadonlySet<number>): string[] | null => {
+    if (process.platform === "linux") {
+      try {
+        const rows = (fs.readFileSync("/proc/locks", "utf8") as string).split("\n").map((l) => l.trim().split(/\s+/)).filter((t) => t.length >= 7);
+        const at = (t: string[]): number => (t[1] === "->" ? 1 : 0), waits: string[] = [];
+        for (const t of rows) {
+          if (t[1] !== "->" || !inTree.has(Number(t[at(t) + 4]))) continue;
+          const holder = rows.find((h) => h[1] !== "->" && h[at(h) + 5] === t[at(t) + 5]), hp = holder ? Number(holder[at(holder) + 4]) : NaN;
+          if (!holder || !Number.isFinite(hp) || hp < 0) { waits.push("unsure:a lock whose holder could not be read"); continue; }
+          let alive = true; try { process.kill(hp, 0); } catch { alive = false; }
+          waits.push(inTree.has(hp) || !alive ? `hung:a lock ${alive ? "the command itself holds" : "whose holder is gone"}` : `unsure:a lock held by pid ${hp}`);
+        }
+        return waits;
+      } catch { return null; }
+    }
+    const l = sh("lsof", ["-nP", "-a", "-p", pids.join(","), "-d", "3-65535", "-F", "pfatn"]); if (!l || (l.status !== 0 && l.status !== 1)) return null;
+    const files = new Set<string>(); let ty = "", acc = "";
+    for (const x of l.out.split("\n")) { if (x[0] === "f") { ty = ""; acc = ""; } else if (x[0] === "a") acc = x.slice(1); else if (x[0] === "t") ty = x.slice(1); else if (x[0] === "n" && ty === "REG" && /[wu]/.test(acc) && x.startsWith("n/")) files.add(x.slice(1)); }
+    if (files.size === 0) return [];
+    const q = sh("lsof", ["-nP", "-F", "pn", "--", ...[...files].slice(0, 100)]); if (!q || (q.status !== 0 && q.status !== 1)) return null;
+    const waits: string[] = []; let pid = 0;
+    for (const x of q.out.split("\n")) { if (x[0] === "p") pid = Number(x.slice(1)); else if (x[0] === "n" && !inTree.has(pid)) waits.push(`unsure:a file that pid ${pid} may hold a lock on: ${x.slice(1)}`); }
+    return waits;
+  };
+  const linuxSockets = (pids: readonly number[], inTree: ReadonlySet<number>): { waits: string[]; kq: Set<number> } | null => {
+    try {
+      const mine = new Map<string, number>(), high = new Set<string>(), kq = new Set<number>();
+      for (const p of pids) { let fds: string[] = []; try { fds = fs.readdirSync(`/proc/${p}/fd`) as string[]; } catch { continue; } for (const fd of fds) { let t = ""; try { t = fs.readlinkSync(`/proc/${p}/fd/${fd}`) as string; } catch { continue; } const m = /^socket:\[(\d+)\]$/.exec(t); if (m) { mine.set(m[1]!, p); if (Number(fd) > 2) high.add(m[1]!); } if (t.includes("inotify")) kq.add(p); } }
+      const addr = (h: string): [string, string] => { const [a, pt] = h.split(":") as [string, string]; const port = String(parseInt(pt, 16)); if (a.length === 8) return [[6, 4, 2, 0].map((i) => parseInt(a.slice(i, i + 2), 16)).join("."), port]; return [a === "00000000000000000000000001000000" ? "::1" : a.toLowerCase().startsWith("0000000000000000ffff0000") ? [30, 28, 26, 24].map((i) => parseInt(a.slice(i, i + 2), 16)).join(".") : "ipv6", port]; };
+      const rows: { local: string; rh: string; rp: string; st: string; ino: string }[] = [];
+      for (const f of ["/proc/net/tcp", "/proc/net/tcp6"]) for (const l of (fs.readFileSync(f, "utf8") as string).split("\n").slice(1)) { const t = l.trim().split(/\s+/); if (t.length < 10) continue; const [, lp] = addr(t[1]!), [rh, rp] = addr(t[2]!); rows.push({ local: lp, rh, rp, st: t[3]!, ino: t[9]! }); }
+      const listenIn = new Set(rows.filter((r) => r.st === "0A" && mine.has(r.ino)).map((r) => r.local)), localIn = new Set(rows.filter((r) => mine.has(r.ino)).map((r) => r.local)), waits: string[] = [];
+      for (const r of rows) {
+        if (!mine.has(r.ino) || (r.st !== "01" && r.st !== "02")) continue;
+        if (!loopback(r.rh)) { waits.push(`unsure:the network: ${r.rh}:${r.rp}`); continue; }
+        if (listenIn.has(r.rp)) waits.push(`hung:port ${r.rp}, which is idle`); else if (!localIn.has(r.rp)) waits.push(`unsure:a local service on port ${r.rp} that this run did not start`);
+      }
+      const unixIn = (fs.readFileSync("/proc/net/unix", "utf8") as string).split("\n").slice(1).map((l) => l.trim().split(/\s+/)).filter((t) => t.length >= 7 && high.has(t[6]!));
+      for (const t of unixIn) if (t[5] === "03" && !t[7]) waits.push("unsure:a local socket whose other end is outside it");
+      void inTree; return { waits, kq };
+    } catch { return null; }
+  };
+  const namedWaits = (pids: readonly number[]): string[] | null => {
+    if (pids.length === 0) return [];
+    const inTree = new Set<number>(pids), c = byCommand(pids); if (!c) return null;
+    const s = process.platform === "linux" ? linuxSockets(pids, inTree) : byLsof(pids, inTree); if (!s) return null;
+    const k = locksOf(pids, inTree); if (!k) return null;
+    const out = [...c.waits, ...s.waits, ...k];
+    for (const w of c.watchers) if (s.kq.has(w)) out.push("hung:it is a watcher and waits for file changes");
+    return out;
+  };
+  const judgeHang = (samples: readonly (TreeSample | null)[], waits: readonly string[] | null, stretchS: number): HangVerdict => {
+    if (samples.length < 2) return { state: "working" };
+    if (samples.some((x) => x === null)) return { state: "unsure", waiting_on: "the process table could not be read" };
+    const ss = samples as TreeSample[], first = ss[0]!, last = ss[ss.length - 1]!, span = (last.at - first.at) / 1000;
+    if (span + 0.5 < stretchS) return { state: "working" };
+    if (ss.some((x) => x.bytes !== first.bytes || x.running || x.pids.length !== first.pids.length || x.pids.some((p, i) => p !== first.pids[i]))) return { state: "working" };
+    if (last.cpuS - first.cpuS >= 1) return { state: "working" };
+    if (waits === null) return { state: "unsure", waiting_on: "what it waits on could not be read" };
+    if (waits.some((w) => w.startsWith("cover:"))) return { state: "working" };
+    const u = waits.find((w) => w.startsWith("unsure:")); if (u) return { state: "unsure", waiting_on: u.slice(7) };
+    const h = waits.find((w) => w.startsWith("hung:"));
+    return { state: "hung", waiting_on: h ? h.slice(5) : null, idle_s: Math.round(span) };
+  };
+  const guard: HangKit["guard"] = (o) => {
+    let stopped = false, told = false, alive = -Infinity /* when it last waited on something that may be alive: a new quiet stretch starts when that wait is over */; const seen: { at: number; s: TreeSample | null }[] = [];
+    const unsure = (w: string): void => { o.onUnsure?.(w); if (!told) { told = true; o.onWatchUnsure?.(w); } };
+    const stop = (): void => { stopped = true; clearInterval(timer); };
+    const step = (): void => {
+      if (stopped) return;
+      if (o.pgid === undefined) { unsure("no process group was recorded for it"); return; }
+      const now = Date.now(); seen.push({ at: now, s: sampleTree(o.pgid, o.bytes()) });
+      let i = -1; for (let k = 0; k < seen.length; k++) if (seen[k]!.at <= now - o.stretchS * 1000 + 500) i = k;
+      if (i < 0) return; if (i > 0) seen.splice(0, i);
+      const win = seen.map((x) => x.s), quick = judgeHang(win, [], o.stretchS);
+      if (quick.state === "working") return;
+      if (quick.state === "unsure") { unsure(quick.waiting_on); return; }
+      const last = win[win.length - 1]!, waits = namedWaits(last.pids), v = judgeHang(win, waits, o.stretchS);
+      if (waits?.some((w) => w.startsWith("cover:"))) { seen.splice(0, seen.length - 1); return; } // it sleeps on purpose: a new quiet stretch starts when the sleep is over
+      if (v.state === "unsure") { alive = now; unsure(v.waiting_on); } else if (v.state === "hung" && now - alive >= o.stretchS * 1000) { stop(); o.onHung({ waiting_on: v.waiting_on, idle_s: v.idle_s }); }
+    };
+    const timer = setInterval(step, Math.max(50, o.sampleS * 1000)); (timer as { unref?: () => void }).unref?.();
+    step();
+    return stop;
+  };
+  return { sampleTree, namedWaits, judgeHang, guard };
+}
+const hangRules = hangKit(require);
+/** The text of hangKit, for the one process that cannot import this file (the sync launcher in util/check_result.ts): it runs `(HANG_KIT_SRC)(require)`. */
+export const HANG_KIT_SRC = `(${hangKit.toString()})`;
+/** One reading of the process group `pgid` and what hangs from it. null: the process table could not be read (the verdict is then "unsure"). */
+export const sampleTree: (pgid: number, bytes: number) => TreeSample | null = hangRules.sampleTree;
+/** What the processes wait on, named (prefix cover: leave it alone, unsure:, hung:); null: it could not be read. */
+export const namedWaits: (pids: readonly number[]) => string[] | null = hangRules.namedWaits;
+/** Pure: the verdict over the samples of one stretch of `stretchS` seconds. */
+export const judgeHang: (samples: readonly (TreeSample | null)[], waits: readonly string[] | null, stretchS: number) => HangVerdict = hangRules.judgeHang;
+let watchSink: ((waiting_on: string) => void) | null = null;
+/** Where the one `command.watch_unsure` line of each guard goes (the session sets it to the run's event log). */
+export const setWatchSink = (f: ((waiting_on: string) => void) | null): void => { watchSink = f; };
+/** Watches one recorded process group; returns its own stop. It never stops anything itself: onHung is the caller's to act on, onUnsure is the only time its old silence limit may act. */
+export function hangGuard(o: { pgid: number | undefined; bytes: () => number; onHung: (v: { waiting_on: string | null; idle_s: number }) => void; onUnsure?: (waiting_on: string) => void; expect?: "ends" | "stays up"; env?: NodeJS.ProcessEnv }): () => void {
+  if (o.expect === "stays up") return () => {};
+  const env = o.env ?? process.env;
+  return hangRules.guard({ pgid: o.pgid, bytes: o.bytes, stretchS: hangWatchS(env), sampleS: hangSampleS(env), onHung: o.onHung, ...(o.onUnsure ? { onUnsure: o.onUnsure } : {}), onWatchUnsure: (w) => watchSink?.(w) });
+}
+/** The env a guard reads when its caller also keeps an old silence limit of `silenceS`: it looks at least four times inside that limit, so a short limit is still read on time (and the usual 1800 s keeps the usual ten seconds). */
+export const watchEnv = (silenceS: number, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv => ({ ...env, LOKI_E10_HANG_SAMPLE_S: String(Math.min(hangSampleS(env), Math.max(0.05, silenceS / 4))) });
+export const HUNG_LEAD = "could not run: it stopped working";
+export const hangReason = (v: { waiting_on: string | null; idle_s: number }): string => `${HUNG_LEAD} (no output, no processor time and no child process at work for ${Math.round(v.idle_s)} s); it was waiting on ${v.waiting_on ?? "nothing Loki could see"}`;
 const BASH_CLAMP_FLOOR_MS = 30_000, BASH_CLAMP_MARGIN_MS = 10_000;
 export const MAX_TURNS_EXIT = 98; // a session whose SDK result said error_max_turns: harness-owned, never a code failure
 const SECONDS_PER_TURN = 3, MIN_TURNS = 10;

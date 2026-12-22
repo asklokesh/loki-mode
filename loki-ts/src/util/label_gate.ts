@@ -4,6 +4,8 @@
 // the brand on Verified makes the typecheck refuse every other writer. New file: seal.ts decides one road and check_result.ts holds readings, so neither owns
 // the gate every road passes. It reads and writes nothing.
 
+import { createHash } from "node:crypto";
+
 declare const minted: unique symbol;
 /** The word VERIFIED as only label() gives it. */
 export type Verified = "VERIFIED" & { readonly [minted]: true };
@@ -31,8 +33,17 @@ export interface Candidate {
   kept_lines_ran: string[] | null;
 }
 
-/** The receipt's record of the rule: signed with it, and judged again by whoever builds a label from it. */
-export interface ProofBlock { stands: boolean; by: string | null; why: string; candidates: Candidate[]; children?: (ProofBlock | null)[] }
+/** A reviewer's finding of kind DEFECT (or of no kind, which holds the same way). The ledger keeps it from the first whole text on: the id rests on that text and the tree it was first read on, and never changes. `tree`: the last tree a reader found it on, so only an edit made after that read counts as a fix. */
+export interface Defect { id: string; text: string; kind: "DEFECT" | "NO_KIND"; by: string; tree: string; place: { path: string; symbol?: string; line?: number } | null; expect: string | null; handed: boolean; closed: null | { how: "fixed" | "disproved"; tree: string; by: string; edited: string[]; check: string | null } }
+export const DEFECT_OPEN_LEAD = "a reviewer's finding is open: ";
+/** The text of a finding as the id sees it: the kind lead off, whitespace runs to one space, lower case, the whole text. */
+const normText = (t: string): string => t.replace(/^\s*\**(?:DEFECT|UNMET|LIMIT|INFO|QUESTION)\b\**\s*:?\s*/i, "").replace(/\s+/g, " ").trim().toLowerCase();
+/** The same finding filed twice, cut, or with its backticks taken out reads the same: no kind, no backticks, one space, lower case, 160 characters. */
+export const findingKey = (text: string): string => normText(text.replace(/`/g, "")).slice(0, 160);
+export const defectId = (tree: string, text: string): string => `D-${createHash("sha256").update(`${tree}\n${normText(text)}`).digest("hex").slice(0, 12)}`;
+
+/** The receipt's record of the rule: signed with it, and judged again by whoever builds a label from it. `defects` and `tree`: the reviewer findings the label read, and the tree they were judged on. */
+export interface ProofBlock { stands: boolean; by: string | null; why: string; candidates: Candidate[]; children?: (ProofBlock | null)[]; defects?: Defect[]; tree?: string }
 
 const BEFORE_WHY: Readonly<Record<Candidate["before"], string>> = {
   assertion: "",
@@ -89,12 +100,14 @@ export type Facts = readonly Candidate[] | { children: readonly (ProofBlock | nu
 export function readProof(receipt: unknown): ProofBlock | null {
   const p = (receipt as { proof?: unknown } | null | undefined)?.proof as Partial<ProofBlock> | null | undefined;
   if (!p || typeof p !== "object") return null;
-  if (Array.isArray(p.children)) return proofBlock({ children: p.children.map((c) => readProof({ proof: c })) });
+  const tree = typeof p.tree === "string" ? p.tree : treeOf(receipt);
+  if (Array.isArray(p.children)) return proofBlock({ children: p.children.map((c) => readProof({ proof: c })) }, "defects" in p ? { defects: defectsIn(receipt), tree } : undefined);
   // A check read from a scan counts only when the signed block of the receipt says every changed file was a dependency file.
   const scanOk = (receipt as { supply?: { holes?: { only_dependency_files?: unknown; stands?: unknown } } } | null | undefined)?.supply?.holes;
   const keep = (c: unknown): boolean => (c as { reading?: unknown }).reading !== "scan" || (scanOk?.only_dependency_files === true && scanOk.stands === true);
-  return Array.isArray(p.candidates) ? proofBlock(p.candidates.filter((c) => c !== null && typeof c === "object" && keep(c))) : null;
+  return Array.isArray(p.candidates) ? proofBlock(p.candidates.filter((c) => c !== null && typeof c === "object" && keep(c)), { defects: defectsIn(receipt), tree }) : null;
 }
+const treeOf = (receipt: unknown): string => { const t = (receipt as { tree?: unknown } | null | undefined)?.tree; return typeof t === "string" ? t : ""; };
 /** What a label built from other receipts rests on: the record in each of them. */
 export const partsOf = (receipts: readonly unknown[]): Facts => ({ children: receipts.map(readProof) });
 /** Why a receipt that reads VERIFIED is not counted: the reason its record gives when it is judged again, or null when a check in it stands or it reads otherwise. */
@@ -104,15 +117,84 @@ export function notCounted(receipt: unknown): string | null {
   return p === null ? NO_RECORD : p.stands ? null : p.why;
 }
 export const NO_RECORD = "its receipt holds no record of a check that fails without the change";
-/** The record for a receipt. Every part has to stand, and there has to be one. */
-export function proofBlock(facts: Facts): ProofBlock {
-  if (!("children" in facts)) { const r = proofStands(facts); return { stands: r.ok, by: r.by, why: r.why, candidates: [...facts] }; }
-  const children = facts.children.map((c) => (c === null ? null : proofBlock(c.children ? { children: c.children } : c.candidates)));
+
+/** One stored finding. An entry that cannot be read is an open finding, never none: what was not read was not closed. Pure. */
+const storedDefect = (v: unknown, tree: string): Defect => {
+  const d = (v !== null && typeof v === "object" ? v : {}) as Partial<Defect>, whole = typeof d.id === "string" && typeof d.text === "string" && typeof d.tree === "string", text = typeof d.text === "string" ? d.text : "a stored reviewer finding could not be read";
+  return { id: typeof d.id === "string" ? d.id : defectId(tree, text), text, kind: d.kind === "DEFECT" ? "DEFECT" : "NO_KIND", by: typeof d.by === "string" ? d.by : "", tree: typeof d.tree === "string" ? d.tree : tree, place: d.place ?? null, expect: d.expect ?? null, handed: d.handed === true, closed: whole && d.closed && Array.isArray(d.closed.edited) && typeof d.closed.tree === "string" ? d.closed : null };
+};
+/** A stored ledger, whole: a value that is not a list reads as one open finding. Pure. */
+export const storedDefects = (v: unknown, tree: string): Defect[] => (Array.isArray(v) ? v : [v]).map((d) => storedDefect(d, tree));
+/** The receipt line of an open reviewer finding; defectsIn reads it back where only the lines are left (a pull request body). */
+export const defectLine = (d: Defect): string => `a reviewer's finding is open (${d.id}, ${d.by}): ${d.text}`;
+const DEFECT_LINE = /^(?:a reviewer's finding is open \((D-[0-9a-f]{12}), ([^)]*)\)|a reviewer found a fault and it is still open):\s*(.*)$/si; // the second is how a pull request body words it (engine10/hold_labels.ts)
+const OLD_DEFECT_LINE = /^cross-review (?:flag|block) \(([^)]*)\):\s*(\**DEFECT\b.*)$/s;
+/** The reviewer findings a receipt holds. `proof.defects` when that key exists; else its lines: each not_proven line that says a finding is open (defectLine), each one of a flag or block that starts with DEFECT and does not say it is disclosed (a receipt sealed before the ledger), and each review.findings entry that starts with DEFECT, one per text, none of them closed. Pure. */
+export function defectsIn(receipt: unknown): Defect[] {
+  const r = (receipt ?? {}) as { proof?: { defects?: unknown }; not_proven?: unknown; review?: { findings?: unknown; provider?: unknown }; tree?: unknown };
+  if (r.proof && typeof r.proof === "object" && "defects" in r.proof) return storedDefects(r.proof.defects, treeOf(receipt));
+  const tree = treeOf(receipt), out = new Map<string, Defect>();
+  const add = (text: string, by: string, id?: string): void => {
+    const key = findingKey(text), had = out.get(key);
+    if (had && had.text.length >= text.length) return;
+    out.set(key, { id: id ?? had?.id ?? defectId(tree, text), text, kind: "DEFECT", by, tree, place: null, expect: null, handed: false, closed: null });
+  };
+  for (const n of Array.isArray(r.not_proven) ? r.not_proven : []) {
+    if (typeof n !== "string") continue;
+    const now = DEFECT_LINE.exec(n), m = now || n.includes("(disclosed, does not cap") ? null : OLD_DEFECT_LINE.exec(n);
+    if (now) add(now[3]!.trim(), now[2]?.trim() ?? "", now[1]); else if (m) add(m[2]!.trim(), m[1]!.trim());
+  }
+  for (const f of Array.isArray(r.review?.findings) ? r.review!.findings : []) if (typeof f === "string" && /^\s*\**DEFECT\b/.test(f)) add(f.trim(), typeof r.review?.provider === "string" ? r.review.provider : "");
+  return [...out.values()];
+}
+const lastName = (n: string): string => n.split(/[.:#/]/).pop() ?? n;
+/** Did this check run the place of the finding? With no place: any changed line of the change that the check ran, or any name of it that it rests on. */
+function runsPlace(c: Candidate, place: Defect["place"]): boolean {
+  const ran = c.kept_lines_ran ?? [], kept = c.rests_on?.kept ?? [];
+  if (place === null) return ran.length > 0 || kept.length > 0;
+  return ran.some((l) => l.startsWith(`${place.path}:`)) || (!!place.symbol && kept.some((n) => n === place.symbol || lastName(n) === place.symbol));
+}
+/** THE ONE FUNCTION for an open reviewer finding. Open unless `closed` is set and: it was closed on the final tree (or `same` says the files of the change are the same between the two); "fixed" names the place edited; "disproved" has a check in `candidates` with the id in its name that stands by the last rule and runs the place. The read that gave the drop is the caller's record: nothing here takes a word. Pure. */
+export function openDefects(defects: readonly Defect[], tree: string, candidates: readonly Candidate[], same: (a: string, b: string) => boolean = () => false): Defect[] {
+  return defects.filter((d) => {
+    const c = d.closed;
+    if (!c || tree === "" || !(c.tree === tree || same(c.tree, tree))) return true;
+    if (c.how === "fixed") return !(c.edited.length > 0 && (d.place === null || c.edited.includes(d.place.path)));
+    if (c.how === "disproved") return !candidates.some((k) => k.id.includes(d.id) && whyNot(k) === "" && runsPlace(k, d.place));
+    return true;
+  });
+}
+const placeText = (d: Defect): string => (d.place ? ` (${d.place.path}${d.place.symbol ? ` ${d.place.symbol}` : ""}${d.place.line ? `:${d.place.line}` : ""})` : "");
+const defectWhy = (d: Defect): string => `${DEFECT_OPEN_LEAD}${d.id}${placeText(d)}: ${d.text.replace(/\s+/g, " ").trim().slice(0, 200)}`;
+/** Every finding still open in a record: its own, and those of its parts. */
+const openIn = (p: ProofBlock): Defect[] => [...openDefects(p.defects ?? [], p.tree ?? "", p.children ? p.children.flatMap((c) => c?.candidates ?? []) : p.candidates), ...(p.children ?? []).flatMap((c) => (c ? openIn(c) : []))];
+/** Every reviewer finding a stored receipt leaves open, whatever its word is. Pure. */
+export function openFindings(receipt: unknown): Defect[] { const p = readProof(receipt); return p ? openIn(p) : openDefects(defectsIn(receipt), treeOf(receipt), []); }
+/** The findings a stored receipt leaves open, as the next run on the same change starts from them: only an edit made after that receipt's own tree can count as a fix. Pure. */
+export const carriedFindings = (receipt: unknown): Defect[] => openFindings(receipt).map((d) => ({ ...d, tree: treeOf(receipt) || d.tree, closed: null }));
+/** What a stored receipt reads as now: its own word, except VERIFIED, which is given only when no reviewer finding is open and notCounted is null. `why` names an open finding before any other reason. */
+export function readVerdict(receipt: unknown): { verdict: string; why: string | null } {
+  const v = (receipt as { verdict?: unknown } | null | undefined)?.verdict, word = typeof v === "string" ? v : "";
+  if (word !== "VERIFIED") return { verdict: word, why: null };
+  const open = openFindings(receipt);
+  if (open.length > 0) return { verdict: "NOT_PROVEN", why: defectWhy(open[0]!) };
+  const why = notCounted(receipt);
+  return why === null ? { verdict: "VERIFIED", why: null } : { verdict: "NOT_PROVEN", why };
+}
+/** The record for a receipt. Every part has to stand, and there has to be one. With a ledger, an open reviewer finding keeps it from standing. */
+export function proofBlock(facts: Facts, ledger?: { defects: readonly Defect[]; tree: string }): ProofBlock {
+  const kept = ledger ? { defects: [...ledger.defects], tree: ledger.tree } : {};
+  const open = ledger ? openDefects(ledger.defects, ledger.tree, "children" in facts ? facts.children.flatMap((c) => c?.candidates ?? []) : facts) : [];
+  if (!("children" in facts)) {
+    const r = proofStands(facts);
+    return open.length ? { stands: false, by: null, why: defectWhy(open[0]!), candidates: [...facts], ...kept } : { stands: r.ok, by: r.by, why: r.why, candidates: [...facts], ...kept };
+  }
+  const children = facts.children.map((c) => (c === null ? null : proofBlock(c.children ? { children: c.children } : c.candidates, c.defects ? { defects: c.defects, tree: c.tree ?? "" } : undefined)));
   const bad = children.findIndex((c) => !c?.stands);
   const why = children.length === 0 ? "there is no part to rest on"
     : bad < 0 ? `each of its ${children.length} part(s) has a check that stands`
     : `part ${bad + 1} of ${children.length}: ${children[bad]?.why ?? NO_RECORD}`;
-  return { stands: children.length > 0 && bad < 0, by: null, why, candidates: [], children };
+  return open.length ? { stands: false, by: null, why: defectWhy(open[0]!), candidates: [], children, ...kept } : { stands: children.length > 0 && bad < 0, by: null, why, candidates: [], children, ...kept };
 }
 /** The only function that returns VERIFIED: `wanted` as it is, except VERIFIED, which is given only when `facts` hold a check that stands, and is `lower` otherwise. */
 export function label<W extends string, L extends string = "NOT_PROVEN">(wanted: W, facts: Facts, lower: L = "NOT_PROVEN" as L): Exclude<W, "VERIFIED"> | Verified | L {

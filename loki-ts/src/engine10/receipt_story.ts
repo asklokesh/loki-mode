@@ -4,6 +4,8 @@
 import { maskOutbound } from "../util/redact.ts";
 import { askedNotes, NO_LINE_CHECK, type AskedResult } from "./quoted.ts";
 import { readRounds } from "./rounds_record.ts";
+import { firstSentence } from "../util/term_width.ts";
+import type { Defect } from "../util/label_gate.ts";
 
 const DISCLOSED = "(disclosed, does not cap)", TEXT_CUT = 300;
 interface OddStored { text: string }
@@ -63,4 +65,25 @@ export function askedRows<R extends object>(rows: R[] | null | undefined, unmet:
     const { note: _note, ...rest } = row as R & { note?: string };
     return { ...rest, status: "unmet", reason: why } as unknown as R;
   });
+}
+
+/** A reviewer finding of kind DEFECT, as a person reads it: the place it names (a path, with its line when it gives one) and its first sentence. The reviewer's own kind
+ *  word and the lead of a held note are cut, and the word DEFECT is never shown: where it stays in the text it reads "fault". */
+export function faultOf(text: string): { place: string | null; first: string } {
+  const body = String(text ?? "").replace(/^\s*(?:cross-review (?:flag|block) \([^)]*\):\s*)?\**\s*DEFECT\b\**:?\s*/i, "").replace(/\bDEFECT\b/g, "fault").trim();
+  const place = /[\w@.\/-]*\/[\w@.\/-]+\.[A-Za-z0-9]{1,8}(?::\d+)?|[\w@-]+\.[A-Za-z0-9]{1,8}(?::\d+)\b/.exec(body)?.[0] ?? null;
+  const rest = place ? body.replace(place, "").replace(/^[\s:,;-]+/, "") : body;
+  return { place, first: firstSentence(maskOutbound(rest || body), 200).replace(/\s+/g, " ").trim() };
+}
+/** What Loki did with an open finding, in one or two sentences; "" when it did not hand the finding to the builder. A finding it handed over once and that is still open
+ *  says why it is still open when that is on record: the builder changed nothing, its change was elsewhere, or its check does not show the finding wrong. */
+export function faultDid(d: Pick<Defect, "handed" | "closed">): string {
+  if (!d.handed) return "";
+  const c = d.closed;
+  const how = c === null ? "It is still open after that" : c.how === "disproved" ? `Its check does not show it${c.check ? `: ${firstSentence(c.check, 160).replace(/\.$/, "")}` : ""}` : c.edited.length === 0 ? "It changed nothing" : "Its change did not close it";
+  return `Loki gave it to the builder once. ${how}.`;
+}
+/** The pull request's block for an open finding: the sentence for a person, then the whole finding and its id in a details block (masked, never cut). */
+export function faultDetails(d: Pick<Defect, "id" | "text" | "by">): string {
+  return `<details><summary>The reviewer's whole finding</summary>\n\nId: ${d.id}. Read by ${d.by}.\n\n${maskOutbound(String(d.text).replace(/\bDEFECT\b/g, "fault"))}\n\n</details>`;
 }

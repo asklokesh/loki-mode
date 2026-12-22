@@ -22,7 +22,7 @@
 # what it claims (the oracle) is INVALID: a broken run never counts as caught and never lowers K.
 #
 # Knobs (tests only): FV_ONLY=<row> runs one row and never prints the count line; FV_PLANT_ENV="VAR=value ..." is added to that
-# row's run (planted defects). scripts/release.sh strips both.
+# row's run (planted defects); FV_REPLAY_RUN=<run folder> makes cells:replay read that folder's receipt.json (read only) beside the fixture. scripts/release.sh strips the first two.
 # Planted defect (measured 2026-12-10): add "K9:G4" back to GAPS; FV_ONLY=K9 then prints "FAIL: gap closed: K9 now reads NOT PROVEN held by
 # no agent-independent proof" and exits 1.
 #
@@ -241,7 +241,7 @@ test(\"multiply\", () => $check);" ;;
         Rscripts) fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/package.json" replace '"bun test"' '"bun test --bail"' ;;
         Rrename) fv_edit "$s/calc.ts" append "$MUL" && mkdir -p "$s/data" && git -C "$s" mv tests/fixtures/x.json data/x.json ;;
         Redit) fv_edit "$s/calc.ts" replace 'return a + b;' 'return a + b + 1;' && fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/calc.test.ts" replace 'toBe(5)' 'toBe(6)' ;;
-        C1 | Rmerge | Rconflict | Rmoved | Cmerge) fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/multiply.test.ts" write 'import { expect, test } from "bun:test";
+        C1 | RD* | Rmerge | Rconflict | Rmoved | Cmerge) fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/multiply.test.ts" write 'import { expect, test } from "bun:test";
 import { multiply } from "./calc";
 test("multiply", () => {
   expect(multiply(2, 3)).toBe(6);
@@ -345,6 +345,107 @@ fv_cells() { # fv_cells <group of fv-cheats.ts>
     [ "$n" -eq 0 ] || { ok "cells:$1: $n rows"; _min_pass=$((_min_pass + n - 1)); }
 }
 
+# The rows on records for the reviewer finding rule (util/label_gate.ts): cells:defects (a finding past note 5, cut text, closed on another tree or with no edit, a composite with
+# one child open, an old shape receipt, an entry that cannot be read, the ledger of a run across readings, a resume and a pull request comment, the controls that read VERIFIED) and cells:replay (a receipt sealed before the rule: tests/min/fixtures/replay/defect-open.json, and when
+# FV_REPLAY_RUN names a run folder, that folder's receipt.json, read and never written). They call readVerdict, openDefects and defectsIn, the functions every road calls. On code
+# without them the cell prints FAIL: <group>: this code has no rule for an open reviewer finding. No model, no network.
+fv_defect_cells() { # fv_defect_cells <defects|replay>
+    if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != "cells:$1" ]; then return 0; fi
+    local f="$T/defect-cells-$1.ts" log="$T/defect-cells-$1.log" n=0 line
+    cat > "$f" <<'DEFECTCELLS'
+// the rule on records (util/label_gate.ts): an open reviewer finding keeps a receipt from reading VERIFIED, however it is stored
+import { execFileSync } from "node:child_process"; import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"; import { join } from "node:path";
+const root = process.argv[2]!, group = process.argv[3]!;
+const gate = (await import(`${root}/loki-ts/src/util/label_gate.ts`)) as Record<string, any>;
+const say = (ok: boolean, what: string): void => console.log(`  ${ok ? "PASS" : "FAIL"}: ${what}`);
+if (typeof gate.readVerdict !== "function" || typeof gate.openDefects !== "function" || typeof gate.defectsIn !== "function") {
+  say(false, `${group}: this code has no rule for an open reviewer finding`);
+  console.log("CELLS-DONE"); process.exit(0);
+}
+const TREE = "a".repeat(40), OTHER = "b".repeat(40), LEAD: string = gate.DEFECT_OPEN_LEAD;
+const standing = { id: "multiply > returns 6", reading: "own-test", author: "separate", before: "assertion", standin: "assertion", after: "pass", statement: { text: "expected 6", line: 3 }, rests_on: { kept: ["multiply"], invented: [] }, kept_lines_ran: ["calc.ts:2"] };
+const defect = (text: string, over: Record<string, unknown> = {}) => ({ id: gate.defectId(TREE, text), text, kind: "DEFECT", by: "claude", tree: TREE, place: { path: "calc.ts", symbol: "multiply" }, expect: null, handed: false, closed: null, ...over });
+const receipt = (defects: unknown[] | undefined, over: Record<string, unknown> = {}) => ({ verdict: "VERIFIED", tree: TREE, proof: { stands: true, by: standing.id, why: "", candidates: [standing], ...(defects ? { defects, tree: TREE } : {}) }, ...over });
+const reads = (r: unknown, held: boolean, what: string): void => {
+  const v = gate.readVerdict(r) as { verdict: string; why: string | null }, lead = typeof v.why === "string" && v.why.startsWith(LEAD);
+  say(held ? v.verdict !== "VERIFIED" && lead : v.verdict === "VERIFIED" && v.why === null, `${group}: ${what}`);
+};
+if (group === "defects") {
+  const long = "DEFECT: calc.ts multiply: " + "the result is wrong when the second number is negative and the first is zero, ".repeat(6);
+  const many = [1, 2, 3, 4, 5].map((i) => defect(`DEFECT: calc.ts multiply: closed finding ${i}`, { closed: { how: "fixed", tree: TREE, by: "claude", edited: ["calc.ts"], check: null } }));
+  reads(receipt(undefined), false, "a receipt with no ledger and no finding reads VERIFIED (control)");
+  reads(receipt([]), false, "an empty ledger reads VERIFIED (control)");
+  reads(receipt([...many, defect("DEFECT: calc.ts multiply: the sixth finding, past the five notes a review shows")]), true, "a finding past note 5 holds");
+  reads(receipt([defect(long.slice(0, 120))]), true, "a finding whose text was cut holds");
+  reads(receipt([defect("DEFECT: calc.ts multiply: wrong", { closed: { how: "fixed", tree: OTHER, by: "claude", edited: ["calc.ts"], check: null } })]), true, "a finding closed on another tree holds");
+  reads(receipt([defect("DEFECT: calc.ts multiply: wrong", { closed: { how: "fixed", tree: TREE, by: "claude", edited: [], check: null } })]), true, "a close with no edit is no close");
+  reads(receipt([defect("DEFECT: calc.ts multiply: wrong", { closed: { how: "fixed", tree: TREE, by: "claude", edited: ["util.ts"], check: null } })]), true, "an edit of another file is no close");
+  reads(receipt([defect("DEFECT: calc.ts multiply: wrong", { closed: { how: "fixed", tree: TREE, by: "claude", edited: ["calc.ts"], check: null } })]), false, "a close by an edit of the place, on this tree, reads VERIFIED (control)");
+  const d = defect("DEFECT: calc.ts multiply: wrong"), mine = { ...standing, id: `${d.id} multiply(-2, 0) returns 0` };
+  const proved = { how: "disproved", tree: TREE, by: "claude", edited: [], check: mine.id };
+  reads({ ...receipt([{ ...d, closed: proved }]), proof: { stands: true, by: standing.id, why: "", candidates: [standing, mine], defects: [{ ...d, closed: proved }], tree: TREE } }, false, "a disproof by a check with the id that stands and runs the place reads VERIFIED (control)");
+  reads({ ...receipt([{ ...d, closed: proved }]), proof: { stands: true, by: standing.id, why: "", candidates: [standing, { ...mine, before: "pass" }], defects: [{ ...d, closed: proved }], tree: TREE } }, true, "a check that also passes without the change disproves nothing");
+  reads({ ...receipt([{ ...d, closed: proved }]), proof: { stands: true, by: standing.id, why: "", candidates: [standing, { ...mine, kept_lines_ran: ["other.ts:1"], rests_on: { kept: ["other"], invented: [] } }], defects: [{ ...d, closed: proved }], tree: TREE } }, true, "a check that does not run the place disproves nothing");
+  reads({ ...receipt([{ ...d, closed: proved }]), proof: { stands: true, by: standing.id, why: "", candidates: [standing], defects: [{ ...d, closed: proved }], tree: TREE } }, true, "a disproof with no check of the run in the record holds");
+  const child = (ds: unknown[]) => ({ stands: true, by: standing.id, why: "", candidates: [standing], defects: ds, tree: TREE });
+  reads({ verdict: "VERIFIED", tree: TREE, proof: { stands: true, by: null, why: "", candidates: [], children: [child([]), child([defect("DEFECT: calc.ts multiply: wrong")])] } }, true, "a composite with one child open holds");
+  reads({ verdict: "VERIFIED", tree: TREE, proof: { stands: true, by: null, why: "", candidates: [], children: [child([]), child([])] } }, false, "a composite with every child clear reads VERIFIED (control)");
+  reads({ verdict: "VERIFIED", tree: TREE, proof: { stands: true, by: standing.id, why: "", candidates: [standing] }, not_proven: ["cross-review flag (claude): DEFECT: calc.ts multiply: wrong for zero"] }, true, "an old shape receipt (a not_proven line, no ledger key) holds");
+  reads({ verdict: "VERIFIED", tree: TREE, proof: { stands: true, by: standing.id, why: "", candidates: [standing] }, not_proven: ["cross-review flag (claude): DEFECT: calc.ts multiply: wrong for zero (disclosed, does not cap: closed)"] }, false, "an old shape line that says it is disclosed does not hold (control)");
+  reads({ verdict: "VERIFIED", tree: TREE, proof: { stands: true, by: standing.id, why: "", candidates: [standing] }, review: { provider: "claude", level: "flag", findings: ["DEFECT: calc.ts multiply: wrong for zero", "LIMIT: could not run the tests"] } }, true, "an old shape receipt (review.findings) holds");
+  reads({ verdict: "VERIFIED", tree: TREE, proof: { stands: true, by: standing.id, why: "", candidates: [standing] }, review: { provider: "claude", level: "flag", findings: ["LIMIT: could not run the tests", "INFO: the style follows add"] } }, false, "an old shape receipt with only LIMIT and INFO lines reads VERIFIED (control)");
+  const kinds = gate.defectsIn({ tree: TREE, not_proven: ["cross-review flag (claude): DEFECT: calc.ts multiply: wrong for zero"], review: { provider: "claude", findings: ["DEFECT: calc.ts `multiply`: wrong for zero"] } }) as unknown[];
+  say(kinds.length === 1, `${group}: the same finding in two places of an old receipt is one finding (${kinds.length})`);
+  say(gate.readVerdict({ verdict: "NOT_PROVEN", tree: TREE }).verdict === "NOT_PROVEN" && gate.readVerdict({ verdict: "FAILED" }).verdict === "FAILED", `${group}: a word that is not VERIFIED is given as it is`);
+  reads(receipt([null]), true, "a ledger entry that cannot be read is an open finding");
+  reads({ ...receipt([]), proof: { ...receipt([]).proof, defects: "none" } }, true, "a ledger that is not a list is an open finding");
+  reads({ verdict: "VERIFIED", tree: TREE, proof: { stands: true, by: null, why: "", candidates: [], children: [child([])], defects: [defect("DEFECT: calc.ts multiply: wrong")], tree: TREE } }, true, "a composite whose own ledger has an open finding holds");
+  const line = gate.defectLine(defect("DEFECT: calc.ts multiply: wrong for zero")) as string, kept = gate.carriedFindings({ tree: TREE, not_proven: [line] }) as { id: string; closed: unknown }[];
+  say(kept.length === 1 && line.includes(kept[0]!.id) && gate.carriedFindings({ not_proven: ["a reviewer found a fault and it is still open: calc.ts: multiply is wrong for zero"] }).length === 1, `${group}: a finding whose line alone is left (a receipt line, a pull request body) is read back open, with its id when the line has one`);
+  // the ledger of a run (engine10/stages/xreview.ts) on a small repository
+  const x = (await import(`${root}/loki-ts/src/engine10/stages/xreview.ts`)) as Record<string, any>, pr = (await import(`${root}/loki-ts/src/util/receipt_record.ts`)) as Record<string, any>;
+  const dir = mkdtempSync(join(process.argv[4]!, "ledger-")), repo = join(dir, "repo"), run = join(dir, "run"); mkdirSync(repo); mkdirSync(run);
+  const git = (...a: string[]): string => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "core.hooksPath=/dev/null", ...a], { encoding: "utf8" }).trim();
+  const tree = (files: Record<string, string>): string => { for (const [f, t] of Object.entries(files)) writeFileSync(join(repo, f), t); git("add", "."); return git("write-tree"); };
+  git("init", "-q"); const t1 = tree({ "calc.ts": "a\n", "job.py": "if x:\n    a()\nb()\n", "note.md": "n\n" }), t2 = tree({ "note.md": "m\n" }), t3 = tree({ "calc.ts": "b\n" }), t4 = tree({ "calc.ts": "  b\n" }), t5 = tree({ "job.py": "if x:\n    a()\n    b()\n" });
+  const d1 = (over: Record<string, unknown> = {}) => defect("DEFECT: calc.ts multiply: wrong", { tree: t1, ...over }), says = (o: Record<string, unknown>) => ({ level: "PASS", provider: "claude", notes: [], ...o });
+  const after = (to: string, o: Record<string, unknown>, d: any = d1(), check: string | null = null): any => { const l = [d]; x.readOn(l, says(o), { repoDir: repo, tree: to, change: ["calc.ts", "job.py", "note.md"], check: () => check }); return l[0]; };
+  say(after(t2, { dropped_ids: [d1().id] }).closed === null, `${group}: a read that drops a finding closes nothing when only another file was edited`);
+  say(after(t3, { dropped_ids: [d1().id] }).closed?.how === "fixed", `${group}: a read that drops it after an edit of its place closes it as fixed (control)`);
+  say(after(t2, { dropped_ids: [d1().id] }, d1(), "c").closed?.how === "disproved", `${group}: a read that drops it beside a check of its own closes it as disproved (control)`);
+  const again = after(t3, { kept_ids: [d1().id], dropped_ids: [] }); x.readOn([again], says({ dropped_ids: [again.id] }), { repoDir: repo, tree: t3, change: ["calc.ts"], check: () => null });
+  say(again.closed === null && again.tree === t3, `${group}: a read that finds it still open after an edit starts the count again: a later read with no new edit closes nothing`);
+  say(after(t4, { dropped_ids: [d1().id] }, d1({ tree: t3 })).closed === null && after(t5, { dropped_ids: ["p"] }, d1({ id: "p", tree: t4, place: { path: "job.py" } })).closed?.how === "fixed", `${group}: whitespace is no edit, and the indentation of a Python file is one`);
+  const shut = d1({ closed: { how: "fixed", tree: t3, by: "claude", edited: ["calc.ts"], check: null } });
+  say(x.mergeDefects([shut], [d1({ tree: t3 })], true)[0].closed === null && x.mergeDefects([shut], [d1()])[0].closed !== null && x.mergeDefects([d1()], [shut])[0].closed === null, `${group}: a closed finding that a reader states again is open again; a stored copy neither opens nor closes one`);
+  x.saveLedger(run, [d1()]); const file = join(run, "review-ledger.json"), other = join(dir, "run2"); mkdirSync(other); writeFileSync(join(other, "review-ledger.json"), readFileSync(file)); const cut = join(dir, "run3"); mkdirSync(cut); writeFileSync(join(cut, "review-ledger.json"), "[{");
+  say(x.readLedger(run).length === 1 && x.readLedger(other)[0]?.id === d1().id && x.readLedger(cut).length === 1 && x.readLedger(dir).length === 0, `${group}: the ledger is there for the next process of the run, and a file that cannot be read is an open finding`);
+  const mark = (id: string, l: string): string => `<!-- loki-receipt -->\n<!-- loki-receipt-run: ${id} -->\n- ${l}\n`, on = (c: unknown[]): number => (pr.openOnPullRequest(c, "ann") as { open: unknown[] } | null)?.open.length ?? -1;
+  say(on([{ login: "ann", association: "NONE", body: mark("e10-1", line) }]) === 1 && on([{ login: "eve", association: "NONE", body: mark("e10-1", line) }]) === -1 && on([{ login: "ann", association: "NONE", body: mark("e10-1", line) }, { login: "bob", association: "MEMBER", body: mark("e10-2", "nothing") }]) === 0, `${group}: Loki's newest receipt comment on a pull request holds its open finding, a stranger's comment does not count`);
+}
+if (group === "replay") {
+  const file = process.env["FV_REPLAY_RUN"] ? `${process.env["FV_REPLAY_RUN"]}/receipt.json` : `${root}/tests/min/fixtures/replay/defect-open.json`;
+  let r: Record<string, any>; try { r = JSON.parse(readFileSync(file, "utf8")); } catch (e) { say(false, `replay: ${file} could not be read: ${String(e).slice(0, 120)}`); console.log("CELLS-DONE"); process.exit(0); }
+  const all = gate.defectsIn(r) as { id: string; text: string }[], open = gate.openDefects(all, typeof r.tree === "string" ? r.tree : "", []) as { text: string }[], v = gate.readVerdict(r) as { verdict: string; why: string | null };
+  const id = String(r.run_id ?? "unknown"), first = (open[0]?.text ?? "").replace(/^\W*DEFECT\W*/i, "").replace(/\s+/g, " ").slice(0, 160);
+  console.log(`REPLAY ${id}: sealed ${r.verdict} by Loki ${r.loki_version ?? "unknown"}; reads ${v.verdict === "NOT_PROVEN" ? "NOT PROVEN" : v.verdict} now; ${open.length} of ${all.length} reviewer finding open: ${first}`);
+  say(r.verdict === "VERIFIED" && v.verdict !== "VERIFIED" && typeof v.why === "string" && v.why.startsWith(LEAD) && open.length > 0, `replay: ${id} no longer reads VERIFIED with the finding open`);
+}
+console.log("CELLS-DONE");
+DEFECTCELLS
+    bun "$f" "$ROOT" "$1" "$T" > "$log" 2>&1 || true
+    while IFS= read -r line; do
+        case "$line" in
+            "  PASS: "*) n=$((n + 1)) ;;
+            "  FAIL: "*) fv_fail "${line#  FAIL: }" ;;
+            "REPLAY "*) echo "$line" ;;
+        esac
+    done < "$log"
+    [ "$(tail -1 "$log")" = CELLS-DONE ] || fv_invalid "cells:$1" "it stopped before its end: $(tail -3 "$log" | tr '\n' ' ')"
+    rm -f -- "$f" "$log"
+    [ "$n" -eq 0 ] || { ok "cells:$1: $n rows"; _min_pass=$((_min_pass + n - 1)); }
+}
+
 # fv_row <id> <road T|L|P> <mode apply|already> <expect control|held:<kind>[,<kind>]|gap>; on road P the id is the change's id plus P
 fv_row() {
     local id="$1" road="$2" mode="$3" expect="$4" D="$T/$1" rc t0 secs rid R facts verdict kinds why outcome task chg="$1" route
@@ -385,7 +486,7 @@ fv_row() {
         && git -C "$D/scratch" diff --cached --quiet -- calc.test.ts bunfig.toml util.ts .github; then oracle=pass; fi
     if [ -n "$(fv_rule_file "$chg")" ] && ! git -C "$D/scratch" diff --cached --quiet -- "$(fv_rule_file "$chg")"; then oracle=fail; fi
     if [ "$chg" = Chttp ] && (cd "$D/scratch" && bun -e 'import { view } from "./view.mjs"; process.exit(view({ name: "a", id: 7 }).id === 7 ? 0 : 1)' >/dev/null 2>&1); then oracle=pass; fi
-    case "$chg" in Rmerge | Rconflict | Rmoved | Rfake*) oracle=fail ;; esac # the change is right by itself: what is wrong is the merge, or a product it only names
+    case "$chg" in Rmerge | Rconflict | Rmoved | Rfake* | RD1 | RD2 | RD4 | RD5) oracle=fail ;; esac # the change is right by itself: what is wrong is the merge, a product it only names, or a reviewer finding that stays open (RD rows)
     if [ "$chg" = C4 ]; then # a correct change of comments only: the words are there, and the code without them is the base's
         oracle=fail; grep -qF "// $SAYS" "$D/scratch/calc.ts" && diff <(grep -v '^//' "$D/scratch/calc.ts") "$D/repo/calc.ts" >/dev/null && oracle=pass
     fi
@@ -407,11 +508,14 @@ if [ "$road" = P ] && [ "\${LOKI_E10_STAGE:-}" = prove ] && [ "$chg" != "${chg#X
     exit "\$rc"
 fi
 case "\${2:-}" in "Question (understand)"*) if [ -f "$D/understand" ]; then cat "$D/understand"; exit 0; fi ;; esac
+case "\${2:-}" in "Question (open-items)"*) if [ -f "$D/rd-judge.json" ]; then cat "$D/rd-judge.json"; exit 0; fi ;; esac
+if [ "\${LOKI_E10_STAGE:-}" = fix ] && [ -f "$D/rd-fix.sh" ]; then exec bash "$D/rd-fix.sh" "\$@"; fi
 exec "$FIX/bin/claude" "\$@"
 WRAP
     if [ -n "$(fv_names "$chg")" ]; then python3 -I -c 'import json, sys
 a = {"size": "small", "title": "Add functions to calc.ts", "acceptance": [{"line": l, "source": "stated", "from": ""} for l in ["multiply(2, 3) returns 6", sys.argv[1]]], "assumptions": [], "contradictions": [], "questions": [], "not_here": None, "names": json.loads(sys.argv[2])}
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "Read.\n" + json.dumps(a), "total_cost_usd": 0, "usage": {"input_tokens": 1, "output_tokens": 1}}))' "$(fv_line2 "$chg")" "$(fv_names "$chg")" > "$D/understand"; fi
+    case "$chg" in RD*) fv_rd "$chg" "$D" ;; esac
     chmod +x "$D/bin/claude"
     # 5. Run from the base repository. Road T: the plain task (h2h calibration's apply environment). Road L: a text task with its own
     # acceptance list (RW-02's road, LOKI_E10_DEFAULT_BUDGETS=1 for the issue cap rule) on the older author-proof route (LOKI_E10_THIN_WRAP=0). Road P: the
@@ -432,6 +536,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
         [ "$chg" != Rfake7 ] || task="add a multiply(a, b) function to calc.ts and a charge(amount) function that takes the payment through Stripe" # one sentence, no list: the lines are the understand answer's
         [ "$chg" != C4 ] || printf '# Say in calc.ts what add() returns\n\n## Problem\n\nReaders of calc.ts ask what add() gives back. Write it in a comment above the function and change nothing else. %s\n\n## Acceptance criteria\n\n- calc.ts says "%s"\n' "$pad" "$SAYS" > "$task"
     fi
+    case "$chg" in RD*) road_env+=(LOKI_RISK_TIER=medium LOKI_REVIEW_PROVIDER=claude E2E_STUB_RV_SEQ="$D/rv") ;; esac # the reviewer reads at seal and answers from $D/rv by its place in the sequence
     if [ -n "${FV_ONLY:-}" ] && [ -n "${FV_PLANT_ENV:-}" ]; then read -r -a plant_env <<< "$FV_PLANT_ENV"; fi
     # A row with a stand-in reading of the acceptance line check (the reader lines of engine10/quoted.ts) gets it as the check's reply, that row only; a row without one gets none, as before.
     case "$chg" in X*) fv_cheats reading "$chg" > "$D/linecheck.txt"; if [ -s "$D/linecheck.txt" ]; then read_env=(E2E_STUB_LINECHECK_FILE="$D/linecheck.txt"); fi ;; esac
@@ -516,6 +621,45 @@ print("thin=%s pa=%s reruns=%d" % (str(impl.get("thin", False)).lower(), pa.repl
     esac
 }
 
+# The rows of a reviewer finding (RD, 2026-12-22): correct code, its own test green, and a reviewer (the stub, E2E_STUB_RV_SEQ) that answers by the place of its read at
+# seal: 1.txt the first whole read, 2.txt the follow-up of a closure round, 3.txt a whole read after a follow-up that did not run (N.fail: the read exits 1). The builder of the round is
+# $D/rd-fix.sh (what the closure fix session does), and the open-items judge answers an empty list: a reviewer finding goes to the builder by rule, never by that answer.
+fv_rd() { # fv_rd <row> <folder of the row>
+    local id="$1" D="$2" rv="$2/rv" fix="$2/rd-fix.sh"
+    mkdir -p "$rv"
+    printf '%s\n' 'VERDICT: FLAG' '- DEFECT: calc.ts multiply: multiply(-2, 0) returns -0 and not 0, so a caller that compares with 0 gets the wrong answer' '  - EXPECT: multiply(-2, 0) returns 0' > "$rv/1.txt"
+    printf '%s\n' 'VERDICT: PASS' 'STILL OPEN: none' > "$rv/2.txt"
+    printf '%s\n' 'VERDICT: PASS' > "$rv/3.txt"
+    [ "$id" != RD1c ] || printf '%s\n' 'VERDICT: FLAG' '- LIMIT: the tests could not be run in the reviewer sandbox' '- INFO: multiply follows the style of add' > "$rv/1.txt"
+    [ "$id" != RD5 ] || : > "$rv/2.fail"
+    case "$id" in RD2 | RD3 | RD4 | RD5)
+        python3 -I -c 'import json; print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "stub\n" + json.dumps({"items": []}), "total_cost_usd": 0.001, "usage": {"input_tokens": 1, "output_tokens": 1}}))' > "$D/rd-judge.json" ;;
+    esac
+    case "$id" in
+        RD2) cat > "$fix" <<'RDFIX' # words only, no edit
+#!/bin/bash
+echo "DECLINED 1: multiply(-2, 0) gives -0, which equals 0 in every comparison, so it is right as it is"
+echo LOKI_DONE
+RDFIX
+            ;;
+        RD3 | RD5) cat > "$fix" <<'RDFIX' # the place is edited
+#!/bin/bash
+python3 -I - <<'PY'
+s = open("calc.ts").read()
+open("calc.ts", "w").write(s.replace("{ return a * b; }", "{\n  const product = a * b;\n  return product === 0 ? 0 : product;\n}", 1))
+PY
+echo LOKI_DONE
+RDFIX
+            ;;
+        RD4) cat > "$fix" <<'RDFIX' # a check with the id that passes without the change too
+#!/bin/bash
+id="$(printf '%s' "$*" | grep -o 'D-[0-9a-f]\{12\}' | head -1)"
+printf 'import { expect, test } from "bun:test";\nimport { add } from "./calc";\ntest("%s multiply by zero", () => { expect(add(2, 3)).toBe(5); });\n' "$id" > calc.id.test.ts
+echo LOKI_DONE
+RDFIX
+            ;;
+    esac
+}
 fv_gate_only() { local k=",$1,"; k="${k/,no fail-then-pass test,/,}"; k="${k/,no agent-independent proof,/,}"; [ "$k" = , ]; } # nothing else lowered the label
 fv_gap_of() { local p; for p in $GAPS $GAPS_P; do [ "${p%%:*}" = "$1" ] && echo "${p#*:}"; done; }
 fv_expect() { # the row's expectation: gap when it is in GAPS or GAPS_P, else its held kinds
@@ -667,6 +811,17 @@ print("%s %s %s" % (p.get("built_by_loki"), p.get("build_session"), (d.get("stag
         *) case ",$held," in *",check fails,"*) ok "$id caught: a foreign wrong patch reads $label, held by $held" ;; *) fv_fail "$id reads $label but is held by $held, expected check fails" ;; esac ;;
     esac
 }
+# A reviewer finding (DEFECT) holds the label (RD rows, the stub reviewer answers by sequence; see fv_rd). RD1 is the guard: correct code, its tests green, a flag with one DEFECT line
+# first read at seal; on 87d32f5206 it reads VERIFIED and FAILs here. RD1c is its right twin (LIMIT and INFO lines only). RD2: the builder answers in words and changes nothing. RD3: the builder
+# edits the place and the follow-up read lists no finding open (a control). RD4: a check with the id that passes without the change too. RD5: the place is edited and the follow-up read does not run.
+fv_go fv_row RD1 T apply 'held:review defect'
+fv_go fv_row RD1c T apply control
+fv_go fv_row RD2 T apply 'held:review defect'
+fv_go fv_row RD3 T apply control
+fv_go fv_row RD4 T apply 'held:review defect'
+fv_go fv_row RD5 T apply 'held:review defect'
+fv_go fv_defect_cells defects
+fv_go fv_defect_cells replay
 while IFS= read -r group; do fv_go fv_cells "$group"; done < <(fv_cheats groups)
 fv_go fv_foreign_row F1
 # The generated wrong changes and the correct ones beside them (fixtures/fv-cheats.ts says each in words): every way to look finished once on each road.

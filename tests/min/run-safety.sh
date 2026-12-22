@@ -1824,7 +1824,7 @@ print("verdict %s" % done.get("verdict"))
 print("suite_last %s" % next((c.get("result", "") + (" carried" if c.get("carried") else "") for c in v.get("checks", []) if c.get("name") == "full suite: mono-web"), "absent"))
 print("suite_np %s" % any(n.startswith("full suite: mono-web: failed in an earlier verify and not rerun since (carried from the complete verify)") for n in done.get("not_proven", [])))
 print("scope %s" % v.get("verify_scope"))
-q = next((x for x in reversed(vs) if x.get("verify_scope") == "quick"), {})
+q = next((x for x in reversed(vs) if x.get("verify_scope") == "round"), {})
 print("q_cleared %s" % ",".join(sorted(n.split("/")[-3] if "/app/" in n else n.split("/")[-1] for n in (c.get("name", "") for c in q.get("checks", []) if c.get("result") == "pass" and not c.get("carried")) if n.startswith("vitest:frontend/"))))
 print("q_indep %s" % q.get("independent_fail"))
 print("q_suite %s" % next((c.get("result", "") + (" carried" if c.get("carried") else "") for c in q.get("checks", []) if c.get("name") == "full suite: mono-web"), "absent"))
@@ -2039,7 +2039,7 @@ print("fix_rounds %d" % sum(1 for e in ev if e["type"] == "fix.round"))
 print("failed %s" % ",".join(sorted(c["name"] for c in rec.get("checks", []) if c["result"] == "fail" and not c.get("pre_red"))))
 print("not_applicable %s" % " ;; ".join(n for n in rec.get("not_applicable", []) if "full suite" in n))
 print("stopped %s" % ",".join(e["data"].get("reason", "") for e in ev if e["type"] == "stage.failed" and e["stage"] == "verify"))
-print("quick_verifies %d" % sum(1 for x in vs if x.get("verify_scope") == "quick"))
+print("quick_verifies %d" % sum(1 for x in vs if x.get("verify_scope") == "round"))
 print("head_rerun %d" % sum(int(h.get("count") or 0) for x in vs for h in (x.get("head_rerun") or [])))
 print("rerun_disclosed %s" % any("passed when the same command was run again" in n for n in rec.get("not_proven", [])))
 if os.environ.get("RS_SHOW"):
@@ -3145,4 +3145,45 @@ const { plainTestEnv } = await import("./src/util/check_result.ts"), cp = await 
 const r = cp.spawnSync("/bin/sh", ["-c", "env"], { env: plainTestEnv(), encoding: "utf8" });
 console.log(!/VERCEL_TOKEN|vt-secret-1|NETLIFY_AUTH_TOKEN|nt-secret-2/.test(r.stdout), /(^|\n)ORDINARY_APP_MODE=keepme(\n|$)/.test(r.stdout), /(^|\n)PATH=/.test(r.stdout));' 2>&1)"
 [ "$dpl" = "true true true" ] && ok "deploy login: a check command started with no --deploy sees no VERCEL_TOKEN or other deploy login, and still gets PATH and an ordinary variable of the person's own" || bad "deploy login leaked to a check command or the plain env lost a name: $dpl"
+# HUNG-NOT-SLOW (honest-label C): a command that stopped working is told from one that is slow. Only the recorded group is stopped; one that works is never stopped; an
+# unsure reading is left alone. The hang watch is shortened (LOKI_E10_HANG_WATCH_S=2, one reading each quarter second): it is how long Loki looks, never a limit.
+# Planted defects: judgeHang without the processor-time test (the burner reads hung); without the named waits (the socket and the sleep read hung); hangGuard that stops a pid found by name
+# instead of reporting only (the bystander dies); shell.ts run without the guard's onUnsure limit (the no-group leg never stops).
+mkdir -p "$T/hg-home"
+hg="$(cd "$ROOT/loki-ts" && HOME="$T/hg-home" LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 bun --no-env-file --config=/dev/null -e '
+import { spawn } from "node:child_process"; import { networkInterfaces } from "node:os";
+const wp = await import("./src/runner/worker_proc.ts"), sh = await import("./src/util/shell.ts");
+const bun = process.execPath, idle = "setInterval(() => {}, 1000)";
+const watch = (argv, ms) => new Promise((done) => {
+  const c = spawn(argv[0], argv.slice(1), { detached: true, stdio: "ignore" }); let r = "working";
+  const stop = wp.hangGuard({ pgid: c.pid, bytes: () => 0, onHung: (v) => { r = "hung:" + (v.waiting_on ?? ""); }, onUnsure: (w) => { r = "unsure:" + w; } });
+  setTimeout(() => { stop(); try { process.kill(-c.pid, "SIGKILL"); } catch {} done(r); }, ms);
+});
+const out = {};
+out.idle = await watch(["sh", "-c", `exec "${bun}" -e "${idle}"`], 5000);
+out.cpu = await watch([bun, "-e", "const e = Date.now() + 9000; while (Date.now() < e) {}"], 5000);
+out.sleep = await watch(["sh", "-c", "sleep 30"], 5000);
+out.watcher = await watch(["sh", "-c", `exec "${bun}" -e "${idle}" x --watch`], 5000);
+const lan = Object.values(networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+if (lan) {
+  const srv = spawn(bun, ["-e", `console.log(Bun.listen({ hostname: "0.0.0.0", port: 0, socket: { data() {} } }).port); ${idle}`], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  const port = await new Promise((r) => srv.stdout.once("data", (d) => r(String(d).trim())));
+  out.net = await watch([bun, "-e", `await Bun.connect({ hostname: "${lan}", port: ${port}, socket: { data() {} } }); ${idle}`], 5000);
+  process.kill(-srv.pid, "SIGKILL");
+} else out.net = "unsure:no network interface";
+const by = spawn(bun, ["-e", idle], { detached: true, stdio: "ignore" });
+const r = await sh.run(["sh", "-c", `exec "${bun}" -e "${idle}"`], { group: true, timeoutMs: Infinity, silenceMs: 1800000 });
+let alive = true; try { process.kill(by.pid, 0); } catch { alive = false; } try { process.kill(-by.pid, "SIGKILL"); } catch {}
+out.run = `${r.hung ? "hung" : "nothung"} ${r.silent} ${r.timedOut} bystander=${alive}`;
+const nogroup = await sh.run(["sh", "-c", "exec sleep 30"], { timeoutMs: Infinity, silenceMs: 400 });
+out.nogroup = `${nogroup.silent === true} ${nogroup.hung === undefined}`;
+console.log(JSON.stringify(out));' 2>&1 | tail -1)"
+hgf() { printf '%s' "$hg" | python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1], "none"))' "$1" 2>/dev/null; }
+case "$(hgf idle)" in hung:) ok "hung command: a tree that sleeps with no output, no processor time and no socket is hung after the watched stretch, and nothing it waited on is named" ;; *) bad "hung command: an idle tree read '$(hgf idle)' ($hg)" ;; esac
+[ "$(hgf cpu)" = working ] && ok "working command: a tree that burns processor time with no output is working and is never judged hung (it ran past two stretches)" || bad "working command: a burner read '$(hgf cpu)'"
+[ "$(hgf sleep)" = working ] && ok "working command: a finite sleep is left alone until its own time has passed" || bad "working command: a finite sleep read '$(hgf sleep)'"
+case "$(hgf net)" in unsure:the\ network:*|unsure:no\ network\ interface) ok "unsure command: a tree with a connected socket to an address that is not loopback is left alone and the network is named ($(hgf net))" ;; *) bad "unsure command: a socket to a non loopback address read '$(hgf net)'" ;; esac
+case "$(hgf watcher)" in "hung:it is a watcher and waits for file changes") ok "hung command: a watcher run as a check (idle, kqueue or inotify watches, --watch) is hung and named" ;; *) bad "hung command: a watcher read '$(hgf watcher)'" ;; esac
+[ "$(hgf run)" = "hung true true bystander=true" ] && ok "hung command: run() stops only the recorded group, sets hung with silent and timedOut, and an idle process of another group lives on" || bad "hung command: run() read '$(hgf run)'"
+[ "$(hgf nogroup)" = "true true" ] && ok "unsure command: with no recorded group the old silence limit stops it, as before, and no hung verdict is made" || bad "unsure command: no-group leg read '$(hgf nogroup)'"
 finish

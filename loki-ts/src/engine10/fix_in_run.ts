@@ -5,7 +5,7 @@
 // owns only the model judgment and its wording; it never changes a verdict or a label rule.
 import type { JudgeAsk, JudgeCtx } from "../features/opus_consult.ts";
 import { NOT_ADDRESSED } from "../util/intent_card.ts"; import { askWords, proofWords, sessionWords } from "../util/withheld.ts";
-import { type CapReason, fileOfCheck, ruleOf, wallCheckNames } from "./closure.ts";
+import { type CapReason, fileOfCheck, FULL_PASS_LEAD, ruleOf, wallCheckNames } from "./closure.ts";
 import { type Cause, NO_MERGE_NOTE } from "./hold_labels.ts";
 import type { ProofRerun } from "./proof_rerun.ts";
 
@@ -16,11 +16,11 @@ export type ItemOutcome = "fix" | "not_this_change" | "cannot";
 export interface OpenItemIn { n: number; kind: string; detail: string; measured: boolean; cause: Cause }
 export interface ItemJudgment { n: number; kind: string; detail: string; outcome: ItemOutcome; reason: string; instruction: string; confidence: number; measured: boolean; cause: Cause }
 
-/** The open items of a reading: every hold reason except a reviewer note (which never holds), one per kind and detail, numbered from 1. Pure. */
+/** The open items of a reading: every hold reason except a reviewer note (a LIMIT, INFO or QUESTION line, which never holds), one per kind and detail, numbered from 1. A reviewer finding that holds is the kind "review defect", and it is an item like any other. Pure. */
 export function openItemsOf(reasons: readonly CapReason[]): OpenItemIn[] {
   const out: OpenItemIn[] = [], seen = new Set<string>();
   for (const r of reasons) {
-    if (r.kind === "review note" || r.detail.startsWith(NO_STRONGER_LEAD)) continue; // the second is why the work stopped, never something a round can close
+    if (r.kind === "review note" || r.detail.startsWith(NO_STRONGER_LEAD) || r.detail.startsWith(FULL_PASS_LEAD)) continue; // the second is why the work stopped, never something a round can close; the third is Loki's own next step
     const id = `${r.kind}\n${r.detail}`;
     if (seen.has(id)) continue;
     seen.add(id); out.push({ n: out.length + 1, kind: r.kind, detail: r.detail, measured: r.cause !== "change" || r.detail.startsWith(NO_MERGE_NOTE), cause: r.cause });
@@ -33,6 +33,11 @@ const OUTCOMES: readonly ItemOutcome[] = ["fix", "not_this_change", "cannot"];
 const clean = (v: unknown, max: number): string => (typeof v === "string" ? v.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "");
 /** The judge's reply, checked: one entry per open item (by n), a known outcome and a reason each; a fix needs an instruction. A measured item keeps
  *  "not_this_change" whatever the reply says. Anything missing or malformed returns null (the caller falls back to today's behaviour). Pure. */
+/** The one sentence a builder gets for an open reviewer finding. The finding is whole; the way to disagree is a check Loki can run, never words. */
+export function defectInstruction(detail: string): string {
+  const m = /^(D-[0-9a-f]{12}): ([\s\S]*)$/.exec(detail), id = m?.[1] ?? "its id", text = m?.[2] ?? detail, expect = /\bEXPECT\s*:\s*([^;]+)/i.exec(text)?.[1]?.trim() ?? null;
+  return `Reviewer finding ${id}: ${text}. Fix it in the code. Only an edit of the place it names counts as a fix. If the finding is wrong, show it: add one test to the repository, beside its other tests, whose name starts with ${id}, that runs the lines named and passes only when the right result holds${expect ? `, which the reviewer gives as: ${expect}` : ""}. It must fail on the code from before this change. Your words alone do not close it.`;
+}
 export function judgmentsOf(v: unknown, items: readonly OpenItemIn[]): ItemJudgment[] | null {
   const list = (v as { items?: unknown } | null)?.items;
   if (!Array.isArray(list)) return null;
@@ -40,6 +45,7 @@ export function judgmentsOf(v: unknown, items: readonly OpenItemIn[]): ItemJudgm
   for (const e of list) { const o = e as Record<string, unknown> | null; if (o && typeof o["n"] === "number") byN.set(o["n"], o); }
   const out: ItemJudgment[] = [];
   for (const it of items) {
+    if (it.kind === "review defect" && it.cause === "change") { out.push({ ...it, outcome: "fix", reason: "a reviewer's finding is open and the builder has not had it yet", instruction: defectInstruction(it.detail), confidence: 1 }); continue; } // by rule, not by a model's choice
     if (it.measured) { out.push({ ...it, outcome: "not_this_change", reason: it.cause === "environment" && /\bbase\b/i.test(it.detail) ? "it came out the same without the change" : NOT_CHANGE[it.cause], instruction: "", confidence: 1 }); continue; }
     const o = byN.get(it.n);
     if (!o) return null;

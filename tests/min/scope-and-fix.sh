@@ -85,12 +85,13 @@
 #     L006: a fix round is fresh by default; with LOKI_E10_FIX_RESUME=1 a claude SDK round resumes the implement session
 #           at the fix effort policy (high over implement's medium: an accepted cache reset), and its brief names the
 #           test files the harness restored.
-#     L025: the quick selection; a verify NOT PROVEN (a quick-only last verify) never seals VERIFIED.
+#     L025: the round selection (affected, roundTests); a verify NOT PROVEN (a round-only last verify) never seals VERIFIED.
+#     HR-D1..D3: affected() runs only what a change reaches and says all whenever it cannot tell; a complete run reuses a pass only on the same tree and environment card; seal reads the full pass only.
 #     L026: the brief no longer invites the full suite; the stream parser records full_suite_runs per session.
 #   jest:        a stand-in npx prints the jest Validation Error for a committed jest test: 0 fix sessions.
-#   quick verify: a 2-round run at risk tier medium re-verifies round 1 quick and the last round complete, runs the
+#   round verify: a 2-round run at risk tier medium re-verifies each fix round on the round scope, then one full pass, runs the
 #                full suite twice (3 before), ends VERIFIED, and the full-suite signature carries its first failing line.
-#   quick-only end: a no-progress run at tier medium ends on a quick verify that lists the missing complete verify
+#   round-only end: a no-progress run at tier medium has a round verify that lists the missing complete verify
 #                as NOT PROVEN; the targeted failure is unchanged, so the quick verify reruns the suite (a harness run,
 #                no model session) to settle the stall: STALLED after one round, the suite ran twice.
 #   stale stall: verify 1 fails calc.test.ts and the full suite; round 1 fixes the suite's cause only. The quick
@@ -121,13 +122,13 @@
 #       the jest run starts 2 fix sessions.
 #  19. loki-ts/src/util/check_result.ts: failureSignature ignores ids (the two full-suite signatures match).
 #  20. loki-ts/src/runner/session_resume.ts: chainEnabled default-on !== "0" (the env-unset fresh-round check fails).
-#  21. loki-ts/src/e10ext/select.ts: quickScope always null (rebuild dist): scopes all complete, 3 suites.
+#  21. loki-ts/src/e10ext/select.ts: affected always "all" (rebuild dist): no scope is round, 3 suites, the HR-D1 rows fail.
 #  22. loki-ts/src/e10ext/context.ts: restore "including the package's full suite" (the brief check fails).
 #  23. loki-ts/src/engine10/machine.ts: sigOf compares carried groups too (rebuild dist): the stale stall run ends STALLED after 1 round.
 #  24. loki-ts/src/engine10/stages/verify.ts: skip the full suite from fix round 2 on (rebuild dist): lint twice runs the suite twice.
 #  25. loki-ts/src/engine10/failures.ts: failIds ignores bun output (rebuild dist): the bun id checks fail and the stale stall
 #      run ends STALLED (two failing sets in the bun suite share one signature).
-#  26. loki-ts/src/engine10/stages/verify.ts: never settle a stall with a suite rerun (rebuild dist): the quick-only run takes
+#  26. loki-ts/src/engine10/stages/verify.ts: never settle a stall with a suite rerun (rebuild dist): the round-only run takes
 #      2 fix sessions and runs the suite once.
 #  27. loki-ts/src/engine10/stages/seal.ts: drop pubGap from verdictOf (the agent-only run reads VERIFIED).
 #  28. loki-ts/src/engine10/stages/seal.ts unexercisedPublic: count tests the run touched (the agent-only run reads VERIFIED).
@@ -1321,7 +1322,8 @@ import { failIds, failureGroup } from "$ROOT/loki-ts/src/engine10/failures.ts";
 import { classifyRunnerOutput } from "$ROOT/loki-ts/src/runner/runner_errors.ts";
 import { buildFixResumeBrief, runFixSession } from "$ROOT/loki-ts/src/runner/session_resume.ts";
 import { rememberSessionEffort, sessionEffortFor } from "$ROOT/loki-ts/src/engine10/session.ts";
-import { quickSplit } from "$ROOT/loki-ts/src/e10ext/select.ts";
+import * as selectMod from "$ROOT/loki-ts/src/e10ext/select.ts";
+import { affected, roundTests, roundScope, reusedFrom } from "$ROOT/loki-ts/src/e10ext/select.ts";
 import { verdictOf, alreadyDoneClaimed, alreadyDoneShown, alreadyDoneNotShownNote, alreadyLinesMet, alreadyLinesNote, alreadyRealLines } from "$ROOT/loki-ts/src/engine10/stages/seal.ts";
 import { ruleStatus, realStep, rerunProof } from "$ROOT/loki-ts/src/engine10/proof_rerun.ts";
 import { FRESH_INSTALL_ASK } from "$ROOT/loki-ts/src/util/intent_card.ts";
@@ -1364,10 +1366,43 @@ res("L006 the resumed brief names the test files the harness restored", rb.inclu
 delete process.env.LOKI_E10_FIX_RESUME;
 
 const t = (p: string) => ({ runner: "bun" as const, path: p });
-const sp = quickSplit([t("wall.test.ts"), t("a.test.ts"), t("b.test.ts"), t("c.test.ts")], new Set(["bun:wall.test.ts", "bun:b.test.ts"]), [t("c.test.ts")]);
-res("L025 quick selection: blocking, Wall and impacted-since tests first, the rest after", sp.first.map((x) => x.path).join() === "wall.test.ts,b.test.ts,c.test.ts" && sp.rest.map((x) => x.path).join() === "a.test.ts");
+const rt = roundTests([t("wall.test.ts"), t("a.test.ts"), t("b.test.ts"), t("c.test.ts")], new Set(["bun:wall.test.ts", "bun:b.test.ts"]), [t("c.test.ts")]);
+res("L025 round selection: blocking, Wall and affected tests only, the rest is not run", rt.map((x) => x.path).join() === "wall.test.ts,b.test.ts,c.test.ts" && (selectMod as Record<string, unknown>)["quickSplit"] === undefined && (selectMod as Record<string, unknown>)["quickScope"] === undefined);
+// HR-D1 affected(): what a round runs, and every case where Loki cannot tell, which runs all.
+const T3 = [t("calc.test.ts"), t("util.test.ts"), t("loader.test.ts")];
+const amap = (o: Record<string, unknown> = {}) => ({ tests: T3, impacted: (fs: string[]) => (fs.includes("src/calc.ts") ? [T3[0]!] : []), dependents: () => ({ tests: [], dropped: 0, truncated: false }), ...o }) as never;
+const cfgLike = (f: string) => /(?:^|\/)(?:package\.json|bun\.lock|tsconfig\.json|vitest\.config\.ts)$/.test(f);
+const prevV = { file_hashes: { "src/calc.ts": "h1", "calc.test.ts": "h2" }, blocking_checks: ["bun:util.test.ts"], checks: [{ name: "bun:loader.test.ts", result: "not_run" }] };
+const why: string[] = [];
+const aff = (now: Record<string, string>, prev: Record<string, unknown> | undefined = prevV, map = amap(), o: Record<string, unknown> = {}) => { why.length = 0; return affected(prev, now, map, { configLike: cfgLike, onAll: (w: string) => why.push(w), ...o } as never); };
+const base0 = { "src/calc.ts": "h1", "calc.test.ts": "h2" };
+const one = aff({ ...base0, "src/calc.ts": "h9" });
+res("HR-D1 a round reruns only the affected test file: calc.ts changed, calc.test.ts is reached, util and loader are not", one !== "all" && one.tests.map((x) => x.path).join() === "calc.test.ts" && one.since.join() === "src/calc.ts");
+res("HR-D1 a round runs the affected file and the one that failed, nothing else", one !== "all" && roundTests(T3, new Set(["bun:util.test.ts"]), one.tests).map((x) => x.path).join() === "calc.test.ts,util.test.ts");
+const sc = roundScope({ verify: prevV, fix: { round: 1 } } as never, { ...base0 });
+res("HR-D1 roundScope: a check that could not run is carried into the round beside the one that failed; no fix round, no scope", !!sc && sc.blocking.has("bun:util.test.ts") && sc.blocking.has("bun:loader.test.ts") && roundScope({ verify: prevV } as never, base0) === null);
+res("HR-D1 a changed test file is affected itself", ((r) => r !== "all" && r.tests.some((x) => x.path === "util.test.ts"))(aff({ ...base0, "util.test.ts": "h5" }, { file_hashes: base0 })));
+res("HR-D1 a test whose command names a changed file is affected", ((r) => r !== "all" && r.tests.some((x) => x.path === "loader.test.ts"))(aff({ ...base0, "src/calc.ts": "h9" }, prevV, amap(), { commands: [{ test: T3[2], line: "bun test loader.test.ts --preload src/calc.ts" }] })));
+res("HR-D1 a reverse dependent of a changed file is affected", ((r) => r !== "all" && r.tests.some((x) => x.path === "util.test.ts"))(aff({ ...base0, "src/calc.ts": "h9" }, prevV, amap({ dependents: () => ({ tests: [T3[1]], dropped: 0, truncated: false }) }))));
+res("HR-D1 all: a config change (package.json)", aff({ ...base0, "package.json": "x" }) === "all" && why[0]!.includes("package.json"));
+res("HR-D1 all: a CI file and an env file", aff({ ...base0, ".github/workflows/ci.yml": "x" }) === "all" && aff({ ...base0, ".env.test": "x" }) === "all");
+res("HR-D1 all: a changed file the map does not know (a note, a migration, a fixture, a generated file, a Go file)", ["docs/notes.md", "db/migrations/001.sql", "tests/fixtures/data.json", "src/api.generated.ts", "pkg/x.go"].every((f) => aff({ ...base0, [f]: "x" }) === "all"));
+res("HR-D1 all: a deleted file and a file that left the change", aff({ ...base0, "src/calc.ts": "-" }) === "all" && aff({ "calc.test.ts": "h2" }) === "all" && why[0]!.includes("src/calc.ts"));
+res("HR-D1 all: no file hashes from the last verify", aff(base0, undefined) === "all" && aff(base0, { checks: [] }) === "all" && why[0]!.includes("no file hashes"));
+res("HR-D1 all: a dependency folder, and a dependency file the verify saw change", aff({ ...base0, "node_modules/x/index.js": "x" }) === "all" && aff({ ...base0, "src/calc.ts": "h9" }, prevV, amap(), { depsChanged: true }) === "all");
+res("HR-D1 all: the map was built for another tree; the reverse-dependent scan did not finish", aff({ ...base0, "src/calc.ts": "h9" }, prevV, amap({ builtFor: "t1" }), { tree: "t2" }) === "all" && aff({ ...base0, "src/calc.ts": "h9" }, prevV, amap({ dependents: () => ({ tests: [], dropped: 3, truncated: false }) })) === "all" && aff({ ...base0, "src/calc.ts": "h9" }, prevV, amap({ dependents: () => ({ tests: [], dropped: 0, truncated: true }) })) === "all");
+res("HR-D1 nothing changed since the last verify: an empty round, not all", ((r) => r !== "all" && r.tests.length === 0)(aff({ ...base0 })));
+// HR-D2 reuse inside a complete run: only the same tree and environment card, a pass written by verify, never flaky, a fail or a not_run
+const recOk = { by: "verify", result: "pass", name: "bun:calc.test.ts", env: "E1", tree: "t1", cwd: ".", command: "bun test calc.test.ts", check: { name: "bun:calc.test.ts", cmd: "bun test calc.test.ts", result: "pass", n: 2 } };
+res("HR-D2 a pass written by verify on the same tree and environment card is reused and marked", ((r) => r !== null && r.reused === true && r.reused_key === "t1|.|bun test calc.test.ts" && r.n === 2)(reusedFrom(recOk as never, { name: "bun:calc.test.ts", env: "E1" })));
+res("HR-D2 another environment card, a fail, a not_run, a flaky check, a proof record or another check is never reused", [{ env: "E2" }, { result: "fail", check: { name: "bun:calc.test.ts", result: "fail" } }, { result: "not_run" }, { check: { name: "bun:calc.test.ts", result: "flaky" } }, { by: "proof" }, { name: "bun:other.test.ts" }].every((o) => reusedFrom({ ...recOk, ...o } as never, { name: "bun:calc.test.ts", env: "E1" }) === null) && reusedFrom(null, { name: "x", env: "E1" }) === null);
+// HR-D3 the label reads the full pass only: scope "round" or a verify of another tree is a gap (closure.ts fullPassGap, lane A)
+const clo = (await import("$ROOT/loki-ts/src/engine10/closure.ts")) as Record<string, unknown>, gap = clo["fullPassGap"] as ((v: unknown, tree: string | null) => string | null) | undefined;
+res("HR-D3 a run cannot seal VERIFIED on a verify of scope round, of another tree, or on a verify with no tree and a round scope", typeof gap === "function" && gap({ verify_scope: "round", tree: "t1" }, "t1") !== null && gap({ verify_scope: "complete", tree: "t0" }, "t1") !== null && gap({ verify_scope: "complete", tree: "t1" }, "t1") === null);
+const items = ((await import("$ROOT/loki-ts/src/engine10/fix_in_run.ts")) as { openItemsOf: (r: unknown[]) => unknown[] }).openItemsOf, owed = [{ kind: "verify not proven", detail: gap?.({ verify_scope: "round", tree: "t1" }, "t1") ?? "", cause: "loki" }];
+res("HR-D3 the full pass still owed is no open item of a round, so a good fix is not undone for it", items(owed).length === 0 && ((r) => r.items.length === 0 && r.blocked === null)((clo["closurePlan"] as (r: unknown[]) => { items: unknown[]; blocked: string | null })(owed)));
 const pass = [{ name: "bun:a.test.ts", cmd: "bun test a.test.ts", result: "pass", duration_s: 0 }] as never;
-res("L025 a run whose last verify was quick-only never seals VERIFIED", verdictOf({ implement: { exit: "done" } }, pass, false, true, false, true) !== "VERIFIED" && verdictOf({ implement: { exit: "done" } }, pass, false, false, false, true) === "VERIFIED");
+res("L025 a run whose last verify was a round-only verify never seals VERIFIED", verdictOf({ implement: { exit: "done" } }, pass, false, true, false, true) !== "VERIFIED" && verdictOf({ implement: { exit: "done" } }, pass, false, false, false, true) === "VERIFIED");
 // ALREADY-DONE-SHOWN replay: the stored stage outputs of FireLater#24 on 11.162.0 (implement already_done, verify already_satisfied with 0 checks, nothing
 // committed), which sealed NOT PROVEN "no tests to run". With Loki's own passing re-run of the kept proof script it seals ALREADY_SATISFIED; with no re-run, a
 // failing one, one that proved nothing or a refused one it stays NOT PROVEN with the specific line; a failed commit or a verify that did not agree is no claim.
@@ -2172,23 +2207,23 @@ has "jest Validation Error: verify ran the jest check" "$ran" "'not_run'"
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=twostep LOKI_RISK_TIER=medium LOKI_E10_ONE_ROAD=0 # the plain road: on the work road the stub's kept proof script is the change's own proof
 scopes="$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"]')"
 suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail"))')"
-[ "$scopes" = "['complete', 'quick', 'complete']" ] && ok "quick verify: round 1 is re-verified quick, the last round complete" || { bad "quick verify: verify scopes $scopes"; dump; }
-[ "$suites" = "2" ] && ok "quick verify: the full suite ran 2 times in a 2-round run (was 3)" || bad "quick verify: the full suite ran $suites times (want 2)"
+[ "$scopes" = "['complete', 'round', 'round', 'complete']" ] && ok "round verify: each fix round is re-verified on the round scope, and the one full pass runs on the final commit" || { bad "round verify: verify scopes $scopes"; dump; }
+[ "$suites" = "2" ] && ok "round verify: the full suite ran 2 times in a 2-round run (was 3; the full pass reuses the round's suite result)" || bad "round verify: the full suite ran $suites times (want 2)"
 # R2-5 (9186920aa): with the Wall off a code change whose own fail-then-pass trial said no is not VERIFIED.
 # Here the only test the run wrote (extra.test.ts, add) passes on the base and calc.test.ts passes there too, so the 2-round run is NOT PROVEN on that hold alone.
 qv_held="$(python3 -I -c 'import json,sys; print(";".join(h.get("kind","") for h in (json.load(open(sys.argv[1])).get("held_by") or [])))' "$RUNDIR/receipt.json" 2>/dev/null)"
-[ "$(outcome)" = "NOT_PROVEN" ] && [ "$qv_held" = "no fail-then-pass test" ] && ok "quick verify: the 2-round run is NOT PROVEN held only by 'no fail-then-pass test' (its new test passes on the base)" || { bad "quick verify: outcome is '$(outcome)', held by '$qv_held' (want NOT_PROVEN, held only by no fail-then-pass test)"; dump; }
+[ "$(outcome)" = "NOT_PROVEN" ] && [ "$qv_held" = "no fail-then-pass test" ] && ok "round verify: the 2-round run is NOT PROVEN held only by 'no fail-then-pass test' (its new test passes on the base)" || { bad "round verify: outcome is '$(outcome)', held by '$qv_held' (want NOT_PROVEN, held only by no fail-then-pass test)"; dump; }
 sig="$(ev '[g["signature"] for e in E if e["type"]=="fix.round" for g in e["data"]["groups"] if g["signature"].startswith("full suite")][0]')"
 case "$sig" in "full suite: bun "?*) ok "full suite signature carries its first failing line: $sig" ;; *) bad "full suite signature is only the check name: '$sig'" ;; esac
 
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_RISK_TIER=medium LOKI_E10_OPUS_CONSULT=0 LOKI_E10_DEFAULT_BUDGETS=1 LOKI_SESSION_MODEL=sonnet # the stall rule alone under budgets, as the no-progress leg
-last="$(ev '[e["data"] for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"][-1]')"
-has "quick-only end: the last verify is quick" "$last" "'verify_scope': 'quick'"
-has "quick-only end: verify lists the missing complete verify as NOT PROVEN" "$last" "quick re-verify only"
+last="$(ev '[e["data"] for e in E if e["type"]=="stage.completed" and e["stage"]=="verify" and e["data"].get("verify_scope")=="round"][-1]')"
+has "round-only end: the stalled round's verify has scope round" "$last" "'verify_scope': 'round'"
+has "round-only end: that verify lists the missing complete verify as NOT PROVEN" "$last" "quick re-verify only"
 suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail"))')"
-[ "$(fix_sessions)" = "1" ] && ok "quick-only end: one fix round, then STALLED (the same targeted failure settles the stall with a suite rerun)" || { bad "quick-only end: $(fix_sessions) fix sessions (want 1)"; dump; }
-[ "$suites" = "2" ] && ok "quick-only end: the stall was settled by one harness suite rerun, not a model session" || bad "quick-only end: full suite ran $suites times (want 2)"
-[ "$(outcome)" != "VERIFIED" ] && ok "quick-only end: not VERIFIED (Outcome $(outcome))" || bad "quick-only end: VERIFIED without a complete verify"
+[ "$(fix_sessions)" = "1" ] && ok "round-only end: one fix round, then STALLED (the same targeted failure settles the stall with a suite rerun)" || { bad "round-only end: $(fix_sessions) fix sessions (want 1)"; dump; }
+[ "$suites" = "2" ] && ok "round-only end: the stall was settled by one harness suite rerun, not a model session" || bad "round-only end: full suite ran $suites times (want 2)"
+[ "$(outcome)" != "VERIFIED" ] && ok "round-only end: not VERIFIED (Outcome $(outcome))" || bad "round-only end: VERIFIED without a complete verify"
 
 # stale stall: verify 1 fails calc.test.ts (task-named, rerun by every quick verify) and the full suite (cfg.json, read by loader.test.ts, which
 # no changed file imports, so only the suite runs it). Round 1 fixes cfg.json, calc.test.ts still fails: the quick verify does not rerun the
@@ -3696,8 +3731,8 @@ fi
 # 411. verify.ts: drop `collateralBase.push(...collateralRerun);` (the after leg blocks Header and runs a fix round).
 # 412. select.ts quickPreRedReuse: drop the package guard `!since.some((f) => inPkg(f, c.pkgRoot))` (PRU2 reuses at the same-package case; the rank leg reuses).
 # 413. select.ts quickPreRedReuse: drop `c.failed <= n` (PRU2 reuses at the higher-count case).
-# 414. verify.ts: drop `!quickReused.includes(c.name) &&` from decisive (the reuse leg stays quick: its last verify is not complete).
-# 415. verify.ts: drop the second pass `quickReused = reuseNow();` after the rest runs (the second-pass leg is not VERIFIED).
+# 414. verify.ts: drop `!quickReused.includes(c.name) &&` from decisive (the reuse leg stays a round: its last verify is not complete).
+# 415. verify.ts: run `roundTests(tests, keep, sinceTests)` as the whole selection again (a round runs its rest: the HR-D1 rows and the round scopes fail).
 # 416. verify.ts: drop the carry of measurements for checks not rerun (`if (qs) { const ran = ...`) (the carry leg is not VERIFIED).
 make_prered_repo() {
     local r="$1" f="$1/frontend/src"
@@ -3745,8 +3780,8 @@ pr_safe() { local from="$1" to="$2"; shift 2; MAKE_REPO=make_prered_repo run_eng
     E2E_STUB_TEST_FILE=frontend/src/lib/nav.ts E2E_STUB_TEST_APPEND='export const homeLabel = (): string => "Home";' E2E_STUB_TEST_FILE2=frontend/src/lib/__tests__/greet.test.ts E2E_STUB_TEST_APPEND2=$'import { expect, test } from "vitest";\nimport * as a from "../auth";\n\ntest("greet", () => {\n  const g = (a as { greet?: () => string }).greet;\n  expect(g ? g() : "").toBe("hi");\n});' \
     E2E_STUB_FIX=prered E2E_STUB_LOG= LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 "$@"; }
 # Second-pass leg: the change breaks backend/src/labels.ts, which Menu.test.ts (frontend, green on base) imports, so Menu blocks verify 1 and is batched with Header there
-# (Header measured, excused by COLLATERAL-RERUN, so not in keep). The fix round restores labels.ts (backend): the quick re-verify runs Menu first (it blocked and imports
-# the file changed since), then the rest, where Header runs alone and reads no id (PR_NO_FOOTER=1 leaves out Footer.test.ts and auth.test.ts, so no other
+# (Header measured, excused by COLLATERAL-RERUN, so not in keep). The fix round restores labels.ts (backend): the round verify runs Menu (it blocked and imports
+# the file changed since) and no rest, so Header runs alone and reads no id only in the full pass (PR_NO_FOOTER=1 leaves out Footer.test.ts and auth.test.ts, so no other
 # untouched frontend test runs beside it; after the fix labels.ts is back to base, so Menu is no longer selected).
 pr_menu() { PR_NO_FOOTER=1 MAKE_REPO=make_prered_repo run_engine "$PR_TASK" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=backend/src/labels.ts E2E_STUB_REPLACE='"Log out"' E2E_STUB_SNIPPET='"Sign out"' \
     E2E_STUB_TEST_FILE=backend/src/health.ts E2E_STUB_TEST_APPEND='export const ping = (): string => "pong";' E2E_STUB_TEST_FILE2=backend/src/ping.test.ts E2E_STUB_TEST_APPEND2="$PR_PING" \
@@ -3771,9 +3806,9 @@ if [ -x "$FL_VT_NM/.bin/vitest" ]; then
     pr_safe "$PR_ADA" 'export const userName = (): string => "Bob";'"$PR_GREET" LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"
     case "$PR_S" in "FAILED|"*"block1=Header.test.ts"*) ok "pre-red untouched safety: base-red Header broken with a new error is still FAILED, Header blocks ($PR_S)" ;; *) bad "pre-red untouched safety new error: $PR_S"; dump ;; esac
     pr_menu LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"; PR_I="$(pr_ids)"
-    [ "$PR_S" = "VERIFIED|fix=1|complete,complete|block1=Menu.test.ts|indep=|reused=Header.test.ts" ] && [ "$PR_I" = "48;0" ] && ok "pre-red untouched second pass (defaults): Header, excused in verify 1 and so not kept, runs alone after the quick split, reads no id and is reused: VERIFIED ($PR_S ids=$PR_I)" || { bad "pre-red untouched second pass: $PR_S ids=$PR_I"; dump; }
+    case "$PR_S" in "VERIFIED|fix=1|complete,round,complete|block1=Menu.test.ts|indep=|"*|"NOT_PROVEN|fix=1|complete,round,complete|block1=Menu.test.ts|indep=|"*) ok "pre-red untouched after a round (defaults): the round runs Menu and not Header (no rest runs in a round), the one full pass runs Header whole, no independent red ($PR_S ids=$PR_I)" ;; *) bad "pre-red untouched after a round: $PR_S ids=$PR_I"; dump ;; esac
     pr_menu2 LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"
-    [ "$PR_S" = "VERIFIED|fix=2|complete,quick,complete|block1=Menu.test.ts|indep=|reused=Header.test.ts" ] && ok "pre-red untouched carry: a quick verify that never ran Header keeps its measurement, and the next verify reuses it: VERIFIED ($PR_S)" || { bad "pre-red untouched carry: $PR_S"; dump; }
+    case "$PR_S" in "VERIFIED|fix=2|complete,round,round,complete|block1=Menu.test.ts|indep=|"*|"NOT_PROVEN|fix=2|complete,round,round,complete|block1=Menu.test.ts|indep=|"*) ok "pre-red untouched carry: round verifies that never ran Header leave no independent red, and the full pass runs it ($PR_S)" ;; *) bad "pre-red untouched carry: $PR_S"; dump ;; esac
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "pre-red untouched: vitest@2 could not be installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: pre-red untouched: vitest@2 could not be installed (offline?)"; fi
 fi

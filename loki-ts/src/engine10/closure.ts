@@ -51,7 +51,7 @@ export function closureStop(b: VerifiedBounds, s: { rounds: number; elapsedS: nu
 }
 /** A round moved the run when the next reading is VERIFIED, or still NOT PROVEN with fewer closable items than before. Anything else is undone. */
 export const closureMoved = (before: number, after: number, verdictAfter: string): boolean => verdictAfter === "VERIFIED" || (verdictAfter === "NOT_PROVEN" && after < before);
-/** The independent reviewer's findings on a receipt's NOT PROVEN list (flags and blocks), in receipt order. A first-time flag is still not read by the label rule; the review state of the implement loop is (reviewHolds). */
+/** The independent reviewer's findings on a receipt's NOT PROVEN list (flags and blocks), in receipt order. A first-time DEFECT, or a flag line with no kind, is a reviewer finding on the ledger of util/label_gate.ts (openDefects): it holds the label until it is fixed or disproved by a check Loki ran, and seal.ts reports it as kind "review defect"; LIMIT, INFO and QUESTION lines never hold. The review state of the implement loop is read too (reviewHolds). */
 export const reviewerFlags = (notProven: readonly unknown[]): string[] => notProven.filter((n): n is string => typeof n === "string" && /^cross-review (flag|block) \(/.test(n));
 /** The follow-up review never said which earlier findings are closed. open_unsaid: it did not, and a question for the person was added to the list since (machine.ts holdQuestion). */
 const openUnsaid = (o: Record<string, unknown>): boolean => o["follow"] === true && Number(o["findings"] ?? 0) > 0 && (o["still_open"] === null || o["open_unsaid"] === true);
@@ -87,6 +87,14 @@ export const MAX_NOTES = 5;
 export const notesCapped = (notes: number, reasons: number): boolean => notes >= MAX_NOTES || reasons > notes;
 /** The text of a review note without its `cross-review <level> (<provider>): ` lead. Pure. */
 export const reviewNoteBody = (n: string): string => n.replace(/^cross-review \w+ \([^)]*\):\s*/, "");
+/** The lead of that reason. It is Loki's own next step (machine.ts fullPass runs it after the rounds), so it is never an open item a round works on or is measured by. */
+export const FULL_PASS_LEAD = "the full pass did not run on the final commit: ";
+/** Why no full pass stands behind a reading, or null when one does: the last verify was a round (verify_scope is not "complete"), or it measured another tree than the one sealed. A verify with no `tree` field is judged by its scope alone. Pure. */
+export function fullPassGap(verify: Record<string, unknown> | undefined, tree: string): string | null {
+  const scope = verify?.["verify_scope"], at = verify?.["tree"];
+  if (scope !== "complete") return `${FULL_PASS_LEAD}the last verify was ${typeof scope === "string" ? `a ${scope} pass` : "not recorded as a complete pass"}`;
+  return typeof at === "string" && at !== "" && at !== tree ? `${FULL_PASS_LEAD}the last verify measured another tree` : null;
+}
 const QUESTION_HOLD = /^QUESTION: /; // implement.ts QUESTION_HOLD_LEAD
 /** REVIEW-REREAD (#842): the review state's holds after the follow-up read `fr` of reviewReread's `rr`. Without a usable read (none, not a model read, or no
  *  STILL OPEN line while there was something to judge) the holds are reviewHolds' as before. Otherwise: each question stays; each finding the read lists as still
@@ -240,6 +248,7 @@ const RULES: readonly (readonly [string, ItemClass, RegExp])[] = [
   ["named spec site uncovered", "b", /^named site without a binding case/],
   ["proof re-run did not pass", "b", /^Loki's own re-run of the session's proof script did not pass/],
   ["named site unchanged without a reason", "b", /named site.*unchanged|left unchanged/],
+  ["review defect", "b", /^a reviewer's finding is open/],
   ["review block or UNMET", "b", /^cross-review (block|flag) /],
   ["shared test stand-in changed", "c", /^runner setup file changed: .*\(jest\/vitest manual mock\)/],
   ["shared test setup changed", "c", /^runner setup file changed: /],
@@ -298,15 +307,15 @@ export const ruleOf = (line: string): string | null => RULES.find(([, , rx]) => 
 const KIND_CLASS: Readonly<Record<string, ItemClass>> = {
   "check fails": "b", "check not run": "c", "verify not proven": "a", "weakened test": "b", "runner config": "c", "no agent-independent proof": "b", "no fail-then-pass test": "b",
   "Wall green on base": "b", "config in commit": "b", "changed symbol not referenced": "b", "public function not exercised": "b", "spec site uncovered": "b", "Wall copy or clause": "c",
-  "review block": "b", "open note": "c", "Wall test fails at its committed path": "c",
+  "review block": "b", "review defect": "b", "open note": "c", "Wall test fails at its committed path": "c",
 };
 /** What a closure round may work on, from evaluateSeal's structured reasons: `items` are the class a (more checking) and class b (one more session)
  *  holds, one per kind and detail; `blocked` names the first class c hold (a person, the environment, a fault of Loki's own), which no round can close.
- *  A reviewer note that is not a block is not a hold and is left out of both. */
+ *  A reviewer note that is not a block is not a hold and is left out of both; a reviewer finding that holds (kind "review defect") is class b. */
 export function closurePlan(reasons: readonly Pick<CapReason, "kind" | "detail">[]): { items: OpenItem[]; blocked: string | null } {
   const items: OpenItem[] = [], seen = new Set<string>(); let blocked: string | null = null;
   for (const r of reasons) {
-    if (r.kind === "review note") continue;
+    if (r.kind === "review note" || r.detail.startsWith(FULL_PASS_LEAD)) continue; // a LIMIT, INFO or QUESTION line: never a hold. A held reviewer finding is "review defect", a class b item below
     const rule = RULES.find(([, , rx]) => rx.test(r.detail)), cls: ItemClass = rule ? rule[1] : KIND_CLASS[r.kind] ?? "c", kind = rule ? rule[0] : r.kind, id = `${kind}\n${r.detail}`;
     if (cls === "c") { blocked ??= kind; continue; }
     if (seen.has(id)) continue;

@@ -8,7 +8,7 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import { appProbe, type AppProbeResult } from "../../util/app_probe.ts";
 import { secureScanChanged } from "../../util/secure_scan.ts";
 import { run } from "../../util/shell.ts";
-import { harnessLoad } from "../../runner/load_owner.ts";
+import { harnessLoad } from "../../runner/load_owner.ts"; import { hangReason } from "../../runner/worker_proc.ts";
 import { assertWorkerEnv } from "../worker.ts";
 import { canonicalJson, sha256, signReceipt } from "./seal.ts";
 import { baseMemo, changedFiles } from "./verify.ts";
@@ -145,7 +145,7 @@ export async function runFullSuite(ctx: RunContext, signal: AbortSignal, opts: D
       notProven.add(`not run: ${name} (aborted)`);
       continue;
     }
-    if (r.timedOut && suiteTimeoutOn()) { const why = r.silent ? `stopped after ${cmdSilenceS()}s with no output` : `timed out after ${Math.round((opts.fullSuiteTimeoutMs ?? fullSuiteMs()) / 1000)}s`; checks.push({ name, cmd: shown, result: "not_run", duration_s: durationS, reason: why }); notProven.add(`not run: ${name} (${why})`); continue; } // SUITE-TIMEOUT (dev2 ink s1, pipx s2): a suite killed at its limit is not_run, never FAILED
+    if (r.timedOut && suiteTimeoutOn()) { const why = r.hung ? hangReason(r.hung) : r.silent ? `stopped after ${cmdSilenceS()}s with no output` : `timed out after ${Math.round((opts.fullSuiteTimeoutMs ?? fullSuiteMs()) / 1000)}s`; checks.push({ name, cmd: shown, result: "not_run", duration_s: durationS, reason: why }); notProven.add(`not run: ${name} (${why})`); continue; } // SUITE-TIMEOUT (dev2 ink s1, pipx s2): a suite killed at its limit is not_run, never FAILED
     const out = stripAnsi(`${r.stdout}\n${r.stderr}`), hl = r.exitCode === 0 ? undefined : await harnessLoad({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, skip: installOwned(ctx.repoDir, ctx.outputs().intake?.install_created), out, cmd: spec.cmd, args: spec.args, signal, ...(opts.path ? { env: { PATH: opts.path } } : {}) }), lr = hl?.reason;
     if (lr) { const note = `${lr} (${name}; harness-owned)`; checks.push({ name, cmd: shown, result: "not_run", duration_s: durationS, ...(hl!.external.length ? { load_external: hl!.external, load_note: note } : {}) }); notProven.add(note); continue; } // FC-02: harness-owned, never a code failure; UNRUNNABLE-EXTERNAL: the missing external modules and the line they produced
     const cls = await corroboratePass(classifyCheck({ kind: "test", ok: r.exitCode === 0, out, ...goRunner(spec.cmd, spec.args) }), out, less?.spec ? less.spec.run : spec.cmd, less?.spec ? undefined : spec.args, { cwd: ctx.repoDir, env: suiteEnv(opts.path), signal });

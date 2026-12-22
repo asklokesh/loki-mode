@@ -51,6 +51,7 @@
 # E2E_STUB_NPMRC=1: the implement session also adds a .npmrc with no secret in it (tests/min/engine10-e2e-stub.sh PUSH-SCAN).
 # E2E_STUB_LIMIT=<engine stage> with E2E_STUB_LIMIT_MARK=<file>: that stage's first session hits a weekly usage limit (stderr line, exit 1).
 # E2E_STUB_REVIEW=PASS|FLAG|BLOCK: the seal cross-review session replies with that verdict (tests/min/engine10-e2e-stub.sh).
+# E2E_STUB_RV_SEQ=<dir>: the reviewer answers by the place of its read (1.txt, 2.txt, ... of the reads after verify; 3.fail makes the third exit 1); a read of the build loop answers PASS (tests/min/false-verified.sh RD rows).
 #   overlay: a plain `-p <task>` call copies E2E_STUB_OVERLAY over the cwd (h2h benchmark harness)
 # E2E_STUB_SLEEP=<s>: the implement session sleeps after its edit, so a test can signal the run mid-session (tests/min/run-safety.sh).
 # Q1 PROVE. The listing call ("Loki 10 prove listing"): E2E_STUB_LIST unset writes two asks copied from issue #24's acceptance list (another issue: its
@@ -518,6 +519,18 @@ while k < len(says) - 1:
     try: os.mkdir("%s.%d" % (f, k)); break
     except FileExistsError: k += 1
 print(json.dumps({"type": "result", "result": says[k], "total_cost_usd": 0.002}))' "$E2E_STUB_LINECHECK_FILE"; else echo '{"type":"result","is_error":true,"result":"","total_cost_usd":0}'; fi
+  exit 0
+fi
+if [ "$stage" = review ] && [ -n "${E2E_STUB_RV_SEQ:-}" ]; then # the reviewer by sequence (tests/min/false-verified.sh RD rows): a read before verify wrote the risk record (the build loop's) answers PASS; the k-th read after it answers $E2E_STUB_RV_SEQ/<k>.txt (PASS when there is no such file), and exits 1 when <k>.fail exists
+  _rv_f=""
+  if [ -f ".loki/state/risk-tier.json" ]; then
+    _rv_n=$(( $(cat "$E2E_STUB_RV_SEQ/count" 2>/dev/null || echo 0) + 1 )); echo "$_rv_n" > "$E2E_STUB_RV_SEQ/count"
+    [ -f "$E2E_STUB_RV_SEQ/$_rv_n.fail" ] && exit 1
+    _rv_f="$E2E_STUB_RV_SEQ/$_rv_n.txt"
+  fi
+  python3 -I -c 'import json, os, sys
+f = sys.argv[1]
+print(json.dumps({"type": "result", "result": open(f).read() if f and os.path.isfile(f) else "VERDICT: PASS", "total_cost_usd": 0.01}))' "$_rv_f"
   exit 0
 fi
 if [ "$stage" = review ]; then # the seal cross-review (stages/xreview.ts): E2E_STUB_REVIEW=PASS|FLAG|BLOCK answers in claude's --output-format json shape, with a cost

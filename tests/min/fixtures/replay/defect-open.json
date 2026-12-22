@@ -1,0 +1,19 @@
+{
+  "schema": "loki.v10.receipt/1",
+  "run_id": "e10-20261201T100000Z-0000",
+  "loki_version": "13.12.2",
+  "verdict": "VERIFIED",
+  "tree": "0123456789abcdef0123456789abcdef01234567",
+  "review": {
+    "provider": "claude",
+    "vendor_differs": false,
+    "level": "flag",
+    "ran": "reviewer",
+    "findings": [
+      "DEFECT: src/jobs/notify.ts candidatesFor: it returns every user of the team, including users who turned the notice off, so they get the mail"
+    ]
+  },
+  "not_proven": [
+    "cross-review flag (claude): DEFECT: src/jobs/notify.ts candidatesFor: it returns every user of the team, including users who turned the notice off, so they get the mail"
+  ]
+}

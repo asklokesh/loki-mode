@@ -4,13 +4,13 @@
 // exit code and output. The acceptance line check reads that output, not the reply. (New file: no module owned a harness-run proof; stages/prove.ts is
 // the separate prover session, off by default.)
 import { HOSTILE_HELPER_SH, HOSTILE_ROWS } from "../features/hostile_input.ts";
-import { defaultBudgetsOn } from "./types.ts";
+import { defaultBudgetsOn, hangWatchS } from "./types.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { withheldDir, withheldFile, withheldPath } from "../util/withheld.ts";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { cleanupSessionScratch, createSessionScratch, scratchSessionEnv, TASK_MEMORY_SUBDIR, withScratchMarker } from "../runner/worker_proc.ts";
+import { cleanupSessionScratch, createSessionScratch, hangReason, scratchSessionEnv, TASK_MEMORY_SUBDIR, withScratchMarker } from "../runner/worker_proc.ts";
 import { run } from "../util/shell.ts";
 import { noteHarnessRestored, resultTree, safeGit, withTrackedRestored } from "../util/safe_git.ts";
 import { CONNECTION_ENV } from "./session.ts";
@@ -144,46 +144,146 @@ loki_http() {
   _lstep "end $n $((1 - ok)) $(( $(date +%s) - t0 ))"
   if [ "$ok" = 1 ]; then _lp PROVED "$n" "$what | status $code | $snip"; else _lp FAILED "$n" "$what | wanted $want\${LOKI_BODY_MATCH:+ and a body matching $LOKI_BODY_MATCH}, got $code | $snip"; return 1; fi
 }
+# The hang watch (ps and lsof only, macOS and Linux). A step is hung only when, over a whole stretch (LOKI_E10_HANG_WATCH_S, default 120 s; how long Loki looks, never a limit), it
+# printed no byte, its tree used under 1 s of processor time, no process of the tree started, ended or ran, and nothing it waits on can be named as alive. Anything Loki cannot read is left alone.
+# _ltree <pgid>: prints "<processor seconds of the tree> <1 when a process of it is running, else 0> <its pids>"; fails when the process table cannot be read or the group is gone.
+_ltree() {
+  ps -A -o pid=,ppid=,pgid=,state=,time= 2>/dev/null | awk -v g="$1" '
+    function secs(t,   d, a, p, n, i, v) { d = 0; if (index(t, "-")) { split(t, a, "-"); d = a[1]; t = a[2] } n = split(t, p, ":"); v = 0; for (i = 1; i <= n; i++) v = v * 60 + p[i]; return v + d * 86400 }
+    NF >= 5 { n++; pid[n] = $1; ppid[n] = $2; st[n] = $4; cpu[n] = secs($5); if ($3 == g) { mine[$1] = 1; c++ } }
+    END {
+      if (n == 0 || c == 0) exit 1
+      do { grew = 0; for (i = 1; i <= n; i++) if (!(pid[i] in mine) && (ppid[i] in mine)) { mine[pid[i]] = 1; grew = 1 } } while (grew)
+      t = 0; r = 0; l = ""
+      for (i = 1; i <= n; i++) if (pid[i] in mine) { t += cpu[i]; if (substr(st[i], 1, 1) ~ /[RDU]/) r = 1; l = l (l == "" ? "" : ",") pid[i] }
+      printf "%.2f %d %s\\n", t, r, l
+    }'
+}
+# _llock <pids, comma separated>: "unsure ..." when a process outside the tree has a file open that the tree has open for writing: it may hold the lock the tree waits on (macOS does not show who holds one).
+_llock() {
+  local f files=()
+  while IFS= read -r f; do files+=("$f"); done < <(lsof -nP -a -p "$1" -d 3-65535 -F atn 2>/dev/null | awk '/^f/ { acc = ""; ty = ""; next } /^a/ { acc = substr($0, 2); next } /^t/ { ty = substr($0, 2); next } /^n\\// && ty == "REG" && acc ~ /[wu]/ { print substr($0, 2) }' | sort -u | head -100)
+  [ "\${#files[@]}" -gt 0 ] || return 0
+  lsof -nP -F pn -- "\${files[@]}" 2>/dev/null | awk -v mine=",$1," '/^p/ { pid = substr($0, 2); next } /^n/ && index(mine, "," pid ",") == 0 { print "unsure a file that pid " pid " may hold a lock on: " substr($0, 2); exit }'
+}
+# _lwaits <pids, comma separated>: what the tree waits on. Prints nothing (nothing Loki could see: hung), or one line: "cover <text>" (a sleep or timeout with time left: working), "unsure <text>"
+# (the network, a service or socket outside the tree, or a reading that failed: left alone) or "hung <text>" (a watcher, or a service of the tree that is idle).
+_lwaits() {
+  local p="$1" w
+  w="$(ps -o pid=,etime=,command= -p "$p" 2>/dev/null | awk '
+    function secs(t,   d, a, q, n, i, v) { d = 0; if (index(t, "-")) { split(t, a, "-"); d = a[1]; t = a[2] } n = split(t, q, ":"); v = 0; for (i = 1; i <= n; i++) v = v * 60 + q[i]; return v + d * 86400 }
+    function dur(x,   m) { if (x !~ /^[0-9]+(\\.[0-9]+)?[smhd]?$/) return -1; m = 1; if (x ~ /m$/) m = 60; else if (x ~ /h$/) m = 3600; else if (x ~ /d$/) m = 86400; sub(/[smhd]$/, "", x); return x * m }
+    { age = secs($2); cmd = $0; sub(/^ *[0-9]+ +[^ ]+ +/, "", cmd); n = split(cmd, w, " "); prog = w[1]; sub(/.*\\//, "", prog); want = -1
+      if (cmd ~ /(^| )--watch(All)?(=[^f0 ][^ ]*)?( |$)|nodemon|fswatch|inotifywait|watchman|(tsc|tsup|esbuild|vite|vitest|jest|webpack|sass)[^|;&]* -w( |$)/) watcher = 1
+      if (prog == "sleep") { want = 0; for (i = 2; i <= n; i++) { d = dur(w[i]); if (d < 0) { want = -1; break } want += d } }
+      else if (prog == "timeout" || prog == "gtimeout") { i = 2; while (i <= n && substr(w[i], 1, 1) == "-") i += (w[i] ~ /^(-s|-k|--signal|--kill-after)$/) ? 2 : 1; want = (i <= n) ? dur(w[i]) : -1 }
+      if (want >= 0 && age < want) { print "cover " prog " has " int(want - age) " s left"; fin = 1; exit } }
+    END { if (watcher && !fin) print "hung it is a watcher and waits for file changes" }')"
+  case "$w" in cover*) printf '%s\\n' "$w"; return 0 ;; esac
+  if ! command -v lsof >/dev/null 2>&1; then printf 'unsure lsof is not on this machine, so what it waits on cannot be read\\n'; return 0; fi
+  local net un lk
+  net="$(lsof -nP -a -p "$p" -i -F nT 2>/dev/null | awk '
+    /^n/ { name = substr($0, 2); next }
+    /^TST=/ { st = substr($0, 5); if (name != "") { split(name, ab, "->"); lp = ab[1]; sub(/.*:/, "", lp); local[lp] = 1; if (st == "LISTEN") listen[lp] = 1; else if ((st == "ESTABLISHED" || st == "SYN_SENT") && ab[2] != "") rem[++m] = ab[2] } name = "" }
+    END {
+      for (i = 1; i <= m; i++) { h = rem[i]; q = rem[i]; sub(/:[^:]*$/, "", h); sub(/.*:/, "", q); if (h !~ /^(127\\.|\\[::1\\]|\\[::ffff:127\\.)/) { print "unsure the network: " h ":" q; exit } }
+      for (i = 1; i <= m; i++) { q = rem[i]; sub(/.*:/, "", q); if (!(q in listen) && !(q in local)) { print "unsure a local service on port " q " that this run did not start"; exit } }
+      for (i = 1; i <= m; i++) { q = rem[i]; sub(/.*:/, "", q); if (q in listen) { print "hung port " q ", which is idle"; exit } }
+    }')"
+  [ -n "$net" ] && { printf '%s\\n' "$net"; return 0; }
+  un="$(lsof -nP -a -p "$p" -U -d 3-65535 -F n 2>/dev/null | head -1)"
+  [ -n "$un" ] && { printf 'unsure a local socket whose other end may be outside it\\n'; return 0; }
+  lk="$(_llock "$p")"
+  [ -n "$lk" ] && { printf '%s\\n' "$lk"; return 0; }
+  [ -n "$w" ] && printf '%s\\n' "$w"
+  return 0
+}
+# _lrun <output file> <command...>: runs the command in its own process group (the group Loki started), output to the file, stdin the caller's (a here-document or a pipe still reaches it; a terminal does not). Sets _LR_RC (its exit code),
+# _LR_LATE (1: LOKI_STEP_MAX_S, a limit somebody set, stopped it, code 124) and, when the watch stopped it, _LR_HUNG (seconds with no work, code 125) and _LR_WAIT (what it waited on, or empty).
+# A command that works is never stopped; only the group started here is ever signalled.
+_lrun() {
+  local of="$1" lim="\${LOKI_STEP_MAX_S:-}" pid pg was ticks=0 max=0 stretch per ref_cpu="" ref_pids="" ref_bytes="" idle0=0 cur c_cpu c_run c_pids bytes w tk=0 watch="\${LOKI_E10_HANG_WATCH_S:-120}" samp="\${LOKI_E10_HANG_SAMPLE_S:-10}"
+  shift
+  _LR_RC=0; _LR_LATE=""; _LR_HUNG=""; _LR_WAIT=""
+  if [ -n "$lim" ] && awk -v l="$lim" 'BEGIN{exit !(l ~ /^[0-9]+(\\.[0-9]+)?$/ && l + 0 > 0)}'; then max="$(awk -v l="$lim" 'BEGIN{printf "%d", l * 5 + 0.999}')"; fi
+  stretch="$(awk -v s="$watch" 'BEGIN{ if (s !~ /^[0-9]+(\\.[0-9]+)?$/ || s + 0 <= 0) s = 120; printf "%d", s * 5 + 0.5 }')"
+  per="$(awk -v s="$samp" 'BEGIN{ if (s !~ /^[0-9]+(\\.[0-9]+)?$/ || s + 0 <= 0) s = 10; p = int(s * 5 + 0.5); if (p < 1) p = 1; print p }')"
+  case $- in *m*) was=1 ;; *) was=0 ;; esac
+  set -m  # job control gives the background command its own process group (its pid is the group id)
+  if [ -t 0 ]; then "$@" </dev/null >"$of" 2>&1 & else "$@" <&0 >"$of" 2>&1 & fi
+  pid=$!
+  [ "$was" = 1 ] || set +m
+  pg="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')"  # only the group this function started: when the pid is not its own group leader, it is not watched and only the pid is ever stopped
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$max" -gt 0 ] && [ "$ticks" -ge "$max" ]; then _LR_LATE=1; break; fi
+    sleep 0.2 2>/dev/null || sleep 1
+    ticks=$((ticks + 1))
+    if [ "$pg" = "$pid" ] && [ $((ticks % per)) -eq 0 ]; then
+      cur="$(_ltree "$pid")" || continue
+      read -r c_cpu c_run c_pids <<EOF2
+$cur
+EOF2
+      bytes="$(wc -c <"$of" 2>/dev/null | tr -d ' ')"
+      if [ "$c_run" = 1 ] || [ "$c_pids" != "$ref_pids" ] || [ "$bytes" != "$ref_bytes" ] || awk -v a="$c_cpu" -v b="\${ref_cpu:-0}" 'BEGIN{exit !(a - b >= 1)}'; then
+        ref_cpu="$c_cpu"; ref_pids="$c_pids"; ref_bytes="$bytes"; idle0=$ticks  # something moved: a new quiet stretch starts here
+      elif [ $((ticks - idle0)) -ge "$stretch" ]; then
+        w="$(_lwaits "$c_pids")"
+        case "$w" in
+          cover*|unsure*) idle0=$ticks ;;  # it sleeps on purpose, or waits on something that may be alive: a new quiet stretch starts when that is over
+          *) _LR_HUNG=$(( (ticks - idle0) / 5 )); _LR_WAIT="\${w#hung }"; break ;;
+        esac
+      fi
+    fi
+  done
+  if [ -n "$_LR_LATE" ] || [ -n "$_LR_HUNG" ]; then
+    { # bash prints its own "Terminated" line when it notices the end of a stopped job, whichever command that is: none of it is the step's output
+    if [ "$pg" = "$pid" ]; then kill -TERM -- "-$pid"; else kill -TERM "$pid"; fi
+    ticks=0; while kill -0 "$pid" 2>/dev/null && [ "$ticks" -lt 10 ]; do sleep 0.2 2>/dev/null || sleep 1; ticks=$((ticks + 1)); done
+    if kill -0 "$pid" 2>/dev/null; then if [ "$pg" = "$pid" ]; then kill -KILL -- "-$pid" 2>/dev/null; else kill -KILL "$pid" 2>/dev/null; fi; fi
+    wait "$pid"
+    } 2>/dev/null
+    if [ -n "$_LR_HUNG" ]; then _LR_RC=125; else _LR_RC=124; fi
+  else
+    { wait "$pid"; } 2>/dev/null; _LR_RC=$?
+  fi
+  return 0
+}
+# loki_watch <command...>: for a command of your own that may wait on something that never comes. It runs the command under the same watch: its output is printed when it ends, its exit
+# code is the command's, and when the command stopped working (no output, no processor time, no child at work) the watch stops it, prints one line with what it waited on, and exits 125.
+loki_watch() {
+  local of out
+  of="$(mktemp "\${TMPDIR:-/tmp}/lpw.XXXXXX")" || { "$@"; return $?; }
+  _lrun "$of" "$@"
+  cat "$of" 2>/dev/null; rm -f "$of"
+  if [ -n "$_LR_HUNG" ]; then echo "loki_watch: could not run: it stopped working (no output, no processor time and no child process at work for $_LR_HUNG s); it was waiting on \${_LR_WAIT:-nothing Loki could see}" >&2; return 125; fi
+  return "$_LR_RC"
+}
 # loki_cmd <item number> "<what is proved>" <command...>
 #   Runs the command. Passes when it exits 0. Use it for a test run, a query plan, a file that must exist, anything that is not one HTTP request.
 #   A command whose inputs were fixed before it ran (test 201 = 201, true, echo ok) is not counted: send the request with loki_http, or run the real command here.
+#   The command runs in its own process group under the hang watch above: one that stopped working is stopped (its group only) and printed as "NOTRUN": it could not run, which is neither a pass nor a failure.
 loki_cmd() {
   local n="$1" what="$2"; shift 2
   what="\${what//|//}"
-  local out rc snip t0 lim="\${LOKI_STEP_MAX_S:-}" late="" of pid pg was ticks=0 max=0
+  local out rc snip t0 lim="\${LOKI_STEP_MAX_S:-}" of
   local cmdline; cmdline="$(printf '%s ' "$@" | tr '\\n' ' ' | cut -c1-200)"; cmdline="\${cmdline//|/%7C}"  # a pipe in the command is printed as %7C
   t0="$(date +%s)"; _lstep "start $n $t0 $(printf '%s' "$what" | tr '\\n' ' ')"
   # LOKI_STEP_MAX_S (a positive number of seconds) limits this one command: its own process group is stopped when the time is up. Unset: no limit.
-  if [ -n "$lim" ] && awk -v l="$lim" 'BEGIN{exit !(l ~ /^[0-9]+(\\.[0-9]+)?$/ && l + 0 > 0)}' && of="$(mktemp "\${TMPDIR:-/tmp}/lpo.XXXXXX")"; then
-    max="$(awk -v l="$lim" 'BEGIN{printf "%d", l * 5 + 0.999}')"
-    case $- in *m*) was=1 ;; *) was=0 ;; esac
-    set -m  # job control gives the background command its own process group (its pid is the group id)
-    "$@" </dev/null >"$of" 2>&1 &
-    pid=$!
-    [ "$was" = 1 ] || set +m
-    while kill -0 "$pid" 2>/dev/null; do
-      if [ "$ticks" -ge "$max" ]; then late=1; break; fi
-      sleep 0.2 2>/dev/null || sleep 1
-      ticks=$((ticks + 1))
-    done
-    if [ -n "$late" ]; then
-      pg="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')"  # only the group this function started: when the pid is not its own group leader, only the pid is stopped
-      if [ "$pg" = "$pid" ]; then kill -TERM -- "-$pid" 2>/dev/null; else kill -TERM "$pid" 2>/dev/null; fi
-      ticks=0; while kill -0 "$pid" 2>/dev/null && [ "$ticks" -lt 10 ]; do sleep 0.2 2>/dev/null || sleep 1; ticks=$((ticks + 1)); done
-      if kill -0 "$pid" 2>/dev/null; then if [ "$pg" = "$pid" ]; then kill -KILL -- "-$pid" 2>/dev/null; else kill -KILL "$pid" 2>/dev/null; fi; fi
-      { wait "$pid"; } 2>/dev/null; rc=124
-    else
-      { wait "$pid"; } 2>/dev/null; rc=$?
-    fi
-    out="$(cat "$of" 2>/dev/null)"; rm -f "$of"
+  if of="$(mktemp "\${TMPDIR:-/tmp}/lpo.XXXXXX")"; then
+    _lrun "$of" "$@"; rc="$_LR_RC"; out="$(cat "$of" 2>/dev/null)"; rm -f "$of"
   else
-    out="$("$@" 2>&1)"; rc=$?
+    _LR_LATE=""; _LR_HUNG=""; out="$("$@" 2>&1)"; rc=$?
+  fi
+  if [ -n "$_LR_HUNG" ]; then
+    _lstep "end $n $rc $(( $(date +%s) - t0 ))"
+    _lp NOTRUN "$n" "$what | stopped: no output, no processor time, no child at work for $_LR_HUNG s | waiting on: \${_LR_WAIT:-nothing Loki could see} | cmd: $cmdline"
+    return 1
   fi
   snip="$(printf '%s' "$out" | tail -n 3 | tr '\\n' ' ' | cut -c1-300)"
   # The whole command, where it ran and the end of its output, to LOKI_PROOF_LOG only: what lets Loki read a test file's own result from this step.
   if [ -n "\${LOKI_PROOF_LOG:-}" ]; then printf 'LOKI-PROOF %s RAN %s: %s %s %s %s\\n' "\${LOKI_PROOF_TOKEN:-session}" "$n" "$rc" "$(pwd | base64 | tr -d '\\n')" "$(printf '%s\\0' "$@" | base64 | tr -d '\\n')" "$(printf '%s' "$out" | tail -c 65536 | base64 | tr -d '\\n')" >> "$LOKI_PROOF_LOG" 2>/dev/null; fi
   _lstep "end $n $rc $(( $(date +%s) - t0 ))"
-  if [ -n "$late" ]; then _lp FAILED "$n" "$what | no result after $lim s | cmd: $cmdline| $snip"; _lmore "$n" "$out"; return 1; fi
+  if [ -n "$_LR_LATE" ]; then _lp FAILED "$n" "$what | no result after $lim s | cmd: $cmdline| $snip"; _lmore "$n" "$out"; return 1; fi
   if [ "$rc" = 0 ]; then _lp PROVED "$n" "$what | exit 0 | cmd: $cmdline| $snip"; else _lp FAILED "$n" "$what | exit $rc | cmd: $cmdline| $snip"; _lmore "$n" "$out"; return 1; fi
 }
 # _lmore <item number> <output>: after a failed loki_cmd step, appends the last 40 lines it printed (at most 4000 characters) to LOKI_PROOF_LOG only. Never printed, never fails.
@@ -280,13 +380,31 @@ function proofLines(out: string, token: string): { item: string; ok: boolean; te
   }
   return found;
 }
+/** One acceptance item's tally in a run. not_run counts its steps the hang watch stopped (NOTRUN lines): they are neither passed nor failed, and a line with one is never met. */
+export interface ItemTally { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string; not_run?: number; first_not_run?: string }
+/** The steps of this run the hang watch stopped (HUNG-NOT-SLOW): "LOKI-PROOF <token> NOTRUN <item>: <what> | stopped: no output, no processor time, no child at work for <s> s | waiting on: <x> | cmd: ...". */
+export function notRunLines(out: string, token: string): { item: string; text: string }[] {
+  const found: { item: string; text: string }[] = [];
+  for (const l of out.split("\n")) {
+    const m = /^LOKI-PROOF (\S+) NOTRUN (\d{1,3}): (.*)$/.exec(l.trim()); if (!m || m[1] !== token) continue;
+    const tag = /^(?:item|line|acceptance(?: line| item)?|ask|criterion|ac|#)\s*#?(\d{1,2})\s*[:.)-]/i.exec(m[3]!.trim());
+    found.push({ item: tag ? String(Number(tag[1])) : m[2]!, text: m[3]! });
+  }
+  return found;
+}
+/** The reason of a line with a stopped step: the words of hangReason, from the step's own NOTRUN text. */
+export function notRunReason(text: string): string {
+  const m = /no child at work for (\d+) s \| waiting on: (.*?)(?: \| cmd: .*)?$/.exec(text), w = m?.[2]?.trim();
+  return hangReason({ waiting_on: !w || w === "nothing Loki could see" ? null : w, idle_s: Number(m?.[1] ?? 0) });
+}
 /** The tally of helper lines carrying this run's token: per acceptance line number, how many checks passed and failed, and the first text of each. */
-export function tallyProof(out: string, token: string, repoDir?: string, fns?: ScriptFunctions): Record<string, { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string }> {
-  const t: Record<string, { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string }> = {};
+export function tallyProof(out: string, token: string, repoDir?: string, fns?: ScriptFunctions): Record<string, ItemTally> {
+  const t: Record<string, ItemTally> = {};
   for (const c of proofLines(out, token)) {
     const e = (t[c.item] ??= { proved: 0, failed: 0, real: 0, http: 0 }), txt = c.text.slice(0, 300);
     if (c.ok) { e.proved++; e.first_proved ??= txt; if (realStep(c.text, repoDir, fns)) e.real = (e.real ?? 0) + 1; if (httpStep(c.text)) e.http = (e.http ?? 0) + 1; const kd = repoDir ? stepKind(c.text, repoDir, fns) : "other"; if (kd === "inert") { e.inert = (e.inert ?? 0) + 1; e.first_inert ??= txt; } else e.first_counted ??= txt; } else { e.failed++; e.first_failed ??= txt; }
   }
+  for (const c of notRunLines(out, token)) { const e = (t[c.item] ??= { proved: 0, failed: 0, real: 0, http: 0 }); e.not_run = (e.not_run ?? 0) + 1; e.first_not_run ??= c.text.slice(0, 300); }
   return t;
 }
 /** ADS-REAL (Fable, follow-up to the 11.168.x ADS fix): a passing step that ran something of the repository's, not only a shell builtin. A loki_http request the
@@ -543,7 +661,7 @@ export function keepRunFiles(from: string, to: string): string[] {
   }
   return kept;
 }
-export interface ProofRerun { /** The reviewer's hostile rows this run was given (#689). */ rows?: string; facts?:{ repo: string; base: string }; refused?: string; exit: number | null; seconds: number; proved: number; failed: number; tail: string; script_chars: number; stopped: number; left: number; lines: Record<string, { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string }>; checks?: ProofCheck[]; restored?: string[]; dropped?: string[]; reused?: true; measured_at?: string; /** RUN-SPEED: checks of this run that could not run on this machine (notRunNames), counted in `failed` too; absent when none */ not_run?: number; not_run_names?: string[] }
+export interface ProofRerun { /** The reviewer's hostile rows this run was given (#689). */ rows?: string; facts?:{ repo: string; base: string }; refused?: string; exit: number | null; seconds: number; proved: number; failed: number; tail: string; script_chars: number; stopped: number; left: number; lines: Record<string, ItemTally>; checks?: ProofCheck[]; restored?: string[]; dropped?: string[]; reused?: true; measured_at?: string; /** RUN-SPEED: checks of this run that could not run on this machine (notRunNames) or that the hang watch stopped (NOTRUN lines); counted here and never in `failed`; absent when none */ not_run?: number; not_run_names?: string[]; /** how many of not_run are steps the hang watch stopped */ not_run_hung?: number }
 /** One run of a proof script by Loki: a new scratch directory, the helper with a token that exists only in this run, an empty directory as the argument,
  *  the user's own database settings blanked, and the ownership cleanup afterwards. `plan` gets the scratch directory and names the script and where it runs
  *  (null: nothing is run). Null when no scratch directory could be made. Never throws. */
@@ -559,7 +677,7 @@ async function runProofScript(env: NodeJS.ProcessEnv, signal: AbortSignal | unde
       for (const f of HANDED) { try { const su = withheldFile(runDir, f); if (existsSync(su)) copyFileSync(su, join(scratch.dir, f)); } catch { /* a script that needs it says so */ } } // what Loki handed the session (the card's setup, and the setup fix when the setup check found one)
       const emptyDir = join(scratch.dir, "run"); mkdirSync(emptyDir, { mode: 0o700 }); // the script's argument is an EMPTY directory: the scratch itself holds Loki's helper, and a script that checks for emptiness refused it
       const t0 = Date.now(); ran = true;
-      try { const r = await run(withScratchMarker(scratch, ["bash", p.script, emptyDir]), { check: true, cwd: p.cwd, timeoutMs: (p.limitS ?? proofRerunS(env)) * 1000, group: true, signal, env: { ...blank, ...cardPathEnv(runDir, env), ...scratchSessionEnv(scratch), ...(p.extra ?? {}), LOKI_PROOF_TOKEN: token, LOKI_PROOF_LOG: resultLog } }); exit = r.exitCode; timedOut = r.timedOut === true; out = `${r.stdout}\n${r.stderr}`; }
+      try { const r = await run(withScratchMarker(scratch, ["bash", p.script, emptyDir]), { check: true, cwd: p.cwd, timeoutMs: (p.limitS ?? proofRerunS(env)) * 1000, group: true, hangWatchS: 2 * hangWatchS(env), signal, env: { ...blank, ...cardPathEnv(runDir, env), ...scratchSessionEnv(scratch), ...(p.extra ?? {}), LOKI_PROOF_TOKEN: token, LOKI_PROOF_LOG: resultLog } }); exit = r.exitCode; timedOut = r.timedOut === true; out = `${r.stdout}\n${r.stderr}`; }
       finally { seconds = Math.round((Date.now() - t0) / 1000); } // #713: withScratchMarker hands the script the run's marker, kept by a daemon that leaves the group and drops the nonce
     }
   } catch (e) { out = `Loki's re-run did not complete: ${(e as Error).message}`; }
@@ -568,7 +686,7 @@ async function runProofScript(env: NodeJS.ProcessEnv, signal: AbortSignal | unde
   try { after?.(); } catch { /* what the plan could not undo is left to the scratch cleanup */ }
   const clean = cleanupSessionScratch(scratch);
   const text = out.replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " ");
-  return { ran, exit, timedOut, seconds, text, results: proofLines(logged, token).length ? logged : text, token, stopped: clean.stopped.length, left: clean.left.length };
+  return { ran, exit, timedOut, seconds, text, results: proofLines(logged, token).length || notRunLines(logged, token).length ? logged : text, token, stopped: clean.stopped.length, left: clean.left.length };
 }
 /** Runs a copy of the kept script once, from the repository root, in a new scratch directory that the same ownership cleanup stops and removes afterwards. The copy
  *  lies there beside the helper, as it did where it was written, and a container is given that directory.
@@ -583,7 +701,7 @@ export async function rerunProof(repoDir: string, runDir: string, signal?: Abort
   if (!r) return { exit: null, seconds: 0, proved: 0, failed: 0, tail: "Loki could not create a scratch directory for its own re-run", script_chars: scriptChars, stopped: 0, left: 0, lines: {} };
   const lines = tallyProof(r.results, r.token, repoDir, fns), vals = Object.values(lines); // from the result file when it has lines, else from the output
   const out: ProofRerun = { ...(rows ? { rows } : {}), exit: r.exit, seconds: r.seconds, proved: vals.reduce((a, v) => a + v.proved, 0), failed: vals.reduce((a, v) => a + v.failed, 0), tail: r.text.replace(new RegExp(`LOKI-PROOF ${r.token} `, "g"), "").slice(-TAIL_CHARS), script_chars: scriptChars, stopped: r.stopped, left: r.left, lines, checks: proofChecks(r.results, r.token, repoDir, fns), ...(restored.length ? { restored } : {}), ...(() => { const f = recordedBase(repoDir, runDir); return f ? { facts: f } : {}; })(), ...(() => { const d = Object.values(lines).flatMap((v) => (v.inert && v.first_inert ? [v.first_inert.slice(0, 160)] : [])).slice(0, 20); return d.length ? { dropped: d } : {}; })() };
-  { const nr = r.timedOut || signal?.aborted ? [] : notRunNames(out.checks ?? [], r.text); if (nr.length) { out.not_run = nr.length; out.not_run_names = [...new Set(nr)]; } } // RUN-SPEED
+  { const hung = r.timedOut || signal?.aborted ? [] : notRunLines(r.results, r.token).map((c) => (c.text.split(" | stopped: ")[0] ?? "").slice(0, 80)), nr = r.timedOut || signal?.aborted ? [] : notRunNames(out.checks ?? [], r.text); if (nr.length + hung.length) { out.not_run = nr.length + hung.length; out.not_run_names = [...new Set([...nr, ...hung])]; if (hung.length) out.not_run_hung = hung.length; } } // RUN-SPEED; HUNG-NOT-SLOW: a stopped step is counted here, never as failed
   if (!r.timedOut && !signal?.aborted) saveRerun(repoDir, runDir, out, proofTestRuns(r.results, r.token, repoDir)); // a run that was cut is no result of this tree
   return out;
 }
@@ -846,9 +964,10 @@ export function notRunNames(checks: readonly ProofCheck[], output: string): stri
   return m ? [m[1] === "pg" ? "PostgreSQL" : "redis-server"] : [];
 }
 /** What the prover is told when Loki's own run of its script could not run some of its checks: put the script right, never what a check asks. */
-export function notRunBrief(r: Pick<ProofRerun, "not_run" | "not_run_names">): string {
+export function notRunBrief(r: Pick<ProofRerun, "not_run" | "not_run_names" | "not_run_hung">): string {
   const names = [...new Set(r.not_run_names ?? [])].join(", ");
-  return `Loki ran your script itself and ${r.not_run === 1 ? "one step" : `${r.not_run} steps`} could not run on this machine: ${names} ${/,/.test(names) ? "were" : "was"} not found, or did not start. A step that could not run is not a pass, and Loki counts it as failed. Make your script find the command itself or start what it needs itself, or make it stop with a clear message that names what is missing. Do not change what any check asks.`;
+  const h = r.not_run_hung ?? 0;
+  return `Loki ran your script itself and ${r.not_run === 1 ? "one step" : `${r.not_run} steps`} could not run on this machine: ${names} ${/,/.test(names) ? "were" : "was"} not found, or did not start${h ? ` or stopped working` : ""}. A step that could not run is not a pass, and it keeps its line unmet. Make your script find the command itself or start what it needs itself, or make it stop with a clear message that names what is missing. ${h ? `${h === 1 ? "One step" : `${h} steps`} stopped working (no output, no processor time and no child process at work), so Loki stopped ${h === 1 ? "it" : "them"} and went on: make sure nothing in your script waits on something that never starts. ` : ""}Do not change what any check asks.`;
 }
 /** Whether a step's command names this repository file: a word of the command that is the repo-relative path, an absolute path ending in it, or a
  *  cwd-relative path with at least one directory that the file's path ends with at a "/". Never the bare file name: two test files in different directories
@@ -1243,6 +1362,7 @@ export function ruleStatus(asks: string[], r: ProofRerun | null, base?: ProofBas
   return asks.map((line, i) => {
     const e = r?.lines[String(i + 1)], opt = optionalAsk(line) ? { optional: true as const } : {}, counted = e ? e.proved - (e.inert ?? 0) : 0;
     const ev = (): string => `Loki's own run: ${counted} passing check${counted === 1 ? "" : "s"}; first: ${maskOutbound(e!.first_counted ?? e!.first_proved ?? "")}`.slice(0, 300);
+    if (e && e.not_run && e.failed === 0) return { line, status: "unmet" as const, reason: notRunReason(e.first_not_run ?? "").slice(0, 300), ...opt }; // HUNG-NOT-SLOW: a step that could not run is never a pass, and a line with one is never met
     if (e && e.proved > 0 && e.failed === 0 && counted === 0) return { line, status: "unmet" as const, reason: `its only passing check${e.proved === 1 ? "" : "s"} read nothing of the product or the tree when ${e.proved === 1 ? "it" : "they"} ran (for example: ${maskOutbound(e.first_inert ?? "")}); make the request with loki_http or run the real command inside loki_cmd, so Loki sees it`.slice(0, 300), ...opt };
     if (e && e.proved > 0 && e.failed === 0 && empty.has(i + 1)) return { line, status: "unmet" as const, reason: provesNothingReason(base!, i + 1), ...opt };
     if (e && e.proved > 0 && e.failed === 0 && r?.facts) { const f = outsideFacts(r.facts.repo, r.facts.base, line, asks, read, i === first ? homeless : []), hold = f ? outsideHold({ line, ...f, http: e.http ?? 0 }) : null; if (hold) return treeChanged(r.facts.repo, r.facts.base) === true ? { line, status: "met" as const, evidence: ev(), question: maskOutbound(hold).slice(0, 400), ...opt } : { line, status: "unmet" as const, reason: hold.slice(0, 400), ...opt }; } // OUTSIDE-QUESTION (#770): passing checks on a changed tree are met; the text rule asks the person instead

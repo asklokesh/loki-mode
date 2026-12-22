@@ -14,6 +14,7 @@ import type { BlameLayer } from "../metrics/blame.ts";
 import { atomicWriteJson } from "../util/atomic.ts";
 import { maskOutbound } from "../util/redact.ts"; import { sessionWords } from "../util/withheld.ts";
 import { clipWords, collapseNotProven, firstSentence } from "../util/term_width.ts";
+import { defectsIn, DEFECT_OPEN_LEAD, openFindings, readVerdict, type Defect } from "../util/label_gate.ts"; import { faultDid, faultOf } from "./receipt_story.ts";
 
 /** Each row: the kind names that mean it (the closure.ts RULES name, its seal.ts held_by name, a deep check item), and the plain sentence. */
 export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[] = [
@@ -78,7 +79,8 @@ export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[]
   { kinds: ["review open"], plain: "Review findings from the coding stage are still open." },
   { kinds: ["no stronger model allowed"], plain: "The model this run was allowed to use could not finish this. Loki needs your word to use a stronger one." },
   { kinds: ["review question"], plain: "The reviewer and the builder disagree on what the issue asks. Loki needs your answer." },
-  { kinds: ["review note"], plain: "The reviewer left a note. It does not hold the label." },
+  { kinds: ["review defect"], plain: "A reviewer found a fault. It is still open." },
+  { kinds: ["review note"], plain: "The reviewer left a note (a limit, a piece of information or a question). It does not hold the label." },
   { kinds: ["one reviewer", "reviewer"], plain: "No second reviewer looked at this change." },
   { kinds: ["full suite"], plain: "The full test suite was not run." },
   { kinds: ["full test command"], plain: "The project's full test command was not run." },
@@ -106,7 +108,7 @@ export const LAYER_BY_KIND: Readonly<Record<string, BlameLayer>> = {
   "named spec site uncovered": "model", "spec site uncovered": "model", "acceptance line not addressed": "model", "proof re-run did not pass": "model",
   "named site unchanged without a reason": "model", "review block or UNMET": "model", "review block": "model", "weakened or changed tests": "model", "weakened test": "model",
   "hidden or ignored files changed during the run": "model", "unfinished session": "model", "fix round skipped, suite failures unproven": "model", "a check fails": "model",
-  "check fails": "model", "config in commit": "model", "review open": "model",
+  "check fails": "model", "config in commit": "model", "review open": "model", "review defect": "model",
   // environment
   "container sandbox": "environment", "fails the same way on base (environment)": "environment", "no runner or no test command": "environment", "test command does not run": "environment", "system interpreter": "environment",
   "verify stopped at the run cap": "environment", "time ran out": "environment",
@@ -179,7 +181,7 @@ export const HOLD_CLASS: Readonly<Record<string, HoldClass>> = {
   "shared test setup changed": "decision", "shared test stand-in changed": "decision", "test runner settings changed": "decision", "test settings changed": "decision", "link added": "decision", "named file elsewhere": "decision",
   "unrelated edit": "decision", "protected file changed": "decision", "intended change to a test": "decision", "merge result fails": "work", "merge result not checked": "proof",
   "weakened or changed tests": "decision", "weakened test": "decision", "open choice the issue does not decide": "decision", "open note": "decision", "branch does not merge": "work", "config in commit": "decision",
-  "review note": "disclosure", "one reviewer": "disclosure", "reviewer": "disclosure", "full suite": "disclosure", "full test command": "disclosure", "security scan": "disclosure",
+  "review defect": "work", "review note": "disclosure", "one reviewer": "disclosure", "reviewer": "disclosure", "full suite": "disclosure", "full test command": "disclosure", "security scan": "disclosure",
   "conflict claimed, not measured": "disclosure", "disclosure": "disclosure", "review question": "decision", "no stronger model allowed": "decision",
 };
 export const holdClassOf = (kind: string): HoldClass => HOLD_CLASS[kind] ?? "work";
@@ -208,6 +210,10 @@ export interface DisplayFacts {
   late?: readonly DisplayItem[];
   /** The change touches no code file (receipt text_only, or the receipt.sealed event for a reader with no receipt): three kinds of hold read as one item. */
   textOnly?: boolean;
+  /** The reviewer findings the receipt records (util/label_gate.ts defectsIn): what Loki did with each is told beside it. */
+  defects?: readonly Defect[];
+  /** Set when the receipt says VERIFIED and today's rule reads it lower: the sentence that is its reason (loki_version of the run). */
+  reread?: string;
 }
 /** The next step when Loki only read that the work is there: no test of it ran, so a person looks before they rely on it. */
 export const THERE_LOOK = "Look at the code it named; if it does not do what you asked, start over";
@@ -319,7 +325,16 @@ export function measuredAcceptance(row: { status?: unknown; reason?: unknown } |
 }
 /** The reader's hold on a line the change takes away (quoted.ts askedNotes): the path, and the line with why it matters. */
 const READER_EDIT = new RegExp(`^unrelated edit: (.+?): ${READER_SAYS}the change takes away ([\\s\\S]+)$`);
+/** A reviewer finding of kind DEFECT that is still open (util/label_gate.ts DEFECT_OPEN_LEAD): the person reads "fault", never the reviewer's own kind word.
+ *  detail is "<id>: <text>" as seal records it in held_by; the place is the finding's own, the sentence its first. */
+export const DEFECT_TODO = "Fix it in the pull request before you merge, or run loki start on this task again";
+const DEFECT_ID = /^(D-[0-9a-f]{12}): ([\s\S]*)$/;
+function defectItem(detail: string): DisplayItem {
+  const m = DEFECT_ID.exec(detail), f = faultOf(m ? m[2]! : detail);
+  return { kind: "review defect", class: "work", what: "a reviewer found a fault and it is still open", file: `${f.place ? `${f.place}: ` : ""}${f.first}`.slice(0, 240), todo: DEFECT_TODO, raw: detail };
+}
 function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string, string>>, acceptance?: DisplayFacts["acceptance"]): DisplayItem {
+  if (kind0 === "review defect") return defectItem(detail);
   if (detail.startsWith(QUESTION_OPEN)) return { kind: "review question", class: "decision", what: detail.startsWith(`${QUESTION_OPEN}${LOKI_ASKS}`) ? "Loki needs your answer to finish this" : "the reviewer and the builder disagree on what the issue asks, so Loki asks you", file: detail.slice(QUESTION_OPEN.length + (detail.startsWith(`${QUESTION_OPEN}${LOKI_ASKS}`) ? LOKI_ASKS.length : 0)).trim().slice(0, 400), todo: QUESTION_TODO, raw: detail };
   if (REVIEW_HOLD.test(detail)) return detail.startsWith(FINDING_OPEN)
     ? { kind: "review open", class: "work", what: "a reviewer finding is still open", file: detail.slice(FINDING_OPEN.length).trim().slice(0, 160), todo: "Fix it in the pull request before you merge, or run loki start on this task again", raw: detail }
@@ -361,7 +376,7 @@ const HOLD_QUESTION: Readonly<Record<string, string>> = {
   "acceptance line not addressed": "Is this done", "named site unchanged without a reason": "Should this place have changed", "no check references a changed symbol": "Does a test reach this code",
   "changed symbol not referenced": "Does a test reach this code", "added public function not exercised": "Does a test reach this function", "public function not exercised": "Does a test reach this function",
   "named spec site uncovered": "Does a test reach this place", "spec site uncovered": "Does a test reach this place", "review block or UNMET": "Is the reviewer right", "review block": "Is the reviewer right",
-  "review open": "Is the reviewer right", "weakened or changed tests": "Is this edit of the test right", "named file elsewhere": "Is this the right place", "time ran out": "Can the change merge as it stands",
+  "review open": "Is the reviewer right", "review defect": "Is the reviewer right", "weakened or changed tests": "Is this edit of the test right", "named file elsewhere": "Is this the right place", "time ran out": "Can the change merge as it stands",
   "only agent-authored tests": "Is a test written by the same session enough here", "no agent-independent proof": "Is a test written by the same session enough here", "unfinished session": "Is the work it left needed", "implement stopped at its limit": "Is the change complete without the rest", "review question": "Which of the two do you want", "no stronger model allowed": "May Loki use a stronger model",
 };
 const CLASS_QUESTION: Readonly<Record<HoldClass, string>> = { proof: "Can the change merge without this check", decision: "Is this right", work: "Does this keep the change from being done", disclosure: "Does this matter for the change" };
@@ -391,7 +406,12 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
   const given = f.verdict === "VERIFIED" || f.verdict === "ALREADY_SATISFIED", base = given && late.length ? "NOT_PROVEN" : String(f.verdict ?? ""), seg = new Set((f.baselineLine ?? "").split("; ").map((x) => x.trim()).filter(Boolean));
   const lines = collapseNotProven(f.notProven.filter((l) => typeof l === "string" && l.trim() !== ""));
   const items: DisplayItem[] = [], seen = new Set<string>(), rs = f.checkReasons, labelKeys = new Set<string>(); // labelKeys: the item keys as 11.212.0 counted them, so merging lines never moves the label (the "more than 5" bar)
-  const add = (it: DisplayItem): void => { // DELIVER-ENG C: one item per kind and file, and one per printed line (a repeat is counted on it, never printed twice)
+  const told = (it: DisplayItem): DisplayItem => { // a fault still open says what Loki did with it, and reads as one question for the person once it has been given to the builder
+    if (it.kind !== "review defect") return it;
+    const d = (f.defects ?? []).find((x) => it.raw.startsWith(`${x.id}:`)), did = d ? faultDid(d) : "";
+    return { ...it, ...(did ? { file: `${it.file ?? ""}. ${did}`.replace(/^\. /, "") } : {}), ...(it.cause === "person" ? { class: "decision" as const } : {}) };
+  };
+  const add = (it0: DisplayItem): void => { const it = told(it0); // DELIVER-ENG C: one item per kind and file, and one per printed line (a repeat is counted on it, never printed twice)
     if (it.class !== "disclosure") labelKeys.add(`${it.kind}\n${it.name ?? it.file ?? it.raw}`);
     const k = keyOf(it); if (it.class === "disclosure" || seen.has(k)) return; seen.add(k);
     const same = items.find((x) => lineOf(x) === lineOf(it)); if (same) same.n = (same.n ?? 1) + 1; else items.push(it);
@@ -410,7 +430,7 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
   if (base !== "NOT_PROVEN") return ended({ label: base, reason: null, items, reviewerNotes, disclosures, rest });
   const acc = f.acceptance ?? [], met = acc.filter((a) => a?.status === "met").length, failing = f.failingChecks ?? [];
   const work = items.filter((i) => i.class === "work").length;
-  const why = given ? (f.prScopeOk === false || !(f.prExists && f.branchMerges === false) ? (work ? `${work} left to finish${items.length > work ? `, ${items.length - work} to check` : ""}` : null) : `does not merge into ${targetName(f.target)}`)
+  const why = f.reread ? f.reread : given ? (f.prScopeOk === false || !(f.prExists && f.branchMerges === false) ? (work ? `${work} left to finish${items.length > work ? `, ${items.length - work} to check` : ""}` : null) : `does not merge into ${targetName(f.target)}`)
     : (f.outcome ?? "NOT_PROVEN") !== "NOT_PROVEN" || f.receiptRead === false ? "the run did not finish normally"
     : acc.length === 0 ? "no acceptance line was checked"
     : met < acc.length ? `${acc.length - met} of ${acc.length} acceptance lines not met`
@@ -456,6 +476,8 @@ export function readMergeState(runDir: string): unknown { return readReceiptJson
 export const NO_MERGE_NOTE = "does not merge into ";
 /** The pull-request-scope reasons seal holds as open notes (util/base_guard.ts prScope): the same item displayLabel adds from the pr_scope fact, matched before the open-note rule. */
 export const PR_SCOPE_NOTE = /^the (pull request would merge \d+ files? the label did not measure|pull request into \S+ would not hold what the label measured|pull request target \S+ could not be read|run recorded no base commit, so what the pull request would merge)/;
+/** The not_proven line an older seal wrote for a reviewer flag that starts with DEFECT (util/label_gate.ts reads the same shape). */
+const OLD_DEFECT_NOTE = /^cross-review (?:flag|block) \([^)]*\):\s*\**DEFECT\b/;
 type Ev = { type: string; stage?: string | null; ts?: string; data: Record<string, unknown> };
 /** The display facts of a run from its events and, when it could be read, its receipt.json (held_by, checks, acceptance, proof). One reader for
  *  the terminal, the pull request and the dashboard, so they cannot disagree, and in session words, because the result is kept in the run's folder and in the handoff
@@ -471,19 +493,24 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
   const acc = receipt && Array.isArray(receipt["issue_acceptance"]) ? receipt["issue_acceptance"] : Array.isArray(seal?.["issue_acceptance"]) ? seal!["issue_acceptance"] : null;
   const pExit = receipt ? (receipt["proof_rerun"] as { exit?: unknown } | null | undefined)?.exit : events.findLast((e) => e.type === "proof.rerun")?.data["exit"];
   const scope = pr?.["pr_scope"] as { ok?: unknown; reason?: unknown } | undefined;
-  const said = typeof receipt?.["verdict"] === "string" ? receipt["verdict"] : sealed?.["verdict"], verdict = typeof said === "string" ? currentLabel(said) : null; // an older record keeps its word; it is read here
+  const said = typeof receipt?.["verdict"] === "string" ? receipt["verdict"] : sealed?.["verdict"], stored = typeof said === "string" ? currentLabel(said) : null; // an older record keeps its word; it is read here
+  // The one rule for a stored word (util/label_gate.ts readVerdict): a VERIFIED with a reviewer finding open reads NOT PROVEN, and an older run says so.
+  const reread = receipt && stored === "VERIFIED" ? readVerdict(receipt) : null, lowered = reread !== null && reread.verdict !== "VERIFIED", byDefect = lowered && reread!.why !== null && reread!.why.startsWith(DEFECT_OPEN_LEAD);
+  const verdict = lowered ? currentLabel(reread!.verdict) : stored, defects = receipt ? defectsIn(receipt) : [];
+  const sealedBy = typeof receipt?.["loki_version"] === "string" && receipt["loki_version"] ? ` by Loki ${receipt["loki_version"]}` : "";
   const np = receipt && Array.isArray(receipt["not_proven"]) ? receipt["not_proven"] : Array.isArray(seal?.["not_proven"]) ? seal!["not_proven"] : arr(sealed?.["not_proven"]);
   const prUrl = typeof pr?.["pr_url"] === "string" ? pr["pr_url"] : events.findLast((e) => e.type === "pr.opened")?.data["url"];
   const bm = branchMergesOf(mergeState, receipt), target = bm.target ?? (receipt?.["pr_base"] as { target?: unknown } | undefined)?.target;
   return {
-    verdict, outcome, receiptRead: receipt !== null || verdict !== null, notProven: sessionWords((np as unknown[]).filter((x): x is string => typeof x === "string")),
+    verdict, outcome, receiptRead: receipt !== null || verdict !== null, notProven: sessionWords((np as unknown[]).filter((x): x is string => typeof x === "string" && !(byDefect && OLD_DEFECT_NOTE.test(x) && !x.includes("(disclosed, does not cap")))), // an old receipt's first-time DEFECT line is the "review defect" item below, never a second item
     heldBy: receipt && Array.isArray(receipt["held_by"]) ? sessionWords(receipt["held_by"] as { kind?: unknown; detail?: unknown }[]) : null,
     baselineLine: typeof v?.["baseline_line"] === "string" ? (v["baseline_line"] as string) : null,
     acceptance: sessionWords(acc as { status?: unknown; line?: unknown; reason?: unknown }[] | null), proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
     prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, conflicts: bm.conflicts, target: typeof target === "string" ? target : null,
     prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons, advice: adviceFromEvents(events), rerunHelps: !workRanOut(events),
     ...((receipt?.["text_only"] ?? sealed?.["text_only"]) === true ? { textOnly: true } : {}),
-    preflightStop: preflightStopOf(receipt, done("intake"), done("plan"), done("implement")), late: [...pushScanItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
+    ...(defects.length ? { defects } : {}), ...(lowered ? { reread: `sealed VERIFIED${sealedBy}; reads NOT PROVEN under today's rule${byDefect ? "" : `: ${clipWords(String(reread!.why ?? ""), 200)}`}` } : {}),
+    preflightStop: preflightStopOf(receipt, done("intake"), done("plan"), done("implement")), late: [...(byDefect ? openFindings(receipt).map((d) => defectItem(`${d.id}: ${d.text}`)) : []), ...pushScanItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
   };
 }
 /** True when this attempt ended because no step was left that could move the work: a stop after rounds that moved nothing, a model that read the evidence and

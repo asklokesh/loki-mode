@@ -11,6 +11,7 @@ import { readEvents } from "./events.ts"; import type { EventEnvelope } from "./
 import { isExecutedProof, printable, sealedWallCopy, sealedWallDir, withExplain, type ExplainRec } from "../util/check_result.ts";
 import { kidOf, loadSigningKey, receiptSha256, signReceipt } from "./stages/seal.ts";
 import { ATTEST_FILE, exportDsseReceipt, isAttestationFile, isEnvelope, outcomeOf, runIdGuard, verifyAttestation, verifyDsseReceipt } from "../features/receipt_dsse.ts";
+import { DEFECT_OPEN_LEAD, readVerdict } from "../util/label_gate.ts";
 import { verifyGroup } from "../features/speed/seal_group.ts"; import { composeComposite, compositeHash, compositeLines, isComposite, verifyComposite } from "../util/composite_seal.ts"; import { takePubkey } from "./keys_cmd.ts"; import { receiptScreensProblem } from "../features/visual_evidence.ts";
 export type Verdict = "VERIFIED" | "UNSIGNED" | "TAMPERED" | "UNCHECKED";
 export interface VerifyResult { verdict: Verdict; reasons: string[]; receiptSha256?: string; inFlight?: true } // inFlight: VERIFIED only up to the signed seal checkpoint (VerifyDeps.inFlight)
@@ -198,8 +199,9 @@ async function attestFileCmd(path: string, deps: VerifyDeps, rec: ExplainRec, ma
   }
   rec.verdict = a.verdict; rec.reasons = note ? [...a.reasons, note.slice(2, -1)] : a.reasons;
   if (a.verdict === "VERIFIED") {
-    const outcome = (() => { try { return outcomeOf(JSON.parse(readFileSync(join(dirname(path), "receipt.json"), "utf8"))); } catch { return "UNREADABLE"; } })();
-    if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") { rec.verdict = `NOT VERIFIED (run outcome ${outcome})`; process.stdout.write(`run: ${path}\nverdict: NOT VERIFIED (run outcome ${outcome}; evidence bundle integrity intact)${note}\n${a.summary ?? ""}\n`); return 4; }
+    const read = (() => { try { const j = JSON.parse(readFileSync(join(dirname(path), "receipt.json"), "utf8")) as Record<string, unknown>; return { outcome: outcomeOf(j), why: readVerdict(j).why }; } catch { return { outcome: "UNREADABLE", why: null }; } })();
+    const outcome = read.outcome, said = read.why !== null && read.why.startsWith(DEFECT_OPEN_LEAD) ? read.why.replace(/\bDEFECT\b/g, "fault") : `run outcome ${outcome}`; // an open reviewer finding is named as it is, not as an outcome
+    if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") { rec.verdict = `NOT VERIFIED (${said})`; process.stdout.write(`run: ${path}\nverdict: NOT VERIFIED (${said}; evidence bundle integrity intact)${note}\n${a.summary ?? ""}\n`); return 4; }
   }
   process.stdout.write(`run: ${path}\nverdict: ${a.verdict}${note}\n`);
   for (const r of a.reasons) process.stdout.write(`  ${r}\n`);

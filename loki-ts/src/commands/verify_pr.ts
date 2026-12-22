@@ -25,14 +25,14 @@ import { failureClassOf, failureLines } from "../util/check_result.ts";
 import { ALWAYS_CONFIG, INTENDED_CHANGE, isProofSidePath, protectedChanges, type ProtectedChange, renamesBetween } from "../features/runner_config.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
 import { stubLanguage, stubsFor } from "../util/base_stubs.ts";
-import { type Candidate, label, notCounted, partsOf, type ProofBlock, proofBlock, readProof, type Verified, whyNot } from "../util/label_gate.ts";
+import { type Candidate, type Defect, DEFECT_OPEN_LEAD, label, notCounted, partsOf, type ProofBlock, proofBlock, readProof, type Verified, whyNot } from "../util/label_gate.ts";
 import { addedByPr, type BaseFailure, baseFailures, type ChangeAuthors, type CheckSource, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, taskChecks, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence, type TextVersion, usableLines } from "../contrib/verify_pr_f2p.ts";
 import { holeProof } from "../supply/hole_proof.ts";
 import { depFilesAt, isDepFile, type LockText } from "../supply/lock_read.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
-import { attestedWorkflow, runAttest } from "../features/pr_statement.ts";
+import { attestedWorkflow, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest } from "../util/receipt_record.ts";
 
 /** Reads `path` and applies `test` to its text; an unreadable file counts as a hit (fail closed). */
 function textMatchesOrUnreadable(path: string, test: (txt: string) => boolean): boolean {
@@ -129,6 +129,8 @@ export interface VerifyPrDeps {
   issue: (ref: string) => IssueInfo;
   /** The head commit and the target branch's tip as they are now, read again after the checks ran; null when they could not be read. */
   current: (ref: PrRef) => { head: string; target: string } | null;
+  /** What Loki's own newest receipt on the pull request leaves open; null when there is none. Throws when the comments cannot be read. */
+  findings?: (ref: PrRef, author: string | null) => { runId: string; open: Defect[] } | null;
   checkout: (ref: PrRef, meta: PrMeta, workDir: string) => Checkout;
   /** Known holes: the dependency files of both sides, read from the checkouts when the pull request changes one. Nothing of the pull request is run. */
   depFiles?: (base: LockText[], head: LockText[], changed: readonly string[]) => void;
@@ -158,7 +160,7 @@ export interface LabelV2Reading {
 }
 export interface VerifyPrResult {
   label_v2?: LabelV2Reading;
-  /** VERIFIED: a check from a trusted linked issue failed on base and passed on head, with tests the pull request did not write or change. TESTED: no such check, and the pull request's own tests failed on base and passed on head (not independent proof). */
+  /** VERIFIED: a check from a trusted linked issue failed on base and passed on head, with tests the pull request did not write or change. TESTED: no such check, and the pull request's own tests failed on base and passed on head (not independent proof). Neither is given while Loki's own review of the pull request has a finding open. */
   verdict: Verified | "TESTED" | "NOT PROVEN";
   /** The last rule's record (util/label_gate.ts), one part per check of the issue. Whoever reads a stored result judges it again. */
   proof?: ProofBlock;
@@ -363,6 +365,10 @@ export function defaultCurrent(ref: PrRef, env: NodeJS.ProcessEnv = process.env)
     const target = branchTip(ref.repo, now.b, env, host) ?? now.t;
     return now.s && SHA.test(now.s) && target && SHA.test(target) ? { head: now.s, target } : null;
   } catch { return null; }
+}
+function defaultFindings(ref: PrRef, author: string | null, env: NodeJS.ProcessEnv): { runId: string; open: Defect[] } | null {
+  const said = sh(["api", "--paginate", `repos/${ref.repo}/issues/${ref.number}/comments?per_page=100`, "--jq", '.[] | select(.body | contains("<!-- loki-receipt")) | {login: (.user.login // ""), association: (.author_association // ""), body: .body} | @json'], env, ref.host ?? GITHUB);
+  return openOnPullRequest(said.split("\n").filter(Boolean).map((l) => JSON.parse(l) as { login: string; association: string; body: string }), author);
 }
 /** GitHub lists at most this many files of a pull request and does not say when it left some out. */
 const PR_FILES_MAX = 3000;
@@ -1051,13 +1057,15 @@ function placeFences(fences: readonly TestFence[], trees: readonly string[]): st
 export function judgePr(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPrResult {
   const t0 = Date.now(), later: Later = {}, v1 = judgePrSteps(ref, deps, workDir, later);
   const measured = deps.labelV2 ? { ...v1, label_v2: later.baseTests?.(v1) ?? notMeasured(v1, "the pull request could not be run, so nothing was measured") } : v1;
-  const r = voidIfMoved(measured, deps);
+  const r = heldByFinding(voidIfMoved(measured, deps), deps, later.author ?? null);
   return { ...r, durations: { ...r.durations, total_s: Math.round((Date.now() - t0) / 100) / 10 } };
 }
 
 /** The route through the base commit's tests, set by judgePrSteps once both trees can be run. */
 interface Later {
   baseTests?: (v1: VerifyPrResult) => LabelV2Reading;
+  /** Who opened the pull request. */
+  author?: string;
 }
 const BASE_ROUTE_RUNS = 3;
 const BASE_ROUTE_FILES = 20;
@@ -1075,6 +1083,19 @@ function voidIfMoved(res: VerifyPrResult, deps: VerifyPrDeps): VerifyPrResult {
   return { ...res, verdict: "NOT PROVEN", voided: moved, reasons: [`void: ${moved}, so the ${res.verdict} label is withdrawn: run it again`, ...res.reasons] };
 }
 
+/** The one rule for a reviewer's finding (util/label_gate.ts openDefects) on this road: no model reads the change here, so a finding that Loki's own review left open on the pull request keeps VERIFIED and TESTED off it. The finding goes into the stored record too. */
+function heldByFinding(res: VerifyPrResult, deps: VerifyPrDeps, author: string | null): VerifyPrResult {
+  if (!deps.findings || (res.verdict === "NOT PROVEN" && res.label_v2?.label !== "VERIFIED" && res.label_v2?.label !== "TESTED")) return res;
+  let on: { runId: string; open: Defect[] } | null = null, unread = false;
+  try { on = deps.findings(res.pr, author); } catch { unread = true; }
+  const reasons = unread ? ["the comments of the pull request could not be read, so Loki does not know whether its own review left a finding open: run it again"]
+    : (on?.open ?? []).map((d) => `${DEFECT_OPEN_LEAD}${cleanLine(d.text).slice(0, 300)} (${d.id}, run ${on!.runId}): run loki start on the pull request to have it fixed or disproved`);
+  if (reasons.length === 0) return res;
+  if (res.label_v2) res = { ...res, label_v2: { ...res.label_v2, label: "NOT PROVEN", reasons: [...reasons, ...res.label_v2.reasons] } };
+  if (res.verdict === "NOT PROVEN") return res;
+  return { ...res, verdict: "NOT PROVEN", reasons: [...reasons, ...res.reasons], ...(res.proof && on ? { proof: { ...res.proof, stands: false, by: null, why: reasons[0]!, defects: on.open, tree: "" } } : {}) };
+}
+
 function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: Later = {}): VerifyPrResult {
   const durations: Record<string, number> = {};
   const res: VerifyPrResult = { verdict: "NOT PROVEN", reasons: [], pr: ref, base: null, head: null, checks: [], criteria: 0, blocked: false, issues: [], notes: [], durations };
@@ -1083,7 +1104,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
   const timed = <T>(k: string, f: () => T): T => { const t = Date.now(); try { return f(); } finally { durations[k] = Math.round(((durations[k] ?? 0) * 1000 + Date.now() - t) / 100) / 10; } };
   const few = (l: readonly string[], n = 5): string => `${l.slice(0, n).join(", ")}${l.length > n ? ` and ${l.length - n} more` : ""}`;
   const meta = deps.prMeta(ref);
-  res.base = meta.baseSha; res.head = meta.headSha;
+  res.base = meta.baseSha; res.head = meta.headSha; if (meta.author) later.author = meta.author;
   // Why no trusted issue gives a check; null when one does. With a reason, the pull request's own tests are the proof (TESTED at best).
   let why: string | null = null;
   const bodies: string[] = [], checks: string[] = [], fences: TestFence[] = [];
@@ -1937,7 +1958,7 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
 function realDeps(ref: PrRef, o: { outDir: string; env: NodeJS.ProcessEnv; out: (s: string) => void; err: (s: string) => void }, inject: Partial<VerifyPrDeps>): VerifyPrDeps {
   const { outDir, env, out, err } = o;
   const base: Omit<VerifyPrDeps, "image" | "install"> = {
-    prMeta: (r) => defaultPrMeta(r, env), current: (r) => defaultCurrent(r, env), issue: (r) => defaultIssue(r, env, ref.host), checkout: (r, m, w) => defaultCheckout(r, m, w, env),
+    prMeta: (r) => defaultPrMeta(r, env), current: (r) => defaultCurrent(r, env), findings: (r, a) => defaultFindings(r, a, env), issue: (r) => defaultIssue(r, env, ref.host), checkout: (r, m, w) => defaultCheckout(r, m, w, env),
     sandbox: (d, c, op) => defaultSandbox(d, c, env, op), packageSuites: defaultPackageSuites, outDir, env, out, err,
   };
   const deps: VerifyPrDeps = {

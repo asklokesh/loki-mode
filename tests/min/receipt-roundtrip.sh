@@ -1508,4 +1508,46 @@ pfe="$(cd "$T/pfr" && LOKI_DIR="$T/pfr/.loki" bun "$ROOT/loki-ts/src/cli.ts" rec
 grep -Eq '^        list\|show\|.*\|files\)$' "$ROOT/autonomy/loki" && ok "F849 loki receipt files is known without bun on PATH" || bad "F849 autonomy/loki does not hand receipt files to the engine"
 grep -q 'name: loki-proof' "$ROOT/.github/workflows/loki-verify-pr.yml" && grep -q 'name: loki-proof' "$ROOT/.github/workflows/loki-issue-to-pr.yml" && ok "F849 both workflows upload the loki-proof artifact and never write it to the branch" || bad "F849 workflows lack the loki-proof upload"
 
+# D1 (honest label, one rule for every reader of a stored word): a receipt of the old shape (no proof key) whose word is VERIFIED and whose not_proven holds a
+# first-time `cross-review flag (claude): DEFECT:` line reads NOT PROVEN through outcomeOf (loki verify, attempts, driver) and through the result the Hub reads
+# (displayFactsOf, displayLabel, runResultOf), with the reason named and the word DEFECT not shown; the same receipt with only LIMIT and INFO lines still reads
+# VERIFIED. Planted defects: D1a receipt_dsse.ts outcomeOf: return j["verdict"] again; the first outcome leg fails. D1b hold_labels.ts displayFactsOf: read
+# the stored word again; the Hub legs say VERIFIED.
+cat > "$T/defect-read.ts" <<'TS'
+const src = `${process.env.RT_ROOT}/loki-ts/src`;
+const { outcomeOf } = await import(`${src}/features/receipt_dsse.ts`);
+const { readVerdict, DEFECT_OPEN_LEAD } = await import(`${src}/util/label_gate.ts`);
+const { displayFactsOf, displayLabel, runResultOf } = await import(`${src}/engine10/hold_labels.ts`);
+const say = (k: string, v: unknown): void => console.log(`${k}=${String(v)}`);
+const cand = { id: "tests/ticketNotifications.test.ts: sends one notice", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: { text: "expect(sent).toBe(1)", line: 12 }, rests_on: { kept: ["candidatesFor"], invented: [] }, kept_lines_ran: ["backend/src/jobs/processors/ticketNotifications.ts:40"] };
+const base = { schema: "loki.v10.receipt/1", run_id: "e10-d1", verdict: "VERIFIED", loki_version: "13.12.2", tree: "t".repeat(40), review: { level: "flag" }, proof: { stands: true, by: cand.id, why: "", candidates: [cand] } }; // a check that stands, so only the finding can lower it; no proof.defects key: the old shape
+const flag = "cross-review flag (claude): DEFECT: backend/src/jobs/processors/ticketNotifications.ts candidatesFor sends the notice twice for one ticket";
+const withDefect = { ...base, not_proven: [flag], review: { level: "flag", findings: ["DEFECT: backend/src/jobs/processors/ticketNotifications.ts candidatesFor sends the notice twice for one ticket"] } };
+const lesser = { ...base, not_proven: ["cross-review flag (claude): LIMIT: the batch size is fixed at 50", "cross-review flag (claude): INFO: the helper could be shared"], review: { level: "flag", findings: ["LIMIT: the batch size is fixed at 50", "INFO: the helper could be shared"] } };
+const ev = [{ type: "receipt.sealed", ts: "2026-12-22T16:56:45Z", data: { verdict: "VERIFIED" } }];
+const read = (r: Record<string, unknown>) => { const f = displayFactsOf(ev as never, r, "VERIFIED"), dl = displayLabel(f), res = runResultOf({ runId: "e10-d1", events: ev as never, receipt: r }); return { f, dl, res }; };
+say("outcomeDefect", outcomeOf(withDefect));
+say("whyDefect", readVerdict(withDefect).why?.startsWith(DEFECT_OPEN_LEAD) === true);
+const d = read(withDefect);
+say("hubVerdict", d.f.verdict);
+say("hubLabel", d.dl.label);
+say("hubReason", d.dl.reason);
+say("hubItem", d.dl.items.map((i: { kind: string; what: string; file: string | null; todo: string }) => `${i.kind} | ${i.what} | ${i.file} | ${i.todo}`).join(" ;; "));
+say("resultLabel", d.res.label);
+say("resultLeft", d.res.left.map((i: { what: string }) => i.what).join(" ;; "));
+say("noWordDefect", !/DEFECT/.test(JSON.stringify({ l: d.dl.items.map((i: { what: string; file: string | null; todo: string }) => [i.what, i.file, i.todo]), left: d.res.left.map((i: { what: string }) => i.what), next: d.res.next, reason: d.dl.reason })));
+say("outcomeLesser", outcomeOf(lesser));
+const l = read(lesser);
+say("lesserLabel", l.dl.label);
+say("lesserResult", l.res.label);
+TS
+d1o="$(cd "$ROOT/loki-ts" && RT_ROOT="$ROOT" bun "$T/defect-read.ts" 2>&1)"
+d1v() { printf '%s\n' "$d1o" | sed -n "s/^$1=//p"; }
+[ "$(d1v outcomeDefect)" = "NOT_PROVEN" ] && [ "$(d1v whyDefect)" = true ] && ok "D1 an old shape receipt that says VERIFIED with a first-time DEFECT line open reads NOT PROVEN through outcomeOf, and the reason is the open finding" || bad "D1 outcome: $d1o"
+[ "$(d1v hubLabel)" = "NOT_PROVEN" ] && [ "$(d1v resultLabel)" = "NOT_PROVEN" ] && case "$(d1v hubReason)" in "sealed VERIFIED by Loki 13.12.2; reads NOT PROVEN under today's rule") true ;; *) false ;; esac && ok "D1 the result the Hub reads says NOT PROVEN and that the record was sealed VERIFIED by an older Loki" || bad "D1 hub: $d1o"
+case "$(d1v hubItem)" in "review defect | a reviewer found a fault and it is still open | backend/src/jobs/processors/ticketNotifications.ts: "*"| Fix it in the pull request before you merge, or run loki start on this task again") ok "D1 the open finding is one item: the fault, its file, and what to do" ;; *) bad "D1 item: $d1o" ;; esac
+[ "$(d1v noWordDefect)" = true ] && ok "D1 no line a person reads holds the word DEFECT" || bad "D1 the word DEFECT is shown: $d1o"
+[ "$(d1v outcomeLesser)" = "VERIFIED" ] && [ "$(d1v lesserLabel)" = "VERIFIED" ] && [ "$(d1v lesserResult)" = "VERIFIED" ] && ok "D1 the same receipt with only LIMIT and INFO lines still reads VERIFIED" || bad "D1 lesser: $d1o"
+case "$(d1v hubItem)" in *LIMIT*|*INFO*) bad "D1 a lesser note leaked into the defect item" ;; esac
+
 finish

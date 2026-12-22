@@ -79,12 +79,70 @@ export function failedFirst<T extends TestRef>(tests: T[], prior: ReadonlyArray<
   return [...tests.filter((t) => red.has(refName(t))), ...tests.filter((t) => !red.has(refName(t)))];
 }
 
-/** L025: a fix round's quick verify. `first` holds what can have changed or must prove the task: the checks that blocked the previous verify, the
- *  Wall and task-named tests (`keep`), and tests impacted by files changed since that verify (`since`); `rest` is everything else, run only once
- *  `first` holds no decisive failure, so the complete selection runs once, last. Order is preserved within each part. */
-export function quickSplit<T extends TestRef>(tests: T[], keep: ReadonlySet<string>, since: ReadonlyArray<TestRef>): { first: T[]; rest: T[] } {
-  const want = new Set([...keep, ...since.map(refName)]), first = tests.filter((t) => want.has(refName(t)));
-  return { first, rest: tests.filter((t) => !want.has(refName(t))) };
+/** What a round verify may leave out. A round (a verify after a fix round, a commit hook round or a closure round) runs only: the checks that failed or could
+ *  not run in the last verify, the Wall and the task's own tests (`keep`), and what the change since that verify affects (`affected`). It runs no `rest`: the one
+ *  complete verify before the label (machine.ts) measures everything again on the final commit, so a break in a test called unaffected is found there. */
+export function roundTests<T extends TestRef>(tests: T[], keep: ReadonlySet<string>, aff: ReadonlyArray<TestRef>): T[] {
+  const want = new Set([...keep, ...aff.map(refName)]);
+  return tests.filter((t) => want.has(refName(t)));
+}
+
+/** The code graph as `affected` reads it: every test, what the files reach, and the tests that import those files. `builtFor` is the tree the map was built on. */
+export interface AffectMap {
+  tests: ReadonlyArray<TestRef>;
+  builtFor?: string;
+  impacted(files: string[]): TestRef[];
+  dependents(files: string[]): { tests: TestRef[]; dropped: number; truncated: boolean };
+}
+export interface AffectOpts {
+  /** A manifest, lockfile, runner or build config, env file or CI file (verify.ts reuseCfg, plus the CI and env files named here). */
+  configLike(f: string): boolean;
+  /** The tree the files are in now; with `map.builtFor` a mismatch means the map is for another tree. */
+  tree?: string;
+  /** A dependency file changed (verify.ts depsFresh), or a dependency folder did. */
+  depsChanged?: boolean;
+  /** Every selected test with the command line it runs: a test whose command names a changed file is affected. */
+  commands?: ReadonlyArray<{ test: TestRef; line: string }>;
+  /** Why the answer is "all", for the event record. */
+  onAll?(why: string): void;
+}
+export type Affected = "all" | { since: string[]; tests: TestRef[] };
+const DEP_DIR = /(?:^|\/)(?:node_modules|\.venv|venv|vendor|site-packages|\.tox|\.yarn)(?:\/|$)/;
+const CI_OR_ENV = /(?:^|\/)(?:\.github\/|\.gitlab-ci|\.circleci\/|Jenkinsfile|azure-pipelines|\.travis|\.env(?:\.|$)|Dockerfile|docker-compose|Makefile$)/;
+/** A source the map and the reverse-dependent scan can read: JS, TS and Python (features/dependents.ts reads no other language). Not a fixture, migration, snapshot or generated file. */
+const KNOWN_SOURCE = /\.(?:[cm]?[jt]sx?|py)$/;
+const NOT_KNOWN = /(?:^|\/)(?:migrations?|fixtures?|__snapshots__|snapshots?|generated|__generated__|dist|build)(?:\/|$)|\.(?:generated|gen|min|snap)\.|\.snap$|\.d\.ts$/;
+/** The checks a round runs besides the ones that failed or could not run: "all" whenever Loki cannot tell what a change reaches. Pure.
+ *  `all` when: the last verify has no file hashes (or none of this run); a changed file is not a source the map knows (not code, a migration, a fixture, a generated
+ *  file, a language the dependency scan does not read); a manifest, lockfile, runner or build config, env file or CI file changed; a file was deleted, renamed or left
+ *  the diff; a dependency folder or file changed; the map was built for another tree; the dependency scan was cut short. Suites, lint, typecheck and build are not
+ *  tests: verify.ts treats them as affected by any code change. Otherwise the tests the map reaches from the files changed since that verify, the changed test
+ *  files, their reverse dependents, and every test whose command names a changed file. */
+export function affected(prev: Record<string, unknown> | undefined, now: Record<string, string>, map: AffectMap, o: AffectOpts): Affected {
+  const all = (why: string): "all" => { o.onAll?.(why); return "all"; }, hashes = prev?.file_hashes;
+  if (!hashes || typeof hashes !== "object") return all("the last verify has no file hashes");
+  const before = hashes as Record<string, string>, since = changedSince(before, now);
+  if (o.depsChanged) return all("a dependency file or folder changed");
+  if (o.tree !== undefined && map.builtFor !== undefined && map.builtFor !== o.tree) return all("the test map was built for another tree");
+  const gone = since.find((f) => now[f] === "-" || (before[f] !== undefined && now[f] === undefined));
+  if (gone) return all(`a file was deleted, renamed or left the change: ${gone}`);
+  const dep = since.find((f) => DEP_DIR.test(f)); if (dep) return all(`a dependency folder changed: ${dep}`);
+  const cfg = since.find((f) => o.configLike(f) || CI_OR_ENV.test(f)); if (cfg) return all(`a manifest, config, env or CI file changed: ${cfg}`);
+  const isTest = new Set(map.tests.map((t) => t.path)), odd = since.find((f) => !isTest.has(f) && (!KNOWN_SOURCE.test(f) || NOT_KNOWN.test(f)));
+  if (odd) return all(`a changed file the test map does not know: ${odd}`);
+  const reach = map.impacted(since), dependents = map.dependents(since);
+  if (dependents.truncated || dependents.dropped > 0) return all("the reverse-dependent scan did not finish");
+  const named = (o.commands ?? []).filter((c) => since.some((f) => c.line.includes(f))).map((c) => c.test), own = map.tests.filter((t) => since.includes(t.path));
+  const seen = new Set<string>(), tests = [...reach, ...own, ...dependents.tests, ...named].filter((t) => { const k = refName(t); if (seen.has(k)) return false; seen.add(k); return true; });
+  return { since, tests };
+}
+
+/** REUSE IN A COMPLETE RUN: the check a record of this run lets a complete verify skip, or null. The record (util/check_result.ts findCheck, found by tree, cwd, command and variable names) must have been written
+ *  by verify, for this check, under the same environment card and install record (`env`), with a result of pass that the check it carries agrees with; a fail (the record keeps no ids or output a fix brief needs),
+ *  a not_run, a flaky check and a record of the proof or the seal are never reused. */
+export function reusedFrom<C extends { name: string; result?: unknown }>(rec: { by?: unknown; result?: unknown; name?: unknown; env?: unknown; check?: C; tree?: unknown; cwd?: unknown; command?: unknown } | null | undefined, want: { name: string; env: string }): (C & { reused: true; reused_key: string }) | null {
+  if (!rec || rec.by !== "verify" || rec.result !== "pass" || rec.name !== want.name || rec.env !== want.env || !rec.check || rec.check.name !== want.name || rec.check.result !== "pass") return null;
+  return { ...rec.check, reused: true, reused_key: `${String(rec.tree)}|${String(rec.cwd)}|${String(rec.command)}` };
 }
 
 export const QUICK_ONLY_NOTE = "quick re-verify only: the complete verify did not run after the last fix round";
@@ -95,8 +153,8 @@ export const QUICK_ONLY_NOTE = "quick re-verify only: the complete verify did no
  *  check new: only when the check's test file is unchanged against base and since that verify, no test the repo maps to a file changed since then is this
  *  check (`covered`: the tests impacted by those files), no file changed since lies in the check's package (a single-package repo: no file changed at all),
  *  no manifest or runner config changed since, and the failed count it prints now is above 0 and no higher than the ids measured then. Any other no-id failure
- *  keeps today's strict path (the no-id base comparison, then FAILED unless excused there). verify.ts asks twice (the quick split, then the rest, where a check
- *  excused earlier runs) and carries a measurement of a check it did not rerun under the same guards. Not guarded: a dependency dir changed between verifies
+ *  keeps today's strict path (the no-id base comparison, then FAILED unless excused there). verify.ts asks once a round runs its tests (the first pass; a round runs no rest, so a check
+ *  excused earlier runs only when a later complete verify reaches it) and carries a measurement of a check it did not rerun under the same guards. Not guarded: a dependency dir changed between verifies
  *  with no manifest change. Returns the reused check names. */
 export const QUICK_PRE_RED_LINE = "pre-existing as this run's earlier verify measured it on base (every failing id, same errors); its output now was too long to read test ids from, and neither the test nor a file it covers changed since";
 export function quickPreRedReuse(prev: Record<string, unknown> | undefined, since: readonly string[], cands: ReadonlyArray<{ name: string; path: string; pkgRoot: string; failed: number | null }>, covered: ReadonlySet<string>, configLike: (f: string) => boolean): string[] {
@@ -105,12 +163,13 @@ export function quickPreRedReuse(prev: Record<string, unknown> | undefined, sinc
   const measured = m as Record<string, unknown>, inPkg = (f: string, root: string): boolean => root === "." || root === "" || f === root || f.startsWith(`${root}/`);
   return cands.filter((c) => { const n = measured[c.name]; return typeof n === "number" && n > 0 && c.failed !== null && c.failed > 0 && c.failed <= n && !covered.has(c.name) && !since.includes(c.path) && !since.some((f) => inPkg(f, c.pkgRoot)); }).map((c) => c.name);
 }
-/** L025: verify after a fix round is quick: the previous verify's blocking check names and the paths changed since it (fileHashes). Null on a first
- *  verify or an output without hashes (a stopped verify), which both run the complete selection. */
-export function quickScope(o: Record<string, Record<string, unknown> | undefined>, now: Record<string, string>): { blocking: Set<string>; since: string[] } | null {
+/** L025: a verify after a fix round runs on the round scope: the previous verify's blocking check names, the checks it could not run, and the paths changed since it
+ *  (fileHashes). Null on a first verify or an output without hashes (a stopped verify), which both run the complete selection. */
+export function roundScope(o: Record<string, Record<string, unknown> | undefined>, now: Record<string, string>): { blocking: Set<string>; since: string[]; prev: Record<string, unknown> } | null {
   const prev = o.verify, hashes = prev?.file_hashes, blocking = prev?.blocking_checks;
-  if (typeof o.fix?.round !== "number" || !hashes || typeof hashes !== "object" || !Array.isArray(blocking)) return null;
-  return { blocking: new Set(blocking as string[]), since: changedSince(hashes as Record<string, string>, now) };
+  if (!prev || typeof o.fix?.round !== "number" || !hashes || typeof hashes !== "object" || !Array.isArray(blocking)) return null;
+  const notRun = Array.isArray(prev.checks) ? (prev.checks as { name?: unknown; result?: unknown }[]).filter((c) => c && c.result === "not_run" && typeof c.name === "string").map((c) => c.name as string) : [];
+  return { blocking: new Set([...(blocking as string[]), ...notRun]), since: changedSince(hashes as Record<string, string>, now), prev };
 }
 /** CARRY-FAILURES (#761, the run-safety delpkg fixture on 11.208.0). A failure a verify recorded stays in
  *  force until a verify that reran that check shows it passing. A quick re-verify after a fix round, and a verify stopped at its limit, rerun only part of the

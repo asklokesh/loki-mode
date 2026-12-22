@@ -1,7 +1,7 @@
 // Bun.$ wrapper with timeout, structured errors, exit-code propagation.
 // Foundation for every command port that needs to call out to system tools
 // (claude, opencode, jq, git, docker, curl, etc.).
-import { envWithPwd, killGroup } from "../runner/worker_proc.ts";
+import { envWithPwd, hangGuard, killGroup, watchEnv, type HungInfo } from "../runner/worker_proc.ts";
 import { armTimer, cmdSilenceS } from "../engine10/types.ts";
 
 export type ShellResult = {
@@ -9,7 +9,8 @@ export type ShellResult = {
   stderr: string;
   exitCode: number;
   timedOut?: boolean; // SUITE-TIMEOUT: set only when the timeoutMs timer stopped the process
-  silent?: boolean; // NO-DEFAULT-BUDGET: set (with timedOut) when the silence guard stopped it: no output for silenceMs
+  silent?: boolean; // NO-DEFAULT-BUDGET: set (with timedOut) when the silence guard stopped it: no output for silenceMs, or it hung (below)
+  hung?: HungInfo; // HUNG-NOT-SLOW: the command stopped working (no output, no processor time, no child at work, nothing it waits on): the recorded group was stopped, and the command could not run; never a failed check
 };
 
 export type ShellOpts = {
@@ -23,7 +24,8 @@ export type ShellOpts = {
   onFirstStdout?: () => void; // fires once when the first stdout byte arrives (a throwing callback is ignored)
   onStdout?: (text: string) => void; // each decoded stdout chunk as it arrives (a throwing callback is ignored)
   onStderr?: (text: string) => void; // the same for stderr
-  silenceMs?: number; // NO-DEFAULT-BUDGET: stop the process after this long with no stdout or stderr byte; a non-finite timeoutMs implies cmdSilenceS()
+  hangWatchS?: number; // HUNG-NOT-SLOW: how long the hang judge watches this command (default hangWatchS()); a caller whose command runs watched steps of its own (the proof script) gives the outer watch a longer one, so a step's own watch ends first
+  silenceMs?: number; // NO-DEFAULT-BUDGET: the old silence limit, kept for an unsure reading only: a command that works is never stopped; a non-finite timeoutMs implies cmdSilenceS()
   input?: string; // #827: written to the child's stdin, then closed (no input: stdin is not connected, as before)
 };
 
@@ -145,21 +147,23 @@ export async function run(
   let timedOut = false; // SUITE-TIMEOUT: the caller learns the kill was the timer, not the program's own exit
   if (opts.timeoutMs && opts.timeoutMs > 0) timer = armTimer(() => { timedOut = true; stop(); }, opts.timeoutMs); // NO-DEFAULT-BUDGET: Infinity arms nothing
   const silenceMs = opts.silenceMs ?? (opts.timeoutMs !== undefined && !Number.isFinite(opts.timeoutMs) ? cmdSilenceS() * 1000 : undefined);
-  let lastByte = Date.now(), silent = false; const touch = (): void => { lastByte = Date.now(); };
-  const quiet = silenceMs !== undefined && Number.isFinite(silenceMs) && silenceMs > 0 ? setInterval(() => { if (Date.now() - lastByte >= silenceMs) { silent = true; timedOut = true; stop(); } }, Math.min(30_000, Math.max(50, Math.floor(silenceMs / 4)))) : undefined;
+  let lastByte = Date.now(), seen = 0, silent = false, hung: HungInfo | undefined; const touch = (n: number): void => { lastByte = Date.now(); seen += n; };
+  // HUNG-NOT-SLOW: the judge reads the recorded group (opts.group). A hung command is stopped; an unsure reading (no recorded group, or a wait Loki cannot judge) is stopped only by the old silence limit; one that works is never stopped.
+  const quiet = silenceMs !== undefined && Number.isFinite(silenceMs) && silenceMs > 0
+    ? hangGuard({ pgid: opts.group ? proc.pid : undefined, bytes: () => seen, onHung: (v) => { hung = v; silent = true; timedOut = true; stop(); }, onUnsure: () => { if (Date.now() - lastByte >= silenceMs) { silent = true; timedOut = true; stop(); } }, env: watchEnv(silenceMs / 1000, opts.hangWatchS === undefined ? process.env : { ...process.env, LOKI_E10_HANG_WATCH_S: String(opts.hangWatchS) }) }) : undefined;
   if (opts.signal) { if (opts.signal.aborted) stop(); else opts.signal.addEventListener("abort", stop, { once: true }); }
 
   try {
     const [stdout, stderr, exitCode] = await Promise.all([
       // v7.77.0 (W77-D LOW): bounded read so a runaway child cannot OOM the
       // parent. Timeout behavior above is preserved -- the cap is independent.
-      readStreamCapped(proc.stdout as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, opts.onFirstStdout, quiet || opts.onStdout ? (text) => { touch(); opts.onStdout?.(text); } : undefined),
-      quiet || opts.onStderr ? readStreamCapped(proc.stderr as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, (text) => { touch(); opts.onStderr?.(text); }) : new Response(proc.stderr).text(),
+      readStreamCapped(proc.stdout as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, opts.onFirstStdout, quiet || opts.onStdout ? (text) => { touch(text.length); opts.onStdout?.(text); } : undefined),
+      quiet || opts.onStderr ? readStreamCapped(proc.stderr as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, (text) => { touch(text.length); opts.onStderr?.(text); }) : new Response(proc.stderr).text(),
       proc.exited,
     ]);
-    return { stdout, stderr, exitCode, ...(timedOut ? { timedOut: true } : {}), ...(silent ? { silent: true } : {}) };
+    return { stdout, stderr, exitCode, ...(timedOut ? { timedOut: true } : {}), ...(silent ? { silent: true } : {}), ...(hung ? { hung } : {}) };
   } finally {
-    timer?.clear(); if (quiet) clearInterval(quiet);
+    timer?.clear(); quiet?.();
     if (killTimer) clearTimeout(killTimer);
     opts.signal?.removeEventListener("abort", stop);
     if (opts.group) killGroup(proc.pid, "SIGKILL");

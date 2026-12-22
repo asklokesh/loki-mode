@@ -24,7 +24,7 @@
 // returns "" and nothing is read or written, so build_prompt parity is exact.
 
 import { checkCommand, sandboxRefused } from "./container_check.ts";
-import { armTimer, cmdSilenceS, defaultBudgetsOn } from "../engine10/types.ts"; import { MAX_STDOUT_BYTES, readStreamCapped } from "../util/shell.ts";
+import { armTimer, cmdSilenceS, defaultBudgetsOn } from "../engine10/types.ts"; import { hangGuard, watchEnv, type HungInfo } from "./worker_proc.ts"; import { MAX_STDOUT_BYTES, readStreamCapped } from "../util/shell.ts";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -291,7 +291,7 @@ export interface CommandProfile {
   suites?: (CommandProfile["baseline"] & { name: string })[]; // FC-BASELINE-PER-PACKAGE: one per full-suite command verify runs; `command` is the check's cmd
   tsc_base?: Record<string, string>; // #823: `tsc --noEmit` output on `revision`, per package dir (repo-relative), so a red type check does not rerun it on the base
 }
-export interface BaselineRun { code: number | null; timedOut: boolean; out: string; missing?: boolean }
+export interface BaselineRun { code: number | null; timedOut: boolean; out: string; missing?: boolean; hung?: HungInfo /* HUNG-NOT-SLOW: it stopped working and its group was stopped: it could not run */ }
 export type BaselineRunner = (cmd: string, cwd: string, timeoutMs: number) => BaselineRun;
 
 export const commandProfilePath = (repoDir: string): string => join(repoDir, ".loki", "state", "repo-profile.json");
@@ -609,7 +609,7 @@ export function runFormatters(repoDir: string, files: string[], env: NodeJS.Proc
 
 /** Default runner: `sh -c` in repoDir, an explicit scoped env (token-free, no color, no bytecode litter), SIGKILL on timeout. */
 export const shellRunner: BaselineRunner = (cmd, cwd, timeoutMs) => {
-  if (!Number.isFinite(timeoutMs)) { const g = spawnGroupSync("sh", ["-c", cmd], { cwd, env: { ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, timeoutMs }); return { code: g.status, timedOut: g.status === null, out: stripAnsi(g.output), missing: g.status === 127 || sandboxRefused(g.output, g.status) }; } // NO-DEFAULT-BUDGET: no limit runs under the silence guard (spawnSync has none)
+  if (!Number.isFinite(timeoutMs)) { const g = spawnGroupSync("sh", ["-c", cmd], { cwd, env: { ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, timeoutMs }); return { code: g.status, timedOut: g.status === null, out: stripAnsi(g.output), missing: g.status === 127 || sandboxRefused(g.output, g.status), ...(g.hung ? { hung: g.hung } : {}) }; } // NO-DEFAULT-BUDGET: no limit runs under the silence guard (spawnSync has none)
   const at = checkCommand("sh", ["-c", cmd], { cwd, env: { ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, timeoutMs });
   const r = spawnSync(at.cmd, at.args, { cwd, env: at.env, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
   const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" || (r.status === null && r.signal === "SIGKILL");
@@ -749,15 +749,15 @@ export const asyncShellRunner = (signal?: AbortSignal): AsyncBaselineRunner => a
   const at = checkCommand("sh", ["-c", cmd], { cwd, env: { ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, timeoutMs });
   const proc = Bun.spawn([at.cmd, ...at.args], { cwd, env: at.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
   let stopped = false; const kill = (): void => { try { process.kill(-proc.pid, "SIGKILL"); } catch { /* gone */ } }, stop = (): void => { stopped = true; kill(); };
-  // NO-DEFAULT-BUDGET: a base run with no limit (Infinity) arms no timer (Bun fires one at once) and stops only after cmdSilenceS() with no output.
-  const timer = armTimer(stop, timeoutMs), open = !Number.isFinite(timeoutMs); let last = Date.now(); const touch = (): void => { last = Date.now(); };
-  const quiet = open ? setInterval(() => { if (Date.now() - last >= cmdSilenceS() * 1000) stop(); }, Math.min(30_000, Math.max(50, cmdSilenceS() * 250))) : undefined;
+  // NO-DEFAULT-BUDGET: a base run with no limit (Infinity) arms no timer (Bun fires one at once); a hung one is stopped (hangGuard), one Loki cannot judge only after cmdSilenceS() with no output, one that works never.
+  const timer = armTimer(stop, timeoutMs), open = !Number.isFinite(timeoutMs); let last = Date.now(), seen = 0, hung: HungInfo | undefined; const touch = (text: string): void => { last = Date.now(); seen += text.length; };
+  const quiet = open ? hangGuard({ pgid: proc.pid, bytes: () => seen, onHung: (v) => { hung = v; stop(); }, onUnsure: () => { if (Date.now() - last >= cmdSilenceS() * 1000) stop(); }, env: watchEnv(cmdSilenceS()) }) : undefined;
   if (signal?.aborted) stop(); else signal?.addEventListener("abort", stop, { once: true });
   try {
     const [o, e, code] = await Promise.all([open ? readStreamCapped(proc.stdout as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, touch) : new Response(proc.stdout).text(), open ? readStreamCapped(proc.stderr as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, touch) : new Response(proc.stderr).text(), proc.exited]);
     const out = stripAnsi(`${o}\n${e}`).slice(-8 * 1024 * 1024);
-    return { code: stopped ? null : code, timedOut: stopped, out, missing: code === 127 || sandboxRefused(out, code) };
-  } finally { timer.clear(); if (quiet) clearInterval(quiet); signal?.removeEventListener("abort", stop); kill(); }
+    return { code: stopped ? null : code, timedOut: stopped, out, missing: code === 127 || sandboxRefused(out, code), ...(hung ? { hung } : {}) };
+  } finally { timer.clear(); quiet?.(); signal?.removeEventListener("abort", stop); kill(); }
 };
 /** FC-BASELINE-PER-PACKAGE: a baseline per full-suite command verify will run (`specs`: package_suite.ts fullSuiteSpecs, the one source), added to the
  *  profile ensureProfile wrote for this HEAD. An entry for the same command is reused unless `rerun` (a dependency install succeeded

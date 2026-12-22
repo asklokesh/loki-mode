@@ -1,6 +1,6 @@
 // E-13: live stage lines, the 60s heartbeat line, and the end of a run (endOfRun). Pure formatting: callers feed in already-folded numbers (events.ts fold(), section 5), this module never reads events.jsonl itself. Null is never rendered as 0 (section 5, section 10): a missing cost reads "not measured", a partially-priced run reads "partial: $X for N of M sessions" (E-69), and a priced-but-zero-usage session is never shown as a real $0.00.
 import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
-import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens, shortenNameList } from "../util/term_width.ts"; import { plainHold } from "./hold_labels.ts";
+import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens, shortenNameList } from "../util/term_width.ts"; import { plainHold } from "./hold_labels.ts"; import { faultOf } from "./receipt_story.ts";
 export { formatClock, formatDuration, formatTokens }; // one owner: util/term_width.ts
 import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
 import { conflictReasonOf, summaryCost } from "./events.ts"; import { fourLines, leftAsk, type DisplayLabel, type RunResult } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
@@ -169,11 +169,19 @@ export function labelCol(text: string): string { return `${text}:`.padEnd(LABEL_
 /** The kinds a sealed run's label is held by (receipt.sealed held_by), for notProvenForDisplay; [] when none was recorded. */
 export const heldByKindsOf = (events: readonly EventEnvelope[]): string[] => { const h = events.findLast((e) => e.type === "receipt.sealed")?.data.held_by; return Array.isArray(h) ? h.map((x) => String((x as { kind?: unknown } | null)?.kind ?? "")).filter(Boolean) : []; };
 /** NOT PROVEN for a person (the terminal summary, the issue comment): reviewer flags first, then split into the items that hold the label (hold_labels.ts
- *  plainHold, the dashboard's own reading) and the rest, each in its recorded order. Lines are cleaned and a list of code names keeps 5 (shortenNameList).
- *  Display only: receipt.json keeps every line in full and nothing here reads or moves a label. */
+ *  plainHold, the dashboard's own reading) and the rest, each in its recorded order. A reviewer finding of kind DEFECT (or with no kind) that is still open
+ *  holds the label (util/label_gate.ts): it prints first as "a reviewer found a fault and it is still open: <place>: <first sentence>" and the word DEFECT is
+ *  never shown. Lines are cleaned and a list of code names keeps 5 (shortenNameList). Display only: receipt.json keeps every line in full and nothing here
+ *  reads or moves a label. */
+const OPEN_FAULT = /^a reviewer's finding is open \([^)]*\): ([\s\S]*)$/;
 export function notProvenForDisplay(notProven: readonly string[], verdict: string | null, heldByKinds: readonly string[] = []): { holding: string[]; rest: string[] } {
   const holding: string[] = [], rest: string[] = [];
-  for (const n of collapseNotProven(flagsFirst(notProven)).map((l) => shortenNameList(l.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/ {2,}/g, " ").trim()))) (plainHold(n, { verdict, heldByKinds }).holds === "yes" ? holding : rest).push(n);
+  for (const raw of collapseNotProven(flagsFirst(notProven)).map((l) => shortenNameList(l.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/ {2,}/g, " ").trim()))) {
+    const open = OPEN_FAULT.exec(raw);
+    if (open) { const f = faultOf(open[1]!); holding.push(`a reviewer found a fault and it is still open: ${f.place ? `${f.place}: ` : ""}${f.first}`); continue; }
+    const n = raw.replace(/\bDEFECT\b/g, "fault");
+    (plainHold(raw, { verdict, heldByKinds }).holds === "yes" ? holding : rest).push(n);
+  }
   return { holding, rest };
 }
 const HOLD_LINES = 5; // the D48 default output stays short: at most this many holding items get a line of their own

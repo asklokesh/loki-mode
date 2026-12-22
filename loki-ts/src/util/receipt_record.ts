@@ -16,6 +16,7 @@ import { passportsIn, runIdOfComment } from "./receipt_surface.ts";
 import { lokiYamlTexts, yamlKey, yamlList } from "./yaml_key.ts";
 import { stripInvisible } from "./redact.ts";
 import { filesAtRef, readRef } from "../e10ext/knowledge_facts.ts";
+import { type Defect, openFindings } from "./label_gate.ts";
 
 
 const boolOf = (v: string | null): boolean | null => (v === null ? null : /^(true|yes|on)$/i.test(v) ? true : /^(false|no|off)$/i.test(v) ? false : null);
@@ -99,6 +100,21 @@ export function receiptOfComment(body: string, keys: ReadonlyMap<string, KeyObje
     const env = JSON.parse(passportsIn(body)[0]!.envelope) as DsseEnvelope, pred = (JSON.parse(Buffer.from(env.payload, "base64").toString("utf8")) as { predicate?: unknown }).predicate;
     return { cls, receipt: pred && typeof pred === "object" && !Array.isArray(pred) ? pred as Record<string, unknown> : null };
   } catch { return { cls, receipt: null }; }
+}
+
+/** Pure: the reviewer findings Loki's newest receipt on a pull request leaves open, whatever commit it was made on: only a run of Loki that reads the change again closes one. A comment
+ *  counts when the pull request's author, or an owner, member or collaborator of the repository, wrote it, so a stranger can hold nothing. A comment with no signed receipt is read by its lines. */
+export function openOnPullRequest(comments: readonly { login: string; association: string; body: string }[], author: string | null): { runId: string; open: Defect[] } | null {
+  const who = (login: string): string => login.toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, ""), by = who(author ?? ""); // an app is "app/name" in one GitHub API and "name[bot]" in the other
+  let last: { runId: string; body: string } | null = null;
+  for (const c of comments) {
+    const runId = runIdOfComment(c.body);
+    if (runId === null || !((by !== "" && who(c.login) === by) || ["OWNER", "MEMBER", "COLLABORATOR"].includes(c.association))) continue;
+    if (last === null || runId >= last.runId) last = { runId, body: c.body }; // run ids sort by their start time
+  }
+  if (last === null) return null;
+  const receipt = receiptOfComment(last.body, new Map()).receipt ?? { not_proven: last.body.split(/\r?\n/).filter((l) => /^\s*- /.test(l)).map((l) => l.replace(/^\s*- /, "")) };
+  return { runId: last.runId, open: openFindings(receipt) };
 }
 
 /** One remote Loki run: a pull request whose head branch starts with loki/, and its receipt comment when there is one. */

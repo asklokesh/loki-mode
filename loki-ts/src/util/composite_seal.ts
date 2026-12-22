@@ -7,7 +7,7 @@ import { compositeVerdict, dirNames, ID_RE, isObj, readJson, sha, text, type Rec
 import { labelWords } from "../engine10/output.ts";
 import { currentLabel, LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import type { VerifyDeps } from "../engine10/verify_cmd.ts";
-import { type Facts, label, notCounted, partsOf, type ProofBlock, proofBlock, type Verified } from "./label_gate.ts";
+import { type Facts, label, notCounted, openFindings, partsOf, readVerdict, type ProofBlock, proofBlock, type Verified } from "./label_gate.ts";
 
 // Composite receipt: one signed artifact over every child repo receipt of a workspace run.
 // Layout (written by `loki verify --seal-composite <run_dir>`): <run_dir>/composite.json next to integration.json,
@@ -135,6 +135,8 @@ export async function verifyComposite(receiptPath: string, receipt: Record<strin
     if (r.verdict === "UNCHECKED") unchecked ??= `child ${repo} not checked: ${r.reasons.join("; ")}`;
   }
   const word = compositeVerdict(verdicts), expect: string = receipt["proof"] === undefined ? word /* sealed before a composite recorded its proof: read by the rule it was sealed under */ : label(word, verifiedParts(receipts));
+  // a child sealed before a reviewer finding held the label: the statement was true to its rule, and it reads lower now, it was not tampered with
+  if (expect !== "FAILED" && currentLabel(String(receipt["verdict"] ?? "")) === word && receipts.some((r) => openFindings(r).length > 0)) return { problem: unchecked ? { verdict: "UNCHECKED", reason: `composite: ${unchecked}` } : null, verdict: label(word, { children: [] }) };
   if (currentLabel(String(receipt["verdict"] ?? "")) !== expect) return bad(`recorded verdict ${String(receipt["verdict"])} differs from the children (${expect})`);
   return { problem: unchecked ? { verdict: "UNCHECKED", reason: `composite: ${unchecked}` } : null, verdict: expect };
 }
@@ -216,7 +218,7 @@ function verifyProgramComposite(path: string, receipt: Record<string, unknown>, 
   if (!programShapeOk(c)) return bad("body malformed");
   const expect: string = c.steps.some((s) => s.proofs.some((p) => p.proof !== undefined)) ? programVerdict(c) : programWord(c); // a statement sealed before its rows recorded their proof is read by the rule it was sealed under
   if (c.verdict !== expect) return bad(`recorded verdict ${text(c.verdict, 20)} differs from its own rows (${expect})`);
-  let missing = 0;
+  let missing = 0, finding = false; // finding: a receipt it names leaves a reviewer finding open
   for (const p of c.steps.flatMap((s) => s.proofs)) {
     let bytes: Buffer;
     try {
@@ -227,10 +229,11 @@ function verifyProgramComposite(path: string, receipt: Record<string, unknown>, 
     }
     if (sha(bytes) !== p.receipt_sha256) return bad(`the receipt of part ${text(p.part, 80)} does not match its recorded hash (swapped or edited)`);
     const own = readJson(join(dirname(path), p.receipt));
-    if (!isObj(own) || own["verdict"] !== p.verdict) return bad(`the receipt of part ${text(p.part, 80)} does not say ${text(p.verdict, 20)}`);
+    if (!isObj(own) || (own["verdict"] !== p.verdict && readVerdict(own).verdict !== p.verdict)) return bad(`the receipt of part ${text(p.part, 80)} does not say ${text(p.verdict, 20)}`);
     if (jsonTooDeep(own) || (own["receipt_sha256"] !== undefined && rh(own) !== own["receipt_sha256"])) return bad(`the receipt of part ${text(p.part, 80)} does not recompute to its own hash`);
+    if (openFindings(own).length > 0) finding = true;
   }
-  return { problem: missing > 0 ? { verdict: "UNCHECKED", reason: `composite: ${missing} of the receipts it names ${missing === 1 ? "is" : "are"} not on this machine` } : null, verdict: expect };
+  return { problem: missing > 0 ? { verdict: "UNCHECKED", reason: `composite: ${missing} of the receipts it names ${missing === 1 ? "is" : "are"} not on this machine` } : null, verdict: finding ? label(expect as string, { children: [] }) : expect };
 }
 export function programCompositeLines(c: ProgramComposite): string[] {
   return [

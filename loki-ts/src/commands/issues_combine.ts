@@ -25,6 +25,7 @@ import { safeGitSpawn } from "../util/safe_git.ts";
 import { rerunWalls, type WallResult, type WallSet } from "../util/group_integrate.ts";
 import { loadSealedWall } from "../util/check_result.ts";
 import { DEP_DIRS } from "../util/mutation_proof.ts";
+import { readVerdict } from "../util/label_gate.ts";
 import { composeGroupReceipt, compositeVerdict } from "../features/speed/seal_group.ts";
 import { currentLabel, type TestRef } from "../engine10/types.ts";
 import type { GhIssue } from "./issues_run.ts";
@@ -324,7 +325,7 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
       writeFileSync(join(groupDir, "group", "manifest.json"), JSON.stringify({ group_id: `issue-${n}-combined`, units: ids.map((id) => ({ unit_id: id, goal: byId.get(id)!.title, files: filesOf(byId.get(id)!) })) }, null, 2) + "\n");
       const seal = io.seal ?? (await defaultSeal());
       const sealed = seal(groupDir, { baseRef: o.baseSha, head, notProven: res.notProven });
-      res.receiptPath = sealed.path; res.verdict = currentLabel(String(sealed.receipt["verdict"] ?? "NOT_PROVEN"));
+      res.receiptPath = sealed.path; res.verdict = currentLabel(sealed.receipt["verdict"] === undefined ? "NOT_PROVEN" : readVerdict(sealed.receipt).verdict);
     } catch (e) {
       const v = compositeVerdict(ids.map((id) => byId.get(id)!.verdict));
       res.verdict = v === "VERIFIED" || v === "ALREADY_SATISFIED" ? "NOT_PROVEN" : v;

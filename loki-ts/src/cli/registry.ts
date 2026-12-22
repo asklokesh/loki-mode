@@ -656,7 +656,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("The draft pull request opens as soon as the issue is claimed", "loki start owner/repo#N", realRun("11.216.0: the draft opened at the claim")),
   feat("A run with nothing to deliver closes its early draft", "loki start owner/repo#N", NO_EVIDENCE),
   feat("A rerun of an issue with an open Loki draft continues its open items", "loki start owner/repo#N", codeOnly("a real rerun was refused while the draft listed open items; use --fresh")),
-  feat("A reviewer finding still held becomes one question with choices; a fixable one gets one more builder turn", "loki start, loki answer --accept or --text", NO_EVIDENCE),
+  feat("A reviewer finding of kind DEFECT, or with no kind, holds the label at NOT PROVEN until it is fixed or shown wrong by a check Loki ran itself; the builder's word alone does not close it. A finding still held becomes one question with choices; a fixable one gets one more builder turn", "loki start, loki answer --accept or --text", NO_EVIDENCE),
   feat("A run that would end FAILED or NOT PROVEN first has a model sort each open item (fix now, not this change, cannot in this run) and fixes the fix-now items in the same run; a round that closes nothing is undone (off with LOKI_JUDGE=off)", "loki start", codeOnly("three stub legs on an injected judge answer; no real run measured")),
   feat("The next step for each open item is written by a model and never says to rerun when that cannot help", "end of run, the Hub", codeOnly("a real run advised a rerun that was then refused")),
   feat("Task size judged by a model", "loki start", realRun("intake size judged by a model on two real runs")),
