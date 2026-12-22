@@ -216,7 +216,10 @@ export interface ReceiptView {
 }
 /** Lines that are on the receipt for disclosure and never hold the label. */
 const NO_CAP = /^could not run here|does not cap|disclosed, not blocking|informational|^n\/a|^pre red:|^flaky test:|^cost |^Wall failure output kept|kill blocking not enforced|^release note|^edited test kept uncapped|^value change|^repo identity unknown|receipt signing unavailable|^skipped by the repo|^lint red only in files|^linter not installed|^excused as red on base|^already failing on base|^not excused:|judge shares builder vendor|^cross-review skipped: low risk|^one reviewer|^new file nothing uses|^proof not compared with the base|ran no test in verify, runs in the proof script|^visual evidence skipped|^baseline: |^outside stated scope|^route\.|^full test command$|^full suite$|^security scan$|^test update reported/i;
+/** Lines Loki wrote around words of the task, the code or a reader: the lead says what they are, and no word after it changes that. */
+const LEAD_RULES: readonly (readonly [string, ItemClass, RegExp])[] = [["acceptance line not addressed", "b", /^not addressed: /], ["unrelated edit", "b", /^unrelated edit: /]];
 const RULES: readonly (readonly [string, ItemClass, RegExp])[] = [
+  ...LEAD_RULES,
   ["Loki could not finish checking", "c", /^Loki could not finish checking: /],
   ["no stronger model allowed", "c", /^no stronger model is allowed: /],
   ["verify stopped at its time limit", "a", /^verify stopped at its time limit/],
@@ -235,7 +238,6 @@ const RULES: readonly (readonly [string, ItemClass, RegExp])[] = [
   ["no check references a changed symbol", "b", /^no passing check references a changed symbol/],
   ["added public function not exercised", "b", /^no agent-independent passing test calls/],
   ["named spec site uncovered", "b", /^named site without a binding case/],
-  ["acceptance line not addressed", "b", /^not addressed: /],
   ["proof re-run did not pass", "b", /^Loki's own re-run of the session's proof script did not pass/],
   ["named site unchanged without a reason", "b", /named site.*unchanged|left unchanged/],
   ["review block or UNMET", "b", /^cross-review (block|flag) /],
@@ -244,7 +246,6 @@ const RULES: readonly (readonly [string, ItemClass, RegExp])[] = [
   ["test runner settings not read", "c", /^runner config unparseable/],
   ["test runner settings changed", "c", /^runner config changed: /],
   ["test settings changed", "b", /^test configuration changed/],
-  ["unrelated edit", "b", /^unrelated edit: /],
   ["protected file changed", "c", /^protected file changed: /],
   ["intended change to a test", "c", /^intended change: /],
   ["merge result fails", "b", /^merge result: .* fails? on the merge/],
@@ -281,7 +282,7 @@ export function openItems(r: ReceiptView): OpenItem[] {
   if (r.implement_limit) add("implement stopped at its limit", "b", null, "the session was stopped before it finished");
   if (typeof r.spec_conflict_reason === "string" && r.spec_conflict_reason) add("spec conflict", "c", null, r.spec_conflict_reason);
   for (const raw of r.not_proven ?? []) {
-    if (typeof raw !== "string" || raw === "" || NO_CAP.test(raw)) continue;
+    if (typeof raw !== "string" || raw === "" || (NO_CAP.test(raw) && !LEAD_RULES.some(([, , rx]) => rx.test(raw)))) continue;
     const rule = RULES.find(([, , rx]) => rx.test(raw));
     const kind = rule ? rule[0] : "other", cls: ItemClass = rule ? rule[1] : "c";
     const tried = kind === "proof re-run did not pass" && r.proof_rerun ? `Loki ran the proof script itself (exit ${r.proof_rerun.exit === null || r.proof_rerun.exit === undefined ? "none" : String(r.proof_rerun.exit)})`
