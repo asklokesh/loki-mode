@@ -7168,4 +7168,24 @@ want='none,none,none,none,add,total,url+add | true,false,true,false | none,true 
 r="$(cd "$ROOT/loki-ts" && env HOME="$T/risk-home" ROOT="$ROOT" bun "$ROOT/tests/min/fixtures/risk-planted.ts" 2>&1 | tail -1)"
 case "$r" in ok*) ok "risk reader: the planted changes are raised or marked look, the plain ones stay routine ($r)" ;; *) bad "risk reader gave: $r" ;; esac
 
+# ROUNDS RECORD (engine10/rounds_record.ts): one definition of size and of a round's facts. A new file's lines are counted; a path an earlier round touched is in again;
+# an undone round has kept false and the size from after the undo; roundsLine for one round and for none measured; the what-next question holds the size line only when growthFact gives one.
+r="$(cd "$ROOT/loki-ts" && env HOME="$T/rounds-home" RT="$T/rounds-repo" bun -e '
+const fs = require("node:fs"), cp = require("node:child_process"), rr = await import("./src/engine10/rounds_record.ts"), fir = await import("./src/engine10/fix_in_run.ts");
+const R = process.env.RT, g = (...a) => cp.execFileSync("git", ["-C", R, ...a], { encoding: "utf8" }).trim(), run = R + "/.loki/run", w = (f, t) => fs.writeFileSync(R + "/" + f, t);
+fs.mkdirSync(run, { recursive: true }); cp.execFileSync("git", ["init", "-q", R]); g("config", "user.email", "a@b.c"); g("config", "user.name", "t"); w("a.ts", "1\n2\n"); g("add", "a.ts"); g("commit", "-qm", "base"); const base = g("rev-parse", "HEAD");
+const none = rr.sizeAgainstBase(R, base), z = JSON.stringify(none);
+w("a.ts", "1\n2\n3\n"); w("new.ts", "x\ny\nz\n"); rr.noteBuilt(run, R, base);
+const f1 = rr.recordRound(run, R, base, { loop: "review", raised: 2, closed: null, declined: 1, paths: ["a.ts", "new.ts"], kept: true });
+w("a.ts", "1\n2\n3\n4\n"); const f2 = rr.recordRound(run, R, base, { loop: "closure", raised: 1, closed: 1, declined: 0, paths: ["a.ts"], kept: true });
+w("a.ts", "1\n2\n3\n"); const f3 = rr.recordRound(run, R, base, { loop: "closure", raised: 1, closed: 0, declined: 0, paths: ["a.ts"], kept: false });
+const rec = rr.readRounds(run), gf = rr.growthFact(run);
+const st = (v) => ({ task: "t", round: 1, failing: ["x"], earlier: [], signal: null, stalled: false, grace: false, tried: new Set(), canAsk: true, model: "m", nextModel: null, usd: null, ...(v ? { size: v } : {}) }), ev = (a) => a.evidence.join("|").includes("Size against the base commit");
+const one = rr.roundsLine({ v: 1, base, built: { files: 1, added: 1, removed: 0 }, now: null, rounds: [], totals: { rounds: 1, review: 1, closure: 0, raised: 1, closed: 1, declined: 0, again: 1 } });
+const empty = rr.growthFact(run + "/nope");
+console.log([z, JSON.stringify(f1.size), f1.again.length, f2.again.join(), f3.kept, JSON.stringify(f3.size), f3.n, rec.totals.rounds, rec.totals.again, gf !== null && gf.includes("a.ts") && gf.includes("after the build 2 files, +4 -0"), one.includes("1 time (1 after review)") && one.includes("1 finding raised") && one.includes("1 file was changed again") && one.includes("is not measured now"), empty, ev(fir.nextAsk(st(), null)), ev(fir.nextAsk(st(gf), null)), ev(fir.openItemsAsk("t", [], [], [], new Set(), gf)), ev(fir.openItemsAsk("t", [], [], []))].join(" "));
+' 2>&1 | tail -1)"
+want='{"files":0,"added":0,"removed":0} {"files":2,"added":4,"removed":0} 0 a.ts false {"files":2,"added":4,"removed":0} 2 3 1 true true  false true true false'
+[ "$r" = "$want" ] && ok "rounds record: a new file's lines count in the size, a path changed in an earlier round is listed in again, an undone round is kept false with the size after the undo, one round and none measured read plainly, and the what-next and open-items questions hold the size line only when growthFact gives one" || bad "rounds record gave: $r"
+
 finish

@@ -10,7 +10,7 @@ import { href, withQuery } from "../lib/router";
 import { labelClass, labelText } from "../lib/pages";
 import { applyUndo, planUndo } from "../lib/ship";
 import { FourLines } from "./FourLines";
-import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, skippedSay, stageCosts, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
+import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, skippedSay, stageCosts, storyOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
 import { Icon } from "./Icon";
 import { Record, recordIds } from "./Record";
 import { AppProof } from "./AppProof";
@@ -642,7 +642,7 @@ function DetailsFold({ app, r, d, work, lines, edited, rounds, events, eventsCut
       </dl>
       {why.length > 0 ? <div className="blk"><h4>The raw line</h4>{why.map((w, i) => <div className="find" key={i}><span className="k LIMIT">{w.k}</span><span>{w.t}</span></div>)}</div> : null}
       <Disclosed rest={rest} openHref={openHref} />
-      {rounds.length > 0 ? <details className="blk" open={open || undefined}><summary><h4 style={{ display: "inline" }}>Rounds</h4></summary><Rounds rounds={rounds} built={d ?? r} running={false} cut={eventsCut} /></details> : null}
+      {rounds.length > 0 ? <details className="blk" open={open || undefined}><summary><h4 style={{ display: "inline" }}>Rounds</h4></summary><Rounds rounds={rounds} built={d ?? r} running={false} cut={eventsCut} story={storyOf(events ?? [])} /></details> : null}
       <details className="blk" open={open || undefined}><summary><h4 style={{ display: "inline" }}>Cost and time</h4></summary><Cost r={r} d={d} folded={folded} events={events} cut={eventsCut} running={false} /></details>
       {workPage && work && work.runs.length > 0 ? <details className="blk" open={open || undefined}><summary><h4 style={{ display: "inline" }}>Attempts</h4></summary><Attempts work={work} current={r} /></details> : null}
       <Safety source={r.source_id} run={r.run_id} tick={r.last_seq} />

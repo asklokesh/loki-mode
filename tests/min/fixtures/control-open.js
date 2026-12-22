@@ -17,7 +17,9 @@ const cp = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
 const control = { ...cp, liveControlPlane: (e, o = {}) => cp.liveControlPlane(e, { throwaway: false, ...o }), ensureControlPlane: (e, o = {}) => cp.ensureControlPlane(e, { throwaway: false, ...o }) };
 const HOME = process.env.HOME;
 if (!HOME || !/loki-min\./.test(HOME)) { process.stdout.write("FAIL setup: HOME is not the test's throwaway home\n"); process.exit(1); }
-const env = () => ({ HOME, PATH: process.env.PATH, LOKI_CONTROL: "1", LOKI_CONTROL_PORT: "0" });
+// These legs check what an install does with a Hub of another folder; a checkout leaves such a Hub alone unless told by name (cli-entrypoints.sh HG legs), so they say it.
+process.env.LOKI_CONTROL_FROM_SOURCE = "1";
+const env = () => ({ LOKI_CONTROL_FROM_SOURCE: "1", HOME, PATH: process.env.PATH, LOKI_CONTROL: "1", LOKI_CONTROL_PORT: "0" });
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const mine = []; // the sleep children started here: the only PIDs this file may signal
 const tmp = (name) => mkdtempSync(join(HOME, `${name}.`));
@@ -58,7 +60,7 @@ function sup(exits, o = {}) {
 // an explicit port). hubStart: a real `loki control serve` wrapper from this checkout, recorded in `mine` with its server. oldHub: /health exactly as
 // an 11.212.0 Hub answers it (no db), its keeper a process this file started; it stops answering once that keeper is gone.
 const freePort = () => { const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") }); const p = s.port; s.stop(true); return p === 47821 ? freePort() : p; };
-const denv = (port) => { if (port === 47821) throw new Error("a test must never use port 47821"); return { HOME, PATH: process.env.PATH, LOKI_CONTROL: "1", LOKI_CONTROL_DEFAULT_PORT: String(port), LOKI_CONTROL_AUTOINGEST: "0", LOKI_NO_BROWSER: "1", LOKI_CONTROL_ORPHAN_CHECK_MS: "500", LOKI_CONTROL_START_WAIT_MS: "30000" }; };
+const denv = (port) => { if (port === 47821) throw new Error("a test must never use port 47821"); return { LOKI_CONTROL_FROM_SOURCE: "1", HOME, PATH: process.env.PATH, LOKI_CONTROL: "1", LOKI_CONTROL_DEFAULT_PORT: String(port), LOKI_CONTROL_AUTOINGEST: "0", LOKI_NO_BROWSER: "1", LOKI_CONTROL_ORPHAN_CHECK_MS: "500", LOKI_CONTROL_START_WAIT_MS: "30000" }; };
 const health = async (url) => { try { const h = await (await fetch(`${url}/health`, { signal: AbortSignal.timeout(1000) })).json(); return h?.service === "loki-control" ? h : null; } catch { return null; } };
 const recPid = () => { try { return JSON.parse(readFileSync(join(HOME, ".loki/control/instance.json"), "utf8")).pid; } catch { return null; } };
 const cliArgv = (args) => ["bun", "--no-env-file", "--config=/dev/null", join(ROOT, "loki-ts/src/cli.ts"), ...args];

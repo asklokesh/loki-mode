@@ -326,7 +326,7 @@ if [ "${E2E_STUB_MODE:-}" = "apply" ]; then
     implement)
       if [ ! -f "${E2E_STUB_APPLY_MARK:?}" ]; then git apply --whitespace=nowarn "${E2E_STUB_APPLY_PATCH:?}" >&2 && : > "$E2E_STUB_APPLY_MARK"; fi
       echo "LOKI_DONE"; exit 0 ;;
-    linecheck) python3 -I -c 'import json; print(json.dumps({"type": "result", "result": "\n".join("MET %d: replay stand-in (no model reading)" % n for n in range(1, 41)), "total_cost_usd": 0}))'; exit 0 ;;
+    linecheck) [ -f "${E2E_STUB_LINECHECK_FILE:-}" ] || { python3 -I -c 'import json; print(json.dumps({"type": "result", "result": "\n".join("MET %d: replay stand-in (no model reading)" % n for n in range(1, 41)), "total_cost_usd": 0}))'; exit 0; } ;; # a row with a reading of its own is answered below
     review) echo '{"type":"result","result":"VERDICT: PASS","total_cost_usd":0}'; exit 0 ;;
     *) exit 0 ;;
   esac

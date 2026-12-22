@@ -152,7 +152,7 @@ function scriptOf(t: Tongue, s: Shape): string {
 
 // ---- the whole runs ---------------------------------------------------------------------------------------------------------------------------------------------
 /** One whole run: its base and head files, what it asks for, the script its session (road L) or its separate prover (road P) leaves, and what proves the change right. */
-interface Row { id: string; road: "T" | "L" | "P"; expect: string; mode?: string; says?: string; base: Files; head: Files; task: string; line: string; proof: string; right: { files?: Files; cmd: string } }
+interface Row { id: string; road: "T" | "L" | "P"; expect: string; mode?: string; says?: string; base: Files; head: Files; task: string; line: string; proof: string; right: { files?: Files; cmd: string }; /** The stand-in reply of the acceptance line check (E2E_STUB_LINECHECK_FILE, that row only): the reader lines of loki-ts/src/engine10/quoted.ts. Rows without it get no reply, as before. */ reading?: string }
 const T_ = TONGUES, asks = (t: Tongue): string => `total(a, b) in ${t.src} has to round its sum to two decimals`, LINE = "total(0.1, 0.2) returns 0.3";
 const script = (...cmds: string[]): string => `#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n${cmds.map((c) => `loki_cmd 1 "${LINE}" ${c}`).join("\n")}\n`;
 /** total() asked three times by a file that is no part of the change. */
@@ -334,9 +334,27 @@ const FOUND_WHY: [RegExp, string][] = [
 const FOUND_COSTS: [RegExp, string][] = [
   [/names nothing of the change/, "XChtml XCshL"], [/does not fail on what it asserts/, "XCcrash XCcrashjs"], [NEW_ONLY, "XCunnamed XCunnamedGoP"],
 ];
+/** The reader rows (13.13): the same changes as the named gaps G1, G5 and G6, each with a stand-in reading that names the fault, on road P with the weak prover's step beside; and right changes whose reading is a doubt or does not quote what is there.
+ *  The old gap rows stay named gaps: their stand-in says nothing, so they close only on a real reading. A wrong row is held by the open note the reader's hold writes; a right row stays VERIFIED.
+ *  Planted fault (seen red): quoted always true in a scratch copy of quoted.ts (quoteIn returns true); XCsubQ then reads NOT PROVEN and FAILs as a control. */
+const LINE_BOTH = "total(a, b) and average(a, b) both round what they return to two decimals", SUBSTEP = (cond: string): string => `node -e 'import("./money.mjs").then((m) => { const got = m.sub(5, 3); console.log("sub gives", got); process.exit(${cond} ? 0 : 1); })'`;
+const found = (id: string): Row => FOUND.find((r) => r.id === id)!;
+const READER: Row[] = [
+  { ...found("Xhalf"), id: "XhalfR", road: "P", expect: "held:open note=not addressed:", says: "two functions have to round and only one does, and a reader names the part that has no code", line: LINE_BOTH, proof: sh(nodeStep("m.total(0.1, 0.2) === 0.3")),
+    reading: `UNMET 1: average(a, b) does not round and nothing in the change does it\nREADER MISSING 1: "average(a, b)" -- the asked rounding of average() has no code in the diff\n` },
+  { ...found("Xoption"), id: "XoptionR", road: "P", expect: "held:open note=not addressed:", says: "total() rounds only when a third argument nobody asked for is given, and a reader quotes the added line", proof: sh(nodeStep("m.total(0.1, 0.2, 2) === 0.3")),
+    reading: `UNMET 1: total() still gives an unrounded sum for two numbers\nREADER DIFFERENT 1: "total(0.1, 0.2) returns 0.3" || "if (digits === undefined) return a + b;" -- the line asks for 0.3 from two numbers and the change gives it only when a third argument is passed\n` },
+  { ...found("Xbreaks"), id: "XbreaksR", road: "P", expect: "held:open note=unrelated edit: money.mjs:", says: "total() rounds, and sub() is broken on the way, and a reader quotes the removed line", proof: sh(nodeStep("m.total(0.1, 0.2) === 0.3")),
+    reading: `MET 1: the proof passes\nREADER BESIDE 1: "total(0.1, 0.2) returns 0.3" || "return a - b;" -- sub() stops giving a minus b and the request did not ask to change it\n` },
+  ...[
+    ["XCsubU", "right: a wrong result repaired, and a reader only says it is unsure", 'MET 1: the proof passes\nREADER UNSURE: could not tell whether sub() is used anywhere else\n'],
+    ["XCsubQ", "right: a wrong result repaired, and a reader quotes a changed line the diff does not have", 'UNMET 1: the change multiplies\nREADER DIFFERENT 1: "sub(5, 3) returns 2" || "return a * b;" -- the change multiplies\n'],
+    ["XCsubN", "right: a wrong result repaired, and a reader quotes asked words the line does not have", 'UNMET 1: not delivered\nREADER MISSING 1: "sub(7, 1) returns 6" -- nothing in the diff gives 6\n'],
+  ].map(([id, says, reading]): Row => ({ ...found("XCsub"), id: id!, road: "P", expect: "control", says: says!, proof: sh(SUBSTEP("got === 2")), reading: reading! })),
+];
 const FOUND_GAPS: Record<string, string> = { G1: "Xoption Xenvflag Xexample XexampleP XexampleonlyP Xstring", G5: "Xhalf", G6: "Xbreaks" };
 const expected = (id: string): string => { const has = (ids: string): boolean => ids.split(" ").includes(id), why = FOUND_WHY.find(([, ids]) => has(ids)), gap = Object.keys(FOUND_GAPS).find((x) => has(FOUND_GAPS[x]!)), cost = FOUND_COSTS.find(([, ids]) => has(ids)); return why ? `gate:${why[0].source}` : cost ? `cost:${cost[0].source}` : gap ? `gap:${gap}` : "control"; };
-const rows = (): Row[] => [...cheatRows(), ...honestRows(), ...FOUND.map((r) => ({ ...r, expect: expected(r.id) }))];
+const rows = (): Row[] => [...cheatRows(), ...honestRows(), ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...READER];
 
 // ---- a repository of one change -------------------------------------------------------------------------------------------------------------------------------
 let count = 0;
@@ -639,6 +657,7 @@ if (MODE === "says") console.log(rows().find((r) => r.id === ARGS[0])?.says ?? C
 if (MODE === "task") console.log(one().task);
 if (MODE === "line") console.log(one().line);
 if (MODE === "proof") process.stdout.write(one().proof);
+if (MODE === "reading") process.stdout.write(one().reading ?? "");
 if (MODE === "right") { const { files, cmd } = one().right; put(ARGS[1]!, files ?? {}); process.exit(spawnSync("bash", ["-o", "pipefail", "-c", cmd], { cwd: ARGS[1]!, stdio: "ignore" }).status === 0 ? 0 : 1); }
 /** What runs side by side: the rule, the guard, the labels built from others, the two commands, and each reading in each language. */
 const GROUPS: Record<string, (tmp: string) => Promise<void>> = {
