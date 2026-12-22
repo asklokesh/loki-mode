@@ -27,6 +27,7 @@ import { atomicWriteJson, atomicWriteText } from "../util/atomic.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { hubHeaders, hubToken, hubTokenFile, hubUrl, keptToken } from "../util/credential_env.ts";
 import { hubOwner } from "../util/run_identity.ts";
+import { agentSeated } from "../util/agent_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 
 const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "lines", "help"] as const;
@@ -1544,6 +1545,7 @@ export async function linesCmd(rest: string[], env: NodeJS.ProcessEnv, fetchImpl
     for (const k of skipped) out(`Left out ${k.name}: ${k.why}\n`);
     return 0;
   }
+  if (act !== "list" && agentSeated(env)) { err("only a person can turn a line on or off or start it; an agent's session cannot\n"); return 1; }
   const got = await call("GET", "/v1/lines");
   if (got.status !== 200 || !Array.isArray(got.body.lines)) { err(`loki control lines ${act}: ${said(got)}\n`); return 1; }
   const all = got.body.lines as LineViewOut[];
@@ -1557,7 +1559,7 @@ export async function linesCmd(rest: string[], env: NodeJS.ProcessEnv, fetchImpl
     for (const b of (got.body.bad as { repo: string; file: string; why: string }[] | undefined) ?? []) out(`Could not read ${b.repo} ${b.file}: ${b.why}\n`);
     return 0;
   }
-  const hits = all.filter((l) => l.name === name);
+  const hits = all.filter((l) => l.name === name || l.id === name);
   if (hits.length !== 1) { err(hits.length ? `loki control lines ${act}: ${name} is in more than one repository (${hits.map((l) => l.repo).join(", ")}); use the id from list --json\n` : `loki control lines ${act}: no line is named ${name}\n`); return 1; }
   const r = await call("POST", `/v1/lines/${encodeURIComponent(hits[0]!.id)}/${act}`);
   if (r.status !== 200) { err(`loki control lines ${act}: ${said(r)}\n`); return 1; }

@@ -7,13 +7,13 @@ import type { Context } from "hono";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { orgs } from "../../db/schema.ts";
-import { clearRemoved, deliveriesOf, markRemoved, readChoice, readConnections, recordAnswer, writeChoice } from "../../db/connections.ts";
+import { choicesOf, clearRemoved, deliveriesOf, markRemoved, readChoice, readConnections, recordAnswer, writeChoice } from "../../db/connections.ts";
 import { ownerOrg } from "../../db/tenancy.ts";
-import { NOTIFIERS, ASKS, cleanLink, type Notice, type NoticeIds } from "../../../../../loki-ts/src/util/notify.ts";
+import { NOTIFIERS, ASKS, cleanLink, noticeOrder, type Notice, type NoticeIds } from "../../../../../loki-ts/src/util/notify.ts";
 import { partOff } from "../../../../../loki-ts/src/util/parts_off.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { needsYouLink } from "../../shipper/discover.ts";
-import { questionLink, questionState, sendForQuestion } from "../notices.ts";
+import { EVERYONE, questionLink, questionState, sendForQuestion } from "../notices.ts";
 import { childEnv } from "../spawn.ts";
 import { ttlCache, type RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
@@ -223,18 +223,20 @@ export function mount(ctx: RouteCtx): void {
     if (a && a.kind === "service") return c.json({ error: "A service cannot do this for a person.", code: "agent_refused" }, 403);
     return null;
   };
-  const runOrg = (source: string | null, run: string | null): { found: boolean; org: string | null } => {
-    if (!run) return { found: false, org: null };
-    const r = (source ? ctx.db.$client.query("select org_id o from runs where source_id = ? and run_id = ?").get(source, run) : ctx.db.$client.query("select org_id o from runs where run_id = ? limit 1").get(run)) as { o: string | null } | null;
-    return { found: !!r, org: r?.o ?? null };
+  const runOrg = (source: string | null, run: string | null): { found: boolean; org: string | null; trace: string | null } => {
+    if (!run) return { found: false, org: null, trace: null };
+    const r = (source ? ctx.db.$client.query("select org_id o, trace_id t from runs where source_id = ? and run_id = ?").get(source, run) : ctx.db.$client.query("select org_id o, trace_id t from runs where run_id = ? limit 1").get(run)) as { o: string | null; t: string | null } | null;
+    return { found: !!r, org: r?.o ?? null, trace: r?.t ?? null };
   };
   const choiceAnswer = () => {
-    const env = process.env, me = person(), org = orgKey();
+    const env = process.env, me = person(), org = orgKey(), chosen = readChoice(ctx.db, org, me);
+    // nobody chose yet: everyone is told through the Hub's own order, and that is what the page says
+    const all = chosen === null && choicesOf(ctx.db, org).size === 0;
     return {
       person: me,
-      channels: readChoice(ctx.db, org, me) ?? [],
+      channels: chosen ?? (all ? noticeOrder(env) : []),
       available: Object.values(NOTIFIERS).map((n) => { const to = n.address(env); return { channel: n.channel, set: !!to, off: partOff(`notices/${n.channel}`, env), where: n.where(env), stand_in: !!to && loopbackAddress(to) }; }),
-      record: deliveriesOf(ctx.db, mine(), { person: me, limit: 20 }).map((r) => ({ question_key: r.question_key, channel: r.channel, outcome: r.outcome, note: r.note, stand_in: r.stand_in, at: r.at, run: r.source_id && r.run_id ? { source_id: r.source_id, run_id: r.run_id } : null })),
+      record: deliveriesOf(ctx.db, mine() ?? ownerOrg(ctx.db), { person: all ? EVERYONE : me, limit: 20 }).map((r) => ({ question_key: r.question_key, channel: r.channel, outcome: r.outcome, note: r.note, stand_in: r.stand_in, at: r.at, run: r.source_id && r.run_id ? { source_id: r.source_id, run_id: r.run_id } : null })),
     };
   };
 
@@ -251,6 +253,7 @@ export function mount(ctx: RouteCtx): void {
     const a = currentActor(), have = runOrg(ids.source_id, ids.run_id);
     if (have.found && a && a.kind !== "owner" && a.orgId && have.org !== null && have.org !== a.orgId) return refuse(c, 404, "no such run");
     const org = (have.found ? have.org : null) ?? mine() ?? ownerOrg(ctx.db);
+    ids.trace_id ??= have.trace; // the run's own, as the Hub holds it; null when neither knows it
     let link = cleanLink(str(n.link));
     if ((ASKS as readonly string[]).includes(kind) && ids.source_id && ids.run_id) {
       const base = (await needsYouLink(process.env).catch(() => null)) ?? `${new URL(c.req.url).origin}/#needs/answer`;

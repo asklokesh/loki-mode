@@ -78,7 +78,7 @@ export function runnerName(env: NodeJS.ProcessEnv, id: string, readable: boolean
   return `runner-${id.replace(/[^A-Za-z0-9]/g, "").slice(-6)}`;
 }
 /** Who started the run, as Loki set it: hub:<who> (a Hub start), queue:<item id> (a queue worker), else cli. */
-export function startedBy(env: NodeJS.ProcessEnv): string { const v = cleanName(env.LOKI_STARTED_BY ?? ""); return /^(hub|queue):\S/.test(v) ? v : "cli"; }
+export function startedBy(env: NodeJS.ProcessEnv): string { const v = cleanName(env.LOKI_STARTED_BY ?? ""); return /^(hub|queue|line):\S/.test(v) ? v : "cli"; }
 
 /** The machine's runner id without creating it (LOKI_RUNNER_ID, else the stored file): the Hub reads it on a GET to attribute its own machine's runs. */
 export function readRunnerBaseId(env: NodeJS.ProcessEnv): string | null {

@@ -272,6 +272,38 @@ and follow-up replies inside a thread Loki already answered (`loki address` take
 thread roots and review summaries; a new inline comment starts a new item). The CI repair starts from the checkout the trigger server runs in and does not
 fetch first, so keep that checkout on the default branch and up to date.
 
+## Work that starts by itself
+
+A line is a file in `loki/lines/` of a repository, named after itself. It says when work starts, what it is and what it may do. The Hub reads the
+files of the repositories it knows and starts the work while it runs; there is no other scheduler to keep going.
+
+```json
+{
+  "version": 1,
+  "name": "nightly-tidy",
+  "when": { "kind": "schedule", "cron": "0 2 * * *", "zone": "utc" },
+  "what": "Remove code nothing uses",
+  "where": ".",
+  "leave": { "actions": [], "until": "2027-01-31", "limit": 20, "limit_usd": 5 },
+  "owner": "ana",
+  "stand_in": "ben"
+}
+```
+
+- `when` is a schedule with five cron fields, or `{ "kind": "webhook", "senders": ["lines/build.key"] }` for a signed web call.
+- `what` is a sentence, or an issue as `owner/name#12`. `where` is `.` for the repository the file is in, or `owner/name`.
+- `leave.actions` with `pr.open` lets it open pull requests that are ready to merge. Without it every one is a draft. No line merges or deploys.
+- `leave.until`, `leave.limit` (starts) and `leave.limit_usd` (per run) are held when you write them. Without them there is no limit.
+- A time that passed while the Hub was down starts once when it is back, and the line says it was late.
+
+The Hub's Work page shows every line with its next start, last run, cost and a light, and has Turn off, Turn on and Run once now. The same from a
+terminal: `loki control lines list`, `off NAME`, `on NAME`, `run NAME`. Schedules kept by the old `loki trigger add schedule` are moved into line
+files when the Hub first reads the repository, or with `loki control lines move`; a disabled one arrives turned off.
+
+For a web call, keep the sender's secret in the secret store under the name in `senders` (with the file store: `~/.loki/secrets/lines/build.key.json`,
+readable by you only). The sender posts to `/v1/lines/<id>/fire` with the `webhook-id`, `webhook-timestamp` and `webhook-signature` headers, and
+with a Hub token that may start work when the Hub needs one. The body only counts for the signature: nothing in it changes what the line does.
+
 ## Triggers that do not exist yet
 
 Documented so you do not go looking for them:

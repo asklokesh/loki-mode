@@ -83,7 +83,7 @@ async function call(method: string, path: string, token: string, body?: unknown)
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const row = (b: any, id: string) => b.rows.find((r: any) => r.id === id);
-const GROUP_TITLES = ["Where the code lives", "Where apps go", "Databases", "Where keys are kept", "Where you are told", "Model endpoints"];
+const GROUP_TITLES = ["Where the code lives", "Where apps go", "Databases", "Where keys are kept", "Where you are told", "Model endpoints", "When work starts by itself"];
 
 // K1
 const viewer = await call("GET", "/v1/connections", tokens.vic!);
@@ -91,7 +91,7 @@ const admin = await call("GET", "/v1/connections", tokens.ann!);
 const owner = await call("GET", "/v1/connections", "owner-token");
 say("K1 a viewer token is refused", viewer.status === 403, viewer);
 say("K1 an admin and the owner get the rows", admin.status === 200 && owner.status === 200 && admin.body.rows.length === 5 && owner.body.rows.length === 5, [admin.status, owner.status]);
-say("K1 the six groups come in the order and words of the page", JSON.stringify(admin.body.groups?.map((g: any) => g.title)) === JSON.stringify(GROUP_TITLES), admin.body.groups);
+say("K1 the seven groups come in the order and words of the page", JSON.stringify(admin.body.groups?.map((g: any) => g.title)) === JSON.stringify(GROUP_TITLES), admin.body.groups);
 const git = row(admin.body, "code-host/git"), gitops = row(admin.body, "deploy/gitops");
 say("K1 a row carries its words and mark, and never a secret name or value", git?.mark_words === "passed on a stand-in" && git.key_where === "the file ~/.loki/keys" && !admin.text.includes("SECRET_NAME") && typeof admin.body.read_at === "string", git);
 say("K1 before any test a row has no answer", gitops?.last_answered_at === null && gitops.last_answer === null, gitops);

@@ -15,12 +15,13 @@ export const traceOfFiring = (line: string, dueAt: string): string => sha(`loki-
 /** The organisation filter every read carries: null holds nothing back, a value (even "") holds the query to rows of exactly that organisation. */
 const held = (org: string | null, col = "org_id"): { sql: string; args: string[] } => (org === null ? { sql: "", args: [] } : { sql: ` and ${col} = ?`, args: [org] });
 
-/** Stores what a line file says now. first_read_at is written on insert only and off is never touched. Returns true when the line is new. */
+/** Stores what a line file says now. first_read_at is written on insert only and off is never touched. A line whose "when" was changed counts from this read
+ *  (off_at), so a new schedule never fires a time that passed before it was written. Returns true when the line is new. */
 export function upsertLine(sqlite: Database, l: { repo: string; name: string; org: string | null; file: string; spec: string; sha256: string; moved_from: string | null; at: string }): boolean {
   const id = lineId(l.repo, l.name);
   const had = sqlite.query("select 1 x from lines where id = ?").get(id) !== null;
   sqlite.query(`insert into lines (id, org_id, repo, name, file, spec, spec_sha256, moved_from, first_read_at, read_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    on conflict(repo, name) do update set org_id = excluded.org_id, file = excluded.file, spec = excluded.spec, spec_sha256 = excluded.spec_sha256, moved_from = excluded.moved_from, read_at = excluded.read_at`)
+    on conflict(repo, name) do update set off_at = case when off = 0 and json_extract(spec, '$.when') is not json_extract(excluded.spec, '$.when') then excluded.read_at else off_at end, org_id = excluded.org_id, file = excluded.file, spec = excluded.spec, spec_sha256 = excluded.spec_sha256, moved_from = excluded.moved_from, read_at = excluded.read_at`)
     .run(id, l.org, l.repo, l.name, l.file, l.spec, l.sha256, l.moved_from, l.at, l.at);
   return !had;
 }
@@ -48,9 +49,9 @@ export function insertFiring(sqlite: Database, f: { line_id: string; org: string
 }
 
 /** What happened to the start, written after the row that guards the due time. */
-export function updateFiring(sqlite: Database, id: string, p: { state?: FiringRow["state"]; note?: string | null; item_id?: string | null; source_id?: string | null; run_id?: string | null }): void {
+export function updateFiring(sqlite: Database, id: string, p: { state?: FiringRow["state"]; note?: string | null; item_id?: string | null; source_id?: string | null; run_id?: string | null; trace_id?: string }): void {
   const sets: string[] = [], args: (string | null)[] = [];
-  for (const k of ["state", "note", "item_id", "source_id", "run_id"] as const) if (p[k] !== undefined) { sets.push(`${k} = ?`); args.push(p[k] ?? null); }
+  for (const k of ["state", "note", "item_id", "source_id", "run_id", "trace_id"] as const) if (p[k] !== undefined) { sets.push(`${k} = ?`); args.push(p[k] ?? null); }
   if (sets.length) sqlite.query(`update line_firings set ${sets.join(", ")} where id = ?`).run(...args, id);
 }
 
@@ -68,6 +69,11 @@ export function firingsOf(sqlite: Database, lineId: string, org: string | null, 
 export function firingCount(sqlite: Database, lineId: string, org: string | null): number {
   const h = held(org);
   return (sqlite.query(`select count(*) n from line_firings where line_id = ?${h.sql}`).get(lineId, ...h.args) as { n: number }).n;
+}
+
+/** How many starts of a line did begin work: what leave.limit counts. */
+export function startsOf(sqlite: Database, lineId: string): number {
+  return (sqlite.query("select count(*) n from line_firings where line_id = ? and state = 'fired'").get(lineId) as { n: number }).n;
 }
 
 /** True when this web call's id was counted already for the line. */

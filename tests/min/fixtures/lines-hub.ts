@@ -10,12 +10,15 @@
 //   L7 an agent's credential and a service cannot press Off or Run
 //   L8 the same signed web call twice is one firing, and an unsigned one starts nothing
 //   L9 a moved schedule shows with moved_from, and an old schedule that was disabled arrives Off
+//   L11 a line whose file is gone starts nothing, is not listed, and Run answers 404
+//   L12 leave.limit and leave.until are held: when used up the line starts nothing, says why, and Run answers 409
+//   L13 a line's work opens drafts unless its file names pr.open, and work for a repository outside the line's organisation is refused
 //   L10 the cost is runs.cost_usd only, and pace is the mean of the last costed runs times the due times in a week
 // Plants (each restored): lines_keeper.ts insert without the unique row -> L1/L2; fireNow ignoring line.off -> L3; routes/lines.ts mayAct without the
 // agent check -> L7; org filter dropped in db/lines.ts getLine -> L6.
 import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.argv[2]!;
@@ -48,7 +51,7 @@ writeFileSync(join(repo, ".loki/triggers/schedules.json"), JSON.stringify([{ nam
 
 const H = 3600_000;
 const T0 = Math.floor((Date.now() - 12 * H) / H) * H; // every fake time is in the past of the real clock the routes use
-const iso = (ms: number) => new Date(T0 + ms).toISOString();
+const iso = (ms: number) => new Date(T0 + ms).toISOString().replace(".000Z", "Z");
 const spawned: { argv: string[]; env: Record<string, string> }[] = [];
 let refuse: string | null = null;
 const spawnImpl = async (argv: string[], _cwd: string, _onExit: unknown, env: Record<string, string> = {}) => { if (refuse) return { error: refuse }; spawned.push({ argv, env }); return { pid: 4242 }; };
@@ -160,7 +163,7 @@ say("L7 nothing changed and a person is offered Off and Run once now", still.off
 const body = JSON.stringify({ event: "push" });
 const { secretStore } = await import(`${root}/loki-ts/src/ship/secret_stores.ts`);
 secretStore(process.env).write("lines/test.key", "whsec_test");
-const sign = (id: string, ts: number, text: string) => ({ "webhook-id": id, "webhook-timestamp": String(ts), "webhook-signature": `v1,${createHmac("sha256", "whsec_test").update(`${id}.${ts}.${text}`).digest("base64")}` });
+const sign = (id: string, ts: number, text: string) => ({ "webhook-id": id, "webhook-timestamp": String(ts), "webhook-signature": `v1,${createHmac("sha256", Buffer.from("test", "base64") /* the key after whsec_ is base64 */).update(`${id}.${ts}.${text}`).digest("base64")}` });
 const ts = Math.floor(Date.now() / 1000);
 const w0 = spawned.length;
 const w1 = await call("POST", `/v1/lines/${hook}/fire`, "owner-token", body, sign("msg_1", ts, body));
@@ -178,4 +181,25 @@ const priced = (await call("GET", "/v1/lines", "owner-token")).body.lines.find((
 const weekly = 7 * 24;
 say("L10 usd comes from runs.cost_usd, the total is the sum, pace is the mean times the due times in a week", priced.runs.some((r: any) => r.usd === 4 && r.run?.run_id === "r2") && priced.usd_total === 6 && Math.round(priced.pace_usd_week) === 3 * weekly, [priced.usd_total, priced.pace_usd_week]);
 say("L10 a line with no cost says not measured yet", (await call("GET", "/v1/lines", "owner-token")).body.lines.find((l: any) => l.id === hook).pace_say === "not measured yet", null);
+
+// L13, L12, L11: the leave a file writes, and a file that is taken away
+say("L13 without pr.open in its file a line's work opens drafts", first.env.LOKI_PR_DRAFT === "1", first.env);
+lineFile("opener", { leave: { actions: ["pr.open"], limit: 1 } });
+lineFile("ended", { leave: { actions: [], until: "2020-01-31" } });
+lineFile("afar", { what: "red/api#7" });
+lineFile("doomed");
+const read = await call("POST", "/v1/lines/read", "owner-token", "{}");
+const run = (name: string) => call("POST", `/v1/lines/${lineId(key, name)}/run`, "owner-token", "{}");
+const shown = async (name: string) => (await call("GET", "/v1/lines", "owner-token")).body.lines.find((l: any) => l.name === name);
+const opened = await run("opener"), again = await run("opener");
+say("L13 with pr.open it may open a ready one", read.status === 200 && opened.status === 200 && !("LOKI_PR_DRAFT" in spawned.at(-1)!.env), [opened, spawned.at(-1)]);
+say("L12 a used up limit starts nothing and says why", again.status === 409 && again.body.code === "leave_ended" && (await shown("opener")).lamp === "off" && /has used the 1 start /.test((await shown("opener")).lamp_why), again);
+const past = await run("ended");
+say("L12 a date that has passed starts nothing", past.status === 409 && /ended on 2020-01-31/.test(past.body.error), past);
+const n0 = spawned.length, afar = await run("afar");
+say("L13 work for another organisation's repository is refused", afar.status === 409 && spawned.length === n0 && /not a repository of this line's organisation/.test(afar.body.error ?? ""), afar);
+rmSync(join(repo, "loki/lines/doomed.json"));
+await call("POST", "/v1/lines/read", "owner-token", "{}");
+const gone = await run("doomed");
+say("L11 a line whose file is gone is not listed and cannot be run", gone.status === 404 && (await shown("doomed")) === undefined && spawned.length === n0, gone);
 a.close?.();

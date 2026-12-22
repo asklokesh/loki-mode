@@ -56,7 +56,7 @@ export function parseLine(text: string, fileName: string): { ok: true; line: Lin
   const lv = j["leave"];
   if (!isObj(lv) || !isStrings(lv["actions"])) return no("leave.actions must be a list of text");
   const leave: LineSpec["leave"] = { actions: lv["actions"] };
-  if (lv["until"] !== undefined) { if (typeof lv["until"] !== "string") return no("leave.until must be text"); leave.until = lv["until"]; }
+  if (lv["until"] !== undefined) { if (typeof lv["until"] !== "string" || untilMs(lv["until"]) === null) return no("leave.until must be a date such as 2027-01-31"); leave.until = lv["until"]; }
   for (const k of ["limit", "limit_usd"] as const) {
     const v = lv[k];
     if (v === undefined) continue;
@@ -73,6 +73,21 @@ export function parseLine(text: string, fileName: string): { ok: true; line: Lin
   if (moved) line.moved_from = moved;
   return { ok: true, line };
 }
+
+/** The moment an "until" ends: a plain date holds through that day (UTC). Null when it is not a date. */
+function untilMs(until: string): number | null {
+  const t = Date.parse(until);
+  return Number.isNaN(t) ? null : /^\d{4}-\d{2}-\d{2}$/.test(until) ? t + 86_400_000 : t;
+}
+/** Why the leave the team wrote is used up (its date has passed, or its number of starts is reached), in one sentence; null while it holds. Only what the file wrote counts. */
+export function leaveEnded(leave: LineSpec["leave"], starts: number, now: Date): string | null {
+  const end = leave.until === undefined ? null : untilMs(leave.until);
+  if (end !== null && now.getTime() >= end) return `Its leave ended on ${leave.until}, so it starts nothing. Change the date in its file to go on.`;
+  if (leave.limit !== undefined && starts >= leave.limit) return `It has used the ${leave.limit} start${leave.limit === 1 ? "" : "s"} its file allows, so it starts nothing. Change the limit in its file to go on.`;
+  return null;
+}
+/** True when the file lets the line's work open a pull request that is ready to merge. Without it every pull request it opens is a draft. */
+export const mayOpenReady = (leave: LineSpec["leave"]): boolean => leave.actions.includes("pr.open");
 
 export function readLines(repoDir: string): { lines: { file: string; sha256: string; line: LineSpec }[]; bad: { file: string; why: string }[] } {
   const dir = join(repoDir, LINES_DIR);

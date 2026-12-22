@@ -10,7 +10,6 @@ import { duration } from "../lib/model";
 import { hubGet, labelClass, labelText, usd } from "../lib/pages";
 import { href, useRoute } from "../lib/router";
 import { GitHubCard } from "./GitHubCard";
-import { Lines } from "./Lines";
 import { RepoDoor } from "./AppDoor";
 import { Icon, type IconId } from "./Icon";
 import { PlanStep } from "./PlanStep";
@@ -572,7 +571,7 @@ export function GoalsView({ list, id, repo = null, one = null, prs = null, codeO
   if ((away(list) && !list.data) || (away(one) && !open)) return <section className="page"><div className="dwrap"><EmptyState say={NOT_HERE} next={gone} /></div></section>;
   return (
     <section className="detail" aria-label="The goal">
-      {open ? <Detail key={keyOf(open)} g={open} prs={prs} going={going} back={back} {...acts}><Lines />{fresh}{one?.error ? <div className="note warn" role="status">Could not read this goal again. {one.error}</div> : null}</Detail>
+      {open ? <Detail key={keyOf(open)} g={open} prs={prs} going={going} back={back} {...acts}>{fresh}{one?.error ? <div className="note warn" role="status">Could not read this goal again. {one.error}</div> : null}</Detail>
         : (
           <div className="in"><a className="back" href={back.href}><Icon id="back" />{back.label}</a>
             {!one || (one.loading && !one.error) ? <Loading what="Reading the goal" rows={5} />

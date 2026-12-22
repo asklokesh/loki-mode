@@ -1128,13 +1128,11 @@ await leg("W1 GET /v1/ship/history gives each environment with its build and eve
     eq((j as unknown as { can_decide?: boolean }).can_decide, true, "the owner on this machine may decide");
     const mine = j.repos.find((x) => x.repo === ledgerKey(dir))!;
     eq([r.status, mine.environments.map((e) => [e.environment, e.commit]), mine.history.map((l) => [l.kind, l.trusted])], [200, [["preview", head(dir)]], [["deploy", true]]], "history");
-    const s = await fetch(`http://127.0.0.1:${hub.port}/v1/ship/scorecard`);
-    eq([s.status, Array.isArray(((await s.json()) as { cards: unknown[] }).cards)], [200, true], "scorecard");
   } finally {
     void hub.stop(true);
     cp.close();
   }
-  eq([requiredScope("GET", "/v1/ship/history"), requiredScope("GET", "/v1/ship/scorecard")], ["machine", "machine"], "no scoped token reads them");
+  eq([requiredScope("GET", "/v1/ship/history"), requiredScope("GET", "/v1/ship/plan"), requiredScope("POST", "/v1/ship/to")], ["machine", "machine", "machine"], "no scoped token reads or moves them");
 });
 
 await leg("Q1 loki deploy plan on the rehearsal says what would be put where, and leaves the record and the rehearsal place unchanged", async () => {

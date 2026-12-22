@@ -56,6 +56,7 @@ function Put({ repo, target, a, onDone }: { repo: string; target: string; a: Nee
       {plan ? (
         <form className="ask" onSubmit={(e) => { e.preventDefault(); yes(); }}>
           {again ? <p className="msg" role="status">{PLAN_CHANGED}</p> : null}
+          <p className="plain">This is what would change in {environment}. Nothing is changed until you say yes.</p>
           <PlanText plans={plan.plans} />
           {needsWord ? <label className="fld">Type {environment} to confirm<input className="inp" type="text" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /></label> : null}
           <div className="btns"><button type="submit" className="btn pri" disabled={!ready || send.busy}>{send.busy ? "Working" : `Yes, ${a.label.toLowerCase()}`}</button><button type="button" className="btn" onClick={() => setPlan(null)}>Cancel</button></div>
@@ -93,15 +94,18 @@ export function AppDoor({ repo, door, onDone = () => undefined }: { repo: string
   const instead = [...new Set(door.actions.map((a) => a.instead).filter((x): x is string => !!x))];
   return (
     <div className="card">
+      <h3>Your app: {door.target}</h3>
+      <div className="door">
       {at ? <div className="btns"><a className="btn pri" href={at} target="_blank" rel="noopener noreferrer"><Icon id="ext" />Open your app</a></div> : <p className="plain">No running address was recorded for {door.target}.</p>}
       {door.actions.filter((a) => !a.instead).map((a) => (ENV_OF[a.id] ? <Put key={a.id} repo={repo} target={door.target} a={a} onDone={onDone} /> : a.id === "take_back" ? <Back key={a.id} a={a} onDone={onDone} /> : null))}
       {instead.map((x) => <p key={x} className="note">{x}</p>)}
+      </div>
     </div>
   );
 }
 
 /** The doors of one repository, read from the ship record: for a page that has a repository and no list of deploys (a finished run, a finished goal). Nothing is drawn while it loads; a Hub that cannot say shows one sentence and the way to Deploys. */
-export function RepoDoor({ repo }: { repo: string }) {
+export function RepoDoor({ repo, quiet = false }: { repo: string; /** a page that is not about the app says nothing when there is no door */ quiet?: boolean }) {
   const [found, setFound] = useState<{ repo: string; doors: DoorOf[] } | null | undefined>(undefined), [n, setN] = useState(0);
   useEffect(() => {
     let live = true;
@@ -113,6 +117,6 @@ export function RepoDoor({ repo }: { repo: string }) {
     return () => { live = false; };
   }, [repo, n]);
   if (found === undefined) return null;
-  if (!found || found.doors.length === 0) return <div className="card"><p className="plain">No running address was recorded. <a className="lnk" href="#deploys">Open Deploys</a></p></div>;
+  if (!found || found.doors.length === 0) return quiet ? null : <div className="card"><p className="plain">No running address was recorded. <a className="lnk" href="#deploys">Open Deploys</a></p></div>;
   return <>{found.doors.map((d) => <AppDoor key={d.target} repo={found.repo} door={d} onDone={() => setN((x) => x + 1)} />)}</>;
 }

@@ -1621,16 +1621,17 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const risk = (o: Record<string, unknown> = {}) => ({ tier: "high", reading: "look", reasons: ["It changes how sign-in works."], look: [{ path: "src/auth.ts", line: 12, why: "The check on the token moved.", href: "https://github.com/acme/api/pull/7/files" }, { path: "src/db.ts", line: null, why: "A query was added.", href: null }], not_checked: ["The migration was not run."], kind: "api", record: { kind: "api", calls: 9, wrong: 2 }, mine: null, wrong_call: act("wrong_call", { label: "Wrong call", path: "/v1/needs/wrong-call" }), ...o });
     const need = (id: string, r: unknown) => ({ id, kind: "approval", title: `Change ${id}`, repo: "acme/api", why: "w", at: "2026-12-20T10:00:00Z", link: `#run/s/${id}`, run: { source_id: "s", run_id: id }, question: null, items: [], pr_url: null, goal: null, steps: [], app: null, risk: r });
     const answer = (changes: unknown[]) => ({ changes, items: [], total: changes.length, next_cursor: null, can: { answer: true }, others: 0 });
-    await leg("frame D15: Changes to look at is one group above the cards; a change says its tier, why, where to look first, what was not looked at, the record of its kind and Wrong call; routine ones fold under one line; nothing offers approve or merge", () => {
+    await leg("frame D15: Changes to look at is one group above the cards; a change says its tier, why, where to look first, what was not looked at, the record of its kind and Wrong call, and keeps the question, items and buttons of its need; routine ones fold under one line; nothing offers approve or merge", () => {
       const h = draw(ne.NeedsView, { a: answer([need("a", risk()), need("b", risk({ tier: "low", reading: "routine", not_checked: [], wrong_call: act("wrong_call", { instead: "A person says whether Loki read this change wrongly." }) }))]), error: null, loading: false, onRetry: noop, onDone: noop }), t = plain(h);
       ok(t.includes("Changes to look at") && t.includes("Look here first") && t.includes("Not looked at") && t.includes("The migration was not run."), `group or its parts missing: ${t.slice(0, 300)}`);
-      ok(t.includes("People said Loki was wrong on 2 of 9 changes of this kind."), "the record of the kind");
+      ok(t.includes("People said Loki read 9 changes of this kind wrongly."), "the record of the kind");
       ok(/<a [^>]*href="https:\/\/github.com\/acme\/api\/pull\/7\/files"/.test(h) && t.includes("src/db.ts A query was added."), "a place links only when the server gave an address");
       ok(t.includes("1 routine change") && !t.includes("Nothing was left out.") /* folded */, "the routine one is folded under one line");
-      ok(t.includes("Wrong call") && !/Approve|Merge/i.test(t.replace(/Nothing here approves or merges anything\./, "")), "Wrong call is there and nothing approves or merges");
+      ok(t.includes("Wrong call") && !/Approve|Merge/i.test(t.replace("it approves and merges nothing.", "")), "Wrong call is there and nothing approves or merges");
       const only = plain(draw(ne.NeedsView, { a: answer([need("b", risk({ reading: "routine", not_checked: [], wrong_call: act("wrong_call", { instead: "A person says whether Loki read this change wrongly." }) }))]), error: null, loading: false, onRetry: noop, onDone: noop }));
       ok(only.includes("1 routine change") && !only.includes("Wrong call"), "an agent sees the sentence and no button");
       const none = plain(draw(ne.Change, { n: need("c", risk({ not_checked: [] })), onDone: noop })); ok(none.includes("Nothing was left out."), "an empty not_checked reads Nothing was left out.");
+      ok(plain(draw(ne.Change, { n: { ...need("d", risk()), actions: [act("start_again", { label: "Start it again" })] }, onDone: noop })).includes("Start it again"), "a button of the need stays on its card");
       ok(draw(ne.Changes, { changes: [need("n", null)], onDone: noop }) === "", "a need with no stored reading is not drawn as a change");
     });
     await leg("frame D15b: an old question address says what became of it above the list, and opens as it always did", () => {

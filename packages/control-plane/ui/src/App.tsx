@@ -11,6 +11,7 @@ import { Repos } from "./components/Repos";
 import { Palette, paletteActions } from "./components/Palette";
 import { Checks } from "./components/Checks";
 import { Goals } from "./components/Goals";
+import { Lines } from "./components/Lines";
 import { VerifySetup } from "./components/VerifySetup";
 import { Repo } from "./components/Repo";
 import { NeedsYou } from "./components/NeedsYou";
@@ -124,7 +125,7 @@ export function App() {
   // An empty Hub: the one box that starts work first (it draws the line of what was started itself), with Get started under it.
   const freshHub = (
     <div className="body" style={{ overflow: "auto" }}><div style={{ gridColumn: "1/-1" }}>
-      <section className="page"><div className="dwrap narrow"><StartBox defaultRepo={null} origins={repos} onStarted={d.reload} autoFocus /></div></section>
+      <section className="page"><div className="dwrap narrow"><StartBox defaultRepo={null} origins={repos} onStarted={d.reload} autoFocus /><Lines quiet /></div></section>
       <GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />
     </div></div>
   );
@@ -157,7 +158,7 @@ export function App() {
             onGone={() => { location.hash = href.view(last); d.reload(); }} onBack={() => { location.hash = href.view(last); }} backLabel={TITLES[last]} backHref={href.view(last)} />
         : route.goal
         ? <Goals tick={d.tick} id={route.goal} back={{ href: href.view(last), label: TITLES[last] }} />
-        : <section className="detail"><div className="empty" style={{ paddingTop: 120 }}>Pick a piece of work to see what Loki promised and what it proved.</div></section>}
+        : <section className="detail lines-pane"><div className="in"><p className="note pick">Pick a piece of work to see what Loki promised and what it proved.</p><Lines /></div></section>}
     </div>
   );
 

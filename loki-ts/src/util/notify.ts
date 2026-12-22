@@ -129,6 +129,9 @@ export function questionKey(notice: Notice): string {
   return `${notice.id}:${createHash("sha256").update(notice.lines.map(([a, b]) => `${a}\n${b}`).join("\n")).digest("hex").slice(0, 16)}`;
 }
 
+/** How long an ask may take in all: it tries one channel after the other, each for as long as one notice may take, so a silent first channel never keeps the next from its try. */
+export const askTimeoutMs = (env: NodeJS.ProcessEnv): number => (Object.keys(NOTIFIERS).length + 1) * notifyTimeoutMs(env);
+
 /** Hands an ask to the Hub, which keeps the record and sends it once to where each person chose. Null when there is no Hub, LOKI_CONTROL=0, or any answer but 200:
  *  the run then sends by itself. */
 export async function hubSend(notice: Notice, ids: NoticeIds, env: NodeJS.ProcessEnv = process.env): Promise<NoticeRecord[] | null> {
@@ -138,9 +141,9 @@ export async function hubSend(notice: Notice, ids: NoticeIds, env: NodeJS.Proces
     if (!hub) return null;
     const r = await fetch(`${hub.replace(/\/+$/, "")}/v1/notices/send`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(env.LOKI_CONTROL_TOKEN ? { authorization: `Bearer ${env.LOKI_CONTROL_TOKEN}` } : {}) },
+      headers: { "content-type": "application/json", ...(await import("./credential_env.ts")).hubHeaders(env, hub) },
       body: JSON.stringify({ notice: { ...notice, link: cleanLink(notice.link) }, ids }),
-      signal: AbortSignal.timeout(notifyTimeoutMs(env)),
+      signal: AbortSignal.timeout(askTimeoutMs(env)),
     });
     if (r.status !== 200) return null;
     const j = (await r.json()) as { records?: unknown };

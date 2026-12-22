@@ -46,10 +46,25 @@ export function cronProblem(cron: string): string | null {
 
 const iso = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+/** The commonest schedules as a person says them; null for any other, which is then shown as it is written. */
+function plainly(cron: string): string | null {
+  const [m, h, dom, mon, dow] = cron.trim().split(/\s+/) as [string, string, string, string, string];
+  if (!/^\d+$/.test(m) || dom !== "*" || mon !== "*") return null;
+  const mm = m.padStart(2, "0");
+  if (h === "*") return dow === "*" ? `every hour at :${mm}` : null;
+  if (!/^\d+$/.test(h)) return null;
+  const at = `at ${h.padStart(2, "0")}:${mm}`;
+  if (dow === "*") return `every day ${at}`;
+  if (dow === "1-5") return `every weekday ${at}`;
+  return /^[0-7]$/.test(dow) ? `every ${DAYS[Number(dow) % 7]} ${at}` : null;
+}
+
 export function scheduleTrigger(cron: string, zone: Zone): Trigger {
   let f: Fields | null = null;
   try { f = parse(cron); } catch { f = null; }
-  const describe = (): string => (f ? `on the schedule "${cron.trim()}" (${zone === "utc" ? "UTC" : "this machine's clock"})` : `a schedule that cannot be read: "${cron.trim()}"`);
+  const clock = zone === "utc" ? "UTC" : "this machine's clock";
+  const describe = (): string => (f ? `${plainly(cron) ?? `on the schedule "${cron.trim()}"`} (${clock})` : `a schedule that cannot be read: "${cron.trim()}"`);
   return {
     kind: "schedule",
     describe,

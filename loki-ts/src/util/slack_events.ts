@@ -1,7 +1,7 @@
 // D51-A4: notices for the v10 engine (PR opened, BLOCKED, finished). One entry point; the sending is util/notify.ts (webhook, email, slack, teams).
 // The Slack payload mirrors autonomy/notify.sh _notify_slack. No address is ever logged.
 import { createHmac } from "node:crypto";
-import { anyChannelSet, cleanLink, notifyTimeoutMs, sendNotice, type Notice, type NoticeIds } from "./notify.ts";
+import { anyChannelSet, askTimeoutMs, cleanLink, notifyTimeoutMs, sendNotice, type Notice, type NoticeIds } from "./notify.ts";
 import { fourLines, labelOf, type RunResult } from "../engine10/hold_labels.ts";
 export type SlackEvent = "pr_opened" | "blocked" | "finished" | "budget" | "stuck";
 /** result: the run's result, on pr_opened, blocked and finished; the message is then notifyText and nothing else. The other fields belong to the two alarms. */
@@ -46,13 +46,13 @@ export async function notifyEvent(env: NodeJS.ProcessEnv, event: SlackEvent, f: 
     if (!anyChannelSet(env) && event !== "blocked") return; // a question may still be sent by the Hub, which holds the people's own choices
     const needs = needsPerson(event, f) ? cleanLink(await (await import("../../../packages/control-plane/src/shipper/discover.ts")).needsYouLink(env).catch(() => null)) : null;
     const notice = noticeFor(event, needs ? { ...f, needs } : f);
-    const r0 = f.result?.run_id ?? null, e = (k: string): string | null => env[k] || null;
+    const r0 = f.result?.run_id || null, e = (k: string): string | null => env[k] || null;
     const source = r0 ? await (await import("../../../packages/control-plane/src/shipper/ship.ts")).sourceId(process.cwd()) : null;
     const ids: NoticeIds = { source_id: source, run_id: r0, goal: e("LOKI_GOAL_ID"), work: e("LOKI_WORK_ID"), session: e("LOKI_SESSION_ID"), trace_id: e("LOKI_TRACE_ID") };
     for (const r of await sendNotice(notice, env, ids)) if (r.outcome !== "delivered") process.stderr.write(`loki: ${r.channel} notice ${r.outcome}: ${r.note}\n`);
   };
-  // a little longer than one notice may take, so a channel that stays silent is still named above
-  await Promise.race([send(), new Promise<void>((r) => setTimeout(r, notifyTimeoutMs(env) + 250).unref())]);
+  // a little longer than one notice may take, so a channel that stays silent is still named above; a question tries its channels in turn, at the Hub and then here
+  await Promise.race([send(), new Promise<void>((r) => setTimeout(r, (event === "blocked" ? 2 * askTimeoutMs(env) : notifyTimeoutMs(env)) + 250).unref())]);
 }
 
 export const STUCK_MIN_DEFAULT = 15;

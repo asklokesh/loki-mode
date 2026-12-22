@@ -35,7 +35,7 @@ const PROMISE_NOT_PROVED = "Loki's own run proves each line in Verify, and the l
 /** RELEASE C: who started a run and which runner ran it, from the run row (run.started); null when an older Loki recorded neither. Pure. */
 export function ranOn(r: Pick<RunRow, "runner" | "actor" | "started_by">): { name: string; detail: string; by: string; href: string | null } | null {
   if (!r.runner && !r.started_by && !r.actor) return null;
-  const sb = r.started_by ?? "", by = sb.startsWith("hub:") ? `the Hub (${sb.slice(4)})` : sb.startsWith("queue:") ? `the work queue (item ${sb.slice(6)})` : sb === "cli" ? "the CLI" : "not recorded";
+  const sb = r.started_by ?? "", by = sb.startsWith("hub:") ? `the Hub (${sb.slice(4)})` : sb.startsWith("queue:") ? `the work queue (item ${sb.slice(6)})` : sb.startsWith("line:") ? `the line ${sb.slice(5)}` : sb === "cli" ? "the CLI" : "not recorded";
   const x = r.runner, detail = x ? [x.where, x.pool ? `pool ${x.pool}` : null, x.version ? `Loki ${x.version}` : null].filter(Boolean).join(", ") : "no runner identity recorded";
   return { name: x?.name || (x ? `runner ${x.id.slice(-6)}` : "not reported"), detail, by: `${by}${r.actor ? `, ${r.actor}` : ""}`, href: x ? withQuery("#runners", { q: x.id }) : null };
 }
@@ -347,12 +347,12 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
 
         {shown === "overview" && !running ? (
           <>
-            {r.ended_at && r.origin_repo ? <RepoDoor repo={r.origin_repo} /> : null}
             {odd && odd.kind !== "paused" ? <div className={`card ${odd.kind === "edited" ? "lead bad" : ""}`} role={odd.kind === "edited" ? "alert" : "status"}>{odd.kind === "edited" ? <h3>Do not merge</h3> : null}<p className="plain">{odd.say}</p></div> : null}
             {distrusted ? <div className="card lead bad" role="alert"><h3>Marked as not trusted</h3><p className="plain">A person marked this attempt as not trusted, so it is not offered for merging.</p></div> : null}
             <MainCard distrusted={distrusted} r={r} d={d} lines={lines} resultKnown={resultKnown} actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} edited={edited} holding={holding} />
             {d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={false} /> : null}
             <PreviewCard previews={previews} />
+            {r.ended_at && r.origin_repo && !edited && !distrusted ? <RepoDoor repo={r.origin_repo} quiet /> : null}
             {!edited && !distrusted && !app ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
             {tl}
             <DetailsFold app={app} r={r} d={d} work={work} lines={lines} edited={edited} rounds={rounds} events={events} eventsCut={eventsCut} folded={folded} why={why} rest={rest} openHref={to("open")} caps={caps} onGone={onGone} open={at.details} workPage={workPage} />

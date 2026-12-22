@@ -37,12 +37,12 @@ export async function sendForQuestion(db: Db, notice: Notice, ids: NoticeIds, or
   const key = questionKey(notice), orgKey = org ?? "";
   const chosen = choicesOf(db, orgKey);
   const people = chosen.size > 0 ? [...chosen.entries()] : [[EVERYONE, hubOrder] as [string, string[]]];
-  const out: NoticeRecord[] = [];
-  for (const [person, channels] of people) {
-    if (channels.length === 0) continue; // tell me nowhere
+  // people are told side by side, so one person's silent channel does not hold up another
+  const all = await Promise.all(people.map(async ([person, channels]): Promise<NoticeRecord[]> => {
+    if (channels.length === 0) return []; // tell me nowhere
     const recs = await alone(`${orgKey}|${key}|${person}`, async () => {
       const kept = deliveriesOf(db, org, { question_key: key, person, limit: 500 });
-      if (kept.some((r) => r.outcome === "delivered")) return { sent: false, rows: kept.slice().reverse().map(asRecord) };
+      if (kept.some((r) => r.outcome === "delivered")) return { rows: kept.slice().reverse().map(asRecord) };
       const order = chosen.size > 0 ? channels.filter((c) => Object.hasOwn(NOTIFIERS, c)) : channels;
       const tries = await sendOnce(notice, order, env);
       for (const t of tries) recordDelivery(db, org, { question_key: key, person, channel: t.channel, outcome: t.outcome, note: t.note, stand_in: t.stand_in, at: t.at, source_id: ids.source_id, run_id: ids.run_id, trace_id: ids.trace_id });
@@ -52,11 +52,11 @@ export async function sendForQuestion(db: Db, notice: Notice, ids: NoticeIds, or
         audit(db, { kind: "notice.sent", target: ids.source_id && ids.run_id ? `${ids.source_id}/${ids.run_id}` : undefined, result: tries.some((t) => t.outcome === "delivered") ? "delivered" : "not_delivered", org,
           detail: JSON.stringify({ trace_id: ids.trace_id, source: ids.source_id, run: ids.run_id, goal: ids.goal, work: ids.work, session: ids.session, say }) });
       }
-      return { sent: true, rows: tries };
+      return { rows: tries };
     });
-    out.push(...recs.rows);
-  }
-  return { records: out };
+    return recs.rows;
+  }));
+  return { records: all.flat() };
 }
 
 export interface QuestionState { state: "waiting" | "answered" | "gone"; by: string | null; at: string | null; say: string }

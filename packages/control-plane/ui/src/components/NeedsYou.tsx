@@ -122,18 +122,36 @@ export function ActionButtons({ actions, onDone }: { actions: readonly NeedActio
   );
 }
 
-function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone: () => void }) {
-  const goal = n.goal;
-  // a card whose action worked is taken out at once: it stays only as its Done line until the next read of the list (which starts now) replaces it
-  const [doneAt, setDoneAt] = useState<NeedsAnswer | null | false>(false);
-  const finish = (): void => { setDoneAt(stamp); onDone(); };
+/** What a need is waiting for: its question, its items, its four lines or its sentence, and the buttons the server listed. */
+function Asks({ n, finish }: { n: Need; finish: () => void }) {
+  const goal = n.goal, actions = n.actions ?? [];
   // a goal's own question goes into the goal's record, as an answer in chat or `loki answer` does; its run is never started again by hand
   const sendTo = goal ? async (answer: string | { decide: true }) => {
     const body = goal.run_id ? { run_id: goal.run_id, ...(typeof answer === "string" ? { text: answer } : answer) } : { text: typeof answer === "string" ? answer : "You decide." };
     const r = await actOnGoal(goal.program_id, goal.run_id ? "answer" : "steer", goal.repo, body);
     return { t: `Answer sent. ${r.applies ?? ""}`.trim(), bad: false };
   } : undefined;
-  const word = wordOf(n), actions = n.actions ?? [];
+  return (
+    <>
+      {n.question && (n.run || goal) ? <div className="blk"><QuestionCard card={n.question} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={finish} /></div>
+        : n.items.length > 0 && n.run ? <Items n={n} onDone={finish} />
+        : n.lines && !n.odd && !n.app ? <FourLines lines={n.lines} chip={false} />
+        : <p className="plain">{n.why}</p>}
+      {n.app ? <p className="plain"><strong>{n.app.name}</strong> {n.app.folder ? <span className="why" style={{ overflowWrap: "anywhere" }}>{n.app.folder}</span> : null}</p> : null}
+      {n.odd?.kind === "paused" && n.run ? <PausedPlaces source={n.run.source_id} run={n.run.run_id} places={n.odd.places} /> : null}
+      {n.steps && n.steps.length > 0 ? <ol className="steps">{n.steps.map((t, i) => <li key={i}>{t}</li>)}</ol> : null}
+      {goal && goal.lines.length > 0 ? <Drop n={n} onDone={finish} /> : null}
+      {actions.length > 0 ? <ActionButtons actions={actions} onDone={finish} /> : null}
+    </>
+  );
+}
+
+/** One need. A finished change that has a stored reading (n.risk) also says how closely to read it; its question, items and buttons stay as on any card. */
+function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone: () => void }) {
+  // a card whose action worked is taken out at once: it stays only as its Done line until the next read of the list (which starts now) replaces it
+  const [doneAt, setDoneAt] = useState<NeedsAnswer | null | false>(false);
+  const finish = (): void => { setDoneAt(stamp); onDone(); };
+  const word = wordOf(n), actions = n.actions ?? [], r = n.risk ?? null;
   const title = firstSentence(n.id.startsWith("deploy:") ? `Deploy: ${n.title}` : n.about ?? n.title, 160);
   const rec = n.odd?.record ? (n.odd.record === "edited" ? "Edited record" : "Not signed") : null;
   if (doneAt !== false && doneAt === stamp) {
@@ -148,17 +166,10 @@ function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone
   const pressed = doneAt !== false;
   return (
     <article className="card" aria-label={title}>
-      <div className="ihead"><span className="chips"><span className={labelClass(word)}>{word}</span>{rec ? <span className={labelClass(rec)}>{rec}</span> : null}</span><span className="sub">{[n.repo?.replace(/^github\.com\//, ""), n.at ? ago(n.at) : null].filter(Boolean).join(" \u00b7 ")}</span></div>
+      <div className="ihead"><span className="chips">{r ? <span className={tierClass(r.tier)}>{TIER_WORD[r.tier]}</span> : null}<span className={labelClass(word)}>{word}</span>{rec ? <span className={labelClass(rec)}>{rec}</span> : null}</span><span className="sub">{[n.repo?.replace(/^github\.com\//, ""), n.at ? ago(n.at) : null].filter(Boolean).join(" \u00b7 ")}</span></div>
       <h3 style={{ marginTop: 12 }}><a className="lnk" href={n.link}>{title}</a></h3>
-      {n.question && (n.run || goal) ? <div className="blk"><QuestionCard card={n.question} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={finish} /></div>
-        : n.items.length > 0 && n.run ? <Items n={n} onDone={finish} />
-        : n.lines && !n.odd && !n.app ? <FourLines lines={n.lines} chip={false} />
-        : <p className="plain">{n.why}</p>}
-      {n.app ? <p className="plain"><strong>{n.app.name}</strong> {n.app.folder ? <span className="why" style={{ overflowWrap: "anywhere" }}>{n.app.folder}</span> : null}</p> : null}
-      {n.odd?.kind === "paused" && n.run ? <PausedPlaces source={n.run.source_id} run={n.run.run_id} places={n.odd.places} /> : null}
-      {n.steps && n.steps.length > 0 ? <ol className="steps">{n.steps.map((t, i) => <li key={i}>{t}</li>)}</ol> : null}
-      {goal && goal.lines.length > 0 ? <Drop n={n} onDone={finish} /> : null}
-      {actions.length > 0 ? <ActionButtons actions={actions} onDone={finish} /> : null}
+      {r ? <Reading r={r} onDone={onDone} /> : null}
+      <Asks n={n} finish={finish} />
       {pressed ? <p className="msg" role="status">{actions.some((a) => a.id === "seen") ? "Done. If this card stays, something still waits on you. Mark as seen takes it away." : "Done. This card goes when the run has moved on."}</p> : null}
     </article>
   );
@@ -166,11 +177,11 @@ function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone
 
 // ---- Changes to look at: finished changes that have a stored reading, by how closely Loki thinks each should be read. Drawn from NeedsAnswer.changes as the server sent
 // them; the group never offers approve or merge, and Wrong call records what a person says about the reading without changing it. ----
-const TIER_WORD: Record<RiskView["tier"], string> = { high: "HIGH", medium: "MEDIUM", low: "LOW" };
+const TIER_WORD: Record<RiskView["tier"], string> = { high: "HIGH RISK", medium: "MEDIUM RISK", low: "LOW RISK" };
 /** The chip's class by tier, through the one chip rule: the colour of FAILED, NOT PROVEN, or none. */
 const tierClass = (t: RiskView["tier"]): string => labelClass(t === "high" ? "FAILED" : t === "medium" ? "NOT PROVEN" : "");
 /** The record of a kind of change, in one sentence: how often people said Loki read it wrongly. */
-export const recordSay = (r: RiskView["record"]): string => (r.calls === 0 ? "Nobody has said whether Loki read changes of this kind rightly yet." : `People said Loki was wrong on ${r.wrong} of ${r.calls} change${s(r.calls)} of this kind.`);
+export const recordSay = (r: RiskView["record"]): string => (r.calls === 0 ? "Nobody has said Loki read a change of this kind wrongly." : `People said Loki read ${r.calls} change${s(r.calls)} of this kind wrongly.`);
 export const NOTHING_LEFT_OUT = "Nothing was left out.";
 const SAID_WORD: Record<NonNullable<RiskView["mine"]>, string> = { too_high: "You said Loki read this too high.", too_low: "You said Loki read this too low." };
 
@@ -197,14 +208,10 @@ function WrongCall({ a, mine, onDone }: { a: NeedAction; mine: RiskView["mine"];
   );
 }
 
-/** One change: its tier, why, where to look first, what was not looked at, the record of its kind, and Wrong call. */
-export function Change({ n, onDone }: { n: Need; onDone: () => void }) {
-  const r = n.risk!;
-  const title = firstSentence(n.about ?? n.title, 160);
+/** How closely to read one change: why, where to look first, what was not looked at, the record of its kind, and Wrong call. */
+function Reading({ r, onDone }: { r: RiskView; onDone: () => void }) {
   return (
-    <article className="card" aria-label={title}>
-      <div className="ihead"><span className="chips"><span className={tierClass(r.tier)}>{TIER_WORD[r.tier]}</span></span><span className="sub">{[n.repo?.replace(/^github\.com\//, ""), n.at ? ago(n.at) : null].filter(Boolean).join(" \u00b7 ")}</span></div>
-      <h3 style={{ marginTop: 12 }}><a className="lnk" href={n.link}>{title}</a></h3>
+    <div className="blk">
       <p className="plain">{r.reading === "routine" ? "Loki read this as a routine change." : "Loki thinks this change is worth reading closely."}</p>
       {r.reasons.length > 0 ? <ul className="plainlist">{r.reasons.map((x, i) => <li key={i}>{x}</li>)}</ul> : null}
       {r.look.length > 0 ? (
@@ -217,24 +224,26 @@ export function Change({ n, onDone }: { n: Need; onDone: () => void }) {
       {r.not_checked.length > 0 ? <ul className="plainlist">{r.not_checked.map((x, i) => <li key={i}>{x}</li>)}</ul> : <p className="plain">{NOTHING_LEFT_OUT}</p>}
       <details><summary>Details</summary><p className="plain">{recordSay(r.record)}</p></details>
       <WrongCall a={r.wrong_call} mine={r.mine} onDone={onDone} />
-    </article>
+    </div>
   );
 }
+/** One change: the reading, then whatever its need asks of the person. */
+export function Change({ n, stamp = null, onDone }: { n: Need; stamp?: NeedsAnswer | null; onDone: () => void }) { return <Card n={n} stamp={stamp} onDone={onDone} />; }
 
 /** The group above the other cards. Routine ones are folded under one line. Pure in its props. */
-export function Changes({ changes, onDone }: { changes: readonly Need[]; onDone: () => void }) {
+export function Changes({ changes, stamp = null, onDone }: { changes: readonly Need[]; stamp?: NeedsAnswer | null; onDone: () => void }) {
   const [routineOpen, setRoutineOpen] = useState(false);
   const shown = changes.filter((n) => n.risk), look = shown.filter((n) => n.risk!.reading !== "routine"), routine = shown.filter((n) => n.risk!.reading === "routine");
   if (shown.length === 0) return null;
   return (
     <section aria-labelledby="changes-h">
       <h2 id="changes-h">Changes to look at</h2>
-      <p className="plain">Finished changes, the ones to read closely first. Nothing here approves or merges anything.</p>
-      {look.map((n) => <Change key={`change ${n.id}`} n={n} onDone={onDone} />)}
+      <p className="plain">Finished changes, the ones to read closely first. The reading is Loki's own opinion: it approves and merges nothing.</p>
+      {look.map((n) => <Change key={`change ${n.id}`} n={n} stamp={stamp} onDone={onDone} />)}
       {routine.length > 0 ? (
         <>
           <p className="note"><button type="button" className="attempts" style={{ margin: 0 }} aria-expanded={routineOpen} onClick={() => setRoutineOpen(!routineOpen)}>{routine.length} routine change{s(routine.length)}</button></p>
-          {routineOpen ? routine.map((n) => <Change key={`routine ${n.id}`} n={n} onDone={onDone} />) : null}
+          {routineOpen ? routine.map((n) => <Change key={`routine ${n.id}`} n={n} stamp={stamp} onDone={onDone} />) : null}
         </>
       ) : null}
     </section>
@@ -264,7 +273,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
         </>
       ) : null}
       {told && told.state !== "waiting" && a && (a.items.length > 0 || (a.changes ?? []).length > 0) ? <p className="note info" role="status">{told.say}</p> : null}
-      {a?.can.answer ? <Changes changes={a.changes ?? []} onDone={onDone} /> : null}
+      {a?.can.answer ? <Changes changes={a.changes ?? []} stamp={a} onDone={onDone} /> : null}
       {a && error ? <div className="err" role="alert">Could not refresh: {error} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : null}
       {body}
       {a?.next_cursor && onMore ? <button type="button" className="more" disabled={loading} onClick={onMore}>{loading ? "Loading" : "Show more"}</button> : null}
