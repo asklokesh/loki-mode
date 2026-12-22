@@ -470,6 +470,21 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("failover", "REMOVED", "bash", "Provider failover", "Removed", { migrate: "It configured the removed legacy loop; use: loki start \"<goal>\"" }),
   cmd("reset", "REMOVED", "bash", "Reset legacy state", "Legacy engine", { migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
   cmd("merge", "HIDE", "bash", "Gated PR merge queue (pr, watch, run); policy: which VERIFIED changes may merge without a reviewer; also merges parallel worktrees", "Control Plane merge list and run", { subcommands: [sub("policy", "Which VERIFIED changes may merge without a reviewer", { positionals: [{ name: "action", type: "enum", values: ["allow", "none", "take-back", "check", "rule", "log"] }] })] }),
+  cmd("journeys", "HIDE", "bash", "The journeys of this repository that a person confirmed: list, propose, confirm, remove, check", "What a change must keep working before it merges without a reviewer", { flags: [json], subcommands: [
+    sub("list", "Each journey, whether it is confirmed and what its check last showed"),
+    sub("propose", "Propose journeys for a person to confirm"),
+    sub("confirm", "Confirm a journey (a person only)", { flags: [str("--by", "<name>", "Who confirms it")], positionals: [{ name: "id", type: "string" }] }),
+    sub("remove", "Remove a journey (a person only)", { flags: [str("--by", "<name>", "Who removes it")], positionals: [{ name: "id", type: "string" }] }),
+    sub("check", "Run the checks of the journeys", { flags: [str("--at", "<commit|live>", "The commit, or what is live"), str("--url", "<address>", "The running app to check")] }),
+  ], evidence: codeOnly("stand-ins only; no real account, cluster or chat workspace") }),
+  cmd("deliver", "HIDE", "bash", "Carry this repository's changes from pull request to live: on, off, status, step, undo, wrong-call", "Delivery under journeys a person confirmed", { flags: [json], subcommands: [
+    sub("on", "Turn delivery on (a person only)", { flags: [str("--by", "<name>", "Who turns it on"), str("--target", "<name>", "A deploy target from the policy file; repeat for more"), str("--until", "<date>", "When it ends"), str("--limit-usd", "<usd>", "The most it may spend (default: not set)")] }),
+    sub("off", "Turn delivery off and disarm every armed merge", { flags: [str("--by", "<name>", "Who turns it off"), str("--why", "<text>", "Why")] }),
+    sub("status", "Whether delivery is on and where each change is"),
+    sub("step", "Move each change on by at most one step"),
+    sub("undo", "Undo one step of one change", { flags: [str("--by", "<name>", "Who undoes it")], positionals: [{ name: "change", type: "string" }, { name: "step", type: "string" }] }),
+    sub("wrong-call", "Say that taking a change back was a wrong call", { flags: [str("--by", "<name>", "Who says so")], positionals: [{ name: "change", type: "string" }] }),
+  ], evidence: codeOnly("stand-ins only; no real account, cluster or chat workspace") }),
   cmd("policy", "HIDE", "bash", "Policy decisions: check an action, approve a decision that requires approval, list approvals and decisions", "Enterprise policy engine (src/policies/check.js)"),
   cmd("heal", "HIDE", "bash", "Legacy healing", "Referenced by docs; no engine10 consumer verified"),
   cmd("migrate", "FOLD", "bash", "Legacy migration", "Superseded by modernize", { migrate: "loki \"modernize <what> to <target>\"" }),
@@ -502,6 +517,7 @@ const ENTRY_STUB = codeOnly("Unproven with a real workspace. Shown by control-ui
 const hub = (part: string, state: FeatureState, behind: string, evidence: Evidence): FeatureSpec => ({ part, surface: "hub", state, behind, evidence });
 const feat = (part: string, behind: string, evidence: Evidence, state: FeatureState = "live"): FeatureSpec => ({ part, surface: "feature", state, behind, evidence });
 export const FEATURES: readonly FeatureSpec[] = [
+  feat("A change carried from pull request to live under journeys a person confirmed", "loki journeys; loki deliver on --by NAME", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
   feat("A change across repositories deployed in its order and rolled back in reverse", "loki deploy program <id> --target T --environment E; --rollback", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
   feat("Time to change a line of the plan before the build, without a terminal", "LOKI_PLAN_WAIT; GET and POST /v1/programs/:id/plan; loki answer --text", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
   feat("Text search built in, under one contract with zoekt", "loki knowledge find; knowledge/text_search.ts", codeOnly("stand-ins only; no real account, cluster or chat workspace")),

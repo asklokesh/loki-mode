@@ -262,6 +262,8 @@ async function dispatch(argv: readonly string[]): Promise<number> {
           "                  loki deploy status when delivery.json is set.",
           "  merge-policy    Which VERIFIED changes may merge without a reviewer. Driven by",
           "                  loki merge policy.",
+          "  journeys        The journeys a person confirmed. Driven by loki journeys.",
+          "  deliver         Delivery from pull request to live. Driven by loki deliver.",
           "",
           "These commands are wired into Loki's own commands and may change",
           "without notice. Do not script against them.",
@@ -359,6 +361,14 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       if (subcmd === "merge-policy") {
         const { runMergePolicyCli } = await import("./ship/cli.ts");
         return runMergePolicyCli(rest.slice(1));
+      }
+      if (subcmd === "journeys") {
+        const { runJourneysCli } = await import("./ship/cli.ts");
+        return runJourneysCli(rest.slice(1));
+      }
+      if (subcmd === "deliver") {
+        const { runDeliverCli } = await import("./ship/cli.ts");
+        return runDeliverCli(rest.slice(1));
       }
       process.stderr.write(`Unknown internal subcommand: ${subcmd}\n`);
       process.stderr.write(`Run 'loki internal --help' for the supported list.\n`);
