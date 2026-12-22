@@ -3,6 +3,8 @@
 //              judges are held to the same list, and a statement says when the checker's model has no held-out count.
 //   knowledge  #998: on a Hub other machines reach, a signed-in person asks for what their own organisation knows and was shared with them; nobody else,
 //              no service and no old permission snapshot gets an answer, and every read is in the audit stream.
+//   pushes     #1027: a push event marks a repository unread at once, only what changed is read again, a fact the push made wrong is never served as current,
+//              and an organisation's receiver moves its own repositories only.
 // Usage: bun control-scale.ts <repo root> <scratch dir>   Prints PASS or FAIL lines.
 //
 // Planted defects, not yet planted (the suites are run after the release):
@@ -10,8 +12,10 @@
 //   claudeCallEnv without endpointRefusal -> E5; E4 company_endpoints.ts passes(): any count passes -> E6.
 //   K1 routes/knowledge.ts asked(): the store of the owner's organisation for everybody -> K2, K3; K2 no getProvider check -> K1; K3 knowledge.ts
 //   codeReaders: every checkout shared with org -> K2; K4 access.ts snapshotStale returns false -> K4; K5 knowledge.ts recorded() writes no row -> K5.
+//   P1 knowledge.ts factRows without agedBy -> P2; P2 knowledge.ts brief() without the waiting filter -> P2; P3 code_index.ts index(): since ignored -> P3;
+//   P4 pushes.ts settle() without commit_sha -> P5; P5 routes/knowledge.ts push: the owner's organisation for every caller -> P6.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.argv[2]!;
@@ -163,6 +167,68 @@ async function call(a: App, method: string, path: string, token: string, body?: 
   const plain = createApp({ dbPath: ":memory:", token: "owner-token", tenancy: false, loopbackOnly: false });
   say("K6 with organisations off a Hub on the network has no knowledge service", (await call(plain, "GET", "/v1/knowledge", "owner-token")).status === 404);
   plain.close();
+  a.close();
+}
+
+// ---- push events and the index service (#1027) ----
+{
+  const { KnowledgeStore } = await import(`${ts}/knowledge/store.ts`);
+  const { CodeIndex } = await import(`${ts}/knowledge/code_index.ts`);
+  const { Knowledge } = await import(`${ts}/knowledge/knowledge.ts`);
+  const px = await import(`${ts}/knowledge/pushes.ts`);
+  const { a, tokens } = hub({ loopbackOnly: false });
+  const host = join(scratch, "host", "red", "api");
+  mkdirSync(join(host, "src"), { recursive: true });
+  git(host, "init", "-q", "-b", "main");
+  const push = (files: Record<string, string>): string => {
+    for (const [f, t] of Object.entries(files)) writeFileSync(join(host, f), t);
+    git(host, "add", "-A");
+    git(host, "commit", "-q", "-m", "c");
+    return git(host, "rev-parse", "HEAD");
+  };
+  // a stand-in for the TypeScript indexer: it writes an empty index and says that it ran
+  const bin = join(scratch, "bin");
+  const ran = join(scratch, "indexer-ran");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "scip-typescript"), `#!/bin/bash\necho run >> "${ran}"\nwhile [ $# -gt 0 ]; do [ "$1" = --output ] && : > "$2"; shift; done\n`, { mode: 0o755 });
+  const runs = (): number => (existsSync(ran) ? readFileSync(ran, "utf8").split("\n").length - 1 : 0);
+  push({ "package.json": '{"name":"api"}', "src/a.ts": "export function fee() { return 1; }\n", "README.md": "a\n" });
+  const index = new CodeIndex(join(HOME, "index"), { ...process.env, PATH: `${bin}:/usr/bin:/bin` });
+  const k = new Knowledge(new KnowledgeStore(a.db.$client, join(HOME, "index"), "red"), index);
+  const s = k.connect(`file://${host}`);
+  await k.sync(s);
+  addCodeFact(k.store, k.store.source(s.id), { text: "the fee is one", path: "src/a.ts", symbol: "fee" });
+  const states = (): string => k.find("facts", "fee").facts.map((f: { state: string }) => f.state).join();
+  const brief = (): string => k.brief(s.location, "change the fee");
+  say("P1 the service keeps a clone of its own and answers from it", s.config.kept === true && s.name === "red/api" && states() === "current" && brief().includes("the fee is one"), [s, states()]);
+  const intake = tn.createToken(a.db, { orgId: "red", name: "hook", role: "intake" }).token;
+  const other = tn.createToken(a.db, { orgId: "blue", name: "hook", role: "intake" }).token;
+  const send = (token: string, commit: string, ref = "refs/heads/main") => call(a, "POST", "/v1/knowledge/push", token, { ref, after: commit, repository: { full_name: "red/api", default_branch: "main" }, pusher: { name: "x" } });
+  const wrong = push({ "src/a.ts": "export function fee() { return 2; }\n" });
+  const told = await send(intake, wrong);
+  const unreadFacts = k.find("facts", "fee").facts;
+  say("P2 from the moment the push is written down the fact it made wrong is not current, in an answer or in a brief", told.status === 202 && told.body.state === "waiting" && unreadFacts[0].state === "stale" && unreadFacts[0].why_stale.includes("has not been read since") && !brief().includes("the fee is one"), [told, unreadFacts]);
+  const before = runs();
+  const said: any[] = [];
+  await k.readPushes((r: any) => said.push(r));
+  const afterCode = runs();
+  await send(intake, push({ "README.md": "b\n" }));
+  await k.readPushes((r: any) => said.push(r));
+  say("P3 only what changed is read: one changed file runs its indexer once, a changed text file runs none", afterCode === before + 1 && runs() === afterCode && said.length === 2 && said[0].index.changed === 1 && said[1].index.changed === 1 && said[1].index.engine.some((e: any) => e.part.startsWith("TypeScript") && e.state === "indexed"), [before, afterCode, runs(), said.map((r) => [r.note, r.index])]);
+  say("P4 after the read the wrong fact is stale for a reason of its own, and the new code is answered from", states() === "stale" && !brief().includes("the fee is one") && k.find("text", "return 2").code.length === 1, [states(), k.find("text", "return 2").code]);
+  const first = push({ "README.md": "c\n" });
+  await send(intake, first);
+  const taken = px.takeNext(a.db.$client);
+  const second = push({ "README.md": "d\n" });
+  await send(intake, second);
+  const lost = px.settle(a.db.$client, taken, { ok: true });
+  say("P5 a push that comes while an older one is read still waits", taken.commit_sha === first && lost === false && px.unread(k.store).get(s.id).commit_sha === second && px.anyWaiting(a.db.$client), [taken, lost]);
+  await k.readPushes();
+  const theirs = await send(other, wrong);
+  const branch = await send(intake, wrong, "refs/heads/feature");
+  const person = await call(a, "POST", "/v1/knowledge/push", tokens.ann!, { repo: "red/api", commit: wrong });
+  const bad = await call(a, "POST", "/v1/knowledge/push", intake, { repo: "red/api", commit: "main" });
+  say("P6 another organisation's receiver, another branch, a person's token and a half event move nothing", !!theirs.body.ignored && !!branch.body.ignored && person.status === 403 && bad.status === 400 && px.unread(k.store).size === 0, [theirs.body, branch.body, person.status, bad.status]);
   a.close();
 }
 process.exit(0);

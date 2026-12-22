@@ -1,6 +1,8 @@
 // Which GitHub server a command means, for every command that talks to one (#869, #996). github.com, or a company's own server named by GH_HOST: the
 // gh command line's setting, which `loki start --host HOST` and `loki verify-pr` share. New module: verify_pr.ts held these for itself, and `loki start`,
 // its clone, its push and its pull request need the same answers. No function here reads, prints or stores a token; tokenVars names variables only.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { escapeRegex } from "./regex_escape.ts";
 
 export const GITHUB = "github.com";
@@ -60,3 +62,7 @@ export function envCredential(env: Env = process.env): { key: string; value: str
   const [first, second] = tokenVars(host, { GH_HOST: host });
   return { key: `credential.https://${host}.helper`, value: `!f() { t="\${${first}:-$${second}}"; test -n "$t" || exit 0; echo username=x-access-token; echo "password=$t"; }; f` };
 }
+
+const onPath = (cmd: string, env: Env): boolean => (env["PATH"] ?? "").split(":").some((d) => d !== "" && existsSync(join(d, cmd)));
+/** git options that add gh's own credential helper for one https address on the server in use, after the person's helpers and on this command only. */
+export const credArgs = (url: string, env: Env = process.env): string[] => (/^https:/i.test(url) && slugOnHost(url, env) !== null && onPath("gh", env) ? ["-c", `credential.${hostUrl("", env).replace(/\/$/, "")}.helper=!gh auth git-credential`] : []);

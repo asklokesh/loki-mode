@@ -168,7 +168,7 @@ export function restampTenants(db: Db): void {
 /** The tenant named in a scoped actor's label (user:<id>@<org>, service:<name>@<org>), or null. */
 const labelOrg = (label: string): string | null => /^(?:user|service):.+@([a-z0-9][a-z0-9-]{0,39})$/.exec(label)?.[1] ?? null;
 /** The knowledge tables and the column that names a row's source or item (migration 0020_knowledge): their tenant is an organisation's id. */
-const KNOWLEDGE_TABLES = [["knowledge_sources", "id"], ["knowledge_snapshots", "source_id"], ["knowledge_identities", "source_id"], ["knowledge_items", "id"]] as const;
+const KNOWLEDGE_TABLES = [["knowledge_sources", "id"], ["knowledge_snapshots", "source_id"], ["knowledge_identities", "source_id"], ["knowledge_items", "id"], ["knowledge_pushes", "source_id"]] as const;
 export interface TenantMove { org: string; created: boolean; runs: number; changes: number; actions: number; audit: number; other: number }
 /** Gives the owner their tenant and puts every record that has none in one. Runs at every start; after the first it finds nothing to move. A store
  *  of an older Loki keeps every row: only org_id is written. */

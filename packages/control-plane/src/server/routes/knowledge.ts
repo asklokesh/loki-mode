@@ -13,16 +13,18 @@ import { z } from "zod";
 import { KnowledgeRefusal, signedIn, type Who } from "../../../../../loki-ts/src/knowledge/access.ts";
 import { CodeIndex } from "../../../../../loki-ts/src/knowledge/code_index.ts";
 import { DATA_NOTICE, FIND, Knowledge, type Find } from "../../../../../loki-ts/src/knowledge/knowledge.ts";
+import { anyWaiting, readPush, recordPush } from "../../../../../loki-ts/src/knowledge/pushes.ts";
 import { INDEX_FILE, knowledgeDir, KnowledgeStore, LOCAL } from "../../../../../loki-ts/src/knowledge/store.ts";
 import { dbOf, isPgUrl } from "../../db/migrate.ts";
 import { getProvider } from "../../db/people.ts";
-import { holdsOf, ownerOrg } from "../../db/tenancy.ts";
+import { holdsOf, ownerOrg, tenantOf } from "../../db/tenancy.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { childEnv } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { mutationAllowed } from "./memory.ts";
 
 const RUN_HEADER = "x-loki-knowledge-run";
+const MAX_PUSH = 1_000_000;
 
 /** The tools an agent gets: two, so a session that never asks pays for two descriptions. */
 export function knowledgeServer(k: Knowledge, who: Who): McpServer {
@@ -48,6 +50,27 @@ export function knowledgeServer(k: Knowledge, who: Who): McpServer {
   }, async () => reply(() => ({ notice: DATA_NOTICE, ...k.map(who) })));
   return s;
 }
+
+const INDEX_EVERY_MS = 60_000;
+/** Reads the pushes that wait, as `loki knowledge index`, in a process of its own and one at a time. Two Hubs on one database share the work: each push is
+ *  taken once. The index is files on this machine, so each Hub's machine answers from what was read there. */
+function indexApart(bin: string, db: string): void {
+  if (reading) {
+    again = true;
+    return;
+  }
+  reading = true;
+  execFile(bin, ["knowledge", "index", "--json"], { shell: false, maxBuffer: 64 * 1024 * 1024, env: { ...childEnv(), LOKI_CONTROL: "0", LOKI_CONTROL_DB: db } }, (e, _out, stderr) => {
+    reading = false;
+    if (e && e.code !== 1) process.stderr.write(`loki-control: pushes were not read: ${stderr.trim().split("\n").at(-1)?.slice(0, 300) || e.message.slice(0, 300)}\n`); // 1: a repository could not be read, which its row says
+    if (again) {
+      again = false;
+      indexApart(bin, db);
+    }
+  });
+}
+let reading = false;
+let again = false;
 
 /** The sync in a process of its own, as `loki knowledge sync`: an indexer can take minutes, and this server answers nobody while it waits for one. */
 function syncApart(bin: string, source: string | null, db: string): Promise<{ results: unknown } | { error: string }> {
@@ -123,6 +146,37 @@ export function mount(ctx: RouteCtx): void {
     const r = await syncApart(ctx.startBin ?? "loki", body.source === undefined ? null : wanted.id, isPgUrl(process.env.LOKI_CONTROL_DB) ? process.env.LOKI_CONTROL_DB! : sqlite.filename);
     return c.json(r, "error" in r ? 502 : 200);
   });
+  // ---- push events (#1027): from a webhook receiver (role intake), a step of the repository's own pipeline, or the Hub's owner ----
+  const file = isPgUrl(process.env.LOKI_CONTROL_DB) ? process.env.LOKI_CONTROL_DB! : sqlite.filename;
+  const readWaiting = (): void => {
+    if (file !== ":memory:" && file !== "" && anyWaiting(sqlite)) indexApart(ctx.startBin ?? "loki", file);
+  };
+  ctx.app.post("/v1/knowledge/push", async (c) => {
+    if (!network && !mutationAllowed(c)) return c.json({ error: "loopback JSON requests only" }, 403);
+    const text = await c.req.text();
+    if (text.length > MAX_PUSH) return c.json({ error: "body over 1 MB" }, 413);
+    let body: unknown = null;
+    try {
+      body = JSON.parse(text);
+    } catch { /* said below */ }
+    const p = readPush(body);
+    if (typeof p === "string") return c.json({ error: p, code: "bad_push" }, 400);
+    const a = currentActor();
+    const tenant = a && a.kind !== "owner" ? a.orgId : tenantOf(ctx.db, p.repo) ?? "";
+    const r = recordPush(new KnowledgeStore(sqlite, dir, tenant, undefined, actorLabel), p);
+    if ("ignored" in r) return c.json({ ok: true, ignored: r.ignored });
+    readWaiting();
+    return c.json({ ok: true, source: r.source.name, commit: p.commit, state: r.state }, r.state === "done" ? 200 : 202);
+  });
+  // a push whose reader died, or that failed, is taken again without waiting for the next one
+  const timer = setInterval(() => {
+    try {
+      readWaiting();
+    } catch {
+      clearInterval(timer); // the store is closed
+    }
+  }, INDEX_EVERY_MS);
+  timer.unref();
   ctx.app.post("/v1/knowledge/mcp", async (c) => {
     if (!network && !mutationAllowed(c)) return c.json({ error: "loopback JSON requests only" }, 403);
     const from = asked(c);

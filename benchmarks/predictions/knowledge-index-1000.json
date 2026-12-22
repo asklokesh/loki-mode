@@ -1,0 +1,18 @@
+{
+  "gate": "Index service on 1,000 public repositories, fed by push events (#1027)",
+  "written": "2026-12-21, before any run on the set",
+  "set": "1,000 public repositories, one address a line in a file; the file's sha256 goes in \"set_sha256\" and is committed before the run",
+  "set_sha256": null,
+  "machine": "One machine with 8 or more cores, 32 GB and an SSD; its name and size are written in the result",
+  "needs": "zoekt, scip-typescript, scip-python and scip-go on the PATH; a run without them is not this measurement",
+  "command": "bun loki-ts/scripts/measure-index.ts --set repos.txt --pushes 200 --queries 500 --out result.json",
+  "repositories": 1000,
+  "pushes": 200,
+  "queries": 500,
+  "bars": {
+    "query_p95_s": 1.0,
+    "fresh_after_push_p95_s": 60,
+    "stale_served_as_fresh": 0
+  },
+  "reading": "query_p95_s: one question over every repository, asked of a Hub process that has answered before. fresh_after_push_p95_s: from the event being written down to the new commit being answered from, with pushes coming one after the other. A missed bar is published with the numbers; the bars are not changed after the run starts."
+}

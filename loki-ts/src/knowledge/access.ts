@@ -44,8 +44,14 @@ const holds = (readers: readonly string[][], who: ReadonlySet<string>): boolean 
 
 /** The snapshot keys both the asker and the run hold; empty: the source is hidden from them. No item is readable to someone who cannot read its source. */
 export function heldKeys(store: KnowledgeStore, snap: Snapshot, who: Who): string[] {
-  const asker = new Set([...store.principalsOf(who.asker), ...(who.holds ?? [])]);
-  const run = who.run ? store.principalsOf(who.run) : null;
+  return keysOf(snap, principals(store, who));
+}
+interface Principals {
+  asker: ReadonlySet<string>;
+  run: ReadonlySet<string> | null;
+}
+const principals = (store: KnowledgeStore, who: Who): Principals => ({ asker: new Set([...store.principalsOf(who.asker), ...(who.holds ?? [])]), run: who.run ? store.principalsOf(who.run) : null });
+function keysOf(snap: Snapshot, { asker, run }: Principals): string[] {
   const both = (readers: string[][]): boolean => holds(readers, asker) && (run === null || holds(readers, run));
   if (!both(snap.access[SOURCE_KEY] ?? [])) return [];
   return Object.entries(snap.access).filter(([, readers]) => both(readers)).map(([key]) => key);
@@ -62,9 +68,11 @@ export function allowedSources(store: KnowledgeStore, who: Who, only?: string): 
   const out: Allowed[] = [];
   const stale: SourceRow[] = [];
   const wanted = store.sources().filter((s) => only === undefined || s.id === only || s.name === only);
+  const snapshots = store.snapshots();
+  const them = principals(store, who);
   for (const source of wanted) {
-    const snap = store.snapshot(source.id);
-    const keys = snap ? heldKeys(store, snap, who) : [];
+    const snap = snapshots.get(source.id) ?? null;
+    const keys = snap ? keysOf(snap, them) : [];
     if (snapshotStale(snap, store.now())) {
       const theirs = snap ? keys.length > 0 : who.asker === LOCAL;
       if (theirs) stale.push(source);

@@ -9,10 +9,13 @@ import { hubHeaders } from "../util/credential_env.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { cleanQuoted as plain } from "../util/redact.ts";
 
-export const LAYER_COMMANDS = ["add", "remove", "sync", "sources", "find", "fact", "confirm", "drift", "report", "check", "mcp", "share", "link"] as const;
+export const LAYER_COMMANDS = ["add", "remove", "sync", "sources", "find", "fact", "confirm", "drift", "report", "check", "mcp", "share", "link", "index"] as const;
 export const LAYER_USAGE = `Across repositories, trackers and documents:
        loki knowledge add <folder|github:owner/repo|jira:PROJECT|linear:TEAM|confluence:SPACE> [--scip <index.scip>] [--traces <file>] [--ttl <hours>]
                                 connect a source and read it once (--scip: a symbol index your own build made; --traces: service calls as [{"parent","child"}])
+       loki knowledge add <address> [--org <id>]   the same for a repository Loki clones and keeps for itself (https, ssh or git@), which push events
+                                keep fresh (docs/ARCHITECTURE.md)
+       loki knowledge index [--watch]          read again every repository a push event named and nobody has read since; --watch goes on until stopped
        loki knowledge sync [<name>] [--full]   read the sources again: who can read them, then what changed
        loki knowledge sources                  what is connected, how fresh it is, who owns it, which repository calls which
        loki knowledge find <${FIND.join("|")}> <words> [--source <name>] [--limit <n>] [--all] [--as <account>] [--run-as <account>]
@@ -41,7 +44,7 @@ interface Parsed {
   bad: string | null;
 }
 const VALUED = new Set(["--scip", "--traces", "--ttl", "--source", "--limit", "--as", "--run-as", "--at", "--check", "--with", "--org"]);
-const BARE = new Set(["--json", "--full", "--all"]);
+const BARE = new Set(["--json", "--full", "--all", "--watch"]);
 function parse(argv: readonly string[]): Parsed {
   const p: Parsed = { words: [], flags: new Map(), bad: null };
   for (let i = 0; i < argv.length; i++) {
@@ -154,6 +157,23 @@ export async function runLayer(argv: readonly string[], env: NodeJS.ProcessEnv =
   }
 }
 
+const WATCH_MS = 5000;
+/** One line for each repository that was read. Exit 1 when one could not be. */
+async function serveIndex(k: Knowledge, watch: boolean, json: boolean): Promise<number> {
+  let failed = 0;
+  const say = (r: Parameters<NonNullable<Parameters<Knowledge["readPushes"]>[0]>>[0]): void => {
+    if (r.note !== null) failed++;
+    const what = { source: r.source?.name ?? r.row.source_id, commit: r.row.commit_sha, waited_s: Math.round((Date.now() - Date.parse(r.row.received_at)) / 100) / 10, files_changed: r.index?.changed ?? null, rows_written: r.index?.rows ?? null, note: r.note };
+    if (json) out(JSON.stringify(what));
+    else out(r.note === null ? `${what.source}: read at ${what.commit.slice(0, 12)}, ${what.waited_s} s after the push${what.files_changed === null ? "" : `; ${what.files_changed} files changed, ${what.rows_written} rows written`}` : `${what.source}: not read: ${plain(r.note, 300)}`);
+  };
+  do {
+    await k.readPushes(say);
+    if (watch) await new Promise((r) => setTimeout(r, WATCH_MS));
+  } while (watch);
+  return failed === 0 ? 0 : 1;
+}
+
 async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed, flag: (n: string) => string | undefined, json: boolean): Promise<number> {
   const word = p.words[0];
   const who: Who = { asker: flag("--as") ?? LOCAL, run: flag("--run-as") ?? null };
@@ -177,6 +197,7 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     else results.flatMap(syncLines).forEach(out);
     return results.every((r) => r.ok) ? 0 : 1;
   }
+  if (sub === "index") return serveIndex(k, p.flags.has("--watch"), json);
   if (sub === "share") {
     const s = pick(k, word);
     const readers = (flag("--with") ?? "").split(",").map((r) => r.trim()).filter(Boolean);
@@ -253,7 +274,7 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
   }
   for (const s of m.sources) {
     const items = `${s.items.current} current${s.items.stale ? `, ${s.items.stale} stale` : ""}${s.items.retired ? `, ${s.items.retired} retired` : ""}`;
-    out(`${s.name} (${s.kind.replace("_", " ")}): ${items}; ${s.synced_at ? `read ${s.synced_at.slice(0, 16)}` : "never read"}${s.commit ? ` at ${s.commit.slice(0, 12)}` : ""}${s.behind ? "; the checkout has moved since, run loki knowledge sync" : ""}`);
+    out(`${s.name} (${s.kind.replace("_", " ")}): ${items}; ${s.synced_at ? `read ${s.synced_at.slice(0, 16)}` : "never read"}${s.commit ? ` at ${s.commit.slice(0, 12)}` : ""}${s.waiting_for ? `; pushed to ${s.waiting_for.slice(0, 12)} and not read since` : s.behind ? "; the checkout has moved since, run loki knowledge sync" : ""}`);
     if (s.owners.length > 0) out(`  owned by ${s.owners.map((o) => o.owner).join(", ")} [${s.owners[0]!.source}]`);
     for (const e of s.engine.filter((x) => x.state !== "indexed")) out(`  ${e.part}: ${e.state === "missing" ? `not installed; to add it: ${e.note}` : `failed (${plain(e.note, 200)})`}`);
     if (s.note) out(`  ${plain(s.note, 300)}`);

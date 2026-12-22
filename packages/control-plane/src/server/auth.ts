@@ -161,6 +161,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/knowledge/report", "machine"],
   ["GET", "/v1/knowledge/drift", "machine"],
   ["POST", "/v1/knowledge/sync", "machine"],
+  ["POST", "/v1/knowledge/push", "queue:enqueue"], // #1027: what a webhook receiver holds; it says that a repository moved, and reads nothing
   ["POST", "/v1/knowledge/mcp", "machine"],
   ["DELETE", "/v1/focus", "machine"],
   ["GET", "/v1/metrics", "machine"],

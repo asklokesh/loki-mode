@@ -126,6 +126,11 @@ export class KnowledgeStore {
     readonly person: () => string = () => LOCAL,
   ) {}
 
+  /** The same store, for another organisation of the Hub. */
+  of(tenant: string): KnowledgeStore {
+    return tenant === this.tenant ? this : new KnowledgeStore(this.db, this.dir, tenant, this.now, this.person);
+  }
+
   private at(): string {
     return this.now().toISOString();
   }
@@ -163,7 +168,7 @@ export class KnowledgeStore {
 
   removeSource(id: string): void {
     this.db.transaction(() => {
-      for (const table of ["knowledge_items", "knowledge_snapshots", "knowledge_identities"]) {
+      for (const table of ["knowledge_items", "knowledge_snapshots", "knowledge_identities", "knowledge_pushes"]) {
         this.db.query(`delete from ${table} where tenant = ? and source_id = ?`).run(this.tenant, id);
       }
       this.db.query("delete from knowledge_sources where tenant = ? and id = ?").run(this.tenant, id);
@@ -191,6 +196,12 @@ export class KnowledgeStore {
     const r = this.db.query("select taken_at, ttl_s, access, report from knowledge_snapshots where tenant = ? and source_id = ?").get(this.tenant, sourceId) as { taken_at: string; ttl_s: number; access: string; report: string } | null;
     if (!r) return null;
     return { taken_at: r.taken_at, ttl_s: r.ttl_s, access: JSON.parse(r.access) as Record<string, string[][]>, report: JSON.parse(r.report) as SyncDifference[] };
+  }
+
+  /** Every source's snapshot, by source id, in one read. */
+  snapshots(): Map<string, Snapshot> {
+    const rows = this.db.query("select source_id, taken_at, ttl_s, access, report from knowledge_snapshots where tenant = ?").all(this.tenant) as { source_id: string; taken_at: string; ttl_s: number; access: string; report: string }[];
+    return new Map(rows.map((r) => [r.source_id, { taken_at: r.taken_at, ttl_s: r.ttl_s, access: JSON.parse(r.access) as Record<string, string[][]>, report: JSON.parse(r.report) as SyncDifference[] }]));
   }
 
   private writeSnapshot(sourceId: string, s: Snapshot): void {

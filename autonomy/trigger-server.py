@@ -2746,6 +2746,24 @@ class Dispatcher:
         self._stop.set()
 
 
+def forward_push(payload, env=None):
+    """Tells the Hub named in LOKI_CONTROL_URL which commit a repository is at now (POST /v1/knowledge/push). Returns what to log."""
+    env = os.environ if env is None else env
+    url = (env.get("LOKI_CONTROL_URL") or "").strip()
+    if not url:
+        return "unsupported event: push"
+    url, token = _control_hub(url.rstrip("/"), env)
+    repo = payload.get("repository") if isinstance(payload.get("repository"), dict) else {}
+    body = {k: payload.get(k) for k in ("ref", "after")}
+    body["repository"] = {k: repo.get(k) for k in ("full_name", "default_branch")}
+    code, answer = ControlQueue(url, token or None)._call("POST", "/v1/knowledge/push", body)
+    if code in (200, 202):
+        return "ignored: %s" % answer["ignored"] if answer.get("ignored") else "sent to the knowledge index"
+    if code == 400:
+        return "ignored: %s" % answer.get("error", "not a push the index reads")
+    return "error: the Hub did not take the push (%s)" % (code or "no answer")
+
+
 class WebhookHandler(http.server.BaseHTTPRequestHandler):
     """HTTP request handler for GitHub webhooks."""
 
@@ -3357,6 +3375,14 @@ class WebhookHandler(http.server.BaseHTTPRequestHandler):
             return
 
         action = payload.get("action", "")
+
+        if event_type == "push":
+            # #1027: starts nothing; the Hub's knowledge index is told that a repository moved. Sent as it came: the Hub reads the
+            # repository, the branch and the commit from it, and a push it was already told about changes nothing.
+            status = forward_push(payload)
+            log_event(event_type, "", "", status)
+            self._send_json(200 if not status.startswith("error") else 502, {"event": event_type, "action": "", "status": status})
+            return
 
         if event_type not in EVENT_HANDLERS:
             status = "unsupported event: %s" % event_type

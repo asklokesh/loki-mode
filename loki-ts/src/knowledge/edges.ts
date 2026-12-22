@@ -196,6 +196,36 @@ function catalogue(path: string, content: string, out: Declared): void {
 
 const kindOf = (key: string): EdgeKind => (key.startsWith("proto") ? "protobuf" : key.startsWith("openapi:") || key.startsWith("spec-at:") ? "openapi" : key.startsWith("service:") ? "catalogue" : "package");
 
+/** The repositories that provide what a use names, each with the first of its declarations that does, in the order of `repos`. */
+class Provided {
+  private readonly byKey = new Map<string, [repo: number, at: number][]>();
+  private readonly protos = new Map<string, [repo: number, at: number][]>();
+  private readonly specs: [repo: number, at: number][] = [];
+  constructor(private readonly repos: readonly RepoRef[], private readonly declared: ReadonlyMap<string, Declared>) {
+    repos.forEach((r, i) => declared.get(r.name)!.provides.forEach((p, at) => {
+      push(this.byKey, p.key, [i, at]);
+      if (p.key.startsWith("proto-file:")) push(this.protos, basename(p.path), [i, at]);
+      if (p.key.startsWith("openapi:")) this.specs.push([i, at]);
+    }));
+  }
+  of(use: string): { to: RepoRef; hit: Named }[] {
+    const parts = use.split("/");
+    const keys = use.startsWith("go:") ? parts.map((_, i) => parts.slice(0, i + 1).join("/")) : [use]; // a Go module provides every package under it
+    const near = [...keys.flatMap((k) => this.byKey.get(k) ?? []), ...(use.startsWith("proto-file:") ? this.protos.get(basename(use.slice("proto-file:".length))) ?? [] : []), ...(use.startsWith("spec-at:") ? this.specs : [])];
+    const first = new Map<number, number>();
+    for (const [i, at] of near) {
+      const p = this.declared.get(this.repos[i]!.name)!.provides[at]!;
+      if (provides(p, use, this.repos[i]!) && at < (first.get(i) ?? Infinity)) first.set(i, at);
+    }
+    return [...first].sort((a, b) => a[0] - b[0]).map(([i, at]) => ({ to: this.repos[i]!, hit: this.declared.get(this.repos[i]!.name)!.provides[at]! }));
+  }
+}
+function push<K, V>(m: Map<K, V[]>, k: K, v: V): void {
+  const held = m.get(k);
+  if (held) held.push(v);
+  else m.set(k, [v]);
+}
+
 function provides(p: Named, use: string, repo: RepoRef): boolean {
   if (p.key === use) return true;
   if (use.startsWith("go:") && p.key.startsWith("go:")) return use.startsWith(`${p.key}/`);
@@ -225,11 +255,11 @@ export function edgesBetween(repos: readonly RepoRef[], traces: { calls: readonl
     const key = `${e.from}\0${e.to}\0${e.kind}\0${e.name}`;
     if (e.from !== e.to && !out.has(key)) out.set(key, e);
   };
+  const provided = new Provided(repos, declared);
   for (const from of repos) {
     for (const use of declared.get(from.name)!.uses) {
-      for (const to of repos) {
-        const hit = to === from ? undefined : declared.get(to.name)!.provides.find((p) => provides(p, use.key, to));
-        if (hit) add({ from: from.name, to: to.name, kind: kindOf(hit.key), name: hit.key.slice(hit.key.indexOf(":") + 1), path: use.path, line: use.line });
+      for (const { to, hit } of provided.of(use.key)) {
+        if (to !== from) add({ from: from.name, to: to.name, kind: kindOf(hit.key), name: hit.key.slice(hit.key.indexOf(":") + 1), path: use.path, line: use.line });
       }
     }
   }
