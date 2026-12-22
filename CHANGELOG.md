@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.9.0 - A Hub you can finish things in: your new app has its own place, and cards can be cleared where they stand
+
+### What is better
+- **After Start you see what was started**, with a link to follow it, from both start boxes.
+- **A new app has a name, a folder and a page of its own.** It shows in Repositories, and Needs you tells you when it is ready to look at.
+- **Every card carries its own way forward.** The sign-in steps, Continue, Start it again and Mark as seen are on the card.
+- **What you cleared stays cleared.** "Do not trust this run", an answered question and failed work you started again leave the list at once.
+- **Work marked as not trusted is no longer offered for merging**, and the card says why.
+- **One count of what waits on you.** The menu, the sentence and the cards show one number. Montrics follows the same rule and says when a held deploy is counted in Needs you only.
+- **A paused run names the places it tried to reach** and was refused.
+- **What is left is said in plain words.** The raw line is under Details.
+- **Pages say when they are still loading or could not load**, in place of "nothing here".
+- **Search finds paused runs, refused places and edited records.** An edited record has its own mark, apart from an ordinary failure.
+- **"Start it again" waits its turn** when another run works in the same repository.
+
+### Upgrading: what changes for you
+- Start, stop, retry and resume are shown only to people who may use them. Others see who can.
+- A bare `#46` or a pull request link no longer starts a new app. The box asks which repository, or for the issue.
+- A new preview of an app replaces the one before it.
+- Needs you has no pull request button for a run marked as not trusted. The run page still links to the pull request.
+- Scripts that read the clash code of a retry or resume: it is now `start_busy`, not `in_flight`.
+
+### Not in this release
+- The Hub shows where a new app's folder is. It does not start the app for you yet.
+- Queued work that is held before its first run starts shows in `loki queue list`, not in Needs you.
+
 ## v13.8.1 - Starting from a previewed contract works again
 
 ### Fixed
