@@ -3,7 +3,7 @@ import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, 
 import { StringDecoder } from "node:string_decoder";
 import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
-import { suggestWord } from "../cli/registry.ts";
+import { REGISTRY, suggestWord } from "../cli/registry.ts";
 import { BOLD, GREEN, YELLOW, CYAN, NC } from "../util/colors.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { redactSecrets } from "../util/redact.ts";
@@ -16,7 +16,7 @@ import { inScope, listRepoFilesForStandards, loadStandardsPacks, standardsBlock,
 import { evaluateStandards, stdDeadlineS } from "../util/skill_checks.ts";
 import { changedFiles } from "../util/check_result.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { consolidate, ensureStore, getStats, ingestFromSummary, loadEpisode, loadPattern, loadSkill, memoryRoot, readJson, rebuildIndex, retrieveTaskAware, type Rec } from "../mcp/memory_store.ts";
+import { captureDisabled, consolidate, ensureStore, getStats, ingestFromSummary, loadEpisode, loadPattern, loadPatterns, loadSkill, loadSkills, memoryRoot, readJson, rebuildIndex, retrieveTaskAware, type Rec } from "../mcp/memory_store.ts";
 
 const LEARNINGS_DIR = resolve(homeLokiDir(), "learnings");
 
@@ -110,11 +110,17 @@ const REMOVED_MEMORY: Record<string, string> = {
   "--namespace": "Set LOKI_MEMORY_BASE_PATH to the store folder the repositories share",
   replay: "Use: loki memory lessons",
   "enable-hook": "The episode hook is removed; the MCP tool loki_memory_capture_session_summary stores a session",
-  "disable-hook": "The episode hook is removed; the MCP tool loki_memory_capture_session_summary stores a session",
+  "disable-hook": "The episode hook is removed; if you installed it, delete the SessionEnd entry that names loki-session-end.sh from ~/.claude/settings.json",
   compound: 'It drove the removed legacy loop; use: loki start "<goal>"',
   graph: "What Loki knows across repositories is: loki knowledge sources, loki knowledge find (connect a repository with: loki knowledge add <folder>)",
   crossproject: "What Loki knows across repositories is: loki knowledge sources, loki knowledge find (connect a repository with: loki knowledge add <folder>)",
 };
+
+/** `loki memory help`, from the registry row, so the list and the command cannot drift. */
+function memoryHelp(): string {
+  const subs = REGISTRY.find((c) => c.name === "memory")?.subcommands ?? [];
+  return `Usage: loki memory [subcommand]\n\nSubcommands:\n${subs.map((s) => `  ${s.name.padEnd(12)} ${s.desc}\n`).join("")}`;
+}
 
 const json2 = (v: unknown): string => `${JSON.stringify(v, null, 2)}\n`;
 
@@ -122,6 +128,10 @@ const json2 = (v: unknown): string => `${JSON.stringify(v, null, 2)}\n`;
 async function runStoreSub(sub: string, argv: readonly string[]): Promise<number | null> {
   const rest = argv.slice(1);
   const base = memoryRoot();
+  if (sub === "help" || argv.includes("--help") || argv.includes("-h")) {
+    process.stdout.write(memoryHelp());
+    return 0;
+  }
   switch (sub) {
     case "index": return runMemoryIndex(argv[1] === "rebuild");
     case "show": {
@@ -184,7 +194,7 @@ async function runStoreSub(sub: string, argv: readonly string[]): Promise<number
     }
     case "timeline": return printStoreJson(resolve(base, "timeline.json"), "No timeline found");
     case "consolidate": {
-      const hours = Number(argValue(rest, "--since-hours", "24"));
+      const hours = Number(argValue(rest, "--since-hours", rest[0] && rest[0] !== "--since-hours" ? rest[0] : "24")); // `consolidate 48` is the older spelling
       if (!Number.isFinite(hours) || hours <= 0) { process.stderr.write("Usage: loki memory consolidate [--since-hours N]\n"); return 2; }
       process.stdout.write(json2(consolidate(ensureStore(), hours)));
       return 0;
@@ -197,13 +207,20 @@ async function runStoreSub(sub: string, argv: readonly string[]): Promise<number
     }
     case "episode": case "pattern": case "skill": {
       const id = rest[0];
-      if (!id) { process.stderr.write(`Usage: loki memory ${sub} <id>\n`); return 2; }
+      if (!id && sub !== "episode") {
+        const all = sub === "pattern" ? loadPatterns(base) : loadSkills(base);
+        process.stdout.write(all.length ? all.map((r) => `${r["id"]}: ${String(r["pattern"] ?? r["name"] ?? r["description"] ?? "").slice(0, 60)}\n`).join("") : `No ${sub}s found\n`);
+        return 0;
+      }
+      if (!id) { process.stderr.write("Usage: loki memory episode <id>\n"); return 2; }
       const got = sub === "episode" ? loadEpisode(base, id) : sub === "pattern" ? loadPattern(base, id) : loadSkill(base, id);
       if (!got) { process.stderr.write(`Error: no such ${sub} '${id}'\n`); return 1; }
       process.stdout.write(json2(got));
       return 0;
     }
     case "ingest": {
+      if (rest.includes("--from-claude-transcript")) { process.stderr.write("loki: 'loki memory ingest --from-claude-transcript' was removed. Use: loki memory ingest --from-stdin.\n"); return 2; }
+      if (captureDisabled()) { process.stderr.write("Memory capture is switched off (LOKI_MEMORY_CAPTURE_DISABLED or memory.disabled in .loki/config.json); nothing stored\n"); return 0; }
       if (!rest.includes("--from-stdin")) { process.stderr.write("Usage: loki memory ingest --from-stdin   (a JSON summary: goal, outcome, files_modified, files_read, tool_calls_summary, duration_seconds)\n"); return 2; }
       let d: Rec;
       try { d = JSON.parse(await new Response(Bun.stdin.stream()).text()) as Rec; } catch { process.stderr.write("Error: stdin is not JSON\n"); return 1; }

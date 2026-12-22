@@ -93,7 +93,9 @@ res("the classic dashboard server is removed: no dashboard/server.py, requiremen
     " ".join(classic + classic_listed))
 
 # The slimming release: memory/ and learning/ ship in no channel, and dead modules are gone.
-GONE = ["dashboard/failure_extractor.py", "dashboard/prompt_optimizer.py", "tools/audit-docs.py"]
+GONE = ["dashboard/failure_extractor.py", "dashboard/prompt_optimizer.py", "tools/audit-docs.py",
+        "providers/managed.py", "agents/managed_registry.py", "tools/hybrid_search.py", "tools/bench_memory_retrieval.py", "autonomy/hooks/store-episode.sh",
+        "magic/core/memory_bridge.py"]
 gone_packed = [e for e in entries if e.startswith(("memory/", "learning/")) or e in GONE]
 gone_listed = [f for f in pkg["files"] if f.startswith(("memory", "learning")) or f in GONE]
 res("memory/, learning/ and the removed modules are not packed or listed (%d files packed)" % len(entries),

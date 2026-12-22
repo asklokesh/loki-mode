@@ -224,7 +224,7 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `autonomy/hooks/child-cap.sh` | 9 | kept | none | a CLI hook has to be a command; it holds the cap a person set on child sessions |
 | `autonomy/hooks/migration-hooks.sh` | 473 | deleted | Transform | plan 8.2: old modernize code deleted when transform/ ships |
 | `autonomy/hooks/quality-gate.sh` | 51 | ported | Scale | proposed: rest of the bash CLI |
-| `autonomy/hooks/store-episode.sh` | 54 | deleted (done, slimming release) | Knowledge | plan 6: memory is replaced by knowledge/ |
+| `store-episode.sh` (in autonomy/hooks) | 54 | deleted (done, slimming release) | Knowledge | plan 6: memory is replaced by knowledge/ |
 | `autonomy/hooks/track-metrics.sh` | 18 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/hooks/validate-bash.sh` | 1,641 | ported | 13.0 Core | proposed: the command guard is containment |
 | `autonomy/intent.sh` | 414 | ported | Plan and goals | proposed: the intent ledger belongs to plan/ |
@@ -271,14 +271,14 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `state/` | 191 | kept until the bash CLI goes | Scale | `loki state query` imports `state/sqlite_backend.py` (`docs/dev/diet-ledger.md`) |
 | `agents/custom_agents.py` | 280 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
 | `agents/hub_install.py` | 665 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
-| `agents/managed_registry.py` | 247 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
+| `managed_registry.py` (in agents) | 247 | deleted (done, slimming release) | Plan and goals | nothing called it; row in diet-ledger.md |
 | `events/__init__.py` | 25 | deleted | Company | proposed: the audit rewrite in the Company release replaces the Python event bus |
 | `events/bus.py` | 621 | deleted | Company | proposed: the audit rewrite in the Company release replaces the Python event bus |
 | `integrations/openclaw/bridge/__init__.py` | 1 | ported | Scale | proposed: rest of the Python |
 | `integrations/openclaw/bridge/__main__.py` | 88 | ported | Scale | proposed: rest of the Python |
 | `integrations/openclaw/bridge/schema_map.py` | 181 | ported | Scale | proposed: rest of the Python |
 | `integrations/openclaw/bridge/watcher.py` | 100 | ported | Scale | proposed: rest of the Python |
-| `providers/managed.py` | 940 | ported | 13.0 Core | proposed: adapter contract |
+| `managed.py` (in providers) | 940 | deleted (done, slimming release) | 13.0 Core | nothing called it; row in diet-ledger.md |
 | `scripts/usage-governor.py` | 1,383 | ported | Runner and entry | proposed: the usage governor belongs to the plain runner |
 | `scripts/vpr-pytest-boot/loki_vpr_boot.py` | 162 | kept | - | proposed: runs inside the verify-pr sandbox for Python repositories, not Loki's own code path |
 | `scripts/vpr-pytest-boot/loki_vpr_plugin.py` | 34 | kept | - | proposed: same |

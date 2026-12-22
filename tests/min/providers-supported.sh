@@ -20,7 +20,7 @@
 #   saved engine: `loki provider set opencode` is honored by the engine: `loki start` and a bare `loki "task"` with
 #             opencode saved run every session on opencode; `start --dry-run` names the saved provider, and LOKI_PROVIDER
 #             still wins over it; a bare `loki "task"` with a removed name saved gets the migration line and the hint
-#             (exit 2); a CRLF-saved name reads as the name; `loki failover --chain claude,bogus` names bogus.
+#             (exit 2); a CRLF-saved name reads as the name.
 #   adapters: the agent contract (#894). No file outside the adapter files starts an agent or builds a model call's argv; on stub agents,
 #             the Claude Code CLI, the Agent SDK and opencode give one event stream that ends with a cause, resume and stop through it, and the
 #             files a turn changed come from git, never from what the agent says it changed.
@@ -68,7 +68,6 @@
 #  10. loki-ts/src/engine10/supervisor.ts: drop the resolveRunProvider saved check (the saved-opencode runs go to claude,
 #      and the bare saved-cline leg runs instead of refusing).
 #  11. autonomy/route.sh _route_provider: drop the trailing-whitespace strip (the CRLF cline leg prints 'cline\r').
-#  12. providers/loader.sh validate_provider: drop `p` from the local list (the failover leg names opencode).
 #  13. autonomy/loki cmd_provider_show: put ${saved_provider} before ${LOKI_PROVIDER} again (bashshow leg names opencode).
 #  14. loki-ts/src/commands/provider.ts defaultProvider (show) or runProviderList: saved before env (bunshow, bunlist legs).
 #  15. autonomy/loki cmd_status: saved before env (bashstatus leg). 16. loki-ts/src/contrib/plan_cmd.ts: back to
@@ -286,8 +285,6 @@ printf 'cline\r\n' > "$G/.loki/state/provider"
 out="$(cd "$G" && env -u LOKI_PROVIDER bash "$ROOT/bin/loki" start "add a function" </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg cline)
 $(hint cline)" ] && ok "a CRLF-saved cline reads as cline (start: migration line and hint)" || bad "CRLF saved: rc=$rc out=$(printf '%s' "$out" | od -c | head -3)"
-out="$(cd "$T/empty" && bash "$ROOT/bin/loki" failover --chain claude,bogus </dev/null 2>&1)"; rc=$?
-[ "$rc" -ne 0 ] && grep -q "invalid provider 'bogus' in chain" <<< "$out" && ok "failover --chain claude,bogus names bogus" || bad "failover chain: rc=$rc out=$out"
 
 # Every entry point reads the order flag > LOKI_PROVIDER > saved > claude: show, list and status name the env value, and
 # `loki plan` and `loki estimate` use the saved project choice instead of claude.

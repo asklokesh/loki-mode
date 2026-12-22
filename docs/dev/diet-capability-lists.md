@@ -209,7 +209,7 @@ engine has written `receipt.json` since 11.0. Not ported: it stays runnable from
 Written before the deletions, from the code. Every line below is read in code, not run. Each table gives what a person could do, the new way, and the leg
 (the test that covers the new way).
 
-### F1: Python `memory/`, `learning/` and `autonomy/hooks/store-episode.sh`
+### F1: Python `memory/`, `learning/` and `store-episode.sh` (in autonomy/hooks)
 
 Sizes: `memory/` Python 15,667 (12,938 in the folder, 1,069 in `layers/`, 1,660 in `managed_memory/`), `learning/` Python 3,254 and bash 1,061, `store-episode.sh` 54.
 
@@ -218,10 +218,11 @@ Sizes: `memory/` Python 15,667 (12,938 in the folder, 1,069 in `layers/`, 1,660 
 | Store, list and read episodes, patterns and skills; task-aware retrieval; timeline; consolidation; session summary | MCP tools `loki_memory_retrieve`, `loki_memory_store_pattern`, `loki_consolidate_memory`, `loki_memory_capture_session_summary`, `mem_get`, `mem_search`, `mem_timeline` (`loki-ts/src/mcp/tools_memory.ts` on `memory_store.ts`, the same files on disk) and `loki memory <sub>` (`loki-ts/src/commands/memory.ts`) | `tests/min/mcp-server.sh` |
 | Lessons from merged pull requests, the brief a run reads | `loki memory lessons`, `loki memory brief` | `tests/min/learn-from-runs.sh` |
 | The Hub's memory page | `packages/control-plane/src/server/routes/memory.ts` reads the same files, no Python | `tests/min/control-ui.sh` |
-| Embeddings and vector index, namespaces, token economics, replay, the episode hook | Not carried: no stage of the engine, no MCP tool and no Hub page called them (at the base commit only `cmd_memory` in `autonomy/loki` and the hook did). `loki memory` prints one line for each saying what to use | none |
+| Embeddings and vector index, namespaces, token economics, replay, the episode hook | Not carried: no stage of the engine, no MCP tool and no Hub page called them (at the base commit only `cmd_memory` in `autonomy/loki`, the hook and `memory_bridge.py` (in magic/core), which nothing called, did). `loki memory` prints one line for each saying what to use | none |
+| Store a whole Claude Code transcript: `loki memory ingest --from-claude-transcript`, and the SessionEnd hook that ran it on `/clear` | Not carried. A session summary is stored with `loki memory ingest --from-stdin` or `loki_memory_capture_session_summary`. `claude/hooks/loki-session-end.sh` stays as a file that does nothing, because older installs wrote its path into `~/.claude/settings.json` | none |
 | Learning signals aggregate and suggestions (`learning/aggregate.sh`, `suggest.sh` by hand) | `loki improve` (causes, why, loop) and `loki memory lessons` | `tests/min/learn-from-runs.sh` |
-| Managed memory client (`providers/managed.py` 940, `agents/managed_registry.py` 247, `memory/managed_memory`) | No command, hook or tool calls them (the two files import only each other and `memory.managed_memory`); the MCP tool `loki_memory_redact` keeps its own TypeScript client (`tools_memory.ts:205-300`) | `tests/min/mcp-server.sh` |
-| `tools/hybrid_search.py` (455) and `tools/bench_memory_retrieval.py` (157), run by hand only (`docs/TOOLS.md`) | Search is `loki ask` and `loki memory search`; the bench measured the deleted engine | none |
+| Managed memory client (`managed.py` (in providers), 940, `managed_registry.py` (in agents), 247, `memory/managed_memory`) | No command, hook or tool calls them (the two files import only each other and `memory.managed_memory`); the MCP tool `loki_memory_redact` keeps its own TypeScript client (`tools_memory.ts:205-300`) | `tests/min/mcp-server.sh` |
+| `hybrid_search.py` (in tools) (455) and `bench_memory_retrieval.py` (in tools) (157), run by hand only (`docs/TOOLS.md`) | Search is `loki ask` and `loki memory search`; the bench measured the deleted engine | none |
 
 ### F2: the six removed commands
 
@@ -229,6 +230,7 @@ Sizes: `memory/` Python 15,667 (12,938 in the folder, 1,069 in `layers/`, 1,660 
 | --- | --- | --- |
 | `loki backup` and `loki restore`: a tar archive of `~/.loki/dashboard` with a sha256 manifest (that folder's audit log is no longer written, `docs/audit-logging.md:18`) | `tar` and `shasum` by hand; old logs are still checked by `dashboard/audit.py` (kept) | `tests/min/cli-entrypoints.sh` |
 | `loki next` and `loki why` | `loki status` prints how the run ended and the next step | `tests/min/cli-entrypoints.sh` |
+| `loki next --suggest`: up to 3 small tasks from open issues, TODO lines and the last failing tests | Not carried; `loki status` does not suggest tasks | none |
 | `loki failover` | The provider is set per run: `loki start --provider`, `loki config set provider` | `tests/min/cli-entrypoints.sh` |
 | `loki test` | `loki start "add tests for <path>"`; `loki verify` runs the project's suite | `tests/min/cli-entrypoints.sh` |
 
@@ -250,8 +252,8 @@ The legs for all six: the registry REMOVED rows equal the `bin/loki` table, each
 
 | What a person could do | The new way | Leg |
 | --- | --- | --- |
-| `dashboard/failure_extractor.py` (230) and `prompt_optimizer.py` (303) served `loki optimize`, which `bin/loki` has refused since 11.130.0 (`dashboard/__init__.py:11`); no caller | Nothing to carry | `tests/min/pack-contents.sh` |
-| `tools/audit-docs.py` (488): no caller and no document | Nothing to carry | `tests/min/pack-contents.sh` |
+| `failure_extractor.py` (in dashboard) (230) and `prompt_optimizer.py` (303) served `loki optimize`, which `bin/loki` has refused since 11.130.0 (`dashboard/__init__.py:11`); no caller | Nothing to carry | `tests/min/pack-contents.sh` |
+| `audit-docs.py` (in tools) (488): no caller and no document | Nothing to carry | `tests/min/pack-contents.sh` |
 
 ### F6: goal planner and landing code, listed only, nothing deleted this release
 

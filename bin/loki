@@ -1035,9 +1035,9 @@ case "${1:-}" in
     version|--version|-v|status|stats|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|improve|completion|__complete|onboard|deploy|workspace|mcp|acp)
         # v7.5.2: rollback added (wires loki-ts/src/commands/rollback.ts).
         # v7.5.3: internal added (hidden runtime hooks for Loki's own bash commands).
-        # R4: trust added (the per-path record behind an earned merge; Bun route, bash fallback).
+        # R4: trust added (the per-path record behind an earned merge).
         # crash added (Crash Reporting Phase 0: inspect/manually submit local
-        # scrubbed crash reports; Bun route, bash fallback).
+        # scrubbed crash reports).
         #
         # v7.8.2: emit the cli_command product-analytics event for Bun-routed
         # commands. The bash CLI fires this from autonomy/loki main(), but the

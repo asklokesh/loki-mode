@@ -7806,7 +7806,7 @@ if manifests:
             echo "  ${_mr_ok} of ${repo_count} migrated, ${_mr_bad} blocked."
             if [ "$_mr_bad" -gt 0 ]; then
                 # A non-zero exit is what keeps "continue" from becoming
-                # "silently tolerate": CI and `loki next` both branch on it.
+                # "silently tolerate": CI branches on it.
                 echo -e "${YELLOW}Some repositories did not complete. Re-run just those, or inspect them with 'loki status'.${NC}"
                 return 1
             fi

@@ -663,13 +663,13 @@ loki memory [SUBCOMMAND] [OPTIONS]
 | `search QUERY` | Search learnings |
 | `stats` | Show statistics |
 | `export [FILE]` | Export learnings to JSON |
-| `clear {patterns\|mistakes\|successes\|all}` | Clear learnings |
+| `clear [patterns\|mistakes\|successes]` | Delete one type of learnings; with no type, all of them (needs `LOKI_AUTO_CONFIRM=true`) |
 | `dedupe` | Remove duplicate entries |
 | `index [rebuild]` | Show or rebuild the memory index |
 | `timeline` | Show the memory timeline |
 | `consolidate [--since-hours N]` | Fold recent episodes into patterns |
 | `retrieve TEXT [--top N]` | Task-aware retrieval |
-| `episode ID`, `pattern ID`, `skill ID` | Show one stored item |
+| `episode ID`, `pattern [ID]`, `skill [ID]` | Show one stored item; `pattern` and `skill` with no ID list them |
 | `ingest --from-stdin` | Store a session summary |
 | `lessons`, `brief`, `learn`, `promote`, `forget` | Lessons from merged pull requests and what a run reads |
 

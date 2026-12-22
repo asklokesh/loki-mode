@@ -49,14 +49,14 @@ if [ "$b32" = 3 ]; then
         ship_n=$((ship_n + 1))
         /bin/bash -n "$f" 2>"$T/err32" || ship_bad="$ship_bad $f:$(sed -n 's/.*line \([0-9]*\).*/\1/p' "$T/err32" | sed -n 1p)"
     done < <(git ls-files -- $(cat "$T/pkg.paths") 'tests/detect-*.sh')
-    [ "$ship_n" -gt 60 ] && [ -z "$ship_bad" ] && ok "/bin/bash 3.2 -n parses all $ship_n shipped shell files" || bad "/bin/bash 3.2 cannot parse ($ship_n checked):$ship_bad"
+    [ "$ship_n" -gt 50 ] && [ -z "$ship_bad" ] && ok "/bin/bash 3.2 -n parses all $ship_n shipped shell files" || bad "/bin/bash 3.2 cannot parse ($ship_n checked):$ship_bad"
 else
     printf '  SKIP: /bin/bash is %s, not 3.x: the shipped-shell bash 3.2 parse leg runs on macOS only\n' "${b32:-missing}"
 fi
 
 py_list="$T/py.list"
-ls dashboard/*.py mcp/*.py memory/*.py autonomy/*.py autonomy/lib/*.py tools/*.py \
-    api/*.py events/*.py learning/*.py magic/*.py state/*.py 2>/dev/null | sort -u > "$py_list"
+ls dashboard/*.py mcp/*.py autonomy/*.py autonomy/lib/*.py tools/*.py \
+    api/*.py events/*.py magic/*.py magic/*/*.py swarm/*.py agents/*.py state/*.py 2>/dev/null | sort -u > "$py_list"
 py_out="$(python3 -I - "$py_list" <<'PY' 2>&1
 import ast, sys
 bad = []

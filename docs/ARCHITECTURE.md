@@ -182,17 +182,9 @@ providers/                 Provider configs (shell-sourceable)
   loader.sh / models.sh    Provider loader and model registry
   model_catalog.json       Model catalog (probed)
 
-memory/                    Memory system (Python package, ~19 modules)
-  engine.py                Memory orchestrator
-  schemas.py / storage.py  Pydantic schemas; file-based backend
-  retrieval.py             Task-aware retrieval
-  consolidation.py         Episodic-to-semantic pipeline
-  embeddings.py            Vector embeddings (optional)
-  vector_index.py          Vector search index
-  layers/                  Progressive-disclosure loading
-
 loki-ts/src/mcp/           Model Context Protocol server (TypeScript; `loki mcp`)
   server.ts                MCP server (tools + resources + prompts)
+  memory_store.ts          The .loki/memory store: episodes, patterns, retrieval, consolidation
   tools_*.ts               Tool groups (memory, project, runs, code, magic, control plane)
   lsp.ts                   LSP proxy (references, definitions, symbols; `loki mcp lsp`)
 

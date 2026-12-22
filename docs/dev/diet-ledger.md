@@ -24,18 +24,19 @@ Lines are `wc -l` at the base commit. The net line is filled from `python3 scrip
 
 | Folder or file | Lines | Action | Reason |
 |---|---|---|---|
-| `memory/` (Python) | 15,667 | deleted | `git grep -nE "(import|from) memory" -- '*.py' '*.sh' autonomy bin` finds only the folder itself and the deleted twin; `loki memory` and the MCP tools run on `loki-ts/src/mcp/memory_store.ts`. |
+| `memory/` (Python) | 15,667 | deleted | `git grep -nE "(import|from) memory" -- '*.py' '*.sh' autonomy bin` finds only the folder itself, the deleted twin and `memory_bridge.py` (in magic/core) (deleted with it); `loki memory` and the MCP tools run on `loki-ts/src/mcp/memory_store.ts`. |
 | `learning/` (Python 3,254, bash 1,061, `signals.ts` 759) | 5,074 | deleted | `loki improve` and `loki memory lessons` replace it; the only caller was `emit_learning_signal` in `autonomy/loki`, removed with it. |
-| `autonomy/hooks/store-episode.sh` | 54 | deleted | `git grep -n store-episode -- autonomy bin loki-ts/src` finds no caller after `cmd_memory` goes. |
-| `providers/managed.py` | 940 | deleted | `git grep -n "providers.managed\|providers/managed" -- autonomy bin loki-ts/src` finds nothing outside the files deleted with it. |
-| `agents/managed_registry.py` | 247 | deleted | It imports only `providers/managed.py` and `memory.managed_memory`. |
-| `tools/hybrid_search.py` | 455 | deleted | Run by hand only (`docs/TOOLS.md`); `git grep -n hybrid_search -- autonomy bin loki-ts/src` finds no caller. |
-| `tools/bench_memory_retrieval.py` | 157 | deleted | It measured the deleted engine; no caller. |
-| `dashboard/failure_extractor.py` | 230 | deleted | It served `loki optimize`, refused since 11.130.0 (`dashboard/__init__.py:11`). |
-| `dashboard/prompt_optimizer.py` | 303 | deleted | Same; `tests/min/cli-entrypoints.sh:377` no longer imports it. |
-| `tools/audit-docs.py` | 488 | deleted | `git grep -n audit-docs` finds no caller and no document. |
-| `loki-ts/src/util/tier.ts` | 61 | deleted | `git grep -n "util/tier"` finds no importer. |
-| `docs/OPEN-CORE-BOUNDARY.md` | 59 | deleted | It described the allow-all seam in `tier.ts` and `loki_tier_gate`, both deleted. |
+| `store-episode.sh` (in autonomy/hooks) | 54 | deleted | `git grep -n store-episode -- autonomy bin loki-ts/src` finds no caller after `cmd_memory` goes. |
+| `managed.py` (in providers) | 940 | deleted | `git grep -n "providers.managed" -- autonomy bin loki-ts/src` finds nothing outside the files deleted with it. |
+| `managed_registry.py` (in agents) | 247 | deleted | It imports only `managed.py` (in providers) and `memory.managed_memory`. |
+| `memory_bridge.py` (in magic/core) | 220 | deleted | It only wrapped the Python memory engine; `git grep -n memory_bridge` finds no caller. |
+| `hybrid_search.py` (in tools) | 455 | deleted | Run by hand only (`docs/TOOLS.md`); `git grep -n hybrid_search -- autonomy bin loki-ts/src` finds no caller. |
+| `bench_memory_retrieval.py` (in tools) | 157 | deleted | It measured the deleted engine; no caller. |
+| `failure_extractor.py` (in dashboard) | 230 | deleted | It served `loki optimize`, refused since 11.130.0 (`dashboard/__init__.py:11`). |
+| `prompt_optimizer.py` (in dashboard) | 303 | deleted | Same; `tests/min/cli-entrypoints.sh:377` no longer imports it. |
+| `audit-docs.py` (in tools) | 488 | deleted | `git grep -n audit-docs` finds no caller and no document. |
+| `tier.ts` (in loki-ts/src/util) | 61 | deleted | `git grep -n "util/tier"` finds no importer. |
+| `OPEN-CORE-BOUNDARY.md` (in docs) | 59 | deleted | It described the allow-all seam in `tier.ts` and `loki_tier_gate`, both deleted. |
 | `dashboard/registry.py` | 880 | kept | `autonomy/loki` stop and project registry paths import it (`git grep -n "dashboard.registry" -- autonomy`). |
 | `dashboard/audit.py` | 456 | kept | Still checks old audit logs; `autonomy/lib/secure-scan.py:28` mirrors its shim. |
 | `dashboard/api_releases.py` | 242 | kept | `autonomy/loki` `loki proof releases` imports it (`from dashboard import api_releases`). |
