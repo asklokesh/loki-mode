@@ -73,15 +73,16 @@ root_sdk="$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["package
 # its self-test covers the grace, the dist-tag latest bound and the bundled Claude Code pin.
 python3 scripts/dep-inventory.py --self-test >"$T/di.out" 2>&1 && ok "scripts/dep-inventory.py --self-test" || bad "scripts/dep-inventory.py --self-test: $(grep -E 'FAIL' "$T/di.out" | head -3 | tr '\n' ' ')"
 
-# #918: release.yml has a publish-plugin job that fails the release (no continue-on-error), checks the manifest against the release version, attaches the
-# tarball, and installs from the marketplace as a smoke. Plant: add `continue-on-error: true` under publish-plugin, or delete its marketplace add line.
+# #918: release.yml has a publish-plugin job that fails the release (no continue-on-error), checks the manifest against the release version, and
+# installs from the marketplace as a smoke. Plant: add `continue-on-error: true` under publish-plugin, or delete its marketplace add line.
 pp="$(python3 - <<'PY'
 import re
 y = open(".github/workflows/release.yml").read()
 m = re.search(r"\n  publish-plugin:\n(.*?)(?=\n  [a-z][a-z0-9-]*:\n|\Z)", y, re.S)
 b = m.group(1) if m else ""
-need = ["plugin.json", "gh release upload", "claude plugin marketplace add", "claude plugin install loki-seal@loki-mode", "loki-seal.js"]
+need = ["plugin.json", "claude plugin marketplace add", "claude plugin install loki-seal@loki-mode", "loki-seal.js"]
 miss = [n for n in need if n not in b]
+miss += [] if "\"release/loki-seal-${V}.tgz\"" in y else ["the tarball at gh release create (a published release takes no more files)"]
 print("missing:" + ",".join(miss) if miss else ("continue-on-error" if "continue-on-error" in b else "ok") if b else "no job")
 PY
 )"
