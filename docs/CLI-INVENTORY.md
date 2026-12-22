@@ -130,7 +130,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | projects | autonomy/loki | FOLD | code only | Engine-neutral | loki control serve |
 | audit | autonomy/loki | HIDE | code only | Enterprise |  |
 | cost | autonomy/loki | HIDE | code only | Spend so far; loki start --dry-run quotes a run, it does not report spend |  |
-| metrics | autonomy/loki | HIDE | code only | Duplicates report metrics |  |
+| metrics | loki-ts/src/cli.ts | HIDE | code only | The one reader of the measure table; the Hub page, the API and the CSV count the same rows |  |
 | sentrux | autonomy/loki | REMOVED |  | Legacy gate input | Use: loki start |
 | magic | autonomy/loki | HIDE | code only | Legacy UI generator |  |
 | estimate | autonomy/loki | FOLD | code only | Estimates the legacy PRD flow | loki start <PRD> --dry-run |
