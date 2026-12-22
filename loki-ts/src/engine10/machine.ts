@@ -1,6 +1,8 @@
 // Loki 10 state machine (ENGINE.md section 4): stage table, Plan || Wall, optional() loader, stage limits, global cap, stop reasons (stalled, fatal). Siblings arrive only through RunContext; stages come from ./stages/<name>.ts.
 import { understoodAssumptions } from "../util/intent_card.ts";
 import { spawnSync } from "node:child_process";
+import { boxDriverName } from "../runner/box/open.ts";
+import { BOX_KILL_GRACE_MS } from "../runner/worker_proc.ts";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { baseDepsLinker } from "../util/base_guard.ts";
 import { isAbsolute, join, relative, resolve } from "node:path"; import { closeToSessions } from "../util/withheld.ts";
 import { noteRegenerated, regenDropOn } from "../e10ext/commit_filter.ts";
@@ -285,7 +287,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         let graceTimer: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([
           p.then((x) => { settled = x; }, () => {}),
-          new Promise<void>((res) => { graceTimer = setTimeout(res, KILL_GRACE_MS); }),
+          new Promise<void>((res) => { graceTimer = setTimeout(res, boxDriverName(process.env) === "container" ? BOX_KILL_GRACE_MS : KILL_GRACE_MS); }), // a session in a box brings its last work back first
         ]);
         clearTimeout(graceTimer);
       }

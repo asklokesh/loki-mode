@@ -9,6 +9,7 @@ import { isEnvelope, outcomeOf } from "../features/receipt_dsse.ts";
 import { classifyRisk, criticalRules, diffFilesFromPatch, type RiskTier } from "../util/check_result.ts";
 import { passportsIn, renderProofCard } from "../util/receipt_surface.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
+import { actCtxOf, labelAct } from "../engine10/acts.ts";
 import type { GhResult } from "./issues_run.ts";
 import type { KeyObject } from "node:crypto";
 
@@ -128,14 +129,25 @@ function readyBlock(e: QueueEntry): string {
   ].join("\n");
 }
 
-function mark(es: QueueEntry[], d: ReviewQueueDeps, repo: string[]): void {
+async function mark(es: QueueEntry[], d: ReviewQueueDeps, repo: string[]): Promise<void> {
   const label = d.gh(["label", "create", "loki-ready", ...repo, "--color", "0E8A16", "--description", "Loki: low risk, passport verified, CI green", "--force"]);
   if (label.rc !== 0) d.err(`loki review queue: could not create the loki-ready label: ${label.stderr.trim().split("\n")[0] ?? ""}\n`);
+  const ctx = actCtxOf(d.cwd);
   for (const e of es) {
     const has = e.pr.labels.includes("loki-ready");
     if (!e.ready && !has) continue;
-    const r = d.gh(["pr", "edit", String(e.pr.number), ...repo, e.ready ? "--add-label" : "--remove-label", "loki-ready"]);
-    if (r.rc !== 0) d.err(`loki review queue: #${e.pr.number} label not ${e.ready ? "added" : "removed"}: ${r.stderr.trim().split("\n")[0] ?? ""}\n`);
+    const send = (): GhResult => d.gh(["pr", "edit", String(e.pr.number), ...repo, e.ready ? "--add-label" : "--remove-label", "loki-ready"]);
+    let bad = false, failed = "";
+    if (ctx) {
+      const r = await labelAct(ctx, { step: "review-queue", target: `${repo[1] ?? "this repo"}#${e.pr.number}`, label: "loki-ready", on: e.ready,
+        send: () => { const x = send(); if (x.rc !== 0) throw new Error(x.stderr.trim().split("\n")[0] ?? ""); },
+        labels: () => { const v = d.gh(["pr", "view", String(e.pr.number), ...repo, "--json", "labels"]); if (v.rc !== 0) throw new Error("gh could not read the labels"); return ((JSON.parse(v.stdout) as { labels?: { name?: string }[] }).labels ?? []).map((l) => String(l.name ?? "")); } });
+      if (r.outcome !== "done") { bad = true; failed = r.why; }
+    } else {
+      const r = send();
+      if (r.rc !== 0) { bad = true; failed = r.stderr.trim().split("\n")[0] ?? ""; }
+    }
+    if (bad) d.err(`loki review queue: #${e.pr.number} label not ${e.ready ? "added" : "removed"}: ${failed}\n`);
   }
 }
 
@@ -171,6 +183,6 @@ export async function runReviewQueue(argv: readonly string[], inject?: Partial<R
     d.out(`${JSON.stringify(entries.map((e) => ({ number: e.pr.number, url: e.pr.url, title: e.pr.title, head: e.pr.headRefOid, branch: e.pr.headRefName, ready: e.ready, rank: e.rank, reasons: e.reasons, risk: { tier: e.tier, reasons: e.riskReasons }, passport: { status: e.passport.status, outcome: e.passport.outcome, receipt_sha256: e.passport.receipt_sha256, kid: e.passport.kid }, checks: e.checks, lines: e.lines, files: e.files })), null, 2)}\n`);
   } else if (entries.length === 0) d.out("No open Loki PRs.\n");
   else d.out(`${entries.map((e) => (e.ready ? readyBlock(e) : `#${e.pr.number} NEEDS REVIEW ${e.tier} risk: ${e.reasons.join("; ")}`)).join("\n")}\n`);
-  if (v.values["mark"]) mark(entries, d, repo);
+  if (v.values["mark"]) await mark(entries, d, repo);
   return 0;
 }

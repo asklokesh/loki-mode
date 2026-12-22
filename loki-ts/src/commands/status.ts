@@ -7,6 +7,11 @@ import { RED, NC } from "../util/colors.ts";
 import { lokiDir } from "../util/paths.ts";
 import { otherLiveRuns } from "../util/repo_record.ts";
 
+/** The one checkpoint line for the run shown (runner/ckpt/save.ts checkpointLine); null when the run has no checkpoints.jsonl. Read only, never throws. */
+export async function checkpointStatusLine(runDir: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  try { const { checkpointsFile, readCheckpoints, checkpointLine } = await import("../runner/ckpt/save.ts"), { openCheckpointStore } = await import("../runner/ckpt/open.ts"); return existsSync(checkpointsFile(runDir)) ? checkpointLine(readCheckpoints(runDir), new Date(), openCheckpointStore(env)) : null; } catch { return null; }
+}
+
 /** Live runs of this folder's repository in other folders (the repository record), as one line; null when there are none. Read only, never throws. */
 export function otherFoldersLine(repoDir: string): string | null {
   const runs = otherLiveRuns(repoDir);
