@@ -5373,6 +5373,8 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_LINEAR_URL|Linear write-back"
     "LOKI_SERVICENOW_URL|ServiceNow write-back"
     "LOKI_MODEL_BASE_URL|model route base URL"
+    "LOKI_OSV_URL|known-holes lookup (package names and versions)"
+    "LOKI_EXPLOITED_URL|public list of holes in active use (fetched whole, sends nothing)"
     "LOKI_CHROMA_HOST|ChromaDB host for loki_code_search (loopback unless set)"
     "LOKI_OIDC_ISSUER|dashboard OIDC sign-in (fetches the issuer discovery document and JWKS keys)"
     "DATABASE_URL|dashboard Postgres database server (unset to use local file storage)"

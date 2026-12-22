@@ -425,7 +425,8 @@ res("docker-compose.enterprise.yml: the backup copy goes to the projects volume 
 res("values-enterprise.yaml: the backup writes to the disk-backed /tmp emptyDir with a size limit",
     need(ent, [r"^  writableDirSizeLimit: \d+Gi$", r"python3 -c .* /tmp/control-backup\.db$", r"-- cat /tmp/control-backup\.db > "]))
 # The dashboard loads nothing from another host (fonts, scripts, styles): an air-gapped browser would wait on it.
-ext = re.compile(r"""(?:src|href)\s*=\s*["'](?:https?:)?//|@import\s+(?:url\()?["']?(?:https?:)?//|url\(\s*["']?(?:https?:)?//""", re.I)
+# A link a person may click (href on a or Button) loads nothing; only <link href> does.
+ext = re.compile(r"""(?:src|<link\b[^>]*\bhref)\s*=\s*["'](?:https?:)?//|@import\s+(?:url\()?["']?(?:https?:)?//|url\(\s*["']?(?:https?:)?//""", re.I)
 hits = []
 ui = os.path.join(root, "packages/control-plane/ui")
 files = [os.path.join(ui, "index.html")] + [os.path.join(d, f) for d, _, fs in os.walk(os.path.join(ui, "src")) for f in fs if f.endswith((".ts", ".tsx", ".css", ".html"))]
