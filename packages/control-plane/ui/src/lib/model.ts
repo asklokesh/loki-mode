@@ -147,8 +147,11 @@ export const duration = (s: number | null | undefined): string => {
 };
 export const runTitle = (r: Pick<RunRow, "title" | "issue_ref" | "run_id">): string => r.title || r.issue_ref || r.run_id;
 /** The repository a run or a piece of work names, else the folder it was made in (folder, from lib/data.ts), else "unknown". */
-export const repoName = (r: Pick<RunRow, "origin_repo" | "issue_ref" | "folder">): string =>
-  r.origin_repo ?? (r.issue_ref && /^[^/\s]+\/[^#\s]+#\d+$/.test(r.issue_ref) ? r.issue_ref.split("#")[0]! : r.folder ?? "unknown");
+export const repoName = (r: Pick<RunRow, "origin_repo" | "issue_ref" | "folder"> & { app?: { name: string } | null }): string =>
+  r.origin_repo ?? (r.issue_ref && /^[^/\s]+\/[^#\s]+#\d+$/.test(r.issue_ref) ? r.issue_ref.split("#")[0]! : r.app?.name ?? r.folder ?? "unknown");
+/** A server refusal that names a missing scope, in plain words for the person who got it; any other text is returned as it came. */
+export const plainScope = (msg: string): string =>
+  /lacks the \S+ scope|scope_|machine scope/i.test(msg) ? "This sign-in may not do that here. Ask the owner of this Hub to give you access." : msg;
 
 export interface Week { label: string; start: number; runs: number; verified: number; partial: number; failed: number; usd: number; unpriced: number }
 /** Runs grouped by local calendar week (Monday start), newest first. usd sums fully priced runs only; unpriced runs are counted apart, never as $0. */

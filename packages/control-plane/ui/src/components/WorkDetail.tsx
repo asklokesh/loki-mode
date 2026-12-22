@@ -23,6 +23,8 @@ import { Steer } from "./Steer";
 import { Safety } from "./Safety";
 import { Loading, PartOfGoal, Said } from "./Shell";
 import { DeliveryCard, GitHubCard, PreviewCard, type PublishAction } from "./GitHubCard";
+import { PausedPlaces } from "./PausedPlaces";
+import { CopyCommand } from "./CheckItems";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 
 /** RELEASE B2: the sentence for a promise list before its lines are checked (Loki's own run proves them in Verify and the label is computed from them) and the words for what can check each line. */
@@ -40,6 +42,9 @@ const lineWord = (s: keyof typeof LINE_WORD, running: boolean): string => (s ===
 const GROUP_PAGE = 25, FILE_ROWS = 200;
 const num = (n: number | null | undefined): string => (typeof n === "number" ? n.toLocaleString("en-US") : "not recorded");
 
+/** Fields the work page reads before api.ts carries them (cards-ui adds app and trust to WorkItem, places to Odd, left_raw to ResultLines; the merge removes this block). */
+type WithApp = { app?: { name: string; folder: string } | null; trust?: "not_trusted" | null };
+type OddPlaces = { places?: string[] };
 type Result = { lines: ResultLines | null; odd: Odd | null; actions: NeedAction[] };
 /** GET /v1/work/:id as the work page holds it; checking: the Hub is reading pull requests from GitHub, so the page reads it again. */
 interface WorkView { work: WorkItem; caps: WorkCaps | null; checking: boolean; /** a newer attempt was found when the person marked the older one as seen */ newer?: boolean; /** the work changed on the server: read it again */ onSeen?: (newer: boolean) => void }
@@ -216,7 +221,9 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   const lines = result?.lines ?? work?.lines ?? null;
   const odd = result?.odd ?? work?.odd ?? null;
   const edited = odd?.kind === "edited", paused = odd?.kind === "paused" && running;
-  const actions = (result?.actions ?? []).filter((a) => a.id !== "open" && (!edited || a.id === "not_trusted")); // "open" leads to this page
+  const app = (work as (WorkItem & WithApp) | null)?.app ?? null; // a new app of this Hub: it has a folder and no code host
+  const distrusted = (work as (WorkItem & WithApp) | null)?.trust === "not_trusted"; // a person marked it not trusted: no merge advice
+  const actions = (result?.actions ?? []).filter((a) => a.id !== "open" && (!edited || a.id === "not_trusted") && (!distrusted || !["open_pr", "accept", "not_trusted"].includes(a.id))); // "open" leads to this page
   const at = tabOf(section), shown: RunSection = at.tab;
   const to = (s: RunSection): string => (base ? base(s) : href.run(r.source_id, r.run_id, s));
   // The actions this page offers on a finished run, each with whether the server would take it (a disabled button says why).
@@ -261,7 +268,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
     { key: "change", label: "Change", count: files.length || null, href: to("change") },
     { key: "proof", label: "Proof", href: to("proof") },
   ];
-  const eyebrow = [running ? "Running" : null, r.issue_ref ?? repoName(r), r.task_source, r.model].filter(Boolean).join(" · ");
+  const eyebrow = [running ? "Running" : null, r.issue_ref ?? app?.name ?? repoName(r), r.task_source, r.model].filter(Boolean).join(" · ");
   const prSafe = safeHttpsHref(r.pr_url), prNum = prNumber(r.pr_url);
   const newer = !workPage && work && !(work.latest.source_id === r.source_id && work.latest.run_id === r.run_id) ? work : null;
   const tl = stages.length > 0 || running ? <Timeline stages={timelineOf(folded, running, r.pr_url)} current={running ? now.name : null} /> : null;
@@ -283,6 +290,14 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
               : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}
             {r.pr_url && (running || !d) ? (prSafe ? <a href={prSafe} target="_blank" rel="noopener noreferrer">{r.pr_draft ? "draft pull request" : "pull request"}{prNum ? ` #${prNum}` : ""} on {hostOf(prSafe)}</a> : <span className="clip">{r.pr_draft ? "draft pull request" : "pull request"}: {r.pr_url.slice(0, 200)}</span>) : null}
           </div>
+          {app ? (
+            <div className="card">
+              <div className="eyebrow">Your app</div>
+              <p className="plain"><b>{app.name}</b>, in this folder on the machine that runs this Hub.</p>
+              <CopyCommand cmd={app.folder} label="Copy the folder" />
+              <div className="btns"><a className="btn pri" href={to("proof")}>Open your app</a></div>
+            </div>
+          ) : null}
           {workPage && work && onSeen ? <Seen work={work} newer={arrived} onChange={onSeen} /> : null}
           {goalIdOf(r.change_id ?? d?.change_id) ? <p className="plain"><PartOfGoal changeId={r.change_id ?? d?.change_id} /></p> : null}
           {d?.asked ? (() => { const a = d.asked, ls = a.split("\n"), long = ls.length > 4 || a.length > 360, head = long && !askedOpen ? `${ls.slice(0, 4).join("\n").slice(0, 360).replace(/\s+\S*$/, "")}...` : a; // CLEAN-TITLE: the whole request, under its short title
@@ -301,6 +316,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
               <div className="card lead" role="status">
                 <h3>Loki paused this run</h3>
                 <details open><summary>Why it paused</summary><p className="plain">{odd?.say}</p></details>
+                <PausedPlaces source={r.source_id} run={r.run_id} places={(odd as (Odd & OddPlaces) | null)?.places} />
                 <Buttons actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} />
               </div>
             ) : (
@@ -327,12 +343,13 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
         {shown === "overview" && !running ? (
           <>
             {odd && odd.kind !== "paused" ? <div className={`card ${odd.kind === "edited" ? "lead bad" : ""}`} role={odd.kind === "edited" ? "alert" : "status"}>{odd.kind === "edited" ? <h3>Do not merge</h3> : null}<p className="plain">{odd.say}</p></div> : null}
-            <MainCard r={r} d={d} lines={lines} resultKnown={resultKnown} actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} edited={edited} holding={holding} />
-            {d && !edited ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={false} /> : null}
+            {distrusted ? <div className="card lead bad" role="alert"><h3>Marked as not trusted</h3><p className="plain">A person marked this attempt as not trusted, so it is not offered for merging.</p></div> : null}
+            <MainCard distrusted={distrusted} r={r} d={d} lines={lines} resultKnown={resultKnown} actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} edited={edited} holding={holding} />
+            {d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={false} /> : null}
             <PreviewCard previews={previews} />
-            {!edited ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
+            {!edited && !distrusted && !app ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
             {tl}
-            <DetailsFold r={r} d={d} work={work} lines={lines} edited={edited} rounds={rounds} events={events} eventsCut={eventsCut} folded={folded} why={why} rest={rest} openHref={to("open")} caps={caps} onGone={onGone} open={at.details} workPage={workPage} />
+            <DetailsFold app={app} r={r} d={d} work={work} lines={lines} edited={edited} rounds={rounds} events={events} eventsCut={eventsCut} folded={folded} why={why} rest={rest} openHref={to("open")} caps={caps} onGone={onGone} open={at.details} workPage={workPage} />
           </>
         ) : null}
 
@@ -352,6 +369,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
                 {cut ? <p className="msg">{cut} more {cut === 1 ? "item holds" : "items hold"} the label and {cut === 1 ? "is" : "are"} not listed here.</p> : null}
               </div>
             ) : <div className="card"><p className="plain">{running ? "Nothing is checked yet. Checking happens in Verify." : "Nothing is waiting to be checked."}</p></div>}
+            {(lines as (ResultLines & { left_raw?: string | null }) | null)?.left_raw ? <details className="blk"><summary><h4 style={{ display: "inline" }}>Details</h4></summary><div className="raw">{(lines as ResultLines & { left_raw?: string | null }).left_raw}</div></details> : null}
             {rest.length > 0 ? (
               <details className="blk">
                 <summary><h4 style={{ display: "inline" }}>Notes <span>{rest.reduce((s, g) => s + g.items.length, 0)} for your information, holding nothing</span></h4></summary>
@@ -510,13 +528,13 @@ function Buttons({ actions, onChanged, openHref, sw, onRetry }: { actions: NeedA
 
 /** The top of a finished run's Overview: the label and the four lines, then the one main button the server offered. Without lines the page says so and
  *  names the Details; with a question it is the Answer card. */
-function MainCard({ r, d, lines, resultKnown, actions, onChanged, openHref, sw, onRetry, edited, holding }: {
-  r: RunRow; d: RunDetail | null; lines: ResultLines | null; resultKnown: boolean; actions: NeedAction[]; onChanged: () => void; openHref: string; sw: StartWatch; onRetry: () => void; edited: boolean; /** how many things there are to check */ holding: number;
+function MainCard({ r, d, lines, resultKnown, actions, onChanged, openHref, sw, onRetry, edited, holding, distrusted }: {
+  r: RunRow; d: RunDetail | null; lines: ResultLines | null; resultKnown: boolean; actions: NeedAction[]; onChanged: () => void; openHref: string; sw: StartWatch; onRetry: () => void; edited: boolean; /** how many things there are to check */ holding: number; distrusted: boolean;
 }) {
   const card = cardOf(d?.question, d?.blocked_question);
   return (
     <div className="card lead">
-      {lines ? <FourLines lines={lines} chip={false} /> : resultKnown ? <p className="plain">This Hub did not send the result for this run. What it recorded is under Details.</p> : <Loading what="the result" rows={2} />}
+      {lines ? <FourLines lines={lines} chip={false} noNext={distrusted} /> : resultKnown ? <p className="plain">This Hub did not send the result for this run. What it recorded is under Details.</p> : <Loading what="the result" rows={2} />}
       {card && !edited ? <QuestionCard card={card} source={r.source_id} run={r.run_id} /> : <Buttons actions={actions} onChanged={onChanged} openHref={openHref} sw={sw} onRetry={onRetry} />}
       {!card && !edited && holding > 0 && !actions.some((a) => a.primary && !a.instead) ? <div className="btns"><a className="btn pri" href={openHref}>See the {holding === 1 ? "thing" : `${holding} things`} to check</a></div> : null}
       {sw.view ? <p className={`msg${sw.view.phase === "refused" || sw.view.phase === "exited" ? " bad" : ""}`} role="status">{sw.view.text}</p> : null}
@@ -569,8 +587,8 @@ function UndoThis({ source, run }: { source: string; run: string }) {
 
 /** Everything that is not one of the four answers: what built the run and where, its ids and signature, the raw reason, the notes that hold nothing, rounds, cost and time,
  *  attempts, what the run reached, undo and delete. One fold, closed unless an old address (rounds, cost, history) asked for it. */
-function DetailsFold({ r, d, work, lines, edited, rounds, events, eventsCut, folded, why, rest, openHref, caps, onGone, open, workPage }: {
-  r: RunRow; d: RunDetail | null; work: WorkItem | null; lines: ResultLines | null; edited: boolean; rounds: ReturnType<typeof roundsOf>; events: RunEvent[] | null; eventsCut: boolean;
+function DetailsFold({ app, r, d, work, lines, edited, rounds, events, eventsCut, folded, why, rest, openHref, caps, onGone, open, workPage }: {
+  app: { name: string; folder: string } | null; r: RunRow; d: RunDetail | null; work: WorkItem | null; lines: ResultLines | null; edited: boolean; rounds: ReturnType<typeof roundsOf>; events: RunEvent[] | null; eventsCut: boolean;
   folded: ReturnType<typeof foldStages>; why: { k: string; t: string }[]; rest: HoldGroup[]; openHref: string; caps: WorkCaps | null; onGone: () => void; open: boolean; workPage: boolean;
 }) {
   const [confirm, setConfirm] = useState(false), [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null), [busy, setBusy] = useState(false);
@@ -583,6 +601,8 @@ function DetailsFold({ r, d, work, lines, edited, rounds, events, eventsCut, fol
         <dt>Built by</dt><dd>{builtBy(r)}</dd>
         {ro ? <><dt>Runner</dt><dd>{ro.href ? <a href={ro.href}>{ro.name}</a> : ro.name}, {ro.detail}; started by {ro.by}</dd></> : null}
         <dt>Run</dt><dd className="mono">{r.run_id}</dd>
+        {app ? <><dt>Folder</dt><dd className="mono clip">{app.folder}</dd></> : null}
+        {lines?.command ? <><dt>Command</dt><dd className="mono clip">{lines.command}</dd></> : null}
         {work ? <><dt>Work</dt><dd className="mono">{work.change_id ?? work.id}</dd></> : null}
         {d?.merge?.state === true && d.merge.target ? <><dt>Merges into</dt><dd>{d.merge.target}</dd></> : null}
         <dt>Receipt sha256</dt><dd className="mono clip">{sha ?? "not recorded"}</dd>
@@ -737,7 +757,7 @@ export function Seen({ work, newer = false, onChange }: { work: WorkItem; /** th
     <div className="seen">
       {newer ? <p role="status">A newer attempt arrived while you were reading, so nothing was marked. It is the one shown now.</p> : null}
       {work.ack ? <p>Marked as seen by {work.ack.by} {ago(work.ack.at)}. A new attempt brings it back to Needs you. <button className="linkish" disabled={busy} onClick={() => void act(() => unackWork(work.id))}>Put it back</button></p>
-        : work.bucket !== "needs" ? null : <><p><b>Needs you.</b> {work.waiting?.why}</p><button className="btn" disabled={busy} title="Takes it out of Needs you for everyone, until a new attempt arrives" onClick={() => void act(() => ackWork(work.id, work.latest.run_id))}>Mark as seen</button></>}
+        : work.bucket !== "needs" ? null : <><p>{work.waiting?.why && /^Loki\b|Loki'?s turn/i.test(work.waiting.why) ? null : <b>Needs you. </b>}{work.waiting?.why}</p><button className="btn" disabled={busy} title="Takes it out of Needs you for everyone, until a new attempt arrives" onClick={() => void act(() => ackWork(work.id, work.latest.run_id))}>Mark as seen</button></>}
       {bad ? <p className="msg bad" role="alert">{bad}</p> : null}
     </div>
   );
