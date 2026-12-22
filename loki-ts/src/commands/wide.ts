@@ -622,6 +622,7 @@ export async function runWide(argv: readonly string[], env: NodeJS.ProcessEnv = 
     } else if (sub === "go") {
       const v = await b.view(id);
       if (!v) return fail(`No wide change ${id}.`);
+      if (p.flags.has("--others") && v.stage !== "held") return fail("Nothing waits for a pull request to be merged, so there are no others to let go.", 2);
       if (v.stage === "scope_waiting") a = { act: "scope", go: true };
       else if (v.stage === "held") {
         if (p.flags.has("--others") && v.held?.kind !== "waits_merge") return fail("Nothing waits for a pull request to be merged, so there are no others to let go.", 2);
