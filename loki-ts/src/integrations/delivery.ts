@@ -6,12 +6,13 @@
 //   observed: a pipeline Loki did not run (GitHub Actions, read through gh). Never signed, never counted, always shown as observed.
 // Nothing here changes a deploy's exit code or output; a failure is one stderr line.
 import { createHash, createPublicKey, sign, verify } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync, writeSync, appendFileSync, lstatSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync, appendFileSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { canonicalJson, kidOf, loadSigningKey, pubFor } from "../util/receipt_signer.ts";
+import { allRunDirs } from "../util/repo_record.ts";
 import { validateEnvelope } from "../engine10/events.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { CHANGE_ID_RE, type Obj } from "../engine10/types.ts";
@@ -123,26 +124,30 @@ function a2Resolver(): ((dir: string, commit: string) => string | null) | null {
 
 /** A run in .loki/runs whose receipt.json names `commit` as its head: its id, the change_id its run.started recorded, the receipt path and digest. */
 export interface SealingRun { runId: string; changeId: string | null; receiptPath: string; receiptSha256: string | null }
+/** The newest 500 run folders of this repository, each run once: this folder's own, and those of runs that worked in a worktree of their own (the default). */
+function newestRunDirs(repoDir: string): string[] {
+  const byId = new Map<string, string>();
+  for (const d of allRunDirs(repoDir)) if (!byId.has(basename(d))) byId.set(basename(d), d);
+  return [...byId.keys()].sort().reverse().slice(0, 500).map((id) => byId.get(id)!);
+}
 /** The runs whose receipt sealed `commit`, newest first (at most the newest 500 run directories; a linked directory is skipped, as A2's resolver does). */
 export function runsThatSealed(repoDir: string, commit: string): SealingRun[] {
-  const root = join(repoDir, ".loki", "runs");
-  let ids: string[] = [];
-  try { ids = readdirSync(root).sort().reverse().slice(0, 500); } catch { return []; }
+  const dirs = newestRunDirs(repoDir);
   const out: SealingRun[] = [];
-  for (const id of ids) {
-    try { if (lstatSync(join(root, id)).isSymbolicLink()) continue; } catch { continue; }
+  for (const dir of dirs) {
+    try { if (lstatSync(dir).isSymbolicLink()) continue; } catch { continue; }
     let rc: Obj;
-    try { const p = join(root, id, "receipt.json"); if (statSync(p).size > 2_000_000) continue; rc = JSON.parse(readFileSync(p, "utf8")) as Obj; } catch { continue; }
+    try { const p = join(dir, "receipt.json"); if (statSync(p).size > 2_000_000) continue; rc = JSON.parse(readFileSync(p, "utf8")) as Obj; } catch { continue; }
     if (rc.head_sha !== commit) continue;
     let changeId: string | null = null;
     try {
-      for (const line of readFileSync(join(root, id, "events.jsonl"), "utf8").split("\n")) {
+      for (const line of readFileSync(join(dir, "events.jsonl"), "utf8").split("\n")) {
         if (!line.includes("run.started")) continue;
         const e = JSON.parse(line) as { type?: string; data?: Obj };
         if (e.type === "run.started") { const c = str(e.data?.change_id); changeId = c && CHANGE_ID_RE.test(c) ? c : null; break; }
       }
     } catch { /* no change id */ }
-    out.push({ runId: id, changeId, receiptPath: join(root, id, "receipt.json"), receiptSha256: str(rc.receipt_sha256) });
+    out.push({ runId: basename(dir), changeId, receiptPath: join(dir, "receipt.json"), receiptSha256: str(rc.receipt_sha256) });
   }
   return out;
 }
@@ -246,6 +251,7 @@ export async function recordPerformedDeploy(repoDir: string, recordPath: string,
       record_sha256: createHash("sha256").update(raw).digest("hex"), record_kid: str((rec.signature as Obj | undefined)?.kid),
       decision_id: decision && decision.decision === "allow" ? str(decision.id) : null,
       url: url && url.length <= 300 && /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:\/[A-Za-z0-9._~\/-]*)?$/.test(url) ? url : null,
+      ...(str((rec.preview as Obj | undefined)?.label) ? { preview: str((rec.preview as Obj).label) } : {}),
       ...(rec.rollback_attempted === true ? { rollback: { exit: typeof rec.rollback_exit === "number" ? rec.rollback_exit : null, post_health: str(rec.post_rollback_health) } } : {}),
     };
     // signed only when the record it cites is signed by the local key and still verifies: a deploy with unsigned evidence never counts
@@ -273,12 +279,10 @@ export function originRepo(repoDir: string): string | null {
 
 /** The Change of a pull request in this repo: the run.started change_id of the newest run (at most 500 run dirs) whose pr.opened names it. */
 export function changeIdForPr(repoDir: string, prNumber: number): string | null {
-  const root = join(repoDir, ".loki", "runs");
-  let ids: string[] = [];
-  try { ids = readdirSync(root).sort().reverse().slice(0, 500); } catch { return null; }
-  for (const id of ids) {
+  const dirs = newestRunDirs(repoDir);
+  for (const dir of dirs) {
     let text = "";
-    try { text = readFileSync(join(root, id, "events.jsonl"), "utf8"); } catch { continue; }
+    try { text = readFileSync(join(dir, "events.jsonl"), "utf8"); } catch { continue; }
     let cid: string | null = null, hit = false;
     for (const line of text.split("\n")) {
       if (!line.includes("run.started") && !line.includes("pr.opened")) continue;
@@ -325,7 +329,7 @@ export function deployLines(repoDir: string, changeId: string): string[] {
     const signed = !observed && key !== null && signatureHolds(d, (kid) => (kidOf(key) === kid ? key : undefined));
     const how = observed ? `observed (${clean(String(d.source).slice(9))}, not signed by Loki)` : signed ? "performed by Loki, signed" : "performed by Loki, UNSIGNED (not counted)";
     const rb = d.rollback && typeof d.rollback === "object" ? `; rollback exit ${clean((d.rollback as Obj).exit)}, health after ${clean((d.rollback as Obj).post_health)}` : "";
-    out.push(`  ${clean(d.environment)}: ${clean(d.status)} at ${clean(when(d))} (${how})${d.url ? ` ${clean(d.url)}` : ""}${rb}`);
+    out.push(`  ${clean(d.environment)}${d.preview ? ` (${clean(d.preview)})` : ""}: ${clean(d.status)} at ${clean(when(d))} (${how})${d.url ? ` ${clean(d.url)}` : ""}${rb}`);
   }
   return out;
 }

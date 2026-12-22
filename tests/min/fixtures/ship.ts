@@ -741,7 +741,8 @@ await leg("P4 a target with the cli provider and loki deploy --execute --target 
   writeFileSync(join(STUB, "vercel"), `#!/usr/bin/env bash\nprintf '%s | token=%s\\n' "$*" "\${VERCEL_TOKEN:-none}" >> "$HOME/vercel.log"\necho "using \${VERCEL_TOKEN:-none}"\necho "${URL_}"\n`);
   chmodSync(join(STUB, "vercel"), 0o755);
   const dir = mkRepo({ targets: [target({ provider: "cli" })] });
-  put(dir, { "package.json": '{"dependencies":{"next":"1.0.0"}}\n', ".gitignore": ".loki/\n" });
+  put(dir, { "package.json": '{"name":"app","version":"1.0.0","scripts":{"start":"node server.js"}}\n', "next.config.js": "", ".gitignore": ".loki/\n",
+    "server.js": 'require("http").createServer((q, r) => { const path = q.url.split("?")[0]; if (path === "/") return r.end("ok"); r.statusCode = 404; r.end("none"); }).listen(process.env.PORT || 3000);\n' }); // it starts here, so the safety list can be read before a preview
   const raw = spawnSync("git", ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "-O/dev/null", "HEAD^", "HEAD", "--", ".", ":(exclude).loki"], { cwd: dir }).stdout;
   const deploy = async (...argv: string[]): Promise<{ status: number; stdout: string; stderr: string }> => { // not spawnSync: the live app answers from this process
     const p = Bun.spawn(["bun", src("cli.ts"), "deploy", ...argv], { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...process.env, LOKI_NO_BROWSER: "1" } });
@@ -750,11 +751,11 @@ await leg("P4 a target with the cli provider and loki deploy --execute --target 
   };
   const log = (): string[] => (existsSync(join(HOME, "vercel.log")) ? readFileSync(join(HOME, "vercel.log"), "utf8").trim().split("\n") : []);
   const none = await deploy("to", "preview", "--target", "web");
-  eq([none.status, log().length], [1, 0], `with no receipt nothing runs: ${none.stdout}${none.stderr}`);
+  yes(none.status === 0 && log().length === 1 && none.stdout.includes("preview of an unproven build"), `a build with no receipt gets a preview that says so: ${none.stdout}${none.stderr}`);
   seal(dir, { more: { base_sha: git(dir, "rev-parse", "HEAD^"), diff_sha256: createHash("sha256").update(raw).digest("hex") } });
   secrets.putSecret(box(dir), { name: "VERCEL_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: null });
   const pre = await deploy("to", "preview", "--target", "web");
-  eq([pre.status, `${pre.stdout}${pre.stderr}`.includes(CANARY), log()], [0, false, [`| token=${CANARY}`]], `preview: ${pre.stdout}${pre.stderr}`);
+  eq([pre.status, `${pre.stdout}${pre.stderr}`.includes(CANARY), log()[1]], [0, false, `--yes | token=${CANARY}`], `preview: ${pre.stdout}${pre.stderr}`);
   yes(pre.stdout.includes("using [VERCEL_TOKEN]"), `the tool's own output is masked: ${pre.stdout}`);
   const early = await deploy("--execute", "--target", "web");
   yes(early.status === 1 && early.stderr.includes("not on staging yet") && early.stderr.includes("production needs a yes"), `production by the other spelling is held by the same front: ${early.stderr}`);
@@ -763,7 +764,7 @@ await leg("P4 a target with the cli provider and loki deploy --execute --target 
   eq((await deploy("--execute", "--target", "web", "--destination", "staging")).status, 0, "staging by the other spelling");
   sayYes(dir);
   const prod = await deploy("--execute", "--target", "web");
-  eq([prod.status, log().length, log()[2]!.startsWith("--prod")], [0, 3, true], `production: ${prod.stdout}${prod.stderr}`);
+  eq([prod.status, log().length, log()[3]!.startsWith("--prod")], [0, 4, true], `production: ${prod.stdout}${prod.stderr}`);
   eq(ledger.standings(place(dir).lines).map((x: { environment: string; state: string }) => [x.environment, x.state]), [["preview", "live"], ["staging", "live"], ["production", "live"]], "one record of what is where");
   app.status = 500;
   const bad = await deploy("--execute", "--target", "web");

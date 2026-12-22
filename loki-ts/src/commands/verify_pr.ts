@@ -273,6 +273,8 @@ function ghToken(host: string, env: NodeJS.ProcessEnv): string | null {
   for (const k of vars) { const t = (env[k] ?? "").trim(); if (t !== "") return ok(t); }
   try { return ok(sh(["auth", "token", "--hostname", host], env, host).trim()); } catch { return null; }
 }
+/** One gh call's output, pinned to `host`: what the replay of merged pull requests lists them with. */
+export const ghText = (args: string[], env: NodeJS.ProcessEnv, host: string): string => sh(args, env, host);
 const basicAuth = (token: string): string => Buffer.from(`x-access-token:${token}`).toString("base64");
 /** `text` without any of `secrets`, as given or in the form the fetch header carries. */
 const redact = (text: string, secrets: readonly (string | null | undefined)[]): string =>
@@ -369,7 +371,8 @@ export function defaultCurrent(ref: PrRef, env: NodeJS.ProcessEnv = process.env)
 }
 /** GitHub lists at most this many files of a pull request and does not say when it left some out. */
 const PR_FILES_MAX = 3000;
-export function defaultPrMeta(ref: PrRef, env: NodeJS.ProcessEnv = process.env): PrMeta {
+/** `asMerged`: the target branch as it was when the pull request was merged (its recorded base commit), not its tip today, which already holds the change. */
+export function defaultPrMeta(ref: PrRef, env: NodeJS.ProcessEnv = process.env, asMerged = false): PrMeta {
   const host = ref.host ?? GITHUB;
   const j = JSON.parse(sh(["pr", "view", String(ref.number), "--repo", ref.repo, "--json", "baseRefOid,headRefOid,closingIssuesReferences,author"], env, host)) as {
     baseRefOid: string; headRefOid: string; author?: { login?: string }; closingIssuesReferences?: { number: number; repository?: { name?: string; owner?: { login?: string } } }[];
@@ -382,7 +385,7 @@ export function defaultPrMeta(ref: PrRef, env: NodeJS.ProcessEnv = process.env):
   try { now = JSON.parse(sh(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", "{s:.head.sha,b:.base.ref,d:.base.repo.default_branch}"], env, host)) as typeof now; } catch { /* unknown: no list, and the base branch is not assumed to be the default one */ }
   if (now.s !== j.headRefOid || (files?.length ?? 0) >= PR_FILES_MAX) files = undefined;
   const sideBase = !now.b || !now.d ? null : now.b === now.d ? undefined : now.b;
-  const targetSha = branchTip(ref.repo, now.b, env, host) ?? j.baseRefOid;
+  const targetSha = (asMerged ? null : branchTip(ref.repo, now.b, env, host)) ?? j.baseRefOid;
   let mergeBase: string | undefined;
   try { mergeBase = sh(["api", `repos/${ref.repo}/compare/${targetSha}...${j.headRefOid}`, "--jq", ".merge_base_commit.sha"], env, host).trim(); } catch { /* the checkout then asks git */ }
   return { change: changeAuthors(ref, env, host), targetSha, ...(mergeBase && SHA.test(mergeBase) ? { mergeBase } : {}), baseSha: j.baseRefOid, headSha: j.headRefOid, cloneUrl: `https://${host}/${ref.repo}.git`, issueRefs, files, author: j.author?.login, sideBase };
@@ -1848,6 +1851,8 @@ commits uses it. GH_HOST names a GitHub Enterprise Server (its token: GH_ENTERPR
                                        each result with the workflow's own identity (checked with loki verify FILE --repo ...).
        loki verify-pr init --link [owner/repo] [--branch NAME]
                                        write nothing; print a link to GitHub's new-file page with that file filled in.
+       loki verify-pr --history [N] [o/r]   what the check would have said about the last N merged pull requests, in the background:
+                                       the wrong-hold rate and the NOT PROVEN rate, one result per pull request. --history status shows it.
        loki verify-pr respond <o/r#N>  the same as loki address <o/r#N> [--post]: answer review comments on a Loki PR (loki address --help).
        loki verify-pr explain <o/r#N>  print the clause matrix (verdict, criteria, checks, reasons) in at most 60 lines.
        loki verify-pr reseal <o/r#N>   re-run the proof and write loki-receipt-status.json (the loki/receipt commit status for the PR head).
@@ -1916,6 +1921,45 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
   }
 }
 
+/** The real parts of a check: gh, git, Docker. `inject` replaces any of them. */
+function realDeps(ref: PrRef, o: { outDir: string; env: NodeJS.ProcessEnv; out: (s: string) => void; err: (s: string) => void }, inject: Partial<VerifyPrDeps>): VerifyPrDeps {
+  const { outDir, env, out, err } = o;
+  const base: Omit<VerifyPrDeps, "image" | "install"> = {
+    prMeta: (r) => defaultPrMeta(r, env), current: (r) => defaultCurrent(r, env), issue: (r) => defaultIssue(r, env, ref.host), checkout: (r, m, w) => defaultCheckout(r, m, w, env),
+    sandbox: (d, c, op) => defaultSandbox(d, c, env, op), packageSuites: defaultPackageSuites, outDir, env, out, err,
+  };
+  const deps: VerifyPrDeps = {
+    ...base,
+    image: (dir, changed, issue) => { const p = pickImage(dir, changed, env, issue), e = ensureImage(p.image, p.pinned, env); return "blocked" in e ? e : { image: p.image, kind: p.kind }; },
+    install: (dir, side, changed, kind, image, workDir, baseDir) => defaultInstall(dir, side, changed, kind, image, workDir, deps.sandbox, baseDir),
+    ...inject,
+  };
+  return deps;
+}
+
+/** One check in a work folder of its own, removed afterwards. When Loki could not finish (GitHub, git or the host failed) there is no verdict about the pull request, so blocked. */
+function judgeOnce(ref: PrRef, deps: VerifyPrDeps): VerifyPrResult {
+  const work = mkdtempSync(join(tmpdir(), "loki-vpr-work-"));
+  try {
+    return judgePr(ref, deps, work);
+  } catch (e) {
+    return { verdict: "NOT PROVEN", reasons: [e instanceof PrBlocked ? e.message : `could not evaluate the PR: ${redact(String(e), envTokens(deps.env)).slice(0, 200)}`], pr: ref, base: null, head: null, checks: [], criteria: 0, blocked: true, issues: [], notes: [] };
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/** A merged pull request judged as it stood when it was merged (#917): against the commit its target branch had then, and with nothing to move while it runs. */
+export function judgeMerged(ref: PrRef, env: NodeJS.ProcessEnv, inject: Partial<VerifyPrDeps> = {}): VerifyPrResult {
+  let meta: PrMeta | null = null;
+  const quiet = (): void => {};
+  return judgeOnce(ref, realDeps(ref, { outDir: "", env, out: quiet, err: quiet }, {
+    prMeta: (r) => (meta = defaultPrMeta(r, env, true)),
+    current: () => (meta ? { head: meta.headSha, target: meta.targetSha ?? meta.baseSha } : null),
+    ...inject,
+  }));
+}
+
 export async function runVerifyPr(args: readonly string[], inject: Partial<VerifyPrDeps> = {}): Promise<number> {
   const env = inject.env ?? process.env;
   const out = inject.out ?? ((s: string) => void process.stdout.write(s));
@@ -1926,6 +1970,14 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   if (args[0] === "init") return runInit(args.slice(1), process.cwd(), out, err, env);
   const host = ghHost(env);
   if (host === null) return (err(`loki verify-pr: ${BAD_GH_HOST}\n`), 2);
+  if (args.includes("--history")) {
+    const h = await import("./verify_pr_history.ts");
+    return h.runHistory(args, process.cwd(), host, h.productionHistoryDeps(env, host), out, err);
+  }
+  if (args[0] === "history-job" && args.length === 2) { // the background half of --history, started by it and by nothing else
+    const h = await import("./verify_pr_history.ts");
+    return h.isHistoryDir(args[1]!) ? h.runHistoryJob(args[1]!, (r) => judgeMerged(r, env, inject), out) : 2;
+  }
   const verb = args[0] === "explain" || args[0] === "reseal" ? args[0] : null;
   const rest = verb ? args.slice(1) : [...args];
   let outDir = join(process.cwd(), ".loki", "verify-pr");
@@ -1967,26 +2019,8 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   if (rest.length !== 1 || outDir === "") return (err(USAGE), 2);
   const ref = parsePrRef(rest[0]!, host);
   if (!ref) return (err(`loki verify-pr: not a PR url or owner/repo#N: ${rest[0]}${/^https?:/.test(rest[0]!) ? ` (servers accepted: ${host === GITHUB ? "github.com; for a GitHub Enterprise Server set GH_HOST to its host name" : `github.com and ${host} (GH_HOST)`})` : ""}\n`), 2);
-  const base: Omit<VerifyPrDeps, "image" | "install"> = {
-    prMeta: (r) => defaultPrMeta(r, env), current: (r) => defaultCurrent(r, env), issue: (r) => defaultIssue(r, env, ref.host), checkout: (r, m, w) => defaultCheckout(r, m, w, env),
-    sandbox: (d, c, op) => defaultSandbox(d, c, env, op), packageSuites: defaultPackageSuites, outDir, env, out, err, ...(asked ? { labelV2: true as const } : {}),
-  };
-  const deps: VerifyPrDeps = {
-    ...base,
-    image: (dir, changed, issue) => { const p = pickImage(dir, changed, env, issue), e = ensureImage(p.image, p.pinned, env); return "blocked" in e ? e : { image: p.image, kind: p.kind }; },
-    install: (dir, side, changed, kind, image, workDir, baseDir) => defaultInstall(dir, side, changed, kind, image, workDir, deps.sandbox, baseDir),
-    ...inject,
-  };
-  const work = mkdtempSync(join(tmpdir(), "loki-vpr-work-"));
-  let result: VerifyPrResult;
-  try {
-    result = judgePr(ref, deps, work);
-  } catch (e) {
-    // Loki could not finish (GitHub, git or the host failed): no verdict about the pull request, so blocked.
-    result = { verdict: "NOT PROVEN", reasons: [e instanceof PrBlocked ? e.message : `could not evaluate the PR: ${redact(String(e), envTokens(env)).slice(0, 200)}`], pr: ref, base: null, head: null, checks: [], criteria: 0, blocked: true, issues: [], notes: [] };
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
+  const deps = realDeps(ref, { outDir, env, out, err }, asked ? { ...inject, labelV2: true } : inject);
+  const result = judgeOnce(ref, deps);
   mkdirSync(deps.outDir, { recursive: true });
   const record = `${JSON.stringify({ label_definition_version: LABEL_DEFINITION_VERSION, ...result }, null, 2)}\n`;
   writeFileSync(join(deps.outDir, "verify-pr-result.json"), record);

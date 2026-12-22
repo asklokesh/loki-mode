@@ -243,6 +243,8 @@ export function signedRecordProblem(rec: Obj, noun: string): string | null {
 /** Offline re-check of a signed deploy record. Fails closed: unsigned, unknown key, missing or non-VERIFIED cited receipt is UNCHECKED, never VERIFIED. */
 export async function verifyDeployRecord(recPath: string, rec: Obj, deps: DeployDeps, receiptFile: string | null = null): Promise<DeployResult> {
   const bad = checkBodySignature(rec, deps, "deploy record", "record"); if (bad) return bad;
+  const preview = rec["preview"] as { label?: unknown; proven?: unknown; why?: unknown } | undefined;
+  if (preview && preview.proven !== true) return { verdict: "UNCHECKED", reasons: [`${String(preview.label)}. ${String(preview.why)}`, "the record's own signature holds; a preview of an unproven build is never VERIFIED"] };
   const hash = rec["receipt_sha256"];
   if (typeof hash !== "string" || !hash) return { verdict: "UNCHECKED", reasons: ["deploy record cites no receipt_sha256"] };
   const path = citedReceipt(recPath, hash, receiptFile);
@@ -337,6 +339,15 @@ async function provenanceCmd(args: readonly string[], env: Parameters<typeof dep
   process.stdout.write(`provenance: ${url}\nverdict: ${res.verdict}\n${res.reasons.map((x) => `  ${x}\n`).join("")}`);
   return res.verdict === "VERIFIED" ? 0 : res.verdict === "TAMPERED" ? 1 : 2;
 }
+/** What a live preview's record states: the label, the host, the address and what the health probe saw. Empty for any other deploy. */
+function previewFacts(rec: Obj): string[] {
+  const p = rec["preview"] as { label?: unknown; host?: unknown; removed?: unknown; database?: { name?: unknown } | null; safety?: unknown; live_lines?: unknown } | undefined;
+  if (!p) return [];
+  const clean = (v: unknown): string => String(v ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, "?");
+  if (p.removed === true) return [`preview: removed from ${clean(p.host)}${p.database ? ", with its database" : ""}`];
+  return [`preview: ${clean(p.label)}`, `host: ${clean(p.host)}`, `address: ${clean(rec["deployed_url"])}`, `health: ${clean(rec["health_status"])} (HTTP ${clean(rec["health_http_code"] ?? "not known")})`,
+    ...(p.safety === undefined ? [] : [`safety list: ${clean(p.safety)}`]), ...(p.live_lines ? [`app proof lines on the live link: ${clean(p.live_lines)}`] : [])];
+}
 /** loki verify dispatch: `--sign-deploy FILE` signs a record in place; a loki.deploy/1 file is verified. Null means the args are not a deploy record. */
 export async function deployAttestCmd(args: readonly string[], env: { takePubkey(a: readonly string[]): { args: string[]; pubkey?: KeyObject; error?: string }; make(pk?: KeyObject): DeployDeps; maxAge?: string | null; now?: () => number }): Promise<number | null> {
   const prov = await provenanceCmd(args, env); if (prov !== null) return prov;
@@ -363,6 +374,7 @@ export async function deployAttestCmd(args: readonly string[], env: { takePubkey
   }
   const r = await verifyDeployRecord(file, rec, deps, receiptFile);
   process.stdout.write(`${slice ? `slice ${String(rec["slice"])}` : "deploy"}: ${file}\nverdict: ${r.verdict}\n${r.reasons.map((x) => `  ${x}\n`).join("")}`);
+  if (r.verdict !== "TAMPERED") for (const l of previewFacts(rec)) process.stdout.write(`${l}\n`);
   if (r.verdict === "VERIFIED") process.stdout.write(`receipt_sha256: ${String(rec["receipt_sha256"])}\n`);
   return r.verdict === "VERIFIED" ? 0 : r.verdict === "TAMPERED" ? 1 : 2;
 }

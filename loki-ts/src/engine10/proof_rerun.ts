@@ -3,6 +3,7 @@
 // each requested item; after the session and every fix round, Loki runs that script itself in a new run-owned scratch directory and records the real
 // exit code and output. The acceptance line check reads that output, not the reply. (New file: no module owned a harness-run proof; stages/prove.ts is
 // the separate prover session, off by default.)
+import { HOSTILE_HELPER_SH, HOSTILE_ROWS } from "../features/hostile_input.ts";
 import { defaultBudgetsOn } from "./types.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -100,7 +101,7 @@ export function unmetBrief(unmet: { line: string; reason: string }[], note = "")
 export { optionalAsk };
 
 export const PROOF_SCRIPT = "loki-proof.sh", SETUP_FILE = "loki-setup.sh", SETUP_FIX_FILE = "loki-setup-fix.patch"; // the last two are the names e10ext/repomemory.ts writes into the session's scratch
-const HANDED = [SETUP_FILE, SETUP_FIX_FILE];
+const HANDED = [SETUP_FILE, SETUP_FIX_FILE, HOSTILE_ROWS];
 export const PROOF_HELPER = "loki-check.sh", ACCEPTANCE_FILE = "acceptance.txt";
 /** The check functions the proof script must use. Loki writes this file (the session never edits it) and writes it again, with a random token, into the
  *  directory of its own run: only lines these functions print with that token are counted, so the label is a tally of checks Loki executed, never a reading
@@ -228,7 +229,7 @@ loki_services_stop() {
   [ -n "\${LOKI_REDIS_PID:-}" ] && [ -f "$LOKI_REDIS_PID" ] && kill "$(cat "$LOKI_REDIS_PID")" 2>/dev/null
   return 0
 }
-`;
+${HOSTILE_HELPER_SH}`;
 /** TASK MEMORY (runner/providers.ts taskMemorySettings): the MEMORY.md a Haiku implement session loads as its auto memory, which Claude Code reads again
  *  after every compaction. Byte-stable for one task (no time, no run id), short, and framed as untrusted task text. */
 export function taskMemoryText(t: { title: string; asks: string[]; sites: { symbol: string; path: string; line: number }[]; siteRule?: string }): string {
@@ -363,7 +364,7 @@ export function scriptFunctions(text: string): ScriptFunctions {
   for (let m = re.exec(text); m; m = re.exec(text)) {
     const at = m.index; if (here.some(([a, b]) => at >= a && at < b)) continue;
     const name = (m[1] ?? m[2])!, r = shellRead(text, at + m[0].length, true);
-    if (!/^(loki_http|loki_cmd|_lp|_lmore)$/.test(name)) out.set(name, out.has(name) || !r ? null : r.texts);
+    if (!/^(loki_http|loki_cmd|loki_hostile|_lp|_lmore)$/.test(name)) out.set(name, out.has(name) || !r ? null : r.texts);
     if (r) re.lastIndex = r.end;
   }
   if (opaqueScript(text)) for (const k of out.keys()) out.set(k, null);
@@ -478,7 +479,8 @@ export function keepProofScript(scratchDir: string, runDir: string): boolean {
     writeFileSync(join(runDir, PROOF_SCRIPT), text, { mode: 0o700 });
     // The setup Loki handed the session from the repo card ($LOKI_SCRATCH/loki-setup.sh): a proof script may source it, so it is kept beside the script and
     // put back in Loki's own scratch for the re-run. Without it a script built on that setup was "blocked" in every round of Loki's run.
-    for (const f of HANDED) { try { const su = join(scratchDir, f); if (existsSync(su) && statSync(su).size <= MAX_SCRIPT_BYTES) { let t = readFileSync(su, "utf8"); if (f === SETUP_FILE) for (const d of names) t = t.split(d).join("${LOKI_SCRATCH}"); writeFileSync(join(runDir, f), t, { mode: 0o700 }); } } catch { /* the re-run then reports the missing file */ } } // the fix patch is kept byte for byte: a path swap inside a diff would stop it applying
+    // Never the hostile rows: only Loki writes them, and a copy from the scratch (older, or the session's own) would drop what a reviewer asked for.
+    for (const f of HANDED.filter((x) => x !== HOSTILE_ROWS)) { try { const su = join(scratchDir, f); if (existsSync(su) && statSync(su).size <= MAX_SCRIPT_BYTES) { let t = readFileSync(su, "utf8"); if (f === SETUP_FILE) for (const d of names) t = t.split(d).join("${LOKI_SCRATCH}"); writeFileSync(join(runDir, f), t, { mode: 0o700 }); } } catch { /* the re-run then reports the missing file */ } } // the fix patch is kept byte for byte: a path swap inside a diff would stop it applying
     return true;
   } catch { return false; }
 }
@@ -498,7 +500,7 @@ export function proofScriptRefusal(text: string): string | null {
   if (printed) return `the proof script prints a "LOKI-PROOF <marker> PROVED <n>" result line itself${printed}; a pass counts only when loki_http or loki_cmd print it. A summary line is fine if it does not have that shape`;
   const direct = at(/(^|[\s;&|({])_lp\s+["']?PROVED\b/);
   if (direct) return `the proof script calls _lp PROVED directly${direct}; a pass counts only when loki_http or loki_cmd made the check. Use loki_cmd with the command that shows it`;
-  if (/(^|[\s;&|({])(function\s+)?(loki_http|loki_cmd|_lp)\s*\(\s*\)/.test(code)) return "the proof script redefines loki_http, loki_cmd or _lp; source loki-check.sh and use its functions unchanged";
+  if (/(^|[\s;&|({])(function\s+)?(loki_http|loki_cmd|loki_hostile|_lp)\s*\(\s*\)/.test(code)) return "the proof script redefines loki_http, loki_cmd, loki_hostile or _lp; source loki-check.sh and use its functions unchanged";
   return null;
 }
 /** RUN-FILES (#739): the run folder of Loki's own re-run (the empty directory the script gets) is inside the scratch, which is removed after the run, so a
@@ -537,7 +539,7 @@ export function keepRunFiles(from: string, to: string): string[] {
   }
   return kept;
 }
-export interface ProofRerun { facts?:{ repo: string; base: string }; refused?: string; exit: number | null; seconds: number; proved: number; failed: number; tail: string; script_chars: number; stopped: number; left: number; lines: Record<string, { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string }>; checks?: ProofCheck[]; restored?: string[]; dropped?: string[]; reused?: true; measured_at?: string }
+export interface ProofRerun { /** The reviewer's hostile rows this run was given (#689). */ rows?: string; facts?:{ repo: string; base: string }; refused?: string; exit: number | null; seconds: number; proved: number; failed: number; tail: string; script_chars: number; stopped: number; left: number; lines: Record<string, { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string }>; checks?: ProofCheck[]; restored?: string[]; dropped?: string[]; reused?: true; measured_at?: string }
 /** One run of a proof script by Loki: a new scratch directory, the helper with a token that exists only in this run, an empty directory as the argument,
  *  the user's own database settings blanked, and the ownership cleanup afterwards. `plan` gets the scratch directory and names the script and where it runs
  *  (null: nothing is run). Null when no scratch directory could be made. Never throws. */
@@ -572,28 +574,32 @@ export async function rerunProof(repoDir: string, runDir: string, signal?: Abort
   let scriptChars = 0, refusal: string | null = null, fns: ScriptFunctions | undefined; try { const t = readFileSync(script, "utf8"); scriptChars = t.length; refusal = proofScriptRefusal(t); if (fnStepsOn(env)) fns = scriptFunctions(t); } catch { return null; }
   if (refusal) return { refused: refusal, exit: null, seconds: 0, proved: 0, failed: 0, tail: `Loki did not run this proof script: ${refusal}.`, script_chars: scriptChars, stopped: 0, left: 0, lines: {} };
   writeProofKit(runDir, null); // also beside the kept script: one stored script in fourteen sourced the helper from its own directory
+  const rows = rowsText(runDir); // read before the run: a review beside it may add rows this run never sees
   let restored: string[] = []; const r = await withTrackedRestored(repoDir, () => runProofScript(env, signal, runDir, async () => ({ script, cwd: repoDir, keepFiles: true })), (p) => { restored = p; noteHarnessRestored(runDir, p); }, env);
   if (!r) return { exit: null, seconds: 0, proved: 0, failed: 0, tail: "Loki could not create a scratch directory for its own re-run", script_chars: scriptChars, stopped: 0, left: 0, lines: {} };
   const lines = tallyProof(r.results, r.token, repoDir, fns), vals = Object.values(lines); // from the result file when it has lines, else from the output
-  const out: ProofRerun = { exit: r.exit, seconds: r.seconds, proved: vals.reduce((a, v) => a + v.proved, 0), failed: vals.reduce((a, v) => a + v.failed, 0), tail: r.text.replace(new RegExp(`LOKI-PROOF ${r.token} `, "g"), "").slice(-TAIL_CHARS), script_chars: scriptChars, stopped: r.stopped, left: r.left, lines, checks: proofChecks(r.results, r.token, repoDir, fns), ...(restored.length ? { restored } : {}), ...(() => { const f = recordedBase(repoDir, runDir); return f ? { facts: f } : {}; })(), ...(() => { const d = Object.values(lines).flatMap((v) => (v.inert && v.first_inert ? [v.first_inert.slice(0, 160)] : [])).slice(0, 20); return d.length ? { dropped: d } : {}; })() };
+  const out: ProofRerun = { ...(rows ? { rows } : {}), exit: r.exit, seconds: r.seconds, proved: vals.reduce((a, v) => a + v.proved, 0), failed: vals.reduce((a, v) => a + v.failed, 0), tail: r.text.replace(new RegExp(`LOKI-PROOF ${r.token} `, "g"), "").slice(-TAIL_CHARS), script_chars: scriptChars, stopped: r.stopped, left: r.left, lines, checks: proofChecks(r.results, r.token, repoDir, fns), ...(restored.length ? { restored } : {}), ...(() => { const f = recordedBase(repoDir, runDir); return f ? { facts: f } : {}; })(), ...(() => { const d = Object.values(lines).flatMap((v) => (v.inert && v.first_inert ? [v.first_inert.slice(0, 160)] : [])).slice(0, 20); return d.length ? { dropped: d } : {}; })() };
   if (!r.timedOut && !signal?.aborted) saveRerun(repoDir, runDir, out, proofTestRuns(r.results, r.token, repoDir)); // a run that was cut is no result of this tree
   return out;
 }
 const RERUN_CACHE = "proof-rerun.json";
+/** The bytes of the script alone: a later attempt reuses the script only when they still hash to this (reusePriorProof, issues_run.ts priorProof). */
 const scriptSha = (runDir: string): string => createHash("sha256").update(readFileSync(join(runDir, PROOF_SCRIPT))).digest("hex");
+/** The hostile rows a reviewer asked for so far (#689), "" when there are none: a result measured without them does not stand, on the change or on the base. */
+const rowsText = (runDir: string): string => { try { return readFileSync(join(runDir, HOSTILE_ROWS), "utf8"); } catch { return ""; } };
 /** Loki's last own run of the kept script, with the tree and the script it was measured on, and one check record per test file a step of it ran. */
 export function saveRerun(repoDir: string, runDir: string, r: ProofRerun, tests: readonly ProofTestRun[] = []): void {
   try {
     const tree = resultTree(repoDir), at = new Date().toISOString(); if (!tree || r.exit === null || r.refused) return;
-    writeFileSync(join(runDir, RERUN_CACHE), JSON.stringify({ tree, script: scriptSha(runDir), at, result: r, vars: Object.fromEntries(tests.map((t) => [t.path, t.vars])) }), { mode: 0o600 });
+    writeFileSync(join(runDir, RERUN_CACHE), JSON.stringify({ tree, script: scriptSha(runDir), rows: r.rows ?? "", at, result: r, vars: Object.fromEntries(tests.map((t) => [t.path, t.vars])) }), { mode: 0o600 });
     for (const t of tests) if (t.n > 0) saveCheck(runDir, { v: 1, ...testKey(tree, t.command, t.cwd), name: t.path, by: "proof", result: "pass", n: t.n, seconds: null, at });
   } catch { /* no record: the next caller runs the script */ }
 }
 /** THE proof result of this tree, green or red, when the script did not change either; null: nobody ran it here yet. */
 export function cachedRerun(repoDir: string, runDir: string): ProofRerun | null {
   try {
-    const c = JSON.parse(readFileSync(join(runDir, RERUN_CACHE), "utf8")) as { tree?: string; script?: string; at?: string; result?: ProofRerun };
-    return c.tree && c.result && c.tree === resultTree(repoDir) && c.script === scriptSha(runDir) ? { ...c.result, reused: true, ...(c.at ? { measured_at: c.at } : {}) } : null;
+    const c = JSON.parse(readFileSync(join(runDir, RERUN_CACHE), "utf8")) as { tree?: string; script?: string; rows?: string; at?: string; result?: ProofRerun };
+    return c.tree && c.result && c.tree === resultTree(repoDir) && c.script === scriptSha(runDir) && (c.rows ?? "") === rowsText(runDir) ? { ...c.result, reused: true, ...(c.at ? { measured_at: c.at } : {}) } : null;
   } catch { return null; }
 }
 /** The variables a step of this tree's proof set for a test file. */
@@ -772,7 +778,7 @@ function depDirs(repoDir: string): string[] {
 export async function proofOnBase(repoDir: string, runDir: string, baseSha: string | undefined, head: ProofRerun | null, signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env): Promise<ProofBase | null> {
   if (!proofBaseOn(env) || !proofRerunOn(env) || !baseSha || !head || head.refused || !head.checks?.some((c) => c.ok)) return null;
   let text = ""; try { text = readFileSync(join(runDir, PROOF_SCRIPT), "utf8"); } catch { return null; }
-  const key = createHash("sha256").update(`${baseSha}\0${text}`).digest("hex"), cacheFile = join(runDir, BASE_CACHE);
+  const key = createHash("sha256").update(`${baseSha}\0${text}${rowsText(runDir)}`).digest("hex"), cacheFile = join(runDir, BASE_CACHE);
   const unavailable = (why: string, seconds = 0): ProofBase => ({ available: false, why, seconds, base_checks: 0, base_proved: 0, head_proved: head.checks!.filter((c) => c.ok).length, same_total: 0, same: {} });
   const keep = (rec: Record<string, unknown>): void => { try { writeFileSync(cacheFile, JSON.stringify({ key, base_sha: baseSha, ...rec }) + "\n", { mode: 0o600 }); } catch { /* the seal then runs it again */ } };
   try { const c = JSON.parse(readFileSync(cacheFile, "utf8")) as { key?: string; seconds?: number; checks?: ProofCheck[]; why?: string }; if (c.key === key && typeof c.why === "string") return { ...unavailable(c.why, c.seconds ?? 0), cached: true }; if (c.key === key && Array.isArray(c.checks)) return { ...compareWithBase(head.checks, c.checks), seconds: c.seconds ?? 0, cached: true }; } catch { /* no usable record: run it */ }

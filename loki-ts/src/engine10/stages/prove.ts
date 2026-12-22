@@ -18,6 +18,7 @@ import { treeFingerprint } from "../../util/anti_loop.ts";
 import { snapshotDiff } from "../../e10ext/treeswap.ts";
 import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts";
 import { redactSecrets, sanitizeReason } from "../../util/redact.ts";
+import { hostileFiles, hostileProofLine } from "../../features/hostile_input.ts";
 import { safeGit } from "../../util/safe_git.ts";
 import { missingServices, readEnvCardFile } from "../../util/stack_tools.ts";
 import { checkAsks, listBrief } from "./prove_list.ts";
@@ -474,7 +475,8 @@ const scriptLeft = (dir: string): boolean => { try { const st = statSync(join(di
 /** One prover round: a fresh session (`${runId}-prv`, stage "prove") in the repository with the author's scratch as LOKI_SCRATCH and TMPDIR, or, with
  *  o.prior, one resume of that session. Afterwards every repository path it changed is put back. `script`: the scratch holds a non-empty loki-proof.sh. */
 export async function runProofAuthor(ctx: RunContext, o: ProofAuthorOpts): Promise<ProofAuthorRun> {
-  const t0 = Date.now(), pre = snapshotDiff(ctx.repoDir, ctx.baseSha), brief = proofAuthorBrief(o.issue, o.cardLine, o.knownText, !o.prior, o.extra, process.env, o.hasAuthor !== false, ctx.outputs().intake?.source === "text");
+  const hostile = o.prior ? [] : hostileFiles(ctx.repoDir, ctx.baseSha), extra = hostile.length ? [hostileProofLine(hostile), o.extra].filter(Boolean).join("\n\n") : o.extra; // #689
+  const t0 = Date.now(), pre = snapshotDiff(ctx.repoDir, ctx.baseSha), brief = proofAuthorBrief(o.issue, o.cardLine, o.knownText, !o.prior, extra, process.env, o.hasAuthor !== false, ctx.outputs().intake?.source === "text");
   let opts: SessionRunOptions, session: SessionResult, iterationId: string, ran = true;
   if (o.prior) {
     opts = o.prior.opts;

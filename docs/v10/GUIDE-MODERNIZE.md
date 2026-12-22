@@ -136,6 +136,10 @@ setting back. It works while other slices are being built.
 
 - Each target (`preview`, `staging`, `production`, `live`) needs its own yes. At a
   terminal you type its name; in a script pass `--yes <target>`.
+- The host also needs your yes once for each environment, as any `loki deploy` does
+  (`loki policy approve deploy:vercel-staging`); a target on your allow list does not.
+- A cut-over to `preview` makes a live preview with its own database, after the
+  safety list (docs/DEPLOY-PLAN.md). Each one is a new link; remove it with `loki deploy down`.
 - Before the deploy, all recorded tests run again with the slices set as they
   will be on that target.
 - When the target is not healthy after the switch, Loki deploys the old setting

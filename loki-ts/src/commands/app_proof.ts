@@ -44,8 +44,9 @@ const jsonOf = (p: string): Record<string, unknown> | null => { try { const v: u
 
 const START_LIMIT_MS = 300_000; // a clean checkout installs its packages first
 export interface FreshApp { url: string | null; command: string; result: string; database: string; dir: string; stop: () => void }
-/** The app started from a clean checkout of `head` (tracked files only: none of the working copy's data files, environment files or database) with its documented command. */
-export async function startFresh(repoDir: string, head: string, runDir: string, lokiRoot: string): Promise<FreshApp> {
+/** The app started from a clean checkout of `head` (tracked files only: none of the working copy's data files, environment files or database) with its documented command.
+ *  given: settings of this start only (a port, a database made for it). */
+export async function startFresh(repoDir: string, head: string, runDir: string, lokiRoot: string, given: Record<string, string> = {}): Promise<FreshApp> {
   const dir = join(runDir, APP_PROOF_DIR, "checkout"), ownProject = `loki-proof-${randomBytes(6).toString("hex")}`; // the containers and volumes of a compose app are this start's own
   rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true }); // what an earlier start left there (a database, an install) is not a clean checkout
   const x = spawnSync("sh", ["-c", 'git -C "$0" archive "$1" | tar -x -C "$2"', repoDir, head, dir], { encoding: "utf8", timeout: 120_000 });
@@ -53,7 +54,7 @@ export async function startFresh(repoDir: string, head: string, runDir: string, 
   const pointed = x.status === 0 ? databaseHostsOf(dir) : [];
   const database = pointed.length ? `not known to be fresh: ${pointed[0]!.file} points the app at the database on ${pointed[0]!.host}` : tracked.length ? `not fresh: the repository tracks database file${tracked.length === 1 ? "" : "s"} ${tracked.slice(0, 3).join(", ")}` : "fresh: only tracked files were checked out, with no data file, environment file or database from the working copy";
   if (x.status !== 0) return { url: null, command: "", result: `the clean checkout of ${head.slice(0, 12)} failed: ${String(x.stderr).trim().slice(0, 200)}`, database, dir, stop: () => undefined };
-  const probe = await appProbe(dir, lokiRoot, { skipStop: true, ownProject, timeoutMs: START_LIMIT_MS });
+  const probe = await appProbe(dir, lokiRoot, { skipStop: true, ownProject, timeoutMs: START_LIMIT_MS, env: given });
   const det = jsonOf(join(dir, ".loki", "app-runner", "detection.json")), command = typeof det?.["command"] === "string" ? det["command"] : "";
   const boot = probe.checks.find((c) => c.name === "app boot"), http = probe.checks.find((c) => c.name === "http probe");
   const ok = boot?.result === "pass" && http?.result === "pass" && !!probe.url;
@@ -128,8 +129,9 @@ export async function runAppProof(args: readonly string[], d: Inject = {}): Prom
     }
     const model = roleModel("test", process.env) ?? "sonnet";
     const call = d.call ?? consultCallFor(model, lokiRoot, process.env, 180_000, { maxTokens: 12_000, thinking: "off", role: "test" });
-    const at = url;
-    const p: AppProof = await proveLines({ ...head0, brief, lines: useLines, url, liveUrl: opt["--live-url"] ?? null, call, ...(flags.has("--no-safety") ? {} : { safety: (routes) => safetyCheck({ dir: cwd, ...(app ? { builtDir: app.dir } : {}), url: at, routes }) }) }); // the person's own folder holds the environment files; the checkout holds what this start built
+    const at = url, here = spawnSync("git", ["-C", cwd, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 10_000 }).stdout?.trim();
+    const code = app && head !== "HEAD" && here !== head ? { dir: app.dir, envDir: cwd } : { dir: cwd, ...(app ? { builtDir: app.dir } : {}) }; // the run may have worked elsewhere: its own code is then read, with this folder's environment files
+    const p: AppProof = await proveLines({ ...head0, brief, lines: useLines, url, liveUrl: opt["--live-url"] ?? null, call, ...(flags.has("--no-safety") ? {} : { safety: (routes) => safetyCheck({ ...code, url: at, routes }) }) }); // the person's own folder holds the environment files; the checkout holds what this start built
     for (const l of proofText(p)) out(`${l}\n`);
     out(`Record: ${join(runDir, "app-proof.json")}\n`);
     return p.label === "VERIFIED" ? 0 : 1;

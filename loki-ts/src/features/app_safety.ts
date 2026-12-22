@@ -17,6 +17,8 @@ export interface SafetyOptions {
   dir: string;
   /** A second folder whose built client folders are read too: the clean checkout the app was started and built in. */
   builtDir?: string;
+  /** The person's own folder, when `dir` is a clean checkout: its environment files are read too, for they are in no commit. */
+  envDir?: string;
   /** The running app's address; without it the open-route check says it did not run, and that blocks. */
   url?: string | null;
   /** Routes the acceptance-line scripts named ("GET /api/todos"), probed with the ones found in the source. */
@@ -45,6 +47,8 @@ function walk(dir: string, want: (rel: string) => boolean, skip: ReadonlySet<str
   go(dir);
   return out;
 }
+/** Where environment files are read: the app's folder, and the person's own when that is another one. */
+const envRoots = (o: SafetyOptions): string[] => [...new Set([o.dir, ...(o.envDir ? [o.envDir] : [])])];
 const read = (dir: string, rel: string): string => { try { return readFileSync(join(dir, rel), "utf8"); } catch { return ""; } };
 
 // ---- 1. a secret in the client bundle ----
@@ -72,8 +76,8 @@ async function clientSecrets(o: SafetyOptions, scan: (dir: string) => Promise<Se
   const roots = [o.dir, ...(o.builtDir ? [o.builtDir] : [])], dirs = roots.flatMap((root) => CLIENT_DIRS.filter((d) => existsSync(join(root, d))).map((d) => ({ d, at: join(root, d) })));
   const live = o.url ? await downloaded(o.url, o.fetchFn ?? fetch) : null;
   if (live) dirs.push({ d: "what the running app sends to the browser", at: live });
-  for (const f of walk(o.dir, (r) => /(^|\/)\.env[\w.-]*$/.test(r) && !/\.example$|\.sample$/.test(r))) {
-    for (const line of read(o.dir, f).split("\n")) {
+  for (const [root, f] of envRoots(o).flatMap((root) => walk(root, (r) => /(^|\/)\.env[\w.-]*$/.test(r) && !/\.example$|\.sample$/.test(r)).map((x) => [root, x] as const))) {
+    for (const line of read(root, f).split("\n")) {
       const m = /^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*(.+?)\s*$/.exec(line);
       if (m && CLIENT_ENV_PREFIX.test(m[1]!) && SECRET_NAME.test(m[1]!) && m[2]!.replace(/["']/g, "") !== "") {
         findings.push({ check: "client_secret", where: f, plain: `${f} sets ${m[1]}: a name that starts with ${CLIENT_ENV_PREFIX.exec(m[1]!)![1]} is sent to every visitor's browser, and the name says it is a secret` });
@@ -207,7 +211,12 @@ const databaseVars = (dir: string, f: string): { name: string; host: string; db:
 /** The databases a folder's environment files name, for a caller that must say whether an app started there has a database of its own. */
 export const databaseHostsOf = (dir: string): { file: string; host: string }[] => walk(dir, ENV_FILE).flatMap((file) => databaseVars(dir, file).map((v) => ({ file, host: v.host })));
 function devDbProd(o: SafetyOptions): { findings: SafetyFinding[]; note: string; ran: boolean } {
-  const envFiles = walk(o.dir, ENV_FILE), vars = (f: string): ReturnType<typeof databaseVars> => databaseVars(o.dir, f);
+  const read = envRoots(o).map(devDbProdIn), files = read.reduce((n, r) => n + r.files, 0), said = new Set<string>();
+  const findings = read.flatMap((r) => r.findings).filter((f) => !said.has(f.plain) && said.add(f.plain));
+  return { findings, note: files ? `read ${files} environment file${files === 1 ? "" : "s"}` : "no environment files found", ran: true };
+}
+function devDbProdIn(dir: string): { findings: SafetyFinding[]; files: number } {
+  const envFiles = walk(dir, ENV_FILE), vars = (f: string): ReturnType<typeof databaseVars> => databaseVars(dir, f);
   const isProdFile = (f: string): boolean => /(^|\/)\.env\.production(\.local)?$/.test(f);
   const prodHosts = new Set(envFiles.filter(isProdFile).flatMap((f) => vars(f).map((v) => v.host)).filter((h) => !LOCAL_HOST.test(h)));
   const findings: SafetyFinding[] = [];
@@ -217,7 +226,7 @@ function devDbProd(o: SafetyOptions): { findings: SafetyFinding[]; note: string;
       else if ([v.host, v.db].some((n) => PROD_WORD.test(n) && !/(non-?prod|pre-?prod|staging)/i.test(n))) findings.push({ check: "dev_db_prod", where: f, plain: `${f} points ${v.name} at ${v.host}${v.db ? `/${v.db}` : ""}, which is named as a production database` });
     }
   }
-  return { findings, note: envFiles.length ? `read ${envFiles.length} environment file${envFiles.length === 1 ? "" : "s"}` : "no environment files found", ran: true };
+  return { findings, files: envFiles.length };
 }
 
 /** All four checks. ok is true only when every check ran and none found anything: a check that could not run is a finding, never a pass. */

@@ -91,6 +91,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // this machine, or every organisation at once: owner only until a route is filtered by organisation. The per-run routes here find the run's
   // checkout on this machine by its source id, which an ingesting client chooses, so they stay with the owner.
   ["GET", "/v1/runs/:source/:run/artifact/*", "machine"],
+  ["GET", "/v1/runs/:source/:run/previews", "machine"],
   ["POST", "/v1/runs/:source/:run/stop", "machine"],
   ["POST", "/v1/runs/:source/:run/retry", "machine"],
   ["POST", "/v1/runs/:source/:run/resume", "machine"],

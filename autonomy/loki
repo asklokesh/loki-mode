@@ -615,6 +615,9 @@ _help_verify_pr() {
     echo "                                        --host HOST [--runs-on LABELS]: for a GitHub Enterprise Server"
     echo "                                        --attest: run it from the default branch and sign each result"
     echo "       loki verify-pr init --link [o/r]   print a link to GitHub's new-file page with that file filled in"
+    echo "       loki verify-pr --history [N] [o/r]   replay the last N merged pull requests in the background:"
+    echo "                                        how many good ones the check would have held, and how many it"
+    echo "                                        could not prove (--history status shows how far it is)"
     echo "       loki verify-pr respond <o/r#N> [--post]   same as loki address: answer review comments on a"
     echo "                                        Loki PR, one verified run per comment; --post pushes and replies"
     echo "       loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified]"
@@ -3518,9 +3521,15 @@ _policy_root() {
 _policy_files_present() {
     local dir="${1:-.}" gdir="${LOKI_DATA_DIR:-$HOME/.loki}" root=""
     root="$(_policy_root "$dir")" # a linked worktree: the main checkout's file (review A2 item 3); the engine refuses one in the worktree itself
-    [ -f "$dir/.loki/policies.json" ] || [ -f "$dir/.loki/policies.yaml" ] \
-        || [ -f "$root/.loki/policies.json" ] || [ -f "$root/.loki/policies.yaml" ] \
-        || [ -f "$gdir/policies.json" ] || [ -f "$gdir/policies.yaml" ]
+    # A policies.json that holds only a person's yes for deploy targets sets no policy (src/policies/engine.js onlyTargets).
+    # Without node that cannot be told, so the file counts and the caller refuses (fail closed).
+    local f=""
+    for f in "$dir/.loki/policies.json" "$dir/.loki/policies.yaml" "$root/.loki/policies.json" "$root/.loki/policies.yaml" "$gdir/policies.json" "$gdir/policies.yaml"; do
+        [ -f "$f" ] || continue
+        node -e 'const k=Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")));process.exit(k.length===1&&k[0]==="deploy_targets"?0:1)' "$f" >/dev/null 2>&1 && continue
+        return 0
+    done
+    return 1
 }
 
 # _policy_checkjs: path of src/policies/check.js (the skill dir, then the project dir), or nothing.
@@ -15156,7 +15165,7 @@ cmd_policy() {
             return "$rc"
             ;;
         approve)
-            [ $# -gt 0 ] || { echo "Usage: loki policy approve <decision-id> [--by <name>] [--note <text>]" >&2; return 2; }
+            [ $# -gt 0 ] || { echo "Usage: loki policy approve <decision-id | deploy:TARGET> [--by <name>] [--note <text>]" >&2; return 2; }
             # A build session's shell carries LOKI_E10_STAGE (engine10/session.ts childEnv); env -i below would drop it, so refuse here.
             if [ -n "${LOKI_E10_STAGE:-}" ]; then
                 echo "loki policy approve: refused: this shell is inside a Loki build session (LOKI_E10_STAGE is set); a build session must not approve a policy decision" >&2
@@ -15195,6 +15204,9 @@ cmd_policy() {
             echo "                                    that command. A local approval is same-machine evidence, not proof"
             echo "                                    against the build session itself; approval_source: github_review is"
             echo "                                    the control that does not depend on the machine."
+            echo "  approve deploy:<host>-<preview|staging|production>"
+            echo "                                    Say yes, once, to Loki deploying there from this repository"
+            echo "                                    (kept in .loki/policies.json under deploy_targets)."
             echo "  approvals                         List recorded approvals."
             echo "  decisions                         List decisions made outside a run (merge, deploy)."
             echo "Policies live in .loki/policies.json or .yaml (then ${LOKI_DATA_DIR:-~/.loki}). With none, nothing changes."

@@ -6,10 +6,12 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { REPO_ROOT } from "../util/paths.ts";
+import { allRunDirs } from "../util/repo_record.ts";
 import { policyFile } from "../util/run_outputs.ts";
 import { isDestructive } from "./providers.ts";
 
@@ -43,15 +45,23 @@ export function deploysDir(dir: string, env: NodeJS.ProcessEnv = process.env): s
   return d && existsSync(d) && statSync(d).isDirectory() ? join(d, "deploys") : join(dir, ".loki", "deploys");
 }
 
-/** Every .loki/runs/<id>/receipt.json that binds HEAD, newest first: its head_sha is HEAD, or HEAD is that run's own Wall child commit. */
-export function bindingReceipts(dir: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  const runs = runsDir(dir, env);
-  if (!existsSync(runs)) return [];
-  const head = (git(dir, ["rev-parse", "HEAD"]) ?? "").trim();
+/** The run folders whose receipts may speak for a commit here: this project's own, and those of the repository's runs that worked in a worktree of their own (the
+ *  default). A LOKI_DIR that names another folder is read alone. */
+const runDirs = (dir: string, env: NodeJS.ProcessEnv): string[] => {
+  const runs = runsDir(dir, env), own = resolve(runs) === resolve(dir, ".loki", "runs");
+  if (own) return allRunDirs(dir);
+  try { return readdirSync(runs).map((n) => join(runs, n)); } catch { return []; }
+};
+
+/** Every .loki/runs/<id>/receipt.json that binds the commit `at` (HEAD), newest first: its head_sha is that commit, or the commit is that run's own Wall child commit. */
+export function bindingReceipts(dir: string, env: NodeJS.ProcessEnv = process.env, at = "HEAD"): string[] {
+  const folders = runDirs(dir, env);
+  if (!folders.length) return [];
+  const head = (git(dir, ["rev-parse", at]) ?? "").trim();
   if (!head) return [];
-  const parent = (git(dir, ["rev-parse", "HEAD^"]) ?? "").trim();
-  const msg = git(dir, ["log", "-1", "--format=%B", "HEAD"]) ?? "";
-  const changed = (git(dir, ["diff", "--name-only", "--no-renames", "-z", "HEAD^", "HEAD"]) ?? "").split("\0").filter(Boolean);
+  const parent = (git(dir, ["rev-parse", `${at}^`]) ?? "").trim();
+  const msg = git(dir, ["log", "-1", "--format=%B", at]) ?? "";
+  const changed = (git(dir, ["diff", "--name-only", "--no-renames", "-z", `${at}^`, at]) ?? "").split("\0").filter(Boolean);
   const top = (git(dir, ["rev-parse", "--show-toplevel"]) ?? "").trim() || dir;
   const wallChild = (r: Json): boolean => {
     if (!parent || r["head_sha"] !== parent || !msg.split("\n").includes(`Loki-Wall-Publish: ${String(r["run_id"])}`) || changed.length === 0) return false;
@@ -62,25 +72,28 @@ export function bindingReceipts(dir: string, env: NodeJS.ProcessEnv = process.en
       if (o && typeof o === "object" && typeof o["path"] === "string") want.set(isAbsolute(o["path"]) ? relative(top, o["path"]) : o["path"], o["sha256"]);
     }
     for (const n of changed) {
-      const blob = gitBuf(dir, ["cat-file", "blob", `HEAD:${n}`]);
+      const blob = gitBuf(dir, ["cat-file", "blob", `${at}:${n}`]);
       if (!want.has(n) || blob === null || sha256(blob) !== want.get(n)) return false;
     }
     return true;
   };
   const found: Array<[number, string]> = [];
-  for (const name of readdirSync(runs)) {
-    const p = join(runs, name, "receipt.json");
+  const seen = new Set<string>(); // a run in its worktree and in the record is one run
+  for (const folder of folders) {
+    const p = join(folder, "receipt.json");
+    if (seen.has(basename(folder))) continue;
     const r = readJson(p);
     if (!r) continue;
     let t = 0;
     try { t = statSync(p).mtimeMs; } catch { continue; }
+    seen.add(basename(folder));
     if (r["head_sha"] === head || wallChild(r)) found.push([t, p]);
   }
   return found.sort((a, b) => b[0] - a[0]).map((x) => x[1]);
 }
 
 /** "" when the receipt authorizes this tree, else the refusal reason. */
-export function receiptVerdict(dir: string, rp: string, env: NodeJS.ProcessEnv = process.env): string {
+export function receiptVerdict(dir: string, rp: string, env: NodeJS.ProcessEnv = process.env, at = "HEAD"): string {
   const id = basename(dirname(rp));
   const r = readJson(rp) ?? {};
   const f = (k: string): string => String(r[k] || "-");
@@ -92,7 +105,8 @@ export function receiptVerdict(dir: string, rp: string, env: NodeJS.ProcessEnv =
   if (git(dir, ["cat-file", "-e", `${base}^{commit}`]) === null || derived !== dsha) {
     return `receipt ${id}: the change from its base ${base.slice(0, 12)} to ${head.slice(0, 12)} does not re-derive to its diff_sha256 here, so it cannot be tied to this tree`;
   }
-  const v = runSelf(["engine10", "verify", id], { cwd: dir, env });
+  const named = git(dir, ["rev-parse", at]) !== git(dir, ["rev-parse", "HEAD"]); // a commit that is not checked out ships from a checkout of its own, so where this one stands says nothing about it
+  const v = runSelf(["engine10", "verify", id], { cwd: dir, env: named ? { ...env, LOKI_VERIFY_ALLOW_HEAD_DRIFT: "1" } : env });
   const out = `${v.stdout}${v.stderr}`;
   switch (v.status) {
     case 0: return "";
@@ -106,12 +120,12 @@ export function receiptVerdict(dir: string, rp: string, env: NodeJS.ProcessEnv =
 
 export type Authorizing = { kind: "ok"; path: string } | { kind: "refused"; reason: string } | { kind: "none" };
 /** The newest binding receipt that passes the verdict; else the newest one's refusal reason; else none. */
-export function authorizingReceipt(dir: string, env: NodeJS.ProcessEnv = process.env): Authorizing {
-  const list = bindingReceipts(dir, env);
+export function authorizingReceipt(dir: string, env: NodeJS.ProcessEnv = process.env, at = "HEAD"): Authorizing {
+  const list = bindingReceipts(dir, env, at);
   if (list.length === 0) return { kind: "none" };
   let first = "";
   for (const rp of list) {
-    const why = receiptVerdict(dir, rp, env);
+    const why = receiptVerdict(dir, rp, env, at);
     if (why === "") return { kind: "ok", path: rp };
     first ||= why;
   }
@@ -130,7 +144,7 @@ export function treeDirty(dir: string): string {
 const PERM_PROBE = 'var E=require(process.argv[1].replace(/check\\.js$/,"engine.js")).PolicyEngine;var e=new E(process.env.LOKI_PROJECT_DIR);var p=e._policies;p=p&&(p.policies||p);var a=p&&p.actions&&typeof p.actions==="object"?p.actions.deploy:undefined;process.stdout.write(p&&(p.autonomy!==undefined||a!==undefined)?"yes":"");try{e.destroy()}catch(x){}process.exit(0)';
 
 /** "" when the policy file permits a deploy (or there is none), else the refusal reason. Fail closed; scoped env, no secrets forwarded. */
-export function policyRefusal(dir: string, env: NodeJS.ProcessEnv = process.env, to?: { target: string; environment: string }): string {
+export function policyRefusal(dir: string, env: NodeJS.ProcessEnv = process.env, to?: { target: string; environment: string }, at = "HEAD"): string {
   if (policyFile(dir, env) === null) return "";
   const checkJs = join(REPO_ROOT, "src", "policies", "check.js");
   const scoped = (record: boolean): NodeJS.ProcessEnv => ({
@@ -142,7 +156,7 @@ export function policyRefusal(dir: string, env: NodeJS.ProcessEnv = process.env,
   });
   if (spawnSync("node", ["--version"], { env: { PATH: env["PATH"] }, encoding: "utf8" }).status !== 0) return "policy file present but node is unavailable: cannot evaluate policy (fail-closed)";
   if (!existsSync(checkJs)) return "policy file present but check.js is missing (fail-closed)";
-  const head = (git(dir, ["rev-parse", "HEAD"]) ?? "").trim();
+  const head = (git(dir, ["rev-parse", at]) ?? "").trim();
   const ctx = JSON.stringify({ action: "deploy", ...(head ? { subject: head } : {}), ...(to ? { target: to.target, environment: to.environment } : {}) });
   const r = spawnSync("node", [checkJs, "pre_deployment", ctx], { env: scoped(true), encoding: "utf8", timeout: 30000 });
   const out = r.stdout ?? "";
@@ -181,6 +195,18 @@ export function stagingReceiptOk(dir: string, sha: string, env: NodeJS.ProcessEn
   return false;
 }
 
+/** The commit the start that began at `sinceMs` left behind: what its newest run sealed, else the tip of its kept branch. "" when there is none here. A run puts
+ *  the checkout back on the branch it started from (util/base_guard.ts finishRunBranch), so HEAD is the code from before the build. */
+export function builtCommit(dir: string, sinceMs: number, env: NodeJS.ProcessEnv = process.env): string {
+  const fresh = (f: string): boolean => { try { return statSync(f).mtimeMs >= sinceMs; } catch { return false; } };
+  const ran = runDirs(dir, env).filter((d) => /^e10-[A-Za-z0-9-]+$/.test(basename(d)) && fresh(join(d, "events.jsonl"))).sort((a, b) => (basename(a) < basename(b) ? -1 : 1)).pop();
+  if (!ran) return "";
+  const id = basename(ran), receipt = join(ran, "receipt.json");
+  const sealed = fresh(receipt) ? String(readJson(receipt)?.["head_sha"] ?? "") : "";
+  const commit = (ref: string): string => (git(dir, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]) ?? "").trim();
+  return (/^[0-9a-f]{40}$/.test(sealed) && commit(sealed)) || commit(`refs/heads/loki/${id}`);
+}
+
 /** All refusal reasons for deploying `command`, one per entry; empty means the gate passed. Every check is evaluated so a refusal names everything at once. */
 export function gate(dir: string, command: string, destination: string, env: NodeJS.ProcessEnv = process.env, to?: { target: string; environment: string }): string[] {
   const reasons: string[] = [];
@@ -197,4 +223,38 @@ export function gate(dir: string, command: string, destination: string, env: Nod
   return reasons;
 }
 
+/** The deploy target a command and a destination name, as the person says yes to it: `<host>-<preview|staging|production>`. An unset destination is the production verb. */
+export const targetOf = (command: string, destination: string): string => `${command.split(" ")[0]!}-${destination || "production"}`;
 
+/** src/policies/check.js for this project, run with a scoped environment. The one reader and writer of the recorded yes (engine.js targetYes, approveTarget). */
+function policyCheck(dir: string, args: readonly string[], env: NodeJS.ProcessEnv): { status: number | null; stdout: string; stderr: string } {
+  const scoped: NodeJS.ProcessEnv = { PATH: env["PATH"], HOME: env["HOME"], LOKI_PROJECT_DIR: resolve(dir) };
+  if (env["LOKI_DATA_DIR"]) scoped["LOKI_DATA_DIR"] = env["LOKI_DATA_DIR"];
+  if (env["LOKI_E10_STAGE"]) scoped["LOKI_E10_STAGE"] = env["LOKI_E10_STAGE"];
+  const r = spawnSync("node", [join(REPO_ROOT, "src", "policies", "check.js"), ...args], { env: scoped, encoding: "utf8", timeout: 30000 });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
+
+/** True when a person's yes for this deploy target is recorded in the project's policies file (deploy_targets). One that cannot be read is no yes. */
+export function targetYes(dir: string, target: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return policyCheck(dir, ["--target-yes", target], env).status === 0;
+}
+
+export const noYes = (target: string): string => `nobody has said yes to the deploy target ${target} yet: run \`loki policy approve deploy:${target}\` once (it is kept in .loki/policies.json)`;
+
+/** Asks for the yes once, on a terminal only, and records it. `what` says what the yes allows. False when it was not given or could not be recorded. */
+export async function askTargetYes(dir: string, target: string, what: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (env["LOKI_E10_STAGE"] || !process.stdin.isTTY || !process.stdout.isTTY) return false;
+  process.stdout.write(`${what}\n`);
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await new Promise<string>((done) => {
+    rl.on("close", () => done("")); // the input ended with no answer: that is a no, and the refusal is still printed
+    rl.question(`Allow Loki to deploy to ${target} for this repository? Type yes to allow it from now on: `, done);
+  });
+  rl.close();
+  if (answer.trim().toLowerCase() !== "yes") return false;
+  const who = env["LOKI_ACTOR"] || (git(dir, ["config", "user.name"]) ?? "").trim() || env["USER"] || "";
+  const r = policyCheck(dir, ["--approve", `deploy:${target}`, "--by", who], env);
+  if (r.status !== 0) process.stderr.write(r.stderr);
+  return r.status === 0;
+}

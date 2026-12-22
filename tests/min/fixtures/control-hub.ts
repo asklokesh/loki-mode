@@ -38,6 +38,7 @@
 //   red. Both run 2026-12-10 after commit 5736beda4 with a throwaway HOME, restored with git checkout.
 //   R11 spawn.ts planMany: drop GIT_CEILING_DIRECTORIES from a managed start's env; "B3 start-issues: exact argv, cwd and env" fails (one issue).
 import { execFileSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!);
@@ -571,6 +572,35 @@ await leg("B3 run folder: a forged start line is refused: a folder outside the r
   const L = join(T, "local-m6"); mkdirSync(L, { recursive: true });
   t.db.insert(schema.localRepos).values({ sourceId: "srcLocal", realpath: L, name: "local-m6", discoveredAt: ts() }).run();
   eq(repos.runFolderOf(t.db, "srcLocal", "any-run"), realpathSync(L), "local_repos first");
+  t.close();
+});
+
+await leg("PV previews (#915): the Hub lists the live previews of a run's build; one of an unproven build says so before its link, and a state file nobody here signed gives no label", async () => {
+  const t = mkHub(), L = join(T, "local-pv"), folder = join(L, ".loki", "previews"); mkdirSync(folder, { recursive: true });
+  process.env.LOKI_RECEIPT_SIGNING_KEY = String(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }));
+  const { signDeployRecord } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+  await put(t, "srcPv", "pv-run", { repo: "acme/shop", title: "A shop" });
+  t.db.insert(schema.localRepos).values({ sourceId: "srcPv", realpath: L, name: "local-pv", discoveredAt: ts() }).run();
+  const state = (id: string, o: Record<string, unknown> = {}) => ({
+    schema: "loki.preview/1", id, state: "live", label: "preview of an unproven build", proven: false, why: "Not VERIFIED: no receipt.", run_id: "pv-run", receipt_sha256: "", head_sha: "a".repeat(40),
+    host: "Vercel", url: "https://shop.example.app", host_removed: false, health: { status: "answers", code: "200" }, link_page: "", database: { provider: "Neon Postgres", project_id: "p", name: "n", removed: false },
+    steps: [], created_at: ts(), removed_at: null, ...o,
+  });
+  const file = (id: string, body: object): void => writeFileSync(join(folder, `${id}.json`), JSON.stringify(body));
+  file("pv-20261221090000-aaaaaa", signDeployRecord(state("pv-20261221090000-aaaaaa")));
+  file("pv-20261221090001-bbbbbb", { ...signDeployRecord(state("pv-20261221090001-bbbbbb")), label: "preview of a VERIFIED build", proven: true });
+  file("pv-20261221090002-cccccc", signDeployRecord(state("pv-20261221090002-cccccc", { run_id: "another-run" })));
+  const r = await call(t, "/v1/runs/srcPv/pv-run/previews");
+  eq([r.status, r.json.previews.map((p: any) => [p.id.slice(-6), p.signed, p.label, p.proven])], [200, [["bbbbbb", false, null, false], ["aaaaaa", true, "preview of an unproven build", false]]], "newest first, this run's only");
+  ok(!r.text.includes(L) && !r.text.includes("project_id"), "no path of this machine and no database id");
+  eq((await call(t, "/v1/runs/srcPv/none/previews")).status, 404, "an unknown run");
+  const ui = join(ROOT, "packages/control-plane/ui"), { renderToStaticMarkup } = await import(join(ui, "node_modules/react-dom/server.js")), { createElement } = await import(join(ui, "node_modules/react/index.js"));
+  const { PreviewCard } = await import(join(ui, "src/components/GitHubCard.tsx")), html: string = renderToStaticMarkup(createElement(PreviewCard, { previews: r.json.previews.slice(1) }));
+  ok(html.indexOf("Preview of an unproven build.") > 0 && html.indexOf("Preview of an unproven build.") < html.indexOf("https://shop.example.app") && html.includes("a preview and not production"), `the card: ${html}`);
+  eq(renderToStaticMarkup(createElement(PreviewCard, { previews: [] })), "", "nothing made, no card");
+  const { signedLine } = await import(join(ui, "src/lib/model.ts"));
+  eq(signedLine({ kind: "deploy", f: { data: { status: "succeeded", environment: "preview", preview: "preview of an unproven build" } } }), "Deploy succeeded in preview (preview of an unproven build)", "the record tab");
+  delete process.env.LOKI_RECEIPT_SIGNING_KEY;
   t.close();
 });
 

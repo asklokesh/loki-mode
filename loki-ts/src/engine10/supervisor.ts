@@ -1,4 +1,5 @@
 // Loki 10 supervisor (P0, docs/v10/ENGINE.md sections 5, 6, 10): eval marker first, origin pinned once, worker spawned with withheld tokens; single writer of events.jsonl (seq, hash, tamper refusal) id; post-PR: detached deep verify, then Slack notify.
+import { firstLabelLine, firstRunStep, startFirstRunClock } from "../util/first_label.ts";
 import { cleanupScratchRecord, cleanupStaleScratches, readExitCleanup } from "../runner/worker_proc.ts";
 import { spawnSync } from "node:child_process"; import { currentBranch, restoreBranch } from "../e10ext/stop_restore.ts";
 import { createHash, createPublicKey, sign, type Hash } from "node:crypto";
@@ -634,6 +635,8 @@ async function sayEnd(o: { repoDir: string; runId: string; json: boolean; sinceM
   const more = writeHandoff({ result: r, requirements: map?.requirements ?? null, sinceMs: o.sinceMs, repoDir: o.repoDir, runId: o.runId, events, outcome, prUrl: r.pr_url, draft: r.pr_url ? draft : r.verdict !== "VERIFIED", usd, partialUsd: pc.usd, measuredSessions: pc.measured, totalSessions: pc.total, elapsedS: Number(done["wall_s"] ?? (Date.now() - o.sinceMs) / 1000), notProven: Array.isArray(done["not_proven"]) ? done["not_proven"].map(String) : [], baseSha, stats: diffStat(o.repoDir, baseSha, runHead(o.repoDir, o.runId)) }) ? ".loki/review/HANDOFF.md" : null;
   if (o.json) process.stdout.write(`${JSON.stringify({ ok: EXIT[outcome] === 0, outcome, stop: o.stop ?? null, run_id: o.runId, receipt_sha256: tampered ? null : sealed?.["receipt_sha256"] ?? null, isolation: started["isolation"] ?? null, result: r })}\n`);
   else process.stdout.write(`${endOfRun(r, { draft, cost, more, dashboard: await dashboardLink(o.repoDir, o.runId) }).join("\n")}\n`);
+  const first = firstLabelLine(r.label); // #923: also kept under --json, where nothing is printed
+  if (first && !o.json) process.stdout.write(`${first}\n`);
   return exitCodeOf(outcome);
 }
 /** The pull request step of a run that holds its issue: asked once more first, so a run that was taken over opens nothing. */
@@ -641,6 +644,8 @@ const heldPr = (pr: PrStep, rec: { holds(): boolean } | null): PrStep => async (
 /** What a person sees while a run works: the live console or line, the stage lines under --verbose, nothing under --json. Returns the stop. */
 function liveView(o: { repoDir: string; eventsPath: string; provider: string; json: boolean; verbose: boolean }): () => void {
   if (o.json) return () => {};
+  const first = firstRunStep("run started", "This run ends in a label.");
+  if (first) process.stdout.write(`${first}\n`);
   const t0 = Date.now(), from = existsSync(o.eventsPath) ? readEvents(o.eventsPath).length : 0; let stop = (): void => {}, tick: ReturnType<typeof setInterval> | null = null;
   const follow = (f: (e: EventEnvelope) => void): ReturnType<typeof setInterval> => setInterval(() => { if (existsSync(o.eventsPath)) { clearInterval(wait); stop = tail(o.eventsPath, (e) => { if (e.seq >= from) f(e); }, { intervalMs: 250 }); } }, 100);
   let wait: ReturnType<typeof setInterval>;
@@ -662,6 +667,7 @@ function liveView(o: { repoDir: string; eventsPath: string; provider: string; js
 export const resumeMain = (args: string[]): Promise<number> => { const id = args.find((a) => !a.startsWith("-")); return main([...args.filter((a) => a.startsWith("-")), ...(id ? ["--resume", id] : [])]); };
 export const runSummaryCost = (events: EventEnvelope[], tampered: boolean, repoDir: string): ReturnType<typeof summaryCost> => summaryCost(events, tampered, join(repoDir, ".loki"));
 export async function main(args: string[]): Promise<number> { // `loki "<task>"` (cli.ts routes every run here): P0 of one run, ending in the 5-line summary
+  startFirstRunClock();
   const words: string[] = [], many: { limit?: number; parallel?: number } = {};
   let isoFlag: string | null = null; const isoDrop = new Set<number>(); // ISOLATION: the flag's value and the argv indexes the isolated child does not get
   let briefWords = false, eoo = false, resume = false, fresh = false, program = false, remote = false, repos: string[] = [], quiet = false, label: string | null = null, specFile: string | null = null, prdFile: string | null = null, maxCost: string | null = null, noPr = false, sealPatch: string | null = null, deep = false, json = false, verbose = false, provider = process.env.LOKI_PROVIDER || "claude", providerNamed = Boolean(process.env.LOKI_PROVIDER);

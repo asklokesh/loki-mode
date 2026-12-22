@@ -605,7 +605,32 @@ function jsonDuplicateKey(text) {
 }
 
 /** Top-level keys of a policies file: what engine.js, types.js and claude_permissions.js read, and the documented legacy sections. */
-const TOP_LEVEL_KEYS = ['autonomy', 'actions', 'rules', 'scope', 'approval_ttl_hours', 'pre_execution', 'pre_deployment', 'resource', 'data', 'approval_gates', 'claude_permissions', 'budgets', 'production'];
+const TOP_LEVEL_KEYS = ['autonomy', 'actions', 'rules', 'scope', 'approval_ttl_hours', 'pre_execution', 'pre_deployment', 'resource', 'data', 'approval_gates', 'claude_permissions', 'budgets', 'production', 'deploy_targets'];
+
+/**
+ * A deploy target: a host and where it lands, for example vercel-preview. `deploy_targets` in the project's policies file maps each target a
+ * person said yes to, once, to { by, at } (`loki policy approve deploy:<target>`, or the question `loki deploy --execute` asks). It only ever
+ * answers "may Loki deploy there"; what may be deployed stays with the receipt, `autonomy`, `actions` and `rules`.
+ */
+const TARGET_RE = /^[a-z][a-z0-9]{1,30}-(preview|staging|production)$/;
+function yesErrors(map) {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return ['deploy_targets must be a map of target to { by, at }'];
+  const errors = [];
+  Object.keys(map).forEach(function (k) {
+    const v = map[k];
+    if (!TARGET_RE.test(k)) errors.push('deploy_targets.' + k + ': not a target (expected <host>-preview, <host>-staging or <host>-production)');
+    else if (!v || typeof v !== 'object' || Array.isArray(v) || typeof v.by !== 'string' || !v.by.trim() || typeof v.at !== 'string' || !v.at.trim()) errors.push('deploy_targets.' + k + ' must hold by (who said yes) and at (when)');
+  });
+  return errors;
+}
+/** True for a policies file that holds nothing but the yes of a person for deploy targets. It sets no policy, so it must not replace the global one or count as one. */
+function onlyTargets(file) {
+  if (!file || !file.endsWith('.json')) return false;
+  try {
+    const keys = Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')));
+    return keys.length === 1 && keys[0] === 'deploy_targets';
+  } catch (_) { return false; }
+}
 
 /**
  * Lower-case (and trim) what names an action or a result, so "Merge" and
@@ -670,6 +695,7 @@ function structuralErrors(parsed) {
   if (p.approval_ttl_hours !== undefined && !(typeof p.approval_ttl_hours === 'number' && p.approval_ttl_hours > 0)) errors.push('approval_ttl_hours must be a positive number');
   if (p.budgets !== undefined) budgetErrors(p.budgets).forEach(function (e) { errors.push(e); });
   if (p.production !== undefined) productionErrors(p.production).forEach(function (e) { errors.push(e); });
+  if (p.deploy_targets !== undefined) yesErrors(p.deploy_targets).forEach(function (e) { errors.push(e); });
   return errors;
 }
 
@@ -844,7 +870,10 @@ class PolicyEngine {
     // project and a global file exist, the project file is the policy and the
     // global file's deny and require_approval rules and actions still apply
     // (the strictest wins), so a repository cannot drop an organisation deny.
-    const projectPath = fs.existsSync(jsonPath) ? jsonPath : fs.existsSync(yamlPath) ? yamlPath : null;
+    const found = fs.existsSync(jsonPath) ? jsonPath : fs.existsSync(yamlPath) ? yamlPath : null;
+    this._targetsPath = found; // where the person's yes for a deploy target is kept, whether or not the file sets a policy
+    // a policies.json that holds only that yes hides no policies.yaml beside it: the YAML file is then the policy
+    const projectPath = !onlyTargets(found) ? found : fs.existsSync(yamlPath) ? yamlPath : null;
     if (this._workDir !== this._projectDir) {
       // review A2 item 3: a policies file inside a linked worktree is not the policy; refuse it rather than skip it silently
       const own = ['policies.json', 'policies.yaml'].map(function (f) { return path.join(this._workDir, '.loki', f); }, this).filter(function (f) { return fs.existsSync(f); })[0];
@@ -1791,6 +1820,52 @@ class PolicyEngine {
       return { ok: false, error: 'approval not recorded: its approval.recorded event could not be written (' + e.message + ')' + (kept ? '; the approval line could not be removed and is ignored, because it has no event' : '; nothing was kept') };
     }
     return { ok: true, approval: approval, existing: false };
+  }
+
+  /** The recorded yes for one deploy target of this project, { by, at }, or null. A file that does not load, or a malformed entry, is no yes. */
+  targetYes(target) {
+    if (!TARGET_RE.test(String(target || '')) || !this._targetsPath) return null;
+    let map;
+    try { const parsed = readPolicyFile(this._targetsPath).parsed; map = (parsed.policies || parsed).deploy_targets; } catch (_) { return null; }
+    if (map === undefined || yesErrors(map).length) return null;
+    return Object.prototype.hasOwnProperty.call(map, target) ? { by: map[target].by, at: map[target].at } : null;
+  }
+
+  /**
+   * Record a person's yes for one deploy target in .loki/policies.json of the main checkout. Asked once: a second yes returns the first.
+   * Every other key of the file is kept. A YAML policy file is never rewritten: the error carries the lines to add.
+   */
+  approveTarget(target, by) {
+    if (process.env[SESSION_MARKER]) return { ok: false, error: 'refused: this shell is inside a Loki build session (' + SESSION_MARKER + ' is set); a build session must not say yes to a deploy target' };
+    if (!TARGET_RE.test(String(target || ''))) return { ok: false, error: 'not a deploy target: ' + target + ' (expected <host>-preview, <host>-staging or <host>-production, for example vercel-preview)' };
+    const who = String(by || '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 200);
+    if (!who) return { ok: false, error: 'who says yes is unknown: pass --by <name> or set LOKI_ACTOR' };
+    if (this._workDir !== this._projectDir && this.hasLoadErrors()) return { ok: false, error: this._validationErrors.join('; ') };
+    const prior = this.targetYes(target);
+    if (prior) return { ok: true, existing: true, approval: Object.assign({ target: target }, prior) };
+    const yes = { by: who, at: new Date().toISOString() };
+    if (this._targetsPath && !this._targetsPath.endsWith('.json')) {
+      return { ok: false, error: 'the policy file is ' + this._targetsPath + ', which Loki does not rewrite. Add these lines to it:\ndeploy_targets:\n  ' + target + ':\n    by: ' + JSON.stringify(yes.by) + '\n    at: ' + JSON.stringify(yes.at) };
+    }
+    const file = path.join(this._projectDir, '.loki', 'policies.json');
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const ignore = path.join(path.dirname(file), '.gitignore');
+      if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, '*\n'); // as a run leaves it: the yes must not make the tree the deploy gate reads a changed one
+      withLock(file + '.lock', function () {
+        const root = fs.existsSync(file) ? readPolicyFile(file).parsed : {};
+        const holder = root.policies || root;
+        const had = holder.deploy_targets === undefined ? {} : holder.deploy_targets;
+        const problems = yesErrors(had);
+        if (problems.length) throw new Error(problems.join('; '));
+        had[target] = yes;
+        holder.deploy_targets = had;
+        const tmp = file + '.' + process.pid + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(root, null, 2) + '\n');
+        fs.renameSync(tmp, file);
+      });
+    } catch (e) { return { ok: false, error: 'the yes was not recorded: ' + e.message }; }
+    return { ok: true, existing: false, approval: Object.assign({ target: target }, yes) };
   }
 
   /**

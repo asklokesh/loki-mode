@@ -10,13 +10,14 @@ import { spawn, spawnSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { holdDeployCredentials, providerEnv } from "./credentials.ts";
-import { authorizingReceipt, gate } from "./gate.ts";
+import { askTargetYes, authorizingReceipt, gate, noYes, targetOf, targetYes } from "./gate.ts";
 import { DEPLOY_HELP } from "./help.ts";
 import { commandOnPath, detectCicd, detectType, firstInstalledCommand, isDestructive, optionsForType, provenanceRoot, rollbackFor } from "./providers.ts";
 import type { DeployProvider, DeployResult } from "./providers.ts";
 import { maskValues } from "./secrets.ts";
 import { sessionProblem, type Environment } from "./ledger.ts";
 import { BOLD, clearProvenance, domainStep, GREEN, loadEnvFile, NC, probeHealth, probeLiveBinding, recordOnChange, RED, writeDeployRecord, writeProvenance, YELLOW } from "./record.ts";
+import type { PreviewResult } from "./preview.ts";
 
 export interface DeployOpts {
   dir: string; clip: boolean; execute: boolean; healthUrl: string; healthMatch: string; autoRollback: boolean;
@@ -202,7 +203,7 @@ function providerIo(dir: string, secrets: Record<string, string>) {
 interface Executed { rc: number; ran: boolean; url: string; unhealthy: boolean; tookBack: boolean }
 const refusedExecute = (rc = 1): Executed => ({ rc, ran: false, url: "", unhealthy: false, tookBack: false });
 /** The target this deploy is for and what its deploy step may read; absent when .loki/policies.json lists no targets. */
-interface ForTarget { target: string; environment: Environment; secrets: Record<string, string> }
+export interface ForTarget { target: string; environment: Environment; secrets: Record<string, string> }
 
 /** The one place a deploy command is run. Evaluates the gate, then executes and records, or refuses naming every failed check. Returns the deploy's exit code (1 on refusal). */
 async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.ProcessEnv = process.env, to?: ForTarget): Promise<Executed> {
@@ -226,7 +227,7 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
       return refusedExecute();
     }
   }
-  if (o.destination === "preview" || o.destination === "staging") {
+  if (o.destination === "staging") {
     if (command === "vercel --prod") execCmd = "vercel";
     else {
       err(`${RED}REFUSED: --destination ${o.destination} is not supported for: ${command}${NC}`);
@@ -262,6 +263,11 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
     }
   }
   const reasons = gate(dir, command, o.destination, env, to);
+  const target = targetOf(command, o.destination);
+  if (!to && !targetYes(dir, target, env)) { // a target on the allow list came through moveTo: the list, and for production a named person's yes for the build, is its yes
+    const what = `This deploy runs ${execCmd} with your own login at that host, for the commit the receipt proves.`;
+    if (reasons.length || !(await askTargetYes(dir, target, what, env))) reasons.push(noYes(target));
+  }
   if (reasons.length) {
     out("");
     err(`${RED}REFUSED: not deploying. The evidence gate did not pass.${NC}`);
@@ -424,12 +430,23 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
   return { rc: ended, ran: true, url: deployedUrl, unhealthy: healthStatus === "FAILED_HEALTH", tookBack: rbAttempted && rbExit === 0 };
 }
 
-/** The provider `cli` of a target: a host's own command line tool, run by execute() in the folder that holds the build. */
+/** A preview of a target on the allow list: the same preview as an unlisted host's, with the target's own login. */
+async function hostPreview(r: Parameters<DeployProvider["deploy"]>[0]): Promise<DeployResult> {
+  const p = await import("./preview.ts");
+  const o: DeployOpts = { ...NO_FLAGS, ...r.options, dir: r.repoDir, execute: true, destination: "preview", target: r.target.name };
+  const made = await p.createPreview(r.repoDir, p.typeAt(r.repoDir, r.commit), o, r.env, r.commit, { target: r.target.name, environment: "preview", secrets: r.secrets });
+  if (!made.state || !made.state.url) return { ok: false, ref: null, url: null, note: "the preview step made none, and the reasons are above", exit: made.rc };
+  const live = made.rc === 0;
+  return { ok: true, ref: made.state.id, url: made.state.url, note: live ? `it was made as preview ${made.state.id}` : `preview ${made.state.id} was made and is not usable`, exit: made.rc, ...(live ? {} : { unhealthy: true as const }) };
+}
+/** The provider `cli` of a target: a host's own command line tool. A preview is made of the commit in a checkout of its own (preview.ts); anything else is run by
+ *  execute() in the folder that holds the build. */
 export const hostTool: DeployProvider = {
   name: "cli",
   rehearsal: false,
   async deploy(r): Promise<DeployResult> {
     const no = (note: string, exit?: number): DeployResult => ({ ok: false, ref: null, url: null, note, ...(exit === undefined ? {} : { exit }) });
+    if (r.environment === "preview") return hostPreview(r);
     const at = git(r.repoDir, ["rev-parse", "HEAD"]);
     if (at !== r.commit) return no(`the host's tool ships the folder it runs in, and that is at ${at.slice(0, 12) || "no commit"}, not at ${r.commit.slice(0, 12)}: check the build out first`);
     const type = detectType(r.repoDir);
@@ -447,13 +464,13 @@ export const hostTool: DeployProvider = {
 };
 
 /** `loki deploy --execute --target NAME`: the same move as `loki deploy to`, with the flags of this command. */
-async function executeForTarget(o: DeployOpts, env: NodeJS.ProcessEnv): Promise<number> {
+async function executeForTarget(o: DeployOpts, env: NodeJS.ProcessEnv, build = ""): Promise<number> {
   const session = sessionProblem(env);
   if (session) { err(`loki deploy --execute --target: ${session}`); return 1; }
   const { moveTo, placeOf } = await import("./environments.ts");
   const { printMove } = await import("./cli.ts");
   const environment = (o.destination || "production") as Environment;
-  const commit = git(o.dir, ["rev-parse", "HEAD"]);
+  const commit = build || git(o.dir, ["rev-parse", "HEAD"]);
   try {
     const place = { ...placeOf(o.dir, env), tell: (line: string) => err(`  ${line}`) };
     const target = place.policy.targets.find((t) => t.name === o.target);
@@ -467,7 +484,23 @@ async function executeForTarget(o: DeployOpts, env: NodeJS.ProcessEnv): Promise<
   }
 }
 
-
+/** The live preview of a project: the deploy step for a build that may not be proven yet. `build`: the commit to show when it is not the one checked out
+ *  (`loki start` puts the checkout back). With --target it is the move to preview of that target, gate and record included. The result carries the live
+ *  address for what comes after it. */
+export async function runPreview(o: DeployOpts, env: NodeJS.ProcessEnv = process.env, build = ""): Promise<PreviewResult> {
+  const p = await import("./preview.ts");
+  if (o.target) {
+    const rc = await executeForTarget(o, env, build);
+    const state = p.listPreviews(o.dir, env)[0]?.state ?? null;
+    const mine = state?.head_sha === (build || git(o.dir, ["rev-parse", "HEAD"])) ? state : null;
+    return { rc, url: mine?.state === "live" ? mine.url : "", proven: mine?.proven ?? false, state: mine, record: "" };
+  }
+  const type = build ? p.typeAt(o.dir, build) : detectType(o.dir);
+  if (type) return await p.createPreview(o.dir, type, o, env, build);
+  err(`${RED}REFUSED: no live preview was made.${NC}`);
+  err(`  - no project a host can run was found in ${o.dir}${build ? ` at ${build.slice(0, 12)}` : ""} (package.json, a built index.html)`);
+  return { rc: 1, url: "", proven: false, state: null, record: "" };
+}
 /** `loki deploy [flags]`. Takes the deploy credentials out of the process environment before anything else runs. */
 export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   holdDeployCredentials(env);
@@ -479,9 +512,16 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
   }
   const { DEPLOY_WORDS, runDeployCli } = await import("./cli.ts");
   if ((DEPLOY_WORDS as readonly string[]).includes(args[0] ?? "")) return runDeployCli(args, env);
+  if (args[0] === "previews" || args[0] === "down") {
+    const { printPreviews, removePreview } = await import("./preview.ts");
+    const dir = resolve(env["TARGET_DIR"] || ".");
+    if (args.length > (args[0] === "down" ? 2 : 1)) { err("Usage: loki deploy previews | loki deploy down <preview id or address>"); return 2; }
+    return args[0] === "down" ? removePreview(dir, args[1] ?? "", env) : printPreviews(dir, env);
+  }
   const o = parseDeployArgs(args, env);
   if ("done" in o) return o.done;
   if ("error" in o) { err(o.error); return o.code; }
+  if (o.execute && o.destination === "preview") return (await runPreview(o, env)).rc;
   const cicd = detectCicd(o.dir);
   const type = detectType(o.dir);
   if (cicd) {

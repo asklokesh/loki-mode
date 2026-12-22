@@ -67,6 +67,33 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   expect("T1c the own-test command runs vitest from the package's node_modules/.bin with the junit report flags", /PATH="\$PWD\/node_modules\/\.bin:\$PATH" vitest --reporter=junit --outputFile=__LOKI_REPORT__ run 'tests\/calc\.test\.ts'/.test(r.calls.find((c) => c.side === "head")!.cmd), r.calls.find((c) => c.side === "head")!.cmd);
   expect("T1d the suggested Check line names npx vitest and the test file", r.res.suggestedCheck === "npx vitest run tests/calc.test.ts", String(r.res.suggestedCheck));
 }
+// HIST1-HIST6 (#917): the replay of merged pull requests. Three made-up ones go through the real rules: #11 its test proves it (TESTED), #12 a person merged and a
+// test of the package that passes on base fails on it (FAILED, a wrong hold), #13 has no test (NOT PROVEN, nothing to run).
+{
+  const h = await import(join(ROOT!, "loki-ts/src/commands/verify_pr_history.ts")), dir = join(TMP!, "history");
+  const merged = [["#11", 11, "2026-03-03"], ["#12", 12, "2026-03-02"], ["#13", 13, "2026-03-01"], ["old", 9, "2026-02-01"]].map(([title, number, day]) => ({ number: number as number, title: String(title), body: number === 11 ? "Reverts o/r#9 and mentions reverts x/y#12" : "", mergedAt: `${day}T00:00:00Z` }));
+  const picked = h.pickMerged([merged[2]!, merged[0]!, merged[3]!, merged[1]!], 3, "o/r");
+  expect("HIST1 the last N by merge date, and only a revert of this repository's own pull request counts as one", picked.prs.join() === "11,12,13" && picked.reverted.length === 0 && h.pickMerged(merged, 4, "o/r").reverted.join() === "9", JSON.stringify(picked));
+  const prs: Record<number, () => ReturnType<typeof run>["res"]> = {
+    11: () => run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])))).res,
+    12: () => run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }])) : done(0, junit([{ name: "db", cls: "tests/db.test.ts" }]))) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])))).res,
+    13: () => run(trees(BASE, { "src/calc.ts": headChange["src/calc.ts"] }), () => done(0)).res,
+  };
+  let calls = 0, clock = 0;
+  const job = { schema: "loki.verify-pr-history/1", repo: "o/r", pid: 1, started_at: "t", ended_at: null, prs: picked.prs, reverted: picked.reverted, expected_s: 1 };
+  const sum = await h.replay(dir, job, (ref: { number: number }) => { calls++; return prs[ref.number]!(); }, () => {}, () => (clock += 30_000));
+  const files = [11, 12, 13].map((k) => JSON.parse(readFileSync(join(dir, `pr-${k}.json`), "utf8")).label);
+  expect("HIST2 one result file per pull request, with its label", files.join() === "TESTED,FAILED,NOT PROVEN", files.join());
+  expect("HIST3 the summary counts the wrong hold among the merged ones and the NOT PROVEN one, with counts", JSON.stringify([sum.wrong_holds, sum.not_proven]) === JSON.stringify([{ count: 1, of: 3, prs: [12] }, { count: 1, of: 3, nothing_to_run: 1 }]), JSON.stringify(sum));
+  const text = h.summaryLines(sum, false).join("\n");
+  expect("HIST4 the summary prints both rates and no rate for a wrong VERIFIED", /Wrong holds: 1 of 3 \(33%\): #12\./.test(text) && /NOT PROVEN: 1 of 3 \(33%\), 1 of them/.test(text) && !/false.verified/i.test(text) && !/wrong change[^.]*\d/.test(text) && /no number is given/.test(text), text);
+  await h.replay(dir, job, () => { calls++; return prs[11]!(); }, () => {});
+  expect("HIST5 a second run keeps what is done", calls === 3 && h.secondsPerPr(dir).seconds === 30 && h.defaultN(30) === 120, `${calls} ${JSON.stringify(h.secondsPerPr(dir))}`);
+  const said: string[] = [], started: string[] = [], say = (x: string) => void said.push(x);
+  const go = (args: string[]) => h.runHistory(args, join(TMP!, "hist-cwd"), "github.com", { list: () => merged, start: (d: string) => { started.push(d); return process.pid; } }, say, say);
+  const r1 = go(["--history", "3", "o/r"]), text1 = said.join(""), r2 = go(["--history", "3", "o/r"]), r3 = go(["--history", "0", "o/r"]), r4 = go(["--history", "status", "x/none"]);
+  expect("HIST6 the expected time is printed before the start; a second start while one runs starts nothing; bad input exits 2, no replay 1", [r1, r2, r3, r4].join() === "0,0,2,1" && started.length === 1 && text1.indexOf("Expected time: about 9 minutes (3 minutes each") > 0 && text1.indexOf("Expected time") < text1.indexOf("It runs in the background") && h.defaultN(h.SECONDS_PER_PR.seconds) === 20, `${[r1, r2, r3, r4]} ${text1}`);
+}
 // T2: a base failure that only says a function the PR adds is missing does not count (same idea as #840).
 {
   const t = trees(BASE, { "src/calc.ts": "export function double(x: number) { return x * 2 }\nexport function triple(x: number) { return x * 3 }\n", "tests/calc.test.ts": "new test\n" });

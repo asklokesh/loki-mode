@@ -81,6 +81,11 @@ export function repoTestCommand(repoDir: string): string | null {
   return null;
 }
 
+/** #805: the repository's own rule for what verify checks: `verify.scope: all` in loki.yaml runs every package's tests, whatever the change touched. */
+export function repoScopeAll(repoDir: string): boolean {
+  return lokiYamlTexts(repoDir).some((t) => yamlKey(t, "verify", "scope") === "all");
+}
+
 /** Verify counts Gradle tests from "Class > method PASSED|FAILED|SKIPPED" lines, but Gradle 9.8.2 printed none for a passing run even under -i with testLogging events on (CI run 41267030960; the JUnit XML did list the test). This init script prints exactly that line from an afterTest listener for every Test task, without touching the repo's build files. Written once to a fixed path under the temp dir (content-checked each call). */
 const GRADLE_INIT = "allprojects { tasks.withType(Test).configureEach { afterTest { d, r -> println \"${d.className} > ${d.name} ${r.resultType.name() == 'SUCCESS' ? 'PASSED' : r.resultType.name() == 'FAILURE' ? 'FAILED' : 'SKIPPED'}\" } } }\n";
 export function gradleInitScript(): string {

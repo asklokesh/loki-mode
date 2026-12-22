@@ -416,15 +416,47 @@ const UI_DEPS = ["react-dom", "vue", "svelte", "@angular/core", "next", "nuxt", 
 const MAX_MODEL_PACKAGES = 200;
 const ORCHESTRATOR = /\b(nx|turbo|lerna|run-many|wsrun|ultra)\b|\bpnpm\b[^&|;]*\s(-r|--recursive|--filter|-F)\b|\byarn workspaces\b|\bnpm\b[^&|;]*\s(--workspaces|-ws)\b/;
 type RawCmd = { cmd: string; cwd: string; cite: string[] } | null;
-/** The test script, followed through up to 3 `<pm> run <script>` hops, fans out over the workspace. */
-function fansOut(scripts: Record<string, unknown>): boolean {
-  let body = scripts["test"];
+/** The line that fans out over the workspace: the test script, followed through up to 3 `<pm> run <script>` hops; null when none does. `hooked`: a script on the
+ *  way has a pre or post script (a build before the tests), which running the line alone would leave out. */
+function fanOut(scripts: Record<string, unknown>): { line: string; hooked: boolean } | null {
+  let body = scripts["test"], name = "test", hooked = false;
   for (let hop = 0; hop < 4 && typeof body === "string"; hop++) {
-    if (ORCHESTRATOR.test(body)) return true;
+    hooked ||= typeof scripts[`pre${name}`] === "string" || typeof scripts[`post${name}`] === "string";
+    if (ORCHESTRATOR.test(body)) return { line: body.trim(), hooked };
     const next = /^\s*(?:pnpm|npm|yarn|bun)(?:\s+run)?\s+([\w:.-]+)\s*$/.exec(body)?.[1];
     body = next && next !== "test" ? scripts[next] : undefined;
+    name = next ?? "";
   }
-  return false;
+  return null;
+}
+/** Every declared JS workspace member below the root. A member's package.json may be untracked (a generated or ignored manifest that pnpm still reads): any directory holding tracked files qualifies. */
+function workspaceMembers(repoDir: string, tracked: readonly string[], isFile: (rel: string) => boolean): string[] {
+  const wsPats = [...pkgWorkspaces(repoDir), ...pnpmWorkspaces(repoDir)];
+  if (wsPats.length === 0) return [];
+  const trackedDirs = new Set<string>();
+  for (const p of tracked) for (let d = dirname(p); d !== "." && !trackedDirs.has(d); d = dirname(d)) trackedDirs.add(d);
+  return [...trackedDirs].filter((d) => inWorkspace(wsPats, d) && isFile(`${d}/package.json`)).sort();
+}
+export interface WorkspaceMember { dir: string; name: string; /** The name nx knows it by: project.json's, else the package's. */ project: string; /** Directories of the members its manifest depends on. */ dependsOn: string[] }
+/** #805: a JS workspace as verify needs it to leave out packages a change cannot reach: its members with their edges, and the root's fan-out test line (null
+ *  when the root's test script does not fan out). Null when there is no workspace of at least two members. Read from the manifests; never throws. */
+export function jsWorkspace(repoDir: string): { fanOut: string | null; hooked: boolean; members: WorkspaceMember[] } | null {
+  try {
+    const tracked = safeGit(repoDir, ["ls-files", "-z"], { maxBuffer: 256 * 1024 * 1024 }).split("\0").filter(Boolean);
+    const json = (rel: string): Record<string, unknown> => { try { return JSON.parse(read(join(repoDir, rel))) as Record<string, unknown>; } catch { return {}; } };
+    const dirs = workspaceMembers(repoDir, tracked, (rel) => { try { return lstatSync(join(repoDir, rel)).isFile(); } catch { return false; } });
+    if (dirs.length < 2) return null;
+    const manifests = new Map(dirs.map((d) => [d, json(`${d}/package.json`)] as const));
+    const byName = new Map([...manifests].flatMap(([d, m]) => (typeof m["name"] === "string" && m["name"] ? [[m["name"], d] as const] : [])));
+    const members = [...manifests].map(([dir, m]): WorkspaceMember => {
+      const name = typeof m["name"] === "string" ? m["name"] : "";
+      const project = json(`${dir}/project.json`)["name"];
+      const deps = DEP_KEYS.flatMap((k) => Object.keys((m[k] as Record<string, unknown> | undefined) ?? {}));
+      return { dir, name, project: typeof project === "string" && project ? project : name, dependsOn: [...new Set(deps.map((x) => byName.get(x)).filter((d): d is string => d !== undefined && d !== dir))] };
+    });
+    const fan = fanOut((json("package.json")["scripts"] ?? {}) as Record<string, unknown>);
+    return { fanOut: fan?.line ?? null, hooked: fan?.hooked === true, members };
+  } catch { return null; }
 }
 export function manifestModel(repoDir: string): Record<string, unknown> | { fanOut: string } | null {
   let tracked: string[];
@@ -433,11 +465,8 @@ export function manifestModel(repoDir: string): Record<string, unknown> | { fanO
   const trackedSet = new Set(tracked), at = (dir: string, f: string): string => (dir === "." ? f : `${dir}/${f}`);
   const json = (dir: string): Record<string, unknown> | null => { try { const j = JSON.parse(read(join(repoDir, dir, "package.json"))) as unknown; return j && typeof j === "object" && !Array.isArray(j) ? (j as Record<string, unknown>) : null; } catch { return null; } };
   const isFile = (rel: string): boolean => trackedSet.has(rel) || (() => { try { return lstatSync(join(repoDir, rel)).isFile(); } catch { return false; } })();
-  const wsPats = [...pkgWorkspaces(repoDir), ...pnpmWorkspaces(repoDir)];
   const manifestDirs = [...new Set(tracked.filter((p) => PKG_MANIFESTS.includes(basename(p))).map((p) => dirname(p)))];
-  // A member's package.json may be untracked (a generated or ignored manifest that pnpm still reads): any directory holding tracked files qualifies.
-  const trackedDirs = new Set<string>(); for (const p of tracked) for (let d = dirname(p); d !== "." && !trackedDirs.has(d); d = dirname(d)) trackedDirs.add(d);
-  const members = wsPats.length === 0 ? [] : [...trackedDirs].filter((d) => inWorkspace(wsPats, d) && isFile(at(d, "package.json"))).sort();
+  const members = workspaceMembers(repoDir, tracked, isFile);
   const others = manifestDirs.filter((d) => d !== "." && !members.includes(d) && !d.split("/").some((seg) => SKIP_PKG_DIR.test(seg)));
   const rootHas = MANIFESTS.some((f) => trackedSet.has(f)) || trackedSet.has("setup.py");
   const dirs = [...(rootHas ? ["."] : []), ...members, ...others.sort()];
@@ -462,7 +491,7 @@ export function manifestModel(repoDir: string): Record<string, unknown> | { fanO
       commands: { test: cmdOf("test"), lint: cmdOf("lint"), build: cmdOf("build"), start: null }, ui: { present: boot !== null, boot, cite: boot ? boot.cite : [] }, install, ...js };
   });
   // A test script that fans out over the workspace (nx, turbo, lerna, recursive pnpm or yarn) names no one package's suite, so the manifests cannot answer; the caller is told why ({ fanOut }) and decides whether a session is worth it.
-  const fan = dirs.find((d) => fansOut((json(d)?.["scripts"] ?? {}) as Record<string, unknown>));
+  const fan = dirs.find((d) => fanOut((json(d)?.["scripts"] ?? {}) as Record<string, unknown>) !== null);
   if (fan !== undefined) return { fanOut: at(fan, "package.json") };
   if (!packages.some((p) => p.commands.test)) return null;
   const wsCite = trackedSet.has("pnpm-workspace.yaml") ? "pnpm-workspace.yaml" : packages[0]!.cite[0]!;

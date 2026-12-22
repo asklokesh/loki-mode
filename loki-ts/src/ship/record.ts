@@ -79,7 +79,10 @@ export interface DeployFacts {
   rollbackAttempted: boolean; rollbackExit: number | null; receiptSha: string; startedAt: string; finishedAt: string; target: string; canary: boolean;
   postRollbackHealth: string; healthHttpCode: string; healthMatch: string; treeSha: string; destination: string; deployedUrl: string; healthUrlSource: string;
   envKeys: string[]; envSource: string; domain: string; domainStatus: string; tlsStatus: string; tlsNotAfter: string; domainProvenance: string; liveBinding: string;
+  /** A live preview's own facts (ship/preview.ts): written only for --destination preview. */
+  preview?: PreviewFacts;
 }
+export interface PreviewFacts { id: string; label: string; proven: boolean; why: string; host: string; database: { provider: string; project_id: string; name: string } | null; removed: boolean; /** What the safety list said before the publish. */ safety: string; /** The app proof's lines on the live link, null with no app proof. */ live_lines: string | null; before_production: string[] }
 
 /** Writes the executed deploy's own signed record under .loki/deploys and returns its path ("" when it could not be written). Never holds a value from --env-file, only key names. */
 export function writeDeployRecord(dir: string, f: DeployFacts, env: NodeJS.ProcessEnv = process.env): string {
@@ -96,6 +99,7 @@ export function writeDeployRecord(dir: string, f: DeployFacts, env: NodeJS.Proce
     health_url_source: f.healthUrlSource, env_keys: [...f.envKeys].sort(), env_source: f.envSource, domain: f.domain, domain_status: f.domainStatus,
     tls_status: f.tlsStatus || "unchecked", tls_not_after: f.tlsNotAfter, domain_provenance: f.domainProvenance, live_binding: f.liveBinding || "unchecked",
     health_http_code: /^[0-9]+$/.test(f.healthHttpCode) ? Number(f.healthHttpCode) : null,
+    ...(f.preview ? { preview: f.preview } : {}),
   };
   try {
     const signed = signDeployRecord(body);
@@ -145,13 +149,14 @@ function parseEnvFile(path: string, label: string): Map<string, string> {
   });
   return found;
 }
-/** KEY=VALUE pairs of an env file, parsed with no shell evaluation, sorted by key. Every key in .env.example must be present. An error names keys and lines, never a value. */
-export function loadEnvFile(path: string, example: string): { pairs: Array<[string, string]> } | { error: string } {
+/** KEY=VALUE pairs of an env file, parsed with no shell evaluation, sorted by key. Every key in .env.example must be present, but for the ones the deploy gives itself
+ *  (`given`: a preview's own database address). An error names keys and lines, never a value. */
+export function loadEnvFile(path: string, example: string, given: readonly string[] = []): { pairs: Array<[string, string]> } | { error: string } {
   try {
     const env = parseEnvFile(path, "env file");
     if (env.size === 0) throw new Error("env file has no KEY=VALUE entries");
     if (existsSync(example)) {
-      const missing = [...parseEnvFile(example, ".env.example").keys()].filter((k) => !env.has(k)).sort();
+      const missing = [...parseEnvFile(example, ".env.example").keys()].filter((k) => !env.has(k) && !given.includes(k)).sort();
       if (missing.length) throw new Error(`env file is missing key(s) listed in .env.example: ${missing.join(", ")}`);
     }
     return { pairs: [...env.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)) };

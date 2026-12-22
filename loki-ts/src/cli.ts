@@ -87,7 +87,12 @@ async function dispatch(argv: readonly string[]): Promise<number> {
 
     case "doctor": {
       const { runDoctor } = await import("./commands/doctor.ts");
-      return runDoctor(rest);
+      const first = await import("./util/first_label.ts");
+      first.startFirstRunClock();
+      const rc = await runDoctor(rest);
+      const line = rest.includes("--json") ? null : first.firstRunStep("doctor", rc === 0 ? "Next: loki tour --live for a tiny sample (it asks before it spends), or loki start owner/repo#N for an issue of yours." : "Do the fixes above, then run loki doctor --fix again.");
+      if (line) process.stdout.write(`${line}\n`);
+      return rc;
     }
 
     case "estimate": {
@@ -473,12 +478,13 @@ async function runNotice(): Promise<void> {
 }
 /** A run works in a worktree of its own by default (#229), so a command about "the run" typed in the checkout is taken to where that run is. A folder the
  *  person named (LOKI_DIR) or one that holds the run itself is left as it is. */
-const RUN_VERBS: ReadonlySet<string> = new Set(["status", "intent", "pause", "resume", "cancel", "proof", "receipt", "answer", "verify", "export-sarif", "stop-run"]);
+const RUN_VERBS: ReadonlySet<string> = new Set(["status", "intent", "pause", "resume", "cancel", "proof", "receipt", "answer", "verify", "export-sarif", "stop-run", "app-proof"]);
 /** These read a run's record and nothing else of its worktree, and take file and folder names typed in this folder: they stay in it. */
-const FILE_VERBS: ReadonlySet<string> = new Set(["proof", "receipt", "verify", "export-sarif"]);
+const FILE_VERBS: ReadonlySet<string> = new Set(["proof", "receipt", "verify", "export-sarif", "app-proof"]);
 async function followRun(argv: readonly string[]): Promise<void> {
   const [first, ...rest] = argv, args = first === "engine10" || first === "internal" ? rest : argv, verb = args[0] ?? "";
-  if (!RUN_VERBS.has(verb) || args.includes("--help") || args.includes("-h") || args.includes("--audit")) return; // --audit takes a commit range of this checkout, not a run
+  const asks = RUN_VERBS.has(verb) || (verb === "runner" && args[1] === "give"); // the run to hand over is where it worked
+  if (!asks || args.includes("--help") || args.includes("-h") || args.includes("--audit")) return; // --audit takes a commit range of this checkout, not a run
   const here = process.cwd(), named = process.env["LOKI_DIR"], { resolve } = await import("node:path");
   if (process.env["LOKI_E10_REPO_DIR"] || process.env["LOKI_ISOLATED_WORKTREE"] || (named && resolve(named) !== resolve(here, ".loki"))) return;
   const { runHome } = await import("./util/repo_record.ts"), at = runHome(here, args.slice(1).find((a) => /^e10-[A-Za-z0-9-]+$/.test(a)));

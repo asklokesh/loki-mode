@@ -2,6 +2,37 @@
 
 **Where it runs (12.1).** `loki deploy` and the deploy step of `loki start --deploy` are TypeScript (`loki-ts/src/ship`); the bash deploy block and its `LOCK 7` (bash only) are gone. The text below describes behaviour, which was ported unchanged.
 
+**Live preview and the rule for it.** A preview and production are different things.
+
+- A preview (`loki deploy --execute --destination preview`, or `loki start "<brief>" --deploy --destination preview`) may be made of any build that starts, proven or
+  not, because the build is checked against it. A preview of a build that has not earned VERIFIED is labelled "preview of an unproven build" on its link page, in its
+  statement and in the Hub, and its record never verifies as VERIFIED.
+- Production (`loki deploy --execute`, or `--destination production`) still needs a VERIFIED receipt for the exact commit, a clean tree and the policy's permission.
+- Every deploy target needs a person's yes, once: `vercel-preview`, `vercel-staging`, `vercel-production`, `fly-production` and so on. Loki asks for it on a terminal;
+  anywhere else it refuses and names the command, `loki policy approve deploy:<target>`. The yes is kept under `deploy_targets` in `.loki/policies.json` with who said it
+  and when. A build session is refused when it tries to give it. A file that holds only the yes sets no policy: what `autonomy`, `actions` and `rules` decide does not change.
+- A target you list under `production.targets` in the same file is allowed by that list, so it is not asked for again: `loki deploy to preview --target web`, or
+  `--target web` beside `--execute --destination preview`. Production of a listed target still needs a named person's yes for the build (`loki deploy yes`).
+- Before a preview is published, Loki starts the app from the commit, with the preview's own new database, and runs the safety list on it (docs/app-proof.md). Any
+  finding, or a check that could not find out, stops the preview, and the database made for it is removed.
+- When the run it shows has an app proof (`loki app-proof run`), its lines are run again on the live link. A line that fails there makes it a preview of an unproven build.
+- The statement names what a person you choose must answer for before production: sign-in, payments, personal data, permissions, infrastructure, production data.
+- Previews run on one host, Vercel. An app that reads `DATABASE_URL` or `POSTGRES_URL`, or uses a Postgres client package, gets its own Neon project for each preview:
+  a new, empty Postgres database that shares no data, role or password with any other. The app makes its own tables when it builds or starts. An app that reads no
+  database address gets none.
+- What ships is a clean checkout of the commit: no ignored or untracked file (so no `.env` you keep out of git), no `.loki`. After `loki start` it is the
+  commit the run left, because the run puts your checkout back on the branch it started from. `--env-file` values go to the host only. A database address in that file is not
+  used, so a preview does not open your real database through those two names.
+- The statement names the host, the address, the health probe's result, the database and the time each step took. The link page is served with the preview at
+  `/.well-known/loki-preview.html` when the project has a static folder; a copy is in `.loki/previews`.
+- `loki deploy previews` lists the previews of a project. `loki deploy down <id>` removes one and its database, and only what a state file signed by this machine names.
+  When the host refuses the deploy, the database made for it is removed again.
+- It is called a live preview, never production: no custom domain, no data moved in or out, no rollback of data.
+
+Not yet shown: a real preview. Everything above is tested against stand-ins for the Vercel and Neon commands; no run on a real account has been made or timed.
+To make one you need `vercel login` and `neon auth` (or `VERCEL_TOKEN` and `NEON_API_KEY`, which only the deploy step can read, and `NEON_ORG_ID` when your
+login covers several organisations).
+
 **Current behavior (v11.7.0).** `loki deploy` still prints the deploy command by default and
 runs nothing. Loki deploys only behind `--execute` plus a VERIFIED, HEAD-anchored receipt, a
 clean tree, a destructive-op refusal and a policy permission (`.loki/policies.json`

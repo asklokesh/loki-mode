@@ -132,6 +132,7 @@ trap 'kill "$HP" 2>/dev/null; _min_cleanup' EXIT
 for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
 URL="http://127.0.0.1:$(cat "$T/port")/"
 sent() { grep -c . "$T/vercel.log"; }
+loki policy approve deploy:vercel-staging --by tester >/dev/null # the person's one yes to the host (#915); each cut-over still asks for its own
 out="$(loki modernize cutover rates --target staging)"; rc=$?
 [ "$rc" = 1 ] && [ "$(sent)" = 0 ] && ok "TF10 a cut-over with no yes deploys nothing" || bad "TF10 no yes: rc $rc, $(sent) deploys: $out"
 out="$(loki modernize cutover rates --target staging --yes production)"; rc=$?

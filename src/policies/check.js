@@ -19,6 +19,11 @@
 //     records an approval for one require_approval decision (who defaults to
 //     LOKI_ACTOR). stdout: the approval as JSON. Exit 0 recorded (or already
 //     recorded), 1 refused, 2 usage.
+//
+//   node check.js --approve deploy:<target> [--by <name>]   (for example deploy:vercel-preview)
+//     records a person's yes for one deploy target in .loki/policies.json (deploy_targets). Same exit codes.
+//   node check.js --target-yes <target>
+//     stdout: {"by","at"} of the recorded yes, or null. Exit 0 recorded, 1 not.
 
 var PolicyEngine = require('./engine').PolicyEngine;
 
@@ -35,10 +40,17 @@ if (process.argv[2] === '--approve') {
     var ae;
     try { ae = new PolicyEngine(projectDir); } catch (e) { process.stderr.write('Policy engine failed to initialize: ' + e.message + '\n'); process.exit(1); }
     if (ae.hasLoadErrors()) { process.stderr.write('Policy file present but could not be loaded: ' + ae.getValidationErrors().join('; ') + '\n'); process.exit(1); }
-    var res = ae.approve(id, by, note);
+    var res = id.indexOf('deploy:') === 0 ? ae.approveTarget(id.slice('deploy:'.length), by) : ae.approve(id, by, note);
     if (!res.ok) { process.stderr.write(res.error + '\n'); process.exit(1); }
     process.stdout.write(JSON.stringify(Object.assign({ existing: res.existing }, res.approval)) + '\n');
     process.exit(0);
+}
+
+if (process.argv[2] === '--target-yes') {
+    var yes = null;
+    try { yes = new PolicyEngine(projectDir).targetYes(process.argv[3]); } catch (e) { process.stderr.write('Policy engine failed to initialize: ' + e.message + '\n'); }
+    process.stdout.write(JSON.stringify(yes) + '\n');
+    process.exit(yes ? 0 : 1);
 }
 
 if (process.argv[2] === '--record-unevaluable') {

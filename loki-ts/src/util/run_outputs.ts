@@ -669,10 +669,18 @@ export function policyRootDir(repoDir: string): string {
   const rel = relative(real(top), real(repoDir));
   return join(resolve(common, ".."), rel.startsWith("..") ? "" : rel);
 }
+/** A policies file that holds only the yes of a person for deploy targets (`loki policy approve deploy:<target>`): it sets no policy (engine.js onlyTargets). */
+function onlyDeployTargets(file: string): boolean {
+  if (!file.endsWith(".json")) return false;
+  try {
+    const keys = Object.keys(JSON.parse(readFileSync(file, "utf8")) as object);
+    return keys.length === 1 && keys[0] === "deploy_targets";
+  } catch { return false; }
+}
 /** The policies file policyGate reads (first of the main checkout's .loki, then the data dir; json before yaml), or null when there is none. */
 export function policyFile(repoDir: string, env: NodeJS.ProcessEnv = process.env): string | null {
   const dataDir = env.LOKI_DATA_DIR || join(env.HOME ?? "", ".loki");
-  for (const d of [join(repoDir, ".loki"), join(policyRootDir(repoDir), ".loki"), dataDir]) for (const f of ["policies.json", "policies.yaml"]) if (existsSync(join(d, f))) return join(d, f); // a file in a linked worktree itself is found so the engine refuses it
+  for (const d of [join(repoDir, ".loki"), join(policyRootDir(repoDir), ".loki"), dataDir]) for (const f of ["policies.json", "policies.yaml"]) if (existsSync(join(d, f)) && !onlyDeployTargets(join(d, f))) return join(d, f); // a file in a linked worktree itself is found so the engine refuses it
   return null;
 }
 /** Who a run acts for and what it runs under, as it really is, on run.started, run.resumed and the receipt: the person and how they are known, the policy

@@ -5,11 +5,13 @@
 // repo that has a deployable project is deployed from its own worktree, on its own receipt.
 
 import { spawn } from "node:child_process";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import { holdDeployCredentials, withoutDeployCredentials } from "./credentials.ts";
-import { runDeploy } from "./deploy.ts";
+import { parseDeployArgs, runDeploy, runPreview } from "./deploy.ts";
+import { builtCommit } from "./gate.ts";
 import { detectType } from "./providers.ts";
+import type { PreviewResult } from "./preview.ts";
 import { NC, RED } from "./record.ts";
 
 export interface FrontArgs {
@@ -21,6 +23,8 @@ export interface FrontDeps {
   build(rest: string[], env: NodeJS.ProcessEnv): Promise<number>;
   workspace(name: string, brief: string): Promise<{ rc: number; worktrees: Record<string, string>; ordered: string[] }>;
   deploy(args: string[]): Promise<number>;
+  /** The live preview step. Its `url` is the live address: what proves the app's lines again on the live link takes it from here. */
+  preview(args: string[], sinceMs: number): Promise<Pick<PreviewResult, "rc" | "url">>;
   publish(): Promise<number>;
 }
 
@@ -111,6 +115,24 @@ function deployArgs(f: FrontArgs): string[] {
   return a;
 }
 
+/** The `loki start` exit codes after which the build is there to look at (docs/exit-codes.md): done, failed, stopped at a cap, stalled, or not proven. After any
+ *  other code (usage, a contradictory request, cancelled) there is no build, so no preview either. */
+const LOOKABLE = new Set([0, 1, 3, 5, 6]);
+
+/** `sinceMs`: when the build began. The preview is of the commit that build left, never of the checkout, which is back on the code from before it. */
+async function previewStep(args: string[], sinceMs: number): Promise<Pick<PreviewResult, "rc" | "url">> {
+  const o = parseDeployArgs(args);
+  if ("done" in o) return { rc: o.done, url: "" };
+  if ("error" in o) {
+    process.stderr.write(`${o.error}\n`);
+    return { rc: o.code, url: "" };
+  }
+  const commit = builtCommit(o.dir, sinceMs);
+  if (commit) return runPreview(o, process.env, commit);
+  process.stderr.write(`${RED}No live preview was made: this start left no commit in ${resolve(o.dir)}.${NC} If it worked in another folder, run this there, on the commit you want to see: loki deploy --execute --destination preview\n`);
+  return { rc: 1, url: "" };
+}
+
 const spawnInherit = (cmd: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> =>
   new Promise((res) => {
     const child = spawn(cmd, args, { env, stdio: "inherit" });
@@ -127,6 +149,7 @@ export function productionDeps(): FrontDeps {
       return { rc: r.rc, worktrees: r.worktrees, ordered: r.ordered };
     },
     deploy: (args) => runDeploy(args),
+    preview: previewStep,
     publish: () => spawnInherit("bash", [join(REPO_ROOT, "autonomy", "loki"), "github", "publish"], process.env),
   };
 }
@@ -137,6 +160,7 @@ export async function runFront(args: readonly string[], deps: FrontDeps = produc
   if ("error" in f) { process.stderr.write(f.error); return f.code; }
   // Before any build or check session starts: the deploy credentials leave this environment and wait for the deploy step.
   if (f.deploy) holdDeployCredentials(env);
+  const preview = f.deploy && f.destination === "preview";
   let rc = 0;
   let worktrees: Record<string, string> = {};
   let ordered: string[] = [];
@@ -149,7 +173,15 @@ export async function runFront(args: readonly string[], deps: FrontDeps = produc
     if (!f.deploy) return rc;
     if (rc !== 0) { process.stderr.write(`${RED}workspace exited ${rc}: not deploying${NC}\n`); return rc; }
   } else {
+    const began = Date.now();
     rc = await deps.build(f.rest, withoutDeployCredentials(env));
+    if (preview && LOOKABLE.has(rc)) {
+      // A preview is made of any build that starts; one that is not VERIFIED is labelled so. The run's own code stays the answer when it is not 0.
+      if (rc !== 0) process.stdout.write(`start exited ${rc}: this build is not proven, and a preview of it says so\n`);
+      const made = await deps.preview(deployArgs(f), began);
+      if (rc !== 0 || made.rc !== 0) return rc || made.rc;
+      return f.github ? await deps.publish() : 0;
+    }
     if (rc !== 0) { process.stderr.write(`${RED}start exited ${rc}: not deploying${NC}\n`); return rc; }
   }
   let drc = 0;

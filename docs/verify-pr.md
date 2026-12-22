@@ -31,6 +31,28 @@ tests are text from the pull request's own run, so they are cleaned, cut at 200 
 the result. When the error says that a package or a command is missing, the result adds that it was not installed in the
 container, or that the pull request removes a file or folder of that name.
 
+## Before you rely on it: replay your own history
+
+```bash
+loki verify-pr --history 20          # the last 20 merged pull requests of this folder's repository
+loki verify-pr --history 20 owner/repo
+loki verify-pr --history status      # how far it is, and the summary so far
+```
+
+It judges each merged pull request as it stood when it was merged, in a background process on this machine, and prints the expected
+time before it starts. With no number it takes as many as fit in an hour, by the median time of earlier replays of the repository, or
+by 175 seconds each when there is none (the one pull request timed so far; the measurement on 40 public pull requests has not run).
+Each pull request gets its own result in `.loki/verify-pr/history/<owner>__<repo>/pr-<N>.json`; `summary.json` holds the counts. Running
+the command again keeps what is done and retries what could not run.
+
+The summary shows the two things history can show:
+
+- **Wrong holds**: pull requests people merged and nobody reverted that the check would have failed.
+- **NOT PROVEN**: pull requests the check could not prove, and how many of those had no test to run.
+
+It gives no number for the opposite error, a wrong change that gets VERIFIED. Merged history holds no planted faults, so it cannot show
+that. The replay needs Docker and `gh`, makes no model call, and posts nothing.
+
 ## Make a pull request VERIFIED
 
 Give the test in the issue the pull request fixes (link it with `Fixes #N` in the pull request description). Either name
