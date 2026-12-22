@@ -1,0 +1,63 @@
+// Who built a run and why it took what it took: each round with what went back to the builder, each move to another model with its reason, and dollars per
+// round and in total (#949). New file: the Cost tab (WorkDetail.tsx) splits money by stage, which says nothing about rounds. Drawn from the run's events
+// (lib/detail.ts roundsOf) and its statement; a test's own content is never here, only that it did not pass.
+import type { RunDetail, RunRow, RunStatement } from "../api";
+import { NEXT_STEP, roundMoney, roundTotal, type Round, type RoundMove } from "../lib/detail";
+import { firstSentence } from "./QuestionCard";
+
+const s = (n: number): string => (n === 1 ? "" : "s");
+/** A reason ends in one full stop, whoever wrote it. */
+const ended = (t: string): string => `${firstSentence(t, 280).replace(/[.\s]+$/, "")}.`;
+
+function Move({ m }: { m: RoundMove }) {
+  return (
+    <p className="plain"><b>Moved to a stronger model{m.from ? <> from {m.from}</> : null} to {m.to}.</b> {m.reason ? `Why: ${ended(m.reason)}` : "The run recorded no reason."}{m.by === "model" ? " A model decided this." : m.by === "rule" ? " Loki's own rule decided this." : ""}</p>
+  );
+}
+
+function One({ r, last, running }: { r: Round; last: boolean; running: boolean }) {
+  const went = r.sent_back.length;
+  const next = r.next ? NEXT_STEP[r.next.step] : undefined;
+  return (
+    <li className="card">
+      <div className="ihead">
+        <h3>{r.n === 1 ? "Round 1: the build" : `Round ${r.n}: sent back to the builder`}</h3>
+        <span className="num">{roundMoney(r)}</span>
+      </div>
+      <p className="sub">{r.model ? `Built by ${r.model}. ` : ""}{r.sessions ? `${r.sessions} session${s(r.sessions)}.` : ""}</p>
+      {r.moves.map((m, i) => <Move key={i} m={m} />)}
+      {r.n > 1 ? (
+        <div className="blk">
+          <h4>What was sent back</h4>
+          {went ? <ul className="plainlist">{r.sent_back.map((g) => <li key={g.name} className="clip">{g.name}{g.count > 1 ? ` (${g.count} times)` : ""}</li>)}</ul> : null}
+          {r.withheld ? <p className="plain">{r.withheld} independent check{s(r.withheld)} did not pass. The builder was told only that, so what {r.withheld === 1 ? "it runs" : "they run"} is not shown here.</p> : null}
+          {!went && !r.withheld ? <p className="plain">{last && running ? "It is written down when the round ends." : "The run did not record what went back."}</p> : null}
+        </div>
+      ) : null}
+      {next ? <p className="plain"><b>Then: {next.toLowerCase()}.</b>{r.next!.reason ? ` ${ended(r.next!.reason)}` : ""}{r.next!.by === "rule" ? " Loki's own rule decided this." : r.next!.by === "model" ? " A model decided this from the evidence." : ""}</p> : null}
+    </li>
+  );
+}
+
+/** The Rounds tab, pure in its props. built: the run, for what its statement says built it. cut: more events than the page reads, so the figures may be low. */
+export function Rounds({ rounds, built, running, cut }: { rounds: readonly Round[]; built: RunDetail | RunRow; running: boolean; cut: boolean }) {
+  const st = built as RunStatement;
+  const moves = rounds.reduce((t, r) => t + r.moves.length, 0);
+  const back = rounds.length - 1;
+  const total = roundTotal(rounds);
+  return (
+    <>
+      <div className="card lead">
+        <h3>Why it took what it took</h3>
+        <p className="plain">{back === 0 ? (running ? "Nothing has gone back to the builder so far." : "It was built in one round. Nothing went back to the builder.") : `Work went back to the builder ${back === 1 ? "once" : `${back} times`}.`} {moves === 0 ? "It stayed on one model." : `It moved to a stronger model ${moves === 1 ? "once" : `${moves} times`}.`}</p>
+        <dl className="kv" style={{ marginTop: 12 }}>
+          <dt>Built with</dt><dd>{st.adapter ? `${st.adapter}${st.adapter_version ? ` ${st.adapter_version}` : ""}` : "not recorded"}</dd>
+          <dt>Model</dt><dd>{built.model ?? "not recorded"}</dd>
+          <dt>{running ? "Spent so far" : "Spent"}</dt><dd>{roundMoney(total)}</dd>
+        </dl>
+        {cut ? <p className="note">This run has more events than the page reads, so rounds and dollars may be missing.</p> : null}
+      </div>
+      <ol style={{ listStyle: "none", margin: 0, padding: 0 }}>{rounds.map((r, i) => <One key={r.n} r={r} last={i === rounds.length - 1} running={running} />)}</ol>
+    </>
+  );
+}

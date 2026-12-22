@@ -6,6 +6,7 @@
 //
 // Plants for these legs (written with them, to be run with the suites after the release; expected red leg in brackets):
 //   X1 proof_page.ts publicText: drop MACHINE_PATH (925 redaction). X2 labelOf: return VERIFIED when only the lines hold (925 label).
+//   R1 lib/detail.ts roundsOf: read a group's sample into sent_back (949 rounds). R2 isBlindCheck returns false (949 rounds). R3 a cost with no price counted as 0 (949 rounds).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -162,6 +163,43 @@ const hub = (o: { loopback?: boolean; repoDir?: string } = {}) => {
     ok(bad.includes("cannot be relied on: it was edited.") && !bad.includes("Make the page"), "an edited proof");
   });
 }
+
+// ---- #949: the rounds of a run ----
+const ev = (seq: number, type: string, stage: string | null = null, data: Record<string, unknown> = {}) => ({ seq, ts: new Date(Date.parse("2026-12-20T10:00:00Z") + seq * 60_000).toISOString(), type, stage, data });
+/** Two rounds and one move to a stronger model, as a run of 13.x records them: a regression and a blind test went back. */
+const TWO_ROUNDS = [
+  ev(0, "run.started", null, { model: "small-model" }), ev(1, "wall.sealed", "wall", { files: [{ path: "tests/wall/pay.test.ts", sha256: "x" }] }),
+  ev(2, "cost", "intake", { usd: 0.05 }), ev(3, "stage.started", "implement"), ev(4, "session.started", "implement", { model: "small-model" }), ev(5, "cost", "implement", { usd: 1.2, model: "small-model" }),
+  ev(6, "stage.completed", "implement"), ev(7, "stage.started", "verify"), ev(8, "stage.completed", "verify"),
+  ev(9, "next.decided", "fix", { round: 0, next: "change_model", reason: "The same test failed twice", by: "model", fallback: false }),
+  ev(10, "route.escalated", "fix", { from: "small-model", to: "strong-model", reason: "The same test failed twice", by: "model" }),
+  ev(11, "stage.started", "fix"), ev(12, "session.started", "fix", { model: "strong-model" }), ev(13, "cost", "fix", { usd: 0.8 }), ev(14, "cost", "fix", { usd: null }),
+  ev(15, "fix.round", "fix", { round: 1, model: "strong-model", escalated: true, escalation_reason: "stall", withheld: 1, groups: [{ signature: "vitest:tests/total.test.ts", count: 2, sample: "expected SAMPLE-A" }, { signature: "vitest:tests/wall/pay.test.ts", count: 1, sample: "expected SAMPLE-B" }] }),
+  ev(16, "stage.completed", "fix"), ev(17, "next.decided", "verify", { round: 1, next: "hold", reason: "Nothing in this run can fix it.", by: "rule", fallback: true }), ev(18, "run.completed", null, { verdict: "NOT_PROVEN" }),
+];
+const finished = (o: Record<string, unknown> = {}): any => ({ source_id: "s", run_id: "e10-r1", origin_repo: "acme/shop", issue_ref: "acme/shop#4", title: "Round the totals", task_source: "issue", provider: "claude", model: "small-model", started_at: "2026-12-20T10:00:00Z", ended_at: "2026-12-20T11:00:00Z", verdict: "NOT_PROVEN", status: "completed", pr_url: null, pr_draft: null, cost_usd: null, partial_usd: 2.05, measured_sessions: 3, total_sessions: 4, input_tokens: 1, output_tokens: 1, wall_s: 60, last_seq: 18, last_event_at: null, tampered: false, conflict: false, stages: [], stages_completed: [], receipt: null, not_proven: [], adapter: "claude-code", adapter_version: "2.1.0", isolation_tier: "container", ...o });
+await leg("949 rounds: a run with two rounds and one escalation shows who built it, why it moved, what went back and dollars per round and in total, and never a blind test", async () => {
+  const { RunPage } = await view("WorkDetail.tsx");
+  const { roundsOf, roundTotal } = await import(join(UI, "src/lib/detail.ts"));
+  const rs = roundsOf(TWO_ROUNDS);
+  eq(rs.map((r: any) => [r.n, r.model, r.sent_back, r.withheld, r.moves.length, r.usd, r.unpriced]), [[1, "small-model", [], 0, 0, 1.25, 0], [2, "strong-model", [{ name: "vitest:tests/total.test.ts", count: 2 }], 2, 1, 0.8, 1]], "the two rounds");
+  eq(roundTotal(rs), { usd: 2.05, unpriced: 1, sessions: 4 }, "in total");
+  const d = finished();
+  const html = draw(RunPage, { r: d, d, err: null, section: "rounds", back: null, onGone: () => undefined, events: TWO_ROUNDS });
+  const t = text(html);
+  for (const w of ["Rounds 2", "Work went back to the builder once. It moved to a stronger model once.", "Built with claude-code 2.1.0", "Model small-model", "Spent $2.05 and 1 session not measured", "Round 1: the build $1.25", "Then: moved to a stronger model. The same test failed twice.", "Round 2: sent back to the builder $0.80 and 1 session not measured", "Moved to a stronger model from small-model to strong-model. Why: The same test failed twice. A model decided this.", "vitest:tests/total.test.ts (2 times)", "2 independent checks did not pass.", "Then: stopped working on it. Nothing in this run can fix it. Loki's own rule decided this."]) ok(t.includes(w), `missing: ${w} in ${t.slice(t.indexOf("Why it took"))}`);
+  for (const no of ["SAMPLE-A", "SAMPLE-B", "pay.test.ts", "tests/wall"]) ok(!html.includes(no), `the page shows ${no}`);
+});
+await leg("949: an older run with one round says so; a run whose events name no round has no Rounds tab; a round that started and handed nothing back is not one", async () => {
+  const { roundsOf } = await import(join(UI, "src/lib/detail.ts"));
+  const one = TWO_ROUNDS.slice(0, 9);
+  eq(roundsOf(one).length, 1, "one round");
+  eq(roundsOf([...one, ev(20, "stage.started", "fix"), ev(21, "stage.skipped", "fix")]).length, 1, "a skipped fix");
+  eq(roundsOf([ev(0, "run.started")]), [], "nothing built");
+  const { RunPage } = await view("WorkDetail.tsx");
+  const d = finished();
+  ok(!text(draw(RunPage, { r: d, d, err: null, section: "rounds", back: null, onGone: () => undefined, events: null })).includes("Rounds"), "a tab with nothing in it");
+});
 
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

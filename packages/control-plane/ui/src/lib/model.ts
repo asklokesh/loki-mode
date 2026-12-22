@@ -229,8 +229,8 @@ export function restartsLine(rs: { at: string; exit: number | null; signal: stri
 }
 
 // ---- Run page sections and grouping (the run page shows the big picture first; each section has its own address) ----
-export type RunSection = "overview" | "promised" | "open" | "change" | "proof" | "cost" | "history" | "record";
-export const SECTIONS: [RunSection, string][] = [["overview", "Overview"], ["promised", "Promised"], ["open", "Open items"], ["change", "Change"], ["proof", "Proof"], ["cost", "Cost and time"], ["history", "Attempts"], ["record", "Signed record"]];
+export type RunSection = "overview" | "promised" | "open" | "change" | "proof" | "rounds" | "cost" | "history" | "record";
+export const SECTIONS: [RunSection, string][] = [["overview", "Overview"], ["promised", "Promised"], ["open", "Open items"], ["change", "Change"], ["proof", "Proof"], ["rounds", "Rounds"], ["cost", "Cost and time"], ["history", "Attempts"], ["record", "Signed record"]];
 export const isSection = (s: string | undefined): s is RunSection => SECTIONS.some(([k]) => k === s);
 
 export interface HoldItem { kind: string; plain: string; holds: "yes" | "no" | "unknown"; raw: string }

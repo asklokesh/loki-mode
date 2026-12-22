@@ -1,4 +1,4 @@
-// Hash routes: #needs #running #delivered #history #all #causes #spend #setup (also #settings) and #run/<source>/<run>[/<section>] (section: promised, open, change, proof, cost, history, record). #runs/<source>/<run> is the link the CLI prints (runPageUrl).
+// Hash routes: #needs #running #delivered #history #all #causes #spend #setup (also #settings) and #run/<source>/<run>[/<section>] (section: promised, open, change, proof, rounds, cost, history, record). #runs/<source>/<run> is the link the CLI prints (runPageUrl).
 // #org[/<tab>] (tab: members, tokens, audit). A hash that names no page opens Needs you.
 // Hub: #work/<change_id>[/<section>] (one piece of work, its latest attempt in full; route.work, view "all"), #repo/<name>, #runners, #checks (Pull request checks), #goal/<id> (one long goal). A Hub page sets route.hub (and route.repo for #repo); view stays a list view so every older consumer keeps working.
 import { useEffect, useState } from "react";
