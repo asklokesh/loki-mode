@@ -99,7 +99,9 @@ export function mount(ctx: RouteCtx): void {
       if (kind === "program") {
         let move: unknown = null;
         try { move = JSON.parse(ran.stdout); } catch { /* no JSON: the sentence below says why */ }
-        const ok = ran.exit === 0 && move !== null, said = deploySay(ran);
+        const ok = ran.exit === 0 && move !== null, m = move as { refused?: string[]; moved?: { step: string; end: string }[] } | null;
+        // the command's own answer first: which step refused, or how each step ended; its stderr only when it gave none
+        const why = m?.refused?.length ? m.refused.join("; ") : m?.moved?.length ? `The change did not go through: ${m.moved.map((x) => `${x.step} ${x.end}`).join(", ")}.` : "", said = why ? { ok, say: why } : deploySay(ran);
         audit(ctx.db, { kind: `ship.${kind}`, target: name, result: ok ? "ok" : "refused", detail: `by ${who}; ${ok ? "moved" : said.say}`.slice(0, 500) });
         return ok ? c.json({ ok: true, move }) : c.json({ error: said.say, ...(move ? { move } : {}), command: shown }, 409);
       }
@@ -119,9 +121,11 @@ export function mount(ctx: RouteCtx): void {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
     const repos = repositories(ctx.repoDir, asked(c)).map(({ key }) => {
       const lines = readShip(recordDir(key));
-      return { repo: key, environments: standings(lines), history: settled(lines) };
+      // a change across repositories is not a move of one build, so it has a list of its own: read as one, it would show an empty label and a wrong sentence
+      const all = settled(lines), programs = all.filter((l) => l.kind === "program");
+      return { repo: key, environments: standings(lines), history: all.filter((l) => l.kind !== "program"), programs };
     });
-    return c.json({ repos: repos.filter((r) => r.history.length > 0) });
+    return c.json({ repos: repos.filter((r) => r.history.length + r.programs.length > 0) });
   });
   ctx.act.get("/v1/ship/scorecard", async (c) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
