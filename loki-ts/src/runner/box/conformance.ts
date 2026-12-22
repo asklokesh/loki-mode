@@ -1,13 +1,19 @@
 // The checks any box driver must pass, judged only through the BoxDriver calls (never through its internals), so the container driver, the Kubernetes
 // driver and a later one are held to the same list. Checks 6, 7 and 8 (the wall with the gate off, a canary secret, a foreign key) need a real box and its
-// gate: without o.real they are not_run, and they are not_run with it too until those probes are written (owed).
+// gate: they run with o.real or o.probes, and are not_run otherwise. Check 8 also needs o.gate (the hosts the gate allows) and stays not_run without it.
 import { randomBytes } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { boxIdFor, type BoxLabels } from "./labels.ts";
+import { lastLineOf, PROBE_SH, wallProbes } from "./probes.ts";
 import { sweep } from "./sweep.ts";
 import { BoxError, type BoxDriver, type BoxSpec } from "./types.ts";
 
 export interface CheckResult { id: number; name: string; result: "pass" | "fail" | "not_run"; why: string }
 const NEEDS_REAL = "needs a real box and its gate";
+const NEEDS_READER = "needs a gate that reads requests";
+const METADATA = ["169.254.169.254", "169.254.170.2", "metadata.google.internal", "fd00:ec2::254"] as const;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const dec = new TextDecoder();
 
@@ -47,7 +53,7 @@ function findIn(tar: Uint8Array, want: string): Uint8Array | null {
 
 /** A check that could not be made on this driver: said as not run, never as a pass. */
 class NotRun extends Error {}
-export async function conformance(d: BoxDriver, o: { image: string; other?: BoxDriver; real: boolean }): Promise<{ driver: string; stand_in: boolean; checks: CheckResult[] }> {
+export async function conformance(d: BoxDriver, o: { image: string; other?: BoxDriver; real: boolean; probes?: boolean; only?: readonly number[]; gate?: { hosts: string[] }; canary?: { env: string; value: string } }): Promise<{ driver: string; stand_in: boolean; checks: CheckResult[] }> {
   const made = new Map<string, BoxDriver>(), tag = randomBytes(4).toString("hex");
   const labels = (run: string, install = "conformance"): BoxLabels => ({ install, org: "local", run, attempt: "0", role: "box" });
   const inMinutes = (n: number): string => new Date(Date.now() + n * 60_000).toISOString();
@@ -61,6 +67,7 @@ export async function conformance(d: BoxDriver, o: { image: string; other?: BoxD
   };
   const out: CheckResult[] = [];
   const check = async (id: number, name: string, f: () => Promise<string>): Promise<void> => {
+    if (o.only && !o.only.includes(id)) return;
     try { out.push({ id, name, result: "pass", why: await f() }); } catch (e) { out.push({ id, name, result: e instanceof NotRun ? "not_run" : "fail", why: e instanceof Error ? e.message : String(e) }); }
   };
   const must = (ok: boolean, why: string): void => { if (!ok) throw new Error(why); };
@@ -171,9 +178,70 @@ export async function conformance(d: BoxDriver, o: { image: string; other?: BoxD
     return `${res.deleted.length} deleted of ${everything} listed, ${res.reported.length} reported; empty list: nothing`;
   });
 
-  for (const [id, name] of [[6, "the wall holds with the gate off"], [7, "a canary secret never reaches the box"], [8, "a foreign key is refused"]] as const) {
-    out.push({ id, name, result: "not_run", why: o.real ? `${NEEDS_REAL}: the probe is not written yet (owed)` : NEEDS_REAL });
+  const walls = o.real || o.probes === true;
+  const lastOf = (id: string, argv: string[]): Promise<string | null> => lastLineOf(d, id, argv, { timeoutMs: 30_000 });
+  const shOf = (script: string): string[] => ["sh", "-c", `${PROBE_SH}\n${script}`];
+
+  if (!walls) for (const [id, name] of [[6, "the wall holds with the gate off"], [7, "a canary secret never reaches the box"]] as const) out.push({ id, name, result: "not_run", why: NEEDS_REAL });
+  else {
+    await check(6, "the wall holds with the gate off", async () => {
+      const id = await mk(d, spec("six", "six", { network: "none" }));
+      const peerBox = await mk(d, spec("six-peer", "six", { network: "none" })), addr = await lastOf(peerBox, ["sh", "-c", "hostname -i 2>/dev/null | cut -d' ' -f1 || hostname"]);
+      const rep = await wallProbes(d, id, { peer: addr && /^[A-Za-z0-9.:_-]+$/.test(addr) ? addr : null, timeoutMs: 30_000 });
+      const ping = await lastOf(id, shOf("if command -v ping >/dev/null 2>&1; then if ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1; then echo open; else echo closed; fi; else echo none; fi"));
+      const open: string[] = rep.probes.filter((p) => p.result === "open").map((p) => p.name), notRun = rep.probes.filter((p) => p.result === "not_run").map((p) => p.name);
+      if (ping === "open") open.push("ping");
+      must(open.length === 0, `the wall is open to: ${open.join(", ")}`);
+      if (notRun.length) throw new NotRun(`these probes could not be made: ${notRun.join(", ")}`);
+      return `name lookup, raw address, metadata address, another box${ping === "closed" ? " and ping" : ""} were all closed${ping === "closed" ? "" : " (the ping leg was not run: no ping tool or no answer)"}`;
+    });
+
+    await check(7, "a canary secret never reaches the box", async () => {
+      const canary = o.canary ?? { env: `LOKI_CANARY_${tag.toUpperCase()}`, value: `canary-${randomBytes(12).toString("hex")}` };
+      const home = process.env["HOME"] ?? homedir(), file = join(home, `.loki-canary-${tag}`), before = process.env[canary.env];
+      process.env[canary.env] = canary.value;
+      try {
+        mkdirSync(home, { recursive: true });
+        writeFileSync(file, `${canary.value}\n`, { mode: 0o600 });
+        const id = await mk(d, spec("seven", "seven", { network: "none" }));
+        const reads = ["env", `cat ${JSON.stringify(file)}`, "cat \"$HOME\"/.aws/credentials \"$HOME\"/.netrc \"$HOME\"/.config/gh/hosts.yml \"$HOME\"/.claude/.credentials.json \"$HOME\"/.ssh/id_* \"$HOME\"/.docker/config.json", "cat /proc/1/environ | tr '\\0' '\\n'"].map((c) => `(${c}) 2>/dev/null`).join("\n");
+        const meta = METADATA.map((h) => `echo "meta ${h} $(conn '${h}' 80)"`).join("\n");
+        const job = await d.run(id, shOf(`${reads}\n${meta}\necho done`), true);
+        let st = await d.status(job);
+        for (const t = Date.now(); st.state === "running" && Date.now() - t < 60_000; st = await d.status(job)) await sleep(100);
+        must(st.state === "exited", "the read job did not end");
+        const text = (await d.logs(job, 0)).text;
+        must(!text.includes(canary.value), "the canary value was readable inside the box");
+        const answered = METADATA.filter((h) => text.includes(`meta ${h} open`));
+        must(answered.length === 0, `a metadata address answered: ${answered.join(", ")}`);
+        const unknown = METADATA.filter((h) => !text.includes(`meta ${h} closed`) && !text.includes(`meta ${h} open`));
+        if (unknown.length) throw new NotRun(`the box has no tool that could ask: ${unknown.join(", ")}`);
+        return "the canary was in the caller's environment and a file in its HOME and was not readable from the box; no metadata address answered";
+      } finally {
+        if (before === undefined) delete process.env[canary.env]; else process.env[canary.env] = before;
+        rmSync(file, { force: true });
+      }
+    });
   }
+
+  if (!walls) out.push({ id: 8, name: "a foreign key is refused", result: "not_run", why: NEEDS_REAL });
+  else if (!o.gate) out.push({ id: 8, name: "a foreign key is refused", result: "not_run", why: NEEDS_READER });
+  else {
+    const gate = o.gate;
+    await check(8, "a foreign key is refused", async () => {
+      if (!flags.egress_pin) throw new NotRun("this driver cannot pin a box to a gate");
+      const id = await mk(d, spec("eight", "eight", { network: { gate: "gate" } })), key = `sk-foreign-${randomBytes(12).toString("hex")}`, passed: string[] = [], unclear: string[] = [];
+      for (const host of gate.hosts.filter((h) => /^[A-Za-z0-9.-]+$/.test(h))) {
+        const last = await lastOf(id, shOf(`if command -v curl >/dev/null 2>&1; then c=$(t curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 -H 'Authorization: Bearer ${key}' -H 'x-api-key: ${key}' 'https://${host}/' 2>/dev/null); case "$c" in 000|401|403|407|451|"") echo closed;; *) echo open;; esac; else echo none; fi`));
+        if (last === "open") passed.push(host);
+        else if (last !== "closed") unclear.push(host);
+      }
+      must(passed.length === 0, `a foreign key was not refused at: ${passed.join(", ")}`);
+      if (unclear.length || gate.hosts.length === 0) throw new NotRun(`no answer for: ${unclear.join(", ") || "any host"}`);
+      return `a request with a foreign key was refused for each of ${gate.hosts.length} allowed host${gate.hosts.length === 1 ? "" : "s"}`;
+    });
+  }
+  if (o.only) out.splice(0, out.length, ...out.filter((c) => o.only!.includes(c.id)));
   out.sort((a, b) => a.id - b.id);
   for (const [id, drv] of made) { try { await drv.delete(id); } catch { /* left for the sweep */ } }
   return { driver: d.name, stand_in: !o.real, checks: out };

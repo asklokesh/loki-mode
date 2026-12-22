@@ -48,7 +48,8 @@ const start = (o: Parameters<typeof createApp>[0]): ReturnType<typeof createApp>
   try { return createApp(o); } catch (e) { if (!/:\/\//.test(o.dbPath)) throw e; process.stderr.write(`loki control: ${(e as Error).message.split("\n")[0]}\n`); process.exit(2); }
 };
 const { app } = start({ startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
-const serve = (port: number) => Bun.serve({ port, hostname: process.env.LOKI_CONTROL_HOST || "127.0.0.1", fetch: app.fetch });
+// Bun ends a request that is silent for 10 seconds; a preview, a copy of a repository, an undo and a rollback take longer. 255 is the most it allows.
+const serve = (port: number) => Bun.serve({ port, idleTimeout: 255, hostname: process.env.LOKI_CONTROL_HOST || "127.0.0.1", fetch: app.fetch });
 let s: ReturnType<typeof serve>;
 try {
   s = serve(Number(process.env.PORT ?? 0));

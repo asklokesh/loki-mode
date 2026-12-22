@@ -421,6 +421,8 @@ export interface WorkItem {
   bucket: Exclude<WorkBucket, "all">; waiting?: { on: string; why: string } | null; ack?: { by: string; at: string } | null; pr?: WorkPr | null; attempts: number; cost_usd_total: number | null; latest: WorkLatest; runs: WorkAttempt[];
   /** The engine's four lines for a finished run (rows of the page only), and the odd thing about it (an edited record, a pause, refused requests). */
   lines?: ResultLines | null; odd?: Odd | null;
+  /** The queue holds it for a person (held, unknown) or comes back to it by itself (not_now). */
+  queue?: { ending: "held" | "unknown" | "not_now"; item: string; why: string; since: string; until: string | null } | null;
 }
 export type WorkCounts = Record<WorkBucket, number> & { held_deploys?: number; odd?: number };
 /** The pieces of work of a period and what they came to: the one count of what was verified. cost_per_verified_usd is what all finished, fully priced work cost over the pieces of it that were verified, cost_per_verified_n says how many. */
@@ -629,7 +631,7 @@ export interface ResultLines {
 }
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string }
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open"; label: string; primary: boolean; method: "POST" | "LINK"; path: string;
+  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open"; label: string; primary: boolean; method: "POST" | "LINK"; path: string;
   body: Record<string, unknown> | null; ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
 /** The four lines, the odd thing and the actions the server sent for one run; lines is null for a run that has not ended. */
@@ -644,7 +646,7 @@ export async function doAction(a: NeedAction, asked: Record<string, string>): Pr
 // ---- What waits on the person who is signed in (server routes/needs.ts, #959). ----
 export type NeedKind = "question" | "approval" | "hold";
 export interface Need {
-  id: string; kind: NeedKind; title: string; repo: string | null; why: string; at: string | null; link: string; run: { source_id: string; run_id: string } | null;
+  id: string; kind: NeedKind; title: string; about?: string; repo: string | null; why: string; at: string | null; link: string; run: { source_id: string; run_id: string } | null;
   question: QuestionCard | null; items: { id: string; plain: string; file: string | null }[]; pr_url: string | null; goal: { program_id: string; repo: string; run_id: string | null; lines: string[] } | null;
   lines?: ResultLines | null; actions?: NeedAction[]; odd?: Odd | null;
 }
@@ -711,25 +713,25 @@ export const liftStopById = (id: string): Promise<{ stop: StopView }> => postJso
 
 // ---- Montrics: the one page of numbers (server routes/montrics.ts, drift.ts, safety.ts). Time is UTC. The browser prints these as sent and counts nothing. ----
 export type Whose = "the task" | "the setup" | "the change" | "a person" | "Loki" | "not known";
-export type MeasureId = "delivered" | "standing_known" | "standing" | "taken_back" | "too_early" | "pr_not_read" | "finished_no_pr" | "waiting" | "not_delivered" | "time_to_delivered" | "spent" | "unpriced" | "sessions" | "running" | "lost" | "deploys" | "rollbacks" | "deploys_held";
+export type MeasureId = "delivered" | "standing_known" | "standing" | "taken_back" | "too_early" | "pr_not_read" | "finished_no_pr" | "waiting" | "not_now" | "not_delivered" | "time_to_delivered" | "spent" | "unpriced" | "sessions" | "running" | "lost" | "deploys" | "rollbacks" | "deploys_held";
 export interface Period { from: string; to: string }
 export interface Scope { org?: string; team?: string; repo?: string; model?: string; person?: string; cause?: string; wait?: string }
 /** One count: the words to print, the note and the change under it, and the address of the rows it counted (n is the length of that list). */
 export interface Figure { id: MeasureId; name: string; value: number | null; n: number; of: number | null; text: string; note: string; change: string | null; rows: string; unmeasured: string | null }
 export interface Row { kind: "work" | "session" | "deploy"; id: string; piece_id: string | null; title: string; org: string | null; repo: string | null; result: string; tries: number; n: number | null; usd: number | null; priced: boolean; at: string | null; source_id: string | null; run_id: string | null; trace_id: string | null; pr_url: string | null; ms: number | null }
 export interface Week { from: string; to: string; delivered: number; not_delivered: number; spent_usd: number; so_far: boolean }
-export interface SplitRow { key: string; delivered: Figure; not_delivered: Figure; waiting: Figure; spent: Figure; per_delivered: string; time: string }
+export interface SplitRow { key: string; name?: string; delivered: Figure; not_delivered: Figure; waiting: Figure; spent: Figure; per_delivered: string; time: string }
 export interface ReadAt { runs: string; prs: string | null }
 export interface Late { what: string; last: string }
 export interface Difference { what: string; a: { where: string; value: string }; b: { where: string; value: string }; mend: "counted again from its events" | "send the missing lines" | "none"; mended: boolean; say: string }
 export interface DriftReport { checked_at: string; compared: number; not_compared: number; differences: Difference[]; say: string }
 export interface MontricsPage {
   period: Period; before: Period; days: number; scope: Scope; tz: "UTC"; read_at: ReadAt; late: Late[]; say: string; six: Figure[]; cost_per_delivered: string;
-  activity: { sessions: Figure; pieces: number; running: Figure; lost: Figure; repositories: number; people: number };
+  activity: { sessions: Figure; pieces: number; running: Figure; lost: Figure; not_now?: Figure; repositories: number; people: number };
   weeks: Week[]; causes: { cause: string; whose: Whose; n: number; rows: string }[]; waits: { on: string; n: number; oldest: string | null; rows: string }[];
   deploys: { made: Figure; taken_back: Figure; held: Figure }; time_buckets: { label: string; n: number }[]; removed: string | null;
   check: { checked_at: string | null; differences: number | null; say: string };
-  filters: { orgs: string[]; teams: string[]; repos: string[]; models: string[] }; people_names: boolean;
+  filters: { orgs: string[]; teams: string[]; repos: string[]; models: string[] }; /** id to the name people gave it */ names?: { orgs: Record<string, string>; teams: Record<string, string> }; people_names: boolean;
   definitions: { id: MeasureId; name: string; say: string; rule: string; unmeasured: string }[];
 }
 export interface MontricsRows { measure: MeasureId; name: string; say: string; total: number; rows: Row[]; next_cursor: string | null }

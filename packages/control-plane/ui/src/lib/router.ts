@@ -64,7 +64,7 @@ function parsePath(hash: string): Route {
   }
   return { view: "needs", run: null, hub: "needs" };
 }
-const VIEW_HREF: Record<View, string> = { needs: "#needs", running: "#work/running", delivered: "#work/delivered", history: "#work/history", all: "#work", causes: "#montrics?open=%2Fv1%2Fmontrics%2Frows%3Fmeasure%3Dnot_delivered", spend: "#montrics?open=%2Fv1%2Fmontrics%2Frows%3Fmeasure%3Dspent", setup: "#settings/hub", org: "#settings/people" };
+const VIEW_HREF: Record<View, string> = { needs: "#needs", running: "#work/running", delivered: "#work/delivered", history: "#work/history", all: "#work", setup: "#settings/hub", org: "#settings/people" };
 export const href = {
   /** a list pill of Work, or a page that used to be a view; each address is the new one */
   view: (v: View): string => VIEW_HREF[v],

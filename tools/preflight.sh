@@ -13,7 +13,7 @@
 #
 #   provider selection  providers/loader.sh auto_detect_provider (the ONE list)
 #   blockers + fixes    loki doctor --json  (its detail strings, verbatim)
-#   resumable run       loki next --dry-run (read-only; loki resume DELETES the
+#   resumable run       loki status --json (read-only; loki resume DELETES the
 #                       PAUSE file, so it can never be the seam a preflight uses)
 #   projected cost      tools/estimate-run.py --json (its notes, verbatim)
 #
@@ -220,8 +220,7 @@ fi
 echo ""
 
 # ---- Resumable run ----------------------------------------------------------
-# loki next --dry-run resolves the saved run status and prints the exact
-# continuation command WITHOUT acting. loki resume would rm the PAUSE file.
+# loki status --json reads the newest run WITHOUT acting. loki resume would rm the PAUSE file.
 echo -e "${BOLD}Saved state${NC}"
 if [ ! -d "$WORKSPACE/.loki" ]; then
     echo -e "  ${DIM}no .loki/ here -- this would be a fresh run${NC}"
@@ -229,19 +228,23 @@ elif [ -z "$DOCTOR_JSON" ] && [ ! -r "$LOKI_PREFLIGHT_DOCTOR" ]; then
     echo -e "  ${YELLOW}UNKNOWN${NC}  cannot resolve saved run state (loki CLI unavailable)"
     WARNINGS+=("saved-state check unavailable: $LOKI_PREFLIGHT_DOCTOR not found")
 else
-    NEXT_OUT="$(cd "$WORKSPACE" && _run_capped 60 bash "$LOKI_PREFLIGHT_DOCTOR" next --dry-run 2>/dev/null || true)"
-    if [ -z "$NEXT_OUT" ]; then
-        echo -e "  ${DIM}no resumable run found${NC}"
+    STATUS_JSON="$(cd "$WORKSPACE" && _run_capped 60 bash "$LOKI_PREFLIGHT_DOCTOR" status --json 2>/dev/null || true)"
+    # "none", or the state and outcome of a newest run that did not complete; empty when the answer is unreadable.
+    _saved="$(printf '%s' "$STATUS_JSON" | python3 -I -c '
+import json, sys
+s = json.load(sys.stdin)
+done = s.get("run_id") is None or (s.get("result") is not None and s.get("outcome") != "cancelled")
+print("none" if done else "%s (%s)" % (s.get("outcome") or s.get("state"), s["run_id"]))
+' 2>/dev/null || true)"
+    if [ -z "$_saved" ]; then
+        echo -e "  ${YELLOW}UNKNOWN${NC}  loki status --json gave no readable answer"
+        WARNINGS+=("saved-state check unavailable: loki status --json gave no readable answer")
+    elif [ "$_saved" = none ]; then
+        echo -e "  ${DIM}no unfinished run found${NC}"
     else
-        _outcome="$(printf '%s' "$NEXT_OUT" | sed -n 's/.*Last outcome *: *//p' | head -1)"
-        _will="$(printf '%s' "$NEXT_OUT" | sed -n 's/.*Will run *: *//p' | head -1)"
-        if [ -n "$_outcome" ]; then
-            echo -e "  ${YELLOW}FOUND${NC} interrupted or paused run present (last outcome: ${BOLD}${_outcome}${NC})"
-            [ -n "$_will" ] && echo -e "        continue it with: ${BOLD}${_will}${NC}"
-            WARNINGS+=("a resumable run exists here; starting fresh would leave it behind")
-        else
-            echo -e "  ${DIM}no resumable run found${NC}"
-        fi
+        echo -e "  ${YELLOW}FOUND${NC} unfinished run present: ${BOLD}${_saved}${NC}"
+        echo -e "        its next step: ${BOLD}loki status${NC}"
+        WARNINGS+=("an unfinished run exists here; loki status says what the next start does with it")
     fi
 fi
 echo ""

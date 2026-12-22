@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { EventEnvelope } from "../engine10/types.ts";
 
 /** Names no session ever receives: where traces are sent, and the login for it. */
-export const TRACE_OUTER_ONLY = ["LOKI_TRACE_ENDPOINT", "LOKI_TRACE_HEADERS", "LOKI_TRACE_FILE"] as const;
+export const TRACE_OUTER_ONLY = ["LOKI_TRACE_ENDPOINT", "LOKI_OTEL_ENDPOINT", "LOKI_TRACE_HEADERS", "LOKI_TRACE_FILE"] as const;
 
 const HEX32 = /^[0-9a-f]{32}$/;
 

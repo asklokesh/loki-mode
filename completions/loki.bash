@@ -135,13 +135,6 @@ _loki_completion() {
             fi
             ;;
 
-        next)
-            if [[ "$cur" == -* ]]; then
-                COMPREPLY=( $(compgen -W "--yes --dry-run --suggest --json --help" -- "$cur") )
-                return 0
-            fi
-            ;;
-
         estimate)
             if [[ "$cur" == -* ]]; then
                 COMPREPLY=( $(compgen -W "--json --model --provider --help" -- "$cur") )
@@ -370,7 +363,7 @@ _loki_completion() {
 
         metrics)
             if [[ "$cur" == -* ]]; then
-                COMPREPLY=( $(compgen -W "--json --last --save --share --public --help" -- "$cur") )
+                COMPREPLY=( $(compgen -W "--days --from --to --repo --json --csv --help" -- "$cur") )
                 return 0
             fi
             local metrics_cmds="prometheus"

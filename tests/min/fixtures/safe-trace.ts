@@ -42,7 +42,7 @@ const newRun = (lokiRoot: string, id: string) => { const d = join(lokiRoot, "run
 const play = async (runDir: string, id: string) => { for (const e of eventsOf(id)) send.onAppended(e, runDir); await send.flushTrace({ runDir, runId: id }); };
 const state = (runDir: string) => JSON.parse(readFileSync(join(runDir, "trace-sent.json"), "utf8"));
 const total = (id: string) => sp.spansOf(eventsOf(id), tid).length;
-for (const k of ["LOKI_TRACE_ENDPOINT", "LOKI_TRACE_HEADERS", "LOKI_TRACE_FILE", "LOKI_TRACE_ID", "LOKI_GOAL_ID", "OTEL_EXPORTER_OTLP_HEADERS"]) delete process.env[k];
+for (const k of ["LOKI_TRACE_ENDPOINT", "LOKI_OTEL_ENDPOINT", "LOKI_TRACE_HEADERS", "LOKI_TRACE_FILE", "LOKI_TRACE_ID", "LOKI_GOAL_ID", "OTEL_EXPORTER_OTLP_HEADERS"]) delete process.env[k];
 try {
   // Unset: nothing is sent and no state is written.
   const rootA = join(base, "a"), dirA = newRun(rootA, "run-1");
@@ -59,7 +59,9 @@ try {
   const back = await startStandIn("200");
   process.env["LOKI_TRACE_ENDPOINT"] = back.url;
   process.env["LOKI_TRACE_HEADERS"] = "x-key=abc123";
-  const r = await send.sendPending(rootB);
+  const early = await send.sendPending(rootB);
+  check(early.runs === 0 && early.kept === total("run-2") && back.got.length === 0 && Date.parse(away.not_before) > Date.now() - 1000, "within the wait after a failed try, nothing is tried again and the spans stay kept");
+  const r = await send.sendPending(rootB, process.env, 5000, true);
   const got = back.spanIds();
   check(r.sent === total("run-2") && r.kept === 0, "collector back: sendPending sends what was kept");
   check(got.length === total("run-2") && new Set(got).size === got.length, "collector back: every span arrives once");
@@ -76,7 +78,7 @@ try {
   await play(dirC, "run-3");
   check(state(dirC).sent.length === 0 && state(dirC).kept === total("run-3") && state(dirC).dropped === 0, "503: kept for later, not dropped, none marked sent");
   back.mode = "500";
-  const r500 = await send.sendPending(rootC);
+  const r500 = await send.sendPending(rootC, process.env, 5000, true);
   check(state(dirC).dropped === total("run-3") && r500.kept === 0, "500: dropped and counted");
 
   // 400 is dropped and counted, and never sent again.
@@ -99,6 +101,17 @@ try {
   check(took < 5800, `slow collector: the end waited ${took} ms, five seconds at most`);
   check(state(dirE).sent.length === 0 && state(dirE).kept === total("run-5"), "slow collector: spans kept, none marked sent");
   await slow.stop();
+
+  // The older name still sends, and one line says the new one; the new name wins when both are set.
+  const alias = await startStandIn("200"), told: string[] = [], write = process.stderr.write.bind(process.stderr);
+  delete process.env["LOKI_TRACE_ENDPOINT"]; process.env["LOKI_OTEL_ENDPOINT"] = alias.url;
+  process.stderr.write = ((s: string) => { told.push(String(s)); return true; }) as never;
+  try { await play(newRun(join(base, "h"), "run-8"), "run-8"); } finally { process.stderr.write = write; }
+  check(alias.spanIds().length === total("run-8") && told.filter((l) => l.includes("is now called LOKI_TRACE_ENDPOINT")).length === 1, `LOKI_OTEL_ENDPOINT still sends, and one line names LOKI_TRACE_ENDPOINT (${told.length} lines)`);
+  check(send.oldNameLine({ LOKI_TRACE_ENDPOINT: "http://a", LOKI_OTEL_ENDPOINT: "http://b" }) === null && send.oldNameLine({}) === null, "no line when the new name is set, or neither");
+  delete process.env["LOKI_OTEL_ENDPOINT"]; await alias.stop();
+  const mid = () => 0.5;
+  check([1, 2, 3, 30].map((n) => send.waitMs(n, mid)).join() === "2000,4000,8000,600000" && send.waitMs(1, () => 0) === 1000, "the wait grows from two seconds to ten minutes at most, spread so runs do not come back together");
 
   // A dead address never throws.
   process.env["LOKI_TRACE_ENDPOINT"] = "http://127.0.0.1:1";
@@ -124,7 +137,7 @@ try {
   rmSync(base, { recursive: true, force: true });
 }
 
-check(ids.TRACE_OUTER_ONLY.includes("LOKI_TRACE_ENDPOINT") && ids.TRACE_OUTER_ONLY.includes("LOKI_TRACE_HEADERS") && ids.TRACE_OUTER_ONLY.includes("LOKI_TRACE_FILE"), "endpoint, headers and folder are outer-only");
+check(ids.TRACE_OUTER_ONLY.includes("LOKI_TRACE_ENDPOINT") && ids.TRACE_OUTER_ONLY.includes("LOKI_OTEL_ENDPOINT") && ids.TRACE_OUTER_ONLY.includes("LOKI_TRACE_HEADERS") && ids.TRACE_OUTER_ONLY.includes("LOKI_TRACE_FILE"), "endpoint, headers and folder are outer-only");
 check(cred.secretShapedName("LOKI_TRACE_HEADERS", "x-key=abc") && cred.secretShapedName("OTEL_EXPORTER_OTLP_HEADERS", "x-key=abc"), "both header names are secrets by name");
 check(ids.traceLink("https://t.example/{trace_id}", tid) === `https://t.example/${tid}` && ids.traceLink("http://t.example/{trace_id}", tid) === null, "traceLink is https only");
 process.exit(failed > 0 ? 1 : 0);

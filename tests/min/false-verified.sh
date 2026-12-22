@@ -395,6 +395,7 @@ fv_label2_run() {
     ls "$D/repo/.loki/runs"/*/receipt.json >/dev/null 2>&1 || { fv_fail "V2-17 no C1 run to measure"; return 0; }
     cat > "$D/bin/blind" <<WRAP
 #!/bin/bash
+[ "\${1:-}" = "--version" ] && { echo "2.1.336 (Claude Code)"; exit 0; } # the version probe of the pin check (13.0) is not a session and writes nothing
 echo x >> "$D/blind.sessions"
 printf 'import { test, expect } from "bun:test";\nimport { multiply } from "./calc";\ntest("line", () => { expect(multiply(2, 3)).toBe(6); });\n' > loki_blind_1.test.ts
 printf '{"type":"result","subtype":"success","is_error":false,"result":"LOKI_DONE"}\n'

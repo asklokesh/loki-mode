@@ -1,7 +1,7 @@
 // What is live where, since when, and every deploy, check and rollback that led there (#1016). The Signed record tab (Record.tsx) shows the deploys of one
 // piece of work; nothing else showed an environment. Drawn from GET /v1/ship/history, which reads the signed ship record (loki-ts/src/ship/ledger.ts). A held
 // build is accepted or rolled back from its row, by the person the Hub belongs to, through the same command the terminal runs (lib/ship.ts); anyone else reads
-// who decides and the command. The scorecard is the Delivery tab of Results.tsx. Moves are drawn here only when a move exists.
+// who decides and the command. How delivered work stood is on Montrics. Moves are drawn here only when a move exists.
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 import { getShipHistory, HttpError, type DeployChecks, type ShipEnvironment, type ShipLine, type ShipRepo, type Standing } from "../api";
 import { ago, day, safeHttpsHref } from "../lib/model";
@@ -136,7 +136,7 @@ function Place({ now, lines, target, environment, repo, canDecide, onDecided }: 
     <div className="card">
       <div className="ihead" style={{ flexWrap: "wrap" }}><h3>{environment.charAt(0).toUpperCase()}{environment.slice(1)} of {target}</h3>{now ? <span className={STATE[now.state][1]}>{STATE[now.state][0]}</span> : null}</div>
       {now ? <p className="plain">{standingLine(now)}{now.commit && (now.state === "live" || now.state === "held") ? ` Build ${short(now.commit)}, ${now.verified ? "shipped with a VERIFIED receipt" : "not proven when it shipped"}, there since ${day(now.at)}.` : ""}{now.rehearsal ? " This was a rehearsal: nothing left this computer." : ""}</p> : null}
-      {now?.state === "held" ? (canDecide ? <Decide repo={repo.replace(/^github\.com\//, "")} target={target} environment={environment} onDone={onDecided} /> : <p className="plain"><Say text={`The person who runs this Hub decides this: \`loki deploy accept --target ${target} --environment ${environment}\``} /></p>) : null}
+      {now?.state === "held" ? (canDecide ? <Decide repo={repo} target={target} environment={environment} onDone={onDecided} /> : <p className="plain"><Say text={`The person who runs this Hub decides this: \`loki deploy accept --target ${target} --environment ${environment}\``} /></p>) : null}
       {url ? <div className="btns"><a className="btn" href={url} target="_blank" rel="noopener noreferrer"><Icon id="ext" />Open it</a></div> : null}
       <ul style={{ listStyle: "none", margin: "12px 0 0", padding: 0 }}>{(all ? newest : newest.slice(0, SHOWN)).map((l, i) => <Line key={`${l.id}-${i}`} l={l} />)}</ul>
       {newest.length > SHOWN && !all ? <button type="button" className="more" onClick={() => setAll(true)}>Show all {newest.length}</button> : null}

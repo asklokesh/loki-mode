@@ -468,6 +468,12 @@ export const queueItems = sqliteTable("queue_items", {
   result: text("result"),
   orgId: text("org_id"), // #991: the tenant of its repository
   leaseEpoch: integer("lease_epoch").notNull().default(0), // raised by every lease; a write carrying an older one is refused
+  heldReason: text("held_reason"), // set: the item waits for a person and is never leased (state stays queued)
+  heldCause: text("held_cause"),
+  heldAt: text("held_at"),
+  notNowSince: text("not_now_since"), // the first not-now hand-back of this stretch; 24 hours of them hold the item
+  losses: integer("losses").notNull().default(0), // expired leases since the last new checkpoint; three hold the item
+  lastCheckpoint: text("last_checkpoint"),
   traceId: text("trace_id"), // set at enqueue, sent with the claimed item, so the run it becomes joins one trace
 }, (t) => [
   index("queue_items_pick").on(t.state, sql`${t.priority} desc`, t.createdAt),

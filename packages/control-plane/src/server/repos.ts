@@ -45,7 +45,10 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
   const r = repo.trim(), parts = r.split("/"), name = parts[1] ?? "";
   if (!OWNER_NAME.test(r) || parts.length !== 2 || !/^[A-Za-z0-9]/.test(name)) return { ok: false, status: 400, error: "Name the repository as owner/name, such as acme/storefront, then press Add again." };
   const dest = join(appsDir(env), name);
-  if (existsSync(dest) || repoPathsByName(db, name).length > 0) return { ok: false, status: 409, error: "This repository is already on this machine." };
+  // a folder of that name is this repository only when its own origin says so: another owner's repository may have the same name
+  const here = (dir: string): boolean => { try { return repoId(dir).key.toLowerCase().endsWith(`/${r.toLowerCase()}`); } catch { return false; } };
+  if ([dest, ...repoPathsByName(db, name)].some((d) => existsSync(d) && here(d))) return { ok: false, status: 409, error: "This repository is already on this machine." };
+  if (existsSync(dest)) return { ok: false, status: 409, error: `Another folder called ${name} is already in Loki's apps folder. Rename or remove it, then press Add again.` };
   try { mkdirSync(appsDir(env), { recursive: true }); } catch { return { ok: false, status: 409, error: "Loki could not make its apps folder. Check that it can be written, then press Add again." }; }
   const out = await gh(["repo", "clone", r, dest]);
   if (out.code !== 0) return { ok: false, status: 409, error: ghTrouble(out.stderr, out.code, "this repository") };

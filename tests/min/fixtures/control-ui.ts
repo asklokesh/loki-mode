@@ -19,7 +19,7 @@ const { readFileSync } = await import("node:fs");
 
 // Where a piece of work is listed is the server's answer (control-hub.ts, the LANE 7 and JOIN legs); these hold the browser to drawing it. Plants (run 2026-12-20 in a copy of
 // the tree; each turned its leg red): readWork stops after the first page (S1); a name of the old rule comes back in ui/src (S2); ackWork sends no run id (S3); prWords calls an
-// unread pull request open (S4); Spend.tsx leaves out the unchecked ones (the spend leg); FilterBar.tsx choicesOf drops the runners (the filter choices leg).
+// unread pull request open (S4); FilterBar.tsx choicesOf drops the runners (the filter choices leg).
 await leg("S1: a list reads as many pieces as it shows, page by page through the server's cursor, and keeps the server's counts; a piece that moved pages is one row", async () => {
   const data = await import(join(ui, "lib/data.ts")), all = Array.from({ length: 250 }, (_, i) => ({ id: `w${i}` })), asked: [number, string | undefined][] = [];
   const get = async (q: { limit?: number; cursor?: string }) => { asked.push([q.limit!, q.cursor]); const at = Number(q.cursor ?? 0), n = at + q.limit!; return { work: at ? [all[at - 1], ...all.slice(at, n)] : all.slice(0, n), total: 250, counts: { all: 250 }, next_cursor: n < 250 ? String(n) : null }; };
@@ -518,21 +518,6 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
   rmSync(sdir, { recursive: true, force: true });
 }
-
-// loki improve B7: the words of a cause's cost and how often; the Why runs fail page itself is Montrics now (its legs are at the end).
-{
-  const router = await import(join(ui, "lib/router.ts"));
-  const g = (o: Record<string, unknown>) => ({ key: "model|a check fails", layer: "model", cause: "a check fails", plain: "A check fails with the change.", count: 4, tasks: 3, cost: { usd: 1, priced: 3 }, wall_s: { total: null, measured: 0 }, last_at: null,
-    runs: ["e10-r1", "e10-r2"], rules: ["B07"], confidence: { recorded: 4, mapped: 0, wording: 0 }, subjects: [{ subject: "bun:x.test.ts", count: 3, tasks: 3 }], note: null, fix: "brief_or_lesson", fix_plain: "A note for the next session (a lesson)", next_step: "Run loki improve loop to watch a lesson for this cause on the next runs.", ...o });
-  const report = { schema: "loki.improve.causes/1", window: { runs_read: 9, ok: 2, blamed: 6, skipped: {} }, groups: [g({}), g({ key: "environment|dirty_tracked_tree", layer: "environment", cause: "dirty_tracked_tree", plain: "Loki stopped before any work started.", count: 2, tasks: 2, cost: { usd: null, priced: 0 }, fix: "tool_or_setup", fix_plain: "Your setup", next_step: "Fix the setup." })] };
-  await leg("causes view (B7): #causes parses, its title is Why runs fail", () => { eq(router.parse("#causes").hub, "montrics", "#causes opens Montrics"); eq(router.parse("#causes").query, { open: "/v1/montrics/rows?measure=not_delivered" }, "at not delivered"); eq(model.TITLES.causes, "Why runs fail", "title"); });
-  await leg("causes view (B7): a null cost reads not measured, a priced one names its priced count", () => {
-    eq(model.causeCost({ count: 2, cost: { usd: null, priced: 0 } }), "not measured", "null");
-    eq(model.causeCost({ count: 4, cost: { usd: 1, priced: 3 } }), "$1.00 over 3 priced runs (1 not measured)", "mixed");
-    eq(model.causeHowOften({ count: 1, tasks: 1 }), "1 run on 1 task", "how often");
-  });
-}
-
 
 // Run page layers and the grouped work list (the 2026-12-08 redesign): promises are counted apart from information lines, what holds the label comes first, sections have addresses.
 {
@@ -1154,9 +1139,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(wd.ranOn({ runner: { id: "rn_pppppppppppppppp", name: "pod-0", where: "pod", pool: "workers", version: "11.218.0" }, actor: "ana", started_by: "hub:local" }), { name: "pod-0", detail: "pod, pool workers, Loki 11.218.0", by: "the Hub (local), ana", href: "#runners?q=rn_pppppppppppppppp" }, "ran on");
     eq(wd.ranOn({ runner: null, actor: null, started_by: null }), null, "nothing recorded: no tile");
   });
-  // HUB FILTERS R2 (written, not run). Defects: FilterBar.tsx choicesOf drops runners (the runner count reads 0); Spend.tsx runMatches ignores runner (match
-  // row reads 2); Admin.tsx auditSpecs drops the action groups (actions read 2); api.ts getAuditRecords drops action (the path lacks action=run.).
-  await leg("hub wiring: Changes, Spend, Why runs fail and the audit log share the filter choices, filter runs the server's way, and send their filters", async () => {
+  // HUB FILTERS R2 (written, not run). Defects: FilterBar.tsx choicesOf drops runners (the runner count reads 0); Admin.tsx auditSpecs drops the action groups (actions read 2); api.ts getAuditRecords drops action (the path lacks action=run.).
+  await leg("hub wiring: Work and the audit log share the filter choices, filter runs the server's way, and send their filters", async () => {
     const fb = await import(join(ui, "components/FilterBar.tsx")), org = await import(join(ui, "components/Admin.tsx"));
         const f = (...v: string[]) => ({ values: v.map((value) => ({ value, n: 1 })), more: false }), c = fb.choicesOf({ repos: f("c/d", "a/b"), actors: f("bo", "ana"), models: f("sonnet", "haiku"), runners: { values: [{ value: "rn_x", name: "pod-1", n: 3 }, { value: "rn_y", name: null, n: 1 }], more: false } });
     eq([c, fb.choicesOf(undefined).repos], [{ repos: ["a/b", "c/d"], runners: [["rn_x", "pod-1"], ["rn_y", "rn_y"]], actors: ["ana", "bo"], models: ["haiku", "sonnet"] }, []], "the server's facets, each by name");
@@ -1527,19 +1511,14 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   const ok = (c: unknown, w: string): void => { if (!c) throw new Error(w); };
   const data = await import(join(ui, "lib/data.ts")), pages = await import(join(ui, "lib/pages.ts")), router = await import(join(ui, "lib/router.ts")), api = await import(join(ui, "api.ts"));
   const sh = await import(join(ui, "components/Shell.tsx")), se = await import(join(ui, "components/Settings.tsx")), pal = await import(join(ui, "components/Palette.tsx"));
-  const shell = (o: Record<string, unknown> = {}): string => draw(sh.Shell, { view: "needs", counts: {}, repos: [], repo: null, onRepo: () => {}, open: false, navOpen: false, setNavOpen: () => {}, onNew: () => {}, onToggleTheme: () => {}, theme: null, children: null, ...o });
+  const shell = (o: Record<string, unknown> = {}): string => draw(sh.Shell, { menu: "needs", title: "Needs you", needs: 0, open: false, onStart: () => {}, onToggleTheme: () => {}, theme: null, children: null, ...o });
   const tags = (h: string, re: RegExp): string[] => [...h.matchAll(re)].map((m) => m[1]!);
 
-  await leg("frame D1: only a repository a run names is listed; the sidebar is the work lists with Pull request checks, Repositories, and More", () => {
+  await leg("frame D1: only a repository a run names is listed; the menu is six pages, and Spend and Why runs fail are not among them: Montrics holds both", () => {
     eq(data.repoList([]), [], "no run");
     eq(data.repoList([row({}), row({ origin_repo: null }), row({ origin_repo: null, issue_ref: "a/b#3" })]), ["a/b", "o/r"], "named by runs");
     eq(data.repoList([row({}), data.inFolder(row({ origin_repo: null }), "s", { s: "plain" }), data.inFolder(row({}), "s", { s: "other" })], ["O/R", "a/recorded"]), ["a/recorded", "o/r", "plain"], "a folder with no remote, and a recorded repository, once each");
-    const h = shell();
-    ok(h.includes("None seen yet") && !/class="repo[^"]*" href/.test(h), "an empty Hub lists a repository");
-    eq(tags(h, /<div class="sec">([^<]+)</g), ["Repositories", "More"], "groups");
-    ok(shell({ counts: { all: 3 } }).includes("No name recorded yet"), "work with no name reads as none seen");
-    const links = tags(h, /<a href="(#[^"]+)"/g);
-    eq(links, ["#needs", "#running", "#delivered", "#history", "#all", "#checks", "#runners", "#deploys", "#moves", "#knowledge", "#spend", "#causes", "#setup"], "links in order");
+    eq(tags(shell(), /<a href="(#[^"]+)"/g), ["#needs", "#work", "#repos", "#deploys", "#montrics", "#settings"], "links in order");
   });
   await leg("frame D2: an unknown repository reads in plain words with a next step and no error; the sentence the server sends for one is recognised, no other failure is", async () => {
     const h = draw(sh.RepoUnknown, { onHandIn: () => {} });
@@ -1567,11 +1546,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq([red("FAILED", ""), red("TESTED", ""), red(null, "Not proven: a test fails on this pull request"), red(null, "Not proven: the checks ran and did not hold"), pages.isRedCheck(null)], [true, false, true, false, false], "red");
     eq([pages.labelClass("NOT_PROVEN"), pages.labelClass("TESTED"), pages.labelClass("SPEC_CONFLICT"), pages.labelClass("RUNNING"), pages.labelClass(null)], ["chip warn", "chip c-rev", "chip warn", "chip run", "chip idle"], "run labels unchanged");
   });
-  await leg("frame D6: #checks is its own page, the sidebar marks it and nothing else", () => {
+  await leg("frame D6: #checks is its own page under Repositories, the old #spend and #causes are marked under Montrics, and the menu marks one entry only", async () => {
     eq(router.parse("#checks").hub, "checks", "route");
-    const cur = (o: Record<string, unknown>): string[] => tags(shell(o), /<a href="(#[^"]+)"[^>]*aria-current="page"/g);
-    eq([cur({ hub: "checks" }), cur({ view: "spend" }), cur({ view: "setup" })], [["#checks"], ["#spend"], ["#setup"]], "current");
-    ok(shell({ hub: "checks" }).includes("<h1>Pull request checks</h1>"), "page title");
+    const nav = await import(join(ui, "lib/nav.ts")), cur = (h: string): string[] => tags(shell({ menu: nav.menuOf(router.parse(h)) }), /<a href="(#[^"]+)"[^>]*aria-current="page"/g);
+    eq(["#checks", "#montrics", "#spend", "#causes", "#settings"].map(cur), [["#repos"], ["#montrics"], ["#montrics"], ["#montrics"], ["#settings"]], "current");
+    ok(shell({ title: "Pull request checks" }).includes("Pull request checks</h1>"), "page title");
   });
   await leg("frame D7: the palette opens Pull request checks once, and Changes, Goals and the product pages are not in it", () => {
     const a = pal.paletteActions({ repos: [], org: false, onNew: () => {}, onToggleTheme: () => {} }) as { label: string }[];

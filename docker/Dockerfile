@@ -30,12 +30,12 @@ RUN bun run build:all
 FROM ubuntu:24.04
 
 LABEL maintainer="Lokesh Mure"
-LABEL version="13.4.0"
+LABEL version="13.6.0"
 # v7.4.5 fix (BUG-3): override the OCI-standard image.version label that
 # BuildKit auto-injects from the FROM ubuntu:24.04 base. Registries and
 # scanners read this; without the override they reported the Ubuntu version
 # (24.04) instead of the Loki Mode version.
-LABEL org.opencontainers.image.version="13.4.0"
+LABEL org.opencontainers.image.version="13.6.0"
 LABEL description="Loki Mode by Autonomi - Autonomous spec-to-product system (RARV-C closure loop). Providers: Claude Code (CLI or Agent SDK) and opencode"
 LABEL url="https://www.autonomi.dev/"
 
@@ -137,12 +137,10 @@ COPY --chown=loki:loki references/ ./references/
 COPY --chown=loki:loki docs/ ./docs/
 COPY --chown=loki:loki providers/ ./providers/
 COPY --chown=loki:loki agents/ ./agents/
-COPY --chown=loki:loki memory/ ./memory/
 COPY --chown=loki:loki assets/ ./assets/
 COPY --chown=loki:loki tools/ ./tools/
 COPY --chown=loki:loki events/ ./events/
 COPY --chown=loki:loki dashboard/ ./dashboard/
-COPY --chown=loki:loki learning/ ./learning/
 COPY --chown=loki:loki magic/ ./magic/
 COPY --chown=loki:loki templates/ ./templates/
 COPY --chown=loki:loki integrations/ ./integrations/

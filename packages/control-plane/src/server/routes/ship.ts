@@ -1,6 +1,6 @@
 // GET /v1/ship/history and GET /v1/ship/scorecard: what was deployed where, with every check and rollback, and the scorecard, for each repository on this
 // machine. New file: no route owned the ship record (loki-ts/src/ship/ledger.ts). Read only and loopback only, as the other routes that read this
-// machine's folders. POST /v1/ship/accept and POST /v1/ship/rollback (13.5.0) answer a held deploy by running the same `loki deploy` command the terminal
+// machine's folders. POST /v1/ship/accept and POST /v1/ship/rollback answer a held deploy by running the same `loki deploy` command the terminal
 // runs, so the page and the terminal write the same ledger line and say the same sentence; nothing here deploys or names a secret.
 import { userInfo } from "node:os";
 import type { Context } from "hono";
@@ -57,7 +57,10 @@ export function mount(ctx: RouteCtx): void {
       if (reason.length < 1 || reason.length > 300) return refuse(400, { error: "Give a reason of 1 to 300 characters." }, "bad reason", name);
       if (reason.startsWith("-")) return refuse(400, { error: "The reason must not start with a dash." }, "bad reason", name);
       if (kind === "rollback" && environment === "production" && b["confirm"] !== environment) return refuse(400, { error: "Type the environment name to roll back production." }, "production not confirmed", name);
-      const folder = repositories(ctx.repoDir, repo)[0]?.dir;
+      // the whole name, or a shorter one that only one repository here has: a deploy is never decided for a repository somebody did not mean
+      const found = repositories(ctx.repoDir, repo), exact = found.find((r) => r.key === repo);
+      if (!exact && found.length > 1) return refuse(409, { error: `More than one repository on this machine is called ${repo}. Name it in full: ${found.map((r) => r.key).join(", ")}.`, code: "repo_ambiguous" }, "more than one repository", name);
+      const folder = (exact ?? found[0])?.dir;
       if (!folder) return refuse(404, { error: "This repository is not on this machine, so the Hub cannot reach it.", code: "repo_not_local" }, "repo not local", name);
       const actor = actorLabel(), by = personOf(actor).startsWith("error:") ? userInfo().username : actor;
       const argv = [ctx.startBin ?? "loki", "deploy", kind, "--target", target, "--environment", environment, "--by", by, "--reason", reason];

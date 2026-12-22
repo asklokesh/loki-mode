@@ -76,6 +76,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["DELETE", "/v1/work/:id/ack", "runs:write"],
   ["GET", "/v1/runners", "runs:read"],
   ["GET", "/v1/runs/:source/:run/checks", "runs:read"],
+  ["GET", "/v1/runs/:source/:run/result", "runs:read"], // the four lines of one run (runOfPath, and runInOrg in the route)
   // safe at scale (13.3.0): grants (routes/grants.ts), the trust mark (routes/trust.ts) and what a run reached and who acted in it (routes/safety.ts).
   // An agent's credential holds runs:read alone, so it reads its own run and is refused every one of the writes here.
   ["GET", "/v1/grants", "runs:read"],
@@ -85,6 +86,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/runs/:source/:run/safety", "runs:read"],
   ["GET", "/v1/runs/:source/:run/trace", "runs:read"],
   ["GET", "/v1/runs/:source/:run/trust", "runs:read"],
+  ["GET", "/v1/runs/:source/:run/outside", "runs:read"],
   ["POST", "/v1/runs/:source/:run/distrust", "runs:write"],
   // the token's own organisation
   ["GET", "/v1/whoami", "org:read"],
@@ -131,6 +133,11 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/runs/:source/:run/retry", "machine"],
   ["POST", "/v1/runs/:source/:run/resume", "machine"],
   ["POST", "/v1/runs/:source/:run/verify", "machine"],
+  // each runs a command, or writes a folder, on this machine: its owner's
+  ["POST", "/v1/runs/:source/:run/undo", "machine"],
+  ["POST", "/v1/ship/accept", "machine"],
+  ["POST", "/v1/ship/rollback", "machine"],
+  ["POST", "/v1/repos/add", "machine"],
   // ingest (#792): the owner, or a run token a queue worker derived for the run it started (runs:ingest, which no role and so no API token holds);
   // a scoped API token is refused here before the body is read.
   ["POST", "/v1/ingest", "runs:ingest"],
@@ -224,6 +231,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/queue/items/:id/fail", "queue:work"],
   ["POST", "/v1/queue/items/:id/cancel", "work:start"], // #860: of its own organisation
   ["POST", "/v1/queue/items/:id/release", "queue:work"],
+  ["POST", "/v1/queue/items/:id/hold", "queue:work"], // the ending held, as the release row
+  ["POST", "/v1/queue/items/:id/unhold", "work:start"], // a person puts a held item back, as the cancel row; an agent's credential cannot
   ["GET", "/v1/queue/settings", "machine"], // F4 (#828): the Hub halt switch and open-item caps, owner only
   ["POST", "/v1/queue/settings", "machine"],
   // lane B2 campaigns (mounted only with LOKI_QUEUE=control on the server, behind the queue's guard): owner only in this release

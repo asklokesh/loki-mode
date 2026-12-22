@@ -125,7 +125,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 /* a piece of work in the list: its title over the whole row, then its label and what it cost, then where it is from */
 .wg .row .t,.row[data-goal] .t{grid-column:2/-1}
 .wg .row .r,.row[data-goal] .r{grid-column:2/-1;grid-row:auto;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;margin:3px 0}
-.wg .row .ic,.row[data-goal] .ic{grid-row:span 4}
+.wg .row .ic,.row[data-goal] .ic{grid-row:span 3}
 .wg .row .r .chip{max-width:none}
 .wg .row .m{grid-column:2/-1;white-space:normal;overflow-wrap:anywhere}
 .row .r{grid-row:span 2;text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:5px}
@@ -264,6 +264,7 @@ ul.runlist li>span:last-child{overflow-wrap:anywhere}
 details{margin-top:10px}
 summary{cursor:pointer;color:var(--fg2);font-size:13px;font-weight:600;list-style:none;display:inline-flex;align-items:center;gap:6px;background:var(--sunk);border-radius:999px;padding:4px 12px}
 summary::-webkit-details-marker{display:none}
+summary>h3,summary>h4{margin:0}
 summary::after{content:"+"}details[open]>summary::after{content:"-"}
 .raw{margin-top:10px;background:var(--sunk);border-radius:14px;padding:12px 14px;font:12.5px/1.6 var(--mono);color:var(--fg2);overflow-x:auto;white-space:pre-wrap;word-break:break-word}
 .diff{margin-top:12px;border-radius:16px;overflow:hidden;background:var(--sunk);font:12.5px/1.7 var(--mono);overflow-x:auto}
@@ -297,6 +298,7 @@ th{text-align:left;font-weight:500;color:var(--fg3);font-size:12.5px;padding:10p
 td{padding:12px;border-top:1px solid var(--line);vertical-align:middle;text-align:left}
 td.num,th.num,td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .tw{overflow-x:auto;background:var(--panel);border-radius:20px;box-shadow:var(--sh);padding:4px 8px}
+.anyw td:nth-child(n+4){overflow-wrap:anywhere}
 .card .tw{background:none;box-shadow:none;padding:0;border-radius:0}
 .card:not(.flush)>.tw{margin:8px -12px 0} /* a cell's text lines up with the card's title */
 td.load-cell{padding-top:0;padding-bottom:0}
@@ -419,6 +421,7 @@ dialog::backdrop{background:rgba(17,16,24,.35);backdrop-filter:blur(8px)}
 .dlg textarea:focus{border-color:var(--ac)}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
 .fields label{display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:var(--fg3);font-weight:500}
+.fields label:has([type="checkbox"]){flex-direction:row;align-items:center;grid-column:1/-1}
 .fields select,.fields input{border:1px solid var(--line2);border-radius:14px;padding:9px 12px;background:var(--panel);min-width:0}
 .pre{border-radius:16px;padding:12px 16px;background:var(--sunk);font-size:13px}
 .pre b{font-weight:600}
@@ -532,23 +535,38 @@ td input[type="checkbox"]{width:16px;height:16px}
 .stoprow{margin:8px 0;padding:10px 0;border-top:1px solid var(--line)}
 .stoppanel input[type="text"]{border:1px solid var(--line2);border-radius:14px;padding:7px 12px;background:var(--panel);width:100%;max-width:420px;margin-top:6px}
 
-/* Lane frame: the classes the pages share (contract names). pills: the Work list's four filters. need: one matter on Needs you. four: Done, Left, Who, Next. acts: the buttons the server offered. */
+/* What the pages share. pills: the Work list's four filters. acts: a row of buttons. */
 .pills{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
 .pills a,.pills button{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 14px;border-radius:999px;background:var(--panel);box-shadow:var(--sh);color:var(--fg2);font-weight:500;font-size:13.5px;text-decoration:none;cursor:pointer}
 .pills a:hover,.pills button:hover{color:var(--fg)}
 .pills a[aria-current="page"],.pills button[aria-pressed="true"]{background:var(--ink);color:var(--onink)}
 .pills .n{font-variant-numeric:tabular-nums;opacity:.75}
-.need{display:grid;gap:10px;padding:18px 20px;border-radius:22px;background:var(--panel);box-shadow:var(--sh);margin-bottom:12px}
-.need h3{font:600 15.5px/1.35 var(--disp);margin:0}
-.need .why{color:var(--fg2);margin:0}
-.need.odd{border-left:4px solid var(--warn)}
-.four{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 14px;margin:0}
-.four dt{color:var(--fg3);font:500 12.5px/1.6 var(--sans)}
-.four dd{margin:0;overflow-wrap:anywhere}
-.four.compact{display:block}
 .acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .acts .btn{min-height:40px}
 .acts .instead{color:var(--fg2);font-size:13.5px;margin:0}
+.pills .sub{margin-left:0;color:inherit;opacity:.75}
+.lh .pills{gap:6px;margin:10px 0 0}
+.lh .pills a{padding:0 11px;font-size:13px}
+.rowpr{display:block;margin:-9px 0 10px 46px;font-size:12.5px;color:var(--ac)}
+.rowpr:hover{text-decoration:underline}
+label.fld{display:block;margin:8px 0;font-size:13px;color:var(--fg2)}
+label.fld input{display:block;width:100%;max-width:420px;margin-top:4px}
+/* the engine's four lines, the Details fold and the start box */
+.fourlines{margin:0 0 12px}
+.fourlines .fl-chip{margin-bottom:8px}
+.fourlines.compact{display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap}
+details.details>summary{cursor:pointer}
+.card.lead.bad{border-color:var(--bad)}
+.startbox{display:flex;flex-direction:column;gap:12px;min-width:0}
+.startbox textarea{width:100%;min-height:96px;resize:vertical}
+.ask .btns{margin-top:12px}
+@media (max-width:620px){
+  .gh{grid-template-columns:20px minmax(0,1fr)}
+  .gh .dim{grid-column:2}
+  /* room inside the scroller for the pills' shadow, taken back outside so the row stays in line; clear of the search box above */
+  .pills,.lh .pills{overflow-x:auto;flex-wrap:nowrap;padding:4px 16px 14px;margin:10px -16px 0;scrollbar-width:none}
+  .pills a{flex:none}
+}
 
 /* Montrics: the page of numbers (components/Montrics.tsx, Chart.tsx), the list a number opens (dialog.mrows) and the path of a run's trace. The class names follow the mockup; the ones the
    Hub already uses for something else (.bar the top bar, .num a figure cell, .tl a timeline row) are scoped under .mon, .mrows or .trace so they keep their old meaning elsewhere.

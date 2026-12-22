@@ -10,10 +10,11 @@ import type { Deploy, Facts, MeasureId, Period, Piece, Pr, Scope, Try } from "..
 import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
 import { within, type View } from "../db/company.ts";
 import type { Db } from "../db/migrate.ts";
-import { changes, events, prOutcomes, prState, runs, scorecards, teamRepos, workAcks } from "../db/schema.ts";
+import { changes, events, localRepos, orgs, prOutcomes, prState, runs, scorecards, teamRepos, teams, workAcks } from "../db/schema.ts";
 import { effectiveVerdict } from "./integrity.ts";
 import { titleOf } from "./runs.ts";
-import { groupOf, pausedRuns, waitingOf } from "./routes/work.ts";
+import { queueEnds } from "./routes/queue.ts";
+import { groupOf, pausedRuns, waitingOf, withQueue } from "./routes/work.ts";
 
 const DAY_MS = 86_400_000;
 export const FACTS_TTL_MS = 30_000;
@@ -94,6 +95,8 @@ function build(db: Db, view: View | undefined, now: number): Facts {
   const acks = new Map(db.select().from(workAcks).all().map((a) => [a.workId, a]));
   const paused = new Map(pausedRuns(db, null).map((p) => [`${p.source_id}/${p.run_id}`, p]));
 
+  const queueEnd = queueEnds(db.$client);
+
   const pieces: Piece[] = [];
   for (const [id, list] of groups) {
     const latest = list[list.length - 1]!;
@@ -117,18 +120,21 @@ function build(db: Db, view: View | undefined, now: number): Facts {
         usd: r.costUsd, partial_usd: r.partialUsd, agent_sessions: r.totalSessions, trace_id: r.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null,
       };
     });
-    let waiting: Piece["waiting"] = null;
+    let waiting: Piece["waiting"] = null, later: Piece["later"] = null;
     const p = paused.get(keyOf(latest));
     if (!latest.endedAt && p) waiting = { on: "paused", since: p.at, why: p.why ?? "The watch paused the run" };
-    else if (latest.endedAt) {
-      const w = waitingOf({ verdict: verdict(latest), pr: pr?.state, hasPr: !!url, outcome: sayOutcome });
-      const a = acks.get(id);
-      if (w.waiting && !(a && a.runId === latest.runId)) waiting = { on: w.waiting.on, since: latest.endedAt, why: w.waiting.why };
+    else {
+      const q = queueEnd(latest), a = acks.get(id);
+      const w = withQueue(latest.endedAt ? waitingOf({ verdict: verdict(latest), pr: pr?.state, hasPr: !!url, outcome: sayOutcome }) : null, q, pr?.state);
+      if (w.waiting && !(a && a.runId === latest.runId)) waiting = { on: w.waiting.on, since: w.waiting.on === q?.ending ? q.since : latest.endedAt, why: w.waiting.why };
+      if (w.later) later = { since: w.later.since, why: w.later.why };
+      // its item is back in the queue, so no process works on it: a try with no end is waiting, never running or lost
+      if ((w.later || waiting) && !latest.endedAt) tries[tries.length - 1]!.state = "waiting";
     }
     const repo = repoOf(latest), org = latest.orgId;
     pieces.push({
       id, title: titles.get(keyOf(latest)) ?? latest.issueRef ?? latest.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: list[0]!.startedAt,
-      goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? null, tries, pr, waiting,
+      goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? null, tries, pr, waiting, later,
     });
   }
 
@@ -140,13 +146,24 @@ function build(db: Db, view: View | undefined, now: number): Facts {
     if (status && c.deployAt) deploys.push({ id: c.changeId, piece_id: pieceOfChange.get(c.changeId) ?? null, org: c.orgId, repo: c.repo?.toLowerCase() ?? null, env: c.deployEnv, at: c.deployAt, status });
   }
 
+  // a machine that went silent, by the name a person knows it by: its runner's, else the folder it works in, and the repository. The id of its source says nothing to a reader.
+  const folders = new Map(db.select({ id: localRepos.sourceId, name: localRepos.name }).from(localRepos).all().map((x) => [x.id, x.name])), runnerOf = new Map(newest.map((r) => [keyOf(r), r.runnerName]));
   const lateBy = new Map<string, string>();
-  for (const p of pieces) { const t = p.tries[p.tries.length - 1]!; if (t.state === "lost" && t.last_heard_at) { const have = lateBy.get(t.source_id); if (!have || t.last_heard_at > have) lateBy.set(t.source_id, t.last_heard_at); } }
+  for (const p of pieces) {
+    const t = p.tries[p.tries.length - 1]!;
+    if (t.state !== "lost" || !t.last_heard_at) continue;
+    const name = runnerOf.get(`${t.source_id}/${t.run_id}`) || folders.get(t.source_id), what = `${name ? `${name}` : "A machine"}${p.repo ? ` (${p.repo})` : ""}`, have = lateBy.get(what);
+    if (!have || t.last_heard_at > have) lateBy.set(what, t.last_heard_at);
+  }
+  // the names of the organisations and teams of the pieces in view; one id used by two organisations under two names reads as both
+  const seenOrgs = new Set(pieces.map((p) => p.org)), seenTeams = new Set(pieces.flatMap((p) => p.teams)), names = { orgs: {} as Record<string, string>, teams: {} as Record<string, string> };
+  for (const o of db.select({ id: orgs.id, name: orgs.name }).from(orgs).all()) if (seenOrgs.has(o.id) && o.name) names.orgs[o.id] = o.name;
+  for (const t of db.select({ org: teams.orgId, id: teams.id, name: teams.name }).from(teams).all()) if (seenOrgs.has(t.org) && seenTeams.has(t.id) && t.name) { const have = names.teams[t.id]; names.teams[t.id] = have && have !== t.name ? `${have} or ${t.name}` : t.name; }
   const removed = db.$client.query(`select count(*) n from audit where action = 'run.remove'${view ? ` and org_id in (${view.orgs.map(() => "?").join(",") || "null"})` : ""}`).get(...(view ? view.orgs : [])) as { n: number };
   const lastRun = rows.reduce((m, r) => (r.lastEventAt && r.lastEventAt > m ? r.lastEventAt : m), "");
   return {
     now: iso(now), pieces, deploys, read_at: { runs: lastRun || iso(now), prs: [...states.values()].map((s) => s.checkedAt).sort().pop() ?? null },
-    late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removed.n,
+    late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removed.n, names,
   };
 }
 

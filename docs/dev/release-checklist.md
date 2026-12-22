@@ -181,13 +181,13 @@ Wait for the Release workflow publish-npm job to land (seconds after the push). 
 
 ### Distribution Channel Checklist
 
-| Channel | Dashboard API | Control Plane | Memory System | Skills/References |
-|---------|--------------------------|------------------------------|---------------|-------------------|
-| npm     | `dashboard/*.py`         | `packages/control-plane/ui/dist/index.html` | `memory/`     | `skills/`, `references/` |
-| Docker  | `COPY dashboard/`        | `deploy/hub/Dockerfile` (Hub image; not published by release.yml) | `memory/` | `skills/`, `references/` |
-| Homebrew| Full tarball             | Full tarball                 | Full tarball  | Full tarball |
-| VSCode  | DEPRECATED v7.2.0 -- no longer published | -- | -- | -- |
-| Release | Skill-only zip           | N/A                          | N/A           | `references/` |
+| Channel | Dashboard API | Control Plane | Skills/References |
+|---------|--------------------------|------------------------------|-------------------|
+| npm     | `dashboard/*.py`         | `packages/control-plane/ui/dist/index.html` | `skills/`, `references/` |
+| Docker  | `COPY dashboard/`        | `deploy/hub/Dockerfile` (Hub image; not published by release.yml) | `skills/`, `references/` |
+| Homebrew| Full tarball             | Full tarball                 | Full tarball |
+| VSCode  | DEPRECATED v7.2.0 -- no longer published | -- | -- |
+| Release | Skill-only zip           | N/A                          | `references/` |
 
 ### Credentials (GitHub Secrets)
 `NPM_TOKEN`, `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`.
@@ -224,7 +224,7 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `autonomy/hooks/child-cap.sh` | 9 | kept | none | a CLI hook has to be a command; it holds the cap a person set on child sessions |
 | `autonomy/hooks/migration-hooks.sh` | 473 | deleted | Transform | plan 8.2: old modernize code deleted when transform/ ships |
 | `autonomy/hooks/quality-gate.sh` | 51 | ported | Scale | proposed: rest of the bash CLI |
-| `autonomy/hooks/store-episode.sh` | 54 | deleted | Knowledge | plan 6: memory is replaced by knowledge/ |
+| `store-episode.sh` (in autonomy/hooks) | 54 | deleted (done, slimming release) | Knowledge | plan 6: memory is replaced by knowledge/ |
 | `autonomy/hooks/track-metrics.sh` | 18 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/hooks/validate-bash.sh` | 1,641 | ported | 13.0 Core | proposed: the command guard is containment |
 | `autonomy/intent.sh` | 414 | ported | Plan and goals | proposed: the intent ledger belongs to plan/ |
@@ -260,25 +260,25 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 
 | Folder or file | Python lines | Fate | Target release | Basis |
 | --- | ---: | --- | --- | --- |
-| `autonomy/trigger-server.py` (named) | 3,631 | ported | Runner and entry | proposed: the webhook receiver, remote-submit API and Sentry intake are entry paths; plan 6 names this row |
+| `autonomy/trigger-server.py` (named) | 3,660 | ported; kept this release | Runner and entry | proposed: the webhook receiver, remote-submit API and Sentry intake are entry paths; plan 6 names this row. Kept in the slimming release because `loki trigger` in `autonomy/loki` still starts it (line 9647) and TypeScript names it as the shared steering rule |
 | `autonomy/lib/workspace.py` (named) | 1,029 | ported | Plan and goals | plan 4 step 4: work orders are built from it, not beside it; plan 6 names this row |
 | `autonomy/` Python, every other file | 14,475 | ported or deleted with the bash CLI | Scale | plan 6; each file's capability list is written before it is deleted |
-| `memory/` | 16,486 | deleted | Knowledge | plan 6: replaced by knowledge/ after the MCP port |
-| `learning/` | 3,254 | deleted | Knowledge | plan 6: replaced by knowledge/ after the MCP port |
+| `memory/` | 15,667 | deleted (done, slimming release) | Knowledge | plan 6: replaced by knowledge/ after the MCP port |
+| `learning/` | 3,254 | deleted (done, slimming release) | Knowledge | plan 6: replaced by knowledge/ after the MCP port |
 | `tools/` | 6,413 | index and search ported; the rest deleted if uncalled | Knowledge | plan 6 and 8.2: the old index tools go in Knowledge |
 | `dashboard/` | 3,735 | deleted | Company | plan 6; proposed target: the Company release's admin and audit pages replace it |
 | `magic/` | 3,316 | kept until the bash CLI goes | Scale | `loki magic` and three MCP tools run on it (`docs/dev/diet-ledger.md`) |
 | `state/` | 191 | kept until the bash CLI goes | Scale | `loki state query` imports `state/sqlite_backend.py` (`docs/dev/diet-ledger.md`) |
 | `agents/custom_agents.py` | 280 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
 | `agents/hub_install.py` | 665 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
-| `agents/managed_registry.py` | 247 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
+| `managed_registry.py` (in agents) | 247 | deleted (done, slimming release) | Plan and goals | nothing called it; row in diet-ledger.md |
 | `events/__init__.py` | 25 | deleted | Company | proposed: the audit rewrite in the Company release replaces the Python event bus |
 | `events/bus.py` | 621 | deleted | Company | proposed: the audit rewrite in the Company release replaces the Python event bus |
 | `integrations/openclaw/bridge/__init__.py` | 1 | ported | Scale | proposed: rest of the Python |
 | `integrations/openclaw/bridge/__main__.py` | 88 | ported | Scale | proposed: rest of the Python |
 | `integrations/openclaw/bridge/schema_map.py` | 181 | ported | Scale | proposed: rest of the Python |
 | `integrations/openclaw/bridge/watcher.py` | 100 | ported | Scale | proposed: rest of the Python |
-| `providers/managed.py` | 940 | ported | 13.0 Core | proposed: adapter contract |
+| `managed.py` (in providers) | 940 | deleted (done, slimming release) | 13.0 Core | nothing called it; row in diet-ledger.md |
 | `scripts/usage-governor.py` | 1,383 | ported | Runner and entry | proposed: the usage governor belongs to the plain runner |
 | `scripts/vpr-pytest-boot/loki_vpr_boot.py` | 162 | kept | - | proposed: runs inside the verify-pr sandbox for Python repositories, not Loki's own code path |
 | `scripts/vpr-pytest-boot/loki_vpr_plugin.py` | 34 | kept | - | proposed: same |

@@ -60,7 +60,7 @@ await leg("a runs row with a changed cost is named with both values and mended f
   const named = checkHub(t.db);
   const d = named.differences.find((x: { what: string }) => x.what.endsWith("r1: cost"));
   ok(d, `no cost difference: ${JSON.stringify(named.differences.map((x: { what: string }) => x.what))}`);
-  eq([d.a.value, d.b.value, d.mend, d.mended], ["$9.0", "$2.0", "counted again from its events", false], "named, not mended");
+  eq([d.a.value, d.b.value, d.mend, d.mended], ["$9.00", "$2.00", "counted again from its events", false], "named, not mended");
   ok(/9/.test(d.say) && /2/.test(d.say), `sentence ${d.say}`);
   const mended = checkHub(t.db, { mend: true });
   ok(mended.differences.length > 0 && mended.differences.every((x: { mended: boolean }) => x.mended), "mended flag");

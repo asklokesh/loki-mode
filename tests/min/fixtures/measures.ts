@@ -8,7 +8,7 @@ import { join } from "node:path";
 const root = process.argv[2] ?? process.cwd();
 const m = (f: string) => import(join(root, "loki-ts/src/measures", f));
 const { MEASURES, SIX } = await m("defs.ts");
-const C = await m("compute.ts");
+const C = await m("compute.ts"), T = await m("types.ts");
 const { localFacts } = await m("local.ts");
 
 const cell = (s: string): string => s.replace(/\|/g, "/").replace(/\s+/g, " ");
@@ -87,11 +87,15 @@ leg("M1 19 pieces and 25 tries went in", facts.pieces.length === 19 && facts.pie
 leg("M2 delivered is 6 pieces, merged in the period", fig("delivered").n === 6 && fig("delivered").text === "6", fig("delivered"));
 leg("M3 sessions are 25, one per try", fig("sessions").n === 25, fig("sessions").n);
 leg("M4 spent is 35.65 and 3 are unpriced", fig("spent").value === 35.65 && fig("spent").text === "$35.65" && fig("unpriced").n === 3 && /3 without a full price/.test(fig("spent").note), [fig("spent"), fig("unpriced").n]);
-leg("M5 every figure's n equals its rows, for all 18 measures", IDS.every((id) => fig(id).n === rows(id).length), IDS.filter((id) => fig(id).n !== rows(id).length));
+leg("M5 every figure's n equals its rows, for all 19 measures", IDS.every((id) => fig(id).n === rows(id).length), IDS.filter((id) => fig(id).n !== rows(id).length));
 leg("M6 still standing is 3 of 4, 1 taken back, 2 too early", fig("standing_known").text === "3 of 4" && fig("taken_back").n === 1 && fig("too_early").n === 2, [fig("standing_known").text, fig("taken_back").n, fig("too_early").n]);
 leg("M7 time to delivered: median 8 hours, slowest tenth over 2.1 days", fig("time_to_delivered").text === "8 hours" && /slowest tenth over 2.1 days/.test(fig("time_to_delivered").note), fig("time_to_delivered"));
 leg("M8 waiting is 2 and the oldest has waited 2 days", fig("waiting").n === 2 && fig("waiting").note === "oldest 2 days", fig("waiting"));
 leg("M9 not delivered is 6, none without a cause, a stop is a person's", fig("not_delivered").n === 6 && rows("not_delivered").every((r: any) => r.result.length > 0) && rows("not_delivered").some((r: any) => r.result === "A person stopped it"), rows("not_delivered").map((r: any) => r.result));
+const five = { ...facts, pieces: [["done", "VERIFIED", null, null], ["failed", "FAILED", null, null], ["not_now", "FAILED", null, { since: "2026-12-20T09:00:00Z", why: "Not now." }], ["held", "FAILED", { on: "held", since: "2026-12-20T09:00:00Z", why: "Held." }, null], ["unknown", "VERIFIED", { on: "unknown", since: "2026-12-20T10:00:00Z", why: "Cannot tell." }, null]]
+  .map(([id, label, waiting, later]: any) => ({ ...pieces[9], id, waiting, later, tries: [{ ...pieces[9].tries[0], run_id: id, label, ended_at: "2026-12-20T09:00:00Z" }] })) };
+const in5 = (id: string): string => rows(id, {}, P, five).map((r: any) => r.id).join(",");
+leg("M9b the five endings: each is counted where it belongs, a held one never as not delivered", in5("finished_no_pr") === "done" && in5("not_delivered") === "failed" && in5("not_now") === "not_now" && in5("waiting") === "held,unknown", ["finished_no_pr", "not_delivered", "not_now", "waiting"].map(in5));
 leg("M10 finished with no pull request 2, running 1, lost 1", fig("finished_no_pr").n === 2 && fig("running").n === 1 && fig("lost").n === 1, [fig("finished_no_pr").n, fig("running").n, fig("lost").n]);
 leg("M11 deploys 3, taken back 1, held 1", fig("deploys").n === 3 && fig("rollbacks").n === 1 && fig("deploys_held").n === 1, [fig("deploys").n, fig("rollbacks").n, fig("deploys_held").n]);
 const byRepo = C.split(facts, {}, P, "repo", addr);
@@ -101,6 +105,7 @@ leg("M14 a piece tried three times is one piece and three sessions", rows("sessi
 leg("M15 the end of the period is exclusive", C.rowsOf("delivered", facts, {}, { from: P.from, to: "2026-10-05T10:00:00.000Z" }).length === 0 && C.rowsOf("delivered", facts, {}, { from: "2026-10-05T10:00:00.000Z", to: P.to }).length === 6, null);
 leg("M16 cost per delivered piece is 5.94, and says so when nothing was delivered", C.costPerDelivered(facts, {}, P) === "$5.94" && C.costPerDelivered(facts, {}, { from: "2026-09-24T00:00:00Z", to: "2026-10-01T00:00:00Z" }) === "Nothing delivered", [C.costPerDelivered(facts, {}, P)]);
 leg("M17 a change is a count, a percent only from 20 and 20", C.changeText(4, 2, 30) === "2 more than the 30 days before" && C.changeText(25, 20, 30) === "5 more than the 30 days before (25%)" && C.changeText(30, 19, 7) === "11 more than the 7 days before" && C.changeText(4, 0, 30) === "none in the 30 days before" && C.changeText(0, 0, 1) === "none in the 1 day before either", null);
+leg("M17b the last 30 days are whole UTC days with today in them", JSON.stringify(T.lastDays(30, Date.parse("2026-12-22T12:00:00Z"))) === JSON.stringify({ from: "2026-11-23T00:00:00.000Z", to: "2026-12-23T00:00:00.000Z" }), T.lastDays(30, Date.parse("2026-12-22T12:00:00Z")));
 leg("M18 the one sentence is built from the six figures", /^Loki delivered 6 pieces of work in the last 90 days, /.test(C.sentence(facts, {}, P)) && /2 wait on people; the oldest has waited 2 days/.test(C.sentence(facts, {}, P)), C.sentence(facts, {}, P));
 const empty = { now: NOW, pieces: [], deploys: [], read_at: { runs: NOW, prs: null }, late: [], removed_runs: 0 };
 const emptyFigs = SIX.concat(IDS).map((id: string) => fig(id, {}, P, empty));

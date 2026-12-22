@@ -248,6 +248,21 @@ export function storePattern(base: string, pattern: Rec): string {
   return id;
 }
 
+/** Rebuild index.json from the episodes and patterns on disk, with the fields the two update functions write. */
+export function rebuildIndex(base: string): { total_memories: number } {
+  writable();
+  const file = join(base, "index.json");
+  writeJson(file, { version: "1.1.0", last_updated: nowIso(), topics: [], total_memories: 0, total_tokens_available: 0 });
+  for (const id of listEpisodes(base, null, Number.MAX_SAFE_INTEGER)) {
+    const ep = loadEpisode(base, id);
+    if (ep)
+      updateIndexWithEpisode(base, ep);
+  }
+  for (const p of loadPatterns(base))
+    updateIndexWithPattern(base, p);
+  return { total_memories: num(readJson(file)?.["total_memories"], 0) };
+}
+
 export function getStats(base: string): Rec {
   const index = readJson(join(base, "index.json")) ?? {};
   let episodic = 0;

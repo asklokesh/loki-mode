@@ -307,7 +307,7 @@ export const roundTotal = (rs: readonly Round[]): Pick<Round, "usd" | "unpriced"
 export const NEXT_STEP: Record<string, string> = { send_back: "Sent back to the builder", another_approach: "Started again with a different approach", change_model: "Moved to a stronger model", ask_person: "Asked you", hold: "Stopped working on it" };
 
 const ENGINE_WORD: Record<string, string> = { intake: "Preflight", plan: "Planning", wall: "Writing the tests first", implement: "Building", verify: "Checking", commit: "Committing", seal: "Signing the receipt", pr: "Opening the pull request", prove: "The proof session", review: "Review", fix: "A fix round" };
-const stageWord = (s: string | null): string => (s ? ENGINE_WORD[s] ?? `The ${s.replace(/_/g, " ")} step` : "A step");
+export const stageWord = (s: string | null): string => (s ? ENGINE_WORD[s] ?? `The ${s.replace(/_/g, " ")} step` : "A step");
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 const n = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 /** A reason for the feed: parentheses (settings, switches) dropped, then cut at 160 characters. */

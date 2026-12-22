@@ -106,11 +106,9 @@ export LOKI_TRACE_ENDPOINT=https://api.honeycomb.io   # or https://api.eu1.honey
 export LOKI_TRACE_HEADERS="x-honeycomb-team=YOUR_API_KEY,x-honeycomb-dataset=loki"
 ```
 
-`OTEL_EXPORTER_OTLP_HEADERS` is not read by Loki's own code. It takes effect
-only when the optional `@opentelemetry` packages are installed, because their
-exporter reads it; Loki's built-in fallback exporter sends no extra headers. A
-vendor that needs an API key header therefore needs those packages, or a local
-agent or collector that holds the key.
+`OTEL_EXPORTER_OTLP_HEADERS` is read when `LOKI_TRACE_HEADERS` is unset. Both are
+kept out of every session. `LOKI_OTEL_ENDPOINT`, the older name of
+`LOKI_TRACE_ENDPOINT`, still works and each run says the new name in one line.
 
 ## GitHub Enterprise SAML SSO
 

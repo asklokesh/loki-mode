@@ -52,9 +52,9 @@ function Move({ m }: { m: MoveOf }) {
 }
 
 /** quiet: drawn inside Deploys, so with no move, while reading, and on a failed read nothing about moves appears at all. */
-export interface MovesViewProps { moves: readonly MoveOf[] | null; unread: readonly { repo: string; id: string }[]; err: { status: number; message: string } | null; onRetry: () => void; quiet?: boolean }
+export interface MovesViewProps { moves: readonly MoveOf[] | null; unread: readonly { repo: string; id: string }[]; err: { status: number; message: string } | null; onRetry: () => void; quiet?: boolean; /** the folder name of one repository: only its moves are in moves and unread, and the page says so */ folder?: string }
 /** The page, pure in its props. A plan nobody went on with is folded away, so a dry run never hides a move under way. */
-export function MovesView({ moves, unread, err, onRetry, quiet = false }: MovesViewProps) {
+export function MovesView({ moves, unread, err, onRetry, quiet = false, folder }: MovesViewProps) {
   if (quiet && (err || !moves || (moves.length === 0 && unread.length === 0))) return null;
   const begun = (moves ?? []).filter((m) => m.slices.some((x) => x.step !== "planned"));
   const plans = (moves ?? []).filter((m) => !begun.includes(m));
@@ -62,6 +62,7 @@ export function MovesView({ moves, unread, err, onRetry, quiet = false }: MovesV
   if (err && (err.status === 403 || err.status === 404)) body = <EmptyState say="Moves are read from the folders of the computer that runs this Hub. Open the Hub there." next={<a className="btn" href="#all">See all work</a>} />;
   else if (err) body = <div className="err" role="alert">{err.message} <button type="button" className="btn" onClick={onRetry}>Try again</button></div>;
   else if (!moves) body = <Loading what="Reading the moves on this computer" />;
+  else if (folder && moves.length === 0 && unread.length === 0) body = <EmptyState say={`No old system is being moved in a folder called ${folder} on this computer.`} next={<a className="btn" href="#moves">See every move</a>} />;
   else if (moves.length === 0 && unread.length === 0) body = <EmptyState say="No old system is being moved on this computer." next={<p className="plain"><Say text="To see what a move would take, and change nothing, run `loki modernize . --to python3 --dry-run` in its folder." /></p>} />;
   else body = <>
     {unread.map((u) => <div key={u.id} className="note warn" role="status">A move in {u.repo} could not be read ({u.id}). Its log may be cut off.</div>)}
@@ -70,10 +71,12 @@ export function MovesView({ moves, unread, err, onRetry, quiet = false }: MovesV
   </>;
   const lede = <p className="lede">An old system moved in slices: each is proven to do what the old code did before anything runs it.</p>;
   if (quiet) return <section aria-label="Moves"><h2>Moves</h2>{lede}{body}</section>;
+  if (folder) return <div>{lede}{body}</div>;
   return <section className="page"><div className="dwrap">{lede}{body}</div></section>;
 }
 
-export function Moves({ quiet = false }: { quiet?: boolean } = {}) {
+/** repo: one repository (its page draws this under its Moves tab). A move is kept by the name of its folder, so the ones of a folder with the repository's name are shown. */
+export function Moves({ quiet = false, repo }: { quiet?: boolean; repo?: string } = {}) {
   const [got, setGot] = useState<{ moves: MoveOf[]; unread: { repo: string; id: string }[] } | null>(null);
   const [err, setErr] = useState<MovesViewProps["err"]>(null);
   const [again, setAgain] = useState(0);
@@ -84,5 +87,6 @@ export function Moves({ quiet = false }: { quiet?: boolean } = {}) {
     return () => { live = false; };
   }, [again]);
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
-  return <MovesView moves={got?.moves ?? null} unread={got?.unread ?? []} err={err} onRetry={retry} quiet={quiet} />;
+  const folder = repo?.split("/").pop(), mine = (x: { repo: string }): boolean => !folder || x.repo.toLowerCase() === folder.toLowerCase();
+  return <MovesView moves={got?.moves.filter(mine) ?? null} unread={got?.unread.filter(mine) ?? []} err={err} onRetry={retry} quiet={quiet} folder={folder} />;
 }

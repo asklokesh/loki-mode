@@ -2,7 +2,7 @@
 import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type RunStatement, type WhoAmI, type WorkCaps, type WorkItem, type WorkPr } from "../api";
 
 export type ListView = "needs" | "running" | "delivered" | "history" | "all";
-export type View = ListView | "causes" | "spend" | "setup" | "org";
+export type View = ListView | "setup" | "org";
 export const VIEWS: Record<ListView, [string, string]> = {
   needs: ["Needs you", "Decisions waiting on you"],
   running: ["Running", "Work in progress"],
@@ -12,7 +12,7 @@ export const VIEWS: Record<ListView, [string, string]> = {
 };
 /** The browser tab's title: how many pieces of work wait on a person, then the page, so a tab in the background says when it is needed. */
 export const tabTitle = (needs: number | null | undefined, page: string): string => `${needs ? `(${needs}) ` : ""}${page} - Loki Hub`;
-export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", history: "History", all: "All work", causes: "Why runs fail", spend: "Spend", setup: "Settings", org: "Organisation" };
+export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", history: "History", all: "All work", setup: "Settings", org: "Organisation" };
 
 export const STAGES = ["Preflight", "Contract", "Build", "Verify", "Deliver"] as const;
 /** The one table that maps engine stage names onto the five shown stages. A name not listed folds into the stage before it. */
@@ -121,18 +121,6 @@ export function spentPhrase(r: CostFacts): string {
   const use = usageWords(r);
   return use ? `${use}, no dollar price` : r.status === "running" && r.total_sessions === 0 ? "nothing measured yet" : "no dollar price";
 }
-
-/** A cause group's cost in words: the sum with how many runs had a measured price, or "not measured". Never $0 for an unpriced group. */
-export function causeCost(g: { count: number; cost: { usd: number | null; priced: number } }): string {
-  if (g.cost.usd === null) return "not measured";
-  const left = g.count - g.cost.priced;
-  return `$${g.cost.usd.toFixed(2)} over ${g.cost.priced} priced run${g.cost.priced === 1 ? "" : "s"}${left > 0 ? ` (${left} not measured)` : ""}`;
-}
-/** A cause whose subjects are check names (blame rules B07, B08, B11; loki-ts metrics/improve_causes.ts CHECK_RULES): those show by default. Any other
- *  subject is a stop code or a stage name, and shows only under Details. */
-export const checkCause = (g: { rules: string[] }): boolean => g.rules.length > 0 && g.rules.every((r) => r === "B07" || r === "B08" || r === "B11");
-/** How often, in words: "3 runs on 2 tasks". */
-export const causeHowOften = (g: { count: number; tasks: number }): string => `${g.count} run${g.count === 1 ? "" : "s"} on ${g.tasks} task${g.tasks === 1 ? "" : "s"}`;
 
 export const ago = (iso: string | null | undefined, now = Date.now()): string => {
   if (!iso) return "";
@@ -418,7 +406,7 @@ export const workChipClass = (label: string | null | undefined): string => { con
 
 /** The label pills over a list, as GET /v1/work takes them (label=). */
 export type WorkFilter = "all" | "review" | "work" | "verified";
-export const WORK_FILTERS: [WorkFilter, string][] = [["all", "All"], ["review", "Tested"], ["work", "Needs work"], ["verified", "Verified"]];
+export const WORK_FILTERS: [WorkFilter, string][] = [["all", "Any label"], ["review", "Tested"], ["work", "Needs work"], ["verified", "Verified"]];
 
 /** What built a run, in one short line from its statement fields ("opencode 1.4 on gpt-5, isolation container"); a field the run did not record says "not recorded". */
 export function builtBy(s: Pick<RunStatement, "adapter" | "adapter_version" | "model" | "isolation_tier">): string {

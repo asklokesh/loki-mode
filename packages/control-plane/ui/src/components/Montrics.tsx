@@ -5,6 +5,7 @@
 // Time is UTC and the page says so. Charts are in Chart.tsx.
 import { useCallback, useEffect, useState } from "react";
 import { downloadMontricsCsv, getMontrics, getMontricsSplit, HttpError, type Figure, type MeasureId, type MontricsPage, type SplitRow, type WhoAmI } from "../api";
+import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
 import { setQuery, useRoute, withQuery } from "../lib/router";
 import { Bars, Columns } from "./Chart";
@@ -30,8 +31,7 @@ export function askedOf(q: Readonly<Record<string, string>> | undefined): Asked 
 /** The period as the Hub is asked for it: UTC, from inclusive and to exclusive. 7, 30 and 90 days end at the end of today, so the question does not change all day. */
 export function periodOf(a: Pick<Asked, "period" | "from" | "to">, now = Date.now()): { from: string; to: string } {
   if (a.period === "dates" && /^\d{4}-\d{2}-\d{2}$/.test(a.from) && /^\d{4}-\d{2}-\d{2}$/.test(a.to)) return { from: `${a.from}T00:00:00.000Z`, to: new Date(Date.parse(`${a.to}T00:00:00.000Z`) + DAY).toISOString() };
-  const end = Math.floor(now / DAY) * DAY + DAY, n = Number(a.period) || 30;
-  return { from: new Date(end - n * DAY).toISOString(), to: new Date(end).toISOString() };
+  return lastDays(Number(a.period) || 30, now);
 }
 const scopeOf = (a: Asked): Record<string, string> => ({ org: a.org, team: a.team, repo: a.repo });
 /** The question the Hub is asked: the period and the three filters. */
@@ -52,8 +52,8 @@ export function withScope(address: string, q: Record<string, string>): string {
   return `${address.slice(0, at)}?${sp.toString()}`;
 }
 /** What the page was asked for, in words, for the line a printed copy carries. */
-export function printLine(p: Pick<MontricsPage, "period" | "scope" | "read_at">): string {
-  const scope = [p.scope.org, p.scope.team ? `team ${p.scope.team}` : "", p.scope.repo].filter(Boolean).join(", ");
+export function printLine(p: Pick<MontricsPage, "period" | "scope" | "read_at" | "names">): string {
+  const scope = [p.scope.org ? p.names?.orgs[p.scope.org] ?? p.scope.org : "", p.scope.team ? `team ${p.names?.teams[p.scope.team] ?? p.scope.team}` : "", p.scope.repo].filter(Boolean).join(", ");
   return `Montrics for ${p.period.from.slice(0, 10)} to ${day(Date.parse(p.period.to) - 1)}${scope ? `, ${scope}` : ""}. Read ${p.read_at.runs.slice(0, 16).replace("T", " ")} UTC.`;
 }
 
@@ -73,7 +73,7 @@ function Tile({ f, name, value, onOpen }: { f: Figure; name?: string; value?: st
 }
 
 const CAP = (s: string): string => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
-const WAIT_WORD: Record<string, string> = { answer: "An answer", review: "A review", decide: "A decision", start_again: "Starting again", next_step: "A next step", check: "A check", paused: "Paused" };
+const WAIT_WORD: Record<string, string> = { answer: "An answer", review: "A review", decide: "A decision", start_again: "Starting again", next_step: "A next step", check: "A check", paused: "Paused", held: "Held for a person", unknown: "Loki cannot tell" };
 /** How long the oldest has waited, from the ISO time the Hub sent; a text that is no time is printed as sent. */
 const oldestText = (o: string | null): string => (!o ? "" : Number.isFinite(Date.parse(o)) ? `oldest ${ago(o).replace(/ ago$/, "")}` : o);
 
@@ -101,8 +101,8 @@ function Split({ q, by, setBy, people, open }: { q: Record<string, string>; by: 
         <div className="tw"><table>
           <thead><tr><th>{head}</th><th className="num">Delivered</th><th className="num">Not delivered</th><th className="num">Waiting now</th><th className="num">Spent</th><th className="num">Per delivered piece</th><th className="num">Time to delivered</th></tr></thead>
           <tbody>{got.rows.map((r) => (
-            <tr key={r.key}>
-              <td>{r.key}</td>
+            <tr key={r.key} title={r.name && r.name !== r.key ? r.key : undefined}>
+              <td>{r.name ?? r.key}</td>
               <td className="num"><Count f={r.delivered} text={r.delivered.text} onOpen={open} /></td>
               <td className="num"><Count f={r.not_delivered} text={r.not_delivered.text} onOpen={open} /></td>
               <td className="num"><Count f={r.waiting} text={r.waiting.text} onOpen={open} /></td>
@@ -138,9 +138,9 @@ export function MontricsView({ page, asked, q, onOpen, onBy, onFilter, said, sha
     key: w.from, label: w.from.slice(5, 10), note: w.so_far ? "so far" : undefined,
     segments: [{ value: w.spent_usd, text: `$${w.spent_usd.toFixed(2)}`, rows: rowsAt("spent", q, w.from, w.to) }],
   }));
-  const picks = (label: string, key: "org" | "team" | "repo", values: string[]) => (
+  const picks = (label: string, key: "org" | "team" | "repo", values: string[], names: Record<string, string> = {}) => (
     <label>{label} <select value={asked[key]} onChange={(e) => onFilter(key, e.target.value)} aria-label={`Filter by ${label.toLowerCase()}`}>
-      <option value="">All</option>{asked[key] && !values.includes(asked[key]) ? <option value={asked[key]}>{asked[key]}</option> : null}{values.map((v) => <option key={v} value={v}>{v}</option>)}
+      <option value="">All</option>{asked[key] && !values.includes(asked[key]) ? <option value={asked[key]}>{names[asked[key]] ?? asked[key]}</option> : null}{values.map((v) => <option key={v} value={v}>{names[v] ?? v}</option>)}
     </select></label>
   );
   return (
@@ -167,7 +167,7 @@ export function MontricsView({ page, asked, q, onOpen, onBy, onFilter, said, sha
           <label>From <input type="date" value={asked.from || page.period.from.slice(0, 10)} onChange={(e) => onFilter("from", e.target.value)} aria-label="From date" /></label>
           <label>To <input type="date" value={asked.to || day(Date.parse(page.period.to) - 1)} onChange={(e) => onFilter("to", e.target.value)} aria-label="To date" /></label>
         </> : null}
-        {picks("Organisation", "org", page.filters.orgs)}{picks("Team", "team", page.filters.teams)}{picks("Repository", "repo", page.filters.repos)}
+        {picks("Organisation", "org", page.filters.orgs, page.names?.orgs)}{picks("Team", "team", page.filters.teams, page.names?.teams)}{picks("Repository", "repo", page.filters.repos)}
       </div>
       <p className="say" aria-live="polite">{page.say}</p>
       {page.removed ? <p className="sub">{page.removed}</p> : null}
@@ -183,7 +183,7 @@ export function MontricsView({ page, asked, q, onOpen, onBy, onFilter, said, sha
         <p className="act">
           Activity: <Count f={a.sessions} text={withNoun(a.sessions.text, "session", "sessions")} onOpen={onOpen} className="lnk" /> started on {a.pieces} {plural(a.pieces, "piece", "pieces")} of work,{" "}
           <Count f={a.running} text={a.running.text.includes("running") ? a.running.text : `${withNoun(a.running.text, "session", "sessions")} running now`} onOpen={onOpen} className="lnk" />
-          {a.lost.n > 0 ? <>, <Count f={a.lost} text={a.lost.text} onOpen={onOpen} className="lnk" /></> : null}, in {a.repositories} {plural(a.repositories, "repository", "repositories")}, asked for by {a.people} {plural(a.people, "person", "people")}. People are counted, never ranked.
+          {a.lost.n > 0 ? <>, <Count f={a.lost} text={a.lost.text} onOpen={onOpen} className="lnk" /></> : null}{a.not_now?.n ? <>, <Count f={a.not_now} text={`${withNoun(a.not_now.text, "piece", "pieces")} Loki comes back to by itself`} onOpen={onOpen} className="lnk" /></> : null}, in {a.repositories} {plural(a.repositories, "repository", "repositories")}, asked for by {a.people} {plural(a.people, "person", "people")}. People are counted, never ranked.
         </p>
         <section className="graphs">
           <div className="card wide">

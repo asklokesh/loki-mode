@@ -10,8 +10,11 @@ type Address = (id: MeasureId, more?: Record<string, string>) => string;
 const same = (v: string | null | undefined, want: string | undefined): boolean => want === undefined || want === "" || (want === NONE ? v == null || v === "" : (v ?? "").toLowerCase() === want.toLowerCase());
 const teamIs = (p: Piece, want: string | undefined): boolean => want === undefined || want === "" || (want === NONE ? p.teams.length === 0 : p.teams.some((t) => t.toLowerCase() === want.toLowerCase()));
 
-/** The facts narrowed to a scope. A repository is one whatever its spelling (lower case). A model or person keeps only that model's or person's tries. Pure. */
+/** The facts narrowed to a scope. A repository is one whatever its spelling (lower case). A model or person keeps only that model's or person's tries. Pure; the newest answer for one
+ *  set of facts is kept, because every figure of a page asks for the same one. */
 export function scoped(f: Facts, s: Scope): Facts {
+  const key = JSON.stringify([s.org, s.team, s.repo, s.model, s.person]), have = lastScope.get(f);
+  if (have?.key === key) return have.facts;
   let pieces: Piece[] = f.pieces.map((p) => ({ ...p, repo: p.repo === null ? null : p.repo.toLowerCase() })).filter((p) => same(p.org, s.org) && teamIs(p, s.team) && same(p.repo, s.repo));
   if (s.model || s.person) {
     pieces = pieces.map((p) => ({ ...p, tries: p.tries.filter((t) => same(t.model, s.model) && same(t.person, s.person)) })).filter((p) => p.tries.length > 0);
@@ -23,8 +26,11 @@ export function scoped(f: Facts, s: Scope): Facts {
     if (s.team) return repos.has(d.repo?.toLowerCase() ?? null);
     return true;
   };
-  return { ...f, pieces, deploys: f.deploys.filter(keep).map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })) };
+  const facts = { ...f, pieces, deploys: f.deploys.filter(keep).map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })) };
+  lastScope.set(f, { key, facts });
+  return facts;
 }
+const lastScope = new WeakMap<Facts, { key: string; facts: Facts }>();
 
 export function rowsOf(id: MeasureId, f: Facts, s: Scope, p: Period): Row[] {
   return MEASURES[id].rows(scoped(f, s), s, p);
@@ -181,7 +187,7 @@ export function weeks(f: Facts, s: Scope, count = 13): Week[] {
   return out;
 }
 
-export interface SplitRow { key: string; delivered: Figure; not_delivered: Figure; waiting: Figure; spent: Figure; per_delivered: string; time: string }
+export interface SplitRow { key: string; /** what people call it; the key when it has no other name */ name: string; delivered: Figure; not_delivered: Figure; waiting: Figure; spent: Figure; per_delivered: string; time: string }
 /** One row per repository, team, model, organisation or person; the most not delivered plus waiting first. */
 export function split(f: Facts, s: Scope, p: Period, by: "repo" | "team" | "model" | "org" | "person", address: Address): SplitRow[] {
   const sf = scoped(f, s), keys = new Set<string>();
@@ -194,7 +200,7 @@ export function split(f: Facts, s: Scope, p: Period, by: "repo" | "team" | "mode
   const out = [...keys].map((key) => {
     const sc: Scope = { ...s, [by]: key }, fig = (id: MeasureId): Figure => figure(id, f, sc, p, (i, more) => address(i, { ...more, [by]: key }));
     const time = fig("time_to_delivered");
-    return { key, delivered: fig("delivered"), not_delivered: fig("not_delivered"), waiting: fig("waiting"), spent: fig("spent"), per_delivered: costPerDelivered(f, sc, p), time: time.text };
+    return { key, name: (by === "team" ? f.names?.teams[key] : by === "org" ? f.names?.orgs[key] : undefined) ?? key, delivered: fig("delivered"), not_delivered: fig("not_delivered"), waiting: fig("waiting"), spent: fig("spent"), per_delivered: costPerDelivered(f, sc, p), time: time.text };
   });
   return out.sort((a, b) => b.not_delivered.n + b.waiting.n - (a.not_delivered.n + a.waiting.n) || a.key.localeCompare(b.key));
 }

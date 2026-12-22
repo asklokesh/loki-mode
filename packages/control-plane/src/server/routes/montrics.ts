@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { csvOf, figure, rowsOf, sentence, split, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
-import type { Facts, Figure, MeasureId, Period, Row, Scope, Whose } from "../../../../../loki-ts/src/measures/types.ts";
+import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import type { View } from "../../db/company.ts";
 import type { Db } from "../../db/migrate.ts";
 import { montricsSettings, orgs } from "../../db/schema.ts";
@@ -29,10 +29,11 @@ function viewFor(): View | undefined {
   return viewOf(a) ?? { orgs: [], repos: null };
 }
 
-/** The period asked for: from inclusive, to exclusive, UTC. Neither given: the 30 days up to now. */
+/** The period asked for: from inclusive, to exclusive, UTC. Neither given: the last 30 days, as the page has them. */
 function periodOf(c: Context): Period | Response {
   const f = c.req.query("from"), t = c.req.query("to");
   for (const [k, v] of [["from", f], ["to", t]] as const) if (v !== undefined && Number.isNaN(Date.parse(v))) return err(c, 400, `${k} must be a date or a time, in UTC`, "bad_period");
+  if (f === undefined && t === undefined) return lastDays(30, Date.now());
   const to = t !== undefined ? Date.parse(t) : Date.now(), from = f !== undefined ? Date.parse(f) : to - 30 * DAY_MS;
   if (from >= to) return err(c, 400, "from must be before to", "bad_period");
   if (to - from > 3660 * DAY_MS) return err(c, 400, "a period is at most ten years", "bad_period");
@@ -102,7 +103,7 @@ function page(db: Db, a: Asked) {
   const uniq = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
   return {
     period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p), six, cost_per_delivered: per,
-    activity: { sessions: fig("sessions"), pieces: started.length, running: fig("running"), lost: fig("lost"), repositories: new Set(started.map((x) => x.repo).filter(Boolean)).size, people: tryPeople.size },
+    activity: { sessions: fig("sessions"), pieces: started.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: new Set(started.map((x) => x.repo).filter(Boolean)).size, people: tryPeople.size },
     weeks: weeks(f, s, 13),
     causes: [...causes.values()].sort((x, y) => y.n - x.n || x.cause.localeCompare(y.cause)),
     waits: [...waits.values()].sort((x, y) => y.n - x.n || x.on.localeCompare(y.on)),
@@ -111,6 +112,7 @@ function page(db: Db, a: Asked) {
     removed: f.removed_runs > 0 ? `${f.removed_runs} ${f.removed_runs === 1 ? "run was" : "runs were"} removed from this Hub. The numbers above count what is still here.` : null,
     check: lastCheck(db),
     filters: { orgs: uniq(f.pieces.map((x) => x.org)), teams: uniq(f.pieces.flatMap((x) => x.teams)), repos: uniq(f.pieces.map((x) => x.repo)), models: uniq(f.pieces.flatMap((x) => x.tries.map((t) => t.model))) },
+    names: f.names ?? { orgs: {}, teams: {} },
     people_names: a.names,
     definitions: (Object.values(MEASURES) as (typeof MEASURES)[MeasureId][]).map((m) => ({ id: m.id, name: m.name, say: m.say, rule: m.rule, unmeasured: m.unmeasured })),
   };

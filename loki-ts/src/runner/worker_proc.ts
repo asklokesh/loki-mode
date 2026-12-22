@@ -19,13 +19,16 @@ export function killGroup(pid: number | undefined, sig: NodeJS.Signals): void {
   try { process.kill(-pid, sig); } catch { /* group already gone */ }
 }
 const KILL_GRACE_MS = 2000; // ENGINE.md section 10: SIGKILL 2s after SIGTERM
+/** A box session told to stop fetches its last work first (runner/box/session_box.ts), so it gets longer. */
+export const BOX_KILL_GRACE_MS = 120_000;
 // SIGTERM now, SIGKILL after the grace, against the whole group; shared by the limit timeout and an external abort.
-export function killGroupWithGrace(pgid: number | undefined): void {
+export function killGroupWithGrace(pgid: number | undefined, graceMs = KILL_GRACE_MS): void {
   if (!pgid) return;
   const send = (signal: NodeJS.Signals) => { try { process.kill(-pgid, signal); } catch { /* already exited */ } };
   send("SIGTERM");
   // Re-check before SIGKILL: a group that is gone may have its pgid reused by an unrelated process.
-  setTimeout(() => { try { process.kill(-pgid, 0); } catch { return; } send("SIGKILL"); }, KILL_GRACE_MS);
+  const t = setTimeout(() => { try { process.kill(-pgid, 0); } catch { return; } send("SIGKILL"); }, graceMs);
+  if (graceMs > KILL_GRACE_MS) t.unref(); // a long wait never keeps this process alive
 }
 /** On a child's exit, reap its own group (recorded pgid only) when anything is still alive in it; onReap runs first, only then. */
 export function reapLiveGroup(pgid: number | undefined, onReap: () => void): void {

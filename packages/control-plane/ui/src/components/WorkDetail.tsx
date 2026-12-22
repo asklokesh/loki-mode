@@ -216,7 +216,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   const lines = result?.lines ?? work?.lines ?? null;
   const odd = result?.odd ?? work?.odd ?? null;
   const edited = odd?.kind === "edited", paused = odd?.kind === "paused" && running;
-  const actions = (result?.actions ?? []).filter((a) => !edited || a.id === "not_trusted");
+  const actions = (result?.actions ?? []).filter((a) => a.id !== "open" && (!edited || a.id === "not_trusted")); // "open" leads to this page
   const at = tabOf(section), shown: RunSection = at.tab;
   const to = (s: RunSection): string => (base ? base(s) : href.run(r.source_id, r.run_id, s));
   // The actions this page offers on a finished run, each with whether the server would take it (a disabled button says why).
@@ -327,7 +327,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
         {shown === "overview" && !running ? (
           <>
             {odd && odd.kind !== "paused" ? <div className={`card ${odd.kind === "edited" ? "lead bad" : ""}`} role={odd.kind === "edited" ? "alert" : "status"}>{odd.kind === "edited" ? <h3>Do not merge</h3> : null}<p className="plain">{odd.say}</p></div> : null}
-            <MainCard r={r} d={d} lines={lines} resultKnown={resultKnown} actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} edited={edited} />
+            <MainCard r={r} d={d} lines={lines} resultKnown={resultKnown} actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} edited={edited} holding={holding} />
             {d && !edited ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={false} /> : null}
             <PreviewCard previews={previews} />
             {!edited ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
@@ -501,22 +501,24 @@ function ActionBtn({ a, primary, onChanged, openHref, sw, onRetry }: { a: NeedAc
 /** The server's actions as buttons: the primary one first and drawn as the main button, the rest beside it. */
 function Buttons({ actions, onChanged, openHref, sw, onRetry }: { actions: NeedAction[]; onChanged: () => void; openHref: string; sw: StartWatch; onRetry: () => void }) {
   if (actions.length === 0) return null;
+  const instead = [...new Set(actions.map((a) => a.instead).filter((x): x is string => !!x))]; // said once for all it stands for
+  if (instead.length > 0 && actions.every((a) => a.instead)) return <>{instead.map((x) => <p key={x} className="msg">{x}</p>)}</>;
   const main = actions.find((a) => a.primary) ?? actions[0]!;
   const ordered = [main, ...actions.filter((a) => a !== main)];
-  return <div className="btns">{ordered.map((a) => <ActionBtn key={a.id} a={a} primary={a === main} onChanged={onChanged} openHref={openHref} sw={sw} onRetry={onRetry} />)}</div>;
+  return <div className="btns">{ordered.map((a) => <ActionBtn key={a.id} a={a} primary={a === main && a.id !== "stop"} onChanged={onChanged} openHref={openHref} sw={sw} onRetry={onRetry} />)}</div>;
 }
 
 /** The top of a finished run's Overview: the label and the four lines, then the one main button the server offered. Without lines the page says so and
  *  names the Details; with a question it is the Answer card. */
-function MainCard({ r, d, lines, resultKnown, actions, onChanged, openHref, sw, onRetry, edited }: {
-  r: RunRow; d: RunDetail | null; lines: ResultLines | null; resultKnown: boolean; actions: NeedAction[]; onChanged: () => void; openHref: string; sw: StartWatch; onRetry: () => void; edited: boolean;
+function MainCard({ r, d, lines, resultKnown, actions, onChanged, openHref, sw, onRetry, edited, holding }: {
+  r: RunRow; d: RunDetail | null; lines: ResultLines | null; resultKnown: boolean; actions: NeedAction[]; onChanged: () => void; openHref: string; sw: StartWatch; onRetry: () => void; edited: boolean; /** how many things there are to check */ holding: number;
 }) {
   const card = cardOf(d?.question, d?.blocked_question);
   return (
     <div className="card lead">
-      {lines ? <FourLines lines={lines} /> : resultKnown ? <p className="plain">This Hub did not send the result for this run. What it recorded is under Details.</p> : <Loading what="the result" rows={2} />}
+      {lines ? <FourLines lines={lines} chip={false} /> : resultKnown ? <p className="plain">This Hub did not send the result for this run. What it recorded is under Details.</p> : <Loading what="the result" rows={2} />}
       {card && !edited ? <QuestionCard card={card} source={r.source_id} run={r.run_id} /> : <Buttons actions={actions} onChanged={onChanged} openHref={openHref} sw={sw} onRetry={onRetry} />}
-      {lines && !card && actions.length === 0 && lines.who === "you" && !edited ? <p className="msg">{lines.next}</p> : null}
+      {!card && !edited && holding > 0 && !actions.some((a) => a.primary && !a.instead) ? <div className="btns"><a className="btn pri" href={openHref}>See the {holding === 1 ? "thing" : `${holding} things`} to check</a></div> : null}
       {sw.view ? <p className={`msg${sw.view.phase === "refused" || sw.view.phase === "exited" ? " bad" : ""}`} role="status">{sw.view.text}</p> : null}
     </div>
   );
@@ -556,7 +558,7 @@ function UndoThis({ source, run }: { source: string; run: string }) {
           <p className="plain">{plan.files === null ? "Undoing would take this change out." : `Undoing would touch ${plan.files} file${plan.files === 1 ? "" : "s"}.`}</p>
           {plan.lines.length > 0 ? <div className="raw">{plan.lines.join("\n")}</div> : null}
           {plan.can_apply
-            ? <div className="btns"><button type="button" className="btn bad" disabled={busy} onClick={() => void go(async () => { await applyUndo(source, run); setMsg({ t: "The change was undone.", bad: false }); setPlan(null); })}>Apply the undo</button></div>
+            ? <div className="btns"><button type="button" className="btn bad" disabled={busy} onClick={() => void go(async () => { const done = await applyUndo(source, run); setMsg({ t: done.say || "The change was undone.", bad: false }); setPlan(null); })}>Apply the undo</button></div>
             : <p className="msg">{plan.why_not ? `${plan.why_not} ` : ""}To do it yourself, run <code className="cmd">{plan.command}</code></p>}
         </>
       )}
@@ -591,7 +593,8 @@ function DetailsFold({ r, d, work, lines, edited, rounds, events, eventsCut, fol
       <details className="blk" open={open || undefined}><summary><h4 style={{ display: "inline" }}>Cost and time</h4></summary><Cost r={r} d={d} folded={folded} events={events} cut={eventsCut} running={false} /></details>
       {workPage && work && work.runs.length > 0 ? <details className="blk" open={open || undefined}><summary><h4 style={{ display: "inline" }}>Attempts</h4></summary><Attempts work={work} current={r} /></details> : null}
       <Safety source={r.source_id} run={r.run_id} tick={r.last_seq} />
-      {!edited && lines ? <UndoThis source={r.source_id} run={r.run_id} /> : null}
+      {edited || !lines ? null : caps?.act && caps.repo_local !== false ? <UndoThis source={r.source_id} run={r.run_id} />
+        : <div className="blk"><h4>Undo this change</h4><p className="msg">Undoing is done on the machine that has this repository. There, run <code className="cmd">loki undo {r.run_id} --plan</code></p></div>}
       {!edited ? (
         <div className="btns">
           {confirm
@@ -729,12 +732,13 @@ export function Seen({ work, newer = false, onChange }: { work: WorkItem; /** th
     setBusy(true); setBad(null);
     try { await f(); onChange(false); } catch (e) { if (e instanceof HttpError && e.code === "newer_attempt") onChange(true); else setBad((e as Error).message); } finally { setBusy(false); }
   };
-  if (!newer && !work.ack && work.bucket !== "needs") return null;
+  const later = work.queue?.ending === "not_now" ? work.queue.why : null;
+  if (!newer && !work.ack && !later && work.bucket !== "needs") return null;
   return (
     <div className="seen">
       {newer ? <p role="status">A newer attempt arrived while you were reading, so nothing was marked. It is the one shown now.</p> : null}
       {work.ack ? <p>Marked as seen by {work.ack.by} {ago(work.ack.at)}. A new attempt brings it back to Needs you. <button className="linkish" disabled={busy} onClick={() => void act(() => unackWork(work.id))}>Put it back</button></p>
-        : work.bucket !== "needs" ? null : <><p><b>Needs you.</b> {work.waiting?.why}</p><button className="btn" disabled={busy} title="Takes it out of Needs you for everyone, until a new attempt arrives" onClick={() => void act(() => ackWork(work.id, work.latest.run_id))}>Mark as seen</button></>}
+        : work.bucket !== "needs" ? (later ? <p>{later}</p> : null) : <><p><b>Needs you.</b> {work.waiting?.why}</p><button className="btn" disabled={busy} title="Takes it out of Needs you for everyone, until a new attempt arrives" onClick={() => void act(() => ackWork(work.id, work.latest.run_id))}>Mark as seen</button></>}
       {bad ? <p className="msg bad" role="alert">{bad}</p> : null}
     </div>
   );
