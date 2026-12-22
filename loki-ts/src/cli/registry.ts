@@ -157,7 +157,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("matrix", "Capability matrix per provider and engine"),
     ],
   }),
-  cmd("memory", "HIDE", "both", "Cross-project learnings", "Memory still carries legacy store paths", {
+  cmd("memory", "HIDE", "bun", "Cross-project learnings", "TypeScript; the Python store code is gone", {
     subcommands: [
       sub("list", "All learnings", { flags: [bool("--json", "Print the learnings summary as JSON")] }),
       sub("index", "Show or rebuild the memory index", { positionals: [{ name: "action", type: "enum", values: ["rebuild"] }] }),
@@ -167,7 +167,18 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("show", "Show one learning"),
       sub("search", "Search learnings"),
       sub("stats", "Memory statistics"),
-      sub("consolidate", "Episodic-to-semantic pipeline"),
+      sub("consolidate", "Episodic-to-semantic pipeline", { flags: [str("--since-hours", "<n>", "Only episodes of the last N hours")] }),
+      sub("timeline", "Memory timeline"),
+      sub("retrieve", "Task-aware retrieval", { flags: [str("--top", "<n>", "At most this many results")] }),
+      sub("episode", "Show one episode", { positionals: [{ name: "id", type: "string" }] }),
+      sub("pattern", "Show one pattern", { positionals: [{ name: "id", type: "string" }] }),
+      sub("skill", "Show one skill", { positionals: [{ name: "id", type: "string" }] }),
+      sub("ingest", "Store a session summary read from standard input", { flags: [bool("--from-stdin", "Read the summary from standard input")] }),
+      sub("promote", "Promote a learning"),
+      sub("forget", "Forget a learning"),
+      sub("clear", "Clear the memory store"),
+      sub("export", "Export the memory store"),
+      sub("dedupe", "Remove duplicate learnings"),
     ],
   }),
   cmd("lessons", "HIDE", "bun", "Review lessons learned from merged PRs: list them, approve one so later runs read it, or write its proposed guidance edit", "R3 approved learning; the same subtree as loki memory lessons", {
@@ -197,7 +208,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("ask", "HIDE", "bun", "Cited answer from the project's docs, decision records and workspace repositories (no model call)", "Reads the same knowledge sources as the first implement brief; the visible command list stays at 11", {
     flags: [json], positionals: [{ name: "question", type: "string" }], example: "loki ask \"why are invoice totals rounded half to even\"",
   }),
-  cmd("rollback", "FOLD", "both", "Restore .loki/ state from a checkpoint", "Checkpoint restore is engine-neutral", { migrate: "loki undo <run>",
+  cmd("rollback", "FOLD", "bun", "Restore .loki/ state from a checkpoint", "Checkpoint restore is engine-neutral", { migrate: "loki undo <run>",
     subcommands: [
       sub("list", "List checkpoints", { flags: [bool("--json", "Print the checkpoints as a JSON array")] }),
       sub("show", "Show a checkpoint", { positionals: [runId] }),
@@ -206,8 +217,8 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("deploy", "Print the provider rollback command for the last deploy (read-only)"),
     ],
   }),
-  cmd("backup", "HIDE", "bash", "Back up dashboard state (audit log, checkpoint) with a sha256 manifest", "Enterprise retention and backup (D99 item 7)", { flags: [str("--dir", "<path>", "State directory (default ~/.loki/dashboard)"), str("--out", "<archive>", "Archive path (default ./loki-backup-<timestamp>.tar.gz)")] }),
-  cmd("restore", "HIDE", "bash", "Restore dashboard state from a verified backup archive", "Enterprise retention and backup (D99 item 7)", { flags: [str("--dir", "<path>", "State directory (default ~/.loki/dashboard)"), bool("--force", "Replace a non-empty state directory (old one is kept aside)"), str("--sha256", "<hex>", "Expected archive digest when no .sha256 sidecar exists")], positionals: [{ name: "archive", type: "path" }] }),
+  cmd("backup", "REMOVED", "bash", "Back up dashboard state (audit log, checkpoint) with a sha256 manifest", "Removed", { migrate: "It backed up the removed classic dashboard's folder; archive ~/.loki/dashboard with tar" }),
+  cmd("restore", "REMOVED", "bash", "Restore dashboard state from a verified backup archive", "Removed", { migrate: "It restored the removed classic dashboard's folder; unpack your archive into ~/.loki/dashboard with tar" }),
   cmd("receipt", "KEEP", "both", "Inspect and share proof-of-run receipts", "The Evidence Receipt", {
     evidence: codeOnly("receipts are signed on real runs, but only receipt key has a suite leg; show, share, badge and bundle have none"),
     aliases: ["proof"],
@@ -271,8 +282,8 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("release-notes", "Changes in a <from>..<to> range", { flags: [str("--format", "<text|json>", "Output format")] }),
     ],
   }),
-  cmd("trust", "FOLD", "both", "The per-path record behind an earned merge", "The merge gate asks trust --check", { migrate: "loki report scorecard", flags: [bool("--json", "Print the record as JSON"), bool("--check", "Read paths from standard input and print the earned-merge decision for each")] }),
-  cmd("crash", "HIDE", "both", "Inspect or submit scrubbed crash reports", "Local-only crash plumbing", {
+  cmd("trust", "FOLD", "bun", "The per-path record behind an earned merge", "The merge gate asks trust --check", { migrate: "loki report scorecard", flags: [bool("--json", "Print the record as JSON"), bool("--check", "Read paths from standard input and print the earned-merge decision for each")] }),
+  cmd("crash", "HIDE", "bun", "Inspect or submit scrubbed crash reports", "Local-only crash plumbing", {
     subcommands: [sub("list", "List stored crash reports"), sub("show", "Show one scrubbed crash report"), sub("submit", "Submit a scrubbed crash report"),sub("help", "Show crash usage")],
   }),
   cmd("contract", "HIDE", "bun", "Print the spec delivery contract", "v10 delivery contract", { positionals: [{ name: "spec", type: "path" }] }),
@@ -327,8 +338,8 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("pause", "FOLD", "both", "Pause after the current session", "Session control; Bun writes the Loki 10 run request, bash keeps the legacy PAUSE file", { migrate: "loki stop --graceful" }),
   cmd("resume", "FOLD", "both", "Resume a paused or interrupted run", "Session control; Bun clears a Loki 10 pause, bash keeps the legacy resume", { migrate: "loki start" }),
   cmd("cancel", "FOLD", "both", "Cancel the active Loki 10 run at the next stage boundary", "Session control; Loki 10 only", { migrate: "loki stop --graceful" }),
-  cmd("why", "FOLD", "bash", "Explain how the last run ended", "Outcome explainer", { migrate: "loki status" }),
-  cmd("next", "FOLD", "bash", "Run the right next step", "Guided flow", { migrate: "loki status" }),
+  cmd("why", "REMOVED", "bash", "Explain how the last run ended", "Removed", { migrate: "Use: loki status" }),
+  cmd("next", "REMOVED", "bash", "Run the right next step", "Removed", { migrate: "Use: loki status" }),
   cmd("logs", "FOLD", "bash", "Tail recent log output", "Engine-neutral", { migrate: "loki status" }),
   cmd("ship", "REMOVED", "bash", "Ship the verified result", "Delivery", { migrate: "Use: loki deploy" }),
   cmd("deploy", "KEEP", "bun", "Deploy the built product, or put it at a live preview link", "Delivery", { subcommands: [
@@ -387,7 +398,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("telemetry", "HIDE", "bash", "Telemetry controls", "Privacy surface; no config key replaces it yet", { aliases: ["otel"] }),
   cmd("explain", "REMOVED", "bash", "Explain code", "Knowledge", { migrate: "Use: loki chat" }),
   cmd("docs", "FOLD", "bash", "Open docs", "Core", { migrate: "loki help" }),
-  cmd("test", "HIDE", "bash", "Run project tests", "Legacy runner"),
+  cmd("test", "REMOVED", "bash", "Run project tests", "Removed", { migrate: "It wrote test stubs for the removed legacy loop; use: loki start \"add tests for <path>\"" }),
   cmd("voice", "REMOVED", "bash", "Voice input", "Experimental", { migrate: "Use: loki start" }),
   cmd("own", "FOLD", "bash", "Hand off ownership", "Legacy handoff", { migrate: "loki chat", aliases: ["handoff"] }),
   cmd("secure", "REMOVED", "bash", "Security scan", "Security", { migrate: "Use: loki doctor" }),
@@ -420,7 +431,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("agent", "FOLD", "bash", "Legacy agent types", "Legacy engine", { migrate: "loki start \"<goal>\"" }),
   cmd("agents", "HIDE", "bash", "User-configurable child agents (.loki/agents)", "Custom child agents are still read by reviewers"),
   cmd("trigger", "HIDE", "bash", "Event triggers", "Event automation server (FR03 extends it)"),
-  cmd("failover", "FOLD", "bash", "Provider failover", "Legacy engine", { migrate: "loki start \"<goal>\"" }),
+  cmd("failover", "REMOVED", "bash", "Provider failover", "Removed", { migrate: "It configured the removed legacy loop; use: loki start \"<goal>\"" }),
   cmd("reset", "REMOVED", "bash", "Reset legacy state", "Legacy engine", { migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
   cmd("merge", "HIDE", "bash", "Gated PR merge queue (pr, watch, run); policy: which VERIFIED changes may merge without a reviewer; also merges parallel worktrees", "Control Plane merge list and run", { subcommands: [sub("policy", "Which VERIFIED changes may merge without a reviewer", { positionals: [{ name: "action", type: "enum", values: ["allow", "none", "check", "rule"] }] })] }),
   cmd("policy", "HIDE", "bash", "Policy decisions: check an action, approve a decision that requires approval, list approvals and decisions", "Enterprise policy engine (src/policies/check.js)"),

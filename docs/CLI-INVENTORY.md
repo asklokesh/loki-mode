@@ -7,11 +7,11 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 ## Counts
 
 - KEEP: 12
-- HIDE: 52
-- FOLD: 53
-- REMOVED: 35
+- HIDE: 49
+- FOLD: 50
+- REMOVED: 41
 - Total rows: 152
-- Registry paths (commands and nested subcommands): 302
+- Registry paths (commands and nested subcommands): 313
 
 ## Commands
 
@@ -24,13 +24,13 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | stats | loki-ts/src/cli.ts | HIDE | code only | Numbers per run; what became of changes is report scorecard |  |
 | doctor | bun route, bash fallthrough | KEEP | test suite | Core onboarding gate |  |
 | provider | bun route, bash fallthrough | FOLD | code only | Provider-agnostic core | loki config set provider NAME |
-| memory | bun route, bash fallthrough | HIDE | code only | Memory still carries legacy store paths |  |
+| memory | loki-ts/src/cli.ts | HIDE | code only | TypeScript; the Python store code is gone |  |
 | lessons | loki-ts/src/cli.ts | HIDE | code only | R3 approved learning; the same subtree as loki memory lessons |  |
 | knowledge | loki-ts/src/cli.ts | HIDE | code only | Shown by doctor --repo; the visible command list stays at 11 |  |
 | ask | loki-ts/src/cli.ts | HIDE | code only | Reads the same knowledge sources as the first implement brief; the visible command list stays at 11 |  |
-| rollback | bun route, bash fallthrough | FOLD | code only | Checkpoint restore is engine-neutral | loki undo <run> |
-| backup | autonomy/loki | HIDE | code only | Enterprise retention and backup (D99 item 7) |  |
-| restore | autonomy/loki | HIDE | code only | Enterprise retention and backup (D99 item 7) |  |
+| rollback | loki-ts/src/cli.ts | FOLD | code only | Checkpoint restore is engine-neutral | loki undo <run> |
+| backup | autonomy/loki | REMOVED |  | Removed | It backed up the removed classic dashboard's folder; archive ~/.loki/dashboard with tar |
+| restore | autonomy/loki | REMOVED |  | Removed | It restored the removed classic dashboard's folder; unpack your archive into ~/.loki/dashboard with tar |
 | receipt | bun route, bash fallthrough | KEEP | code only | The Evidence Receipt |  |
 | proof | bun route, bash fallthrough | KEEP | code only | Alias of receipt |  |
 | wiki | bun route, bash fallthrough | FOLD | code only | Bun-native knowledge feature | loki chat |
@@ -40,8 +40,8 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | kpis | autonomy/loki | REMOVED |  | It read council and iteration files nothing writes; one of the four reports the scorecard replaces | Use: loki report scorecard |
 | improve | loki-ts/src/cli.ts | HIDE | test suite | New: no command owns cross-run failure causes; stats --outcomes owns numbers per run, lessons owns PR lessons |  |
 | report | bun route, bash fallthrough | HIDE | code only | Mixed route; only scorecard is Bun |  |
-| trust | bun route, bash fallthrough | FOLD | code only | The merge gate asks trust --check | loki report scorecard |
-| crash | bun route, bash fallthrough | HIDE | code only | Local-only crash plumbing |  |
+| trust | loki-ts/src/cli.ts | FOLD | code only | The merge gate asks trust --check | loki report scorecard |
+| crash | loki-ts/src/cli.ts | HIDE | code only | Local-only crash plumbing |  |
 | contract | loki-ts/src/cli.ts | HIDE | code only | v10 delivery contract |  |
 | start | bun route, bash fallthrough | KEEP | real run | One engine (engine10); flags still legacy-shaped |  |
 | slack | loki-ts/src/cli.ts | HIDE | code only | Bun-native integration |  |
@@ -80,8 +80,8 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | pause | bun route, bash fallthrough | FOLD | code only | Session control; Bun writes the Loki 10 run request, bash keeps the legacy PAUSE file | loki stop --graceful |
 | resume | bun route, bash fallthrough | FOLD | code only | Session control; Bun clears a Loki 10 pause, bash keeps the legacy resume | loki start |
 | cancel | bun route, bash fallthrough | FOLD | code only | Session control; Loki 10 only | loki stop --graceful |
-| why | autonomy/loki | FOLD | code only | Outcome explainer | loki status |
-| next | autonomy/loki | FOLD | code only | Guided flow | loki status |
+| why | autonomy/loki | REMOVED |  | Removed | Use: loki status |
+| next | autonomy/loki | REMOVED |  | Removed | Use: loki status |
 | logs | autonomy/loki | FOLD | code only | Engine-neutral | loki status |
 | ship | autonomy/loki | REMOVED |  | Delivery | Use: loki deploy |
 | deploy | loki-ts/src/cli.ts | KEEP | code only | Delivery |  |
@@ -120,7 +120,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | otel | autonomy/loki | HIDE | code only | Alias of telemetry |  |
 | explain | autonomy/loki | REMOVED |  | Knowledge | Use: loki chat |
 | docs | autonomy/loki | FOLD | code only | Core | loki help |
-| test | autonomy/loki | HIDE | code only | Legacy runner |  |
+| test | autonomy/loki | REMOVED |  | Removed | It wrote test stubs for the removed legacy loop; use: loki start "add tests for <path>" |
 | voice | autonomy/loki | REMOVED |  | Experimental | Use: loki start |
 | own | autonomy/loki | FOLD | code only | Legacy handoff | loki chat |
 | handoff | autonomy/loki | FOLD | code only | Alias of own |  |
@@ -152,7 +152,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | agent | autonomy/loki | FOLD | code only | Legacy engine | loki start "<goal>" |
 | agents | autonomy/loki | HIDE | code only | Custom child agents are still read by reviewers |  |
 | trigger | autonomy/loki | HIDE | code only | Event automation server (FR03 extends it) |  |
-| failover | autonomy/loki | FOLD | code only | Legacy engine | loki start "<goal>" |
+| failover | autonomy/loki | REMOVED |  | Removed | It configured the removed legacy loop; use: loki start "<goal>" |
 | reset | autonomy/loki | REMOVED |  | Legacy engine | It drove the removed legacy loop; use: loki start "<goal>" |
 | merge | autonomy/loki | HIDE | code only | Control Plane merge list and run |  |
 | policy | autonomy/loki | HIDE | code only | Enterprise policy engine (src/policies/check.js) |  |

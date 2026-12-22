@@ -665,6 +665,15 @@ loki memory [SUBCOMMAND] [OPTIONS]
 | `export [FILE]` | Export learnings to JSON |
 | `clear {patterns\|mistakes\|successes\|all}` | Clear learnings |
 | `dedupe` | Remove duplicate entries |
+| `index [rebuild]` | Show or rebuild the memory index |
+| `timeline` | Show the memory timeline |
+| `consolidate [--since-hours N]` | Fold recent episodes into patterns |
+| `retrieve TEXT [--top N]` | Task-aware retrieval |
+| `episode ID`, `pattern ID`, `skill ID` | Show one stored item |
+| `ingest --from-stdin` | Store a session summary |
+| `lessons`, `brief`, `learn`, `promote`, `forget` | Lessons from merged pull requests and what a run reads |
+
+The command is TypeScript and works on the store files on disk; it needs the Bun engine. `economics`, `vectors`, `namespace`, `replay`, `enable-hook`, `disable-hook` and `compound` were removed and exit 2 with a line naming the replacement.
 
 **Examples:**
 
