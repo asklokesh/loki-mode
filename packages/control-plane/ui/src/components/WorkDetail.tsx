@@ -30,6 +30,8 @@ import { RunCost } from "./RunCost";
 import { RepoDoor } from "./AppDoor";
 import { CopyCommand } from "./CheckItems";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
+import { PageHead, Tabs, type TabItem } from "./Controls";
+import { FactList, type WorkState } from "./Status";
 
 /** RELEASE B2: the sentence for a promise list before its lines are checked (Loki's own run proves them in Verify and the label is computed from them) and the words for what can check each line. */
 const PROMISE_NOT_PROVED = "Loki's own run proves each line in Verify, and the label is computed from them; a line marked not checkable holds the run.";
@@ -167,6 +169,32 @@ export function WorkPage({ id, section, tick, rows, onGone, onBack, backLabel, b
   const l = w.work.latest, row = rows.find((r) => r.source_id === l.source_id && r.run_id === l.run_id) ?? null;
   return <WorkDetail row={row} source={l.source_id} run={l.run_id} section={section} tick={tick} onGone={onGone} onBack={onBack} backLabel={backLabel} backHref={backHref}
     workView={{ ...w, newer, onSeen: (n) => { setNewer(n); setAgain((k) => k + 1); } }} onStartedRun={onStartedRun} />;
+}
+
+/** The page of one thing (3.3, 4.3): head (title, state, proof, the one main button, a menu), notes above, then the result and what to do now as sections, the evidence
+ *  tabs, and a fixed right rail of facts that goes under the main column below 1024 px. One piece of work, one run and one goal draw the same template; the goal page passes
+ *  its own sections and tabs. state is the State mark's word; proof, facts and actions are drawn in the head as given. */
+export function DetailPage({ title, state, proof, facts, actions, notes, sections, rail, tabs, current, tabsLabel = "Sections", children }: {
+  title: string; state?: WorkState; proof?: React.ReactNode; facts?: React.ReactNode; actions?: React.ReactNode; notes?: React.ReactNode; sections?: React.ReactNode;
+  rail: [string, React.ReactNode][]; tabs: TabItem[]; current: string; tabsLabel?: string; children?: React.ReactNode;
+}) {
+  return (
+    <div className="lk-scroll" data-testid="detail-page">
+      <div className="lk-split">
+        <PageHead title={title} state={state} facts={<>{proof}{facts}</>} actions={actions} />
+        <div className="lk-grow" data-testid="detail-main">
+          {notes}{sections}
+          <Tabs label={tabsLabel} tabs={tabs} current={current} inPage />
+          {children}
+        </div>
+        <aside className="lk-rail" aria-label="About this work" data-testid="detail-rail"><FactList items={rail} rail /></aside>
+      </div>
+    </div>
+  );
+}
+/** One section of a detail page: a small heading over its text, split from the one before by a line. */
+export function Section({ title, children, id }: { title: string; children: React.ReactNode; id?: string }) {
+  return <section className="lk-sect" id={id}><h2>{title}</h2>{children}</section>;
 }
 
 /** A named file in a holding line ("weakened test: backend/x.test.ts"), when the plain sentence does not already name it. */
