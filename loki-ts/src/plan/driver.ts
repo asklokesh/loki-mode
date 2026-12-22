@@ -132,7 +132,7 @@ function repoNames(dir: string): string[] {
  *  into a group (LOKI_MILESTONE, as the milestone runner set it) or starts a program and never replays an earlier verdict; it runs on the program's
  *  provider; the Hub groups the parts as one change; the run is its worktree's own. The caller adds the preset run id and the issue file. */
 export function partRunEnv(base: NodeJS.ProcessEnv, o: { progId: string; key: string; provider: string }): NodeJS.ProcessEnv {
-  return { ...base, [RUN_OWNER_ENV]: o.progId, [SPLIT_PART_ENV]: "1", LOKI_REPLAY: "0", LOKI_CHANGE_ID: `program-${o.key}`, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", LOKI_KEEP_RUN_BRANCH: "1", LOKI_MILESTONE: `program-${o.key}`, LOKI_PROVIDER: o.provider };
+  return { ...base, [RUN_OWNER_ENV]: o.progId, [SPLIT_PART_ENV]: "1", LOKI_REPLAY: "0", LOKI_CHANGE_ID: `program-${o.key}`, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", LOKI_KEEP_RUN_BRANCH: "1", LOKI_MILESTONE: `program-${o.key}`, LOKI_PROVIDER: o.provider, LOKI_GOAL_ID: o.key };
 }
 /** The kid a receipt was signed with: its attestation's header kid (the signed truth; verification.kid is display only), or a DSSE envelope's first signature keyid. */
 export function receiptKid(rj: Record<string, unknown>): string | null {
