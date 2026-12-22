@@ -34,7 +34,7 @@ const runner = () => { const fn: any = async (_t: string, o: any) => {
   const dir = join(cwd, ".loki", "runs", runId); mkdirSync(dir, { recursive: true });
   new ev.EventLog(join(dir, "events.jsonl"), runId).append("run.completed", null, { verdict: "VERIFIED" });
   writeFileSync(join(cwd, `${id}.txt`), `${id}\n`); g(cwd, "add", `${id}.txt`); g(cwd, "commit", "-q", "--allow-empty", "-m", `part ${id}`);
-  writeFileSync(join(dir, "receipt.json"), JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], issue_acceptance: tagged.map((l: string) => ({ line: l, status: "met" })) })); writeFileSync(join(dir, "loki-proof.sh"), "true\n");
+  writeFileSync(join(dir, "receipt.json"), JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], proof: JSON.parse(process.env.SHOWN_PROOF!), issue_acceptance: tagged.map((l: string) => ({ line: l, status: "met" })) })); writeFileSync(join(dir, "loki-proof.sh"), "true\n");
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; }; fn.calls = []; return fn; };
 const reprove = async (_tree: string, runDir: string) => { let rows: any[] = []; try { rows = JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8")).issue_acceptance || []; } catch { return null; } const lines: Record<string, unknown> = {}; rows.forEach((_r, i) => { lines[String(i + 1)] = { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
 const start = (R: string, goal: string, plan: any, run: any, env: Record<string, string>) => dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, env: { ...process.env, LOKI_E10_NO_PROGRESS_ROUNDS: "2", ...env },
