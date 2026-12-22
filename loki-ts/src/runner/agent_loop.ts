@@ -179,14 +179,21 @@ const pause = (ms: number, signal?: AbortSignal): Promise<void> => new Promise((
 });
 /** Marks where an Anthropic-style endpoint may keep what it has read: after the system prompt and after the last message. Other endpoints do it by themselves. */
 const kept = (m: LanguageModelV4Message): LanguageModelV4Message => ({ ...m, providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } } });
-/** The secret-shaped variables this session was given (package registry credentials, session.keep_env: util/credential_env.ts), by exact value. Only a value that
- *  cannot be mistaken for ordinary text counts: at least 8 characters, and either one that is not a letter (a digit or a sign) or at least 20 characters, so
- *  "password" or "true" never turns half a reply into [NAME]. */
+/** True for a value that cannot be mistaken for ordinary text, so that masking it never turns a region, a path, a date or a word the model works with into
+ *  [NAME]: at least 8 characters, with letters and digits mixed in one run of 6 or more or a sign no name uses, or at least 20 characters. A path or an
+ *  address without a password is a place. `run` asks for a longer mixed run (a name that is secret-shaped only by its AWS_ or AZURE_ prefix). */
+function unmistakable(v: string, run = 6): boolean {
+  if (v.length < 8 || /^(.)\1*$/s.test(v)) return false;
+  const place = /^(?:[~.]{0,2}\/|[a-z][a-z0-9+.-]*:\/\/[^@]*$|arn:)/i.test(v), least = place ? 16 : run; // a random value may begin with "/"
+  if (v.split(/[^A-Za-z0-9]+/).some((p) => p.length >= least && /[A-Za-z]/.test(p) && /[0-9]/.test(p))) return true;
+  return least === 6 && (v.length >= 20 || /[!#$%^&*+=?<>|~]/.test(v));
+}
+/** The secret-shaped variables this session was given (package registry credentials, session.keep_env: util/credential_env.ts), by exact value. */
 export function givenSecretValues(env: NodeJS.ProcessEnv = commandEnv()): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [name, v] of Object.entries(env)) {
-    if (v === undefined || v.length < 8 || !secretShapedName(name, v) || (v.length < 20 && /^[A-Za-z]+$/.test(v)) || /^(.)\1*$/s.test(v)) continue;
-    out[name] = v;
+  for (const [name, raw] of Object.entries(env)) {
+    const v = raw?.trim() ?? "";
+    if (secretShapedName(name, v) && unmistakable(v, secretShapedName(name.replace(/^(AWS|AZURE)_/i, ""), v) ? 6 : 16)) out[name] = v;
   }
   return out;
 }
@@ -243,6 +250,8 @@ const text = (input: Input, name: string): string => {
   return v;
 };
 function shortened(s: string): string {
+  if (s.length <= RESULT_CHARS) return s;
+  s = maskExact(s, givenSecretValues()); // before the cut: half a value is not the value
   if (s.length <= RESULT_CHARS) return s;
   const half = RESULT_CHARS / 2;
   return `${s.slice(0, half)}\n[${s.length - RESULT_CHARS} characters left out here]\n${s.slice(-half)}`;

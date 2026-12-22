@@ -108,22 +108,32 @@ export function shlexBalanced(text: string): boolean {
 
 // A command word, after quotes and backslashes are dropped: preceded by a separator or a path slash (the script
 // compares basenames), followed by optional trailing slashes and a separator. Backtick counts as a separator.
-const B = "(?:^|[\\s;&|()`/])";
-const E = "/*(?=$|[\\s;&|()`])";
+const B = "(?:^|[\\s;&|()`/{,])";
+const E = "/*(?=$|[\\s;&|()`<>,}])";
 const word = (names: string) => new RegExp(`${B}(?:${names})${E}`);
 const RM_WORD = word("rm");
-const HOST_WORD = word("docker|docker-compose|kill|killall|pkill|sudo|doas|launchctl|service|systemctl|security|secret-tool|brew|nc|ncat|netcat|socat");
-const SHELL_WORD = word("bash|dash|ksh|sh|zsh");
+const HOST_NAMES = ["docker", "docker-compose", "kill", "killall", "pkill", "sudo", "doas", "launchctl", "service", "systemctl", "security", "secret-tool", "brew", "nc", "ncat", "netcat", "socat"];
+const HOST_WORD = word(HOST_NAMES.join("|"));
+const SHELL_WORD = word("ash|bash|dash|fish|ksh|mksh|sh|zsh");
+const SOURCE_FED = /(?:^|[\s;&|()])(?:source|\.)\s{1,20}<\(/;
 const DASH_C_ARG = /(?:^|[\s;&|()`])-[^\s;&|()`]*c/;
 const ENV_WORD = word("env");
 const GIT_WORD = /(?:^|[\s;&|()`/])git(?=$|[\s;&|()`])/; // no trailing-slash run: "git" is never a directory here, and word()'s `/*` would let "git/x" through unchanged anyway
-const EVAL_WORD = word("eval");
-// A command the script reads through its wrappers (validate-bash.sh first_command): a name built at run time ($D, `...`) before or among
-// the words of a wrapper, a script piped or fed by a here-string into a shell. Linear: split on separators, then on blanks.
-const WRAPPER_WORDS = new Set(["builtin", "busybox", "caffeinate", "chroot", "command", "env", "exec", "fakeroot", "find", "flock", "gosu", "ionice", "nice", "nohup", "setsid", "stdbuf", "strace", "su-exec", "time", "timeout", "unbuffer", "watch", "xargs"]);
+const EVAL_WORD = word("eval|alias");
+// A command the script reads through its wrappers (validate-bash.sh first_command): a name built at run time ($D, `...`, d*cker) before or
+// among the words of a wrapper, a script piped or fed by a here-string into a shell. Linear: split on separators, then on blanks.
+const WRAPPER_WORDS = new Set(["arch", "builtin", "busybox", "caffeinate", "chroot", "chrt", "command", "coproc", "dbus-run-session", "env", "exec", "fakeroot", "find", "flock", "function", "gnice", "gnohup", "gosu", "gstdbuf", "gtimeout", "ionice", "ltrace",
+  "nice", "nohup", "nsenter", "numactl", "parallel", "pkexec", "prlimit", "runuser", "script", "setarch", "setsid", "stdbuf", "strace", "su", "su-exec", "systemd-run", "taskset", "time", "timeout", "toybox", "unbuffer", "unshare", "watch", "xargs", "xcrun"]);
 const KEYWORD_WORDS = new Set(["{", "!", "then", "do", "else", "elif", "if", "while", "until"]);
-const ASSIGN_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const REDIRECT_WORD = /^[0-9]*(?:>>?|<<?<?|&>>?|>&|<&|>\|)(.*)$/;
+const ASSIGN_WORD = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
+const REDIRECT_WORD = /^(?:[0-9]*|\{\w+\})(?:<>|>>?|<<?<?|&>>?|>&|<&|>\|)(.*)$/;
+/** True when a glob word could name a host program: its letters occur in that order in one of the names. */
+function globsHost(base: string): boolean {
+  if (base.length > 200) return /[*?[]/.test(base); // the pattern below is quadratic on a long run of "["
+  const fixed = base.replace(/\[[^\]]*\]|[*?]/g, "");
+  if (fixed === base || fixed.length < 2) return false;
+  return HOST_NAMES.some((n) => { let at = 0; for (const c of fixed) { at = n.indexOf(c, at) + 1; if (at === 0) return false; } return true; });
+}
 export function dynamicCommand(text: string): boolean {
   for (const seg of text.split(/[;&|()\n]/)) {
     let wrapped = false;
@@ -133,8 +143,9 @@ export function dynamicCommand(text: string): boolean {
       if (w === "" || KEYWORD_WORDS.has(w) || ASSIGN_WORD.test(w)) continue;
       const redirect = REDIRECT_WORD.exec(w);
       if (redirect) { if (!redirect[1]) i++; continue; }
-      if (w.includes("$") || w.includes("`")) return true;
-      if (WRAPPER_WORDS.has(w.slice(w.lastIndexOf("/") + 1))) wrapped = true;
+      const base = w.slice(w.lastIndexOf("/") + 1); // $S/bin/tool names tool, whatever $S is; "}" is the end of ${D/x/y}
+      if (/[$`]/.test(base) || (w.includes("${") && base.includes("}")) || globsHost(base)) return true;
+      if (WRAPPER_WORDS.has(base)) wrapped = true;
       else if (!wrapped) break;
     }
   }
@@ -149,7 +160,7 @@ export function shellFed(text: string): boolean {
   }
   return false;
 }
-const ENV_SPLIT_ARG = /(?:^|[\s;&|()`])(?:-S|--split-string)(?=$|[\s;&|()`])/;
+const ENV_SPLIT_ARG = /(?:^|[\s;&|()`])(?:-[A-Za-z0]{0,20}S|--split-string)/;
 // Raw-text rules: the explicit port claims and the BLOCKED_PATTERNS list, each widened (`.` spans lines, a
 // value check dropped, `$\(base64` read literally) so it matches whenever the script's pattern does. Every shape
 // "A .* B .* C" is an indexOf chain, never a regex: `[\s\S]*` twice is cubic on a long heredoc of repeated A,
@@ -207,7 +218,7 @@ export function scriptRuleMayApply(command: string, env: NodeJS.ProcessEnv = pro
     if (HOST_WORD.test(s)) return "host";
     if (SHELL_WORD.test(s) && DASH_C_ARG.test(s)) return "nested-shell";
     if (EVAL_WORD.test(s)) return "eval";
-    if (shellFed(s)) return "shell-fed";
+    if (shellFed(s) || SOURCE_FED.test(s)) return "shell-fed";
     if (dynamicCommand(s)) return "dynamic-name";
     if (ENV_WORD.test(s) && ENV_SPLIT_ARG.test(s)) return "env-split";
     if (env["LOKI_E10_STAGE"] && s.includes("stash") && GIT_WORD.test(s)) return "git-stash"; // STASH-GUARD: an engine session never runs `git stash` (the script's git_stash rule decides; a command that only names it is allowed)
