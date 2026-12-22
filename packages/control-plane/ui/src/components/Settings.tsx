@@ -2,10 +2,10 @@
 // Runners (the one place that says how to add a runner), People and limits and Access and audit (only with tenancy on and for an admin), What is real today,
 // and Start here (the Get started screen App passes in). Each repository's project knowledge moved to its own page (Repo.tsx, Knowledge tab).
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { getHealth, getProviders, getService, restartService, sendJson, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
+import { getHealth, getMontrics, getProviders, getService, restartService, sendJson, setPeopleNames, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
 import { useAct } from "../lib/data";
-import { releaseLine, mayAdminister, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
-import { Connect } from "./Connect";
+import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
+import { Connect, ConnectNotAllowed } from "./Connect";
 import { Access, PeopleLimits } from "./Org";
 import { Real } from "./Real";
 import { Runners } from "./Runners";
@@ -110,10 +110,27 @@ function SignOut({ who }: { who: WhoAmI | null }) {
   );
 }
 
-export type SettingsTab = "hub" | "runners" | "people" | "access" | "real" | "start";
-export const SETTINGS_TABS: readonly [SettingsTab, string][] = [["hub", "This Hub"], ["runners", "Runners"], ["people", "People and limits"], ["access", "Access and audit"], ["real", "What is real today"], ["start", "Start here"]];
-/** The tabs a viewer sees: the two admin tabs only with tenancy on and for an admin. */
-export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" || k === "access" ? tenancy && mayAdminister(who) : true)) as [SettingsTab, string][];
+/** One switch, off by default: whether Montrics names the people behind the work. For an organisation admin only; the reason is one sentence beside it. */
+function PeopleNames({ who }: { who: WhoAmI | null }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  const { busy, said, act } = useAct();
+  useEffect(() => { let live = true; getMontrics({}).then((m) => { if (live) setOn(m.people_names); }).catch(() => { if (live) setOn(null); }); return () => { live = false; }; }, []);
+  if (!mayAdminister(who)) return null;
+  const flip = (to: boolean): void => void act(async () => { await setPeopleNames(to); setOn(to); return to ? "Montrics now shows people by name." : "Montrics now shows no names."; });
+  return (
+    <div className="card"><h2>Montrics</h2>
+      <label className="tick"><input type="checkbox" checked={on === true} disabled={busy || on === null} onChange={(e) => flip(e.target.checked)} /> Show people by name on Montrics</label>
+      <p className="sub">Off by default, because a count of work per person can be read as a judgement of the person; turn it on only if your organisation agrees to that.</p>
+      <Said said={said} />
+    </div>
+  );
+}
+
+export type SettingsTab = "hub" | "connections" | "runners" | "people" | "access" | "real" | "start";
+export const SETTINGS_TABS: readonly [SettingsTab, string][] = [["hub", "This Hub"], ["connections", "Connections"], ["runners", "Runners"], ["people", "People and limits"], ["access", "Access and audit"], ["real", "What is real today"], ["start", "Start here"]];
+/** The tabs a viewer sees: the two admin tabs only with tenancy on and for an admin; Connections for an admin and for the owner, who on a Hub with no organisations is
+ *  whoever opened it (the server names nobody there, so who is null). */
+export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" || k === "access" ? tenancy && mayAdminister(who) : k === "connections" ? (!tenancy && who === null) || mayAdminister(who) : true)) as [SettingsTab, string][];
 
 function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
   const [rows, setRows] = useState<ProviderRow[] | null>(null);
@@ -124,23 +141,28 @@ function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
       <Dashboard tick={tick} />
       <p className="plain">Runners report here when they work. <a href="#settings/runners">How to add a runner</a></p>
       <div className="card"><h2>Providers</h2>
-        {err ? <div className="err">{err}</div> : <ProvidersTable rows={rows} />}
+        {err ? <div className="err">{plainScope(err)}</div> : <ProvidersTable rows={rows} />}
       </div>
-      <details className="card"><summary><b>Deploy and connect</b></summary><Connect /></details>
       <SignOut who={who} />
     </>
   );
 }
 
-export function Settings({ tab, tick = 0, who, tenancy, start }: { tab: SettingsTab; repos?: string[]; tick?: number; who: WhoAmI | null; tenancy: boolean; start: ReactNode }) {
+/** tenancyState: whether the read of organisations has finished (cards-ui passes it from useTenancy); without it the answer is taken as read. error is its sentence, onRetry reads again. */
+export function Settings({ tab, tick = 0, who, tenancy, start, tenancyState = "ready", tenancyError = null, onRetry = () => location.reload() }: { tab: SettingsTab; repos?: string[]; tick?: number; who: WhoAmI | null; tenancy: boolean; start: ReactNode; tenancyState?: "loading" | "ready" | "error"; tenancyError?: string | null; onRetry?: () => void }) {
   const tabs = settingsTabsOf(tenancy, who);
   const shown: SettingsTab = tabs.some(([k]) => k === tab) ? tab : "hub";
   const away = tab !== shown && (tab === "people" || tab === "access");
+  const noConnections = tab === "connections" && shown !== "connections";
   let body: ReactNode;
-  if (away) body = <EmptyState say={tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."} next={<a className="btn" href="#settings/hub">Go to This Hub</a>} />;
+  if (away && tenancyState === "loading") body = <Loading what="Reading who may use this Hub" />;
+  else if (away && tenancyState === "error") body = <div><div className="err" role="alert">{plainScope(tenancyError ?? "Who may use this Hub could not be read.")}</div><div className="btns"><button type="button" className="btn" onClick={onRetry}>Try again</button></div></div>;
+  else if (noConnections) body = <ConnectNotAllowed />;
+  else if (away) body = <EmptyState say={tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."} next={<a className="btn" href="#settings/hub">Go to This Hub</a>} />;
   else if (shown === "hub") body = <Hub tick={tick} who={who} />;
+  else if (shown === "connections") body = <Connect />;
   else if (shown === "runners") body = <Runners tick={tick} />;
-  else if (shown === "people") body = <PeopleLimits who={who} tick={tick} />;
+  else if (shown === "people") body = <><PeopleLimits who={who} tick={tick} /><PeopleNames who={who} /></>;
   else if (shown === "access") body = <Access who={who} />;
   else if (shown === "real") body = <div className="card"><h2>What is real today</h2><Real /></div>;
   else body = <>{start}</>;

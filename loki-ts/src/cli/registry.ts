@@ -107,6 +107,7 @@ const FLEET_STOP_FLAGS: FlagSpec[] = [
   { ...str("--run", "<id>", "With --fleet: stop one run"), evidence: codeOnly("a stand-in Hub only") },
   { ...str("--reason", "<text>", "Why, kept in the stop record"), evidence: codeOnly("a stand-in Hub only") },
   { ...str("--lift", "<stop id>", "With --fleet: lift a stop (a person only)"), evidence: codeOnly("a stand-in Hub only") },
+  str("--goal", "<program id>", "Stop one goal: its record here, and with --fleet its runners at the Hub"),
 ];
 const port: FlagSpec = { name: "--port", type: "int", placeholder: "<port>", desc: "Port" };
 const dbFlag: FlagSpec = { name: "--db", type: "path", desc: "Database path" };
@@ -147,7 +148,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("version", "HIDE", "bun", "Show version", "Bun-native, no legacy dependency", { aliases: ["--version", "-v"] }),
   cmd("status", "KEEP", "both", "Show the current run, and what the next loki start will do with an interrupted one", "Reads both engines; fold legacy fields into the v10 view", { flags: [json, bool("--badge", "Print the verified deploy badge"), bool("--probe", "Re-probe the last deploy health URL; exit 1 on regression")], example: "loki status --json", evidence: suite("repo-record, 11.213.0 tree: status in one folder names the live run in another") }),
   cmd("stats", "HIDE", "bun", "Run statistics: --outcomes for this repository's runs, --metering for usage per period", "Numbers per run; what became of changes is report scorecard", { flags: [json, bool("--outcomes", "Cost per VERIFIED run, first-pass rate, sessions and wall time of this repository's runs"), bool("--metering", "Usage per organisation, team, repository or change, from the Control Plane")] }),
-  cmd("doctor", "KEEP", "both", "System prerequisites health check; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes)", "Core onboarding gate", { flags: [json, bool("--fix", "Apply safe fixes; with --repo, build or refresh the repo profile"), bool("--yes", "With --fix: run the claude install and login without asking"), bool("--airgap", "Air-gapped check"), bool("--repo", "Print the repo profile and readiness score"), bool("--requirements", "Requirements per execution path"), bool("--fetch-agent", "Download the Agent SDK and its binary now (otherwise on first use of the API-key path)"), { ...bool("--cluster", "What this cluster or this machine's container runtime offers a box"), evidence: codeOnly("read from a stand-in cluster only; not run against a real cluster") }], example: "loki doctor --json", evidence: suite("cli-entrypoints and repo-record, 11.213.0 tree: doctor --json is valid JSON; doctor prints the record section") }),
+  cmd("doctor", "KEEP", "both", "System prerequisites health check; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes)", "Core onboarding gate", { flags: [json, bool("--fix", "Apply safe fixes; with --repo, build or refresh the repo profile"), bool("--yes", "With --fix: run the claude install and login without asking"), bool("--airgap", "Air-gapped check"), bool("--repo", "Print the repo profile and readiness score"), bool("--requirements", "Requirements per execution path"), bool("--fetch-agent", "Download the Agent SDK and its binary now (otherwise on first use of the API-key path)"), { ...bool("--cluster", "What this cluster or this machine's container runtime offers a box"), evidence: codeOnly("read from a stand-in cluster only; not run against a real cluster") }, { ...bool("--parts", "List every replaceable part with its mark; with an id and --test, --off or --on, act on that part"), evidence: codeOnly("local stand-ins only; no real system") }, { ...str("--model", "<name or address>", "Say what a model endpoint can do"), evidence: codeOnly("a stand-in endpoint only") }, bool("--test", "With --parts <id>: run the part's checks"), bool("--off", "With --parts <id>: turn the part off"), bool("--on", "With --parts <id>: put the part back")], example: "loki doctor --json", evidence: suite("cli-entrypoints and repo-record, 11.213.0 tree: doctor --json is valid JSON; doctor prints the record section") }),
   cmd("provider", "FOLD", "both", "Show, list or set the AI provider", "Provider-agnostic core", { migrate: "loki config set provider NAME",
     subcommands: [
       sub("show", "Show current provider", { positionals: [{ name: "name", type: "dynamic", dynamic: "providers" }] }),
@@ -244,6 +245,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("control", "KEEP", "both", "Dashboard and Control Plane (open, serve, backfill, prune, stop, status)", "D56 control plane, on by default", {
     evidence: suite("control-ui, 11.213.0 tree: 312 legs passed"),
     subcommands: [
+      sub("notify", "Send a test notice through each channel that is set", { positionals: [{ name: "action", type: "enum", values: ["test"] }], flags: [str("--channel", "<name>", "One channel only"), json] }),
       sub("open", "Open the dashboard in your browser (starts it when needed)", { flags: [bool("--no-open", "Print the URL only")] }),
       sub("serve", "Run the control plane and UI", { flags: [port, dbFlag] }),
       sub("backfill", "Ship DIR/.loki/runs to the control plane", { positionals: [{ name: "dir", type: "path" }] }),
@@ -275,7 +277,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("report", "HIDE", "both", "Reporting: scorecard, metrics, cost, export, share, release-notes", "Mixed route; only scorecard is Bun", {
     subcommands: [
       sub("scorecard", "What became of the changes Loki labelled, by kind, beside the changes people made here", { flags: [json, bool("--all", "Every repository on this machine that Loki worked in"), bool("--no-refresh", "Do not read the code host first"), bool("--send", "Send the rows to the Hub, for the figures of an organisation and a company"), str("--sample", "<n>", "List closed changes with their links, to check by hand")] }),
-      sub("metrics", "Metrics report"),
+      sub("metrics", "The same as loki metrics", { migrate: "loki metrics" }),
       sub("cost", "Cost report"),
       sub("export", "Export session", { positionals: [{ name: "format", type: "enum", values: ["json", "markdown", "csv", "timeline", "vibe-kanban"] }] }),
       sub("share", "Share a report"),
@@ -345,11 +347,13 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("deploy", "KEEP", "bun", "Deploy the built product, or put it at a live preview link", "Delivery", { subcommands: [
     sub("environments", "What is in preview, staging and production of each target", { flags: [json] }),
     sub("to", "Move a build to preview, staging or production", { positionals: [{ name: "environment", type: "enum", values: ["preview", "staging", "production"] }], flags: [str("--target", "<name>", "A target listed in .loki/policies.json"), str("--commit", "<commit>", "The build (default HEAD)")] }),
-    sub("yes", "Say yes to a target, by a named person"),
+    sub("yes", "Say yes to a target, by a named person", { flags: [str("--via", "<text>", "Who said it where, for example slack:U123; then --by must be a named approver in production.approvers")] }),
+    sub("program", "Deploy a change across repositories in its order, or take it back in reverse", { positionals: [{ name: "program", type: "string" }], flags: [str("--target", "<name>", "A target listed in .loki/policies.json"), str("--environment", "<environment>", "preview, staging or production"), str("--by", "<name>", "Who deploys it"), bool("--rollback", "Take the program back in reverse order"), str("--reason", "<text>", "Why (with --rollback)"), json] }),
     sub("holds", "What a named person must answer for in a change", { flags: [json] }),
     sub("approve", "Answer a hold, as the approver named for it", { positionals: [{ name: "class", type: "enum", values: ["production-data", "sign-in", "payments", "personal-data", "infrastructure", "permissions"] }] }),
     sub("accept", "Take a build that is held in an environment, by a named person with a reason", { flags: [str("--target", "<name>", "A target listed in .loki/policies.json"), str("--environment", "<environment>", "preview, staging or production"), str("--by", "<name>", "Who accepts it"), str("--reason", "<text>", "Why")] }),
     sub("secrets", "Values a deploy needs, kept outside every agent session", { positionals: [{ name: "action", type: "enum", values: ["form", "set", "list", "remove", "run"] }] }),
+    sub("plan", "What a deploy would change; it changes nothing", { positionals: [{ name: "environment", type: "enum", values: ["preview", "staging", "production"] }], flags: [str("--target", "<name>", "A target listed in .loki/policies.json"), str("--commit", "<commit>", "The build (default HEAD)"), json] }),
     sub("database", "Create the database of an environment", { positionals: [{ name: "action", type: "enum", values: ["create"] }] }),
     sub("rollback", "Take the last deploy of an environment back, code and data"),
     sub("incident", "Link an incident to the build that caused it"),
@@ -377,7 +381,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("assets", "REMOVED", "bash", "Export team assets", "Engine-neutral", { migrate: "Use: loki chat", subcommands: [sub("export", "Export shareable assets", { positionals: [{ name: "file", type: "path" }] })] }),
   cmd("export", "FOLD", "bash", "Export session data", "Duplicates report export", { migrate: "loki verify <run> --sarif", flags: [bool("--sarif", "Write findings.sarif for a run (SARIF 2.1.0)")] }),
   cmd("notify", "FOLD", "bash", "Notifications", "Engine-neutral", { migrate: "loki status", subcommands: [sub("desktop", "Send a desktop notification (macOS or Linux notify-send)", { positionals: [{ name: "message", type: "string" }] })] }),
-  cmd("tour", "FOLD", "bash", "See a sample result", "Onboarding", { migrate: "loki start outside a repo" }),
+  cmd("tour", "HIDE", "bash", "See a sample result with no spend, or a tiny real task (--live)", "Onboarding: step 3 of the first-hour page (#923)", { flags: [bool("--live", "Fix a tiny bug in a temporary repository on your provider; it asks before it spends")] }),
   cmd("wow", "FOLD", "bash", "Tiny real task, or the offline sample", "Onboarding: loki tour --live", { migrate: "loki start outside a repo" }),
   cmd("try", "REMOVED", "bash", "Try Loki on a public repo in a temp clone, keep only the receipt", "Onboarding: never touches your checkout", { migrate: "Use: loki start <repo url> --no-pr from a fresh clone", flags: [bool("--dry-run", "Clone, print the clone path, task and estimate, no model call"), str("--provider", "<name>", "claude or opencode"), str("--max-cost", "<usd>", "Hard per-run cap in USD (default 2)")], positionals: [{ name: "url", type: "string" }] }),
   cmd("factory", "FOLD", "bash", "loki start with the autonomy policy printed", "propose, execute, operate unchanged", { migrate: "loki start -v" }),
@@ -407,7 +411,9 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("projects", "FOLD", "bash", "Project registry", "Engine-neutral", { migrate: "loki control serve" }),
   cmd("audit", "HIDE", "bash", "Export who or what started each run and what was done through the Hub; quality scans", "Enterprise"),
   cmd("cost", "HIDE", "bash", "Cost report", "Spend so far; loki start --dry-run quotes a run, it does not report spend"),
-  cmd("metrics", "HIDE", "bash", "Metrics", "Duplicates report metrics"),
+  cmd("metrics", "HIDE", "bun", "The six numbers of Montrics: delivered, still standing, waiting, not delivered, time to delivered, cost per delivered piece", "The one reader of the measure table; the Hub page, the API and the CSV count the same rows", {
+    flags: [json, bool("--csv", "Print the figures as CSV"), str("--from", "<day>", "First day, YYYY-MM-DD (UTC)"), str("--to", "<day>", "Last day, YYYY-MM-DD (UTC, included)"), str("--days", "<n>", "The last n days (default 30)"), str("--repo", "<owner/name>", "Only this repository")],
+    subcommands: [sub("prometheus", "Print the Hub's Prometheus text (GET /v1/metrics)")] }),
   cmd("sentrux", "REMOVED", "bash", "Architecture sensor", "Legacy gate input", { migrate: "Use: loki start" }),
   cmd("magic", "HIDE", "bash", "Magic modules", "Legacy UI generator"),
 
@@ -466,6 +472,13 @@ const ENTRY_STUB = codeOnly("Unproven with a real workspace. Shown by control-ui
 const hub = (part: string, state: FeatureState, behind: string, evidence: Evidence): FeatureSpec => ({ part, surface: "hub", state, behind, evidence });
 const feat = (part: string, behind: string, evidence: Evidence, state: FeatureState = "live"): FeatureSpec => ({ part, surface: "feature", state, behind, evidence });
 export const FEATURES: readonly FeatureSpec[] = [
+  feat("A change across repositories deployed in its order and rolled back in reverse", "loki deploy program <id> --target T --environment E; --rollback", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
+  feat("Time to change a line of the plan before the build, without a terminal", "LOKI_PLAN_WAIT; GET and POST /v1/programs/:id/plan; loki answer --text", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
+  feat("Text search built in, under one contract with zoekt", "loki knowledge find; knowledge/text_search.ts", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
+  feat("Secrets kept in a file, the system keychain, Kubernetes or a company vault, and handed to checks as test values", "LOKI_SECRET_STORE; loki deploy secrets", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
+  feat("Kubernetes and Postgres as the default deploy target and database", ".loki/policies.json production.targets[].provider", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
+  feat("A yes for one deploy target from chat, by a named approver", "approve deploy <target> <environment>", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
+  feat("Stop one goal from the command line", "loki control stop --goal <id> [--fleet]", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
   feat("One stop for every runner", "loki control stop --fleet, POST /v1/stop", codeOnly("a stand-in Hub and stand-in box driver; no real cluster or Docker")),
   feat("Where a run's box lives: container or Kubernetes", "LOKI_BOX_DRIVER", codeOnly("a stand-in driver and stand-in cluster; no real Docker or cluster")),
   feat("A session runs in a box made through the container driver", "LOKI_BOX_DRIVER=container", codeOnly("a stand-in container driver; no real container daemon")),
@@ -476,6 +489,12 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Stop drill with three stand-in runners", "tests/min/fixtures/stop-drill.ts", codeOnly("three stand-in runners; no real cluster")),
   feat("What the cluster offers (loki doctor --cluster)", "loki doctor --cluster", codeOnly("a stand-in cluster; no real cluster read")),
   feat("Pushes, pull requests, statuses and the issue comment are recorded before and after they are sent", "<run folder>/actions.jsonl", codeOnly("a stand-in send and a stub gh; no real repository")),
+  feat("Where the code lives is a replaceable part", "loki doctor --parts", codeOnly("a stand-in host; no real system")),
+  feat("Where apps go is a replaceable part", "loki doctor --parts", codeOnly("a stand-in target; no real system")),
+  feat("Databases are replaceable parts", "loki doctor --parts", codeOnly("a stand-in database; no real system")),
+  feat("Where keys are kept is a replaceable part", "loki doctor --parts", codeOnly("a stand-in store; no real system")),
+  feat("Where you are told is a replaceable part (loki control notify test)", "loki doctor --parts", codeOnly("a stand-in receiver; no real system")),
+  feat("Model endpoints are checked for tool calls (loki doctor --model)", "loki doctor --model", codeOnly("a stand-in endpoint; no real system")),
   // ---- Hub parts ----
   hub("Runs, labels, acceptance lines, proof, cost and signed receipts", "live", "GET /v1/runs, /v1/runs/:source/:run", CONTROL_UI),
   hub("Live progress of a run", "live", "GET /v1/runs/:source/:run/events, /v1/runs/:source/:run/stream", CONTROL_UI),
@@ -505,6 +524,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Start a new app from one sentence in its own folder, or add a repository from GitHub, from the Hub", "live", "POST /v1/start with new_app, POST /v1/repos/add (loopback bind; the gh login of the serving machine)", codeOnly("New in 13.6.0. No real app has been started this way yet")),
   hub("Checking this machine", "live", "GET /v1/doctor (loki doctor --json)", NO_EVIDENCE),
   hub("A CLI reporting to a remote Hub", "live", "LOKI_CONTROL_URL, LOKI_CONTROL_TOKEN; loki control backfill", CONTROL_UI),
+  hub("Connections: every replaceable part with what checked it, tested, removed and put back from the page, and a test notice", "live", "#settings/connections; GET /v1/connections, POST /v1/notices/test", codeOnly("New in 13.11.0. Tested with stand-ins only; no real outside system has answered yet")),
   hub("The signed record of a piece of work: its runs, decisions, deploys and approvals", "live", "GET /v1/changes/:id", CONTROL_UI),
   hub("One Hub per machine on 127.0.0.1:47821; an older one is replaced", "live", "loki control serve", suite("Loki's own command tests, at 11.213.0")),
   hub("The deploys, checks and rollbacks of each environment, and the scorecard", "live", "#deploys; GET /v1/ship/history, /v1/ship/scorecard (loopback bind; the records of this machine)", codeOnly("New. Tested with rehearsed deploys and made-up outcomes only; no real deploy has been read here yet.")),
@@ -574,7 +594,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("A run works in a worktree of its own with nothing asked, and the checkout is left as it was", "loki start (--isolation checkout works in the checkout)", NO_EVIDENCE),
   feat("Claude Code's sessions, and Loki's own checks, run in containers when you ask for it; any other agent's always do", "loki start --isolation container", NO_EVIDENCE),
   feat("A push or pull request that fails says which kind of failure it is: policy, auth, no-diff, rate-limit, network or other", "loki start, loki receipt show", NO_EVIDENCE),
-  feat("A command that runs, prints or starts processes without end is stopped on every agent, and session.ended says by which limit", "loki start; LOKI_CMD_MAX_S, LOKI_CMD_MAX_OUTPUT_BYTES, LOKI_CMD_MAX_PROCS", NO_EVIDENCE),
+  feat("A command that runs, prints or starts processes without end is stopped on every agent that uses the shell Loki names, and session.ended says by which limit", "loki start; LOKI_CMD_MAX_S, LOKI_CMD_MAX_OUTPUT_BYTES, LOKI_CMD_MAX_PROCS", NO_EVIDENCE),
   feat("The agent a run starts is held to the version and checksum its adapter was tested with, and the statement names it", "loki start (--allow-unpinned-agent); adapter_version and adapter_pin in the receipt's ran_under", NO_EVIDENCE),
   feat("A person can cap the child sessions of a session", "LOKI_MAX_CHILD_SESSIONS", NO_EVIDENCE),
   feat("The model's login is held by a proxy outside the session where it is a header, and the statement says where it was", "loki start; model_login in the receipt's ran_under", NO_EVIDENCE),
@@ -655,6 +675,9 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Each session's own name, role and the person it acts for, with a credential that only reads", "session.started and session.ended in a run's log; the run page in the Hub", codeOnly("new; the credential is checked in a test, no session has used one against a real Hub")),
   feat("A run marked not trusted: what it taught is withdrawn and the runs that used it are named; what a run learned beside an outsider's issue waits for a check or a person", "loki undo --distrust <run>", codeOnly("new; repository facts only, one planted false fact")),
   feat("A run sent as a trace to your own collector: names, times, cost and labels only", "LOKI_TRACE_ENDPOINT, LOKI_TRACE_HEADERS, LOKI_TRACE_LINK", codeOnly("new; sent to a stand-in listener on this machine only")),
+  feat("One Montrics page: six numbers, the rows behind each, and the same figures in loki metrics, the API and the CSV, all counted from one definition table", "Montrics in the Hub; loki metrics", codeOnly("new; the figures are checked on made-up pieces of work, no real organisation has read the page")),
+  feat("Every run keeps a trace id and a trace of its own, with or without a collector; a collector or a folder only receives a copy", "trace_id in run.started; LOKI_TRACE_FILE", codeOnly("new; the trace is built from the run's own events and sent to a stand-in only")),
+  feat("A check that the numbers agree: each figure against its rows, the page against the CSV, a run's stored row against its events, and this machine against the Hub", "loki doctor --numbers; Numbers agree in the Hub", codeOnly("new; shown on a store with planted differences, not on a real organisation's")),
   feat("What happened to earlier Loki pull requests (merged as delivered or edited, closed, reverted, checks) is recorded and read into the next issue run's brief", "loki runs --outcomes; LOKI_OUTCOMES=off", NO_EVIDENCE),
 ];
 
@@ -692,6 +715,7 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_SANDBOX_CPUS", type: "string", unset: "2", desc: "CPUs for each of those containers.", group: "safety" },
   { name: "LOKI_SANDBOX_PIDS", type: "int", unset: "256", desc: "How many processes each of those containers may hold.", group: "safety" },
   { name: "LOKI_ALLOW_UNPINNED_AGENT", flag: "--allow-unpinned-agent", type: "bool", unset: "off: an agent program that is not the one Loki was tested with is not run, except a newer Claude Code you installed yourself", desc: "Set to 1 to run it all the same; the statement then says unpinned agent.", group: "safety" },
+  { name: "LOKI_SECRET_STORE", type: "enum", values: ["file", "keychain", "kubernetes", "command"], unset: "file", desc: "Where the values of loki deploy secrets are kept: a file under ~/.loki/secrets, the system keychain, Kubernetes, or your own vault through the program named in LOKI_SECRET_COMMAND.", group: "safety" },
   { name: "LOKI_CMD_MAX_S", type: "int", unset: "Claude Code's own limit; the same time for any other agent", desc: "Seconds one command of a session may run before it is stopped.", group: "safety" },
   { name: "LOKI_CMD_MAX_OUTPUT_BYTES", type: "int", unset: "no limit on Claude Code; 100000000 on any other agent", desc: "How much one command of a session may print before it is stopped.", group: "safety" },
   { name: "LOKI_CMD_MAX_PROCS", type: "int", unset: "no limit on Claude Code; 192 on any other agent", desc: "How many processes one command of a session may hold before it is stopped.", group: "safety" },
@@ -703,6 +727,8 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_E10_CAP_S", config: "budgets.run_cap_s", flag: "--max-duration", type: "int", unset: "no cap", desc: "A run time cap in seconds.", group: "spend" },
   { name: "LOKI_RUN_DEADLINE_S", flag: "--max-time", type: "int", unset: "no limit", desc: "An outer wall-clock limit in seconds that the run finishes inside, sealing what is done with a draft pull request.", group: "spend" },
   { name: "LOKI_COST_PROFILE", flag: "--cost", type: "enum", values: ["lean", "off"], unset: "off", desc: "lean is the opt-in cost profile; off is the default.", group: "spend" },
+  { name: "LOKI_PLAN_WAIT", type: "string", unset: "0: the build starts at once; 10m for a long goal started from the Hub or by a queue worker", desc: "How long a long goal shows its plan and waits for your changes when nobody is at a terminal: a time such as 30s, 10m or 2h, or go to hold it until you say go.", group: "run" },
+  { name: "LOKI_ROUTER", type: "string", unset: "off: the build uses Sonnet", desc: "Set to auto to start the build on Haiku and move up to Sonnet, then Opus, when work stalls (--haiku and --cost lean set it). A value you set wins over those flags.", group: "spend" },
   { name: "LOKI_MODEL_ROUTE", type: "string", unset: "the Claude models", desc: "Route the Claude harness to another model: kind is openrouter, ollama, lmstudio, llamacpp, vllm or custom.", group: "models" },
   { name: "LOKI_MODEL_BASE_URL", type: "string", unset: "none", desc: "The base URL a custom route needs.", group: "models" },
   { name: "LOKI_MODEL_OVERRIDE", type: "string", unset: "the provider's own choice", desc: "Use this model for every session. A route such as ollama/qwen3-coder works too.", group: "models" },
@@ -730,8 +756,9 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_VPR_DISK", type: "string", unset: "1g", desc: "Size of that container's work folder.", group: "support" },
   { name: "LOKI_VPR_TIMEOUT", type: "int", unset: "900", desc: "Seconds one test run in that container may take, from 1 to 3600.", group: "support" },
   { name: "LOKI_VPR_IMAGE", type: "string", unset: "the pinned image Loki pulls once", desc: "A container image already on the machine, in place of that one.", group: "support" },
-  { name: "LOKI_TRACE_ENDPOINT", type: "string", unset: "no trace is sent", desc: "The address of a trace collector (OTLP over HTTP). Loki sends the run, its stages, sessions, tools and checks as spans: names, times, cost and labels only, never a task, a file path or a command's text. No session is given this value.", group: "safety" },
-  { name: "LOKI_TRACE_HEADERS", type: "string", unset: "none", desc: "Headers sent with each trace request, as name=value pairs separated by commas. Kept out of every session.", group: "safety" },
+  { name: "LOKI_TRACE_ENDPOINT", type: "string", unset: "no trace is sent", desc: "The address of a trace collector (OTLP over HTTP). Loki sends the run, its stages, sessions, model calls, tools, checks, outside acts and what became of its build (a deploy, a yes, a take-back) as spans: names, times, cost and labels only, never a task, a file path or a command's text. A span the collector could not take for now is kept and sent at the next loki start. LOKI_OTEL_ENDPOINT, its older name, still works, and one line says to set this one. No session is given this value.", group: "safety" },
+  { name: "LOKI_TRACE_FILE", type: "string", unset: "no copy is written to a folder", desc: "A folder. Loki writes the same spans there as OTLP JSON lines (traces.jsonl), with or without a collector. No session is given this value.", group: "safety" },
+  { name: "LOKI_TRACE_HEADERS", type: "string", unset: "none", desc: "Headers sent with each trace request, as name=value pairs separated by commas. `OTEL_EXPORTER_OTLP_HEADERS` is read when this is unset. Both are treated as secrets: kept out of every session.", group: "safety" },
   { name: "LOKI_TRACE_LINK", type: "string", unset: "no link is shown", desc: "A https address with {trace_id} in it, where the Hub links a run's trace.", group: "hub" },
   { name: "LOKI_WATCH", type: "bool", unset: "on: a session's counts are read after it ends", desc: "Set to 0 to stop the watch that counts refused hosts, denied commands and credential reads for each session.", group: "safety" },
   { name: "LOKI_WATCH_PAUSE_AT", type: "string", unset: "no hard rule", desc: "Pause a run when a count reaches a value, as name=count pairs separated by commas, for example refused_requests=3,credential_reads=1.", group: "safety" },

@@ -278,11 +278,12 @@ await leg("#991: stats, cost and fleet count a person's own organisation only; t
     return [(await get("/v1/stats")).runs_total, Object.keys((await get("/v1/stats/outcomes")).by_repo), repos((await get("/v1/stats/cost?group=repo")).rows), repos((await get("/v1/cost/repos")).rows),
       repos((await get(`/v1/cost/metering?by=repo&${month}`)).rows), (await get(`/v1/cost/metering?by=org&${month}`)).rows.map((r: { org: string }) => r.org), (await get("/v1/stats/accuracy")).changes.map((c: { repo: string }) => c.repo).sort()];
   };
-  const only = (repo: string, org: string) => [1, [repo], [repo], [repo], [repo], [org], [repo]];
-  eq(await seen(tk.alice.token), only("acme/api", "acme"), "acme");
-  eq(await seen(tk.bob.token), only("beta/web", "beta"), "beta");
-  eq((await seen(OWNER))[0], 3, "the owner");
-  eq(await seen(OWNER, "org=beta"), only("beta/web", "beta"), "the owner, one organisation");
+  // Earlier legs ingest three more blocked runs of acme/api (rq1 to rq3), so acme holds four runs here; beta holds two.
+  const only = (repo: string, org: string, n = 1) => [n, [repo], [repo], [repo], [repo], [org], Array(n).fill(repo)];
+  eq(await seen(tk.alice.token), only("acme/api", "acme", 4), "acme");
+  eq(await seen(tk.bob.token), only("beta/web", "beta", 2), "beta");
+  eq((await seen(OWNER))[0], 7, "the owner");
+  eq(await seen(OWNER, "org=beta"), only("beta/web", "beta", 2), "the owner, one organisation");
   eq([(await call(t, "GET", "/v1/stats?org=beta", { tok: tk.alice.token })).json.code, (await call(t, "GET", "/v1/stats", { tok: tk.svc.token })).json.code], ["org_not_found", "scope_missing"], "another organisation by name; a token without runs:read");
   eq((await call(t, "GET", "/v1/fleet/summary", { tok: tk.alice.token })).status, 200, "fleet");
   const F = await import(join(CP, "server/routes/fleet.ts")), reg = join(T, "reg-fleet.json");
@@ -525,7 +526,7 @@ await leg("every /v1 route this server registers declares a scope (ROUTE_SCOPES)
   const declared = new Set(auth.ROUTE_SCOPES.map(([m, p]: [string, string]) => `${m} ${p}`));
   const reg = (t.app.routes as { method: string; path: string }[]).filter((r) => r.path.startsWith("/v1/") && r.method !== "ALL").map((r) => `${r.method} ${r.path}`);
   ok(reg.length > 40, `only ${reg.length} routes seen`);
-  eq([...new Set(reg.filter((r) => !declared.has(r)))], [], "undeclared routes");
+  eq([...new Set(reg.filter((r) => !declared.has(r) && !declared.has(r.replace(/\/[^/]+$/, "/*"))))], [], "undeclared routes");
   eq(auth.requiredScope("GET", "/v1/runs/a/b/artifact/x/y.json"), "machine", "wildcard pattern");
   eq(auth.requiredScope("GET", "/v1/runs/a/b/events"), "runs:read", "per-run read");
   eq(auth.requiredScope("HEAD", "/v1/runs"), "runs:read", "HEAD is GET");

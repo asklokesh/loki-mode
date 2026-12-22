@@ -11,7 +11,7 @@
 // Any option key is accepted: L6. A refused start leaves the preview "starting": L9. dry_run_contract.ts drops the issue's acceptance list: D2.
 // The preview owner is always "owner": L5. The acceptance-edit refusal is removed: L7. The re-plan at start is skipped: L8. The already-started
 // short-circuit is removed: L2. The concurrent dry-run cap is skipped (2026-12-09, after dfeafe97d): L10 alone.
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -286,6 +286,31 @@ await leg("BIG-BRIEF: a description too large for one argument is started as a f
   const once = S.briefFileArgvOnce(["loki", "start", "--brief", text, "--dry-run"]), tf = once.argv[2]!;
   yes(fs.existsSync(tf) && once.argv[3] === "--dry-run", "a check gets the text in a temp file"); once.cleanup(); yes(!fs.existsSync(tf), "the check's temp file is removed after");
   const p = S.planStart({ target: text, repo: R }, [R], "loki"); yes(p.ok, `the Hub no longer refuses it: ${p.ok ? "" : p.error}`);
+});
+
+// Plants: repos.ts rememberRepo inserts nothing; contract.ts dropFolder returns at once; dropFolder no longer asks local_repos (the started folder goes).
+await leg("NEW-APP the folder of a preview goes when the preview is changed or expires, a started one stays and is a repository at once, and a clash says when to try again", async () => {
+  const apps = join(T, "new-apps"), there = (): string[] => (existsSync(apps) ? readdirSync(apps).sort() : []), was = process.env.LOKI_APPS_DIR;
+  process.env.LOKI_APPS_DIR = apps;
+  try {
+    const a = mk();
+    const ask = async (name: string): Promise<string> => { const r = await a.req("POST", "/v1/contract", { input: "Build a todo list", new_app: name }); eq(r.status, 200, `preview ${name}`); return (await r.json() as { id: string }).id; };
+    await ask("todo-one");
+    const two = await ask("todo-two");
+    eq(there(), ["todo-two"], "a changed name");
+    clock += 24 * 3_600_000 + 60_000;
+    eq([(await a.req("GET", `/v1/contract/${two}`)).status, there()], [410, []], "an expired preview");
+    const three = await ask("todo-three"), started = await a.req("POST", `/v1/contract/${three}/start`, {});
+    const said = await started.json() as { app?: string; folder?: string };
+    eq([started.status, said.app, said.folder], [200, "todo-three", join(apps, "todo-three")], "the start");
+    await ask("todo-four");
+    eq(there(), ["todo-four", "todo-three"], "the started folder stays");
+    eq((a.db.$client.query("select name from local_repos").all() as { name: string }[]).map((x) => x.name), ["todo-three"], "known as a repository");
+    const b = mk({ holdSpawn: true });
+    await b.req("POST", "/v1/start", { target: "one thing", repo: R });
+    const again = await b.req("POST", "/v1/start", { target: "another thing", repo: R }), body = await again.json() as { code?: string; retry_after_s?: number };
+    eq([again.status, body.code, body.retry_after_s], [409, "start_busy", 20], "a clash");
+  } finally { if (was === undefined) delete process.env.LOKI_APPS_DIR; else process.env.LOKI_APPS_DIR = was; }
 });
 
 for (const l of out) console.log(l);

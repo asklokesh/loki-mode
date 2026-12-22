@@ -10,6 +10,7 @@ import { signDeployRecord, signProvenance } from "../util/receipt_signer.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import type { LinesResult } from "./after_deploy.ts";
+import { domainVerb } from "./adapters/index.ts";
 import { deploysDir, runSelf } from "./gate.ts";
 
 export const RED = "\x1b[0;31m", GREEN = "\x1b[0;32m", YELLOW = "\x1b[1;33m", BOLD = "\x1b[1m", NC = "\x1b[0m";
@@ -17,10 +18,12 @@ export const RED = "\x1b[0;31m", GREEN = "\x1b[0;32m", YELLOW = "\x1b[1;33m", BO
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const nowZ = (): string => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const posInt = (v: string | undefined, dflt: number): number => (v !== undefined && /^[0-9]+$/.test(v) ? Number(v) : dflt);
+/** How often a deploy's health is asked, and the seconds between: LOKI_DEPLOY_HEALTH_ATTEMPTS / _INTERVAL. */
+export const healthTries = (env: NodeJS.ProcessEnv): { attempts: number; interval: number } => ({ attempts: Math.max(1, posInt(env["LOKI_DEPLOY_HEALTH_ATTEMPTS"], 5)), interval: posInt(env["LOKI_DEPLOY_HEALTH_INTERVAL"], 3) });
 
-/** Bounded poll of a URL: the last HTTP status and whether any attempt was 2xx (and, with `match`, held the string). Tunables: LOKI_DEPLOY_HEALTH_ATTEMPTS / _INTERVAL. */
+/** Bounded poll of a URL: the last HTTP status and whether any attempt was 2xx (and, with `match`, held the string). */
 export async function probeHealth(url: string, match = "", env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; code: string; attempts: number }> {
-  const attempts = Math.max(1, posInt(env["LOKI_DEPLOY_HEALTH_ATTEMPTS"], 5)), interval = posInt(env["LOKI_DEPLOY_HEALTH_INTERVAL"], 3);
+  const { attempts, interval } = healthTries(env);
   let code = "000";
   for (let i = 1; i <= attempts; i++) {
     try {
@@ -82,7 +85,7 @@ export interface DeployFacts {
   envKeys: string[]; envSource: string; domain: string; domainStatus: string; tlsStatus: string; tlsNotAfter: string; domainProvenance: string; liveBinding: string;
   /** The lines of the build's app proof on the live address (after_deploy.ts runLines); absent when the build has no app proof. */
   lines?: LinesResult;
-  /** A live preview's own facts (ship/preview.ts): written only for --destination preview. */
+  /** A live preview's own facts (ship/adapters/hosted_preview.ts): written only for --destination preview. */
   preview?: PreviewFacts;
 }
 export interface PreviewFacts { id: string; label: string; proven: boolean; why: string; host: string; database: { provider: string; project_id: string; name: string } | null; removed: boolean; /** What the safety list said before the publish. */ safety: string; /** The app proof's lines on the live link, null with no app proof. */ live_lines: string | null; before_production: string[] }
@@ -175,13 +178,11 @@ export async function domainStep(dir: string, command: string, domain: string, d
   const out: DomainResult = { status: "", tls: "unchecked", notAfter: "", provenance: "unchecked", rc: 0 };
   let hint = "";
   process.stdout.write(`Attaching domain: ${domain}\n`);
-  if (command === "vercel --prod") {
-    hint = `Vercel needs DNS for ${domain}: A 76.76.21.21 (apex) or CNAME cname.vercel-dns.com`;
-    if (!deployedUrl) { process.stderr.write("  The deploy printed no URL, so 'vercel alias set' has nothing to alias.\n"); out.status = "failed"; }
-    else { out.status = run(["vercel", "alias", "set", deployedUrl, domain]) === 0 ? "attached" : "failed"; }
-  } else if (command === "fly deploy") {
-    hint = `Fly needs DNS for ${domain}: the A/AAAA or CNAME records 'fly certs show ${domain}' prints`;
-    out.status = run(["fly", "certs", "add", domain]) === 0 ? "attached" : "failed";
+  const verb = domainVerb(command, domain, deployedUrl);
+  if (verb) {
+    hint = verb.hint;
+    if (!verb.argv) { process.stderr.write(verb.missing); out.status = "failed"; }
+    else { out.status = run(verb.argv) === 0 ? "attached" : "failed"; }
   } else {
     out.status = "manual";
     hint = `${command.split(" ")[0]} has no wired domain verb: add ${domain} in its dashboard, then point DNS at the record it shows`;

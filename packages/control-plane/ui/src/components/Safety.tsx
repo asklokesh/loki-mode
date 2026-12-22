@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { distrustRun, getRunSafety, type RunSafety } from "../api";
 import { useAct } from "../lib/data";
-import { ago, safeHttpsHref } from "../lib/model";
+import { ago } from "../lib/model";
 import { Loading, Said } from "./Shell";
 
 const s = (n: number): string => (n === 1 ? "" : "s");
@@ -74,7 +74,7 @@ export interface SafetyViewProps { x: RunSafety | null; error: string | null; so
 /** Pure in its props. */
 export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps) {
   if (!x) return error ? <div className="err" role="alert">{error}</div> : <Loading what="Reading what this run reached" />;
-  const link = safeHttpsHref(x.trace.link), none = x.network.source === "none";
+  const none = x.network.source === "none";
   return (
     <div className="card">
       <p className="plain" role="status">{safetySentence(x)}{x.trust.state === "not_trusted" ? " Marked as not trusted." : ""}</p>
@@ -100,7 +100,7 @@ export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps
             ))}</ul>
           )}
         </div>
-        {link ? <p className="plain"><a className="lnk" href={link} target="_blank" rel="noopener noreferrer">Open the trace</a></p> : null}
+        <p className="plain">The trace of this run, with its path and timeline, is on <a className="lnk" href={`#run/${encodeURIComponent(source)}/${encodeURIComponent(run)}/overview`}>the run's Overview</a>.</p>
         {x.network.log_sha256 ? <p className="sub">Network log fingerprint <span className="mono">{x.network.log_sha256.slice(0, 16)}</span></p> : null}
         <Trust source={source} run={run} x={x.trust} onDone={onChanged} />
       </details>

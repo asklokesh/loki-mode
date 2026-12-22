@@ -1,28 +1,20 @@
 // The code index: symbols and references from the adopted SCIP indexers, text from the adopted search engine (docs/ARCHITECTURE.md "Organisation
 // Knowledge"). Both are separate programs found on the PATH; none is bundled and none is downloaded here. What is missing is said, with the command that
-// installs it, and the question is then answered from git: a text match, called one. No vector search: it stays out until a measurement shows it wins.
+// installs it. Text search is the built-in index of text_search.ts unless zoekt is on the PATH. No vector search: it stays out until a measurement shows it wins.
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { redactSecrets, stripInvisible } from "../util/redact.ts";
 import { repoCodeEnv } from "../util/credential_env.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { declaredBy, type Declared } from "./edges.ts";
 import { parseSymbol, readScip } from "./scip.ts";
 import { INDEX_FILE } from "./store.ts";
+import { builtInSearch, zoektSearch, SEARCH_INDEX, type Hit, type TextSearch } from "./text_search.ts";
 
-export interface Hit {
-  source_id: string;
-  path: string;
-  line: number;
-  /** The package the symbol belongs to, or "" when it is not known. */
-  pkg: string;
-  name: string;
-  /** symbol: from a symbol index. import: the name in a file that imports the package. text: the word, nothing more. */
-  match: "symbol" | "import" | "text";
-  snippet?: string;
-}
+export type { Hit };
+export { SEARCH_INDEX };
+
 interface Indexer {
   language: string;
   bin: string;
@@ -41,7 +33,6 @@ export const INDEXERS: readonly Indexer[] = [
   { language: "Python", bin: "scip-python", install: "npm install -g @sourcegraph/scip-python", marks: /(^|\/)(pyproject\.toml|setup\.py|requirements[\w.-]*\.txt)$/, files: /\.pyi?$/, args: (out, dir) => ["index", ".", "--quiet", "--project-name", pythonName(dir), "--output", out] },
   { language: "Go", bin: "scip-go", install: "go install github.com/scip-code/scip-go/cmd/scip-go@latest", marks: /(^|\/)go\.mod$/, files: /\.go$|(^|\/)go\.sum$/, args: (out) => ["--output", out] },
 ];
-export const SEARCH_INDEX = { bin: "zoekt-git-index", query: "zoekt", install: "go install github.com/sourcegraph/zoekt/cmd/zoekt-git-index@latest github.com/sourcegraph/zoekt/cmd/zoekt@latest" };
 const RUNTIME_PACKAGES = /^(typescript|bun-types|@types\/.*|python-stdlib)$/;
 const INDEX_TIMEOUT_MS = 30 * 60_000;
 const MAX_OUTPUT = 64 * 1024 * 1024;
@@ -61,6 +52,8 @@ export interface EngineLine {
   part: string;
   state: "indexed" | "missing" | "failed";
   note: string;
+  /** The commit the text was read at, when it is not the commit of the report: the next sync reads everything. */
+  at?: string;
 }
 export interface IndexReport {
   commit: string;
@@ -82,10 +75,6 @@ function changedFiles(dir: string, from: string, to: string): string[] | null {
     return null;
   }
 }
-/** The text index of every repository the index service keeps is one folder, so a question over a thousand of them is one search. It is always asked about
- *  named repositories, the ones the asker may read. */
-const ALL = "all";
-
 export class CodeIndex {
   readonly db: Database;
   constructor(readonly dir: string, readonly env: NodeJS.ProcessEnv = process.env) {
@@ -97,6 +86,15 @@ export class CodeIndex {
       create index if not exists occurrences_symbol on occurrences (pkg, tail, def);
       create index if not exists occurrences_source on occurrences (source_id);
       create table if not exists indexed (source_id text primary key, commit_sha text not null, report text not null, declared text not null);`);
+    this.builtIn = builtInSearch(this.db);
+    this.zoekt = zoektSearch(dir, env);
+  }
+
+  /** The built-in text index is always filled; zoekt too when it is on the PATH, and it then answers. */
+  readonly builtIn: TextSearch;
+  readonly zoekt: TextSearch;
+  get search(): TextSearch {
+    return this.zoekt.available() ? this.zoekt : this.builtIn;
   }
 
   close(): void {
@@ -109,13 +107,15 @@ export class CodeIndex {
     return { ok: r.status === 0, missing, out: r.stdout ?? "", err: (r.stderr ?? "").trim().split("\n").at(-1) ?? "" };
   }
 
-  private shards(sourceId: string, kept = false): string {
-    return join(this.dir, "zoekt", kept ? ALL : sourceId);
-  }
-
   report(sourceId: string): IndexReport | null {
     const r = this.db.query("select report from indexed where source_id = ?").get(sourceId) as { report: string } | null;
     return r ? (JSON.parse(r.report) as IndexReport) : null;
+  }
+
+  /** The reports of many repositories in one query. */
+  reports(ids: readonly string[]): Map<string, IndexReport> {
+    const rows = this.db.query("select source_id, report from indexed where source_id in (select value from json_each(?))").all(JSON.stringify(ids)) as { source_id: string; report: string }[];
+    return new Map(rows.map((r) => [r.source_id, JSON.parse(r.report) as IndexReport]));
   }
 
   private readonly read = new Map<string, { commit: string; declared: Declared }>();
@@ -131,15 +131,38 @@ export class CodeIndex {
     return new Map(now.map((r) => [r.source_id, this.read.get(r.source_id)!.declared]));
   }
 
+  /** The built-in text index holds this repository; one that was indexed before text search was built in is not in it yet. */
+  textHeld(report: IndexReport | null): boolean {
+    return report?.engine.some((e) => e.part === "Text search" && e.state === "indexed" && e.note.startsWith(this.builtIn.name)) === true;
+  }
+  /** Reads the text of a repository that is not held yet, its symbols and its commit left as they are. False when it could not be. A checkout that moved
+   *  since it was indexed is read as it is now, and its report says at which commit: what changed since the commit of the report would miss a file that was added,
+   *  or changed, and is back as it was. */
+  fillText(sourceId: string, dir: string): boolean {
+    const report = this.report(sourceId);
+    if (!report) return false;
+    try {
+      const head = safeGit(dir, ["rev-parse", "HEAD"]).trim(), read = this.textIndex(sourceId, dir, null);
+      if (read.state !== "indexed") return false;
+      const line: EngineLine = head === report.commit ? read : { ...read, at: head };
+      const now: IndexReport = { ...report, engine: [...report.engine.filter((e) => e.part !== line.part), line] };
+      this.db.query("update indexed set report = ? where source_id = ? and commit_sha = ?").run(JSON.stringify(now), sourceId, report.commit);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Index one checkout at its current commit. `scip`: index files a project's own build made, read instead of running an indexer. `since`: read only what
    *  changed after the commit indexed before: an indexer runs only when a file of its language changed (or it did not work the last time), and only the
-   *  rows of files whose symbols differ are written. `kept`: a repository of the index service. */
-  index(sourceId: string, dir: string, scip: readonly string[] = [], o: { since?: string | null; kept?: boolean } = {}): IndexReport {
+   *  rows of files whose symbols differ are written. */
+  index(sourceId: string, dir: string, scip: readonly string[] = [], o: { since?: string | null } = {}): IndexReport {
     const started = Date.now();
     const commit = safeGit(dir, ["rev-parse", "HEAD"]).trim();
     const files = safeGit(dir, ["ls-files", "-z"]).split("\0").filter(Boolean);
     const before = o.since && scip.length === 0 ? this.report(sourceId) : null;
-    const changed = before && before.commit === o.since ? changedFiles(dir, before.commit, commit) : null;
+    // an index made before the text index was built in, or whose text was read at another commit, is read whole once
+    const changed = before && this.textHeld(before) && !before.engine.some((e) => e.at) && before.commit === o.since ? changedFiles(dir, before.commit, commit) : null;
     if (changed !== null && changed.length === 0) return this.unchanged(sourceId, before!, commit);
     const still = (ix: Indexer): EngineLine | undefined => (changed === null || changed.some((f) => ix.files.test(f) || ix.marks.test(f)) ? undefined : before!.engine.find((e) => e.part === ix.language && e.state === "indexed"));
     const reread: Indexer[] = [];
@@ -189,9 +212,7 @@ export class CodeIndex {
       }
       rmSync(out, { force: true });
     }
-    if (o.kept) safeGit(dir, ["config", "zoekt.name", sourceId]); // the name a hit in the one search comes back under
-    const z = this.run(SEARCH_INDEX.bin, ["-index", this.shards(sourceId, o.kept), "-disable_ctags", dir], dir);
-    engine.push(z.missing ? { part: "Text search", state: "missing", note: SEARCH_INDEX.install } : { part: "Text search", state: z.ok ? "indexed" : "failed", note: z.ok ? SEARCH_INDEX.bin : z.err });
+    engine.push(this.textIndex(sourceId, dir, changed));
     const declared = changed !== null && !changed.some((f) => DECLARES.test(f)) ? this.declared(sourceId) ?? declaredBy(dir) : declaredBy(dir);
     const add = this.db.query("insert into occurrences (source_id, pkg, name, tail, path, line, def) values (?, ?, ?, ?, ?, ?, ?)");
     let report: IndexReport = { commit, seconds: 0, engine };
@@ -204,6 +225,23 @@ export class CodeIndex {
         on conflict (source_id) do update set commit_sha = excluded.commit_sha, report = excluded.report, declared = excluded.declared`).run(sourceId, commit, JSON.stringify(report), JSON.stringify(declared));
     })();
     return report;
+  }
+
+  /** Fills the built-in text index for the changed files (all when `changed` is null), and zoekt too when it is here. */
+  private textIndex(sourceId: string, dir: string, changed: readonly string[] | null): EngineLine {
+    try {
+      if (changed === null) this.zoekt.remove(sourceId); // read whole: nothing of an earlier index stays behind
+      this.builtIn.index(sourceId, dir, changed);
+    } catch (e) {
+      return { part: "Text search", state: "failed", note: (e as Error).message };
+    }
+    if (!this.zoekt.available()) return { part: "Text search", state: "indexed", note: this.builtIn.name };
+    try {
+      this.zoekt.index(sourceId, dir, changed);
+      return { part: "Text search", state: "indexed", note: `${this.builtIn.name}, ${this.zoekt.name}` };
+    } catch (e) {
+      return { part: "Text search", state: "indexed", note: `${this.builtIn.name}; ${this.zoekt.name} failed: ${(e as Error).message}` };
+    }
   }
 
   /** The checkout moved without changing a file (a merge that took nothing, an empty commit): only the commit is written. */
@@ -234,9 +272,8 @@ export class CodeIndex {
   remove(sourceId: string): void {
     this.db.query("delete from occurrences where source_id = ?").run(sourceId);
     this.db.query("delete from indexed where source_id = ?").run(sourceId);
-    rmSync(this.shards(sourceId), { recursive: true, force: true });
-    const all = this.shards("", true);
-    for (const f of existsSync(all) ? readdirSync(all).filter((x) => x.startsWith(`${sourceId}_`)) : []) rmSync(join(all, f), { force: true });
+    this.builtIn.remove(sourceId);
+    this.zoekt.remove(sourceId);
   }
 
   private rows(sql: string, ids: readonly string[], ...args: (string | number)[]): Hit[] {
@@ -253,61 +290,28 @@ export class CodeIndex {
     return this.rows("select distinct source_id, path, line, pkg, name from occurrences where source_id in ($IDS) and name = ? and def = 0 order by pkg, source_id, path, line limit ?", ids, name, limit);
   }
 
-  /** The word in the files of a repository that import a package, for a repository with no symbol index of that package. */
-  importsOf(sourceId: string, dir: string, pkg: string, name: string, limit: number): Hit[] {
-    const importing = gitGrep(dir, ["-l", "-F", "-e", pkg, "-e", pkg.replaceAll("-", "_"), "--", ":!*.lock", ":!*lock.json", ":!*package.json"]);
-    if (importing.length === 0) return [];
-    return gitGrep(dir, ["-n", "-w", "-F", "-e", name, "--", ...importing.slice(0, 500)]).flatMap((l) => grepHit(sourceId, l, name, "import", pkg)).slice(0, limit);
-  }
-
-  text(sourceId: string, dir: string, query: string, limit: number): { hits: Hit[]; engine: "zoekt" | "git" } {
-    const shards = this.shards(sourceId);
-    if (existsSync(shards)) {
-      const r = this.run(SEARCH_INDEX.query, ["-index_dir", shards, "-jsonl", `"${query.replace(/[\\"]/g, "\\$&")}"`], dir);
-      if (r.ok) return { hits: zoektHits(sourceId, r.out, query).slice(0, limit), engine: "zoekt" };
+  /** The word in the files that import a package, for repositories with no symbol index of that package. `pkgs`: each repository and the package it imports.
+   *  Two text searches over all of them, not one for each. */
+  importsOf(pkgs: ReadonlyMap<string, string>, name: string, limit: number): Hit[] {
+    const files = new Map<string, Set<string>>();
+    for (const pkg of new Set(pkgs.values())) {
+      const ids = [...pkgs].filter(([, p]) => p === pkg).map(([id]) => id);
+      for (const word of new Set([pkg, pkg.replaceAll("-", "_")])) {
+        for (const h of this.search.search(ids, word, IMPORT_FILES) ?? []) {
+          if (/(^|\/)(package\.json|[^/]*lock[^/]*)$/.test(h.path)) continue;
+          if (!files.has(h.source_id)) files.set(h.source_id, new Set());
+          files.get(h.source_id)!.add(h.path);
+        }
+      }
     }
-    return { hits: gitGrep(dir, ["-n", "-I", "-i", "-F", "-e", query]).flatMap((l) => grepHit(sourceId, l, query, "text", "")).slice(0, limit), engine: "git" };
+    const word = new RegExp(`(^|[^\\w])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\w])`);
+    const out: Hit[] = [];
+    for (const h of this.search.search([...pkgs.keys()], name, MAX_NAME_HITS) ?? []) {
+      if (!files.get(h.source_id)?.has(h.path) || !word.test(h.snippet ?? "")) continue;
+      out.push({ ...h, match: "import", pkg: pkgs.get(h.source_id)! });
+    }
+    return out.slice(0, limit);
   }
 }
-
-/** One text search over many repositories of the index service. `ids` are the ones the asker may read; no other is asked about. null: the search engine
- *  is not here, or did not answer. */
-export function searchKept(index: CodeIndex, ids: readonly string[], query: string, limit: number): Hit[] | null {
-  const at = join(index.dir, "zoekt", ALL);
-  if (ids.length === 0) return [];
-  if (!existsSync(at)) return null;
-  const quoted = `"${query.replace(/[\\"]/g, "\\$&")}"`;
-  const out: Hit[] = [];
-  for (let i = 0; i < ids.length && out.length < limit; i += ASKED_AT_ONCE) {
-    const some = ids.slice(i, i + ASKED_AT_ONCE);
-    const r = spawnSync(SEARCH_INDEX.query, ["-index_dir", at, "-jsonl", `(${some.map((id) => `repo:^${id}$`).join(" or ")}) ${quoted}`], { env: repoCodeEnv(index.env), encoding: "utf8", timeout: SEARCH_TIMEOUT_MS, maxBuffer: MAX_OUTPUT });
-    if (r.error || r.status !== 0) return null;
-    out.push(...zoektHits(null, r.stdout, query).filter((h) => some.includes(h.source_id)));
-  }
-  return out.slice(0, limit);
-}
-const ASKED_AT_ONCE = 1500;
-const SEARCH_TIMEOUT_MS = 20_000;
-
-function gitGrep(dir: string, args: string[]): string[] {
-  try {
-    return safeGit(dir, ["grep", "--no-color", "--max-count=20", ...args]).split("\n").filter(Boolean);
-  } catch {
-    return []; // git grep exits 1 when nothing matches
-  }
-}
-/** One line of code as an answer shows it: a credential somebody committed is not passed on. */
-const shown = (line: string): string => redactSecrets(stripInvisible(line)).trim().slice(0, 200);
-function grepHit(sourceId: string, line: string, name: string, match: Hit["match"], pkg: string): Hit[] {
-  const m = /^(.+?):(\d+):(.*)$/.exec(line);
-  return m ? [{ source_id: sourceId, path: m[1]!, line: Number(m[2]), pkg, name, match, snippet: shown(m[3]!) }] : [];
-}
-/** sourceId null: each hit names its repository itself. */
-function zoektHits(sourceId: string | null, out: string, query: string): Hit[] {
-  return out.split("\n").filter(Boolean).flatMap((l) => {
-    const f = JSON.parse(l) as { FileName: string; Repository?: string; LineMatches?: { Line: string; LineNumber: number; FileName?: boolean }[] };
-    return (f.LineMatches ?? []).filter((x) => !x.FileName).map((x): Hit => ({
-      source_id: sourceId ?? f.Repository ?? "", path: f.FileName, line: x.LineNumber, pkg: "", name: query, match: "text", snippet: shown(Buffer.from(x.Line, "base64").toString("utf8")),
-    }));
-  });
-}
+const IMPORT_FILES = 5000;
+const MAX_NAME_HITS = 5000;

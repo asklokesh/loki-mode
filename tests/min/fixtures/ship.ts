@@ -26,6 +26,7 @@ const mig = await import(src("ship/migrations.ts"));
 const prov = await import(src("ship/providers.ts"));
 const after = await import(src("ship/after_deploy.ts"));
 const db = await import(src("ship/database.ts"));
+const neonAdapter = await import(src("ship/adapters/neon.ts"));
 const merge = await import(src("ship/merge_policy.ts"));
 const ship = await import(src("ship/after_ship.ts"));
 const { runDeployCli, runMergePolicyCli } = await import(src("ship/cli.ts"));
@@ -291,6 +292,18 @@ await leg("E12 a yes said to a rehearsal, or to a build, is no yes to a real pro
   has((await db.createDatabase(place(dir), { target: "web", environment: "production", by: "Dana" })).refused, "needs a yes from a named person", "a yes to a build is not one to a database");
   yes(!(await move(dir, "production")).refused.some((x: string) => x.includes("needs a yes")), "the build has its yes now");
 });
+await leg("E13 a yes is to the commands the target had then: when they change, production asks again", async () => {
+  const cmd = (word: string) => ({ targets: [target({ provider: "command", command: { deploy: ["echo", word], rollback: ["echo", "back"] } })] });
+  const dir = mkRepo(cmd("one"));
+  seal(dir);
+  for (const e of ["preview", "staging"]) eq((await move(dir, e)).end, "accepted", e);
+  const yesFor = () => said(() => runDeployCli(["yes", "--target", "web", "--environment", "production", "--commit", head(dir), "--by", "Dana", "--dir", dir]));
+  eq((await yesFor()).code, 0, "a yes");
+  writeFileSync(join(dir, ".loki/policies.json"), JSON.stringify({ production: cmd("two") }));
+  has((await move(dir, "production")).refused, "or the target was changed", "the old yes does not cover the new command");
+  eq((await yesFor()).code, 0, "a new yes");
+  eq((await move(dir, "production")).end, "accepted", "and it goes on");
+});
 await leg("E9 the work record of a change names what is in each environment", async () => {
   const dir = mkRepo();
   await move(dir, "preview");
@@ -396,6 +409,8 @@ await leg("X7 a value too short to mask is not stored, each line of a long one i
   yes(short.includes("shorter than 4 characters") && !existsSync(secrets.storeFile(box(dir))), short);
   const r = await secrets.runStep(["bash", "-c", 'printf "%s" "$KEY" | tail -n 1'], { cwd: dir, secrets: { KEY: `first-line-of-it\n${CANARY}` }, timeoutMs: 10_000 });
   eq(r.stdout, "[KEY]", "one line of a value of two lines");
+  const typed = await secrets.runStep(["bash", "-c", 'printf "using %s now" "$(echo $KEY)"'], { cwd: dir, secrets: { KEY: "q7zx9\n" }, timeoutMs: 10_000 });
+  eq(typed.stdout, "using [KEY] now", "a short value that was saved with the newline at its end");
   const at_ = (key: string): string => secrets.storeFile({ recordDir: join(HOME, ".loki/repos", key), target: "web", environment: "preview" });
   yes(at_("gitlab.example/x/a/b") !== at_("gitlab.example/x/a__b"), "a/b and a__b");
 });
@@ -719,6 +734,8 @@ await leg("R4 with no earlier version nothing is taken back, and the deploy is h
   app.status = 200;
   eq([r.end, now(dir, "preview").state], ["held", "held"], JSON.stringify(r.say));
   has(r.say, "no earlier healthy version", "why");
+  has(r.say, "this build should not stay", "what is said");
+  eq(r.say.some((l: string) => l.startsWith("rolling back")), false, "a take-back that cannot happen is not announced");
 });
 
 await leg("R5 a second rollback goes further back, never to the build the first one took away", async () => {
@@ -993,7 +1010,7 @@ await leg("B3 the adopted provider is asked with the calls its reference documen
     },
   });
   const p = { recordDir: T, target: { ...target(), database: { provider: "neon", project: "prj", database: "shop", role: "owner" } }, environment: "staging", secrets: { NEON_API_KEY: "k" } };
-  const provider = db.neonDatabase(`http://127.0.0.1:${neon.port}`);
+  const provider = neonAdapter.neonDatabase(`http://127.0.0.1:${neon.port}`);
   eq(await provider.create(p), { id: "br-1", secrets: { DATABASE_URL: "postgresql://u:p@host/db" } }, "create");
   await provider.restore(p, "br-1", "br-0");
   await provider.drop(p, "br-2");
@@ -1108,6 +1125,7 @@ await leg("W1 GET /v1/ship/history gives each environment with its build and eve
   try {
     const r = await fetch(`http://127.0.0.1:${hub.port}/v1/ship/history`);
     const j = (await r.json()) as { repos: { repo: string; environments: { environment: string; commit: string }[]; history: { kind: string; trusted: boolean }[] }[] };
+    eq((j as unknown as { can_decide?: boolean }).can_decide, true, "the owner on this machine may decide");
     const mine = j.repos.find((x) => x.repo === ledgerKey(dir))!;
     eq([r.status, mine.environments.map((e) => [e.environment, e.commit]), mine.history.map((l) => [l.kind, l.trusted])], [200, [["preview", head(dir)]], [["deploy", true]]], "history");
     const s = await fetch(`http://127.0.0.1:${hub.port}/v1/ship/scorecard`);
@@ -1117,6 +1135,120 @@ await leg("W1 GET /v1/ship/history gives each environment with its build and eve
     cp.close();
   }
   eq([requiredScope("GET", "/v1/ship/history"), requiredScope("GET", "/v1/ship/scorecard")], ["machine", "machine"], "no scoped token reads them");
+});
+
+await leg("Q1 loki deploy plan on the rehearsal says what would be put where, and leaves the record and the rehearsal place unchanged", async () => {
+  const dir = mkRepo({ targets: [target(), target({ name: "nowhere", provider: "nosuchhost" })] });
+  const snap = (): string => {
+    const walk = (d: string): string[] => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [`${join(d, e.name)}:${readFileSync(join(d, e.name), "utf8")}`])) : []);
+    return walk(place(dir).recordDir).filter((l) => !/\/checkouts\/[^/]+\.json:/.test(l)).sort().join("\n"); // when a checkout was last seen is written by every command that reads the record
+  };
+  const before = snap();
+  const r = await said(() => runDeployCli(["plan", "preview", "--target", "web", "--dir", dir]));
+  eq(r.code, 0, `plan: ${r.out}${r.err}`);
+  yes(r.out.includes("would put") && r.out.includes("nothing leaves this machine") && r.out.includes("Nothing was changed, recorded or asked for."), `the words: ${r.out}`);
+  const j = JSON.parse((await said(() => runDeployCli(["plan", "--target", "web", "--json", "--dir", dir]))).out) as { plans: { target: string; environment: string; provider: string; ok: boolean; changes: string[]; keys_from: string | null }[] };
+  eq(j.plans.map((x) => [x.target, x.environment, x.provider, x.ok, x.changes.length, x.keys_from]), [["web", "preview", "rehearsal", true, 1, null], ["web", "staging", "rehearsal", true, 1, null], ["web", "production", "rehearsal", true, 1, null]], "one plan for each environment");
+  eq(snap(), before, "the record and the rehearsal place after the plans");
+  await move(dir, "preview");
+  const after1 = snap();
+  const again = JSON.parse((await said(() => runDeployCli(["plan", "preview", "--target", "web", "--json", "--dir", dir]))).out) as { plans: { changes: string[] }[] };
+  eq([again.plans[0]!.changes, snap()], [[], after1], "a build that is there already: nothing would change, and nothing was written");
+  const bad = await said(() => runDeployCli(["plan", "--target", "nowhere", "--dir", dir]));
+  yes(bad.code === 1 && bad.out.includes("Loki has no deploy provider nosuchhost (it has local, gitops, kubernetes, command, pipeline, cli, rehearsal)"), `an unknown name is refused with the names Loki has: ${bad.out}${bad.err}`);
+  has((await envs.moveTo(place(dir), { target: "nowhere", environment: "preview", commit: head(dir) })).refused, "Loki has no deploy provider nosuchhost", "a move to it is refused the same way");
+  const few = mkRepo({ targets: [target({ name: "mine", environments: ["preview"], provider: "command", command: { deploy: ["true"], rollback: ["true"], plan: ["echo", "one row"] } })] });
+  const none = await said(() => runDeployCli(["plan", "production", "--target", "mine", "--dir", few]));
+  yes(none.out.includes("Target mine has no production environment: mine has preview.") && !none.out.includes("No target is set up"), `an environment the target has not got: ${none.out}`);
+  const theirs = await said(() => runDeployCli(["plan", "preview", "--target", "mine", "--dir", few]));
+  yes(theirs.out.includes("would one row") && theirs.out.includes("Loki does not know what it did") && !/nothing was changed/i.test(theirs.out), `a plan command of the team's own is not vouched for: ${theirs.out}`);
+  const agent = await said(() => runDeployCli(["plan", "--target", "web", "--dir", dir], { ...process.env, LOKI_E10_STAGE: "implement" }));
+  yes(agent.code !== 0 && agent.err.includes("only a person can do this"), `an agent session gets no plan, because a plan may run a command with the deploy step's keys: ${agent.out}${agent.err}`);
+  has((await move(mkRepo({ targets: [target({ provider: "constructor" })] }), "preview")).refused, "Loki has no deploy provider constructor", "a name every object has is not a provider");
+});
+
+await leg("Q2 a gitops deploy waits for a person: the address that answers may still be the build before it, so nothing moves on by itself", async () => {
+  writeFileSync(join(HOME, ".gitconfig"), "[user]\n\tname = t\n\temail = t@example.com\n");
+  const config = join(T, "gitops-config.git");
+  mkdirSync(config, { recursive: true });
+  git(config, "init", "-q", "--bare", "-b", "main");
+  const files = (extra: Record<string, unknown> = {}) => ({ repo: config, path: "web/{environment}", image: "registry.example.test/web:{commit}", port: 80, namespace: "web-{environment}", ...extra });
+  const dir = mkRepo({ targets: [target({ provider: "gitops", gitops: files() })] });
+  const r = await move(dir, "preview");
+  const there = now(dir, "preview");
+  eq([r.refused, r.end, there.state, there.healthy], [[], "held", "held", false], `the move: ${r.say.join(" | ")}`);
+  has((await move(dir, "staging")).refused, "this build is on preview but it is held there", "staging waits for the person");
+  const took = await envs.acceptHeld(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "the cluster runs it" });
+  eq([took.end, now(dir, "preview").healthy], ["accepted", true], "a named person's yes, with the app asked once more");
+  for (const [why, extra] of [["path must hold {environment}", { path: "web" }], ["namespace must hold {environment}", { namespace: "web" }], ["host must hold {environment}", { host: "web.example.test" }], ["path must stay inside the repository", { path: "../{environment}" }]] as const) {
+    let text = "";
+    try { text = (await move(mkRepo({ targets: [target({ provider: "gitops", gitops: files(extra) })] }), "preview")).refused.join(" "); } catch (e) { text = (e as Error).message; }
+    yes(text.includes(why), `${why}: ${text}`);
+  }
+});
+/** A gitops target whose database is a stand-in of a provider that is not the rehearsal: the same calls, under a name of its own. */
+const { DATABASE_ADAPTERS } = await import(src("ship/adapters/index.ts"));
+const gitopsWithData = async (what: string): Promise<{ dir: string; config: string; standIn: { run: unknown } }> => {
+  const standIn = { ...prov.rehearsalDatabase, name: "stand", rehearsal: false };
+  DATABASE_ADAPTERS["stand"] = standIn;
+  writeFileSync(join(HOME, ".gitconfig"), "[user]\n\tname = t\n\temail = t@example.com\n");
+  const config = join(T, `gitops-${what}.git`);
+  mkdirSync(config, { recursive: true });
+  git(config, "init", "-q", "--bare", "-b", "main");
+  const dir = mkRepo({ targets: [target({ provider: "gitops", database: { provider: "stand" }, gitops: { repo: config, path: "web/{environment}", image: "registry.example.test/web:{commit}", port: 80, namespace: "web-{environment}" } })], approvers });
+  await makeDb(dir, "preview");
+  put(dir, M1);
+  eq((await move(dir, "preview")).end, "held", "the first build waits");
+  eq((await accepts(dir)).end, "accepted", "a person saw the first build run");
+  return { dir, config, standIn };
+};
+const accepts = (dir: string) => envs.acceptHeld(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "the cluster runs it" });
+const takesBack = (dir: string) => envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" });
+await leg("Q3 a gitops rollback leaves the data while the cluster may still run the new build; the person who accepts the rollback takes the data back with it", async () => {
+  const { dir, config } = await gitopsWithData("back");
+  const good = head(dir), before = await facts(dir, "preview");
+  put(dir, M2);
+  eq([(await move(dir, "preview")).end, (await accepts(dir)).end], ["held", "accepted"], "the second build, with a new column");
+  const bad = head(dir), withColumn = await facts(dir, "preview");
+  const r = await takesBack(dir);
+  eq([r.end, await facts(dir, "preview")], ["held", withColumn], `the data is as the new build needs it: ${r.say.join(" | ")}`);
+  yes(git(config, "show", "main:web/preview/deployment.yaml").includes(good), "the earlier image is in the repository");
+  has(r.say, "Loki cannot see when", "it says that it cannot see the cluster");
+  has(r.say, "loki deploy accept --target web --environment preview", "it names the next step");
+  has(r.say, "the data was left as it is", "it says what happened to the data");
+  yes(!r.say.some((x: string) => x.includes("is back at")), `nothing claims the place is back: ${r.say.join(" | ")}`);
+  const next = put(dir, { "app.js": "// next\n" });
+  has((await move(dir, "preview", next)).refused, "loki deploy accept", "no new build goes there while the data waits");
+  const took = await accepts(dir);
+  eq([took.end, now(dir, "preview").commit, now(dir, "preview").state, await facts(dir, "preview")], ["accepted", good, "live", before], `code and data are as before: ${JSON.stringify(took)}`);
+  const s = JSON.parse(readFileSync(took.statement, "utf8"));
+  eq([s.data_back.ok, s.data_back.how], [true, "reversal"], "the statement of the acceptance names it");
+  eq([(await move(dir, "preview", bad)).end, await facts(dir, "preview")], ["held", withColumn], "the same change can be made again");
+  eq([(await takesBack(dir)).end, (await accepts(dir)).end, await facts(dir, "preview")], ["held", "accepted", before], "and taken back again, once");
+});
+await leg("Q4 a build whose files never arrived takes its data back at once; a reversal that fails holds the place, is said, and stops nothing after that", async () => {
+  const { dir, config, standIn } = await gitopsWithData("refused");
+  const before = await facts(dir, "preview");
+  const hook = join(config, "hooks/pre-receive");
+  mkdirSync(join(config, "hooks"), { recursive: true });
+  writeFileSync(hook, "#!/bin/sh\nexit 1\n");
+  chmodSync(hook, 0o755);
+  put(dir, M2);
+  const cut = await move(dir, "preview");
+  eq([cut.end, await facts(dir, "preview")], ["held", before], `the push was refused, so no build needs the new column: ${cut.say.join(" | ")}`);
+  writeFileSync(hook, "#!/bin/sh\nexit 0\n");
+  eq((await accepts(dir)).end, "accepted", "the earlier build is still there");
+  eq([(await move(dir, "preview")).end, (await accepts(dir)).end], ["held", "accepted"], "the second build arrives now");
+  await prov.rehearsalDatabase.run(dbOf(dir, "preview"), "web-preview", "insert into users (id, name) values (3, 'since')");
+  eq((await takesBack(dir)).end, "held", "taken back");
+  standIn.run = async (q: unknown, on: string, sql: string) => {
+    if (sql === M2["migrations/002_email.down.sql"]) throw new Error("lock timeout");
+    await prov.rehearsalDatabase.run(q, on, sql);
+  };
+  const stuck = await accepts(dir);
+  eq([stuck.end, stuck.ok, now(dir, "preview").state], ["held", false, "held"], JSON.stringify(stuck));
+  has(stuck.say, "lock timeout", "why the data stayed");
+  eq((await accepts(dir)).end, "accepted", "a person can take it as it is");
 });
 
 server.stop(true);

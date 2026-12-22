@@ -1,0 +1,32 @@
+{
+  "contract": "code-host",
+  "loki_version": "13.11.0",
+  "removable": false,
+  "remove_instead": "To stop using it, sign the gh program out: gh auth logout",
+  "adapter": "github",
+  "title": "GitHub",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Read issues, open and update pull requests, and read their checks and reviews.",
+    "Push the branch and open a draft pull request, or reuse the open one.",
+    "Update a pull request and mark it ready.",
+    "Post a comment once, however many times it is asked.",
+    "Set the receipt status on a commit.",
+    "Read whether the checks are green, pending or red.",
+    "Read reviews as plain data, never as orders.",
+    "Read whether a pull request is open, merged or closed.",
+    "List open pull requests.",
+    "Read a GitHub event only when its signature is proven."
+  ],
+  "cannot": [],
+  "key_where": "GitHub sign-in of the gh program (gh auth login), or GH_TOKEN in the environment",
+  "secret_names": [
+    "GH_TOKEN",
+    "GITHUB_TOKEN"
+  ],
+  "mark": "not run",
+  "against": null,
+  "checked_at": null,
+  "failed": []
+}

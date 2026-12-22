@@ -11,7 +11,7 @@ The page is https://shop.example.com/settings?tab=team#people. ${"Say why in the
 /** The same in one line, for a field that holds one. */
 export const LINE = `the "Save" button: it's what people click first (see docs/ui/settings.md)... don't change ../api & keep 50%`;
 
-const GOAL = "2b3c4d5e6f7a8b9c";
+export const GOAL = "2b3c4d5e6f7a8b9c";
 const ledgerLine = (id: string, text: string, state: string, o: Record<string, unknown> = {}) => ({ id, text, state, carried_by: [], ...o });
 const goal = {
   program_id: GOAL, goal: "Let teams share one account, with invites by email and a page that lists every member.", state: "waiting", bucket: "needs", origin: "acme/shop", repo: "acme/shop", waiting_for: { reason: "an answer", resets_at: null }, change_id: `program-${GOAL}`, record: ".loki/milestones/x.json", wave: 2,
@@ -39,6 +39,25 @@ const rounds = [event(0, "run.started", null, { provider: "claude", model: "smal
   event(4, "stage.completed", "implement", {}), event(5, "next.decided", "fix", { round: 0, next: "change_model", reason: "The same test failed twice", by: "model", fallback: false }), event(6, "route.escalated", "fix", { from: "small-model", to: "strong-model", reason: "The same test failed twice", by: "model" }),
   event(7, "stage.started", "fix", {}), event(8, "session.started", "fix", { model: "strong-model" }), event(9, "cost", "fix", { usd: 0.8 }), event(10, "fix.round", "fix", { round: 1, model: "strong-model", escalated: true, withheld: 1, groups: [{ signature: "vitest:tests/total.test.ts", count: 2, sample: "x" }] }),
   event(11, "stage.completed", "fix", {}), event(12, "run.completed", null, { verdict: "VERIFIED", not_proven: [] })];
+
+/** The Connections section, fixed: one group of each kind that has rows, a default row, a stand-in row that passed, a row that was removed, a row that was never asked. */
+export const CONNECTIONS = (() => {
+  const base = { is_default: false, stand_in: false, can: ["Reads the issue and opens a pull request for it."], cannot: [], key_where: null, mark: "not run", mark_words: "not run", against: null, checked_at: null, last_answered_at: null, last_answer: null, last_note: null, off: false, actions: ["test", "remove"], remove_instead: null };
+  const row = (kind: string, name: string, title: string, o: Record<string, unknown> = {}) => ({ ...base, id: `${kind}/${name}`, kind, name, title, ...o });
+  return {
+    read_at: "2026-12-22T09:00:00.000Z",
+    groups: [["code-host", "Where the code lives"], ["deploy", "Where apps go"], ["database", "Databases"], ["secrets", "Where keys are kept"], ["notices", "Where you are told"], ["model", "Model endpoints"]].map(([kind, title]) => ({ kind, title })),
+    rows: [
+      row("code-host", "git", "Plain git", { is_default: true, actions: ["test"], remove_instead: "Plain git is what Loki falls back to, so it cannot be removed.", can: ["Pushes a branch to the remote."], cannot: [{ call: "openOrUpdatePr", why: "plain git has no pull requests." }], mark: "stand-in", mark_words: "passed on a stand-in", against: "a local folder standing in for the remote", checked_at: "2026-12-22T08:00:00.000Z", stand_in: true, last_answered_at: "2026-12-22T08:30:00.000Z", last_answer: "answered", last_note: "It answered." }),
+      row("code-host", "github", "GitHub", { key_where: "the gh login on this machine" }),
+      row("deploy", "kubernetes", "Kubernetes", { key_where: "a kubeconfig file", off: true, actions: ["test", "put_back"] }),
+      row("database", "postgres", "Postgres", { key_where: "the secret store, under DATABASE_URL" }),
+      row("secrets", "file", "A file of keys", { is_default: true, actions: ["test"] }),
+      row("notices", "webhook", "A webhook", { key_where: "LOKI_WEBHOOK_URL in this Hub's settings" }),
+      row("model", "endpoint", "A model endpoint", { last_answered_at: "2026-12-22T08:45:00.000Z", last_answer: "did not answer", last_note: "It did not answer." }),
+    ],
+  };
+})();
 
 /** One fixed answer for each route, by its path. row: a run row of control-ui.ts. */
 export function pageAnswers(row: (o: Record<string, unknown>) => Record<string, unknown>): Record<string, unknown> {
@@ -76,7 +95,7 @@ export function pageAnswers(row: (o: Record<string, unknown>) => Record<string, 
     "/v1/knowledge/facts": { total: 266, next_cursor: "50", measured: { at: ago(26), stale: { cases: 9, served: 0 }, leaks: { cases: 12, served: 0 } }, facts: [
       fact("1", "stale", "Money is rounded once, at the end of an invoice", { why_stale: "src/money/round.ts changed on 2026-12-19", text: "Money is rounded once, at the end of an invoice. Rounding each line gave totals that were a cent off." }),
       fact("2", "current", "Refunds over 200 need a manager", { source: "confluence:SHOP", kind: "page", commit: null, path: null, url: "https://acme.example.com/wiki/refunds" }), fact("3", "retired", "Prices are kept in cents", { why_stale: "its check failed: npm run check:prices" })] },
-    "/v1/ship/history": { repos: [{ repo: "github.com/acme/shop", environments: [place("production"), place("staging", { state: "held", verified: false }), place("preview", { state: "unknown", healthy: false, url: null })], history: [
+    "/v1/ship/history": { can_decide: true, repos: [{ repo: "github.com/acme/shop", environments: [place("production"), place("staging", { state: "held", verified: false }), place("preview", { state: "unknown", healthy: false, url: null })], history: [
       shipLine("ship-20261218T100000Z-a1", "deploy", "production", 72, { end: "accepted", statement: "deploys/ship-1.json", checks: checksOf(), decision: { action: "accept", reason: "the app answers and every check that ran passed", by: "rule" } }, { commit: "9b8c7d6e5f4a" }),
       shipLine("ship-20261220T100000Z-b2", "deploy", "production", 24, { end: "rolled back", statement: "deploys/ship-2.json", checks: checksOf({ health: { status: "FAILED_HEALTH", url: null, note: "answered 500" }, scripts: [{ script: "checks/pay-by-card.sh", ok: false, note: "the pay button did nothing" }] }), decision: { action: "roll_back", reason: "the app answered 500 after the deploy", by: "model" }, rolled_back: { ok: true, to: "9b8c7d6e5f4a", data: { note: "the deploy changed no data" } } }),
       shipLine("ship-20261220T120000Z-c3", "yes", "production", 21, {}, { by: "ana" }), shipLine("ship-20261221T090000Z-e5", "deploy", "staging", 6, { end: "held", checks: checksOf({ errors: { state: "watched", note: "7 new errors in 300 seconds (2 allowed)", new_errors: 7, allowed: 2 } }), decision: { action: "hold", reason: "the error count rose after it", by: "model" } }),
@@ -86,6 +105,7 @@ export function pageAnswers(row: (o: Record<string, unknown>) => Record<string, 
       slice("invoice_totals", "proven", { proven: { compared: 48, commit: "b" }, targets: [{ target: "staging", side: "new", at: "2026-12-20T10:00:00Z", by: "ana" }, { target: "production", side: "new", at: "2026-12-21T10:00:00Z", by: "ana" }] }), slice("tax_rates", "proven", { proven: { compared: 48, commit: "b" }, targets: [{ target: "staging", side: "old", at: "2026-12-21T10:00:00Z", by: "ana" }] }),
       slice("refunds", "held", { held: { at_step: "prove", reasons: ["2 recorded tests differ", "test 4: 10.00 became 10.0"] } }), slice("monthly_export", "captured"), slice("yearly_report", "planned")] }] },
     "/v1/repos/issues": { repo: "acme/shop", key: "github.com/acme/shop", prs_checked: true, truncated: false, can_start: true, cannot_start_why: null, checkouts: [], issues: [{ number: 4, title: "Round the invoice totals", url: "https://github.com/acme/shop/issues/4", labels: ["bug"], updated_at: ago(9), covered_by_pr: null, last_run: null }] },
+    "/v1/connections": CONNECTIONS,
     "/v1/providers": { providers: [{ id: "claude", installed: true, version: "2.1.0", auth_present: false, tiers: {} }, { id: "opencode", installed: true, version: "1.0.0", auth_present: false, tiers: {} }], catalog_updated: null },
     "/v1/orgs": { orgs: tenants },
     "/v1/org/members": { org: "main", members: [{ user_id: "mia", role: "operator", email: "mia@example.com", name: "Mia Lindqvist" }, { user_id: "sam@example.com", role: "viewer", email: null, name: null }, { user_id: "ana", role: "owner", email: "ana@example.com", name: "Ana" }] },
@@ -102,6 +122,7 @@ export const PAGES: readonly [name: string, hash: string, ready: string][] = [
   ["needs-you", "#needs/answer", ".qchoices"], ["goal-ledger", `#goal/${GOAL}`, "text=Who is needed now"], ["rounds", "#run/s/rounds/rounds", "text=strong-model"], ["app-proof", "#run/s/rounds/proof", "text=A guest can pay"], ["knowledge", "#knowledge", "text=What is known"],
   ["deploys", "#deploys", "text=Production of web"], ["scorecard", "#deploys?tab=scorecard", "text=By kind of change"], ["moves", "#moves", "text=old-billing to python3"], ["org-people", "#org/members", "text=Add a person"],
   ["org-endpoints", "#org/endpoints", "text=Allow it"], ["org-retention", "#org/retention", "text=Logs of finished runs"], ["org-tenants", "#org/tenants", "text=Add an organisation"], ["org-tokens", "#org/tokens", "text=nightly-report"], ["org-audit", "#org/audit", "text=Save them to a file"],
+  ["connections", "#settings/connections", "text=Where apps go"],
 ];
 
 type Page = { click: (s: string) => Promise<void>; fill: (s: string, v: string) => Promise<void>; selectOption: (s: string, v: string) => Promise<unknown> };

@@ -1017,6 +1017,13 @@ while IFS= read -r l; do
 done <<< "$KL"
 [ "$KL_N" = "$KL_WANT" ] && ok "knowledge layer: all $KL_WANT cells were printed" || bad "knowledge layer: $KL_N of $KL_WANT cells were true"
 
+# KNOWLEDGE SPEED: an unchanged file is not read again and one query answers for many repositories; the zoekt cell is skipped where zoekt is not installed
+mkdir -p "$T/knowledge-speed"
+KS="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/knowledge-speed.ts" "$ROOT/loki-ts/src" "$T/knowledge-speed" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in *=true) ok "knowledge speed: ${l%=true}" ;; *=skipped*) printf 'SKIP: knowledge speed: %s\n' "$l" ;; *) bad "knowledge speed: ${l:0:500}" ;; esac
+done <<< "$KS"
+
 # ORDER PACK (#968): one work order of a goal starts with a pack of its own. Two repositories; the order changes web and takes a route from an order in api. A model
 # (a stub here) chooses by number from what code allows. Plants: mayShow returns true (no_secret red); packText without the quote (quoted red); factsOf without
 # the visibility test (private_fact_stays red).

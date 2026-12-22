@@ -11,6 +11,7 @@ import { hubGet, labelClass, labelText, usd } from "../lib/pages";
 import { href, useRoute } from "../lib/router";
 import { GitHubCard } from "./GitHubCard";
 import { Icon, type IconId } from "./Icon";
+import { PlanStep } from "./PlanStep";
 import { cardOf, firstSentence, hasMore } from "./QuestionCard";
 import { choiceOptions, NO_CHOICE, RunChoices, type RunChoice } from "./RunChoices";
 import { EmptyState, Loading, Said } from "./Shell";
@@ -38,7 +39,7 @@ export interface Goal {
   /** answered: the answer given on this page, kept until the machine no longer lists the question (Goals below) */
   questions: { part: string; run_id: string; question: string; answer_with: string; answered?: string }[]; answers: number; usd_so_far: number | null; cost_measured: number; cost_runs: number;
   elapsed_s: number | null; opened_by: { host: string; pid: number; this_host: boolean; alive: boolean | null }; next: string; pull_request?: { url: string; draft: boolean | null } | null;
-  held?: string | null; /** what the record says it should be doing (stopped: a person or Loki stopped it, and only a person continues it), and why it stopped or is held */ wanted?: string | null; stop_reason?: string | null;
+  held?: string | null; /** what the record says it should be doing (stopped: a person or Loki stopped it, and only a person continues it), and why it stopped or is held */ wanted?: string | null; stop_reason?: string | null; /** its plan is shown and waits for a person's go */ plan_waits?: boolean;
 }
 export interface GoalsAnswer { read_at: string; programs: Goal[]; skipped: { repo: string; why: string }[] }
 /** One goal in one folder: the same goal text in two folders is two goals with one id. */
@@ -424,6 +425,13 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
   );
 }
 
+/** The next step while the plan waits: it is the only thing the person can do, and it builds by itself when the time is up. */
+const PLAN_NEXT = "A plan waits for your go. Read it below, change or drop a line if you want, then press Go. It builds by itself when the time is up.";
+const PLAN_HELD = "Its plan waits for your go. Read it below, change or drop a line if you want, press Go, and then continue the goal.";
+/** LOKI_PLAN_WAIT=go: the goal is held with its plan shown, and nothing works on it until somebody says go. */
+export const planHeld = (g: Goal): boolean => isStopped(g) && g.wanted === "held" && g.plan_waits === true;
+/** The goal's page draws the plan step: while the goal goes on, and when it is held by its plan. */
+export const showsPlan = (g: Goal): boolean => g.state !== "finished" && (!isStopped(g) || planHeld(g));
 const BEST: readonly string[] = ["production", "staging", "preview"];
 /** The address a deploy record of this goal's repository holds, the most settled environment first; null when no record holds one. */
 export function appAddress(repos: readonly { repo: string; environments: readonly { environment: string; url: string | null }[] }[], repo: string): string | null {
@@ -453,8 +461,10 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
     if ((did.current === "stop" || (did.current === "go" && !still)) && (!document.activeElement || document.activeElement === document.body)) now.current?.focus();
     if (going) did.current = "go"; else if (!still || did.current === "stop") did.current = null;
   }, [effect, still, going]);
-  const first = g.state !== "finished" && (g.state === "waiting" || still || waitsFor(g) !== null); // a paused or waiting goal shows its one next step before anything else
-  const next = <p className="plain" ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>;
+  const heldPlan = planHeld(g);
+  const [planOn, setPlanWait] = useState(false), planWait = planOn && !still && g.state !== "finished"; // the step is drawn only then
+  const first = g.state !== "finished" && (g.state === "waiting" || still || waitsFor(g) !== null || planWait); // a paused or waiting goal shows its one next step before anything else
+  const next = <p className="plain" ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : heldPlan ? PLAN_HELD : planWait ? PLAN_NEXT : nextOf(g)}</p>;
   const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), more = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, kept = g.parts.filter((p) => p.receipt), wrote = g.parts.filter((p) => p.note);
   return (
     <div className="in">
@@ -472,6 +482,7 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
         <p className="qsum" style={{ marginTop: 12, fontWeight: 600 }} role="status">{sentenceOf(g)}</p>
         {first ? null : next}
       </div>
+      {showsPlan(g) ? <PlanStep id={g.program_id} repo={g.repo} held={heldPlan} stamp={`${g.wave} ${g.parts.length} ${g.state} ${g.wanted ?? ""}`} onWaiting={setPlanWait} /> : null}
       {g.ledger ? <Needed g={g} ledger={g.ledger} /> : null}
       <Waiting g={g} onActed={acts.onActed} onAnswered={acts.onAnswered} />
       {still ? <Continue g={g} going={going} {...acts} /> : null}

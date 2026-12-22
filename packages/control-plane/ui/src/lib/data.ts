@@ -1,10 +1,11 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { choicesOf, type FilterChoices } from "../components/FilterBar";
-import { getNeeds, getPrState, getRepoIssues, getStartRequest, getWork, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, watchRuns, type NeedsAnswer, type RunRow, type StartAck, type WhoAmI, type Workspace, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
+import { getNeeds, getRepoIssues, getStartRequest, getWork, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, watchRuns, type NeedsAnswer, type RunRow, type StartAck, type WhoAmI, type Workspace, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
 import { stageWord } from "./detail";
-import { repoName, startView, tenancyFrom, type GoalRow, type PrView } from "./model";
+import { repoName, startView, tenancyFrom, type GoalRow } from "./model";
 import { hubGet, isRedCheck, type CheckLike } from "./pages";
+import { pulse } from "./pulse";
 
 export interface Data { runs: RunRow[]; repos: string[]; /** source id to folder name, for runs that name no repository */ folders: Readonly<Record<string, string>>; error: string | null; /** this tab holds no sign-in the Hub takes: nothing can be read until the person signs in */ signedOut: boolean; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean }
 
@@ -34,22 +35,6 @@ export function useData(): Data {
     return () => window.removeEventListener("loki-hub-changed", reload);
   }, [reload]);
   return { runs, repos: ws.repos, folders: ws.folders, error, signedOut, loading, tick, reload, down };
-}
-
-/** Pull request states for the runs, from GET /v1/pr-state, for the weekly table of Spend (the lists and the work page read the state the server sends with the work). The first answer is the server's cache; while it is asking GitHub it is asked again every 3 s, at most 10 times.
- *  A failed call reads as unknown (empty states, not checking), never as "not merged". Null until the first answer. */
-export function usePrState(tick: number): PrView | null {
-  const [pr, setPr] = useState<PrView | null>(null);
-  useEffect(() => {
-    let alive = true, timer: ReturnType<typeof setTimeout> | undefined;
-    const go = (n: number): void => {
-      getPrState().then((r) => { if (!alive) return; setPr({ states: r.states, checking: r.checking && n < 10 }); if (r.checking && n < 10) timer = setTimeout(() => go(n + 1), 3000); })
-        .catch(() => { if (alive) setPr({ states: {}, checking: false }); });
-    };
-    go(0);
-    return () => { alive = false; if (timer) clearTimeout(timer); };
-  }, [tick]);
-  return pr;
 }
 
 /** The first `want` pieces of work of a list, page by page through next_cursor, as one answer: a refresh reads them all again, so what is on screen is one reading of the
@@ -213,11 +198,11 @@ export function useTheme(): [Theme, () => void] {
 
 /** Lane E1: whether the server reports tenancy on, asked once per page load (GET /v1/whoami, a plain fetch). who is the signed-in token when the
  *  server said who it is (null on a 403: tenancy is on but this token may not ask). Off until the answer comes, so nothing flickers in. */
-export function useTenancy(): { on: boolean; who: WhoAmI | null } {
-  const [t, setT] = useState<{ on: boolean; who: WhoAmI | null }>({ on: false, who: null });
+export function useTenancy(): { on: boolean; who: WhoAmI | null; state: "loading" | "ready" | "error" } {
+  const [t, setT] = useState<{ on: boolean; who: WhoAmI | null; state: "loading" | "ready" | "error" }>({ on: false, who: null, state: "loading" });
   useEffect(() => {
     let alive = true;
-    void probeWhoami().then(({ status, body }) => { if (alive && tenancyFrom(status, body)) setT({ on: true, who: status === 200 ? (body as WhoAmI) : null }); });
+    void probeWhoami().then(({ status, body }) => { if (alive) setT(tenancyFrom(status, body) ? { on: true, who: status === 200 ? (body as WhoAmI) : null, state: "ready" } : { on: false, who: null, state: status === 0 || status >= 500 ? "error" : "ready" }); });
     return () => { alive = false; };
   }, []);
   return t;
@@ -298,6 +283,7 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
     setSaid(null);
     try {
       setSaid({ t: await f(), bad: false });
+      pulse();
       onDone?.();
       return true;
     } catch (e) {
@@ -312,9 +298,10 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
 
 /** The one line under a work row: the server's own words only. Odd work says what is odd, running work says its stage in plain words, finished work says what comes next
  *  (ResultLines.next). Nothing is made up when the server sent nothing. Pure. */
-export function rowLine(i: Pick<WorkItem, "bucket" | "odd" | "lines" | "latest">): string {
+export function rowLine(i: Pick<WorkItem, "bucket" | "odd" | "lines" | "latest" | "queue">): string {
   if (i.odd?.kind === "paused") return i.odd.say;
   if (i.odd?.kind === "edited") return i.lines?.label === "UNVERIFIED" ? "Record not signed, do not merge on it" : "Record edited, do not merge";
+  if (i.queue) return i.queue.why;
   if (i.bucket === "running") return i.latest.current_stage ? stageWord(i.latest.current_stage) : "Running";
   return i.lines?.next ?? "";
 }

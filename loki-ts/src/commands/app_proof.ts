@@ -77,7 +77,7 @@ export async function startFresh(repoDir: string, head: string, runDir: string, 
 async function findingsNamed(dir: string, id: string, fresh: () => Promise<SafetyResult>, given: boolean): Promise<SafetyFinding[]> {
   const named = (r: SafetyResult | null | undefined): SafetyFinding[] => (r?.findings ?? []).filter((f, i, all) => f.id === id && findingId(f) === id && all.findIndex((x) => x.id === id && x.of === f.of) === i);
   const kept = async (): Promise<SafetyFinding[]> => {
-    const { listPreviews } = await import("../ship/preview.ts");
+    const { listPreviews } = await import("../ship/adapters/hosted_preview.ts");
     const readings = [
       ...listPreviews(dir).filter((p) => p.signed).map(({ state }) => ({ at: state.created_at, safety: state.safety })),
       ...allRunDirs(dir).flatMap((d) => { const p = readRecord(d); return p && recordProblem(d, basename(d), p) === null ? [{ at: p.made_at, safety: p.safety }] : []; }),

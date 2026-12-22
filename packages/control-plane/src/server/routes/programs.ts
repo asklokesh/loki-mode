@@ -9,6 +9,9 @@
 // GET  /v1/programs/:id            that Goal, and on each part `run`: the Hub's own row for the part's run, or null. ?repo=<name> when two folders hold the same goal.
 // POST /v1/programs/:id/steer      { text, repo? }: one direction. While the goal's driver is the only run in the folder: the inbox `loki steer` writes, read before the
 //                                  next round (plan/record.ts takeSteer). Else the goal's record, where `loki answer` puts one: a single run would empty the inbox first.
+// GET  /v1/programs/:id/plan       { program_id, text, lines, shown, waiting, how }: the plan a goal waits to build, and the words that change a line or say go (LOKI_PLAN_WAIT).
+// POST /v1/programs/:id/plan       { repo?, change?, go? }: those words, written to the goal's record as `loki answer --text` writes them; 400 when they change nothing,
+//                                  409 once the build has started.
 // POST /v1/programs/:id/answer     { run_id, text } or { run_id, decide: true }: a part's question, answered in the goal's record as `loki answer <run>` does. The
 //                                  run's own answer route cannot do it: it leaves a file only `loki answer` in a single run's folder reads, and no part is resumed by hand.
 // POST /v1/programs/:id/stop       { repo? }: marks the goal stopped in its record, as `loki stop` does. No process is signalled: the driver reads it before the next part.
@@ -24,7 +27,9 @@ import type { Context } from "hono";
 import { openProgramRecords, setProgramFields } from "../../../../../loki-ts/src/commands/control.ts";
 import { DECIDE_ANSWER } from "../../../../../loki-ts/src/engine10/events.ts";
 import { recordProgramAnswer } from "../../../../../loki-ts/src/features/blocked_answer.ts";
+import { goalLines, lineChanges } from "../../../../../loki-ts/src/plan/ledger.ts";
 import { programRecordPath, programRunIds, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
+import { actIds } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { registeredCheckouts } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { liveRuns } from "../../../../../loki-ts/src/util/run_control.ts";
@@ -54,15 +59,19 @@ export type Answer = { program: Rec | null } | { why: string };
 export interface GoalView extends Rec { program_id: string; goal: string; bucket: GoalBucket; repo: string; origin: string | null }
 export type GoalBucket = "needs" | "running" | "delivered" | "history";
 /** The one rule for which list a goal is on, by the same names as a piece of work (work.ts waitingOf). It waits on a person whether or not its process is still alive:
- *  an open question, a hold (sign-in, credit, the spending cap) or an answer it waits for. A usage limit is the provider's wait, so the goal is still running.
+ *  an open question, a hold (sign-in, credit, the spending cap), an answer it waits for, or a plan it shows before it builds (while its process counts the time). A usage limit is the provider's wait, so the goal is still running.
  *  Finished is Delivered; stopped is History. */
-export function goalBucket(g: { state?: unknown; wanted?: unknown; questions?: unknown; waiting_for?: unknown }): GoalBucket {
+export function goalBucket(g: { state?: unknown; wanted?: unknown; questions?: unknown; waiting_for?: unknown; plan_waits?: unknown }): GoalBucket {
   const why = (g.waiting_for as { reason?: unknown } | null | undefined)?.reason;
   if (g.state === "finished") return "delivered";
   if (g.wanted === "stopped") return "history";
   if ((Array.isArray(g.questions) && g.questions.length > 0) || g.wanted === "held" || why === "login" || why === "an answer") return "needs";
-  return g.state === "stopped" ? "history" : "running";
+  return g.state === "stopped" ? "history" : g.plan_waits === true ? "needs" : "running";
 }
+/** The build has started: some part has an attempt, a run or a result, so a line can no longer be changed before it. */
+const built = (rec: ProgramRecord): boolean => (rec.waves ?? []).some((w) => Object.values(w.parts ?? {}).some((x) => !!x.attempt || !!x.run_id || x.state === "started" || x.state === "done"));
+/** The plan was shown and waits for a person: the one rule for the goal's page, Needs you, Work and Montrics. */
+const planWaits = (rec: ProgramRecord): boolean => !!rec.plan?.shown?.waits && !built(rec) && rec.wanted !== "stopped" && rec.complete !== true;
 /** A goal is in a repository (owner/name, or a folder's name) by its folder's origin, else by the folder's own name. */
 export function goalInRepo(g: Pick<GoalView, "repo" | "origin">, repo: string): boolean {
   const r = repo.toLowerCase(), o = (g.origin ?? "").toLowerCase(), n = g.repo.toLowerCase();
@@ -233,7 +242,7 @@ export function registerPrograms(ctx: RouteCtx): void {
   /** The status object as it came, with the folder's name, the goal's change id, and what its record says it should be doing and why it stopped. */
   const goalOf = (c: Checkout, p: Rec): GoalView => {
     let rec: Rec = {}; try { rec = JSON.parse(readFileSync(join(c.dir, ".loki", "milestones", `${String(p.program_id)}.json`), "utf8")) as Rec; } catch { /* only the status is known */ }
-    const g = { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, ...p };
+    const g = { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, plan_waits: planWaits(rec as unknown as ProgramRecord), ...p };
     return { ...g, program_id: String(p.program_id), goal: String(p.goal), bucket: goalBucket(g), repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` };
   };
 
@@ -263,7 +272,7 @@ export function registerPrograms(ctx: RouteCtx): void {
   });
 
   type Acting = { c: Context; id: string; f: Found; body: Rec; done: (status: number, result: string, body: Rec, detail?: string) => Response };
-  const action = (kind: "steer" | "answer" | "stop", run: (a: Acting) => Promise<Response> | Response): void => {
+  const action = (kind: "steer" | "answer" | "stop" | "plan", run: (a: Acting) => Promise<Response> | Response): void => {
     act.post(`/v1/programs/:id/${kind}`, async (c) => {
       const id = c.req.param("id") ?? "";
       const done: Acting["done"] = (st, result, body, detail) => { audit(db, { kind: `goal.${kind}`, target: `program-${id}`.slice(0, 300), result, detail: detail ?? (typeof body.code === "string" ? body.code : undefined) }); return c.json(body, st as 200); };
@@ -300,6 +309,29 @@ export function registerPrograms(ctx: RouteCtx): void {
     }
     status.forget(f.dir);
     return done(same ? 200 : 202, same ? "deduped" : "ok", { ok: true, ...(same ? { deduped: true } : rev === null ? {} : { rev }), applies: drives ? "Read before the next round of parts." : IDLE("message") }, JSON.stringify({ sha256: clean.sha256, chars: clean.chars, rev, preview: redactSecrets(clean.text).slice(0, 200) }));
+  });
+
+  const PLAN_HOW = ["change L1: <new words>", "drop L1: <why>", "add line: <words>", "go"];
+
+  act.get("/v1/programs/:id/plan", (c) => {
+    const no = refuse(c); if (no) return no;
+    const id = c.req.param("id") ?? "", f = locate(db, repoDir, id, c.req.query("repo"));
+    if ("error" in f) return c.json({ error: f.error, code: f.code }, f.status);
+    const rec = f.rec as unknown as ProgramRecord, shown = rec.plan?.shown ?? null;
+    let text = ""; try { text = readFileSync(f.path.replace(/\.json$/, ".plan.md"), "utf8"); } catch { /* the plan is not shown yet */ }
+    return c.json({ program_id: id, text, lines: goalLines(rec).map((l) => ({ id: l.id, text: l.text, state: l.state })), shown: shown ? { at: shown.at, on: shown.on, waits: shown.waits, until: shown.until ?? null } : null, waiting: planWaits(rec), how: PLAN_HOW });
+  });
+
+  action("plan", async ({ id, f, body, done }) => {
+    const words = body.go === true ? "go" : typeof body.change === "string" ? body.change.trim() : "";
+    const whose = actIds({}, { goal: id, work: `program-${id}`, run: `prog-${id}` }), ids = JSON.stringify({ ids: whose });
+    if (!lineChanges(words).length) return done(400, "refused", { error: `Loki did not read a change in that. Write one of: ${PLAN_HOW.join(" | ")}`, code: "not_a_change" }, ids);
+    if (built(f.rec as unknown as ProgramRecord)) return done(409, "refused", { error: "The build has started, so a line can no longer be changed before it. Use the message box: the next round reads it.", code: "plan_not_waiting" }, ids);
+    const no = unheard(f, id, "answer"); if (no) return done(409, "refused", no, ids);
+    const r = await recordProgramAnswer(f.dir, words, "the plan step of the Loki Hub");
+    if (typeof r === "string") return done(500, "error", { error: "Your words could not be written in the goal's record, so nothing was sent. Send them again.", code: "write_failed" }, ids);
+    status.forget(f.dir);
+    return done(200, "ok", { ok: true, applies: driving(f, id) ? "Read within 5 seconds: a changed line makes Loki plan again and the time starts over, and go builds now." : IDLE("answer") }, JSON.stringify({ ids: whose, preview: redactSecrets(words).slice(0, 200) }));
   });
 
   action("answer", async ({ id, f, body, done }) => {

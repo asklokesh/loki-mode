@@ -7,11 +7,11 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 ## Counts
 
 - KEEP: 12
-- HIDE: 49
-- FOLD: 50
+- HIDE: 50
+- FOLD: 49
 - REMOVED: 41
 - Total rows: 152
-- Registry paths (commands and nested subcommands): 314
+- Registry paths (commands and nested subcommands): 318
 
 ## Commands
 
@@ -94,7 +94,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | assets | autonomy/loki | REMOVED |  | Engine-neutral | Use: loki chat |
 | export | autonomy/loki | FOLD | code only | Duplicates report export | loki verify <run> --sarif |
 | notify | autonomy/loki | FOLD | code only | Engine-neutral | loki status |
-| tour | autonomy/loki | FOLD | code only | Onboarding | loki start outside a repo |
+| tour | autonomy/loki | HIDE | code only | Onboarding: step 3 of the first-hour page (#923) |  |
 | wow | autonomy/loki | FOLD | code only | Onboarding: loki tour --live | loki start outside a repo |
 | try | autonomy/loki | REMOVED |  | Onboarding: never touches your checkout | Use: loki start <repo url> --no-pr from a fresh clone |
 | factory | autonomy/loki | FOLD | code only | propose, execute, operate unchanged | loki start -v |
@@ -130,7 +130,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | projects | autonomy/loki | FOLD | code only | Engine-neutral | loki control serve |
 | audit | autonomy/loki | HIDE | code only | Enterprise |  |
 | cost | autonomy/loki | HIDE | code only | Spend so far; loki start --dry-run quotes a run, it does not report spend |  |
-| metrics | autonomy/loki | HIDE | code only | Duplicates report metrics |  |
+| metrics | loki-ts/src/cli.ts | HIDE | code only | The one reader of the measure table; the Hub page, the API and the CSV count the same rows |  |
 | sentrux | autonomy/loki | REMOVED |  | Legacy gate input | Use: loki start |
 | magic | autonomy/loki | HIDE | code only | Legacy UI generator |  |
 | estimate | autonomy/loki | FOLD | code only | Estimates the legacy PRD flow | loki start <PRD> --dry-run |

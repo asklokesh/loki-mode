@@ -78,7 +78,7 @@ export function bareBashTimeoutEnv(env: NodeJS.ProcessEnv, limitS: number): void
   env["BASH_MAX_TIMEOUT_MS"] = String(max);
   env["BASH_DEFAULT_TIMEOUT_MS"] = String(Math.min(pos("BASH_DEFAULT_TIMEOUT_MS") ?? 120_000, max));
 }
-/** #265 COMMAND BOUNDS: the limits of one command, held by the shell the agent starts (autonomy/lib/bounded/bash), so they are the core's on every agent. A
+/** #265 COMMAND BOUNDS: the limits of one command, held by the shell the agent starts (autonomy/lib/bounded/bash), so they are the core's on every agent that uses the shell named in SHELL. A
  *  person sets any of them (LOKI_CMD_MAX_S, LOKI_CMD_MAX_OUTPUT_BYTES, LOKI_CMD_MAX_PROCS); an agent other than Claude Code, which has no bounds of its own that
  *  Loki knows, gets these defaults. Claude Code keeps its own Bash time limit, and with nothing set its session is as it was. Returns the shell's name to
  *  start, or null when no bound applies. */

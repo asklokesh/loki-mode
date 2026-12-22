@@ -464,7 +464,7 @@ Everything is in `.loki/policies.json`, under `production`. A target or an envir
         "pipeline": { "workflow": "deploy.yml" },
         "url": { "preview": "https://preview.example.com", "staging": "https://staging.example.com", "production": "https://www.example.com" },
         "health_path": "/health",
-        "database": { "provider": "neon", "project": "PROJECT", "database": "shop", "role": "shop_owner" },
+        "database": { "provider": "postgres" },
         "read_only_checks": ["checks/orders.sh"],
         "errors": { "url": "https://monitor.example.com/api/errors", "field": "data.count", "window_s": 300, "max_new": 0 }
       }
@@ -478,11 +478,12 @@ Everything is in `.loki/policies.json`, under `production`. A target or an envir
 }
 ```
 
-`provider` is one of three. `pipeline` starts and watches a workflow of your own. `cli` runs your host's own command line tool on this machine, the way
+`provider` names how a target is deployed; [the table below](#where-it-deploys-and-which-database) lists them all. `pipeline` starts and watches a workflow of your own. `cli` runs your host's own command line tool on this machine, the way
 `loki deploy --execute` does ([below](#your-hosts-own-tool)). `rehearsal` writes files on this machine only, so you can try every step first. Every rehearsal says so in its record, and once a target has a real provider its rehearsals count for nothing.
 
 ```bash
 loki deploy environments                                   # what is where
+loki deploy plan preview --target web                      # what a deploy would change; it changes nothing
 loki deploy to preview --target web                        # then staging
 loki deploy holds                                          # what a named person must answer for
 loki deploy approve payments --by Lee
@@ -494,7 +495,7 @@ loki deploy history
 A build that was taken back needs a new yes to go to production again, and a yes said to a rehearsal does not count once the target has a real
 provider. A database needs a yes to the target itself, said without `--commit`.
 
-A yes and an answer are signed by this machine's key and bound to one build. They show who said it on this machine; they do not show that a second
+A yes and an answer are signed by this machine's key and bound to one build and to the target as it was written then: when the target's commands or settings change, production asks again. They show who said it on this machine; they do not show that a second
 person looked. An agent session is refused both commands. That holds for a session that keeps to its rules; a program that runs as you, outside a
 container, could still use your key.
 
@@ -516,6 +517,28 @@ on:
 ```
 
 A run that fails, or that cannot be found, is never read as deployed.
+
+### Where it deploys and which database
+
+The default deploy target is Kubernetes and the default database is Postgres, both of which run anywhere. Everything else is an adapter beside them, chosen by `provider` on the target and on its database. No price or plan is part of Loki.
+
+| `provider` of a target | What it does |
+|---|---|
+| `kubernetes` | Sets the image of one deployment to the commit's image and waits for the rollout with `kubectl`; a rollback sets the image of the earlier commit. Needs a `kubernetes` block: `namespace`, `deployment`, `image` (with `{commit}` in it) and optionally `container`, `context`, `rollout_s`. A target with more than one environment must hold `{environment}` in its namespace, deployment or context, so a preview never replaces production. A kubeconfig is a secret of step `deploy`. |
+| `gitops` | Commits plain Kubernetes files to a repository, and the Argo CD or Flux you run applies them; Loki changes nothing in the cluster. Needs a `gitops` block: `repo`, `path`, `image` (with `{commit}` in it), `port`, and optionally `branch`, `namespace`, `host`, `gateway`, `replicas`. A target with more than one environment holds `{environment}` in its path and namespace, and in its host when it has one. Loki cannot see when the new build runs, so every such deploy waits for a person: look, then `loki deploy accept`. A rollback puts the earlier files back and waits the same way; data the deploy changed goes back when a person accepts that rollback, not before, because the new build may still be running on it. Each environment has its own copy to work in, so two may be deployed at once. A file of that name that does not carry the Loki label, a link, or a file git ignores is never replaced: the deploy stops and names it. |
+| `command` | Runs commands of your own, each a list of the program and its arguments, with no shell. Needs a `command` block with `deploy` and `rollback`, and optionally `plan`, `health` and `remove`; `{commit}`, `{environment}` and `{target}` are filled in. `health` runs after each deploy and each rollback, as often as `LOKI_DEPLOY_HEALTH_ATTEMPTS` allows; when it keeps failing, the build is held or taken back like any build that does not answer. No command of Loki calls `remove` yet. |
+| `local` | Runs the build on this machine. Needs a `local` block with `start` (the program and its arguments) and `port`, and holds one environment. The link works on this machine only. |
+| `pipeline` | Starts a workflow of your own pipeline and watches it. |
+| `cli` | Runs your host's own command line tool in this folder (below). |
+| `rehearsal` | The stand-in: nothing leaves this machine. `rehearsal/faults.json` in the repository record (`fail`, `slow_ms`, `forget`) makes it fail, wait and lose what it kept. |
+
+A target that names a database and no database provider gets `postgres`. Postgres is reached through the secret `POSTGRES_ADMIN_URL` of step `migrations`; the database of an environment, its snapshots and its copies are made with `CREATE DATABASE ... TEMPLATE`. Each database belongs to a login of its own with a new password, and the `DATABASE_URL` the app gets is that login, never the admin address, so one environment cannot read another and row level security holds. Postgres copies a database only while nobody is connected to it: when the app is, the snapshot is refused, the schema change does not start and Loki says so. The other database providers are `neon` (hosted) and `rehearsal`. A new provider joins by implementing the two contracts in `loki-ts/src/ship/providers.ts`, is listed in `loki-ts/src/ship/adapters/index.ts`, and is judged by `deployConformance` and `databaseConformance`.
+
+`loki deploy plan` says what a deploy would put where and changes nothing: no record, no push, no process. It is refused to an agent session, because a plan of the `command` provider runs a command of yours with the keys of the deploy step.
+
+`secrets_from` on a target reads the keys of its steps from a Kubernetes Secret that is already there: `{ "kubernetes_secret": "web-deploy", "namespace": "shop", "steps": ["deploy"] }`, with `context` when it is not the current one. The values are read when the step runs and are never written to a file, a record or an agent session. A value stored with `loki deploy secrets` wins over one of the same name. A value shorter than 4 characters cannot be hidden in the output, so the step stops and names the key.
+
+Every part Loki uses outside itself can be seen, tested, removed and put back: on the Hub's page Settings, Connections, or with `loki doctor --parts`, then `loki doctor --parts <id> --test`, `--off` or `--on`. A provider that was removed is refused in one sentence, for a move, a rollback and `loki deploy --execute` alike, until it is put back.
 
 ### Your host's own tool
 
@@ -541,7 +564,7 @@ loki deploy secrets list --target web --environment production
 loki deploy secrets run --target web --environment preview -- npm test     # tests that need a service
 ```
 
-A production secret must have an end, at most 24 hours away, and is never given to tests. `PIPELINE_TOKEN` starts your pipeline, `NEON_API_KEY` manages
+A production secret must have an end, at most 24 hours away, and is never given to tests. `PIPELINE_TOKEN` starts your pipeline, `POSTGRES_ADMIN_URL` (step `migrations`) or, with the hosted provider, `NEON_API_KEY` manages
 the database, `MONITOR_TOKEN` (step `checks`) reads your error count. Your own `gh` sign-in is not used.
 
 The values are safe from a session that keeps to its rules and from the records. A program that runs as you, outside a container, could still read what

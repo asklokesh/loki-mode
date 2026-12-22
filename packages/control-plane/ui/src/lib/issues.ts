@@ -104,6 +104,8 @@ const ISSUE_URL = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\/?$
 const REPO_URL = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/;
 const OWNER_NAME_ISSUE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 const NAME_ISSUE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99})#([1-9][0-9]{0,8})$/;
+const ISSUE_ONLY = /^#([1-9][0-9]{0,8})$/;
+const PULL_URL = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+(?:[/?#]\S*)?$/;
 const OWNER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
 
 /** What is sent for what was typed: an issue's address as owner/repo#N, else the words. A list that begins with "- " begins with "* ", the same list, because the
@@ -114,7 +116,9 @@ export const normalizeTarget = (s: string): string => {
 };
 
 export interface StartReading {
-  kind: "issue" | "repository" | "idea";
+  kind: "issue" | "repository" | "idea" | "pull";
+  /** an issue's own repository is read from the text (a link or owner/name#N); false for a bare #N, which means the chosen repository, or none */
+  own: boolean;
   repo: string | null;      // owner/name read from a link or owner/name#N, or the bare name of name#N
   known: boolean;           // a repository on this machine that this text names
   choice: RepoChoice | null; // that repository, as the start list holds it
@@ -129,20 +133,26 @@ function choiceNamed(choices: readonly RepoChoice[], written: string): RepoChoic
 
 /** Reads the start box: an issue link or owner/name#N picks its own repository (never the first of the list), a repository link or owner/name is only
  *  a repository, anything else is an idea (or a goal) in words. */
-export function readStartText(text: string, choices: readonly RepoChoice[]): StartReading {
+export function readStartText(text: string, choices: readonly RepoChoice[], chosen: RepoChoice | null = null): StartReading {
   const t = text.trim();
+  if (PULL_URL.test(t)) return { kind: "pull", own: true, repo: null, known: false, choice: null, target: "" };
+  const only = ISSUE_ONLY.exec(t);
+  if (only) { // "#46" alone is issue 46 of the chosen repository, never a new app named 46
+    const name = chosen ? (chosen.label.includes("/") ? chosen.label : chosen.value) : null;
+    return { kind: "issue", own: false, repo: name, known: chosen !== null, choice: chosen, target: name ? `${name}#${only[1]}` : t };
+  }
   const link = ISSUE_URL.exec(t), full = OWNER_NAME_ISSUE.exec(t), bare = NAME_ISSUE.exec(t);
   if (link || full) {
     const m = (link ?? full)!, repo = m[1]!, choice = choiceNamed(choices, repo);
-    return { kind: "issue", repo, known: choice !== null, choice, target: `${repo}#${m[2]}` };
+    return { kind: "issue", own: true, repo, known: choice !== null, choice, target: `${repo}#${m[2]}` };
   }
   if (bare) {
     const choice = choiceNamed(choices, bare[1]!), name = choice && choice.label.includes("/") ? choice.label : bare[1]!;
-    return { kind: "issue", repo: name, known: choice !== null, choice, target: `${name}#${bare[2]}` };
+    return { kind: "issue", own: true, repo: name, known: choice !== null, choice, target: `${name}#${bare[2]}` };
   }
   const r = REPO_URL.exec(t) ?? (OWNER_NAME.test(t) ? [t, t] : null);
-  if (r && !/\s/.test(t)) { const choice = choiceNamed(choices, r[1]!); return { kind: "repository", repo: r[1]!, known: choice !== null, choice, target: "" }; }
-  return { kind: "idea", repo: null, known: false, choice: null, target: normalizeTarget(t) };
+  if (r && !/\s/.test(t)) { const choice = choiceNamed(choices, r[1]!); return { kind: "repository", own: true, repo: r[1]!, known: choice !== null, choice, target: "" }; }
+  return { kind: "idea", own: true, repo: null, known: false, choice: null, target: normalizeTarget(t) };
 }
 
 /** A folder name made from the first words of an idea: lowercase letters, digits and hyphens, at most 40, never empty. */
@@ -153,6 +163,8 @@ export function appNameFrom(words: string): string {
 
 /** The one line under the start box: what Loki read. chosen: the repository the person picked (its label), or null; app: the new folder's name. */
 export function startLine(r: StartReading, o: { chosen: string | null; app: string }): string {
+  if (r.kind === "pull") return "This is a pull request. Paste its issue, or say in words what should change.";
+  if (r.kind === "issue" && r.repo === null) return `Which repository is issue ${r.target.replace("#", "")} in? Choose one under More options, or write owner/name${r.target}.`;
   if (r.kind === "issue") return `An issue of ${r.choice?.label ?? r.repo}`;
   if (r.kind === "repository") return `A repository: ${r.choice?.label ?? r.repo}. Now say what to do in it, or paste one of its issues.`;
   return o.chosen ? `An idea for ${o.chosen}` : `A new app, in a new folder named ${o.app}`;

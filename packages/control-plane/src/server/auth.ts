@@ -84,6 +84,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/grants/:id/take-back", "work:start"],
   ["POST", "/v1/grants/check", "runs:ingest"],
   ["GET", "/v1/runs/:source/:run/safety", "runs:read"],
+  ["GET", "/v1/runs/:source/:run/trace", "runs:read"],
   ["GET", "/v1/runs/:source/:run/trust", "runs:read"],
   ["GET", "/v1/runs/:source/:run/outside", "runs:read"],
   ["POST", "/v1/runs/:source/:run/distrust", "runs:write"],
@@ -111,8 +112,11 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // #1028, #1029: the company of the token's organisation. The handler asks for a role in it (routes/company.ts)
   ["GET", "/v1/company", "org:read"],
   ["PUT", "/v1/company/members/:user", "org:read"],
-  ["GET", "/v1/company/analytics", "runs:read"],
-  ["GET", "/v1/company/analytics/rows", "runs:read"],
+  ["GET", "/v1/montrics", "runs:read"], // the one answer for every number (routes/montrics.ts)
+  ["GET", "/v1/montrics.csv", "runs:read"],
+  ["GET", "/v1/montrics/*", "runs:read"],
+  ["POST", "/v1/montrics/check", "org:admin"],
+  ["PUT", "/v1/montrics/settings", "org:admin"],
   ["PUT", "/v1/scorecards", "runs:write"], // the caller's own organisation's repositories only (routes/company.ts)
   ["DELETE", "/v1/company/members/:user", "org:read"],
   ["PUT", "/v1/org/members/:user/scope", "org:admin"],
@@ -181,6 +185,11 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/stats/accuracy", "runs:read"], // lane D3: as the outcomes block it details
   ["POST", "/v1/stats/accuracy/override", "machine"], // lane D3: an owner correction, recorded and audited
   ["GET", "/v1/doctor", "machine"],
+  ["GET", "/v1/connections", "org:admin"], // Settings, Connections: the parts of this machine, for the people who may change them
+  ["POST", "/v1/connections/:kind/:name/test", "org:admin"],
+  ["DELETE", "/v1/connections/:kind/:name", "org:admin"],
+  ["POST", "/v1/connections/:kind/:name/restore", "org:admin"],
+  ["POST", "/v1/notices/test", "org:admin"],
   ["GET", "/v1/fleet/runs", "runs:read"],
   ["GET", "/v1/fleet/summary", "runs:read"],
   ["GET", "/v1/improve/causes", "machine"],
@@ -274,13 +283,18 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // the production release (routes/ship.ts): this machine's own ship records and scorecards, so the owner's
   ["GET", "/v1/ship/history", "machine"],
   ["GET", "/v1/ship/scorecard", "machine"],
+  ["GET", "/v1/programs/:id/plan", "machine"],
+  ["POST", "/v1/programs/:id/plan", "machine"],
+  ["POST", "/v1/ship/program", "machine"],
+  ["GET", "/v1/ship/program/:id", "machine"],
+  ["POST", "/v1/ship/yes", "runs:write"], // a named approver's yes from chat (runner_entry.ts); REMOTE_SCOPES holds the same
   ["GET", "/v1/transforms", "machine"], // #1024: read from the folders of this machine, as the long goals are
   // HUB-ACTIONS (routes/start.ts): what became of a start this Hub spawned; its output tail is this machine's, so the owner's, as the start is
   ["GET", "/v1/start-requests/:id", "machine"],
 ];
 /** #860: on a Hub other machines reach, a start is work handed to runners (routes/queue.ts), not a process of this machine, so an operator may ask for one
  *  for their organisation's repositories. On a loopback Hub the same routes spawn here and stay the owner's. */
-const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, scope: Scope]> = [["POST", "/v1/start", "work:start"], ["POST", "/v1/runs", "work:start"], ["POST", "/v1/repos/start-issues", "work:start"], ["POST", "/v1/stop", "fleet:stop"],
+const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, scope: Scope]> = [["POST", "/v1/start", "work:start"], ["POST", "/v1/runs", "work:start"], ["POST", "/v1/repos/start-issues", "work:start"], ["POST", "/v1/stop", "fleet:stop"], ["POST", "/v1/ship/yes", "runs:write"],
   // #998: a signed-in person asks for what their own organisation knows (routes/knowledge.ts); on a loopback Hub these read this machine for its owner
   ["GET", "/v1/knowledge", "org:read"], ["GET", "/v1/knowledge/find", "org:read"], ["GET", "/v1/knowledge/facts", "org:read"], ["GET", "/v1/knowledge/report", "org:read"], ["GET", "/v1/knowledge/drift", "org:read"], ["POST", "/v1/knowledge/mcp", "org:read"]];
 const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "queue:enqueue": 3, "org:provision": 3, "runs:write": 4, "work:start": 4, "fleet:stop": 4, "org:admin": 5, machine: 6 };
@@ -334,7 +348,7 @@ export function runInOrg(db: Db, source: string, run: string, who: ScopedActor, 
 
 /** The routes that look only at what a person held to teams or repositories may see (each filters by viewOf or runInOrg). Any other route spans the
  *  organisation, so it refuses them: a route that is not here is closed to them until someone makes it filter. */
-const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/needs$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/cancel)?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/session$/, /^\/v1\/org\/endpoints$/];
+const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check))?$/, /^\/v1\/needs$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/session$/, /^\/v1\/org\/endpoints$/];
 
 /** True when the store holds any API token. A store whose tenancy tables cannot be read holds none. */
 export const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };

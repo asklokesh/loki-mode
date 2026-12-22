@@ -1,6 +1,7 @@
-// D51-A4: Slack notifications for the v10 engine (PR opened, BLOCKED, finished). One entry point.
-// Payload mirrors autonomy/notify.sh _notify_slack. The webhook URL comes from the env var named by LOKI_SLACK_WEBHOOK_ENV (default LOKI_SLACK_WEBHOOK_URL) and is never logged.
+// D51-A4: notices for the v10 engine (PR opened, BLOCKED, finished). One entry point; the sending is util/notify.ts (webhook, email, slack, teams).
+// The Slack payload mirrors autonomy/notify.sh _notify_slack. No address is ever logged.
 import { createHmac } from "node:crypto";
+import { anyChannelSet, cleanLink, notifyTimeoutMs, sendNotice, type Notice } from "./notify.ts";
 import { fourLines, labelOf, type RunResult } from "../engine10/hold_labels.ts";
 export type SlackEvent = "pr_opened" | "blocked" | "finished" | "budget" | "stuck";
 /** result: the run's result, on pr_opened, blocked and finished; the message is then notifyText and nothing else. The other fields belong to the two alarms. */
@@ -31,31 +32,24 @@ export function webhookPayload(event: SlackEvent, f: SlackFields, nowMs = Date.n
 export function signWebhookBody(secret: string, body: string): string {
   return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 }
-/** LOKI_WEBHOOK_URL + LOKI_WEBHOOK_SECRET (env only, never logged). No secret means no send. */
-async function postSignedWebhook(env: NodeJS.ProcessEnv, event: SlackEvent, f: SlackFields): Promise<void> {
-  const url = env.LOKI_WEBHOOK_URL, secret = env.LOKI_WEBHOOK_SECRET;
-  if (!url || !secret) return;
-  const body = JSON.stringify(webhookPayload(event, f));
-  try { await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-loki-signature": signWebhookBody(secret, body) }, body }); }
-  catch (e) { process.stderr.write(`loki: webhook notify failed: ${String((e as Error)?.message ?? e).split(url).join("[redacted]").split(secret).join("[redacted]")}\n`); }
+/** The notice a result or an alarm becomes: the title from the label, the four lines from fourLines, and the Hub page link when a person has something to do. */
+export function noticeFor(event: SlackEvent, f: SlackFields, now = Date.now()): Notice {
+  const body = { webhook: webhookPayload(event, f, now), slack: slackPayload(event, f) };
+  if (f.result) { const r = f.result; return { id: `${event}_${r.run_id}`, kind: event === "blocked" ? "blocked" : event === "pr_opened" ? "pr_opened" : "finished", title: `Loki ${f.issue ? `on ${f.issue}` : `run ${r.run_id}`}: ${labelOf(r.label).words}`, lines: [...fourLines(r), ...(r.pr_url ? [["Pull request", r.pr_url] as [string, string]] : [])], link: f.needs ?? null, extra: body }; }
+  const budget = event === "budget", title = f.summary ?? `${budget ? "Budget" : "Run silent"}: no event since ${f.lastEventAt} (last stage ${f.stage}). ${f.action}`;
+  return { id: `${event}_${now}`, kind: "alarm", title, lines: budget ? [["Spent", f.cost ?? "not measured"], ["Cap", f.cap ?? ""]] : [["Stage", f.stage ?? "unknown"], ["Last event", f.lastEventAt ?? ""], ["Suggested action", f.action ?? ""]], link: null, extra: body };
 }
 
-/** Never throws; no webhook means no call. A failure prints only the error text with the URL scrubbed. */
+/** Never throws; no channel set means no call. A failure prints one plain sentence with no address in it. */
 export async function notifyEvent(env: NodeJS.ProcessEnv, event: SlackEvent, f: SlackFields): Promise<void> {
-  const url = env[env.LOKI_SLACK_WEBHOOK_ENV || "LOKI_SLACK_WEBHOOK_URL"];
   const send = async () => {
-    if (!url) return;
-    const needs = needsPerson(event, f) ? await (await import("../../../packages/control-plane/src/shipper/discover.ts")).needsYouLink(env).catch(() => null) : null;
-    try { await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(slackPayload(event, needs ? { ...f, needs } : f)) }); }
-    catch (e) { process.stderr.write(`loki: slack notify failed: ${String((e as Error)?.message ?? e).split(url).join("[redacted]")}\n`); }
+    if (!anyChannelSet(env)) return;
+    const needs = needsPerson(event, f) ? cleanLink(await (await import("../../../packages/control-plane/src/shipper/discover.ts")).needsYouLink(env).catch(() => null)) : null;
+    const notice = noticeFor(event, needs ? { ...f, needs } : f);
+    for (const r of await sendNotice(notice, env)) if (r.outcome !== "delivered") process.stderr.write(`loki: ${r.channel} notice ${r.outcome}: ${r.note}\n`);
   };
-  await Promise.race([Promise.all([send(), postSignedWebhook(env, event, f)]), new Promise<void>((r) => setTimeout(r, notifyTimeoutMs(env)).unref())]);
-}
-
-/** Only a finite positive value is honored; negative, zero, NaN or junk fall back to 5000. */
-function notifyTimeoutMs(env: NodeJS.ProcessEnv): number {
-  const n = Number(env.LOKI_E10_NOTIFY_TIMEOUT_MS);
-  return Number.isFinite(n) && n > 0 ? n : 5000;
+  // a little longer than one notice may take, so a channel that stays silent is still named above
+  await Promise.race([send(), new Promise<void>((r) => setTimeout(r, notifyTimeoutMs(env) + 250).unref())]);
 }
 
 export const STUCK_MIN_DEFAULT = 15;

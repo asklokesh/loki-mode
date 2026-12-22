@@ -29,7 +29,7 @@ import { hubHeaders, hubToken, hubTokenFile, hubUrl, keptToken } from "../util/c
 import { hubOwner } from "../util/run_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 
-const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "help"] as const;
+const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
 /** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
@@ -51,6 +51,8 @@ Commands:
   audit export [--since ISO_DATE] [--format jsonl|csv] [--org ID] [--db STORE]
                                  Runs (who or what started each, from a terminal or a job, and the kind of login), actions through the Hub
                                  and policy decisions, oldest first, for your own tools (also: loki audit export)
+  notify test [--channel NAME] [--json]
+                                 Send a test notice through each channel that is set (webhook, email, slack, teams); exit 0 only when one arrived and none failed
   audit stream add NAME --to https://...|syslog+tls://HOST:PORT | list | remove NAME
                                  Send the same records to your security team's system as they come (also: loki audit stream)
   copy --to postgres://USER@HOST/DB [--db PATH]
@@ -67,6 +69,8 @@ Commands:
   runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>
                                  The receipt keys Hub runners reported (runner, key id, claimed, trusted or revoked); trust or revoke one
                                  with the owner token. A program run with --hub counts a remote part only under a trusted key
+  stop --goal ID [--reason TEXT] [--fleet]
+                                 Stop one goal: its record here and its driver run; with --fleet its runners at the Hub too. Other goals go on
   stop --all --fleet [--reason TEXT]
                                  The same, then the Hub this machine is connected to stops every runner and box (and this machine's boxes);
                                  \`stop --fleet --org ID\`, \`--run ID\` stop less; \`--fleet --lift STOP_ID\` lifts one (a person only)
@@ -1175,19 +1179,49 @@ export function reconcileUnattended(env: NodeJS.ProcessEnv, d: UnattendedDeps = 
 }
 
 /** The program half of the kill switch: the stop marker first (the helper reads it before anything else), then wanted "stopped" in every registered open
- *  program. killSwitch runs it, then stops the runs that are active now. */
-export function stopAllPrograms(env: NodeJS.ProcessEnv, d: UnattendedDeps = {}): number {
-  const out = d.out ?? ((s: string) => void process.stdout.write(s)), at = new Date((d.now ?? Date.now)()).toISOString();
-  mkdirSync(controlDir(env), { recursive: true, mode: 0o700 });
-  atomicWriteJson(stopMarkerPath(env), { at, by: "loki control stop --all" });
-  let n = 0, failed = 0, left = 0;
+ *  program. killSwitch runs it, then stops the runs that are active now. With `goal` (a program id, the 16 hex of its record) it is `loki control stop
+ *  --goal`: the same walk narrowed to that one record, no stop marker (other programs go on), and the driver run prog-<id> that holds its folder is
+ *  stopped through its verified folder record. */
+export function stopAllPrograms(env: NodeJS.ProcessEnv, d: UnattendedDeps & { goal?: string; reason?: string } = {}): number {
+  const out = d.out ?? ((s: string) => void process.stdout.write(s)), at = new Date((d.now ?? Date.now)()).toISOString(), one = d.goal;
+  const why = one ? `stopped by you (loki control stop --goal${d.reason ? `, ${d.reason}` : ""}, ${at})` : `stopped by you (loki control stop --all, ${at})`;
+  if (!one) {
+    mkdirSync(controlDir(env), { recursive: true, mode: 0o700 });
+    atomicWriteJson(stopMarkerPath(env), { at, by: "loki control stop --all" });
+  }
+  let n = 0, failed = 0, left = 0, found = 0;
   for (const folder of registeredCheckouts(env)) for (const p of openProgramRecords(folder).reverse()) { // oldest first, so the folder keeps its newest record (the one a bare start continues)
+    if (one && basename(p.path) !== `${one}.json`) continue;
+    found++;
     if (p.rec.wanted === "stopped" || p.rec.wanted === "held") { left++; continue; } // already stopped or held: its own reason is kept
-    if (setProgramFields(p.path, p.rec.spec_sha256, { wanted: "stopped", stop_reason: `stopped by you (loki control stop --all, ${at})` })) n++; else failed++;
+    if (setProgramFields(p.path, p.rec.spec_sha256, { wanted: "stopped", stop_reason: why })) { n++; if (one) stopDriver(folder, `prog-${one}`, out); } else failed++;
+  }
+  if (one) {
+    if (!found) { out(`loki control: no open goal ${one} in the registered checkouts, so nothing was stopped on this machine.\n`); return NO_GOAL_HERE; }
+    out(`loki control: goal ${one} ${n ? "marked stopped" : left ? "was already stopped or held (left as it was)" : "could not be written"}.\n`);
+    return failed ? 3 : 0;
   }
   out(`loki control: stop marker set (${stopMarkerPath(env)}); ${n} open program${n === 1 ? "" : "s"} marked stopped${left ? `, ${left} already stopped or held (left as they were)` : ""}${failed ? `, ${failed} could not be written` : ""}.\n`);
   out("The unattended helper starts nothing until: loki control unattended resume\n");
   return failed ? 1 : 0;
+}
+
+/** The exit code of a stop for a goal this machine has no open record of. With --fleet the goal may still run at the Hub, and then this is no failure. */
+const NO_GOAL_HERE = 1;
+
+/** SIGTERM to the process that holds this folder's run record, only when the record names this run and its start time still matches (never by name). */
+function stopDriver(folder: string, runId: string, out: (s: string) => void): void {
+  try {
+    const j = JSON.parse(readFileSync(folderLockPath(folder), "utf8")) as { pid?: unknown; start?: unknown; run_id?: unknown };
+    if (j.run_id !== runId || typeof j.pid !== "number" || typeof j.start !== "string" || processStartTime(j.pid) !== j.start) return;
+    process.kill(j.pid, "SIGTERM");
+    out(`Stopped run ${runId} (SIGTERM to pid ${j.pid})\n`);
+  } catch { /* no live driver: the record alone stops it */ }
+}
+
+/** `loki control stop --goal ID [--reason TEXT]` without --fleet: that one program only. */
+export function stopOneGoal(env: NodeJS.ProcessEnv, id: string, reason?: string, d: UnattendedDeps = {}): number {
+  return stopAllPrograms(env, { ...d, goal: id, ...(reason ? { reason } : {}) });
 }
 
 /** The one kill switch, two spellings: `loki stop --all` (autonomy/loki cmd_stop) and `loki control stop --all`. Marks every registered open program
@@ -1199,36 +1233,39 @@ export async function killSwitch(env: NodeJS.ProcessEnv, cwd: string = process.c
   return a || b;
 }
 
-export interface FleetStopDeps { fetchImpl?: typeof fetch; killSwitch?: (env: NodeJS.ProcessEnv) => Promise<number>; out?: (s: string) => void; err?: (s: string) => void }
+export interface FleetStopDeps { fetchImpl?: typeof fetch; killSwitch?: (env: NodeJS.ProcessEnv) => Promise<number>; stopGoal?: (env: NodeJS.ProcessEnv, id: string, reason?: string) => number; out?: (s: string) => void; err?: (s: string) => void }
 interface StopSeen { id: string; kind: string; target: string; reason: string | null; by: string; at: string; lifted_at: string | null; lifted_by: string | null; reached: { gates: number; boxes: number; items: number; not_reached: string[]; still_alive: string[] } }
-const FLEET_STOP_USAGE = "Usage: loki control stop --all --fleet [--reason TEXT] | stop --fleet --org ID | stop --fleet --run ID | stop --fleet --lift STOP_ID\n";
+const FLEET_STOP_USAGE = "Usage: loki control stop --all --fleet [--reason TEXT] | stop --goal ID --fleet [--reason TEXT] | stop --fleet --org ID | stop --fleet --run ID | stop --fleet --lift STOP_ID\n";
 
 /** `loki control stop --fleet`: the stop reaches the Hub this machine is connected to, and the boxes of this install. With --all it first does today's
  *  local kill switch. Exit 1 when the Hub cannot be reached (the local stop has been done by then) or refuses; it says which. */
 export async function fleetStop(args: string[], env: NodeJS.ProcessEnv, d: FleetStopDeps = {}): Promise<number> {
   const out = d.out ?? ((s: string) => void process.stdout.write(s)), err = d.err ?? ((s: string) => void process.stderr.write(s));
-  const known = new Set(["--all", "--fleet", "--org", "--run", "--reason", "--lift"]), withValue = new Set(["--org", "--run", "--reason", "--lift"]);
+  const known = new Set(["--all", "--fleet", "--goal", "--org", "--run", "--reason", "--lift"]), withValue = new Set(["--goal", "--org", "--run", "--reason", "--lift"]);
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (!known.has(a)) { err(`loki control stop: unexpected argument '${a}'\n${FLEET_STOP_USAGE}`); return 2; }
     if (withValue.has(a)) { if (!args[i + 1] || args[i + 1]!.startsWith("--")) { err(`loki control stop: ${a} needs a value\n${FLEET_STOP_USAGE}`); return 2; } i++; }
   }
-  const org = flag(args, "--org"), run = flag(args, "--run"), lift = flag(args, "--lift"), reason = flag(args, "--reason"), all = args.includes("--all");
-  const chosen = [all, !!org, !!run, !!lift].filter(Boolean).length;
-  if (chosen !== 1) { err(`loki control stop --fleet: name exactly one of --all, --org, --run, --lift\n${FLEET_STOP_USAGE}`); return 2; }
+  const org = flag(args, "--org"), run = flag(args, "--run"), lift = flag(args, "--lift"), reason = flag(args, "--reason"), all = args.includes("--all"), goal = flag(args, "--goal");
+  const chosen = [all, !!org, !!run, !!lift, !!goal].filter(Boolean).length;
+  if (chosen !== 1) { err(`loki control stop --fleet: name exactly one of --all, --goal, --org, --run, --lift\n${FLEET_STOP_USAGE}`); return 2; }
   let code = 0;
   if (all) code = await (d.killSwitch ?? ((e: NodeJS.ProcessEnv) => killSwitch(e)))(env);
+  if (goal) code = (d.stopGoal ?? stopOneGoal)(env, goal, reason);
+  const here = all || (goal !== undefined && code === 0); // what the sentences below may say was stopped on this machine
+  if (goal && code === NO_GOAL_HERE) code = 0; // it may run at the Hub only
   const url = baseUrl(env), f = d.fetchImpl ?? fetch;
   const path = lift ? `/v1/stop/${encodeURIComponent(lift)}/lift` : "/v1/stop";
-  const body = lift ? {} : { scope: all ? "all" : org ? "org" : "run", ...(org || run ? { target: org ?? run } : {}), ...(reason ? { reason } : {}) };
+  const body = lift ? {} : { scope: all ? "all" : goal ? "goal" : org ? "org" : "run", ...(org || run || goal ? { target: org ?? run ?? goal } : {}), ...(reason ? { reason } : {}) };
   let seen: StopSeen | null = null;
   try {
     const r = await f(`${url}${path}`, { method: "POST", headers: { "content-type": "application/json", ...hubHeaders(env, url) }, body: JSON.stringify(body), signal: AbortSignal.timeout(120_000) }); // the Hub answers once it has been to every gate and box
     const j = (await r.json().catch(() => ({}))) as { stop?: StopSeen; error?: string };
-    if (!r.ok || !j.stop) { err(`loki control stop: the Hub at ${url} refused (${r.status}): ${j.error ?? "no reason given"}. ${all ? "The local stop was done." : "Nothing was stopped."}\n`); return 1; }
+    if (!r.ok || !j.stop) { err(`loki control stop: the Hub at ${url} refused (${r.status}): ${j.error ?? "no reason given"}. ${here ? "The local stop was done." : "Nothing was stopped."}\n`); return 1; }
     seen = j.stop;
   } catch (e) {
-    err(`loki control stop: the Hub at ${url} could not be reached (${(e as Error).message}). ${all ? "The local stop was done; the Hub's runners and boxes were not told." : "Nothing was stopped."}\n`);
+    err(`loki control stop: the Hub at ${url} could not be reached (${(e as Error).message}). ${here ? "The local stop was done; the Hub's runners and boxes were not told." : "Nothing was stopped."}\n`);
     return 1;
   }
   let local: { gates: number; boxes: number; failed: string[] } | null = null;
@@ -1482,10 +1519,26 @@ export async function runnersCmd(rest: string[], env: NodeJS.ProcessEnv, fetchIm
 }
 
 // stop and status take no positional args; status takes only --json. Anything else is a typo, not something to ignore.
+const NOTIFY_USAGE = "Usage: loki control notify test [--channel NAME] [--json]\n";
+/** loki control notify test: one test notice through each channel that is set. Exit 0 only when at least one was delivered and none failed. */
+async function notifyCmd(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+  const { NOTIFIERS, silentChannels, testNotice } = await import("../util/notify.ts");
+  const json = args.includes("--json"), ci = args.indexOf("--channel"), channel = ci >= 0 ? args[ci + 1] : undefined;
+  const rest = args.filter((a, i) => a !== "--json" && a !== "--channel" && !(ci >= 0 && i === ci + 1));
+  if (rest[0] !== "test" || rest.length > 1 || (ci >= 0 && (!channel || channel.startsWith("-")))) { process.stderr.write(NOTIFY_USAGE); return 2; }
+  const results = await testNotice(env, channel), none_set = results.length === 0, silent = channel ? [] : silentChannels(env);
+  if (json) process.stdout.write(`${JSON.stringify({ results, none_set, silent })}\n`);
+  else if (none_set && silent.length) process.stdout.write("Nothing was sent.\n");
+  else if (none_set) process.stdout.write(`No channel is set, so nothing was sent. A channel is set when its address is set:\n${Object.values(NOTIFIERS).map((n) => `  ${n.channel}: ${n.where(env)}`).join("\n")}\n`);
+  else for (const r of results) process.stdout.write(`${r.channel}: ${r.outcome === "delivered" ? "delivered" : r.outcome === "unknown" ? "not sure it arrived" : "failed"}, ${r.note}${r.stand_in ? " (to an address on this machine)" : ""}\n`);
+  if (!json) for (const s of silent) process.stdout.write(`${s.channel}: nothing sent, ${s.note}\n`);
+  return !none_set && results.some((r) => r.outcome === "delivered") && !results.some((r) => r.outcome === "failed") ? 0 : 1;
+}
+
 function rejectExtra(sub: "stop" | "status", rest: string[]): boolean {
   const bad = rest.find((a) => !(sub === "status" && a === "--json"));
   if (bad === undefined) return false;
-  process.stderr.write(`loki control ${sub}: unexpected argument '${bad}'\nUsage: loki control ${sub === "status" ? "status [--json]" : "stop"}\n`);
+  process.stderr.write(`loki control ${sub}: unexpected argument '${bad}'\nUsage: loki control ${sub === "status" ? "status [--json]" : "stop [--all | --goal ID [--reason TEXT]]"}\n`);
   return true;
 }
 
@@ -1501,8 +1554,14 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
   if (sub === "audit") return auditExport(rest, env);
   // the unattended helper and the kill switch for it work with the Hub off too: a person who turned the Hub off still gets a helper that works and stops
   if (sub === "unattended") return unattended(rest, env);
+  if (sub === "notify") return notifyCmd(rest, env);
   if (sub === "stop" && rest.includes("--fleet")) return fleetStop(rest.filter((x) => x !== "--fleet"), env);
-  if (sub === "stop" && rest[0] === "--all") return rest.length === 1 ? await killSwitch(env) : (process.stderr.write(`loki control stop --all: unexpected argument '${rest[1]}'\nUsage: loki control stop [--all]\n`), 2);
+  if (sub === "stop" && rest.includes("--goal")) {
+    const id = flag(rest, "--goal"), reason = flag(rest, "--reason"), extra = rest.filter((x, i) => !["--goal", "--reason"].includes(x) && !["--goal", "--reason"].includes(rest[i - 1] ?? ""));
+    if (!id || !/^[0-9a-f]{16}$/.test(id) || extra.length) { process.stderr.write("Usage: loki control stop --goal <program id, 16 hex> [--reason TEXT] [--fleet]\n"); return 2; }
+    return stopOneGoal(env, id, reason);
+  }
+  if (sub === "stop" && rest[0] === "--all") return rest.length === 1 ? await killSwitch(env) : (process.stderr.write(`loki control stop --all: unexpected argument '${rest[1]}'\nUsage: loki control stop [--all | --goal ID [--reason TEXT]]\n`), 2);
   if (env.LOKI_CONTROL === "0") { process.stdout.write(`${OFF_LINE}\n`); return 0; }
   switch (sub) {
     case "serve": return serve(rest, env);

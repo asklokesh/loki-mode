@@ -9,12 +9,15 @@
 // Nothing here can change a verdict: it spawns nothing but the dry run, and the run it starts is the one /v1/start would start.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { basename, resolve } from "node:path";
+import { eq } from "drizzle-orm";
 import type { Context } from "hono";
+import { localRepos } from "../../db/schema.ts";
 import { audit } from "../audit.ts";
 import { currentActor, isLoopbackHost } from "../auth.ts";
 import { repoPathsByName } from "../repos.ts";
-import { briefFileArgvOnce, childEnv, makeAppFolder, planStart, registryRepos, START_BODY_MAX, TASK_MAX } from "../spawn.ts";
+import { briefFileArgvOnce, childEnv, dropUnusedApp, makeAppFolder, planStart, registryRepos, START_BODY_MAX, TASK_MAX } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
 
@@ -88,7 +91,24 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
   const bin = ctx.startBin ?? "loki", now = seams.now ?? Date.now, dry = seams.runDryRun ?? runDryRun;
   const store = new Map<string, Preview>();
   let dryRunning = 0;
-  const sweep = (): void => { const t = now(); for (const [k, p] of store) if (t > p.expires + CONTRACT_GRACE_MS) store.delete(k); };
+  const reading = new Set<string>(); // folders a dry run reads now
+  // A preview of a new app made its folder; when the preview goes without a start (replaced, changed, expired, pruned) the empty folder goes too, unless another
+  // preview or a dry run still uses it or something was started in it (routes/start.ts records that folder as a repository).
+  const dropFolder = (cwd: string, but?: Preview): void => {
+    const t = now();
+    if (reading.has(cwd) || [...store.values()].some((o) => o !== but && o.plan.cwd === cwd && (o.state !== "ready" || t <= o.expires))) return;
+    let real = cwd;
+    try { real = realpathSync(cwd); } catch { return; }
+    if (!db.select({ s: localRepos.sourceId }).from(localRepos).where(eq(localRepos.realpath, real)).get()) dropUnusedApp(cwd);
+  };
+  const release = (p: Preview): void => { if (p.newApp !== undefined && p.state === "ready") dropFolder(p.plan.cwd, p); };
+  const sweep = (): void => {
+    const t = now();
+    for (const [k, p] of store) {
+      if (t > p.expires) release(p); // the preview itself is kept for the grace time, so a late press reads "expired"
+      if (t > p.expires + CONTRACT_GRACE_MS) store.delete(k);
+    }
+  };
 
   // The plan /v1/start would make for this input: the repository resolved as start.ts resolves it (a known path, a unique known folder name, or a
   // name matched through the checkouts and origins this server has seen), then planStart, the Start route's own validator.
@@ -154,18 +174,21 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
     if (dryRunning >= MAX_DRY_RUNS) return refuse(429, `${MAX_DRY_RUNS} contract previews are already being prepared; try again when one finishes`, "dry_runs_busy");
     if (planned.newApp) { const made = await makeAppFolder(plan.cwd); if (!made.ok) return refuse(409, made.error, "app_exists"); } // the dry run needs a git folder to read
     dryRunning++;
+    reading.add(plan.cwd);
     let r: DryRunResult;
-    try { r = await dry([...plan.argv, "--dry-run", "--json"], plan.cwd, plan.env, DRY_RUN_TIMEOUT_MS); } finally { dryRunning--; }
+    try { r = await dry([...plan.argv, "--dry-run", "--json"], plan.cwd, plan.env, DRY_RUN_TIMEOUT_MS); } finally { dryRunning--; reading.delete(plan.cwd); }
     const parsed = readDryRun(r.stdout);
     if (r.timedOut || !parsed || !parsed.ok || r.exit !== 0) {
       const reason = r.timedOut ? `the dry run took longer than ${DRY_RUN_TIMEOUT_MS / 1000} seconds and was stopped`
         : parsed && parsed.reason ? parsed.reason
         : parsed ? `the dry run exited ${r.exit ?? "without an exit code"}`
         : lastLine(r.stderr) || "the dry run printed no contract (this loki may predate `loki start --dry-run --json`)";
+      if (planned.newApp) dropFolder(plan.cwd);
       return refuse(422, reason, "dry_run_failed", `exit ${r.exit ?? "none"}: ${reason}`, { reason, exit: r.exit });
     }
     const t = now(), id = `ctr_${randomBytes(12).toString("hex")}`;
     const view = { ok: true, id, created_at: new Date(t).toISOString(), expires_at: new Date(t + CONTRACT_TTL_MS).toISOString(), input, repo: basename(plan.cwd), ...(planned.newApp ? { new_app: planned.newApp, folder: plan.cwd } : {}), options, command: plan.argv.slice(1).join(" "), acceptance: parsed.acceptance, merges: parsed.merges, estimate: parsed.estimate, cannot: parsed.cannot, raw: parsed.raw };
+    for (const [k, o] of store) if (o.owner === ownerKey() && o.newApp !== undefined && o.state === "ready") { store.delete(k); if (o.plan.cwd !== plan.cwd) release(o); } // a new preview of a new app replaces the one before it
     store.set(id, { id, owner: ownerKey(), created: t, expires: t + CONTRACT_TTL_MS, input, repoArg, newApp: appArg, options, plan, view, state: "ready" });
     audit(db, { kind: "contract.preview", target: id, result: "ok", detail: view.command });
     return c.json({ ...view, state: "ready" });

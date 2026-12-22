@@ -24,8 +24,8 @@
 //   a silent host is not remembered -> P9; P10 store.ts STATE_NOW is i.state alone -> P10.
 //   C1 auth.ts runInOrg without who.company -> C2; C2 auth.ts runInOrg allows the company to write -> C3; C3 company.ts within() without repos -> C5; C4
 //   auth.ts scopeRefusal without HELD_ROUTES -> C6; C5 access.ts outside() returns false -> C7; C6 company.ts heldTo keeps a repository that left -> C8.
-//   F1 routes/company.ts workFigures: labels counted over runs and not work -> F2; F2 rows route ignores category -> F2; F3 PUT /v1/scorecards without the
-//   organisation check -> F3; F4 scorecard.ts PICKS.stayed counts null -> F1.
+//   F1 routes/montrics.ts viewFor without the company -> F1; F2 its rows route over another period -> F2; F3 PUT /v1/scorecards without the
+//   organisation check -> F3; F4 measures/defs.ts sessionRow leaves out partial_usd -> F4.
 //   A1 answers.ts differ() returns false -> A1; A2 answers.ts settle: no withdraw on a conflict -> A1, A5; A3 answers.ts gone() returns false -> A4; A4
 //   queue.ts hubAnswerItem without `again` in the key -> A5; A5 routes/queue.ts beatWithNotes: notes of every item -> A7; A6 steer_inbox.ts deliverNote without the
 //   test of intent-revisions.jsonl -> A8; A7 routes/control.ts resume without the conflict test -> A3.
@@ -109,8 +109,10 @@ async function call(a: App, method: string, path: string, token: string, body?: 
   const refused = [await start("lkt_ended", "opencode", own), await start("lkt_ended", "claude")];
   git(repo, "remote", "set-url", "origin", "https://github.com/red/never-asked.git");
   const unknown = await start("lkt_ended", "claude", { LOKI_ENTERPRISE: "true" });
+  const hubOff = [await start("owner-token", "claude", { LOKI_ENTERPRISE: "true", LOKI_CONTROL: "0" }), await start("owner-token", "claude", { LOKI_CONTROL: "0" })]; // LOKI_CONTROL=0 turns the Hub off for this start; it must not turn off the company refusal
   git(repo, "remote", "set-url", "origin", "https://github.com/red/api.git");
   say("E8 a token the Hub refuses opens nothing: the last list holds, and a company install with no list does not start", refused[0]!.rc === null && refused[1]!.rc === 3 && unknown.rc === 3, [refused.map((r) => r.rc), unknown.rc]);
+  say("E8 LOKI_CONTROL=0 does not get a company install past the list no Hub gave; a start of any other install with the Hub off goes on", hubOff[0]!.rc === 3 && hubOff[1]!.rc === null, hubOff.map((r) => r.rc));
   away = true;
   const { claudeCallEnv } = await import(`${ts}/util/credential_env.ts`);
   const judge = async (env: Record<string, string | undefined>): Promise<string> => { try { await claudeCallEnv(env); return "sent"; } catch (e) { return (e as Error).message; } };
@@ -389,7 +391,7 @@ async function shipRun(a: App, run: string, repo: string, o: { verdict?: string;
   const viewer = [(await call(a, "PUT", "/v1/company/members/cat", tokens.ann!, { role: "viewer" })).status, (await call(a, "PUT", "/v1/company/members/bob", tokens.cat!, { role: "admin" })).body.code, (await call(a, "GET", "/v1/company", tokens.cat!)).body.company.members];
   say("C9 a company admin says who reads it; a viewer does not, and does not see who does", mine.body.role === "admin" && mine.body.company.organisations.length === 2 && not.status === 404 && viewer[0] === 200 && viewer[1] === "company_admin_only" && viewer[2] === undefined, [mine.body, not.status, viewer]);
   const small = tn.createToken(a.db, { orgId: "red", name: "ann-small", userId: "ann", scopes: ["org:read"] }).token;
-  const narrow = [(await call(a, "PUT", "/v1/company/members/bob", small, { role: "admin" })).body.code, (await call(a, "GET", "/v1/company/analytics", small)).body.code, (await call(a, "GET", "/v1/company/analytics/rows", small)).body.code];
+  const narrow = [(await call(a, "PUT", "/v1/company/members/bob", small, { role: "admin" })).body.code, (await call(a, "GET", "/v1/montrics", small)).body.code, (await call(a, "GET", "/v1/montrics/rows?measure=spent", small)).body.code];
   say("C10 a token limited to less than its person's role changes nobody's company role and reads no figures", narrow.every((x) => x === "scope_missing"), narrow);
   cli("member", "remove", "blue", "cat");
   cli("member", "add", "blue", "cat", "--role", "viewer");
@@ -401,7 +403,6 @@ async function shipRun(a: App, run: string, repo: string, o: { verdict?: string;
 
 // ---- the company's figures (#1029) ----
 {
-  const { cardOf } = await import(`${ts}/metrics/scorecard.ts`);
   const { a, tokens } = hub();
   for (const args of [["company", "create", "paint"], ["company", "org", "paint", "--add", "red,blue"], ["company", "member", "paint", "ann", "--role", "viewer"]]) tn.runTenancyCommand(a.db, args, { out: () => {}, err: () => {} });
   await shipRun(a, "e10-f1", "red/api", { usd: 2, issue: 1 });
@@ -418,42 +419,20 @@ async function shipRun(a: App, run: string, repo: string, o: { verdict?: string;
   const parts = (repo: string, rows: unknown[]) => ({ repo, rows, people, unread: 1, open: 2, merge_without_review: [] });
   const sent = [await call(a, "PUT", "/v1/scorecards", tokens.ann!, parts("red/api", redRows)), await call(a, "PUT", "/v1/scorecards", tokens.cat!, parts("blue/api", blueRows))];
   const strange = [await call(a, "PUT", "/v1/scorecards", tokens.cat!, parts("red/api", [])), await call(a, "PUT", "/v1/scorecards", tokens.cat!, parts("blue/api", [{ run_id: 1 }]))];
-  const f = await call(a, "GET", "/v1/company/analytics", tokens.ann!);
-  const want = cardOf({ repo: "paint", rows: [...blueRows, ...redRows], people: [...people, ...people], unread: 2, open: 4, merge_without_review: [] }) as any;
-  const all = f.body.total?.scorecard?.lines?.[0];
-  say("F1 the company's card is the scorecard over the rows of both organisations", sent.every((r) => r.status === 200) && all.closed.value === 6 && all.stayed.n.value === want.lines[0].stayed.n && all.stayed.of.value === want.lines[0].stayed.of && all.wrong_holds.n.value === want.lines[0].wrong_holds.n && all.unpriced.value === 1 && all.labels.VERIFIED.reverted.value === 1 && f.body.organisations.map((o: any) => o.scorecard.lines[0].closed.value).join() === "2,4", [sent, f.body.total?.scorecard, want.lines[0]]);
+  const figure = (page: Answer, id: string) => page.body.six?.find((x: any) => x.id === id);
+  const f = await call(a, "GET", "/v1/montrics", tokens.ann!);
+  say("F1 a company reader's page counts the work of both organisations, and the split names each", sent.every((r) => r.status === 200) && f.body.activity?.sessions.n === 4 && f.body.filters.orgs.join() === "blue,red" && (await call(a, "GET", "/v1/montrics/split?by=org", tokens.ann!)).body.rows.map((r: any) => r.key).sort().join() === "blue,red", [sent.map((r) => r.status), f.body.activity, f.body.filters]);
   // every figure in the answer, asked for its rows
-  const found: { value: number; rows: string; at: string }[] = [];
-  const walk = (x: any, at: string): void => { if (x && typeof x === "object") { if (typeof x.rows === "string" && "value" in x) found.push({ ...x, at }); else for (const [k, v] of Object.entries(x)) walk(v, `${at}.${k}`); } };
-  walk(f.body, "");
+  const found: { n: number; rows: string }[] = [];
+  const walk = (x: any): void => { if (x && typeof x === "object") { if (typeof x.rows === "string" && typeof x.n === "number") found.push(x); for (const v of Object.values(x)) walk(v); } };
+  walk(f.body);
   const wrong: unknown[] = [];
-  const summed = /cost_per|asks_per|minutes|spend_usd|work\.unpriced/;
-  for (const x of found) {
-    const r = await call(a, "GET", x.rows, tokens.ann!);
-    if (r.status !== 200 || (!summed.test(x.at) && r.body.total !== x.value)) wrong.push([x, r.status, r.body.total]);
-    if (x.at.endsWith("spend_usd") && r.body.results.spend_usd !== x.value) wrong.push([x, r.body.results]);
-  }
-  say("F2 every figure links to rows, and they are as many as it says", found.length > 100 && wrong.length === 0, [found.length, wrong.slice(0, 5)]);
-  const outside = [await call(a, "GET", "/v1/company/analytics", tokens.bob!), await call(a, "GET", "/v1/company/analytics?org=blue", tokens.bob!), await call(a, "GET", "/v1/company/analytics/rows?org=red", tokens.cat!), await call(a, "GET", "/v1/work?company=paint", tokens.cat!)];
-  const own = await call(a, "GET", "/v1/company/analytics?org=red", tokens.bob!);
+  for (const x of found) { const r = await call(a, "GET", x.rows, tokens.ann!); if (r.status !== 200 || r.body.total !== x.n) wrong.push([x, r.status, r.body.total]); }
+  say("F2 every figure links to rows, and they are as many as it says", found.length > 10 && wrong.length === 0, [found.length, wrong.slice(0, 5)]);
+  const outside = [await call(a, "GET", "/v1/montrics?org=blue", tokens.bob!), await call(a, "GET", "/v1/montrics/rows?measure=spent&org=red", tokens.cat!), await call(a, "GET", "/v1/work?company=paint", tokens.cat!)];
+  const own = await call(a, "GET", "/v1/montrics", tokens.bob!);
   say("F3 nobody sends or reads figures of an organisation that is not theirs, and a card that is not one is refused", strange[0]!.status === 403 && strange[1]!.status === 400 && outside.every((r) => r.status === 404) && own.status === 200 && !JSON.stringify(own.body).includes("blue"), [strange.map((r) => r.body), outside.map((r) => r.status), own.status]);
-  const w = f.body.total.work;
-  // a card sent when a label had its old name
-  const old = await call(a, "PUT", "/v1/scorecards", tokens.cat!, parts("blue/api", [card(5, "VERIFIED"), card(6, "PARTIAL")]));
-  const line = (await call(a, "GET", "/v1/company/analytics?org=blue", tokens.cat!)).body.total.scorecard.lines[0].labels;
-  const its = await call(a, "GET", line.NOT_PROVEN?.closed.rows ?? "/v1/none", tokens.cat!);
-  say("F5 a row under an old label name counts, and is listed, under the present one", old.status === 200 && line.PARTIAL === undefined && line.NOT_PROVEN.closed.value === 1 && its.body.total === 1, [line, its.body]);
-  say("F4 the cost is what the work cost, and work with no price is said", w.spend_usd.value === 10 && w.unpriced.value === 1 && w.running.value === 1 && w.pieces.value === 4, w);
-  // a long goal of this machine, whose part is one of the runs: the owner's list by organisation still counts what the page counts
-  a.db.$client.query("update runs set change_id = 'program-0123456789abcdef' where run_id = 'e10-f1'").run();
-  const { Hono } = await import(`${root}/packages/control-plane/node_modules/hono/dist/index.js`);
-  const { mount } = await import(`${cp}/server/routes/work.ts`);
-  const app = new Hono();
-  mount({ app, act: app, db: a.db, peerIsLoopback: () => true, goals: { rows: [{ program_id: "0123456789abcdef", goal: "a goal", bucket: "running", repo: "/x", origin: null }] } } as never);
-  const list = async (path: string) => (await (await app.request(path)).json()) as any;
-  const red = (await call(a, "GET", "/v1/company/analytics?org=red", "owner-token")).body.total.work.pieces;
-  const [byOrg, plain] = [await list(red.rows), await list("/v1/work?bucket=all")];
-  say("F6 the rows of a figure hold no goal of this machine and leave out none of its parts", byOrg.total === red.value && byOrg.goals.length === 0 && plain.goals.length === 1, [red, byOrg.total, byOrg.goals, plain.goals]);
+  say("F4 the cost is what the work cost, and work with no price is said", figure(f, "spent")?.value === 10 && figure(f, "spent").note.includes("1 without a full price") && f.body.activity.running.n === 1, [figure(f, "spent"), f.body.activity?.running]);
   a.close();
 }
 

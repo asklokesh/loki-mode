@@ -1,0 +1,321 @@
+// Montrics through the real Hub app: 25 runs made by hand in three organisations, then the page, its rows, its split and its settings asked as each person would ask.
+// What each leg holds to (a leg turns red only on its own plant):
+//   M1 every figure the page shows has n equal to the total of the rows its address lists, for the owner and for each of the three organisations
+//   M2 an organisation never sees another's rows, filters, or pieces; asking for another organisation by name is a 404
+//   M3 by=person is refused until an admin turns names on, a member cannot turn them on, and turning them off refuses it again
+//   M4 the run columns trace_id, goal_id and label_version come from run.started and stay when the run's events are deleted
+//   M6 the five endings: a run whose queue item is held or unknown waits on a person, one that is not now waits on nobody and is not "not delivered", in Montrics and in Work alike; a
+//      button puts a held one back; an item of another organisation, and a store without the endings columns, change nothing; a team and a silent machine are named, never an id
+//   M7 Montrics says what the rest of the Hub says: a known revert or an override over an older card; a goal waits once and a Loki command typed as a task never, as in Work;
+//      this checkout with no Hub counts the same logs as the Hub does; a run that arrives shows at once; an admin mends only their organisation's rows
+//   M8 a person held to some repositories puts a held item of theirs back, and gets a 404 for another's
+//   M9 a deploy, a take-back and a held build in this machine's ship record are counted once each, open their run and its trace, and stay in their organisation; a checkout counts the same
+//   M5 the page answers a store of 10,000 runs; its time is printed (the target is under 300 ms)
+// Plants (each restored): routes/montrics.ts total taken from a second rowsOf with another period -> M1; viewFor() returning undefined for everyone -> M2; the names_off test removed -> M3;
+// runs.ts projectRun without traceId -> M4; queueEnds without the organisation in its key, or withQueue returning plain -> M6.
+// outcomesOf taking the card before the ledger, the order of the rows no longer the reverse of Work's, a piece per paused older try dropped, prReads without pr_outcomes, factsOf without the goals or without the hiddenRun filter, local.ts without waitingOf, app.ts without forgetFacts, drift.ts mending with true -> M7;
+// unhold off auth.ts HELD_ROUTES -> M8. montrics_facts.ts: told never read, or ships without covers -> M9.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const root = process.argv[2]!;
+const scratch = process.argv[3]!;
+const cp = `${root}/packages/control-plane/src`;
+const HOME = join(scratch, "home");
+mkdirSync(HOME, { recursive: true });
+for (const k of Object.keys(process.env)) if (/^(ANTHROPIC|CLAUDE_CODE|OPENROUTER|OPENCODE|GH_HOST|LOKI_CONTROL_URL|LOKI_CONTROL_TOKEN|LOKI_ENTERPRISE|_LOKI)/.test(k)) delete process.env[k];
+process.env.HOME = HOME;
+process.env.LOKI_CONTROL = "0";
+
+const say = (name: string, ok: unknown, got?: unknown): void => console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${JSON.stringify(got)?.slice(0, 600)}`}`);
+const { createApp } = await import(`${cp}/server/app.ts`);
+const tn = await import(`${cp}/db/tenancy.ts`);
+const schema = await import(`${cp}/db/schema.ts`);
+type App = ReturnType<typeof createApp>;
+type Answer = { status: number; body: any };
+const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
+
+const ORGS = [["red", "red/api", ["ann", "bob"]], ["blue", "blue/api", ["cat"]], ["green", "green/api", ["dan"]]] as const;
+function hub(more: Record<string, unknown> = {}): { a: App; tokens: Record<string, string> } {
+  const a = createApp({ ...more, dbPath: ":memory:", token: "owner-token", tenancy: true, owner: "me", answerDir: join(scratch, `answers-${Math.random().toString(36).slice(2)}`) }) as App;
+  const tokens: Record<string, string> = {};
+  for (const [org, repo, people] of ORGS) {
+    tn.createOrg(a.db, { id: org });
+    tn.addProjectRepos(a.db, { orgId: org, repos: [repo] });
+    for (const p of people) {
+      tn.createUser(a.db, { id: p });
+      tn.setMembership(a.db, { orgId: org, userId: p, role: p === "bob" ? "member" : "admin" });
+      tokens[p] = tn.createToken(a.db, { orgId: org, name: p, userId: p }).token;
+    }
+  }
+  return { a, tokens };
+}
+async function call(a: App, method: string, path: string, token: string, body?: unknown): Promise<Answer> {
+  const r: Response = await a.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), LOOP);
+  const text = await r.text();
+  try { return { status: r.status, body: JSON.parse(text) }; } catch { return { status: r.status, body: text }; }
+}
+
+const NOW = Date.now(), DAY = 86_400_000;
+const at = (daysAgo: number, minutes = 0): string => new Date(NOW - daysAgo * DAY + minutes * 60_000).toISOString();
+const ev = (run: string, seq: number, ts: string, type: string, data: Record<string, unknown>, stage: string | null = null) => ({ v: 1, seq, ts, run, type, stage, data });
+type Kind = "merged_old" | "merged_new" | "open_pr" | "verified_no_pr" | "failed" | "running" | "failed_again" | "not_proven" | "retry";
+/** One run of the hand store: where it came from, what it opened and how it ended, `daysAgo` days before now. */
+function eventsOf(run: string, repo: string, kind: Kind, daysAgo: number, extra: Record<string, unknown> = {}) {
+  const start = at(daysAgo), e = [ev(run, 0, start, "run.started", { provider: "claude", model: "haiku", task_source: "text", origin_repo: repo, ...extra })];
+  e.push(ev(run, 1, at(daysAgo, 1), "stage.completed", { title: `Work ${run}`, task: `Work ${run}` }, "intake"));
+  if (kind === "running") return e;
+  const pr = kind === "merged_old" || kind === "merged_new" || kind === "open_pr" ? `https://github.com/${repo}/pull/${Math.abs([...run].reduce((n, c) => n * 31 + c.charCodeAt(0), 7)) % 9000}` : null;
+  const verdict = kind === "failed" || kind === "failed_again" ? "FAILED" : kind === "not_proven" ? "NOT_PROVEN" : "VERIFIED";
+  if (pr) e.push(ev(run, e.length, at(daysAgo, 8), "pr.opened", { url: pr, draft: false }));
+  e.push(ev(run, e.length, at(daysAgo, 9), "receipt.sealed", { verdict, signed: false, receipt_sha256: "c".repeat(64), path: null, not_proven: [] }, "seal"));
+  e.push(ev(run, e.length, at(daysAgo, 10), "run.completed", { verdict, not_proven: kind === "not_proven" ? ["a check did not run"] : [], ...(pr ? { pr_url: pr } : {}), cost_usd: 0.5, wall_s: 600 }));
+  return e;
+}
+async function ingest(a: App, source: string, run: string, events: unknown[]): Promise<number> {
+  const r = await a.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json", authorization: "Bearer owner-token" }, body: JSON.stringify({ source, run_id: run, events }) }), LOOP);
+  return r.status;
+}
+
+// ---- the 25-run hand store ----
+const KINDS: Kind[] = ["merged_old", "merged_new", "open_pr", "verified_no_pr", "failed", "running", "failed_again", "not_proven", "merged_old"];
+const { a, tokens } = hub();
+let made = 0, bad = 0;
+const kindOf = new Map<string, Kind>();
+const plan: [string, string, Kind, number][] = [];
+for (const [oi, [org, repo]] of ORGS.entries()) for (let i = 0; i < (org === "red" ? 9 : 8); i++) plan.push([org, repo, KINDS[i % KINDS.length]!, 3 + i + oi]);
+for (const [org, repo, kind, daysAgo] of plan) {
+  const run = `${org}-${made}`;
+  kindOf.set(run, kind);
+  const status = await ingest(a, `src-${org}`, run, eventsOf(run, repo, kind, daysAgo, made === 0 ? { trace_id: "a".repeat(32), goal_id: "goal-1" } : {}));
+  if (status !== 200) bad++;
+  made++;
+}
+// what GitHub said of the pull requests the runs opened
+for (const r of a.db.select().from(schema.runs).all()) {
+  if (!r.prUrl) continue;
+  const k = kindOf.get(r.runId)!, merged = k === "merged_old" || k === "merged_new";
+  a.db.insert(schema.prState).values({ prUrl: r.prUrl, state: merged ? "merged" : "open", mergedAt: merged ? at(k === "merged_old" ? 20 : 2) : null, checkedAt: new Date(NOW).toISOString() }).onConflictDoNothing().run();
+}
+say("M0 the hand store holds 25 runs, every one ingested", made === 25 && bad === 0 && a.db.select().from(schema.runs).all().length === 25, { made, bad });
+
+// ---- M1: n equals the rows total, for the owner and for each organisation ----
+const figuresIn = (v: unknown, out: any[] = []): any[] => {
+  if (Array.isArray(v)) { for (const x of v) figuresIn(x, out); return out; }
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    if (typeof o.rows === "string" && o.rows.startsWith("/v1/montrics/rows") && typeof o.n === "number") out.push(o);
+    for (const x of Object.values(o)) figuresIn(x, out);
+  }
+  return out;
+};
+const askers: [string, string][] = [["owner", "owner-token"], ["red", tokens.ann!], ["blue", tokens.cat!], ["green", tokens.dan!]];
+for (const [who, token] of askers) {
+  const page = await call(a, "GET", "/v1/montrics", token);
+  const figs = figuresIn(page.body);
+  const off: unknown[] = [];
+  for (const f of figs) {
+    const rows = await call(a, "GET", f.rows, token);
+    if (rows.status !== 200 || rows.body.total !== f.n) off.push([f.id, f.n, rows.status, rows.body.total]);
+  }
+  say(`M1 ${who}: every figure on the page (${figs.length}) counts the rows its address lists`, page.status === 200 && figs.length >= 9 && off.length === 0, { status: page.status, figs: figs.length, off });
+  if (who === "owner") {
+    const csv = await a.app.fetch(new Request("http://127.0.0.1/v1/montrics.csv", { headers: { host: "127.0.0.1", authorization: `Bearer ${token}` } }), LOOP);
+    const text = await csv.text();
+    say("M1 the CSV opens with its header and holds a line per measure", csv.status === 200 && text.startsWith("measure,name,value,text,from,to,definition") && text.trim().split("\n").length > 7, text.slice(0, 200));
+  }
+}
+
+// ---- M2: one organisation never sees another's rows ----
+{
+  const seen: Record<string, Set<string>> = {};
+  for (const [who, token] of askers.slice(1)) {
+    const page = await call(a, "GET", "/v1/montrics", token);
+    const rows = await call(a, "GET", "/v1/montrics/rows?measure=sessions", token);
+    seen[who] = new Set((rows.body.rows ?? []).map((r: any) => r.org));
+    const filters = page.body.filters;
+    say(`M2 ${who} sees its own organisation's rows and filters only`, rows.status === 200 && rows.body.total > 0 && seen[who]!.size === 1 && seen[who]!.has(who) && JSON.stringify(filters?.orgs) === JSON.stringify([who]) && (filters?.repos ?? []).every((r: string) => r.startsWith(`${who}/`)), { status: rows.status, orgs: [...seen[who]!], filters });
+  }
+  const other = await call(a, "GET", "/v1/montrics?org=blue", tokens.ann!);
+  const ownerAll = await call(a, "GET", "/v1/montrics/rows?measure=sessions", "owner-token");
+  say("M2 asking for another organisation by name is a 404, and the owner's session rows are the three organisations' together", other.status === 404 && new Set(ownerAll.body.rows.map((r: any) => r.org)).size === 3, [other.status, ownerAll.body.total]);
+}
+
+// ---- M3: names ----
+{
+  const asked = async (token: string) => call(a, "GET", "/v1/montrics/split?by=person", token);
+  const before = await asked(tokens.ann!);
+  const member = await call(a, "PUT", "/v1/montrics/settings", tokens.bob!, { people_names: true });
+  const turned = await call(a, "PUT", "/v1/montrics/settings", tokens.ann!, { people_names: true });
+  const after = await asked(tokens.ann!);
+  const elsewhere = await asked(tokens.cat!);
+  await call(a, "PUT", "/v1/montrics/settings", tokens.ann!, { people_names: false });
+  const again = await asked(tokens.ann!);
+  say("M3 by=person is refused until an admin turns names on, a member cannot, another organisation is not affected, and off refuses it again",
+    before.status === 403 && before.body.code === "names_off" && member.status === 403 && turned.status === 200 && after.status === 200 && elsewhere.status === 403 && again.status === 403,
+    [before.status, member.status, turned.status, after.status, elsewhere.status, again.status]);
+}
+
+// ---- M4: the run columns come from run.started ----
+{
+  const row = a.db.select().from(schema.runs).all().find((r: any) => r.runId === "red-0");
+  const ok1 = row?.traceId === "a".repeat(32) && row?.goalId === "goal-1";
+  a.db.$client.query("delete from events where run_id = 'red-0'").run();
+  const kept = a.db.select().from(schema.runs).all().find((r: any) => r.runId === "red-0");
+  say("M4 trace_id and goal_id come from run.started and the run row keeps them when its events are deleted", ok1 && kept?.traceId === "a".repeat(32) && kept?.goalId === "goal-1" && (row?.labelVersion === null || typeof row?.labelVersion === "number"), [row?.traceId, row?.goalId, kept?.traceId]);
+}
+
+// ---- M6: the five endings, and names ----
+{
+  const { a: h, tokens: t } = hub(), sql = h.db.$client;
+  const plan6: [string, string, Kind, string, string | null][] = [["held", "red", "failed", "Loki may not write to red/api.", "access_refused"], ["unknown", "red", "failed", "Loki cannot tell whether it arrived.", "unknown_act"], ["later", "red", "failed", "", null], ["silent", "red", "running", "", null], ["plain", "red", "failed", "", null], ["merged", "red", "merged_new", "Held after the merge.", "access_refused"], ["other", "blue", "failed", "Not yours.", "access_refused"]];
+  for (const [i, [run, org, kind]] of plan6.entries()) await ingest(h, `src-${run}`, run, eventsOf(run, `${org}/api`, kind, 3, { trace_id: String(i + 1).repeat(32), runner: { id: `rn_${run}`, name: `pod-${run}`, where: "pod" } }));
+  h.db.insert(schema.prState).values({ prUrl: h.db.select().from(schema.runs).all().find((r: any) => r.runId === "merged").prUrl, state: "merged", mergedAt: at(1), checkedAt: at(0) }).run();
+  const put = (id: string, trace: string, org: string, reason: string | null, cause: string | null, since: string | null): void => void sql.query(`insert into queue_items (id, kind, repo, ref, request, state, priority, attempts, max_attempts, created_at, updated_at, org_id, trace_id, held_reason, held_cause, held_at, not_now_since) values (?, 'start', ?, ?, '{}', 'queued', 0, 1, 3, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, `${org}/api`, `${org}/api#1`, at(3), at(1), org, trace, reason, cause, reason ? at(1) : null, since);
+  for (const [i, [run, , , why, cause]] of plan6.entries()) if (why && run !== "other") put(`q-${run}`, String(i + 1).repeat(32), "red", why, cause, null);
+  put("q-later", "3".repeat(32), "red", null, null, at(1)); put("q-silent", "4".repeat(32), "red", null, null, at(1));
+  put("q-blue-claims-plain", "5".repeat(32), "blue", "A stranger's reason.", "access_refused", null); // another organisation's item with this run's trace id
+  sql.query("update events set received_at = ?").run(at(3)); // nothing was heard from the open run for days
+  const says = async (run: string): Promise<string | undefined> => (await call(h, "GET", "/v1/montrics/rows?measure=waiting", t.ann!)).body.rows.find((r: any) => r.run_id === run)?.result;
+  const rows = async (m: string, token = t.ann!): Promise<string[]> => ((await call(h, "GET", `/v1/montrics/rows?measure=${m}`, token)).body.rows ?? []).map((r: any) => r.run_id).sort();
+  const got = { waiting: await rows("waiting"), not_now: await rows("not_now"), not_delivered: await rows("not_delivered"), delivered: await rows("delivered"), lost: await rows("lost"), running: await rows("running") };
+  // the plain failed run waits as Work says it does (Loki's turn or a decision), never as held
+  say("M6 held and unknown wait on a person, not now is its own count, none of them is not delivered, lost or running", got.waiting.includes("held") && got.waiting.includes("unknown") && !got.waiting.includes("later") && (await says("merged")) !== "Held after the merge." && JSON.stringify([got.not_now, got.delivered, got.lost, got.running]) === JSON.stringify([["later", "silent"], ["merged"], [], []]) && !["held", "unknown", "later", "silent"].some((r) => got.not_delivered.includes(r)), got);
+  const page = (await call(h, "GET", "/v1/montrics", t.ann!)).body, work = (await call(h, "GET", "/v1/work", t.ann!)).body.work as any[], w = (r: string): any => work.find((x) => x.latest.run_id === r);
+  say("M6 the waits name both, and Work says the same", ["held", "unknown"].every((on) => page.waits.some((x: any) => x.on === on && x.n === 1)) && page.activity.not_now.n === 2 && w("held").bucket === "needs" && w("held").waiting.on === "held" && w("held").waiting.why === "Loki may not write to red/api." && w("unknown").waiting.on === "unknown" && w("later").bucket === "running" && w("later").waiting === null && w("later").queue.ending === "not_now" && w("silent").queue.ending === "not_now", [page.waits, w("held")?.waiting, w("later")?.bucket]);
+  say("M6 another organisation's item says nothing here, and its own run is untouched", w("plain").queue === null && w("plain").waiting?.on !== "held" && !JSON.stringify([page, work]).includes("stranger"), w("plain"));
+  const needs = (await call(h, "GET", "/v1/needs", "owner-token")).body, card = needs.items?.find((x: any) => x.run?.run_id === "held"), ids = (card?.actions ?? []).map((x: any) => x.id);
+  say("M6 Needs you offers to put it back or take it out, and says the held reason", JSON.stringify(ids) === JSON.stringify(["put_back", "stop", "open", "seen"]) && card.why === "Loki may not write to red/api." && card.actions[0].path === "/v1/queue/items/q-held/unhold", card);
+  const L = (r: string): any => w(r).lines;
+  say("M6 the four lines say the queue's reason and whose turn it is", L("held").next === "Loki may not write to red/api." && L("held").who === "you" && L("later").who === "loki" && L("later").next === w("later").queue.why && L("plain").next !== L("held").next, [L("held"), L("later")]);
+  // names
+  sql.query("insert into teams (org_id, id, name, created_at) values ('red', 't-1', 'Payments', ?)").run(at(3)); sql.query("insert into team_repos (org_id, team_id, repo) values ('red', 't-1', 'red/api')").run();
+  sql.query("delete from queue_items where id = 'q-silent'").run(); sql.query("update runs set runner_name = 'pod-silent' where run_id = 'silent'").run();
+  const mf = await import(`${cp}/server/montrics_facts.ts`), f = mf.factsOf(h.db, { orgs: ["red"], repos: null }, NOW), comp = await import(`${root}/loki-ts/src/measures/compute.ts`), per = { from: at(30), to: at(-1) };
+  const sp = comp.split(f, {}, per, "team", () => "");
+  say("M6 a team reads as its name, a silent machine as its runner and repository", f.names.teams["t-1"] === "Payments" && sp[0].key === "t-1" && sp[0].name === "Payments" && JSON.stringify(f.late.map((x: any) => x.what)) === JSON.stringify(["pod-silent (red/api)"]), [f.names, sp.map((x: any) => [x.key, x.name]), f.late]);
+}
+
+// ---- M7: the same as the rest of the Hub ----
+{
+  const { a: h, tokens: t } = hub(), sql = h.db.$client, mf = await import(`${cp}/server/montrics_facts.ts`), work = await import(`${cp}/server/routes/work.ts`), comp = await import(`${root}/loki-ts/src/measures/compute.ts`);
+  const per = { from: at(60), to: at(-1) }, ids = (f: unknown, m: string): string[] => comp.rowsOf(m, f, {}, per).map((r: any) => r.run_id ?? r.piece_id).sort();
+  // what became of a pull request: the card was made before the revert, or is overruled by a person
+  const card = (n: number, reverted: boolean, stayed: boolean) => ({ pr_url: `https://github.com/red/api/pull/${n}`, outcome: { state: "merged", reverted }, stayed });
+  h.db.insert(schema.scorecards).values({ orgId: "red", repo: "red/api", body: JSON.stringify({ rows: [card(1, false, true), card(2, true, false), card(3, false, true), card(4, false, false)] }), sentAt: at(5), sentBy: "ann" }).run();
+  for (const [n, revert, override] of [[1, "reverted", null], [2, "reverted", "not_reverted"], [3, "none", "reverted"], [4, "none", null]] as const) {
+    const url = `https://github.com/red/api/pull/${n}`;
+    await ingest(h, "src-pr", `pr-${n}`, [...eventsOf(`pr-${n}`, "red/api", "verified_no_pr", 30, {}).slice(0, -1), ev(`pr-${n}`, 3, at(30, 10), "run.completed", { verdict: "VERIFIED", pr_url: url, cost_usd: 1 })]);
+    h.db.insert(schema.prState).values({ prUrl: url, state: "merged", mergedAt: at(28), checkedAt: at(0) }).run();
+    h.db.insert(schema.prOutcomes).values({ prUrl: url, repo: "red/api", state: "merged", mergedAt: at(28), revert, override, overrideAt: override ? at(1) : null, revertCheckedAt: at(1), checkedAt: at(1) }).run();
+  }
+  const f1 = mf.factsOf(h.db, undefined, NOW);
+  say("M7 a known revert or a person's override decides over an older card, and a card's rollback still counts", JSON.stringify([ids(f1, "standing"), ids(f1, "taken_back")]) === JSON.stringify([["pr-2"], ["pr-1", "pr-3", "pr-4"]]), f1.pieces.map((x: any) => [x.pr?.url, x.pr?.reverted, x.pr?.stayed]));
+  // a long goal with three failed parts, and a Loki command typed as a task
+  const { a: g } = hub(), gid = "ab".repeat(8);
+  for (const n of [1, 2, 3]) await ingest(g, "src-goal", `part-${n}`, eventsOf(`part-${n}`, "red/api", "failed", 2, { change_id: `program-${gid}`, issue_ref: `red/api#${n}` }));
+  const cmd = [ev("cmd", 0, at(2), "run.started", { provider: "claude", model: "haiku", task_source: "text", origin_repo: "red/api" }), ev("cmd", 1, at(2, 1), "stage.completed", { title: "doctor --json", task: "doctor --json" }, "intake"), ev("cmd", 2, at(2, 2), "run.completed", { verdict: "FAILED" })];
+  await ingest(g, "src-cmd", "cmd", cmd);
+  const goalRow = (bucket: string, o: Record<string, unknown> = {}): any => ({ program_id: gid, goal: "Let teams share one account", bucket, repo: "api", origin: "red/api", ...o });
+  const both = (goals: any[]): unknown[] => { const f = mf.factsOf(g.db, undefined, NOW, goals), w = work.listWork(g.db, { goals }); return [ids(f, "waiting").length, w.counts.needs, ids(f, "not_delivered").length, ids(f, "sessions").length]; };
+  const seen = [both([]), both([goalRow("running")]), both([goalRow("needs", { questions: [{ run_id: "part-1", question: "Which one?" }] })]),
+    both([goalRow("needs", { plan_waits: true, ledger: { asks: { open: [{ id: "a1", kind: "plan", text: "Look at the plan before the build starts" }] }, lines: [] } })]),
+    both([goalRow("needs", { questions: [{ run_id: "part-1", question: "Which one?" }], ledger: { asks: { open: [{ id: "a1", text: "Which currency?" }, { id: "a2", kind: "drop", text: "Leave L2 out?" }] }, lines: [{ id: "L2", text: "The export has a PDF", proposed_drop: "no library for it" }] } })])];
+  say("M7 a goal waits once for each thing it asks, as in Needs you, and its failed parts are not work that was not delivered; a command typed as a task is no session", JSON.stringify(seen) === JSON.stringify([[3, 3, 0, 3], [0, 0, 0, 3], [1, 1, 0, 3], [1, 1, 0, 3], [3, 3, 0, 3]]), seen);
+  // an older try that is still paused, two tries that began in the same moment, and a merge only the accuracy ledger knows
+  const { a: o } = hub(), oddly = async (): Promise<number[]> => { const f = mf.factsOf(o.db, undefined, NOW); return [ids(f, "waiting").length, work.listWork(o.db, {}).counts.needs]; };
+  await ingest(o, "src-p", "p-old", [...eventsOf("p-old", "red/api", "running", 3, { issue_ref: "red/api#9" }), ev("p-old", 2, at(3, 2), "watch.paused", { why: "It asked for a place" })]);
+  await ingest(o, "src-p", "p-new", eventsOf("p-new", "red/api", "failed", 2, { issue_ref: "red/api#9" }));
+  const o1 = await oddly(), sess = ids(mf.factsOf(o.db, undefined, NOW), "sessions").length;
+  for (const [id, kind] of [["t-a", "failed"], ["t-b", "verified_no_pr"]] as const) await ingest(o, "src-t", id, eventsOf(id, "red/api", kind, 4, { issue_ref: "red/api#10" }));
+  o.db.$client.query("update runs set attested = 1, sig_checked = 1 where run_id = 't-b'").run();
+  const o2 = await oddly();
+  await ingest(o, "src-l", "l-pr", [...eventsOf("l-pr", "red/api", "verified_no_pr", 5).slice(0, -1), ev("l-pr", 3, at(5, 10), "run.completed", { verdict: "VERIFIED", pr_url: "https://github.com/red/api/pull/77", cost_usd: 1 })]);
+  o.db.$client.query("update runs set attested = 1, sig_checked = 1 where run_id = 'l-pr'").run();
+  o.db.insert(schema.prOutcomes).values({ prUrl: "https://github.com/red/api/pull/77", repo: "red/api", state: "merged", mergedAt: at(4), revert: null, checkedAt: at(1) }).run();
+  const o3 = await oddly();
+  say("M7 an older paused try, two tries of one moment and a merge read by the ledger count the same in Montrics and in Work", JSON.stringify([o1, sess, o2, o3]) === JSON.stringify([[2, 2], 2, [3, 3], [3, 3]]), [o1, sess, o2, o3]);
+  // the same logs with no Hub
+  const repo = join(scratch, "checkout"), { a: l } = hub(), local = await import(`${root}/loki-ts/src/measures/local.ts`);
+  const unsigned = eventsOf("l-ok", "red/api", "verified_no_pr", 2), conflict = [...eventsOf("l-ask", "red/api", "failed", 2).slice(0, -2), ev("l-ask", 2, at(2, 5), "run.completed", { verdict: "SPEC_CONFLICT" })];
+  const logs: Record<string, any[]> = { "l-ok": unsigned, "l-ask": conflict, "l-failed": eventsOf("l-failed", "red/api", "failed", 2), "l-open": eventsOf("l-open", "red/api", "not_proven", 2), "l-stop": [...eventsOf("l-stop", "red/api", "failed", 2).slice(0, -2), ev("l-stop", 2, at(2, 5), "outcome", { ended: "stopped", who: "you" }), ev("l-stop", 3, at(2, 6), "run.completed", { verdict: "CANCELLED" })], cmd };
+  for (const [id, evs] of Object.entries(logs)) { const d = join(repo, ".loki/runs", id); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "events.jsonl"), `${evs.map((e) => JSON.stringify(e)).join("\n")}\n`); await ingest(l, "src-local", id, evs); }
+  const here = local.localFacts(repo, NOW), there = mf.factsOf(l.db, undefined, NOW), MS = ["waiting", "not_delivered", "finished_no_pr", "sessions", "spent"];
+  say("M7 this checkout with no Hub counts the same logs as the Hub", MS.every((m) => JSON.stringify(ids(here, m)) === JSON.stringify(ids(there, m))) && ids(here, "waiting").length > 0 && !ids(here, "sessions").includes("cmd"), MS.map((m) => [m, ids(here, m), ids(there, m)]));
+  // a run that arrives shows at once, in Needs you and here
+  const waitsNow = async (): Promise<[number, number]> => [(await call(h, "GET", "/v1/montrics", "owner-token")).body.six[2].n, (await call(h, "GET", "/v1/needs", "owner-token")).body.total];
+  const w0 = await waitsNow(); await ingest(h, "src-new", "new-1", eventsOf("new-1", "red/api", "failed", 1)); const w1 = await waitsNow();
+  say("M7 a run that arrives shows in Montrics as soon as in Needs you", w0[0] === w0[1] && w1[0] === w0[0] + 1 && w1[1] === w1[0], [w0, w1]);
+  // the check mends only what the caller may write
+  await ingest(h, "0123456789abcdef", "blue-1", eventsOf("blue-1", "blue/api", "failed", 1)); await ingest(h, "0123456789abcdef", "red-1", eventsOf("red-1", "red/api", "failed", 1));
+  sql.query("update runs set cost_usd = 9 where run_id in ('blue-1', 'red-1')").run();
+  const cost = (): unknown => sql.query("select run_id r, cost_usd c from runs where run_id in ('blue-1', 'red-1') order by run_id").all(), mended = await call(h, "POST", "/v1/montrics/check", t.ann!, {}), c1 = cost(); await call(h, "POST", "/v1/montrics/check", "owner-token", {});
+  say("M7 an admin's check mends their own organisation's rows and leaves another's to its own", mended.status === 200 && JSON.stringify([c1, cost()]) === JSON.stringify([[{ r: "blue-1", c: 9 }, { r: "red-1", c: 0.5 }], [{ r: "blue-1", c: 0.5 }, { r: "red-1", c: 0.5 }]]), [mended.status, c1, cost()]);
+}
+
+// ---- M8: a person held to some repositories ----
+{
+  const { a: h } = hub({ queue: true }), sql = h.db.$client;
+  tn.addProjectRepos(h.db, { orgId: "red", repos: ["red/web"] });
+  tn.createTeam(h.db, { orgId: "red", id: "api", name: "Api" }); tn.addTeamRepos(h.db, { orgId: "red", teamId: "api", repos: ["red/api"] });
+  tn.createUser(h.db, { id: "eve" }); tn.setMembership(h.db, { orgId: "red", userId: "eve", role: "operator" });
+  (await import(`${cp}/db/company.ts`)).holdTo(h.db, { org: "red", userId: "eve", teams: ["api"], repos: [], by: "ann" });
+  const eve = tn.createToken(h.db, { orgId: "red", name: "eve", userId: "eve" }).token;
+  for (const [id, repo] of [["q-mine", "red/api"], ["q-web", "red/web"]]) sql.query("insert into queue_items (id, kind, repo, ref, request, state, priority, attempts, max_attempts, created_at, updated_at, org_id, held_reason, held_cause, held_at) values (?, 'start', ?, ?, '{}', 'queued', 0, 1, 3, ?, ?, 'red', 'Loki may not write there.', 'access_refused', ?)").run(id!, repo!, `${repo}#1`, at(2), at(1), at(1));
+  const mine = await call(h, "POST", "/v1/queue/items/q-mine/unhold", eve, {}), web = await call(h, "POST", "/v1/queue/items/q-web/unhold", eve, {});
+  const held = sql.query("select id, held_reason is null free from queue_items order by id").all();
+  say("M8 a person held to a repository puts its held item back, and another repository's item is not there for them", mine.status === 200 && web.status === 404 && JSON.stringify(held) === JSON.stringify([{ id: "q-mine", free: 1 }, { id: "q-web", free: 0 }]), [mine.status, mine.body.code, web, held]);
+}
+
+// ---- M9: what was put where on this machine ----
+{
+  const ledger = await import(`${root}/loki-ts/src/ship/ledger.ts`), rr = await import(`${root}/loki-ts/src/util/repo_record.ts`), git = (d: string, ...x: string[]) => execFileSync("git", ["-C", d, ...x], { stdio: "ignore" });
+  const here = (repo: string): { dir: string; rec: string } => { const dir = join(scratch, `ship-${repo.replace("/", "-")}`); mkdirSync(dir, { recursive: true }); git(dir, "init", "-q"); git(dir, "remote", "add", "origin", `https://github.com/${repo}.git`); return { dir, rec: rr.repoRecord(dir, { env: process.env }).dir }; };
+  const red = here("red/api"), blue = here("blue/api"), C = ["a", "b", "c", "d", "e"].map((x) => x.repeat(40)), tid = "cd".repeat(16);
+  let k = 0;
+  const put = (rec: string, kind: string, commit: string, when: string, environment: string, end: string, now: { commit: string; state: string } | null, more: Record<string, unknown> = {}): void =>
+    void ledger.appendShip(rec, { id: `ship-${++k}`, kind, at: when, target: "web", environment, commit, by: null, data: { end, now: now ? { ...now, healthy: true, url: null } : null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, ...more } });
+  const live = (c: string) => ({ commit: c, state: "live" }), held = (c: string) => ({ commit: c, state: "held" });
+  put(red.rec, "deploy", C[0]!, at(9), "production", "accepted", live(C[0]!), { ids: { goal: null, work: null, run: "ship-run", session: null }, trace_id: tid });
+  put(red.rec, "deploy", C[1]!, at(8), "production", "rolled back", live(C[0]!), { rolled_back: { ok: true } });
+  put(red.rec, "deploy", C[2]!, at(7), "production", "accepted", live(C[2]!)); put(red.rec, "rollback", C[2]!, at(6), "production", "rolled back", live(C[0]!));
+  put(red.rec, "deploy", C[3]!, at(5), "staging", "held", held(C[3]!)); put(red.rec, "deploy", C[4]!, at(4), "staging", "held", held(C[4]!));
+  put(red.rec, "deploy", C[4]!, at(3), "preview", "accepted", live(C[4]!), { rehearsal: true });
+  ledger.appendShip(red.rec, { id: "ship-prog", kind: "program", at: at(2), target: "web", environment: "production", commit: null, by: "ann", data: { program: "g1", moved: [], rolled_back: [], ok: true } });
+  put(blue.rec, "deploy", C[0]!, at(5), "production", "accepted", live(C[0]!));
+  const { a: h, tokens: t } = hub({ repoDir: red.dir }); rr.registerCheckout(blue.rec, blue.dir, "user");
+  await ingest(h, "src-ship", "ship-run", eventsOf("ship-run", "red/api", "verified_no_pr", 10, { trace_id: tid }));
+  // the same two acts told to a Change, as delivery recording does: the deploy of another machine is one more, the take-back already known is not
+  const told = (changeId: string, deployStatus: string, deployAt: string) => ({ changeId, orgId: "red", repo: "red/api", status: "deployed", runCount: 1, tampered: 0, partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, decisionCount: 0, approvalCount: 0, deployStatus, deployEnv: "production", deployAt });
+  h.db.insert(schema.changes).values([told("chg-known", "rolled_back", at(6)), told("chg-far", "succeeded", at(1))]).run();
+  const page = async (tok: string): Promise<any> => (await call(h, "GET", "/v1/montrics", tok)).body.deploys, red1 = await page(t.ann!), n = (d: any) => [d.made.n, d.taken_back.n, d.held.n];
+  say("M9 deploys, take-backs and held ones are counted once each from the ship record and the Changes; a rehearsal and a program's own line are none", JSON.stringify(n(red1)) === JSON.stringify([6, 2, 1]), red1);
+  const rows = (await call(h, "GET", red1.made.rows, t.ann!)).body, of = (r: string) => rows.rows.filter((x: any) => x.result === r).length, back = (await call(h, "GET", red1.taken_back.rows, t.ann!)).body, wait = (await call(h, "GET", red1.held.rows, t.ann!)).body;
+  say("M9 each number is its rows, with what became of each, and the deploy of a run opens that run and its trace", rows.total === 6 && back.total === 2 && wait.total === 1 && of("live") === 2 && of("taken back") === 2 && of("held for a yes") === 1 && of("replaced") === 1 && rows.rows.some((x: any) => x.run_id === "ship-run" && x.trace_id === tid), rows);
+  const cat = await page(t.cat!), dan = await page(t.dan!);
+  say("M9 an organisation counts only its own, and one with nothing held says 0 only where a record was read", JSON.stringify(n(cat)) === JSON.stringify([1, 0, 0]) && !JSON.stringify((await call(h, "GET", cat.made.rows, t.cat!)).body).includes("red/api") && dan.made.n === 0, [n(cat), n(dan)]);
+  const tr = (await call(h, "GET", "/v1/runs/src-ship/ship-run/trace", t.ann!)).body;
+  say("M9 the run's trace on its page ends with the deploy of its build", tr.trace_id === tid && tr.spans.filter((x: any) => x.name === "Deploy (production)").length === 1 && !JSON.stringify(tr).includes("ship-2"), tr);
+  const local = await import(`${root}/loki-ts/src/measures/local.ts`), comp = await import(`${root}/loki-ts/src/measures/compute.ts`), lf = local.localFacts(red.dir, NOW), per = { from: at(30), to: at(-1) };
+  say("M9 this checkout with no Hub counts the same ship record", JSON.stringify(["deploys", "rollbacks", "deploys_held"].map((x) => comp.rowsOf(x, lf, {}, per).length)) === JSON.stringify([5, 2, 1]), lf.deploys);
+}
+
+// ---- M5: a store of 10,000 runs ----
+{
+  const big = hub();
+  const rows = Array.from({ length: 10_000 }, (_, i) => {
+    const [org, repo] = ORGS[i % 3]!;
+    const start = new Date(NOW - ((i % 28) + 1) * DAY - (i % 1440) * 60_000).toISOString();
+    return { sourceId: `big-${i % 7}`, runId: `r-${i}`, originRepo: repo, issueRef: `${repo}#${(i % 4000) + 1}`, taskSource: "issue", provider: "claude", model: i % 2 ? "haiku" : "sonnet", startedAt: start, endedAt: i % 50 === 0 ? null : new Date(Date.parse(start) + 600_000).toISOString(),
+      verdict: i % 50 === 0 ? null : i % 3 === 0 ? "FAILED" : "VERIFIED", prUrl: i % 3 === 0 ? null : `https://github.com/${repo}/pull/${i}`, costUsd: 0.4, partialUsd: 0.4, measuredSessions: 3, totalSessions: 3, inputTokens: 1000, outputTokens: 500, lastSeq: 5, tampered: 0, changeId: `issue:${repo}#${(i % 4000) + 1}`, orgId: org };
+  });
+  for (let i = 0; i < rows.length; i += 500) big.a.db.insert(schema.runs).values(rows.slice(i, i + 500)).run();
+  const t0 = performance.now();
+  const page = await call(big.a, "GET", "/v1/montrics", "owner-token");
+  const ms = Math.round(performance.now() - t0);
+  const t1 = performance.now();
+  await call(big.a, "GET", "/v1/montrics", "owner-token");
+  console.log(`TIME GET /v1/montrics on 10000 runs: ${ms} ms first answer, ${Math.round(performance.now() - t1)} ms with the facts kept`);
+  say("M5 the page answers a store of 10,000 runs under its 300 ms target (the time is printed above)", page.status === 200 && ms < 300, { status: page.status, ms });
+}

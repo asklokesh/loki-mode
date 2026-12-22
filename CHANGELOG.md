@@ -7,6 +7,120 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.10.0 - From goal to production: see the plan before it builds, and move a change across repositories as one
+
+### What is better
+- **The plan waits for you.** The goal page shows the plan before the build. Change a line, drop one with a reason, add one, or press Go. A waiting plan is listed in Needs you.
+- **A change across several repositories moves as one.** Deploys shows it as one card with its steps in order. Put it live, or take it back in reverse order. `loki deploy program` does the same from a terminal.
+- **A move is not lost.** It goes on when the page is closed or the Hub restarts, and the record says how far it got.
+- **A step on hold stops the rest and keeps what is live.** Accept it and go on, or take the change back.
+- **Deploy targets and databases can be swapped.** Kubernetes and Postgres are the open defaults. Hosted vendors are adapters behind the same contract.
+- **Secrets stay where you keep them.** A file, the system keychain, Kubernetes or your company's own command. Checks get test values only, the same ones before and after the change.
+- **A named approver can say yes from chat.** The record shows who said it, where and when.
+- **Text search works without extra tools.** One question reads every connected repository, and answers were ready in 23 ms or less on 1,000 made-up repositories.
+- **Every deploy, yes and take-back is in the trace of its work** and is counted once in Montrics.
+
+### Upgrading: what changes for you
+- A long goal started from the Hub or the queue waits up to 10 minutes for your Go, then builds. Set `LOKI_PLAN_WAIT` to another time, or to `go` to wait until you answer.
+- With `LOKI_E10_PROVE` on, a check whose run without the change was cut short now reads "not proved", with the reason. Before, it could read "proved".
+- Only the person named may say yes under that name.
+- When a step is held, earlier steps are no longer taken back by themselves.
+- One change can have one move at a time in each place.
+- Scripts: `POST /v1/ship/program` answers 202 with an id for a long move. Ask `GET /v1/ship/program/:id` for its end.
+- Kubernetes namespaces need `{environment}` in their name, and images need `{commit}`.
+- Repositories connected before this release are read again at the first question, which can take some seconds.
+
+### Not in this release
+- The deploy targets, databases and secret stores have run against stand-ins, not yet against a real cluster or a hosted account.
+- A move cut off by a machine that stops is not taken back by itself. The card offers both ways.
+- After a Hub restart the page follows a running move from its record, not step by step.
+- A repository that changes in two steps goes this way to preview only. For staging and production, move each step with `loki deploy to`.
+- A named approver who is held to one repository cannot say yes for it yet.
+- With `LOKI_PLAN_WAIT=go`, a waiting plan takes two presses: Go, then Continue.
+- Copies of a Postgres database are made only while nobody is connected to it.
+
+## v13.9.2 - Stop, pause, resume and answer reach a run from the folder you started it in
+
+### Fixed
+- **`loki stop`, `pause`, `cancel` and `resume` find the run.** A run works in its own copy of the repository. Typed in your own folder, `stop` and `resume` said "No .loki directory found" while the run went on. All four now reach it.
+- **`loki answer` works after a draft was pushed.** A run that stopped to ask a question lost its working copy, and the answer ended with "no such run". The copy is now kept until you answer, and the run prints the command to answer with.
+- **A stopped goal stays stopped.** `loki stop` in your folder now marks the open goal as stopped, so nothing starts it again by itself.
+- **A correct change is held less often.** A test that names both a changed function and a new one can count as proof again when it failed before the change for the right reason.
+- **No more false warning with the Hub turned off.** A start with `LOKI_CONTROL=0` no longer says that the Hub did not answer.
+- `loki start --help` lists `--host` and `--allow-unpinned-agent`, and `LOKI_ROUTER` is on the settings page.
+
+### Not in this release
+- With several live runs in one repository, `loki stop` reaches the newest one. Use `loki stop <run id>` or `loki stop --all`.
+- A question from a run that lost its working copy on an older version still cannot be answered. Start that work again.
+
+## v13.9.1 - A command guard that reads what a command really does, secrets hidden by value, and schedules that run
+
+### Fixed
+- **The command guard sees through wrappers.** A forbidden command inside `timeout`, `env`, `xargs`, `eval`, `sh -c`, a pipe into a shell or odd quoting is refused as the plain command is.
+- **Fewer ordinary commands are refused.** Text in a file being written, a commit message or a search no longer counts as a command.
+- **Secrets are hidden by their exact value.** A key or token given to a session is masked wherever it shows up in a tool result, also when the result is cut. Short or everyday values are left alone, so the text stays readable.
+- **Scheduled runs finish.** A schedule used to say "firing" and stop at the first line of output. Its output now goes to `.loki/triggers/schedule-<name>.log`. A schedule follows the clock of the machine it runs on; the time it last ran is kept in UTC, so it no longer fires twice in one minute.
+
+### Not in this release
+- The guard is a seat belt, not a wall. It does not read what a script, `make`, `npm run` or another language runs. Use a container when you need a hard limit.
+
+## v13.9.0 - A Hub you can finish things in: your new app has its own place, and cards can be cleared where they stand
+
+### What is better
+- **After Start you see what was started**, with a link to follow it, from both start boxes.
+- **A new app has a name, a folder and a page of its own.** It shows in Repositories, and Needs you tells you when it is ready to look at.
+- **Every card carries its own way forward.** The sign-in steps, Continue, Start it again and Mark as seen are on the card.
+- **What you cleared stays cleared.** "Do not trust this run", an answered question and failed work you started again leave the list at once.
+- **Work marked as not trusted is no longer offered for merging**, and the card says why.
+- **One count of what waits on you.** The menu, the sentence and the cards show one number. Montrics follows the same rule and says when a held deploy is counted in Needs you only.
+- **A paused run names the places it tried to reach** and was refused.
+- **What is left is said in plain words.** The raw line is under Details.
+- **Pages say when they are still loading or could not load**, in place of "nothing here".
+- **Search finds paused runs, refused places and edited records.** An edited record has its own mark, apart from an ordinary failure.
+- **"Start it again" waits its turn** when another run works in the same repository.
+
+### Upgrading: what changes for you
+- Start, stop, retry and resume are shown only to people who may use them. Others see who can.
+- A bare `#46` or a pull request link no longer starts a new app. The box asks which repository, or for the issue.
+- A new preview of an app replaces the one before it.
+- Needs you has no pull request button for a run marked as not trusted. The run page still links to the pull request.
+- Scripts that read the clash code of a retry or resume: it is now `start_busy`, not `in_flight`.
+
+### Not in this release
+- The Hub shows where a new app's folder is. It does not start the app for you yet.
+- Queued work that is held before its first run starts shows in `loki queue list`, not in Needs you.
+
+## v13.8.1 - Starting from a previewed contract works again
+
+### Fixed
+- **"Show me the contract first", then Start, starts the run again.** In 13.8.0 the Hub refused it and asked for a new preview each time. Starting without the preview was not affected.
+
+## v13.8.0 - Montrics: one page for leaders, the same numbers everywhere, and a trace for every run
+
+### What is better
+- **One page answers what a leader asks.** Montrics in the Hub shows what was delivered, what is still standing, what waits on people, what was not delivered and why, how long it took and what it cost.
+- **Every number opens the work behind it.** Click a figure to see its rows, and a row to see the run. You can split and filter by team, repository, person and model, and save it as CSV.
+- **The same numbers everywhere.** The page, `loki metrics`, the API and the CSV all count from one table of definitions, which is written out in `docs/montrics.md`.
+- **A number that was not measured says so.** It is never shown as 0, and a share of a small number is written as "8 of 9", not as a percent.
+- **Every run keeps its own trace.** The run page shows the stages, sessions, model calls and checks on one timeline, with or without a trace collector. The id stays the same through the queue and a resume.
+- **Traces reach your own tools.** Send them to an OpenTelemetry collector with `LOKI_TRACE_ENDPOINT`, or write them to a folder with `LOKI_TRACE_FILE`. What a collector could not take is sent at the next start. Task text, file paths and commands are never in a trace.
+- **Loki checks that its numbers agree.** `loki doctor --numbers` and "Numbers agree" in the Hub name each place where two records differ, and count again what can be counted again.
+- **Held work can be handled where you see it.** "Put it back in the queue" and "Take it out of the queue" are on the card.
+
+### Upgrading: what changes for you
+- Montrics replaces the Results, Spend, Why runs fail and Company pages. Their old addresses open Montrics.
+- The API addresses under `/v1/company/analytics` are gone. Use `/v1/montrics`.
+- `loki metrics` now prints the figures of Montrics. `--last`, `--save`, `--share` and `--public` are gone; use `--days`, `--from`, `--to`, `--csv` or `--json`.
+- "Still standing" means 14 days after the merge with no revert.
+- `LOKI_OTEL_ENDPOINT` still works and names the setting to use now, `LOKI_TRACE_ENDPOINT`.
+- Runs made before this release have no trace of their own, and their page says so.
+- Names of people stay hidden in the split by person until an admin turns them on.
+
+### Not in this release
+- The cost is what the models cost. People's review time and machines are not in it.
+- Needs you also lists held deploys, which Montrics counts in a row of their own.
+- `loki metrics` on a machine without a Hub cannot see pull requests, the queue or long goals, and says which figures need the Hub.
+
 ## v13.7.0 - A smaller Loki: about 29,000 lines gone, memory without Python, and six unused commands removed
 
 This release went out before its full tests, which run beside the releases. The set of known-wrong changes ran on it first, and one real run finished with the packed build.

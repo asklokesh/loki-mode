@@ -72,6 +72,42 @@ chmodSync(join(bin, "scip-typescript"), 0o755);
   cell("an_old_index_says_so", k.find("references", "findCustomer").notes.some((x: string) => x.startsWith("web was indexed at")) && k.map().sources.find((s: any) => s.name === "web").behind === true, k.find("references", "findCustomer").notes);
 }
 {
+  // a store from before text search was built in: its report names no built-in index, and the index holds none of the text
+  const old = async (): Promise<any> => {
+    const k = layer();
+    for (const d of [api, web]) {
+      const s = k.connect(d);
+      await k.sync(s);
+      k.index.builtIn.remove(s.id);
+      const r = k.index.report(s.id);
+      k.index.db.query("update indexed set report = ? where source_id = ?").run(JSON.stringify({ ...r, engine: [...r.engine.filter((e: any) => e.part !== "Text search"), { part: "Text search", state: "missing", note: "go install zoekt" }] }), s.id);
+    }
+    return k;
+  };
+  const k = await old(), text = k.find("text", "findCustomer");
+  cell("an_index_from_before_text_search_answers_at_the_first_question", new Set(text.code.map((c: any) => c.source)).size === 2 && text.notes.length === 0, text);
+  const { partLine } = await at("commands/knowledge.ts"), missing = (await old()).map().sources.map((x: any) => partLine(x.engine.find((e: any) => e.part === "Text search"), x.name));
+  cell("and_the_list_of_sources_never_says_to_install_a_text_search", missing.length === 2 && missing.every((x: string) => x.startsWith("Text search: built in now;") && !/install|zoekt/.test(x)), missing);
+  const s = (await old()).find("symbol", "findCustomer");
+  cell("and_so_does_a_symbol_found_by_text", s.code.some((c: any) => c.source === "api" && c.match === "text"), s);
+  const unread = await old();
+  unread.index.fillText = () => false; // it could not be read
+  const none = unread.find("text", "findCustomer");
+  cell("one_that_could_not_be_read_says_what_to_run", none.code.length === 0 && none.notes.length > 0 && none.notes.every((x: string) => x.includes("loki knowledge sync")), none);
+  // it moved since it was read: the first question reads it as it is now; the next sync reads it whole, so a file that came and went and a change that was taken
+  // back, which the commits before and after do not show, leave no word behind
+  const moved = await old(), src = moved.map().sources.find((x: any) => x.name === "web").id, words = (w: string): string[] => moved.find("text", w).code.map((c: any) => c.path);
+  const first = readFileSync(join(web, "src/more.ts"), "utf8");
+  commit(web, { "src/more.ts": `${first}export const cameandwent = 1;\n`, "src/brief.ts": "export const briefword = 1;\n" });
+  const both = moved.find("text", "findCustomer");
+  cell("one_that_moved_since_it_was_read_is_found_at_the_first_question_too", new Set(both.code.map((c: any) => c.source)).size === 2 && words("briefword").length === 1, both);
+  rmSync(join(web, "src/brief.ts"));
+  commit(web, { "src/more.ts": first, "src/later.ts": "export const laterword = 1;\n" });
+  await moved.sync(moved.store.sources().find((x: any) => x.id === src));
+  const left = { briefword: words("briefword"), cameandwent: words("cameandwent"), laterword: words("laterword") };
+  cell("and_the_next_sync_leaves_no_word_of_what_came_and_went", left.briefword.length === 0 && left.cameandwent.length === 0 && left.laterword.length === 1, left);
+}
+{
   const k = layer();
   for (const d of [api, web]) await k.sync(k.connect(d));
   const refs = k.find("references", "findCustomer");

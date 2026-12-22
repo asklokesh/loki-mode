@@ -262,3 +262,8 @@ schemas/statement-conformance/receipt/unknown-field.json:jwt:1
 326aef835a7b9f3b52835cc0660cdb67b64e9b5f:tests/min/fixtures/safe-identity.ts:generic-api-key:36
 86d41236d39429f1e9477fdc94ae3a931c6b05f4:tests/min/fixtures/safe-identity.ts:generic-api-key:28
 86d41236d39429f1e9477fdc94ae3a931c6b05f4:tests/min/fixtures/safe-identity.ts:generic-api-key:36
+# made-up key strings of the risk reader and open targets fixtures; the current files have none
+f9b62c3f111a8926d0611b0dc02ac44bd35ea461:tests/min/fixtures/risk-planted.ts:stripe-access-token:23
+df3e6052d6f74cf88008702f115033c8387b9c26:tests/min/fixtures/risk-planted.ts:stripe-access-token:23
+b02568aabca90b0198489410a81b0f2e39845234:tests/min/fixtures/ship-open-targets.ts:generic-api-key:42
+7d90132c50b83402c16df5eb1f4c2a0a677c1888:tests/min/fixtures/ship-open-targets.ts:generic-api-key:42

@@ -978,6 +978,8 @@ cmd_start() {
                 echo "  --resume [RUN_ID]     Resume an interrupted run at the stage it stopped in"
                 echo "                        Exit 4 means the run cannot be resumed OR the resumed run ended BLOCKED; read the printed line to tell them apart."
                 echo "  --fresh               Skip the offer to resume an interrupted or cancelled run"
+                echo "  --allow-unpinned-agent Run on an agent program other than the version and checksum Loki was tested with; the statement then says unpinned agent"
+                echo "                        (also LOKI_ALLOW_UNPINNED_AGENT=1)"
                 echo "  --dry-run             Validate flags, run the preflight and print the provider, model and cost cap without starting"
                 echo "  --explain-route       Print the engine, provider, model and input type this call would use, then exit"
                 echo "  --yes, -y             Accepted and ignored by the Loki 10 engine"
@@ -997,6 +999,7 @@ cmd_start() {
                 echo "                        program branch, every goal line re-proved on the final tree; one part at a time unless"
                 echo "                        --parallel N (or LOKI_EPIC_PARALLEL) asks for more; a bare loki start continues it"
                 echo "  --workspace NAME      Run a loki.yaml workspace (several repositories) for the brief"
+                echo "  --host HOST           The issue is on your own GitHub Enterprise Server at HOST (also GH_HOST)"
                 echo "  --repo DIR            With --program, repeatable: another repository on this machine the program may change;"
                 echo "                        each gets its own program branch, integration and pull request"
                 echo "  --hub                 With --program: every part runs on a Hub worker (loki queue work); this machine still"
@@ -1408,6 +1411,8 @@ cmd_stop() {
         exit 1
     fi
 
+    if [ -z "$target_session" ] && [ "$stop_all" != true ]; then _loki_follow_live_run; fi
+
     # --graceful: the stage-boundary request the cancel writer makes for a Loki 10 run (cmd_cancel), else the
     # legacy PAUSE file (cmd_pause). Nothing is killed.
     if [ "$graceful" = true ]; then
@@ -1774,6 +1779,7 @@ cmd_cancel() {
             return 0
             ;;
     esac
+    _loki_follow_live_run
     if _loki_e10_active_run; then
         ( LOKI_DIR="$LOKI_DIR" _loki_bun_delegate cancel ) || {
             echo "loki cancel needs the Bun engine, which is unavailable: ${_LOKI_DELEGATE_WHY:-bun route unavailable}" >&2
@@ -1804,6 +1810,7 @@ cmd_pause() {
             return 0
             ;;
     esac
+    _loki_follow_live_run
     if [ ! -d "$LOKI_DIR" ]; then
         echo -e "${YELLOW}No .loki directory found.${NC}"
         echo "No active session to pause."
@@ -1925,6 +1932,8 @@ cmd_resume() {
             return 0
             ;;
     esac
+    local _rz_here="$LOKI_DIR"
+    _loki_follow_run
     if [ ! -d "$LOKI_DIR" ]; then
         echo -e "${YELLOW}No .loki directory found.${NC}"
         echo "No session to resume. Start a session with: loki start"
@@ -1942,7 +1951,7 @@ cmd_resume() {
     # (exit 0 resumed, 4 phase reported, 5 publish failed, anything else: nothing for it, fall through).
     if ls "$LOKI_DIR"/runs/e10-*/events.jsonl >/dev/null 2>&1; then
         local _e10_rc=0
-        ( _loki_bun_delegate engine10 resume "$@" ) || _e10_rc=$?
+        ( LOKI_DIR="$_rz_here"; _loki_bun_delegate engine10 resume "$@" ) || _e10_rc=$? # the engine goes to the run's own worktree by itself (cli.ts followRun)
         if _loki_e10_resume_map "$_e10_rc"; then return "$_LOKI_E10_RC"; fi
     fi
 
@@ -5347,9 +5356,11 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_WEBHOOK_URL|custom webhook notifications"
     "LOKI_SLACK_WEBHOOK|Slack notifications"
     "LOKI_SLACK_WEBHOOK_URL|Slack run events (loki-ts)"
+    "LOKI_TEAMS_WEBHOOK_URL|Microsoft Teams notices"
+    "LOKI_SMTP_URL|mail server for notices"
     "LOKI_DISCORD_WEBHOOK|Discord notifications"
-    "LOKI_OTEL_ENDPOINT|OpenTelemetry trace export"
     "LOKI_TRACE_ENDPOINT|run trace export (spans of names, times, cost and labels)"
+    "LOKI_OTEL_ENDPOINT|run trace export (older name of LOKI_TRACE_ENDPOINT)"
     "LOKI_MIROFISH_URL|MiroFish market-simulation service"
     "LOKI_CONTROL_URL|control plane shipping"
     "LOKI_CONTROL_PLANE_URL|control plane live line"
@@ -5372,7 +5383,6 @@ _LOKI_AIRGAP_EGRESS_NOT=(
     "LOKI_EGRESS_ENDPOINT|set per session from the model's own address, never configuration"
     "LOKI_DEPLOYED_URL|a link written into a proof page, never contacted"
     "LOKI_PROOF_AUTHZ_DETAIL_URL_TEMPLATE|a path template for the app under test"
-    "LOKI_TELEM_ENDPOINT|internal copy of LOKI_OTEL_ENDPOINT"
     "LOKI_BASE_URL|internal variable inside issue-providers.sh"
     "LOKI_CS_PR_URL|internal variable carrying a PR link this run created"
     "LOKI_DELEGATE_PR_URL|internal variable carrying a PR link this run created"
@@ -5853,6 +5863,13 @@ _loki_follow_run() {
     at="$(_loki_bun_delegate internal run-home 2>/dev/null)" || return 0
     [ -d "$at" ] || return 0
     LOKI_DIR="$at"
+}
+# The same for a command about a live run (stop, pause, cancel): only when no run is live in this folder and the newest one is live where it works.
+_loki_follow_live_run() {
+    local was="$LOKI_DIR"
+    _loki_e10_active_run && return 0
+    _loki_follow_run
+    [ "$LOKI_DIR" = "$was" ] || _loki_e10_active_run || LOKI_DIR="$was"
 }
 
 _loki_bun_delegate() {
@@ -11292,9 +11309,7 @@ main() {
             cmd_state "$@"
             ;;
         metrics)
-            # CLI consolidation (Phase A): 'metrics' -> 'report metrics'.
-            _deprecated_alias metrics "report metrics" "$@"
-            cmd_report metrics "$@"
+            _loki_needs_bun metrics "$@"
             ;;
         cost)
             # CLI consolidation (Phase A): 'cost' -> 'report cost'.
@@ -13957,25 +13972,15 @@ cmd_telemetry() {
             echo -e "${BOLD}Telemetry Status${NC}"
             echo ""
 
-            # Check persistent opt-out (~/.loki/config)
-            local global_config="${HOME}/.loki/config"
-            local persistently_disabled=false
-            if [ -f "$global_config" ] && grep -q "^TELEMETRY_DISABLED=true" "$global_config" 2>/dev/null; then
-                persistently_disabled=true
-            fi
-
-            if [ "$persistently_disabled" = true ]; then
-                echo -e "  Opt-out:   ${RED}disabled persistently${NC} (loki telemetry start to re-enable)"
-            fi
-
-            local endpoint="${LOKI_OTEL_ENDPOINT:-}"
-            if [ -n "$endpoint" ] && [ "$persistently_disabled" = false ]; then
-                echo -e "  Endpoint:  ${GREEN}$endpoint${NC}"
-                # BUG-PU-004: Actually test connectivity to the endpoint instead of
-                # failing silently when Jaeger/collector is down
-                local health_url="${endpoint}/v1/traces"
+            # Traces go to the person's own collector, so the opt-out of usage reports does not touch them.
+            local endpoint="${LOKI_TRACE_ENDPOINT:-${LOKI_OTEL_ENDPOINT:-}}"
+            if [ -n "$endpoint" ]; then
+                echo -e "  Traces:    ${GREEN}$endpoint${NC}"
+                if [ -z "${LOKI_TRACE_ENDPOINT:-}" ]; then
+                    echo "  LOKI_OTEL_ENDPOINT is now called LOKI_TRACE_ENDPOINT. The old name still works; please set the new one."
+                fi
                 local health_code
-                health_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 "$health_url" 2>/dev/null) || health_code="000"
+                health_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 "${endpoint%/}/v1/traces" 2>/dev/null) || health_code="000"
                 if [ "$health_code" = "000" ]; then
                     echo -e "  Reachable: ${RED}NO (connection failed - is the collector running?)${NC}"
                 elif [ "$health_code" -ge 400 ] 2>/dev/null && [ "$health_code" -ne 405 ]; then
@@ -13983,34 +13988,11 @@ cmd_telemetry() {
                 else
                     echo -e "  Reachable: ${GREEN}YES${NC}"
                 fi
-            elif [ "$persistently_disabled" = true ]; then
-                echo -e "  Endpoint:  ${YELLOW}ignored (opted out)${NC}"
             else
-                echo -e "  Endpoint:  ${YELLOW}not configured${NC}"
+                echo -e "  Traces:    ${YELLOW}not sent to a collector${NC} (set LOKI_TRACE_ENDPOINT)"
             fi
-
-            # Check SDK mode
-            local sdk_mode="unknown"
-            if command -v node &>/dev/null; then
-                sdk_mode=$(node -e "
-try {
-    require('@opentelemetry/sdk-trace-node');
-    console.log('real-sdk');
-} catch(_) {
-    console.log('custom-exporter');
-}
-" 2>/dev/null || echo "unavailable")
-            fi
-            echo -e "  SDK mode:  $sdk_mode"
-
-            # Check config file
-            local config_file=".loki/config.json"
-            if [ -f "$config_file" ]; then
-                local saved_endpoint
-                saved_endpoint=$(_CFG_FILE="$config_file" python3 -c "import json, os; print(json.load(open(os.environ['_CFG_FILE'])).get('otel_endpoint',''))" 2>/dev/null || echo "")
-                if [ -n "$saved_endpoint" ]; then
-                    echo -e "  Saved:     $saved_endpoint"
-                fi
+            if [ -n "${LOKI_TRACE_FILE:-}" ]; then
+                echo "  Folder:    $LOKI_TRACE_FILE"
             fi
 
             # Unified collection state (usage reports + crash reporting): off until
@@ -14035,67 +14017,16 @@ try {
             ;;
 
         enable)
-            local endpoint="${1:-http://localhost:4318}"
-
-            # Check persistent opt-out
-            local global_config="${HOME}/.loki/config"
-            if [ -f "$global_config" ] && grep -q "^TELEMETRY_DISABLED=true" "$global_config" 2>/dev/null; then
-                echo -e "${YELLOW}Telemetry is persistently disabled.${NC}"
-                echo "Run 'loki telemetry start' first to re-enable."
-                return 1
-            fi
-
-            echo -e "${BOLD}Enabling telemetry${NC}"
-
-            # Save to config
-            mkdir -p .loki
-            local config_file=".loki/config.json"
-            if [ -f "$config_file" ]; then
-                # BUG-PU-011: Use separate if/then/fi to prevent python3 failure
-                # from falling through to else and overwriting config
-                if ! LOKI_TELEM_CFG="$config_file" LOKI_TELEM_ENDPOINT="$endpoint" \
-                python3 << 'TELEM_ENABLE_PY'
-import json, os
-cfg = os.environ['LOKI_TELEM_CFG']
-ep = os.environ['LOKI_TELEM_ENDPOINT']
-with open(cfg) as f:
-    config = json.load(f)
-config['otel_endpoint'] = ep
-with open(cfg, 'w') as f:
-    json.dump(config, f, indent=2)
-TELEM_ENABLE_PY
-                then
-                    echo -e "${YELLOW}Warning: Could not update existing config, recreating${NC}"
-                    echo "{\"otel_endpoint\": \"$endpoint\"}" > "$config_file"
-                fi
-            else
-                echo "{\"otel_endpoint\": \"$endpoint\"}" > "$config_file"
-            fi
-
-            echo -e "  Endpoint set to: ${GREEN}$endpoint${NC}"
+            # Loki keeps no address of its own: a run reads it from the environment, so a repository can never choose where traces go.
+            echo "Loki sends each run's trace to the collector named in LOKI_TRACE_ENDPOINT. In your shell, or its profile to keep it:"
             echo ""
-            echo "  Set LOKI_OTEL_ENDPOINT=$endpoint in your shell for immediate use."
-            echo "  Or restart loki to pick up the saved config."
+            printf '  export LOKI_TRACE_ENDPOINT=%q\n' "${1:-http://localhost:4318}"
             ;;
 
         disable)
-            echo -e "${BOLD}Disabling telemetry${NC}"
-
-            local config_file=".loki/config.json"
-            if [ -f "$config_file" ]; then
-                LOKI_TELEM_CFG="$config_file" python3 << 'TELEM_DISABLE_PY'
-import json, os
-cfg = os.environ['LOKI_TELEM_CFG']
-with open(cfg) as f:
-    config = json.load(f)
-config.pop('otel_endpoint', None)
-with open(cfg, 'w') as f:
-    json.dump(config, f, indent=2)
-TELEM_DISABLE_PY
-            fi
-
-            echo -e "  Telemetry disabled"
-            echo "  Unset LOKI_OTEL_ENDPOINT in your shell for immediate effect."
+            echo "Traces stop when no address is set. In your shell, and its profile if you put it there:"
+            echo ""
+            echo "  unset LOKI_TRACE_ENDPOINT LOKI_OTEL_ENDPOINT"
             ;;
 
         stop|off)
@@ -14141,7 +14072,7 @@ TELEM_DISABLE_PY
             echo "  Opt-in saved to: $global_config"
             echo "  Anonymous diagnostics collection is now ON for this user."
             echo "  Run 'loki telemetry off' to opt back out at any time."
-            echo "  OTEL tracing can be configured with 'loki telemetry enable [endpoint]'."
+            echo "  Traces to your own collector are a separate setting: loki telemetry enable"
             ;;
 
         analytics)
@@ -14233,14 +14164,14 @@ for ev, props in s["events"].items():
             ;;
 
         --help|-h|help)
-            echo -e "${BOLD}loki telemetry${NC} - OpenTelemetry management"
+            echo -e "${BOLD}loki telemetry${NC} - Usage reports, and traces to your own collector"
             echo ""
             echo "Usage: loki telemetry <command>"
             echo ""
             echo "Commands:"
-            echo "  status              Show OTEL config + collection state + pending crash reports"
-            echo "  enable [endpoint]   Enable OTEL (default: http://localhost:4318)"
-            echo "  disable             Disable OTEL for current project"
+            echo "  status              Show where traces go, whether reports are on, and pending crash reports"
+            echo "  enable [address]    Print the line that sends traces to a collector (default: http://localhost:4318)"
+            echo "  disable             Print the line that stops them"
             echo "  on                  Opt in explicitly to anonymous diagnostics"
             echo "  off                 Opt out of all anonymous diagnostics (telemetry + crash)"
             echo "  start               Alias for 'on' (persistent opt-in across all sessions)"
@@ -14728,47 +14659,6 @@ print()
 print(DIM + "Dashboard cost panel: /cost   |   JSON: loki cost --json" + NC)
 print()
 COST_SCRIPT
-}
-
-# Fetch and display Prometheus metrics from dashboard
-# `loki metrics` / `loki report metrics`: the session productivity report read the legacy loop's files (checkpoint index,
-# autonomy-state.json, state/agents.json, queue/*.json, efficiency/*.json), none of which a Loki 10 run writes. The Loki 10
-# figures are `loki report scorecard` and `loki runs`; the Prometheus text from the Hub stays here.
-cmd_metrics() {
-    case "${1:-}" in
-        prometheus)
-            # Prometheus text from the Control Plane (GET /v1/metrics). The
-            # token, when set, goes in through a header file, never argv.
-            shift
-            local url response
-            url=$(_loki_control_live_url) || url=""
-            if [ -z "$url" ]; then
-                echo -e "${RED}Error: the dashboard (Control Plane) is not running${NC}" >&2
-                echo "Start it with: loki dashboard" >&2
-                exit 1
-            fi
-            local token="${LOKI_CONTROL_TOKEN:-}"
-            [ -n "$token" ] || token=$(tr -d '[:space:]' < "${HOME}/.loki/control/token" 2>/dev/null) || token=""
-            if [ -n "$token" ]; then
-                response=$(curl -sf -H @<(printf 'Authorization: Bearer %s\n' "$token") "${url}/v1/metrics" 2>/dev/null) || response=""
-            else
-                response=$(curl -sf "${url}/v1/metrics" 2>/dev/null) || response=""
-            fi
-            if [ -z "$response" ]; then
-                echo -e "${RED}Error: no metrics from ${url}/v1/metrics${NC}" >&2
-                exit 1
-            fi
-            echo "$response"
-            exit 0
-            ;;
-        --help|-h)
-            echo "Usage: loki metrics prometheus   (Prometheus text from the Control Plane, GET /v1/metrics)"
-            echo "The session productivity report is removed; what became of changes: loki report scorecard; runs: loki runs."
-            exit 0
-            ;;
-    esac
-    echo "loki metrics: the session productivity report read the removed legacy loop's state files and is removed. What became of changes: loki report scorecard; runs: loki runs; Prometheus text: loki metrics prometheus." >&2
-    exit 2
 }
 
 # Output shell completion scripts
@@ -17964,7 +17854,7 @@ for t in tests:
 # CLI consolidation (Phase A): `report` noun dispatcher.
 # Groups the read-only reporting cluster under one noun:
 #   report scorecard -> loki-ts/src/metrics/scorecard.ts, routed by bin/loki
-#   report metrics  -> cmd_metrics     (productivity report)
+#   report metrics  -> loki metrics    (loki-ts/src/commands/metrics.ts)
 #   report cost     -> cmd_cost        (cost + budget view)
 #   report export   -> cmd_export      (session data export)
 #   report share    -> cmd_share       (share report as Gist)
@@ -17980,7 +17870,7 @@ cmd_report() {
     case "${1:-}" in
         scorecard) echo "loki report scorecard needs the Bun engine (https://bun.sh)." >&2; return 1 ;;
         session|kpis) echo "loki report $1 was removed: it read files Loki no longer writes. Use: loki report scorecard" >&2; return 2 ;;
-        metrics)  shift; cmd_metrics "$@"; return $? ;;
+        metrics)  shift; _loki_needs_bun metrics "$@" ;;
         cost)     shift; cmd_cost "$@";    return $? ;;
         export)   shift; cmd_export "$@";  return $? ;;
         share)    shift; cmd_share "$@";   return $? ;;

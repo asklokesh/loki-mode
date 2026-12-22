@@ -380,7 +380,7 @@ const CONTAINER_TMP = "/tmp"; // a tmpfs in the container: HOME and TMPDIR (Clau
  *  settings and login, git identity, locale and terminal. Never PATH, HOME or TMPDIR from this machine, never a toolchain variable that names a host
  *  path, and never a package-registry credential (the proxy outside adds those, container_network.ts). A LOKI_ value that is a
  *  path outside every mount is dropped: the container cannot see it. */
-const CONTAINER_ENV = /^(LOKI_[A-Z0-9_]+|CLAUDE_CODE_[A-Z0-9_]+|MAX_THINKING_TOKENS|MAX_MCP_OUTPUT_TOKENS|BASH_(DEFAULT|MAX)_TIMEOUT_MS|DISABLE_[A-Z0-9_]+|GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|LANG|LC_ALL|LC_CTYPE|TERM|NO_COLOR|FORCE_COLOR|TZ)$/;
+const CONTAINER_ENV = /^(LOKI_[A-Z0-9_]+|CLAUDE_CODE_[A-Z0-9_]+|MAX_THINKING_TOKENS|MAX_MCP_OUTPUT_TOKENS|BASH_(DEFAULT|MAX)_TIMEOUT_MS|DISABLE_[A-Z0-9_]+|GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|TRACEPARENT|LANG|LC_ALL|LC_CTYPE|TERM|NO_COLOR|FORCE_COLOR|TZ)$/;
 export type ContainerMount = { src: string; dst: string; ro: boolean };
 /** What a container session sees of this machine, each at the same absolute path so every path the session env carries still resolves: the session's
  *  working folder (read-write), the run's scratch and the config-fence deny log (read-write), and, when the folder is a git checkout or worktree, the

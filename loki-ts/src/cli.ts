@@ -86,12 +86,17 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runStats(rest);
     }
 
+    case "metrics": {
+      const { runMetrics } = await import("./commands/metrics.ts");
+      return runMetrics(rest);
+    }
+
     case "doctor": {
       const { runDoctor } = await import("./commands/doctor.ts");
       const first = await import("./util/first_label.ts");
       first.startFirstRunClock();
       const rc = await runDoctor(rest);
-      const line = rest.includes("--json") ? null : first.firstRunStep("doctor", rc === 0 ? "Next: loki tour --live for a tiny sample (it asks before it spends), or loki start owner/repo#N for an issue of yours." : "Do the fixes above, then run loki doctor --fix again.");
+      const line = rest.some((a) => ["--json", "--parts", "--model"].includes(a)) ? null : first.firstRunStep("doctor", rc === 0 ? "Next: loki tour --live for a tiny sample (it asks before it spends), or loki start owner/repo#N for an issue of yours." : "Do the fixes above, then run loki doctor --fix again.");
       if (line) process.stdout.write(`${line}\n`);
       return rc;
     }
@@ -520,6 +525,7 @@ async function followRun(argv: readonly string[]): Promise<void> {
   if (!at) return;
   process.env["LOKI_DIR"] = at.loki;
   if (!at.dir || FILE_VERBS.has(verb)) return;
+  process.env["LOKI_FOLLOWED_FROM"] = here; // the folder the person typed in: `loki stop` marks that folder's open program, not the run's worktree
   process.chdir(at.dir);
   process.env["PWD"] = at.dir;
   if (verb === "answer" || verb === "resume") Object.assign(process.env, { LOKI_ISOLATED_WORKTREE: at.dir, LOKI_KEEP_RUN_BRANCH: "1" }); // the run goes on in its own worktree, never in one more

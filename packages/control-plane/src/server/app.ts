@@ -6,6 +6,7 @@ import { cleanupLeakedFixtures } from "../db/fixture-cleanup.ts";
 import { isPgUrl, openDb, storeLabel } from "../db/migrate.ts";
 import { runs } from "../db/schema.ts";
 import { ingest, strayRun } from "./ingest.ts";
+import { forgetFacts } from "./montrics_facts.ts";
 import { badAnswer, defaultAnswerDir, writeAnswer } from "./answer.ts";
 import { answersOf, askedOf, settle, unnamedAnswer } from "./answers.ts";
 import { fillRun, listRuns, recomputeLegacy, runDetail, runFilterQuery } from "./runs.ts";
@@ -72,6 +73,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const guard = apiGuard({ db, token: opts.token, owner: opts.owner ?? "owner", tenancy: opts.tenancy, remote: !opts.loopbackOnly });
   app.use("/v1/*", guard);
   app.use("/scim/v2/*", guard); // #860: an identity provider's token (routes/scim.ts)
+  app.use("*", async (c, next) => { await next(); if (c.req.method !== "GET" && c.req.method !== "HEAD") forgetFacts(db); }); // what was just written shows in Montrics as soon as in Needs you
   if (opts.token) app.get("/open/:ticket", openRoute(opts.token));
   // Malformed percent-encoding is a client error on every route, not a 500 (or a misleading 404).
   app.use("*", async (c, next) => {

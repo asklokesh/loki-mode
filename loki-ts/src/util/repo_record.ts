@@ -220,6 +220,9 @@ function listRecords(env: NodeJS.ProcessEnv = process.env): string[] {
   return out;
 }
 
+/** Every repository this machine has a record of, by its key, with no git started: a page that counts over all of them reads this. Read only, never throws. */
+export const recordsHere = (env: NodeJS.ProcessEnv = process.env): { key: string; dir: string }[] => listRecords(env).flatMap((dir) => { const r = readRecordJson(dir); return r ? [{ key: r.id, dir }] : []; });
+
 /** Every folder registered in any record's checkouts/ (each `loki start` registers its checkout), deduplicated by real path, existing folders only.
  *  Read only: never creates a record. Never throws. The unattended helper (commands/control.ts) reads these to find open programs. */
 export function registeredCheckouts(env: NodeJS.ProcessEnv = process.env): string[] {

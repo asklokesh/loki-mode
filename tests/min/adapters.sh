@@ -242,8 +242,8 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
 // github adapter through a stub push script
 { const sh = T + "/push.sh"; fs.writeFileSync(sh, '#!/usr/bin/env bash\necho "$1 $_LOKI_PINNED_ORIGIN" >> "$(dirname "$0")/push.log"\ncase "$1" in push-pr) echo created; echo https://github.com/o/r/pull/5 ;; status) exit 1 ;; esac\n', { mode: 0o755 });
   const a = gh.githubAdapter({ scriptPath: sh });
-  const pr = a.openOrUpdatePr({ repoDir: T, branch: "loki/x", title: "t", bodyFile: T + "/b.md", draft: true, pinnedOrigin: "https://github.com/o/r.git" });
-  const st = a.setStatus({ repoDir: T, sha: "a".repeat(40), state: "success", description: "d", pinnedOrigin: "https://github.com/o/r.git" });
+  const pr = await a.openOrUpdatePr({ repoDir: T, branch: "loki/x", title: "t", bodyFile: T + "/b.md", draft: true, pinnedOrigin: "https://github.com/o/r.git" });
+  const st = await a.setStatus({ repoDir: T, sha: "a".repeat(40), state: "success", description: "d", pinnedOrigin: "https://github.com/o/r.git" });
   const log = fs.readFileSync(T + "/push.log", "utf8");
   say(pr.ok && pr.value.url === "https://github.com/o/r/pull/5" && pr.value.existing === false && !st.ok && log.includes("push-pr https://github.com/o/r.git"), "github: PR through the push script, failed status is ok:false, pinned origin passed"); }
 
@@ -1025,5 +1025,23 @@ hf="$(cd "$ROOT/loki-ts" && bun "$ROOT/tests/min/fixtures/holes-findings.ts" "$R
 while IFS= read -r line; do case "$line" in "  PASS: "*) ok "${line#  PASS: }"; m=$((m + 1)) ;; "  FAIL: "*) bad "${line#  FAIL: }" ;; esac; done <<< "$hf"
 grep -qx "FINDINGS-DONE $m 0" <<< "$hf" || bad "holes findings fixture did not finish: $(tail -3 <<< "$hf" | tr '\n' ' ')"
 # ---- HOLES SCAN end ----
+# ---- CODE HOST begin (the contract any host sits behind; plain git and a stand-in forge, GitHub through a stand-in gh) ----
+mkdir -p "$T/code-host/home" "$T/code-host/repo"
+git -C "$T/code-host/repo" init --quiet -b main && git -C "$T/code-host/repo" remote add origin "https://github.com/o/r.git"
+ch="$(cd "$ROOT/loki-ts" && env HOME="$T/code-host/home" bun "$ROOT/tests/min/fixtures/code-host.ts" "$T/code-host/repo" 2>&1)"; n=0
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
+done <<< "$ch"
+[ "$n" -ge 30 ] || bad "expected at least 30 code host assertions, saw $n: $(tail -4 <<< "$ch" | tr '\n' ' ')"
+
+# The list of files that start the gh program. A new file that starts gh, a listed file that no longer does, or a list longer than its first line says, is red.
+GH_FIND='(spawn|spawnSync|execFile|execFileSync|exec|execer|sh|run|runStep|ghRunner|cmd:)[[:space:]]*\(?[[:space:]]*\[?[[:space:]]*["'"'"']gh["'"'"']'
+found="$(grep -rlE "$GH_FIND" --include='*.ts' loki-ts/src packages/control-plane/src | LC_ALL=C sort)"
+listed="$(tail -n +2 tests/min/fixtures/gh-starters.txt | LC_ALL=C sort)"; said="$(head -1 tests/min/fixtures/gh-starters.txt)"
+extra="$(comm -13 <(printf '%s\n' "$listed") <(printf '%s\n' "$found") | tr '\n' ' ')"; gone="$(comm -23 <(printf '%s\n' "$listed") <(printf '%s\n' "$found") | tr '\n' ' ')"
+[ -z "$extra" ] && ok "gh guard: no file outside tests/min/fixtures/gh-starters.txt starts gh" || bad "gh guard: these files start gh and are not on the list: $extra"
+[ -z "$gone" ] && ok "gh guard: every listed file still starts gh" || bad "gh guard: these listed files no longer start gh, take them off the list: $gone"
+[ "$said" = "$(printf '%s\n' "$listed" | grep -c .)" ] && ok "gh guard: the first line of the list is its length ($said)" || bad "gh guard: the list says $said and holds $(printf '%s\n' "$listed" | grep -c .)"
+# ---- CODE HOST end ----
 
 finish

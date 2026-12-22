@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # The shell a session's commands run in when Loki sets their limits (#265): /bin/bash with the same arguments, stopped when it runs too long, prints too much
-# or holds too many processes. Every agent takes the shell named in SHELL, so the limits are Loki's and not one agent's (engine10/session.ts commandBounds).
+# or holds too many processes. The limits hold on every agent that takes the shell named in SHELL (runner/worker_proc.ts commandBoundsEnv); one that starts sh itself escapes them.
 # It is named bash because agents choose how to call a shell by its name. New file: the limits must sit in the program the agent starts, and nothing owned it.
 #   LOKI_CMD_MAX_S  LOKI_CMD_MAX_OUTPUT_BYTES  LOKI_CMD_MAX_PROCS   each a positive number, unset for no such limit
 #   LOKI_CMD_BOUNDS_LOG   one JSON line for each command that was stopped: the limit, its value and the seconds it ran; never the command

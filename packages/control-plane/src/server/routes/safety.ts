@@ -3,13 +3,17 @@
 import { and, eq } from "drizzle-orm";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
 import type { NetworkSummary, WatchCounts } from "../../../../../loki-ts/src/util/safe_types.ts";
-import { traceLink } from "../../../../../loki-ts/src/util/trace_export.ts";
-import { runTrust } from "../../db/schema.ts";
+import { traceIdOfLog, traceLink } from "../../../../../loki-ts/src/trace/ids.ts";
+import { readShip, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { spansOf, spansOfShip, type Span } from "../../../../../loki-ts/src/trace/spans.ts";
+import { recordsHere } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { runTrust, runs } from "../../db/schema.ts";
 import { currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { runInOrg } from "../auth.ts";
 import { loadEvents } from "../runs.ts";
 import type { RouteCtx } from "./index.ts";
+import { groupOf, retriedRuns, type IsRun } from "./work.ts";
 
 export interface RunSafety {
   trace: { id: string | null; link: string | null };
@@ -74,6 +78,51 @@ export function safetyOf(events: readonly EventEnvelope[], trust: TrustRow | nul
   };
 }
 
+/** GET /v1/runs/:source/:run/trace: one run's spans, made by spansOf over the stored events, so the Hub shows a trace with no collector. */
+export interface RunTrace {
+  trace_id: string | null; link: string | null; goal_id: string | null; work_id: string | null;
+  spans: { id: string; parent: string | null; kind: Span["kind"]; name: string; start: string; end: string; /** null: not known yet */ ok: boolean | null; usd: number | null; model: string | null; agent: string | null; session: string | null }[];
+  missing: string[];
+}
+const iso = (nano: string): string => new Date(Number(BigInt(nano) / 1000000n)).toISOString();
+const att = (s: Span, k: string): string | null => { const v = s.attributes[k]; return v === undefined ? null : String(v); };
+/** What happened to the build of a run after it ended (trace/spans.ts spansOfShip), in a person's words. */
+const SHIP_SAY: Record<string, string> = { "deploy": "Deploy", "deploy.take_back": "Deploy taken back", "deploy.accept": "Held deploy accepted", "deploy.yes": "Yes to a deploy", "deploy.approve": "Change approved", "deploy.database": "Database created", "deploy.incident": "Incident", "deploy.program": "Deploy across repositories", "deploy.program.take_back": "Deploy across repositories taken back" };
+/** Plain words for a span: what it was, never a command, a path or a task. */
+function plainName(s: Span): string {
+  const stage = att(s, "loki.stage"), role = att(s, "loki.role");
+  switch (s.kind) {
+    case "run": return "Run";
+    case "stage": return stage ? `Stage: ${stage}` : "Stage";
+    case "session": return stage || role ? `Agent: ${stage ?? role}` : "Agent";
+    case "model_call": return "Model call";
+    case "tool": return att(s, "loki.tool") ? `Tool: ${att(s, "loki.tool")}` : "Tool";
+    case "check": return att(s, "loki.check") ? `Check: ${att(s, "loki.check")}` : "Check";
+    default: {
+      const said = SHIP_SAY[att(s, "loki.act") ?? ""], where = att(s, "loki.environment");
+      if (said) return `${said}${where ? ` (${where})` : ""}`;
+      return att(s, "loki.act") ? `Outside: ${att(s, "loki.act")}` : s.name;
+    }
+  }
+}
+export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$inferSelect | undefined, isRun: IsRun = () => false, env: NodeJS.ProcessEnv = process.env, ships: readonly ReadLine[] = []): RunTrace {
+  const started = events.find((e) => e.type === "run.started")?.data ?? {};
+  const traceId = traceIdOfLog(events), goal = str(started["goal_id"]);
+  const run = events[0]?.run, spans = spansOf(events, traceId ?? "0".repeat(32), goal ?? undefined);
+  // what became of its build, from the ship records of this machine: the acts about this run, and those of its whole goal
+  if (traceId) spans.push(...spansOfShip(ships).filter((s) => s.traceId === traceId && (s.run === run || String(s.attributes["loki.act"]).startsWith("deploy.program"))));
+  const ids = new Set(spans.map((s) => s.spanId));
+  const work = runRow ? groupOf(runRow, isRun) : null;
+  const missing: string[] = [];
+  if (!traceId) missing.push("This run was made before every run kept a trace id, so it has none to open in a tracing tool.");
+  if (!spans.some((s) => s.kind === "model_call")) missing.push("No model calls were recorded for this run.");
+  return {
+    trace_id: traceId, link: traceLink(env["LOKI_TRACE_LINK"], traceId), goal_id: goal, work_id: work, missing,
+    spans: spans.map((s) => ({ id: s.spanId, parent: s.parentSpanId && ids.has(s.parentSpanId) ? s.parentSpanId : null, kind: s.kind, name: plainName(s), start: iso(s.startUnixNano), end: iso(s.endUnixNano), ok: s.ok,
+      usd: typeof s.attributes["loki.usd"] === "number" ? (s.attributes["loki.usd"] as number) : null, model: att(s, "loki.model"), agent: att(s, "loki.agent"), session: att(s, "loki.session") })),
+  };
+}
+
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   app.get("/v1/runs/:source/:run/safety", (c) => {
@@ -84,5 +133,14 @@ export function mount(ctx: RouteCtx): void {
     if (events.length === 0) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const row = db.select().from(runTrust).where(and(eq(runTrust.sourceId, source), eq(runTrust.runId, run))).get();
     return c.json(safetyOf(events, row ? { state: row.state, why: row.why, markedBy: row.markedBy, markedAt: row.markedAt } : null));
+  });
+  app.get("/v1/runs/:source/:run/trace", (c) => {
+    const source = c.req.param("source"), run = c.req.param("run"), actor = currentActor();
+    if (actor && actor.kind !== "owner" && !isAgentActor(actor) && !runInOrg(db, source, run, actor)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
+    const events = loadEvents(db, source, run);
+    if (events.length === 0) return c.json({ error: "run not found", code: "run_not_found" }, 404);
+    const row = db.select().from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
+    // a change across repositories writes its line in the record of its home, so every record is read and the trace id picks
+    return c.json(traceOf(events, row, retriedRuns(db), process.env, recordsHere().flatMap(({ dir }) => readShip(dir))));
   });
 }

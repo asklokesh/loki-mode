@@ -212,6 +212,14 @@ except subprocess.TimeoutExpired: print("timed out")' "$ROOT" 2>&1)"; dm_pid="$(
 dmr closed env _LOKI_COMPANY_ENDPOINTS='{"org":"acme","hosts":["models.example.com"],"checkers":[]}' bash "$ROOT/autonomy/lib/bun-entry.sh" internal model-call claude -p hi; dm_rc=$?
 [ "$dm_rc" = 2 ] && [ ! -s "$DM/closed.log" ] && grep -q 'nothing was sent to the model' "$DM/closed.out" && ok "door: an endpoint the organisation did not list gets nothing" || bad "door: closed endpoint rc $dm_rc"
 
+echo "TEST: the secrets broker's stores (stand-in programs) and the masking of what a proof run writes"
+mkdir -p "$T/secret-stores/home"
+res="$(HOME="$T/secret-stores/home" bun "$ROOT/tests/min/fixtures/secret-stores.ts" "$ROOT" "$T/secret-stores" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "secret stores ${l#PASS }" ;; SKIP\ *) printf '%s\n' "$l" ;; FAIL\ *) bad "secret stores ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "secret stores driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 echo "TEST: loki improve marks, agreement and training export (no secret reaches an export file)"
 res="$(bun "$ROOT/tests/min/fixtures/improve/data.ts" "$T/improve-data" 2>&1)"
 while IFS= read -r l; do

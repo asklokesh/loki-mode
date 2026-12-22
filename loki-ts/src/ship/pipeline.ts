@@ -58,4 +58,5 @@ export const pipelineDeploy: DeployProvider = {
   rehearsal: false,
   deploy: (r) => throughPipeline(r, "deploy"),
   rollback: (r) => throughPipeline(r, "rollback"),
+  secretNames: [PIPELINE_TOKEN],
 };

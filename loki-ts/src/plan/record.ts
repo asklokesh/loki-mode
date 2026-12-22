@@ -85,8 +85,8 @@ export type PlanDepth = "light" | "standard" | "deep";
 export interface ProductPlan { for_whom: string; parts: { name: string; must_do: string[]; lines: string[] }[]; not_included: string[] }
 export interface TechnicalPlan { structure: string; interfaces: { name: string; between: string[]; contract: string }[]; data: string; risks: { risk: string; answer: string }[] }
 export interface GoalPlan { at: string; depth: { level: PlanDepth; reason: string; by: "model" | "rule" }; product: ProductPlan; technical: TechnicalPlan; sha256: string;
-  /** When a person was shown the plan before the build, and how: on the terminal, or in the run's output and this record. `waits`: the build waits for their go. */
-  shown: { at: string; on: "terminal" | "record"; waits: boolean } | null }
+  /** When a person was shown the plan before the build, and how: on the terminal, or in the run's output and this record. `waits`: the build waits for their go or the time. `until`: when it starts by itself; null with waits true: it waits for a go. */
+  shown: { at: string; on: "terminal" | "record"; waits: boolean; until?: string | null } | null }
 /** #966: something only a person can settle, and what they said. */
 export interface GoalAsk { id: string; at: string; kind: "question" | "drop" | "plan" | "repository" | "hold"; text: string; lines?: string[]; answered: { at: string; text: string } | null }
 /** Fleet lane 10: a repository other than the home one that a program changes: the checkout it was found at, its own program branch (made there without
