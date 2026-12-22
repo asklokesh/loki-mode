@@ -10,7 +10,7 @@ export type Reach = "called" | "imported" | "not imported" | "tests only" | "can
 
 type Lang = "js" | "py" | "go";
 const LANG_OF: Record<string, Lang> = { npm: "js", PyPI: "py", Go: "go" };
-const EXT: Record<string, Lang> = { ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".ts": "js", ".tsx": "js", ".mts": "js", ".cts": "js", ".py": "py", ".go": "go" };
+const EXT: Record<string, Lang> = { ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".ts": "js", ".tsx": "js", ".mts": "js", ".cts": "js", ".vue": "js", ".svelte": "js", ".astro": "js", ".py": "py", ".go": "go" };
 const SKIP_DIRS = new Set(["node_modules", ".git", "vendor", "dist", "build", "out", ".venv", "venv", "__pycache__", "target", ".next", ".nuxt", "coverage", ".tox", "site-packages", ".cache", ".yarn", ".pnpm-store"]);
 const BIG = 2_000_000;
 const GENERATED = /\.(?:min|bundle)\.[cm]?js$/;

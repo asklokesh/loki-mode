@@ -353,6 +353,8 @@ const reach = (p: unknown, h: unknown = H()) => R.reachOf(T, h, p);
   ok("reachOf: only test files import it: tests only, with where", tests.reach === "tests only" && same(tests.at, ["test/a.test.js:1"]), tests);
   ok("reachOf: the lockfile's dev flag is enough", same(reach(pkg("npm", "lodash", "1", "package-lock.json", true, true)), { reach: "tests only", at: [] }));
   ok("reachOf: a direct package nobody imports is not imported", same(reach(pkg("npm", "nothing", "1", "package-lock.json")), { reach: "not imported", at: [] }));
+  writeFileSync(join(T, "src", "Page.vue"), "<template><p>It's here</p></template>\n<script setup>\nimport x from 'only-in-a-component';\n</script>\n");
+  ok("reachOf: an import in a component file counts", same(reach(pkg("npm", "only-in-a-component", "1", "package-lock.json")), { reach: "imported", at: ["src/Page.vue:3"] }));
   ok("reachOf: node_modules and vendor are not the project's code", reach(pkg("npm", "nothing", "1", "package-lock.json")).reach === "not imported");
   ok("reachOf: at holds at most five", reach(pkg("npm", "many", "1", "package-lock.json")).at.length === 5);
   ok("reachOf: indirect, a direct package that brings it in is imported", reach(pkg("npm", "deep", "1", "package-lock.json", false, false, ["lodash"])).reach === "imported");

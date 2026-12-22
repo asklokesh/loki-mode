@@ -7268,6 +7268,7 @@ windows-lines pnpm-lock.yaml:read:2 yarn.lock:read:2
 long-key pnpm-lock.yaml:read:2
 pnpm-cut pnpm-lock.yaml:partial:1
 pnpm-odd-line pnpm-lock.yaml:unread:0
+pnpm-indent pnpm-lock.yaml:unread:0
 yarn-cut yarn.lock:partial:1
 npm-cut package-lock.json:partial:1
 merge-marks yarn.lock:unread:0

@@ -755,7 +755,7 @@ done <<< "$te"
 #   H3. scanner.ts osv: drop the check that the answer has one result per package: the fewer-packages leg must fail.
 #   H4. scanner.ts put: drop the isManifestPath test: the program folder leg and conformance 7 must fail.
 #   H5. exploited.ts readCatalog: drop both empty-list tests: the empty catalog and no-entry legs must fail.
-#   H6. scanner.ts osv: take an entry with an error, or with no list, for a clean package: the four half-answer legs must fail.
+#   H6. scanner.ts osv: take an entry with an error for a clean package, or pass over a hole with no id: that half-answer leg must fail.
 #   H7. scanner.ts planOf: `may` without the `hidden` test: the private-in-one-copy legs must fail.
 cat > "$T/holes-scan.ts" <<'TS'
 const R = process.env.ROOT + "/loki-ts/src/supply";

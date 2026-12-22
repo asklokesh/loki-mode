@@ -67,6 +67,7 @@ if (mode === "read") {
   show("long-key", [["pnpm-lock.yaml", pnpm.replace("  zod@3.0.0:\n    resolution", "  ? zod@3.0.0\n  : resolution")]]);
   show("pnpm-cut", [["pnpm-lock.yaml", pnpm.slice(0, pnpm.indexOf("  zod@3.0.0:"))]]);
   show("pnpm-odd-line", [["pnpm-lock.yaml", pnpm.replace("  zod@3.0.0:\n    res", "  ???\n  zod@3.0.0:\n    res")]]);
+  show("pnpm-indent", [["pnpm-lock.yaml", `  ${pnpm}`]]);
   show("yarn-cut", [["yarn.lock", yarn.replace(/mime@1\.0\.0:\n(?: .*\n)+\n/, "")]]);
   show("npm-cut", [["package-lock.json", npm('"a":"1","b":"1"')]]);
   show("merge-marks", [["yarn.lock", yarn.replace("send@", "<<<<<<< HEAD\nsend@")]]);
