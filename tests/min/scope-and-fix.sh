@@ -7166,7 +7166,7 @@ done <<< "$out"
 H="$ROOT/tests/min/fixtures/holes"
 holes() { (cd "$ROOT/loki-ts" && bun "$H/check.ts" "$@" 2>&1); }
 r="$(holes read)"
-if [ "$r" = "$(cat "$H/expected-read.txt")" ]; then ok "holes read: every format gives its packages, flags and origins; git, private and unread files are named"; else bad "holes read differs: $(diff <(printf '%s\n' "$r") "$H/expected-read.txt" | head -8)"; fi
+if [ "$r" = "$(cat "$H/expected-read.txt")" ]; then ok "holes read: every format gives its packages, flags and origins; git, private and unread files are named"; else bad "holes read differs: $(diff <(printf '%s\n' "$r") "$H/expected-read.txt" | sed -n '1,8p')"; fi
 r="$(holes versions)"
 want=$'-1,-1,-1,-1,-1,-1,0,0,0,null,-1\n0,-1,-1,-1,-1,-1,-1,1,1,1,-1,0,0,1,null,-1,-1,-1,-1,0\n-1,-1,1,1\nfalse,false,true,false,true,true,false,true,false,true,null,true\nfalse,true,true,true,false,null,true,false\ntrue,false,true\nfalse true 4'
 [ "$r" = "$want" ] && ok "holes versions: cmpVersion orders npm, PyPI, Go and Cargo strings; breaking says major, 0.x minor, 0.0.x patch and a release to a pre-release; null where nothing orders" || bad "holes versions gave: $r"
@@ -7197,7 +7197,7 @@ proto Cargo.lock:read:0
 proto-clean true
 addresses @acme/x@1.0.0:private | partial partial
 index acme-tools:private requests:private'
-[ "$r" = "$want" ] && ok "holes cut: a lockfile that does not hold what it names is never complete, an unusual one loses no package, and no address or private index gets out" || bad "holes cut differs: $(diff <(printf '%s\n' "$r") <(printf '%s\n' "$want") | head -8)"
+[ "$r" = "$want" ] && ok "holes cut: a lockfile that does not hold what it names is never complete, an unusual one loses no package, and no address or private index gets out" || bad "holes cut differs: $(diff <(printf '%s\n' "$r") <(printf '%s\n' "$want") | sed -n '1,8p')"
 r="$(holes settings "$T/holes-settings")"
 [ "$r" = "11111111111111 000" ] && ok "holes settings: a private registry named in any tool's own file, folder or environment name keeps those names back, and nothing else does" || bad "holes settings gave: $r (want 11111111111111 000)"
 r="$(holes files "$T/holes-files")"
