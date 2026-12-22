@@ -20,7 +20,7 @@
   --s-0:2px; --s-1:4px; --s-2:8px; --s-3:12px; --s-4:16px; --s-5:24px; --s-6:32px; --s-7:48px;
   /* shape */
   --r-1:4px; --r-2:6px; --r-3:8px;
-  --shadow:0 0 0 1px rgba(20,22,26,.06),0 8px 24px rgba(20,22,26,.14);
+  --shadow:0 0 0 1px rgba(20,22,26,.06),0 8px 24px rgba(20,22,26,.14); --scrim:rgba(15,17,20,.44);
   /* measures */
   --side:224px; --side-min:56px; --top:48px; --head:56px; --bar:40px; --rail:320px; --panel:480px; --read:720px;
   --row:40px; --row-2:56px; --ctl:32px; --th:32px; --icon:16px;

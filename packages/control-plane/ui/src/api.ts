@@ -369,7 +369,7 @@ export async function probeWhoami(): Promise<{ status: number; body: unknown }> 
   } catch { return { status: 0, body: null }; }
 }
 /** Who is signed in and their own choices: GET /v1/me. name is the person's name, or "Local owner" for the Hub's own token. */
-export interface Viewer { name: string; kind: "owner" | "user" | "service"; role: string; org: string | null; density: "comfortable" | "compact"; theme: "system" | "light" | "dark" }
+export interface Viewer { name: string; kind: "owner" | "user" | "service"; role: string; org: string | null; /** what the organisation is called */ org_name?: string | null; density: "comfortable" | "compact"; theme: "system" | "light" | "dark" }
 export const getMe = (): Promise<Viewer> => get<Viewer>("/v1/me");
 export const putMe = (c: Partial<Pick<Viewer, "density" | "theme">>): Promise<Pick<Viewer, "density" | "theme">> => sendJson("PUT", "/v1/me", c);
 /** Ends this sign-in on the server and in this tab. The Hub's own token is not a sign-in: the server refuses it. */

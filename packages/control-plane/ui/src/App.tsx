@@ -136,7 +136,7 @@ export function App() {
   const openNew = (): void => setNewOpen(true);
   // a button on the page always opens the dialog: for a viewer who may not start work it says who can, where a dead button would say nothing
   const handIn = (r: string): void => { setNewRepo(r); setNewOpenRaw(true); };
-  if (onList && route.query?.["view"] === "jobs") main = <div className="body"><section className="page"><div className="dwrap narrow"><WorkPills /><Lines /></div></section></div>;
+  if (onList && (route.state === "recurring" || route.query?.["view"] === "jobs")) main = <div className="body"><section className="page"><div className="dwrap narrow"><WorkPills /><Lines /></div></section></div>;
   else if (hub === "repo" && repoKnown === null) main = <div className="body"><section className="page"><div className="dwrap"><Loading what="Looking for this repository" /></div></section></div>;
   // Turning the check on needs no earlier run, so its card stays for a repository named owner/name.
   else if (hub === "repo" && !repoKnown) main = <div className="body"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
@@ -172,7 +172,7 @@ export function App() {
   const place = goal ? { title: goalTitle(goal.goal), repo: goal.origin ?? goal.repo } : openRow ? { title: runTitle(openRow), repo: repoName(openRow) } : undefined;
   const actions = paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), onNew: openNew, onToggleTheme: toggleTheme }).filter((x) => canStart || x.go !== openNew);
   return (
-    <Shell menu={menu} title={page} place={place} onSearch={() => setPalOpen(true)} name={me?.name} role={me?.role} org={tenancy.on && me?.org ? { name: me.org } : null} release={release} down={d.down} needs={needs} harm={(queue?.groups?.harm ?? 0) > 0}
+    <Shell menu={menu} title={page} place={place} onSearch={() => setPalOpen(true)} name={me?.name} role={me?.role} org={tenancy.on && me?.org ? { name: me.org_name ?? me.org } : null} known={repoKnown !== false} release={release} down={d.down} needs={needs} harm={(queue?.groups?.harm ?? 0) > 0}
       runners={side.runners} views={side.views.map(viewLink)} canStart={canStart} open={(!!route.run || !!route.work || !!route.goal) && !hub} onStart={() => setNewOpen(true)}
       theme={theme} onTheme={setTheme} density={density} onDensity={setDensity} onKeys={() => setKeysOpen(true)} onSignOut={me?.kind === "user" ? () => void signOut() : undefined}>
       {main}

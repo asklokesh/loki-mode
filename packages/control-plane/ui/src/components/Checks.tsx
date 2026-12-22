@@ -320,7 +320,7 @@ export function ChecksView({ known, knownError = null, listing = false, narrow =
   return (
     <div className={`split${query["pr"] ? " open" : ""}`} style={{ gridColumn: "1/-1" }}>
       <section className="list" aria-label="Pull requests" aria-busy={busy}>
-        <div style={{ padding: "4px 8px 12px" }}>
+        <div className="lh">
           <p className="plain" style={{ marginTop: 0 }}>What Loki verify said on the open pull requests of your repositories.{readAt ? ` Read from GitHub ${ago(readAt, now)}.` : ""}</p>
           {notHere || (known !== null && asked.length === 0) ? null : (
             <>

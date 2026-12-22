@@ -13,15 +13,16 @@ New file: no other document owns what a Hub page must do before a release. One p
    (`FEATURES` in `loki-ts/src/cli/registry.ts`; run `bun loki-ts/scripts/gen-cli-modern-doc.ts` after a change there).
 5. **Four states.** Loading, empty, error and "not allowed here" are the four parts of `components/Status.tsx`, each with its
    own sentence and a next step. An empty state has a button, never a command line; an error says what failed, who can fix it
-   and the one button that fixes or retries it, with the raw text under Details. A page that breaks falls to the error boundary
-   of `components/Shell.tsx` (Reload, Copy details).
+   and the one button that fixes or retries it, with the raw text under Details. A page that breaks falls to `ErrorBoundary`
+   in the same file, which the frame draws around every page (Reload, Copy details).
 6. **Keys and readers.** Every action works from the keyboard, every chip and icon has words, and axe-core finds nothing. `j` and `k` step a list and the arrow keys only scroll; every tab of a page has an address; a new key is listed in the palette (`paletteActions` in `components/Palette.tsx`).
    Leg D8 runs it on the pages named there, with work in them; add a new page to that list.
 7. **Phone width.** The page works at 375 px with no sideways scroll of the page itself. A table is the Data table part
    (`components/Table.tsx`), which becomes two-line list rows under 620 px. A page not yet moved to the part keeps its table in
    `.tw`, which stacks it by the one rule in `styles/old.css`.
 8. **One system.** Every size, colour, corner, shadow and space comes from `styles/tokens.css`. Every page is built from the
-   parts (the frame in `components/Shell.tsx`; `Controls.tsx`, `Table.tsx`, `Status.tsx`, `Run.tsx`), with no inline style and no
+   parts (`Controls.tsx`, `Table.tsx`, `Status.tsx`, `Run.tsx`, `Chart.tsx`); `components/Shell.tsx` fills the frame, and a page says its
+   title and repository to it with `useFrame`. No page has a frame, an inline style or a
    class of its own. A state is drawn by the State mark from the server's `state` and `proof`, not by a class chosen in the
    page. The style guard and the word guard in `tests/min/control-ui.sh` fail the build on a breach: a hex colour, a corner,
    a shadow or a pixel font size outside `tokens.css`, a gradient, an inline style, a banned word, or a stylesheet that grew.
@@ -32,7 +33,7 @@ New file: no other document owns what a Hub page must do before a release. One p
     pictures of the frame at both widths and in both themes as a start; it does not replace that person.
 
 11. **Six entries.** The menu is Needs you, Work, Repositories, Deploys, Montrics, Settings, in that order (`MENU` in
-    `lib/nav.ts`), and Needs you carries the only badge (`counts.needs`). A page is added only when no page can hold it: a new
+    `lib/nav.ts`), and Needs you carries the only badge (`count` of `GET /v1/needs`). A page is added only when no page can hold it: a new
     thing is a tab, a view or a section on one of the six, and every address that ever opened a page keeps opening it
     (`parse` in `lib/router.ts`). Saved views and the recent repositories in the side bar are links into Work and Repositories, not
     entries.
@@ -50,5 +51,5 @@ and when until a new attempt arrives. Nothing is kept in the browser to change a
 that is about the product and not about a person's work (Get started, Deploy and connect, What is real today) is not a page: it lives under the empty list or in Settings. A tab
 with no sign-in shows the sign-in page, never an error inside an empty page: the ways the server has (the company sign-in, a token) and, under a fold,
 the one command that signs in on the Hub's own machine (`SignIn` in `components/Shell.tsx`).
-The count of Needs you is `goalWaits` plus the work rows in the needs bucket plus paused runs plus held deploys, made in `listWork` only; the badge, the tab title, the page sentence and the number of cards are that one count, and a button that changes what waits calls `pulse()` (`lib/pulse.ts`) so they are read again at once.
+The count of Needs you is `count` of `GET /v1/needs`, made in `needsQueue` (`routes/needs.ts`) over the whole queue; the badge, the tab title and the page sentence are that one count (`counts.needs` of `GET /v1/work` is the older reading of the same things, and goes when the Work page reads the index), and a button that changes what waits calls `pulse()` (`lib/pulse.ts`) so they are read again at once.
 What one piece of work waits for is `standReader` in `routes/work.ts` and what a goal waits for is `goalWaits`; `listWork` and Montrics (`montrics_facts.ts`) both ask them, so `Waiting on people` is the count of Needs you without the held deploys, which are no piece of work. No other file decides it.

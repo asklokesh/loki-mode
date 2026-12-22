@@ -92,20 +92,20 @@ check("style guard: gradients outside the mask of a fade", gradient.length, 0, s
 // 2. no inline style in a component, other than a custom property that carries a number (a bar's width)
 let inline = 0;
 for (const f of code) for (const m of readFileSync(f, "utf8").matchAll(/style=\{\{\s*(\S{1,3})/g)) if (!/^["'`]?--/.test(m[1]!)) inline++;
-check("style guard: inline style={{ in a component", inline, 182, "(a page's own style; lane Z takes it to 0)");
+check("style guard: inline style={{ in a component", inline, 178, "(a page's own style; lane Z takes it to 0)");
 // 3. the size of the style: what it is today cannot grow back (the end state of 6.4 is tokens.css plus parts.css at 520 lines and 40,000 bytes)
 const sz = (re: RegExp): { lines: number; bytes: number } => sheets.filter((f) => re.test(f)).reduce((a, f) => { const t = readFileSync(f, "utf8"); return { lines: a.lines + t.split("\n").length - 1, bytes: a.bytes + Buffer.byteLength(t) }; }, { lines: 0, bytes: 0 });
 const old = sz(/old\.css$/), tp = sz(/(tokens|parts)\.css$/);
 check("style guard: stylesheets (the frame is drawn by the shared parts, so it has none of its own)", sheets.length, 4, sheets.map(rel).join(" "));
-check("style guard: lines of old.css (it only shrinks)", old.lines, 536, "");
-check("style guard: bytes of old.css", old.bytes, 42898, "");
+check("style guard: lines of old.css (it only shrinks)", old.lines, 527, "");
+check("style guard: bytes of old.css", old.bytes, 42420, "");
 check("style guard: lines of tokens.css and parts.css (the end state is 520)", tp.lines, 520, "");
 check("style guard: bytes of tokens.css and parts.css (the end state is 40,000)", tp.bytes, 40000, "");
 const oldCss = readFileSync(join(src, "styles", "old.css"), "utf8");
 const classes = new Set([...strip(oldCss).replace(/\{[^}]*\}/g, "{}").matchAll(/\.([A-Za-z_][\w-]*)/g)].map((m) => m[1]));
-check("style guard: class names in old.css (the end state is at most 140 in all)", classes.size, 243, "");
-// 4. the word guard: the plain words of 5.4, counted on the lines of the source that are not comments; Record and the log keep the engine's words
-const lines = code.filter((f) => !/(Record|TraceTimeline)\.tsx$/.test(f)).flatMap((f) => readFileSync(f, "utf8").split("\n")).filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l));
+check("style guard: class names in old.css (the end state is at most 140 in all)", classes.size, 226, "");
+// 4. the word guard: the plain words of 5.4, counted on the lines of the source that are not comments; Record and the log (TraceTimeline, and its part in Run) keep the engine's words, and the parts page is in no build
+const lines = code.filter((f) => !/(Record|TraceTimeline|Run)\.tsx$/.test(f) && !rel(f).startsWith("dev/")).flatMap((f) => readFileSync(f, "utf8").split("\n")).filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l));
 const count = (w: string): number => lines.filter((l) => l.toLowerCase().includes(w.toLowerCase())).length;
 const banned: Record<string, number> = {"Hand in work": 4, "New work": 3, "Start work": 6, "Roll back": 4, "Take it back": 3, "Take back live": 0, "stand-in": 12, "heartbeat": 4, "last heard from": 1, "runner identity": 2, "dirty tracked tree": 0, "service:hub-token": 0, "Waiting on people": 1, "preflight": 8};
 const total = Object.keys(banned).reduce((a, w) => a + count(w), 0);

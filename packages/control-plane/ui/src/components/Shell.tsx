@@ -83,16 +83,17 @@ export function useFrame({ title = null, repo = null, ownMain = false }: FrameSa
   useEffect(() => { tell({ title, repo, ownMain }); return () => tell({}); }, [tell, title, repo, ownMain]);
 }
 
-export function Shell({ menu, down = false, needs = 0, harm = false, canStart = true, open, onStart, theme, onTheme, onSearch, title, place, name = "Local owner", role = "", release = null, org = null, views = [], runners = null, density = "comfortable", onDensity, onKeys, onSignOut, children }: {
+export function Shell({ menu, down = false, needs = 0, harm = false, canStart = true, open, onStart, theme, onTheme, onSearch, title, place, known = true, name = "Local owner", role = "", release = null, org = null, views = [], runners = null, density = "comfortable", onDensity, onKeys, onSignOut, children }: {
   /** the entry the address is marked under (lib/nav.ts menuOf) */ menu: MenuId; down?: boolean;
   /** how many things wait on a person: the one badge in the menu */ needs?: number;
   /** the queue holds an item that could cause harm: the badge turns red, and only then */ harm?: boolean;
-  /** this viewer may start work from here (WorkCaps.start); false draws no Start button */ canStart?: boolean;
+  /** this viewer may put work in from here (WorkCaps.start); false draws no Start button */ canStart?: boolean;
   /** a run, piece of work or goal is open beside its list (phone: the detail shows alone) */ open: boolean;
   onStart: () => void; theme: Theme; onTheme?: (t: Theme) => void;
   /** opens "Search or do anything" (key / or Cmd K); without it the search field is not drawn */ onSearch?: () => void;
   /** the page title; it stands alone in the top bar on a page of the menu */ title: string;
   /** the title and repository of the open thing until its page says them (useFrame) */ place?: { title?: string | null; repo?: string | null };
+  /** false: this Hub has no repository of the name in the address, so it is not kept under Recent */ known?: boolean;
   /** the person's name and role as the server says them (GET /v1/me) */ name?: string; role?: string;
   /** E3: "11.220.0 is available; this Hub runs 11.212.1" (model.ts releaseLine), shown small at the foot of the side bar; null hides it */ release?: string | null;
   /** the organisation; its menu shows only when the viewer has others */ org?: { name: string; menu?: MenuItem[] } | null;
@@ -103,7 +104,7 @@ export function Shell({ menu, down = false, needs = 0, harm = false, canStart = 
 }) {
   const hash = useHash(), route = parse(hash), narrow = useMedia("(max-width:1023px)");
   const [folded, setFolded] = useState(false), [seen, setSeen] = useState<string[]>([]), [told, setTold] = useState<FrameSay>({});
-  const here = route.hub === "repo" ? route.repo : undefined;
+  const here = route.hub === "repo" && known ? route.repo : undefined;
   useEffect(() => { if (here) setSeen((p) => [here, ...p.filter((x) => x !== here)].slice(0, 5)); }, [here]);
   useEffect(() => {
     if (!onSearch) return;

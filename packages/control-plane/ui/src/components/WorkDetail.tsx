@@ -23,7 +23,7 @@ import { pulse } from "../lib/pulse";
 import { useStarted } from "../lib/started";
 import { Steer } from "./Steer";
 import { Safety } from "./Safety";
-import { Loading, PartOfGoal, Said } from "./Shell";
+import { Loading, PartOfGoal, Said, useFrame } from "./Shell";
 import { DeliveryCard, GitHubCard, PreviewCard, type PublishAction } from "./GitHubCard";
 import { PausedPlaces } from "./PausedPlaces";
 import { RunCost } from "./RunCost";
@@ -185,6 +185,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   events?: RunEvent[] | null; eventsCut?: boolean; previews?: readonly Preview[]; checks?: RunChecks | null; work?: WorkItem | null; checking?: boolean; decisions?: RunDecisions | null; result?: Result | null; resultKnown?: boolean; onChanged?: () => void;
   caps?: WorkCaps | null; base?: (s: RunSection) => string; workPage?: boolean; onStarted?: () => void; newer?: boolean; onSeen?: WorkView["onSeen"];
 }) {
+  useFrame({ title: runTitle(r), repo: repoName(r) });
   const [decAbsent, setDecAbsent] = useState(false);
   const [askedOpen, setAskedOpen] = useState(false); // CLEAN-TITLE: "What was asked" past its first lines
   const sw = useStartWatch();

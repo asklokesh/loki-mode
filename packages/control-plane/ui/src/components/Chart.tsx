@@ -95,7 +95,7 @@ export function Columns({ id, aria, series, items, onOpen, column = "Week from",
         </svg>
         {tip !== null && items[tip] ? <div className="lk-tip" style={vars({ "--x": `${L + slot * tip + slot / 2}px` })}>{items[tip]!.label}: {items[tip]!.segments.map((s, k) => `${s.text}${series.length > 1 ? ` ${series[k]?.name ?? ""}` : ""}`).join(", ")}</div> : null}
       </div>
-      <div className="lk-legend">{series.map((s, k) => <span key={s.name}><i className={s.hatch === "dots" ? "lk-hatchsw" : k ? "lk-two" : undefined} />{s.name}</span>)}</div>
+      <div className="lk-legend">{series.map((s, k) => <span key={s.name}>{s.hatch === "dots" ? <svg className="lk-hatchsw" aria-hidden="true"><rect width="100%" height="100%" fill={`url(#${hatch})`} /></svg> : <i className={k ? "lk-two" : undefined} />}{s.name}</span>)}</div>
       <details className="lk-asTable"><summary>The same as a table</summary>{table}</details>
     </>
   );
