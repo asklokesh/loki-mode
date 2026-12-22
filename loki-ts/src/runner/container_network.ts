@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
+import type { EgressLine } from "../util/safe_types.ts";
 
 /** The public package registries, by ecosystem. */
 export const REGISTRY_HOSTS = [
@@ -134,4 +135,18 @@ export function egressUp(name: string, plan: EgressPlan, image: string, env: Nod
 /** Removes them; what the proxy refused, as "host:port". */
 export function egressDown(name: string, env: NodeJS.ProcessEnv = process.env): string[] {
   return script(["session-egress-down", name], env).out.split("\n").map((l) => l.trim()).filter(Boolean);
+}
+/** What the proxy served or refused for session `name`, one line per request (host, port, method, outcome, bytes; never a path or a header). Read before egressDown removes the proxy. A line that does not parse, or lacks a host, is dropped. */
+export function egressLog(name: string, env: NodeJS.ProcessEnv = process.env): EgressLine[] {
+  const out: EgressLine[] = [];
+  for (const line of script(["session-egress-log", name], env).out.split("\n")) {
+    try {
+      const r = JSON.parse(line) as Record<string, unknown>;
+      if (typeof r["host"] !== "string" || r["host"] === "" || typeof r["ok"] !== "boolean") continue;
+      const row: EgressLine = { ts: typeof r["ts"] === "string" ? r["ts"] : "", host: r["host"], port: typeof r["port"] === "number" ? r["port"] : 0, method: typeof r["method"] === "string" ? r["method"] : "", allowed: r["ok"], bytes: typeof r["bytes"] === "number" && r["bytes"] >= 0 ? r["bytes"] : 0 };
+      if (typeof r["why"] === "string") row.why = r["why"].slice(0, 120);
+      out.push(row);
+    } catch { /* a malformed line is dropped */ }
+  }
+  return out;
 }
