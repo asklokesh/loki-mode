@@ -6,6 +6,8 @@
 !packages/control-plane/
 !loki-ts/src/
 !loki-ts/data/
+!loki-ts/package.json
+!loki-ts/bun.lock
 !schemas/
 !VERSION
 !autonomy/lib/setup-requirements.json

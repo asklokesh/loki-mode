@@ -491,6 +491,8 @@ jobs:
           cp -r scripts/vpr-pytest-boot scripts/verify-pr-sandbox.sh scripts/usage-governor.py release/loki-mode/scripts/
           test -f release/loki-mode/tests/detect-mock-problems.sh
           (cd release && zip -qr "loki-mode-claude-code-${V}.zip" loki-mode && tar -czf "loki-mode-claude-code-${V}.tar.gz" loki-mode)
+          # The loki-seal plugin alone, attached at creation for the same reason as the brew asset below.
+          tar -czf "release/loki-seal-${V}.tgz" -C packages loki-seal
           # Brew source asset, attached at creation (releases are immutable).
           # loki-ts/dist is untracked, so extract the archive, add the built dist, then tar it (portable: no GNU-only flags).
           rm -rf release/brew-stage && mkdir -p release/brew-stage
@@ -555,6 +557,7 @@ jobs:
             "release/loki-mode-claude-code-${V}.zip" \
             "release/loki-mode-claude-code-${V}.tar.gz" \
             "release/loki-mode-chart-${V}.tgz" \
+            "release/loki-seal-${V}.tgz" \
             --title "Loki Mode v${V}" \
             --notes-file changelog_body.txt
 
@@ -623,16 +626,6 @@ jobs:
           set -euo pipefail
           PLUGIN_VERSION="$(node -p "require('./packages/loki-seal/.claude-plugin/plugin.json').version")"
           [ "$PLUGIN_VERSION" = "$VERSION" ] || { echo "FATAL: packages/loki-seal plugin.json is $PLUGIN_VERSION, the release is $VERSION"; exit 1; }
-
-      - name: Attach the plugin tarball to the GitHub release
-        env:
-          VERSION: ${{ needs.release.outputs.version }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          tar -czf "${RUNNER_TEMP}/loki-seal-${VERSION}.tgz" -C packages loki-seal
-          gh release upload "v${VERSION}" "${RUNNER_TEMP}/loki-seal-${VERSION}.tgz" --clobber
 
       - name: Smoke - install the plugin from the marketplace and run it once
         env:

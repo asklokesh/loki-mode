@@ -21,6 +21,10 @@ COPY loki-ts/data/ /src/loki-ts/data/
 COPY schemas/ /src/schemas/
 # loki-ts/src imports ../../../autonomy/lib/secret-paths.json (the one list of where secrets live)
 COPY autonomy/lib/secret-paths.json /src/autonomy/lib/secret-paths.json
+# The Hub bundles loki-ts modules that import packages of their own (the agent protocol, the signer), so loki-ts gets its packages too.
+# --ignore-scripts: its postinstall installs the Hub's packages, which are here already.
+COPY loki-ts/package.json loki-ts/bun.lock /src/loki-ts/
+RUN bun install --frozen-lockfile --ignore-scripts --cwd /src/loki-ts
 RUN bun run build:all
 
 FROM ubuntu:24.04
