@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.22.0 - Loki follows what became of its changes, and counts by it
+
+### New
+- **Every pull request Loki opened is followed for weeks.** The Hub reads what became of it every 6 hours, by itself: merged, edited by a person first, closed, reverted, rolled back, or tied to an incident. No run and no command is needed. `LOKI_OUTCOMES=off` turns it off.
+- **One number leads Montrics.** Of the changes that have settled, how many were merged as Loki delivered them and stayed 14 days, and what one such change cost. You see it per week for 13 weeks, per repository and per organization. Under 10 settled changes it says "Not enough yet" and gives the count.
+- **The same number in a terminal.** `loki metrics` shows it from the repository's own record, with no Hub.
+- **What Loki learned here.** A repository's Knowledge tab in the Hub shows the notes Loki made from its own runs, what they were counted on, what Loki may do alone there, and what people's own changes show. You can try a note, take it back, allow a kind of change and take that back.
+- **A kind of change earns merging without a reviewer.** It takes the newest 10 settled changes of that kind by Loki in that repository: at least 9 merged as delivered and stayed, and none taken back. Only a person can allow it: an administrator in the Hub, or anyone at the terminal with `loki merge policy allow <kind> --by NAME`. The first revert, rollback or incident takes it back, and each step is kept with the record it rested on.
+- **A repository that is new to Loki** shows its own last 180 days: changes people merged and reverted. They are marked as people's and never counted as Loki's.
+
+### Better
+- The improvement loop starts counting by itself from the first run. A note is kept or taken back by what became of the pull requests of the runs that had it. Where none has settled yet, Loki says that it rests on labels only.
+
+### What changes on upgrade
+- `loki merge policy allow` refuses a kind whose record is under the bar and says what is missing. It needs `--by NAME` or `LOKI_ACTOR`. A kind you allowed before has to be allowed again.
+- A change to data, to `.github`, to `.loki`, to an `.env` file or to CODEOWNERS always needs a person.
+- `LOKI_EARNED_MERGE=1` now asks `loki merge policy check`. `LOKI_EARNED_MERGE_MIN_VERIFIED` and `LOKI_EARNED_MERGE_PROTECTED` are no longer read.
+- On Montrics, "Still standing" is a list under the new number and no longer one of the lead numbers. Its old addresses still open.
+- In `loki report scorecard --json`, `cost_per_stayed_usd` is now `cost_per_kept_usd`, and each line has `kept`.
+- The improvement loop counts by default. `LOKI_IMPROVE_LOOP=off` turns it off. No note reaches a run until a person tries it.
+
+### Removed
+- `loki trust`. `loki merge policy` shows the record of each kind of change.
+- The grant action `merge:`. Nothing asked for it.
+
+### Known limits
+- Loki does not merge by itself. An allowed kind merges through your own branch rule.
+- It is not known yet whether the notes make results better.
+- Notes and what Loki may do alone are read and set only for repositories with a checkout on the Hub's own machine.
+- Only pull requests on GitHub are followed.
+- Results do not write new notes by themselves yet, and a note cannot yet be tried on past work.
+
 ## v13.21.1 - Repositories shows only your real repositories
 
 ### Fixed
