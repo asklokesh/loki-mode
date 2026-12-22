@@ -187,11 +187,12 @@ export async function postAnswer(source: string, run: string, answer: string | {
   return { path: j.path ?? "", resume: j.resume ?? "" };
 }
 
-async function postJson<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${base()}${path}`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) });
+async function sendJson<T>(method: "POST" | "PUT" | "DELETE", path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${base()}${path}`, { method, headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) });
   await failIfNotOk(res);
   return (await res.json().catch(() => ({}))) as T;
 }
+const postJson = <T,>(path: string, body: unknown): Promise<T> => sendJson<T>("POST", path, body);
 
 /** Subscribe to the runs-list SSE stream (GET /v1/stream). Uses fetch so the bearer header can be sent; reconnects until stop() is called.
  *  #743: onDown after two failed connections in a row (the service stopped answering), onUp once it answers again. No extra timer. */
@@ -565,3 +566,14 @@ export async function startIssues(body: StartIssuesBody): Promise<StartIssuesRes
   await failIfNotOk(res);
   return (await res.json()) as StartIssuesResult;
 }
+
+// ---- The app proof of a run and the page anyone can read (server routes/proof_page.ts, #925). ----
+export type LineState = "shown" | "not_shown" | "not_runnable";
+export interface ProofResult { state: LineState; reason: string; transcript: string | null; video: string | null; video_kept_back: boolean }
+export interface ProofLine { n: number; line: string; state: LineState; reason: string; here: ProofResult; live: ProofResult | null }
+export interface AppProofView { app: string; run_id: string; made_at: string; commit: string | null; label: string; label_version: string | null; unproven: string | null; live_url: string | null; lines: ProofLine[] }
+/** problem: why the proof cannot be relied on, so no page is made from it. videos: how many were recorded. reach: whether the page's address answers on other machines. */
+export interface AppProofAnswer { proof: AppProofView | null; problem: string | null; videos: number; page: { id: string; path: string; run_id: string; videos: boolean; shared_at: string } | null; reach: "this_computer" | "network" }
+export const getAppProof = (source: string, run: string): Promise<AppProofAnswer> => get<AppProofAnswer>(runPath(source, run, "app-proof"));
+export const shareAppProof = (source: string, run: string, videos: boolean): Promise<AppProofAnswer> => sendJson("POST", runPath(source, run, "app-proof/page"), { videos });
+export const unshareAppProof = (source: string, run: string): Promise<AppProofAnswer> => sendJson("DELETE", runPath(source, run, "app-proof/page"), {});

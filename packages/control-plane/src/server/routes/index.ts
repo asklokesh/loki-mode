@@ -23,6 +23,7 @@ import { mount as memory } from "./memory.ts";
 import { mount as metrics } from "./metrics.ts";
 import { mount as sessionControl } from "./session_control.ts";
 import { mount as providers } from "./providers.ts";
+import { mount as proofPage } from "./proof_page.ts";
 import { mount as queue } from "./queue.ts";
 import { mount as campaigns } from "./campaigns.ts";
 import { mount as ship } from "./ship.ts";
@@ -89,7 +90,7 @@ export interface RouteCtx {
  *  wrapper for a new server; exit(0) ends it. stateFile is where the stop record goes. */
 export interface ServiceCtl { keeperPid: number | null; stateFile?: string; startedAt: number; exit: (code: number) => void; leaving?: () => boolean }
 
-export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, sso, scim, service, improve, changes, queue, campaigns, work, ship, registerDecisions, registerRunners, registerContract, registerSteer, registerPrograms];
+export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, sso, scim, service, improve, changes, queue, campaigns, work, ship, proofPage, registerDecisions, registerRunners, registerContract, registerSteer, registerPrograms];
 
 export function registerRoutes(ctx: RouteCtx): void {
   const shared: RouteCtx = { ...ctx, inflight: ctx.inflight ?? new Set<string>(), requests: ctx.requests ?? new StartRequests(ctx.requestsDir ?? null), prs: ctx.prs ?? prReader(ctx.db, ctx.ghImpl), goals: ctx.goals ?? { rows: [] } };

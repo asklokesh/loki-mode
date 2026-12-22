@@ -12,6 +12,7 @@ import { Chip } from "./WorkList";
 import { PartOfGoal } from "./Shell";
 import { Icon } from "./Icon";
 import { Record, recordIds } from "./Record";
+import { AppProof } from "./AppProof";
 import { Timeline } from "./Timeline";
 import { RunTabs, type RunTab } from "./RunTabs";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
@@ -381,7 +382,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
           </div>
         ) : null}
 
-        {shown === "proof" ? <Proof r={r} d={d} /> : null}
+        {shown === "proof" ? <><AppProof source={r.source_id} run={r.run_id} /><Proof r={r} d={d} /></> : null}
 
         {shown === "cost" ? <Cost r={r} d={d} folded={folded} events={events} cut={eventsCut} running={running} /> : null}
 

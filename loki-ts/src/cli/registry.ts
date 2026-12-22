@@ -460,6 +460,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("The signed record of a piece of work: its runs, decisions, deploys and approvals", "live", "GET /v1/changes/:id", CONTROL_UI),
   hub("One Hub per machine on 127.0.0.1:47821; an older one is replaced", "live", "loki control serve", suite("Loki's own command tests, at 11.213.0")),
   hub("The deploys, checks and rollbacks of each environment, and the scorecard, as data", "live", "GET /v1/ship/history, /v1/ship/scorecard (loopback bind; the records of this machine)", codeOnly("New. Tested with rehearsed deploys only, and no page shows it yet.")),
+  hub("A page anyone can read for one app: each acceptance line, its recording, its result here and on the live link, and the label", "live", "the Proof tab of a run with an app proof; GET /proof/<id>", codeOnly("New. Shown with a stub app proof only; no page of a real app has been made, and nobody outside has read one yet.")),
   hub("Work queue that workers lease from, and campaigns", "prev", "LOKI_QUEUE=control on the Hub", CONTROL_UI),
   hub("Organisations on by default: every run, change and audit row belongs to one, and a person of one never sees another's", "live", "loki enterprise org, member, token; LOKI_TENANCY=0 turns it off", codeOnly("Tested with made-up organisations and a copy of a 12.0.0 store. No team has shared one Hub yet.")),
   hub("Did merged changes last", "prev", "LOKI_CP_ACCURACY=1 on the Hub", NO_EVIDENCE),
