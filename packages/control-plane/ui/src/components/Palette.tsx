@@ -5,36 +5,36 @@ import { useEffect, useRef, useState } from "react";
 import { getWork } from "../api";
 import { workHref, workTitle } from "../lib/model";
 import { href } from "../lib/router";
+import { MENU } from "../lib/nav";
 
 export interface PaletteAction { group: string; label: string; cli: string; go: () => void; words?: string }
 
-/** The fixed entries: every view the shell reaches, plus New work and the theme switch. org adds Organisation only for an admin with tenancy on, company the figures for a person who may read them. */
-export function paletteActions(o: { repos: string[]; org: boolean; company?: boolean; onNew: () => void; onToggleTheme: () => void }): PaletteAction[] {
+/** The fixed entries: the six pages and their tabs, Start, and the theme switch. The pages come from MENU (lib/nav.ts), so the palette cannot list a page the menu lacks.
+ *  company adds the Results company tab only for a person who may read it; org the People and Access tabs only for an admin with tenancy on. */
+export function paletteActions(o: { repos: string[]; org?: boolean; company?: boolean; onNew: () => void; onToggleTheme: () => void }): PaletteAction[] {
   const to = (h: string) => () => { location.hash = h; };
   const a: PaletteAction[] = [
-    // One row for New work: the contract preview is a button inside it, so a second row that opened the same dialog was a duplicate.
-    { group: "Do", label: "Start new work from an issue, a PRD or one line (it can show the contract before spending)", cli: "loki start <input>", go: o.onNew, words: "new start build fix dry run preflight check contract estimate" },
+    // One row for Start: the contract preview is a button inside it, so a second row that opened the same dialog was a duplicate.
+    { group: "Do", label: "Start work from an issue, a PRD or one line (it can show what Loki promises before spending)", cli: "loki start <input>", go: o.onNew, words: "new start build fix dry run preflight check contract estimate" },
     { group: "Do", label: "Switch between light and dark", cli: "", go: o.onToggleTheme, words: "theme dark light" },
-    { group: "Go to", label: "Needs you", cli: "loki status", go: to(href.view("needs")), words: "inbox waiting" },
-    { group: "Go to", label: "Answer everything that waits on you", cli: "loki answer", go: to(href.hub("needs")), words: "questions approvals approve holds queue" },
-    { group: "Go to", label: "Running", cli: "loki status", go: to(href.view("running")) },
-    { group: "Go to", label: "Delivered", cli: "", go: to(href.view("delivered")), words: "done finished merged verified" },
-    { group: "Go to", label: "History", cli: "", go: to(href.view("history")), words: "failed stopped closed seen" },
-    { group: "Go to", label: "All work", cli: "", go: to(href.view("all")), words: "runs list" },
-    { group: "Go to", label: "Pull request checks", cli: "loki verify-pr", go: to(href.hub("checks")), words: "pull request verify check github merge" },
-    { group: "Go to", label: "Runners", cli: "", go: to(href.hub("runners")), words: "machines fleet" },
-    { group: "Go to", label: "Deploys", cli: "loki deploy history", go: to(href.hub("deploys")), words: "production staging preview rollback environments live scorecard outcomes" },
-    { group: "Go to", label: "Moves", cli: "loki modernize status", go: to(href.hub("moves")), words: "transform modernize migrate slices equivalence cut over old system" },
-    { group: "Go to", label: "Knowledge", cli: "loki knowledge sources", go: to(href.hub("knowledge")), words: "facts sources stale repositories tracker documents" },
-    { group: "Go to", label: "Spend and results", cli: "loki cost", go: to(href.view("spend")), words: "money cost budget" },
-    { group: "Go to", label: "Why runs fail", cli: "loki improve", go: to(href.view("causes")), words: "causes failures" },
-    { group: "Go to", label: "Settings", cli: "", go: to(href.view("setup")), words: "settings config providers about version deploy connect what is real today" },
   ];
+  const words: Record<string, string> = { needs: "inbox waiting questions approvals approve holds queue answer", work: "runs list running delivered history all", repos: "repository repo issues pull request checks knowledge moves", deploys: "production staging preview rollback environments live", results: "money cost budget spend failures delivery", settings: "config providers about version connect runners people access" };
+  const cli: Record<string, string> = { needs: "loki status", work: "loki status", repos: "", deploys: "loki deploy history", results: "loki cost", settings: "" };
+  for (const m of MENU) a.push({ group: "Go to", label: m.label, cli: cli[m.id] ?? "", go: to(m.href), words: words[m.id] });
+  const tabs: [string, string, string, string][] = [
+    ["Running work", "#work/running", "", "running now"], ["Delivered work", "#work/delivered", "", "done finished merged verified"], ["Work history", "#work/history", "", "failed stopped closed seen"],
+    ["Pull request checks", "#checks", "loki verify-pr", "pull request verify check github merge"],
+    ["Knowledge", "#knowledge", "loki knowledge sources", "facts sources stale repositories tracker documents"],
+    ["Moves", "#moves", "loki modernize status", "transform modernize migrate slices equivalence cut over old system"],
+    ["Spend", "#results/spend", "loki cost", "money cost budget"], ["Why runs fail", "#results/failures", "loki improve", "causes failures"], ["Delivery results", "#results/delivery", "", "scorecard outcomes"],
+    ["Runners", "#settings/runners", "", "machines fleet"], ["What is real today", "#settings/real", "", "features code only proven"], ["Get started", "#settings/start", "", "first run setup connect"],
+  ];
+  for (const [label, h, c, w] of tabs) a.push({ group: "Go to", label, cli: c, go: to(h), words: w });
+  if (o.org) { a.push({ group: "Go to", label: "People and roles", cli: "loki control tenancy help", go: to("#settings/people"), words: "organisation admin members" }); a.push({ group: "Go to", label: "Access, endpoints and audit", cli: "", go: to("#settings/access"), words: "endpoints retention tenants tokens audit export" }); }
+  if (o.company) a.push({ group: "Go to", label: "Company figures", cli: "loki enterprise company list", go: to("#results/company"), words: "company organisations analytics scorecard" });
   // The keys the list pages answer to, so a person can find them without reading the code.
-  for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 9"], ["Start new work", "n"], ["Open this search", "Shift K or Ctrl K"]] as const)
+  for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 9"], ["Start work", "n"], ["Open this search", "Shift K or Ctrl K"]] as const)
     a.push({ group: "Keys", label, cli, go: () => undefined });
-  if (o.org) a.push({ group: "Go to", label: "Organisation", cli: "loki control tenancy help", go: to(href.org()), words: "admin people members roles endpoints retention tenants tokens audit export" });
-  if (o.company) a.push({ group: "Go to", label: "Company figures", cli: "loki enterprise company list", go: to(href.org("company")), words: "company organisations analytics scorecard" });
   for (const r of o.repos) a.push({ group: "Repositories", label: r, cli: "", go: to(href.repo(r)), words: "repository repo" });
   return a;
 }
