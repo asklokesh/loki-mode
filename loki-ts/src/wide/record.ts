@@ -4,11 +4,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { atomicWriteJson } from "../util/atomic.ts";
+import { atomicWriteJson, atomicWriteText } from "../util/atomic.ts";
 import { takeLockFile } from "../util/outbox.ts";
 import { homeLokiDir } from "../util/paths.ts";
+import { redactSecrets } from "../util/redact.ts";
 import { processStartTime } from "../util/run_pid.ts";
-import { PLAN_DEFAULT, type Sign, type WideEvent, type WidePlan, type WideRecord, type Who } from "./types.ts";
+import { PLAN_DEFAULT, type Sign, type WideEvent, type WideExample, type WidePlan, type WideRecord, type Who } from "./types.ts";
 
 /** Names one record. */
 export interface WideRef { id: string; org: string | null }
@@ -43,7 +44,9 @@ function ensureDir(ref: WideRef): void {
   try { chmodSync(dir, 0o700); } catch { /* not ours to change */ }
 }
 
-export interface CreateIn { text: string; by: Who; org: string | null; asker: string | null; only: string[] | null; signs: Sign[]; plan: Partial<WidePlan>; at: string }
+/** example: the first example a person gave, already read by the caller (cut at 60 KB, and said so, before it comes here). Its text is kept beside the record. */
+export interface CreateIn { text: string; by: Who; org: string | null; asker: string | null; only: string[] | null; signs: Sign[]; plan: Partial<WidePlan>; at: string;
+  example?: { kind: WideExample["kind"]; ref: string; text: string } | null }
 /** Makes the record in stage "scoping" and saves it with seq 0. The caller emits wide.created (machine.ts open does both). Throws on empty text. */
 export function create(o: CreateIn): WideRecord {
   if (o.text.trim() === "") throw new Error("A wide change needs a sentence.");
@@ -60,8 +63,27 @@ export function create(o: CreateIn): WideRecord {
     trace_id: randomBytes(16).toString("hex"), seq: 0,
   };
   ensureDir(refOf(rec));
+  if (o.example) saveExample(rec, o.example.kind, o.example.ref, o.example.text);
   save(rec);
   return rec;
+}
+
+const examplePath = (ref: WideRef): string => join(wideDir(ref), "example.txt");
+/** Keeps the text of the example beside the record (masked), and sets rec.example with its hash. The caller saves the record. */
+export function saveExample(rec: WideRecord, kind: WideExample["kind"], ref: string, text: string): void {
+  const body = redactSecrets(text);
+  ensureDir(refOf(rec));
+  atomicWriteText(examplePath(refOf(rec)), body);
+  try { chmodSync(examplePath(refOf(rec)), 0o600); } catch { /* not ours to change */ }
+  rec.example = { kind, ref, text_sha256: sha256(body) };
+}
+/** The text of the example, or null when there is none, or what is on disk is no longer what was hashed. */
+export function loadExample(rec: Pick<WideRecord, "id" | "org" | "example">): string | null {
+  if (!rec.example) return null;
+  try {
+    const body = readFileSync(examplePath(refOf(rec)), "utf8");
+    return sha256(body) === rec.example.text_sha256 ? body : null;
+  } catch { return null; }
 }
 
 const eventLines = (ref: WideRef): string[] => {

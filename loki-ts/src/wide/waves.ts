@@ -1,7 +1,7 @@
 // The order of a wide change: what goes first and what waits for what. New file: plan/orders.ts holds the work orders of one goal; workspace/select.ts
 // orders a set listed by hand.
 import { redactSecrets } from "../util/redact.ts";
-import { isGood, isStood } from "./counts.ts";
+import { changeTry, isGood, isStood } from "./counts.ts";
 import { asData } from "./way.ts";
 import type { Wave, WideDeps, WideItem, WideRecord } from "./types.ts";
 
@@ -210,8 +210,19 @@ export function withNeeds(rec: WideRecord, chosen: readonly { repo: string; why:
   return [...out.values()].sort((a, b) => (order.get(key(a.repo)) ?? 0) - (order.get(key(b.repo)) ?? 0));
 }
 
-/** What keeps an item from starting: each repository in its needs that is "in" and is neither good, nor left out, nor let stand by a person; one of its
- *  own cycle never does. [] : it may start. */
+/** Whether a repository an item needs lets it start. The pilot goes by the label alone (its pull requests are drafts and wait for the way). After the pilot
+ *  an item waits until what it needs is merged: good is not enough, because proof made against a version nobody can install proves little. A repository that
+ *  opened no pull request has nothing to wait for; a person may let the others go (the newest try is then marked stood). */
+function lets(item: WideItem, need: WideItem): boolean {
+  if (isStood(need)) return true;
+  if (!isGood(need)) return false;
+  if (item.wave === 0) return true;
+  const t = changeTry(need);
+  return t === undefined || t.pr_url === null || t.pr_state === "merged";
+}
+
+/** What keeps an item from starting: each repository in its needs that is "in" and does not let it start (see lets), unless it is left out or in the item's
+ *  own cycle. [] : it may start. */
 export function blockedBy(rec: WideRecord, item: WideItem): string[] {
   const use = rec.items.filter(live);
   const by = new Map(rec.items.map((i) => [key(i.repo), i] as const));
@@ -221,8 +232,35 @@ export function blockedBy(rec: WideRecord, item: WideItem): string[] {
   for (const n of item.needs) {
     const need = by.get(key(n));
     if (!need || need.place !== "in" || need.state === "left_out" || key(need.repo) === key(item.repo) || together.has(key(need.repo))) continue;
-    if (isGood(need) || isStood(need)) continue;
+    if (lets(item, need)) continue;
     if (!names.includes(need.repo)) names.push(need.repo);
   }
   return names;
 }
+
+/** The blockers of an item that are good and wait only for their pull request to be merged. */
+export function mergeWaits(rec: WideRecord, item: WideItem): string[] {
+  return blockedBy(rec, item).filter((r) => { const b = rec.items.find((i) => key(i.repo) === key(r)); return b !== undefined && isGood(b) && !isStood(b); });
+}
+
+/** For the card: each repository others wait for, its pull request and its owners. */
+export function waitsOf(rec: WideRecord, repos: readonly string[]): { repo: string; pr_url: string | null; owners: string[] }[] {
+  return repos.flatMap((r) => {
+    const it = rec.items.find((i) => key(i.repo) === key(r));
+    return it ? [{ repo: it.repo, pr_url: changeTry(it)?.pr_url ?? null, owners: it.owners }] : [];
+  });
+}
+
+/** plan.per_owner_open, when a person set it: the owner whose pull requests of this change (open, or about to be) are already that many, and how many. Null:
+ *  nothing holds the item back. */
+export function ownerFull(rec: WideRecord, item: WideItem): { owner: string; open: number } | null {
+  const limit = rec.plan.per_owner_open;
+  if (typeof limit !== "number" || !(limit >= 1)) return null;
+  for (const o of item.owners) {
+    const open = rec.items.filter((i) => key(i.repo) !== key(item.repo) && i.owners.includes(o) && ((changeTry(i)?.pr_state === "open") || (i.state === "running" && changeTry(i)?.ended_at === null))).length;
+    if (open >= limit) return { owner: o, open };
+  }
+  return null;
+}
+/** The row's own words for an item that waits because of ownerFull. */
+export const ownerWait = (rec: WideRecord, item: WideItem): string | null => { const f = ownerFull(rec, item); return f ? `waits: ${f.owner} has ${f.open} open` : null; };
