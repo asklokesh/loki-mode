@@ -29,7 +29,8 @@
 #  16. capture.ts readInputs: read no program input for a file with functions: TF3 "also a program", TF5 "no longer runs as a program".
 #  17. py_calls.py child: look at `args` only, and drop exc["v"]: TF5 the named argument and the error's code.
 #  18. prove.ts proveSlice: skip neighboursChanged: TF5 "alters another slice that was proven before".
-#  19. cutover.ts switchSlice: a rollback takes the branch's commit: TF8 "a rollback works while the branch is somewhere else".
+#  19. cutover.ts switchSlice: a rollback takes the branch's commit: TF8 "a rollback works while a run is at work".
+#      and a cut-over takes the branch's head: TF8 "while the next slice is built".
 #  20. record.ts casesPath: leave the hash out of the name: TF12 "recorded again under the same id".
 #  21. slices.ts cutSlices: never set `twin`: TF2 "differ only in their extension".
 #  22. inventory.ts: keep `how` and `version` as they are written: TF1 "a password in a start line".
@@ -56,7 +57,7 @@ while IFS= read -r line; do
 done <<< "$out"
 grep -q '^EXIT 0$' <<< "$out" || bad "the module legs crashed: $(tail -12 <<< "$out")"
 legs="$(grep -c '^\(OK\|NO\) ' <<< "$out")"
-[ "$legs" -ge 104 ] && ok "all $legs module legs ran" || bad "only $legs module legs ran, want 104 or more"
+[ "$legs" -ge 105 ] && ok "all $legs module legs ran" || bad "only $legs module legs ran, want 105 or more"
 
 echo "TEST: loki modernize, from start to rollback"
 R="$T/app"
