@@ -2609,6 +2609,15 @@ PB7="$(PB_BASE=0000000000000000000000000000000000000000 PB_ENV='{"LOKI_E10_PROOF
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # R1-3: a line whose only passing check is inert (true) now reads unmet in the status string.
 case "$PB7" in "3 0 unavailable 0 0 ran muuu muuu  0") ok "proof on base: a base commit that cannot be checked out is 'not available', never a cap" ;; *) bad "proof on base with no base commit gave: $PB7" ;; esac
+# THE SAME TOOLS (FireLater #137): the sessions got PostgreSQL's directory on their PATH from the environment card and Loki's own run did not, so 118 of 187
+# checks failed on "psql: command not found" and a needless repair session followed. Planted defect: drop cardPathEnv in runProofScript; this reads "0 1".
+mkdir -p "$T/pb-tools"; printf '#!/bin/sh\necho 1\n' > "$T/pb-tools/loki-pb-psql"; chmod +x "$T/pb-tools/loki-pb-psql"
+printf '{"needed":["postgres"],"found":[],"path_appended":["%s"],"line":null}\n' "$T/pb-tools" > "$PBRUN/env-card.json"
+pb_script <<'EOF'
+loki_cmd 1 "the database answers" loki-pb-psql -c "select 1"
+EOF
+PB8="$(PB_ENV='{"LOKI_E10_PROOF_BASE":"0"}' pb_run)"; rm -f "$PBRUN/env-card.json"
+case "$PB8" in "1 0 off "*) ok "proof on base: Loki's own run finds the tools the environment card put on the sessions' PATH" ;; *) bad "Loki's own run without the card's directories: $PB8" ;; esac
 PBK="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const p = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), k = p.checkKey;
 const c = (item, what, ok) => ({ item, what: k(what), ok });
