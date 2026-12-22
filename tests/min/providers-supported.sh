@@ -1057,7 +1057,7 @@ test("multiply", () => { const m = (calc as unknown as { multiply?: (a: number, 
 EOF
 for route in claude opencode; do
     extra=(); MKENV=(); MKTEST=""; [ "$route" = claude ] || { MKTEST="$T/mask/calc.test.ts"; MKENV=(E2E_STUB_MODE=wrong E2E_STUB_FIX=fixit); extra=(--provider opencode --model openrouter/deepseek/deepseek-v3.2); }
-    ENGINE_TEST="$MKTEST" ENGINE_TASK="$T/mask/task.md" run_engine "mask-$route" PATH="$T/mask/bin:$FIX/bin:$PATH" LOKI_CLAUDE_CLI="$T/mask/bin/claude" OPENROUTER_API_KEY=sk-or-test-not-a-key LOKI_E10_THIN_WRAP=0 LOKI_E10_DEFAULT_BUDGETS=1 \
+    ENGINE_TEST="$MKTEST" ENGINE_TASK="$T/mask/task.md" run_engine "mask-$route" PATH="$T/mask/bin:$OCBIN:$FIX/bin:$PATH" LOKI_CLAUDE_CLI="$T/mask/bin/claude" OPENROUTER_API_KEY=sk-or-test-not-a-key LOKI_E10_THIN_WRAP=0 LOKI_E10_DEFAULT_BUDGETS=1 \
         E2E_STUB_PROOF=0 E2E_STUB_PROMPT_LOG="$T/mask-$route/prompt" ${MKENV[@]+"${MKENV[@]}"} -- ${extra[@]+"${extra[@]}"}
     MKN="$(ls "$T/mask-$route"/prompt.* 2>/dev/null | wc -l | tr -d ' ')"
     grep -rqF "$MKTOK" "$REPO/.loki" "$REPO/calc.test.ts" 2>/dev/null && MKRAW=yes || MKRAW=no # the raw record (or the test that prints it) holds it, so the plant is real
