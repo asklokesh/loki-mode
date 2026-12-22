@@ -231,7 +231,7 @@ NAMED="add a del(p) helper next to the api client in frontend/src/lib/api.ts"
 
 # ---- 1-3: help and quoted commands --------------------------------------------
 names="$( (cd "$ROOT/loki-ts" && bun -e 'import { REGISTRY, allNames } from "./src/cli/registry.ts"; console.log(REGISTRY.flatMap((c) => allNames(c)).join("\n"))'); \
-    awk '/^    case "\$command" in$/ { n++ } n == 3 && /^        [a-z_][a-zA-Z0-9_|.-]*\)$/ { sub(/^ +/, ""); sub(/\)$/, ""); print }' "$ROOT/autonomy/loki" | tr '|' '\n')"
+    awk '/^    case "\$command" in$/ { n++ } n == 3 && /^    esac$/ { n = 4 } n == 3 && /^        [a-z_][a-zA-Z0-9_|.-]*\)$/ { sub(/^ +/, ""); sub(/\)$/, ""); print }' "$ROOT/autonomy/loki" | tr '|' '\n')"
 names="$(printf '%s\n' "$names" | grep -v '^-' | grep -v '^$' | sort -u)"
 count="$(printf '%s\n' "$names" | wc -l | tr -d ' ')"
 [ "$count" -ge 100 ] && ok "collected $count registered commands and aliases" || bad "only $count command names collected"
