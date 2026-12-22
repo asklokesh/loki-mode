@@ -311,6 +311,24 @@ export const getWorkspace = (): Promise<Workspace> => get<Workspace>("/v1/worksp
 export interface RepoKnowledge { repo: string; instructions: { path: string; bytes: number; truncated: boolean; text: string }[]; notes: { path: string; bytes: number; preview: string }[] }
 export const getKnowledge = (repo: string): Promise<RepoKnowledge> => get<RepoKnowledge>(`/v1/repo/knowledge?repo=${encodeURIComponent(repo)}`);
 
+// ---- What Loki learned in one repository and what it may do alone there (server routes/improve.ts, 13.22.0). The page draws the answer: the sentences, the counts
+// and the buttons (`can`) are the server's; the page offers no button the server did not. ----
+export interface Tally { runs: string[]; n: number; recurred: number; verified: number; settled: number; kept: number; taken_back: number }
+export interface CandidateView { id: string; state: "observe" | "ready" | "trial" | "kept" | "rolled_back" | "retired"; state_say: string; kind: string; kind_say: string; text: string; evidence: string; observe: Tally; trial: Tally; can: ("try" | "take_back")[]; why: string | null; created_at: string }
+export interface LoopView { mode: string; mode_say: string; runs_read: number; candidates: CandidateView[]; waiting: number; say: string; note: string }
+export interface EarnRecord { category: string; settled: number; kept: number; taken_back: number; meets: boolean; say: string }
+export interface AloneKind { category: string; allowed: boolean; by: string | null; at: string | null; taken_back: { at: string; why: string; pr_url: string | null; by: string | null } | null; record: EarnRecord; can: ("allow" | "take_back")[]; say: string }
+export interface AloneLine { at: string; act: "allow" | "take_back"; category: string; by: string | null; why: string | null; pr_url: string | null; record: EarnRecord | null }
+export interface AloneState { repo: string; kinds: AloneKind[]; say: string; log: AloneLine[] }
+export interface PeopleRecord { since: string | null; merged: number; reverted: number; say: string }
+export type Learning = { repo: string; local: true; loop: LoopView; alone: AloneState; people: PeopleRecord | null; can_act: boolean } | { repo: string; local: false; say: string };
+export const getLearning = (repo: string): Promise<Learning> => get<Learning>(`/v1/learning?repo=${encodeURIComponent(repo)}`);
+export interface LearningDone { ok: true; say: string }
+export const tryLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/try`, { repo });
+export const takeBackLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/take-back`, { repo });
+export const allowAlone = (repo: string, kind: string): Promise<LearningDone> => postJson<LearningDone>("/v1/learning/alone/allow", { repo, kind });
+export const takeBackAlone = (repo: string, kind: string): Promise<LearningDone> => postJson<LearningDone>("/v1/learning/alone/take-back", { repo, kind });
+
 /** in_image: the agent is in Loki's sandbox image, not on this machine; it can be used once its API key is set. */
 export interface ProviderRow { id: string; installed: boolean; in_image?: boolean; version: string | null; auth_present: boolean; tiers: Record<string, string | null> }
 export const getProviders = (): Promise<{ providers: ProviderRow[]; catalog_updated: string | null }> => get("/v1/providers");
@@ -957,20 +975,20 @@ export const liftStopById = (id: string): Promise<{ stop: StopView }> => postJso
 
 // ---- Montrics: the one page of numbers (server routes/montrics.ts, drift.ts, safety.ts). Time is UTC. The browser prints these as sent and counts nothing. ----
 export type Whose = "the task" | "the setup" | "the change" | "a person" | "Loki" | "not known";
-export type MeasureId = "delivered" | "standing_known" | "standing" | "taken_back" | "too_early" | "pr_not_read" | "finished_no_pr" | "waiting" | "not_now" | "not_delivered" | "time_to_delivered" | "spent" | "unpriced" | "sessions" | "running" | "lost" | "deploys" | "rollbacks" | "deploys_held";
+export type MeasureId = "delivered" | "settled" | "kept" | "standing_known" | "standing" | "taken_back" | "too_early" | "pr_not_read" | "finished_no_pr" | "waiting" | "not_now" | "not_delivered" | "time_to_delivered" | "spent" | "unpriced" | "sessions" | "running" | "lost" | "deploys" | "rollbacks" | "deploys_held";
 export interface Period { from: string; to: string }
 export interface Scope { org?: string; team?: string; repo?: string; model?: string; person?: string; cause?: string; wait?: string }
 /** One count: the words to print, the note and the change under it, and the address of the rows it counted (n is the length of that list). */
 export interface Figure { id: MeasureId; name: string; value: number | null; n: number; of: number | null; text: string; note: string; change: string | null; rows: string; unmeasured: string | null }
 export interface Row { kind: "work" | "session" | "deploy"; id: string; piece_id: string | null; title: string; org: string | null; repo: string | null; result: string; tries: number; n: number | null; usd: number | null; priced: boolean; at: string | null; source_id: string | null; run_id: string | null; trace_id: string | null; pr_url: string | null; ms: number | null }
-export interface Week { from: string; to: string; delivered: number; not_delivered: number; /** null: not measured */ spent_usd: number | null; so_far: boolean }
-export interface SplitRow { key: string; name?: string; delivered: Figure; not_delivered: Figure; waiting: Figure; spent: Figure; per_delivered: string; time: string }
+export interface Week { from: string; to: string; delivered: number; not_delivered: number; settled: number; kept: number; /** null: not measured */ spent_usd: number | null; so_far: boolean }
+export interface SplitRow { key: string; name?: string; delivered: Figure; kept: Figure; not_delivered: Figure; waiting: Figure; spent: Figure; per_delivered: string; time: string }
 export interface ReadAt { runs: string; prs: string | null }
 export interface Late { what: string; last: string }
 export interface Difference { what: string; a: { where: string; value: string }; b: { where: string; value: string }; mend: "counted again from its events" | "send the missing lines" | "none"; mended: boolean; say: string }
 export interface DriftReport { checked_at: string; compared: number; not_compared: number; differences: Difference[]; say: string }
 export interface MontricsPage {
-  period: Period; before: Period; days: number; scope: Scope; tz: "UTC"; read_at: ReadAt; late: Late[]; say: string; six: Figure[]; cost_per_delivered: string;
+  period: Period; before: Period; days: number; scope: Scope; tz: "UTC"; read_at: ReadAt; late: Late[]; say: string; six: Figure[]; cost_per_delivered: string; /** the server's text, printed as sent */ cost_per_kept: string;
   activity: { sessions: Figure; pieces: number; running: Figure; lost: Figure; not_now?: Figure; repositories: number; people: number };
   weeks: Week[]; causes: { cause: string; whose: Whose; n: number; rows: string }[]; waits: { on: string; n: number; oldest: string | null; rows: string }[];
   deploys: { made: Figure; taken_back: Figure; held: Figure }; time_buckets: { label: string; n: number }[]; removed: string | null;
