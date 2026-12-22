@@ -15,7 +15,7 @@ import { Icon } from "./Icon";
 import { Record, recordIds } from "./Record";
 import { AppProof } from "./AppProof";
 import { Rounds } from "./Rounds";
-import { TraceTimeline } from "./TraceTimeline";
+import { TraceTimeline } from "./Run";
 import { RunTabs, type RunTab } from "./RunTabs";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
 import { useAct, useStartWatch, type StartWatch } from "../lib/data";

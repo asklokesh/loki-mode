@@ -2222,7 +2222,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
               if (!plant && !got.line.includes(`${want} rows, the same ${want} the number counts`)) found.push(`${MON[i]![0]}: the line is missing: ${got.line}`);
               if (!plant && i === 0) {
                 await p.locator("dialog.mrows tbody tr button").first().click();
-                await p.waitForSelector("dialog.mrows .tl .sp");
+                await p.waitForSelector("dialog.mrows [data-testid=\"trace-row\"]");
                 const t = (await p.evaluate(() => document.querySelector("dialog.mrows")!.textContent)) as string;
                 for (const w of ["Goal", "work", "session", "Agent: build", "(failed)", "0123456789abcdef0123456789abcdef", "No model calls were recorded for this run.", "set LOKI_TRACE_LINK"]) if (!t.includes(w)) found.push(`the trace does not say "${w}"`);
               }

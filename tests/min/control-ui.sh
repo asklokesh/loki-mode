@@ -573,4 +573,18 @@ console.log([
     && ok "Hub Rounds fold: the stored rounds line, each round on expand, findings with their place and a changed-files link, the asked reader's sentence, the odd input beside Spent; no story draws nothing new" \
     || bad "Hub Rounds story gave: $RSY"
 
+# Hub look, lane B0 (plan 6.4 and 6.6, run on the files of the base lane; the whole-tree guard takes over when lane Z deletes old.css): no colour, font size, corner or
+# shadow (an inset edge is a border, not a shadow) is written outside styles/tokens.css, the two files stay inside their ceilings, and the shared parts hold no inline style but a custom property that carries a number.
+ST="$CP/ui/src/styles"; PC="$CP/ui/src/components"
+if [ -f "$ST/tokens.css" ] && [ -f "$ST/parts.css" ]; then
+    n="$(cat "$ST/tokens.css" "$ST/parts.css" | wc -l | tr -d ' ')"; b="$(cat "$ST/tokens.css" "$ST/parts.css" | wc -c | tr -d ' ')"
+    [ "$n" -le 520 ] && [ "$b" -le 40000 ] && ok "styles: tokens.css and parts.css hold $n lines and $b bytes, inside 520 and 40000" || bad "styles: tokens.css and parts.css hold $n lines and $b bytes, over 520 or 40000"
+    out="$(grep -nE '#[0-9A-Fa-f]{3,8}([^0-9A-Za-z_]|$)|font-size:[^;}]*[0-9.]+px|font:[^;}]*[0-9.]+px|border-radius:[^;}]*[0-9.]+px|box-shadow:[^;}]*[0-9.]+px|999px' "$ST/parts.css" | grep -v 'box-shadow:inset' | head -3)"
+    [ -z "$out" ] && ok "styles: parts.css writes no colour, font size, corner or shadow of its own" || bad "styles: parts.css writes a value that belongs to tokens.css: $out"
+    out="$(grep -nE 'style=\{\{' "$PC/Controls.tsx" "$PC/Table.tsx" "$PC/Status.tsx" "$PC/Run.tsx" "$PC/Chart.tsx" "$PC/Icon.tsx" | head -3)"
+    [ -z "$out" ] && ok "styles: the shared parts hold no inline style (a custom property goes through vars)" || bad "styles: a shared part holds an inline style: $out"
+else
+    bad "styles: tokens.css or parts.css is missing"
+fi
+
 finish
