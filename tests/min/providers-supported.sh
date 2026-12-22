@@ -229,7 +229,8 @@ run_engine claude PATH="$FIX/bin:$PATH" --
 [ "$RC" -eq 0 ] && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && ok "claude on the stub: exit 0, Outcome VERIFIED" \
     || { bad "claude on the stub: rc=$RC"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 
-run_engine opencode PATH="$OCBIN:$FIX/bin:$PATH" OPENROUTER_API_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/opencode/oc.log" \
+# An opencode session is asked for no proof script (stages/implement.ts issueRunBrief), so its label rests on the test it writes: the stub writes one in these legs.
+run_engine opencode E2E_OPENCODE_TEST=1 PATH="$OCBIN:$FIX/bin:$PATH" OPENROUTER_API_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/opencode/oc.log" \
     -- --provider opencode --model openrouter/deepseek/deepseek-v3.2
 if [ -s "$T/opencode/oc.log" ]; then
     grep -qx 'argv=--auto -m openrouter/deepseek/deepseek-v3.2.* key=set' "$T/opencode/oc.log" \
@@ -257,11 +258,12 @@ d = next((json.loads(l)["data"] for l in open(ev[0]) if "\"stage.completed\"" in
 print("none" if d is None else "%s|%s|%s" % ("finish" in d, d.get("exit"), sum(1 for l in open(ev[0]) if "\"s1b.resumed\"" in l)))' "$REPO" 2>/dev/null)"
 [ "$OCF" = "False|done|0" ] && ok "opencode S1b: claude only, so an opencode reply with no finish line is not resumed and exits done as before (rc=$RC)" \
     || { bad "opencode S1b: implement record '$OCF' (want False|done|0: no finish key, exit done, no s1b event), rc=$RC"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
+[ "$RC" -eq 6 ] && grep -Eq '^Outcome:[[:space:]]+NOT PROVEN' <<< "$OUT" && ok "opencode on the stub: a change whose session wrote no test is NOT PROVEN (exit 6)" || bad "opencode with no test of the change: rc=$RC"
 
 # The project's saved provider reaches the engine: every session (the stub opencode hands each to the stub claude, so the
 # claude log counts all sessions) went through opencode, on `loki start` and on a bare `loki "task"`.
 for form in start bare; do
-    SAVED_PROVIDER=opencode BARE="$([ "$form" = bare ] && echo 1)" run_engine "saved-$form" PATH="$OCBIN:$FIX/bin:$PATH" \
+    SAVED_PROVIDER=opencode BARE="$([ "$form" = bare ] && echo 1)" run_engine "saved-$form" E2E_OPENCODE_TEST=1 PATH="$OCBIN:$FIX/bin:$PATH" \
         OPENROUTER_API_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/saved-$form/oc.log" --
     oc="$(wc -l < "$T/saved-$form/oc.log" 2>/dev/null | tr -d ' ')"; all="$(wc -l < "$T/saved-$form/stub.log" 2>/dev/null | tr -d ' ')"
     [ "$RC" -eq 0 ] && [ "${oc:-0}" -gt 0 ] && [ "$oc" = "$all" ] && ok "saved opencode ($form): all $all sessions ran on opencode" \
