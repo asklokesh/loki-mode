@@ -9,11 +9,13 @@
 //   M7 Montrics says what the rest of the Hub says: a known revert or an override over an older card; a goal waits once and a Loki command typed as a task never, as in Work;
 //      this checkout with no Hub counts the same logs as the Hub does; a run that arrives shows at once; an admin mends only their organisation's rows
 //   M8 a person held to some repositories puts a held item of theirs back, and gets a 404 for another's
+//   M9 a deploy, a take-back and a held build in this machine's ship record are counted once each, open their run and its trace, and stay in their organisation; a checkout counts the same
 //   M5 the page answers a store of 10,000 runs; its time is printed (the target is under 300 ms)
 // Plants (each restored): routes/montrics.ts total taken from a second rowsOf with another period -> M1; viewFor() returning undefined for everyone -> M2; the names_off test removed -> M3;
 // runs.ts projectRun without traceId -> M4; queueEnds without the organisation in its key, or withQueue returning plain -> M6.
 // outcomesOf taking the card before the ledger, the order of the rows no longer the reverse of Work's, a piece per paused older try dropped, prReads without pr_outcomes, factsOf without the goals or without the hiddenRun filter, local.ts without waitingOf, app.ts without forgetFacts, drift.ts mending with true -> M7;
-// unhold off auth.ts HELD_ROUTES -> M8.
+// unhold off auth.ts HELD_ROUTES -> M8. montrics_facts.ts: told never read, or ships without covers -> M9.
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -218,8 +220,9 @@ for (const [who, token] of askers) {
   const goalRow = (bucket: string, o: Record<string, unknown> = {}): any => ({ program_id: gid, goal: "Let teams share one account", bucket, repo: "api", origin: "red/api", ...o });
   const both = (goals: any[]): unknown[] => { const f = mf.factsOf(g.db, undefined, NOW, goals), w = work.listWork(g.db, { goals }); return [ids(f, "waiting").length, w.counts.needs, ids(f, "not_delivered").length, ids(f, "sessions").length]; };
   const seen = [both([]), both([goalRow("running")]), both([goalRow("needs", { questions: [{ run_id: "part-1", question: "Which one?" }] })]),
+    both([goalRow("needs", { plan_waits: true, ledger: { asks: { open: [{ id: "a1", kind: "plan", text: "Look at the plan before the build starts" }] }, lines: [] } })]),
     both([goalRow("needs", { questions: [{ run_id: "part-1", question: "Which one?" }], ledger: { asks: { open: [{ id: "a1", text: "Which currency?" }, { id: "a2", kind: "drop", text: "Leave L2 out?" }] }, lines: [{ id: "L2", text: "The export has a PDF", proposed_drop: "no library for it" }] } })])];
-  say("M7 a goal waits once for each thing it asks, as in Needs you, and its failed parts are not work that was not delivered; a command typed as a task is no session", JSON.stringify(seen) === JSON.stringify([[3, 3, 0, 3], [0, 0, 0, 3], [1, 1, 0, 3], [3, 3, 0, 3]]), seen);
+  say("M7 a goal waits once for each thing it asks, as in Needs you, and its failed parts are not work that was not delivered; a command typed as a task is no session", JSON.stringify(seen) === JSON.stringify([[3, 3, 0, 3], [0, 0, 0, 3], [1, 1, 0, 3], [1, 1, 0, 3], [3, 3, 0, 3]]), seen);
   // an older try that is still paused, two tries that began in the same moment, and a merge only the accuracy ledger knows
   const { a: o } = hub(), oddly = async (): Promise<number[]> => { const f = mf.factsOf(o.db, undefined, NOW); return [ids(f, "waiting").length, work.listWork(o.db, {}).counts.needs]; };
   await ingest(o, "src-p", "p-old", [...eventsOf("p-old", "red/api", "running", 3, { issue_ref: "red/api#9" }), ev("p-old", 2, at(3, 2), "watch.paused", { why: "It asked for a place" })]);
@@ -263,6 +266,39 @@ for (const [who, token] of askers) {
   const mine = await call(h, "POST", "/v1/queue/items/q-mine/unhold", eve, {}), web = await call(h, "POST", "/v1/queue/items/q-web/unhold", eve, {});
   const held = sql.query("select id, held_reason is null free from queue_items order by id").all();
   say("M8 a person held to a repository puts its held item back, and another repository's item is not there for them", mine.status === 200 && web.status === 404 && JSON.stringify(held) === JSON.stringify([{ id: "q-mine", free: 1 }, { id: "q-web", free: 0 }]), [mine.status, mine.body.code, web, held]);
+}
+
+// ---- M9: what was put where on this machine ----
+{
+  const ledger = await import(`${root}/loki-ts/src/ship/ledger.ts`), rr = await import(`${root}/loki-ts/src/util/repo_record.ts`), git = (d: string, ...x: string[]) => execFileSync("git", ["-C", d, ...x], { stdio: "ignore" });
+  const here = (repo: string): { dir: string; rec: string } => { const dir = join(scratch, `ship-${repo.replace("/", "-")}`); mkdirSync(dir, { recursive: true }); git(dir, "init", "-q"); git(dir, "remote", "add", "origin", `https://github.com/${repo}.git`); return { dir, rec: rr.repoRecord(dir, { env: process.env }).dir }; };
+  const red = here("red/api"), blue = here("blue/api"), C = ["a", "b", "c", "d", "e"].map((x) => x.repeat(40)), tid = "cd".repeat(16);
+  let k = 0;
+  const put = (rec: string, kind: string, commit: string, when: string, environment: string, end: string, now: { commit: string; state: string } | null, more: Record<string, unknown> = {}): void =>
+    void ledger.appendShip(rec, { id: `ship-${++k}`, kind, at: when, target: "web", environment, commit, by: null, data: { end, now: now ? { ...now, healthy: true, url: null } : null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, ...more } });
+  const live = (c: string) => ({ commit: c, state: "live" }), held = (c: string) => ({ commit: c, state: "held" });
+  put(red.rec, "deploy", C[0]!, at(9), "production", "accepted", live(C[0]!), { ids: { goal: null, work: null, run: "ship-run", session: null }, trace_id: tid });
+  put(red.rec, "deploy", C[1]!, at(8), "production", "rolled back", live(C[0]!), { rolled_back: { ok: true } });
+  put(red.rec, "deploy", C[2]!, at(7), "production", "accepted", live(C[2]!)); put(red.rec, "rollback", C[2]!, at(6), "production", "rolled back", live(C[0]!));
+  put(red.rec, "deploy", C[3]!, at(5), "staging", "held", held(C[3]!)); put(red.rec, "deploy", C[4]!, at(4), "staging", "held", held(C[4]!));
+  put(red.rec, "deploy", C[4]!, at(3), "preview", "accepted", live(C[4]!), { rehearsal: true });
+  ledger.appendShip(red.rec, { id: "ship-prog", kind: "program", at: at(2), target: "web", environment: "production", commit: null, by: "ann", data: { program: "g1", moved: [], rolled_back: [], ok: true } });
+  put(blue.rec, "deploy", C[0]!, at(5), "production", "accepted", live(C[0]!));
+  const { a: h, tokens: t } = hub({ repoDir: red.dir }); rr.registerCheckout(blue.rec, blue.dir, "user");
+  await ingest(h, "src-ship", "ship-run", eventsOf("ship-run", "red/api", "verified_no_pr", 10, { trace_id: tid }));
+  // the same two acts told to a Change, as delivery recording does: the deploy of another machine is one more, the take-back already known is not
+  const told = (changeId: string, deployStatus: string, deployAt: string) => ({ changeId, orgId: "red", repo: "red/api", status: "deployed", runCount: 1, tampered: 0, partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, decisionCount: 0, approvalCount: 0, deployStatus, deployEnv: "production", deployAt });
+  h.db.insert(schema.changes).values([told("chg-known", "rolled_back", at(6)), told("chg-far", "succeeded", at(1))]).run();
+  const page = async (tok: string): Promise<any> => (await call(h, "GET", "/v1/montrics", tok)).body.deploys, red1 = await page(t.ann!), n = (d: any) => [d.made.n, d.taken_back.n, d.held.n];
+  say("M9 deploys, take-backs and held ones are counted once each from the ship record and the Changes; a rehearsal and a program's own line are none", JSON.stringify(n(red1)) === JSON.stringify([6, 2, 1]), red1);
+  const rows = (await call(h, "GET", red1.made.rows, t.ann!)).body, of = (r: string) => rows.rows.filter((x: any) => x.result === r).length, back = (await call(h, "GET", red1.taken_back.rows, t.ann!)).body, wait = (await call(h, "GET", red1.held.rows, t.ann!)).body;
+  say("M9 each number is its rows, with what became of each, and the deploy of a run opens that run and its trace", rows.total === 6 && back.total === 2 && wait.total === 1 && of("live") === 2 && of("taken back") === 2 && of("held for a yes") === 1 && of("replaced") === 1 && rows.rows.some((x: any) => x.run_id === "ship-run" && x.trace_id === tid), rows);
+  const cat = await page(t.cat!), dan = await page(t.dan!);
+  say("M9 an organisation counts only its own, and one with nothing held says 0 only where a record was read", JSON.stringify(n(cat)) === JSON.stringify([1, 0, 0]) && !JSON.stringify((await call(h, "GET", cat.made.rows, t.cat!)).body).includes("red/api") && dan.made.n === 0, [n(cat), n(dan)]);
+  const tr = (await call(h, "GET", "/v1/runs/src-ship/ship-run/trace", t.ann!)).body;
+  say("M9 the run's trace on its page ends with the deploy of its build", tr.trace_id === tid && tr.spans.filter((x: any) => x.name === "Deploy (production)").length === 1 && !JSON.stringify(tr).includes("ship-2"), tr);
+  const local = await import(`${root}/loki-ts/src/measures/local.ts`), comp = await import(`${root}/loki-ts/src/measures/compute.ts`), lf = local.localFacts(red.dir, NOW), per = { from: at(30), to: at(-1) };
+  say("M9 this checkout with no Hub counts the same ship record", JSON.stringify(["deploys", "rollbacks", "deploys_held"].map((x) => comp.rowsOf(x, lf, {}, per).length)) === JSON.stringify([5, 2, 1]), lf.deploys);
 }
 
 // ---- M5: a store of 10,000 runs ----

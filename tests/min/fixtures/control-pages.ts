@@ -305,7 +305,7 @@ await leg("959 role: a viewer is shown no question to answer and told how much w
   eq([viewer.items, viewer.can, viewer.others], [[], { answer: false, start: false }, 1], "a viewer");
   eq((await h.ask("GET", "/v1/needs", undefined, h.person("mia", "member"))).json.items.length, 1, "a member may answer");
   tenancy.createOrg(h.db, { id: "beta" });
-  eq((await h.ask("GET", "/v1/needs", undefined, h.person("bob", "member", "beta"))).json, { items: [], odd: [], total: 0, next_cursor: null, can: { answer: true, start: false }, others: 0 }, "another organisation");
+  eq((await h.ask("GET", "/v1/needs", undefined, h.person("bob", "member", "beta"))).json, { items: [], changes: [], odd: [], total: 0, next_cursor: null, can: { answer: true, start: false }, others: 0 }, "another organisation");
   h.close();
 });
 const goalRow = (o: Record<string, unknown> = {}): any => ({ program_id: "1a2b3c4d5e6f7a8b", goal: "Add an invoice export.", repo: "shop", origin: "acme/shop", bucket: "needs", state: "waiting", questions: [], waiting_for: null, ...o });
@@ -424,6 +424,11 @@ await leg("987 states: the page draws a fresh, a stale and a retired fact with w
 });
 
 // ---- #1016: deploys, rollbacks and the scorecard ----
+await leg("1016 words: a deploy command that ends with an exit code and speaks on stdout is quoted; only one that could not start says so", async () => {
+  const { runCollect } = await import(join(CP, "server/spawn.ts")), { deploySay } = await import(join(CP, "server/routes/ship.ts"));
+  eq(deploySay(await runCollect(["sh", "-c", "echo 'The files are back. Look, then accept.'; exit 1"], T)), { ok: false, say: "The files are back. Look, then accept." }, "its own words");
+  ok(/^could not run/.test((await runCollect([join(T, "no-such-program")], T)).stderr), "a program that is not there");
+});
 await leg("1016 history: a deploy and a rollback are listed under their environment with their checks, statement and what is there now; an unsigned line says nothing relies on it", async () => {
   const { DeploysView } = await view("Deploys.tsx");
   const on = { tab: "deploys", repos: null, cards: null, err: null, onRetry: () => undefined };
@@ -444,8 +449,11 @@ await leg("1016 history: a deploy and a rollback are listed under their environm
   for (const w of ["acme/shop Production of web LIVE It answered when it was last checked. Build bbbbbbb, shipped with a VERIFIED receipt, there since 2026-12-20.", "ROLLED BACK", "The app answered 500. It went back to aaaaaaa.", "Does it answer: answered 500", "No acceptance script ran against it.", "Data: The deploy changed no data.", "Taken back by ana: prices were wrong. It went back to bbbbbbb.", "ACCEPTED", "1 of 1 acceptance script passed against it.", "Errors after it: 0 new errors in 300 seconds (2 allowed)", "signed statement: deploys/ship-1.json", "This line is not signed by this computer, so nothing relies on it.", "Preview of web ON HOLD A build is there and nobody has accepted it.", "loki deploy accept --target web --environment preview", "Accepted by ana: the script reads an old label. It was held because: The total is wrong.", "A safety finding was accepted by sam: GET /api/prices returns data to a visitor who has not signed in. The reason: The price list is public.", "Approvals", "Approved production data by sam."]) ok(t.includes(w), `missing: ${w} in ${t}`);
   const over = draw(DeploysView, { ...on, repos: [{ repo: "r", environments: [], history: [line("ship-6", "deploy", { end: "held", checks: checks({ errors: { state: "watched", note: "7 new errors", new_errors: 7, allowed: 2 } }) })] }] });
   ok(/class="st bad"[^>]*><\/span><span>Errors after it: 7 new errors/.test(over) && !/class="st bad"/.test(draw(DeploysView, { ...on, repos: [{ repo: "r", environments: [], history: [line("ship-7", "deploy", { end: "accepted", checks: checks() })] }] })), "more errors than allowed look like a pass");
+  const cannotSee = text(draw(DeploysView, { ...on, repos: [{ repo: "r", environments: [], history: [line("ship-10", "rollback", { end: "held", reason: "prices were wrong", rolled_back: { ok: true, to: "bbbbbbb222", unseen: true, data: { note: "the data waits for a person" } } }, { by: "ana" }), line("ship-11", "accept", { end: "held", reason: "it runs", data_back: { note: "the reversal failed" } }, { by: "ana" })] }] }));
+  ok(cannotSee.includes("WAITS FOR YOU") && cannotSee.includes("The files of build bbbbbbb are back in the repository. Loki cannot see when they run") && !/ROLLBACK FAILED|It went back to/.test(cannotSee), `a take-back nobody can see yet: ${cannotSee}`);
+  ok(cannotSee.includes("STILL ON HOLD") && cannotSee.includes("Data: The reversal failed.") && !cannotSee.includes("ACCEPTED BY A PERSON"), "an accept whose data did not go back reads as accepted");
   ok(t.indexOf("Taken back by ana") < t.indexOf("The app answered 500"), "the newest first");
-  const say = (o: Record<string, unknown>): string => text(draw(DeploysView, { ...on, ...o })).replace("Deploys and rollbacks Scorecard ", "");
+  const say = (o: Record<string, unknown>): string => text(draw(DeploysView, { ...on, ...o })).replace("Deploys and rollbacks Scorecard ", "").replace("What is live where, since when, and what is waiting for a yes.", "").trim();
   eq([say({}), say({ repos: [] }).split(". ")[0], say({ err: { status: 403, message: "x" } }).split(",")[0], say({ err: { status: 500, message: "The control service hit an error." } })], ["Reading what was deployed", "Nothing has been deployed through Loki on this computer yet", "Deploys are read from the computer that runs this Hub", "The control service hit an error. Try again"], "the four states");
 });
 await leg("1016 scorecard: the page shows the card's own numbers, a rate of nothing as none yet, an unknown cost as not measured, and claims nothing the card does not", async () => {
@@ -673,6 +681,72 @@ await leg("814 server: a long text of several lines with quotes, a colon, an ell
   h.close();
 });
 
+await leg("1016 changes: a change across repositories is one card with its order, where it stopped and the button that fits; a take-back asks why, production asks for its name; a yes shows who, where from and when", async () => {
+  const { DeploysView } = await view("Deploys.tsx"), pm = await view("ProgramMoves.tsx");
+  const steps = ["api", "web", "worker"], row = (step: string, end: string) => ({ step, ship: `s-${step}`, end });
+  const P = (id: string, at: string, environment: string, o: { reverse?: boolean; ok?: boolean; moved?: unknown[]; back?: unknown[]; program?: string; target?: string; waits?: string; now?: Record<string, string>; going?: boolean; running?: boolean }) => ({ id, kind: "program", at, target: o.target ?? "web", environment, ...(o.now ? { now: o.now } : {}), ...(o.running === undefined ? {} : { running: o.running }), by: "Mia", trusted: true, data: { program: o.program ?? "prog-1", order: o.reverse ? [...steps].reverse() : steps, moved: o.moved ?? [], rolled_back: o.back ?? [], reverse: !!o.reverse, rehearsal: false, ok: o.ok ?? true, waits: o.waits ?? null, ...(o.going ? { end: "started" } : {}) } });
+  const held = P("p2", "2026-12-21T10:00:00Z", "staging", { ok: false, moved: [row("api", "accepted"), row("web", "held"), row("worker", "not reached")], back: [row("api", "rolled back")] });
+  eq([pm.stoppedAt(held), pm.stoppedAt(P("p1", "2026-12-21T09:00:00Z", "preview", { moved: steps.map((x) => row(x, "accepted")) }))], ["It stopped at step 2 of 3, web: did not pass, and its new build is not there. The step before it was taken back.", null], "where it stopped");
+  const live = P("p3", "2026-12-21T11:00:00Z", "staging", { moved: steps.map((x) => row(x, "accepted")) }), back = P("p4", "2026-12-21T12:00:00Z", "staging", { reverse: true, back: [row("worker", "rolled back"), row("web", "rolled back"), row("api", "rolled back")] });
+  const lead = (...ls: unknown[]) => pm.leadOf(pm.changesOf(ls)[0]);
+  // its new build is there and held: the step before it stays, and the change is taken back or goes on after a yes
+  const wait = (now: Record<string, string>) => P("p6", "2026-12-21T14:00:00Z", "staging", { ok: false, waits: "web", moved: [row("api", "accepted"), row("web", "held"), row("worker", "not reached")], now }), waits = wait({ api: "live", web: "held" }), said = wait({ api: "live", web: "live" });
+  eq([pm.stoppedAt(waits), pm.standingOf(waits), lead(waits)], ["It waits at step 2 of 3, web: its new build is there, on hold. The step before it stays, because that build may need it. Accept that build on its own card, then put the change live again to go on with the rest, or take the change back.", "waiting", { lead: "back", other: "live" }], "held");
+  eq([pm.stoppedAt(said), lead(said)], ["Web, step 2 of 3, was accepted since. Put the change live again to go on with the rest.", { lead: "live", other: "back" }], "accepted since");
+  // the card says what is there today
+  const all = steps.map((x) => row(x, "accepted")), is = (now?: Record<string, string>) => P("p7", "2026-12-21T15:00:00Z", "staging", { moved: all, now }), four = is({ api: "live", web: "gone", worker: "live" });
+  eq([pm.wentThrough(is(), true), pm.wentThrough(is({ api: "live", web: "live", worker: "live" }), true), pm.wentThrough(four, true), pm.standingOf(four)], ["Every step was live when it ended.", "Every step is live.", "Every step was live when it ended. Today web is not there any more.", "changed"], "what is so today");
+  // one move of the same environment for each of two targets
+  const two = pm.changesOf([P("w1", "2026-12-21T08:00:00Z", "preview", { moved: all }), P("a1", "2026-12-21T09:00:00Z", "preview", { target: "api", reverse: true, back: [...all].reverse().map((x) => ({ ...x, end: "rolled back" })) })])[0];
+  eq([pm.placesFor(two, "back"), pm.firstPlace(two, "back"), pm.placesFor(two, "live").length], [[{ target: "web", environment: "preview" }], { target: "web", environment: "preview" }, 6], "a take-back names the target that holds it");
+  // it goes on without the page, and a cut leaves how far it got
+  const go = (running: boolean) => P("p8", "2026-12-21T16:00:00Z", "staging", { ok: false, going: true, running, moved: [row("api", "accepted")] });
+  eq([pm.stoppedAt(go(true)), lead(go(true)), pm.stoppedAt(go(false)), lead(go(false))], ["It is moving now: 1 of 3 steps is there.", { lead: null, other: null }, "It was cut off before it ended: 1 of 3 steps is there, and what web holds is not known. Nothing was taken back by itself.", { lead: "live", other: "back" }], "moving, and cut off");
+  eq([lead(live), lead(live, back), lead(held), lead(live, P("p5", "2026-12-21T13:00:00Z", "staging", { reverse: true, ok: false, back: [row("worker", "rolled back"), row("web", "failed"), row("api", "not reached")] }))], [{ lead: "back", other: "live" }, { lead: "live", other: null }, { lead: "live", other: null }, { lead: "back", other: "live" }], "which button leads");
+  const repo = (history: unknown[], programs: unknown[]) => ({ repo: "github.com/acme/web", environments: [], history, programs });
+  const on = { tab: "deploys", err: null, onRetry: () => undefined };
+  const card = text(draw(DeploysView, { ...on, canDecide: true, repos: [repo([], [held, live])] }));
+  for (const w of ["A change in 3 steps", "Change prog-1, Staging of web", "1 api Live 2 web Live 3 worker Live", "Take it back", "Earlier moves (1)"]) ok(card.includes(w), `missing "${w}" in ${card.slice(0, 500)}`);
+  ok(!card.includes("Put it live Put it live"), "one button for each direction");
+  ok(text(draw(DeploysView, { ...on, canDecide: false, repos: [repo([], [live])] })).includes("The person who runs this Hub decides this: loki deploy program prog-1 --target web --environment staging"), "someone else reads who decides and the command");
+  const yes = { id: "y1", kind: "yes", at: "2026-12-21T14:03:00Z", target: "web", environment: "production", commit: null, by: "Mia Chen", trusted: true, data: { via: "slack:U0123" } };
+  ok(text(draw(DeploysView, { ...on, repos: [repo([yes], [])] })).includes("Mia Chen, a named approver, said yes, from slack:U0123, on 2026-12-21 14:03 UTC."), "who, where from and when");
+  eq(text(draw(DeploysView, { ...on, repos: [repo([], [])] })).includes("Nothing has been deployed"), false, "a repository with a record is not empty");
+  // the home repository is "." in the record: the server names it, and says when one repository moves in two steps; the page never shows the record's own names
+  const { moveEnd, stepNames } = await import(join(CP, "server/routes/ship.ts"));
+  const names = stepNames([".", "caller", "home~contract"], "shop");
+  eq([names, stepNames([".", "home"], "shop").twice], [{ titles: { ".": "shop", caller: "caller", "home~contract": "shop, the contract step" }, twice: true }, false], "the steps in words");
+  const homely = (o: Record<string, unknown> = {}) => { const p = P("h1", "2026-12-21T17:00:00Z", "preview", { ok: false, moved: [row(".", "accepted"), row("caller", "held"), row("home~contract", "not reached")], back: [row(".", "rolled back")] }); return { ...p, data: { ...p.data, order: [".", "caller", "home~contract"] }, ...names, ...o }; };
+  const shown = text(draw(DeploysView, { ...on, canDecide: true, repos: [repo([], [homely()])] }));
+  ok(shown.includes("1 shop Live then taken back") && shown.includes("3 shop, the contract step") && !/ \. (Live|Taken)|~contract/.test(shown), `the card: ${shown.slice(0, 400)}`);
+  eq([pm.placesFor(pm.changesOf([homely()])[0], "live"), pm.placesFor(pm.changesOf([homely({ twice: false })])[0], "live").length], [[{ target: "web", environment: "preview" }], 3], "past preview is not offered when one repository moves in two steps");
+  const did = (step: string, end: string) => ({ ...row(step, end), say: [] }), failed = { ok: false, moved: [did(".", "accepted"), did("caller", "held")], rolled_back: [did(".", "rolled back")], waits: null };
+  const said2 = text(draw(pm.Answer, { a: { ok: false, error: "It stopped.", move: failed, command: null }, titles: names.titles }));
+  ok(said2.includes("caller : did not pass, and its new build is not there") && said2.includes("shop : live") && !said2.includes("waiting for a yes"), `the answer: ${said2}`);
+  const log = join(T, "move.log");
+  writeFileSync(log, `${JSON.stringify({ ...failed, order: [".", "caller", "home~contract"] })}\n`);
+  eq((moveEnd({ log, exit: 1, signal: null, command: "c", cwd: "/work/shop" }) as any).error, "The change did not go through: shop accepted, caller did not pass, and its new build is not there.", "the sentence of a move that failed");
+});
+
+await leg("974 plan: the plan of a waiting goal is lines to change or drop, a time left and one Go; each state has its own sentence; nothing is drawn when nothing waits", async () => {
+  const ps = await view("PlanStep.tsx"), now = Date.parse("2026-12-21T12:00:00Z"), until = (sec: number) => new Date(now + sec * 1000).toISOString();
+  eq([ps.leftOf(until(612), now), ps.leftOf(until(45), now), ps.leftOf(until(-5), now), ps.leftOf(null, now)], ["10\u00a0min 12\u00a0s", "45\u00a0s", "now", null], "the time left");
+  const plan = (o: Record<string, unknown> = {}) => ({ program_id: "p", text: "Plan", lines: [{ id: "L1", text: "Each team sees its own settings", state: "open" }, { id: "L2", text: "Invites by text message", state: "dropped" }], shown: { at: "2026-12-21T11:58:00Z", on: "terminal", waits: true, until: until(600) }, waiting: true, how: ["go"], ...o });
+  const v = (o: Record<string, unknown>) => text(draw(ps.PlanView, { plan: null, err: null, loading: false, now, busy: false, said: null, sent: [], onSend: () => undefined, onRetry: () => undefined, ...o }));
+  const full = v({ plan: plan() });
+  for (const w of ["The plan, before it builds", "builds by itself in 10 min 00 s", "L1 Each team sees its own settings", "Change Drop", "L2 Invites by text message Dropped", "Go", "Add a line"]) ok(full.includes(w), `missing "${w}" in ${full}`);
+  eq([v({}), v({ loading: true }), v({ err: { status: 500, message: "The goal's record could not be read." } }).startsWith("The plan The goal's record"), v({ err: { status: 403, message: "x" } }), v({ plan: plan({ waiting: false }) }).startsWith("No plan is waiting for your go."), v({ plan: plan({ waiting: false, shown: null }) }), v({ plan: plan({ shown: { at: "2026-12-21T11:58:00Z", on: "record", waits: true, until: null } }) }).includes("It builds when you say go.")],
+    ["", "Reading the plan", true, "", true, "", true], "the four states, and a goal that is not shown a plan");
+  ok(v({ plan: plan(), sent: ["change L1"] }).includes("Sent, not read yet: change L1."), "what was sent and is not read yet");
+  // a changed line takes the plan off the page until Loki has planned again: it keeps asking, and says so
+  eq([ps.planOver(plan(), null), ps.planOver(plan({ waiting: false, shown: null }), null), ps.planOver(null, null), ps.planOver(plan({ waiting: false }), null), ps.planOver(null, { status: 404, message: "x" }), ps.planOver(null, { status: 500, message: "x" })], [false, false, false, true, true, false], "when it stops asking");
+  ok(v({ plan: plan({ waiting: false, shown: null }), said: { t: "Sent." } }).includes("Loki is planning again with your change."), "planning again");
+  // LOKI_PLAN_WAIT=go: the goal is held by its plan, and its page still draws the plan
+  const gs = await view("Goals.tsx"), g = (o: Record<string, unknown>) => ({ program_id: "p", state: "stopped", wanted: "held", plan_waits: true, opened_by: { host: "h", pid: 1, this_host: true, alive: false }, ...o });
+  eq([gs.showsPlan(g({})), gs.showsPlan(g({ plan_waits: false })), gs.showsPlan(g({ wanted: "stopped" })), gs.showsPlan(g({ state: "running", wanted: "running" })), gs.showsPlan(g({ state: "finished" }))], [true, false, false, true, false], "a goal held by its plan");
+  ok(v({ held: true, plan: plan({ shown: { at: "2026-12-21T11:58:00Z", on: "record", waits: true, until: null } }) }).includes("Press Go, then continue the goal below"), "what a held goal needs");
+});
+
 // ---- the Hub fix release: one number of what waits, the start line, the pages that tell the truth ----
 await leg("hub fix needs: items over all pages, the total, counts.needs and Waiting on people of Montrics are one number at the start, after a mark, an answer and a seen", async () => {
   process.env.LOKI_APPS_DIR = join(T, "apps");
@@ -793,6 +867,11 @@ await leg("hub fix leave to start: on a Hub only this machine reaches, nobody bu
     const token = role ? h.person(`p-${role}`, role) : undefined, caps = (await h.ask("GET", "/v1/work?limit=1", undefined, token)).json.caps, start = await h.ask("POST", "/v1/start", { target: "", repo: "x" }, token);
     const none = text(draw(NeedsView, { ...on, a: { ...(await h.ask("GET", "/v1/needs", undefined, token)).json, items: [], can: { answer: true, start: caps.start } } }));
     eq([caps.start, canDo("start", caps).ok, caps.start_who === null, none.includes("Start something")], Array(4).fill(start.status !== 403), `${role ?? "owner"}: what is offered is what POST /v1/start (${start.status}) takes`);
+    // a held deploy, a change across repositories and a plan that waits: offered by the same rule (Deploys.tsx draws its buttons from can_decide, PlanStep.tsx
+    // draws nothing unless the plan answers), and refused to everybody else
+    const past = await h.ask("GET", "/v1/ship/history", undefined, token), goal = "/v1/programs/0123456789abcdef";
+    const shut = [await h.ask("POST", "/v1/ship/program", {}, token), await h.ask("GET", `${goal}/plan`, undefined, token), await h.ask("POST", `${goal}/plan`, { go: true }, token), await h.ask("POST", `${goal}/stop`, {}, token)].map((r) => r.status);
+    eq([past.status === 200 && past.json.can_decide === true, shut], [caps.act, caps.act ? [400, 404, 404, 404] : [403, 403, 403, 403]], `${role ?? "owner"}: deploys, changes and plans are the owner's, on this machine`);
     return [caps.act, caps.start];
   };
   for (const queue of [false, true]) {
@@ -805,12 +884,11 @@ await leg("hub fix leave to start: on a Hub only this machine reaches, nobody bu
   shared.close();
 });
 await leg("hub fix held deploy: the Montrics tile says how many held deploys are counted in Needs you and not in it, to the owner alone", async () => {
-  const { appendShip } = await import(join(LK, "ship/ledger.ts")), { recordDir, repoId } = await import(join(LK, "util/repo_record.ts")), { loadSigningKey } = await import(join(LK, "util/receipt_signer.ts"));
+  const { appendShip } = await import(join(LK, "ship/ledger.ts")), { repoRecord } = await import(join(LK, "util/repo_record.ts")), { loadSigningKey } = await import(join(LK, "util/receipt_signer.ts"));
   const dir = join(T, "held"), git = (...a: string[]) => Bun.spawnSync(["git", "-C", dir, ...a]);
   mkdirSync(dir, { recursive: true });
   git("init", "-q"); git("remote", "add", "origin", "https://github.com/acme/held.git");
-  const h = hub({ repoDir: dir }), rec = recordDir(repoId(dir).key);
-  mkdirSync(rec, { recursive: true });
+  const h = hub({ repoDir: dir }), rec = repoRecord(dir).dir;
   loadSigningKey(true);
   eq((await waitsOn(h)).note.includes("held"), false, "none is held");
   appendShip(rec, { id: "ship-1", kind: "deploy", at: "2026-12-20T10:00:00Z", target: "web", environment: "production", commit: "c", by: "ana", data: { end: "held", now: { commit: "c", state: "held", healthy: true, url: null } } });
@@ -819,6 +897,9 @@ await leg("hub fix held deploy: the Montrics tile says how many held deploys are
   const w = await waitsOn(h), note = async (q: string, token?: string): Promise<string> => (await h.ask("GET", `/v1/montrics${q}`, undefined, token)).json.six.find((f: any) => f.id === "waiting").note;
   ok(w.n === 2 && w.note.endsWith("; 1 held deploy is counted in Needs you, not here"), w.note);
   eq([(await note("?repo=acme/held")).includes("held deploy"), (await note("?repo=acme/other")).includes("held deploy"), (await note("", h.person("vic", "viewer"))).includes("held deploy")], [true, false, false], "by repository, and to nobody who has no such card");
+  // the same record feeds Montrics' own deploy figures and the Needs you list: one deploy, one card, and never a part of what waits
+  const page = (await h.ask("GET", "/v1/montrics")).json, needs = (await h.ask("GET", "/v1/needs")).json, work = (await h.ask("GET", "/v1/work")).json.counts;
+  eq([page.deploys.made.n, page.deploys.held.n, needs.items.filter((n: any) => n.title === "web in production").length, work.held_deploys, needs.total, work.needs], [1, 1, 1, 1, w.n, w.n], "one held deploy, counted once");
   h.close();
 });
 await leg("hub fix start: a bare issue number and a pull request link are never a new app, and the line of a start names it and leads to it", async () => {

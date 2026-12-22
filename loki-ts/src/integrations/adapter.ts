@@ -4,12 +4,14 @@
 // writes a credential, and never throws: a failure comes back as { ok: false } and the caller warns and goes on.
 // No adapter result changes a verdict, an exit code or a stage status.
 
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { spawnSync } from "node:child_process";
 
 /** One outside call's outcome. `retryable` says whether the same call may succeed later (network error, 5xx, 429). */
 export type AdapterResult<T = undefined> =
   | { ok: true; value: T }
-  | { ok: false; reason: string; retryable: boolean };
+  | { ok: false; reason: string; retryable: boolean; unsupported?: true; unsure?: true };
+// unsupported: this host has no such call (said in one plain sentence in reason). unsure: the call was made and the answer could not be read.
 
 export type TicketSystem = "jira" | "linear" | "servicenow";
 
@@ -46,16 +48,65 @@ export interface TicketingAdapter {
   createChangeRecord?(input: ChangeRecordInput): Promise<AdapterResult<{ key: string; id: string }>>;
 }
 
-/** Source control. GitHub today, through autonomy/lib/engine10-push.sh (integrations/github.ts). */
+/** Source control: the calls a code host can answer, and the host says which it cannot. Any host sits behind this contract (integrations/code_hosts.ts
+ *  lists them); GitHub is one (github.ts), plain git with no forge is the default (git_plain.ts). Nothing a host sends back is ever run or obeyed. */
 export interface OpenPrInput { repoDir: string; branch: string; title: string; bodyFile: string; draft: boolean; pinnedOrigin: string; base?: string | null; env?: NodeJS.ProcessEnv }
+export type HostCall = "readIssue" | "openOrUpdatePr" | "updatePr" | "comment" | "setStatus" | "checks" | "reviews" | "mergeState" | "listChanges" | "event";
+export const HOST_CALLS: readonly HostCall[] = ["readIssue", "openOrUpdatePr", "updatePr", "comment", "setStatus", "checks", "reviews", "mergeState", "listChanges", "event"];
+/** Each call in plain words, for a line that says what a host cannot do. */
+export const HOST_CALL_WORDS: Record<HostCall, string> = {
+  readIssue: "read issues", openOrUpdatePr: "open pull requests", updatePr: "update pull requests", comment: "post comments", setStatus: "set commit statuses",
+  checks: "read checks", reviews: "read reviews", mergeState: "read merge state", listChanges: "list pull requests", event: "receive host events",
+};
+/** true, or one sentence saying why this host cannot make the call. */
+export type HostCan = Record<HostCall, true | string>;
+export interface HostAsk { repoDir: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }
 export interface SourceControlAdapter {
-  readonly system: "github";
+  readonly system: string;
+  /** True for a test double that stands in for a host; never for a real one. */
+  readonly standIn: boolean;
+  /** Whether this remote belongs to this host, by its format only; no network. */
+  owns(remote: string): boolean;
+  can(remote: string, env?: NodeJS.ProcessEnv): Promise<HostCan>;
+  readIssue(a: HostAsk & { number: number }): Promise<AdapterResult<{ title: string; body: string; state: string; url: string | null }>>;
   /** Push the branch and open a pull request, or reuse the open one for the branch. */
-  openOrUpdatePr(a: OpenPrInput): AdapterResult<{ url: string; existing: boolean | null; local: boolean }>;
+  openOrUpdatePr(a: OpenPrInput): Promise<AdapterResult<{ url: string; existing: boolean | null; local: boolean }>>;
   /** Replace a reused pull request's body (and title) and mark it ready unless keepDraft. */
-  updatePr(a: { repoDir: string; branch: string; bodyFile: string; url: string; pinnedOrigin: string; keepDraft?: boolean; title?: string; env?: NodeJS.ProcessEnv }): AdapterResult;
+  updatePr(a: { repoDir: string; branch: string; bodyFile: string; url: string; pinnedOrigin: string; keepDraft?: boolean; title?: string; env?: NodeJS.ProcessEnv }): Promise<AdapterResult>;
+  /** posted false: a comment with this marker was already there. */
+  comment(a: HostAsk & { change: string; marker: string; body: string }): Promise<AdapterResult<{ posted: boolean }>>;
   /** The loki/receipt commit status on a head sha. */
-  setStatus(a: { repoDir: string; sha: string; state: "success" | "failure"; description: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }): AdapterResult;
+  setStatus(a: { repoDir: string; sha: string; state: "success" | "failure"; description: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }): Promise<AdapterResult>;
+  checks(a: HostAsk & { change: string }): Promise<AdapterResult<{ state: "green" | "pending" | "red" | "none" }>>;
+  reviews(a: HostAsk & { change: string }): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string }[]>>;
+  mergeState(a: HostAsk & { change: string }): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null }>>;
+  listChanges(a: HostAsk & { branchPrefix?: string }): Promise<AdapterResult<{ change: string; url: string | null; title: string; head: string; draft: boolean }[]>>;
+  /** value null: the sender is not proven, nothing starts. */
+  event(a: { headers: Record<string, string>; body: string; secret: string | null }): Promise<AdapterResult<{ kind: string; change: string | null } | null>>;
+}
+
+/** A call this host does not have: ok false, unsupported, one plain sentence, never retried. */
+export const unsupported = (why: string): { ok: false; reason: string; retryable: false; unsupported: true } => ({ ok: false, reason: why, retryable: false, unsupported: true });
+
+/** The pinned origin and the repository's own origin must name the same remote, or the call is refused: a host call never goes to a remote the run did not pin.
+ *  The comparison is on the URL with any user info removed and a trailing .git or slash dropped. */
+export function originRefusal(repoDir: string, pinnedOrigin: string): string | null {
+  const norm = (u: string): string => u.trim().replace(/^(https?:\/\/)[^@/]*@/i, "$1").replace(/\.git\/?$/i, "").replace(/\/+$/, "").toLowerCase();
+  if (!pinnedOrigin.trim()) return "no pinned origin was given, so nothing was sent";
+  const r = spawnSync("git", ["-C", repoDir, "config", "--get", "remote.origin.url"], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const have = r.status === 0 ? (r.stdout ?? "").trim() : "";
+  return have && norm(have) === norm(pinnedOrigin) ? null : "the repository's origin is not the pinned origin of this run, so nothing was sent";
+}
+
+/** True only for a body signed with the shared secret: X-Hub-Signature-256 is sha256= plus the HMAC-SHA256 of the raw body. No secret, no header or a wrong one: false. */
+export function signedBy(headers: Record<string, string>, body: string, secret: string | null): boolean {
+  if (!secret) return false;
+  const low: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) low[k.toLowerCase()] = String(v);
+  const got = low["x-hub-signature-256"] ?? "";
+  const want = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+  const a = Buffer.from(got), b = Buffer.from(want);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /** Pipelines (GitHub Actions, Harness, Jenkins). C2 built one read-only implementation, the GitHub Actions observer (github.ts

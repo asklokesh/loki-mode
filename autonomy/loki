@@ -5356,6 +5356,8 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_WEBHOOK_URL|custom webhook notifications"
     "LOKI_SLACK_WEBHOOK|Slack notifications"
     "LOKI_SLACK_WEBHOOK_URL|Slack run events (loki-ts)"
+    "LOKI_TEAMS_WEBHOOK_URL|Microsoft Teams notices"
+    "LOKI_SMTP_URL|mail server for notices"
     "LOKI_DISCORD_WEBHOOK|Discord notifications"
     "LOKI_TRACE_ENDPOINT|run trace export (spans of names, times, cost and labels)"
     "LOKI_OTEL_ENDPOINT|run trace export (older name of LOKI_TRACE_ENDPOINT)"
@@ -9484,8 +9486,6 @@ cmd_trigger() {
 
     local trigger_server_script
     trigger_server_script="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/trigger-server.py"
-    local trigger_schedule_script
-    trigger_schedule_script="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/trigger-schedule.py"
     local pid_file=".loki/triggers/server.pid"
 
     case "$subcmd" in
@@ -9574,14 +9574,6 @@ print(json.loads(p.read_text()).get('port', 7373) if p.exists() else 7373)
             else
                 echo "Trigger server: not running"
             fi
-            local sched_file=".loki/triggers/schedules.json"
-            if [[ -f "$sched_file" ]]; then
-                local count
-                count=$(_SCHED_FILE="$sched_file" python3 -c "import json, os; d=json.load(open(os.environ['_SCHED_FILE'])); print(len(d) if isinstance(d,list) else len(d.get('schedules',[])))" 2>/dev/null || echo "?")
-                echo "Schedules configured: $count"
-            else
-                echo "Schedules configured: 0"
-            fi
             python3 "$trigger_server_script" --health
             ;;
         resume)
@@ -9591,43 +9583,14 @@ print(json.loads(p.read_text()).get('port', 7373) if p.exists() else 7373)
             fi
             python3 "$trigger_server_script" --resume "$1"
             ;;
-        list)
-            python3 "$trigger_schedule_script" list
-            ;;
-        add)
-            local add_type="${1:-}"
-            shift || true
-            if [[ "$add_type" == "schedule" ]]; then
-                local name="${1:-}"
-                local cron_expr="${2:-}"
-                local action="${3:-}"
-                shift 3 || true
-                if [[ -z "$name" || -z "$cron_expr" || -z "$action" ]]; then
-                    echo "Usage: loki trigger add schedule <name> <cron_expr> <action> [args...]"
-                    echo ""
-                    echo "Example:"
-                    echo "  loki trigger add schedule daily-review '0 9 * * 1-5' quality-review"
-                    echo "  loki trigger add schedule auto-issue '*/30 * * * *' run 42"
-                    return 1
-                fi
-                python3 "$trigger_schedule_script" add "$name" "$cron_expr" "$action" "$@"
-            else
-                echo "Usage: loki trigger add schedule <name> <cron_expr> <action> [args...]"
-                return 1
+        list|add|remove|daemon)
+            echo "Schedules are recurring jobs now: a file under loki/jobs, started by the Hub once you turn it on."
+            echo "Make one:   loki control jobs add nightly --when \"every day at 02:00\" --what \"owner/repo#12\""
+            echo "See them:   loki control jobs list"
+            if [ -f .loki/triggers/schedules.json ]; then
+                echo "Old schedules wait in this folder (.loki/triggers/schedules.json). Move them: loki control jobs move"
             fi
-            ;;
-        remove)
-            local name="${1:-}"
-            if [[ -z "$name" ]]; then
-                echo "Usage: loki trigger remove <name>"
-                return 1
-            fi
-            python3 "$trigger_schedule_script" remove "$name"
-            ;;
-        daemon)
-            local dry_run_flag=""
-            [[ "${1:-}" == "--dry-run" ]] && dry_run_flag="--dry-run"
-            python3 "$trigger_schedule_script" daemon $dry_run_flag
+            return 2
             ;;
         test)
             local event_type="${1:-issues}"
@@ -9733,13 +9696,8 @@ for line in sys.stdin:
             echo "  start [--port PORT] [--secret SECRET] [--dry-run]"
             echo "                        Start the webhook receiver server (default port: 7373)"
             echo "  stop                  Stop the webhook receiver server"
-            echo "  status                Show server and schedule status"
+            echo "  status                Show server status"
             echo "  resume <source>       Resume a source that auto-paused (also clears its failure count)"
-            echo "  list                  List configured schedules"
-            echo "  add schedule <name> <cron_expr> <action> [args...]"
-            echo "                        Add a cron-based schedule trigger"
-            echo "  remove <name>         Remove a schedule trigger"
-            echo "  daemon [--dry-run]    Run one pass of schedule checks (call from cron)"
             echo "  test <event-type> [--repo owner/repo] [--issue NUM]"
             echo "                        Send a test webhook event (event-types: issues, pull_request, workflow_run)"
             echo "  logs [--tail N]       Show recent trigger event log (default: last 50)"
@@ -9756,15 +9714,8 @@ for line in sys.stdin:
             echo "Auto-pause: LOKI_TRIGGER_PAUSE_AFTER=N consecutive failed runs pause a source"
             echo "(default 3, 0 disables). 'loki trigger status' shows each source's health."
             echo ""
-            echo "Schedule cron format: minute hour day-of-month month day-of-week"
-            echo "  Examples:"
-            echo "    '0 9 * * 1-5'   - 9am Mon-Fri"
-            echo "    '*/30 * * * *'  - Every 30 minutes"
-            echo "    '0 0 * * 0'     - Midnight Sunday"
-            echo ""
             echo "Examples:"
             echo "  loki trigger start --port 7373 --secret mywebhooksecret"
-            echo "  loki trigger add schedule daily-review '0 9 * * 1-5' quality-review"
             echo "  loki trigger test issues --repo owner/repo --issue 42"
             echo "  loki trigger logs --tail 20"
             echo "  loki trigger stop"

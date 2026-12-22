@@ -331,6 +331,19 @@ export class KnowledgeStore {
   }
 }
 
+/** How long the answered reads since a time took, from the "took N ms" each knowledge.read audit row carries: the one definition of query time. `what`: only
+ *  reads of that kind ("text", "symbol", "references", "facts"). */
+export function queryTimes(store: KnowledgeStore, since: string, what?: string): { n: number; p50_ms: number | null; p95_ms: number | null } {
+  const rows = store.db.query("select detail from actions where kind = 'knowledge.read' and result = 'ok' and ts >= ? and org_id is ? and (? is null or target like ?)")
+    .all(since, store.tenant || null, what ?? null, `${what ?? ""}:%`) as { detail: string }[];
+  const ms = rows.flatMap((r) => {
+    const m = /; took (\d+) ms$/.exec(r.detail);
+    return m ? [Number(m[1])] : [];
+  }).sort((a, b) => a - b);
+  const at = (q: number): number | null => (ms.length === 0 ? null : ms[Math.min(ms.length - 1, Math.ceil(q * ms.length) - 1)]!);
+  return { n: ms.length, p50_ms: at(0.5), p95_ms: at(0.95) };
+}
+
 /** The folder of the code index: beside the Hub's database for this user. */
 export const knowledgeDir = (env: NodeJS.ProcessEnv = process.env): string => join(env["HOME"] || homedir(), ".loki", "knowledge");
 

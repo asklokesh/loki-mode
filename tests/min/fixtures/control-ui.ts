@@ -1495,6 +1495,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
 // D1 to D13 below. The browser legs open the build control-ui.sh made (LOKI_UI_DIST) in the machine's own Chromium, from fixed answers or from a real
 // empty createApp; with no build or no browser they print SKIP and why, never PASS. LOKI_UI_SHOTS=<folder> also writes pictures (docs/dev/ui-rule.md).
 // Plants run 2026-12-19, each turned its leg red and was restored: App.tsx lists the server's folders again when no run names a repository (D1);
+// D9b (Connections): drop put_back from the buttons in PartRow, or draw Remove on a default row (ignore r.actions), or word a stand-in mark as "passed on the real system"; each run once red, then restored.
 // App.tsx draws the repository page for an unknown name (D2); a second table breakpoint in Settings.tsx (D3); labelTables not called (D3b); labelClass
 // forgets NOT PROVEN (D4); OverviewView draws its tiles for an empty period (D5); the checks link loses its current mark (D6); the palette row is gone
 // (D7); --fg3 back to its old grey (D8); the process ids above Details (D9); redChecks answers 0 when a repository failed (D10); Escape leaves the drawer open (D11).
@@ -1555,7 +1556,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const a = pal.paletteActions({ repos: [], org: false, onNew: () => {}, onToggleTheme: () => {} }) as { label: string }[];
     eq(["Pull request checks", "Changes", "Changes overview", "Get started", "Deploy and connect", "What is real today", "Goals"].map((l) => a.filter((x) => x.label === l).length), [1, 0, 0, 0, 0, 0, 0], "rows");
     ok(["Keys"].every((g) => a.some((x) => (x as { group?: string }).group === g)) && a.filter((x) => (x as { group?: string }).group === "Keys").length >= 5, "the keys are listed in the palette");
-    const st = readFileSync(join(ui, "components/Settings.tsx"), "utf8"); ok(st.includes("<Connect />") && st.includes("<Real />"), "Deploy and connect and What is real today are folds of Settings, not pages");
+    const st = readFileSync(join(ui, "components/Settings.tsx"), "utf8"); ok(st.includes("<Connect />") && st.includes("<Real />"), "Connections and What is real today are in Settings, not pages");
   });
   await leg("frame D9: Settings shows the process ids only under Details, says what it can see of a sign-in, and loads as a row of the table", () => {
     const info = { pid: 15974, keeper_pid: 4242, supervised: true, version: "unknown", installed_version: "unknown", latest_version: null, started_at: null, restarts: [], stopped: null, failed: null };
@@ -1568,6 +1569,39 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     ok(![model.SERVICE_HINT, model.SERVICE_DOWN, ...["back", "timeout", "unsupervised", "stopped", "error"].map((x) => model.serviceText(x))].some((x) => /dashboard/i.test(x.replace(/`[^`]*`/g, ""))), "a second name for this Hub");
     ok(/<tr><td colSpan="6"|<tr><td colspan="6"/.test(draw(se.ProvidersTable, { rows: null })), "no loading row");
   });
+  await leg("frame D9b: Connections lists every part by group with the server's titles, the mark in words, a stand-in said to be one, a removed row with Put back, no Remove on a default row, and the notice results", async () => {
+    const cx = await import(join(ui, "components/Connect.tsx")), fx = await import("./hub-pages.ts");
+    const text = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+    const noop = () => {}, on = { test: noop, ask: noop, keep: noop, remove: noop, restore: noop, notify: noop };
+    const h = draw(cx.ConnectionTable, { data: fx.CONNECTIONS, says: {}, asking: null, busy: false, notice: null, on }), t = text(h);
+    const at = fx.CONNECTIONS.groups.map((g: { title: string }) => t.indexOf(g.title)); ok(at.every((i: number) => i >= 0) && at.every((i: number, k: number) => k === 0 || i > at[k - 1]), `groups out of the server's order: ${at}`);
+    for (const w of ["Plain git", "GitHub", "Kubernetes", "Postgres", "A file of keys", "A webhook", "A model endpoint", "passed on a stand-in", "not run", "the gh login on this machine", "Needs no key", "Not tested yet", "Last tested", "Tried before release"]) ok(t.includes(w), `missing "${w}"`);
+    ok(t.includes("This is a stand-in, not the real system.") && t.includes("a local folder standing in for the remote"), "a stand-in is not said to be one, or not what it ran against");
+    const tried = { ...fx.CONNECTIONS, rows: fx.CONNECTIONS.rows.map((r: { id: string }) => (r.id === "deploy/kubernetes" ? { ...r, mark: "stand-in", mark_words: "passed on a stand-in" } : r)) };
+    ok(text(draw(cx.ConnectionTable, { data: tried, says: {}, asking: null, busy: false, notice: null, on })).includes("So far it was tried on a stand-in, not on the real system."), "a real part that only passed on a stand-in is not said to be so");
+    ok(t.includes("Plain git is what Loki falls back to, so it cannot be removed.") && !h.includes('aria-label="Remove Plain git"'), "a default row offers Remove, or does not say why not");
+    ok(h.includes('aria-label="Test Plain git"') && h.includes('aria-label="Remove GitHub"') && h.includes('aria-label="Put back Kubernetes"') && !h.includes('aria-label="Remove Kubernetes"'), "buttons do not follow the row's actions");
+    ok(t.includes("Removed") && t.includes("and it did not pass") && !t.includes("and it did not answer") && !t.includes("Last answered") && t.includes("Send a test notice"), "removed row, failed answer or notice button missing");
+    ok(h.includes('class="tw"') && /class="chip (idle|c-rev)"/.test(h) && !/style=/.test(h), "a table outside .tw, or a chip or style of the page's own");
+    const asked = text(draw(cx.ConnectionTable, { data: fx.CONNECTIONS, says: {}, asking: "code-host/github", busy: false, notice: null, on }));
+    ok(asked.includes("Remove GitHub? What it does for you stops until you put it back: Reads the issue and opens a pull request for it.") && asked.includes("Keep it"), "Remove does not ask once, saying what stops");
+    ok(text(draw(cx.ConnectionTable, { data: fx.CONNECTIONS, says: { "code-host/github": "GitHub answered." }, asking: null, busy: false, notice: null, on })).includes("GitHub answered."), "the answer sentence is not shown");
+    const n = text(draw(cx.NoticeLines, { out: { none_set: false, results: [{ channel: "webhook", outcome: "delivered", note: "The webhook took it.", at: "x", stand_in: true }, { channel: "email", outcome: "failed", note: "No mail server answered.", at: "x", stand_in: false }, { channel: "slack", outcome: "unknown", note: "Slack sent no answer.", at: "x", stand_in: false }] } }));
+    ok(n.includes("webhook : delivered. The webhook took it.") && n.includes("email : failed. No mail server answered.") && n.includes("slack : not known. Slack sent no answer."), n);
+    const quiet = text(draw(cx.NoticeLines, { out: { none_set: true, results: [], silent: [{ channel: "slack", note: "it is set, and it was removed. Put it back" }] } }));
+    ok(quiet.includes("slack : nothing sent. It is set, and it was removed. Put it back.".replace("It is", "it is")) && !quiet.includes(cx.NO_CHANNEL), `a channel that is set and removed reads as not set: ${quiet}`);
+    ok(text(draw(cx.NoticeLines, { out: { none_set: false, results: [{ channel: "email", outcome: "failed", note: "the mail server stopped answering", at: "x", stand_in: true }] } })).includes("stopped answering. This was a stand-in"), "two sentences run into each other");
+    ok(text(draw(cx.NoticeLines, { out: { none_set: true, results: [] } })).includes(cx.NO_CHANNEL), "no channel set is not said");
+    ok(se.settingsTabsOf(false, { kind: "owner", actor: "a" }).map((x: [string, string]) => x[1]).slice(0, 2).join() === "This Hub,Connections", "Connections is not the tab after This Hub");
+    ok(!se.settingsTabsOf(false, { kind: "person", actor: "a", scopes: [] }).some((x: [string, string]) => x[0] === "connections"), "a person who may not change it sees the tab");
+    ok(se.settingsTabsOf(false, null).some((x: [string, string]) => x[0] === "connections") && !se.settingsTabsOf(true, null).some((x: [string, string]) => x[0] === "connections"), "the owner of a Hub with no organisations does not see the tab, or a person the server did not name does");
+    const away = text(draw(se.Settings, { tab: "connections", who: { kind: "person", actor: "a", scopes: [] }, tenancy: false, start: null })); ok(away.includes(cx.NOT_ALLOWED) && away.includes("Go to This Hub"), "the not allowed sentence or the way back is missing");
+    eq(cx.NOT_ALLOWED, "An admin of the organisation, or the owner of this Hub, sets connections.", "words");
+    eq([router.parse("#settings/connections").hub, router.parse("#settings/connections").tab], ["settings", "connections"], "address");
+    ok(pal.paletteActions({ repos: [], org: false, onNew: noop, onToggleTheme: noop }).some((x: { label: string }) => x.label === "Connections"), "no palette entry");
+    ok(["getConnections", "testConnection", "removeConnection", "restoreConnection", "testNotices"].every((f) => typeof api[f] === "function"), "api");
+    ok(Array.isArray(cx.NETWORK_LINES) && typeof cx.NETWORK_NOTE === "string", "NETWORK_LINES and NETWORK_NOTE stay exported");
+  });
   await leg("frame D10: the sidebar's red count is only what was read: red checks of owner/name repositories, ten at most, nothing when a repository failed and none was red", async () => {
     const c = (kind: string | null, conclusion = "neutral") => ({ check: { kind, conclusion } }), asked: string[] = [];
     const read = async (r: string) => { asked.push(r); if (r === "a/down") throw new api.HttpError(502, "x"); if (r === "a/no") throw new api.HttpError(403, "x"); return { prs: r === "a/red" ? [c("FAILED", "failure"), c("NOT_PROVEN"), { check: { kind: null, conclusion: "failure", title: "Not proven: a test fails on this pull request" } }, c(null, "failure"), { check: null }] : [c("VERIFIED", "success")] }; };
@@ -1576,6 +1610,92 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     asked.length = 0; await data.redChecks(["a/no", "a/ok"], read); eq(asked, ["a/no"], "not allowed: asked once");
     ok(!shell({}).includes("with a failing test") && shell({ redChecks: 2 }).includes('2<span class="sr"> with a failing test</span>'), "shown only when known");
   });
+
+  // ---- Release 13.12.0: four things drawn on the pages that exist (changes to look at, the app door with its plan, lines, tell me here), each from fixed data. Plants (written, not run):
+  // Change draws an approve button (D15); triedLine words "not run" as a pass (D16); usd null drawn as $0.00 (D17); the person's order is sorted by name (D18). ----
+  {
+    const ne = await import(join(ui, "components/NeedsYou.tsx")), ad = await import(join(ui, "components/AppDoor.tsx")), ln = await import(join(ui, "components/Lines.tsx")), cx = await import(join(ui, "components/Connect.tsx"));
+    const noop = () => {};
+    const plain = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
+    const act = (id: string, o: Record<string, unknown> = {}) => ({ id, label: id, primary: false, method: "POST", path: `/v1/x/${id}`, body: null, ask: [], confirm: null, instead: null, ...o });
+    const risk = (o: Record<string, unknown> = {}) => ({ tier: "high", reading: "look", reasons: ["It changes how sign-in works."], look: [{ path: "src/auth.ts", line: 12, why: "The check on the token moved.", href: "https://github.com/acme/api/pull/7/files" }, { path: "src/db.ts", line: null, why: "A query was added.", href: null }], not_checked: ["The migration was not run."], kind: "api", record: { kind: "api", calls: 9, wrong: 2 }, mine: null, wrong_call: act("wrong_call", { label: "Loki read the risk wrong", path: "/v1/needs/wrong-call" }), ...o });
+    const need = (id: string, r: unknown) => ({ id, kind: "approval", title: `Change ${id}`, repo: "acme/api", why: "w", at: "2026-12-20T10:00:00Z", link: `#run/s/${id}`, run: { source_id: "s", run_id: id }, question: null, items: [], pr_url: null, goal: null, steps: [], app: null, risk: r });
+    const answer = (changes: unknown[]) => ({ changes, items: [], total: changes.length, next_cursor: null, can: { answer: true }, others: 0 });
+    await leg("frame D15: Changes to look at is one group under what waits on a person; a change says its tier, why, where to look first, what was not looked at, the record of its kind and a way to say Loki read it wrong, and keeps the question, items and buttons of its need; routine ones fold under one line; nothing offers approve or merge", () => {
+      const h = draw(ne.NeedsView, { a: answer([need("a", risk()), need("b", risk({ tier: "low", reading: "routine", not_checked: [], wrong_call: act("wrong_call", { instead: "A person says whether Loki read this change wrongly." }) }))]), error: null, loading: false, onRetry: noop, onDone: noop }), t = plain(h);
+      ok(t.includes("Changes to look at") && t.includes("Look here first") && t.includes("Not looked at") && t.includes("The migration was not run."), `group or its parts missing: ${t.slice(0, 300)}`);
+      ok(t.includes("People said Loki read 9 changes of this kind wrongly."), "the record of the kind");
+      ok(/<a [^>]*href="https:\/\/github.com\/acme\/api\/pull\/7\/files"/.test(h) && t.includes("src/db.ts A query was added."), "a place links only when the server gave an address");
+      ok(t.includes("1 routine change") && !t.includes("Nothing was left out.") /* folded */, "the routine one is folded under one line");
+      ok(/<details><summary>Details<\/summary>.*Loki read the risk wrong.*<\/details>/s.test(h) && !/Approve|Merge/i.test(t.replace("it approves and merges nothing.", "")), "the way to say it is wrong is under Details, and nothing approves or merges");
+      const only = plain(draw(ne.NeedsView, { a: answer([need("b", risk({ reading: "routine", not_checked: [], wrong_call: act("wrong_call", { instead: "A person says whether Loki read this change wrongly." }) }))]), error: null, loading: false, onRetry: noop, onDone: noop }));
+      ok(only.includes("1 routine change") && !only.includes("Loki read the risk wrong"), "an agent sees the sentence and no button");
+      const none = plain(draw(ne.Change, { n: need("c", risk({ not_checked: [] })), onDone: noop })); ok(none.includes("Nothing was left out."), "an empty not_checked reads Nothing was left out.");
+      ok(plain(draw(ne.Change, { n: { ...need("d", risk()), actions: [act("start_again", { label: "Start it again" })] }, onDone: noop })).includes("Start it again"), "a button of the need stays on its card");
+      ok(draw(ne.Changes, { changes: [need("n", null)], onDone: noop }) === "", "a need with no stored reading is not drawn as a change");
+    });
+    await leg("frame D15a: what waits on a person comes first, a question at the top; a routine change whose run failed or that asks something is not folded away", () => {
+      const q = { ...need("q", null), kind: "question", title: "Which currency", link: "#run/s/q" }, hold = { ...need("h", null), kind: "hold", title: "The payments hold" };
+      const failed = { ...need("f", risk({ reading: "routine" })), lines: { label: "FAILED", asked: "a", done: "b", left: "c" } }, asks = { ...need("k", risk({ reading: "routine" })), kind: "question", title: "Change k asks" };
+      const t = plain(draw(ne.NeedsView, { a: { ...answer([need("a", risk()), failed, asks]), items: [hold, q], total: 5 }, error: null, loading: false, onRetry: noop, onDone: noop }));
+      const at = ["Which currency", "The payments hold", "Changes to look at", "Change f"].map((x) => t.indexOf(x));
+      ok(at.every((x, i) => x >= 0 && (i === 0 || x > at[i - 1]!)), `order: ${at.join()} ${t.slice(0, 400)}`);
+      ok(!/\d routine change/.test(t), "a failed run and one that asks are shown, not folded");
+      ok(draw(ne.NeedsView, { a: { ...answer([]), items: [q], total: 1 }, error: null, loading: false, onRetry: noop, onDone: noop }).includes('id="need-s-q"'), "a card has an address to scroll to");
+    });
+    await leg("frame D15c: the card of old schedules names each with its own Turn on and Leave it off, one button for all, and what was left out with why", () => {
+      const j = (name: string, note: string | null) => ({ id: name, name, repo: "github.com/acme/api", when: "every day at 02:00", what: "Fix the flaky test", note, actions: [act("on", { label: "Turn on", primary: true }), act("off", { label: "Leave it off" })] });
+      const card = { ...need("jobs:moved", null), kind: "hold", run: null, title: "Your old schedules are recurring jobs now", why: "They are off. Turn on what should start by itself again.", link: "#work?view=jobs", jobs: [j("nightly", null), j("weekly", "It was turned off before, too.")], left_out: [{ repo: "github.com/acme/api", name: "report", why: "it printed a report and started no work" }], actions: [act("on", { label: "Turn them all on", primary: true })] };
+      const h = draw(ne.NeedsView, { a: { ...answer([]), items: [card], total: 1 }, error: null, loading: false, onRetry: noop, onDone: noop }), t = plain(h);
+      ok(t.includes("RECURRING JOB") && t.includes("nightly") && t.includes("weekly") && (h.match(/>Turn on</g) ?? []).length === 2 && t.includes("Turn them all on") && t.includes("It was turned off before, too."), t);
+      ok(t.includes("report : it printed a report and started no work.") || t.includes("report: it printed a report and started no work."), `left out: ${t}`);
+      ok(!/\blines?\b/i.test(t), "no word line");
+    });
+    await leg("frame D15b: an old question address says what became of it above the list, and opens as it always did", () => {
+      eq([router.questionOf(router.parse("#needs/answer?run=src-api%2Fe10-1")), router.questionOf(router.parse("#needs/answer")), router.parse("#needs/answer").hub], [{ source: "src-api", run: "e10-1" }, null, "needs"], "address");
+      const t = plain(draw(ne.NeedsView, { a: answer([]), error: null, loading: false, onRetry: noop, onDone: noop, told: { state: "answered", by: "ana", at: "2026-12-20", say: "This question was answered by ana on 2026-12-20." } }));
+      ok(t.includes("This question was answered by ana on 2026-12-20.") && !t.includes("Nothing is waiting on you."), t);
+    });
+    await leg("frame D16: the door shows Open your app and a put button only when the server listed it; the plan says one line per change and how it was tried; not run is never a pass", () => {
+      const door = { target: "web", open: { environment: "staging", url: "https://stg.example.com" }, actions: [act("put_staging", { label: "Put it in staging" }), act("put_live", { label: "Put it live", ask: [{ name: "confirm", label: "Type production to confirm", required: true }] }), act("take_back", { label: "Take back staging", body: { environment: "staging" } }), act("take_back", { label: "Take back live", body: { environment: "production" } })] };
+      const t = plain(draw(ad.AppDoor, { repo: "github.com/acme/api", door }));
+      ok(t.includes("Open your app") && t.includes("Put it in staging") && t.includes("Put it live") && t.includes("Take back staging") && t.includes("Take back live") && !t.includes(ad.NOT_THIS), t);
+      ok(plain(draw(ad.AppDoor, { repo: "r", door, notThis: true })).includes("not this change"), "on the page of a run it says the app is not this change");
+      const no = plain(draw(ad.AppDoor, { repo: "r", door: { target: "web", open: null, actions: [act("put_live", { instead: "The person who runs this Hub decides this." })] } }));
+      ok(!no.includes("Open your app") && !no.includes("Put live") && no.includes("The person who runs this Hub decides this."), no);
+      const p = (tried: unknown, more: object = {}) => plain(draw(ad.PlanText, { plans: [{ target: "web", environment: "staging", provider: "x", commit: "abc1234def56789", keys_from: "env", ok: true, ...more, changes: ["Replace build abc with def", "Run the migration"], note: "Takes about a minute.", tried }] }));
+      const standIn = p({ adapter: "deploy/x", mark: "stand-in", words: "passed on a stand-in", against: "local-sim", checked_at: "2026-12-20T09:00:00Z" });
+      ok(standIn.includes("Replace build abc with def") && standIn.includes("Run the migration") && standIn.includes("Tried against: passed on a stand-in (local-sim), 2026-12-20"), standIn);
+      const notRun = p({ adapter: "deploy/x", mark: "not run", words: "passed", against: null, checked_at: null }); ok(notRun.includes("Tried against: not run") && !notRun.includes("passed"), notRun);
+      ok(standIn.includes("Build abc1234def56"), "the build the yes is for is shown");
+      const tried = { adapter: "deploy/x", mark: "real", words: "passed", against: null, checked_at: null }, stuck = p(tried, { blocked: ["this build is not on preview yet"], next: "preview" }); ok(stuck.includes("This build is not on preview yet."), `what is missing is said: ${stuck}`);
+      ok(p(tried, { there: true, changes: [] }).includes("This build is already there"), "a build that is there already");
+    });
+    await leg("frame D17: recurring jobs show when, what, where, leave, owner and stand-in in sentences, how it is doing with the reason, a cost that was not measured as that, bad files and a Hub that stopped looking above the rows, and the empty state gives the command", () => {
+      const job = (o: Record<string, unknown> = {}) => ({ id: "1a2b3c4d5e6f7a8b", name: "nightly", repo: "acme/api", file: "loki/jobs/nightly.json", sha256: "0", when: "Every day at 02:00", what: "Fix the flaky test", where: "acme/api", leave: "nothing beyond a draft", owner: "ana", stand_in: "bo", off: false, off_by: null, off_at: null, next_due: "2026-12-23T02:00:00Z", waits: null, on_by: "ana", lamp: "red", lamp_word: "Needs a look", lamp_why: "It was due at 02:00 and did not start.", runs: [{ firing: "f1", due_at: "2026-12-21T02:00:00Z", fired_at: "2026-12-21T02:00:05Z", cause: "schedule", late: false, state: "fired", note: null, by: null, run: { source_id: "s", run_id: "r1" }, label: "VERIFIED", usd: null }], runs_total: 1, usd_total: null, usd_runs: 0, call: null, pace_usd_week: null, pace_say: "not measured", moved_from: "schedules.json:old", trace_id: null, actions: [act("run_once", { label: "Run once now" })], ...o });
+      const a = { jobs: [job(), job({ id: "2", name: "weekly", lamp: "off", lamp_word: "Off", off: true, lamp_why: "It is off.", owner: "Nobody owns this job yet. Name an owner and a stand-in in its file.", call: "http://127.0.0.1:1/v1/jobs/2/fire", usd_total: 3, usd_runs: 2, moved_from: null, runs: [], runs_total: 5, actions: [act("on", { label: "On" })] })], bad: [{ repo: "acme/api", file: "loki/jobs/bad.json", why: "when is missing" }], read_at: "x", keeper: { alive: false, last_tick_at: null } };
+      const t = plain(draw(ln.LinesView, { a, error: null, onRetry: noop, onDone: noop }));
+      ok(t.includes("It was due at 02:00 and did not start.") && t.includes("NEEDS A LOOK") && t.includes("OFF") && t.includes("Run once now") && t.includes("Not measured.") && !t.includes("$0.00") && t.includes("$3.00 so far over 2 runs with a known price, of 5 started"), t);
+      ok(t.includes("Every day at 02:00") && t.includes("Fix the flaky test") && t.includes("nothing beyond a draft") && t.includes("An old schedule, old") && !t.includes("schedules.json:"), "sentences or the move are missing");
+      ok(t.includes("Nobody owns this job yet. Name an owner and a stand-in in its file.") && t.includes("loki/jobs/bad.json in acme/api could not be read, so it starts nothing: when is missing.") && t.includes("nothing starts by itself until it does") && t.includes("/v1/jobs/2/fire"), "owner, bad file or keeper not said");
+      ok(!/\blines?\b/i.test(t), "no word line"); ok(t.indexOf("nothing starts by itself until it does") < t.indexOf("nightly"), "bad files and the keeper are said above the rows");
+      ok(plain(draw(ln.LinesView, { a: { ...a, jobs: [], bad: [], keeper: { alive: true, last_tick_at: "x" } }, error: null, onRetry: noop, onDone: noop })).includes("loki control jobs add nightly"), "the empty state gives the command");
+      ok(plain(draw(ln.LinesView, { a: null, error: null, onRetry: noop, onDone: noop })).includes("Reading the recurring jobs"), "loading");
+      ok(plain(draw(ln.LinesView, { a: null, error: { status: 403, message: "x" }, onRetry: noop, onDone: noop })).includes(ln.JOBS_NOT_ALLOWED), "not allowed");
+    });
+    await leg("frame D18: Tell me here lists the set channels in the person's order with Up and Down, Save and Test, and the record under Details names a stand-in", () => {
+      const c = { person: "ana", say: null, channels: ["slack", "email"], available: [{ channel: "email", set: true, off: false, where: "ana@example.com", stand_in: false }, { channel: "slack", set: true, off: false, where: "a channel", stand_in: true }, { channel: "teams", set: false, off: false, where: "", stand_in: false }], record: [{ question_key: "q", channel: "slack", outcome: "delivered", note: "Slack took it.", stand_in: true, at: "2026-12-20T10:00:00Z", run: null }] };
+      const on = { up: noop, down: noop, use: noop, leave: noop, save: noop, test: noop, retry: noop };
+      const h = draw(cx.TellHereView, { c, order: c.channels, error: null, busy: false, said: null, notice: null, on }), t = plain(h);
+      ok(t.includes("Tell me here") && t.indexOf("slack") < t.indexOf("email") && t.includes("Up") && t.includes("Down") && t.includes("Save") && t.includes("Test"), t);
+      ok(!t.includes("teams is set"), "a channel that is not set is not offered");
+      ok(t.includes("This was a stand-in, not the real service."), "a stand-in row is named as one");
+      ok(plain(draw(cx.TellHereView, { c: { ...c, channels: [] }, order: [], error: null, busy: false, said: null, notice: null, on })).includes(cx.TELL_NOWHERE), "an empty order says nowhere");
+      ok(plain(draw(cx.TellHereView, { c: { ...c, available: [] }, order: [], error: null, busy: false, said: null, notice: null, on })).includes(cx.NO_SET_CHANNEL), "no channel set");
+      ok(t.indexOf("a channel") > t.indexOf("Details"), "the name of a setting is under Details");
+      ok(plain(draw(cx.TellHereView, { c: { ...c, channels: [], say: "The channels of this Hub belong to the organisation that runs it." }, order: [], error: null, busy: false, said: null, notice: null, on })).includes("belong to the organisation that runs it"), "a person of another organisation is told why");
+    });
+  }
 
   // ---- Release 12.0.0: goals in the frame (H1 to H7). Plants run 2026-12-19, each turned its leg red and was restored: programs.ts goalBucket lists a finished goal under Needs you (H1);
   // goalIdOf links every change (H2); readGoals drops its one-minute wait (H7). ----
@@ -1846,6 +1966,26 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         ok(!/has not worked|None seen yet|no work under|knows \(give/.test(await text()), "a denial"); eq(await p.evaluate(() => document.querySelectorAll(".err,.msg.bad").length), 0, "red text");
         await snap(p, "folder-1280-light"); await p.click("text=Show its runs in All work"); await p.waitForSelector(".list a.row");
         await p.waitForFunction(() => document.querySelectorAll(".list a.row").length === 1); ok((await text()).includes("plain-folder \u00b7 brief"), "the row does not say where"); await p.close();
+      });
+      await leg("974 plan: a line is changed on the goal's page, Loki plans again, and the new plan with its Go comes back to the page by itself", async () => {
+        const p = await b.newPage({ viewport: { width: 1280, height: 900 } }), at = new Date().toISOString();
+        p.setDefaultTimeout(20_000);
+        const plan = (text: string, waiting: boolean) => ({ program_id: "p", text: "Plan", lines: [{ id: "L1", text, state: "open" }], shown: waiting ? { at, on: "record", waits: true, until: new Date(Date.now() + 600_000).toISOString() } : null, waiting, how: ["go"] });
+        let sent = 0, asked = 0;
+        await p.route("**/v1/programs/*/plan*", async (r: any) => {
+          if (r.request().method() === "POST") { sent++; return r.fulfill({ json: { ok: true, applies: "Loki plans again." } }); }
+          if (sent) asked++;
+          return r.fulfill({ json: sent === 0 ? plan("The export is a table", true) : asked <= 2 ? plan("The export is a file", false) : plan("The export is a file", true) });
+        });
+        await p.goto(`${standIn.url}#goal/${newer.GOAL}`);
+        await p.waitForSelector("text=The export is a table");
+        await p.click('button[aria-label^="Change line L1"]');
+        await p.fill("#plan-L1", "The export is a file");
+        await p.keyboard.press("Enter");
+        await p.waitForSelector("text=Loki is planning again with your change.");
+        await p.waitForSelector("text=The export is a file");
+        ok(await p.locator('button:text-is("Go")').isVisible(), "the new plan has its Go");
+        eq(sent, 1, "one change was sent"); await p.close();
       });
       await leg("frame D13: j walks every piece of work, also past rows that share an address, and k walks back", async () => {
         const p = await open(`${W}#all`, 1280, "light", ".list a.row"), seen: string[] = [];

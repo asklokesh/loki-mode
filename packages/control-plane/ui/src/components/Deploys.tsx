@@ -5,12 +5,14 @@
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 import { getShipHistory, HttpError, type DeployChecks, type ShipEnvironment, type ShipLine, type ShipRepo, type Standing } from "../api";
 import { ago, day, safeHttpsHref } from "../lib/model";
-import { useAct, useTenancy } from "../lib/data";
+import { useAct } from "../lib/data";
 import { labelClass } from "../lib/pages";
 import { useRoute } from "../lib/router";
 import { acceptDeploy, rollBackDeploy } from "../lib/ship";
+import { AppDoor } from "./AppDoor";
 import { Icon } from "./Icon";
 import { Moves } from "./Moves";
+import { ProgramMoves, stamp } from "./ProgramMoves";
 import { EmptyState, Loading, Said, Say } from "./Shell";
 
 const s = (n: number): string => (n === 1 ? "" : "s");
@@ -30,27 +32,29 @@ function standingLine(x: Standing): string {
 /** The word, the chip and the tone of one line of the record. */
 function wordOf(l: ShipLine): { word: string; cls: string; tone: string } {
   const end = l.data.end;
-  if (l.kind === "rollback") return end === "rolled back" ? { word: "ROLLED BACK", cls: labelClass("TESTED"), tone: "warn" } : { word: "ROLLBACK FAILED", cls: labelClass("FAILED"), tone: "bad" };
+  if (l.kind === "rollback") return end === "rolled back" ? { word: "ROLLED BACK", cls: labelClass("TESTED"), tone: "warn" } : end === "held" && l.data.rolled_back?.unseen ? { word: "WAITS FOR YOU", cls: labelClass("NOT_PROVEN"), tone: "warn" } : { word: end === "held" ? "ROLLBACK ON HOLD" : "ROLLBACK FAILED", cls: labelClass("FAILED"), tone: "bad" };
   if (l.kind === "deploy") {
     if (end === "accepted") return { word: "ACCEPTED", cls: labelClass("VERIFIED"), tone: "ok" };
     if (end === "rolled back") return { word: "ROLLED BACK", cls: labelClass("TESTED"), tone: "warn" };
     if (end === "held") return { word: "ON HOLD", cls: labelClass("NOT_PROVEN"), tone: "warn" };
     return end === "started" ? { word: "NOT FINISHED", cls: labelClass("NOT_PROVEN"), tone: "warn" } : { word: "FAILED", cls: labelClass("FAILED"), tone: "bad" };
   }
+  if (l.kind === "accept" && end === "held") return { word: "STILL ON HOLD", cls: labelClass("NOT_PROVEN"), tone: "warn" };
   if (l.kind === "accept") return l.data.withdrawn ? { word: "ACCEPTANCE TAKEN BACK", cls: labelClass("NOT_PROVEN"), tone: "warn" } : { word: "ACCEPTED BY A PERSON", cls: labelClass("TESTED"), tone: "ok" };
-  const other = { yes: "YES GIVEN", approval: "APPROVED", database: "DATABASE", incident: "INCIDENT" }[l.kind];
+  const other = { yes: "YES GIVEN", approval: "APPROVED", database: "DATABASE", incident: "INCIDENT", program: "CHANGE" }[l.kind];
   return { word: other, cls: labelClass(l.kind === "incident" ? "FAILED" : ""), tone: l.kind === "incident" ? "bad" : "idle" };
 }
 function sayOf(l: ShipLine): string {
   const d = l.data;
   const by = l.by ? ` by ${l.by}` : "";
-  if (l.kind === "yes") return `A yes for this build${by}.`;
+  if (l.kind === "yes") return d.via ? `${l.by ?? "A named approver"}, a named approver, said yes, from ${d.via}, on ${stamp(l.at)}.` : `A yes for this build${by}, on ${stamp(l.at)}.`;
   if (l.kind === "approval") return `${ended(`approved ${(d.class ?? "a change").replace(/-/g, " ")}${by}`)}${d.note ? ` ${ended(d.note)}` : ""}`;
   if (l.kind === "accept" && d.finding) return `${ended(`${d.withdrawn ? "no longer accepted" : "a safety finding was accepted"}${by}: ${d.finding.plain ?? "not named"}`)}${d.reason ? ` The reason: ${ended(d.reason)}` : ""}`;
+  if (l.kind === "accept" && d.end === "held") return ended(`asked to accept${by}, and it stays on hold: ${d.reason ?? "no reason was recorded"}`);
   if (l.kind === "accept") return `${ended(`accepted${by}: ${d.reason ?? "no reason was recorded"}`)}${d.held_for ? ` It was held because: ${ended(d.held_for)}` : ""}`;
   if (l.kind === "database") return `A database was made${by}.`;
   if (l.kind === "incident") return `An incident was linked to this build${by}.`;
-  const back = d.rolled_back ? ` It went back to ${short(d.rolled_back.to)}.` : "";
+  const back = d.rolled_back?.unseen ? ` The files of build ${short(d.rolled_back.to)} are back in the repository. Loki cannot see when they run: look, then accept.` : d.rolled_back ? ` It went back to ${short(d.rolled_back.to)}.` : "";
   if (l.kind === "rollback") return `${ended(`taken back${by}${d.reason ? `: ${d.reason}` : ""}`)}${back}`;
   if (d.end === "started") return "It started and did not end, so what is there is not known.";
   return `${d.decision?.reason ? ended(d.decision.reason) : ended(d.end ?? "no result was recorded")}${back}`;
@@ -75,7 +79,7 @@ function Checks({ c }: { c: DeployChecks }) {
 function Line({ l }: { l: ShipLine }) {
   const w = wordOf(l);
   const link = safeHttpsHref(l.data.link);
-  const data = [l.data.data?.note, l.data.rolled_back?.data?.note].filter((x): x is string => !!x);
+  const data = [l.data.data?.note, l.data.rolled_back?.data?.note, l.data.data_back?.note].filter((x): x is string => !!x);
   return (
     <li className="item" style={{ gridTemplateColumns: "18px minmax(0,1fr)" }}>
       <span className={`st ${w.tone}`} style={{ marginTop: 4 }} />
@@ -145,7 +149,7 @@ function Place({ now, lines, target, environment, repo, canDecide, onDecided }: 
 }
 
 function History({ repos, canDecide, onDecided }: { repos: readonly ShipRepo[]; canDecide: boolean; onDecided: () => void }) {
-  if (repos.length === 0) return <EmptyState say="Nothing has been deployed through Loki on this computer yet." next={<p className="plain"><Say text="A deploy is started by a person, in a terminal: `loki deploy to preview`." /></p>} />;
+  if (repos.length === 0) return <EmptyState say="Nothing has been deployed through Loki on this computer yet." next={<p className="plain"><Say text="A deploy is started by a person, in a terminal: `loki deploy to preview`. A change across several repositories is first moved with `loki deploy program <id> --target T --environment E`, and has its card here after that." /></p>} />;
   return <>{repos.map((r) => {
     const places = new Map<string, { target: string; environment: ShipEnvironment }>();
     for (const x of [...r.environments, ...r.history]) if (x.target && x.environment) places.set(`${x.target} ${x.environment}`, { target: x.target, environment: x.environment });
@@ -154,7 +158,9 @@ function History({ repos, canDecide, onDecided }: { repos: readonly ShipRepo[]; 
     return (
       <Fragment key={r.repo}>
         <h2>{r.repo.replace(/^github\.com\//, "")}</h2>
+        {(r.door ?? []).map((d) => <AppDoor key={`door ${d.target}`} repo={r.repo} door={d} onDone={onDecided} />)}
         {sorted.map((p) => <Place key={`${p.target} ${p.environment}`} {...p} repo={r.repo} canDecide={canDecide} onDecided={onDecided} now={r.environments.find((e) => e.target === p.target && e.environment === p.environment)} lines={r.history.filter((l) => l.target === p.target && l.environment === p.environment)} />)}
+        <ProgramMoves repo={r.repo} programs={r.programs} canDecide={canDecide} onDone={onDecided} />
         {elsewhere.length ? <div className="card"><h3>Approvals</h3><ul style={{ listStyle: "none", margin: "12px 0 0", padding: 0 }}>{[...elsewhere].reverse().map((l) => <Line key={l.id} l={l} />)}</ul></div> : null}
       </Fragment>
     );
@@ -180,20 +186,18 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
 
 export function Deploys() {
   const route = useRoute();
-  const tenancy = useTenancy();
-  const [repos, setRepos] = useState<ShipRepo[] | null>(null);
+  const [repos, setRepos] = useState<ShipRepo[] | null>(null), [canDecide, setCanDecide] = useState(false);
   const [err, setErr] = useState<DeploysViewProps["err"]>(null);
   const [again, setAgain] = useState(0);
   const only = route.query?.["repo"];
   useEffect(() => {
     let live = true;
     setErr(null);
-    getShipHistory().then((x) => { if (live) setRepos(x.repos); }).catch((e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
+    getShipHistory().then((x) => { if (live) { setRepos(x.repos); setCanDecide(x.can_decide === true); } }).catch((e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
     return () => { live = false; };
   }, [again]);
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   // the held count is part of Needs you: the rest of the page reads it again
   const decided = useCallback((): void => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }, []);
-  const canDecide = !tenancy.on || tenancy.who?.kind === "owner";
   return <DeploysView repos={repos && only ? repos.filter((r) => r.repo === only) : repos} err={err} onRetry={retry} canDecide={canDecide} onDecided={decided} after={<Moves quiet />} />;
 }

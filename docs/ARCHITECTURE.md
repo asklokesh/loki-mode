@@ -223,15 +223,17 @@ not build a retrieval engine. It adopts two open parts and keeps only the
 joins, the facts and the permissions.
 
 **The engine.** Code symbols and references come from SCIP indexers, one per
-language, each writing the same open index format. Text search comes from
-zoekt, a trigram index for source code. Documents, tickets and facts use
+language, each writing the same open index format. Text search is built in: a SQLite FTS5 trigram index in the code
+database, filled for the changed files only and asked in one query over every repository the asker may read (`knowledge/text_search.ts`). zoekt, a trigram
+index for source code, answers instead when it is on the PATH; both sit behind one contract with a conformance check. Documents, tickets and facts use
 full-text search in the Hub's own SQLite database. Measured on 2026-12-21, on
 this repository (2,374 tracked files; 129,231 lines of TypeScript, 82,915 of
 Python), on one Apple laptop, one process at a time:
 
 | Part | Licence, read in its own repository | Languages | Index time, peak memory, index size | How it is queried | On one modest server |
 |---|---|---|---|---|---|
-| zoekt (`sourcegraph/zoekt`) | Apache-2.0 | Any text | 1.7 s, 342 MB, 102 MB for all 2,374 files | A command that prints JSON lines; 0.03 s once the index is in the file cache | Three static Go binaries; no server process is needed, a web server is optional |
+| Built-in text index (SQLite FTS5, trigram) | SQLite, public domain | Any text, files up to 512 KB, binary files skipped | Measured on made-up repositories, below | One SQL query over all allowed repositories | Nothing to install |
+| zoekt (`sourcegraph/zoekt`), optional | Apache-2.0 | Any text | 1.7 s, 342 MB, 102 MB for all 2,374 files | A command that prints JSON lines; 0.03 s once the index is in the file cache | Three static Go binaries; no server process is needed, a web server is optional |
 | scip-typescript 0.6.2 | Apache-2.0 | TypeScript, JavaScript | 8.3 s, 1.07 GB, 41 MB for `loki-ts/` | An index file, read by Loki | A Node command; needs the repository's own dependencies installed |
 | scip-python 0.6.8 | MIT | Python | 6.1 s, 376 MB, 0.7 MB for `mcp/` | The same index file | A Node command |
 | scip-go | Apache-2.0 | Go | Not measured (no Go repository at hand) | The same index file | A Go binary |
@@ -241,10 +243,29 @@ Python), on one Apple laptop, one process at a time:
 index format is one file with one schema, so a language is added by naming its
 indexer, never by writing a parser. zoekt needs no service. The indexers are not bundled: they run when they are on
 the PATH, and `loki knowledge sources` prints the one install command for each
-that is missing. Without them the answer still comes, from `git grep`, and says
+that is missing. Without them the answer still comes, from the built-in text index, and says
 that it is a text match and not a symbol index. The weak point is memory: the
 TypeScript indexer holds a whole project, so a server that indexes large
 TypeScript projects needs 2 GB free for it.
+
+Question time with the built-in text index, from `benchmarks/results/knowledge-index-200.json` (`bun loki-ts/scripts/measure-index.ts --made 200`; 200 made-up
+repositories in seven languages, no zoekt and no symbol indexer on the PATH, Apple M4 Pro, 14 cores, 24 GB). This is a stand-in on this machine, not the public
+measurement: the public 200 and 1,000 repository runs are still owed. Before the change the same script on 60 made-up repositories gave a 95th percentile
+of 4.3 s for a question (text 2.2 s, symbol 2.0 s, references 4.8 s), because git read one repository after the other.
+
+| Kind of question | 95th percentile, measured by the script | 95th percentile, from the `took_ms` of the audit rows |
+|---|---|---|
+| text | 0.006 s | 0.001 s |
+| symbol | 0.006 s | below 0.001 s |
+| references | 0.007 s | 0.002 s |
+| facts | 0.006 s | below 0.001 s |
+
+Indexing one made-up repository took 0.41 to 0.44 s on average in each of the seven languages, including the Hub's own read; 200 took 84.6 s. A symbol
+indexer that is not installed is printed as not measured, never as a time.
+
+The same script on 1,000 made-up repositories, twice on the same machine (`benchmarks/results/knowledge-index-1000.json`, a stand-in again): a question had a
+95th percentile of 0.019 s and 0.015 s, a push was answered from after 25.7 s and 24.2 s (95th percentile, 20 pushes), all 1,000 were indexed in 384.0 s
+and 367.3 s, none of 20 planted old facts was served as current, and none of 12 askers without the right got an answer.
 
 A sync of all of this repository, with both indexers and zoekt, took 33.5 s; a
 reference question then took 0.09 s. The vector search in `tools/` is not part

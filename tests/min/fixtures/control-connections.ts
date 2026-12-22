@@ -1,0 +1,166 @@
+// Settings, Connections through the real Hub app with a stub loki binary that answers the JSON of `doctor --parts` and `control notify test`.
+// What each leg holds to (a leg turns red only on its own plant):
+//   K1 the list joins the parts with what the Hub stored, in the six groups; a viewer token gets 403 and an admin and the owner get rows
+//   K2 Test stores when the part last answered (and that it did not), and the next list shows it
+//   K3 Remove then Put back round trip through the loki command, the actions change with them, and removed_by is the actor
+//   K4 a default part offers no remove, and asking to remove it changes nothing
+//   K5 a bad kind or name runs nothing (the stub's own log stays empty), and a viewer or an agent changes nothing
+//   K6 output that is not the JSON of the parts is a 502 with one sentence, never an invented row; no key value ever appears
+//   K7 the notice test returns one result per channel, and one channel when asked for one
+// Plants (each restored): routes/connections.ts actions with remove offered to a default part -> K4; NAME_RE removed from target() -> K5; rowsOf without the stored join -> K1/K2.
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const root = process.argv[2]!;
+const scratch = process.argv[3]!;
+const cp = `${root}/packages/control-plane/src`;
+const HOME = join(scratch, "home");
+mkdirSync(HOME, { recursive: true });
+for (const k of Object.keys(process.env)) if (/^(ANTHROPIC|CLAUDE_CODE|OPENROUTER|OPENCODE|GH_HOST|LOKI_CONTROL_URL|LOKI_CONTROL_TOKEN|LOKI_ENTERPRISE|_LOKI)/.test(k)) delete process.env[k];
+process.env.HOME = HOME;
+process.env.LOKI_CONTROL = "0";
+
+const say = (name: string, ok: unknown, got?: unknown): void => console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${JSON.stringify(got)?.slice(0, 600)}`}`);
+const { createApp } = await import(`${cp}/server/app.ts`);
+const tn = await import(`${cp}/db/tenancy.ts`);
+type App = ReturnType<typeof createApp>;
+const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
+
+// The stub loki: one script, its state in files beside it. BREAK makes the list answer something that is not JSON.
+const dir = join(scratch, "stub");
+const state = join(dir, "state");
+mkdirSync(state, { recursive: true });
+const log = join(dir, "calls.log");
+writeFileSync(log, "");
+const bin = join(dir, "loki");
+const part = (id: string, def: boolean, removable: boolean, extra = "") => `{"id":"${id}","contract":"${id.split("/")[0]}","adapter":"${id.split("/")[1]}","title":"Part ${id}","default":${def},"stand_in":true,"can":["does one thing"],"cannot":[{"call":"other","why":"not on a stand-in"}],"key_where":"the file ~/.loki/keys","secret_names":["SECRET_NAME"],"mark":"stand-in","against":"a local stand-in","checked_at":"2026-12-22T00:00:00.000Z","loki_version":"13.11.0","failed":[],"removable":${removable},"remove_instead":null,"off":OFF_${id.replace(/[^a-z]/g, "_")}${extra}}`;
+const ids: [string, boolean, boolean][] = [["code-host/git", true, true], ["deploy/gitops", false, true], ["notices/webhook", false, true], ["notices/slack", false, true], ["model/endpoint", false, false]];
+const offVar = (id: string) => `OFF_${id.replace(/[^a-z]/g, "_")}`;
+writeFileSync(bin, `#!/bin/sh
+echo "$@" >> '${log}'
+S='${state}'
+off() { [ -f "$S/$(echo "$1" | tr / _)" ] && echo true || echo false; }
+if [ -f "$S/BREAK" ]; then echo "not json at all"; exit 0; fi
+case "$1 $2" in
+  "doctor --parts")
+    if [ "$3" = "--json" ]; then
+${ids.map(([id]) => `      ${offVar(id)}=$(off ${id})`).join("\n")}
+      echo '{"version":"13.11.0","parts":['
+      ${ids.map(([id, d, r], i) => `${i ? "echo ','; " : ""}printf '%s' "${part(id, d, r).replace(/"/g, '\\"').replace(new RegExp(`OFF_${id.replace(/[^a-z]/g, "_")}`), `$${offVar(id)}`)}"`).join("\n      ")}
+      echo ']}'
+      exit 0
+    fi
+    id="$3"
+    case "$4" in
+      --test) if [ "$id" = "deploy/gitops" ]; then echo "{\\"id\\":\\"$id\\",\\"ok\\":false,\\"note\\":\\"the stand-in did not answer\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\"}"; else echo "{\\"id\\":\\"$id\\",\\"ok\\":true,\\"note\\":\\"answered on a stand-in\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\"}"; fi ;;
+      --off) case "$id" in code-host/git) echo "{\\"id\\":\\"$id\\",\\"off\\":false,\\"ok\\":false,\\"note\\":\\"$id is the default and stays on\\"}" ;; *) touch "$S/$(echo "$id" | tr / _)"; echo "{\\"id\\":\\"$id\\",\\"off\\":true,\\"ok\\":true,\\"note\\":\\"$id was removed\\"}" ;; esac ;;
+      --on) rm -f "$S/$(echo "$id" | tr / _)"; echo "{\\"id\\":\\"$id\\",\\"off\\":false,\\"ok\\":true,\\"note\\":\\"$id is back\\"}" ;;
+    esac ;;
+  "control notify")
+    if [ "$4" = "--channel" ]; then
+      echo "{\\"results\\":[{\\"channel\\":\\"$5\\",\\"outcome\\":\\"delivered\\",\\"note\\":\\"sent to a local stand-in\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\",\\"stand_in\\":true}],\\"none_set\\":false}"
+    else
+      echo '{"results":[{"channel":"webhook","outcome":"delivered","note":"sent to a local stand-in","at":"2026-12-22T01:00:00.000Z","stand_in":true},{"channel":"slack","outcome":"failed","note":"the stand-in refused","at":"2026-12-22T01:00:01.000Z","stand_in":true}],"none_set":false,"silent":[{"channel":"email","note":"it is set, and it was removed"},{"channel":7}]}'
+    fi ;;
+esac
+`);
+chmodSync(bin, 0o755);
+const calls = (): string[] => readFileSync(log, "utf8").split("\n").filter(Boolean);
+
+const a = createApp({ dbPath: ":memory:", token: "owner-token", tenancy: true, owner: "me", startBin: bin, answerDir: join(scratch, "answers") }) as App;
+tn.createOrg(a.db, { id: "red" });
+tn.addProjectRepos(a.db, { orgId: "red", repos: ["red/api"] });
+const tokens: Record<string, string> = {};
+for (const [u, role] of [["ann", "admin"], ["vic", "viewer"]] as const) {
+  tn.createUser(a.db, { id: u });
+  tn.setMembership(a.db, { orgId: "red", userId: u, role });
+  tokens[u] = tn.createToken(a.db, { orgId: "red", name: u, userId: u }).token;
+}
+async function call(method: string, path: string, token: string, body?: unknown): Promise<{ status: number; body: any; text: string }> {
+  const r: Response = await a.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", authorization: `Bearer ${token}`, ...(method === "GET" ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), LOOP);
+  const text = await r.text();
+  try { return { status: r.status, body: JSON.parse(text), text }; } catch { return { status: r.status, body: text, text }; }
+}
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const row = (b: any, id: string) => b.rows.find((r: any) => r.id === id);
+const GROUP_TITLES = ["Where the code lives", "Where apps go", "Databases", "Where keys are kept", "Where you are told", "Model endpoints", "When work starts by itself"];
+
+// K1
+const viewer = await call("GET", "/v1/connections", tokens.vic!);
+const admin = await call("GET", "/v1/connections", tokens.ann!);
+const owner = await call("GET", "/v1/connections", "owner-token");
+say("K1 a viewer token is refused", viewer.status === 403, viewer);
+say("K1 an admin and the owner get the rows", admin.status === 200 && owner.status === 200 && admin.body.rows.length === 5 && owner.body.rows.length === 5, [admin.status, owner.status]);
+say("K1 the seven groups come in the order and words of the page", JSON.stringify(admin.body.groups?.map((g: any) => g.title)) === JSON.stringify(GROUP_TITLES), admin.body.groups);
+const git = row(admin.body, "code-host/git"), gitops = row(admin.body, "deploy/gitops");
+say("K1 a row carries its words and mark, and never a secret name or value", git?.mark_words === "passed on a stand-in" && git.key_where === "the file ~/.loki/keys" && !admin.text.includes("SECRET_NAME") && typeof admin.body.read_at === "string", git);
+say("K1 before any test a row has no answer", gitops?.last_answered_at === null && gitops.last_answer === null, gitops);
+
+// K2
+const t1 = await call("POST", "/v1/connections/deploy/gitops/test", tokens.ann!, {});
+await wait(3100);
+const after = row((await call("GET", "/v1/connections", tokens.ann!)).body, "deploy/gitops");
+say("K2 Test returns what the part said and stores that it did not answer", t1.status === 200 && t1.body.ok === false && t1.body.id === "deploy/gitops" && after.last_answer === "did not answer" && after.last_note === "the stand-in did not answer" && typeof after.last_answered_at === "string", [t1.body, after]);
+const t2 = await call("POST", "/v1/connections/notices/webhook/test", tokens.ann!, {});
+say("K2 Test of a notice channel runs the notice test for that channel only", t2.status === 200 && t2.body.ok === true && calls().some((l) => l === "control notify test --channel webhook --json"), [t2, calls()]);
+const vt = await call("POST", "/v1/connections/deploy/gitops/test", tokens.vic!, {});
+say("K2 a viewer cannot Test", vt.status === 403, vt);
+
+// K3
+const before = row(admin.body, "deploy/gitops");
+say("K3 a removable part offers test and remove", JSON.stringify(before.actions) === JSON.stringify(["test", "remove"]), before.actions);
+const rm = await call("DELETE", "/v1/connections/deploy/gitops", tokens.ann!, {});
+say("K3 Remove answers the command's own sentence", rm.status === 200 && rm.body.off === true && rm.body.note === "deploy/gitops was removed", rm);
+await wait(10);
+const gone = row((await call("GET", "/v1/connections", tokens.ann!)).body, "deploy/gitops");
+const stored = a.db.$client.query("select removed_by r, removed_at t from connections where id = 'deploy/gitops'").get() as any;
+say("K3 the row is off, offers put back only, and who removed it is kept", gone.off === true && JSON.stringify(gone.actions) === JSON.stringify(["test", "put_back"]) && stored.r !== "" && stored.r !== null && stored.t !== null, [gone.actions, stored]);
+const back = await call("POST", "/v1/connections/deploy/gitops/restore", tokens.ann!, {});
+const home = row((await call("GET", "/v1/connections", tokens.ann!)).body, "deploy/gitops");
+const stored2 = a.db.$client.query("select removed_by r, removed_at t from connections where id = 'deploy/gitops'").get() as any;
+say("K3 Put back round trips and clears who removed it", back.status === 200 && back.body.off === false && home.off === false && JSON.stringify(home.actions) === JSON.stringify(["test", "remove"]) && stored2.r === null && stored2.t === null, [back.body, home.actions, stored2]);
+
+// K4
+say("K4 a default part offers test and nothing else", JSON.stringify(git.actions) === JSON.stringify(["test"]), git.actions);
+const rd = await call("DELETE", "/v1/connections/code-host/git", tokens.ann!, {});
+const still = row((await call("GET", "/v1/connections", tokens.ann!)).body, "code-host/git");
+say("K4 asking to remove a default part changes nothing", rd.status === 409 && still.off === false && !a.db.$client.query("select 1 from connections where id = 'code-host/git' and removed_at is not null").get(), [rd, still]);
+
+say("K4 a model endpoint offers no Test, because only a person can name its address", JSON.stringify(row(admin.body, "model/endpoint")?.actions) === "[]", row(admin.body, "model/endpoint"));
+
+// K5
+const nf = calls().length;
+const far = await Promise.all([["DELETE", "/v1/connections/deploy/gitops"], ["POST", "/v1/connections/deploy/gitops/test"], ["POST", "/v1/connections/deploy/gitops/restore"], ["POST", "/v1/notices/test"]].map(async ([m, p]) => (await a.app.fetch(new Request(`http://127.0.0.1${p}`, { method: m, headers: { host: "127.0.0.1", origin: "https://other.example", authorization: "Bearer owner-token", "content-type": "application/json" }, body: "{}" }), LOOP)).status));
+say("K5 a page of another site is refused on every act, and the binary is not run", far.every((s) => s === 403) && calls().length === nf, [far, calls().slice(nf)]);
+const n0 = calls().length;
+const bad = [["DELETE", "/v1/connections/Deploy/gitops"], ["DELETE", "/v1/connections/deploy/git%20ops"], ["POST", "/v1/connections/deploy/..%2Fx/test"], ["POST", "/v1/connections/nothing/gitops/test"], ["POST", "/v1/connections/deploy/a;b/restore"], ["DELETE", "/v1/connections/deploy/-x$(id)"]] as const;
+const answers = [];
+for (const [m, p] of bad) answers.push((await call(m, p, tokens.ann!, {})).status);
+const vr = await call("DELETE", "/v1/connections/notices/slack", tokens.vic!, {});
+const nopass = await call("POST", "/v1/notices/test", tokens.ann!, { channel: "web hook;x" });
+say("K5 a bad kind or name is refused and the binary is not run", answers.every((s) => s === 404 || s === 400) && nopass.status === 400 && calls().length === n0, [answers, nopass.status, calls().slice(n0)]);
+say("K5 a viewer's remove runs nothing", vr.status === 403 && calls().length === n0, [vr.status, calls().slice(n0)]);
+
+// K7
+const nt = await call("POST", "/v1/notices/test", tokens.ann!, {});
+const one = await call("POST", "/v1/notices/test", tokens.ann!, { channel: "slack" });
+const nv = await call("POST", "/v1/notices/test", tokens.vic!, {});
+say("K7 the notice test returns one result per channel", nt.status === 200 && nt.body.results.length === 2 && nt.body.none_set === false && nt.body.results[1].outcome === "failed" && JSON.stringify(nt.body.silent) === '[{"channel":"email","note":"it is set, and it was removed"}]' && one.body.results.length === 1 && one.body.results[0].channel === "slack" && nv.status === 403, [nt.body, one.body, nv.status]);
+
+// K6
+writeFileSync(join(state, "BREAK"), "");
+await wait(3100);
+const broke = await call("GET", "/v1/connections", tokens.ann!);
+const brokeTest = await call("POST", "/v1/connections/deploy/gitops/test", tokens.ann!, {});
+const brokeNotice = await call("POST", "/v1/notices/test", tokens.ann!, {});
+say("K6 output that is not the parts JSON is a 502 with one sentence and no rows", broke.status === 502 && typeof broke.body.error === "string" && broke.body.rows === undefined && brokeTest.status === 502 && brokeNotice.status === 502, [broke, brokeTest.status, brokeNotice.status]);
+
+// K8: with a second organisation beside theirs, an admin neither reads nor changes the machine's parts, and nothing is run; the owner still does
+rmSync(join(state, "BREAK"));
+await wait(3100);
+tn.createOrg(a.db, { id: "blue" });
+const n8 = calls().length;
+const shared = [await call("GET", "/v1/connections", tokens.ann!), await call("DELETE", "/v1/connections/deploy/gitops", tokens.ann!, {}), await call("POST", "/v1/notices/test", tokens.ann!, {})];
+say("K8 with two organisations an admin of one is refused and the binary is not run", shared.every((r) => r.status === 403 && /only its owner/.test(r.body.error)) && calls().length === n8, shared);
+say("K8 the owner still reads the rows", (await call("GET", "/v1/connections", "owner-token")).status === 200, "owner");
+console.log(`DONE ${existsSync(bin) ? "stub ran" : "no stub"}`);

@@ -1,0 +1,26 @@
+{
+  "contract": "notices",
+  "adapter": "slack",
+  "title": "Slack",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Posts the four lines and the link to a chat address.",
+    "The link opens a Hub page; it never answers anything."
+  ],
+  "cannot": [
+    {
+      "call": "receive",
+      "why": "Notices go out only; nothing here takes an answer back."
+    }
+  ],
+  "key_where": "LOKI_SLACK_WEBHOOK_URL holds the address (or LOKI_SLACK_WEBHOOK_ENV names the setting that does)",
+  "secret_names": [],
+  "mark": "not run",
+  "against": null,
+  "checked_at": null,
+  "loki_version": "13.11.0",
+  "failed": [],
+  "removable": true,
+  "remove_instead": null
+}

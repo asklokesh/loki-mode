@@ -2013,11 +2013,11 @@ done <<< "$_flat_for_temp_root"
 # have no option that writes a file or runs a command: rg (--pre runs a command), less (! shell escape, -o log
 # file), file (-C writes a magic file) and diff are left out. Not a security boundary: a session that sets out to
 # defeat it can (it runs as the same OS user and can read the signing key); see `loki policy help`.
-_POLICY_PATH='\.loki/polic(y|ies)'
+_POLICY_PATH='\.loki/polic(y|ies)|parts-off\.json'
 _POLICY_APPROVE="loki[[:space:]]+[\"']?policy[\"']?[[:space:]]+[\"']?approve|check\\.js[\"']?[[:space:]]+[\"']?--approve"
 # What only a person may do in the production release (loki-ts/src/ship/cli.ts, commands/app_proof.ts accept): the command itself refuses inside a session, and that refusal reads a
-# variable a session could unset, so the command is refused here too. Looking (environments, holds, history) stays allowed.
-_PERSON_ONLY="((loki|cli\\.ts|loki\\.js)[\"']?[[:space:]]+[\"']?deploy|internal[\"']?[[:space:]]+[\"']?ship)[\"']?[[:space:]]+[\"']?(to|yes|approve|accept|secrets|database|rollback|incident|down)([\"'[:space:]]|$)|app-proof[\"']?[[:space:]]+[\"']?accept([\"'[:space:]]|$)|(policy|internal[\"']?[[:space:]]+[\"']?merge-policy)[\"']?[[:space:]]+[\"']?(allow|none)([\"'[:space:]]|$)"
+# variable a session could unset, so the command is refused here too. Taking an outside part out of use or back (doctor --parts <id> --off, --on) is one of them. Looking (environments, holds, history) stays allowed.
+_PERSON_ONLY="((loki|cli\\.ts|loki\\.js)[\"']?[[:space:]]+[\"']?deploy|internal[\"']?[[:space:]]+[\"']?ship)[\"']?[[:space:]]+[\"']?(to|yes|approve|accept|secrets|database|rollback|incident|down)([\"'[:space:]]|$)|app-proof[\"']?[[:space:]]+[\"']?accept([\"'[:space:]]|$)|(policy|internal[\"']?[[:space:]]+[\"']?merge-policy)[\"']?[[:space:]]+[\"']?(allow|none)([\"'[:space:]]|$)|doctor[\"']?[[:space:]](.*[\"'[:space:]])?--(off|on)([\"'[:space:]]|$)"
 _POLICY_READER='^[[:space:]]*(cat|ls|head|tail|wc|grep|egrep|fgrep|jq|stat|cmp|shasum|sha256sum)([[:space:]]|$)'
 _POLICY_GIT_READ='^[[:space:]]*git[[:space:]]+(diff|log|show|status|blame|commit)([[:space:]]|$)'
 _policy_segment_reads() { # $1: one segment; 0 when it can only read (or commit a message)
@@ -2045,6 +2045,7 @@ _policy_guard() { # 0 with _POLICY_WHY set when a segment would approve or chang
         m=$(printf '%s' "$seg" | grep -oE "$_POLICY_PATH" | head -n 1)
         if [ -n "$m" ]; then
             _policy_segment_reads "$seg" && continue
+            [ "$m" = "parts-off.json" ] && { _POLICY_WHY="a build session may read .loki/parts-off.json but not change it (matched '$m' in a command that is not a plain read: ${seg:0:160})"; return 0; }
             _POLICY_WHY="a build session may read .loki/policy and .loki/policies.* but not change them (matched '$m' in a command that is not a plain read: ${seg:0:160})"
             return 0
         fi

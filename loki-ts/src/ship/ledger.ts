@@ -4,11 +4,13 @@
 //   ~/.loki/repos/<repo>/deploys/<id>.json the signed statement of one deploy, rollback or acceptance of a held deploy (loki.deploy/1, checked by `loki verify <file>`)
 // A line opens a gate only when its signature holds against a key this machine has: a line somebody typed into the file reads as untrusted.
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { signatureHolds } from "../integrations/delivery.ts";
+import { readEvents } from "../engine10/events.ts";
 import type { Obj } from "../engine10/types.ts";
 import { withAccepted, type Acceptance, type SafetyFinding, type SafetyResult } from "../features/app_safety.ts";
+import { traceIdFor, traceIdOfLog } from "../trace/ids.ts";
 import { DEPLOY_SCHEMA, pubFor, signDeployRecord, signingKeyProblem } from "../util/receipt_signer.ts";
 import { appendLine, ensureSub, recordDir as recordDirOf, repoId, repoRecord, writeAtomic } from "../util/repo_record.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
@@ -17,9 +19,44 @@ export const ENVIRONMENTS = ["preview", "staging", "production"] as const;
 export type Environment = (typeof ENVIRONMENTS)[number];
 export const isEnvironment = (v: unknown): v is Environment => (ENVIRONMENTS as readonly unknown[]).includes(v);
 
-/** accept: a named person took something Loki held. With a target it is the build held there; with none it is one finding of an app's safety list. */
-export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident";
-const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident"];
+/** accept: a named person took something Loki held. With a target it is the build held there; with none it is one finding of an app's safety list.
+ *  program: one change across several repositories moved in its order, or taken back in reverse (ship/program_deploy.ts); it holds no commit of its own. */
+export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program";
+const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program"];
+
+/** The ids an act belongs to; carried in data.ids of every new ship line, with data.trace_id beside them. A missing id is null, never made up. */
+export interface ActIds { goal: string | null; work: string | null; run: string | null; session: string | null }
+export function actIds(env: NodeJS.ProcessEnv = process.env, more: Partial<ActIds> = {}): ActIds {
+  return { goal: more.goal ?? env["LOKI_GOAL_ID"] ?? null, work: more.work ?? env["LOKI_CHANGE_ID"] ?? null, run: more.run ?? null, session: more.session ?? null };
+}
+
+const text = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
+/** What a line about this build carries: the ids of the run that made it and that run's trace, so a deploy, a yes and a take-back stand in the one trace of the
+ *  work. An id given in `over` wins (a change across repositories names its goal), then the environment, then the run's own first line. The run is the newest one
+ *  under `roots` whose receipt names this commit, else these files; it only says where the act belongs, so nothing is opened by it. Never throws. */
+export function actOf(roots: readonly string[], build: { commit: string; tree: string } | null, env: NodeJS.ProcessEnv, over: Partial<ActIds> & { trace_id?: string | null } = {}): { ids: ActIds; trace_id: string | null } {
+  let run: string | null = null, started: Obj = {}, trace: string | null = null, at: string | null = null, like: string | null = null;
+  try {
+    look: for (const root of build ? new Set(roots) : []) {
+      let ids: string[] = [];
+      try { ids = readdirSync(root).sort().reverse(); } catch { continue; }
+      for (const id of ids) {
+        let r: Obj;
+        try { r = JSON.parse(readFileSync(join(root, id, "receipt.json"), "utf8")) as Obj; } catch { continue; }
+        if (r["head_sha"] === build!.commit) { at = join(root, id); break look; }
+        if (build!.tree !== "" && r["tree"] === build!.tree) like ??= join(root, id);
+      }
+    }
+    if ((at ??= like) !== null) {
+      const evs = readEvents(join(at, "events.jsonl"));
+      run = basename(at);
+      started = evs.find((e) => e.type === "run.started")?.data ?? {};
+      trace = traceIdOfLog(evs);
+    }
+  } catch { /* the act is recorded without them */ }
+  const ids = actIds(env, { goal: over.goal ?? env["LOKI_GOAL_ID"] ?? text(started["goal_id"]), work: over.work ?? env["LOKI_CHANGE_ID"] ?? text(started["change_id"]), run: over.run ?? run, session: over.session ?? null });
+  return { ids, trace_id: over.trace_id ?? trace ?? (ids.goal !== null || env["LOKI_TRACE_ID"] ? traceIdFor({ LOKI_TRACE_ID: env["LOKI_TRACE_ID"], LOKI_GOAL_ID: ids.goal ?? "" }, "") : null) };
+}
 
 export interface ShipLine {
   v: 1;
@@ -114,12 +151,70 @@ export function standings(lines: readonly ReadLine[]): Standing[] {
   return [...out.values()].sort((a, b) => a.target.localeCompare(b.target) || ENVIRONMENTS.indexOf(a.environment) - ENVIRONMENTS.indexOf(b.environment));
 }
 
-/** The lines a person reads: a move is written when it starts and again when it ends, and the start is left out once its end is there. A start with no
- *  end is a move that was interrupted, or is still running. An unsigned line ends nothing: it would hide a move that is running. */
+/** The lines a person reads: a move is written when it starts, again as it goes on and when it ends; only its newest line counts. A start with no end is a
+ *  move that was interrupted, or is still running. An unsigned line ends nothing: it would hide a move that is running. */
 export const settled = <L extends ShipLine & { trusted?: boolean }>(lines: readonly L[]): L[] => {
-  const ended = new Set(lines.filter((l) => l.trusted !== false && l.data["end"] !== "started").map((l) => l.id));
-  return lines.filter((l) => l.data["end"] !== "started" || !ended.has(l.id));
+  const newest = new Map<string, L>();
+  for (const l of lines) {
+    const over = newest.get(l.id);
+    if (l.trusted !== false && (l.data["end"] !== "started" || !over || over.data["end"] === "started")) newest.set(l.id, l);
+  }
+  return lines.filter((l) => l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l);
 };
+/** The process that wrote the start of a move is still there. */
+export const alive = (pid: unknown): boolean => {
+  if (typeof pid !== "number") return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+/** What the places hold now of the builds a change across repositories put there: the state of a build that is still there, or "gone" when another one is there or
+ *  it was taken back by itself. `records`: the lines of every ship record of this machine. A step whose record is not here has no entry. */
+export function stepsNow(move: ReadLine, records: readonly (readonly ReadLine[])[]): Record<string, Now["state"] | "gone"> {
+  const rows = (Array.isArray(move.data["moved"]) ? move.data["moved"] : []) as { step: string; ship: string | null }[];
+  const put = rows.flatMap((r) => {
+    const of = r.ship ? records.find((ls) => ls.some((l) => l.trusted && l.id === r.ship)) : undefined;
+    return of ? [{ step: r.step, of, line: of.findLast((l) => l.trusted && l.id === r.ship)! }] : [];
+  });
+  return Object.fromEntries(put.map((x) => {
+    const there = standings(x.of).find((s) => s.target === x.line.target && s.environment === x.line.environment);
+    // a repository that changes in two steps holds its last one, and that one holds the first; a take-back names the build it took off, and what came back is in its `now`
+    const holds = put.slice(put.indexOf(x)).some((y) => y.of === x.of && (y.line.kind === "rollback" ? nowOf(y.line)?.commit : y.line.commit) === there?.commit);
+    return [x.step, there && holds ? there.state : "gone"];
+  }));
+}
+
+/** What became of one build that was put somewhere: live, taken back afterwards, held for a person now, failed, or replaced before anybody accepted it. */
+export interface DeployEnd { id: string; at: string; environment: Environment; status: "live" | "taken_back" | "held" | "failed" | "replaced"; run: string | null; work: string | null; trace_id: string | null; /** when its deploy, acceptance and take-back ended: the same acts told to the Hub another way carry one of these times */ acts: string[] }
+/** Every deploy of a repository, oldest first, with what became of it: the one reading that the counts of deploys, take-backs and held ones are made from. A
+ *  rehearsal happened to nobody, a line nobody can check says nothing, and a move that has not ended is not one yet: none of them is here. The line of a change
+ *  across repositories is not one either: each build it moved has its own line in the record of its own repository. */
+export function deployEnds(lines: readonly ReadLine[]): DeployEnd[] {
+  const real = lines.filter((l) => l.data["rehearsal"] !== true), out: DeployEnd[] = [], here = new Map<string, { d: DeployEnd; commit: string | null }[]>();
+  for (const l of settled(real)) {
+    if (!isMove(l) || l.data["end"] === "started") continue;
+    const key = `${l.target} ${l.environment}`, all = here.get(key) ?? [], now = nowOf(l), there = now?.commit === l.commit;
+    here.set(key, all);
+    if (l.kind === "deploy") {
+      const ids = (l.data["ids"] ?? {}) as Partial<ActIds>, status = l.data["end"] === "accepted" ? "live" : l.data["rolled_back"] && !there ? "taken_back" : there && now?.state === "held" ? "held" : "failed";
+      const d: DeployEnd = { id: l.id, at: l.at, environment: l.environment!, status, run: ids.run ?? null, work: ids.work ?? null, trace_id: text(l.data["trace_id"]), acts: [l.at] };
+      out.push(d);
+      all.push({ d, commit: l.commit });
+      continue;
+    }
+    const of = all.findLast((x) => x.commit === l.commit && (x.d.status === "live" || x.d.status === "held"))?.d;
+    if (!of) continue;
+    of.status = l.kind === "accept" ? (l.data["end"] === "held" ? "held" : "live") : there ? "held" : "taken_back";
+    of.acts.push(l.at);
+  }
+  // held is what is there now and waits, as Needs you reads it (standings); a build that was held and is not there any more was replaced
+  const held = new Set(standings(real).filter((s) => s.state === "held").flatMap((s) => here.get(`${s.target} ${s.environment}`)?.findLast((x) => x.commit === s.commit)?.d ?? []));
+  for (const d of out) if (held.has(d)) d.status = "held"; else if (d.status === "held") d.status = "replaced";
+  return out;
+}
 
 // ---------- safety findings a person accepted (#912) ----------
 

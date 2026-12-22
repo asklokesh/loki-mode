@@ -11,7 +11,7 @@ The page is https://shop.example.com/settings?tab=team#people. ${"Say why in the
 /** The same in one line, for a field that holds one. */
 export const LINE = `the "Save" button: it's what people click first (see docs/ui/settings.md)... don't change ../api & keep 50%`;
 
-const GOAL = "2b3c4d5e6f7a8b9c";
+export const GOAL = "2b3c4d5e6f7a8b9c";
 const ledgerLine = (id: string, text: string, state: string, o: Record<string, unknown> = {}) => ({ id, text, state, carried_by: [], ...o });
 const goal = {
   program_id: GOAL, goal: "Let teams share one account, with invites by email and a page that lists every member.", state: "waiting", bucket: "needs", origin: "acme/shop", repo: "acme/shop", waiting_for: { reason: "an answer", resets_at: null }, change_id: `program-${GOAL}`, record: ".loki/milestones/x.json", wave: 2,
@@ -26,10 +26,6 @@ const question = { summary: "Should the total be rounded for each line, or once 
 const checksOf = (o: Record<string, unknown> = {}) => ({ health: { status: "healthy", url: "https://shop.example.com", note: "answered 200" }, scripts: [{ script: "checks/pay-by-card.sh", ok: true, note: "passed" }], errors: { state: "watched", note: "0 new errors in 300 seconds (2 allowed)", new_errors: 0, allowed: 2 }, ...o });
 const shipLine = (id: string, kind: string, environment: string | null, at: number, data: Record<string, unknown>, o: Record<string, unknown> = {}) => ({ id, kind, at: ago(at), target: environment ? "web" : null, environment, commit: "4f1c2ab9d0e8", by: null, trusted: true, data, ...o });
 const place = (environment: string, o: Record<string, unknown> = {}) => ({ target: "web", environment, commit: "4f1c2ab9d0e8", state: "live", healthy: true, url: "https://shop.example.com", at: ago(20), verified: true, rehearsal: false, database: null, ...o });
-const scoreLine = (category: string, o: Record<string, unknown> = {}) => ({
-  category, closed: 24, labels: { VERIFIED: { closed: 18, as_delivered: 15, edited: 2, closed_unmerged: 1, reverted: 1, failed_after_merge: 0, after_deploy: 0, stayed: 14, too_early: 2 }, NOT_PROVEN: { closed: 6, as_delivered: 2, edited: 3, closed_unmerged: 1, reverted: 0, failed_after_merge: 1, after_deploy: 0, stayed: 4, too_early: 0 } },
-  stayed: { n: 18, of: 22 }, wrong_holds: { n: 2, of: 6 }, cost_per_stayed_usd: 1.84, unpriced: 0, asks_per_change: 0.3, minutes_to_answer: 41, revert: { loki: { reverted: 1, merged: 21, rate: 0.0476, upper: 0.238 }, human: { reverted: 3, merged: 40, rate: 0.075 }, not_shown_worse: false, say: "nothing is shown yet: only 40 changes by people in this time, 100 are needed" }, merge_without_review: false, ...o,
-});
 const slice = (name: string, step: string, o: Record<string, unknown> = {}) => ({ slice: name, step, tests: step === "planned" ? null : 48, held_out: step === "planned" ? null : 12, branch_pct: step === "planned" ? null : 81.4, runtime: step === "planned" ? null : "Python 2.7.18", built: null, proven: null, held: null, targets: [], ...o });
 const fact = (id: string, state: string, title: string, o: Record<string, unknown> = {}) => ({ id, source: "acme/shop", kind: "rule", title, text: title, date: "2026-12-10T00:00:00Z", commit: "4f1c2ab9d0e8", url: null, path: "src/money/round.ts", state, ...o });
 const record = (o: Record<string, unknown>) => ({ type: "action", id: "1", ts: ago(3), actor: "user:mia@acme", action: "run.answer", target: "s/ask", result: "200", detail: null, repo: "acme/shop", issue: null, started_by: null, session: null, trigger: null, login_kind: null, runner: null, provider: null, model: null, loki_version: null, pr_url: null, cost_usd: null, ...o });
@@ -39,6 +35,49 @@ const rounds = [event(0, "run.started", null, { provider: "claude", model: "smal
   event(4, "stage.completed", "implement", {}), event(5, "next.decided", "fix", { round: 0, next: "change_model", reason: "The same test failed twice", by: "model", fallback: false }), event(6, "route.escalated", "fix", { from: "small-model", to: "strong-model", reason: "The same test failed twice", by: "model" }),
   event(7, "stage.started", "fix", {}), event(8, "session.started", "fix", { model: "strong-model" }), event(9, "cost", "fix", { usd: 0.8 }), event(10, "fix.round", "fix", { round: 1, model: "strong-model", escalated: true, withheld: 1, groups: [{ signature: "vitest:tests/total.test.ts", count: 2, sample: "x" }] }),
   event(11, "stage.completed", "fix", {}), event(12, "run.completed", null, { verdict: "VERIFIED", not_proven: [] })];
+
+/** The Connections section, fixed: one group of each kind that has rows, a default row, a stand-in row that passed, a row that was removed, a row that was never asked. */
+export const CONNECTIONS = (() => {
+  const base = { is_default: false, stand_in: false, can: ["Reads the issue and opens a pull request for it."], cannot: [], key_where: null, mark: "not run", mark_words: "not run", against: null, checked_at: null, last_answered_at: null, last_answer: null, last_note: null, off: false, actions: ["test", "remove"], remove_instead: null };
+  const row = (kind: string, name: string, title: string, o: Record<string, unknown> = {}) => ({ ...base, id: `${kind}/${name}`, kind, name, title, ...o });
+  return {
+    read_at: "2026-12-22T09:00:00.000Z",
+    groups: [["code-host", "Where the code lives"], ["deploy", "Where apps go"], ["database", "Databases"], ["secrets", "Where keys are kept"], ["notices", "Where you are told"], ["model", "Model endpoints"], ["trigger", "When work starts by itself"]].map(([kind, title]) => ({ kind, title })),
+    rows: [
+      row("code-host", "git", "Plain git", { is_default: true, actions: ["test"], remove_instead: "Plain git is what Loki falls back to, so it cannot be removed.", can: ["Pushes a branch to the remote."], cannot: [{ call: "openOrUpdatePr", why: "plain git has no pull requests." }], mark: "stand-in", mark_words: "passed on a stand-in", against: "a local folder standing in for the remote", checked_at: "2026-12-22T08:00:00.000Z", stand_in: true, last_answered_at: "2026-12-22T08:30:00.000Z", last_answer: "answered", last_note: "It answered." }),
+      row("code-host", "github", "GitHub", { key_where: "the gh login on this machine" }),
+      row("deploy", "kubernetes", "Kubernetes", { key_where: "a kubeconfig file", off: true, actions: ["test", "put_back"] }),
+      row("database", "postgres", "Postgres", { key_where: "the secret store, under DATABASE_URL" }),
+      row("secrets", "file", "A file of keys", { is_default: true, actions: ["test"] }),
+      row("notices", "webhook", "A webhook", { key_where: "LOKI_WEBHOOK_URL in this Hub's settings" }),
+      row("model", "endpoint", "A model endpoint", { last_answered_at: "2026-12-22T08:45:00.000Z", last_answer: "did not answer", last_note: "It did not answer." }),
+      row("trigger", "schedule", "A schedule", { can: ["Starts a job at the times a five-field cron names."], key_where: "A schedule needs no key.", actions: ["test"], remove_instead: "A job names what starts it in its file; change the file." }),
+    ],
+  };
+})();
+
+// ---- 13.13: a change with its reading, a recurring job, the door of an app with its plan, and where a person is told ----
+const act = (id: string, label: string, path: string, o: Record<string, unknown> = {}) => ({ id, label, primary: false, method: "POST", path, body: {}, ask: [], confirm: null, instead: null, ...o });
+const CONFIRM = { name: "confirm", label: "Type production to confirm", required: true };
+const change = (id: string, title: string, reading: "look" | "routine", o: Record<string, unknown> = {}) => need(id, "approval", title, "Loki finished it and holds it for you.", {
+  pr_url: "https://github.com/acme/shop/pull/12", link: "#run/s/many", run: { source_id: "s", run_id: id }, items: reading === "look" ? [{ id: "i1", plain: "The filter was not tried on a phone.", file: "src/orders/Filter.tsx" }] : [], actions: [act("open_pr", "Open the pull request", "/v1/x")],
+  risk: { tier: reading === "look" ? "high" : "low", reading, reasons: reading === "look" ? ["It changes how people sign in.", "It adds a column to a table that holds orders."] : ["It changes words on one page."], not_checked: reading === "look" ? ["The migration was not run on a copy of the real data."] : [], kind: "auth", record: { kind: "auth", calls: 2, wrong: 2 }, mine: null,
+    look: reading === "look" ? [{ path: "src/server/session/refresh-token-middleware.ts", line: 118, why: "The check on the token moved.", href: "https://github.com/acme/shop/pull/12/files" }, { path: "db/0042_orders.sql", line: null, why: "A column is added.", href: null }] : [],
+    wrong_call: act("wrong_call", "Loki read the risk wrong", "/v1/needs/wrong-call", { ask: [{ name: "said", label: "Too high or too low", required: true }, { name: "note", label: "Why", required: false }] }) }, ...o });
+const WORD: Record<string, string> = { green: "Working", red: "Needs a look", off: "Off", waits: "Waits for your yes" };
+const job = (name: string, lamp: string, lamp_why: string, o: Record<string, unknown> = {}) => ({ id: name, name, repo: "github.com/acme/shop", file: `loki/jobs/${name}.json`, sha256: "a".repeat(64), when: "every day at 02:00 (UTC)", what: "Remove code nothing uses", where: "github.com/acme/shop", leave: "nothing beyond a draft; up to 20 starts; until 2027-01-31", owner: "ana", stand_in: "ben", off: lamp === "off", off_by: null, off_at: null, waits: lamp === "waits" ? "moved" : null, on_by: lamp === "off" || lamp === "waits" ? null : "ana", next_due: lamp === "off" || lamp === "waits" ? null : ago(-9), lamp, lamp_word: WORD[lamp], lamp_why,
+  runs: [], runs_total: 0, usd_total: null, usd_runs: 0, pace_usd_week: null, pace_say: "not measured", call: null, moved_from: null, trace_id: null, actions: lamp === "waits" ? [act("on", "Turn on", "/v1/jobs/x/on"), act("off", "Leave it off", "/v1/jobs/x/off")] : lamp === "off" ? [act("on", "Turn on", "/v1/jobs/x/on")] : [act("run_once", "Run once now", "/v1/jobs/x/run"), act("off", "Turn off", "/v1/jobs/x/off")], ...o });
+const JOBS = [
+  job("nightly-tidy", "green", "The last start was on time, and a run followed.", { runs_total: 2, usd_total: 1.7, usd_runs: 1, pace_usd_week: 11.9, pace_say: "about 11.90 dollars a week at this pace", trace_id: "a".repeat(32), runs: [
+    { firing: "f1", due_at: ago(15), fired_at: ago(15), cause: "schedule", late: false, state: "fired", note: null, by: null, run: { source_id: "s", run_id: "rounds" }, label: "VERIFIED", usd: 1.7 },
+    { firing: "f2", due_at: ago(39), fired_at: ago(36), cause: "schedule", late: true, state: "fired", note: "2 earlier times were missed.", by: null, run: { source_id: "s", run_id: "many" }, label: "NOT_PROVEN", usd: null }] }),
+  job("release-notes", "red", "The last start was refused: the folder is in use by another run.", { when: 'when a signed web call comes from the sender "jobs/build.key"', next_due: null, call: "http://127.0.0.1:47000/v1/jobs/release-notes/fire", runs: [{ firing: "f3", due_at: ago(2), fired_at: ago(2), cause: "webhook", late: false, state: "refused", note: "The folder is in use by another run.", by: null, run: null, label: null, usd: null }] }),
+  job("old-nightly", "waits", "It was an old schedule. It is off and starts nothing until you turn it on.", { owner: "Nobody owns this job yet. Name an owner and a stand-in in its file.", stand_in: "", moved_from: "schedules.json:old-nightly" })];
+const DOOR = [{ target: "web", open: { environment: "production", url: "https://shop.example.com" }, actions: [act("put_staging", "Put it in staging", "/v1/ship/to", { body: { repo: "github.com/acme/shop", target: "web", environment: "staging" } }), act("put_live", "Put it live", "/v1/ship/to", { body: { repo: "github.com/acme/shop", target: "web", environment: "production" }, ask: [CONFIRM] }),
+  act("take_back", "Take back live", "/v1/ship/rollback", { body: { repo: "github.com/acme/shop", target: "web", environment: "production" }, ask: [{ name: "reason", label: "Reason", required: true }, CONFIRM], confirm: "This takes the last deploy in production back to build 9b8c7d6, code and data." })] }];
+const PLAN = { digest: "d".repeat(64), can_decide: true, plans: [{ target: "web", environment: "production", provider: "kubernetes", commit: "4f1c2ab9d0e8", keys_from: "the secret store", ok: true, changes: ["Replace build 9b8c7d6 with 4f1c2ab", "Run 1 migration: adds the column orders.note", "Keep 3 copies running"], note: "The old build stays until the new one answers.", blocked: [], next: null, tried: { adapter: "kubernetes", mark: "stand-in", words: "passed on a stand-in", against: "a local cluster", checked_at: ago(50) } }] };
+const CHOICE = { person: "ana", say: null, channels: ["slack", "email"], available: [["webhook", false], ["email", true], ["slack", true], ["teams", true]].map(([channel, set]) => ({ channel, set, off: false, where: set ? `LOKI_${String(channel).toUpperCase()} in this Hub's settings` : "", stand_in: false })),
+  record: [{ question_key: "s/ask/1", channel: "slack", outcome: "failed", note: "It answered 500", stand_in: false, at: ago(3), run: { source_id: "s", run_id: "ask" } }, { question_key: "s/ask/1", channel: "email", outcome: "delivered", note: null, stand_in: true, at: ago(3), run: { source_id: "s", run_id: "ask" } }] };
 
 /** One fixed answer for each route, by its path. row: a run row of control-ui.ts. */
 export function pageAnswers(row: (o: Record<string, unknown>) => Record<string, unknown>): Record<string, unknown> {
@@ -59,7 +98,9 @@ export function pageAnswers(row: (o: Record<string, unknown>) => Record<string, 
     "/v1/workspace": { repos: [], folders: {}, recorded: Array.from({ length: 14 }, (_, i) => `acme/service-${String(i + 1).padStart(2, "0")}`) },
     "/v1/programs": { read_at: ago(0), skipped: [], programs: [goal] },
     [`/v1/programs/${GOAL}`]: { ...goal, read_at: ago(0) },
-    "/v1/needs": { total: 4, next_cursor: null, can: { answer: true }, others: 0, items: [
+    "/v1/needs": { total: 8, next_cursor: null, can: { answer: true }, others: 0, changes: [change("ch1", "Sign people out after an hour without use", "look"), change("ch2", "Say Sign out, not Log off", "routine"), change("ch3", "Fix a typing error on the help page", "routine")], items: [need("jobs:moved", "hold", "Your old schedules are recurring jobs now", "They are off. Turn on what should start by itself again.", { run: null, link: "#work?view=jobs", repo: "github.com/acme/shop", actions: [act("on", "Turn them all on", "/v1/jobs/on", { primary: true }), act("off", "Leave them all off", "/v1/jobs/off"), act("seen", "I have read what was left out", "/v1/jobs/left-out")],
+      jobs: ["nightly-tidy", "weekly-review"].map((name, i) => ({ id: name, name, repo: "github.com/acme/shop", when: i ? "every Monday at 09:00" : "every day at 02:00", what: "Remove code nothing uses", note: i ? "It was turned off before, too." : null, actions: [act("on", "Turn on", `/v1/jobs/${name}/on`), act("off", "Leave it off", `/v1/jobs/${name}/off`)] })), left_out: [{ repo: "github.com/acme/shop", name: "morning-report", why: "it printed a report and started no work" }] }),
+      
       need("a", "question", "Round the invoice totals to two decimals", "It needs a decision from you.", { question }),
       need("b", "approval", "Add a search filter to the orders page", "Loki finished it and holds it for you.", { items: [{ id: "i1", plain: "The filter was not tried on a phone.", file: "src/orders/Filter.tsx" }], pr_url: "https://github.com/acme/shop/pull/12", link: "#run/s/many" }),
       need("c", "hold", "Move the settings page to the new layout", "Sign in to your AI provider again, then it goes on.", { run: null, link: `#goal/${GOAL}` }),
@@ -76,16 +117,19 @@ export function pageAnswers(row: (o: Record<string, unknown>) => Record<string, 
     "/v1/knowledge/facts": { total: 266, next_cursor: "50", measured: { at: ago(26), stale: { cases: 9, served: 0 }, leaks: { cases: 12, served: 0 } }, facts: [
       fact("1", "stale", "Money is rounded once, at the end of an invoice", { why_stale: "src/money/round.ts changed on 2026-12-19", text: "Money is rounded once, at the end of an invoice. Rounding each line gave totals that were a cent off." }),
       fact("2", "current", "Refunds over 200 need a manager", { source: "confluence:SHOP", kind: "page", commit: null, path: null, url: "https://acme.example.com/wiki/refunds" }), fact("3", "retired", "Prices are kept in cents", { why_stale: "its check failed: npm run check:prices" })] },
-    "/v1/ship/history": { repos: [{ repo: "github.com/acme/shop", environments: [place("production"), place("staging", { state: "held", verified: false }), place("preview", { state: "unknown", healthy: false, url: null })], history: [
+    "/v1/ship/history": { can_decide: true, repos: [{ repo: "github.com/acme/shop", door: DOOR, environments: [place("production"), place("staging", { state: "held", verified: false }), place("preview", { state: "unknown", healthy: false, url: null })], history: [
       shipLine("ship-20261218T100000Z-a1", "deploy", "production", 72, { end: "accepted", statement: "deploys/ship-1.json", checks: checksOf(), decision: { action: "accept", reason: "the app answers and every check that ran passed", by: "rule" } }, { commit: "9b8c7d6e5f4a" }),
       shipLine("ship-20261220T100000Z-b2", "deploy", "production", 24, { end: "rolled back", statement: "deploys/ship-2.json", checks: checksOf({ health: { status: "FAILED_HEALTH", url: null, note: "answered 500" }, scripts: [{ script: "checks/pay-by-card.sh", ok: false, note: "the pay button did nothing" }] }), decision: { action: "roll_back", reason: "the app answered 500 after the deploy", by: "model" }, rolled_back: { ok: true, to: "9b8c7d6e5f4a", data: { note: "the deploy changed no data" } } }),
       shipLine("ship-20261220T120000Z-c3", "yes", "production", 21, {}, { by: "ana" }), shipLine("ship-20261221T090000Z-e5", "deploy", "staging", 6, { end: "held", checks: checksOf({ errors: { state: "watched", note: "7 new errors in 300 seconds (2 allowed)", new_errors: 7, allowed: 2 } }), decision: { action: "hold", reason: "the error count rose after it", by: "model" } }),
       shipLine("ship-20261221T100000Z-f6", "approval", null, 4, { class: "production-data", note: "one new column, nothing is removed" }, { by: "sam" })] }] },
-    "/v1/ship/scorecard": { cards: [{ repo: "github.com/acme/shop", since: "2026-10-02T00:00:00Z", closed: 24, outcomes_read: { n: 24, of: 26 }, open: 3, stay_days: 14, lines: [scoreLine("all"), scoreLine("dependency-update", { closed: 9, merge_without_review: true }), scoreLine("bug-fix", { closed: 15, cost_per_stayed_usd: null, minutes_to_answer: null })] }] },
     "/v1/transforms": { unread: [{ repo: "crm", id: "mod-20261201T100000Z-abc124" }], moves: [{ id: "mod-20261220T100000Z-abc123", repo: "old-billing", to: "python3", branch: "loki/transform-mod-20261220T100000Z-abc123", old_commit: "4f1c2ab9d0e8", started_at: "2026-12-20T10:00:00Z", pr_url: "https://github.com/acme/billing/pull/4", slices: [
       slice("invoice_totals", "proven", { proven: { compared: 48, commit: "b" }, targets: [{ target: "staging", side: "new", at: "2026-12-20T10:00:00Z", by: "ana" }, { target: "production", side: "new", at: "2026-12-21T10:00:00Z", by: "ana" }] }), slice("tax_rates", "proven", { proven: { compared: 48, commit: "b" }, targets: [{ target: "staging", side: "old", at: "2026-12-21T10:00:00Z", by: "ana" }] }),
       slice("refunds", "held", { held: { at_step: "prove", reasons: ["2 recorded tests differ", "test 4: 10.00 became 10.0"] } }), slice("monthly_export", "captured"), slice("yearly_report", "planned")] }] },
     "/v1/repos/issues": { repo: "acme/shop", key: "github.com/acme/shop", prs_checked: true, truncated: false, can_start: true, cannot_start_why: null, checkouts: [], issues: [{ number: 4, title: "Round the invoice totals", url: "https://github.com/acme/shop/issues/4", labels: ["bug"], updated_at: ago(9), covered_by_pr: null, last_run: null }] },
+    "/v1/connections": CONNECTIONS,
+    "/v1/jobs": { read_at: ago(0), keeper: { alive: true, last_tick_at: ago(0) }, bad: [{ repo: "github.com/acme/api", file: "loki/jobs/weekly.json", why: "when.cron cannot be read: it has 4 fields, not 5." }], jobs: JOBS },
+    "/v1/notices/choice": CHOICE,
+    "/v1/ship/plan": PLAN,
     "/v1/providers": { providers: [{ id: "claude", installed: true, version: "2.1.0", auth_present: false, tiers: {} }, { id: "opencode", installed: true, version: "1.0.0", auth_present: false, tiers: {} }], catalog_updated: null },
     "/v1/orgs": { orgs: tenants },
     "/v1/org/members": { org: "main", members: [{ user_id: "mia", role: "operator", email: "mia@example.com", name: "Mia Lindqvist" }, { user_id: "sam@example.com", role: "viewer", email: null, name: null }, { user_id: "ana", role: "owner", email: "ana@example.com", name: "Ana" }] },
@@ -100,8 +144,9 @@ export function pageAnswers(row: (o: Record<string, unknown>) => Record<string, 
 /** What control-ui.ts looks at in a browser: a name, the address, and what shows that it is drawn. */
 export const PAGES: readonly [name: string, hash: string, ready: string][] = [
   ["needs-you", "#needs/answer", ".qchoices"], ["goal-ledger", `#goal/${GOAL}`, "text=Who is needed now"], ["rounds", "#run/s/rounds/rounds", "text=strong-model"], ["app-proof", "#run/s/rounds/proof", "text=A guest can pay"], ["knowledge", "#knowledge", "text=What is known"],
-  ["deploys", "#deploys", "text=Production of web"], ["scorecard", "#deploys?tab=scorecard", "text=By kind of change"], ["moves", "#moves", "text=old-billing to python3"], ["org-people", "#org/members", "text=Add a person"],
+  ["deploys", "#deploys", "text=Production of web"], ["recurring-jobs", "#work?view=jobs", "text=nightly-tidy"], ["moves", "#moves", "text=old-billing to python3"], ["org-people", "#org/members", "text=Add a person"],
   ["org-endpoints", "#org/endpoints", "text=Allow it"], ["org-retention", "#org/retention", "text=Logs of finished runs"], ["org-tenants", "#org/tenants", "text=Add an organisation"], ["org-tokens", "#org/tokens", "text=nightly-report"], ["org-audit", "#org/audit", "text=Save them to a file"],
+  ["connections", "#settings/connections", "text=Where apps go"],
 ];
 
 type Page = { click: (s: string) => Promise<void>; fill: (s: string, v: string) => Promise<void>; selectOption: (s: string, v: string) => Promise<unknown> };

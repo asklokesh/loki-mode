@@ -1,0 +1,33 @@
+{
+  "contract": "deploy",
+  "adapter": "cli",
+  "title": "The command line tool of a hosting service",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Run the host's own tool to deploy, to preview and to go back, as the project's files and the installed tools allow."
+  ],
+  "cannot": [
+    {
+      "call": "plan",
+      "why": "The host's tool is run as it is, so Loki cannot say beforehand what it would change."
+    },
+    {
+      "call": "health",
+      "why": "This part has no check of its own; Loki asks the app's address after a deploy instead."
+    },
+    {
+      "call": "remove",
+      "why": "This part cannot take an app away; do that in the host's own tool."
+    }
+  ],
+  "key_where": "The host's own sign-in on this machine; Loki keeps its login names out of build sessions and gives them only to the deploy step.",
+  "secret_names": [],
+  "mark": "not run",
+  "against": null,
+  "checked_at": null,
+  "loki_version": "13.11.0",
+  "failed": [],
+  "removable": true,
+  "remove_instead": null
+}

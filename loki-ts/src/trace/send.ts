@@ -3,18 +3,21 @@
 // folder. A span is marked sent only after the sink accepted it; what a sink could not take for now is kept, and sent at the next loki start.
 // Nothing here is awaited inside a run except flushTrace, which waits five seconds at the end at most.
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { readEvents } from "../engine10/events.ts";
+import { readShip } from "../ship/ledger.ts";
+import { recordDir, repoId } from "../util/repo_record.ts";
 import { getVersion } from "../version.ts";
 import { traceIdOfLog } from "./ids.ts";
-import { spansOf, type Span } from "./spans.ts";
+import { spansOf, spansOfShip, type Span } from "./spans.ts";
 
 export type Verdict = "accepted" | "retry" | "drop";
 export interface TraceSink { name: string; /** Why the last send was not accepted, in plain words. */ why?: string; send(spans: readonly Span[], signal: AbortSignal): Promise<Verdict> }
 export interface SendState { v: 1; trace_id: string; sent: string[]; kept: number; dropped: number; tries: number; last_try: string | null; last_error: string | null; /** tries in a row that a sink asked to have again; 0 after one that was taken */ fails?: number; /** no try before this time */ not_before?: string | null; /** span ids every sink refused for good: never tried again */ gone?: string[]; /** by sink, while another sink still has to take them: the span ids it took and the ones it refused, so it is not sent them twice */ by?: Record<string, { took: string[]; refused: string[] }> }
 
 const STATE_FILE = "trace-sent.json";
+const SHIP_STATE = "ship"; // the state beside a ship record: its acts stand in many traces, so it names none
 const END_MS = 5000;
 const LIVE_MS = 30 * 60_000;
 /** The wait after a try that was not taken: 2 s, doubling, ten minutes at most, times a random 0.5 to 1.5 so many runs do not come back together. */
@@ -201,6 +204,28 @@ export async function flushTrace(at: { runDir: string; runId: string }): Promise
   } catch { /* never fails a run */ }
 }
 
+// ---- what was put where ----
+
+/** Sends the acts of these ship records (a deploy, a yes, a take-back, a change across repositories) that no sink has answered for yet. `loki deploy` awaits it after
+ *  it wrote its line; what is not taken is kept beside the record and goes at the next start. Never throws, and reads nothing when no sink is set. */
+export async function sendShip(recordDirs: readonly string[], env: NodeJS.ProcessEnv = process.env, signal: AbortSignal = AbortSignal.timeout(END_MS), force = false): Promise<{ sent: number; kept: number }> {
+  const out = { sent: 0, kept: 0 }, sinks = sinksFor(env);
+  if (sinks.length === 0) return out;
+  for (const dir of new Set(recordDirs)) {
+    try {
+      const spans = spansOfShip(readShip(dir));
+      if (spans.length === 0) continue;
+      const st = readState(dir, SHIP_STATE);
+      if (!signal.aborted && (force || !waiting(st, Date.now()))) out.sent += await sendSpans(sinks, spans, st, signal);
+      const done = new Set([...st.sent, ...(st.gone ?? [])]);
+      st.kept = spans.filter((s) => !done.has(s.spanId)).length;
+      out.kept += st.kept;
+      writeState(dir, st);
+    } catch { /* a trace never fails a deploy */ }
+  }
+  return out;
+}
+
 // ---- at the next loki start, and in loki doctor ----
 
 /** Sends what earlier runs kept. Reads only runs whose state says something is kept. Unawaited at start, awaited in doctor. A try that is not taken ends the round, and
@@ -210,8 +235,11 @@ export async function sendPending(lokiRoot: string, env: NodeJS.ProcessEnv = pro
   try {
     const sinks = sinksFor(env);
     const dir = join(lokiRoot, "runs");
-    if (sinks.length === 0 || !existsSync(dir)) return out;
+    if (sinks.length === 0) return out;
     const signal = AbortSignal.timeout(capMs);
+    const acts = await sendShip([recordDir(repoId(dirname(lokiRoot)).key, env)], env, signal, force);
+    out.sent += acts.sent; out.kept += acts.kept;
+    if (!existsSync(dir)) return out;
     const held: { runDir: string; s: SendState }[] = [];
     for (const id of readdirSync(dir)) {
       const runDir = join(dir, id);

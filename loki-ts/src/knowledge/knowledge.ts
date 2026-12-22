@@ -12,7 +12,7 @@ import { safeGit } from "../util/safe_git.ts";
 import type { FetchFn } from "../features/tracker_intake.ts";
 import type { GhExec } from "../integrations/github.ts";
 import { allowedSources, KnowledgeRefusal, snapshotAge, ME, ORG, signedIn, type Allowed, type Who } from "./access.ts";
-import { CodeIndex, searchKept, type Hit, type IndexReport } from "./code_index.ts";
+import { CodeIndex, type Hit, type IndexReport } from "./code_index.ts";
 import { readConfluence } from "./connect_documents.ts";
 import { readGithub } from "./connect_github.ts";
 import { readTracker } from "./connect_tracker.ts";
@@ -21,7 +21,7 @@ import { driftReport, type Drift } from "./drift.ts";
 import { declaredBy, edgesBetween, ownersOf, readTraces, type Edge, type Owner } from "./edges.ts";
 import { CLOSE_TAG, factsBlock, headOf, importCommitted, importDecisions, markStale, OPEN_TAG, reread, runCheck, sourceWords, type CheckRunner, type Reread } from "./facts.ts";
 import { dueForLook, hostOf, HostSilent, isAddress, isKept, holdsCommit, keepClone, LOOK_EVERY_MS, markRead, moveClone, recordMove, settle, takeNext, unread, whereNow, type PushRow } from "./pushes.ts";
-import { INDEX_FILE, knowledgeConnected, knowledgeDir, LOCAL, openKnowledge, SOURCE_KEY, type ItemRow, type KnowledgeStore, type SourceKind, type SourceRow, type SyncDifference } from "./store.ts";
+import { INDEX_FILE, knowledgeConnected, knowledgeDir, LOCAL, openKnowledge, queryTimes, SOURCE_KEY, type ItemRow, type KnowledgeStore, type SourceKind, type SourceRow, type SyncDifference } from "./store.ts";
 
 export const FIND = ["symbol", "references", "text", "facts"] as const;
 export type Find = (typeof FIND)[number];
@@ -76,7 +76,11 @@ export interface KnowledgeMap {
   sources: { id: string; name: string; kind: SourceKind; synced_at: string | null; commit: string | null; items: Record<ItemRow["state"], number>; owners: Owner[]; engine: IndexReport["engine"]; behind: boolean; /** the pushed commit that has not been read yet */ waiting_for?: string; note: string | null }[];
   /** `from` calls or uses `to`. */
   edges: Edge[];
+  /** How long the answered reads of the last day took (store.ts queryTimes); null: not measured. */
+  query_time: { n: number; p50_ms: number | null; p95_ms: number | null } | null;
 }
+
+const FILL_MS = 5000; // what a question waits at most before the next repository is read into the text search
 
 export class Knowledge {
   private readonly env: NodeJS.ProcessEnv;
@@ -230,9 +234,8 @@ export class Knowledge {
       return { source, ok: false, note, items: 0, differences: this.store.snapshot(source.id)!.report };
     }
     const scip = Array.isArray(source.config.scip) ? (source.config.scip as string[]) : [];
-    const kept = isKept(source);
-    if (kept) moveClone(source, this.env);
-    const index = this.index.index(source.id, source.location, scip, { since: full ? null : this.index.report(source.id)?.commit ?? null, kept });
+    if (isKept(source)) moveClone(source, this.env);
+    const index = this.index.index(source.id, source.location, scip, { since: full ? null : this.index.report(source.id)?.commit ?? null });
     this.store.setReaders(source.id, this.codeReaders(source));
     const facts = reread(this.store, source, this.deps.check ?? runCheck);
     importCommitted(this.store, source);
@@ -308,8 +311,10 @@ export class Knowledge {
       if (e instanceof KnowledgeRefusal) this.store.audit(actor, "knowledge.read", what, `refused: ${e.code}`, e.message);
       throw e;
     }
+    const started = performance.now();
     const { value, rows } = read(allowed);
-    this.store.audit(actor, "knowledge.read", what, "ok", `${rows} rows from ${allowed.map((a) => a.source.name).join(", ") || "no source"}`);
+    const took = Math.round(performance.now() - started);
+    this.store.audit(actor, "knowledge.read", what, "ok", `${rows} rows from ${fromNames(allowed)}; took ${took} ms`);
     return value;
   }
 
@@ -320,8 +325,10 @@ export class Knowledge {
     return this.recorded(`${what}: ${q}`, who, o.source, (allowed) => {
       const code = allowed.filter((a) => a.source.kind === "code");
       const waiting = unread(this.store);
-      const notes = shortened(code.flatMap((a) => this.engineNotes(a.source, what, waiting)));
-      const hits = what === "facts" ? [] : what === "text" ? this.textHits(code, q, limit, notes) : this.symbolHits(what, code, q, limit, notes);
+      if (what !== "facts") this.fillText(code);
+      const hits = what === "facts" ? [] : what === "text" ? this.textHits(code, q, limit) : this.symbolHits(what, code, q, limit);
+      const reports = this.index.reports(code.map((a) => a.source.id)); // a repository that did not answer is noted too: it may be the one that is not read yet
+      const notes = shortened(code.flatMap((a) => this.engineNotes(a.source, what, waiting, reports.get(a.source.id) ?? null)));
       const names = new Map(allowed.map((a) => [a.source.id, a.source.name]));
       const facts = what === "facts" || what === "text" ? this.factRows(allowed, q.split(/\s+/), limit, o.all === true) : [];
       const answer: Answer = {
@@ -334,26 +341,26 @@ export class Knowledge {
     });
   }
 
-  private textHits(code: readonly Allowed[], q: string, limit: number, notes: string[] = []): Hit[] {
-    const kept = code.filter((a) => isKept(a.source));
-    const hits = code.filter((a) => !isKept(a.source)).flatMap((a) => this.index.text(a.source.id, a.source.location, q, limit).hits);
-    const found = searchKept(this.index, kept.map((a) => a.source.id), q, limit);
-    if (found !== null) return [...hits, ...found];
-    // no search engine here: git reads one repository after the other, for as long as a person waits for an answer
-    const until = Date.now() + WITHOUT_ENGINE_MS;
-    let read = 0;
-    for (const a of kept) {
-      if (hits.length >= limit || Date.now() > until) break;
-      hits.push(...this.index.text(a.source.id, a.source.location, q, limit).hits);
-      read++;
+  /** Repositories connected before text search was built in are read into it the first time somebody asks, for a few seconds at most; engineNotes names the rest. */
+  private fillText(code: readonly Allowed[]): void {
+    const until = Date.now() + FILL_MS, reports = this.index.reports(code.map((a) => a.source.id));
+    for (const { source } of code) {
+      const report = reports.get(source.id);
+      if (!report || this.index.textHeld(report)) continue;
+      if (Date.now() >= until) return;
+      this.index.fillText(source.id, source.location);
     }
-    if (read < kept.length && hits.length < limit) notes.push(`only ${read} of ${kept.length} repositories were searched in ${WITHOUT_ENGINE_MS / 1000} s; install the search index to search them all (loki knowledge sources)`);
-    return hits;
   }
 
-  private symbolHits(what: "symbol" | "references", code: readonly Allowed[], name: string, limit: number, notes: string[]): Hit[] {
-    let byText: Hit[] | null = null; // read once: it is the slow part where no search engine is installed
-    const asText = (): Hit[] => (byText ??= this.textHits(code, name, MAX_HOLDERS, notes));
+  /** One question over every repository the asker may read, in one query. */
+  private textHits(code: readonly Allowed[], q: string, limit: number): Hit[] {
+    const ids = code.map((a) => a.source.id);
+    return this.index.search.search(ids, q, limit) ?? this.index.builtIn.search(ids, q, limit) ?? [];
+  }
+
+  private symbolHits(what: "symbol" | "references", code: readonly Allowed[], name: string, limit: number): Hit[] {
+    let byText: Hit[] | null = null; // read once
+    const asText = (): Hit[] => (byText ??= this.textHits(code, name, MAX_HOLDERS));
     const ids = code.map((a) => a.source.id);
     const defs = this.index.definitions(ids, name, MAX_LIMIT);
     if (what === "symbol") return defs.length > 0 ? defs : asText();
@@ -363,22 +370,24 @@ export class Knowledge {
     const seen = new Set(refs.map((r) => r.source_id));
     const holders = new Set(defs.length > 0 ? defs.map((d) => d.source_id) : asText().map((h) => h.source_id));
     const byName = new Map(code.map((a) => [a.source.name, a.source]));
+    const importing = new Map<string, string>();
     for (const e of edges) {
       const from = byName.get(e.from)!;
-      if (seen.has(from.id) || !holders.has(byName.get(e.to)!.id)) continue;
-      refs.push(...this.index.importsOf(from.id, from.location, e.name, name, limit));
+      if (seen.has(from.id) || !holders.has(byName.get(e.to)!.id) || importing.has(from.id)) continue;
+      importing.set(from.id, e.name);
     }
+    if (importing.size > 0) refs.push(...this.index.importsOf(importing, name, limit));
     return refs.length > 0 ? refs : asText();
   }
 
-  private engineNotes(source: SourceRow, what: Find, waiting: ReadonlyMap<string, PushRow>): string[] {
+  private engineNotes(source: SourceRow, what: Find, waiting: ReadonlyMap<string, PushRow>, report: IndexReport | null): string[] {
     const push = waiting.get(source.id);
     if (push) return [`${source.name} was pushed to ${push.commit_sha.slice(0, 12)} at ${push.received_at.slice(0, 16)} and has not been read since${push.note ? ` (${push.note})` : ""}; what is known about it is older`];
     if (what === "facts") return [];
-    const report = this.index.report(source.id);
     if (!report) return [`${source.name} has no index yet; run loki knowledge sync ${source.name}`];
     const head = isKept(source) ? source.commit_sha : headOf(source.location);
     const out = report.commit === head ? [] : [`${source.name} was indexed at ${report.commit.slice(0, 12)} and is now at ${(head ?? "").slice(0, 12)}; run loki knowledge sync ${source.name}`];
+    if (!this.index.textHeld(report)) out.push(`${source.name} was indexed before text search was built in, so words in it are not found yet; run loki knowledge sync ${source.name}`);
     if (what === "text") return out;
     return [...out, ...report.engine.filter((e) => e.state !== "indexed" && e.part !== "Text search").map((e) => `${source.name}: no ${e.part} symbol index (${e.state === "missing" ? `install it: ${e.note}` : e.note}); matches there are by text`)];
   }
@@ -439,7 +448,8 @@ export class Knowledge {
       });
       const edges = this.edges(allowed.filter((a) => a.source.kind === "code"));
       // where the traces file lies on the Hub's machine is told to the person of that machine only
-      return { value: { sources, edges: who.asker === LOCAL ? edges : edges.map((e) => (e.kind === "trace" ? { ...e, path: basename(e.path) } : e)) }, rows: sources.length };
+      const times = queryTimes(this.store, new Date(this.store.now().getTime() - 24 * 3600_000).toISOString());
+      return { value: { sources, edges: who.asker === LOCAL ? edges : edges.map((e) => (e.kind === "trace" ? { ...e, path: basename(e.path) } : e)), query_time: times.n === 0 ? null : times }, rows: sources.length };
     });
   }
 
@@ -495,8 +505,9 @@ export class Knowledge {
 
 /** Enough hits to know which repositories hold a name that no symbol index has. */
 const MAX_HOLDERS = 2000;
-const WITHOUT_ENGINE_MS = 3000;
 const MAX_NOTES = 20;
+/** The sources a read came from, as many as fit in an audit row with the time after them. */
+const fromNames = (allowed: readonly Allowed[]): string => (allowed.length === 0 ? "no source" : allowed.length <= 20 ? allowed.map((a) => a.source.name).join(", ") : `${allowed.slice(0, 20).map((a) => a.source.name).join(", ")} and ${allowed.length - 20} more`);
 const shortened = (notes: readonly string[]): string[] => (notes.length <= MAX_NOTES ? [...notes] : [...notes.slice(0, MAX_NOTES), `and ${notes.length - MAX_NOTES} more like these; see: loki knowledge sources`]);
 /** A fact of a repository that was pushed to and not read since: it may still hold, and nobody has looked, so it is not served as current. */
 function agedBy(r: ItemRow, push: PushRow | undefined): ItemRow {

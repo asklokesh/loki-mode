@@ -146,7 +146,8 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
       if (n) unmeasured = m.unmeasured;
       break;
     case "deploys_held":
-      if (n === 0) { value = null; text = "Not measured"; unmeasured = m.unmeasured; }
+      unmeasured = m.unmeasured;
+      if (n === 0 && !f.ship_records) { value = null; text = "Not measured"; }
       break;
     default:
       break;
