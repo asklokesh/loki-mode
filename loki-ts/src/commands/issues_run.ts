@@ -457,11 +457,13 @@ function withContinues(c: ContinueRecord): ContinueRecord {
     && (x.proof === undefined || (typeof x.proof?.path === "string" && /^[0-9a-f]{64}$/.test(String(x.proof?.sha256)))) && (x.reasons === undefined || (Array.isArray(x.reasons) && x.reasons.every((r) => typeof r === "string")));
   if (ok) return c; const { continues: _drop, ...rest } = c; return rest;
 }
+/** The branches Loki pushes to. */
+const lokiBranch = (b: string): boolean => /^loki\/[A-Za-z0-9._\/-]+$/.test(b) && !b.includes("..");
 export function readContinue(runDir: string): ContinueRecord | null {
   try {
     const c = JSON.parse(readFileSync(join(runDir, CONTINUE_FILE), "utf8")) as Partial<ContinueRecord>;
     const sha = (x: unknown): x is string => typeof x === "string" && /^[0-9a-f]{40}$/.test(x);
-    return typeof c.pr_url === "string" && typeof c.branch === "string" && /^loki\/[A-Za-z0-9._\/-]+$/.test(c.branch) && !c.branch.includes("..") && sha(c.head_sha) && sha(c.base_sha)
+    return typeof c.pr_url === "string" && typeof c.branch === "string" && lokiBranch(c.branch) && sha(c.head_sha) && sha(c.base_sha)
       && Array.isArray(c.holds) && c.holds.every((h) => typeof h === "string") && (c.for_person === undefined || (Array.isArray(c.for_person) && c.for_person.every((h) => typeof h === "string"))) && typeof c.holds_from === "string" ? withContinues(c as ContinueRecord) : null;
   } catch { return null; }
 }
@@ -474,6 +476,7 @@ export function prepareContinue(repoDir: string, runDir: string, d: ContinueFrom
   const { branch, headSha } = d.pr, ref = `refs/heads/${branch}`;
   const tip = (r: string): string | null => { try { return git(["rev-parse", "-q", "--verify", `${r}^{commit}`]).trim() || null; } catch { return null; } };
   const no = (why: string): { ok: false; line: string } => ({ ok: false, line: `loki: could not go on with ${d.pr.url}: ${why}, so nothing was started. Next: fix that and start again, or add --fresh to start over` });
+  if (!lokiBranch(branch)) return no(`its branch is now called ${branch}, and Loki only pushes to a branch whose name starts with loki/. A run now would open a second pull request`); // a person renamed it
   // only the head itself is needed: a local branch of that name may be gone, older, or never have been here (another machine, a fresh clone), and it is left as it is
   if (!headSha || tip(headSha) === null) { try { git(["fetch", "--quiet", "--no-tags", "origin", ref], true); } catch { /* reported below */ } }
   if (!headSha || tip(headSha) === null) return no(`the head of its branch ${branch} could not be fetched from origin`);
@@ -647,7 +650,7 @@ export interface ClaimRecord { branch: string; issue: number; tip: string; base:
 export function readClaim(runDir: string): ClaimRecord | null {
   try {
     const c = JSON.parse(readFileSync(join(runDir, CLAIM_FILE), "utf8")) as Partial<ClaimRecord>;
-    return typeof c.branch === "string" && /^loki\/[A-Za-z0-9._\/-]+$/.test(c.branch) && !c.branch.includes("..") && typeof c.tip === "string" && SHA_ANY.test(c.tip)
+    return typeof c.branch === "string" && lokiBranch(c.branch) && typeof c.tip === "string" && SHA_ANY.test(c.tip)
       && typeof c.base === "string" && SHA_ANY.test(c.base) && Number.isInteger(c.issue) && typeof c.run_id === "string" && c.mode === "continue" ? c as ClaimRecord : null;
   } catch { return null; }
 }

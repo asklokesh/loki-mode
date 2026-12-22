@@ -902,7 +902,8 @@ has "what next unit: the model that writes the builder's instruction does not re
 # eventForLog returns data as given (log); wallFilesBack returns the wall as given (back); proofWords returns its text (words); proofFreeBody returns the body
 # (body); blindPaths returns [] (deny); authorFolder's session denied its own folder (own); closedBy returns [] (closed); containerMasks ignores its closed list
 # (mask); openWithheld takes any key (key); prepareContinue writes the record as it was read (kept); keepAway moves a transcript only when the session ended
-# well (over).
+# well (over); eventForLog without sessionWords (seal); displayFactsOf without it (facts); PROOF_SAID without its two "not proved" rules (seal, facts);
+# closeRecords without PERSON_RECORDS (records); checksSaid returns [] (person).
 WHU="$(cd "$ROOT/loki-ts" && T="$T" bun --no-env-file --config=/dev/null -e '
 const fs = await import("node:fs"), path = await import("node:path"), j = path.join, D = j(process.env.T, "withheld-unit");
 const w = await import("./src/util/withheld.ts"), f = await import("./src/engine10/fix_in_run.ts"), cr = await import("./src/util/conflict_resume.ts"), ce = await import("./src/util/credential_env.ts"), s = await import("./src/engine10/session.ts"), ir = await import("./src/commands/issues_run.ts");
@@ -927,6 +928,13 @@ console.log("key", plain, wrong, w.openWithheld(there, key), fs.readFileSync(j(w
 const cont = ir.prepareContinue(j(D, "repo"), run, { pr: { url: "u", branch: "loki/x", headSha: "a".repeat(40), baseRef: "main" }, holds: [hold], holdsFrom: "the pull request body", context: "| Ask | `curl /votes` | proved |" }, () => "a".repeat(40)), said = fs.readFileSync(j(run, "continue.json"), "utf8"); console.log("kept", cont.ok, said.includes("curl"));
 const cwd = j(D, "author"), cc = j(D, "cc"), sid = "11111111-2222-3333-4444-555555555555", tr = j(cc, "projects/p", sid + ".jsonl"); fs.mkdirSync(j(cwd, ".loki"), { recursive: true }); fs.mkdirSync(path.dirname(tr), { recursive: true }); fs.writeFileSync(tr, TEXT);
 const sr = await import("./src/runner/session_resume.ts"); sr.writeSessionId(cwd, "e10-u-wall", { sessionId: sid }); process.env.CLAUDE_CONFIG_DIR = cc; s.keepAway({ stage: "wall", iterationId: "e10-u-wall", cwd }, run, j(cwd, ".loki/iteration-e10-u-wall.log")); console.log("over", fs.existsSync(tr));
+const hl = await import("./src/engine10/hold_labels.ts"), said1 = "not proved: the ask: exit 1: " + TEXT, port = "not proved: the ask: web 4100: port was not ours (held by /x/" + TEXT + ")", failed = "a check failed in Loki\u0027s own run: " + TEXT;
+const rows = { not_proven: [said1, port, "pr not opened: x"], held_by: [{ kind: "ask_not_proved", detail: said1 }], issue_acceptance: [{ line: "the ask", status: "unmet", reason: failed }] };
+const all = JSON.stringify([f.eventForLog("stage.completed", "seal", rows, o), f.eventForLog("receipt.sealed", "seal", rows, o), f.eventForLog("run.completed", null, rows, o)]); console.log("seal", all.includes("multiply"), all.includes("not proved: the ask: exit 1 (what it printed is withheld)"), all.includes("pr not opened: x"));
+const facts = JSON.stringify(hl.displayFactsOf([], { verdict: "NOT_PROVEN", ...rows }, "NOT_PROVEN")); console.log("facts", facts.includes("multiply"), facts.includes("the ask"));
+const task = f.eventForLog("stage.completed", "intake", { task: "print not proved: x: exit 1: y" }, o); console.log("task", task.task);
+const back2 = w.closeRecords(j(D, "repo"), "e10-u", null), shut = w.closedToSessions().map((p) => p.split("/.loki/")[1]); back2(); console.log("records", ["runs/e10-u/receipt.json", "runs/e10-u/pr-body.md", "review"].every((p) => shut.includes(p)), shut.includes("runs/e10-u/result.json"));
+fs.writeFileSync(j(run, "receipt.json"), JSON.stringify({ ...rows, prove: { asks: [{ id: "1", text: "the ask", result: "not proved", cmd_line: "bash ask-1.sh", reason: "exit 1: " + TEXT }] } })); const seen = w.checksSaid(run); console.log("person", seen.length, seen[0].ran, seen[0].printed.includes("multiply"));
 ' 2>&1)"
 [ "$WHU" = "log true
 back true
@@ -938,7 +946,12 @@ closed true 0
 mask 1 true true 0
 key false false true true true false
 kept true false
-over false" ] && ok "withheld unit: the event log, a hand-back and a continued pull request's text hold no independent test and no proof; sessions are refused the store, a test writer all of it but its own folder; a container sees an empty folder; a handed over run carries it encrypted" || bad "withheld unit gave: $WHU"
+over false
+seal false true true
+facts false true
+task print not proved: x: exit 1: y
+records true false
+person 2 bash ask-1.sh true" ] && ok "withheld unit: the event log, a hand-back and a continued pull request's text hold no independent test and no proof; sessions are refused the store, a test writer all of it but its own folder; a container sees an empty folder; a handed over run carries it encrypted" || bad "withheld unit gave: $WHU"
 has "what next unit: the author's fix turn is not told where the proof script is" "$NDU" "thin false"
 has "what next unit: a question added for the person leaves the hold of a follow-up that never said what is closed" "$NDU" "unsaid 2 null"
 has "what next unit: a proof that failed reaches the builder as the text of the line only" "$NDU" "lines true false false"

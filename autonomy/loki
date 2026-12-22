@@ -17960,8 +17960,10 @@ cmd_share() {
 # loki own (alias loki handoff): print the handoff the last `loki start` run wrote at
 # .loki/review/HANDOFF.md (engine10/output.ts and supervisor.ts write it). It used to render one from
 # the legacy loop's proof page, completion summary and USAGE.md (own-render.py), none of which Loki 10 writes.
+# When independent checks of that run did not pass, the whole handoff, with what they printed, is among the run's
+# withheld files (loki-ts/src/util/withheld.ts), and that one is printed: this command is for a person.
 cmd_own() {
-    local src="${LOKI_DIR:-.loki}/review/HANDOFF.md"
+    local src="${LOKI_DIR:-.loki}/review/HANDOFF.md" _run _kept
     case "${1:-}" in
         --help|-h|help)
             echo -e "${BOLD}loki own${NC} - the handoff of the last run (alias: loki handoff)"
@@ -17969,9 +17971,10 @@ cmd_own() {
             echo "Usage: loki own [--md]"
             echo ""
             echo "Prints .loki/review/HANDOFF.md, which a 'loki start' run writes: the"
-            echo "reviewer notes and the lines that hold nothing. --md copies it to"
-            echo "HANDOFF.md at the project root. For one run's verdict and evidence:"
-            echo "loki receipt md <run id>."
+            echo "reviewer notes and the lines that hold nothing, and then what the"
+            echo "independent checks that did not pass ran and printed. --md copies the"
+            echo "file to HANDOFF.md at the project root, without what the checks printed."
+            echo "For one run's verdict and evidence: loki receipt md <run id>."
             exit 0
             ;;
         --json)
@@ -17979,6 +17982,10 @@ cmd_own() {
             exit 2
             ;;
     esac
+    if [ -n "${LOKI_E10_STAGE:-}" ]; then
+        echo "loki own: refused: this shell is inside a Loki build session (LOKI_E10_STAGE is set), and the handoff says what the independent checks printed" >&2
+        exit 2
+    fi
     if [ ! -f "$src" ]; then
         echo "loki own: no handoff yet; a 'loki start' run writes ${src}. For a run's evidence: loki receipt list, then loki receipt md <run id>." >&2
         exit 1
@@ -17988,6 +17995,11 @@ cmd_own() {
         cp -f "$src" "$_handoff" || { echo -e "${RED}Could not write ${_handoff}${NC}" >&2; exit 1; }
         echo -e "${GREEN}Wrote ${_handoff}${NC} (a copy of ${src})."
         exit 0
+    fi
+    _run="$(sed -n 's/^  "runId": "\([A-Za-z0-9][A-Za-z0-9._-]*\)".*/\1/p' "${src%HANDOFF.md}handoff.json" 2>/dev/null | head -n 1)"
+    _kept="$(sed -n 's/.*"folder":"\([A-Za-z0-9][A-Za-z0-9._-]*\)".*/\1/p' "${LOKI_DIR:-.loki}/runs/$_run/withheld.json" 2>/dev/null | head -n 1)"
+    if [ -n "$_run" ] && [ -n "$_kept" ] && [ -f "$HOME/.loki/blind/runs/$_kept/HANDOFF.md" ]; then
+        src="$HOME/.loki/blind/runs/$_kept/HANDOFF.md"
     fi
     cat "$src"
 }

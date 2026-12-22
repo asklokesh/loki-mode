@@ -3,7 +3,7 @@
 // New file: each lane of the train owns one safe-<lane>.ts. In-process on a throwaway HOME and a SQLite file under it: nothing is bound or spawned.
 // Usage: bun tests/min/fixtures/safe-hub.ts   (run from the repository root)
 import { createHash } from "node:crypto";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 const ROOT = process.cwd();
@@ -12,7 +12,7 @@ process.env["HOME"] = T;
 process.env["LOKI_WORKSPACE_FILE"] = join(T, "workspace.json");
 const CP = join(ROOT, "packages/control-plane/src");
 const { createApp } = await import(join(CP, "server/app.ts"));
-const { apiGuard, actorLabel } = await import(join(CP, "server/auth.ts"));
+const { apiGuard, actorLabel, ROUTE_SCOPES } = await import(join(CP, "server/auth.ts"));
 const { actorStore } = await import(join(CP, "server/actor.ts"));
 const { rebuildRun } = await import(join(CP, "server/runs.ts"));
 const { mintAgentToken } = await import(join(ROOT, "loki-ts/src/util/agent_identity.ts"));
@@ -103,6 +103,26 @@ try {
   };
   const said = [read(0, 1, 1), read(0, 1, 0), read(0, 0, 0), read(1, 0, 0)];
   say(said[0]?.label === "VERIFIED" && said[1]?.label === "VERIFIED (signature not checked)" && said[2]?.label === "UNVERIFIED" && said[3]?.label === "TAMPERED" && said[2]?.can_rerun === false && said[3]?.can_rerun === false, "the four lines carry the label the record supports", JSON.stringify(said));
+  // What an independent check ran and printed (#931): the owner reads it on the run; no route an agent's credential may read gives it, by any name. Every GET
+  // route of one run is walked, so a new one is held to it. Planted defect: runs.ts saidToPerson without its actor check.
+  const repo = join(T, "withheld"), dir = join(repo, ".loki/runs", RUN), MARK = "wanted 2 but got 3"; mkdirSync(dir, { recursive: true });
+  const line = `not proved: 1 + 1 is 2: exit 1: ${MARK}`;
+  writeFileSync(join(dir, "receipt.json"), JSON.stringify({ verdict: "NOT_PROVEN", not_proven: [line], held_by: [{ kind: "ask_not_proved", detail: line }], issue_acceptance: [{ line: "1 + 1 is 2", status: "unmet", reason: `a check failed in Loki's own run: ${MARK}` }], prove: { asks: [{ id: "1", text: "1 + 1 is 2", result: "not proved", cmd_line: "bash ask-1.sh", reason: `exit 1: ${MARK}` }] } }));
+  sqlite.query("insert into local_repos (source_id, realpath, name, discovered_at) values (?, ?, ?, ?)").run(SRC, repo, "withheld", "2026-12-21T10:00:00.000Z");
+  const mine = await (await req(`/v1/runs/${SRC}/${RUN}`)).json() as { checks_said?: { about: string; ran: string; printed: string }[] }, one = mine.checks_said?.[0];
+  say(one?.about === "1 + 1 is 2" && one.ran === "bash ask-1.sh" && one.printed.includes(MARK), "a person reads what the independent check ran and printed", JSON.stringify(mine.checks_said ?? null));
+  sqlite.query("update runs set ended_at = ? where source_id = ? and run_id = ?").run("2026-12-21T12:00:00.000Z", SRC, RUN); read(0, 1, 1); // finished, at a new time: the result route reads the receipt
+  const told: string[] = []; let answered = 0;
+  for (const [m, pattern] of ROUTE_SCOPES) {
+    if (m !== "GET" || !pattern.startsWith("/v1/runs/:source/:run") || pattern.endsWith("/stream")) continue; // the stream sends the events route's rows and never ends
+    const paths = pattern.endsWith("/*") ? ["receipt.json", "receipt.md"].map((n) => pattern.replace("*", n)) : [pattern];
+    for (const p of paths) {
+      const r = await req(p.replace(":source", SRC).replace(":run", RUN), { bearer: AGENT }), text = await r.text();
+      if (r.status === 200) answered++;
+      if (text.includes(MARK) || text.includes("ask-1.sh")) told.push(p);
+    }
+  }
+  say(answered >= 5 && told.length === 0, "no route an agent's credential can read gives what the independent check ran or printed", `${answered} answered, told by ${told.join(" ")}`);
   // with organisations on, an agent's credential names none: its own run answers, no other run and no list does
   const tenant = new Hono();
   tenant.use("/v1/*", apiGuard({ db, token: OWNER, owner: "owner", tenancy: true }));

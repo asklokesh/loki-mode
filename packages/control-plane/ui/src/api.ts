@@ -308,7 +308,7 @@ export function getStartRequest(poll: string): Promise<StartRequestState> {
 /** #746: a BLOCKED run's question in plain words (loki-ts/src/engine10/events.ts QuestionCard), and each not-proven line with its plain sentence. */
 export interface QuestionCard { summary: string; choices: string[]; details: string; source: "model" | "harness" | "fallback"; decidable: boolean }
 export interface PlainHold { kind: string; plain: string; holds: "yes" | "no" | "unknown"; raw: string }
-export interface RunDetail { question?: QuestionCard | null; not_proven_plain?: PlainHold[] }
+export interface RunDetail { question?: QuestionCard | null; not_proven_plain?: PlainHold[]; checks_said?: { about: string; ran: string; printed: string; file: string | null }[] }
 /** #746: start the BLOCKED run again after its answer is saved (loopback route, runs `loki answer <run>`). Never throws: the caller words the outcome from status. */
 export async function resumeRun(source: string, run: string): Promise<{ ok: boolean; status: number; error: string | null }> {
   try {

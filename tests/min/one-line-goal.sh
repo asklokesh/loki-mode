@@ -685,7 +685,7 @@ row() { local n="$1" b d s; { read -r b; read -r d; read -r s; } < "$OW/prs/$n";
 import json, os, sys
 e = os.environ; print(json.dumps({"labels": [], "isCrossRepository": False, "updatedAt": "2026-12-02T00:00:00Z", "mergeable": "MERGEABLE", "statusCheckRollup": [], "number": int(e["N"]), "title": "t", "headRefName": e["B"], "body": sys.stdin.read(), "url": "https://github.com/acme/one/pull/" + e["N"], "headRepositoryOwner": {"login": "acme"}, "isDraft": e["D"] == "true", "headRefOid": e["H"], "baseRefName": "main", "state": e["S"], "mergedAt": None}))'; }
 arg() { local want="$1" prev="" a; shift; for a in "$@"; do [ "$prev" = "$want" ] && { printf '%s' "$a"; return; }; prev="$a"; done; }
-find_pr() { local f; for f in "$OW"/prs/*; do [ -f "$f" ] && [ "$(sed -n 1p "$f")" = "$1" ] && [ "$(sed -n 3p "$f")" = OPEN ] && basename "$f"; done; }
+find_pr() { local f s any=""; for f in $(ls "$OW/prs" | sort -rn); do [ "$(sed -n 1p "$OW/prs/$f")" = "$1" ] || continue; s="$(sed -n 3p "$OW/prs/$f") https://github.com/acme/one/pull/$f"; case "$s" in OPEN*) echo "$s"; return ;; esac; [ -n "$any" ] || any="$s"; done; [ -z "$any" ] || echo "$any"; } # as the push script's --jq prints it: the open one, else the newest, with its state
 put() { local n="$1" b="$2" d="$3" s="$4" f="$5" t; t="$(cat "$f" 2>/dev/null)"; printf '%s\n%s\n%s\n%s\n' "$b" "$d" "$s" "$t" > "$OW/prs/$n"; }
 case "$1 $2" in
   "--version "*) echo "gh version 2.60.0 (stub)"; exit 0 ;;
@@ -693,7 +693,7 @@ case "$1 $2" in
   "auth token") echo "stub-token-not-real"; exit 0 ;;
   "issue view") n="${3##*/}"; case "$n" in '' | *[!0-9]*) n=7 ;; esac; printf '{"number":'"$n"',"title":"add a multiply(a, b) function to calc.ts","body":"%s","author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","labels":'"$(cat "$OW/labels.json" 2>/dev/null || echo "[]")"',"url":"https://github.com/acme/one/issues/'"$n"'","state":"OPEN","comments":[]}\n' "$(cat "$OW/issue.txt")"; exit 0 ;;
   "repo view") echo main; exit 0 ;;
-  "pr list") h="$(arg --head "$@")"; if [ -n "$h" ]; then n="$(find_pr "$h")"; [ -z "$n" ] || echo "https://github.com/acme/one/pull/$n"; else echo "[$(for f in "$OW"/prs/*; do [ -f "$f" ] && [ "$(sed -n 3p "$f")" = OPEN ] && row "$(basename "$f")"; done | paste -sd, -)]"; fi; exit 0 ;;
+  "pr list") h="$(arg --head "$@")"; if [ -n "$h" ]; then find_pr "$h"; else echo "[$(for f in "$OW"/prs/*; do [ -f "$f" ] && [ "$(sed -n 3p "$f")" = OPEN ] && row "$(basename "$f")"; done | paste -sd, -)]"; fi; exit 0 ;;
   "pr create") n=$((8 + $(ls "$OW/prs" | wc -l))); d=false; case " $* " in *" --draft "*) d=true ;; esac; put "$n" "$(arg --head "$@")" "$d" OPEN "$(arg --body-file "$@")"; echo "https://github.com/acme/one/pull/$n"; exit 0 ;;
   "pr edit") n="${3##*/}"; [ -z "$(arg --body-file "$@")" ] || put "$n" "$(sed -n 1p "$OW/prs/$n")" "$(sed -n 2p "$OW/prs/$n")" OPEN "$(arg --body-file "$@")"; exit 0 ;;
   "pr close") put "$3" "$(sed -n 1p "$OW/prs/$3")" false CLOSED /dev/null; exit 0 ;;

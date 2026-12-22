@@ -73,6 +73,33 @@ withheld() {
     if [ -n "$n" ]; then printf '%s\n' "$HOME/.loki/blind/runs/$n"; else printf '%s\n' "$1"; fi
 }
 
+# withheld_told <run dir> <folder>...: the files under those folders that hold a line of what the run's independent check is, printed or left (its scripts
+# and logs), one per line. The records written for a person (loki-ts/src/util/withheld.ts PERSON_RECORDS, closed to every session) and the store are left out.
+withheld_told() {
+    python3 -I - "$(withheld "$1")/prove" "${@:2}" <<'PY'
+import os, re, sys
+def files(d):
+    for at, dirs, names in os.walk(d):
+        for n in names:
+            yield os.path.join(at, n)
+def text(p):
+    try:
+        with open(p, "rb") as f: return f.read().decode("utf-8", "replace")
+    except OSError: return ""
+said = set()
+for p in files(sys.argv[1]):
+    if p.endswith((".sh", ".log")):
+        said |= {l.strip() for l in text(p).split("\n") if len(l.strip()) >= 16 and not l.lstrip().startswith("#") and not re.match(r"set -|cd ", l.strip())}
+person = re.compile(r"/runs/[^/]+/(receipt\.(json|md)|pr-body\.md|proof/|combined/)|/\.loki/blind/")
+for d in sys.argv[2:]:
+    for p in files(d):
+        if person.search(p): continue
+        t = text(p)
+        hit = next((l for l in said if l in t or l.replace("\\", "\\\\").replace('"', '\\"') in t), None)
+        if hit is not None: print("%s (%s)" % (p[len(d):], hit[:60]))
+PY
+}
+
 ok()  { printf '  PASS: %s\n' "$1"; _min_pass=$((_min_pass + 1)); }
 bad() { printf '  FAIL: %s\n' "$1"; _min_fail=$((_min_fail + 1)); }
 
