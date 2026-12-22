@@ -5506,6 +5506,7 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_SLACK_WEBHOOK_URL|Slack run events (loki-ts)"
     "LOKI_DISCORD_WEBHOOK|Discord notifications"
     "LOKI_OTEL_ENDPOINT|OpenTelemetry trace export"
+    "LOKI_TRACE_ENDPOINT|run trace export (spans of names, times, cost and labels)"
     "LOKI_MIROFISH_URL|MiroFish market-simulation service"
     "LOKI_CONTROL_URL|control plane shipping"
     "LOKI_CONTROL_PLANE_URL|control plane live line"
@@ -5556,6 +5557,7 @@ _LOKI_AIRGAP_EGRESS_NOT=(
     "LOKI_GITHUB_HOST|the host an issue link is compared with (read from GH_HOST), never contacted"
     "LOKI_LIVE_URL|the loopback read-only door a deploy hands to the app's own check scripts, set per run"
     "LOKI_PROOF_FILES_URL|a link to the workflow run written into the pull request comment, never contacted"
+    "LOKI_TRACE_LINK|a link pattern the Hub shows beside a run, never contacted"
 )
 
 # _loki_airgap_configured_egress -- one TSV line per configured outbound host that is

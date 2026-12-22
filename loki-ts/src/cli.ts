@@ -64,6 +64,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     }
 
     case "runs": {
+      if (rest.includes("--network")) return (await import("./util/outside_log.ts")).runNetworkReport(rest);
       const { runRunsList } = await import("./commands/run_status.ts");
       return runRunsList(rest);
     }
@@ -138,6 +139,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     }
 
     case "undo": {
+      if (rest.includes("--distrust")) return (await import("./util/provenance.ts")).runDistrust(rest);
       // UNDO-1/2: --plan is read-only; apply is behind LOKI_UNDO=1.
       const { runUndo } = await import("./commands/undo.ts");
       return runUndo(rest);
@@ -187,6 +189,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     }
 
     case "control": {
+      if (rest[0] === "grants") return (await import("./commands/grants.ts")).runGrants(rest.slice(1));
       // D56 control plane (on by default; LOKI_CONTROL=0 disables, handled inside runControl).
       // bash cmd_control (autonomy/loki) is the no-bun fallback.
       if (rest[0] === "serve") await runNotice(); // E3: the newer-release line, never waiting on the network
