@@ -106,7 +106,7 @@ await leg("RN4 tenant scoping: a scoped reader sees only runners and unnamed gro
   eq((await call(a, "POST", "/v1/runners/report", { body: { runner: ident(), source: SRC, run_id: "other" } })).status, 200, "r2");
   eq((await call(a, "POST", "/v1/runners/report", { body: { runner: ident({ id: B, name: "outsider" }), source: "bbbbbbbbbbbbbbbb", run_id: "x" } })).status, 200, "r3");
   await ingest(a, "bbbbbbbbbbbbbbbb", "x", { repo: "other/repo" });
-  const scoped = { kind: "user", label: "user:alice@acme", orgId: "acme", tokenId: "t1", userId: "alice", role: "member", scopes: ["runs:read"] };
+  const scoped = { kind: "user", label: "user:alice@acme", orgId: "acme", tokenId: "t1", userId: "alice", role: "member", scopes: ["runs:read"], repos: null, company: null };
   const r = await actorStore.run(scoped, () => call(a, "GET", "/v1/runners"));
   eq(r.status, 200, "scoped GET");
   const rows = r.body.runners as Record<string, unknown>[];
