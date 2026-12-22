@@ -463,6 +463,7 @@ export const queueItems = sqliteTable("queue_items", {
   lastError: text("last_error"),
   result: text("result"),
   orgId: text("org_id"), // #991: the tenant of its repository
+  leaseEpoch: integer("lease_epoch").notNull().default(0), // raised by every lease; a write carrying an older one is refused
 }, (t) => [
   index("queue_items_pick").on(t.state, sql`${t.priority} desc`, t.createdAt),
   index("queue_items_lease").on(t.state, t.leaseExpiresAt),
@@ -668,3 +669,53 @@ export const runTrust = sqliteTable("run_trust", {
   markedBy: text("marked_by").notNull(),
   markedAt: text("marked_at").notNull(),
 }, (t) => [primaryKey({ columns: [t.sourceId, t.runId] })]);
+
+// ---- Runtime store (13.4.0). The record of one run behind one contract (loki-ts/src/store): events by (run, seq), the late bodies a stale epoch sent,
+// one lease per run (the token kept as sha256), timers and an inbox. stops is the fleet stop (routes/stop.ts): kind is run, goal, org or all.
+export const storeEvents = sqliteTable("store_events", {
+  run: text("run").notNull(),
+  seq: integer("seq").notNull(),
+  epoch: integer("epoch").notNull(),
+  body: text("body").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.run, t.seq] })]);
+export const storeLate = sqliteTable("store_late", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  run: text("run").notNull(),
+  seq: integer("seq").notNull(),
+  epoch: integer("epoch").notNull(),
+  body: text("body").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+export const storeLeases = sqliteTable("store_leases", {
+  run: text("run").primaryKey(),
+  orgId: text("org_id"),
+  holder: text("holder"),
+  tokenSha256: text("token_sha256"),
+  epoch: integer("epoch").notNull().default(0),
+  expiresAt: text("expires_at"),
+});
+export const storeTimers = sqliteTable("store_timers", {
+  run: text("run").notNull(),
+  name: text("name").notNull(),
+  dueAt: text("due_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.run, t.name] })]);
+export const storeInbox = sqliteTable("store_inbox", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  run: text("run").notNull(),
+  sender: text("sender").notNull(),
+  body: text("body").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [index("store_inbox_run").on(t.run, t.id)]);
+export const stops = sqliteTable("stops", {
+  id: text("id").primaryKey(),
+  kind: text("kind").notNull(),
+  target: text("target").notNull(),
+  orgId: text("org_id"),
+  reason: text("reason"),
+  stoppedBy: text("stopped_by").notNull(),
+  stoppedAt: text("stopped_at").notNull(),
+  reached: text("reached"),
+  liftedAt: text("lifted_at"),
+  liftedBy: text("lifted_by"),
+}, (t) => [index("stops_open").on(t.kind, t.target, t.liftedAt)]);
