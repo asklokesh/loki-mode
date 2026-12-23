@@ -389,6 +389,7 @@ await leg("the way back: with no provider an invited sign-in has no end by time 
   eq((await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", op, {})).status, 403, "an operator holds no org:admin");
   eq((await api(h, "POST", "/v1/org/members/nobody@acme.example/link?org=acme", adm, {})).status, 400, "only for a member"); ten.createUser(h.db, { id: "root" }); ten.setMembership(h.db, { orgId: "acme", userId: "root", role: "owner" }); eq((await api(h, "POST", "/v1/org/members/root/link?org=acme", adm, {})).status, 403, "never for an owner, by an admin");
   const seen = await fetch(link.json.url, { redirect: "manual" }); eq([seen.status, (seen.headers.get("location") ?? "").startsWith("/#link/")], [302, true], "opening it shows a page and spends nothing");
+  eq((await fetch(link.json.url, { redirect: "manual" })).headers.get("location"), seen.headers.get("location"), "a second open shows the same page");
   const first = await press(link.json.url); eq([first.status, first.token.startsWith("lkt_")], [200, true], "the press signs in");
   const again = await fetch(link.json.url, { redirect: "manual" }); eq([again.status, why(again.headers.get("location")!).get("why")], [302, "invite_used"], "not twice");
   const l2 = await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", adm, {}); eq((await api(h, "DELETE", `/v1/org/invites/${l2.json.id}?org=acme`, adm)).status, 200, "taken back"); eq(why((await fetch(l2.json.url, { redirect: "manual" })).headers.get("location")!).get("why"), "invite_used", "and then opens nothing");
