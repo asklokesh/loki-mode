@@ -13,9 +13,10 @@ import { effectiveVerdict } from "../../../packages/control-plane/src/server/int
 import { appFolders, groupOf, hiddenRun, waitingOf } from "../../../packages/control-plane/src/server/routes/work.ts";
 import { currentLabel } from "../engine10/types.ts";
 import { wideOfChange } from "../wide/types.ts";
-import { causeOf, kindOfRun } from "./compute.ts";
+import { causeOf, kindOfRun, rowsOf } from "./compute.ts";
 import { settledOf, stayedOf } from "./kept.ts";
-import type { Deploy, Facts, Piece, Pr, Try } from "./types.ts";
+import { stageRows, type PieceTimes, type StageSpan, type StagesAnswer } from "./stages.ts";
+import { lastDays, type Deploy, type Facts, type Piece, type Pr, type Try } from "./types.ts";
 
 /** The pull request a run opened, as the repository record last read it. */
 function prOf(url: string, o: RunOutcome | undefined, now: number): Pr {
@@ -58,4 +59,34 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
   const deploys: Deploy[] = deployEnds(lines).map((d) => ({ id: d.id, piece_id: (d.run && pieceOf.get(d.run)) ?? null, org: null, repo: id.local ? null : id.segments.join("/"), env: d.environment, at: d.at, status: d.status, run: d.run && pieceOf.has(d.run) ? { source_id: "local", run_id: d.run } : null, trace_id: d.trace_id }));
   const iso = new Date(now).toISOString();
   return { now: iso, pieces: [...groups.values()], deploys, ship_records: lines.length > 0 ? 1 : 0, read_at: { runs: iso, prs: [...outcomes.values()].map((o) => o.read_at).sort().pop() ?? null }, late: [], removed_runs: 0 };
+}
+
+/** Where the time of the pieces delivered in the last `days` went, from this checkout's run logs. Nothing here records when work was asked for, so that
+ *  moment stays null and the wait before a start is not measured. Live is the first deploy of the piece at or after the merge that the ship record calls live. */
+export function localStages(repoDir: string, days = 30, now: number = Date.now()): StagesAnswer {
+  const facts = localFacts(repoDir, now);
+  const delivered = new Set(rowsOf("delivered", facts, {}, lastDays(days, now)).map((r) => r.piece_id));
+  const dirs = new Map(repoRuns(repoDir).map((r) => [r.id, r.dir] as const));
+  const pieces: PieceTimes[] = [], spans: StageSpan[] = [], fullSuite: { run: string; seconds: number }[] = [];
+  for (const p of facts.pieces.filter((x) => delivered.has(x.id))) {
+    const merged = p.pr?.merged_at ?? null;
+    const live = merged === null ? [] : facts.deploys.filter((d) => d.piece_id === p.id && d.status === "live" && Date.parse(d.at) >= Date.parse(merged)).map((d) => d.at).sort();
+    const runs = p.tries.map((t) => `${t.source_id}/${t.run_id}`);
+    pieces.push({ id: p.id, asked_at: null, started_at: p.tries[0]?.started_at ?? null, ended_at: p.tries[p.tries.length - 1]?.ended_at ?? null, merged_at: merged, live_at: live[0] ?? null, runs });
+    for (const t of p.tries) {
+      const dir = dirs.get(t.run_id);
+      if (!dir) continue;
+      const run = `${t.source_id}/${t.run_id}`;
+      for (const e of readEvents(join(dir, "events.jsonl"))) {
+        if ((e.type !== "stage.completed" && e.type !== "stage.failed") || !e.stage) continue;
+        const data = e.data as { duration_s?: unknown; checks?: unknown } | undefined;
+        if (typeof data?.duration_s === "number") spans.push({ run, stage: e.stage, seconds: data.duration_s });
+        if (e.type !== "stage.completed" || (e.stage !== "verify" && e.stage !== "deep") || !Array.isArray(data?.checks)) continue;
+        for (const c of data.checks as { name?: unknown; duration_s?: unknown; reused?: unknown }[]) {
+          if (typeof c?.name === "string" && c.name.startsWith("full suite") && !c.reused && typeof c.duration_s === "number") fullSuite.push({ run, seconds: c.duration_s });
+        }
+      }
+    }
+  }
+  return stageRows(pieces, spans, fullSuite);
 }
