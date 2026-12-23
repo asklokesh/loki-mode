@@ -55,9 +55,9 @@ await leg("U1: the update button is drawn only when update.can; else the server'
   ok(draw(up.UpdateView, { u: undefined, error: null, onRetry: noop, onPress: noop }).includes("Reading whether"), "loading");
   ok(draw(up.UpdateView, { u: undefined, error: { status: 404, message: "x" }, onRetry: noop, onPress: noop }).includes(up.UPDATE_NOT_ALLOWED), "not allowed");
 });
-await leg("U2: a merge request on a host the Hub does not read is shown as its link with that said, never as missing or as something GitHub will answer; on github.com nothing changes", () => {
+await leg("U2: a merge request on another host is shown as its link, read from that host and never from GitHub; on github.com nothing changes", () => {
   const card = (prUrl: string) => draw(gc.DeliveryCard, { prUrl, prDraft: null, prState: null, checking: true, delivery: null, head: null, publish: { can: false, whyNot: null, busy: false, msg: null, onPublish: noop }, primary: false, changeId: "c1" });
-  for (const [u, n, h] of [["https://gitlab.example.com/a/b/-/merge_requests/12", "#12", "gitlab.example.com"], ["https://codeberg.org/a/b/pulls/7", "#7", "codeberg.org"]] as const) { const t = card(u); ok(t.includes("Loki cannot read or update a pull request on this host yet.") && t.includes(`pull request ${n} on ${h}`) && !/GitHub/.test(t) && !t.includes("Reading whether"), t); }
+  for (const [u, n, h] of [["https://gitlab.example.com/a/b/-/merge_requests/12", "#12", "gitlab.example.com"], ["https://codeberg.org/a/b/pulls/7", "#7", "codeberg.org"]] as const) { const t = card(u); ok(t.includes(`Reading this pull request's state from ${h}.`) && t.includes(`pull request ${n} on ${h}`) && !/GitHub/.test(t) && !t.includes("Reading whether"), t); }
   const g = card("https://github.com/a/b/pull/3"); ok(g.includes("state from GitHub") && g.includes("Reading whether"), g);
 });
 await leg("C1: the quote says its source and runs; the server's sentence stands when there is no number; a null part is never a zero", () => {

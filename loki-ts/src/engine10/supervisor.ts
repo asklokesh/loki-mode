@@ -25,6 +25,8 @@ import { resolveRunProvider } from "../runner/state.ts";
 import { budgetStart, capNote, groupEnv, parseCapUsd, priorSpend, resolveCap, SUBSCRIPTION_NOTE, unenforceableNote, writeBudgetStop } from "../e10ext/budget_cap.ts";
 import { fetchIssueToFile } from "./fetch_issue.ts";
 import { fetchTrackerIssueToFile, parseTrackerRef } from "../features/tracker_intake.ts";
+import { COPY_FAILED_ENV } from "../util/engine_copy.ts";
+import { getVersion } from "../version.ts";
 import { clearRunControl, readStopOrder, stopWords } from "../util/run_control.ts";
 import { costText, currentAttempt, endOfRun, NO_MODEL_COST, EXIT, exitCodeOf, formatHeartbeatLine, formatStageLine, keptLines, longestPartLine, mergeLine, modelsLineOf, notOpenedNote, outcomeOf, preModelTiming, prFailureOf, shownOutcome, spendSoFar, usageLimitOfRun, type Outcome } from "./output.ts"; import { displayFactsOf, displayLabel, leftLine, readMergeState, readReceiptJson, RESULT_FILE, ADVICE_FILE, type RunResult } from "./hold_labels.ts"; import { spendNow } from "./cost.ts";
 import { CandidateView, LiveLine } from "../e10ext/liveline.ts"; import { consoleOn, holdConsoles, LiveConsole } from "../e10ext/console.ts";
@@ -241,7 +243,11 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   delete workerEnv["LOKI_CONTROL_TOKEN"]; // #955: only this process talks to the Hub for the run, and a session could read what the worker was started with
   await closeProcView(); // this process holds the GitHub token and the Hub's: no session of the run may read them from its /proc entry
   if (opts.resume) for (const f of [RESULT_FILE, "receipt-addendum-1.json", ADVICE_FILE]) rmSync(join(aliveDir, f), { force: true }); // what the earlier end said is over: the run goes on, and its new end says it again
-  log.append(opts.resume ? "run.resumed" : "run.started", null, { ...opts.started, ...ranUnder(opts.repoDir, typeof startedProvider === "string" ? startedProvider : "claude", workerEnv, typeof opts.started?.["model"] === "string" ? opts.started["model"] : undefined), ...(opts.resume ? { phase: "stage", ...(lastAlive ? { last_alive_ts: new Date(lastAlive).toISOString() } : {}) } : ((b) => (b ? { start_branch: b } : {}))(currentBranch(opts.repoDir))), origin_repo: originRepo,
+  // ONE VERSION PER RUN: each part names the version that does it; a resume by another one than the run began with says so.
+  const began = opts.resume ? opts.started?.["loki_version"] : undefined, otherVersion = typeof began === "string" && began !== getVersion() ? began : null, unkept = env[COPY_FAILED_ENV] ?? process.env[COPY_FAILED_ENV];
+  const { engine_note: _note, began_on_version: _began, ...carried } = opts.started ?? {}; // a resume carries the first start's data, never these two
+  if (otherVersion) process.stderr.write(`loki: this run began on Loki ${otherVersion} and goes on with ${getVersion()}\n`);
+  log.append(opts.resume ? "run.resumed" : "run.started", null, { ...carried, loki_version: getVersion(), ...(otherVersion ? { began_on_version: otherVersion } : {}), ...(unkept ? { engine_note: `this run uses the installed files, a kept copy could not be made (${unkept}): installing another version while it works would mix the two` } : {}), ...ranUnder(opts.repoDir, typeof startedProvider === "string" ? startedProvider : "claude", workerEnv, typeof opts.started?.["model"] === "string" ? opts.started["model"] : undefined), ...(opts.resume ? { phase: "stage", ...(lastAlive ? { last_alive_ts: new Date(lastAlive).toISOString() } : {}) } : ((b) => (b ? { start_branch: b } : {}))(currentBranch(opts.repoDir))), origin_repo: originRepo,
     ...{ trace_id: opts.resume ? (traceIdOfLog(readEvents(log.path)) ?? traceIdFor(process.env, opts.runId)) : traceIdFor(process.env, opts.runId) }, // always: every run has a trace id, collector or not; a resume reads the first line's, never works it out again
     ...(opts.resume ? {} : { change_id: changeIdFor({ env, issueRef: typeof issueRefStarted === "string" ? issueRefStarted : null, originRepo, runId: opts.runId }) }), // A1 CHANGE GRAPH: the Change this run belongs to (run.started only; a resume keeps the first)
   });

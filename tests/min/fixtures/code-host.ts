@@ -210,6 +210,60 @@ for (const kind of ["gitlab", "forgejo"] as const) {
   } finally { s.close(); rmSync(dir, { recursive: true, force: true }); }
 }
 
+// a merged change on each of the two hosts says which commit it became, who merged it and its base; a wrong shape reads as not given
+for (const kind of ["gitlab", "forgejo"] as const) {
+  const dir = mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-host-merged.")), r = join(dir, "work"), at = "https://git.example.com/o/r.git", made = "b".repeat(40), head = "a".repeat(40);
+  gitOut(["init", "--quiet", r]); gitOut(["remote", "add", "origin", at], r);
+  const read = async (merged: boolean, commit: string, base: string) => {
+    const wire = kind === "gitlab" ? { state: merged ? "merged" : "opened", sha: head, merge_commit_sha: commit, merge_user: { username: "ada" }, target_branch: base } : { state: merged ? "closed" : "open", merged, head: { sha: head }, merge_commit_sha: commit, merged_by: { login: "ada" }, base: { ref: base } };
+    const adapter = (kind === "gitlab" ? gitlabAdapter : forgejoAdapter)({ fetchImpl: (async () => Response.json(wire)) as unknown as typeof fetch });
+    const m = await adapter.mergeState({ repoDir: r, pinnedOrigin: at, env: { [adapter.secretNames![0]!]: "k" }, change: "1" });
+    return m.ok ? [m.value.state, m.value.merge_commit, m.value.merged_by, m.value.base].join(" ") : m.reason;
+  };
+  const got = [await read(true, made, "main"), await read(true, "not-a-commit", "main"), await read(false, made, "main"), await read(true, made, "-x y")];
+  say(got.join("|") === [`merged ${made} ada main`, "merged  ada main", "open   main", `merged ${made} ada `].join("|"), `${kind}: a merged change says its commit, who merged it and its base, and a wrong shape reads as not given (${got.join(" | ")})`);
+  // plant: drop the project ids from list; a branch named like Loki's in somebody else's copy is then taken in by delivery
+  const row = (n: number, from: number) => (kind === "gitlab" ? { iid: n, title: "t", source_branch: "loki/x", source_project_id: from, target_project_id: 1 } : { number: n, title: "t", head: { ref: "loki/x", repo_id: from }, base: { ref: "main", repo_id: 1 } });
+  const lister = (kind === "gitlab" ? gitlabAdapter : forgejoAdapter)({ fetchImpl: (async () => Response.json([row(1, 1), row(2, 2)])) as unknown as typeof fetch });
+  const l = await lister.listChanges({ repoDir: r, pinnedOrigin: at, env: { [lister.secretNames![0]!]: "k" }, branchPrefix: "loki/" });
+  say(l.ok && l.value.map((c) => c.fork === true).join() === "false,true", `${kind}: a change whose branch lives in another repository is said to`);
+  rmSync(dir, { recursive: true, force: true });
+}
+
+// a fast-forward merge names no commit of its own: git on this machine says the head is in the base, else the merged commit stays unread
+{
+  const { localDeps } = await import("../../../loki-ts/src/ship/deliver_local.ts");
+  const dir = mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-host-forward.")), r = join(dir, "work"), host = "127.0.0.1:9", realFetch = globalThis.fetch;
+  gitOut(["init", "--quiet", r]);
+  gitOut(["remote", "add", "origin", `http://${host}/o/r.git`], r);
+  gitOut(["commit", "--quiet", "--allow-empty", "-m", "one"], r);
+  const inBase = gitOut(["rev-parse", "HEAD"], r);
+  gitOut(["update-ref", "refs/remotes/origin/main", inBase], r);
+  gitOut(["commit", "--quiet", "--allow-empty", "-m", "two"], r);
+  const outside = gitOut(["rev-parse", "HEAD"], r);
+  // a merge commit on another base: "two" is in it as the second parent, and was never its tip
+  gitOut(["checkout", "--quiet", "--detach", inBase], r);
+  gitOut(["commit", "--quiet", "--allow-empty", "-m", "three"], r);
+  gitOut(["merge", "--quiet", "--no-ff", "-m", "joined", outside], r);
+  const joined = gitOut(["rev-parse", "HEAD"], r);
+  const env = { ...process.env, HOME: dir, LOKI_CODE_HOSTS: `${host}=gitlab`, LOKI_GITLAB_TOKEN: "k" } as NodeJS.ProcessEnv;
+  const commitOf = async (head: string): Promise<unknown> => {
+    globalThis.fetch = (async (u: unknown) => Response.json(/\/merge_requests\/1$/.test(new URL(String(u)).pathname) ? { state: "merged", sha: head, merge_commit_sha: null, target_branch: "main" } : /\/approvals$/.test(new URL(String(u)).pathname) ? { approved_by: [] } : [])) as unknown as typeof fetch;
+    const got = await localDeps(r, env).look({ change: "1", branch: "loki/x", base: "main", armed_head: null } as never);
+    return got.ok ? got.value.merge_commit : got.reason;
+  };
+  try {
+    const [yes, no] = [await commitOf(inBase), await commitOf(outside)];
+    say(yes === inBase && no === null, `delivery: a merged head that is in the fetched base is the merged commit, one that is not leaves it unread (${String(yes)} | ${String(no)})`);
+    gitOut(["update-ref", "refs/remotes/origin/main", joined], r);
+    const [under, tip] = [await commitOf(outside), await commitOf(inBase)];
+    say(under === null && tip === inBase, `delivery: a head that came in under a merge commit is not the merged commit, an earlier tip of the base is (${String(under)} | ${String(tip)})`);
+  } finally {
+    globalThis.fetch = realFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // GitHub through a stand-in gh: one argv per call, no shell, a marker posts once, an unproven event starts nothing, a foreign remote is refused, no token in a reason
 const calls: string[][] = [], bodies: string[] = [];
 const gh = async (argv: string[]) => {

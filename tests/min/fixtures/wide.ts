@@ -411,4 +411,41 @@ const hubTry = (agoS: number) => hubDeps({ db: hub.db } as any).follow(lost, { .
 const hubYoung = await hubTry(10), hubOld = await hubTry(120);
 say("M7 the Hub keeps a start that left no trace as on its way, then ends it with the same sentence", hubYoung.ended === false && hubOld.ended === true && hubOld.waits === old.waits, [hubYoung, hubOld]);
 
+// A change on another code host: the checkout's origin says which host, its adapter says the state, and the wire is a stub.
+{
+  const away = join(co, "away");
+  mkdirSync(away, { recursive: true });
+  for (const args of [["init", "-q"], ["remote", "add", "origin", "https://gitlab.com/acme/svc.git"]]) spawnSync("git", ["-C", away, ...args]);
+  const awayEnv = { ...process.env, LOKI_GITLAB_TOKEN: "stub" };
+  const wire: string[] = [], notes: { system: boolean; body: string; author: { username: string } }[] = [];
+  const state: Record<string, string> = { "7": "opened", "8": "merged", "9": "closed" };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: any, init?: any) => {
+    const at = new URL(String(u)), method = init?.method ?? "GET", one = /\/merge_requests\/(\d+)$/.exec(at.pathname)?.[1];
+    wire.push(`${method} ${at.pathname}`);
+    let body: unknown = {};
+    if (one) body = { state: state[one], sha: "a".repeat(40) };
+    else if (at.pathname.endsWith("/approvals")) body = { approved_by: [] };
+    else if (at.pathname.endsWith("/notes")) {
+      if (method === "POST") notes.push({ system: false, body: JSON.parse(String(init.body)).body, author: { username: "loki" } });
+      body = notes;
+    } else if (at.pathname.endsWith("/merge_requests")) body = [{ iid: 7, title: "t", source_branch: "loki/x", draft: true }];
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const mr = (n: number): string => `https://gitlab.com/acme/svc/-/merge_requests/${n}`;
+  const openThere = await local.prOf(mr(7), null, awayEnv, away);
+  say("A1 an open change on another host reads open with its draft mark", openThere.pr_state === "open" && openThere.pr_draft === true, openThere);
+  const mergedThere = await local.prOf(mr(8), null, awayEnv, away), before = wire.length, again = await local.prOf(mr(8), "merged", awayEnv, away);
+  say("A2 a merged one reads merged and is not asked again", mergedThere.pr_state === "merged" && again.pr_state === "merged" && wire.length === before, [mergedThere, again]);
+  notes.push({ system: false, body: "Not this way.", author: { username: "owner" } }, { system: false, body: "<!-- loki-wide --> ours", author: { username: "loki" } });
+  const closedThere = await local.prOf(mr(9), null, awayEnv, away);
+  say("A3 a closed one reads closed with the last person's words and never Loki's own", closedThere.pr_state === "closed" && closedThere.owner_said === "Not this way.", closedThere);
+  const calls = wire.length, outside = await local.prOf("https://gitlab.com/other/svc/-/merge_requests/7", null, awayEnv, away);
+  say("A4 an address outside the checkout's origin reads null and no call is made", outside.pr_state === null && wire.length === calls, outside);
+  notes.length = 0;
+  const told1 = await local.tellOwners({ repo: "svc", folder: away }, mr(7), "Please look.", awayEnv), told2 = await local.tellOwners({ repo: "svc", folder: away }, mr(7), "Please look.", awayEnv);
+  say("A5 the owners are told once and a second pass posts nothing", told1.told && told2.told && notes.length === 1, [told1, told2, notes]);
+  globalThis.fetch = realFetch;
+}
+
 process.exit(0);

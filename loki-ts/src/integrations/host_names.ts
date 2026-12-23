@@ -18,6 +18,16 @@ export function remoteAddress(remote: string): { scheme: "https" | "http"; host:
   if (web) return { scheme: web[1]!.toLowerCase() as "https" | "http", host: web[2]!.toLowerCase(), path: web[3]!, web: true };
   return ssh ? { scheme: "https", host: ssh[1]!.toLowerCase(), path: ssh[2]!, web: false } : null;
 }
+/** The number of the change this web address names, when it is an https address on the host of this origin and under its path; else null. No network. */
+export function changeAt(origin: string, url: string): string | null {
+  const a = remoteAddress(origin);
+  let u: URL;
+  try { u = new URL(url.trim()); } catch { return null; }
+  if (!a || u.protocol !== "https:" || u.username || u.password || u.search || u.hash || u.host.toLowerCase() !== a.host) return null;
+  const path = u.pathname.replace(/\/+$/, ""), under = `/${a.path.replace(/^\/+|\/+$/g, "")}/`;
+  if (!path.toLowerCase().startsWith(under.toLowerCase())) return null;
+  return /\/(?:-\/merge_requests|pulls|pull)\/(\d{1,9})$/.exec(path)?.[1] ?? null;
+}
 /** The host (with a port when there is one) of an https, http, ssh or scp-style remote, lowercased; null for a path on this machine or anything else. */
 export function hostOf(remote: string): string | null {
   const a = remoteAddress(remote);

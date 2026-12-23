@@ -7135,4 +7135,22 @@ console.log(out.join("\n"));
 ' 2>&1)"
 [ "$(grep -c '^ok ' <<< "$QT")" = 53 ] && ! grep -q '^NO ' <<< "$QT" && ok "quoted: one test of a quote, five says forms of a place, a place never moves a hold, and the reader holds only what it quotes (two readings hold, one alone is said)" || bad "quoted gave: $QT"
 
+# ONE VERSION PER RUN (util/engine_copy.ts): an installed package (no loki-ts/src) runs from a copy kept under ~/.loki/engines, so the package
+# going away under it (npm -g over a working run) changes nothing; a home that cannot hold the copy says so on run.started and runs as before.
+# Plant: engine_copy.ts handOverToKeptCopy returns null: the first row fails.
+ONEV="$T/onev"; INST="$ONEV/prefix/lib/node_modules/loki-mode"; mkdir -p "$INST/loki-ts/dist" "$ONEV/bin" "$ONEV/nohome/.loki"; : > "$ONEV/nohome/.loki/engines"
+(cd "$ROOT" && cp -R bin autonomy providers src VERSION package.json skills vendor schemas "$INST/" && cp -R loki-ts/data loki-ts/package.json "$INST/loki-ts/" && cp loki-ts/dist/loki.js "$INST/loki-ts/dist/")
+printf '#!/usr/bin/env bash\nif [ -e "%s" ]; then mv "%s" "%s.gone"; fi\nexec "%s/bin/claude" "$@"\n' "$INST" "$INST" "$INST" "$FIX" > "$ONEV/bin/claude"; chmod +x "$ONEV/bin/claude"
+onev() { # onev <home> <claude> -> ONEVOUT, ONEVSTART (run.started data)
+    rm -rf -- "$ONEV/repo"; cp -R "$FIX/repo" "$ONEV/repo"; git -C "$ONEV/repo" init -q -b main; git -C "$ONEV/repo" config user.name e2e; git -C "$ONEV/repo" config user.email e2e@example.invalid
+    git -C "$ONEV/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$ONEV/repo" commit -q -m base
+    ONEVOUT="$(cd "$ONEV/repo" && env -u LOKI_TS_ENTRY -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY HOME="$1" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$2" PATH="$FIX/bin:$PATH" E2E_STUB_MODE=done E2E_STUB_LOG="$ONEV/stub.log" LOKI_RECEIPT_SIGNING_KEY_FILE="$ONEV/k.pem" ${TO[@]+"${TO[@]}"} bash "$INST/bin/loki" "$TASK" --no-pr 2>&1)"
+    ONEVSTART="$(grep -h '"type":"run.started"' "$ONEV"/repo/.loki/runs/*/events.jsonl 2>/dev/null)"
+}
+onev "$ONEV/nohome" "$FIX/bin/claude"
+grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ONEVOUT" && grep -q '"engine_note"' <<< "$ONEVSTART" && ok "ONE VERSION: a home that cannot keep a copy runs on the installed files and says so on run.started" || bad "ONE VERSION no home: $(printf '%s\n' "$ONEVOUT" | tail -5)"
+onev "$ONEV/home" "$ONEV/bin/claude"
+grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ONEVOUT" && [ ! -e "$INST" ] && ! grep -q '"engine_note"' <<< "$ONEVSTART" && ls "$ONEV"/home/.loki/engines/*/loki-ts/dist/loki.js >/dev/null 2>&1 \
+    && ok "ONE VERSION: the install moved away while the run works and the run ends VERIFIED from its kept copy" || bad "ONE VERSION kept copy: $(printf '%s\n' "$ONEVOUT" | tail -5)"
+
 finish

@@ -2238,7 +2238,8 @@ const ingestNow = async (t: App, source: string, run: string, events: ReturnType
   const r = await send(t, "POST", "/v1/ingest", { source, run_id: run, events: events.map((e, seq) => ({ ...e, seq, ts: at })) });
   eq(r.status, 200, `ingest ${run} ${r.text}`);
 };
-// Plant: tell in routes/chat.ts without taking the try in the store first (both Hubs then post the end).
+// Plants: tell in routes/chat.ts without taking the try in the store first (both Hubs then post the end); sayEnds without endedBefore (the later start hears the end of the run before it);
+// tellAsk without its key (the question is said on every pass).
 await leg("work asked for in chat that went through the queue says its end once, after two passes of two Hubs on one store", async () => {
   const env = process.env, kept = [env.LOKI_CHAT_ADAPTER, env.LOKI_CHAT_SLACK_SIGNING_SECRET, env.LOKI_CHAT_STAND_IN_URL];
   const { startStandInChat } = await import(join(ROOT, "loki-ts/src/integrations/chat_stand_in.ts"));
@@ -2250,10 +2251,16 @@ await leg("work asked for in chat that went through the queue says its end once,
     eq((await send(t, "PUT", "/v1/switches/chat", { on: true })).status, 200, "chat on");
     await ingestNow(t, "srcChat", "chat-run", runEvents("chat-run", { repo: "acme/api", verdict: "VERIFIED", task: "fix the page", started: { change_id: "chg-chat-end" } }));
     const sql = t.db.$client, org = ten.ownerOrg(t.db) ?? "";
-    sql.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_queued', ?, 'stand-in', 'C0PUBLIC', '1.1', 'U1', 'owner', 'start', 'start acme/api fix the page', 'chg-chat-end', 'qi-1', 't', ?)").run(org, new Date().toISOString());
+    sql.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_queued', ?, 'stand-in', 'C0PUBLIC', '1.1', 'U1', 'owner', 'start', 'start acme/api fix the page', 'chg-chat-end', 'qi-1', 't', ?)").run(org, new Date(Date.now() - 60_000).toISOString());
+    // the same issue started again after that run ended, and work that stopped on a question
+    sql.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_again', ?, 'stand-in', 'C0PUBLIC', '2.2', 'U1', 'owner', 'start', 'start acme/api#7', 'chg-chat-end', 'qi-2', 't', ?)").run(org, new Date(Date.now() + 1000).toISOString());
+    await ingestNow(t, "srcChat", "chat-asks", runEvents("chat-asks", { repo: "acme/api", verdict: "SPEC_CONFLICT", task: "fix the form", started: { change_id: "chg-chat-asks" } }));
+    sql.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_asks', ?, 'stand-in', 'C0PUBLIC', '3.3', 'U1', 'owner', 'start', 'start acme/api fix the form', 'chg-chat-asks', 'qi-3', 't', ?)").run(org, new Date(Date.now() - 60_000).toISOString());
     await Bun.sleep(11_000);
     eq((sql.query("select count(*) n from chat_lines where id = 'chl_queued:end:say'").get() as { n: number }).n, 1, "one end line");
-    eq(chat.posts.length, 1, "one post");
+    eq((sql.query("select count(*) n from chat_lines where id in ('chl_again:end:say', 'chl_asks:end:say')").get() as { n: number }).n, 0, "a new start does not hear the old end, and a question is no end");
+    const asked = chat.posts.filter((p: { text: string }) => /^Loki has a question before it can go on: /.test(p.text)).length;
+    eq([chat.posts.length, asked], [2, 1], "one end and one question");
   } finally {
     chat.stop(); second.close(); t.close();
     [env.LOKI_CHAT_ADAPTER, env.LOKI_CHAT_SLACK_SIGNING_SECRET, env.LOKI_CHAT_STAND_IN_URL] = kept;

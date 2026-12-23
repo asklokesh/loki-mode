@@ -13,7 +13,7 @@
 // check (or a fresh cache from one) reports a strictly newer semver.
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { homeLokiDir } from "./paths.ts";
+import { homeLokiDir, installRoot, REPO_ROOT } from "./paths.ts";
 
 const REGISTRY_URL = "https://registry.npmjs.org/loki-mode/latest";
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h
@@ -256,7 +256,7 @@ export function noticeOnRun(
     const line = shadowed
       ? `Loki Mode ${shadowed.version} is installed at ${shadowed.path} but ${current} is running: another loki earlier on PATH wins (see \`which -a loki\`). LOKI_NO_UPDATE_CHECK=1 turns this off.\n`
       : latest !== null && isNewer(latest, current)
-        ? `Loki Mode ${latest} is available; you are running ${current}. Update: ${updateCommandFor(opts.installPath ?? process.argv[1] ?? "")}. LOKI_NO_UPDATE_CHECK=1 turns this off.\n`
+        ? `Loki Mode ${latest} is available; you are running ${current}. Update: ${updateCommandFor(opts.installPath ?? installedAs())}. LOKI_NO_UPDATE_CHECK=1 turns this off.\n`
         : null;
     if (line === null) return false;
     const shownAt = readShownAt(file);
@@ -373,6 +373,9 @@ export function maybePrintWhatsNew(
 // Pick the update command from where the running copy lives. Bun is the
 // default so an unknown layout keeps the historical hint.
 // Exported for tests.
+// The path of the install, also from a run that works from a kept copy of it.
+const installedAs = (): string => (installRoot() === REPO_ROOT ? (process.argv[1] ?? "") : installRoot());
+
 export function updateCommandFor(installPath: string): string {
   const p = installPath.replace(/\\/g, "/");
   if (p.includes("/Cellar/")) return "brew upgrade loki-mode";
@@ -442,7 +445,7 @@ export async function maybePrintUpdateHint(
 
     write(
       `A newer Loki Mode is available: ${latest} (you have ${current}). ` +
-        `Update: ${updateCommandFor(opts.installPath ?? process.argv[1] ?? "")}\n`,
+        `Update: ${updateCommandFor(opts.installPath ?? installedAs())}\n`,
     );
   } catch {
     // a nudge must never break the command it is attached to

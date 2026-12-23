@@ -169,7 +169,7 @@ export function mount(ctx: RouteCtx): void {
   /** The pull request of a change as owner/repo#N, only when it is still open on this Hub's reading (a merged or closed one cannot be updated). */
   const prOf = (r: ChangeRow): { ref: string; repo: string } | { why: string } => {
     const m = r.prUrl ? PR_URL.exec(r.prUrl) : null;
-    if (!m) return { why: r.prUrl ? "Loki cannot read or update a pull request on this host yet." : "This change has no pull request yet." };
+    if (!m) return { why: r.prUrl ? "Loki cannot update a pull request on this host yet." : "This change has no pull request yet." };
     const st = prStates(ctx.db, [r.prUrl])?.get(r.prUrl!)?.state;
     if (st === "merged" || st === "closed") return { why: `Its pull request is ${st}, so there is nothing to update.` };
     return { ref: `${m[1]}#${m[2]}`, repo: m[1]! };

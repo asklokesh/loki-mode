@@ -27,16 +27,19 @@ import { actorLabel, actorStore, type Actor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { background } from "../error_words.ts";
+import { questionLink } from "../notices.ts";
+import { listedRepos } from "../repos.ts";
 import { askMs, askStore, NO_STORE_ADDRESS, sweepAsk } from "./ask.ts";
 import { mayAct } from "./decisions.ts";
 import { hubAddress, onlyNear } from "./door.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
-import { enqueueHubBrief, queueSettings } from "./queue.ts";
+import { enqueueHubBrief, enqueueHubStart, queueSettings } from "./queue.ts";
 import { deliveryRole, mergeDoor, signsAs } from "./ship.ts";
-import { hereRefusal, hereWork, NO_ROAD, startsHere, workEndSay } from "./start.ts";
+import { hereRefusal, hereWork, NO_ROAD, startsHere, endedBefore, workEndSay, type WorkEnd } from "./start.ts";
 import { switchOn } from "./switches.ts";
 import { syncWork } from "../work_index.ts";
+import { originSlug } from "./workspace.ts";
 import { doorKey, hubOwner, keepKey, keyGate, keyKept, keyRef, keyValue } from "./tools.ts";
 
 const ADAPTERS: readonly ChatAdapter[] = [slackChat, standInChat];
@@ -56,6 +59,33 @@ export const START = /^start\s+([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(#\d+)?(?:\s+([
 export const goalOf = (m: RegExpExecArray): string => {
   const words = (m[3] ?? "").trim(), issue = m[2] ? `Fix issue ${m[1]!}${m[2]}` : "";
   return [issue, words].filter(Boolean).join(": ");
+};
+/** The start line of a repository the person did not type. "#12" and nothing or words after it is that repository's issue, so it stands right behind the name. */
+export const startLine = (repo: string, words: string): string => `start ${repo}${/^#\d+(?=\s|$)/.test(words) ? "" : " "}${words}`;
+/** The first words of the plan of an issue's own start. A kept plan in these words, and no other, starts the issue itself. */
+const ISSUE_PLAN = "Plan: start work on issue ";
+/** The issue a start names with no words after it. */
+const issueOf = (m: RegExpExecArray): string | null => (m[2] && !(m[3] ?? "").trim() ? `${m[1]!}${m[2]}` : null);
+/** The repositories of one organisation that the person asking may start work in: those put into it by name, and the listed folders of this computer whose origin is one of
+ *  its repositories (an ordinary Hub puts none in by name). The caller names its own organisation: chat the owner's, Talk the signed-in person's. */
+export const startRepos = (sqlite: Database, db: RouteCtx["db"], org: string): string[] => {
+  const a = currentActor(), only = a && a.kind !== "owner" ? a.repos : null, out = new Map<string, string>();
+  for (const r of sqlite.query("select distinct repo from project_repos where org_id = ?").all(org) as { repo: string }[]) out.set(r.repo.toLowerCase(), r.repo);
+  for (const f of listedRepos(db)) {
+    const slug = originSlug(f.realpath);
+    if (slug && !out.has(slug) && START.test(`start ${slug}`) && tenantOf(db, slug) === org) out.set(slug, slug);
+  }
+  return [...out].filter(([key]) => !only || only.includes(key)).map(([, repo]) => repo).sort();
+};
+/** A question on one line, cut at a word. */
+const oneLine = (q: string): string => {
+  const flat = redactSecrets(q).replace(/\s+/g, " ").trim();
+  return flat.length <= 300 ? flat : `${flat.slice(0, 301).replace(/\s+\S*$/, "").slice(0, 300)} ...`;
+};
+/** The question a run is stopped on, in the words every thread uses. The caller adds where to answer it. */
+export const askSay = (asks: NonNullable<WorkEnd["asks"]>): string => {
+  const question = oneLine(asks.question);
+  return `Loki has a question before it can go on: ${question}${/[.?!]$/.test(question) ? "" : "."}`;
 };
 /** Why a question got no answer, as something the reader can do. */
 const whyNot = (status: string, error: string): string =>
@@ -116,7 +146,7 @@ const askLoki = async (hub: MentionHub, m: { id: string; trace: string; text: st
 
 /** One mention of a matched person, from any door: a yes, a start or a question. From here on every check, cap and audit row is that person's.
  *  A door without `start` only brings questions. */
-export async function takeMention(hub: MentionHub, m: { id: string; trace: string; text: string }, who: Actor, reply: Reply, start?: { yes: () => Promise<void>; plan: (match: RegExpExecArray) => Promise<void>; merge?: (match: RegExpExecArray) => Promise<void>; yesMerges?: () => boolean }): Promise<void> {
+export async function takeMention(hub: MentionHub, m: { id: string; trace: string; text: string }, who: Actor, reply: Reply, start?: { yes: () => Promise<void>; plan: (match: RegExpExecArray) => Promise<void>; merge?: (match: RegExpExecArray) => Promise<void>; yesMerges?: () => boolean; /** a start that names no repository, given the words after "start" */ where?: (goal: string) => Promise<void> }): Promise<void> {
   await actorStore.run(who, async () => {
     const merge = start?.merge ? MERGE.exec(m.text) : null;
     // a merge and its yes are checked by the handler itself, with the test the Hub's merge route applies
@@ -130,6 +160,7 @@ export async function takeMention(hub: MentionHub, m: { id: string; trace: strin
     }
     if (yes) await start!.yes();
     else if (match) await start!.plan(match);
+    else if (starting && start!.where) await start!.where(m.text.replace(/^start\b/i, "").trim());
     else if (starting) await reply("Name the repository: start owner/name and then the goal.");
     else await askLoki(hub, m, reply);
   });
@@ -202,9 +233,22 @@ export function mount(ctx: RouteCtx): void {
     if (!ownRepo(repo)) { act("refused", id, "repo_not_in_org", traceOfAct(null, id)); await say(a, m, id, "That repository is not one you may start work in, so nothing was started.", "refused"); return; }
     const no = ctx.queue ? null : hereRefusal(sql(), repo);
     if (no) { act("refused", id, "not_here", traceOfAct(null, id)); await say(a, m, id, `Nothing was started. ${no}`, "refused"); return; }
-    const posted = await say(a, m, id, `Plan: start work on ${repo}: ${goal.slice(0, 500)}\n${await checkLine(repo, goal)}\nReply yes in this thread to start. Only you can say yes.`);
+    const issue = issueOf(match);
+    const what = issue ? `${ISSUE_PLAN}${issue}, from the issue's own text as it stands when the run begins.` : `Plan: start work on ${repo}: ${goal.slice(0, 500)}`;
+    const posted = await say(a, m, id, `${what}\n${await checkLine(repo, goal)}\nReply yes in this thread to start. Only you can say yes.`);
     // only a start whose plan the person could read waits for a yes
     if (posted) sql().query("update chat_lines set kind = 'start' where id = ? and org_id = ?").run(id, org());
+  };
+  /** A start that names no repository: the only one this person may start work in is planned for, several are asked about. No word of the message picks one. */
+  const planWhere = async (a: ChatAdapter, m: ChatMention, id: string, words: string): Promise<void> => {
+    const repos = startRepos(sql(), db, org());
+    if (!repos.length) { act("refused", id, "no_repo", traceOfAct(null, id)); await say(a, m, id, "No repository on this Hub is one you may start work in, so nothing was started.", "refused"); return; }
+    if (repos.length > 1) { await say(a, m, id, `Which repository? Say it again with its name, like: start ${repos[0]!} and then the goal. You may start work in: ${repos.join(", ")}.`); return; }
+    // the kept line is what a yes reads, so it names the repository from here on
+    const text = redactSecrets(startLine(repos[0]!, words)).slice(0, CLIP).trim();
+    sql().query("update chat_lines set text = ? where id = ? and org_id = ?").run(text, id, org());
+    const match = START.exec(text);
+    if (match) await planFor(a, m, id, match);
   };
   /** The newest line of this chat user in the thread, written no later than this one, that is not itself a yes. A yes acts on it or on nothing: a yes that arrives late says
    *  nothing about a line written after it. */
@@ -264,10 +308,14 @@ export function mount(ctx: RouteCtx): void {
     if (kept) { await mergePlanned(a, m, id, waiting!, kept); return; }
     const match = waiting?.kind === "start" && waiting.item_id === null ? START.exec(waiting.text) : null;
     if (!waiting || !match) { await say(a, m, id, "Nothing of yours waits for a yes in this thread."); return; }
-    if (!ctx.queue) { await startHere(a, m, id, waiting, match); return; }
+    // only a plan that was shown in the issue's words starts the issue itself; an older one keeps the brief it showed
+    const planned = sql().query("select text from chat_lines where org_id = ? and id = ?").get(org(), `${waiting.id}:say`) as { text: string } | null;
+    const issue = planned?.text.startsWith(ISSUE_PLAN) ? issueOf(match) : null;
+    if (!ctx.queue) { await startHere(a, m, id, waiting, match, issue); return; }
     if (sql().query("update chat_lines set item_id = 'starting' where id = ? and item_id is null").run(waiting.id).changes === 0) return;
     const repo = match[1]!, goal = goalOf(match);
-    const r = enqueueHubBrief(sql(), { brief: maskForModel(goal), repo, via: `chat:${waiting.id}` });
+    const via = `chat:${waiting.id}`;
+    const r = issue ? enqueueHubStart(sql(), { ref: issue, via }) : enqueueHubBrief(sql(), { brief: maskForModel(goal), repo, via });
     const item = r.body.item as { id: string; change_id?: string | null } | undefined;
     if (!item) {
       sql().query("update chat_lines set item_id = null where id = ?").run(waiting.id);
@@ -287,11 +335,11 @@ export function mount(ctx: RouteCtx): void {
   const pageOf = (work: string): string => (ctx.publicUrl ? `${ctx.publicUrl.replace(/\/+$/, "")}/#work/${encodeURIComponent(work)}` : `${work} on the Work page of the Hub`);
   /** A yes with the queue off: the work starts on this machine by the Start form's own road (routes/start.ts). The line is claimed with the name of its work, which is
    *  made from the line, so a second yes claims nothing and a stop of this Hub at any moment leaves a name to look for (sayEnds). */
-  const startHere = async (a: ChatAdapter, m: ChatMention, id: string, waiting: Line, match: RegExpExecArray): Promise<void> => {
+  const startHere = async (a: ChatAdapter, m: ChatMention, id: string, waiting: Line, match: RegExpExecArray, issue: string | null): Promise<void> => {
     const road = startsHere(sql()), work = hereWork(waiting.id);
     if (!road) { await say(a, m, id, NO_ROAD, "refused"); return; }
     if (sql().query("update chat_lines set item_id = ?, work = ? where id = ? and org_id = ? and item_id is null").run(work, work, waiting.id, org()).changes === 0) return;
-    const r = await road.start({ work, repo: match[1]!, at: waiting.at, goal: goalOf(match), trace: waiting.trace_id });
+    const r = await road.start({ work, repo: match[1]!, at: waiting.at, goal: goalOf(match), trace: waiting.trace_id, ...(issue ? { issue } : {}) });
     if (!r.ok) {
       sql().query("update chat_lines set item_id = null, work = null where id = ? and org_id = ? and item_id = ?").run(waiting.id, org(), work);
       act("refused", waiting.id, "not_started", waiting.trace_id);
@@ -322,6 +370,21 @@ export function mount(ctx: RouteCtx): void {
     }
     tries.set(key, { n: n + 1, next: Date.now() + 30_000 * 2 ** n });
   };
+  /** A question the work is stopped on is said once in its thread; the line stays open, so the true end is told later. The key is taken before the post and given back only when the post failed. */
+  const tellAsk = async (a: ChatAdapter, l: Line, asks: NonNullable<WorkEnd["asks"]>): Promise<void> => {
+    const key = `${l.id}:ask:${createHash("sha256").update(`${asks.source}/${asks.run}\n${asks.question}`).digest("hex").slice(0, 12)}`;
+    if (!on() || !due(key) || !fresh(a.name, key)) return;
+    const base = ctx.publicUrl?.replace(/\/+$/, "");
+    const where = base ? questionLink(`${base}/#needs/answer`, asks.source, asks.run) : "the Needs you page of the Hub";
+    if (await say(a, l, key, `${askSay(asks)} Answer it here: ${where}`)) {
+      tries.delete(key);
+      tie(a, l, l.id, l.work!, l.item_id!);
+      return;
+    }
+    sql().query("delete from chat_seen where org_id = ? and adapter = ? and event_id = ?").run(org(), a.name, key);
+    const n = tries.get(key)?.n ?? 0;
+    tries.set(key, { n: n + 1, next: Date.now() + 30_000 * 2 ** n });
+  };
   const sayEnds = async (): Promise<void> => {
     const a = configured(), road = startsHere(sql());
     if (ending || !a || !on()) return;
@@ -334,15 +397,20 @@ export function mount(ctx: RouteCtx): void {
       if (unmerged.length || open.some((l) => !l.item_id!.startsWith("here-"))) syncWork(db);
       for (const l of open) {
         const key = `${l.id}:end`;
-        if (!due(key)) continue;
         let how: string | null = null;
         if (l.item_id!.startsWith("here-")) {
           const match = START.exec(l.text);
           if (road && match) how = await road.ended({ work: l.item_id!, repo: match[1]!, at: l.at });
+          const asks = how === null ? null : workEndSay(sql(), org(), l.work!)?.asks;
+          if (asks) { await tellAsk(a, l, asks); continue; }
         } else {
           const end = workEndSay(sql(), org(), l.work!);
-          if (end && isNews(end.ended)) how = end.say;
+          if (end && isNews(end.ended) && !endedBefore(end, l.at)) {
+            if (end.asks) { await tellAsk(a, l, end.asks); continue; }
+            how = end.say;
+          }
         }
+        if (!due(key)) continue;
         if (how !== null) await tell(a, l, key, `${how} ${pageOf(l.work!)}`);
       }
       for (const l of unmerged) {
@@ -381,7 +449,7 @@ export function mount(ctx: RouteCtx): void {
     }
     // from here on every check, cap and audit row is that person's
     const hub: MentionHub = { db, sqlite: sql(), act: (kind, target, result, traceId) => act(kind, target, result, traceId), unanswered: (why) => { noAnswer = why; }, from: "chat", readAt: " The Hub shows the reason in Settings, Connections, Chat." };
-    await takeMention(hub, { id, trace, text: m.text }, who, (text, kind) => say(a, m, id, text, kind), { yes: () => startPlanned(a, m, id), plan: (match) => planFor(a, m, id, match), merge: (match) => offerMerge(a, m, id, match), yesMerges: () => newestOf(a, m)?.kind === "merge" });
+    await takeMention(hub, { id, trace, text: m.text }, who, (text, kind) => say(a, m, id, text, kind), { yes: () => startPlanned(a, m, id), plan: (match) => planFor(a, m, id, match), merge: (match) => offerMerge(a, m, id, match), yesMerges: () => newestOf(a, m)?.kind === "merge", where: (words) => planWhere(a, m, id, words) });
   };
   /** Records an event before anything is done with it; false for one already seen, however it came in. */
   const fresh = (adapter: string, eventId: string): boolean =>

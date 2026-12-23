@@ -731,7 +731,7 @@ export const publishRun = (source: string, run: string): Promise<{ ok: true; pr_
 
 /** One row of the runner registry (server routes/runners.ts RunnerRow). A reporting runner has identity "reported" and an rn_ id; runs no report
  *  claimed are grouped by source as one "unnamed runner (older Loki)" row (identity "none", id source:<16 hex>, kind "unknown"). capacity and holding
- *  are a queue runner's only. state: live (heard within live_s), quiet (within gone_s), gone (older; only a gone runner can be forgotten). */
+ *  are a queue runner's only. state: live (heard within live_s), quiet (within gone_s), gone (older; only a gone runner can be forgotten, and a gone pod, container or CI runner is forgotten by itself). */
 export type RunnerState = "live" | "quiet" | "gone";
 export interface Runner {
   id: string; name: string; kind: "cli" | "queue" | "ci" | "unknown" | string; version: string | null; running: number; capacity: number | null; holding: number | null;

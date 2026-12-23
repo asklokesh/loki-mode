@@ -324,7 +324,7 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       const state = seen && (seen.state === "open" || seen.state === "merged" || seen.state === "closed") ? seen.state : null;
       const left = isGoodLabel(word) ? null : resultLines(ctx.db, row.sourceId, row.runId), why = left ? cut(left.left_items[0]?.what ?? left.left) : null;
       return { ended: true, ...base, label: word, pr_url: row.prUrl, pr_state: state, cost_usd: row.costUsd, waits: null, why: why || null,
-        ...(state === "open" && typeof seen?.draft === "boolean" ? { pr_draft: seen.draft } : {}), ...(state === "closed" && t.pr_state !== "closed" && row.prUrl ? { owner_said: await closedWords(row.prUrl) } : {}) };
+        ...(state === "open" && typeof seen?.draft === "boolean" ? { pr_draft: seen.draft } : {}), ...(state === "closed" && t.pr_state !== "closed" && row.prUrl ? { owner_said: await closedWords(row.prUrl, process.env, item.folder) } : {}) };
     },
     async stop(rec, item, t) {
       if (!t.source_id || !t.run_id) { // it was started a moment ago: the run may have begun since the last look

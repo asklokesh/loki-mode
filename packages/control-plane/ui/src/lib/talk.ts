@@ -2,8 +2,8 @@
 import { sendJson } from "../api";
 import { hubGet } from "./pages";
 
-export interface TalkLine { id: string; by: "person" | "loki"; text: string; at: string; waits: { shown: string; text: string; repo: string } | null; item_id: string | null }
-export interface TalkAnswer { thread: string | null; title: string; lines: TalkLine[]; work: string | null; say: string; can: { say: boolean; start: boolean } }
+export interface TalkLine { id: string; by: "person" | "loki"; text: string; at: string; waits: { shown: string; text: string; repo: string; issue?: string } | null; item_id: string | null }
+export interface TalkAnswer { thread: string | null; title: string; lines: TalkLine[]; work: string | null; say: string; can: { say: boolean; start: boolean }; pick?: { goal: string; repos: string[] } | null }
 export interface TalkThreads { threads: { id: string; title: string; work: string | null; last_at: string }[]; say: string }
 
 export const getThreads = (): Promise<TalkThreads> => hubGet<TalkThreads>("/v1/talk/threads");

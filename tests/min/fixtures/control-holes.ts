@@ -256,6 +256,7 @@ await leg("a proposal starts only with the text the person was shown", async () 
   eq((await api(q, "POST", at, p, { act: "accept", repo: "acme/api", yes: true, seen: shown.seen })).json.code, "changed", "text that came in later");
   const again = (await api(q, "POST", at, p, { act: "accept", repo: "acme/api" })).json;
   eq((await api(q, "POST", at, p, { act: "accept", repo: "acme/api", yes: true, seen: again.seen })).json.proposals[0].state, "accepted", "accepted");
+  eq((await api(q, "GET", "/v1/proposals", p)).json.proposals[0].end, null, "work that has not ended says no end");
 });
 await leg("imported findings follow a repository that moves to another organisation", async () => {
   const sarif = { version: "2.1.0", runs: [{ tool: { driver: { name: "lint" } }, results: [{ ruleId: "r1", message: { text: "a finding" }, locations: [{ physicalLocation: { artifactLocation: { uri: "a.js" }, region: { startLine: 1 } } }] }] }] };
@@ -358,6 +359,15 @@ await leg("with the queue off a yes in chat or in Talk starts the work on this m
     begun[1]!.exit(1); await Bun.sleep(50);
     const read = async () => (await api(l, "GET", `/v1/talk?thread=${plan.thread}`, OWNER)).json.lines.filter((x: { text: string }) => /^No run began/.test(x.text)).length;
     eq([await read(), await read()], [1, 1], "Talk hears the end once");
+    // 13.41.0: a start without the repository asks which when there are several, and an issue named with no words waits as the issue. Plant: planUnnamed taking repos[0]
+    ten.addProjectRepos(l.db, { orgId: org, repos: ["main/site", "main/other"] });
+    const which = (await api(l, "POST", "/v1/talk", OWNER, { text: "start paint it red" })).json;
+    eq([which.lines.some((x: { waits: unknown }) => x.waits), which.pick?.goal, which.pick?.repos.includes("main/site"), which.pick?.repos.includes("main/other")], [false, "paint it red", true, true], "both are offered and nothing waits");
+    eq((await api(l, "POST", "/v1/talk", OWNER, { thread: which.thread, yes: true, shown: "x" })).json.code, "nothing_waits", "a yes starts nothing");
+    eq((await api(l, "POST", "/v1/talk", OWNER, { text: "start main/site#4" })).json.lines.find((x: { waits: unknown }) => x.waits)?.waits.issue, "main/site#4", "the issue itself waits");
+    const { startLine } = await import(join(CP, "server/routes/chat.ts"));
+    eq(["#4", "#4 and the footer", "#4th try", "paint"].map((w) => startLine("a/b", w)), ["start a/b#4", "start a/b#4 and the footer", "start a/b #4th try", "start a/b paint"], "an issue number with no repository is the issue of the one that is used");
+    await chat.mention(l.url, { user: "U1", text: "start paint it red", thread: "7.7" }); await said(/^Which repository\? .*main\/other, main\/site/);
     // a yes is for the newest line only: a refused merge leaves nothing to say yes to, and a yes written before a line says nothing about it
     await chat.mention(l.url, { user: "U1", text: "start main/site older plan", thread: "5.5" }); await said(/^Plan: start work on main\/site: older plan/); await Bun.sleep(1100);
     await chat.mention(l.url, { user: "U1", text: "merge main/site#7", thread: "5.5" }); await said(/^The Hub knows no pull request of this change/);
