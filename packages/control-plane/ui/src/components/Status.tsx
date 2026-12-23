@@ -18,7 +18,7 @@
 //                                             whole: around the app itself, where nothing else is left to work.
 // UnreadableNote                              the Hub's own sentence when it holds records it cannot read; nothing when all read.
 // Pure helpers for tests and tables: ageText, exactText, durText, moneyText, countText.
-import { CopyButton } from "./Controls";
+import { Button, CopyButton } from "./Controls";
 import { useLive, useOnline } from "../lib/touch";
 import { Component, Fragment, useState, type ReactNode } from "react";
 import { get } from "../api";
@@ -148,6 +148,11 @@ export function ErrorNote({ what, who, action, details, title = "Something went 
     <div className="lk-empty lk-err" role="alert" data-testid="error-note"><Icon id="alert" tone="bad" /><h2>{title}</h2><p className="lk-f2">{what}{who ? ` ${who}` : ""}</p>{action}
       {details ? <details><summary className="lk-tap">Details</summary><pre>{details}</pre><CopyButton text={details} label="Copy details" small /></details> : null}</div>
   );
+}
+
+/** An optional part of a page that cannot be read: one line and Try again, never a block that pushes the page down. */
+export function Unread({ what, retry, details }: { what: string; retry?: () => void; details?: string }) {
+  return <p className="lk-line lk-f2" role="alert" data-testid="error-note" title={details}><Icon id="alert" tone="bad" /><span>{what}</span>{retry ? <Button small onClick={retry}>Try again</Button> : null}</p>;
 }
 
 export function FactList({ items, rail }: { items: [string, ReactNode][]; rail?: boolean }) {

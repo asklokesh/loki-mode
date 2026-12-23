@@ -4,7 +4,7 @@ import { byName } from "../lib/wide";
 import { useCallback, useEffect, useState } from "react";
 import { expectedCost, getPlaybooks, removePlaybook, restorePlaybook, runPlaybook, savePlaybook, writePlaybook, type PlaybookRow, type PlaybooksAnswer } from "../lib/playbooks";
 import { Button, Dialog, TextArea, TextField, Tip } from "./Controls";
-import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
+import { Empty, Loading, Note, Time, Unread } from "./Status";
 import { DataTable, type Column } from "./Table";
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -15,7 +15,7 @@ export function Playbooks({ repo }: { repo?: string }) {
   const load = useCallback(() => { setErr(null); getPlaybooks().then(setData, (e) => setErr(why(e))); }, []);
   useEffect(load, [load]);
   const change = (p: Promise<PlaybooksAnswer>) => void p.then((a) => { setData(a); setSaid(a.say); }, (e) => setSaid(why(e)));
-  if (err) return <ErrorNote what="The playbooks could not be read." details={err} action={<Button onClick={load}>Try again</Button>} />;
+  if (err) return <Unread what="The playbooks could not be read." details={err} retry={load} />;
   if (!data) return <Loading what="Reading the playbooks" />;
   const columns: Column<PlaybookRow>[] = [
     { key: "name", label: "Name", cell: (r) => <Tip text={r.body}><span className="lk-long">{r.removed ? `${r.name} (removed)` : r.name}</span></Tip> },

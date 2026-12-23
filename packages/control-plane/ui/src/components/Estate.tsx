@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { addRule, getEstate, removeRule, type EstateAnswer, type EstateRow, type EstateRule } from "../lib/estate";
 import { Button, CopyButton, TextField, Tip } from "./Controls";
-import { Empty, ErrorNote, Loading, Note } from "./Status";
+import { Empty, Loading, Note, Unread } from "./Status";
 import { DataTable, type Column } from "./Table";
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -14,7 +14,7 @@ export function Estate() {
   const load = useCallback(() => { setErr(null); getEstate().then(setData, (e) => setErr(why(e))); }, []);
   useEffect(load, [load]);
   const change = (p: Promise<EstateAnswer>) => void p.then((a) => { setData(a); setSaid({ ok: true, text: a.say }); }, (e) => setSaid({ ok: false, text: why(e) }));
-  if (err) return <ErrorNote what="The versions could not be read." details={err} action={<Button onClick={load}>Try again</Button>} />;
+  if (err) return <Unread what="The versions could not be read." details={err} retry={load} />;
   if (!data) return <Loading what="Reading the versions" />;
   const acts = (r: EstateRule) => <span className="lk-line"><CopyButton small label="Copy the ask" text={r.ask} />{data.can.rule ? <Button small className="lk-tap" onClick={() => change(removeRule(r.id))}>Remove</Button> : null}</span>;
   const rules: Column<EstateRule>[] = [

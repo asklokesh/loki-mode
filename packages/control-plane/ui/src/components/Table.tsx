@@ -62,7 +62,7 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
   const width = useWidth();
   const phone = usePhone(), wrapRef = useRef<HTMLDivElement>(null), anchor = useRef<string | null>(null);
   const [win, setWin] = useState({ a: 0, b: 80 }), rowH = useRef(40);
-  const [room, setRoom] = useState(0), drawn = !error && !(phone && summary);
+  const [room, setRoom] = useState(0), narrow = columns.filter((c) => !c.from), cards = phone && !summary && !figures && !select && narrow.length > 3, drawn = !error && !cards && !(phone && summary);
   // Read before the first paint, so the widths never jump. The box is as wide as its page whatever the table does, so a new width cannot start a loop.
   useLayoutEffect(() => {
     const el = wrapRef.current;
@@ -123,6 +123,26 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
   });
 
   const act = onPeek ?? onOpen;
+  // a phone has no room for more than three columns: a table with no rows of its own is drawn as a title, a grey line and its buttons
+  if (cards) {
+    const block = (r: R): ReactNode => {
+      const id = rowId(r), ctx: CellCtx = { selected: false, slot: (icon) => icon }, [head, ...rest] = narrow.map((c) => ({ key: c.key, label: c.label, v: c.cell(r, ctx) }));
+      const shown = rest.filter((c) => c.v !== null && c.v !== undefined && c.v !== false && c.v !== ""), acts = shown.filter((c) => !c.label);
+      const open = (el: HTMLElement): void => { if (act) act(r); else if (hrefOf) el.querySelector("a")?.click(); };
+      return (
+        <div key={id} className="lk-block" data-testid="row" data-row={id} tabIndex={act || hrefOf ? 0 : undefined}
+          onClick={(e) => { if (!(e.target as HTMLElement).closest("a,button,input,label,summary")) open(e.currentTarget); }} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(e.currentTarget); }}>
+          <div className="lk-name">{head!.v}</div>
+          <div className="lk-xs lk-f3">{shown.filter((c) => c.label).map((c) => <div key={c.key}>{c.label}: {c.v}</div>)}</div>
+          {acts.length ? <div className="lk-door">{acts.map((c) => <Fragment key={c.key}>{c.v}</Fragment>)}</div> : null}
+        </div>
+      );
+    };
+    if (loading) return <Skeleton say={loadingSay} />;
+    if (error) return <>{error}</>;
+    if (all.length === 0) return <>{empty}</>;
+    return <ListRows label={label}>{groups ? groups.map((g) => <Fragment key={g.id}><ListGroup label={g.label} count={g.count} />{g.rows.map(block)}</Fragment>) : rows.map(block)}</ListRows>;
+  }
   if (phone && summary) {
     const one = (r: R): ReactNode => {
       const s = summary(r), id = rowId(r), line = <ListRow key={id} href={s.href ?? hrefOf?.(r)} onClick={act && !s.href && !hrefOf ? () => act(r) : undefined} icon={s.icon} tone={s.tone} spin={s.spin} title={s.title} facts={s.facts} right={s.right} />;

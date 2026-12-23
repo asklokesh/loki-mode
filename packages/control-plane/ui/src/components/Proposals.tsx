@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { decideProposal, forgetSourceSecret, getProposals, getSources, putSource, removeSource, testSource, type Proposal, type ProposalsAnswer, type SignalSourceRow, type SourcesAnswer } from "../lib/signals";
 import { Button, Dialog, Select, TextField, toast } from "./Controls";
-import { Empty, ErrorNote, Loading, Note, plainTimes, Tag, Time } from "./Status";
+import { Empty, Loading, Note, plainTimes, Tag, Time, Unread } from "./Status";
 import { href } from "../lib/router";
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -52,16 +52,16 @@ export function Proposals() {
   const { data, err, setData, setErr, load } = useProposals();
   const [accepting, setAccepting] = useState<Proposal | null>(null);
   if (err && isOff(err)) return null;
-  if (!data) return <div className="lk-pad">{err ? <p className="lk-line lk-f2" role="alert">Proposals could not be read. <Button small onClick={load}>Try again</Button></p> : <Loading what="Reading the proposals" />}</div>;
+  if (!data) return <div className="lk-pad">{err ? <Unread what="Proposals could not be read." details={err} retry={load} /> : <Loading what="Reading the proposals" />}</div>;
   const decide = (id: string, act: "reject" | "withdraw"): void => { decideProposal(id, { act }).then((d) => { setData(d); setErr(null); }).catch((e: unknown) => setErr(msg(e))); };
   return (
     <div className="lk-pad"><section className="lk-sect">
       <h2>Proposed from signals</h2>
       <p>{data.say}</p>
       {err ? <Note tone="bad">{err}</Note> : null}
-      {data.proposals.length ? <ol>{data.proposals.map((p) => (
-        <li key={p.id}>
-          <strong>{p.title}</strong> <Tag>{p.state}</Tag>
+      {data.proposals.length ? <ol className="lk-blocks">{data.proposals.map((p) => (
+        <li key={p.id} className="lk-block">
+          <strong>{p.title}</strong> <Tag>{p.state.charAt(0).toUpperCase() + p.state.slice(1)}</Tag>
           <div>{p.why}. From {p.sources.join(", ")}. <Time at={p.at} />{p.repo ? ` ${p.repo}` : ""}</div>
           {p.state === "accepted" && p.work ? <div>{p.work_run ? <a className="lk-link" href={href.work(p.work_run)}>See the work</a> : <a className="lk-link" href="#work">Queued, not started yet. See Work</a>}</div> : null}
           {data.can.decide ? <div className="lk-door">
@@ -87,15 +87,15 @@ function Sources({ repos }: { repos: string[] }) {
   const load = useCallback(() => { getSources().then((d) => { setData(d); setErr(null); }).catch((e: unknown) => setErr(msg(e))); }, []);
   useEffect(load, [load]);
   const run = (p: Promise<SourcesAnswer>, then?: () => void): void => { p.then((d) => { setData(d); setErr(null); then?.(); }).catch((e: unknown) => setErr(msg(e))); };
-  if (!data) return err ? <ErrorNote what={err} action={<Button onClick={load}>Try again</Button>} /> : <Loading what="Reading the signal sources" />;
+  if (!data) return err ? <Unread what="The signal sources could not be read." details={err} retry={load} /> : <Loading what="Reading the signal sources" />;
   const remove = (s: SignalSourceRow): void => run(removeSource(s.id), () => toast({ text: `Removed ${s.name}.`, undo: () => run(putSource({ kind: s.kind, name: s.name, secret_ref: s.secret_ref ?? "", ...(s.repo ? { repo: s.repo } : {}), ...(s.label ? { label: s.label } : {}) })) }));
   const add = (): void => run(putSource({ kind, name, ...(secret ? { secret } : { secret_ref: ref }), ...(kind === "github" ? { repo, label } : {}) }), () => { setName(""); setSecret(""); setRef(""); setLabel(""); });
   return (
     <>
       <p>{data.say}</p>
       {err ? <Note tone="bad">{err}</Note> : null}
-      <ul>{data.sources.filter((s) => !s.removed).map((s) => (
-        <li key={s.id}>
+      <ul className="lk-blocks">{data.sources.filter((s) => !s.removed).map((s) => (
+        <li key={s.id} className="lk-block">
           <strong>{s.name}</strong> <Tag>{s.kind}</Tag> <Tag>{plainTimes(s.mark)}</Tag>
           <div>Paste this address into the sender: <code className="lk-long">{s.address}</code></div>
           <div>Secret: {s.secret_from}{s.secret_from === "from the environment" ? ` (${(s.secret_ref ?? "").replace(/^env:/, "")})` : ""}. Check: {s.check}.{s.repo ? ` Issues of ${s.repo} labelled ${s.label}.` : ""}</div>
@@ -103,7 +103,7 @@ function Sources({ repos }: { repos: string[] }) {
           {data.can.change ? <div className="lk-door"><Button onClick={() => run(testSource(s.id))}>Test</Button> {data.can.add && s.secret_from === "kept here" ? <Button onClick={() => run(forgetSourceSecret(s.id))}>Forget the secret</Button> : null} <Button onClick={() => remove(s)}>Remove</Button></div> : null}
         </li>
       ))}</ul>
-      {data.can.add ? <div>
+      {data.can.add ? <div className="lk-blocks">
         <Select label="Sender" value={kind || null} onChange={setKind} options={data.kinds.map((k) => ({ value: k, label: k }))} />
         <TextField label="Name" kind="name" value={name} onChange={(e) => setName(e.target.value)} />
         <TextField label="Secret" kind="secret" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} help="The secret the sender signs or sends with. It is kept on this Hub and never shown again." />
@@ -123,8 +123,8 @@ function Sources({ repos }: { repos: string[] }) {
 export function SignalDoor() {
   const { data, err, load } = useProposals();
   return (
-    <section>
-      {err ? (isOff(err) ? <p>{err}</p> : <ErrorNote what={err} action={<Button onClick={load}>Try again</Button>} />) : !data ? <Loading what="Reading the signals" /> : <>
+    <section className="lk-blocks">
+      {err ? (isOff(err) ? <p>{err}</p> : <Unread what="The signals could not be read." details={err} retry={load} />) : !data ? <Loading what="Reading the signals" /> : <>
         <Sources repos={data.repos} />
         <p>Any other sender: send a JSON array or CSV with id, source, customer, text, count and at to <code className="lk-long">{data.address}</code> with an intake token.</p>
         {data.recent.length ? <ul>{data.recent.map((s) => (

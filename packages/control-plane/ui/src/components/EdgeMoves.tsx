@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { type EdgeAnswer, getEdge } from "../lib/edge";
 import { Button } from "./Controls";
-import { Empty, ErrorNote, Loading, Time } from "./Status";
+import { Empty, Loading, Time, Unread } from "./Status";
 import { DataTable } from "./Table";
 
 export function EdgeMoves({ repo }: { repo: string }) {
@@ -15,7 +15,7 @@ export function EdgeMoves({ repo }: { repo: string }) {
   }, [repo]);
   useEffect(() => { setA(null); load(); }, [load]);
 
-  if (err) return <ErrorNote what="The replays could not be read." action={<Button onClick={load}>Try again</Button>} details={err} />;
+  if (err) return <Unread what="The replays could not be read." details={err} retry={load} />;
   if (!a) return <Loading what="Reading the replays" />;
   if (a.moves.length === 0) return <Empty title="Old and new compared">{a.say} Record the old service with: loki modernize edge record --old &lt;address&gt; --port N</Empty>;
   return (

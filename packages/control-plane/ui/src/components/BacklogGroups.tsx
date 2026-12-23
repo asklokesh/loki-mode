@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { getBacklog, sortBacklog, type BacklogAnswer, type BacklogRow } from "../lib/backlog";
 import { Button, CopyButton, Fold } from "./Controls";
-import { ErrorNote, Loading } from "./Status";
+import { ErrorNote, Loading, Unread } from "./Status";
 import { DataTable, usePhone, type Column } from "./Table";
 
 const said = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -30,7 +30,7 @@ export function BacklogGroups({ repo }: { repo: string }) {
     setError(null);
     sortBacklog(repo).then(setA).catch((e: unknown) => setError(said(e))).finally(() => setBusy(false));
   };
-  if (error && !a) return <ErrorNote what={error} />;
+  if (error && !a) return <div className="lk-pad"><Unread what="The sorted backlog could not be read." details={error} /></div>;
   if (!a) return <Loading what="Reading the sorted backlog" />;
   return (
     <div className="lk-pad"><section className="lk-sect" data-testid="backlog-groups">

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { getPools, removePool, setPool, type PoolRow, type PoolsAnswer } from "../lib/teams";
 import { useDo } from "./Admin";
 import { Button, SidePanel, TextField } from "./Controls";
-import { Empty, ErrorNote, Loading } from "./Status";
+import { Empty, Loading, Unread } from "./Status";
 import { DataTable, type Column } from "./Table";
 
 const money = (v: number): string => `$${v.toFixed(2)}`;
@@ -17,7 +17,7 @@ export function TeamPools() {
     getPools().then(setData, (e) => setErr(e instanceof Error ? e.message : String(e)));
   }, []);
   useEffect(load, [load]);
-  if (err) return <ErrorNote what="The team budgets could not be read." details={err} action={<Button onClick={load}>Try again</Button>} />;
+  if (err) return <Unread what="The team budgets could not be read." details={err} retry={load} />;
   if (!data) return <Loading what="Reading the team budgets" />;
   const columns: Column<PoolRow>[] = [
     { key: "name", label: "Team", cell: (r) => <span className="lk-long">{r.name}</span> },

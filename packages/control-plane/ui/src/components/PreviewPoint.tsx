@@ -4,7 +4,7 @@ import { byName } from "../lib/wide";
 import { useCallback, useEffect, useState } from "react";
 import { dropChange, getPreview, makeChange, type PreviewAnswer } from "../lib/preview";
 import { Button, CopyButton } from "./Controls";
-import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
+import { Empty, Loading, Note, Time, Unread } from "./Status";
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const STATE: Record<string, string> = { said: "Waiting for a yes", started: "Started", dropped: "Dropped" };
@@ -23,7 +23,7 @@ export function PreviewPoint({ workId }: { workId: string }) {
       load();
     });
   };
-  if (err) return <ErrorNote what="The preview could not be read." details={err} action={<Button onClick={load}>Try again</Button>} />;
+  if (err) return <Unread what="The preview could not be read." details={err} retry={load} />;
   if (!data) return <Loading what="Reading the preview" />;
   return (
     <section className="lk-sect">

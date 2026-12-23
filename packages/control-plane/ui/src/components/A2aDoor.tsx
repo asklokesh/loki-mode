@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { HttpError } from "../api";
 import { cancelA2aTask, getA2aTasks, putA2aCaller, removeA2aCaller, type A2aAnswer } from "../lib/a2a";
 import { Button, TextField } from "./Controls";
-import { Empty, ErrorNote, Loading, Time } from "./Status";
+import { Empty, Loading, Time, Unread } from "./Status";
 import { DataTable, type Column } from "./Table";
 
 const WORD: Record<string, string> = {
@@ -51,9 +51,8 @@ export function A2aDoor() {
   ];
   return (
     <section className="lk-sect" aria-label="Other agents">
-      <h2>Other agents</h2>
       {error?.off ? <p className="lk-f2">{error.message}</p>
-        : error ? <ErrorNote what="The tasks from other agents could not be read." who={error.message} action={<Button onClick={load}>Try again</Button>} />
+        : error ? <Unread what="The tasks from other agents could not be read." details={error.message} retry={load} />
         : !a ? <Loading what="Reading the tasks from other agents" rows={2} />
         : <>
           <p className="lk-f2">An agent on another platform reads this card: {a.card_address}{a.card_mark ? ` (${a.card_mark})` : ""}</p>

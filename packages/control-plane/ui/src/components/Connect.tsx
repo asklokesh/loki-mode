@@ -12,7 +12,7 @@ import { useDo } from "./Admin";
 import { Button, ConfirmDialog, Fold, PageHead, ReorderList, SidePanel } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { DataTable, FilterBar, type Column } from "./Table";
-import { Empty, ErrorNote, FactList, Loading, Note, Tag, Time } from "./Status";
+import { Empty, FactList, Loading, Note, Tag, Time, Unread } from "./Status";
 
 /** What leaves the network when the check runs, one line each, and the file in the loki-mode repository that shows it. docs/verify-pr.md has the same
  *  lines: change both together. A line that is not proven is taken out, not softened. */
@@ -91,7 +91,7 @@ export interface TellHereProps { c: NoticeChoice | null; order: readonly string[
 /** Where this person is told, in their order: the first channel that takes a question gets it. The delivery record is under a fold. */
 export function TellHereView({ c, order, error, busy, notice, on }: TellHereProps) {
   const [fold, setFold] = useState(false);
-  if (!c) return error ? <ErrorNote what="Where you are told could not be read." who={error} action={<Button onClick={on.retry}>Try again</Button>} /> : <Loading what="Reading where you are told" rows={2} />;
+  if (!c) return error ? <Unread what="Where you are told could not be read." details={error} retry={on.retry} /> : <Loading what="Reading where you are told" rows={2} />;
   const can = usable(c), spare = can.filter((x) => !order.includes(x)), where = (ch: string): string => c.available.find((x) => x.channel === ch)?.where ?? "";
   const same = order.length === c.channels.length && order.every((x, i) => x === c.channels[i]);
   return (
@@ -206,7 +206,7 @@ export function Connect() {
   const kinds = data ? data.groups.filter((g) => data.rows.some((r) => r.kind === g.kind)).map((g) => ({ value: g.kind, label: g.title })) : [];
   const openRow = data?.rows.find((r) => r.id === open) ?? null;
   const tests = (data?.rows ?? []).filter((r) => r.actions.includes("test")).length;
-  const body = err && !data ? <ErrorNote what="The outside parts could not be read." who={err.text} action={<Button onClick={() => void load()}>Try again</Button>} />
+  const body = err && !data ? <Unread what="The outside parts could not be read." details={err.text} retry={() => void load()} />
     : data === null ? <Loading what="Reading the outside parts this Hub uses" rows={4} />
     : data.rows.length === 0 ? <Empty icon="plug" title={NO_PARTS} action={<Button onClick={() => void load()}>Read again</Button>} />
     : <ConnectionTable data={data} open={open} busy={busy} find={find} kind={kind} state={state} on={{ test: on.test, peek: (r) => setQuery({ open: r.id }) }} />;

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, testTool, type ToolCallsAnswer, type ToolsAnswer } from "../lib/tools";
 import { Button, ConfirmDialog, Segmented, TextField, CopyButton, Tip } from "./Controls";
-import { Empty, ErrorNote, Loading, Note, plainTimes, Time } from "./Status";
+import { Empty, Loading, Note, plainTimes, Time, Unread } from "./Status";
 import { DataTable } from "./Table";
 
 const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -30,15 +30,15 @@ export function ToolDoor() {
     if (await run(() => saveTool({ name, address, key_ref: keyRef || null, ...(key ? { key } : {}), ...(yes ? { yes } : {}) }))) { setName(""); setAddress(""); setKey(""); setKeyRef(""); }
   };
 
-  if (!data) return error ? <ErrorNote what={error} title="Company tools" /> : <Loading what="Loading company tools" />;
+  if (!data) return error ? <Unread what="The company tools could not be read." details={error} retry={() => void run(getTools)} /> : <Loading what="Loading company tools" />;
   const change = data.can.change;
   return (
-    <section data-testid="tool-door">
+    <section className="lk-blocks" data-testid="tool-door">
       <p className="lk-f2">{data.say}</p>
       {error ? <Note tone="bad">{error}</Note> : null}
       {data.servers.length === 0 ? <Empty title="No tool server">Add one below. Its key stays with the Hub.</Empty> : null}
       {data.servers.map((s) => (
-        <div key={s.id} data-testid="tool-server">
+        <div key={s.id} className="lk-block" data-testid="tool-server">
           <h3>{s.name}</h3>
           <p className="lk-f3 lk-sm" data-testid="tool-mark">{plainTimes(s.mark)}</p>
           <p className="lk-f2 lk-sm"><span className="lk-long">{s.address}</span> <CopyButton text={s.address} small what={`the address of ${s.name}`} /> {s.key_kept ? "Its key is kept on the Hub." : s.key_ref ? `Key from the environment variable ${s.key_ref.replace(/^env:/, "")}.` : "No key."} {s.calls_7d} calls in 7 days.{s.last_test ? ` ${plainTimes(s.last_test)}` : ""}</p>
@@ -58,7 +58,7 @@ export function ToolDoor() {
         </div>
       ))}
       {change ? (
-        <form onSubmit={(e) => { e.preventDefault(); void save(false); }}>
+        <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); void save(false); }}>
           <TextField kind="name" label="Name" value={name} onChange={(e) => setName(e.target.value)} />
           <TextField kind="url" label="Address" value={address} onChange={(e) => setAddress(e.target.value)} help="The server's address. A server on another host is named before it is saved." />
           <TextField kind="secret" label="Key" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} help="Leave it empty when the server needs none. It is kept on this Hub and never shown again." />
@@ -84,7 +84,7 @@ export function ToolCalls({ runId }: { runId: string }) {
     return () => { live = false; };
   }, [runId]);
   // the switch is off or this viewer may not read: the run page stays as it was
-  if (error) return /turned off/.test(error) ? null : <ErrorNote what={error} title="Tool calls" />;
+  if (error) return /turned off/.test(error) ? null : <Unread what="The tool calls could not be read." details={error} />;
   if (!data) return <Loading what="Loading tool calls" rows={1} />;
   if (!data.calls.length) return <section className="lk-sect"><h2>Tool calls</h2><p className="lk-f3 lk-sm">{data.say}</p></section>;
   return (

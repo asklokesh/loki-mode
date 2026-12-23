@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { forgetEnv, getEnvs, type EnvRow, type EnvsAnswer } from "../lib/envs";
 import { Button } from "./Controls";
 import { DataTable, type Column } from "./Table";
-import { Empty, ErrorNote, Loading, Note, Tag, Time } from "./Status";
+import { Empty, Loading, Note, Tag, Time, Unread } from "./Status";
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -17,7 +17,7 @@ export function SavedEnvs({ org }: { org?: string }) {
     setBusy(true);
     forgetEnv(repo).then((d) => { setData(d); setFailed(null); }, (e) => setFailed(why(e))).finally(() => setBusy(false));
   };
-  if (!data) return failed ? <ErrorNote what={failed} action={<Button onClick={() => { void load(); }}>Try again</Button>} /> : <Loading what="Loading saved environments" />;
+  if (!data) return failed ? <Unread what="The saved environments could not be read." details={failed} retry={() => { void load(); }} /> : <Loading what="Loading saved environments" />;
   const columns: Column<EnvRow>[] = [
     { key: "repo", label: "Repository", cell: (r) => <span className="lk-long">{r.repo}</span> },
     { key: "at", label: "Saved", w: 120, cell: (r) => <Time at={r.at} /> },

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getChoiceOf, getLevels, type LevelsAnswer } from "../lib/model_levels";
 import { Button } from "./Controls";
-import { Empty, ErrorNote, Loading, Tag } from "./Status";
+import { Empty, Loading, Tag, Unread } from "./Status";
 import { DataTable, type Column } from "./Table";
 
 type LevelRow = LevelsAnswer["rows"][number];
@@ -43,8 +43,7 @@ export function ModelLevels() {
   const rows = (data?.rows ?? []).filter((r) => r.kind === ALL).flatMap((r) => [r, ...(open.has(r.model) ? (data?.rows ?? []).filter((k) => k.model === r.model && k.kind !== ALL) : [])]);
   return (
     <section className="lk-sect" aria-label="Models">
-      <h2>Models</h2>
-      {error ? <ErrorNote what={error} action={<Button onClick={load}>Try again</Button>} /> : null}
+      {error ? <Unread what="The model levels could not be read." details={error} retry={load} /> : null}
       {!data ? (error ? null : <Loading what="Reading what each model did" rows={3} />) : (
         <>
           <p>{data.say}</p>

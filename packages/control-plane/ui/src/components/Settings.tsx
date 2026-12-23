@@ -9,7 +9,7 @@ import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERV
 import { href, setQuery, useRoute } from "../lib/router";
 import { Connect, ConnectNotAllowed } from "./Connect";
 import { Button, ConfirmDialog, Fold, MenuButton, PageHead, SidePanel, Switch, Tabs, TextField, type TabItem, CopyButton } from "./Controls";
-import { Empty, ErrorNote, FactList, Loading, NotAllowed, Note, Tag, Time } from "./Status";
+import { Empty, ErrorNote, FactList, Loading, NotAllowed, Note, Tag, Time, Unread } from "./Status";
 import { Icon } from "./Icon";
 import { Access, AuditLog, InviteHere, PeopleLimits, useRead } from "./Org";
 import { Real } from "./Real";
@@ -272,7 +272,7 @@ function Providers({ who }: { who: WhoAmI | null }) {
     <>
       <section className="lk-sect" aria-label="AI providers">
         <h2>AI providers</h2>
-        {err ? <ErrorNote what="The providers could not be read." who={plainScope(err)} details={err} /> : <ProvidersTable rows={rows} open={open} onPeek={(p) => setQuery({ open: p.id })} />}
+        {err ? <Unread what="The providers could not be read." details={err} /> : <ProvidersTable rows={rows} open={open} onPeek={(p) => setQuery({ open: p.id })} />}
       </section>
       <StandIns who={who} />
       {one ? (
@@ -313,7 +313,7 @@ const DOORS: readonly [string, string, () => ReactNode][] = [
 /** The doors and features under an organisation switch, one section each. A viewer who may not set one reads a single line about it. */
 function Doors() {
   const read = useRead(getSwitches, []), { busy, run } = useDo();
-  if (read.err) return <ErrorNote what="The switches could not be read." who={plainScope(read.err.message ?? "")} action={<Button onClick={read.again}>Try again</Button>} />;
+  if (read.err) return <Unread what="The switches could not be read." details={read.err.message} retry={read.again} />;
   if (!read.data) return <Loading what="Reading the switches" />;
   const { switches, can } = read.data;
   return (

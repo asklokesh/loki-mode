@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { forgetDoorKey, getDoor, getPeople, getThread, keepDoorKey, matchPerson, putDoor, testChat, unmatchPerson, type ChatDoorAnswer, type ChatTestAnswer, type DoorKey, type PeopleAnswer, type ThreadAnswer } from "../lib/chat";
 import { Button, Segmented, Select, TextField, toast, CopyButton } from "./Controls";
 import { DataTable, type Column } from "./Table";
-import { ErrorNote, Loading, Note, plainTimes, Time } from "./Status";
+import { Loading, Note, plainTimes, Time, Unread } from "./Status";
 import { byName } from "../lib/wide";
 
 const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -42,7 +42,7 @@ const STEPS = ["Copy the app description.", "Make an app in the chat system from
 function KeyRow({ k, can, busy, run }: { k: ChatDoorAnswer["keys"][number]; can: boolean; busy: boolean; run: (job: () => Promise<ChatDoorAnswer>) => void }) {
   const [value, setValue] = useState("");
   return (
-    <form onSubmit={(e) => { e.preventDefault(); const v = value; setValue(""); run(() => keepDoorKey(k.key, v)); }}>
+    <form className="lk-block" onSubmit={(e) => { e.preventDefault(); const v = value; setValue(""); run(() => keepDoorKey(k.key, v)); }}>
       <TextField kind="secret" label={`${k.label}: ${k.from}`} type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} disabled={!can} help={k.help} width="m" />
       {can ? <div className="lk-line"><Button type="submit" small busy={busy} disabled={!value.trim()}>{k.from === "kept here" ? "Replace" : "Save"}</Button>
         {k.from === "kept here" ? <Button small kind="harm" busy={busy} onClick={() => run(() => forgetDoorKey(k.key))}>Forget</Button> : null}</div> : null}
@@ -63,7 +63,7 @@ export function ChatDoor() {
   const load = useCallback(() => { setFailed(null); Promise.all([getDoor(), getPeople()]).then(([x, y]) => { setD(x); setA(y); }, (e: unknown) => setFailed(words(e))); }, []);
   useEffect(load, [load]);
   const run = (job: () => Promise<void>) => { setBusy(true); setFailed(null); job().catch((e: unknown) => setFailed(words(e))).finally(() => setBusy(false)); };
-  if (!d || !a) return failed !== null ? <ErrorNote what="Team chat could not be read." who={failed} action={<Button onClick={load}>Try again</Button>} /> : <Loading what="Reading team chat" rows={2} />;
+  if (!d || !a) return failed !== null ? <Unread what="Team chat could not be read." details={failed} retry={load} /> : <Loading what="Reading team chat" rows={2} />;
   const change = d.can.change, chosen = person ?? a.members[0]?.id ?? "";
   const cols: Column<Person>[] = [
     { key: "chat_user", label: "Chat user", w: 200, cell: (p) => p.chat_user },
@@ -79,7 +79,7 @@ export function ChatDoor() {
       {d.keys.map((k) => <KeyRow key={`${d.mode}:${k.key}`} k={k} can={d.can.keys} busy={busy} run={(job) => run(async () => { setTest(null); setD(await job()); })} />)}
       <p className="lk-f3">{d.can.keys ? "A key is kept on this Hub and never shown again." : "Only the owner of this Hub hands over a key."}</p>
       {d.can.keys && d.keys.length ? <details><summary>Read the keys from environment variables instead</summary>
-        <form onSubmit={(e) => { e.preventDefault(); run(async () => { setD(await putDoor({ mode: d.mode, ...refs })); setRefs({}); setTest(null); }); }}>
+        <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); run(async () => { setD(await putDoor({ mode: d.mode, ...refs })); setRefs({}); setTest(null); }); }}>
           {d.keys.map((k) => <TextField kind="code" key={k.key} label={`Variable for: ${k.label}`} value={refs[k.key] ?? d[k.key].replace(/^env:/, "")} onChange={(e) => setRefs({ ...refs, [k.key]: e.target.value })} width="m" />)}
           <Button type="submit" small busy={busy}>Save the names</Button>
         </form>
@@ -93,7 +93,7 @@ export function ChatDoor() {
     <>
       {a.people.length ? <DataTable label="Matched chat users" columns={cols} rows={a.people} rowId={(p) => `${p.adapter}:${p.chat_user}`} /> : null}
       {a.can.change ? (
-        <form onSubmit={(e) => { e.preventDefault(); run(async () => { setA(await matchPerson(user.trim(), chosen)); setUser(""); setD(await getDoor()); }); }}>
+        <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); run(async () => { setA(await matchPerson(user.trim(), chosen)); setUser(""); setD(await getDoor()); }); }}>
           <TextField kind="code" label="Member ID" value={user} onChange={(e) => setUser(e.target.value)} width="s" />
           <Select label="Person on this Hub" value={chosen || null} onChange={setPerson} options={a.members.map((m) => ({ value: m.id, label: m.label }))} />
           <Button type="submit" busy={busy} disabled={!user.trim() || !chosen}>Match</Button>
@@ -105,7 +105,7 @@ export function ChatDoor() {
   return (
     <section aria-label="Team chat">
       <Note tone={d.mark.startsWith("real") ? "ok" : undefined}>{plainTimes(d.say)}</Note>
-      {failed !== null ? <ErrorNote what="That did not work." who={failed} /> : null}
+      {failed !== null ? <Unread what={`That did not work. ${failed}`} /> : null}
       <Segmented label="How the chat system reaches this Hub" value={d.mode} options={[{ value: "socket", label: "Socket (no public address needed)" }, { value: "signed", label: "Signed address" }]} onChange={(v) => { if (change && !busy) run(async () => { setTest(null); setD(await putDoor({ mode: v as ChatDoorAnswer["mode"] })); }); }} />
       <ol>{parts.map((part, i) => <li key={i} style={{ marginBottom: 16 }}><p>{d.steps[i] ?? STEPS[i]}</p>{part}</li>)}</ol>
       <p className="lk-f2">{a.say}</p>

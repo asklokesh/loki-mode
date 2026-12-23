@@ -5,7 +5,7 @@ import { getNumbers, readNumber, saveNumberSource, testNumberSource, watchNumber
 import { Tile, Tiles } from "./Chart";
 import { Button, TextField } from "./Controls";
 import { usePhone } from "./Table";
-import { Empty, ErrorNote, Loading, Note, plainTimes, Time } from "./Status";
+import { Empty, Loading, Note, plainTimes, Time, Unread } from "./Status";
 
 function useNumbers(repo?: string) {
   const [data, setData] = useState<NumbersAnswer | null>(null);
@@ -23,7 +23,7 @@ function useNumbers(repo?: string) {
 export function Moved({ repo }: { repo?: string }) {
   const { data, error, said, busy, run } = useNumbers(repo), phone = usePhone();
   const [query, setQuery] = useState(""), [minutes, setMinutes] = useState("60"), [live, setLive] = useState("");
-  if (!data) return error ? <ErrorNote what={error} title="Did it move" /> : <Loading what="Loading numbers" />;
+  if (!data) return error ? <div className="lk-pad"><Unread what="The watched numbers could not be read." details={error} retry={() => void run(() => getNumbers(repo))} /></div> : <Loading what="Loading numbers" />;
   const source = data.sources[0];
   const liveMs = Date.parse(live);
   const add = async (): Promise<void> => {
@@ -47,7 +47,7 @@ export function Moved({ repo }: { repo?: string }) {
         </div>
       ))}
       {data.on && repo && source && data.can.watch ? (
-        <form onSubmit={(e) => { e.preventDefault(); void add(); }}>
+        <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); void add(); }}>
           <TextField label="Number to watch" value={query} onChange={(e) => setQuery(e.target.value)} help="A query of your metrics source that answers one value. $window stands for the window." />
           <TextField label="Window in minutes" inputMode="numeric" value={minutes} onChange={(e) => setMinutes(e.target.value)} />
           <TextField label="Went live at" type="datetime-local" value={live} onChange={(e) => setLive(e.target.value)} />
@@ -61,25 +61,25 @@ export function Moved({ repo }: { repo?: string }) {
 export function NumberDoor() {
   const { data, error, said, busy, run } = useNumbers();
   const [name, setName] = useState(""), [address, setAddress] = useState(""), [keyRef, setKeyRef] = useState("");
-  if (!data) return error ? <ErrorNote what={error} title="Metrics source" /> : <Loading what="Loading the metrics source" />;
+  if (!data) return error ? <Unread what="The metrics source could not be read." details={error} retry={() => void run(() => getNumbers())} /> : <Loading what="Loading the metrics source" />;
   const save = async (): Promise<void> => {
     if (await run(() => saveNumberSource({ name, address, key_ref: keyRef || null }), true)) { setName(""); setAddress(""); setKeyRef(""); }
   };
   return (
-    <section data-testid="number-door">
+    <section className="lk-blocks" data-testid="number-door">
       {!data.on ? <Note>{data.say}</Note> : null}
       {error ? <Note tone="bad">{error}</Note> : null}
       {said ? <Note>{said}</Note> : null}
       {data.sources.length === 0 ? <Empty title="No metrics source">Loki only reads from it.</Empty> : null}
       {data.sources.map((s) => (
-        <div key={s.id} data-testid="number-source">
+        <div key={s.id} className="lk-block" data-testid="number-source">
           <h3>{s.name}</h3>
           <p className="lk-f2 lk-sm">{s.address}. {s.key_ref ? `Key on the Hub at ${s.key_ref}.` : "No key."}{s.last_test ? ` ${plainTimes(s.last_test)}` : " Not tested."}</p>
           {data.on && data.can.source ? <Button small busy={busy} onClick={() => void run(() => testNumberSource(s.id), true)}>Test</Button> : null}
         </div>
       ))}
       {data.can.source ? (
-        <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
+        <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); void save(); }}>
           <TextField label="Name" value={name} onChange={(e) => setName(e.target.value)} />
           <TextField label="Address" value={address} onChange={(e) => setAddress(e.target.value)} />
           <TextField label="Secret name" value={keyRef} onChange={(e) => setKeyRef(e.target.value)} help="The name of a secret the Hub already has, never the key itself." />

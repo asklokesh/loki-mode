@@ -2,14 +2,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { getWaiting, type WaitingAnswer } from "../lib/footprint";
 import { Button } from "./Controls";
-import { Empty } from "./Status";
+import { Empty, Unread } from "./Status";
 
 export function Waiting({ repo }: { repo?: string }) {
   const [a, setA] = useState<WaitingAnswer | null>(null), [err, setErr] = useState<string | null>(null);
   const load = useCallback(() => { getWaiting(repo).then((x) => { setA(x); setErr(null); }).catch((e: unknown) => setErr((e as Error).message)); }, [repo]);
   useEffect(() => { load(); }, [load]);
 
-  if (err && !a) return <p className="lk-pad lk-line lk-f2" role="alert">The waiting work could not be read. <Button small onClick={load}>Try again</Button></p>;
+  if (err && !a) return <div className="lk-pad"><Unread what="The waiting work could not be read." details={err} retry={load} /></div>;
   if (!a || !a.on) return null; // switched off, or not read yet: the work list stays as it is
   const held = a.rows.filter((r) => r.behind);
   return (
