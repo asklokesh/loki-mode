@@ -24,7 +24,7 @@ const measure = (label: string, m: { cases: number; served: number } | null): Re
   <Tile label={label} state={m ? "value" : "missing"} value={m ? m.served : undefined} sample={m ? `of ${m.cases} planted case${s(m.cases)}` : "The check has not run on this computer."} />
 );
 
-function sourceColumns(onSync: (id: string | null) => void, busy: string | null): Column<KnownSource>[] {
+export function sourceColumns(onSync: (id: string | null) => void, busy: string | null): Column<KnownSource>[] {
   return [
     { key: "name", label: "Source", cell: (x) => <><a className="lk-name lk-cut" href={`#knowledge?source=${encodeURIComponent(x.name)}`}>{x.name}</a>{x.behind || x.note ? <span className="lk-f3 lk-xs"> {x.behind ? "It has changed since it was read. " : ""}{x.note ?? ""}</span> : null}</> },
     { key: "kind", label: "Kind", w: 200, from: 1280, cell: (x) => KIND[x.kind] ?? x.kind },
