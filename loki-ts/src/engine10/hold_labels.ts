@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { openItems, withoutOwnLead } from "./closure.ts";
 import { READER_LINE_LEAD, READER_SAYS } from "./quoted.ts";
-import { conflictReasonOf, questionOf } from "./events.ts";
+import { conflictReasonOf, onlyUnmetered, questionOf } from "./events.ts";
 import { currentAttempt, outcomeOf, prFailureOf, pushByHand, reasonOf, usageLimitOfRun, type Outcome, type PrFailure } from "./output.ts";
 import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
 import type { BlameLayer } from "../metrics/blame.ts";
@@ -687,7 +687,7 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   return {
     v: 1, run_id: o.runId, at: done && "ts" in done ? String(done.ts) : "", label, verdict: facts.verdict, ended, cause: ended === "stopped" && why?.kind === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
     done: say ? clean(dl.reason ?? "") || null : tampered ? null : doneOf(facts.acceptance ?? []), left, who: step.who, next: { command: step.next.command === null ? null : clean(step.next.command), say: clean(step.next.say) },
-    pr_url: pr, tree: s(o.receipt?.["tree"]), cost_usd: typeof end["cost_usd"] === "number" ? end["cost_usd"] : null,
+    pr_url: pr, tree: s(o.receipt?.["tree"]), cost_usd: typeof end["cost_usd"] === "number" && !(end["cost_usd"] === 0 && onlyUnmetered(ev)) ? end["cost_usd"] : null,
   };
 }
 const cleanBasis = (b: HoldBasis, clean: (t: string) => string): HoldBasis => b.check !== undefined ? { check: clean(plainWords(b.check)) } : b;

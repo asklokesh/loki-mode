@@ -693,6 +693,30 @@ res="$(env -u LOKI_DIR bun "$T/every-run.ts" "$ROOT" "$ER" "$A" "$B" "$C" "$ER/n
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$res"
 [ "$(grep -c '^PASS ' <<< "$res")" = 7 ] || bad "every run: expected 7 legs: $(tail -5 <<< "$res")"
 
+# A run nobody priced (only the CLI invoker's placeholder zero) reads "cost not recorded" wherever the command line prints it, and a total holds what is
+# known. Plants: events.ts runCostUsd without onlyUnmetered (CNR1); autonomy/loki cmd_cost without _receipt_usd (CNR2); proof.ts without receiptUsd (CNR3).
+CNR="$T/cnr"; CNR_A=e10-20261201T000000Z-aaaa; CNR_B=e10-20261202T000000Z-bbbb
+mkdir -p "$CNR/repo/.loki/runs" "$CNR/home"; git -C "$CNR/repo" init -q
+cnr_run() { # id usd source
+    mkdir -p "$CNR/repo/.loki/runs/$1"
+    printf '{"v":1,"seq":0,"ts":"2026-12-01T00:00:00.000Z","run":"%s","type":"run.started","stage":null,"data":{}}\n{"v":1,"seq":1,"ts":"2026-12-01T00:00:01.000Z","run":"%s","type":"session.started","stage":"implement","data":{}}\n{"v":1,"seq":2,"ts":"2026-12-01T00:00:02.000Z","run":"%s","type":"cost","stage":"implement","data":{"session_id":"s","usd":%s,"source":"%s"}}\n{"v":1,"seq":3,"ts":"2026-12-01T00:01:00.000Z","run":"%s","type":"run.completed","stage":null,"data":{"verdict":"FAILED","not_proven":[],"cost_usd":%s}}\n' "$1" "$1" "$1" "$2" "$3" "$1" "$2" > "$CNR/repo/.loki/runs/$1/events.jsonl"
+    printf '{"schema":"loki.v10.receipt/1","run_id":"%s","verdict":"FAILED","cost":{"usd":%s,"source":"%s"},"time":{"stages":{}},"events_sha256":"%s"}\n' "$1" "$2" "$3" "$(shasum -a 256 "$CNR/repo/.loki/runs/$1/events.jsonl" | cut -c1-64)" > "$CNR/repo/.loki/runs/$1/receipt.json"
+}
+cnr_cli() { (cd "$CNR/repo" && env -u LOKI_DIR HOME="$CNR/home" LOKI_CONTROL=0 bash "$ROOT/bin/loki" "$@" 2>/dev/null); }
+cnr_run "$CNR_A" 0 cli-invoker-unmetered
+cnr1="$(cnr_cli status)"
+[[ "$cnr1" == *"cost not recorded"* && "$cnr1" != *'$0.00'* ]] && ok "CNR1 loki status says the cost was not recorded, never \$0.00" || bad "CNR1: $(tail -4 <<< "$cnr1")"
+cnr2="$(cnr_cli cost)"
+[ "$(grep -c 'Total spend: .*cost not recorded' <<< "$cnr2")" = 1 ] && [[ "$cnr2" != *'$0.00'* ]] && ok "CNR2 loki cost gives no total when no run has a recorded cost" || bad "CNR2: $(head -c 400 <<< "$cnr2")"
+# receipt md prints only a receipt whose own hash matches: take the hash it computes and record it.
+cnr_rc="$CNR/repo/.loki/runs/$CNR_A/receipt.json"; cnr_sha="$(cnr_cli receipt md "$CNR_A" | sed -n 's/.*computed \([0-9a-f]*\).*/\1/p')"
+jq -c --arg h "$cnr_sha" '. + {receipt_sha256: $h}' "$cnr_rc" > "$cnr_rc.new" && mv "$cnr_rc.new" "$cnr_rc"
+cnr3="$(cnr_cli receipt list; cnr_cli receipt md "$CNR_A")"
+[[ "$cnr3" == *"cost not recorded"* && "$cnr3" == *"- Cost: not recorded"* ]] && ok "CNR3 receipt list and receipt md say the cost was not recorded" || bad "CNR3: $cnr3"
+cnr_run "$CNR_B" 2 estimated
+cnr4="$(cnr_cli cost --json | jq -c '[.project_total_usd == 2, .runs_without_cost == 1]' 2>/dev/null)"
+[ "$cnr4" = "[true,true]" ] && [[ "$(cnr_cli cost)" == *'$2.00 (cost not recorded for 1 of 2 runs)'* ]] && ok "CNR4 the total is what is known, and says how many runs have no figure" || bad "CNR4: $cnr4"
+
 # Montrics measures (loki-ts/src/measures): the auditors' hand case (19 pieces, 25 tries, 3 unpriced, one issue tried three times, two spellings of one
 # repository) read through the one definition table; docs/montrics.md must equal what MEASURES prints. Pure: no Hub, a throwaway HOME.
 MH="$(mktemp -d "${TMPDIR:-/tmp}/loki-run.XXXXXXXX")"

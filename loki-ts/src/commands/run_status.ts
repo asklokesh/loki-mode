@@ -122,7 +122,7 @@ export function pickRun(root: string, _nowMs: number): { id: string; events: Eve
 }
 
 export function render(s: ModernStatus, r: RunResult | null = null, toProve: readonly { line: string; status?: string }[] = [], decided: readonly string[] = []): string {
-  const cost = s.cost_usd === null ? "cost not measured" : `$${s.cost_usd.toFixed(2)}`;
+  const cost = s.cost_usd === null ? "cost not recorded" : `$${s.cost_usd.toFixed(2)}`;
   const lines = [
     r ? `Loki 10 run ${s.run_id}: ${labelOf(r.label).words}` : `Loki 10 run ${s.run_id}: ${s.outcome === STOPPED_UNEXPECTEDLY ? s.outcome : s.state}${s.outcome !== null && s.outcome !== s.state && /^[A-Z_]+$/.test(s.outcome) ? ` (${s.outcome})` : ""}${s.stage ? `, ${s.stage}` : ""}`,
     ...(r ? fourLines(r).map(([name, text]) => `  ${name}: ${text}`) : []),
@@ -173,8 +173,8 @@ export function followLine(e: EventEnvelope, usdSoFar: number): FollowLine | nul
     return { type: "test", ...base, text: `test ${name}: ${result}`, json: { type: "test", ...base, name, result } };
   }
   if (e.type === "cost") {
-    const usd = typeof e.data.usd === "number" ? e.data.usd : null;
-    return { type: "cost", ...base, text: usd === null ? `cost not measured, $${usdSoFar.toFixed(2)} so far` : `cost +$${usd.toFixed(2)}, $${usdSoFar.toFixed(2)} so far`, json: { type: "cost", ...base, usd, usd_so_far: usdSoFar } };
+    const usd = typeof e.data.usd === "number" && e.data.source !== "cli-invoker-unmetered" ? e.data.usd : null;
+    return { type: "cost", ...base, text: usd === null ? `cost not recorded${usdSoFar > 0 ? `, $${usdSoFar.toFixed(2)} so far` : ""}` : `cost +$${usd.toFixed(2)}, $${usdSoFar.toFixed(2)} so far`, json: { type: "cost", ...base, usd, usd_so_far: usdSoFar } };
   }
   const next = decisionLine(e);
   if (next) return { type: "next", ...base, text: next, json: { type: "next", ...base, event: e.type, ...e.data } };
@@ -423,6 +423,6 @@ export function runRunsList(argv: readonly string[], env: NodeJS.ProcessEnv = pr
   const rows = collectRuns(env, Date.now());
   if (json) { process.stdout.write(`${JSON.stringify(rows)}\n`); return 0; }
   if (rows.length === 0) { process.stdout.write("No runs in registered projects. Register one with: loki projects add <path>\n"); return 0; }
-  for (const r of rows) process.stdout.write(`${r.id}  ${r.repo}  ${r.state}  ${r.usd === null ? "cost n/a" : `$${r.usd.toFixed(2)}`}  ${r.verdict ?? "-"}\n`);
+  for (const r of rows) process.stdout.write(`${r.id}  ${r.repo}  ${r.state}  ${r.usd === null ? "cost not recorded" : `$${r.usd.toFixed(2)}`}  ${r.verdict ?? "-"}\n`);
   return 0;
 }
