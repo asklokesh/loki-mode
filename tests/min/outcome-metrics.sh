@@ -749,7 +749,7 @@ while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "
 # THE EARNED MERGE IS GONE (13.22.0). R-T1: `loki trust` says so and exits 2. R-T2 (13.23.0): the delivery gate of `loki merge pr` (a stub loki beside a copy
 # of the script) asks `loki merge policy check` only where delivery is on, and refuses on its exit 1 with the first reason. Planted: the gate passes on any exit.
 rt_out="$("$ROOT/bin/loki" trust 2>"$T/rt1.err")"; rt_rc=$?
-[ "$rt_rc" = 2 ] && [ -z "$rt_out" ] && [ "$(cat "$T/rt1.err")" = "loki trust is gone: loki merge policy shows the record of each kind of change" ] && ok "R-T1 loki trust exits 2 with its line" || bad "R-T1 loki trust: rc $rt_rc '$rt_out' $(head -3 "$T/rt1.err")"
+[ "$rt_rc" = 2 ] && [ -z "$rt_out" ] && [ "$(cat "$T/rt1.err")" = "loki: 'loki trust' was removed. Use: loki merge policy, which shows the record of each kind of change." ] && ok "R-T1 loki trust exits 2 with its line" || bad "R-T1 loki trust: rc $rt_rc '$rt_out' $(head -3 "$T/rt1.err")"
 mkdir -p "$T/rt2/autonomy" "$T/rt2/bin"
 printf '#!/bin/sh\n[ "$1" = deliver ] && { printf "{\\"ok\\":true,\\"on\\":%%s}\\n" "${RT_ON:-true}"; exit 0; }\necho "$*" >> "%s"\nprintf "Needs a reviewer:\\n  - docs changes need a reviewer\\n  - second reason\\n"\nexit "${RT_RC:-1}"\n' "$T/rt2/calls" > "$T/rt2/bin/loki"
 chmod +x "$T/rt2/bin/loki"

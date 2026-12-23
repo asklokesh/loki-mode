@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A build sealed by an older Loki is refused production with the true reason.** The message said that the run had ended NOT PROVEN. It now says that the run was sealed VERIFIED by an older version whose record cannot show the check that proves it, and what to do next.
 - **Loki no longer says that every remark is answered.** It reads reviews that ask for changes, and not reviews that only comment, so a change now reads "No check fails and no review asks for changes."
 - A repository keeps its record on a busy machine. When git was slow to answer, Loki could file the repository under a second name with nothing in it.
+- A test that was already failing before the change, and that the change does not touch, no longer counts against a run after a fix round puts a file back. Such a run used to stop after three rounds.
+- The last full check of a run keeps what the run had found out: that no stronger model is allowed, that a fix round changed nothing, and which failures were there before the change. The result and its next step are right again.
+- A command removed from Loki, typed with its flags inside one pair of quotes (`loki "trust --help"`), says it was removed and what to use. It used to start a run.
+- A step of a proof that hung and was stopped counts as a check that could not run, so Loki no longer pays for a second session to write one.
+- The result of an older run that now reads NOT PROVEN, because its receipt holds no record of a check that fails without the change, says so where it used to say that nothing is left.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.

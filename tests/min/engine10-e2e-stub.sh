@@ -203,16 +203,18 @@ header=true'
 # Planted defects (each fails this unit, run 2026-12-08): shortenNameList returns its input (names=); notProvenForDisplay puts every line in rest
 # (failed=, many=); ALSO_ITEMS 50 (also=); failedNoPrLine always appends the reason (stderr=).
 NP1="$(cd "$ROOT/loki-ts" && bun -e '
-const o = await import("./src/engine10/output.ts"), t = await import("./src/util/term_width.ts"), hl = await import("./src/engine10/hold_labels.ts");
+const o = await import("./src/engine10/output.ts"), t = await import("./src/util/term_width.ts"), hl = await import("./src/engine10/hold_labels.ts"), lg = await import("./src/util/label_gate.ts");
 const ev = (type, data) => ({ v: 1, seq: 0, ts: "2026-01-01T00:00:00Z", run: "r", type, stage: null, data });
-const mk = (np, verdict) => hl.runResultOf({ runId: "e10-x", events: [ev("run.started", {}), ev("run.completed", { verdict, not_proven: np })], receipt: { verdict, run_id: "e10-x", not_proven: np } });
+const proof = lg.proofBlock([{ id: "t", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }]); // the record a VERIFIED receipt rests on
+const mk = (np, verdict, held = { proof }) => hl.runResultOf({ runId: "e10-x", events: [ev("run.started", {}), ev("run.completed", { verdict, not_proven: np })], receipt: { verdict, run_id: "e10-x", not_proven: np, ...held } });
 const rows = (r) => o.endOfRun(r), under = (r) => rows(r).filter((l) => /^ {12}\S/.test(l));
-const many = mk(Array.from({ length: 7 }, (_, i) => `weakened test: t${i}.test.ts`), "FAILED"), few = mk(["weakened test: a.test.ts"], "FAILED"), ok = mk(["full suite", "one reviewer"], "VERIFIED");
+const many = mk(Array.from({ length: 7 }, (_, i) => `weakened test: t${i}.test.ts`), "FAILED"), few = mk(["weakened test: a.test.ts"], "FAILED"), ok = mk(["full suite", "one reviewer"], "VERIFIED"), none = mk(["full suite", "one reviewer"], "VERIFIED", {});
 const np = ["weakened test: a.test.ts"], kept = JSON.stringify(np);
 console.log([
   "many=" + rows(many).find((l) => l.startsWith("Left:")).trim() + ":" + under(many).length + ":" + under(many).at(-1).trim() + ":" + rows(many).filter((l) => l.includes("an existing test was changed")).length,
   "few=" + rows(few).find((l) => l.startsWith("Left:")).trim() + ":" + under(few).length,
   "verified=" + rows(ok).find((l) => l.startsWith("Left:")).trim() + ":" + rows(ok).some((l) => /NOT PROVEN|hold nothing|disclos/i.test(l)),
+  "norecord=" + none.label + ":" + rows(none).find((l) => l.startsWith("Left:")).trim(), // sealed VERIFIED with no proof record: the reason is the thing left, never "nothing"
   "once=" + rows(many).filter((l) => l.includes("t0.test.ts")).length,
   "names=" + t.shortenNameList("no passing check references a changed symbol and no Wall file ran (disclosed, does not cap): a, b, c, d, e, f") + "|" + t.shortenNameList("no agent-independent passing test calls these added public functions: a, b") + "|" + t.shortenNameList("other: a, b, c, d, e, f"),
   "kept=" + (JSON.stringify(np) === kept),
@@ -221,6 +223,7 @@ console.log([
 NP1_WANT='many=Left:       8 things:6:and 3 more:4
 few=Left:       2 things:2
 verified=Left:       nothing:false
+norecord=NOT_PROVEN:Left:       its receipt holds no record of a check that fails without the change
 once=1
 names=no passing check references a changed symbol and no Wall file ran (disclosed, does not cap): a, b, c, d, e and 1 more|no agent-independent passing test calls these added public functions: a, b|other: a, b, c, d, e, f
 kept=true'
