@@ -45,6 +45,7 @@ export interface ProgramStatus {
   pull_request: { url: string; draft: boolean } | null;
   /** Fleet lane 10: present only for a program that changes several repositories. */
   repos?: ProgramRepoRow[]; held?: string | null;
+  /** The order to merge the repositories of `repos` in, by their names there. */ merge_order?: string[];
   /** #966: the goal ledger: every line shown, open or dropped with a person's agreement, the orders behind it, both plans, asks, days and dollars. */
   ledger: import("../plan/ledger.ts").GoalLedger;
 }
@@ -142,6 +143,8 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       const closing = new Set(rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => x.closing).map((x) => x.id)), mine = (n: string): ProgramPartRow[] => rows.filter((r) => r.state !== "superseded" && !closing.has(r.id) && (r.repo ?? ".") === n); // the closing check is no repository's part
       status.repos = [{ name: ".", path: repoDir, branch: rec.branch ?? null, tip: tipOf(repoDir, rec.branch), parts_done: mine(".").filter((r) => r.state === "done").length, parts: mine(".").length, label_on: rec.label_on?.tree ?? null, pull_request: rec.publish?.url ?? null, draft: rec.publish?.draft ?? null },
         ...Object.entries(rec.repos).map(([n, r]) => ({ name: n, path: r.path, branch: r.branch, tip: tipOf(r.path, r.branch), parts_done: mine(n).filter((x) => x.state === "done").length, parts: mine(n).length, label_on: r.label_on?.tree ?? null, pull_request: r.publish?.url ?? null, draft: r.publish?.draft ?? null }))];
+      const co = await import("../knowledge/change_order.ts");
+      status.merge_order = co.mergeOrder(status.repos.map((r) => r.name), rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing), rec.calls ?? []);
     }
     if (rec.wanted === "held" && !rec.complete && rec.stop_reason?.startsWith("held: ") && / names the repository /.test(rec.stop_reason)) status.held = rec.stop_reason.slice(6); // fleet lane 10: the repository question; other holds print as before
     const fmt = (await import("../engine10/output.ts")).formatDuration;

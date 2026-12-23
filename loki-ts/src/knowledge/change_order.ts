@@ -27,6 +27,14 @@ export const stepWords = (name: string, home: string): string => {
   return of === null ? words(name) : `${words(of)}, the contract step`;
 };
 
+/** The order of a program's repositories from what calls what and from the parts that wait for a part of another repository. The account on a pull request and
+ *  `loki status` both read it here. */
+export function mergeOrder(names: readonly string[], parts: readonly { id: string; repo?: string; depends_on: readonly string[] }[], calls: readonly Pick<Edge, "from" | "to">[]): string[] {
+  const repoOf = (x: { repo?: string }): string => x.repo || HOME_REPO, after = new Map<string, Set<string>>(names.map((n) => [n, new Set<string>()]));
+  for (const x of parts) for (const dd of x.depends_on) { const y = parts.find((z) => z.id === dd); if (y && repoOf(y) !== repoOf(x)) after.get(repoOf(x))?.add(repoOf(y)); }
+  return stepOrder(names, calls, after);
+}
+
 /** The calls between a program's repositories, by its own names for them. The traces file is the one connected to any of them (loki knowledge add --traces). */
 export async function programCalls(home: string, others: readonly { name: string; path: string }[], env: NodeJS.ProcessEnv = process.env): Promise<Edge[]> {
   if (others.length === 0) return [];
