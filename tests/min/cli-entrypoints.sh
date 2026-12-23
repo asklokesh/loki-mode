@@ -1070,13 +1070,22 @@ case "$ob$ob_h" in *"needs the Bun runtime"*) bad "loki onboard tells a person w
 # ---- LANE 9 legs end ----
 
 # ---- LAUNCH lane legs (#856) ----
-# #856: loki receipt show with no run id prints the newest sealed receipt in this folder, the first row of loki receipt list.
-# Plant: in loki-ts/src/commands/proof.ts showProof, drop the `?? receiptRows()[0]?.id` fallback; the no-id call says Missing run id again.
+# #856: loki receipt show with no run id prints the newest sealed receipt in this folder, the first sealed row of loki receipt list.
+# Plant: in loki-ts/src/commands/proof.ts showProof, drop the `?? receiptRows().find(...)?.id` fallback; the no-id call says Missing run id again.
 mkdir -p "$T/rs856/.loki/runs/e10-old" "$T/rs856/.loki/runs/e10-new"
 printf '{"run_id":"e10-old","verdict":"NOT_PROVEN"}\n' > "$T/rs856/.loki/runs/e10-old/receipt.json"; touch -t 202601010000 "$T/rs856/.loki/runs/e10-old/receipt.json"
 printf '{"run_id":"e10-new","verdict":"VERIFIED"}\n' > "$T/rs856/.loki/runs/e10-new/receipt.json"; touch -t 202602010000 "$T/rs856/.loki/runs/e10-new/receipt.json"
 rs_o="$(ht "$T/rs856" '"$L" receipt show --json')"; rs_l="$(ht "$T/rs856" '"$L" receipt list --json')"
 [[ "$rs_o" == *'"run_id":"e10-new"'*$'\nrc=0' ]] && [[ "$rs_l" == *'"id": "e10-new"'* ]] && ok "receipt show with no run id prints the newest sealed receipt (the first row of receipt list)" || bad "receipt show with no id: $rs_o"
+# A run with an event log and no receipt is listed with its cost, by receipt list and by report cost; one still at work reads as running, never as one that lost its receipt.
+# Plant: in loki-ts/src/commands/proof.ts receiptRows, put `if (!existsSync(rp)) continue;` back; e10-bare leaves the list.
+rs_ev() { mkdir -p "$T/rs856/.loki/runs/$1"; printf '{"v":1,"seq":0,"ts":"%s","run":"%s","type":"run.started","stage":null,"data":{}}\n' "$2" "$1" > "$T/rs856/.loki/runs/$1/events.jsonl"; }
+rs_ev e10-bare 2026-01-01T00:00:00.000Z; rs_ev e10-nocost 2026-01-01T00:00:00.000Z; rs_ev e10-going "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
+printf '{"v":1,"seq":1,"ts":"2026-01-01T00:01:00.000Z","run":"e10-bare","type":"cost","stage":"implement","data":{"usd":0.25}}\n' >> "$T/rs856/.loki/runs/e10-bare/events.jsonl"
+rs_l="$(ht "$T/rs856" '"$L" receipt list --json' | tr -d ' \n')"; rs_t="$(ht "$T/rs856" '"$L" receipt list')"; rs_o="$(ht "$T/rs856" '"$L" receipt show --json')"
+[[ "$rs_l" == *'"id":"e10-bare","verdict":"UNCHECKED","sealed":null,"cost_usd":0.25}'* && "$rs_l" == *'"id":"e10-nocost","verdict":"UNCHECKED","sealed":null,"cost_usd":null}'* && "$rs_l" == *'"id":"e10-going","verdict":"RUNNING"'* ]] && grep -q '^e10-nocost .*no receipt .*cost not recorded' <<< "$rs_t" && grep -q '^e10-going .*not sealed yet .*RUNNING' <<< "$rs_t" && [[ "$rs_o" == *'"run_id":"e10-new"'*$'\nrc=0' ]] && ok "receipt list shows a run with no receipt and its cost, and one still running as running; receipt show with no id keeps the newest sealed one" || bad "receipt list with no receipt: $rs_t / $rs_l / $rs_o"
+rs_c="$(ht "$T/rs856" '"$L" report cost --json' | tr -d ' \n')"; rs_h="$(ht "$T/rs856" '"$L" report cost')"
+[[ "$rs_c" == *'"run_id":"e10-bare",'*'"cost_usd":0.25,"final_verdict":"noreceipt"'* && "$rs_c" == *'"run_id":"e10-nocost",'*'"cost_usd":null,"final_verdict":"noreceipt"'* && "$rs_c" == *'"final_verdict":"running"'* && "$rs_c" == *'"project_total_usd":0.25,"runs_without_cost":4'* && "$rs_h" == *'$0.25'*'cost not recorded for 4 of 5 runs'* ]] && ok "report cost counts a run with no receipt, with its cost when it recorded one" || bad "report cost with no receipt: $rs_h / $rs_c"
 mkdir -p "$T/rs856-empty"; rs_e="$(ht "$T/rs856-empty" '"$L" receipt show')"
 [[ "$rs_e" == *"Missing run id"*$'\nrc=2' ]] && ok "receipt show with no run id and no receipts still says Missing run id (exit 2)" || bad "receipt show with no receipts: $rs_e"
 # ---- LAUNCH lane legs end ----
