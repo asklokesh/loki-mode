@@ -154,9 +154,9 @@ function stagesOf(db: Db, a: Asked) {
   const spans: StageSpan[] = [], fullSuite: { run: string; seconds: number }[] = [];
   const spent: (Omit<StageCost, "own_agents">)[] = [], ownAgents = new Set<string>(), steps: RunStep[] = [];
   for (let i = 0; i < ids.length; i += 500) {
-    const found = db.select({ s: events.sourceId, r: events.runId, type: events.type, stage: events.stage, d: events.data }).from(events).where(and(inArray(events.type, ["stage.completed", "stage.failed", "cost", "session.started", "work.step"]), inArray(events.runId, ids.slice(i, i + 500)))).all();
+    const found = db.select({ s: events.sourceId, r: events.runId, type: events.type, stage: events.stage, d: events.data }).from(events).where(and(inArray(events.type, ["stage.completed", "stage.failed", "cost", "session.started", "work.step", "judge"]), inArray(events.runId, ids.slice(i, i + 500)))).all();
     for (const e of found) {
-      const run = `${e.s}/${e.r}`, d = e.d as { duration_s?: unknown; checks?: unknown; session_id?: unknown; usd?: unknown; duration_ms?: unknown; source?: unknown; ultracode?: unknown; input_tokens?: unknown; cache_read_tokens?: unknown; cache_creation_tokens?: unknown; output_tokens?: unknown; step?: unknown };
+      const run = `${e.s}/${e.r}`, d = e.d as { duration_s?: unknown; checks?: unknown; session_id?: unknown; usd?: unknown; duration_ms?: unknown; source?: unknown; ultracode?: unknown; input_tokens?: unknown; cache_read_tokens?: unknown; cache_creation_tokens?: unknown; output_tokens?: unknown; step?: unknown; key?: unknown };
       if (!want.has(run)) continue;
       if (e.type === "work.step") {
         if (typeof d.step === "string") steps.push({ run, step: d.step });
@@ -174,6 +174,11 @@ function stagesOf(db: Db, a: Asked) {
           ? { fresh: d.input_tokens, read: d.cache_read_tokens, written: d.cache_creation_tokens, out: d.output_tokens }
           : null;
         spent.push({ run, stage: e.stage ?? "", session, usd, seconds: typeof d.duration_ms === "number" ? d.duration_ms / 1000 : null, tokens });
+        continue;
+      }
+      if (e.type === "judge") {
+        // a judge call is never a session with a cost event, so nothing is counted twice; a reused answer is logged with usd 0 and adds nothing
+        if (typeof d.usd === "number" && d.usd > 0) spent.push({ run, stage: e.stage ?? "", session: `judge:${String(d.key ?? "")}`, usd: d.usd, seconds: null, tokens: null });
         continue;
       }
       if (e.stage === null) continue;
