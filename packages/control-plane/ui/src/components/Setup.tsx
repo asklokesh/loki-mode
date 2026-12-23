@@ -29,7 +29,7 @@ export function SetupView({ address, name, email, youDone, addressDone, busy, in
       <PageHead title="Set up this Hub" facts={<span>Four steps. Only the second is needed; the others can wait.</span>} />
       <Step n={1} title="Address" tag={fixed || addressDone ? <Tag icon="check" tone="ok">{fixed ? "Set" : "Saved"}</Tag> : <Tag>Later is fine</Tag>}>
         {fixed ? <><p className="lk-line"><code className="lk-cut">{address}</code></p><p className="lk-f2">People open this Hub here. It was set when the Hub was installed.</p>{plain ? <Note tone="warn" icon="alert">The connection is not encrypted.</Note> : null}</> : <>
-        <TextField label="The address people will type to reach this Hub" value={address} autoComplete="off" spellCheck={false} onChange={(e) => onAddress(e.target.value)} placeholder="https://loki.example.com" />
+        <TextField kind="url" label="The address people will type to reach this Hub" value={address} autoComplete="off" spellCheck={false} onChange={(e) => onAddress(e.target.value)} placeholder="https://loki.example.com" />
         {plain ? <Note tone="warn" icon="alert">Without a certificate the connection is not encrypted.</Note> : null}
         <div><Button busy={busy} disabled={address.trim() === ""} onClick={onSaveAddress}>Save the address</Button></div>
         </>}
@@ -37,8 +37,8 @@ export function SetupView({ address, name, email, youDone, addressDone, busy, in
       <Step n={2} title="You" tag={youDone ? <Tag icon="check" tone="ok">Done</Tag> : <Tag icon="alert" tone="warn">Needed</Tag>}>
         {youDone ? <p className="lk-f2">You are an admin of this Hub{name.trim() ? `, as ${name.trim()}` : ""}.</p> : (
           <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (okYou && !busy) onSaveYou(); }}>
-            <TextField label="Your name" value={name} autoComplete="name" onChange={(e) => onName(e.target.value)} />
-            <TextField label="Your email address" type="email" value={email} autoComplete="email" autoCapitalize="none" spellCheck={false} onChange={(e) => onEmail(e.target.value)} />
+            <TextField kind="name" label="Your name" value={name} autoComplete="name" onChange={(e) => onName(e.target.value)} />
+            <TextField kind="email" label="Your email address" type="email" value={email} autoComplete="email" autoCapitalize="none" spellCheck={false} onChange={(e) => onEmail(e.target.value)} />
             <div><Button type="submit" kind="main" busy={busy} disabled={!okYou}>Continue</Button></div>
           </form>
         )}

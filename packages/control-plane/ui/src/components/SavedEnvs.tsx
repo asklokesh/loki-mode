@@ -19,7 +19,7 @@ export function SavedEnvs({ org }: { org?: string }) {
   };
   if (!data) return failed ? <ErrorNote what={failed} action={<Button onClick={() => { void load(); }}>Try again</Button>} /> : <Loading what="Loading saved environments" />;
   const columns: Column<EnvRow>[] = [
-    { key: "repo", label: "Repository", cell: (r) => r.repo },
+    { key: "repo", label: "Repository", cell: (r) => <span className="lk-long">{r.repo}</span> },
     { key: "at", label: "Saved", w: 120, cell: (r) => <Time at={r.at} /> },
     { key: "start", label: "Last start", w: 120, num: true, cell: (r) => (r.last_start_ms === null ? "Not yet" : `${(r.last_start_ms / 1000).toFixed(1)} s`) },
     { key: "state", label: "State", w: 140, cell: (r) => (r.fell_back ? <Tag icon="alert" tone="warn">Fell back</Tag> : r.state === "saved" ? <Tag icon="check" tone="ok">Saved</Tag> : <Tag icon="alert" tone="warn">{r.state === "gone" ? "Gone" : "Failed"}</Tag>) },

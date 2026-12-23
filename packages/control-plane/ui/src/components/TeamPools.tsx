@@ -20,7 +20,7 @@ export function TeamPools() {
   if (err) return <ErrorNote what="The team budgets could not be read." details={err} action={<Button onClick={load}>Try again</Button>} />;
   if (!data) return <Loading what="Reading the team budgets" />;
   const columns: Column<PoolRow>[] = [
-    { key: "name", label: "Team", cell: (r) => r.name },
+    { key: "name", label: "Team", cell: (r) => <span className="lk-long">{r.name}</span> },
     { key: "used", label: "Spent of pool", cell: (r) => used(r) },
     { key: "owner", label: "Owner", cell: (r) => r.owner ?? "" },
     { key: "people", label: "People", num: true, cell: (r) => r.people },
@@ -61,8 +61,8 @@ function PoolPanel({ row, can, onClose, onSaved }: { row: PoolRow; can: boolean;
         <p className="lk-f2">{used(row)}.</p>
         {can ? (
           <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (ok && !busy) void run(save); }}>
-            <TextField label="Dollars a month" type="number" min="0.01" step="0.01" inputMode="decimal" value={usd} onChange={(e) => setUsd(e.target.value)} width="s" />
-            <TextField label="Owner (name or email)" value={owner} onChange={(e) => setOwner(e.target.value)} />
+            <TextField kind="number" label="Dollars a month" type="number" min="0.01" step="0.01" inputMode="decimal" value={usd} onChange={(e) => setUsd(e.target.value)} width="s" />
+            <TextField kind="name" label="Owner (name or email)" value={owner} onChange={(e) => setOwner(e.target.value)} />
             <Button type="submit" kind="main" disabled={busy || !ok}>Save</Button>
             {row.pool_usd !== null ? <Button disabled={busy} onClick={() => void run(remove)}>Remove pool</Button> : null}
           </form>

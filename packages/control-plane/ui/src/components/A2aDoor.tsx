@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { HttpError } from "../api";
 import { cancelA2aTask, getA2aTasks, putA2aCaller, removeA2aCaller, type A2aAnswer } from "../lib/a2a";
-import { Button, Field } from "./Controls";
+import { Button, TextField } from "./Controls";
 import { Empty, ErrorNote, Loading, Time } from "./Status";
 import { DataTable, type Column } from "./Table";
 
@@ -61,8 +61,8 @@ export function A2aDoor() {
             <h3>Services that may start work</h3>
             {live.length === 0 ? <p className="lk-f2">None. A person says yes to each task.</p> : <DataTable label="Services that may start work" columns={callerCols} rows={live} rowId={(r) => r.caller} flush wrap />}
             <div className="lk-line">
-              <Field label="Service name">{(f) => <input {...f} value={name} onChange={(e) => setName(e.target.value)} />}</Field>
-              <Field label="Limit in dollars" width="s">{(f) => <input {...f} inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} />}</Field>
+              <TextField kind="name" label="Service name" value={name} onChange={(e) => setName(e.target.value)} />
+              <TextField kind="number" label="Limit in dollars" width="s" type="text" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} />
               <Button disabled={busy || !name.trim() || !limit.trim()} onClick={add}>Add</Button>
             </div>
             {undo ? <div className="lk-line"><span className="lk-f2">{undo.say}</span><Button small disabled={busy} onClick={() => act(undo.back(), () => setUndo(null))}>Undo</Button></div> : null}

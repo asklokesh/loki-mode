@@ -5,11 +5,11 @@
 // Renders with no browser globals except where a person acts, so it can be drawn to static markup.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { askToOpen, discoverCompany, endAsk, getInviteInfo, joinWithInvite, keepToken, readAsk, signInWithLink, signOut, tokenWorks, type AskRefusal, type Door, type InviteInfo, type OpenAsk, type PendingAsk } from "../api";
-import { CopyButton } from "./Admin";
-import { Button, Dialog, TextField } from "./Controls";
+import { Button, Dialog, TextField, CopyButton } from "./Controls";
 import { Icon, Logo, Sprite } from "./Icon";
 import { ErrorNote, Loading, Note } from "./Status";
 import { Say } from "./Shell";
+import { useTouch } from "../lib/touch";
 
 /** The page to open after a sign-in: the one the address asked for, never the sign-in or join page itself. */
 export function afterSignIn(to: string | null | undefined, hash: string = typeof location === "undefined" ? "" : location.hash): string {
@@ -77,7 +77,7 @@ export function SignIn({ door, why = null, detail = null, to = null }: { door: D
     );
   }
   if (!door) return <Page><Loading what="Opening the sign-in page" rows={2} /></Page>;
-  if (why === "setup" || (door.setup && !door.here && door.company.length === 0)) return <Page title="This Hub is not set up yet"><p className="lk-f2">The person who installed it finishes set-up with the link the install printed. The link works for ten minutes; this prints a new one there:</p><p className="lk-line"><code className="lk-grow">loki dashboard link --setup</code><CopyButton text="loki dashboard link --setup" what="the command" /></p><OtherWays to="#setup" own={false} /></Page>;
+  if (why === "setup" || (door.setup && !door.here && door.company.length === 0)) return <Page title="This Hub is not set up yet"><p className="lk-f2">The person who installed it finishes set-up with the link the install printed. The link works for ten minutes; this prints a new one there:</p><p className="lk-line"><code className="lk-grow">loki dashboard link --setup</code><CopyButton text="loki dashboard link --setup" /></p><OtherWays to="#setup" own={false} /></Page>;
   const note = why === "ended" ? <Note icon="alert">Your sign-in ended. Sign in again to go back to where you were.</Note>
     : why === "link_used" ? <Note icon="alert">This sign-in link was already used or is too old.</Note> : null;
   return door.here ? <Here door={door} to={to} note={note} /> : <Network door={door} to={to} note={note} />;
@@ -137,6 +137,7 @@ function Here({ door, to, note }: { door: Door; to: string | null; note: ReactNo
     <Page title="Open your Loki Hub">
       {note}
       <p className="lk-f2">This browser is not signed in to your Hub.</p>
+      <AppLink />
       <Button kind="main" busy={phase.k === "asking"} onClick={() => void start()}>Open in this browser</Button>
       {door.company.length ? <CompanyButtons door={door} to={to} first={false} /> : null}
       {other}
@@ -144,13 +145,21 @@ function Here({ door, to, note }: { door: Door; to: string | null; note: ReactNo
   );
 }
 
+/** On a touch screen: an app on the home screen keeps its own sign-in, so it says how to get one. */
+function AppLink() {
+  return useTouch() ? <p className="lk-f2">A sign-in link opened in this app signs it in. You can also paste one under Other ways.</p> : null;
+}
+
 /** Under a fold: the token, and on the Hub's own computer (own) the command that opens it signed in. Never the only way. */
 function OtherWays({ to, own = true }: { to: string | null; own?: boolean }) {
+  const touch = useTouch();
   const [token, setToken] = useState(""), [bad, setBad] = useState<string | null>(null), [busy, setBusy] = useState(false);
   const submit = async (e: { preventDefault: () => void }): Promise<void> => {
     e.preventDefault();
     const t = token.trim();
     if (!t) return;
+    const link = /[#/]link\/([^/?#&\s]+)/.exec(t);
+    if (link) { location.hash = `#link/${link[1]}`; return; }
     setBusy(true); setBad(null);
     const ok = await tokenWorks(t);
     setBusy(false);
@@ -160,7 +169,7 @@ function OtherWays({ to, own = true }: { to: string | null; own?: boolean }) {
     <details>
       <summary>Other ways</summary>
       <form onSubmit={(e) => void submit(e)}>
-        <TextField label="Token" type="password" autoComplete="off" value={token} error={bad ?? undefined} onChange={(e) => setToken(e.target.value)} />
+        <TextField kind="secret" label="Token" type="password" autoComplete="current-password" help={touch ? "Or paste a sign-in link." : undefined} value={token} error={bad ?? undefined} onChange={(e) => setToken(e.target.value)} />
         <Button type="submit" busy={busy}>Sign in</Button>
       </form>
       {own ? <p className="lk-f2"><Say text="Run `loki dashboard` in a terminal. It opens the Hub signed in." /></p> : null}
@@ -193,11 +202,12 @@ function Network({ door, to, note }: { door: Door; to: string | null; note: Reac
       <CompanyButtons door={door} to={to} first />
       {door.discover ? (
         <form onSubmit={(e) => void find(e)}>
-          <TextField label="Work email" type="email" autoComplete="email" value={email} error={none ? "No company sign-in is set up for that address. Ask for an invite." : undefined} onChange={(e) => { setEmail(e.target.value); setNone(false); }} />
+          <TextField kind="email" label="Work email" type="email" autoComplete="email" value={email} error={none ? "No company sign-in is set up for that address. Ask for an invite." : undefined} onChange={(e) => { setEmail(e.target.value); setNone(false); }} />
           <Button kind={door.company.length ? "quiet" : "main"} type="submit" busy={busy}>Continue</Button>
         </form>
       ) : null}
       <p className="lk-f2">Have an invite? Open the link you were sent.</p>
+      <AppLink />
       <OtherWays to={to} own={false} />
     </Page>
   );
@@ -223,8 +233,8 @@ export function Join({ token }: { token: string }) {
     <Page title={`Join ${info.org_name || info.org} on Loki Hub`}>
       <p className="lk-f2">You are invited as {info.role}.</p>
       <form onSubmit={(e) => void join(e)}>
-        <TextField label="Your name" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} />
-        <TextField label="Your email address" type="email" autoComplete="email" value={email} error={said ?? undefined} onChange={(e) => setEmail(e.target.value)} />
+        <TextField kind="name" label="Your name" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} />
+        <TextField kind="email" label="Your email address" type="email" autoComplete="email" value={email} error={said ?? undefined} onChange={(e) => setEmail(e.target.value)} />
         <Button kind="main" type="submit" busy={busy}>Join</Button>
       </form>
     </Page>

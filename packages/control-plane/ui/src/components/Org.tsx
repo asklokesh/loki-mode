@@ -10,7 +10,7 @@ import {
 import { accessText, goalTitle, mayAdminister, ORG_CLI } from "../lib/model";
 import { setQuery, useRoute } from "../lib/router";
 import { Audit, auditKey, CopyRow, Endpoints, givenRole, RetentionForm, RolesTable, roleOptions, Tenants, Tokens, useDo } from "./Admin";
-import { Button, ConfirmDialog, Dialog, PageHead, Segmented, Select, SidePanel, Switch, TextArea, TextField } from "./Controls";
+import { Button, ConfirmDialog, Dialog, PageHead, Segmented, Select, SidePanel, Switch, TextArea, TextField, CopyButton } from "./Controls";
 import { Icon } from "./Icon";
 import { OrgReady } from "./OrgReady";
 import { Playbooks } from "./Playbooks";
@@ -100,7 +100,7 @@ export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs }:
       <section className="lk-sect"><h2>Monthly cap</h2>
         <p className="lk-f2">{cap ? `${cap$(cap.usd)} a month.` : each ? `${cap$(each.usd)} a month, the same for each person.` : "No cap is set."}{nearLimit(cap) ? " This person is near the limit." : ""}</p>
         <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (okValue && !busy) void run(async () => { await acts.onCap(m.user_id, value); return `Cap for ${nameOf(m)} is ${cap$(value)} a month.`; }); }}>
-          <TextField label="Dollars a month" type="number" min="0" step="0.01" inputMode="decimal" value={usd} onChange={(e) => setUsd(e.target.value)} width="s" />
+          <TextField kind="number" label="Dollars a month" type="number" min="0" step="0.01" inputMode="decimal" value={usd} onChange={(e) => setUsd(e.target.value)} width="s" />
           <Button type="submit" kind="main" disabled={busy || !okValue}>Save</Button>
           {cap ? <Button disabled={busy} onClick={() => void run(async () => { await acts.onCap(m.user_id, null); setUsd(""); return "Cap removed."; })}>Remove cap</Button> : null}
         </form>
@@ -108,7 +108,7 @@ export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs }:
       <section className="lk-sect"><h2>Leave given to goals</h2>
         {leave.length === 0 ? <p className="lk-f2">None.</p> : leave.map((g) => {
           const name = (g.goal_words ? goalTitle(g.goal_words) : `A goal in ${g.repos.join(", ") || "no repository"}`).replace(/\.$/, "");
-          return <p key={g.id} className="lk-line"><span className="lk-grow lk-cut" title={g.goal}>{name}, {g.used} of {g.limit} used</span><Button small disabled={busy} aria-label={`Take back leave for ${name}`} onClick={() => void run(async () => { await acts.onTakeBack(g.id); return "Taken back."; })}>Take back</Button></p>;
+          return <p key={g.id} className="lk-line"><span className="lk-grow lk-cut">{name}, {g.used} of {g.limit} used</span><Button small disabled={busy} aria-label={`Take back leave for ${name}`} onClick={() => void run(async () => { await acts.onTakeBack(g.id); return "Taken back."; })}>Take back</Button></p>;
         })}
       </section>
       <SignInsPart user={m.user_id} name={nameOf(m)} company={company} qs={qs} />
@@ -130,19 +130,18 @@ export function InviteDialog({ org, company, onClose, onDone }: { org: string | 
     if (company) { const u = user.trim(); await setRole(org, u, role, true); onDone(); onClose(); return `${u} is ${role} now. They come in through the company sign-in, with this name.`; }
     const made = await makeInvite(org, role); setUrl(made.url); setHere(made.only_here === true); onDone(); return "The link is made. It works once.";
   });
-  const copy = (): void => { try { void navigator.clipboard?.writeText(url ?? ""); } catch { /* the page has nothing to say about a refused clipboard */ } };
   return (
     <Dialog title="Invite" slim onClose={onClose} foot={url ? <Button kind="main" onClick={onClose}>Done</Button> : <><Button onClick={onClose}>Cancel</Button><Button kind="main" busy={busy} disabled={company ? !user.trim() : false} onClick={go}>{company ? "Invite" : "Make a link"}</Button></>}>
       {url ? (
         <>
           <p>Send this link to the person. It works once and ends on its own date. This Hub keeps only a hash, so it is not shown again.</p>
-          <TextField label="Invite link" readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
+          <TextField kind="url" label="Invite link" readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
           {here ? <Note tone="warn" icon="alert">Only this computer can open this link now. Let people on your network open this Hub first (Settings, This Hub), then make a new link.</Note> : null}
-          <Button icon="copy" onClick={copy}>Copy the link</Button>
+          <CopyButton text={url} label="Copy the link" />
         </>
       ) : (
         <>
-          {company ? <TextField label="Name or email" value={user} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setUser(e.target.value)} placeholder="sam@example.com" help="They come in through the company sign-in, with this name." /> : <p className="lk-f2">This Hub has no company sign-in, so Loki makes a link for the person to open.</p>}
+          {company ? <TextField kind="code" label="Name or email" value={user} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setUser(e.target.value)} placeholder="sam@example.com" help="They come in through the company sign-in, with this name." /> : <p className="lk-f2">This Hub has no company sign-in, so Loki makes a link for the person to open.</p>}
           <div className="lk-field"><span className="lk-label">Role</span><Select label="Role" value={role} options={roleOptions} onChange={setRoleOf} /></div>
         </>
       )}
@@ -364,25 +363,25 @@ export function CompanyView({ read, form, dirty, busy, saved = false, confirm, o
       <Segmented label="Kind of sign-in" value={form.kind} options={[{ value: "oidc", label: "OIDC" }, { value: "saml", label: "SAML" }]} onChange={(v) => set({ kind: v === "saml" ? "saml" : "oidc" })} />
       {form.kind === "oidc" ? (
         <>
-          <TextField label="Issuer address" value={form.issuer} autoComplete="off" spellCheck={false} onChange={(e) => set({ issuer: e.target.value })} placeholder="https://login.example.com" />
-          <TextField label="Client id" value={form.client_id} autoComplete="off" spellCheck={false} onChange={(e) => set({ client_id: e.target.value })} />
-          <TextField label="Client secret place" value={form.client_secret} autoComplete="off" spellCheck={false} onChange={(e) => set({ client_secret: e.target.value })} placeholder="env:LOKI_SSO_SECRET" help="Where this Hub reads the secret from: env:NAME or file:/path. The secret itself is never typed here." />
+          <TextField kind="url" label="Issuer address" value={form.issuer} autoComplete="off" spellCheck={false} onChange={(e) => set({ issuer: e.target.value })} placeholder="https://login.example.com" />
+          <TextField kind="code" label="Client id" value={form.client_id} autoComplete="off" spellCheck={false} onChange={(e) => set({ client_id: e.target.value })} />
+          <TextField kind="code" label="Client secret place" value={form.client_secret} autoComplete="off" spellCheck={false} onChange={(e) => set({ client_secret: e.target.value })} placeholder="env:LOKI_SSO_SECRET" help="Where this Hub reads the secret from: env:NAME or file:/path. The secret itself is never typed here." />
         </>
       ) : (
         <>
-          <TextField label="Entity id of the provider" value={form.issuer} autoComplete="off" spellCheck={false} onChange={(e) => set({ issuer: e.target.value })} placeholder="https://login.example.com/entity" />
-          <TextField label="Sign-in address of the provider" value={form.sso_url} autoComplete="off" spellCheck={false} onChange={(e) => set({ sso_url: e.target.value })} placeholder="https://login.example.com/saml" />
-          <TextArea label="Certificate of the provider" value={form.idp_cert} spellCheck={false} onChange={(e) => set({ idp_cert: e.target.value })} help={p?.kind === "saml" || (read.draft as { kind?: unknown } | null | undefined)?.kind === "saml" ? "Leave empty to keep the one that is saved." : undefined} />
+          <TextField kind="code" label="Entity id of the provider" value={form.issuer} autoComplete="off" spellCheck={false} onChange={(e) => set({ issuer: e.target.value })} placeholder="https://login.example.com/entity" />
+          <TextField kind="url" label="Sign-in address of the provider" value={form.sso_url} autoComplete="off" spellCheck={false} onChange={(e) => set({ sso_url: e.target.value })} placeholder="https://login.example.com/saml" />
+          <TextArea kind="code" label="Certificate of the provider" value={form.idp_cert} spellCheck={false} onChange={(e) => set({ idp_cert: e.target.value })} help={p?.kind === "saml" || (read.draft as { kind?: unknown } | null | undefined)?.kind === "saml" ? "Leave empty to keep the one that is saved." : undefined} />
         </>
       )}
-      <TextField label="Address people use for this Hub" value={form.base_url} autoComplete="off" spellCheck={false} onChange={(e) => set({ base_url: e.target.value })} help="The provider sends people back to this address." />
+      <TextField kind="url" label="Address people use for this Hub" value={form.base_url} autoComplete="off" spellCheck={false} onChange={(e) => set({ base_url: e.target.value })} help="The provider sends people back to this address." />
       {notSecure(form.base_url) ? <Note tone="warn" icon="alert">A company sign-in needs an https address. Add a certificate under This Hub, or put this Hub behind an address that has one.</Note> : null}
       {addresses.length ? <><p className="lk-f2">Register these at the provider:</p>{addresses.map(([k, v]) => <CopyRow key={k} label={k} text={v} />)}</> : <p className="lk-f2 lk-sm">Fill in the address of this Hub, and what to register at the provider shows here.</p>}
       <div className="lk-field"><span className="lk-label">Role on first sign-in</span><Select label="Role on first sign-in" value={form.default_role} options={[{ value: "none", label: "None, only the groups below" }, ...roleOptions]} onChange={(v) => set({ default_role: v })} /></div>
-      <TextField label="Field that holds the groups" value={form.group_claim} autoComplete="off" spellCheck={false} onChange={(e) => set({ group_claim: e.target.value })} width="s" />
+      <TextField kind="code" label="Field that holds the groups" value={form.group_claim} autoComplete="off" spellCheck={false} onChange={(e) => set({ group_claim: e.target.value })} width="s" />
       {form.groups.map((g, i) => (
         <div key={i} className="lk-line">
-          <TextField label="Group" value={g.group} autoComplete="off" spellCheck={false} onChange={(e) => group(i, { group: e.target.value })} />
+          <TextField kind="code" label="Group" value={g.group} autoComplete="off" spellCheck={false} onChange={(e) => group(i, { group: e.target.value })} />
           <div className="lk-field"><span className="lk-label">Role</span><Select label="Role" value={g.role} options={roleOptions} onChange={(v) => group(i, { role: v })} /></div>
           <Button small aria-label={`Remove the group ${g.group || i + 1}`} onClick={() => set({ groups: form.groups.filter((_, j) => j !== i) })}>Remove</Button>
         </div>
@@ -396,7 +395,7 @@ export function CompanyView({ read, form, dirty, busy, saved = false, confirm, o
       </div>
       {waiting ? <p className="lk-f2 lk-sm">People still sign in with the settings from before. The new ones wait for a good test.</p> : !on && !good ? <p className="lk-f2 lk-sm">Test the sign-in first. Nobody's sign-in changes before you switch it on.</p> : null}
       <TestResult last={read.last_test} />
-      <TextField label="E-mail domains" value={form.domains} autoComplete="off" spellCheck={false} onChange={(e) => set({ domains: e.target.value })} placeholder="example.com, example.org" help="A person who types one of these addresses is sent to this sign-in." />
+      <TextField kind="code" label="E-mail domains" value={form.domains} autoComplete="off" spellCheck={false} onChange={(e) => set({ domains: e.target.value })} placeholder="example.com, example.org" help="A person who types one of these addresses is sent to this sign-in." />
       <div><Button small disabled={busy || !on} reason="Switch the company sign-in on first." onClick={onDomains}>Save domains</Button></div>
       <p className="lk-line"><Switch label="Require company sign-in for everyone" checked={read.required === true} disabled={busy || !on} onChange={(to) => (to ? onConfirm(true) : onRequire(false))} /><span>Require company sign-in for everyone</span></p>
       {confirm ? <ConfirmDialog title="Require the company sign-in?" say={`Everyone signs in through ${companyName(read)} from now on. Other sign-ins end now. The owner link of this Hub still works: loki dashboard link`} verb="Require it" busy={busy} onClose={() => onConfirm(false)} onConfirm={() => onRequire(true)} /> : null}

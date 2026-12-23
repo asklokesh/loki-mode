@@ -28,7 +28,7 @@ export function StandInsView({ a, error, onRetry, onYes, onBack, busy = false }:
         const rows: Line[] = r.order.map((m, i) => ({ key: `${r.role}-${m.model}-${i}`, i, model: m.model, host: m.endpoint ? hostOf(m.endpoint) : null, yes: m.yes }));
         const cols: Column<Line>[] = [
           { key: "order", label: "Order", w: 280, cell: (l) => ORDER[Math.min(l.i, 2)] },
-          { key: "model", label: "Model", cell: (l) => <span className="lk-cut">{l.model}{l.host ? ` at ${l.host}` : ""}</span> },
+          { key: "model", label: "Model", cell: (l) => <span className="lk-long">{l.model}{l.host ? ` at ${l.host}` : ""}</span> },
           { key: "yes", label: "Yes", w: 220, cell: (l) => (
             <span className="lk-line">{YES[l.yes]}
               {a.can_say_yes && l.host && l.yes === "needed" ? <Button small disabled={busy} onClick={() => onYes(l.host!)}>Yes, code may go there</Button> : null}

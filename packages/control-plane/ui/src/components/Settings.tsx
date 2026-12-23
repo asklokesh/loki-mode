@@ -7,7 +7,7 @@ import { dropToken, get, getHealth, getProviders, getService, restartService, se
 import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
 import { Connect, ConnectNotAllowed } from "./Connect";
-import { Button, ConfirmDialog, Fold, MenuButton, PageHead, SidePanel, Switch, Tabs, TextField, type TabItem } from "./Controls";
+import { Button, ConfirmDialog, Fold, MenuButton, PageHead, SidePanel, Switch, Tabs, TextField, type TabItem, CopyButton } from "./Controls";
 import { Empty, ErrorNote, FactList, Loading, NotAllowed, Note, Tag, Time } from "./Status";
 import { Icon } from "./Icon";
 import { Access, AuditLog, InviteHere, PeopleLimits, useRead } from "./Org";
@@ -15,7 +15,7 @@ import { Real } from "./Real";
 import { Runners } from "./Runners";
 import { StandIns } from "./StandIns";
 import { DataTable, usePhone, type Column } from "./Table";
-import { CopyButton, useDo } from "./Admin";
+import { useDo } from "./Admin";
 import { getSwitches, setSwitch } from "../lib/switches";
 import { ChatDoor } from "./ChatDoor";
 import { ModelLevels } from "./ModelLevels";
@@ -147,7 +147,7 @@ export function NetworkView({ share, busy, restarting, onSwitch, onCert, onNames
       {phone ? (
         <div className="lk-part">
           <p>Open this link on the phone, on the same network. It works once, for ten minutes, and signs the phone in as the owner of this Hub.</p>
-          <p className="lk-line"><code className="lk-grow" style={{ overflowWrap: "anywhere" }}>{phone.link}</code><CopyButton text={phone.link} what="the link" /></p>
+          <p className="lk-line"><code className="lk-grow lk-long">{phone.link}</code><CopyButton text={phone.link} /></p>
           {phone.made_here ? <p className="lk-f2">The phone warns once, because this computer made the certificate itself. iPhone: Show Details, then visit this website. Android: Advanced, then Proceed.</p> : null}
           {phone.fingerprint ? <p className="lk-f2" style={{ overflowWrap: "anywhere" }}>SHA-256 fingerprint of the certificate: {phone.fingerprint}</p> : null}
         </div>
@@ -155,7 +155,7 @@ export function NetworkView({ share, busy, restarting, onSwitch, onCert, onNames
       {!share.on ? <p className="lk-f2">Only this computer can open this Hub.</p> : (
         <>
           {share.problem ? <ErrorNote title="This Hub does not answer on the network" what={share.problem} who="The switch is on, but other computers cannot open this Hub. Fix it, then switch it off and on again. This computer is not affected." /> : null}
-          {share.addresses.map((a) => <p key={a.url} className="lk-line"><code className="lk-grow lk-cut">{a.url}</code><CopyButton text={a.url} what={a.url} /></p>)}
+          {share.addresses.map((a) => <p key={a.url} className="lk-line"><code className="lk-grow lk-long lk-cut">{a.url}</code><CopyButton text={a.url} /></p>)}
           {share.problem ? null : share.encrypted ? <Note tone="ok" icon="lock">{share.made_here ? "The connection is encrypted with a certificate this computer made. A browser on another device warns once." : "The connection is encrypted with your certificate."}</Note>
             : <Note tone="warn" icon="alert">Anyone who can reach this computer on the network sees the sign-in page. They need an invite or your company sign-in to get in. The connection is not encrypted.</Note>}
           <p className="lk-f2">People sign in with: {share.sign_in === "company" ? "Company sign-in" : "Invite links"}.{share.sign_in === "company" ? null : <> <a href={href.settings("access")}>Set up a company sign-in</a></>}</p>
@@ -164,15 +164,15 @@ export function NetworkView({ share, busy, restarting, onSwitch, onCert, onNames
           {cert ? (
             <div className="lk-part">
               {share.cert ? <p className="lk-f2">In use: {share.cert.subject}, ends <Time at={share.cert.ends_at} ago={false} />.</p> : null}
-              <TextField label="Certificate file" value={files.cert_file} autoComplete="off" spellCheck={false} onChange={(e) => setFiles({ ...files, cert_file: e.target.value })} placeholder="/etc/loki/hub.crt" help="The path on this computer." />
-              <TextField label="Key file" value={files.key_file} autoComplete="off" spellCheck={false} onChange={(e) => setFiles({ ...files, key_file: e.target.value })} placeholder="/etc/loki/hub.key" />
+              <TextField kind="code" label="Certificate file" value={files.cert_file} autoComplete="off" spellCheck={false} onChange={(e) => setFiles({ ...files, cert_file: e.target.value })} placeholder="/etc/loki/hub.crt" help="The path on this computer." />
+              <TextField kind="code" label="Key file" value={files.key_file} autoComplete="off" spellCheck={false} onChange={(e) => setFiles({ ...files, key_file: e.target.value })} placeholder="/etc/loki/hub.key" />
               <div className="lk-acts"><Button kind="main" busy={busy} disabled={!files.cert_file.trim() || !files.key_file.trim()} onClick={() => onCert({ cert_file: files.cert_file.trim(), key_file: files.key_file.trim() })}>Use this certificate</Button>{share.cert ? <Button busy={busy} onClick={() => onCert(null)}>Stop using it</Button> : null}</div>
             </div>
           ) : null}
           <Fold label="Other names for this Hub" open={names} onToggle={() => setNames(!names)} />
           {names ? (
             <div className="lk-part">
-              <TextField label="Names" value={typed} autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} placeholder="loki.example.com" help="Names people type to reach this Hub. Separate with commas." />
+              <TextField kind="code" label="Names" value={typed} autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} placeholder="loki.example.com" help="Names people type to reach this Hub. Separate with commas." />
               <div><Button busy={busy} onClick={() => onNames(typed.split(/[\s,]+/).map((n) => n.trim()).filter(Boolean))}>Save names</Button></div>
             </div>
           ) : null}
@@ -257,7 +257,7 @@ export function ConnectComputer({ address, reachable }: { address: string; reach
     <section className="lk-sect" aria-label="Connect a computer"><h2>Connect a computer</h2>
       {reachable ? <>
         <p className="lk-f2">On the other computer run:</p>
-        <p className="lk-line"><code className="lk-grow lk-cut">{cmd}</code><CopyButton text={cmd} what="the command" /></p>
+        <p className="lk-line"><code className="lk-grow lk-long lk-cut">{cmd}</code><CopyButton text={cmd} /></p>
       </> : <p className="lk-f2">Another computer cannot reach this Hub yet. Switch on "Let people on my network open this Hub" above, and the command to run there shows here.</p>}
     </section>
   );
