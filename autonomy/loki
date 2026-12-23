@@ -38,6 +38,32 @@ if [ -n "${NO_COLOR:-}" ]; then
     RED=''; GREEN=''; YELLOW=''; BLUE=''; CYAN=''; BOLD=''; DIM=''; NC=''
 fi
 
+# The one way an inline python script of this file runs: a failure it did not catch is one plain line, never a Traceback
+# (LOKI_DEBUG=1 shows it). Same arguments as python3: [-I] -c <code> [args...], or [-I] [-] [args...] with the code on stdin.
+_LOKI_PY_BOOT='import os, sys
+def _plain(t, e, tb):
+    if os.environ.get("LOKI_DEBUG"):
+        return sys.__excepthook__(t, e, tb)
+    if t is BrokenPipeError:
+        os._exit(141)
+    said = (str(e).splitlines() or [""])[0][:200]
+    sys.stderr.write("loki: a step could not finish (%s: %s). Nothing already saved was removed. To see the details, run it again with LOKI_DEBUG=1.\n" % (t.__name__, said))
+sys.excepthook = _plain
+a = sys.argv[1:]
+if a and a[0] == "-c":
+    src, sys.argv = a[1], ["-c"] + a[2:]
+else:
+    src, sys.argv = sys.stdin.read(), ["-"] + (a[1:] if a[:1] == ["-"] else a)
+exec(compile(src, "<loki>", "exec"), {"__name__": "__main__", "__builtins__": __builtins__})'
+_loki_py() {
+    if [ "${1:-}" = "-I" ]; then
+        shift
+        python3 -I -c "$_LOKI_PY_BOOT" "$@"
+    else
+        python3 -c "$_LOKI_PY_BOOT" "$@"
+    fi
+}
+
 # Logging functions (portable across bash/zsh)
 log_info()  { echo -e "${GREEN}[INFO]${NC} $*"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
@@ -667,7 +693,7 @@ show_help_aliases() { _help_page renamed; }
 _loki_control_live_url() {
     local inst="${HOME}/.loki/control/instance.json" fields pid url health
     [ -f "$inst" ] || return 1
-    fields=$(python3 - "$inst" 2>/dev/null <<'PY'
+    fields=$(_loki_py - "$inst" 2>/dev/null <<'PY'
 import json, sys, urllib.parse
 d = json.load(open(sys.argv[1]))
 pid, url = d.get("pid"), d.get("url")
@@ -1488,7 +1514,7 @@ cmd_stop() {
         local _docker_runstate="$LOKI_DIR/docker/run.json"
         local _docker_container=""
         if [ -f "$_docker_runstate" ] && command -v python3 >/dev/null 2>&1; then
-            _docker_container=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('container',''))" "$_docker_runstate" 2>/dev/null || true)
+            _docker_container=$(_loki_py -c "import json,sys; print(json.load(open(sys.argv[1])).get('container',''))" "$_docker_runstate" 2>/dev/null || true)
         fi
         # Fallback: recompute the deterministic name via Agent B's helper. cmd_stop
         # does NOT source docker-run.sh itself (only cmd_docker does), so source it
@@ -1585,7 +1611,7 @@ cmd_stop() {
         # Mark session.json as stopped (skill-invoked sessions)
         # BUG-ST-008: Atomic session.json update via temp file + mv
         if [ -f "$LOKI_DIR/session.json" ]; then
-            _LOKI_SESSION_FILE="$LOKI_DIR/session.json" python3 -c "
+            _LOKI_SESSION_FILE="$LOKI_DIR/session.json" _loki_py -c "
 import json, os, tempfile
 sf = os.environ['_LOKI_SESSION_FILE']
 try:
@@ -1606,7 +1632,7 @@ except (json.JSONDecodeError, OSError): pass
         # Honors LOKI_SKIP_PROJECT_REGISTRY.
         if [ -z "${LOKI_SKIP_PROJECT_REGISTRY:-}" ] && command -v python3 >/dev/null 2>&1; then
             LOKI_REG_TARGET="$(pwd)" LOKI_REG_SKILL="${SKILL_DIR:-$PROJECT_DIR}" \
-            python3 - <<'PYSTOP' >/dev/null 2>&1 || true
+            _loki_py - <<'PYSTOP' >/dev/null 2>&1 || true
 import os, sys
 sys.path.insert(0, os.environ.get("LOKI_REG_SKILL", "."))
 try:
@@ -1634,7 +1660,7 @@ PYSTOP
             # project) for any OTHER project whose pid is still alive.
             local _dash_decision
             _dash_decision=$(LOKI_REG_SKILL="${SKILL_DIR:-$PROJECT_DIR}" \
-                python3 - <<'PYDASH' 2>/dev/null || true
+                _loki_py - <<'PYDASH' 2>/dev/null || true
 import os, sys
 sys.path.insert(0, os.environ.get("LOKI_REG_SKILL", "."))
 try:
@@ -2126,8 +2152,8 @@ cmd_status() {
     # Check budget with visual gauge
     if [ -f "$LOKI_DIR/metrics/budget.json" ]; then
         local budget_limit budget_used budget_remaining
-        budget_limit=$(LOKI_BUDGET_FILE="$LOKI_DIR/metrics/budget.json" python3 -c "import json,os; d=json.load(open(os.environ['LOKI_BUDGET_FILE'])); print(d.get('budget_limit', 0))" 2>/dev/null || echo "0")
-        budget_used=$(LOKI_BUDGET_FILE="$LOKI_DIR/metrics/budget.json" python3 -c "import json,os; d=json.load(open(os.environ['LOKI_BUDGET_FILE'])); v=d.get('budget_used'); print('unmeasured' if v is None else round(v, 2))" 2>/dev/null || echo "0")
+        budget_limit=$(LOKI_BUDGET_FILE="$LOKI_DIR/metrics/budget.json" _loki_py -c "import json,os; d=json.load(open(os.environ['LOKI_BUDGET_FILE'])); print(d.get('budget_limit', 0))" 2>/dev/null || echo "0")
+        budget_used=$(LOKI_BUDGET_FILE="$LOKI_DIR/metrics/budget.json" _loki_py -c "import json,os; d=json.load(open(os.environ['LOKI_BUDGET_FILE'])); v=d.get('budget_used'); print('unmeasured' if v is None else round(v, 2))" 2>/dev/null || echo "0")
         if [ "$budget_used" = "unmeasured" ]; then
             if [ "$budget_limit" != "0" ]; then
                 echo -e "${CYAN}Budget:${NC} unmeasured / \$$budget_limit"
@@ -2156,8 +2182,8 @@ cmd_status() {
     # Context window usage (token tracking)
     if [ -f "$LOKI_DIR/state/context-usage.json" ]; then
         local ctx_used ctx_total
-        ctx_total=$(_LOKI_CTX_FILE="$LOKI_DIR/state/context-usage.json" python3 -c "import json, os; d=json.load(open(os.environ['_LOKI_CTX_FILE'])); print(d.get('window_size', 200000))" 2>/dev/null || echo "200000")
-        ctx_used=$(_LOKI_CTX_FILE="$LOKI_DIR/state/context-usage.json" python3 -c "import json, os; d=json.load(open(os.environ['_LOKI_CTX_FILE'])); print(d.get('used_tokens', 0))" 2>/dev/null || echo "0")
+        ctx_total=$(_LOKI_CTX_FILE="$LOKI_DIR/state/context-usage.json" _loki_py -c "import json, os; d=json.load(open(os.environ['_LOKI_CTX_FILE'])); print(d.get('window_size', 200000))" 2>/dev/null || echo "200000")
+        ctx_used=$(_LOKI_CTX_FILE="$LOKI_DIR/state/context-usage.json" _loki_py -c "import json, os; d=json.load(open(os.environ['_LOKI_CTX_FILE'])); print(d.get('used_tokens', 0))" 2>/dev/null || echo "0")
         if type context_gauge &>/dev/null; then
             context_gauge "$ctx_used" "$ctx_total" "Context"
         else
@@ -2186,7 +2212,7 @@ cmd_status() {
     if [ -n "$_e10_last" ] && [ -s "$_e10_ev" ]; then
         _e10_seq=$(tail -n 1 "$_e10_ev" | jq -r '.seq // empty' 2>/dev/null) || _e10_seq=""
         _e10_ts=$(tail -n 1 "$_e10_ev" | jq -r '.ts // empty' 2>/dev/null) || _e10_ts=""
-        _e10_epoch=$(python3 -c "import sys,datetime; print(int(datetime.datetime.fromisoformat(sys.argv[1].replace('Z','+00:00')).timestamp()))" "$_e10_ts" 2>/dev/null) || _e10_epoch=""
+        _e10_epoch=$(_loki_py -c "import sys,datetime; print(int(datetime.datetime.fromisoformat(sys.argv[1].replace('Z','+00:00')).timestamp()))" "$_e10_ts" 2>/dev/null) || _e10_epoch=""
         if [ -n "$_e10_seq" ] && [ -n "$_e10_epoch" ]; then
             local _e10_age=$(( $(date +%s) - _e10_epoch ))
             [ "$_e10_age" -lt 0 ] && _e10_age=0
@@ -2200,7 +2226,7 @@ cmd_status() {
     # reads); silent when no app is running. The --json path is the Bun run status.
     if [ -f "$LOKI_DIR/app-runner/state.json" ]; then
         local app_url
-        app_url=$(_LOKI_APP_STATE="$LOKI_DIR/app-runner/state.json" python3 -c "
+        app_url=$(_LOKI_APP_STATE="$LOKI_DIR/app-runner/state.json" _loki_py -c "
 import json, os
 try:
     d = json.load(open(os.environ['_LOKI_APP_STATE']))
@@ -2217,7 +2243,7 @@ except Exception:
     # (never recomputed). Missing, empty or unparseable receipts never read as
     # VERIFIED. This replaces the old completion.json one-liner (Bun never had it).
     local receipt_line
-    receipt_line=$(_LOKI_RUNS="$LOKI_DIR/runs" python3 -c "
+    receipt_line=$(_LOKI_RUNS="$LOKI_DIR/runs" _loki_py -c "
 import json, os, re
 runs = os.environ['_LOKI_RUNS']
 try:
@@ -2932,7 +2958,7 @@ _read_app_state() {
     local state_file="$1"
     local url status port parsed
     if command -v python3 &> /dev/null; then
-        parsed=$(python3 -c "import json,sys
+        parsed=$(_loki_py -c "import json,sys
 try:
     d=json.load(open(sys.argv[1]))
     print(d.get('url',''))
@@ -2971,7 +2997,7 @@ _extract_tunnel_url_ngrok() {
     [ -f "$json_file" ] || return 0
     local out=""
     if command -v python3 >/dev/null 2>&1; then
-        out=$(python3 - "$json_file" <<'PYEXTRACT' 2>/dev/null || true
+        out=$(_loki_py - "$json_file" <<'PYEXTRACT' 2>/dev/null || true
 import json, sys
 try:
     with open(sys.argv[1]) as fh:
@@ -3468,7 +3494,7 @@ _policy_ctx() {
 # setting (reviews, admins, restrictions, linear history, check app_ids)
 # unchanged; ADD=1 appends the loki/receipt check.
 _gh_protect_py() {
-    python3 -c '
+    _loki_py -c '
 import json, sys, urllib.parse
 op = sys.argv[1]
 def names(lst, key):
@@ -3604,7 +3630,7 @@ cmd_github() {
             # Imported tasks
             if [ -f "$LOKI_DIR/queue/pending.json" ]; then
                 local gh_tasks
-                gh_tasks=$(python3 -c "
+                gh_tasks=$(_loki_py -c "
 import json
 try:
     with open('$LOKI_DIR/queue/pending.json') as f:
@@ -3998,12 +4024,12 @@ except: print(0)
                 _su_rc=0
                 _su_out="$(gh api "$_su_api" 2>/dev/null)" || _su_rc=$?
                 if [ "$_su_rc" -eq 0 ]; then
-                    _su_def="$(printf '%s' "$_su_out" | python3 -c 'import json,sys
+                    _su_def="$(printf '%s' "$_su_out" | _loki_py -c 'import json,sys
 try: r = json.load(sys.stdin)
 except Exception: r = {}
 v = r.get("default_workflow_permissions") if isinstance(r, dict) else None
 print(v if v in ("read", "write") else "")' 2>/dev/null || true)"
-                    _su_can="$(printf '%s' "$_su_out" | python3 -c 'import json,sys
+                    _su_can="$(printf '%s' "$_su_out" | _loki_py -c 'import json,sys
 try: r = json.load(sys.stdin)
 except Exception: r = {}
 v = r.get("can_approve_pull_request_reviews") if isinstance(r, dict) else None
@@ -4220,7 +4246,7 @@ _export_json() {
     fi
 
     local json_output
-    json_output=$(LOKI_DIR="$LOKI_DIR" LOKI_VERSION="$(get_version)" python3 << 'EXPORT_JSON'
+    json_output=$(LOKI_DIR="$LOKI_DIR" LOKI_VERSION="$(get_version)" _loki_py << 'EXPORT_JSON'
 import json, os, glob
 from datetime import datetime
 
@@ -4318,7 +4344,7 @@ $(git log --oneline -10 2>/dev/null || echo "No git history")
 $(for q in pending in-progress completed failed; do
     f="$LOKI_DIR/queue/${q}.json"
     if [ -f "$f" ]; then
-        count=$(_QUEUE_FILE="$f" python3 -c "import json, os; print(len(json.load(open(os.environ['_QUEUE_FILE']))))" 2>/dev/null || echo "0")
+        count=$(_QUEUE_FILE="$f" _loki_py -c "import json, os; print(len(json.load(open(os.environ['_QUEUE_FILE']))))" 2>/dev/null || echo "0")
         echo "- **$q:** $count tasks"
     fi
 done)
@@ -4347,7 +4373,7 @@ _export_csv() {
     fi
 
     local csv_output
-    csv_output=$(LOKI_DIR="$LOKI_DIR" python3 << 'EXPORT_CSV'
+    csv_output=$(LOKI_DIR="$LOKI_DIR" _loki_py << 'EXPORT_CSV'
 import json, os, csv, io
 
 loki_dir = os.environ.get("LOKI_DIR", ".loki")
@@ -4398,7 +4424,7 @@ _export_timeline() {
     fi
 
     local timeline_output
-    timeline_output=$(python3 << 'EXPORT_TIMELINE'
+    timeline_output=$(_loki_py << 'EXPORT_TIMELINE'
 import json, os, glob
 
 loki_dir = os.environ.get("LOKI_DIR", ".loki")
@@ -4637,7 +4663,7 @@ cmd_config_set() {
 
     # Update JSON config via python (use inline env vars to avoid leaking into environment)
     LOKI_CFG_FILE="$config_store" LOKI_CFG_KEY="$key" LOKI_CFG_VALUE="$value" \
-    python3 << 'SET_CONFIG'
+    _loki_py << 'SET_CONFIG'
 import json, os
 cfg_file = os.environ["LOKI_CFG_FILE"]
 key = os.environ["LOKI_CFG_KEY"]
@@ -4776,7 +4802,7 @@ cmd_config_get() {
 
     local result
     result=$(LOKI_CFG_FILE="$config_store" LOKI_CFG_KEY="$key" \
-    python3 << 'GET_CONFIG'
+    _loki_py << 'GET_CONFIG'
 import json, os
 cfg_file = os.environ["LOKI_CFG_FILE"]
 key = os.environ["LOKI_CFG_KEY"]
@@ -4987,7 +5013,7 @@ _setup_skill_claude_code() {
         fi
     fi
     local out rc
-    out="$(python3 - "$settings" "$stop" "$print_only" <<'PY'
+    out="$(_loki_py - "$settings" "$stop" "$print_only" <<'PY'
 import json, os, sys, tempfile
 path, stop, print_only = sys.argv[1], sys.argv[2] == "1", sys.argv[3] == "1"
 want = {
@@ -5450,7 +5476,7 @@ _loki_airgap_configured_egress() {
     local f
     for f in "${TARGET_DIR:-.}/.mcp.json" "$LOKI_DIR/mcp-config.json" "${HOME:-/nonexistent}/.claude/mcp.json"; do
         [ -f "$f" ] || continue
-        python3 -I -c '
+        _loki_py -I -c '
 import json, os, re, sys
 from urllib.parse import urlsplit
 def clean(s):
@@ -5506,7 +5532,7 @@ _loki_airgap_profile_checks() {
     printf 'Control Plane bundle present\t%s\twithout it `loki control serve` runs the source with bun --install=fallback, which can fetch packages\n' "$v"
     local db="${LOKI_CONTROL_DB:-${HOME:-/nonexistent}/.loki/control/control.db}"
     local store
-    store="$(python3 -I -c '
+    store="$(_loki_py -I -c '
 import os, sys
 d = os.path.dirname(os.path.abspath(sys.argv[1]))
 if not os.path.isdir(d):
@@ -5695,7 +5721,7 @@ _loki_airgap_audit() {
         _AG_PROV="$provider" _AG_PSRC="$provider_src" _AG_HOST="$model_host" _AG_REQ="$model_required" \
         _AG_NOTE="$model_note" _AG_TEL="$tel_state" _AG_TELHOST="$tel_host" _AG_UPD="$upd_state" \
         _AG_SC="$sidecall_required" _AG_SCHOST="$sidecall_host" _AG_CFG="$cfg_egress" _AG_PROF="$prof_checks" \
-        python3 -c '
+        _loki_py -c '
 import json, os
 req = os.environ["_AG_REQ"] == "yes"
 egress = [{
@@ -6600,7 +6626,7 @@ EOF
 # HMAC-SHA256 of stdin keyed by LOKI_WEBHOOK_SECRET, lowercase hex. The secret is
 # read from the environment inside python3 so it never appears in argv or logs.
 _webhook_hmac_hex() {
-    python3 -c 'import hashlib,hmac,os,sys;print(hmac.new(os.environ["LOKI_WEBHOOK_SECRET"].encode(),sys.stdin.buffer.read(),hashlib.sha256).hexdigest())'
+    _loki_py -c 'import hashlib,hmac,os,sys;print(hmac.new(os.environ["LOKI_WEBHOOK_SECRET"].encode(),sys.stdin.buffer.read(),hashlib.sha256).hexdigest())'
 }
 
 # Send a signed lifecycle event to the custom webhook (POST JSON, schema_version 1).
@@ -6684,7 +6710,7 @@ wow_provider_ready() {
 # Prints the newest receipt under $1/.loki/runs. Returns 1 when none was written.
 wow_show_receipt() {
     local demo_dir="$1" receipt vrc=0
-    receipt="$(python3 - "$demo_dir/.loki/runs" <<'PY'
+    receipt="$(_loki_py - "$demo_dir/.loki/runs" <<'PY'
 import os, sys
 root, best = sys.argv[1], None
 for d, _, files in os.walk(root):
@@ -6700,7 +6726,7 @@ PY
     fi
     echo ""
     echo "Receipt: $receipt"
-    python3 - "$receipt" <<'PY'
+    _loki_py - "$receipt" <<'PY'
 import json, sys
 try:
     with open(sys.argv[1], encoding="utf-8") as fh:
@@ -7517,7 +7543,7 @@ cmd_migrate_help() {
 }
 
 cmd_migrate_list() {
-    PYTHONPATH="${SKILL_DIR:-.}" python3 -c "
+    PYTHONPATH="${SKILL_DIR:-.}" _loki_py -c "
 import sys
 sys.path.insert(0, '.')
 from dashboard.migration_engine import list_migrations
@@ -7553,7 +7579,7 @@ cmd_migrate_status() {
             echo -e "${YELLOW}No migrations found.${NC}"
             return 0
         fi
-        migration_id=$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))['id'])" "$latest" 2>/dev/null || echo "")
+        migration_id=$(_loki_py -c "import json, sys; print(json.load(open(sys.argv[1]))['id'])" "$latest" 2>/dev/null || echo "")
     fi
 
     local manifest="${migrations_dir}/${migration_id}/manifest.json"
@@ -7563,7 +7589,7 @@ cmd_migrate_status() {
         return 1
     fi
 
-    PYTHONPATH="${SKILL_DIR:-.}" python3 -c "
+    PYTHONPATH="${SKILL_DIR:-.}" _loki_py -c "
 import json, sys
 sys.path.insert(0, '.')
 from dashboard.migration_engine import MigrationPipeline
@@ -7609,7 +7635,7 @@ cmd_migrate_show_plan() {
 
     # Try engine-based summary first, fall back to raw JSON display
     local migration_id_for_plan=""
-    migration_id_for_plan=$(python3 -c "
+    migration_id_for_plan=$(_loki_py -c "
 import json, sys
 with open(sys.argv[1]) as f:
     data = json.load(f)
@@ -7618,7 +7644,7 @@ print(data.get('id', ''))
 " "$plan_file" 2>/dev/null || echo "")
 
     if [ -n "$migration_id_for_plan" ]; then
-        PYTHONPATH="${SKILL_DIR:-.}" python3 -c "
+        PYTHONPATH="${SKILL_DIR:-.}" _loki_py -c "
 import sys
 sys.path.insert(0, '.')
 from dashboard.migration_engine import MigrationPipeline
@@ -7626,7 +7652,7 @@ pipeline = MigrationPipeline.load(sys.argv[1])
 print(pipeline.generate_plan_summary())
 " "$migration_id_for_plan" 2>/dev/null || {
             # Fall back to basic display if engine fails
-            python3 -c "
+            _loki_py -c "
 import json, sys
 with open(sys.argv[1]) as f:
     plan = json.load(f)
@@ -7634,7 +7660,7 @@ print(json.dumps(plan, indent=2))
 " "$plan_file" || echo -e "${RED}Error reading migration plan${NC}"
         }
     else
-        python3 -c "
+        _loki_py -c "
 import json, sys
 with open(sys.argv[1]) as f:
     plan = json.load(f)
@@ -7748,7 +7774,7 @@ if manifests:
             return 1
         fi
 
-        migration_id=$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))['id'])" "$latest_manifest" 2>/dev/null)
+        migration_id=$(_loki_py -c "import json, sys; print(json.load(open(sys.argv[1]))['id'])" "$latest_manifest" 2>/dev/null)
         echo -e "${GREEN}Resuming migration: ${migration_id}${NC}"
         echo -e "${DIM}Loading checkpoint...${NC}"
     fi
@@ -7893,7 +7919,7 @@ if manifests:
     else
         # Create new migration via engine
         local create_result
-        create_result=$(PYTHONPATH="${SKILL_DIR:-.}" python3 -c "
+        create_result=$(PYTHONPATH="${SKILL_DIR:-.}" _loki_py -c "
 import json, sys
 sys.path.insert(0, '.')
 from dashboard.migration_engine import MigrationPipeline
@@ -7905,8 +7931,8 @@ print(json.dumps({'id': manifest.id, 'dir': str(pipeline.migration_dir)}))
             echo "$create_result"
             return 1
         }
-        migration_id=$(echo "$create_result" | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")
-        migration_dir=$(echo "$create_result" | python3 -c "import json,sys; print(json.load(sys.stdin)['dir'])")
+        migration_id=$(echo "$create_result" | _loki_py -c "import json,sys; print(json.load(sys.stdin)['id'])")
+        migration_dir=$(echo "$create_result" | _loki_py -c "import json,sys; print(json.load(sys.stdin)['dir'])")
     fi
 
     # Security scan (first step of understand phase)
@@ -8025,7 +8051,7 @@ print(json.dumps({'id': manifest.id, 'dir': str(pipeline.migration_dir)}))
         echo -e "${CYAN}[Phase: ${p}]${NC} Starting..."
 
         # Start phase via engine
-        PYTHONPATH="${SKILL_DIR:-.}" python3 -c "
+        PYTHONPATH="${SKILL_DIR:-.}" _loki_py -c "
 import sys
 sys.path.insert(0, '.')
 from dashboard.migration_engine import MigrationPipeline
@@ -8124,7 +8150,7 @@ Tasks:
                     { (cd "$codebase_path" && env "SHELL=$_LOKI_CLAUDE_SHELL" ${_loki_mig_cm:+"CAVEMAN_DEFAULT_MODE=$_loki_mig_cm"} bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude "${_LOKI_PERM_ARGV[@]}" -p "$phase_prompt" --output-format stream-json --verbose </dev/null 2>&1) | \
                         while IFS= read -r line; do
                             # Extract text from stream-json
-                            if echo "$line" | python3 -c "
+                            if echo "$line" | _loki_py -c "
 import sys, json
 try:
     d = json.loads(sys.stdin.read())
@@ -8187,7 +8213,7 @@ except Exception: pass
         fi
 
         # Complete phase via engine
-        PYTHONPATH="${SKILL_DIR:-.}" python3 -c "
+        PYTHONPATH="${SKILL_DIR:-.}" _loki_py -c "
 import sys
 sys.path.insert(0, '.')
 from dashboard.migration_engine import MigrationPipeline
@@ -8290,7 +8316,7 @@ IMPORTANT RULES:
                 _loki_user_source_for "$codebase_path" doc_prompt _LOKI_PERM_ARGV
                 { (cd "$codebase_path" && env "SHELL=$_LOKI_CLAUDE_SHELL" ${_loki_doc_cm:+"CAVEMAN_DEFAULT_MODE=$_loki_doc_cm"} bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude "${_LOKI_PERM_ARGV[@]}" -p "$doc_prompt" --output-format stream-json --verbose </dev/null 2>&1) | \
                     while IFS= read -r line; do
-                        if echo "$line" | python3 -c "
+                        if echo "$line" | _loki_py -c "
 import sys, json
 try:
     d = json.loads(sys.stdin.read())
@@ -8324,7 +8350,7 @@ except Exception: pass
         echo -e "${BOLD}Migration plan generated.${NC}"
         echo -e "View with: loki migrate --show-plan"
 
-        python3 -c "
+        _loki_py -c "
 import json, sys
 from datetime import datetime
 plan = {
@@ -8345,7 +8371,7 @@ with open(sys.argv[3], 'w') as f:
         }
 
         # Update status to paused
-        python3 -c "
+        _loki_py -c "
 import json, sys
 from datetime import datetime
 manifest_path = sys.argv[1]
@@ -8363,7 +8389,7 @@ with open(manifest_path, 'w') as f:
     fi
 
     # Mark migration complete
-    python3 -c "
+    _loki_py -c "
 import json, sys
 from datetime import datetime
 manifest_path = sys.argv[1]
@@ -8697,7 +8723,7 @@ cmd_heal() {
         if [[ -f "$progress_file" ]]; then
             echo -e "${BOLD}Healing Progress${NC}"
             echo ""
-            python3 -c "
+            _loki_py -c "
 import json, sys
 with open(sys.argv[1]) as f:
     data = json.load(f)
@@ -8728,7 +8754,7 @@ for c in data.get('components', []):
         fi
         echo -e "${BOLD}Friction Map${NC}"
         echo ""
-        python3 -c "
+        _loki_py -c "
 import json, sys
 with open(sys.argv[1]) as f:
     data = json.load(f)
@@ -8764,7 +8790,7 @@ for f in data.get('frictions', []):
         fi
         LOKI_ASSESS_PATH="$assess_path" \
         LOKI_ASSESS_JSON="$assess_json" \
-        python3 - <<'PYASSESS'
+        _loki_py - <<'PYASSESS'
 import json, os, re, sys
 
 root = os.environ.get('LOKI_ASSESS_PATH', '.')
@@ -9092,8 +9118,8 @@ PYASSESS
         fi
         echo -e "${BOLD}Healing Report${NC}"
         echo ""
-        echo "  Friction map:               $(_HEAL_FILE="$heal_dir/friction-map.json" python3 -c "import json, os; print(len(json.load(open(os.environ['_HEAL_FILE'])).get('frictions', [])))" 2>/dev/null || echo '0') points"
-        echo "  Failure modes:              $(_HEAL_FILE="$heal_dir/failure-modes.json" python3 -c "import json, os; print(len(json.load(open(os.environ['_HEAL_FILE'])).get('modes', [])))" 2>/dev/null || echo '0') cataloged"
+        echo "  Friction map:               $(_HEAL_FILE="$heal_dir/friction-map.json" _loki_py -c "import json, os; print(len(json.load(open(os.environ['_HEAL_FILE'])).get('frictions', [])))" 2>/dev/null || echo '0') points"
+        echo "  Failure modes:              $(_HEAL_FILE="$heal_dir/failure-modes.json" _loki_py -c "import json, os; print(len(json.load(open(os.environ['_HEAL_FILE'])).get('modes', [])))" 2>/dev/null || echo '0') cataloged"
         echo "  Institutional knowledge:    $(wc -l < "$heal_dir/institutional-knowledge.md" 2>/dev/null || echo '0') lines"
         echo "  Characterization tests:     $(find "$heal_dir/characterization-tests/" -name "*.json" 2>/dev/null | wc -l | tr -d ' ') tests"
         echo ""
@@ -9154,7 +9180,7 @@ PYASSESS
         LOKI_HEAL_CODEBASE="$codebase_path" \
         LOKI_HEAL_PHASE_VAL="$phase" \
         LOKI_HEAL_OUT="$heal_dir/healing-progress.json" \
-        python3 -c "
+        _loki_py -c "
 import json, os
 from datetime import datetime
 progress = {
@@ -9172,7 +9198,7 @@ with open(os.environ['LOKI_HEAL_OUT'], 'w') as f:
     # BUG-HEAL-004: Validate phase gate when resuming from a previous phase
     if [ "$do_resume" = "true" ] && [[ -f "$heal_dir/healing-progress.json" ]] && type hook_healing_phase_gate &>/dev/null; then
         local prev_phase
-        prev_phase=$(LOKI_HEAL_PROG="$heal_dir/healing-progress.json" python3 -c "import json, os; print(json.load(open(os.environ['LOKI_HEAL_PROG'])).get('current_phase', 'archaeology'))" 2>/dev/null || echo "archaeology")
+        prev_phase=$(LOKI_HEAL_PROG="$heal_dir/healing-progress.json" _loki_py -c "import json, os; print(json.load(open(os.environ['LOKI_HEAL_PROG'])).get('current_phase', 'archaeology'))" 2>/dev/null || echo "archaeology")
         if [[ "$prev_phase" != "$phase" ]]; then
             local gate_result
             if ! gate_result=$(hook_healing_phase_gate "$prev_phase" "$phase" 2>&1); then
@@ -9266,7 +9292,7 @@ Begin healing now. Follow the RARV cycle for each action."
             local run_args=("${_LOKI_PERM_ARGV[@]}" -p "$heal_prompt" --output-format stream-json --verbose)
             (cd "$codebase_path" && env "SHELL=$_LOKI_CLAUDE_SHELL" ${_loki_heal_cm:+"CAVEMAN_DEFAULT_MODE=$_loki_heal_cm"} bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude "${run_args[@]}" </dev/null 2>&1) | \
                 while IFS= read -r line; do
-                    if echo "$line" | python3 -c "
+                    if echo "$line" | _loki_py -c "
 import sys, json
 try:
     d = json.loads(sys.stdin.read())
@@ -9574,7 +9600,7 @@ cmd_trigger() {
                     echo "Trigger server: running (pid=$pid)"
                     if command -v curl >/dev/null 2>&1; then
                         local config_port
-                        config_port=$(python3 -c "
+                        config_port=$(_loki_py -c "
 import json, pathlib
 p = pathlib.Path('.loki/triggers/config.json')
 print(json.loads(p.read_text()).get('port', 7373) if p.exists() else 7373)
@@ -9622,7 +9648,7 @@ print(json.loads(p.read_text()).get('port', 7373) if p.exists() else 7373)
                 esac
             done
             local config_port
-            config_port=$(python3 -c "
+            config_port=$(_loki_py -c "
 import json, pathlib
 p = pathlib.Path('.loki/triggers/config.json')
 print(json.loads(p.read_text()).get('port', 7373) if p.exists() else 7373)
@@ -9674,7 +9700,7 @@ print(json.loads(p.read_text()).get('port', 7373) if p.exists() else 7373)
             done
             local log_file=".loki/triggers/events.log"
             if [[ -f "$log_file" ]]; then
-                tail -n "$tail_n" "$log_file" | python3 -c "
+                tail -n "$tail_n" "$log_file" | _loki_py -c "
 import sys, json
 for line in sys.stdin:
     line = line.strip()
@@ -9762,7 +9788,7 @@ show_prd_plan() {
         return 1
     fi
 
-    python3 -c "
+    _loki_py -c "
 import json, sys, os, re, math
 
 prd_path = sys.argv[1]
@@ -10665,7 +10691,7 @@ _plan_show_requirements() {
         return 1
     fi
     if [ "$as_json" = true ]; then cat "$map"; return 0; fi
-    LOKI_RM="$map" python3 -I -c "
+    LOKI_RM="$map" _loki_py -I -c "
 import json, os, sys
 try:
     m = json.load(open(os.environ['LOKI_RM']))
@@ -11441,6 +11467,16 @@ main() {
 }
 
 # Standalone code review - diff-based quality gates (v6.20.0)
+_loki_review_no_diff() {
+    if ! command -v git >/dev/null 2>&1; then
+        echo "loki review: git is not installed or not on PATH, so nothing was reviewed. Install git, then run this again." >&2
+    elif ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        echo "loki review: this folder is not a git repository, so there are no changes to review. Nothing was changed. Name a file or a folder (loki review src/), or run it inside a git checkout." >&2
+    else
+        echo "loki review: git could not give the changes, so nothing was reviewed. Run 'git diff' to see why, then run this again." >&2
+    fi
+}
+
 cmd_review() {
     if [ "${1:-}" = "queue" ] || [ "${1:-}" = "eval" ]; then
         echo "loki review $1 needs the Bun runtime; unset LOKI_LEGACY_BASH" >&2
@@ -11552,9 +11588,10 @@ cmd_review() {
             risk_diff=$(_loki_answer git diff "$review_since") || { echo "Error: Invalid commit reference: $review_since" >&2; return 1; }
             risk_src="changes since $review_since"
         elif [ "$review_staged" = true ]; then
-            risk_diff=$(git diff --cached 2>/dev/null); risk_src="staged changes"
+            risk_diff=$(git diff --cached 2>/dev/null) || { _loki_review_no_diff; return 1; }
+            risk_src="staged changes"
         else
-            risk_diff=$(git diff 2>/dev/null)
+            risk_diff=$(git diff 2>/dev/null) || { _loki_review_no_diff; return 1; }
         fi
         local risk_args=()
         [ "$review_format" = "json" ] && risk_args+=(--json)
@@ -11625,10 +11662,10 @@ cmd_review() {
             return 1
         fi
     elif [ "$review_staged" = true ]; then
-        diff_content=$(git diff --cached 2>/dev/null)
+        diff_content=$(git diff --cached 2>/dev/null) || { _loki_review_no_diff; return 1; }
         source_desc="staged changes"
     else
-        diff_content=$(git diff 2>/dev/null)
+        diff_content=$(git diff 2>/dev/null) || { _loki_review_no_diff; return 1; }
         source_desc="uncommitted changes"
     fi
 
@@ -12018,7 +12055,7 @@ cmd_state() {
             LOKI_STATE_MIGRATION_ID="$migration_id" \
             LOKI_STATE_LIMIT="$limit" \
             LOKI_STATE_SKILL_DIR="${SKILL_DIR:-.}" \
-            python3 << 'STATE_QUERY_PY'
+            _loki_py << 'STATE_QUERY_PY'
 import json, sys, os
 sys.path.insert(0, os.environ.get('LOKI_STATE_SKILL_DIR', '.'))
 from state.sqlite_backend import SqliteStateBackend
@@ -12241,7 +12278,7 @@ cmd_audit() {
             # The scanner is a library (dashboard/rigour_integration.py), called
             # directly: no dashboard server is needed.
             local response
-            if ! response=$(PYTHONPATH="$SKILL_DIR${PYTHONPATH:+:$PYTHONPATH}" LOKI_SCAN_PRESET="$preset" python3 -c '
+            if ! response=$(PYTHONPATH="$SKILL_DIR${PYTHONPATH:+:$PYTHONPATH}" LOKI_SCAN_PRESET="$preset" _loki_py -c '
 import json, os
 from dashboard.rigour_integration import RigourIntegration
 print(json.dumps(RigourIntegration().scan(".", os.environ["LOKI_SCAN_PRESET"])))
@@ -12250,7 +12287,7 @@ print(json.dumps(RigourIntegration().scan(".", os.environ["LOKI_SCAN_PRESET"])))
                 return 1
             fi
 
-            echo "$response" | python3 -c "
+            echo "$response" | _loki_py -c "
 import json, sys
 data = json.loads(sys.stdin.read())
 
@@ -12294,7 +12331,7 @@ print()
                 local report_file="$report_dir/report-${date_str}.json"
 
                 local report_data
-                report_data=$(PYTHONPATH="$SKILL_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+                report_data=$(PYTHONPATH="$SKILL_DIR${PYTHONPATH:+:$PYTHONPATH}" _loki_py -c '
 from dashboard.rigour_integration import RigourIntegration
 print(RigourIntegration().export_report(fmt="json"))
 ' 2>/dev/null) || report_data=""
@@ -12500,10 +12537,10 @@ cmd_checkpoint() {
             local i
             for (( i=start; i<total; i++ )); do
                 local entry="${lines[$i]}"
-                local cp_id=$(echo "$entry" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('id',''))" 2>/dev/null)
-                local cp_ts=$(echo "$entry" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('timestamp','') or d.get('ts',''))" 2>/dev/null)
-                local cp_sha=$(echo "$entry" | python3 -c "import sys,json; d=json.load(sys.stdin); print((d.get('git_sha','') or d.get('sha',''))[:8])" 2>/dev/null)
-                local cp_msg=$(echo "$entry" | python3 -c "import sys,json; d=json.load(sys.stdin); print((d.get('message','') or d.get('task',''))[:50])" 2>/dev/null)
+                local cp_id=$(echo "$entry" | _loki_py -c "import sys,json; d=json.load(sys.stdin); print(d.get('id',''))" 2>/dev/null)
+                local cp_ts=$(echo "$entry" | _loki_py -c "import sys,json; d=json.load(sys.stdin); print(d.get('timestamp','') or d.get('ts',''))" 2>/dev/null)
+                local cp_sha=$(echo "$entry" | _loki_py -c "import sys,json; d=json.load(sys.stdin); print((d.get('git_sha','') or d.get('sha',''))[:8])" 2>/dev/null)
+                local cp_msg=$(echo "$entry" | _loki_py -c "import sys,json; d=json.load(sys.stdin); print((d.get('message','') or d.get('task',''))[:50])" 2>/dev/null)
 
                 if [ -n "$cp_id" ]; then
                     printf "  ${GREEN}%-14s${NC} %-20s ${CYAN}%-10s${NC} %s\n" "$cp_id" "$cp_ts" "$cp_sha" "$cp_msg"
@@ -12567,7 +12604,7 @@ cmd_checkpoint() {
             local safe_message="${message:0:500}"
             _CP_ID="$cp_id" _CP_TS="$iso_ts" _CP_SHA="$git_sha" _CP_BRANCH="$git_branch" \
             _CP_MSG="$safe_message" _CP_FILES="$copied" _CP_DIR="$cp_dir" _CP_INDEX="$index_file" \
-            _CP_CHKDIR="$checkpoints_dir" python3 << 'WRITE_META_EOF'
+            _CP_CHKDIR="$checkpoints_dir" _loki_py << 'WRITE_META_EOF'
 import json, os
 metadata = {
     "id": os.environ["_CP_ID"],
@@ -12631,7 +12668,7 @@ WRITE_META_EOF
             echo -e "${BOLD}Checkpoint: $cp_id${NC}"
             echo ""
 
-            _CP_METADATA="$metadata" python3 << 'SHOW_EOF'
+            _CP_METADATA="$metadata" _loki_py << 'SHOW_EOF'
 import json, os
 with open(os.environ["_CP_METADATA"], "r") as f:
     d = json.load(f)
@@ -12726,7 +12763,7 @@ SHOW_EOF
                 echo -e "  ${DIM}(restores tracked files; newly-added files are not removed)${NC}"
             else
                 local cp_sha
-                cp_sha=$(_CP_METADATA="$metadata" python3 -c "import json, os; d=json.load(open(os.environ['_CP_METADATA'])); print(d.get('git_sha','unknown'))" 2>/dev/null)
+                cp_sha=$(_CP_METADATA="$metadata" _loki_py -c "import json, os; d=json.load(open(os.environ['_CP_METADATA'])); print(d.get('git_sha','unknown'))" 2>/dev/null)
                 if [ -n "$cp_sha" ] && [ "$cp_sha" != "unknown" ] && [ "$cp_sha" != "not-a-git-repo" ]; then
                     echo ""
                     echo -e "  ${YELLOW}Note:${NC} Session state restored, but no working-tree snapshot"
@@ -13271,7 +13308,7 @@ cmd_projects() {
             echo -e "${BOLD}Registered Projects${NC}"
             echo ""
 
-            python3 -c "
+            _loki_py -c "
 import json
 import os
 from datetime import datetime
@@ -13345,7 +13382,7 @@ else:
             # a reader. Falls back to an atomic temp-file write if registry.py
             # cannot be imported at runtime (never a bare truncating open).
             _REGISTRY_FILE="$registry_file" _PROJ_PATH="$path" _PROJ_NAME="$name" _PROJ_ALIAS="$alias" \
-            _REGISTRY_SKILL="${SKILL_DIR:-$_LOKI_SCRIPT_DIR/..}" python3 -c "
+            _REGISTRY_SKILL="${SKILL_DIR:-$_LOKI_SCRIPT_DIR/..}" _loki_py -c "
 import json
 import os
 import sys
@@ -13434,7 +13471,7 @@ if alias:
             # "Removed: {name}" output. Falls back to an atomic temp-file write
             # if registry.py cannot be imported (never a truncating open).
             _REGISTRY_FILE="$registry_file" _IDENTIFIER="$identifier" \
-            _REGISTRY_SKILL="${SKILL_DIR:-$_LOKI_SCRIPT_DIR/..}" python3 -c "
+            _REGISTRY_SKILL="${SKILL_DIR:-$_LOKI_SCRIPT_DIR/..}" _loki_py -c "
 import json
 import os
 import sys
@@ -13499,7 +13536,7 @@ else:
             echo -e "${BOLD}Discovering Projects${NC}"
             echo ""
 
-            python3 -c "
+            _loki_py -c "
 import os
 from pathlib import Path
 
@@ -13564,7 +13601,7 @@ else:
             # value. Falls back to an atomic temp-file write if registry.py
             # cannot be imported (never a truncating open).
             _REGISTRY_FILE="$registry_file" \
-            _REGISTRY_SKILL="${SKILL_DIR:-$_LOKI_SCRIPT_DIR/..}" python3 -c "
+            _REGISTRY_SKILL="${SKILL_DIR:-$_LOKI_SCRIPT_DIR/..}" _loki_py -c "
 import json
 import os
 import sys
@@ -13676,7 +13713,7 @@ else:
         health)
             local identifier="${2:-$(pwd)}"
 
-            _REGISTRY_FILE="$registry_file" _IDENTIFIER="$identifier" python3 -c "
+            _REGISTRY_FILE="$registry_file" _IDENTIFIER="$identifier" _loki_py -c "
 import json
 import os
 
@@ -14029,7 +14066,7 @@ cmd_telemetry() {
                 echo -e "${RED}telemetry schema not found${NC}"
                 return 1
             fi
-            _TS_SCHEMA="$_ts_schema" python3 -c '
+            _TS_SCHEMA="$_ts_schema" _loki_py -c '
 import json, os
 s = json.load(open(os.environ["_TS_SCHEMA"]))
 def row(name, props):
@@ -14233,7 +14270,7 @@ cmd_cost() {
     COST_MONTH="$month" \
     COST_CSV="$csv" \
     COST_BUDGET_LIMIT="${LOKI_BUDGET_LIMIT:-}" \
-    python3 3<<< "$run_dirs" << 'COST_SCRIPT'
+    _loki_py 3<<< "$run_dirs" << 'COST_SCRIPT'
 import json
 import os
 import sys
@@ -14317,9 +14354,11 @@ if _ids:
                         _tk[_k] += _d[_k]
     except OSError:
         pass
+    except ValueError: # not UTF-8: unreadable, so not recorded, never a partial sum
+        _sum, _found, _tk = 0.0, False, dict.fromkeys(_tk, 0)
     try:
         _rc = json.load(open(os.path.join(_rd, "receipt.json")))
-        _ru = (_rc.get("cost") or {}).get("usd") if isinstance(_rc, dict) else None
+        _ru = _rc["cost"].get("usd") if isinstance(_rc, dict) and isinstance(_rc.get("cost"), dict) else None
         if isinstance(_ru, (int, float)) and not isinstance(_ru, bool):
             _sum, _found = float(_ru), True
         if not current_model and isinstance(_rc, dict) and isinstance(_rc.get("model"), str):
@@ -14346,7 +14385,7 @@ for name in sorted(run_at):
         continue
     if not isinstance(d, dict):
         continue
-    run_cost = (d.get("cost") or {}).get("usd")
+    run_cost = d["cost"].get("usd") if isinstance(d.get("cost"), dict) else None
     run_cost_num = None
     if run_cost is not None:
         try:
@@ -14702,7 +14741,7 @@ cmd_agent() {
             local filter_swarm="${1:-}"
             echo -e "${BOLD}Agent Types${NC}"
             echo ""
-            TYPES_FILE="$types_file" FILTER_SWARM="$filter_swarm" FILTER_SWARM2="${2:-}" python3 << 'PYEOF'
+            TYPES_FILE="$types_file" FILTER_SWARM="$filter_swarm" FILTER_SWARM2="${2:-}" _loki_py << 'PYEOF'
 import json, sys, os
 
 with open(os.environ["TYPES_FILE"]) as f:
@@ -14758,7 +14797,7 @@ PYEOF
                 echo -e "${RED}Usage: loki agent info <type>${NC}"
                 return 1
             fi
-            TYPES_FILE="$types_file" AGENT_TYPE="$agent_type" python3 << 'PYEOF'
+            TYPES_FILE="$types_file" AGENT_TYPE="$agent_type" _loki_py << 'PYEOF'
 import json, sys, os
 
 with open(os.environ["TYPES_FILE"]) as f:
@@ -14811,7 +14850,7 @@ PYEOF
 
             # Get persona from types.json
             local persona
-            persona=$(AGENT_TYPE="$agent_type" TYPES_FILE="$types_file" python3 -c "
+            persona=$(AGENT_TYPE="$agent_type" TYPES_FILE="$types_file" _loki_py -c "
 import json, os
 with open(os.environ['TYPES_FILE']) as f:
     agents = json.load(f)
@@ -14892,7 +14931,7 @@ USER TASK: ${prompt}"
             echo -e "${BOLD}Code review as: $agent_type${NC}"
 
             local persona
-            persona=$(AGENT_TYPE="$agent_type" TYPES_FILE="$types_file" python3 -c "
+            persona=$(AGENT_TYPE="$agent_type" TYPES_FILE="$types_file" _loki_py -c "
 import json, os
 with open(os.environ['TYPES_FILE']) as f:
     agents = json.load(f)
@@ -14961,7 +15000,7 @@ $diff"
             fi
             local result
             if result=$(python3 "$hub_py" install-agent "$source" 2>&1); then
-                AGENT_RESULT="$result" python3 - << 'PYEOF'
+                AGENT_RESULT="$result" _loki_py - << 'PYEOF'
 import json, os
 r = json.loads(os.environ["AGENT_RESULT"])
 print(f"Installed agent: {r['type']}  ({r.get('name','')})")
@@ -14992,7 +15031,7 @@ PYEOF
             else
                 local _agents_json
                 _agents_json="$(python3 "$hub_py" list-agents 2>/dev/null)"
-                HUB_ITEMS="$_agents_json" python3 - << 'PYEOF'
+                HUB_ITEMS="$_agents_json" _loki_py - << 'PYEOF'
 import json, os
 try:
     items = json.loads(os.environ.get("HUB_ITEMS", "") or "[]")
@@ -15243,7 +15282,7 @@ _docs_invoke_provider() {
             result=$($t_prefix env "SHELL=$_LOKI_CLAUDE_SHELL" CAVEMAN_DEFAULT_MODE=off bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude -p ${_lean[@]+"${_lean[@]}"} ${_fmt[@]+"${_fmt[@]}"} --model "${LOKI_DOCS_MODEL:-sonnet}" "$prompt" </dev/null 2>/dev/null) || exit_code=$?
             if [ "$_ledger" = true ] && [ -n "$result" ]; then
                 loki_child_ledger_append docs "$result" >/dev/null 2>&1 || true
-                result=$(printf '%s' "$result" | python3 -c 'import json,sys
+                result=$(printf '%s' "$result" | _loki_py -c 'import json,sys
 try:
     d = json.load(sys.stdin)
     print(d.get("result", ""))
@@ -15671,7 +15710,7 @@ _docs_update() {
     # Get the SHA from last generation
     local last_sha=""
     if command -v python3 &>/dev/null; then
-        last_sha=$(python3 -c "
+        last_sha=$(_loki_py -c "
 import json
 try:
     d = json.load(open('$manifest'))
@@ -15900,7 +15939,7 @@ _docs_check() {
     # Check 5: staleness (commits since last doc generation)
     if [ -f "$manifest" ] && command -v python3 &>/dev/null; then
         local last_sha=""
-        last_sha=$(python3 -c "
+        last_sha=$(_loki_py -c "
 import json
 try:
     d = json.load(open('$manifest'))
@@ -16042,7 +16081,7 @@ _docs_status() {
     # Staleness
     if [ -f "$manifest" ] && command -v python3 &>/dev/null; then
         local last_sha="" generated_at=""
-        eval "$(python3 -c "
+        eval "$(_loki_py -c "
 import json
 try:
     d = json.load(open('$manifest'))
@@ -17142,7 +17181,7 @@ cmd_ci() {
         ci_base_branch="${GITHUB_BASE_REF:-main}"
         # Extract PR number from GITHUB_EVENT_PATH
         if [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "${GITHUB_EVENT_PATH:-}" ]; then
-            ci_pr_number=$(python3 -c "
+            ci_pr_number=$(_loki_py -c "
 import json, sys
 try:
     with open('${GITHUB_EVENT_PATH}') as f:
@@ -17397,7 +17436,7 @@ except Exception:
         local _ci_changed_tmp
         _ci_changed_tmp=$(mktemp "${TMPDIR:-/tmp}/loki-ci-changed-XXXXXX")
         printf '%s' "$changed_files" >"$_ci_changed_tmp"
-        test_suggestions=$(python3 - "$_ci_changed_tmp" << 'TEST_SUGGEST_PY'
+        test_suggestions=$(_loki_py - "$_ci_changed_tmp" << 'TEST_SUGGEST_PY'
 import sys, os
 
 changed = open(sys.argv[1]).read().strip().split("\n")
@@ -17522,7 +17561,7 @@ TEST_SUGGEST_PY
         export LOKI_CI_JSON_META="ci_env=${ci_env}|pr=${ci_pr_number}|ts=${report_timestamp}|files=${file_count}|exit=${exit_code}"
         export LOKI_CI_JSON_COUNTS="critical=${count_critical}|high=${count_high}|medium=${count_medium}|low=${count_low}|info=${count_info}|total=${count_total}"
 
-        python3 - "$_ci_findings_tmp" "$_ci_tests_tmp" << 'CI_JSON_OUT'
+        _loki_py - "$_ci_findings_tmp" "$_ci_tests_tmp" << 'CI_JSON_OUT'
 import json, os, sys
 
 findings_raw = open(sys.argv[1]).read().strip().split("\n")
@@ -17627,7 +17666,7 @@ CI_JSON_OUT
             echo ""
             # Piped on stdin, not through an exported env var (BACKLOG 25):
             # an exported string shares argv's execve() size ceiling.
-            printf '%s' "$test_suggestions" | python3 -c "
+            printf '%s' "$test_suggestions" | _loki_py -c "
 import json, sys
 tests = json.loads(sys.stdin.read() or '[]')
 for t in tests:
@@ -17697,7 +17736,7 @@ for t in tests:
             echo -e "${BOLD}Test Suggestions${NC}"
             # Piped on stdin, not through an exported env var (BACKLOG 25):
             # an exported string shares argv's execve() size ceiling.
-            printf '%s' "$test_suggestions" | python3 -c "
+            printf '%s' "$test_suggestions" | _loki_py -c "
 import json, sys
 tests = json.loads(sys.stdin.read() or '[]')
 for t in tests:
@@ -17792,7 +17831,7 @@ cmd_report() {
                 echo "release-notes: cannot resolve range: $_rn_range" >&2
                 return 2
             }
-            _RN_LOG="$_rn_log" python3 - "$_rn_fmt" "${LOKI_DIR:-.loki}" <<'PYRN'
+            _RN_LOG="$_rn_log" _loki_py - "$_rn_fmt" "${LOKI_DIR:-.loki}" <<'PYRN'
 import json, os, sys
 fmt, loki_dir = sys.argv[1], sys.argv[2]
 changes, unsealed = [], []
@@ -17953,7 +17992,7 @@ cmd_proof() {
             # about which versions shipped.
             _rel_json=0
             [ "${1:-}" = "--json" ] && _rel_json=1
-            python3 - "$_rel_json" "$SKILL_DIR" <<'PYREL'
+            _loki_py - "$_rel_json" "$SKILL_DIR" <<'PYREL'
 import json, os, sys
 sys.dont_write_bytecode = True
 # Resolve the repo from THIS SCRIPT's location, not the cwd. Using getcwd()
@@ -18265,7 +18304,7 @@ _loki_docker_register_host() {
     command -v python3 >/dev/null 2>&1 || return 0
     local _skill="${SKILL_DIR:-$_LOKI_SCRIPT_DIR/..}"
     LOKI_REG_TARGET="$(pwd)" LOKI_REG_SKILL="$_skill" LOKI_REG_STATE="$_state" \
-    python3 - <<'PYDOCKERREG' >/dev/null 2>&1 || true
+    _loki_py - <<'PYDOCKERREG' >/dev/null 2>&1 || true
 import os, sys
 sys.path.insert(0, os.environ.get("LOKI_REG_SKILL", "."))
 try:
