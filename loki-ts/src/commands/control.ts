@@ -30,7 +30,7 @@ import { hubOwner } from "../util/run_identity.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 
-const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "holes", "share", "service", "link", "connect", "help"] as const;
+const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "holes", "chat", "playbooks", "tools", "signals", "book", "a2a", "share", "service", "link", "connect", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
 /** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
@@ -87,6 +87,18 @@ Commands:
   holes scan | list | fix | decide KEY ... | rule | report [--json]
                                  The known holes in the dependency files: scan and list need no Hub; fix, decide, rule and report use the Hub's records
                                  (\`loki control holes help\`)
+  holes import <file.sarif> --repo R | imported | fix-imported KEY... --yes
+                                 Findings of other scanners: bring them in, list them, start fixes
+  chat people | test | status    Who in chat is which person, and whether the chat door answers
+  playbooks list | save <run> | write <name> <file> | run <name> --repo R --goal G --yes | remove <name> | restore <name>
+                                 Saved ways of doing a piece of work
+  tools list | add <name> <address> [--key-ref NAME] | rule <name> <tool> allow|refuse | test <name> | call <name> <tool> --args JSON | calls [--run ID] | remove <name>
+                                 The company's tools that runs may call
+  signals send <file.json|file.csv> | list | accept ID --yes | reject ID | withdraw ID
+                                 Signals from other systems and the proposals made from them
+  book make | show | edit <section> <file> | start ID --yes | drop ID
+                                 The book of a repository
+  a2a card | tasks | cancel ID   Work other agents ask this Hub for
   runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>
                                  The receipt keys Hub runners reported (runner, key id, claimed, trusted or revoked); trust or revoke one
                                  with the owner token. A program run with --hub counts a remote part only under a trusted key
@@ -2066,6 +2078,12 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     case "runners": return runnersCmd(rest, env);
     case "jobs": return jobsCmd(rest, env);
     case "holes": return (await import("./holes.ts")).holesCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "chat": return (await import("./chat.ts")).chatCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "playbooks": return (await import("./playbooks.ts")).playbooksCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "tools": return (await import("./tools.ts")).toolsCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "signals": return (await import("./signals.ts")).signalsCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "book": return (await import("./book.ts")).bookCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "a2a": return (await import("./a2a.ts")).a2aCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "backfill": {
       if (missingValue(rest, "--repo")) { process.stderr.write("loki control backfill: --repo needs a value\nUsage: loki control backfill [--repo DIR | DIR]\n"); return 2; }
       const dir = resolve(flag(rest, "--repo") ?? rest.find((a) => !a.startsWith("-")) ?? process.cwd());
