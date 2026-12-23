@@ -127,6 +127,7 @@ export function Repos({ repos, tick, onHandIn, folders, loading = false, error =
           <div className="lk-scroll" tabIndex={0} aria-label="List of repositories">
             <DataTable label="Repositories" columns={cols} rows={rows} rowId={(r) => r.repo} sort={sort ?? { key: "waiting", dir: "desc" }} onSort={onSort} hrefOf={(r) => href.repo(r.repo)}
               loading={(waiting || loading) && rows.length === 0 && !failed}
+              loadingSay="Reading the repositories"
               error={failed && rows.length === 0 ? <ErrorNote title="The repositories could not be read" what={failed} who="The Hub may be down, or you may be signed out." action={<Button onClick={retry}>Try again</Button>} /> : undefined}
               empty={none ? <Empty icon="repo" title={q.trim() ? "No repository matches that" : "No repository yet"} action={q.trim() ? <Button onClick={() => setQ("")}>Clear the search</Button> : add}>{q.trim() ? "Try a shorter name." : "One is listed here when Loki works in it, or when you add it."}</Empty> : undefined}
               summary={(r) => ({ icon: "repo", title: r.repo, facts: `${r.waiting} waiting · ${r.all} work · ${r.last ? "last work " : "no work yet"}${r.last ? new Date(r.last).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : ""}`, href: href.repo(r.repo) })} />
