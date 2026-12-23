@@ -3,7 +3,7 @@
 // holds each answer to the caller's organisation and repositories.
 //
 //   PUT  /v1/holes/scans         one repository's scan: reconcile, store, answer found, gone, back and not judged
-//   GET  /v1/holes               rows with state, sentence and the actions this viewer has; counts; per repository what was not scanned, read or asked about
+//   GET  /v1/holes               rows with state, sentence, a decision made before elsewhere and the actions this viewer has; counts; per repository what was not scanned, read or asked about
 //   GET  /v1/holes/groups        the fix groups: what each step clears, what stays and what comes with it
 //   POST /v1/holes/scan          a scan of one repository: a queue item where the Hub queues, else this machine's own command
 //   POST /v1/holes/fix           start the fix of one or more groups (startFixes)
@@ -165,6 +165,22 @@ export function holeRows(db: Db, sqlite: Database, view: View | undefined, now: 
     rows.push({ f, org: r.orgId, j, state: s.state, say: s.say, decisions: all, group: g, item: r.itemId, note: c && c.prUrl && prs0 === null ? "pull request open, state not known to this Hub" : null });
   }
   return { rows, scans };
+}
+
+// ---- a decision made before ----
+/** The same hole (same organisation, ecosystem, name and group) a person set aside in another repository, newest first; null when this row has a decision of its
+ *  own. rows: what the viewer may read, so a repository outside it is never named. Shown only: it changes no state, due date or count. */
+export function decidedBefore(rows: readonly HoleRow[], r: HoleRow, now: string): { repo: string; kind: "does_not_apply" | "accept_until"; reason: string | null; until: string | null; by: string; at: string } | null {
+  if (r.j.decision !== null) return null;
+  let found: ReturnType<typeof decidedBefore> = null;
+  for (const o of rows) {
+    if (o.org !== r.org || o.f.repo === r.f.repo || o.f.ecosystem !== r.f.ecosystem || o.f.name !== r.f.name || o.f.group !== r.f.group) continue;
+    const d = o.decisions[o.decisions.length - 1];
+    if (!d || (d.kind !== "does_not_apply" && d.kind !== "accept_until")) continue;
+    if (d.kind === "accept_until" && !(d.until !== null && Date.parse(d.until) > Date.parse(now))) continue;
+    if (found === null || d.at > found.at) found = { repo: o.f.repo, kind: d.kind, reason: d.reason, until: d.until, by: d.by, at: d.at };
+  }
+  return found;
 }
 
 // ---- what this viewer may do ----
@@ -393,7 +409,7 @@ export function mount(ctx: RouteCtx): void {
       at: l.at, counts: holeCounts(l.shown.map((r) => ({ f: r.f, state: r.state })), l.at), repos, can: { decide: canDecide, fix: canWork && queue, scan: canWork },
       holes: ordered.map((r) => ({ key: r.f.key, repo: r.f.repo, file: r.f.file, ecosystem: r.f.ecosystem, name: r.f.name, versions: r.f.versions, group: r.f.group, ids: r.f.ids, severity: r.f.severity, score: r.f.score, fixed: r.f.fixed,
         reach: r.f.reach, reach_at: r.f.reach_at, direct: r.f.direct, dev: r.f.dev, via: r.f.via, exploited: r.f.exploited, first_seen: r.f.first_seen, last_seen: r.f.last_seen, due_at: r.f.due_at, gone_at: r.f.gone_at, came_back: r.f.back,
-        state: r.state, say: r.say, note: r.note, fix_group: r.group?.key ?? null, step: r.j.step, decision: r.j.decision, pr_url: r.j.change?.pr_url ?? null, ...actionsOf(r, canDecide, canWork, queue) })),
+        state: r.state, say: r.say, note: r.note, fix_group: r.group?.key ?? null, step: r.j.step, decision: r.j.decision, decided_before: decidedBefore(l.rows, r, l.at), pr_url: r.j.change?.pr_url ?? null, ...actionsOf(r, canDecide, canWork, queue) })),
     });
   });
   app.get("/v1/holes/groups", (c) => {
