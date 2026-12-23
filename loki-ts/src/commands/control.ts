@@ -1581,6 +1581,7 @@ async function putShare(url: string, body: Record<string, unknown>, env: NodeJS.
 }
 
 const SHARE_USAGE = `Usage: loki dashboard share [--phone] [--port N] [--name HOST]... [--cert FILE --key FILE]
+       loki dashboard share --away --through '<command with {port}>' [--address https://name] | --away off
        loki dashboard share off
        loki dashboard share status
 
@@ -1599,6 +1600,7 @@ page, and nobody gets in without an invite or your company sign-in.
 /** `loki dashboard share ...` (also `loki control share ...`). */
 export async function shareCmd(args: string[], env: NodeJS.ProcessEnv, d: HubCmdDeps = {}): Promise<number> {
   const out = hubOut(d), err = hubErr(d), f = d.fetchImpl ?? fetch;
+  if (args.includes("--away")) return (await import("./away.ts")).awayCmd(args, env, d);
   if (args.includes("--help") || args.includes("-h") || args[0] === "help") { out(SHARE_USAGE); return 0; }
   const mode = args[0] === "off" || args[0] === "status" ? args[0] : "on", rest = mode === "on" ? args : args.slice(1);
   const bad = (m: string): number => { err(`loki dashboard share: ${m}\n${SHARE_USAGE}`); return 2; };
@@ -2113,7 +2115,7 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
   }
   if (sub === "stop" && rest[0] === "--all") return rest.length === 1 ? await killSwitch(env) : (process.stderr.write(`loki control stop --all: unexpected argument '${rest[1]}'\nUsage: loki control stop [--all | --goal ID [--reason TEXT]]\n`), 2);
   // help and a wrong flag of share and link are answered with the Hub off too: neither reaches a Hub
-  if ((sub === "share" || sub === "link") && rest.some((a) => a === "-h" || (a.startsWith("--") && !["--port", "--name", "--cert", "--key", "--setup"].includes(a)))) return (sub === "share" ? shareCmd : linkCmd)(rest, env);
+  if ((sub === "share" || sub === "link") && rest.some((a) => a === "-h" || (a.startsWith("--") && !["--port", "--name", "--cert", "--key", "--setup", "--away", "--through", "--address"].includes(a)))) return (sub === "share" ? shareCmd : linkCmd)(rest, env);
   if (env.LOKI_CONTROL === "0") { process.stdout.write(`${OFF_LINE}\n`); return 0; }
   switch (sub) {
     case "serve": return serve(rest, env);
@@ -2148,6 +2150,8 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     case "teams": return (await import("./teams.ts")).teamsCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "numbers": return (await import("./numbers.ts")).numbersCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "events": return (await import("./events.ts")).eventsCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "backup": return (await import("./backup.ts")).backupCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "restore": return (await import("./backup.ts")).restoreCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "backfill": {
       if (missingValue(rest, "--repo")) { process.stderr.write("loki control backfill: --repo needs a value\nUsage: loki control backfill [--repo DIR | DIR]\n"); return 2; }
       const dir = resolve(flag(rest, "--repo") ?? rest.find((a) => !a.startsWith("-")) ?? process.cwd());

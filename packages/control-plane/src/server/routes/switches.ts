@@ -12,8 +12,8 @@ import { currentActor, viewOf } from "../auth.ts";
 import { mayAct } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 
-export type SwitchName = "chat" | "choose_model" | "tools" | "signals" | "a2a" | "saved_env" | "footprint" | "backlog" | "preview" | "numbers" | "events_out";
-const NAMES: readonly SwitchName[] = ["chat", "choose_model", "tools", "signals", "a2a", "saved_env", "footprint", "backlog", "preview", "numbers", "events_out"];
+export type SwitchName = "chat" | "choose_model" | "tools" | "signals" | "a2a" | "saved_env" | "footprint" | "backlog" | "preview" | "numbers" | "events_out" | "env_keep" | "take" | "keep_up" | "stations";
+const NAMES: readonly SwitchName[] = ["chat", "choose_model", "tools", "signals", "a2a", "saved_env", "footprint", "backlog", "preview", "numbers", "events_out", "env_keep", "take", "keep_up", "stations"];
 const SAY: Record<SwitchName, string> = {
   chat: "Matched people may ask questions and ask for work from chat.",
   choose_model: "Loki may choose the model for a piece of work.",
@@ -26,6 +26,10 @@ const SAY: Record<SwitchName, string> = {
   preview: "A running preview of an app may be shown, and what people point at in it kept.",
   numbers: "A named number may be read from a connected source before and after a change.",
   events_out: "This Hub may send events to the address you set.",
+  env_keep: "A run may keep its set-up environment by itself, so the next one starts from it.",
+  take: "Loki may start ready issues of a repository by itself, up to the number a day you set.",
+  keep_up: "Loki may update its open changes by itself when the main branch moves.",
+  stations: "A company's own step may be asked about each open change and may hold it.",
 };
 
 const ownerId = (sqlite: Database): string => (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";

@@ -388,6 +388,13 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/estate", "org:read"], ["PUT", "/v1/estate", "runs:write"], ["PUT", "/v1/estate/rules", "org:admin"], ["DELETE", "/v1/estate/rules/:id", "org:admin"],
   ["GET", "/v1/teams/pools", "org:read"], ["PUT", "/v1/teams/pools", "org:admin"], ["DELETE", "/v1/teams/pools", "org:admin"],
   ["GET", "/v1/numbers", "runs:read"], ["PUT", "/v1/numbers/sources", "org:admin"], ["POST", "/v1/numbers/sources/:id/test", "org:admin"], ["PUT", "/v1/numbers", "runs:write"], ["POST", "/v1/numbers/:id/read", "runs:write"],
+  // talk, a person's own notices, taking ready issues, group accept, stations and the copy of the store (13.28.0)
+  ["GET", "/v1/talk", "runs:read"], ["GET", "/v1/talk/threads", "runs:read"], ["POST", "/v1/talk", "work:start"],
+  ["GET", "/v1/push", "org:read"], ["PUT", "/v1/push/subs", "org:read"], ["DELETE", "/v1/push/subs/:id", "org:read"], ["POST", "/v1/push/test", "org:read"],
+  ["PUT", "/v1/backlog/take", "org:admin"], ["DELETE", "/v1/backlog/take", "org:admin"], ["POST", "/v1/estate/rules/:id/start", "work:start"],
+  ["POST", "/v1/needs/accept-group", "runs:write"],
+  ["GET", "/v1/stations", "org:read"], ["PUT", "/v1/stations", "org:admin"], ["DELETE", "/v1/stations", "org:admin"], ["POST", "/v1/stations/:id/test", "org:admin"], ["POST", "/v1/stations/asks/:id/lift", "org:admin"],
+  ["GET", "/v1/backup", "machine"], ["POST", "/v1/backup", "machine"],
   ["GET", "/v1/events/out", "org:read"], ["PUT", "/v1/events/out", "org:admin"], ["POST", "/v1/events/out/test", "org:admin"], ["DELETE", "/v1/events/out", "org:admin"],
   ["GET", "/v1/edge", "runs:read"], ["PUT", "/v1/edge", "runs:write"],
 ];
@@ -401,7 +408,7 @@ const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, sc
   ["GET", "/v1/knowledge/connect", "org:admin"], ["GET", "/v1/knowledge/connect/:id", "org:admin"], ["POST", "/v1/knowledge/connect", "org:admin"],
   ["GET", "/v1/knowledge", "org:read"], ["GET", "/v1/knowledge/find", "org:read"], ["GET", "/v1/knowledge/facts", "org:read"], ["GET", "/v1/knowledge/report", "org:read"], ["GET", "/v1/knowledge/drift", "org:read"], ["POST", "/v1/knowledge/mcp", "org:read"],
   // the next ten: each starts work
-  ["POST", "/v1/playbooks/:id/run", "work:start"], ["POST", "/v1/holes/imported/fix", "work:start"], ["POST", "/v1/proposals/:id/decide", "work:start"], ["POST", "/v1/book/edits/:id/decide", "work:start"], ["POST", "/v1/a2a", "work:start"], ["POST", "/v1/preview/points/:id/decide", "work:start"]];
+  ["POST", "/v1/playbooks/:id/run", "work:start"], ["POST", "/v1/holes/imported/fix", "work:start"], ["POST", "/v1/proposals/:id/decide", "work:start"], ["POST", "/v1/book/edits/:id/decide", "work:start"], ["POST", "/v1/a2a", "work:start"], ["POST", "/v1/preview/points/:id/decide", "work:start"], ["POST", "/v1/talk", "work:start"]];
 const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "queue:enqueue": 3, "org:provision": 3, "runs:write": 4, "work:start": 4, "fleet:stop": 4, "org:admin": 5, machine: 6 };
 const toRe = (p: string): RegExp => new RegExp(`^${p.split("/").map((seg) => (seg === "*" ? ".*" : seg.startsWith(":") ? "[^/]+" : escapeRegex(seg))).join("/")}/?$`);
 const compile = (list: typeof ROUTE_SCOPES) => list.map(([m, p, s]) => ({ m, re: toRe(p), s }));
@@ -453,7 +460,7 @@ export function runInOrg(db: Db, source: string, run: string, who: ScopedActor, 
 
 /** The routes that look only at what a person held to teams or repositories may see (each filters by viewOf or runInOrg). Any other route spans the
  *  organisation, so it refuses them: a route that is not here is closed to them until someone makes it filter. */
-const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check|levels))?$/, /^\/v1\/expected$/, /^\/v1\/needs(\/seen)?$/, /^\/v1\/wide(\/.*)?$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/me$/, /^\/v1\/views(\/[^/]+)?$/, /^\/v1\/sessions(\/[^/]+)?$/, /^\/v1\/open\/asks(\/[^/]+)?$/, /^\/v1\/org\/endpoints$/, /^\/v1\/holes(\/(groups|report|scans|scan|fix|[^/]+\/decide))?$/];
+const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check|levels))?$/, /^\/v1\/expected$/, /^\/v1\/needs(\/seen)?$/, /^\/v1\/wide(\/.*)?$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/me$/, /^\/v1\/views(\/[^/]+)?$/, /^\/v1\/sessions(\/[^/]+)?$/, /^\/v1\/push(\/(test|subs(\/[^/]+)?))?$/, /^\/v1\/open\/asks(\/[^/]+)?$/, /^\/v1\/org\/endpoints$/, /^\/v1\/holes(\/(groups|report|scans|scan|fix|[^/]+\/decide))?$/];
 // Read only for a held person: these answers name repositories and are filtered to theirs; the writes on the same paths stay with the whole organisation.
 const HELD_READS = [/^\/v1\/(envs|footprints|backlog|preview|estate|numbers|edge)$/];
 
@@ -480,6 +487,8 @@ const JOB_CALL = /^\/v1\/jobs\/[^/]+\/fire\/?$/;
 const CHAT_CALL = /^\/v1\/chat\/in\/[^/]+\/?$/;
 /** The address one signal source posts to. */
 const SIGNAL_CALL = /^\/v1\/signals\/in\/[^/]+\/[^/]+\/?$/;
+/** Where a station posts its answer. */
+const STATION_CALL = /^\/v1\/stations\/answer\/[^/]+\/?$/;
 /** The /v1 guard, the one place a request gets its actor; register it with app.use("/v1/*", ...) so Hono's decoded route matching decides coverage, never
  *  the raw URL. The owner token passes as `owner` (the name serve.ts gives it). A run token (#792) reaches only the routes its scope declares. With
  *  tenancy on, an lkt_ token resolves to a scoped actor, which needs the route's declared scope, and a route naming one run needs that run to be in its
@@ -506,6 +515,8 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     if (!actor && c.req.method === "POST" && CHAT_CALL.test(c.req.path)) return next();
     // a signal source proves itself the same way, with its own signature or shared secret (routes/signals.ts)
     if (!actor && c.req.method === "POST" && SIGNAL_CALL.test(c.req.path)) return next();
+    // a station signs its answer with the shared secret (routes/stations.ts checks it before the body is read as data)
+    if (!actor && c.req.method === "POST" && STATION_CALL.test(c.req.path)) return next();
     if (!actor) return c.json({ error: "this Loki Hub needs you to sign in", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     if (actor.kind !== "owner") {
       const no = scopeRefusal(c, actor, !!o.remote); if (no) return no;

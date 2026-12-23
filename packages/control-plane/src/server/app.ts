@@ -313,6 +313,8 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const page = (file: string) => new Response(Bun.file(file), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
   const asset = (c: Context, f: string, p: string): Response => {
     if (p === "/manifest.webmanifest") return new Response(Bun.file(f), { headers: { "content-type": "application/manifest+json", "cache-control": "no-cache" } });
+    // the worker that shows notices: the whole Hub is its scope, and a browser asks for it again each time
+    if (p === "/sw.js") return new Response(Bun.file(f), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "service-worker-allowed": "/" } });
     if (p.startsWith("/icons/")) return new Response(Bun.file(f), { headers: { "content-type": f.endsWith(".svg") ? "image/svg+xml" : "image/png", "cache-control": "public, max-age=86400" } });
     if (!p.startsWith("/assets/")) return new Response(Bun.file(f));
     const headers = new Headers({ "cache-control": "public, max-age=31536000, immutable" });

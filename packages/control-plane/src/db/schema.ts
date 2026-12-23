@@ -1302,6 +1302,8 @@ export const savedEnvs = sqliteTable("saved_envs", {
   lastStartMs: integer("last_start_ms"),
   lastUsedAt: text("last_used_at"),
   fellBack: integer("fell_back").notNull().default(0),
+  lastRun: text("last_run"),
+  keptBy: text("kept_by"),
 }, (t) => [primaryKey({ columns: [t.orgId, t.repo] })]);
 export const footprints = sqliteTable("footprints", {
   orgId: text("org_id").notNull(),
@@ -1420,6 +1422,9 @@ export const eventsSent = sqliteTable("events_sent", {
   state: text("state").notNull(),
   note: text("note"),
   at: text("at").notNull(),
+  tries: integer("tries").notNull().default(1),
+  nextTryAt: text("next_try_at"),
+  stopped: integer("stopped").notNull().default(0),
 }, (t) => [index("events_sent_at").on(t.orgId, t.at)]);
 export const edgeMoves = sqliteTable("edge_moves", {
   orgId: text("org_id").notNull(),
@@ -1434,3 +1439,104 @@ export const edgeMoves = sqliteTable("edge_moves", {
   by: text("by").notNull(),
   at: text("at").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.repo, t.id] })]);
+export const talkThreads = sqliteTable("talk_threads", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  person: text("person").notNull(),
+  title: text("title").notNull(),
+  work: text("work"),
+  at: text("at").notNull(),
+  lastAt: text("last_at").notNull(),
+}, (t) => [index("talk_threads_person").on(t.orgId, t.person)]);
+export const talkLines = sqliteTable("talk_lines", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  threadId: text("thread_id").notNull(),
+  by: text("by").notNull(),
+  text: text("text").notNull(),
+  waits: text("waits"),
+  itemId: text("item_id"),
+  at: text("at").notNull(),
+}, (t) => [index("talk_lines_thread").on(t.orgId, t.threadId)]);
+export const pushSubs = sqliteTable("push_subs", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  person: text("person").notNull(),
+  endpoint: text("endpoint").notNull(),
+  label: text("label").notNull(),
+  at: text("at").notNull(),
+  lastOkAt: text("last_ok_at"),
+  lastError: text("last_error"),
+}, (t) => [index("push_subs_person").on(t.orgId, t.person)]);
+export const pushSent = sqliteTable("push_sent", {
+  orgId: text("org_id").notNull(),
+  person: text("person").notNull(),
+  needId: text("need_id").notNull(),
+  at: text("at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.person, t.needId] })]);
+export const backlogTake = sqliteTable("backlog_take", {
+  orgId: text("org_id").notNull(),
+  repo: text("repo").notNull(),
+  perDay: integer("per_day").notNull(),
+  groups: text("groups").notNull(),
+  onNow: integer("on_now").notNull().default(1),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+  lastDay: text("last_day"),
+  takenToday: integer("taken_today").notNull().default(0),
+  lastSay: text("last_say"),
+}, (t) => [primaryKey({ columns: [t.orgId, t.repo] })]);
+export const estateStarts = sqliteTable("estate_starts", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  ruleId: text("rule_id").notNull(),
+  wideId: text("wide_id"),
+  repos: text("repos").notNull(),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+  state: text("state").notNull(),
+  note: text("note"),
+}, (t) => [index("estate_starts_rule").on(t.orgId, t.ruleId)]);
+export const changeUpdates = sqliteTable("change_updates", {
+  orgId: text("org_id").notNull(),
+  changeId: text("change_id").notNull(),
+  base: text("base").notNull(),
+  at: text("at").notNull(),
+  result: text("result").notNull(),
+  note: text("note"),
+}, (t) => [primaryKey({ columns: [t.orgId, t.changeId, t.base] })]);
+export const stations = sqliteTable("stations", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  name: text("name").notNull(),
+  address: text("address").notNull(),
+  secretRef: text("secret_ref"),
+  state: text("state").notNull(),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+  lastTest: text("last_test"),
+  lastTestOk: integer("last_test_ok"),
+}, (t) => [index("stations_org").on(t.orgId)]);
+export const stationAsks = sqliteTable("station_asks", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  stationId: text("station_id").notNull(),
+  changeId: text("change_id").notNull(),
+  head: text("head").notNull(),
+  state: text("state").notNull(),
+  note: text("note"),
+  askedAt: text("asked_at").notNull(),
+  answeredAt: text("answered_at"),
+  liftedBy: text("lifted_by"),
+  traceId: text("trace_id"),
+}, (t) => [index("station_asks_change").on(t.orgId, t.changeId)]);
+export const backups = sqliteTable("backups", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  file: text("file").notNull(),
+  sizeBytes: integer("size_bytes"),
+  withKeys: integer("with_keys").notNull().default(0),
+  sha256: text("sha256").notNull(),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+});
