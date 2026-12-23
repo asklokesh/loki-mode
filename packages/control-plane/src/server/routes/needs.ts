@@ -26,7 +26,7 @@ import type { RouteCtx } from "./index.ts";
 import type { Database } from "bun:sqlite";
 import { actorStore, type Actor } from "../actor.ts";
 import { allowedKinds, NEVER_ALONE, type AloneKind } from "../../../../../loki-ts/src/ship/merge_policy.ts";
-import { learningIo } from "./improve.ts";
+import { learningIo, notesWaiting, type ReviewNote } from "./improve.ts";
 import { categoryOf, type Category } from "../../../../../loki-ts/src/ship/change.ts";
 import { diffStatFor } from "../diffstat.ts";
 import { rangeOfRun, tipOf } from "./changes.ts";
@@ -126,7 +126,7 @@ export const GROUP_WORDS: Readonly<Record<NeedGroup, string>> = { harm: "Could c
 export interface NeedJob { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone";
+  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair";
   label: string; primary: boolean; method: "POST" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
@@ -238,6 +238,7 @@ export function needsOfDelivery(repo: string, v: Omit<DeliveryAsks, "taken_back"
   const taken = v.taken_back.filter((t) => !t.answered).map((t): Need => ({
     ...base, id: `delivery:taken:${repo}:${t.change}`, kind: "hold", title: `Taken back: ${named([t.change])}`, why: `A journey failed on the live app after this change. ${t.say}${t.repair ? ` ${t.repair.say}` : ""}`, at: t.at, pr_url: t.pr_url,
     actions: [
+      ...((t as { can_repair?: boolean }).can_repair === true ? [act({ id: "repair", label: "Start a repair", primary: !t.revert_url, path: "/v1/ship/delivery/repair", body: { repo, change: t.change }, confirm: "Loki starts one piece of work that looks for the cause and proposes a fix as a new pull request. It costs one run." })] : []),
       ...(t.revert_url ? [act({ id: "open_pr", label: "Open the revert", primary: true, method: "LINK", path: t.revert_url, body: null })] : []),
       act({ id: "wrong_call", label: "This was a wrong call", primary: false, path: "/v1/ship/delivery/wrong-call", body: { repo, change: t.change } }),
       ...(v.can.includes("on") ? [act({ id: "on", label: "Turn delivery on", primary: false, path: "/v1/ship/delivery/on", body: { repo }, confirm: "Delivery goes on for every target, with no money limit and no end date. To set them, turn it on from the repository page." })] : []),
@@ -276,6 +277,26 @@ async function aloneKinds(key: string, dir: string): Promise<AloneKind[]> {
   aloneRead.set(dir, { stamp, at: Date.now(), kinds });
   return kinds;
 }
+const NO_NOTE_CONFIRM = "The note is removed. Runs never read it.";
+/** One card for each note that waits for a yes. The words are a reviewer's: data, shown as text, and a yes or a no counts only for the words shown. */
+export function needsOfNotes(repo: string, notes: readonly ReviewNote[]): Need[] {
+  return notes.map((n): Need => {
+    const from = n.from === "taken_back" ? `From change ${n.number}, which was taken back.` : n.from === "closed" ? `From pull request ${n.number}, which was closed without merging.` : `From a review of pull request ${n.number}.`;
+    const act = (id: "approve_note" | "drop_note", label: string, verb: string, confirm: string | null): NeedAction => ({ id, label, primary: id === "approve_note", method: "POST", path: `/v1/learning/reviews/${encodeURIComponent(n.id)}/${verb}`, body: { repo, shown: n.shown }, ask: [], confirm, instead: null });
+    return {
+      id: `note:${repo}:${n.id}`, kind: "approval", title: `A note from pull request ${n.number} waits for your yes`, repo, why: `${from} The note: "${n.text}"`, at: n.at, link: `#repo/${encodeURIComponent(repo)}/knowledge`,
+      run: null, question: null, items: [], pr_url: n.pr_url, goal: null, lines: null, odd: null, steps: [], app: null, risk: null,
+      actions: [act("approve_note", "Yes, later runs may read it", "approve", null), act("drop_note", "No, drop it", "drop", NO_NOTE_CONFIRM)],
+    };
+  });
+}
+const waitingNotes = new WeakMap<RouteCtx["db"], ReturnType<typeof notesWaiting>>();
+/** Only for a person the two routes let through: never an agent, a service, a viewer or a person held to some repositories. */
+function noteNeeds(ctx: RouteCtx): Need[] {
+  const a = currentActor();
+  if (a && a.kind !== "owner" && (a.kind !== "user" || isAgentActor(a) || a.repos !== null || !a.scopes.includes("work:start"))) return [];
+  return (waitingNotes.get(ctx.db) ?? []).filter((x) => !a || a.kind === "owner" || tenantOf(ctx.db, x.repo) === a.orgId).flatMap((x) => needsOfNotes(x.repo, x.notes));
+}
 /** The merges a person armed and nobody took back, as `owner/name#number`, last read with the delivery views. */
 const armedByPerson = new WeakMap<RouteCtx["db"], Set<string>>();
 /** The delivery views last read. The queue is made without waiting, so GET /v1/needs reads them just before it. */
@@ -293,6 +314,11 @@ async function readDeliveries(ctx: RouteCtx): Promise<void> {
   }
   deliveries.set(ctx.db, out);
   armedByPerson.set(ctx.db, armed);
+  try {
+    waitingNotes.set(ctx.db, notesWaiting(ctx.db));
+  } catch (e) {
+    process.stderr.write(`loki-control: notes that wait not read: ${e instanceof Error ? e.message : String(e)}\n`);
+  }
   if (!mayAllowAlone()) return;
   const kinds: { repo: string; kinds: AloneKind[] }[] = [];
   for (const { key, dir } of repositories(ctx.repoDir, null)) {
@@ -304,9 +330,9 @@ async function readDeliveries(ctx: RouteCtx): Promise<void> {
   }
   alones.set(ctx.db, kinds);
 }
-/** The delivery cards this person may act on, of the repositories of their organisation. */
+/** The delivery, merge-alone and note cards this person may act on, of the repositories of their organisation. */
 export function deliveryNeeds(ctx: RouteCtx): Need[] {
-  const may = deliveryRole(), a = currentActor(), alone = aloneNeeds(ctx);
+  const may = deliveryRole(), a = currentActor(), alone = [...aloneNeeds(ctx), ...noteNeeds(ctx)];
   if (!may.act) return alone;
   const as = signsAs();
   return [...alone, ...(deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || tenantOf(ctx.db, d.repo) === a!.orgId).flatMap((d) => needsOfDelivery(d.repo, withRepairs(ctx.db, deliveryFor(d.view, may), d.repo), as))];
@@ -405,6 +431,7 @@ function shortOfNeed(n: Need, now: number, due: string | null): string {
   if (n.id.startsWith("watch:")) return "paused by the watch";
   if (n.id.startsWith("job:")) return "a recurring job needs a look";
   if (n.id.startsWith("alone:")) return "may merge alone if you allow it";
+  if (n.id.startsWith("note:")) return "a note waits for your yes";
   if (n.id.startsWith("hole:")) return n.kind === "approval" ? "a fix waits for your go" : "a known hole needs a look";
   if (n.id.endsWith(":plan")) return due ? `builds by itself in ${inTime(Math.max(0, Date.parse(due) - now))}` : "plan waits for your go";
   if (n.kind === "question") return n.goal?.run_id ? "other parts of the goal go on" : "the goal asks you";
