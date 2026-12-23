@@ -17,7 +17,9 @@ import { Runners } from "./Runners";
 import { StandIns } from "./StandIns";
 import { DataTable, usePhone, type Column } from "./Table";
 import { useDo } from "./Admin";
-import { getSwitches, setSwitch } from "../lib/switches";
+import { getSwitches, setSwitch, type SwitchView } from "../lib/switches";
+import { SetUpFor } from "./GetStarted";
+import { PARTS } from "./Palette";
 import { ChatDoor } from "./ChatDoor";
 import { ModelLevels } from "./ModelLevels";
 import { ToolDoor } from "./ToolDoor";
@@ -316,45 +318,100 @@ function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
   return <><Dashboard tick={tick} /><Network share={share} onShare={share.set} owner={owner} /><Sessions /><Notices /><Backup /><ConnectComputer address={ours ?? (typeof location === "undefined" ? "" : location.origin)} reachable={!!ours || !ownComputer()} /><Providers who={who} /></>;
 }
 
-const DOORS: readonly [string, string, () => ReactNode][] = [
-  ["chat", "Chat", () => <ChatDoor />],
-  ["choose_model", "Choose for me", () => <ModelLevels />],
-  ["tools", "Company tools", () => <ToolDoor />],
-  ["signals", "Signals", () => <SignalDoor />],
-  ["a2a", "Other agents", () => <A2aDoor />],
-  ["saved_env", "Saved environments", () => null],
-  ["footprint", "Overlapping work", () => null],
-  ["backlog", "Backlog sorting", () => null],
-  ["preview", "Preview pointing", () => null],
-  ["numbers", "Numbers after release", () => <NumberDoor />],
-  ["events_out", "Events out", () => <EventsOut />],
-  ["keep_up", "Changes kept up to date", () => <p className="lk-f2">Each open pull request says when it was last brought up to date.</p>],
-  ["stations", "Your own steps", () => <OwnSteps />],
-  ["take", "Standing take", () => <p className="lk-f2">Set the number of issues a day on the Issues tab of a repository.</p>],
-];
-/** The parts that show only their switch while they are off. */
-const ONLY_SWITCH = new Set(["chat", "keep_up", "stations", "take"]);
+const LABELS = new Map(PARTS);
+const labelOf = (name: string): string => LABELS.get(name) ?? name;
+/** The form or the one-line hint a part shows under its switch. */
+const FORMS: Record<string, () => ReactNode> = {
+  chat: () => <ChatDoor />,
+  choose_model: () => <ModelLevels />,
+  tools: () => <ToolDoor />,
+  signals: () => <SignalDoor />,
+  a2a: () => <A2aDoor />,
+  numbers: () => <NumberDoor />,
+  events_out: () => <EventsOut />,
+  keep_up: () => <p className="lk-f2">Each open pull request says when it was last brought up to date.</p>,
+  stations: () => <OwnSteps />,
+};
 
-/** The doors and features under an organisation switch, one section each. A viewer who may not set one reads a single line about it. */
-function Doors() {
+const COUNT = ["no", "one", "two", "three", "four", "five", "six"];
+/** The one sentence a viewer who may not set reads about a group. */
+export function groupSentence(label: string, parts: readonly { name: string; on: boolean }[]): string {
+  const on = parts.filter((p) => p.on).map((p) => labelOf(p.name)), off = parts.length - on.length;
+  const all = parts.length === 1 ? "it is" : `all ${COUNT[parts.length] ?? parts.length} are`;
+  if (on.length === 0) return `${label}: ${all} off`;
+  if (off === 0) return `${label}: ${all} on`;
+  const names = on.length === 1 ? `${on[0]} is` : `${on.slice(0, -1).join(", ")} and ${on[on.length - 1]} are`;
+  return `${label}: ${names} on, the other ${off === 1 ? "one is" : `${COUNT[off] ?? off} are`} off`;
+}
+
+/** The parts under an organisation switch, in the groups the server names, with a filter. A viewer who may not set reads one sentence per group. */
+function Parts() {
   const read = useRead(getSwitches, []), { busy, run } = useDo();
+  const want = useRoute().query?.["part"] ?? null;
+  const [find, setFind] = useState(""), [opened, setOpened] = useState<Record<string, boolean>>({});
+  const sought = useRef<string | null>(null), loaded = !!read.data;
+  useEffect(() => {
+    if (!want) { sought.current = null; return; }
+    if (!loaded || sought.current === want) return;
+    sought.current = want;
+    setFind("");
+    setOpened({});
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`part-${want}`);
+      el?.scrollIntoView({ block: "start" });
+      el?.focus({ preventScroll: true });
+    });
+  }, [want, loaded]);
   if (read.err) return <Unread what="The switches could not be read." details={read.err.message} retry={read.again} />;
   if (!read.data) return <Loading what="Reading the switches" />;
-  const { switches, can } = read.data;
+  const { switches, groups, can } = read.data;
+  const inGroup = (names: readonly string[]): SwitchView[] => names.flatMap((n) => switches.filter((x) => x.name === n));
+  if (!can.set) return <>{groups.map((g) => <p key={g.key} className="lk-f2">{`${groupSentence(g.label, inGroup(g.names))}.`}</p>)}</>;
+  const put = (name: SwitchView["name"], v: boolean) => void run(async () => {
+    const a = await setSwitch(name, v);
+    read.set(a);
+    return a.switches.find((x) => x.name === name)?.say ?? "Saved.";
+  });
+  const q = find.trim().toLowerCase();
+  const found = groups.map((g) => ({ g, all: inGroup(g.names), list: inGroup(g.names).filter((x) => !q || `${labelOf(x.name)} ${x.say} ${g.label}`.toLowerCase().includes(q)) })).filter((f) => f.list.length);
+  const part = (sw: SwitchView) => {
+    const label = labelOf(sw.name), form = FORMS[sw.name];
+    const by = sw.by ? <span className="lk-f3">{`, set by ${byName(sw.by)}`}{sw.at ? <> <Time at={sw.at} /></> : null}</span> : null;
+    const spends = sw.spends ? <p className="lk-f3 lk-sm">{sw.spends}</p> : null;
+    return (
+      <section key={sw.name} id={`part-${sw.name}`} tabIndex={-1} className="lk-sect" aria-label={label}>
+        {sw.kind === "connect" && !sw.on ? (
+          <p className="lk-line"><b className="lk-name lk-grow">{label}</b><span className="lk-f3">Not set up</span><Button disabled={busy} aria-label={`Set up ${label}`} onClick={() => put(sw.name, true)}>Set up</Button></p>
+        ) : sw.kind === "connect" ? (
+          <>
+            <p className="lk-line"><b className="lk-name lk-grow">{label}</b><span>On{by}</span><Button disabled={busy} aria-label={`Turn off ${label}`} onClick={() => put(sw.name, false)}>Turn off</Button></p>
+            <p className="lk-f2">{sw.say}</p>
+            {spends}
+            {form?.()}
+          </>
+        ) : (
+          <>
+            <p className="lk-line"><Switch label={label} checked={sw.on} disabled={busy} onChange={(v) => put(sw.name, v)} /><b className="lk-name">{label}</b><span>{sw.on ? "On" : "Off"}{by}</span></p>
+            <p className="lk-f2">{sw.say}</p>
+            {spends}
+            {sw.name === "keep_up" && !sw.on ? null : <Fragment key={sw.on ? "on" : "off"}>{form?.()}</Fragment>}
+          </>
+        )}
+      </section>
+    );
+  };
   return (
     <>
-      {DOORS.map(([name, label, part]) => {
-        const sw = switches.find((x) => x.name === name), on = sw?.on ?? false;
-        if (!can.set) return <p key={name} className="lk-f2">{`${label} is ${on ? "on" : "off"}.`}</p>;
+      <SetUpFor compact />
+      <TextField label="Find a part" kind="search" value={find} onChange={(e) => setFind(e.target.value)} />
+      {found.length === 0 ? <p className="lk-line"><span className="lk-f2">No part matches</span><Button onClick={() => setFind("")}>Clear</Button></p> : null}
+      {found.map(({ g, all, list }) => {
+        const open = q ? true : opened[g.key] ?? all.some((x) => x.on || x.name === want);
         return (
-          <section key={name} className="lk-sect" aria-label={label}>
-            <h2>{label}</h2>
-            <p className="lk-line">
-              <Switch label={label} checked={on} disabled={busy} onChange={(v) => void run(async () => { const a = await setSwitch(name, v); read.set(a); return a.switches.find((x) => x.name === name)?.say ?? "Saved."; })} />
-              <span>{on ? "On" : "Off"}{sw?.by ? <span className="lk-f3">{`, set by ${byName(sw.by)}`}{sw.at ? <> <Time at={sw.at} /></> : null}</span> : null}</span>
-            </p>
-            {!on && ONLY_SWITCH.has(name) ? null : <Fragment key={on ? "on" : "off"}>{part()}</Fragment>}
-          </section>
+          <div key={g.key}>
+            <Fold label={`${g.label}, ${all.filter((x) => x.on).length} of ${all.length} on`} open={open} onToggle={() => setOpened((o) => ({ ...o, [g.key]: !open }))} />
+            {open ? list.map(part) : null}
+          </div>
         );
       })}
     </>
@@ -386,8 +443,8 @@ export function Settings({ tab, tick = 0, who, tenancy, start, tenancyState = "r
   else if (away && tenancyState === "error") body = <ErrorNote what="Who may use this Hub could not be read." who={plainScope(tenancyError ?? "")} action={<Button onClick={onRetry}>Try again</Button>} />;
   else if (noConnections) body = <ConnectNotAllowed />;
   else if (away) body = <Empty icon="lock" title="These pages are for admins" action={<Button href={href.settings("hub")}>Go to This Hub</Button>}>{tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."}</Empty>;
-  else if (shown === "hub") body = <><Hub tick={tick} who={who} />{seen.has("connections") ? null : <Doors />}</>;
-  else if (shown === "connections") body = <><Connect /><Doors /></>;
+  else if (shown === "hub") body = <><Hub tick={tick} who={who} />{seen.has("connections") ? null : <Parts />}</>;
+  else if (shown === "connections") body = <><Connect /><Parts /></>;
   else if (shown === "runners") body = <Runners tick={tick} />;
   else if (shown === "people") body = <PeopleLimits who={who} tick={tick} />;
   else if (shown === "access") body = <Access who={who} tick={tick} />;

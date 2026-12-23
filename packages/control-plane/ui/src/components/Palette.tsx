@@ -11,6 +11,14 @@ import { Icon } from "./Icon";
 
 export interface PaletteAction { group: string; label: string; /** for a Keys row: the key (the Keys dialog of App.tsx lists them; the search does not) */ cli?: string; go: () => void; words?: string }
 
+/** The parts of Connections behind an organisation switch: the name the server knows and the words a person reads. */
+export const PARTS: readonly (readonly [string, string])[] = [
+  ["backlog", "Backlog"], ["chat", "Chat"], ["signals", "Signals"], ["a2a", "Other agents"],
+  ["choose_model", "Choose for me"], ["saved_env", "Environments"], ["footprint", "Overlapping work"], ["tools", "Company tools"], ["preview", "Preview pointing"],
+  ["keep_up", "Changes kept up to date"], ["stations", "Your own steps"],
+  ["events_out", "Events out"], ["numbers", "Numbers after release"],
+];
+
 /** The fixed entries: the six pages and their tabs, Start, and the theme switch. The pages come from MENU (lib/nav.ts), so the palette cannot list a page the menu lacks.
  *  org the People and Access tabs only for an admin with tenancy on. */
 export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () => void; onToggleTheme: () => void }): PaletteAction[] {
@@ -31,6 +39,7 @@ export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () =>
     ["Connections", "#settings/connections", "outside parts test remove put back notice webhook email slack teams deploy database secrets code host model"], ["Runners", "#settings/runners", "machines fleet"], ["What is real today", "#settings/real", "features code only proven"], ["Get started", "#settings/start", "first run setup connect"],
   ];
   for (const [label, h, w] of tabs) a.push({ group: "Go to", label, go: to(h), words: w });
+  for (const [name, label] of PARTS) a.push({ group: "Go to", label: `Settings: ${label}`, go: to(`#settings/connections?part=${name}`), words: "switch turn on off part connections" });
   if (o.org) { a.push({ group: "Go to", label: "People and roles", go: to("#settings/people"), words: "organisation admin members" }); a.push({ group: "Go to", label: "Access, endpoints and audit", go: to("#settings/access"), words: "endpoints retention tenants tokens audit export" }); }
   for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 4"], ["Start", "n"], ["Open this search", "/, Shift K or Ctrl K"], ["Show these keys", "?"]] as const)
     a.push({ group: "Keys", label, cli, go: () => undefined });
