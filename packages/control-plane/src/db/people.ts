@@ -95,7 +95,7 @@ interface Facts { base_url: string; domains: unknown; required: unknown; draft: 
 const factsOf = (db: Db, orgId: string): Facts | null => (db.$client.query("select base_url, domains, required, draft, last_test from sso_providers where org_id = ?").get(orgId) as Facts | null) ?? null;
 export const domainsOf = (db: Db, orgId: string): string[] => domainsCell(factsOf(db, orgId)?.domains) ?? [];
 /** Anything but a plain "no" holds: a damaged cell never lets people in another way. */
-export const isRequired = (db: Db, orgId: string): boolean => { const f = factsOf(db, orgId); return !!f && f.base_url !== "" && f.required !== 0; };
+export const isRequired = (db: Db, orgId: string): boolean => { const f = factsOf(db, orgId); return !!f && (f.required === 1 || (f.base_url !== "" && f.required !== 0)); };
 /** The draft as it was saved; null when there is none, or when what is stored is no settings any more. */
 export function draftOf(db: Db, orgId: string): ProviderIn | null {
   const d = objectCell(factsOf(db, orgId)?.draft) as ProviderIn | null;
@@ -150,7 +150,7 @@ export function setDomains(db: Db, orgId: string, list: unknown): string[] {
   for (const d of clean) if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/.test(d)) refuse(`'${String(d).slice(0, 80)}' is not an e-mail domain; write it like acme.com`);
   for (const r of db.$client.query("select org_id, domains from sso_providers where org_id <> ?").all(orgId) as { org_id: string; domains: unknown }[]) {
     const held = domainsCell(r.domains), clash = held && clean.find((d) => held.includes(d));
-    if (!held && clean.length) refuse(`the e-mail domains of the organisation ${r.org_id} could not be read, so no domain can be taken until they are saved again`);
+    if (!held && clean.length) refuse("the e-mail domains of another organisation on this Hub could not be read, so no domain can be taken until its admin saves them again");
     if (clash) refuse(`${clash} already belongs to another organisation`);
   }
   db.$client.query("update sso_providers set domains = ? where org_id = ?").run(JSON.stringify(clean), orgId);
