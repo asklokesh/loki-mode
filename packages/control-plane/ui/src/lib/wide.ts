@@ -2,6 +2,7 @@
 // Reads go through hubGet, posts through sendJson, so the token header and the error sentences are the ones every other page has. The words are pure.
 import { sendJson, type Need } from "../api";
 import type { AfterEnd, ItemPlace, Sign, UndoLine, WideCounts, WideEvent, WideExample, WideForecast, WideItem, WidePlan, WideRecord, WideSummary } from "../../../../../loki-ts/src/wide/types";
+import { moneyText } from "./model";
 import { hubGet } from "./pages";
 
 export type { AfterEnd, Sign, UndoLine, WideCounts, WideEvent, WideExample, WideForecast, WideItem, WidePlan };
@@ -160,7 +161,8 @@ export function prOf(t: { pr_url: string | null; pr_state: string | null } | nul
   return { url: /^https?:\/\//i.test(t.pr_url) ? t.pr_url : null, text: n ? `#${n}` : "pull request", state: t.pr_state ?? "" };
 }
 
-const money = (n: number): string => `$${n.toFixed(2)}`;
+/** An amount a person set (where the work stops), not a measured cost. */
+const amount = (n: number): string => `$${n.toFixed(2)}`;
 const span = (lo: number, hi: number): string => {
   const f = (m: number): string => (m >= 90 ? `${Math.round(m / 6) / 10} hours` : `${Math.max(1, Math.round(m))} minutes`);
   return Math.round(lo) === Math.round(hi) ? `about ${f(lo)}` : `${f(lo)} to ${f(hi)}`;
@@ -172,11 +174,11 @@ export function beforeGo(v: Pick<WideSummary, "plan" | "counts" | "forecast" | "
   if (!f || f.from === "nothing yet" || f.usd_low === null || f.usd_high === null) rows.push(["Cost and time", "No figure yet: this Hub has no finished run. The first runs will give one."]);
   else {
     const src = f.from === "the pilot" ? "the pilot" : `your last ${plural(f.n, "run", "runs")} on this Hub`;
-    rows.push(["Cost", `About ${money(f.usd_low)} to ${money(f.usd_high)}, from ${src}.`]);
+    rows.push(["Cost", `About ${moneyText(f.usd_low)} to ${moneyText(f.usd_high)}, from ${src}.`]);
     if (f.minutes_low !== null && f.minutes_high !== null) rows.push(["Time", `${span(f.minutes_low, f.minutes_high).replace(/^a/, "A")} of run time in all.`]);
   }
   if (v.by_owner?.length) rows.push(["Pull requests per owner", v.by_owner.map((o) => `${o.owner} ${o.repos}${o.open ? ` (${o.open} open now)` : ""}`).join(", ")]);
-  if (v.plan.stop_at_usd) rows.push(["Stops at", money(v.plan.stop_at_usd)]);
+  if (v.plan.stop_at_usd) rows.push(["Stops at", amount(v.plan.stop_at_usd)]);
   if (v.plan.per_owner_open) rows.push(["At most open per owner", String(v.plan.per_owner_open)]);
   return rows;
 }

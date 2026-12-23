@@ -82,8 +82,18 @@ export const chipText = (r: RunRow): string => (isRunning(r) ? (r.current_stage 
 
 export const runKey = (r: Pick<RunRow, "source_id" | "run_id">): string => `${r.source_id}/${r.run_id}`;
 
-export const money = (r: Pick<RunRow, "cost_usd" | "partial_usd">): string =>
-  typeof r.cost_usd === "number" ? `$${r.cost_usd.toFixed(2)}` : typeof r.partial_usd === "number" && r.partial_usd > 0 ? `$${r.partial_usd.toFixed(2)}+` : "unpriced";
+/** The one way a cost is written. A price nobody measured is said so, never $0.00 and never a guess: 0 counts only when the row recorded tokens. */
+export function moneyText(usd: number | null | undefined, o: { partial?: number | null; tokens?: number | null } = {}): string {
+  if (typeof usd === "number" && Number.isFinite(usd)) {
+    if (usd > 0) return `$${usd.toFixed(2)}`;
+    return usd === 0 && (o.tokens ?? 0) > 0 ? "$0.00" : "not measured";
+  }
+  return typeof o.partial === "number" && o.partial > 0 ? `$${o.partial.toFixed(2)} so far, not all measured` : "not measured";
+}
+const tokensOf = (r: Partial<Pick<RunRow, "input_tokens" | "output_tokens">>): number | null =>
+  typeof r.input_tokens === "number" && typeof r.output_tokens === "number" ? r.input_tokens + r.output_tokens : null;
+export const money = (r: Pick<RunRow, "cost_usd" | "partial_usd"> & Partial<Pick<RunRow, "input_tokens" | "output_tokens">>): string =>
+  moneyText(r.cost_usd, { partial: r.partial_usd, tokens: tokensOf(r) });
 
 const semver = (v: string): number[] | null => { const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(v.trim()); return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null; };
 /** E3: "11.220.0 is available; this Hub runs 11.212.1" when the server reports a newer published release than the one it runs, else null
@@ -108,12 +118,13 @@ export function unpricedWhy(r: CostFacts): string | null {
   const use = usageWords(r), used = use ? ` It used ${use}.` : "";
   if (r.total_sessions === 0) return r.status === "running" ? "No model session has finished yet, so nothing is measured so far." : `No model session recorded a cost for this run.${used}`;
   const why = "a run on a subscription has no dollar price, and some providers report none";
-  if (r.measured_sessions > 0) return `${r.measured_sessions} of ${r.total_sessions} sessions reported a dollar price, so ${money(r)} is the least this run cost. The others reported none: ${why}.${used}`;
+  if (r.measured_sessions > 0) return `${r.measured_sessions} of ${r.total_sessions} sessions reported a dollar price, so ${moneyText(r.partial_usd)} is the least this run cost. The others reported none: ${why}.${used}`;
   return `No session reported a dollar price: ${why}. Loki shows no figure rather than a guess.${used}`;
 }
-/** E2: a run's spend as a short phrase for a header ("$1.20 spent", "12 thousand tokens in and 40 thousand out, no dollar price"), never "unpriced spent". */
+/** E2: a run's spend as a short phrase for a header ("$1.20 spent", "12 thousand tokens in and 40 thousand out, no dollar price"), never "not measured spent". */
 export function spentPhrase(r: CostFacts): string {
-  if (typeof r.cost_usd === "number" || (typeof r.partial_usd === "number" && r.partial_usd > 0)) return `${money(r)} spent`;
+  const said = money(r);
+  if (said !== "not measured") return typeof r.cost_usd === "number" ? `${said} spent` : said;
   const use = usageWords(r);
   return use ? `${use}, no dollar price` : r.status === "running" && r.total_sessions === 0 ? "nothing measured yet" : "no dollar price";
 }
@@ -414,8 +425,11 @@ export function builtBy(s: Pick<RunStatement, "adapter" | "adapter_version" | "m
 }
 /** The models line the run's pull request carries (who took over when a model stopped, a checker that is not Loki's own), or null when the run recorded none. */
 export const modelsLine = (events: readonly { type: string; data: Record<string, unknown> }[] | null): string | null => { const l = [...(events ?? [])].reverse().find((e) => e.type === "receipt.sealed")?.data?.["route_line"]; return typeof l === "string" && l !== "" ? l : null; };
-/** Total spend of a piece of work: the server's sum, or "unpriced" when it sent none (never $0 for an unpriced attempt). */
-export const workMoney = (usd: number | null | undefined): string => (typeof usd === "number" && Number.isFinite(usd) ? `$${usd.toFixed(2)} in all` : "unpriced");
+/** Total spend of a piece of work: the server's sum, or "not measured" when it sent none (never $0 for a price nobody measured). */
+export const workMoney = (usd: number | null | undefined, tokens: number | null = null): string => {
+  const said = moneyText(usd, { tokens });
+  return said === "not measured" ? said : `${said} in all`;
+};
 /** A piece of work's title. Work whose run has read no task yet has none (the server sends the run's id then): that is said in words, the id stands in the line below. */
 export const untitled = (i: Pick<WorkItem, "title" | "issue_ref" | "latest">): boolean => !i.issue_ref && (!i.title || i.title === i.latest.run_id);
 export const workTitle = (i: Pick<WorkItem, "title" | "issue_ref" | "latest">): string => (untitled(i) ? (i.latest.ended_at ? "Ended before its task was read" : "Reading its task") : i.title || i.issue_ref!);

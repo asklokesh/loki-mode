@@ -1,8 +1,8 @@
 // Pure helpers for the Hub pages (Repo, Runners, Spend, Get started): label colours, totals from GET /v1/work and the first-run
 // step states. New file: model.ts owns one run's words; these read the Hub contract's shapes.
 // Only hubGet fetches; everything else is pure, so each page's numbers can be checked from fixed inputs.
-import { authToken, failIfNotOk, refuseOwnerOnly, type WorkItem, type WorkResponse, type WorkResults } from "../api";
-import { labelWord } from "./model";
+import { authToken, failIfNotOk, refuseOwnerOnly, type WorkResponse, type WorkResults } from "../api";
+import { labelWord, moneyText } from "./model";
 
 /** GET a route api.ts has no function for (doctor, fleet summary), with the same token header and the same error sentences api.ts uses. */
 export async function hubGet<T>(path: string): Promise<T> {
@@ -17,7 +17,7 @@ export interface DoctorCheck { name: string; status: "pass" | "warn" | "fail"; d
 /** The words on a chip: one of the four labels through the one display mapper (lib/model.ts labelWord), RUNNING, or "no label". */
 export const labelText = (label: string | null | undefined): string => labelWord(label) || "NO LABEL";
 
-export const usd = (n: number): string => `$${n.toFixed(2)}`;
+export const usd = (n: number): string => moneyText(n);
 /** The caption under Pieces of work: only the counts that are not zero, as the server counted them. */
 export function piecesCaption(w: Pick<WorkResponse, "counts" | "results">): string {
   const v = w.results?.verified ?? 0, c = w.counts;
@@ -29,10 +29,6 @@ export const spentCaption = (r: WorkResults | undefined): string => (!r || r.pie
 /** Everything spent on finished work divided by the pieces that were verified, so failed work counts against it; "not measured" when none is both verified and priced. */
 export const perVerifiedText = (r: WorkResults | undefined): string => (!r ? "..." : r.cost_per_verified_usd === null ? "not measured" : usd(r.cost_per_verified_usd));
 export const perVerifiedCaption = (r: WorkResults | undefined): string => (!r ? "" : r.verified === 0 ? "nothing verified yet" : r.cost_per_verified_n === 0 ? "no verified work is fully priced" : `all finished work, over the ${r.cost_per_verified_n} verified`);
-/** A piece of work's money: its priced total, or "unpriced". */
-export const workMoney = (w: Pick<WorkItem, "cost_usd_total">): string => (typeof w.cost_usd_total === "number" ? usd(w.cost_usd_total) : "unpriced");
-/** The latest attempt's money. */
-export const latestMoney = (w: Pick<WorkItem, "latest">): string => (typeof w.latest?.cost_usd === "number" ? usd(w.latest.cost_usd) : "unpriced");
 
 /** The first-run steps' state from what the server knows. null: the server could not say (the step shows no tick and no claim). */
 export interface StepFacts { doctor: { fail: number; warn: number; pass: number } | null; reporters: number | null; runs: number | null; finished: number | null }
