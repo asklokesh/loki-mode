@@ -19,7 +19,6 @@ import { ownerOrg } from "../../db/tenancy.ts";
 import type { RouteCtx } from "./index.ts";
 import { cancel, enqueue, hasEndings, normRepo, queueGuard, queueLimits, startRefOk, type QueueLimits, type QueueResult } from "./queue.ts";
 
-export const CAMPAIGN_STATES = ["draft", "running", "paused", "done", "stopped"] as const;
 export const ITEM_STATES = ["pending", "queued", "done", "failed", "cancelled", "skipped"] as const;
 /** Caps on what one client may store: items per campaign, items per POST, open campaigns, running campaigns, concurrency. */
 export const CAMPAIGN_CAPS = { maxItems: 5000, maxBatch: 200, maxCampaigns: 1000, maxRunning: 100, maxConcurrency: 100 } as const;

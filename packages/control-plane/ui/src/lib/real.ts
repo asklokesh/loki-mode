@@ -19,4 +19,3 @@ export function realGroups(rows: readonly RealRow[]): RealGroups {
   };
 }
 export { EVIDENCE_WORD, EXPERIMENTAL_HEADING };
-export const REAL_WORD: Record<RealState, string> = { live: "live", prev: "preview", none: "not built" };
