@@ -305,8 +305,8 @@ export function mount(ctx: RouteCtx): void {
   /** Work started from a thread, here or through the queue, says there how it ended, once, and once that it was merged. A post that fails is tried again after a growing pause, five times in all. */
   const tries = new Map<string, { n: number; next: number }>();
   let ending = false;
-  /** An older end is old news: a queued line or a merge of it gets no post. */
-  const NEWS_MS = 7 * 86_400_000;
+  /** An older end is old news: a queued line gets no post. */
+  const NEWS_MS = 7 * 86_400_000, MERGE_NEWS_MS = 30 * 86_400_000; // a merge waits for a person, so its line is looked for longer after the end was said
   const isNews = (ended: string | null): boolean => ended !== null && Date.now() - Date.parse(ended) <= NEWS_MS;
   const due = (key: string): boolean => {
     const t = tries.get(key);
@@ -330,7 +330,7 @@ export function mount(ctx: RouteCtx): void {
       const open = sql().query("select * from chat_lines l where l.org_id = ? and l.adapter = ? and l.kind = 'start' and l.work is not null and l.item_id is not null and l.item_id != 'starting' and not exists (select 1 from chat_lines e where e.org_id = l.org_id and e.id = l.id || ':end:say')").all(org(), a.name) as Line[];
       // an end that was itself the merge is not told a second time; an end said long ago has no merge left to tell
       const unmerged = sql().query("select l.* from chat_lines l join chat_lines e on e.org_id = l.org_id and e.id = l.id || ':end:say' where l.org_id = ? and l.adapter = ? and l.kind = 'start' and l.work is not null and l.item_id is not null and e.at >= ? and e.text not like 'The work ended: merged.%' and not exists (select 1 from chat_lines g where g.org_id = l.org_id and g.id = l.id || ':merged:say')")
-        .all(org(), a.name, new Date(Date.now() - NEWS_MS).toISOString()) as Line[];
+        .all(org(), a.name, new Date(Date.now() - MERGE_NEWS_MS).toISOString()) as Line[];
       if (unmerged.length || open.some((l) => !l.item_id!.startsWith("here-"))) syncWork(db);
       for (const l of open) {
         const key = `${l.id}:end`;
@@ -349,7 +349,7 @@ export function mount(ctx: RouteCtx): void {
         const key = `${l.id}:merged`;
         if (!due(key)) continue;
         const end = workEndSay(sql(), org(), l.work!);
-        if (!end?.merged || !isNews(end.ended)) continue;
+        if (!end?.merged) continue;
         const pr = /Pull request: (\S+)/.exec(end.say)?.[1];
         await tell(a, l, key, `Merged.${pr ? ` Pull request: ${pr}` : ""} ${pageOf(l.work!)}`);
       }

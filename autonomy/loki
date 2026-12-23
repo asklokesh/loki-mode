@@ -4536,8 +4536,6 @@ cmd_config() {
             echo "  adversarial_testing  Adversarial testing: true, false (default: true)"
             echo "  spawn_timeout        [DEPRECATED] No effect since WAVE9 (no consumer); accepted for back-compat"
             echo "  spawn_retries        [DEPRECATED] No effect since WAVE9 (no consumer); accepted for back-compat"
-            echo "  notify.slack         Slack webhook URL"
-            echo "  notify.discord       Discord webhook URL"
             echo "  budget               Cost budget limit in USD"
             ;;
         *)
@@ -4642,19 +4640,13 @@ cmd_config_set() {
                 echo -e "${RED}Invalid session.keep_env: $value (expected NAME,NAME or a prefix ending in *, such as PG*)${NC}"; return 1
             fi
             ;;
-        notify.slack|notify.discord)
-            # Validate webhook URLs: must be https
-            if ! echo "$value" | grep -qiE '^https://'; then
-                echo -e "${RED}Invalid webhook URL: must start with https://${NC}"; return 1
-            fi
-            ;;
         *)
             echo -e "${RED}Unknown configuration key: '$key'${NC}"
             echo ""
             echo "Valid keys: maxTier, provider, issue.provider, blind_validation,"
             echo "  adversarial_testing, spawn_timeout, spawn_retries, budget,"
             echo "  model.planning, model.development, model.fast,"
-            echo "  notify.slack, notify.discord, session.keep_env (--global only)"
+            echo "  session.keep_env (--global only)"
             echo ""
             echo "Run 'loki config' for details on each key."
             return 1
@@ -4860,7 +4852,6 @@ cmd_config_show() {
     echo "  complexity:       ${LOKI_COMPLEXITY:-auto}"
     echo "  maxTier:          ${LOKI_MAX_TIER:-(unlimited)}"
     echo "  budget:           ${LOKI_BUDGET_LIMIT:-(no limit)}"
-    echo "  notifications:    ${LOKI_NOTIFICATIONS:-true}"
     echo "  dashboard port:   ${LOKI_CONTROL_PORT:-47821} (Control Plane)"
     echo ""
     echo "Supported settings: docs/environment-variables.md"
@@ -5391,11 +5382,9 @@ EOF
 # is in neither list. Entry: NAME|what it reaches.
 _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_WEBHOOK_URL|custom webhook notifications"
-    "LOKI_SLACK_WEBHOOK|Slack notifications"
     "LOKI_SLACK_WEBHOOK_URL|Slack run events (loki-ts)"
     "LOKI_TEAMS_WEBHOOK_URL|Microsoft Teams notices"
     "LOKI_SMTP_URL|mail server for notices"
-    "LOKI_DISCORD_WEBHOOK|Discord notifications"
     "LOKI_TRACE_ENDPOINT|run trace export (spans of names, times, cost and labels)"
     "LOKI_OTEL_ENDPOINT|run trace export (older name of LOKI_TRACE_ENDPOINT)"
     "LOKI_MIROFISH_URL|MiroFish market-simulation service"

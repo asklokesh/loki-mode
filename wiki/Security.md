@@ -111,7 +111,7 @@ Never commit secrets to version control:
 # Create .env file
 cat > .env << 'EOF'
 ANTHROPIC_API_KEY=sk-ant-xxx
-LOKI_SLACK_WEBHOOK=https://hooks.slack.com/xxx
+LOKI_SLACK_WEBHOOK_URL=https://hooks.slack.com/xxx
 EOF
 
 # Add to .gitignore
@@ -124,8 +124,7 @@ Webhook URLs should be stored in environment variables:
 
 ```bash
 # Secure storage
-export LOKI_SLACK_WEBHOOK="$(<~/.secrets/slack-webhook)"
-export LOKI_DISCORD_WEBHOOK="$(<~/.secrets/discord-webhook)"
+export LOKI_SLACK_WEBHOOK_URL="$(<~/.secrets/slack-webhook)"
 ```
 
 ---

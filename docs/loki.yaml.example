@@ -47,4 +47,4 @@ verify:
 
 notifications:
   # NAME of the env var holding the Slack webhook URL  (env: LOKI_SLACK_WEBHOOK_ENV)
-  slack_webhook_env: LOKI_SLACK_WEBHOOK
+  slack_webhook_env: LOKI_SLACK_WEBHOOK_URL

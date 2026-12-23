@@ -299,7 +299,6 @@ docker run -it \
 | `LOKI_DASHBOARD` | `true` asks for the dashboard and its API (the container wrappers set it) | unset |
 | `LOKI_DASHBOARD_PORT` | Host port for a container's dashboard (`loki docker start --api`, `loki sandbox`, compose); the Control Plane listens on 47821 inside | `47822` |
 | `LOKI_CONTROL_TOKEN` | Dashboard/API bearer token; unset: one is written to `.loki/dashboard/control-token` (0600) | unset |
-| `LOKI_NOTIFICATIONS` | Desktop and webhook notifications (`autonomy/notify.sh`) | `true` |
 
 ### Sandbox (`loki sandbox`)
 

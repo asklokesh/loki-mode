@@ -82,7 +82,7 @@ export const NOTIFIERS: Record<string, Notifier> = {
   },
   desktop: {
     channel: "desktop",
-    address: (env) => (env.LOKI_NOTIFY_DESKTOP !== "0" && process.stdout.isTTY === true && !env.CI && (process.platform === "darwin" || (process.platform === "linux" && !!(env.DISPLAY || env.WAYLAND_DISPLAY))) ? "this computer" : null),
+    address: (env) => (!/^(0|false|off|no)$/i.test(env.LOKI_NOTIFY_DESKTOP ?? "") && process.stdout.isTTY === true && !env.CI && (process.platform === "darwin" || (process.platform === "linux" && !!(env.DISPLAY || env.WAYLAND_DISPLAY))) ? "this computer" : null),
     where: () => "on by default in a terminal on a computer with a screen; LOKI_NOTIFY_DESKTOP=0 turns it off",
     send: (_to, n, env) => show(shown(n.title), shown(n.lines[0]?.[1] ?? ""), env),
   },

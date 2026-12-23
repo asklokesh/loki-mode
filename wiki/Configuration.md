@@ -372,7 +372,7 @@ Never commit secrets to version control. Use environment variables for:
 
 ```bash
 # .env (gitignored)
-LOKI_SLACK_WEBHOOK=https://hooks.slack.com/...
+LOKI_SLACK_WEBHOOK_URL=https://hooks.slack.com/...
 LOKI_API_TOKEN=secret_token
 ```
 

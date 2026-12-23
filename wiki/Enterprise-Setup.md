@@ -127,7 +127,7 @@ Set with `loki enterprise sign-in set <org> oidc|saml`, not with environment var
 | `LOKI_GITHUB_SYNC` | -- | Enable GitHub sync |
 | `SLACK_BOT_TOKEN` | -- | Slack bot token (`loki slack serve`) |
 | `SLACK_SIGNING_SECRET` | -- | Slack signing secret (`loki slack serve`, `loki trigger` `/slack`) |
-| `LOKI_SLACK_WEBHOOK` | -- | Slack webhook URL |
+| `LOKI_SLACK_WEBHOOK_URL` | -- | Slack webhook URL |
 | `TEAMS_SECURITY_TOKEN` | -- | Teams outgoing webhook security token (`loki trigger` `/teams`) |
 
 ## SDKs

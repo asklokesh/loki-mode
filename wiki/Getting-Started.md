@@ -177,7 +177,7 @@ notifications:
 Or set environment variables:
 
 ```bash
-export LOKI_SLACK_WEBHOOK="https://hooks.slack.com/..."
+export LOKI_SLACK_WEBHOOK_URL="https://hooks.slack.com/..."
 export LOKI_MAX_RETRIES=100
 ```
 

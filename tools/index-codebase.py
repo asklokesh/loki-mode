@@ -65,7 +65,6 @@ SHELL_PATTERNS = [
     "autonomy/playwright-verify.sh",
     "autonomy/sandbox.sh",
     "autonomy/migration-agents.sh",
-    "autonomy/notify.sh",
     "autonomy/telemetry.sh",
     "autonomy/voice.sh",
     "autonomy/council-v2.sh",

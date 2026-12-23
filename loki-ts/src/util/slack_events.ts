@@ -1,5 +1,5 @@
 // D51-A4: notices for the v10 engine (PR opened, BLOCKED, finished). One entry point; the sending is util/notify.ts (webhook, email, slack, teams).
-// The Slack payload mirrors autonomy/notify.sh _notify_slack. No address is ever logged.
+// No address is ever logged.
 import { createHmac } from "node:crypto";
 import { anyChannelSet, askTimeoutMs, cleanLink, notifyTimeoutMs, sendNotice, type Notice, type NoticeIds } from "./notify.ts";
 import { fourLines, labelOf, leftLine, type RunResult } from "../engine10/hold_labels.ts";

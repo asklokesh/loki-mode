@@ -89,7 +89,7 @@ LOKI_CONFIG_MAP=(
     "github.limit:LOKI_GITHUB_LIMIT"
     "github.pr_label:LOKI_GITHUB_PR_LABEL"
     # notifications
-    "notifications.enabled:LOKI_NOTIFICATIONS"
+    "notifications.enabled:LOKI_NOTIFY_DESKTOP"
     "notifications.sound:LOKI_NOTIFICATION_SOUND"
 )
 
@@ -193,8 +193,6 @@ LOKI_ENV_EXTRA_ALLOWLIST=(
     LOKI_BUDGET_LIMIT        # e10ext/budget_cap.ts (cost cap)
     LOKI_PROVIDER            # engine10/supervisor.ts (provider select)
     LOKI_MAX_TIER            # util/claude_model.ts, providers/claude.sh (tier cap)
-    LOKI_SLACK_WEBHOOK       # autonomy/notify.sh (notify)
-    LOKI_DISCORD_WEBHOOK     # autonomy/notify.sh (notify)
     LOKI_BLIND_VALIDATION    # autonomy/loki config show (consumer was run.sh)
     LOKI_ADVERSARIAL_TESTING # autonomy/loki config show (consumer was run.sh)
     LOKI_SPAWN_TIMEOUT       # no consumer since run.sh was removed

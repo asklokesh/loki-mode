@@ -226,17 +226,14 @@ export LOKI_COMPLETION_PROMISE="ALL TESTS PASSING 100%"
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LOKI_NOTIFICATIONS` | `true` | Enable notifications |
-| `LOKI_NOTIFICATION_SOUND` | `true` | Play notification sounds |
-| `LOKI_SLACK_WEBHOOK` | - | Slack incoming webhook URL |
-| `LOKI_DISCORD_WEBHOOK` | - | Discord webhook URL |
+| `LOKI_SLACK_WEBHOOK_URL` | - | Slack incoming webhook URL |
+| `LOKI_NOTIFY_DESKTOP` | on in a terminal | `0` turns off the notice on your own screen |
 | `LOKI_WEBHOOK_URL` | - | Generic webhook URL |
 | `LOKI_WEBHOOK_SECRET` | - | HMAC-SHA256 key for the `X-Loki-Signature: sha256=<hex>` header (receivers recompute it over the raw body); without it nothing is sent |
-| `LOKI_PROJECT` | - | Project name for notifications |
 
 **Example - Slack notifications:**
 ```bash
-export LOKI_SLACK_WEBHOOK="https://hooks.slack.com/services/T00/B00/xxx"
+export LOKI_SLACK_WEBHOOK_URL="https://hooks.slack.com/services/T00/B00/xxx"
 ```
 
 ---
@@ -252,7 +249,7 @@ loki start ./my-prd.md
 ### Development Setup
 ```bash
 export LOKI_DASHBOARD=true
-export LOKI_SLACK_WEBHOOK="https://hooks.slack.com/..."
+export LOKI_SLACK_WEBHOOK_URL="https://hooks.slack.com/..."
 export LOKI_MAX_RETRIES=100
 ```
 
@@ -280,7 +277,6 @@ Sign-in through an identity provider is set with `loki enterprise sign-in`, not 
 ### CI/CD Setup
 ```bash
 export LOKI_DASHBOARD=false
-export LOKI_NOTIFICATIONS=false
 export LOKI_MAX_ITERATIONS=100
 export LOKI_COMPLEXITY=simple
 ```
