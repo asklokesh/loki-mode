@@ -1081,9 +1081,10 @@ for route in claude opencode; do
     MKN="$(ls "$T/mask-$route"/prompt.* 2>/dev/null | wc -l | tr -d ' ')"
     grep -rqF "$MKTOK" "$HOME/.loki/blind" "$REPO/calc.test.ts" 2>/dev/null && MKRAW=yes || MKRAW=no # the raw record, held outside the repository (or the test that prints it), so the plant is real
     MKSEEN="$(cat "$T/mask-$route"/prompt.* 2>/dev/null | grep -c "login used")"
-    [ "$MKN" -ge 2 ] && [ "$MKRAW" = yes ] && [ "$MKSEEN" -ge 1 ] && grep -qF "The old build logged in with [REDACTED:GITHUB_TOKEN]" "$T/mask-$route"/prompt.implement* && ! grep -qF -e "$MKTOK" -e "$MKTASK" "$T/mask-$route"/prompt.* \
+    MKKEPT="$(grep -rlF -e "$MKTOK" -e "$MKTASK" "$REPO/.loki" 2>/dev/null | sed "s|^$REPO/||" | tr '\n' ' ')" # no file of the repository's .loki folder (run folder, saved brief) keeps either token
+    [ "$MKN" -ge 2 ] && [ "$MKRAW" = yes ] && [ "$MKSEEN" -ge 1 ] && [ -z "$MKKEPT" ] && grep -qF "The old build logged in with [REDACTED:GITHUB_TOKEN]" "$T/mask-$route"/prompt.implement* && ! grep -qF -e "$MKTOK" -e "$MKTASK" "$T/mask-$route"/prompt.* \
         && ok "mask ($route route): a token a proof step printed and one in the task reach none of the model calls ($MKN prompt files, $MKSEEN lines quote the step)" \
-        || { bad "mask ($route route): prompt files $MKN, raw record holds the token: $MKRAW, lines that quote the step: $MKSEEN, prompts that hold a token: $(grep -lF -e "$MKTOK" -e "$MKTASK" "$T/mask-$route"/prompt.* 2>/dev/null | sed 's|.*/||' | tr '\n' ' ')"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
+        || { bad "mask ($route route): prompt files $MKN, raw record holds the token: $MKRAW, lines that quote the step: $MKSEEN, files under .loki that hold a token: $MKKEPT, prompts that hold a token: $(grep -lF -e "$MKTOK" -e "$MKTASK" "$T/mask-$route"/prompt.* 2>/dev/null | sed 's|.*/||' | tr '\n' ' ')"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 done
 
 finish
