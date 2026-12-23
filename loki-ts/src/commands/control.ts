@@ -693,7 +693,7 @@ export interface SuperviseDeps {
 }
 
 /** #743 layer 1: the `loki control serve` wrapper keeps its server child up. Exit 0 (install gone, a stop from the dashboard) and a stopping
- *  wrapper or a stop record end it with 0; exit 2 (a configuration refusal) ends it with 2 and a recorded give-up; the first server finding its
+ *  wrapper or a stop record end it with 0; exit 2 (the server said why: a configuration it refuses, a database or disk that does not work) ends it with 2 and a recorded give-up; the first server finding its
  *  port taken (exit 3) ends it with 3 and records nothing (a respawn finding it taken is a crash like any other); exit 75 is a requested restart
  *  (respawned after 200 ms, not counted). Anything else, a signal death included, is a crash: recorded, then respawned after 1, 2, 4, 8, 16 s
  *  (base * 2^(n-1), at most 30 s; n = crashes in the last 10 minutes). More than `max` crashes in 10 minutes or `dayMax` in 24 hours is a
@@ -708,8 +708,8 @@ export async function superviseChild(d: SuperviseDeps): Promise<number> {
     if (signal === null && code === PORT_IN_USE_EXIT && spawned === 1) return PORT_IN_USE_EXIT; // never bound: the caller says who holds the port
     if (signal === null && code === 0) return 0;
     if (signal === null && code === 2) {
-      d.writeState({ failed: { at, reason: "the server refused its configuration (exit 2)" }, pending: null });
-      d.log("loki control: the dashboard server refused its configuration (exit 2); not restarting it");
+      d.writeState({ failed: { at, reason: "the server stopped with a problem that starting it again would not fix (exit 2)" }, pending: null });
+      d.log("loki control: the dashboard server stopped for the reason it gave above (exit 2); not restarting it");
       return 2;
     }
     if (signal === null && code === RESTART_EXIT) {
