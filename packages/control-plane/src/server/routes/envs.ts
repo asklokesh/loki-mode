@@ -34,8 +34,7 @@ export function mount(ctx: RouteCtx): void {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
     try { const v: unknown = JSON.parse(await c.req.text()); return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null; } catch { return null; }
   };
-  // The join adds env_keep to the switch names.
-  const keepOn = (sqlite: Database, org: string): boolean => switchOn(sqlite, org, "env_keep" as Parameters<typeof switchOn>[2]);
+  const keepOn = (sqlite: Database, org: string): boolean => switchOn(sqlite, org, "env_keep");
   const answer = (sqlite: Database) => {
     const org = orgOfCaller(sqlite), on = switchOn(sqlite, org, "saved_env");
     const rows = (sqlite.query("select repo, commit_sha, store, state, size_bytes, at, last_start_ms, last_used_at, fell_back, note, kept_by from saved_envs where org_id = ? order by repo").all(org) as Stored[])

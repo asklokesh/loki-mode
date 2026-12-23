@@ -216,7 +216,7 @@ export function mount(ctx: RouteCtx): void {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
     const seat = seatOf(currentActor());
     if (!seat || seat.person === null) return refuse(c, 403, "person_only", "Only a person can do this. An agent, a service and a run cannot decide for one.", {}, target);
-    if (!net(ctx) && !mutationAllowed(c)) return refuse(c, 403, "loopback_only", "loopback JSON requests only", {}, target);
+    if (!net(ctx) && !mutationAllowed(ctx, c)) return refuse(c, 403, "loopback_only", "loopback JSON requests only", {}, target);
     return { seat, by: seat.person };
   };
   const reader = (c: Context): Seat | Response => {

@@ -15,7 +15,7 @@ import { blockedCard } from "../answer.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { riskOf, sayWrong, type RiskView } from "../risk_reading.ts";
 import { clean } from "./decisions.ts";
-import { currentActor } from "../auth.ts";
+import { currentActor, personKey } from "../auth.ts";
 import { resultLines, type ResultLines } from "../result_lines.ts";
 import { loadEvents } from "../runs.ts";
 import { itemState, runView } from "./decisions.ts";
@@ -482,7 +482,7 @@ export async function needsFor(ctx: RouteCtx, person: { id: string; org: string 
   const sqlite = ctx.sqlite ?? ctx.db.$client;
   const known = sqlite.query("select email, name from users where id = ?").get(person.id) as { email: string | null; name: string | null } | null;
   const member = sqlite.query("select role from memberships where org_id = ? and user_id = ?").get(person.org, person.id) as { role: keyof typeof ROLE_SCOPES } | null;
-  const owner = !known && person.org === ownerOrgOf(sqlite);
+  const owner = person.id === personKey(null) && person.org === ownerOrgOf(sqlite);
   if (!owner && !member) return [];
   const actor: Actor = member ? { kind: "user", label: known?.email ?? known?.name ?? person.id, orgId: person.org, tokenId: "", userId: person.id, role: member.role, scopes: [...ROLE_SCOPES[member.role]], ...standingNow(ctx.db, person.org, person.id) } : { kind: "owner", label: "owner" };
   if (actor.kind !== "owner" && !actor.scopes.includes("runs:write")) return [];

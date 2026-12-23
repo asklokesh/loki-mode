@@ -133,8 +133,8 @@ export function mount(ctx: RouteCtx): void {
       running = true;
       void tick(sqlite).catch((e) => {
         // a closed database ends the loop
-        clearInterval(timer);
-        background("the notices to devices", e);
+        if (/closed/i.test(String(e))) clearInterval(timer);
+        else background("the notices to devices", e);
       }).finally(() => {
         running = false;
       });

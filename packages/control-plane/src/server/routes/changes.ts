@@ -135,7 +135,6 @@ export function waitingChanges(sqlite: Database, org: string): WaitingChange[] {
     return range ? [{ id: w.id, repo: w.repo ?? "", pr_url: w.pr_url, ...range }] : [];
   });
 }
-const KEEP_UP = "keep_up" as Parameters<typeof switchOn>[2];
 const KEEP_MS = 60_000;
 
 export function mount(ctx: RouteCtx): void {
@@ -216,7 +215,7 @@ export function mount(ctx: RouteCtx): void {
   const ownerOrgId = (): string => (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
   async function keepUp(): Promise<void> {
     const org = ownerOrgId();
-    if (!org || !switchOn(sqlite, org, KEEP_UP) || stoppedFor(sqlite, { org })) return;
+    if (!org || !switchOn(sqlite, org, "keep_up") || stoppedFor(sqlite, { org })) return;
     for (const w of waitingRowsOf(sqlite, org)) {
       const row = changeRow(ctx.db, w.id), pr = row ? prOf(row) : null;
       if (!row || !pr || "why" in pr || updating.has(row.changeId)) continue;
@@ -239,20 +238,21 @@ export function mount(ctx: RouteCtx): void {
     }
   }
   let keeping = false;
-  const timer = setInterval(() => {
+  // the app other machines reach is a second one of this process: one pass is enough
+  const timer = ctx.far ? null : setInterval(() => {
     if (keeping) return;
     keeping = true;
     // a closed database ends the loop
     void keepUp().catch((e) => {
-      if (/closed/i.test(String(e))) clearInterval(timer);
+      if (/closed/i.test(String(e))) clearInterval(timer!);
       else process.stderr.write(`loki-control: keeping changes up to date: ${e instanceof Error ? e.message : String(e)}\n`);
     }).finally(() => { keeping = false; });
   }, KEEP_MS);
-  timer.unref?.();
+  timer?.unref?.();
   /** What the keep-up pass last did for a change; on false leaves the button as it was. */
   const keptUp = (r: ChangeRow): { on: boolean; last: { at: string; result: string; note: string | null } | null } => {
     const org = ownerOrgId();
-    if ((r.orgId && r.orgId !== org) || !switchOn(sqlite, org, KEEP_UP)) return { on: false, last: null };
+    if ((r.orgId && r.orgId !== org) || !switchOn(sqlite, org, "keep_up")) return { on: false, last: null };
     return { on: true, last: sqlite.query("select at, result, note from change_updates where org_id = ? and change_id = ? order by at desc limit 1").get(org, r.changeId) as { at: string; result: string; note: string | null } | null };
   };
 

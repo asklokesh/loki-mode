@@ -7,15 +7,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
+import type { Expected } from "../../../../../loki-ts/src/measures/expected.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { ownerOrg, tenantOf } from "../../db/tenancy.ts";
 import { currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
+import { personKey } from "../auth.ts";
 import { background } from "../error_words.ts";
 import { stoppedFor } from "../stopper.ts";
 import { goalOf, mayStart, START, takeMention, type MentionHub } from "./chat.ts";
-import { expectedFor, type Expected } from "./expected.ts";
+import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubBrief } from "./queue.ts";
 
@@ -31,7 +33,7 @@ export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const sql = (): Database => ctx.sqlite!;
   const org = (): string => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : ownerOrg(db) ?? ""; };
-  const me = (): string => { const a = currentActor(); return a?.kind === "user" ? a.userId : "owner"; };
+  const me = (): string => personKey(currentActor());
   const personOnly = (c: Context): Response | null => (currentActor()?.kind === "service" ? c.json({ error: "A person does this. An agent or a service cannot.", code: "person_only" }, 403) : null);
   const act = (kind: string, target: string, result: string, traceId: string, o: string, work: string | null = null): void => {
     audit(db, { kind: `talk.${kind}`, target, result, detail: JSON.stringify({ work, run: null, trace_id: traceId }), org: o });

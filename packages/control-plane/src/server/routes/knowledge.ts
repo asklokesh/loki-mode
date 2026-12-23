@@ -172,7 +172,7 @@ export function mount(ctx: RouteCtx): void {
     return answered(c, (k, w) => k.find(what as Find, q, w, source ? { source } : {}));
   });
   ctx.act.post("/v1/knowledge/sync", async (c) => {
-    if (!mutationAllowed(c)) return c.json({ error: "loopback JSON requests only" }, 403);
+    if (!mutationAllowed(ctx, c)) return c.json({ error: "loopback JSON requests only" }, 403);
     const body = (await c.req.json().catch(() => null)) as { source?: unknown } | null;
     if (body === null || typeof body !== "object") return c.json({ error: "send a JSON object; {} syncs every source" }, 400);
     const wanted = storeNow().sources().find((s) => body.source === undefined || s.id === body.source || s.name === body.source);
@@ -212,7 +212,7 @@ export function mount(ctx: RouteCtx): void {
     const a = currentActor();
     if (a && (isAgentActor(a) || a.kind === "service")) { audit(ctx.db, { kind: "knowledge.connect", target: "-", result: "refused", detail: "person_only" }); return c.json({ error: "Only a person can add repositories; a run, an agent or a service cannot.", code: "person_only" }, 403); }
     if (!network) {
-      if (write ? !mutationAllowed(c) : !ctx.peerIsLoopback(c)) return c.json({ error: "loopback JSON requests only" }, 403);
+      if (write ? !mutationAllowed(ctx, c) : !ctx.peerIsLoopback(c)) return c.json({ error: "loopback JSON requests only" }, 403);
       return { org: null, store: storeNow() };
     }
     if (!a || a.kind !== "user" || a.userId === null) return c.json({ error: "Adding repositories is done by a signed-in person on this Hub, with their own token.", code: "person_required" }, 403);
@@ -326,7 +326,7 @@ export function mount(ctx: RouteCtx): void {
     indexApart(ctx.startBin ?? "loki", file);
   };
   ctx.app.post("/v1/knowledge/push", async (c) => {
-    if (!network && !mutationAllowed(c)) return c.json({ error: "loopback JSON requests only" }, 403);
+    if (!network && !mutationAllowed(ctx, c)) return c.json({ error: "loopback JSON requests only" }, 403);
     const text = await c.req.text();
     if (text.length > MAX_PUSH) return c.json({ error: "body over 1 MB" }, 413);
     let body: unknown = null;
@@ -352,7 +352,7 @@ export function mount(ctx: RouteCtx): void {
   }, INDEX_EVERY_MS);
   timer.unref();
   ctx.app.post("/v1/knowledge/mcp", async (c) => {
-    if (!network && !mutationAllowed(c)) return c.json({ error: "loopback JSON requests only" }, 403);
+    if (!network && !mutationAllowed(ctx, c)) return c.json({ error: "loopback JSON requests only" }, 403);
     const from = asked(c);
     if (from instanceof Response) return from;
     const server = knowledgeServer(from.k, from.who);

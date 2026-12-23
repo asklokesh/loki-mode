@@ -6,7 +6,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "n
 import type { Dirent } from "node:fs";
 import type { Context } from "hono";
 import { join, sep } from "node:path";
-import { isLoopbackHost, peerIsLoopback } from "../auth.ts";
+import { isLoopbackHost } from "../auth.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { lokiDirOf, readJson } from "./cost_ledger.ts";
 import { registryFile } from "./fleet.ts";
@@ -18,9 +18,9 @@ const isObj = (v: unknown): v is Rec => typeof v === "object" && v !== null && !
 export const focus: { dir: string | null } = { dir: null };
 export const lokiFor = (repoDir: string) => lokiDirOf(focus.dir ?? repoDir);
 
-/** State-changing guard: loopback peer and Host, JSON content type, and a browser Origin (when sent) equal to the Host. */
-export function mutationAllowed(c: Context): boolean {
-  if (!peerIsLoopback(c) || !isLoopbackHost(c.req.header("host"))) return false;
+/** State-changing guard: loopback peer (as the app that answers sees it: never on the one other machines reach) and Host, JSON content type, and a browser Origin (when sent) equal to the Host. */
+export function mutationAllowed(ctx: Pick<RouteCtx, "peerIsLoopback">, c: Context): boolean {
+  if (!ctx.peerIsLoopback(c) || !isLoopbackHost(c.req.header("host"))) return false;
   if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return false;
   const origin = c.req.header("origin");
   if (origin === undefined) return true;
@@ -147,13 +147,13 @@ export function mount(ctx: RouteCtx): void {
   read("/v1/context", (c, l) => { const r = contextTracking(l); return c.json(r.body, r.status); });
   read("/v1/focus", (c) => c.json(focusInfo(ctx.repoDir)));
   ctx.act.post("/v1/focus", async (c) => {
-    if (!mutationAllowed(c)) return c.json({ error: "loopback JSON requests only" }, 403);
+    if (!mutationAllowed(ctx, c)) return c.json({ error: "loopback JSON requests only" }, 403);
     const body = await c.req.json().catch(() => null);
     const r = setFocus(ctx.repoDir, isObj(body) ? body.project_dir : undefined);
     return r.ok ? c.json(focusInfo(ctx.repoDir)) : c.json({ error: r.error }, 400);
   });
   ctx.act.delete("/v1/focus", (c) => {
-    if (!mutationAllowed(c)) return c.json({ error: "loopback JSON requests only" }, 403);
+    if (!mutationAllowed(ctx, c)) return c.json({ error: "loopback JSON requests only" }, 403);
     focus.dir = null;
     return c.json(focusInfo(ctx.repoDir));
   });

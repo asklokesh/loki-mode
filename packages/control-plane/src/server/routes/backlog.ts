@@ -10,6 +10,7 @@ import { ownerOrg } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
+import { background } from "../error_words.ts";
 import { defaultGh, resolveRepo, type GhRunner } from "../repos.ts";
 import { stoppedFor } from "../stopper.ts";
 import { expectedFor } from "./expected.ts";
@@ -165,7 +166,10 @@ export function mount(ctx: RouteCtx): void {
       if (busy) return;
       busy = true;
       // a closed database ends the loop
-      void tick().catch(() => clearInterval(timer)).finally(() => { busy = false; });
+      void tick().catch((e) => {
+        if (/closed/i.test(String(e))) clearInterval(timer);
+        else background("the standing take", e);
+      }).finally(() => { busy = false; });
     }, TICK_MS);
     timer.unref?.();
   }

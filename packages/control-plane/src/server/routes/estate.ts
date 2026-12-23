@@ -138,7 +138,7 @@ export function mount(ctx: RouteCtx): void {
     if (!sqlite) return noStore(c);
     const a = currentActor();
     if (!mayStart()) return bad(c, "A person with the right to start work does this.", "person_only", 403);
-    if (ctx.act === ctx.app && !mutationAllowed(c)) return bad(c, "loopback JSON requests only", "loopback_only", 403);
+    if (ctx.act === ctx.app && !mutationAllowed(ctx, c)) return bad(c, "loopback JSON requests only", "loopback_only", 403);
     const org = orgOfCaller(sqlite), id = c.req.param("id");
     const rule = rulesOf(sqlite, org).find((r) => r.id === id);
     if (!rule) return bad(c, "There is no such rule.", "not_found", 404);
