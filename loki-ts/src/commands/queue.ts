@@ -1271,7 +1271,8 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       }
       if (!o.task && item.kind === "look") {
         const said = await lookItem(item.request, join(d.lokiDir, ".."), o.ci.env ?? process.env, runAbort.signal).catch((e: unknown) => ({ answer: null, why: `The reader could not be started: ${e instanceof Error ? e.message : String(e)}`, usd: null, commit: null }));
-        if (!lost && !stop.signal.aborted) { try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/complete`, leased(token, epoch, { result: said })); } catch { /* the lease expires */ } }
+        // also when this runner is being stopped: the item ends here with its cost, so no other runner pays for the same look
+        if (!lost) { try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/complete`, leased(token, epoch, { result: said })); } catch { /* the lease expires */ } }
         d.err(`loki queue ${name}: ${item.id}: look ${said.why === null ? "done" : `gave no answer: ${said.why}`}\n`);
         free(); dropCheckoutLock(d.lokiDir, lockId); last = said.why === null ? 0 : 1;
         if (once) break;

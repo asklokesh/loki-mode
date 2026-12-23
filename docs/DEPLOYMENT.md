@@ -278,7 +278,7 @@ On the Hub, the card of a waiting GitHub pull request says how many people with 
 issue, and pull requests on other code hosts, get no such line.
 
 On a proposal and on an open imported finding, **Look into this first** starts one read-only model session in the repository's checkout on the Hub's machine.
-The session opens files of that checkout only, has no shell, and is kept from credential stores and untracked secret files. The answer and its cost are kept on the row. A Hub with no checkout of the repository, or a machine without the claude command line, says so. Stop everything ends a
+The session opens files of that checkout only, has no shell, and is kept from credential stores and untracked secret files. The answer and its cost are kept on the row. A Hub with no checkout of the repository hands the look to a runner that has it when its work queue is on, and says so when it is off. A machine without the claude command line says so. Stop everything ends a
 look that is running. The cost of a look stands on its row. Montrics counts the looks of the period and
 their cost on a line of their own under Where does the time go, outside every total, because a look belongs to no run.
 

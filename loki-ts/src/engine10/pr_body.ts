@@ -72,7 +72,7 @@ export function findingRows(receipt: Record<string, unknown> | null): FindingRow
 /** The findings a receipt names as closed, as the reply each one's thread gets. The commit is the one that was checked. */
 export function closedFindingRows(receipt: Record<string, unknown> | null): ClosedRow[] {
   const sha = typeof receipt?.["head_sha"] === "string" && /^[0-9a-f]{7,}$/.test(receipt["head_sha"]) ? ` in ${receipt["head_sha"].slice(0, 7)}` : "";
-  return !receipt ? [] : closedFindings(receipt).map((d) => ({ id: d.id, text: `Closed${sha}: a later check of this change no longer finds it.` }));
+  return !receipt ? [] : closedFindings(receipt).map((d) => ({ id: d.id, text: d.closed?.how === "disproved" ? `Closed${sha}: a later check of this change does not show it.` : `Closed${sha}: a later check of this change no longer finds it.` }));
 }
 /** "Since the last review", from the newest review.since event; null when the run recorded no earlier review or nothing in it. */
 export function sinceSection(events: readonly { type: string; data: Record<string, unknown> }[]): PrBodySection | null {

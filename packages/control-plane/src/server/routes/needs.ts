@@ -602,7 +602,7 @@ export async function wroteOf(gh: GhRunner, repo: string, num: number): Promise<
 const WROTE_MS = 2 * 60_000;
 const wrotes = new WeakMap<RouteCtx["db"], Map<string, { at: number; said: Wrote | null }>>();
 /** The line and the button on the cards of changes that wait for a person. Only a run that came from an issue gets them: its retry starts that issue again,
- *  and a start with open comments answers them (commands/issues_run.ts). The press is the card's own retry route; nothing starts from a comment. */
+ *  and a start with open comments answers them (commands/issues_run.ts). The press is the card's own retry route; this page starts nothing by itself (routes/backlog.ts does, where a standing take was told to). */
 export function withWritten(ctx: RouteCtx, cards: Need[], canAct: boolean): Need[] {
   const a = currentActor();
   if (a && (isAgentActor(a) || a.kind === "service")) return cards;

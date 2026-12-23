@@ -95,6 +95,13 @@ await leg("a queuing Hub with no checkout hands the look to a runner and keeps i
   await call("POST", `/v1/queue/items/${got.item.id}/complete`, "looks-owner", { lease_token: got.lease_token, lease_epoch: got.lease_epoch, result: { answer: "Real, a.txt line 1.", why: null, usd: 0.05, commit: "abc" } });
   const l = (await call("GET", "/v1/looks?kind=proposal&id=p2", A)).looks.p2;
   eq([l.state, l.answer, l.usd], ["done", "Real, a.txt line 1.", 0.05], "look");
+  // Plant: sweepExpired puts a look back in the queue as it does a start.
+  await call("POST", "/v1/looks", A, { kind: "proposal", id: "p2" });
+  const lost = await call("POST", "/v1/queue/lease", "looks-owner", { owner: "gone", kinds: ["look"], repo: "acme/web" });
+  sql.query("update queue_items set lease_expires_at = '2020-01-01T00:00:00.000Z' where id = ?").run(lost.item.id);
+  eq((await call("POST", "/v1/queue/lease", "looks-owner", { owner: "next", kinds: ["look"], repo: "acme/web" })).item, null, "a lost look is not paid for twice");
+  const said = (await call("GET", "/v1/looks?kind=proposal&id=p2", A)).looks.p2;
+  eq([said.state, said.why], ["failed", "The runner that was looking was lost before it answered."], "the row says so");
   s2.stop(true); q.close();
 });
 console.log(out.join("\n"));

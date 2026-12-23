@@ -392,10 +392,11 @@ const staleEpoch = (r: Row, given: unknown): QueueResult | null => {
 
 /** Returns expired leases to queued with one more loss, and holds an item at its third (a store from before 13.5.0 counts an attempt and fails it at max_attempts). Called inside the lease transaction only. */
 function sweepExpired(sqlite: Database, now: string, except: string | null = null): void {
-  const expired = sqlite.query(`select id, attempts, max_attempts, lease_owner, ref from queue_items where state = 'leased' and lease_expires_at <= ? and id is not ?`).all(now, except) as Pick<Row, "id" | "attempts" | "max_attempts" | "lease_owner" | "ref">[];
+  const expired = sqlite.query(`select id, kind, attempts, max_attempts, lease_owner, ref from queue_items where state = 'leased' and lease_expires_at <= ? and id is not ?`).all(now, except) as Pick<Row, "id" | "kind" | "attempts" | "max_attempts" | "lease_owner" | "ref">[];
   const endings = hasEndings(sqlite);
   for (const e of expired) {
-    if (endings) {
+    // a look ends with its first lost lease (max_attempts 1): its reader may have been paid already, and a person asks again with one press
+    if (endings && e.kind !== "look") {
       // an expired lease is a loss, not an attempt: three losses with no new checkpoint in between hold the item for a person
       const losses = ((sqlite.query("select losses n from queue_items where id = ?").get(e.id) as { n: number } | null)?.n ?? 0) + 1, holds = losses >= LOSSES_TO_HOLD, stage = holds ? stageOf(sqlite, e.id) : null;
       const why = `Lost three times with no new checkpoint${stage ? `, at stage ${stage}` : ""}.`;
@@ -592,10 +593,11 @@ export function finish(sqlite: Database, id: string, how: "complete" | "fail", b
     if (hasEndings(sqlite)) sqlite.query("update queue_items set not_now_since = null where id = ?").run(id);
     record(sqlite, now, how, id, how === "complete" ? "done" : "failed", { owner: r.lease_owner, ...(err ? { error: err } : {}) });
     if (r.kind === "look") {
-      const said = (parseJson(resultText) ?? {}) as { answer?: unknown; why?: unknown; usd?: unknown; commit?: unknown };
-      const answer = typeof said.answer === "string" ? said.answer : null;
+      // read from what was sent, not from the masked JSON text, which a mask may leave unreadable
+      const said = (b.result ?? {}) as { answer?: unknown; why?: unknown; usd?: unknown; commit?: unknown };
+      const answer = typeof said.answer === "string" ? redactSecrets(said.answer) : null;
       sqlite.query("update looks set state = ?, answer = ?, why = ?, usd = ?, commit_sha = ?, ended_at = ? where id = ? and state = 'running'")
-        .run(answer === null ? "failed" : "done", answer, answer !== null ? null : typeof said.why === "string" ? clip(said.why, 500) : err ?? "The runner gave no answer.", typeof said.usd === "number" ? said.usd : null, typeof said.commit === "string" ? said.commit : "", now, r.ref.slice("look:".length));
+        .run(answer === null ? "failed" : "done", answer, answer !== null ? null : typeof said.why === "string" ? clip(redactSecrets(said.why), 500) : err ?? "The runner gave no answer.", typeof said.usd === "number" ? said.usd : null, typeof said.commit === "string" && /^[0-9a-f]{4,64}$/.test(said.commit) ? said.commit : "", now, r.ref.slice("look:".length));
     }
     // B2: a campaign's item records its end and its campaign is topped up (a savepoint of its own; a failure changes nothing here)
     campaignTick(sqlite, now, id);
@@ -907,7 +909,7 @@ const askingOrg = (): string | null => { const a = currentActor(); return a && a
 const TRIES_WAITS = "Waits for a runner that can make several tries.";
 /** One start item from a Hub click. Only the options the user set are carried, each checked as the start route checks it (runFlags); a cost cap
  *  the user did not set is never added. A retry passes the change id of the run it retries, so the new run joins the same change. */
-export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOpts; via: string; from_run?: string; changeId?: string | null; /** what the person wants the new run to do differently; it becomes a direction once the run exists */ note?: string | null }): QueueResult {
+export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOpts; via: string; from_run?: string; changeId?: string | null; /** what the person wants the new run to do differently; it becomes a direction once the run exists */ note?: string | null; /** the person the Hub itself starts this for */ by?: string | null }): QueueResult {
   const m = HUB_ISSUE.exec(s.ref.trim());
   if (!m) return { status: 400, body: { error: "A run on another machine starts from a GitHub issue (owner/repo#N); start this task on the machine that has the folder, or open an issue for it.", code: "not_queueable" } };
   const o = s.opts ?? {};
@@ -920,6 +922,7 @@ export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOp
   if (fl.roleArgs.length) request.roles = Object.fromEntries(Object.entries(o.roles as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== ""));
   if (fl.env.LOKI_E10_ATTEMPTS !== undefined) request.tries = Number(fl.env.LOKI_E10_ATTEMPTS);
   if (s.from_run) request.from_run = s.from_run;
+  if (s.by) request.by = s.by;
   const repo = normRepo(m[1]!);
   return enqueue(sqlite, { kind: "start", ref: `${repo}#${m[2]}`, repo, request }, { org: askingOrg(), ...(s.note ? { note: { text: s.note, by: actorLabel() } } : {}), ...(s.changeId ? { internal: { changeId: s.changeId } } : {}) });
 }

@@ -1071,7 +1071,9 @@ await leg("HUBQ remote: a non-loopback Hub queues start and start-issues for the
   eq((await take(["tries"])).json.item?.request.tries, 3, "one that says so gets it, with its number");
   t.db.$client.query("update queue_items set state = 'done', result = '{\"run_id\":\"e10-three\"}' where ref = 'zeta/svc#12'").run();
   await put(t, "pod-src", "e10-three", { repo: "zeta/svc", issue: "zeta/svc#12", verdict: "FAILED", started: { change_id: tries.json.item.change_id, started_by: `queue:${tries.json.item_id}` } }, QTOK);
-  const again = (await postR(t, "/v1/runs/pod-src/e10-three/retry", { tok: QTOK })).json;
+  const again = (await postR(t, "/v1/runs/pod-src/e10-three/retry", { body: { by: "mia" }, tok: QTOK })).json;
+  const whose = t.db.$client.query("select json_extract(request, '$.by') who from queue_items where id = ?").get(again.item_id) as { who: string | null };
+  eq(whose.who, "mia", "a start the Hub makes for a person carries that person");
   eq([again.tries, again.tries_before, again.tries_note], [1, 3, "This start makes one try. The first start asked for 3."], "a retry says how many tries it makes");
   t.db.$client.query("update queue_items set state = 'done' where ref = 'zeta/svc#12'").run();
   const brief = await postR(t, "/v1/start", { body: { target: "write a readme" }, tok: QTOK });
@@ -1939,6 +1941,17 @@ await leg("words on Loki's pull request: off unless asked, once for the same wor
     body = "and the test too";
     await tick();
     eq(items(), 1, "a full day starts none");
+    // Plant: the comment_acts row kept when the start joined an item a runner already took.
+    sql.query("update backlog_take set per_day = 9").run();
+    await tick();
+    eq(items(), 2, "the words that waited start once there is a place");
+    sql.query("update queue_items set state = 'leased' where state = 'queued'").run();
+    body = "and the docs";
+    await tick();
+    eq(items(), 2, "a runner already works on it");
+    sql.query("update queue_items set state = 'done'").run();
+    await tick();
+    eq(items(), 3, "words written while a runner worked are not lost");
   } finally {
     Date.now = clock;
     t.close();

@@ -21,6 +21,7 @@ import { listRuns as listRecordRuns, parseRemote } from "../../../../../loki-ts/
 import { blockedQuestion, defaultAnswerDir } from "../answer.ts";
 import { audit } from "../audit.ts";
 import { actorLabel, actorStore, type Actor } from "../actor.ts";
+import { currentActor } from "../auth.ts";
 import { stoppedFor } from "../stopper.ts";
 import { loadEvents } from "../runs.ts";
 import { noNewStart } from "../result_lines.ts";
@@ -152,6 +153,7 @@ export function mount(ctx: RouteCtx): void {
     // body: empty, or {note}: what the person wants the new run to do differently (send back), delivered as a Hub direction (routes/steer.ts)
     let note: string | null = null;
     let asked: unknown; // body {tries}: a retry makes one try unless it says more
+    let by: string | null = null; // body {by}: the person this Hub starts it for; only the owner's token may name somebody else
     const text = await a.c.req.text();
     if (text.length > 20_000) return done(400, "refused", { error: "body too large", code: "body_too_large" });
     if (text.trim() !== "") {
@@ -161,6 +163,8 @@ export function mount(ctx: RouteCtx): void {
       asked = (b as { tries?: unknown } | null)?.tries ?? undefined;
       const said = runFlags({ tries: asked });
       if (!said.ok) return done(400, "refused", { error: said.error, code: "bad_options" });
+      const named = (b as { by?: unknown } | null)?.by, actor = currentActor();
+      if ((!actor || actor.kind === "owner") && typeof named === "string" && /^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$/.test(named)) by = named;
       const n = (b as { note?: unknown } | null)?.note;
       if (n !== undefined && n !== null && n !== "") {
         const cl = cleanSteerText(n);
@@ -184,11 +188,11 @@ export function mount(ctx: RouteCtx): void {
     const said = (n: number) => ({ tries: n, tries_before: before, ...(n === 1 && before > 1 ? { tries_note: `This start makes one try. The first start asked for ${before}.` } : {}) });
     const fl = runFlags({ provider: carry.opts.provider, model: carry.opts.model, roles: carry.opts.roles, tries: carry.opts.tries });
     const shownCarry = { from: carry.from, ...carry.opts };
-    const hub = hubEnv(a.c.req.url);
+    const hub = { ...hubEnv(a.c.req.url), ...(by ? { LOKI_ACTOR: by } : {}) };
     // HUB-QUEUE: the retry as a start item for a worker (routes/queue.ts): the same issue, the carried options, the change of the run it retries
     const viaQueue = (): Response => {
       const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : null;
-      const queued = enqueueHubStart(ctx.sqlite!, { ref: row.issueRef!, opts: carry.opts, via: "retry", from_run: a.run, changeId: change, note });
+      const queued = enqueueHubStart(ctx.sqlite!, { ref: row.issueRef!, opts: carry.opts, via: "retry", from_run: a.run, changeId: change, note, by });
       const joined = queued.body.deduped === true; // the item that was already open keeps its own request
       const kept = (queued.body.item as { request?: { tries?: number } | null } | undefined)?.request?.tries; // an item already open keeps its own number
       const x = hubQueuedAnswer(ctx.sqlite!, queued, { where: "queue", ...said(joined ? kept ?? 1 : tries), carried: shownCarry, note_carried: note !== null && !joined && queued.status < 300, ...(note !== null && joined ? { note_reason: "this issue was already queued, so the note was not added; send it as a direction once the run has begun" } : {}), from_run: a.run });

@@ -40,13 +40,13 @@ const WEEK_MS = 7 * 24 * 3_600_000, WROTE_EVERY_MS = 2 * 60_000;
 /** Words Loki posts on a pull request with no "<!-- loki" mark (workspace/comment.ts outside a run, `loki ci --github-comment`): they never count, or Loki could start itself. */
 const UNMARKED = /^Loki workspace `|## Loki CI Quality Report|^Loki CI report generation failed/;
 type Ran = { source: string; run: string; issue: string; pr: string; provider: string | null };
-/** The code host with Loki's unmarked words left out of the plain comments of a pull request. */
+/** The code host with Loki's unmarked words emptied in the plain comments of a pull request; the comment stays, so a full page still reads as full. */
 const withoutOwn = (gh: GhRunner): GhRunner => async (args) => {
   const r = await gh(args);
   if (r.code !== 0 || !args.some((x) => /\/issues\/\d+\/comments/.test(x))) return r;
   let list: unknown;
   try { list = JSON.parse(r.stdout); } catch { return r; }
-  return Array.isArray(list) ? { ...r, stdout: JSON.stringify(list.filter((c) => !UNMARKED.test(String((c as { body?: unknown }).body ?? "")))) } : r;
+  return Array.isArray(list) ? { ...r, stdout: JSON.stringify(list.map((c) => (UNMARKED.test(String((c as { body?: unknown } | null)?.body ?? "")) ? { ...c, body: "" } : c))) } : r;
 };
 type Comment = { id: number; bot?: boolean; url: string; body: string; by: string; login: string; at: string };
 type Waiting = { source: string; run: string; ref: string; origin: string | null; asked: string };
@@ -282,9 +282,10 @@ export function mount(ctx: RouteCtx): void {
       const res = await app.request(`http://127.0.0.1/v1/runs/${encodeURIComponent(w.source)}/${encodeURIComponent(w.run)}/retry`, {
         method: "POST",
         headers: { "content-type": "application/json", host: "127.0.0.1", ...(ctx.token ? { authorization: `Bearer ${ctx.token}` } : {}) },
-        body: "{}",
+        // the start is the person's who set the take: it counts toward what they may spend
+        body: JSON.stringify(t.by === personKey(null) ? {} : { by: t.by }),
       });
-      const body = (await res.json().catch(() => null)) as { error?: string; deduped?: boolean } | null;
+      const body = (await res.json().catch(() => null)) as { error?: string; deduped?: boolean; item?: { state?: string } } | null;
       if (res.status !== 200) {
         giveBackTake(sqlite, org, repo, day);
         sqlite.query("delete from comment_acts where org_id = ? and pr_url = ? and words_sha = ?").run(org, w.pr, words);
@@ -293,9 +294,15 @@ export function mount(ctx: RouteCtx): void {
         sqlite.query("update backlog_take set last_say = ? where org_id = ? and repo = ?").run(why, org, repo);
         continue;
       }
+      if (body?.deduped) {
+        giveBackTake(sqlite, org, repo, day);
+        // a start still in the queue reads these words when it begins; one a runner already took may have read the comments before them, so they are kept for later
+        if (body.item?.state === "queued") pauses.delete(key);
+        else sqlite.query("delete from comment_acts where org_id = ? and pr_url = ? and words_sha = ?").run(org, w.pr, words);
+        if (body.item?.state === "queued" || wait(key, "A runner already works on this issue.")) record("waits");
+        continue;
+      }
       pauses.delete(key);
-      // a start that was already waiting in the queue answers these words too, and takes no second place
-      if (body?.deduped) { giveBackTake(sqlite, org, repo, day); record("waits"); continue; }
       record("ok");
       sqlite.query("update backlog_take set last_say = ? where org_id = ? and repo = ?").run(`Went on with pull request ${m[2]} after ${wrote.say.split(" wrote")[0]} wrote.`, org, repo);
     }
@@ -417,7 +424,7 @@ export function mount(ctx: RouteCtx): void {
     takeRecord("backlog.take_on", repo, org, () => {
       sqlite.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at, answer_comments) values (?, ?, ?, ?, 1, ?, ?, ?) on conflict (org_id, repo) do update set per_day = excluded.per_day, groups = excluded.groups, on_now = 1, by = excluded.by, at = excluded.at, last_say = null, answer_comments = excluded.answer_comments").run(org, repo, per, JSON.stringify(groups), personKey(currentActor()), new Date().toISOString(), b.comments === true ? 1 : 0);
       pauses.delete(`${org}\0${repo}`);
-    });
+    }, b.comments === true ? "It also goes on when people write on Loki's pull requests." : undefined);
     return c.json({ ...answer(org, repo), say: `The standing take is on: up to ${per} a day.` });
   });
 
