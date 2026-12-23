@@ -138,6 +138,8 @@ export interface ChangeNames {
   asked: string[];
   /** For each thing a changed file declares, the names its text uses. */
   uses: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The asked functions the task writes with their parameters (writtenCalls). */
+  written: ReadonlyMap<string, Written>;
 }
 const lastPart = (s: string): string => s.split(/[^\w$]+/).filter(Boolean).pop() ?? s;
 const FILE_NAME = /(?<![\w$])[\w./@-]*[\w-]\.(?:[cm]?[jt]sx?|py|go|rs|java|kts?|scala|cs|rb|php|swift|c|cc|cpp|h|hpp|lua|exs?|sh|json|ya?ml|toml|html?|css|md|txt)(?![\w$(])/g;
@@ -181,6 +183,24 @@ function madeUpWords(c: ChangeNames, text: string, run: boolean): string[] {
   const found = [...text.matchAll(/(?:\$\{[^}]*\}|["'`]|:\d+)(\/[A-Za-z][\w-]*)/g), ...text.matchAll(/(?<![\w$-])(--?[A-Za-z][\w-]*)/g), ...(run ? text.matchAll(/(?<=[[(,]\s*)["'`]([A-Za-z][\w:-]*)["'`]|(?<=\s)([a-z][\w:-]*)(?=\s|$)/g) : [])].map((m) => (m[1] ?? m[2])!);
   return [...new Set(found)].filter((w) => has("head", w) && !has("base", w) && !speaksOf(c.task, w));
 }
+/** A task that speaks of a setting: a switch the change adds may be what it asks for. */
+const ASKS_SWITCH = /environ|\benv\b|variable|flag|switch|setting|option|config|toggl|enabl|disabl|\bturn(?:ed|s)? o(?:n|ff)\b|\bopt\b|overrid|custom|choos|\bmode\b|debug|feature|rollout|experiment|default/i;
+const KNOWN_SWITCH = /^(?:NO_COLOR|FORCE_COLOR|GITHUB_ACTIONS)$/, UNSETS = /\bdel(?:ete)?\b|delenv|unset|remove_var|\.pop\(/i;
+/** The environment switches a failing case turns on before it asks, that only the change reads and the task does not speak of: what the case shows holds only behind them.
+ *  Only an on/off switch counts. A value (a path, a token, a mode) is how a test sets a scene, and a switch that is on unless it is turned off holds nothing back. */
+function madeUpSwitches(c: ChangeNames, s: Source, from: number, to: number): string[] {
+  if (c.asked.length === 0 || ASKS_SWITCH.test(c.task)) return [];
+  const lines = s.raw.slice(from - 1, to).filter((l) => /env/i.test(l)), texts = (side: "base" | "head"): string[] => c.files.flatMap((f) => (f[side] === null ? [] : [blankComments(f[side]!, f.path)]));
+  return [...new Set(lines.join("\n").match(/(?<![\w$])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![\w$])/g) ?? [])].filter((w) => {
+    const word = new RegExp(`(?<![\\w$])${w}(?![\\w$])`);
+    if (KNOWN_SWITCH.test(w) || word.test(c.task) || texts("base").some((t) => word.test(t))) return false;
+    const sets = `${word.source}["'\`]?\\]?\\s*(?:=(?!=)|:)|(?:set_?env|stubEnv|putenv|set_var)\\(\\s*["'\`]${w}["'\`]\\s*,`, last = lines.filter((l) => word.test(l) && (UNSETS.test(l) || new RegExp(sets, "i").test(l))).pop();
+    if (last === undefined || UNSETS.test(last) || !new RegExp(`(?:${sets})\\s*["'\`]?(?:1|true|on|yes)(?![\\w.])`, "i").test(last)) return false;
+    const reads = texts("head").flatMap((t) => t.split("\n")).filter((l) => /env/i.test(l) && word.test(l)).map((l) => l.replace(new RegExp(`^\\s*(?:(?:export\\s+)?(?:const|let|var)\\s+)?${w}\\s*(?::[^=]+)?=(?!=)`), ""));
+    const asks = new RegExp(`${w}["'\`\\])]*(?:,\\s*(?:None|["'](?:0|false|off|no)?["'])\\s*\\))?\\s*(?:={2,3}\\s*["'\`]?(?:1|true|on|yes)\\b|\\?(?![.?])|&&)|\\bif\\b.*${w}["'\`\\])]*\\s*(?:[:{)]|else\\b|$)`, "i");
+    return reads.length > 0 && reads.every((l) => l.split(word).length === 2 && !/!|\bnot\b|\bunless\b/.test(l) && asks.test(l));
+  });
+}
 const RUNS_PROGRAM = /\b(?:exec\w*|spawn\w*|run\w*|Popen|check_output|check_call|Command|invoke)\s*\(/;
 /** A name that is only looked at: its text, its kind, or how many parameters it has, and never what it gives. */
 const LOOKED_BEFORE = /(?:\b(?:String|repr|str|type|callable|dir|vars|id|inspect\.\w+)\s*\(|\btypeof\s+|\$\{)\s*(?:[\w$]+\??\.)*$/, LOOKED_AFTER = /^\s*\??\.\s*(?:length|name|toString|__\w+__)(?![\w$])/;
@@ -191,6 +211,51 @@ const besideOf = (c: ChangeNames, kept: readonly string[], used: ReadonlySet<str
   if (!used.has(n) && isFunction(c, n)) return true;
   return c.asked.length > 0 && !c.asked.some((a) => a === n || all.has(a) || usesName(c, a, n) || usesName(c, n, a)) && !taskNames(c.task, n);
 });
+/** The parts between the bracket at `open` and the one that closes it, as offsets, and where that is; null when nothing closes it. */
+function bracketed(code: string, open: number): { parts: [number, number][]; end: number } | null {
+  const parts: [number, number][] = []; let depth = 0, from = open + 1;
+  for (let i = open; i < code.length; i++) {
+    const ch = code[i]!;
+    if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) { if (--depth === 0) { parts.push([from, i]); return { parts, end: i }; } }
+    else if (ch === "," && depth === 1) { parts.push([from, i]); from = i + 1; }
+  }
+  return null;
+}
+/** A task that speaks of what else a function takes, and one that speaks of a call with something left out or of a bad input: another number of arguments may be what it asks for. */
+const ASKS_MORE = /option|default|argument|param|overload|signature|keyword|variadic|accept|\btak(?:es?|ing)\b|\bpass|third|extra|additional|\b(?:any|many|several|more|given)\b|number of|how many|configur|custom|choos|support|allow/i;
+const ASKS_FEWER = /omit|missing|without|undefined|\b(?:null|none|nil|one|only|single|fewer|NaN)\b|absent|empty|left out|partial|curr(?:y|ied)|throw|rais|reject|error|valid|crash|fail|\bcall|\bnot an? /i;
+/** How the task writes a function: how many parameters, and whether a call with more or with fewer is one nobody asked for. */
+interface Written { params: number; more: boolean; fewer: boolean }
+/** The asked functions the task writes with their parameters, `name(a, b)`, when the base commit declares just those and none may be left out. */
+function writtenCalls(asked: readonly string[], files: readonly ChangedFile[], said: string, task: string): Map<string, Written> {
+  const out = new Map<string, Written>(), partsOf = (t: string, open: number): string[] | null => bracketed(t, open)?.parts.map(([a, b]) => t.slice(a, b).trim()).filter((x) => x !== "") ?? null;
+  for (const n of asked) {
+    const e = escapeRegex(n), written = [...said.matchAll(new RegExp(`(?<![\\w$.:#])${e}\\(`, "g"))].map((m) => partsOf(said, m.index + m[0].length - 1)).filter((x) => x === null || x.length > 0);
+    const params = written.find((x) => x !== null && x.every((p) => /^[A-Za-z_$][\w$]*$/.test(p)));
+    if (!params || written.some((x) => x?.length !== params.length)) continue;
+    const re = new RegExp(`(?:\\b(?:function\\s*\\*?|def|fn|fun|func)\\s*(?<![\\w$])${e}\\s*|^[ \\t]*(?:export\\s+)?(?:const|let|var)\\s+${e}\\s*=\\s*(?:async\\s+)?(?:function\\s*\\*?\\s*[\\w$]*\\s*)?)\\(`, "gm");
+    const declares = (side: "base" | "head"): (string[] | null)[] => files.flatMap((f) => { if (f[side] === null) return []; const code = codeText(f[side]!, f.path); return [...code.matchAll(re)].map((m) => partsOf(code, m.index + m[0].length - 1)); });
+    const was = declares("base"), now = declares("head"), had = was[0], has = now[0];
+    if (was.length !== 1 || now.length !== 1 || !had || !has || had.length !== params.length || had.some((p) => /[=?*/{]|\.\.\./.test(p))) continue;
+    const named = (list: readonly string[]): string[] => list.map((p) => /[A-Za-z_$][\w$]*/.exec(p.replace(/^mut\s+/, ""))?.[0] ?? "").filter(Boolean), old = named(had), more = !ASKS_MORE.test(task) && !named(has).some((p) => !old.includes(p) && speaksOf(task, p));
+    out.set(n, { params: params.length, more, fewer: more && !ASKS_FEWER.test(task) && !old.some((p) => p !== "a" && new RegExp(`(?<![\\w$])${escapeRegex(p)}(?![\\w$])`).test(task)) });
+  }
+  return out;
+}
+/** Whether everything a failure rests on calls `name` with another number of arguments than the task writes. False when one use of the name is no plain call, or cannot be counted. */
+function calledOtherwise(w: Written | undefined, name: string, read: readonly { s: Source; code: string; raw: string }[]): boolean {
+  let calls = 0;
+  if (w && (w.more || w.fewer)) for (const q of read) for (const m of q.code.matchAll(new RegExp(`(?<![\\w$])${escapeRegex(name)}(?![\\w$])`, "g"))) {
+    const before = q.code.slice(0, m.index), owner = /(?:^|[^\w$.])([\w$]+)\.$/.exec(before)?.[1], open = m.index + name.length + /^\s*/.exec(q.code.slice(m.index + name.length))![0].length;
+    if (/\b(?:function|def|fn|func)\s*\*?\s*$/.test(before) || (/(?:\.|::|->)\s*$/.test(before) && (owner === undefined || q.s.bound.get(owner)?.name !== null)) || q.code[open] !== "(") return false;
+    const b = bracketed(q.code, open), args = b?.parts.map(([x, y]) => q.raw.slice(x, y).trim()).filter((x) => x !== "") ?? [];
+    if (!b || /^\s*\{/.test(q.code.slice(b.end + 1)) || args.some((x) => /^(?:\.\.\.|\*|\/)|\.\.\.$|\blambda\b/.test(x)) || args.length === w.params) return false;
+    if (args.length > w.params ? !w.more : !w.fewer || !/\.[cm]?[jt]sx?$/.test(q.s.path)) return false; // elsewhere a call with too few does not run, or one value stands for several
+    calls++;
+  }
+  return calls > 0;
+}
 /** The change's symbols split by what a check may rest on. kept: a changed file of the base commit declares it (a name that moved between them included), or the
  *  task writes it as a code name. invented: the rest. */
 export function changeNames(declared: readonly string[], files: readonly ChangedFile[], said: string): ChangeNames {
@@ -201,7 +266,7 @@ export function changeNames(declared: readonly string[], files: readonly Changed
   const uses = new Map<string, Set<string>>();
   for (const f of files) if (f.head !== null) { const lines = codeText(f.head, f.path).split("\n"); for (const x of symbolSpans(f.path, f.head)) { const n = lastPart(x.name), at = uses.get(n) ?? new Set<string>(); for (const w of lines.slice(x.start - 1, x.end).join("\n").match(WORD) ?? []) if (w !== n) at.add(w); uses.set(n, at); } }
   const asked = [...new Set(files.flatMap((f) => (f.base === null ? [] : [...declaredNames(f.path, f.base)])))].filter((n) => taskNames(task, n));
-  return { files, kept, invented: symbols.filter((s) => !kept.includes(s)), modified, task, asked, uses };
+  return { files, kept, invented: symbols.filter((s) => !kept.includes(s)), modified, task, asked, uses, written: writtenCalls(asked, files, said, task) };
 }
 /** Whether a name a test reads out of a changed module is one the change made up: that file did not have it before, and the task does not name it. */
 const newIn = (c: ChangeNames, f: ChangedFile, name: string): boolean =>
@@ -357,9 +422,42 @@ function throughCaller(reader: Reader, near: string, name: string, c: ChangeName
   const used = new Set(src.code.slice(at[0] - 1, at[1]).join("\n").match(WORD) ?? []);
   return c.kept.filter((k) => used.has(lastPart(k)) && [...src.bound].some(([local, b]) => c.files.some((f) => sharesModule(f, b.module)) && (local === lastPart(k) || b.name === null)));
 }
-/** The statement one failure stopped at and the names of the change it rests on. `places`: what the runner printed for the case; `said`: the failure's own text,
+/** A task that speaks of more than the function it names. */
+const ASKS_ALL = /\b(?:all|every|each|both|others?|rest|any|whole|everywhere|elsewhere|throughout|across|similar|same|consisten\w*|refactor\w*|clean\w*|tid(?:y|ies)|renam\w*|format\w*|lint\w*|typ(?:e|es|ing|ed)|functions|methods|helpers)\b/i;
+/** The functions of one changed file that the change edits beside the one the task names, and that nothing ties to it (verify.ts unrelatedEdits asks the rest of the repository).
+ *  Empty when anything may tie one: a use by other code of the file, a changed name or import, a name of the file both use, or the same word new in both or gone from both. */
+export function strayFunctions(c: ChangeNames, f: ChangedFile): string[] {
+  if (f.base === null || f.head === null || c.asked.length === 0 || ASKS_ALL.test(c.task)) return [];
+  const words = (t: string): Set<string> => new Set((t.match(/[A-Za-z_$][\w$]*|\d[\w.]*/g) ?? []).filter((w) => !NO_NAMES.has(w))), shares = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => [...a].some((x) => b.has(x));
+  const read = (src: string): { of: Map<string, string>; top: Set<string>; outer: string[] } => {
+    const lines = blankComments(src, f.path).split("\n"), of = new Map<string, string>(), top = new Set<string>(), held = new Set<number>();
+    for (const x of symbolSpans(f.path, src)) {
+      for (let k = x.start; k <= x.end; k++) held.add(k);
+      if (x.container) continue;
+      const text = lines.slice(x.start - 1, x.end).join("\n"), first = lines[x.start - 1]!;
+      // called by what loads the file, and not by name: a decorated function, a default export, a route handler, an entry point
+      if (!x.name.includes(".") && !of.has(x.name) && /\b(?:function|def|fn|func)\b|=>/.test(first) && !/^\s*@|\bdefault\b/.test(first) && !/^\s*[#@]/.test(lines[x.start - 2] ?? "") && !/^(?:main|init|setup|[A-Z]+)$/.test(x.name)) top.add(x.name); else top.delete(x.name);
+      of.set(x.name, `${of.get(x.name) ?? ""}\n${text}`);
+    }
+    const outer = lines.filter((_, k) => !held.has(k + 1)).join("\n").replace(/\bexport\s*\{[^}]*\}|\bmodule\.exports\s*=\s*\{[^}]*\}|\bexports\.[\w$]+\s*=\s*[\w$]+|\b__all__\s*=\s*[[(][^\])]*[\])]/g, " ");
+    return { of, top, outer: outer.split("\n").map((l) => l.trim()).filter(Boolean) };
+  };
+  const was = read(f.base), now = read(f.head), plain = (t: string | undefined): string | undefined => t?.replace(/[\s;,'"`()]/g, "");
+  const changed = [...new Set([...was.of.keys(), ...now.of.keys()])].filter((n) => plain(was.of.get(n)) !== plain(now.of.get(n)));
+  if (!changed.some((n) => c.asked.includes(lastPart(n)) && was.of.has(n) && now.of.has(n))) return [];
+  const symbols = [...c.kept, ...c.invented].map(lastPart), outer = words([...was.outer, ...now.outer].join("\n")), moved = words([...was.outer.filter((l) => !now.outer.includes(l)), ...now.outer.filter((l) => !was.outer.includes(l))].join("\n"));
+  const own = new Set([...outer, ...was.of.keys(), ...now.of.keys()]), sides = (n: string): { all: Set<string>; fresh: Set<string>; gone: Set<string> } => { const a = words(was.of.get(n) ?? ""), b = words(now.of.get(n) ?? ""); return { all: new Set([...a, ...b]), fresh: new Set([...b].filter((w) => !a.has(w))), gone: new Set([...a].filter((w) => !b.has(w))) }; };
+  return changed.filter((n) => {
+    if (!was.top.has(n) || !now.top.has(n) || c.asked.includes(n) || speaksOf(c.task, n) || outer.has(n)) return false;
+    const mine = sides(n); mine.all.delete(n);
+    if (symbols.some((s) => mine.all.has(s)) || shares(mine.all, moved) || new RegExp(`(?:>>>|///|//!).*(?<![\\w$])${escapeRegex(n)}\\s*\\(`).test(f.head!)) return false;
+    if ([was, now].some((x) => [...x.of].some(([k, t]) => k !== n && words(t).has(n)))) return false;
+    return changed.every((k) => { if (k === n) return true; const o = sides(k); return !shares(mine.fresh, o.fresh) && !shares(mine.gone, o.gone) && ![...mine.all].some((w) => own.has(w) && o.all.has(w)); });
+  });
+}
+/** The statement one failure stopped at and the names of the change it rests on. `own`: the change wrote the check. `places`: what the runner printed for the case; `said`: the failure's own text,
  *  for the names it says are missing; `reaches`: whether a text calls, through the change's own code, a kept symbol, and which. */
-export function restsOf(o: { test: string; places: readonly Frame[]; said?: string; change: ChangeNames; files: TestFiles; reaches: (text: string, test: string) => string[] }): Rests {
+export function restsOf(o: { test: string; places: readonly Frame[]; said?: string; change: ChangeNames; files: TestFiles; reaches: (text: string, test: string) => string[]; own?: boolean }): Rests {
   const reader = new Reader(o.test, o.files), pieces: Piece[] = [], stated: Piece[] = [];
   for (const f of o.places) {
     const s = reader.testSide(f.path);
@@ -374,8 +472,10 @@ export function restsOf(o: { test: string; places: readonly Frame[]; said?: stri
   if (!first && missing.length === 0) return { statement: null, rests_on: null, path: null };
   const names = new Set<string>(missing), caller = new Set<string>(), texts: string[] = [], invented = new Set<string>(), second = new Set<string>(), alias = new Map<string, string>(), used = new Set<string>(missing), done = new Set<string>();
   const queue: { s: Source; code: string; raw: string; at: number; only?: "invented" }[] = [];
+  const read: { s: Source; code: string; raw: string }[] = [];
   const push = (s: Source, from: number, to: number, at: number): void => { queue.push({ s, code: s.code.slice(from - 1, to).join("\n"), raw: s.raw.slice(from - 1, to).join("\n"), at }); };
   for (const p of [...own, ...pieces]) push(p.src, p.from, p.to, p.at);
+  for (const p of own) for (const w of madeUpSwitches(o.change, p.src, regionOf(p.src, p.at)[0], Math.max(p.at, p.to))) invented.add(w);
   for (const p of own) { // a helper printed alone (Go): the case's calls of it
     const span = p.src.spans.find((x) => x.start <= p.at && p.at <= x.end && p.src.path.endsWith(".go") && !/^(?:Test|Example|Benchmark|Fuzz)/.test(lastPart(x.name)));
     if (span) for (const [i, l] of p.src.code.entries()) if (new RegExp(`(?<![\\w])${escapeRegex(lastPart(span.name))}\\s*\\(`).test(l) && !(span.start <= i + 1 && i + 1 <= span.end)) { const r = regionOf(p.src, i + 1), st = statementOf(p.src, i + 1, r[0], r[1]); push(p.src, st.own[0], st.own[1], i + 1); }
@@ -383,7 +483,7 @@ export function restsOf(o: { test: string; places: readonly Frame[]; said?: stri
   const productName = (name: string, only?: "invented"): void => { if (only) { if (o.change.invented.some((x) => lastPart(x) === name) || newMember(o.change, name)) invented.add(name); } else names.add(name); };
   for (let steps = 0; queue.length > 0 && steps < 400; steps++) {
     const q = queue.shift()!, s = q.s, bound = s.bound, region = regionOf(s, q.at), whole = s.whole, raw = s.raw.join("\n");
-    if (!q.only) { texts.push(q.raw); for (const w of madeUpWords(o.change, q.raw, RUNS_PROGRAM.test(q.raw))) invented.add(w); }
+    if (!q.only) { texts.push(q.raw); read.push(q); for (const w of madeUpWords(o.change, q.raw, RUNS_PROGRAM.test(q.raw))) invented.add(w); }
     for (const m of q.raw.matchAll(/(?<=[[(,]\s*)(["'`])([A-Za-z_$][\w$]*)\1/g)) if (o.change.invented.some((x) => lastPart(x) === m[2]!)) invented.add(m[2]!); // calc["triple"], getattr(calc, "triple"), run(["calc", "triple"])
     const offset = (line: number): number => s.code.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0), inRegion: [number, number] = [offset(region[0]), offset(region[1] + 1)];
     const all = s.assigned, others = (s.cases ?? []).filter(([a]) => a !== region[0]);
@@ -444,7 +544,7 @@ export function restsOf(o: { test: string; places: readonly Frame[]; said?: stri
   for (const s of o.change.invented) if (names.has(lastPart(s))) invented.add(lastPart(s));
   for (const n of missing) if (askedFor(o.change, n) === false) invented.add(n);
   for (const [local, real] of alias) if (used.has(local)) used.add(real);
-  const found = o.change.kept.filter((s) => names.has(lastPart(s))), beside = new Set([...second, ...besideOf(o.change, found, used, names)]), kept = found.filter((s) => !beside.has(s));
+  const found = o.change.kept.filter((s) => names.has(lastPart(s))), beside = new Set([...second, ...besideOf(o.change, found, used, names), ...(o.own ? found.filter((k) => calledOtherwise(o.change.written.get(lastPart(k)), lastPart(k), read)) : [])]), kept = found.filter((s) => !beside.has(s));
   kept.push(...missing.filter((n) => askedFor(o.change, n) === true));
   const src = first?.src;
   if (reachCounts(o.test) && kept.length + beside.size === 0) kept.push(...caller, ...o.change.kept.filter((k) => [...names].some((n) => used.has(n) && usesName(o.change, n, lastPart(k)))));
@@ -484,7 +584,7 @@ export function testCandidates(o: { mp: MutationProof; tests: readonly MutationT
       return on.passed || (red.length > 0 && red.every((x) => x.id !== "") && id !== "" && same.every((x) => later(c!, x))) ? "pass" : "not there";
     };
     const make = (c: FailingCase | null, before: Candidate["before"], standin: Candidate["standin"]): Candidate & { test: string; name: string } => {
-      const r = c === null ? { statement: null, rests_on: null } : restsOf({ test, places: c.frames, said: c.text, change: o.change, files: o.files, reaches: o.reaches });
+      const r = c === null ? { statement: null, rests_on: null } : restsOf({ test, places: c.frames, said: c.text, change: o.change, files: o.files, reaches: o.reaches, own: o.author === "change" });
       const text = r.statement === null ? null : { ...r.statement, text: held(r.statement.text) };
       if (before === "missing name" && !onlyKnownMissing(o.change, c?.text ?? "")) before = "crash";
       return { id: c === null || c.id === "" ? test : `${test} > ${c.id}`, reading: o.reading, author: o.author, before, standin, after: there(c), statement: text, rests_on: r.rests_on, kept_lines_ran: null, test, name: c?.id ?? "" };
@@ -519,7 +619,7 @@ export function testCandidates(o: { mp: MutationProof; tests: readonly MutationT
 export function stepCandidate(o: { cmd: string; args: string; what: string; outcome: string; said: string; standIn: "assertion" | "passes" | "did not run" | undefined; /** false: it does not pass on the change without what the change made up (proof_rerun.ts) */ there?: boolean; author: "separate" | "change"; change: ChangeNames; files: TestFiles; reaches: Reach }): Candidate {
   const mine = (w: string | undefined): boolean => w !== undefined && w !== "" && o.files.isTestSide(w) && o.files.read(w) !== null, places = framesOf(stripAnsi(o.said).split("\n"));
   const test = o.cmd.split(/[\s"'`=;|&()<>]+/).map((w) => w.replace(/^\.\//, "").replace(/::.*$/, "")).find(mine) ?? places.map((p) => p.path.replace(/^\.\//, "")).find(mine); // a command that names a test target and no path: the file its failure stopped in
-  const r = test === undefined ? { statement: null, rests_on: null } : restsOf({ test, places, said: o.said, change: o.change, files: o.files, reaches: o.reaches });
+  const r = test === undefined ? { statement: null, rests_on: null } : restsOf({ test, places, said: o.said, change: o.change, files: o.files, reaches: o.reaches, own: o.author === "change" });
   const spots = (s: string): RegExpMatchArray[] => [...o.args.matchAll(new RegExp(`(?<![\\w$])${escapeRegex(lastPart(s))}(?![\\w$])`, "g"))], named = (list: readonly string[]): string[] => list.filter((s) => spots(s).length > 0);
   const missing = missingNames(o.said), madeUp = missing.filter((n) => askedFor(o.change, n) === false), words = new Set(o.args.match(WORD) ?? []);
   const second = o.change.files.filter((f) => f.base === null && new RegExp(`(?<![\\w$-])${escapeRegex(moduleToken(f.path))}(?![\\w$-])`).test(o.cmd)).flatMap((f) => [...declaredNames(f.path, f.head ?? "")].filter((n) => words.has(n) && o.files.isSecond?.(f.path, n)));
