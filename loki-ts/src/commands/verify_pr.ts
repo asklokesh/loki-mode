@@ -32,7 +32,7 @@ import { depFilesAt, isDepFile, type LockText } from "../supply/lock_read.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
-import { attestedWorkflow, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest } from "../util/receipt_record.ts";
+import { attestedWorkflow, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest, type OpenOnPr, trustedKeysFrom } from "../util/receipt_record.ts"; import { pubFor } from "../util/receipt_signer.ts";
 
 /** Reads `path` and applies `test` to its text; an unreadable file counts as a hit (fail closed). */
 function textMatchesOrUnreadable(path: string, test: (txt: string) => boolean): boolean {
@@ -130,7 +130,7 @@ export interface VerifyPrDeps {
   /** The head commit and the target branch's tip as they are now, read again after the checks ran; null when they could not be read. */
   current: (ref: PrRef) => { head: string; target: string } | null;
   /** What Loki's own newest receipt on the pull request leaves open; null when there is none. Throws when the comments cannot be read. */
-  findings?: (ref: PrRef, author: string | null) => { runId: string; open: Defect[] } | null;
+  findings?: (ref: PrRef, author: string | null) => { runId: string; open: OpenOnPr[] } | null;
   checkout: (ref: PrRef, meta: PrMeta, workDir: string) => Checkout;
   /** Known holes: the dependency files of both sides, read from the checkouts when the pull request changes one. Nothing of the pull request is run. */
   depFiles?: (base: LockText[], head: LockText[], changed: readonly string[]) => void;
@@ -366,9 +366,16 @@ export function defaultCurrent(ref: PrRef, env: NodeJS.ProcessEnv = process.env)
     return now.s && SHA.test(now.s) && target && SHA.test(target) ? { head: now.s, target } : null;
   } catch { return null; }
 }
-function defaultFindings(ref: PrRef, author: string | null, env: NodeJS.ProcessEnv): { runId: string; open: Defect[] } | null {
+/** The keys a receipt on this pull request may be signed with: receipts.trusted_keys of the repository's default branch, never of the folder this runs in, which
+ *  in a workflow is the pull request's own, and the key of this machine. */
+function receiptKeys(ref: PrRef, env: NodeJS.ProcessEnv): { get(kid: string): ReturnType<typeof pubFor> } {
+  const text = (f: string): string[] => { try { return [sh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${ref.repo}/contents/${f}`], env, ref.host ?? GITHUB)]; } catch { return []; } };
+  let listed: ReturnType<typeof trustedKeysFrom>["keys"] | null = null;
+  return { get: (kid) => { try { const own = pubFor(kid); if (own) return own; } catch { /* no key on this machine */ } listed ??= trustedKeysFrom([...text("loki.yaml"), ...text("loki.yml")]).keys; return listed.get(kid); } };
+}
+function defaultFindings(ref: PrRef, author: string | null, env: NodeJS.ProcessEnv): { runId: string; open: OpenOnPr[] } | null {
   const said = sh(["api", "--paginate", `repos/${ref.repo}/issues/${ref.number}/comments?per_page=100`, "--jq", '.[] | select(.body | contains("<!-- loki-receipt")) | {login: (.user.login // ""), association: (.author_association // ""), body: .body} | @json'], env, ref.host ?? GITHUB);
-  return openOnPullRequest(said.split("\n").filter(Boolean).map((l) => JSON.parse(l) as { login: string; association: string; body: string }), author);
+  return openOnPullRequest(said.split("\n").filter(Boolean).map((l) => JSON.parse(l) as { login: string; association: string; body: string }), author, receiptKeys(ref, env));
 }
 /** GitHub lists at most this many files of a pull request and does not say when it left some out. */
 const PR_FILES_MAX = 3000;
@@ -1086,14 +1093,14 @@ function voidIfMoved(res: VerifyPrResult, deps: VerifyPrDeps): VerifyPrResult {
 /** The one rule for a reviewer's finding (util/label_gate.ts openDefects) on this road: no model reads the change here, so a finding that Loki's own review left open on the pull request keeps VERIFIED and TESTED off it. The finding goes into the stored record too. */
 function heldByFinding(res: VerifyPrResult, deps: VerifyPrDeps, author: string | null): VerifyPrResult {
   if (!deps.findings || (res.verdict === "NOT PROVEN" && res.label_v2?.label !== "VERIFIED" && res.label_v2?.label !== "TESTED")) return res;
-  let on: { runId: string; open: Defect[] } | null = null, unread = false;
+  let on: { runId: string; open: OpenOnPr[] } | null = null, unread = false;
   try { on = deps.findings(res.pr, author); } catch { unread = true; }
   const reasons = unread ? ["the comments of the pull request could not be read, so Loki does not know whether its own review left a finding open: run it again"]
-    : (on?.open ?? []).map((d) => `${DEFECT_OPEN_LEAD}${cleanLine(d.text).slice(0, 300)} (${d.id}, run ${on!.runId}): run loki start on the pull request to have it fixed or disproved`);
+    : (on?.open ?? []).map((d) => `${DEFECT_OPEN_LEAD}${cleanLine(d.text).slice(0, 300)} (${d.id}, run ${d.runId}): ${d.unchecked ? "Loki's receipt for the fix could not be checked here: add the key of the machine that made it (pubkey.jwk in its receipt comment) to receipts.trusted_keys in loki.yaml on the default branch, then run this again" : "run loki start on the pull request to have it fixed or disproved"}`);
   if (reasons.length === 0) return res;
   if (res.label_v2) res = { ...res, label_v2: { ...res.label_v2, label: "NOT PROVEN", reasons: [...reasons, ...res.label_v2.reasons] } };
   if (res.verdict === "NOT PROVEN") return res;
-  return { ...res, verdict: "NOT PROVEN", reasons: [...reasons, ...res.reasons], ...(res.proof && on ? { proof: { ...res.proof, stands: false, by: null, why: reasons[0]!, defects: on.open, tree: "" } } : {}) };
+  return { ...res, verdict: "NOT PROVEN", reasons: [...reasons, ...res.reasons], ...(res.proof && on ? { proof: { ...res.proof, stands: false, by: null, why: reasons[0]!, defects: on.open.map(({ runId: _run, unchecked: _un, ...d }): Defect => d), tree: "" } } : {}) };
 }
 
 function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: Later = {}): VerifyPrResult {
