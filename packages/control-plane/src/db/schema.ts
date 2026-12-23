@@ -1502,7 +1502,15 @@ export const backlogTake = sqliteTable("backlog_take", {
   lastDay: text("last_day"),
   takenToday: integer("taken_today").notNull().default(0),
   lastSay: text("last_say"),
+  answerComments: integer("answer_comments").notNull().default(0),
 }, (t) => [primaryKey({ columns: [t.orgId, t.repo] })]);
+/** The words on a pull request that already started work, so the same words never start twice. */
+export const commentActs = sqliteTable("comment_acts", {
+  orgId: text("org_id").notNull(),
+  prUrl: text("pr_url").notNull(),
+  wordsSha: text("words_sha").notNull(),
+  at: text("at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.prUrl, t.wordsSha] })]);
 export const estateStarts = sqliteTable("estate_starts", {
   id: text("id").primaryKey(),
   orgId: text("org_id").notNull(),
