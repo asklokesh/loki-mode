@@ -30,6 +30,7 @@ import { accuracyState, accuracyTick, defaultGh, runFolderOf, syncLocalRepos, ty
 import { holesTick } from "./routes/holes.ts";
 import { registerRoutes, type ServiceCtl } from "./routes/index.ts";
 import { awayDoor, awayKeeps, awaySecure, cameAway, farHosts, type DoorSeams } from "./routes/door.ts";
+import { continueHere } from "./routes/control.ts";
 import { hubAnswerItem, hubWorkQueue, stopOf } from "./routes/queue.ts";
 
 const MAX_BODY = 1_000_000;
@@ -261,7 +262,9 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     const r = writeAnswer(answerDir, source, run, got.go.answer, got.go.decide);
     // HUB-QUEUE: a run whose folder is not here gets its answer as a queue item of kind answer: its repository's worker runs loki answer <run>
     const q = r.status === 200 ? hubAnswerItem(sqlite, !!opts.queue, { source, run, originRepo: d.origin_repo ?? null, ...got.go, by: { ...by, by: got.go.by }, again: got.again }) : null;
-    const sent = q === null ? {} : "item_id" in q ? { queued: q } : { queued: null, queue_error: q.error, queue_code: q.code };
+    // an answer from team chat has no resume button beside it, so a run whose folder is on this machine goes on at once
+    const on = r.status === 200 && q === null && by.from === "chat" ? await continueHere(sqlite, source, run, actor, c.req.url) : null;
+    const sent = q === null ? (on ? { resumed: on.ok, ...(on.ok ? {} : { resume_error: on.error }) } : {}) : "item_id" in q ? { queued: q } : { queued: null, queue_error: q.error, queue_code: q.code };
     if (scoped && r.status === 200) { const { path: _path, ...rest } = r.body; return c.json({ ...rest, ...sent }, 200); }
     return c.json(r.status === 200 ? { ...r.body, ...sent } : r.body, r.status);
   });
