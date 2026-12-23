@@ -88,7 +88,7 @@ HP_OUT="$(HOME="$T/hp-home" bun "$ROOT/tests/min/fixtures/holes-proof.ts" "$T/hp
 while IFS= read -r l; do
     case "$l" in "ROW "*": ok") ok "known holes: ${l#ROW }" ;; "ROW "*) bad "known holes: ${l#ROW }" ;; esac
 done <<< "$HP_OUT"
-[ "$(printf '%s\n' "$HP_OUT" | grep -c '^ROW ')" = 16 ] && ok "known holes: all 16 rows ran" || bad "known holes: rows missing: $(printf '%s' "$HP_OUT" | tail -3 | tr '\n' ' ')"
+[ "$(printf '%s\n' "$HP_OUT" | grep -c '^ROW ')" = 17 ] && ok "known holes: all 17 rows ran" || bad "known holes: rows missing: $(printf '%s' "$HP_OUT" | tail -3 | tr '\n' ' ')"
 # ---- KNOWN HOLES lane 4 (proof) legs end ----
 
 finish
