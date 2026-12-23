@@ -5,6 +5,34 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.43.0 - Less code, same product
+
+Nothing new to learn in this version. It removes what nothing used, and one check that was written five times is written once.
+
+### Removed or replaced
+- **The first workspace runner:** `autonomy/lib/workspace.py` and `autonomy/lib/workspace_comment.py` are gone from the install. `loki workspace` and `loki start --workspace` already run in TypeScript and are unchanged. `autonomy/lib/outcome_contract.py`, left over from the removed `loki proof passport`, is gone too. Together 1,277 lines.
+- **`GET /v1/improve/causes`:** no page and no command asked it. Montrics shows what was not delivered by cause as before, and `loki improve` prints the ranked causes.
+- **Settings that did nothing:** the chart no longer sets `LOKI_MAX_WORKERS`, `LOKI_LOG_LEVEL`, `LOKI_DASHBOARD_HOST` and `LOKI_DASHBOARD_ALLOWED_HOSTS`, and `config.maxWorkers`, `config.logLevel` and `config.dashboardAllowedHosts` left its values. The compose file no longer sets `LOKI_MODE`, `LOKI_ENTERPRISE_AUTH`, `LOKI_OIDC_ISSUER` and `LOKI_OIDC_CLIENT_ID`. No code read any of them.
+- **Four OpenTelemetry packages** that no code used are no longer installed. Traces are sent as before.
+- **One rule for a person's right:** before Loki starts work under a standing take, a rule for known holes or a rule about versions, it asks whether the person who set it may still start work in that repository. That question now has one answer in one place. What it answers did not change.
+- **A wait in the queue worker for a message that no run prints any more.**
+- **Hub code that no page used.**
+
+### Changed: please read
+- If a script of yours ran `python3 autonomy/lib/workspace.py`, use `loki workspace`. `autonomy/lib/workspace_metrics.py` stays.
+- A values file that still sets `config.maxWorkers`, `config.logLevel` or `config.dashboardAllowedHosts` installs as before; the values were ignored and still are. `config.dashboardHost` stays: it is the address the Hub binds to. A chart upgrade changes the ConfigMap once.
+- The Terraform module for ECS keeps the variables `log_level` and `dashboard_allowed_hosts`, so a call that sets them still plans. They set nothing in the task any more.
+- `GET /v1/improve/causes` answers 404. For the same list use `loki improve --json`.
+- Labels are given by the same rules as before. Nothing in this version starts, merges or deploys more by itself.
+
+### Fixed
+- The compose example said that `LOKI_ENTERPRISE_AUTH` turns sign-in on. It never did on the Hub. Sign-in is set with `loki enterprise sign-in`, and the Hub is protected by its owner token.
+
+### Not in this version
+- `loki workspace run` stays as it is. A goal over several repositories does not yet run a workspace's integration command, so it cannot take its place.
+- Reading the pull requests of several repositories at the same time.
+- Deleting a saved view in the Hub.
+
 ## v13.42.0 - One person, one computer, one phone
 
 ### New
