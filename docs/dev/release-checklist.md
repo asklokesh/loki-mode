@@ -82,7 +82,6 @@ See "Local CI Before Every Push" above.
 ```
 VERSION                                  # Single line: X.Y.Z
 package.json                             # "version": "X.Y.Z"
-SKILL.md                                 # Header (line ~6) AND footer (last line)
 Dockerfile                               # LABEL version= AND org.opencontainers.image.version (both, or it drifts)
 docker/Dockerfile.sandbox                # Same two labels
 plugins/loki-mode/.claude-plugin/plugin.json  # "version": "X.Y.Z" (marketplace.json carries no version)

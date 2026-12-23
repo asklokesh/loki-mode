@@ -1067,7 +1067,7 @@ git -C "$ROOT" grep -n 'LOKI_SDK_MODE' -- README.md docs ':!docs/dev' bin autono
 # Usage reports are off until the person turns them on (behaviour: redaction.sh U1 to U3). The text says so everywhere: the README has the one line, and no shipped
 # text calls collection on by default. Plants: put "(on by default for interactive installs)" back in autonomy/loki; delete the README line; restore the old fallback notice in bin/loki.
 grep -qF 'Loki sends no usage reports unless you turn them on with `loki telemetry on`.' "$ROOT/README.md" && ok "README says in one line that Loki sends no usage reports unless you turn them on" || bad "README lacks the usage-reports line"
-tel_on="$(git -C "$ROOT" grep -nIiE 'on by default|on-by-default' -- README.md docs ':!docs/dev' bin autonomy loki-ts/src SKILL.md | grep -iE 'telemetry|diagnostic|usage report|collection|anonymous|analytics')"
+tel_on="$(git -C "$ROOT" grep -nIiE 'on by default|on-by-default' -- README.md docs ':!docs/dev' bin autonomy loki-ts/src loki-ts/data/skill-guide.md SKILL.md | grep -iE 'telemetry|diagnostic|usage report|collection|anonymous|analytics')"
 [ -z "$tel_on" ] && ! git -C "$ROOT" grep -qI 'sends anonymous diagnostics' -- bin autonomy README.md docs ':!docs/dev' && ok "no shipped text says usage reports or diagnostics are on by default, and bin/loki holds no second notice of its own" || bad "text still says reports are on: $(head -c 300 <<< "$tel_on")"
 tel_st="$(HOME="$T/tel-home" LOKI_TELEMETRY= run bin/loki telemetry help 2>&1 </dev/null)"
 grep -q "no usage reports unless you turn them on" <<< "$tel_st" && ! grep -qi 'ON by default' <<< "$tel_st" && ok "loki telemetry help says reports are off until you turn them on" || bad "loki telemetry help: $(head -c 300 <<< "$tel_st")"

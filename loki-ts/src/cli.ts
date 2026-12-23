@@ -9,6 +9,9 @@
  * See docs/architecture/ADR-001-runtime-migration.md and
  * /Users/lokesh/.claude/plans/polished-waddling-stardust.md.
  */
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runVersion } from "./commands/version.ts";
 import { runProvider } from "./commands/provider.ts";
 import { runKnowledge, runMemory } from "./commands/memory.ts";
@@ -24,6 +27,13 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     case "--help":
     case "-h":
     {
+      if (cmd === "help" && rest[0] === "skill") { // the guide SKILL.md asks for, from the installed version
+        const { getVersion } = await import("./version.ts");
+        const { findRepoRootForVersion } = await import("./util/paths.ts");
+        const root = findRepoRootForVersion(dirname(fileURLToPath(import.meta.url)));
+        process.stdout.write(`# Loki skill guide, version ${getVersion()}\n\n${readFileSync(join(root, "loki-ts", "data", "skill-guide.md"), "utf8")}`);
+        return 0;
+      }
       const { renderHelp } = await import("./cli/registry.ts");
       const { getVersion } = await import("./version.ts");
       const text = renderHelp(getVersion(), cmd === "help" ? (rest[0] ?? "") : "");
