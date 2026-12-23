@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { getMoves, HttpError, type MoveOf, type MoveSlice } from "../api";
 import { day, safeHttpsHref } from "../lib/model";
-import { Button } from "./Controls";
+import { Button, Tip } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { repoTabs } from "./Repos";
 import { Empty, ErrorNote, Loading, Note } from "./Status";
@@ -26,9 +26,9 @@ const sliceColumns: Column<MoveSlice>[] = [
   { key: "slice", label: "Slice", cell: (x) => {
     const more = x.held && x.held.reasons.length > 1 ? x.held.reasons.slice(1) : [];
     const facts = [x.runtime ? `recorded with ${x.runtime}` : null, x.branch_pct === null ? null : `the tests reach ${Math.round(x.branch_pct)}% of the old code's branches`, x.held_out ? `${x.held_out} test${s(x.held_out)} kept from the session that writes the new code` : null, x.built?.run_id ? `built by run ${x.built.run_id}` : null].filter((f): f is string => f !== null);
-    return <><span className="lk-name">{x.slice.replace(/_/g, " ")}</span>{facts.length || more.length ? <details><summary>Details</summary><pre className="lk-code">{[...facts, ...more].join("\n")}</pre></details> : null}</>;
+    return <><span className="lk-name">{x.slice.replace(/_/g, " ")}</span>{facts.length || more.length ? <details><summary className="lk-tap">Details</summary><pre className="lk-code lk-long">{[...facts, ...more].join("\n")}</pre></details> : null}</>;
   } },
-  { key: "tests", label: "Tests recorded", w: 136, num: true, from: 1280, cell: (x) => x.tests ?? <span className="lk-f3" title="None yet">-</span> },
+  { key: "tests", label: "Tests recorded", w: 136, num: true, from: 1280, cell: (x) => x.tests ?? <Tip text="None yet"><span className="lk-f3">-</span></Tip> },
   { key: "equal", label: "Equal", w: 340, cell: (x) => <><span className="lk-mark"><Icon id={STEP[x.step][1]} tone={STEP[x.step][2]} /><span>{STEP[x.step][0]}</span></span><span className="lk-f3 lk-xs lk-line">{equalLine(x)}</span></> },
   { key: "runs", label: "Runs now", w: 260, from: 1400, cell: (x) => (x.targets.length === 0 ? "The old code everywhere" : x.targets.map((t) => <div key={t.target}>{t.target}: the {t.side} code since {day(t.at)}, by {t.by}</div>)) },
 ];
@@ -44,7 +44,7 @@ function Move({ m }: { m: MoveOf }) {
       <p className="lk-f2">{m.slices.length === 0 ? "It is not cut into slices yet." : `${proven} of ${m.slices.length} slice${s(m.slices.length)} proven equal. ${over === 0 ? "None runs its new code anywhere yet." : `${over} ${over === 1 ? "runs its" : "run their"} new code somewhere, ${live} of them in production.`}`} Started {day(m.started_at)}.</p>
       {m.slices.length ? <DataTable label={`Slices of ${m.repo}`} flush wrap columns={sliceColumns} rows={m.slices} rowId={(x) => x.slice} summary={(x) => ({ icon: STEP[x.step][1], tone: STEP[x.step][2], title: x.slice.replace(/_/g, " "), facts: `${STEP[x.step][0]} · ${x.tests ?? 0} tests` })} /> : null}
       {pr ? <div><Button href={pr} icon="ext" target="_blank" rel="noopener noreferrer">Open the pull request</Button></div> : null}
-      <details><summary>Details</summary><pre className="lk-code">{`${m.id}\nbranch ${m.branch}\nold code at ${m.old_commit}`}</pre></details>
+      <details><summary className="lk-tap">Details</summary><pre className="lk-code lk-long">{`${m.id}\nbranch ${m.branch}\nold code at ${m.old_commit}`}</pre></details>
     </section>
   );
 }
@@ -66,7 +66,7 @@ export function MovesView({ moves, unread, err, onRetry, quiet = false, folder }
     <>
       {unread.map((u) => <Note key={u.id} tone="warn">A move in {u.repo} could not be read ({u.id}). Its log may be cut off.</Note>)}
       {begun.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />)}
-      {plans.length === 0 ? null : begun.length === 0 ? plans.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />) : <details><summary>{plans.length} plan{s(plans.length)} nobody went on with</summary>{plans.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />)}</details>}
+      {plans.length === 0 ? null : begun.length === 0 ? plans.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />) : <details><summary className="lk-tap">{plans.length} plan{s(plans.length)} nobody went on with</summary>{plans.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />)}</details>}
     </>
   );
   if (quiet) return <section aria-label="Moves"><h2>Moves</h2>{body}</section>;

@@ -37,13 +37,13 @@ function JourneyRow({ j, busy, onAct }: { j: JourneyView; busy: boolean; onAct: 
       <p className="lk-f2 lk-sm">{factsOfJourney(j).filter((f) => !(j.shown_to_fail && /feature is taken away/.test(f) && /feature is taken away/.test(j.say))).join(". ")}.{j.flaky ? " Its result changes from run to run." : ""}</p>
       {j.state === "changed" && /changed since/.test(j.say) ? null : <p>{j.say}</p>}
       {j.can.length ? <p className="lk-line">
-        {j.can.includes("confirm") ? <Button small busy={busy} onClick={() => onAct("confirm", j.id)}>{j.state === "changed" ? "Confirm again" : "Confirm"}</Button> : null}
-        {j.can.includes("check") ? <Button small busy={busy} onClick={() => onAct("check", j.id)}>Check again</Button> : null}
-        {j.can.includes("remove") ? <Button small busy={busy} onClick={() => setAsking(true)}>Remove</Button> : null}
+        {j.can.includes("confirm") ? <Button small className="lk-tap" busy={busy} onClick={() => onAct("confirm", j.id)}>{j.state === "changed" ? "Confirm again" : "Confirm"}</Button> : null}
+        {j.can.includes("check") ? <Button small className="lk-tap" busy={busy} onClick={() => onAct("check", j.id)}>Check again</Button> : null}
+        {j.can.includes("remove") ? <Button small className="lk-tap" busy={busy} onClick={() => setAsking(true)}>Remove</Button> : null}
       </p> : null}
       {asking ? <ConfirmDialog title="Remove this journey?" say="Loki stops checking it, and it no longer counts for any change to this repository." verb="Remove" busy={busy} onClose={() => setAsking(false)} onConfirm={() => { setAsking(false); onAct("remove", j.id); }} /> : null}
-      <details><summary>Details</summary>
-        <p className="lk-f3 lk-xs">Check file: <span className="lk-mono">{j.check}</span>{j.routes.length ? `. Addresses: ${j.routes.join(", ")}` : ""}</p>
+      <details><summary className="lk-tap">Details</summary>
+        <p className="lk-f3 lk-xs">Check file: <span className="lk-mono lk-long">{j.check}</span>{j.routes.length ? `. Addresses: ${j.routes.join(", ")}` : ""}</p>
         {results.map(([label, r]) => (r ? <p key={label} className="lk-f3 lk-xs">{label}: {r.say} <Time at={r.at} />{r.commit ? <> <span className="lk-mono">{r.commit.slice(0, 7)}</span></> : null}</p> : null))}
       </details>
     </div>

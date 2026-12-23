@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { getKnowledge, getRunners, HttpError, type RepoKnowledge, type Runner, type WorkItem } from "../api";
 import { href, withQuery } from "../lib/router";
 import { plainScope, workHref, workTitle } from "../lib/model";
-import { Button, MenuButton, PageHead, Tabs } from "./Controls";
+import { Button, MenuButton, CopyButton, PageHead, Tabs } from "./Controls";
 import { Tile, Tiles } from "./Chart";
 import { Checks } from "./Checks";
 import { Icon } from "./Icon";
@@ -45,12 +45,12 @@ function knowledgeCard(d: RepoData): ReactNode {
         <>
           {d.know.instructions.length === 0 && d.know.notes.length === 0 ? <p className="lk-text lk-f2">No instructions file and no notes were found in its checkout on this machine.</p> : null}
           {d.know.instructions.map((i) => (
-            <div key={`i${i.path}`}><p className="lk-line"><Icon id="file" tone="f2" /><span>Its instructions file <span className="lk-mono">{i.path}</span> ({KB(i.bytes)}{i.truncated ? ", shown in part" : ""})</span></p>
-              <details><summary>Read it</summary><pre className="lk-code">{i.text}</pre></details></div>
+            <div key={`i${i.path}`}><p className="lk-line"><Icon id="file" tone="f2" /><span>Its instructions file <span className="lk-mono lk-long">{i.path}</span> ({KB(i.bytes)}{i.truncated ? ", shown in part" : ""})</span></p>
+              <details><summary className="lk-tap">Read it</summary><pre className="lk-code lk-long">{i.text}</pre></details></div>
           ))}
           {d.know.notes.map((n) => (
-            <div key={`n${n.path}`}><p className="lk-line"><Icon id="book" tone="f2" /><span>A note Loki keeps: <span className="lk-mono">{n.path}</span> ({KB(n.bytes)})</span></p>
-              <details><summary>Preview</summary><pre className="lk-code">{n.preview}</pre></details></div>
+            <div key={`n${n.path}`}><p className="lk-line"><Icon id="book" tone="f2" /><span>A note Loki keeps: <span className="lk-mono lk-long">{n.path}</span> ({KB(n.bytes)})</span></p>
+              <details><summary className="lk-tap">Preview</summary><pre className="lk-code lk-long">{n.preview}</pre></details></div>
           ))}
         </>
       )}
@@ -59,7 +59,7 @@ function knowledgeCard(d: RepoData): ReactNode {
 }
 
 const columns: Column<WorkItem>[] = [
-  { key: "work", label: "Work", cell: (w) => <><a className="lk-name lk-cut" href={workHref(w)} title={workTitle(w)}>{workTitle(w)}</a>{w.issue_ref ? <span className="lk-f3 lk-xs lk-line">{w.issue_ref}</span> : null}</> },
+  { key: "work", label: "Work", cell: (w) => <><a className="lk-name lk-cut lk-long" href={workHref(w)}>{workTitle(w)}</a>{w.issue_ref ? <span className="lk-f3 lk-xs lk-line">{w.issue_ref}</span> : null}</> },
   { key: "state", label: "Now", w: 152, cell: (w) => (w.state ? <StateMark state={w.state} /> : <span className="lk-f3">-</span>) },
   { key: "proof", label: "Proof", w: 200, from: 1280, cell: (w) => (w.proof ? <Proof label={proofWord(w.proof.label)!} n={w.proof.proven} total={w.proof.total} over={w.state === "merged" || w.state === "closed"} /> : <span className="lk-f3">-</span>) },
   { key: "attempts", label: "Attempts", w: 96, num: true, from: 1280, cell: (w) => w.attempts },
@@ -87,9 +87,10 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", 
   );
   return (
     <>
-      <div className="lk-pad lk-nobot"><PageHead title={name} facts={facts} actions={
+      <div className="lk-pad lk-nobot lk-long"><PageHead title={name} facts={facts} actions={
         <>
           {onHandIn ? <Button kind="main" icon="plus" onClick={() => onHandIn(name)}>Start</Button> : null}
+          {name ? <CopyButton text={name} label="Copy the name" iconOnly /> : null}
           {github ? <Button icon="ext" href={github} target="_blank" rel="noreferrer">Open on GitHub</Button> : null}
           <MenuButton ariaLabel="More" items={[{ label: "Show its runs in All work", icon: "work", onSelect: () => onShowWork(name) }]} />
         </>} /></div>

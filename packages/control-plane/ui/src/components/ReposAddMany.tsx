@@ -18,14 +18,15 @@ function Table({ rec, busy, onAnyway }: { rec: ManyRecord; busy: boolean; onAnyw
   const [all, setAll] = useState(false);
   const rows = orderRows(rec.rows), shown = all ? rows : rows.slice(0, SHOWN);
   const columns: Column<ManyRecord["rows"][number]>[] = [
-    { key: "repo", label: "Repository", cell: (r) => <>{r.name}{r.address ? <div className="lk-f3 lk-sm">{r.address}</div> : null}</> },
+    { key: "repo", label: "Repository", cell: (r) => <>{r.name}{r.address ? <div className="lk-f3 lk-sm lk-long">{r.address}</div> : null}</> },
     { key: "does", label: "What Loki will do", w: 200, cell: (r) => <Tag icon={MARK[r.state]?.[0]} tone={MARK[r.state]?.[1]}>{DOES[r.state]}</Tag> },
     { key: "why", label: "Why", cell: (r) => <>{r.why ? r.why.charAt(0).toUpperCase() + r.why.slice(1) : ""}{r.state === "skipped" ? <> <Button small disabled={busy} onClick={() => onAnyway(r.name)} aria-label={`Add ${r.name} anyway`}>Add anyway</Button></> : null}</> },
   ];
   return (
     <div className="lk-sect">
       <div className="lk-scroll" tabIndex={0} aria-label="The repositories listed, and what Loki will do with each">
-        <DataTable<ManyRecord["rows"][number]> label="The repositories listed, and what Loki will do with each" columns={columns} rows={shown} rowId={(r) => r.name} wrap />
+        <DataTable<ManyRecord["rows"][number]> label="The repositories listed, and what Loki will do with each" columns={columns} rows={shown} rowId={(r) => r.name} wrap
+          summary={(r) => ({ icon: MARK[r.state]?.[0] ?? "dash", tone: MARK[r.state]?.[1], title: r.name, facts: [DOES[r.state], r.why, r.address].filter(Boolean).join(" · "), right: r.state === "skipped" ? <Button small className="lk-tap" disabled={busy} onClick={() => onAnyway(r.name)} aria-label={`Add ${r.name} anyway`}>Add anyway</Button> : undefined })} />
       </div>
       {rows.length > SHOWN ? <div className="lk-acts"><Button kind="plain" onClick={() => setAll((v) => !v)}>{all ? `Show the first ${SHOWN}` : `Show all ${rows.length}`}</Button></div> : null}
     </div>
@@ -121,7 +122,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
   const primary = phase === "listing" ? "Listing" : phase === "adding" ? "Adding" : fresh && phase !== "done" && left > 0 ? (tight ? `Go on and add ${left}` : phase === "stopped" ? `Continue adding ${left}` : `Add ${left}`) : "List them";
   return (
     <form className="lk-sect" onSubmit={submit}>
-      <TextField label="A folder that holds your checkouts, or the address of your organisation on your code host" value={place} onChange={(e) => setPlace(e.target.value)} placeholder="https://github.com/acme" autoCapitalize="none" autoComplete="off" spellCheck={false} disabled={phase === "adding"} />
+      <TextField label="A folder that holds your checkouts, or the address of your organisation on your code host" value={place} onChange={(e) => setPlace(e.target.value)} placeholder="https://github.com/acme" kind="code" autoComplete="off" disabled={phase === "adding"} />
       {news.filter((n) => n.new_rows.length > 0).map((n) => (
         <Note key={n.place} tone="ok" icon="plus">{n.new_rows.length === 1 ? "1 new repository" : `${n.new_rows.length} new repositories`} at {n.place}. <Button small disabled={busy} onClick={() => { setPlace(n.place); void list(n.place, []); }}>Add them</Button></Note>
       ))}

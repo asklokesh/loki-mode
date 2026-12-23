@@ -32,8 +32,8 @@ export function FindingsImported({ repo }: { repo?: string }) {
     { key: "age", label: "First seen", w: 120, from: 1280, cell: (r) => <Time at={r.first_seen} /> },
     { key: "state", label: "Where it stands", w: 130, cell: (r) => <Tag>{r.state}</Tag> },
     { key: "act", label: "Actions", w: 130, cell: (r) => !a.can.drop || r.state === "closed" ? null : r.state === "open" || r.state === "fixing"
-      ? <Button small disabled={busy} onClick={() => act(setImportedState(r.key, "dropped"))}>Drop</Button>
-      : <Button small disabled={busy} onClick={() => act(setImportedState(r.key, "open"))}>Bring back</Button> },
+      ? <Button small className="lk-tap" disabled={busy} onClick={() => act(setImportedState(r.key, "dropped"))}>Drop</Button>
+      : <Button small className="lk-tap" disabled={busy} onClick={() => act(setImportedState(r.key, "open"))}>Bring back</Button> },
   ];
   return (
     <section aria-label="Imported findings">

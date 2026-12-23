@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { getFacts, getKnownSources, HttpError, syncKnowledge, type FactsAnswer, type FactState, type KnownFact, type KnownSource } from "../api";
 import { day, safeHttpsHref } from "../lib/model";
 import { setQuery, useRoute } from "../lib/router";
-import { Button, Fold } from "./Controls";
+import { Button, Fold, Tip } from "./Controls";
 import { filtersOf, repoTabs } from "./Repos";
 import { firstSentence } from "./QuestionCard";
 import { Tile, Tiles } from "./Chart";
@@ -43,14 +43,14 @@ const factColumns: Column<KnownFact>[] = [
       <>
         {link ? <a className="lk-name" href={link} target="_blank" rel="noopener noreferrer">{title}</a> : <span className="lk-name">{title}</span>}
         {f.state !== "current" && f.why_stale ? <span className="lk-f3 lk-xs lk-line">{f.why_stale}</span> : null}
-        {more || f.path ? <details><summary>Details</summary><pre className="lk-code">{[f.path, more ? f.text.slice(0, 2000) : null].filter(Boolean).join("\n\n")}</pre></details> : null}
+        {more || f.path ? <details><summary className="lk-tap">Details</summary><pre className="lk-code lk-long">{[f.path, more ? f.text.slice(0, 2000) : null].filter(Boolean).join("\n\n")}</pre></details> : null}
       </>
     );
   } },
   { key: "source", label: "Source", w: 200, from: 1280, cell: (f) => f.source },
-  { key: "date", label: "Changed", w: 120, cell: (f) => day(f.date) || <span className="lk-f3" title="Not dated">-</span> },
-  { key: "commit", label: "Commit", w: 96, from: 1400, cell: (f) => (f.commit ? <span className="lk-mono">{f.commit.slice(0, 7)}</span> : <span className="lk-f3" title="No commit">-</span>) },
-  { key: "state", label: "State", w: 112, cell: (f) => <span className="lk-mark" title={STATE[f.state].means}><Icon id={STATE[f.state].icon} tone={STATE[f.state].tone} /><span>{STATE[f.state].word}</span></span> },
+  { key: "date", label: "Changed", w: 120, cell: (f) => day(f.date) || <Tip text="Not dated"><span className="lk-f3">-</span></Tip> },
+  { key: "commit", label: "Commit", w: 96, from: 1400, cell: (f) => (f.commit ? <span className="lk-mono">{f.commit.slice(0, 7)}</span> : <Tip text="No commit"><span className="lk-f3">-</span></Tip>) },
+  { key: "state", label: "State", w: 112, cell: (f) => <Tip text={STATE[f.state].means}><span className="lk-mark"><Icon id={STATE[f.state].icon} tone={STATE[f.state].tone} /><span>{STATE[f.state].word}</span></span></Tip> },
 ];
 
 export interface KnowledgeViewProps {
@@ -63,7 +63,7 @@ export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync,
   const said = msg ? <Note tone={msg.bad ? "bad" : "ok"}>{msg.t}</Note> : null;
   let body: ReactNode;
   if (err?.status === 403 || err?.status === 404) body = <Empty icon="lock" title="Not shown from here" action={<Button href="#work">See all work</Button>}>What Loki knows is read from the computer that runs this Hub, by the person it belongs to. Open the Hub there.</Empty>;
-  else if (err?.status === 409) body = <><Empty icon="clock" title="Checked too long ago" action={<Button kind="main" busy={busy !== null} onClick={() => onSync(null)}>Read them again</Button>}>Who may read these sources was checked too long ago, so nothing is shown until it is checked again.</Empty><details><summary>Details</summary><pre className="lk-code">{err.message}</pre></details>{said}</>;
+  else if (err?.status === 409) body = <><Empty icon="clock" title="Checked too long ago" action={<Button kind="main" busy={busy !== null} onClick={() => onSync(null)}>Read them again</Button>}>Who may read these sources was checked too long ago, so nothing is shown until it is checked again.</Empty><details><summary className="lk-tap">Details</summary><pre className="lk-code lk-long">{err.message}</pre></details>{said}</>;
   else if (err && !facts) body = <ErrorNote what={err.message} who="The Hub may be down." action={<Button onClick={onRetry}>Try again</Button>} />;
   else if (!sources || !facts) body = <Loading what="Reading what is known" rows={5} />;
   else if (sources.length === 0) body = <Empty icon="book" title="Nothing to learn from yet">Loki has not been connected to a folder or a place such as a code host to learn from. Connect one in Settings, Connections.</Empty>;
