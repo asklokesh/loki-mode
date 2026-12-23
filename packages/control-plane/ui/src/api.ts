@@ -1040,7 +1040,7 @@ export async function downloadMontricsCsv(path: string, name = "montrics.csv"): 
 }
 
 // Connections (Settings, Connections): every outside part, read from the server, which asks the loki command (release 13.11.0, contract C6).
-export type PartKind = "code-host" | "deploy" | "database" | "secrets" | "notices" | "model";
+export type PartKind = "code-host" | "deploy" | "database" | "secrets" | "notices" | "model" | "trigger";
 export type PartMark = "real" | "stand-in" | "not run";
 export interface ConnectionRow {
   id: string; kind: PartKind; name: string; title: string; is_default: boolean; stand_in: boolean; can: string[]; cannot: { call: string; why: string }[]; key_where: string | null;

@@ -71,7 +71,7 @@ export function stateOf(r: ConnectionRow): PartState {
 /** What stops working when a part is removed, in one sentence from the row's own words. */
 export const removeAsk = (r: ConnectionRow): string => `${r.can[0] ? `What it does for you stops until you put it back: ${r.can[0]}` : "What it does for you stops until you put it back."}`;
 
-const KIND_WORD: Record<PartKind, string> = { "code-host": "Code host", deploy: "Deploys", database: "Database", secrets: "Keys", notices: "Notices", model: "Model" };
+const KIND_WORD: Record<PartKind, string> = { "code-host": "Code host", deploy: "Deploys", database: "Database", secrets: "Keys", notices: "Notices", model: "Model", trigger: "Triggers" };
 
 // ---- notices ----
 export const noticeWords: Record<NoticeRecord["outcome"], string> = { delivered: "delivered", failed: "failed", unknown: "not known" };
@@ -100,8 +100,7 @@ export function TellHereView({ c, order, error, busy, notice, on }: TellHereProp
       {c.say ? <p className="lk-f2">{c.say}</p> : can.length === 0 ? <p className="lk-f2">{NO_SET_CHANNEL}</p> : (
         <>
           <p className="lk-f2">{order.length === 0 ? TELL_NOWHERE : "When Loki needs an answer from you, it tries these in this order and stops at the first one that takes it."}</p>
-          {order.length > 0 ? <ReorderList label="Channels, in the order Loki tries them" items={order.map((ch) => ({ id: ch, label: ch }))} onChange={on.reorder} /> : null}
-          {order.map((ch) => <p key={ch} className="lk-line"><span className="lk-grow">{ch}</span><Button small kind="plain" disabled={busy} aria-label={`Do not use ${ch}`} onClick={() => on.leave(ch)}>Leave out</Button></p>)}
+          {order.length > 0 ? <ReorderList label="Channels, in the order Loki tries them" items={order.map((ch) => ({ id: ch, label: ch, act: <Button small kind="plain" disabled={busy} aria-label={`Do not use ${ch}`} onClick={() => on.leave(ch)}>Leave out</Button> }))} onChange={on.reorder} /> : null}
           {spare.map((ch) => <p key={ch} className="lk-line"><span className="lk-grow">{ch} is set and not used.</span><Button small disabled={busy} aria-label={`Use ${ch}`} onClick={() => on.use(ch)}>Use it</Button></p>)}
           <div className="lk-acts"><Button kind="main" busy={busy} disabled={same} onClick={on.save}>Save</Button><Button disabled={busy} onClick={on.test}>Send a test notice</Button></div>
         </>
@@ -171,7 +170,7 @@ export function ConnectionTable({ data, open, busy, find, kind, state, on }: Con
     return a ? <Button small kind={a === "Fix" ? "quiet" : "plain"} busy={busy && a === "Test"} aria-label={`${a} ${r.title}`} onClick={() => (a === "Test" ? on.test(r) : on.peek(r))}>{a}</Button> : null;
   };
   const cols: Column<ConnectionRow>[] = [
-    { key: "name", label: "Name", cell: (r) => <span className="lk-line"><b className="lk-name lk-cut">{r.title}</b>{r.stand_in ? <Tag>Stand-in</Tag> : null}</span> },
+    { key: "name", label: "Name", cell: (r) => <span className="lk-line"><b className="lk-name lk-cut" title={r.title}>{r.title}</b>{r.stand_in ? <Tag>Stand-in</Tag> : null}</span> },
     { key: "kind", label: "Kind", from: 1280, w: 140, cell: (r) => KIND_WORD[r.kind] ?? r.kind },
     { key: "state", label: "State", w: 190, cell: (r) => { const s = stateOf(r); return <span className="lk-mark"><Icon id={s.icon} tone={s.tone} />{s.word}</span>; } },
     { key: "tested", label: "Last tested", from: 1280, w: 120, num: true, cell: (r) => (r.last_answered_at ? <Time at={r.last_answered_at} /> : <span className="lk-f3">Never</span>) },
