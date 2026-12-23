@@ -15,5 +15,5 @@ export function PausedPlaces({ source, run, places }: { source: string; run: str
   }, [source, run, places]);
   const list = places ?? read ?? [];
   if (list.length === 0) return null;
-  return <Note icon="lock">It asked for: {list.join(", ")}.</Note>;
+  return <Note icon="lock">It asked for: <span className="lk-long">{list.join(", ")}</span>.</Note>;
 }

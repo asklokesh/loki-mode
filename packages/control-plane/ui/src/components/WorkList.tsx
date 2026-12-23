@@ -7,6 +7,7 @@ import { ackWork, getViews, getWorkCsv, getWorkItem, saveView, type PieceState, 
 import { ageText, countText, durText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Person, Proof, RepoName, StateMark, stateIcon, STATE_WORD, Tag, Time, type WorkState, proofWord } from "./Status";
 import { BulkBar, ColumnsMenu, DataTable, FilterBar, ViewMenu, usePhone, type Column, type FilterDef } from "./Table";
 import { Button, Checkbox, Dialog, SidePanel, Tabs, TextField, toast, type TabItem } from "./Controls";
+import { copyText } from "../lib/touch";
 import { PromiseList } from "./Run";
 import { Jobs, useJobs } from "./Lines";
 import { NOT_HERE } from "./Goals";
@@ -120,9 +121,9 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const columns: Column<Row>[] = [
     { key: "state", label: "State", w: 154, sortable: true, cell: (r) => <StateMark state={piece(r.goal ? GOAL_STATE[r.goal.bucket] : workState(r.item!))} /> },
     { key: "title", label: "Title", cell: (r) => {
-      if (r.goal) { const g = r.goal; return <span className="lk-line"><a className="lk-name lk-cut" href={href.goal(g.program_id)} title={goalTitle(g.goal)}>{goalTitle(g.goal)}</a><Tag>Long goal</Tag></span>; }
+      if (r.goal) { const g = r.goal; return <span className="lk-line"><a className="lk-name lk-cut lk-long" href={href.goal(g.program_id)}>{goalTitle(g.goal)}</a><Tag>Long goal</Tag></span>; }
       const i = r.item!, t = titleOf(i), why = i.closed_because ? CLOSED_WORD[i.closed_because] : "", n = issueNo(i);
-      return <span className="lk-line"><a className="lk-name lk-cut" href={workHref(i)} title={t}>{t}</a>{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{n ? <span className="lk-f3">{n}</span> : null}{why ? <span className="lk-f3 lk-cut">{why}</span> : null}</span>;
+      return <span className="lk-line"><a className="lk-name lk-cut lk-long" href={workHref(i)}>{t}</a>{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{n ? <span className="lk-f3">{n}</span> : null}{why ? <span className="lk-f3 lk-cut">{why}</span> : null}</span>;
     } },
     ...(show("repo") ? [{ key: "repo", label: "Repository", w: 148, from: from(1280), cell: (r: Row) => <RepoName repo={r.goal ? r.goal.origin ?? r.goal.repo : r.item!.origin_repo} /> }] : []),
     ...(show("proof") ? [{ key: "proof", label: "Proof", w: 200, from: from(1280), cell: (r: Row) => (r.item ? proofOf(r.item, ["merged", "closed"].includes(workState(r.item))) : null) }] : []),
@@ -149,7 +150,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const views = [{ id: "all", label: "All work", href: "#work" }, ...DEFAULT_VIEWS.map((v) => ({ id: v.href, label: v.label, href: v.href })), ...saved.map((v) => { const l = viewLink(v); return { id: v.id, label: l.label, href: l.href }; })];
   const current = views.find((v) => sameView(v.href, here));
   const viewName = current?.label ?? (tab === "all" && !Object.keys(query).filter((k) => k !== "open").length ? "All work" : "Unsaved view");
-  const copyLink = (): void => { try { void navigator.clipboard?.writeText(location.href); toast({ text: "Link copied" }); } catch { toast({ text: "Could not copy the link", error: true }); } };
+  const copyLink = (): void => { void copyText(location.href); };
   const exporter = (): void => { saveCsv(ask).then(() => toast({ text: "Saved a CSV with every row of this list" }), (e) => toast({ text: said(e), error: true })); };
   const sortBy = (k: string): void => { const s = SORT_OF[k]; if (s) put(s === sort ? { dir: dir === "desc" ? "asc" : "desc" } : { sort: s, dir: "desc" }); };
 
@@ -207,7 +208,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
             {w.loading && w.data ? <p className="lk-f3 lk-sm" role="status">Loading</p> : null}
             {w.data && !w.hasMore && w.data.total > 0 ? <p className="lk-f3 lk-sm">{countText(w.data.total)} in all</p> : null}
           </div>
-          {openItem ? <WorkPanel i={openItem} onClose={() => put({ open: null }, true)} /> : null}
+          {openItem && !phone ? <WorkPanel i={openItem} onClose={() => put({ open: null }, true)} /> : null}
         </>
       )}
       {saving ? <SaveView query={{ state: tab, ...Object.fromEntries(Object.entries(query).filter(([k]) => (LOOK_KEYS as readonly string[]).includes(k) || k === "sort" || k === "dir" || k === "cols")) }} onClose={(ok) => { setSaving(false); if (ok) { loadViews(); pulse(); } }} /> : null}
@@ -240,7 +241,7 @@ function WorkPanel({ i, onClose }: { i: WorkItem; onClose: () => void }) {
   return (
     <SidePanel title={<StateMark state={piece(s)} />} full={workHref(i)} onClose={onClose}
       foot={<><Button href={workHref(i)}>Open the full page</Button>{pr ? <Button icon="ext" href={pr} target="_blank" rel="noopener noreferrer">Open the pull request</Button> : null}</>}>
-      <div><h3 className="lk-say">{titleOf(i)}</h3><p className="lk-facts">{proofOf(i, over)}{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{i.risk === "high" ? <Tag icon="alert" tone="bad">High risk</Tag> : null}</p></div>
+      <div><h3 className="lk-say lk-long">{titleOf(i)}</h3><p className="lk-facts">{proofOf(i, over)}{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{i.risk === "high" ? <Tag icon="alert" tone="bad">High risk</Tag> : null}</p></div>
       {result ? <section className="lk-field"><h3 className="lk-label">Result</h3><p>{result}</p></section> : null}
       {todo ? <section className="lk-field"><h3 className="lk-label">What to do now</h3><p>{todo}</p></section> : null}
       {l && l.left_items.length > 0 ? <section className="lk-field"><h3 className="lk-label">Promises</h3><PromiseList items={l.left_items.map((p) => ({ text: p.what, state: "not" as const }))} /></section> : null}
@@ -263,7 +264,7 @@ function SaveView({ query, onClose }: { query: Record<string, string>; onClose: 
   };
   return (
     <Dialog title="Save this view" slim onClose={() => onClose(false)} foot={<><Button onClick={() => onClose(false)}>Cancel</Button><Button kind="main" busy={busy} onClick={go}>Save view</Button></>}>
-      <TextField label="Name" autoFocus value={name} error={bad || undefined} onChange={(e) => { setName(e.target.value); setBad(""); }} onKeyDown={(e) => { if (e.key === "Enter") go(); }} />
+      <TextField label="Name" kind="name" autoFocus value={name} error={bad || undefined} onChange={(e) => { setName(e.target.value); setBad(""); }} onKeyDown={(e) => { if (e.key === "Enter") go(); }} />
       <Checkbox label="Show it to everyone in the organisation" checked={shared} onChange={setShared} />
     </Dialog>
   );

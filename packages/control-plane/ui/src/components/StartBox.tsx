@@ -2,8 +2,11 @@
 // An issue link or owner/name#N picks its own repository; words with no repository named and none chosen start a new app in a new folder. The second
 // button shows what Loki promises and what it should cost before anything is spent. These are the fields POST /v1/start takes (server/spawn.ts planStart),
 // plus new_app; POST /v1/contract takes the same input for the preview and POST /v1/repos/add puts a repository on this machine.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button, Checkbox, Dialog, Field, Fold, Select, TextArea, TextField } from "./Controls";
+import { useTouch } from "../lib/touch";
+import { usePhone } from "./Table";
+import { Icon } from "./Icon";
 import { Empty } from "./Status";
 import { getRepos, getWorkCaps, previewContract, sendJson, startContract, type ContractView, type StartAck, type WorkCaps } from "../api";
 import { canDo, startQueueLine } from "../lib/model";
@@ -64,7 +67,9 @@ export function ContractCard({ c, busy, onStart, onChange, startOff = null, queu
   );
 }
 
-export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore, onFollow, ids = "sb" }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void; /** the person followed the line to the run (a dialog closes) */ onFollow?: () => void; /** starts the ids in the box: the dialog opens over a page that may hold the same box */ ids?: string }) {
+export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore, onFollow, ids = "sb", frame }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void; /** the person followed the line to the run (a dialog closes) */ onFollow?: () => void; /** starts the ids in the box: the dialog opens over a page that may hold the same box */ ids?: string; /** the dialog around the box; on a phone the start buttons go to its footer */ frame?: (body: ReactNode, foot?: ReactNode) => ReactNode }) {
+  const touch = useTouch(), phone = usePhone(), inFoot = !!frame && phone;
+  const framed = (body: ReactNode) => (frame ? <>{frame(body)}</> : <>{body}</>);
   const [text, setText] = useState("");
   const [choices, setChoices] = useState<RepoChoice[] | null>(null);
   const [pick, setPick] = useState(""); // the repository the person chose (a folder name); "" is none: words then start a new app
@@ -144,17 +149,23 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     try { await sendJson("POST", "/v1/repos/add", { repo: read.repo }); await loadChoices(); } catch (e) { fail(e); } finally { setAdding(false); }
   };
 
-  if (caps && caps.start === false) return <Empty icon="lock" title="You cannot start here">{caps.start_who ?? "You cannot start from this page."}</Empty>;
-  if (contract) return (
+  if (caps && caps.start === false) return framed(<Empty icon="lock" title="You cannot start here">{caps.start_who ?? "You cannot start from this page."}</Empty>);
+  if (contract) return framed(
     <div className="lk-startbox" data-testid="startbox">
       <ContractCard c={contract} busy={busy} onStart={() => void startFromPromise()} onChange={() => { setContract(null); setErr(null); }} startOff={can.ok ? null : can.why} queueLine={queueLine} />
       {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
     </div>
   );
-  return (
+  const acts = (
+        <div className="lk-acts">
+          {goal || wide ? null : <Button disabled={!idle} busy={checking} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</Button>}
+          <Button kind="main" type={inFoot ? "button" : "submit"} onClick={inFoot ? () => void submit() : undefined} busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : wide ? "Find the repositories" : goal ? "Start the goal" : "Start"}</Button>
+        </div>
+  );
+  const form = (
     <form className="lk-startbox" data-testid="startbox" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-      <TextArea label="What should Loki build or fix" value={text} autoFocus={autoFocus} onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
+      <TextArea label="What should Loki build or fix" kind="text" enterKeyHint="enter" value={text} autoFocus={autoFocus} onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && !touch && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
         placeholder="Write an idea, paste an issue link, or say owner/name#123" help={text.trim() ? line : undefined} />
       {text.trim() && !wide && (needsAdd || (asIssue && !read.known && read.repo)) ? (
         <div className="lk-sect">
@@ -163,22 +174,22 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       ) : null}
       <div className="lk-sect">
         {wide ? null : <Field label="Where">{(p) => <Select id={p.id} label="Where" value={pick} disabled={asIssue && read.own} onChange={setPick} options={[{ value: "", label: "A new app" }, ...list.map((c) => ({ value: c.value, label: c.label === c.value ? c.label : `${c.label} (${c.value})` }))]} />}</Field>}
-        {newApp && words && !wide ? <TextField label="Folder name" value={app ?? appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" /> : null}
+        {newApp && words && !wide ? <TextField label="Folder name" kind="code" value={app ?? appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" /> : null}
         <Checkbox label="Work on it in parts (a long goal)" checked={goal} onChange={(v) => { setGoal(v); if (v) setWide(false); }} />
         <p className="lk-help" id={`${ids}-goal`}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</p>
         <Checkbox label="In every repository it applies to" checked={wide} onChange={(v) => { setWide(v); if (v) setGoal(false); }} />
         <p className="lk-help" id={`${ids}-wide`}>Loki reads the repositories connected to this machine, shows which ones need this change and the lines that say so, and waits for you before anything is built.</p>
-        {wide ? <TextField label="Text to look for (optional)" help="Empty: Loki works it out from what you wrote." value={sign} onChange={(e) => setSign(e.target.value)} placeholder="For example: oldlog.write(" autoComplete="off" /> : null}
+        {wide ? <TextField label="Text to look for (optional)" kind="code" help="Empty: Loki works it out from what you wrote." value={sign} onChange={(e) => setSign(e.target.value)} placeholder="For example: oldlog.write(" autoComplete="off" /> : null}
         {wide ? (
           <div className="lk-fields">
             <Field label="An example already done by hand (optional)">{(p) => <Select id={p.id} label="An example already done by hand (optional)" value={exKind} onChange={(v) => setExKind(v as "commit" | "issue" | "file")} options={[{ value: "commit", label: "A commit" }, { value: "issue", label: "An issue" }, { value: "file", label: "A file" }]} />}</Field>
-            <TextField label={exKind === "commit" ? "Repository and commit" : exKind === "issue" ? "Repository and issue number" : "Repository and file path"} value={exRef} onChange={(e) => setExRef(e.target.value)} placeholder={exKind === "commit" ? "payments@3f2a9c1" : exKind === "issue" ? "payments#42" : "payments:src/log.ts"} autoComplete="off" />
+            <TextField label={exKind === "commit" ? "Repository and commit" : exKind === "issue" ? "Repository and issue number" : "Repository and file path"} kind="code" value={exRef} onChange={(e) => setExRef(e.target.value)} placeholder={exKind === "commit" ? "payments@3f2a9c1" : exKind === "issue" ? "payments#42" : "payments:src/log.ts"} autoComplete="off" />
           </div>
         ) : null}
         {goalIssue ? <p className="lk-note lk-bad" role="alert">{wide ? "A change in every repository is written in words, not as an issue link. Say above what should change." : "A long goal is written in words, not as an issue link. Say above what should be true when it is done."}</p> : null}
       </div>
       <div className="lk-sect">
-        <Fold label="More options" open={more} onToggle={() => { if (!more) onMore?.(); setMore(!more); }} />
+        <button type="button" className="lk-line lk-name lk-tap" aria-expanded={more} onClick={() => { if (!more) onMore?.(); setMore(!more); }} data-testid="fold"><Icon id={more ? "down" : "right"} />More options</button>
         {more ? (
           <div className="lk-fields">
             <TextField label="Stop at this cost (USD)" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="No cap" />
@@ -189,20 +200,18 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         ) : null}
       </div>
       <div className="lk-sect">
-        <div className="lk-acts">
-          {goal || wide ? null : <Button disabled={!idle} busy={checking} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</Button>}
-          <Button kind="main" type="submit" busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : wide ? "Find the repositories" : goal ? "Start the goal" : "Start"}</Button>
-        </div>
+        {inFoot ? null : acts}
         {!can.ok ? <p className="lk-note" role="status">{can.why}</p> : queueLine ? <p className="lk-note">{queueLine}</p> : null}
         {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
         <StartedLine onFollow={onFollow} />
       </div>
     </form>
   );
+  return frame ? <>{frame(form, inFoot ? acts : undefined)}</> : form;
 }
 
 /** New work: the start box in a dialog. */
 export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { open: boolean; onClose: () => void; origins: string[]; defaultRepo: string | null; onStarted: () => void }) {
   if (!open) return null;
-  return <Dialog title="New work" onClose={onClose}><StartBox defaultRepo={defaultRepo} origins={origins} onStarted={onStarted} onFollow={onClose} autoFocus ids="nw" /></Dialog>;
+  return <StartBox defaultRepo={defaultRepo} origins={origins} onStarted={onStarted} onFollow={onClose} autoFocus ids="nw" frame={(body, foot) => <Dialog title="New work" onClose={onClose} foot={foot}>{body}</Dialog>} />;
 }

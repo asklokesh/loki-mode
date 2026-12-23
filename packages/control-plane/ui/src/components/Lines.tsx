@@ -4,12 +4,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { doAction, getLines, HttpError, type LineRun, type LinesAnswer, type LineView, type NeedAction } from "../api";
 import { ageText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Proof, Time, proofWord } from "./Status";
-import { Button, ConfirmDialog, Dialog, Fold, Select, SidePanel, Switch, TextArea, TextField, toast } from "./Controls";
+import { Button, ConfirmDialog, CopyButton, Dialog, Fold, Select, SidePanel, Switch, TextArea, TextField, toast } from "./Controls";
 import { DataTable, usePhone, type Column } from "./Table";
 import { ListRow, ListRows } from "./Table";
 import { Icon } from "./Icon";
 import { href } from "../lib/router";
 import { pulse } from "../lib/pulse";
+import { useLive } from "../lib/touch";
 
 export const JOBS_NOT_ALLOWED = "Your sign-in may not read the recurring jobs of this Hub. Ask the person who runs it.";
 const CAUSE: Record<LineRun["cause"], string> = { schedule: "on schedule", webhook: "from a signed call", once: "started by hand" };
@@ -20,8 +21,10 @@ export interface JobsState { a: LinesAnswer | null; error: { status: number; mes
 /** Loads the jobs, and again after a button, on every beat of the page and once a minute while it is open. */
 export function useJobs(refresh?: unknown): JobsState {
   const [a, setA] = useState<LinesAnswer | null>(null), [error, setError] = useState<JobsState["error"]>(null);
-  const load = useCallback((): void => { getLines().then((x) => { setA(x); setError(null); }, (e: unknown) => setError({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message })); }, []);
-  useEffect(() => { load(); const t = setInterval(() => { if (!document.hidden) load(); }, EVERY_MS); return () => clearInterval(t); }, [load]);
+  // rejects on a failed read, so useLive does not count it as the last good one
+  const read = useCallback((): Promise<void> => getLines().then((x) => { setA(x); setError(null); }, (e: unknown) => { setError({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); throw e; }), []);
+  const load = useCallback((): void => { void read().catch(() => undefined); }, [read]);
+  useLive(read, EVERY_MS);
   useEffect(() => { if (refresh !== undefined) load(); }, [refresh, load]);
   return { a, error, load };
 }
@@ -58,7 +61,7 @@ export function Jobs({ jobs, openId, onOpen, onClose, canAdd, adding, setAdding,
   const { a, error, load } = jobs, phone = usePhone(), act = useJobAct(load);
   const cur = a?.jobs.find((j) => j.id === openId) ?? null;
   const columns: Column<LineView>[] = [
-    { key: "name", label: "Name", w: 170, cell: (l) => <b className="lk-name lk-cut">{l.name}</b> },
+    { key: "name", label: "Name", w: 170, cell: (l) => <b className="lk-name lk-cut lk-long">{l.name}</b> },
     { key: "what", label: "What it does", from: 1400, cell: (l) => <span className="lk-cut">{l.what.split("\n")[0]}</span> },
     { key: "repo", label: "Repository", w: 136, from: 1280, cell: (l) => l.repo.replace(/^github\.com\//, "") },
     { key: "when", label: "Schedule", w: 176, from: 1280, cell: (l) => l.when },
@@ -134,10 +137,9 @@ function AddJob({ me, onClose }: { me?: string | null; onClose: () => void }) {
     const who = me || "owner", spec = { version: 1, name: slug(name), when: { kind: "schedule", cron, zone: "local" }, what: what.trim(), where: ".", leave: { actions: [] }, owner: who, stand_in: who };
     setFile(JSON.stringify(spec, null, 2));
   };
-  const copy = (): void => { try { void navigator.clipboard?.writeText(file ?? ""); toast({ text: "Copied the file" }); } catch { toast({ text: "Could not copy", error: true }); } };
   if (file) {
     return (
-      <Dialog title="Add this file to the repository" onClose={onClose} foot={<><Button onClick={onClose}>Done</Button><Button kind="main" icon="copy" onClick={copy}>Copy the file</Button></>}>
+      <Dialog title="Add this file to the repository" onClose={onClose} foot={<><Button onClick={onClose}>Done</Button><CopyButton text={file} label="Copy the file" /></>}>
         <p>Save it as <b>loki/jobs/{slug(name)}.json</b>{repo.trim() ? ` in ${repo.trim()}` : ""} and commit it. The Hub reads it, and the job waits in Needs you for a person to turn it on.</p>
         <pre className="lk-code">{file}</pre>
       </Dialog>
@@ -145,8 +147,8 @@ function AddJob({ me, onClose }: { me?: string | null; onClose: () => void }) {
   }
   return (
     <Dialog title="Add a recurring job" slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="main" onClick={next}>Make the file</Button></>}>
-      <TextField label="Name" autoFocus value={name} onChange={(e) => { setName(e.target.value); setBad(""); }} help="Used for the file name." />
-      <TextField label="Repository" value={repo} onChange={(e) => setRepo(e.target.value)} help="For example acme/billing-api." />
+      <TextField label="Name" kind="name" autoFocus value={name} onChange={(e) => { setName(e.target.value); setBad(""); }} help="Used for the file name." />
+      <TextField label="Repository" kind="code" value={repo} onChange={(e) => setRepo(e.target.value)} help="For example acme/billing-api." />
       <div className="lk-field"><span className="lk-label">Schedule</span><Select label="Schedule" value={cron} options={WHEN.map(([value, label]) => ({ value, label }))} onChange={setCron} /></div>
       <TextArea label="What should Loki do?" value={what} error={bad || undefined} onChange={(e) => { setWhat(e.target.value); setBad(""); }} help="A sentence, or an issue link such as acme/billing-api#12." />
     </Dialog>
