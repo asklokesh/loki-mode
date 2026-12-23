@@ -186,7 +186,7 @@ function MoveForm({ repo, c, kind, onDone, onClose }: { repo: string; c: Change;
       {c.latest.twice && !back ? <Note>This change moves one repository in two steps, so only preview takes all of it at once. Past preview, move each step by itself, in this order, with <Say text="`loki deploy to`" /> in a terminal.</Note> : null}
       <Select label="Where" value={placeKey({ target, environment: env })} options={spots.map((x) => ({ value: placeKey(x), label: cap(placeKey(x)) }))} onChange={(v) => { setAt(v); setTyped(""); }} />
       {back ? <TextField label="Why it is taken back" type="text" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" autoFocus error={dash ? "The reason must not start with a dash." : undefined} /> : null}
-      {prod ? <TextField label={`Type production to ${back ? "take back" : "put it live"}`} type="text" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
+      {prod ? <TextField label={`Type production to ${back ? "take back" : "put it live"}`} kind="code" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
       <div className="lk-line">
         <Button type="submit" kind={back ? "harm" : "main"} busy={busy || moving !== null} disabled={!ready}>{moving !== null ? "Moving" : back ? `Take back in ${env}` : `Put live in ${env}`}</Button>
         <Button onClick={onClose}>{answer?.ok || moving !== null ? "Close" : "Cancel"}</Button>

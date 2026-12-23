@@ -385,11 +385,11 @@ export function useAsks(on: boolean, code: string | null = null): { asks: Pendin
     const may = ownsHub().then(async (owner) => owner || (await getDoor().then((d) => d === "restarting" || !d.here)));
     const ask = (): Promise<void> => getAsks(code ?? undefined).then((r) => { if (live) { setAsks(r.asks); setReady(true); } }, (e: unknown) => { if (live) setReady(true); if (e instanceof HttpError && (e.status === 403 || e.status === 404)) off = true; if (live && e instanceof HttpError && e.status === 403) setDenied(true); throw e; });
     reading.current = () => may.then((yes) => { if (!live || off) return undefined; if (!yes) { setReady(true); setDenied(true); off = true; return undefined; } return ask(); });
-    // the first read is useLive's; this one is a reload or a new code
+    // the first read, and that of a new code, is useLive's; this one is a reload
     if (n > 0) void Promise.resolve(reading.current()).catch(() => undefined);
     return () => { live = false; };
   }, [on, n, code]);
-  useLive(() => reading.current(), 3000, on);
+  useLive(() => reading.current(), 3000, on, code ?? "");
   const answer = useCallback(async (id: string, allow: boolean, shown?: string): Promise<void> => { await answerAsk(id, allow, shown); setAsks((a) => a.filter((x) => x.id !== id)); setN((x) => x + 1); }, []);
   return { asks, ready, denied, answer, reload: () => setN((x) => x + 1) };
 }

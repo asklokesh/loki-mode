@@ -78,7 +78,7 @@ function Put({ repo, target, a, onDone, environment = ENV_OF[a.id] ?? "staging" 
           {again ? <Note>{PLAN_CHANGED}</Note> : null}
           <p>This is what would change in {environment}. Nothing is changed until you say yes.</p>
           <PlanText plans={plan.plans} environment={environment} />
-          {needsWord && can ? <TextField label={`Type ${environment} to confirm`} type="text" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
+          {needsWord && can ? <TextField label={`Type ${environment} to confirm`} kind="code" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
           <div className="lk-line">{can ? <Button type="submit" kind="main" busy={send.busy} disabled={!ready}>{`Yes, ${a.label.toLowerCase()}`}</Button> : null}<Button onClick={() => setPlan(null)}>{can ? "Cancel" : "Close"}</Button></div>
         </form>
       ) : null}
@@ -97,11 +97,11 @@ function Back({ a, onDone }: { a: NeedAction; onDone: () => void }) {
   const ready = a.ask.every((f) => !f.required || (asked[f.name] ?? "").trim() !== "");
   return (
     <div data-testid="back">
-      <div className={phone ? "lk-field" : "lk-line"}><Button full={phone} kind="harm" aria-expanded={open} onClick={() => setOpen(!open)}>{a.label}</Button></div>
+      <div className={phone ? "lk-field" : "lk-line"}><Button kind="harm" aria-expanded={open} onClick={() => setOpen(!open)}>{a.label}</Button></div>
       {open ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (ready) void act(() => doAction(a, asked)).then((ok) => { if (ok) setOpen(false); }); }}>
           <p>{a.confirm ?? "This takes the last deploy back, code and data."}</p>
-          {a.ask.map((f) => <TextField key={f.name} label={f.label} type="text" required={f.required} value={asked[f.name] ?? ""} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} autoComplete="off" />)}
+          {a.ask.map((f) => <TextField key={f.name} label={f.label} kind={f.name === "confirm" ? "code" : "text"} required={f.required} value={asked[f.name] ?? ""} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} autoComplete="off" />)}
           <div className="lk-line"><Button type="submit" kind="harm" busy={busy} disabled={!ready}>{a.label}</Button><Button onClick={() => setOpen(false)}>Cancel</Button></div>
         </form>
       ) : null}

@@ -121,13 +121,13 @@ function Decide({ repo, target, environment, onDone }: { repo: string; target: s
       {/* on a phone the two are stacked, never side by side */}
       <div className={phone ? "lk-field" : "lk-line"}>
         <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => setKind(kind === "accept" ? null : "accept")}>Accept this build</Button>
-        <Button full={phone} kind="harm" aria-expanded={kind === "rollback"} onClick={() => setKind(kind === "rollback" ? null : "rollback")}>Take back</Button>
+        <Button kind="harm" aria-expanded={kind === "rollback"} onClick={() => setKind(kind === "rollback" ? null : "rollback")}>Take back</Button>
       </div>
       {kind ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }}>
           <p>{kind === "accept" ? "Accepting says this build may stay here. Your name and reason are signed into the record." : `This takes the last deploy of ${target} in ${environment} back, code and data.`}</p>
           <TextField label="Reason" type="text" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" autoFocus />
-          {needsName ? <TextField label={`Type ${environment} to take back`} type="text" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
+          {needsName ? <TextField label={`Type ${environment} to take back`} kind="code" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
           <div className="lk-line"><Button type="submit" kind={kind === "accept" ? "main" : "harm"} busy={busy} disabled={!ready}>{kind === "accept" ? "Accept" : `Take back in ${environment}`}</Button><Button onClick={() => setKind(null)}>Cancel</Button></div>
         </form>
       ) : null}

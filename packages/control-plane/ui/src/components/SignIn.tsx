@@ -160,6 +160,9 @@ function OtherWays({ to, own = true }: { to: string | null; own?: boolean }) {
     if (!t) return;
     const link = /[#/]link\/([^/?#&\s]+)/.exec(t);
     if (link) { location.hash = `#link/${link[1]}`; return; }
+    // the links of `loki dashboard share --phone` and `loki dashboard link`: opened on this Hub only, whatever address stands before them
+    const opens = /\/open\/([^/?#&\s]+)/.exec(t);
+    if (opens) { location.assign(`/open/${opens[1]}`); return; }
     setBusy(true); setBad(null);
     const ok = await tokenWorks(t);
     setBusy(false);

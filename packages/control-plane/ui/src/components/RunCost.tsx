@@ -49,7 +49,10 @@ export function RunCost({ source, run }: { source: string; run: string }) {
 }
 function LiveCost({ source, run }: { source: string; run: string }) {
   const [a, setA] = useState<RunCostAnswer | null>(null), [error, setError] = useState<RunCostViewProps["error"]>(null);
-  const read = (): Promise<void> => getRunCost(source, run).then((x) => { setA(x); setError(null); }, (e: unknown) => setError({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }));
+  const read = (): Promise<void> => getRunCost(source, run).then((x) => { setA(x); setError(null); }, (e: unknown) => {
+    setError({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message });
+    throw e; // so useLive does not count it as a read that succeeded
+  });
   useLive(read, 15_000, !a || a.running); // the cost of a run that ended does not move, so it is read once
-  return <RunCostView a={a} error={error} onRetry={() => void read()} />;
+  return <RunCostView a={a} error={error} onRetry={() => void read().catch(() => undefined)} />;
 }

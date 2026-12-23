@@ -2449,6 +2449,17 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             await p.close();
           } finally { hub.stop(); }
         }
+        // Plant (not run by day): the /open/ lines of OtherWays taken out, so a phone's link is tried as a token and refused.
+        const phone = newer.serveDoor(dist, net);
+        try {
+          const p = await open(`${phone.url}#needs`, 390, "light", ".signin");
+          await p.locator(".signin summary").first().click();
+          await p.locator(".signin input[type=password]").fill("https://192.168.1.5:47822/open/abcd-efgh-jkmn");
+          const asked = p.waitForRequest((r: { url: () => string }) => r.url().endsWith("/open/abcd-efgh-jkmn"));
+          await p.locator(".signin input[type=password]").press("Enter");
+          eq(new URL((await asked).url()).origin, new URL(phone.url).origin, "a pasted phone link opens on this Hub, never at the address it names");
+          await p.close();
+        } finally { phone.stop(); }
         const join = newer.serveDoor(dist, newer.DOOR_OF({ here: false }), { state: "open", org: "acme", org_name: "Acme", role: "member", ends_at: "2027-01-01T00:00:00Z", by: "Ana" });
         try { const p = await open(`${join.url}#join/tok1`, 1280, "light", ".signin"); const text = await body(p); for (const w of ["Join Acme on Loki Hub", "You are invited as member.", "Your name", "Your email address", "Join"]) ok(text.includes(w), `join lacks "${w}"`); await p.close(); } finally { join.stop(); }
         const used = newer.serveDoor(dist, newer.DOOR_OF({ here: false }), { state: "used", org: "acme", org_name: "Acme", role: "member", ends_at: "2027-01-01T00:00:00Z", by: "Ana" });

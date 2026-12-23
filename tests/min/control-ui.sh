@@ -103,6 +103,8 @@ check("style guard: bytes of tokens.css and parts.css (the end state is 44,000)"
 const units = hits(/(?<![\w.])[0-9.]+vh\b/g).concat(hits(/\(\s*hover\s*:\s*none\s*\)/g));
 check("style guard: a vh unit or (hover:none) in a sheet (dvh, and the touch block)", units.length, 0, show(units));
 const mine = code.filter((f) => rel(f) !== "lib/touch.ts").flatMap((f) => [...strip(readFileSync(f, "utf8")).matchAll(/navigator\.clipboard|setInterval\([^\n]*\b(?:read|load|fetch|refresh|poll)\w*/gi)].map((m) => `${rel(f)}: ${m[0].slice(0, 50)}`));
+const typed = code.flatMap((f) => readFileSync(f, "utf8").split("\n").filter((l) => /<TextField[^\n]*label=(?:\{`|")Type /.test(l) && !l.includes('kind="code"')).map((l) => `${rel(f)}: ${l.trim().slice(0, 60)}`));
+check("style guard: a word to type back that a phone keyboard would capitalise (kind=\"code\")", typed.length, 0, show(typed));
 check("style guard: navigator.clipboard, or a setInterval that reads, outside lib/touch.ts (copyText, useLive)", mine.length, 0, show(mine));
 // 4. the word guard: the plain words of 5.4, counted on the lines of the source that are not comments; Record and the log (TraceTimeline, and its part in Run) keep the engine's words, and the parts page is in no build
 const lines = code.filter((f) => !/(Record|TraceTimeline|Run)\.tsx$/.test(f) && !rel(f).startsWith("dev/")).flatMap((f) => readFileSync(f, "utf8").split("\n")).filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l));

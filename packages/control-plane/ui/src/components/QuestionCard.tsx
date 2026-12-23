@@ -84,7 +84,8 @@ export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card
   const shown = useRef("");
   shown.current = `${source}/${run}`;
   const readAnswers = useCallback((): Promise<void> => { const key = `${source}/${run}`; return getAnswers(source, run).then((x) => { if (shown.current === key) setSaid(x); }); }, [source, run]);
-  useLive(readAnswers, ASK_AGAIN_MS, ofRun);
+  useEffect(() => { setSaid(null); }, [source, run]); // the answers of the run before are never offered for this one
+  useLive(readAnswers, ASK_AGAIN_MS, ofRun, `${source}/${run}`);
   useEffect(() => { if (ofRun && asked) void readAnswers().catch(() => undefined); }, [ofRun, readAnswers, asked]);
   useEffect(() => { setText(""); setOwn(card.choices.length === 0); setSent(false); setMsg(null); }, [source, run, card.choices.length]);
   useEffect(() => { if (msg) status.current?.focus(); }, [msg]);

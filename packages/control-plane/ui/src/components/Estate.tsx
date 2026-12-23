@@ -36,7 +36,7 @@ export function Estate() {
       <p>{data.say}</p>
       {said ? <Note tone={said.ok ? "ok" : "bad"}>{said.text}</Note> : null}
       {data.rules.length > 0 ? <DataTable label="Rules" columns={rules} rows={data.rules} rowId={(r) => r.id} wrap
-        summary={(r) => ({ icon: r.no ? "alert" : "check", title: `${r.key} at least ${r.version}`, facts: `Meets it ${r.yes} · Below it ${r.no} · Not read ${r.not_read} · Written by ${r.by}`, right: acts(r) })} /> : null}
+        summary={(r) => ({ icon: r.no ? "alert" : r.not_read || !r.yes ? "dash" : "check", title: `${r.key} at least ${r.version}`, facts: `Meets it ${r.yes} · Below it ${r.no} · Not read ${r.not_read} · Written by ${r.by}`, right: acts(r) })} /> : null}
       {data.can.rule ? (
         <div>
           <TextField kind="code" label="What (for example runtime:node)" value={key} onChange={(e) => setKey(e.target.value)} />

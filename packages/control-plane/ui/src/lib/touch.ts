@@ -58,8 +58,8 @@ const listen = (f: () => void): (() => void) => {
 export const useOnline = (): { online: boolean; readAt: number | null } => useSyncExternalStore(listen, snapshot, snapshot);
 
 const STALE_MS = 5000;
-/** Reads now, then every everyMs while the page is visible. A read that returns a promise and resolves counts as a read that succeeded. */
-export function useLive(read: () => void | Promise<void>, everyMs: number, on = true): void {
+/** Reads now, then every everyMs while the page is visible. A read that returns a promise and resolves counts as a read that succeeded. A new key (another run, another code) reads at once. */
+export function useLive(read: () => void | Promise<void>, everyMs: number, on = true, key = ""): void {
   const latest = useRef(read);
   latest.current = read;
   useEffect(() => {
@@ -86,7 +86,7 @@ export function useLive(read: () => void | Promise<void>, everyMs: number, on = 
       document.removeEventListener("visibilitychange", wake);
       for (const e of ["pageshow", "online", "focus"]) window.removeEventListener(e, wake);
     };
-  }, [everyMs, on]);
+  }, [everyMs, on, key]);
 }
 
 /* ---------- the on screen keyboard ---------- */

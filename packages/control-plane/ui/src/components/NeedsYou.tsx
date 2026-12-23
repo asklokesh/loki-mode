@@ -119,7 +119,7 @@ export function ActionButtons({ actions, onDone, main = false }: { actions: read
       {cur ? (
         <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (ready(cur)) go(cur); }}>
           {cur.confirm ? <p className="lk-text">{cur.confirm}</p> : null}
-          {cur.ask.map((f) => <TextField key={f.name} label={f.label} kind="text" type="text" value={asked[f.name] ?? ""} required={f.required} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} />)}
+          {cur.ask.map((f) => <TextField key={f.name} label={f.label} kind={f.name === "confirm" ? "code" : "text"} value={asked[f.name] ?? ""} required={f.required} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} />)}
           <div className="lk-line"><Button kind="main" type="submit" disabled={busy || !ready(cur)}>{cur.label}</Button><Button kind="plain" onClick={() => setOpen(null)}>Cancel</Button></div>
         </form>
       ) : null}
