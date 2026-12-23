@@ -133,7 +133,7 @@ export function App() {
   // Turning the check on needs no earlier run, so its card stays for a repository named owner/name.
   else if (hub === "repo" && !repoKnown) main = <div className="lk-view"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
   else if (hub === "repo") main = <div className="lk-view"><Repo key={route.repo} name={route.repo ?? ""} tab={(route.tab ?? "work") as "work" | "issues" | "checks" | "knowledge" | "moves" | "holes"} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
-  else if (hub === "repos") main = <div className="lk-view"><Repos repos={repos} tick={d.tick} onHandIn={handIn} loading={d.loading} error={d.error} onRetry={d.reload} /></div>;
+  else if (hub === "repos") main = <div className="lk-view"><Repos repos={repos} folders={d.folders} tick={d.tick} onHandIn={handIn} loading={d.loading} error={d.error} onRetry={d.reload} /></div>;
   else if (hub === "needs" && fresh && canStart) main = freshHub;
   else if (hub === "needs") main = <div className="lk-view"><NeedsYou tick={tick} top={<StartedLine />} /></div>;
   else if (hub === "connect" && route.code) main = <div className="lk-view"><ConnectComputer code={route.code} asks={asks.asks} ready={asks.ready} denied={asks.denied} onAnswer={asks.answer} /></div>;

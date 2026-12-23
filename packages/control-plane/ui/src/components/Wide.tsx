@@ -601,7 +601,7 @@ function TakeBack({ id, v }: { id: string; v: WideView }): ReactElement | null {
     { key: "can", label: applied ? "Taken back" : "Can it", cell: (l) => (l.can ? "Yes" : <>No. {l.why_not}{l.command ? <> Run <span className="lk-code">{l.command}</span> there.</> : null}</>) },
   ];
   return (
-    <Disc label="Take it back" onToggle={(o) => { if (o && plan === null) void act(async () => { setPlan((await undoWide(id, {})).plan); return "This is what taking it back would do. Nothing was changed."; }); }}>
+    <Disc label="Take back" onToggle={(o) => { if (o && plan === null) void act(async () => { setPlan((await undoWide(id, {})).plan); return "This is what taking it back would do. Nothing was changed."; }); }}>
       <p className="lk-f2 lk-sm">Taking a repository back reverts its merged commits on a new branch, or deletes its local branch. It never pushes, leaves the remote branch alone and leaves the pull request open.</p>
       {plan === null ? (busy ? <Loading what="Reading what each repository holds" rows={2} /> : <Said said={said} />) : plan.length === 0 ? <p className="lk-f2 lk-sm">There is nothing to take back yet.</p> : (
         <>

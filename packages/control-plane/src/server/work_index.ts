@@ -16,6 +16,7 @@ import { hubVersion } from "./repos.ts";
 import { resultLines } from "./result_lines.ts";
 import { DISPLAY_TYPES, displayFor, readReceipts, titleOf } from "./runs.ts";
 import { goalOfChange } from "./routes/programs.ts";
+import { folderSources } from "./routes/workspace.ts";
 import { derive, eventsOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
 
 export const INDEX_VERSION = "2"; // 2: the proof word is the display label (TESTED), so stored rows are made again
@@ -199,13 +200,16 @@ export interface IndexQuery {
 export const INDEX_PAGE = 100, INDEX_PAGE_MAX = 200;
 const like = (s: string): string => `%${s.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 /** The conditions every ask shares: the reader's organisation first, then what the person filtered by. state is left to the caller, so the counts of the other states hold the same filters. */
-function where(q: IndexQuery, withState: boolean): SQL | undefined {
+function where(db: Db, q: IndexQuery, withState: boolean): SQL | undefined {
   const repo = q.repo?.toLowerCase();
+  // a name without a slash also means the folders of that name, for work that names no repository (routes/work.ts inRepo); the reader's scope above still holds
+  const folders = repo && !repo.includes("/") ? folderSources(db, repo) : [];
+  const inFolder = folders.length ? sql`(${workIndex.originRepo} is null and ${inArray(workIndex.latestSource, folders)})` : sql`1 = 0`;
   return and(
     q.view ? within(q.view, workIndex.orgId, workIndex.originRepo) : undefined,
     withState && q.state && q.state !== "all" ? eq(workIndex.state, q.state) : undefined,
     q.include_hidden ? undefined : eq(workIndex.hidden, 0),
-    repo ? (repo.includes("/") ? sql`lower(${workIndex.originRepo}) = ${repo}` : sql`(lower(${workIndex.originRepo}) = ${repo} or lower(${workIndex.originRepo}) like ${`%/${repo.replace(/[\\%_]/g, (c) => `\\${c}`)}`} escape '\\')`) : undefined,
+    repo ? (repo.includes("/") ? sql`lower(${workIndex.originRepo}) = ${repo}` : sql`(lower(${workIndex.originRepo}) = ${repo} or lower(${workIndex.originRepo}) like ${`%/${repo.replace(/[\\%_]/g, (c) => `\\${c}`)}`} escape '\\' or ${inFolder})`) : undefined,
     q.person ? sql`lower(${workIndex.askedBy}) = ${q.person.toLowerCase()}` : undefined,
     q.proof ? eq(workIndex.proofLabel, q.proof) : undefined,
     q.since ? sql`${workIndex.startedAt} >= ${q.since}` : undefined,
@@ -239,14 +243,14 @@ export function queryIndex(db: Db, q: IndexQuery): IndexAnswer {
       after = down ? sql`(${expr} < ${v} or (${expr} = ${v} and ${workIndex.id} < ${id}))` : sql`(${expr} > ${v} or (${expr} = ${v} and ${workIndex.id} > ${id}))`;
     } catch { after = sql`1 = 0`; }
   }
-  const base = where(q, true);
+  const base = where(db, q, true);
   const rows = db.select({ row: workIndex, sv: sql<string | number>`${expr}` }).from(workIndex).where(and(base, after)).orderBy(ord(expr), ord(workIndex.id)).limit(limit + 1).all();
   const more = rows.length > limit, page = rows.slice(0, limit);
-  const counted = db.select({ state: workIndex.state, n: sql<number>`count(*)` }).from(workIndex).where(where(q, false)).groupBy(workIndex.state).all();
+  const counted = db.select({ state: workIndex.state, n: sql<number>`count(*)` }).from(workIndex).where(where(db, q, false)).groupBy(workIndex.state).all();
   const states = Object.fromEntries([...STATES.map((s) => [s, 0]), ["all", 0]]) as Record<WorkState | "all", number>;
   for (const c of counted) { states[c.state as WorkState] = c.n; states.all += c.n; }
   const last = page[page.length - 1];
-  const hidden = q.include_hidden ? 0 : db.select({ n: sql<number>`count(*)` }).from(workIndex).where(and(where({ ...q, include_hidden: true, state: undefined }, true), eq(workIndex.hidden, 1))).get()?.n ?? 0;
+  const hidden = q.include_hidden ? 0 : db.select({ n: sql<number>`count(*)` }).from(workIndex).where(and(where(db, { ...q, include_hidden: true, state: undefined }, true), eq(workIndex.hidden, 1))).get()?.n ?? 0;
   return {
     rows: page.map((x) => x.row), total: q.state && q.state !== "all" ? states[q.state as WorkState] ?? 0 : states.all, states, hidden,
     next_cursor: more && last ? Buffer.from(JSON.stringify([last.sv, last.row.id])).toString("base64url") : null,
@@ -255,7 +259,7 @@ export function queryIndex(db: Db, q: IndexQuery): IndexAnswer {
 
 /** Every piece that waits on a person (waiting or ready to merge), in the reader's scope, held to a repository and a person when asked: what Needs you orders over the whole queue. */
 export const waitingRows = (db: Db, q: Pick<IndexQuery, "view" | "repo" | "person">): IndexRow[] =>
-  db.select().from(workIndex).where(and(inArray(workIndex.state, ["waiting", "ready"]), where(q, false))).all();
+  db.select().from(workIndex).where(and(inArray(workIndex.state, ["waiting", "ready"]), where(db, q, false))).all();
 
 /** Every row the same filters keep, in the order asked, without paging: what an export holds. */
 export function everyRow(db: Db, q: IndexQuery): IndexRow[] {

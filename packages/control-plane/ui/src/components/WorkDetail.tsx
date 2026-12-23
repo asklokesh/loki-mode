@@ -7,7 +7,7 @@ import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, get, getDecisi
 import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, tabOf, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, modelsLine, isRunning, labelOf, labelWord, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, type RunTab, resultSay } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { applyUndo, planUndo } from "../lib/ship";
-import { clock, downloadReceipt, extrasOf, feedLine, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, skippedSay, stageCosts, storyOf, STEP_WORDS, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
+import { BEAT, clock, downloadReceipt, extrasOf, feedLine, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, skippedSay, stageCosts, storyOf, STEP_WORDS, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
 import { useAct, useStartWatch, type StartWatch } from "../lib/data";
 import { pulse } from "../lib/pulse";
@@ -512,7 +512,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
         </Section>
       ) : null}
       {d?.checks_said?.length ? (
-        <Folded label="What the independent checks printed" count={d.checks_said.length}>
+        <Folded label={`What the independent checks printed: ${d.checks_said.length} did not pass`} open={items.length === 0}>
           <p className="lk-f2 lk-sm">Loki keeps this from the sessions that write the code, so a session cannot write code that only passes the check.</p>
           {d.checks_said.map((c, i) => <Fragment key={i}><p>{c.about || "Another check"}</p><Raw>{[...(c.ran ? [`It ran: ${c.ran}`] : []), c.printed || "It printed nothing.", ...(c.file ? [`All of it: ${c.file}`] : [])].join("\n")}</Raw></Fragment>)}
         </Folded>
@@ -695,7 +695,7 @@ function logOf(events: readonly RunEvent[] | null, folded: ReturnType<typeof fol
   const groups: LogGroup[] = folded.map((g, i) => ({ id: `step${i}`, step: g.name, state: (g.status === "running" ? "now" : g.status === "failed" ? "broke" : g.status === "waiting" ? "idle" : g.status) as StepState, seconds: g.seconds, lines: [] }));
   let at = 0;
   for (const e of events ?? []) {
-    if (e.type === "cost" || e.type === "heartbeat") continue;
+    if (e.type === "cost" || e.type === BEAT) continue;
     const text = feedLine(e);
     if (!text) continue;
     at = stageIndex(e.stage, at);

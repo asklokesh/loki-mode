@@ -17,7 +17,7 @@ export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () =>
   const to = (h: string) => () => { location.hash = h; };
   const a: PaletteAction[] = [
     // One row for Start: the contract preview is a button inside it, so a second row that opened the same dialog was a duplicate.
-    { group: "Do", label: "Start work from an issue, a PRD or one line (it can show what Loki promises before spending)", go: o.onNew, words: "new start build fix dry run preflight check contract estimate" },
+    { group: "Do", label: "Start from an issue, a PRD or one line (it can show what Loki promises before spending)", go: o.onNew, words: "new start build fix dry run preflight check contract estimate" },
     { group: "Do", label: "Switch between light and dark", go: o.onToggleTheme, words: "theme dark light" },
   ];
   const words: Record<string, string> = { needs: "inbox waiting questions approvals approve holds queue answer", work: "runs list running delivered history all", repos: "repository repo issues pull request checks knowledge moves", deploys: "production staging preview rollback environments live", montrics: "numbers results money cost budget spend failures delivery delivered week measures", settings: "config providers about version connect runners people access" };
@@ -32,7 +32,7 @@ export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () =>
   ];
   for (const [label, h, w] of tabs) a.push({ group: "Go to", label, go: to(h), words: w });
   if (o.org) { a.push({ group: "Go to", label: "People and roles", go: to("#settings/people"), words: "organisation admin members" }); a.push({ group: "Go to", label: "Access, endpoints and audit", go: to("#settings/access"), words: "endpoints retention tenants tokens audit export" }); }
-  for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 4"], ["Start work", "n"], ["Open this search", "/, Shift K or Ctrl K"], ["Show these keys", "?"]] as const)
+  for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 4"], ["Start", "n"], ["Open this search", "/, Shift K or Ctrl K"], ["Show these keys", "?"]] as const)
     a.push({ group: "Keys", label, cli, go: () => undefined });
   for (const r of o.repos) a.push({ group: "Repositories", label: r, go: to(href.repo(r)), words: "repository repo" });
   return a;

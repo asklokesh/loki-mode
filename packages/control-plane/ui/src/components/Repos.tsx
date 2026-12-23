@@ -3,7 +3,7 @@
 // Repo.tsx reads one repository the same way.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getRepos, getWorkIndex, sendJson, type PieceState, type ProofLabel, type WorkCaps, type WorkIndexQuery, type WorkItem } from "../api";
-import { useAct } from "../lib/data";
+import { inFolder, useAct } from "../lib/data";
 import { href } from "../lib/router";
 import { Button, Dialog, TextField, Tabs } from "./Controls";
 import { Empty, ErrorNote, Money, NotAllowed, Note, Time, type ProofLabel as ProofWord } from "./Status";
@@ -84,7 +84,7 @@ const compare = (a: RepoCount, b: RepoCount, key: SortKey): number => {
 };
 
 /** loading, error and onRetry are the read of the repository list; until App passes them the list is taken as read. */
-export function Repos({ repos, tick, onHandIn, loading = false, error = null, onRetry = () => undefined }: { repos: string[]; tick: number; onHandIn: (repo: string) => void; loading?: boolean; error?: string | null; onRetry?: () => void }) {
+export function Repos({ repos, tick, onHandIn, folders, loading = false, error = null, onRetry = () => undefined }: { repos: string[]; tick: number; onHandIn: (repo: string) => void; folders?: Readonly<Record<string, string>>; loading?: boolean; error?: string | null; onRetry?: () => void }) {
   const [work, setWork] = useState<WorkItem[] | null>(null), [caps, setCaps] = useState<WorkCaps | null>(null), [err, setErr] = useState<string | null>(null);
   const [added, setAdded] = useState<string[]>([]), [dlg, setDlg] = useState(false), [many, setMany] = useState(false), [q, setQ] = useState(""), [again, setAgain] = useState(0);
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" } | null>(null);
@@ -97,12 +97,14 @@ export function Repos({ repos, tick, onHandIn, loading = false, error = null, on
   const [known, setKnown] = useState<string[]>([]);
   useEffect(() => { let live = true; getRepos().then((k) => { if (live) setKnown(k.repos.filter((x) => x !== k.default_repo)); }).catch(() => { /* not on this machine: the list itself is all there is */ }); return () => { live = false; }; }, [tick, added]);
   const rows = useMemo(() => {
-    const worked = new Set([...added, ...repos, ...(work ?? []).map((w) => w.origin_repo ?? w.folder ?? "")].flatMap((x) => [x.toLowerCase(), x.toLowerCase().split("/").pop() ?? ""]));
-    const all = countRepos(work ?? [], [...new Set([...added, ...repos, ...known.filter((k) => !worked.has(k.toLowerCase()))])]), words = q.trim().toLowerCase();
+    // work that names no repository is counted in the folder it was made in
+    const named = (work ?? []).map((w) => inFolder(w, w.latest.source_id, folders ?? {}));
+    const worked = new Set([...added, ...repos, ...named.map((w) => w.origin_repo ?? w.folder ?? "")].flatMap((x) => [x.toLowerCase(), x.toLowerCase().split("/").pop() ?? ""]));
+    const all = countRepos(named, [...new Set([...added, ...repos, ...known.filter((k) => !worked.has(k.toLowerCase()))])]), words = q.trim().toLowerCase();
     const shown = words ? all.filter((r) => r.repo.toLowerCase().includes(words)) : all;
     const by = sort ?? { key: "waiting" as SortKey, dir: "desc" as const };
     return [...shown].sort((a, b) => (sort ? 0 : compare(b, a, "waiting") || compare(b, a, "last")) || (compare(a, b, by.key) * (by.dir === "asc" ? 1 : -1)) || a.repo.localeCompare(b.repo));
-  }, [work, repos, added, known, q, sort]);
+  }, [work, folders, repos, added, known, q, sort]);
   const onSort = (key: string): void => setSort((s) => ({ key: key as SortKey, dir: s?.key === key && s.dir === "desc" ? "asc" : "desc" }));
   const cols: Column<RepoCount>[] = [
     { key: "repo", label: "Repository", sortable: true, cell: (r) => <a className="lk-name lk-cut" href={href.repo(r.repo)} title={r.repo}>{r.repo}</a> },
@@ -112,7 +114,7 @@ export function Repos({ repos, tick, onHandIn, loading = false, error = null, on
     { key: "all", label: "All work", w: 96, num: true, sortable: true, from: 1400, cell: (r) => r.all },
     { key: "spent30", label: "Spent (30 d)", w: 128, num: true, sortable: true, from: 1280, cell: (r) => (r.all === 0 ? "" : <Money usd={r.spent30} missing="not measured" />) },
     { key: "last", label: "Last work", w: 112, sortable: true, cell: (r) => <Time at={r.last} /> },
-    { key: "act", label: "", w: 80, num: true, cell: (r) => <span className="lk-late"><Button small onClick={() => onHandIn(r.repo)} aria-label={`Start work in ${r.repo}`}>Start</Button></span> },
+    { key: "act", label: "", w: 80, num: true, cell: (r) => <span className="lk-late"><Button small onClick={() => onHandIn(r.repo)} aria-label={`Start in ${r.repo}`}>Start</Button></span> },
   ];
   const failed = err ?? error, waiting = work === null && !err, none = !waiting && rows.length === 0;
   const add = <Button kind="main" icon="plus" onClick={() => setDlg(true)}>Add a repository</Button>;
@@ -125,6 +127,7 @@ export function Repos({ repos, tick, onHandIn, loading = false, error = null, on
           <div className="lk-scroll" tabIndex={0} aria-label="List of repositories">
             <DataTable label="Repositories" columns={cols} rows={rows} rowId={(r) => r.repo} sort={sort ?? { key: "waiting", dir: "desc" }} onSort={onSort} hrefOf={(r) => href.repo(r.repo)}
               loading={(waiting || loading) && rows.length === 0 && !failed}
+              loadingSay="Reading the repositories"
               error={failed && rows.length === 0 ? <ErrorNote title="The repositories could not be read" what={failed} who="The Hub may be down, or you may be signed out." action={<Button onClick={retry}>Try again</Button>} /> : undefined}
               empty={none ? <Empty icon="repo" title={q.trim() ? "No repository matches that" : "No repository yet"} action={q.trim() ? <Button onClick={() => setQ("")}>Clear the search</Button> : add}>{q.trim() ? "Try a shorter name." : "One is listed here when Loki works in it, or when you add it."}</Empty> : undefined}
               summary={(r) => ({ icon: "repo", title: r.repo, facts: `${r.waiting} waiting · ${r.all} work · ${r.last ? "last work " : "no work yet"}${r.last ? new Date(r.last).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : ""}`, href: href.repo(r.repo) })} />

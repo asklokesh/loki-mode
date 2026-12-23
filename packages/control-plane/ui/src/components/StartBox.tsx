@@ -144,7 +144,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     try { await sendJson("POST", "/v1/repos/add", { repo: read.repo }); await loadChoices(); } catch (e) { fail(e); } finally { setAdding(false); }
   };
 
-  if (caps && caps.start === false) return <Empty icon="lock" title="You cannot start work here">{caps.start_who ?? "You cannot start work from this page."}</Empty>;
+  if (caps && caps.start === false) return <Empty icon="lock" title="You cannot start here">{caps.start_who ?? "You cannot start from this page."}</Empty>;
   if (contract) return (
     <div className="lk-startbox" data-testid="startbox">
       <ContractCard c={contract} busy={busy} onStart={() => void startFromPromise()} onChange={() => { setContract(null); setErr(null); }} startOff={can.ok ? null : can.why} queueLine={queueLine} />
