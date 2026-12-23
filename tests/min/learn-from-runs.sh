@@ -794,8 +794,8 @@ for c in memory rollback crash; do
     [ "$rc" = 1 ] && grep -q "loki $c: needs the Bun engine" <<< "$out" && ok "store: with no engine loki $c says so and exits 1" || bad "store: no engine, loki $c gave $rc: $out"
 done
 # loki trust is retired: with or without the engine it exits 2 and names what replaced it, and starts nothing.
-out="$(cd "$MS/repo" && env -i HOME="$MS/home" PATH=/usr/bin:/bin LOKI_TELEMETRY_DISABLED=true LOKI_TS_ENTRY="$T/none.js" bash "$ROOT/autonomy/loki" trust list </dev/null 2>&1)"; rc=$?
-[ "$rc" = 2 ] && grep -q "loki trust is gone: loki merge policy shows the record of each kind of change" <<< "$out" && ok "store: loki trust exits 2 and names loki merge policy" || bad "store: loki trust gave $rc: $out"
+out="$(cd "$MS/repo" && env -i HOME="$MS/home" PATH=/usr/bin:/bin LOKI_TELEMETRY_DISABLED=true LOKI_CONTROL=0 bash "$ROOT/bin/loki" trust list </dev/null 2>&1)"; rc=$?
+[ "$rc" = 2 ] && grep -q "'loki trust' was removed. Use: loki merge policy, which shows the record of each kind of change" <<< "$out" && ok "store: loki trust exits 2 and names loki merge policy" || bad "store: loki trust gave $rc: $out"
 
 # Update and check again (fixtures/update-head.ts): a pull request behind its target, against a local bare repository and a stub run.
 mkdir -p "$T/update-head/home"
