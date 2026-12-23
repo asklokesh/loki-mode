@@ -1,6 +1,8 @@
 // What the verify stage stored as its reading of a change (events row type "stage.completed", stage "verify", data.risk), served as one view, and a person's
 // say that the reading was wrong. Read only: no tier, label, approval or run is ever written here (the label code is loki-ts util/check_result.ts classifyRisk).
+// After "too low" it offers to protect a folder; routes/needs.ts starts that as work a person merges.
 // A run with no stored reading has no view: no reading is never "routine".
+import { createHash } from "node:crypto";
 import type { Db } from "../db/migrate.ts";
 import type { Actor } from "./actor.ts";
 import { isAgentActor } from "./agent_actor.ts";
@@ -11,7 +13,7 @@ export interface RiskView {
   tier: "high" | "medium" | "low"; reading: "look" | "routine"; reasons: string[];
   look: { path: string; line: number | null; why: string; href: string | null }[];
   not_checked: string[]; kind: string; record: { kind: string; calls: number; wrong: number };
-  mine: "too_high" | "too_low" | null; wrong_call: NeedAction;
+  mine: "too_high" | "too_low" | null; wrong_call: NeedAction; protect: { glob: string; text: string; shown: string } | null;
 }
 type Rec = Record<string, unknown>;
 const TIERS = ["high", "medium", "low"] as const;
@@ -42,6 +44,22 @@ function recordOf(db: Db, kind: string, org: string | null): RiskView["record"] 
   } catch { return { kind, calls: 0, wrong: 0 }; }
 }
 
+/** The repository of a run as owner/name; null when it is not known or is only a checkout on one machine. */
+export function repoOfRun(db: Db, source: string, run: string): string | null {
+  const row = db.$client.query("select origin_repo r from runs where source_id = ? and run_id = ?").get(source, run) as { r: string | null } | null | undefined;
+  const repo = row?.r ?? "";
+  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) && !repo.startsWith("checkout.local/") ? repo : null;
+}
+
+/** Offered only upward. The path is data from a repository and goes into a brief, so only plain folder names are offered; the root is never offered. */
+function protectOf(path: string, repo: string): RiskView["protect"] {
+  const dirs = path.split("/").slice(0, -1);
+  if (!dirs.length || dirs.some((d) => d === "." || d === ".." || !/^[A-Za-z0-9_.@+-]+$/.test(d))) return null;
+  const glob = `/${dirs.join("/")}/**`;
+  const text = `Always look at changes under ${glob} in ${repo}. Loki opens a small change that adds this path to critical_paths in .loki/config.json; it counts once you merge it.`;
+  return { glob, text, shown: createHash("sha256").update(text).digest("hex") };
+}
+
 export function riskOf(db: Db, source: string, run: string, prUrl: string | null, actor: Actor | null): RiskView | null {
   const org = orgOf(actor);
   if (org !== null) {
@@ -66,9 +84,11 @@ export function riskOf(db: Db, source: string, run: string, prUrl: string | null
     ask: [{ name: "said", label: "Too high or too low", required: true }, { name: "note", label: "Why", required: false }], confirm: null,
     instead: refused ? "A person says whether Loki read this change wrongly." : null,
   };
+  const repo = said === "too_low" && look.length ? repoOfRun(db, source, run) : null;
   return {
     tier: r["tier"] as RiskView["tier"], reading: r["reading"] === "routine" ? "routine" : "look", reasons: strs(r["reasons"]).slice(0, 5), look,
     not_checked: strs(r["checks_deferred"]), kind, record: recordOf(db, kind, org), mine: said, wrong_call,
+    protect: repo ? protectOf(look[0]!.path, repo) : null,
   };
 }
 

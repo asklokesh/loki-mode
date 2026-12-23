@@ -13,7 +13,10 @@ import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { recordDir } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { blockedCard } from "../answer.ts";
 import { isAgentActor } from "../agent_actor.ts";
-import { riskOf, sayWrong, type RiskView } from "../risk_reading.ts";
+import { repoOfRun, riskOf, sayWrong, type RiskView } from "../risk_reading.ts";
+import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
+import { expectedFor } from "./expected.ts";
+import { enqueueHubBrief } from "./queue.ts";
 import { clean } from "./decisions.ts";
 import { currentActor, personKey } from "../auth.ts";
 import { resultLines, type ResultLines } from "../result_lines.ts";
@@ -622,7 +625,8 @@ export function mount(ctx: RouteCtx): void {
     return c.json({ ok: left.length === 0, accepted, left, say, can: {} });
   });
 
-  // A person says Loki read a change wrongly. Only the saying is kept (risk_reading.ts sayWrong): no tier, label, approval or run changes.
+  // A person says Loki read a change wrongly. The saying is kept (risk_reading.ts sayWrong) and no tier, label, approval or run changes. After "too low"
+  // the reading carries an offer to protect the folder, which POST /v1/needs/protect below starts as work.
   app.post("/v1/needs/wrong-call", async (c) => {
     const a = currentActor();
     if (a && isAgentActor(a)) return c.json({ error: "An agent cannot do this for a person.", code: "agent_refused" }, 403);
@@ -640,5 +644,32 @@ export function mount(ctx: RouteCtx): void {
     const r = sayWrong(db, { source, run, said, note, actor: a?.label ?? "owner", org });
     if (!("ok" in r)) return c.json({ error: r.error }, r.status);
     return c.json({ ok: true, record: r.record });
+  });
+
+  // The yes to the offer of risk_reading.ts: one piece of work that adds the folder to critical_paths. It only ever adds a protected path, and it
+  // reaches no run until a person merges the change. Without yes it answers the text and the expected cost and starts nothing.
+  app.post("/v1/needs/protect", async (c) => {
+    const a = currentActor();
+    if (a && isAgentActor(a)) return c.json({ error: "An agent cannot do this for a person.", code: "agent_refused" }, 403);
+    if (a && a.kind === "service") return c.json({ error: "A service cannot do this for a person.", code: "agent_refused" }, 403);
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
+    let b: Record<string, unknown>;
+    try { b = (JSON.parse(await c.req.text()) ?? {}) as Record<string, unknown>; } catch { return c.json({ error: "invalid JSON" }, 400); }
+    const source = typeof b["source_id"] === "string" ? b["source_id"] : "", run = typeof b["run_id"] === "string" ? b["run_id"] : "";
+    if (!source || !run) return c.json({ error: "Name the run." }, 400);
+    const org = orgNow(ctx), view = riskOf(db, source, run, null, a), repo = view ? repoOfRun(db, source, run) : null, p = view?.protect ?? null;
+    const changed = () => c.json({ error: "The offer is not the one you were shown. Read it again, then confirm.", code: "text_changed" }, 409);
+    if (!p || !repo) return b["yes"] === true ? changed() : c.json({ error: "There is nothing to protect for this run.", code: "no_offer" }, 409);
+    if (a && a.kind !== "owner" && (tenantOf(db, repo) !== a.orgId || (a.repos !== null && !a.repos.includes(repo)))) return c.json({ error: `${repo} is not a repository of your organisation`, code: "repo_not_in_org" }, 403);
+    if (!ctx.queue) return c.json({ error: "The queue of this Hub is off, so work cannot start from here.", code: "queue_off" }, 409);
+    const brief = maskForModel(`Add the path ${p.glob} to the critical_paths list in .loki/config.json (create the file or the list if missing, keep every existing entry). Change nothing else.`);
+    if (b["yes"] !== true) return c.json({ ok: true, text: p.text, shown: p.shown, expected: expectedFor(db, org, repo, brief).text, say: "Nothing was started. Read the text and the expected cost, then confirm.", can: { start: true } });
+    if (b["shown"] !== p.shown) return changed();
+    const target = `${source}/${run}`, detail = JSON.stringify({ source, run, repo, glob: p.glob });
+    audit(db, { kind: "risk.protect", target, result: "intent", detail, org });
+    const q = enqueueHubBrief(ctx.sqlite ?? db.$client, { brief, repo, via: `risk:${run}` });
+    audit(db, { kind: "risk.protect", target, result: q.status >= 300 ? "failed" : "ok", detail, org });
+    if (q.status >= 300) return c.json(q.body, q.status as 400);
+    return c.json({ ok: true, say: `The work to protect ${p.glob} is queued. It counts once you merge its change.`, can: {} });
   });
 }
