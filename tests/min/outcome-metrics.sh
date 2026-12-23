@@ -721,6 +721,8 @@ mkdir -p "$CNR/repo/.loki/runs/e10-20261203T000000Z-cccc" "$CNR/repo/.loki/runs/
 printf '{"verd' > "$CNR/repo/.loki/runs/e10-20261203T000000Z-cccc/receipt.json"; printf '[]\n' > "$CNR/repo/.loki/runs/e10-20261204T000000Z-dddd/receipt.json"
 cnr5="$(cnr_cli cost --json | jq -c '[.runs_count, .runs_without_cost, ([.runs[] | select(.final_verdict == "cannot be read")] | length), .project_total_usd]' 2>/dev/null)"
 [ "$cnr5" = "[4,3,2,2.0]" ] || [ "$cnr5" = "[4,3,2,2]" ] && [[ "$(cnr_cli cost)" == *'$2.00 (cost not recorded for 3 of 4 runs)'* ]] && ok "CNR5 a receipt that cannot be read is counted as a run with no cost" || bad "CNR5: $cnr5"
+cnr6="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { partialCost } = await import("./src/engine10/events.ts"); const e = (usd, source) => ({ v: 1, seq: 0, ts: "", run: "r", type: "cost", stage: "implement", data: { session_id: String(usd) + source, ...(usd === null ? {} : { usd }), source } }); console.log([partialCost([e(0, "cli-invoker-unmetered"), e(null, "x")]).measured, partialCost([e(2, "estimated"), e(null, "x")]).measured].join(" "));' 2>&1)"
+[ "$cnr6" = "0 1" ] && ok "CNR6 the CLI invoker's placeholder zero is not a measured session: no \"partial: \$0.00\"" || bad "CNR6: $cnr6"
 
 # Montrics measures (loki-ts/src/measures): the auditors' hand case (19 pieces, 25 tries, 3 unpriced, one issue tried three times, two spellings of one
 # repository) read through the one definition table; docs/montrics.md must equal what MEASURES prints. Pure: no Hub, a throwaway HOME.
