@@ -101,9 +101,9 @@ export async function tellReady(db: Db, env: NodeJS.ProcessEnv = process.env): P
     const link = cleanLink(await needsYouLink(env).catch(() => null));
     let told = 0;
     for (const row of rows) {
-      if (row.proofLabel !== "verified" || row.proofTotal < 1 || row.proofProven < row.proofTotal) continue;
-      const notice: Notice = { id: `ready:${row.id}:${row.latestRun}`, kind: "finished", title: redactSecrets(`Ready to merge: ${row.title.slice(0, 80)}`), link,
-        lines: [["Label", `VERIFIED, ${row.proofProven} of ${row.proofTotal} lines shown`], ["What you can do", "Review and merge, or say merge in chat"]] };
+      if (row.harm || row.proofLabel !== "verified" || row.proofTotal < 1 || row.proofProven < row.proofTotal) continue;
+      const notice: Notice = { id: `ready:${row.id}:${row.latestRun}`, kind: "finished", title: `Ready to merge: ${redactSecrets(row.title).slice(0, 80)}`, link,
+        lines: [["Label", `VERIFIED, ${row.proofProven} of ${row.proofTotal} lines shown`], ["What you can do", "Review and merge it. Where Loki listens in chat, you can also write to it: merge owner/name#number"]] };
       // any earlier try ends it: a send with an unknown outcome may have arrived, so it is not repeated on the next pass
       if (deliveriesOf(db, row.orgId ?? ownerOrg(db) ?? "", { question_key: questionKey(notice), limit: 1 }).length > 0) continue;
       const sent = await sendForQuestion(db, notice, { source_id: row.latestSource, run_id: row.latestRun, goal: null, work: null, session: null, trace_id: null }, row.orgId, env).catch(() => null);

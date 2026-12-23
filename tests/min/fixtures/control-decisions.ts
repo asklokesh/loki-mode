@@ -238,6 +238,26 @@ await leg("head drift: this run's Wall child of the sealed commit is covered; a 
   eq(await dec.headCovered(REPO, "hub-r9", s, WALL_CHILD), false, "another run's trailer");
   eq(await dec.headCovered(REPO, "hub-r1", { ...s, wallFiles: [{ path: WALL_ABS, sha256: "0".repeat(64) }] }, WALL_CHILD), false, "other bytes");
 });
+// Plant: mayMerge taking the sealed commit when the Hub read another (the Wall child of a finished run is then called a commit Loki did not check).
+await leg("a merge is offered for the commit the Hub last read when the run covers it, never for a later push, and not while a harm is open", async () => {
+  const { mergeDoor } = await import(join(CP, "server/routes/ship.ts")), { syncWork } = await import(join(CP, "server/work_index.ts"));
+  const sql = t.db.$client;
+  syncWork(t.db);
+  const was = sql.query("select w.id id, w.state state, w.harm harm, w.proof_proven proven, w.proof_total total, w.latest_run run, w.change_id change, w.org_id org from work_index w join changes c on c.change_id = w.change_id where c.pr_url = ? limit 1").get(PR) as { id: string; state: string; harm: string | null; proven: number; total: number; run: string; change: string; org: string | null };
+  const put = (state: string, harm: string | null, proven: number, total: number, run: string) => sql.query("update work_index set state = ?, harm = ?, proof_proven = ?, proof_total = ?, latest_run = ? where id = ?").run(state, harm, proven, total, run, was.id);
+  const read = (head: string) => sql.query("insert into pr_outcomes(pr_url, repo, state, head_sha, checked_at) values(?, 'o/r', 'open', ?, '2026-12-09T17:00:00Z') on conflict(pr_url) do update set head_sha = excluded.head_sha").run(PR, head);
+  const offer = async () => { const r = await mergeDoor({ db: t.db, sqlite: sql } as never).offer(was.change, "o/r", ten.ownerOrg(t.db)) as { head?: string; code?: string }; return r.code ?? r.head; };
+  try {
+    put("ready", null, 3, 3, "hub-r1");
+    eq(await offer(), HEAD, "nothing read: the sealed commit");
+    read(WALL_CHILD); eq(await offer(), WALL_CHILD, "this run's Wall child");
+    read(LATER); eq(await offer(), "head_moved", "a later push");
+    read(HEAD); put("ready", "secret", 3, 3, "hub-r1"); eq(await offer(), "not_ready", "a harm is open");
+  } finally {
+    put(was.state, was.harm, was.proven, was.total, was.run);
+    sql.query("delete from pr_outcomes where pr_url = ?").run(PR);
+  }
+});
 await leg("ready: marks the draft ready through the push script (pr-ready, pinned origin), comments who accepted which item, sets loki/receipt pending, never success", async () => {
   const r = await call(t.app, "POST", READY, { tok: OWNER, body: {} });
   eq([r.status, r.json.ok, r.json.was_draft, r.json.comment_posted, r.json.status_set], [200, true, true, true, true], `ready ${r.text.slice(0, 300)}`);

@@ -237,7 +237,8 @@ await leg("chat answers and starts only for a matched person with the right to, 
   } finally { chat.stop(); }
 });
 // An ordinary Hub: on this machine only, its queue off. Plants: the claim without "item_id is null" (two starts); why() without stoppedFor (a stopped Hub starts); prior() answering
-// false always (a line left by a stopped Hub starts a second time); sayEnds in chat.ts without its "not exists" (the end is said twice).
+// false always (a line left by a stopped Hub starts a second time); sayEnds in chat.ts without its "not exists" (the end is said twice); newestOf reading only kind 'start', or
+// without "at <= ?" (a yes starts a plan it was not said to).
 await leg("with the queue off a yes in chat or in Talk starts the work on this machine once, under the person who said it, and the thread hears the end", async () => {
   const env = process.env, home = env.HOME, dir = join(T, "local"), repo = join(dir, "repo"); mkdirSync(repo, { recursive: true }); env.HOME = dir;
   for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/main/site.git"]]) Bun.spawnSync(["git", "-C", repo, ...a]);
@@ -279,6 +280,12 @@ await leg("with the queue off a yes in chat or in Talk starts the work on this m
     begun[1]!.exit(1); await Bun.sleep(50);
     const read = async () => (await api(l, "GET", `/v1/talk?thread=${plan.thread}`, OWNER)).json.lines.filter((x: { text: string }) => /^No run began/.test(x.text)).length;
     eq([await read(), await read()], [1, 1], "Talk hears the end once");
+    // a yes is for the newest line only: a refused merge leaves nothing to say yes to, and a yes written before a line says nothing about it
+    await chat.mention(l.url, { user: "U1", text: "start main/site older plan", thread: "5.5" }); await said(/^Plan: start work on main\/site: older plan/); await Bun.sleep(1100);
+    await chat.mention(l.url, { user: "U1", text: "merge main/site#7", thread: "5.5" }); await said(/^The Hub knows no pull request of this change/);
+    await chat.mention(l.url, { user: "U1", text: "yes", thread: "5.5" }); await said(/^Nothing of yours waits/, 2);
+    sqlite.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_later', ?, 'stand-in', 'C0PUBLIC', '6.6', 'U1', 'ann', 'start', 'start main/site written after the yes', null, null, 't', ?)").run(org, new Date(Date.now() + 3_600_000).toISOString());
+    await chat.mention(l.url, { user: "U1", text: "yes", thread: "6.6" }); await said(/^Nothing of yours waits/, 3); eq(begun.length, 2, "neither yes started or merged anything");
     // Stop everything, between the plan and the yes
     await chat.mention(l.url, { user: "U1", text: "start main/site one more", thread: "4.4" }); await said(/^Plan: start work on main\/site: one more/);
     const { stopNow } = await import(join(CP, "server/stopper.ts")); await stopNow(sqlite, { kind: "all", target: "all", org: null, reason: null, by: "suite", driver: null });

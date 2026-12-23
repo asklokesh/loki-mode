@@ -348,7 +348,7 @@ const NOT_READY: Held = { code: "not_ready", say: "This change is not ready to m
 
 /** A yes to merge is for one commit: the change is ready, nothing is stopped, and the commit is the one its run sealed (or that run's Wall child of it) and
  *  the last one the Hub read for the pull request. A push the Hub has not read yet is refused by `loki deliver arm`, which asks the code host first.
- *  With no commit asked for, the one the run sealed is taken. */
+ *  With no commit asked for, it is the one the Hub last read, or the one the run sealed when it read none. */
 async function mayMerge(ctx: RouteCtx, change: string, repo: string, org: string | null, asked: string | null): Promise<Held | { head: string }> {
   const sqlite = ctx.sqlite ?? (ctx.db as unknown as { $client: Database }).$client;
   syncWork(ctx.db);
@@ -359,8 +359,8 @@ async function mayMerge(ctx: RouteCtx, change: string, repo: string, org: string
   const folder = runFolderOf(ctx.db, piece.latestSource, piece.latestRun), receipt = runView(ctx.db, piece.latestSource, piece.latestRun)?.receipt ?? null;
   const sealed = folder && receipt ? sealedHeadOf(folder, piece.latestRun, receipt) : null;
   if (!folder || !sealed || "error" in sealed) return { code: "receipt_unverifiable", say: "The commit Loki checked cannot be confirmed on this machine, so nothing is merged. Review the pull request and merge it there." };
-  const head = asked ?? sealed.head;
   const read = ctx.db.select({ head: prOutcomes.headSha }).from(prOutcomes).where(eq(prOutcomes.prUrl, pullOf(ctx, change) ?? "")).get()?.head;
+  const head = asked ?? (read || sealed.head);
   if ((read && read !== head) || !(await headCovered(folder, piece.latestRun, sealed, head))) return { code: "head_moved", say: "This pull request has commits that Loki did not check, so it is not merged by this press. Look at them, or let Loki run on it again." };
   return { head };
 }
@@ -371,22 +371,15 @@ export interface MergeDoor {
   arm(ask: MergeAsk, repo: string, org: string | null, by: string): Promise<Acted>;
 }
 /** The one way a person's yes merges a ready change, for the route and for chat. The caller has already checked that a person who may act said it.
- *  change: the id of the piece of work, or the number of its pull request. */
+ *  change: the id of the piece of work. */
 export function mergeDoor(ctx: RouteCtx): MergeDoor {
   const held = (repo: string, org: string | null): boolean => org === null || tenantOf(ctx.db, repo) === org;
-  const workOf = (change: string, repo: string, org: string | null): string => {
-    if (!/^\d{1,9}$/.test(change)) return change;
-    syncWork(ctx.db);
-    if (pieceOf(ctx, change, repo, org)) return change;
-    const end = `/${repo}/pull/${change}`.toLowerCase();
-    return ctx.db.select({ id: changes.changeId, url: changes.prUrl }).from(changes).all().find((r) => r.url?.toLowerCase().endsWith(end) && pieceOf(ctx, r.id, repo, org))?.id ?? change;
-  };
   return {
     async offer(change, repo, org) {
       if (!REPO_NAME.test(repo) || !held(repo, org)) return NOT_READY;
-      const id = workOf(change, repo, org), may = await mayMerge(ctx, id, repo, org, null);
+      const may = await mayMerge(ctx, change, repo, org, null);
       if ("code" in may) return may;
-      if (numberOf(ctx, id, repo, org) === null) return { code: "no_pull_request", say: NO_PULL };
+      if (numberOf(ctx, change, repo, org) === null) return { code: "no_pull_request", say: NO_PULL };
       return { change, head: may.head, shown: `Merge ${change} at commit ${may.head.slice(0, 7)} when the rules of its branch pass. A branch with no rules merges at once.` };
     },
     async arm(ask, repo, org, by) {
@@ -398,9 +391,9 @@ export function mergeDoor(ctx: RouteCtx): MergeDoor {
       if (!REPO_NAME.test(repo) || !held(repo, org)) return no(NOT_READY);
       const dir = repoDirsOf(ctx.db, repo)[0];
       if (!dir) return no({ code: "repo_not_local", say: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it." });
-      const id = workOf(ask.change, repo, org), may = await mayMerge(ctx, id, repo, org, ask.head);
+      const may = await mayMerge(ctx, ask.change, repo, org, ask.head);
       if ("code" in may) return no(may);
-      const number = numberOf(ctx, id, repo, org);
+      const number = numberOf(ctx, ask.change, repo, org);
       if (number === null) return no({ code: "no_pull_request", say: NO_PULL });
       row("intent", "", org);
       return runActs(ctx, row, [signed("deliver", by, "arm", number, "--head", may.head)], dir, repo, org, true);

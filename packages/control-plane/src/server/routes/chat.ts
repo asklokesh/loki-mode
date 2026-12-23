@@ -36,6 +36,7 @@ import { enqueueHubBrief, queueSettings } from "./queue.ts";
 import { deliveryRole, mergeDoor, signsAs } from "./ship.ts";
 import { hereRefusal, hereWork, NO_ROAD, startsHere } from "./start.ts";
 import { switchOn } from "./switches.ts";
+import { syncWork } from "../work_index.ts";
 import { doorKey, hubOwner, keepKey, keyGate, keyKept, keyRef, keyValue } from "./tools.ts";
 
 const ADAPTERS: readonly ChatAdapter[] = [slackChat, standInChat];
@@ -205,12 +206,14 @@ export function mount(ctx: RouteCtx): void {
     // only a start whose plan the person could read waits for a yes
     if (posted) sql().query("update chat_lines set kind = 'start' where id = ? and org_id = ?").run(id, org());
   };
-  /** The newest line of this chat user in the thread that is not itself a yes. A yes acts on it or on nothing. */
+  /** The newest line of this chat user in the thread, written no later than this one, that is not itself a yes. A yes acts on it or on nothing: a yes that arrives late says
+   *  nothing about a line written after it. */
   const newestOf = (a: ChatAdapter, m: ChatMention): Line | null =>
-    sql().query("select * from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and chat_user = ? and lower(rtrim(text, '.!')) != 'yes' order by at desc, id desc limit 1")
-      .get(org(), a.name, m.channel, m.thread, m.chatUser) as Line | null;
+    sql().query("select * from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and chat_user = ? and lower(rtrim(text, '.!')) != 'yes' and at <= ? order by at desc, rowid desc limit 1")
+      .get(org(), a.name, m.channel, m.thread, m.chatUser, m.at) as Line | null;
   /** The piece of work behind a pull request number of this repository, of the owner organisation; null when the Hub knows none. */
   const changeOf = (repo: string, number: string): string | null => {
+    syncWork(db);
     const rows = sql().query("select w.change_id change, c.pr_url url from work_index w join changes c on c.change_id = w.change_id where (w.org_id = ? or w.org_id is null) and w.origin_repo = ? and c.pr_url like ? order by w.updated_at desc")
       .all(org(), repo, `%/${number}`) as { change: string; url: string }[];
     return rows.find((r) => r.url.toLowerCase().includes(`/${repo.toLowerCase()}/`))?.change ?? null;

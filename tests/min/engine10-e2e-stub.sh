@@ -1491,6 +1491,14 @@ console.log(s1 + " | " + s2 + " | " + s4);
 ' 2>&1)"
 [ "$TW4C" = 'true true true true true true true true | true false false false false false false true false | [{"step":"a","at_s":0,"seconds":0.5},{"step":"b","at_s":0.5,"seconds":2.5},{"step":"c","at_s":3,"seconds":0}] 3 true false' ] \
     && ok "THIN-WRAP unit 4c (speed): the first-round prover brief carries the PROOF-WRITE line right after the proof-script line, a later round never does, LOKI_E10_PROOF_WRITE_LINE=0 gives the 11.197 brief; the early review is usable only for the same tree with nothing put back by the prover or Loki's run; verify's laps are consecutive and sum to the total" || bad "THIN-WRAP unit 4c gave: $TW4C"
+# SAME TREE pure cell: a proof result stands for a second run only when the turn changed no file, the tree hash is known and equal, and the result passed whole.
+# Plant: the not_run term dropped from passedWhole, or the equality dropped from sameTreeAsMeasured (this cell goes red).
+TW4S="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const im = await import("./src/engine10/stages/implement.ts"), same = im.sameTreeAsMeasured, w = (o) => im.passedWhole({ exit: 0, failed: 0, checks: [{ ok: true }], ...o });
+console.log([same([], "t", "t"), same(["a.ts"], "t", "t"), same([], "t", "u"), same([], null, null)].join(" ") + " | " + [w({}), w({ exit: 1 }), w({ exit: null }), w({ failed: 1 }), w({ not_run: 1 }), w({ refused: "x" }), w({ checks: [{ ok: false }] }), im.passedWhole(null)].join(" "));
+' 2>&1)"
+[ "$TW4S" = "true false false false | true false false false false false false false" ] \
+    && ok "SAME TREE: only a whole pass on the very same tree stands for a second run" || bad "SAME TREE gave: $TW4S"
 # RUN-SPEED cell 4d: the first-round prover brief tells it not to start a whole run of its own after a clean one, right after the without-the-change line; a later round never carries it. Plant: the line removed from proofAuthorBrief (this cell goes red).
 TW4D="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const p = await import("./src/engine10/stages/prove.ts");

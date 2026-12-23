@@ -20,9 +20,9 @@ export const calledBack = (session: string): boolean => /-(impl|prv)-[a-z-]+$/.t
 export interface StageCost { run: string; stage: string; session: string; usd: number | null; seconds: number | null; own_agents: boolean; tokens: TokenSplit | null }
 export type BuildPartKey = "first_build" | "proof" | "hand_back" | "fix" | "other";
 export interface BuildPart { key: BuildPartKey; name: string; usd: number | null; minutes: number | null; sessions: number; share_pct: number | null; tokens: TokenSplit | null; called_back: number; written_again: number | null }
-/** The tokens of one part of building as a sentence; null when none were measured. */
+/** The tokens of one part of building as a sentence; null when none were measured, or when an older Hub does not send them. */
 export const tokensSay = (p: BuildPart): string | null => {
-  if (p.tokens === null) return null;
+  if (!p.tokens) return null;
   const n = (v: number): string => v.toLocaleString("en-US");
   let say = `${p.name}: ${n(p.tokens.out)} tokens written by the model, ${n(p.tokens.read)} read back from the cache, ${n(p.tokens.written)} written to the cache, ${n(p.tokens.fresh)} new.`;
   if (p.called_back > 0 && p.written_again !== null) say += ` ${n(p.called_back)} called-back ${p.called_back === 1 ? "session" : "sessions"} wrote ${n(p.written_again)} of them again after a wait.`;
