@@ -1,13 +1,15 @@
-// One notice per question, to where the person chose, with the record kept (13.12.0). New file: no Hub file sent anything or kept what was delivered.
+// One notice per question, and one per change taken back from production, to where the person chose, with the record kept (13.12.0). New file: no Hub file sent anything or kept what was delivered.
 // The sending itself is loki-ts util/notify.ts (sendOnce: one channel at a time, the first that delivers ends it). Here: who is told, the unique row rule
-// (a channel that took a question once is not asked again), every try kept, and the sentence behind an old link.
+// (a channel that took a notice once is not asked again), every try kept, and the sentence behind an old link.
 // The notice text is data: nothing in it picks a person, a channel or an address.
 import { and, desc, eq, inArray } from "drizzle-orm";
-import { NOTIFIERS, noticeOrder, questionKey, sendOnce, type Notice, type NoticeIds, type NoticeRecord } from "../../../../loki-ts/src/util/notify.ts";
+import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
+import { NOTIFIERS, cleanLink, noticeOrder, questionKey, sendOnce, type Notice, type NoticeIds, type NoticeRecord } from "../../../../loki-ts/src/util/notify.ts";
 import type { Db } from "../db/migrate.ts";
 import { choicesOf, deliveriesOf, recordDelivery } from "../db/connections.ts";
 import { runAnswers } from "../db/schema.ts";
 import { listMembers, ownerOrg } from "../db/tenancy.ts";
+import { needsYouLink } from "../shipper/discover.ts";
 import { answerStands, askedOf } from "./answers.ts";
 import { audit } from "./audit.ts";
 
@@ -43,7 +45,7 @@ export function peopleToTell(db: Db, org: string, hubOrder: readonly string[]): 
   return [...names.map((p): [string, readonly string[]] => [p, chosen.get(p)!.filter((c) => Object.hasOwn(NOTIFIERS, c))]), ...(rest ? [[EVERYONE, hubOrder] as [string, readonly string[]]] : [])];
 }
 
-/** Sends a question or a blocked notice once to each channel that people chose, however many chose it, and keeps for each person what became of it. */
+/** Sends a notice once to each channel that people chose, however many chose it, and keeps for each person what became of it. */
 export async function sendForQuestion(db: Db, notice: Notice, ids: NoticeIds, org: string | null, env: NodeJS.ProcessEnv = process.env): Promise<Sent> {
   if (!channelsOf(db, org)) return { status: 409, code: "no_channel", error: "the channels of this Hub belong to another organisation, so it sends nothing; the run sends by itself" };
   const hubOrder = noticeOrder(env).filter((c) => c !== "desktop"), orgKey = org ?? ownerOrg(db) ?? "", key = questionKey(notice);
@@ -80,6 +82,35 @@ export async function sendForQuestion(db: Db, notice: Notice, ids: NoticeIds, or
       return tries;
     }));
     return { records: [...new Map(all.flat().map((r) => [r.channel, r])).values()] };
+  });
+}
+
+export interface TakenStep { repo: string; change: string; state: string; say: string; by: string | null }
+
+/** The newest sentence about a repair of this change, as the delivery page reads it. */
+function repairSaid(db: Db, org: string, target: string): string {
+  const rows = db.$client.query("select detail from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ? order by id desc").all(target, org) as { detail: string }[];
+  for (const row of rows) {
+    const d = JSON.parse(row.detail) as { say?: string };
+    if (d.say) return d.say;
+  }
+  return "No repair was started.";
+}
+
+/** Tells the chosen channels, once per change, that it was taken back from production. Loki's own sentences only: the title of the change is outside text and is not sent.
+ *  A stop does not hold it back: telling spends nothing and changes nothing live. */
+export async function tellDelivery(db: Db, org: string, step: TakenStep, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  if (step.state !== "taken_back") return;
+  const orgKey = org || (ownerOrg(db) ?? ""), id = `delivery:taken:${step.repo}:${step.change}`, start = `${id}:`;
+  await alone(`${orgKey}|${id}`, async () => {
+    // the repair sentence can change between two passes, and with it the question key: any kept try of this change ends it, however old
+    const told = db.$client.query("select 1 from notice_record where org_id = ? and substr(question_key, 1, ?) = ? limit 1").get(orgKey, start.length, start);
+    if (told) return;
+    const clean = (t: string): string => redactSecrets(t).slice(0, 500);
+    const lines: Notice["lines"] = [["Repository", step.repo], ["Change", step.change], ["Who", step.by ?? "Loki"], ["What happened", step.say], ["Repair", repairSaid(db, org, `${step.repo}#${step.change}`)]];
+    const link = cleanLink(await needsYouLink(env).catch(() => null));
+    const notice: Notice = { id, kind: "alarm", title: "A change was taken back from production", link, lines: lines.map(([name, text]) => [name, clean(text)]) };
+    await sendForQuestion(db, notice, { source_id: null, run_id: null, goal: null, work: null, session: null, trace_id: null }, orgKey || null, env);
   });
 }
 

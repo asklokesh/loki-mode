@@ -1421,6 +1421,7 @@ export const watchedNumbers = sqliteTable("watched_numbers", {
   by: text("by").notNull(),
   traceId: text("trace_id").notNull(),
   at: text("at").notNull(),
+  everyChange: integer("every_change").notNull().default(0),
 }, (t) => [index("watched_numbers_repo").on(t.orgId, t.repo)]);
 export const eventsOut = sqliteTable("events_out", {
   orgId: text("org_id").primaryKey(),

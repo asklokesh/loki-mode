@@ -24,9 +24,10 @@ import { syncWork } from "../work_index.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { expectedFor } from "./expected.ts";
+import { startRepos } from "./chat.ts";
 import type { RouteCtx } from "./index.ts";
-import { cancel, enqueueHubBrief } from "./queue.ts";
-import { workEndSay } from "./start.ts";
+import { cancel } from "./queue.ts";
+import { canStart, startBrief, workEndSay } from "./start.ts";
 import { switchOn } from "./switches.ts";
 import { doorKey, hubOwner, keepKey, keyGate, keyKept, keyRef, keyValue } from "./tools.ts";
 
@@ -58,14 +59,11 @@ export function mount(ctx: RouteCtx): void {
   const orgNow = (): string => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : (tenantOf(db, null) ?? ""); };
   const off = (c: Context, org: string): Response | null => (switchOn(sqlite, org || null, "signals") ? null : c.json({ error: "Business signals are off. An administrator can turn them on.", code: "off" }, 404));
   const act = (kind: string, target: string, org: string, detail: Record<string, unknown> = {}): void => { audit(db, { kind, target, result: "ok", detail: JSON.stringify({ ...detail, trace_id: traceOfAct(undefined, target) }), org: org || undefined }); };
-  const held = (org: string): string[] => {
-    const a = currentActor(), only = a && a.kind !== "owner" ? a.repos : null;
-    const all = (sqlite.query("select distinct repo from project_repos where org_id = ? order by repo").all(org) as { repo: string }[]).map((r) => r.repo);
-    return only ? all.filter((r) => only.includes(r)) : all;
-  };
+  /** Where an accepted proposal may start: also a repository of this computer that nobody put into the organisation by hand. */
+  const held = (org: string): string[] => startRepos(sqlite, db, org);
 
   /** The connected repository of this organisation that this name means, in its stored spelling, or null. */
-  const connected = (org: string, repo: string): string | null => (sqlite.query("select repo from project_repos where org_id = ? and lower(repo) = lower(?)").get(org, repo) as { repo: string } | null)?.repo ?? null;
+  const connected = (org: string, repo: string): string | null => (sqlite.query("select repo from project_repos where org_id = ? and lower(repo) = lower(?)").get(org, repo) as { repo: string } | null)?.repo ?? held(org).find((r) => r.toLowerCase() === repo.toLowerCase()) ?? null;
 
   /** How the work of an accepted proposal ended, or null while it runs. A person held to some repositories is told of those only. */
   const endOfProposal = (p: PRow, org: string): string | null => {
@@ -299,15 +297,17 @@ export function mount(ctx: RouteCtx): void {
     const repo = typeof b.repo === "string" && REPO.test(b.repo) ? b.repo : "";
     if (!repo) return c.json({ error: "Choose the repository, as owner/name.", code: "bad_repo" }, 400);
     if (a && a.kind !== "owner" && (tenantOf(db, repo) !== a.orgId || (a.repos !== null && !a.repos.includes(repo)))) return c.json({ error: `${repo} is not a repository of your organisation`, code: "repo_not_in_org" }, 403);
-    if (!ctx.queue) return wrong("The queue of this Hub is off, so work cannot start from here.", "queue_off");
+    if (!canStart(sqlite, !!ctx.queue)) return wrong("The queue of this Hub is off, so work cannot start from here.", "queue_off");
     const { brief, seen } = briefOf(id, org);
     if (b.yes !== true) return answer(c, org, "Nothing was started. Read the text and the expected cost, then confirm.", { brief, seen, expected: expectedFor(db, org, repo, brief).text });
     if (b.seen !== seen) return wrong("The text of this proposal is not the one you were shown. Read it again, then confirm.", "changed");
-    const q = enqueueHubBrief(sqlite, { brief, repo, via: `signal:${id}` });
+    const q = startBrief(sqlite, !!ctx.queue, { brief, repo, via: `signal:${id}` });
     if (q.status >= 300) return c.json(q.body, q.status as 400);
+    const late = await q.begun;
+    if (late) return wrong(late, "not_started");
     const item = (q.body as { item?: { id?: string } }).item?.id ?? null;
     set("accepted", repo, item);
     act("proposal.accept", id, org, { work: item });
-    return answer(c, org, "Accepted. The work is queued.");
+    return answer(c, org, ctx.queue ? "Accepted. The work is queued." : "Accepted. The work runs on the computer that runs this Hub.");
   });
 }

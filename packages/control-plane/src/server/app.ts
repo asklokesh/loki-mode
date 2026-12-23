@@ -29,6 +29,7 @@ import { followLocal } from "./follow.ts";
 import { accuracyState, accuracyTick, defaultGh, runFolderOf, syncLocalRepos, type AccuracyPass, type GhRunner } from "./repos.ts";
 import { estateTick } from "./routes/estate.ts";
 import { holesTick } from "./routes/holes.ts";
+import { settleHere } from "./routes/start.ts";
 import { registerRoutes, type ServiceCtl } from "./routes/index.ts";
 import { numbersTick } from "./routes/numbers.ts";
 import { awayDoor, awayKeeps, awaySecure, cameAway, farHosts, type DoorSeams } from "./routes/door.ts";
@@ -69,7 +70,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const follow = (): void => {
     if (far || following) return;
     following = true;
-    void followLocal(db, { bin: opts.startBin }).catch((err: unknown) => background("following pull requests", err)).finally(() => { following = false; });
+    void followLocal(db, { bin: opts.startBin, queue: !!opts.queue }).catch((err: unknown) => background("following pull requests", err)).finally(() => { following = false; });
   };
   // the receipts of runs an older Hub stored are read at the start, and again only when this machine has another folder than at the last look
   let folders: string | null = null;
@@ -86,6 +87,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     try { damagedRuns(sqlite); } catch (err) { background("looking for damaged records", err); }
     try { reconcileDeadRuns(db); } catch (err) { background("reconciling dead runs", err); }
     void accTick().catch((err: unknown) => background("reading pull request outcomes", err));
+    void settleHere(sqlite).catch((err: unknown) => background("closing work started here", err));
     try { holesTick(sqlite); } catch (err) { background("checking known holes", err); }
     try { estateTick(sqlite); } catch (err) { background("reading versions", err); }
     void numbersTick(sqlite).catch((err: unknown) => background("reading watched numbers", err));

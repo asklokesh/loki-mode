@@ -11,7 +11,6 @@ const why = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 /** Which repositories fell out of a rule since its last start. The row holds only how many; the names stand under the table. */
 const fellSay = (fell: readonly string[]): string =>
   `${fell.length} ${fell.length === 1 ? "repository" : "repositories"} stopped meeting this rule since it was last started: ${fell.join(", ")}.`;
-/** The row names this many; a longer list stands whole under the table. */
 
 export function Estate() {
   const [data, setData] = useState<EstateAnswer | null>(null), [err, setErr] = useState<string | null>(null), [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
@@ -43,8 +42,9 @@ export function Estate() {
       <p>{data.say}</p>
       {said ? <Note tone={said.ok ? "ok" : "bad"}>{said.text}</Note> : null}
       {data.rules.length > 0 ? <DataTable label="Rules" columns={rules} rows={data.rules} rowId={(r) => r.id} wrap
-        summary={(r) => ({ icon: r.no ? "alert" : r.not_read || !r.yes ? "dash" : "check", title: `${r.key} at least ${r.version}`, facts: `Meets it ${r.yes} · Below it ${r.no} · Not read ${r.not_read} · Written by ${r.by}${r.fell?.length ? ` · ${r.fell.length} fell below since the last start` : ""}`, right: acts(r) })} /> : null}
+        summary={(r) => ({ icon: r.no ? "alert" : r.not_read || !r.yes ? "dash" : "check", title: `${r.key} at least ${r.version}`, facts: `Meets it ${r.yes} · Below it ${r.no} · Not read ${r.not_read}`, right: acts(r) })} /> : null}
       {data.rules.filter((r) => r.fell?.length).map((r) => <p key={r.id} className="lk-long">{r.key} at least {r.version}: {fellSay(r.fell!)}</p>)}
+      {data.rules.filter((r) => r.alone).map((r) => <p key={`${r.id}-alone`} className="lk-long">{r.key} at least {r.version}: {r.alone}</p>)}
       {starting?.shown && starting.can?.start ? (
         <div>
           <p className="lk-long">{starting.ask}</p>
@@ -62,7 +62,7 @@ export function Estate() {
         </div>
       ) : null}
       {data.rows.length === 0
-        ? <Empty small title="No repository read yet">Loki reads the versions of every repository on this Hub's machine by itself. For a checkout on another machine, run loki control estate scan there.</Empty>
+        ? <Empty small title="No repository read yet">Loki reads the versions of every repository on this Hub's machine by itself. For a repository on another machine, its versions come with each scan for known holes.</Empty>
         : (
           <>
             <TextField kind="search" label="Show only" value={filter} onChange={(e) => setFilter(e.target.value)} />

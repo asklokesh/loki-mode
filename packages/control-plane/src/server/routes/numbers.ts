@@ -5,6 +5,7 @@
 //   PUT  /v1/numbers/sources          add or change a source (the owner organisation, a person)
 //   POST /v1/numbers/sources/:id/test one read of the query "1"
 //   PUT  /v1/numbers                  watch a number for a repository
+//   POST /v1/numbers/:id/every        a person turns "read it for every change that goes live" on or off
 //   POST /v1/numbers/:id/read         read the window before the change went live and the same window ending now
 // numbersTick does the first read by itself, one window after the change went live; noteLive takes that time from delivery.
 import { randomBytes } from "node:crypto";
@@ -25,7 +26,7 @@ import { switchOn } from "./switches.ts";
 import { hubOwner, keyRef } from "./tools.ts";
 
 interface Source { id: string; org_id: string; name: string; address: string; key_ref: string | null; removed_at: string | null; last_test: string | null }
-interface Watched { id: string; org_id: string; source_id: string; repo: string | null; work: string | null; query: string; window_min: number; live_at: string | null; before_value: string | null; after_value: string | null; state: string; note: string | null; trace_id: string; at: string }
+interface Watched { id: string; org_id: string; source_id: string; repo: string | null; work: string | null; query: string; window_min: number; live_at: string | null; before_value: string | null; after_value: string | null; state: string; note: string | null; by: string; trace_id: string; at: string; every_change: number }
 interface Test { say: string; mark: "stand-in" | "real" | "not run" }
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -60,6 +61,14 @@ async function readRow(db: RouteCtx["db"], sqlite: Database, w: Watched, s: Sour
 /** Whether Loki may read for this organisation now. The row's sentence and the pass ask the same question. */
 const readsFor = (db: RouteCtx["db"], sqlite: Database, org: string): boolean => org === (ownerOrg(db) ?? "") && switchOn(sqlite, org, "numbers") && !stoppedFor(sqlite, { org });
 
+/** One chain for one number: at most one of its rows carries the tick, so one live time makes one row. */
+function setEvery(sqlite: Database, w: Pick<Watched, "id" | "org_id" | "repo" | "source_id" | "query" | "window_min">, on: boolean): void {
+  sqlite.transaction(() => {
+    sqlite.query("update watched_numbers set every_change = 0 where org_id = ? and repo = ? and source_id = ? and query = ? and window_min = ?").run(w.org_id, w.repo, w.source_id, w.query, w.window_min);
+    if (on) sqlite.query("update watched_numbers set every_change = 1 where org_id = ? and id = ?").run(w.org_id, w.id);
+  })();
+}
+
 const mounted = new WeakMap<object, RouteCtx>();
 const reading = new Set<string>();
 
@@ -92,10 +101,22 @@ export async function numbersTick(sqlite: Database, now: Date = new Date()): Pro
   }
 }
 
-/** Delivery put a change of this repository live at this time: the numbers that wait for one take it. A time that stands is kept. */
+/** Delivery put a change of this repository live at this time: the numbers that wait for one take it. A time that stands is kept.
+ * A number watched for every change gets a new row for a later time, and the tick moves to it; the earlier row is still read once. */
 export function noteLive(sqlite: Database, org: string, repo: string, at: string): void {
   const ms = Date.parse(at);
-  if (Number.isFinite(ms)) sqlite.query("update watched_numbers set live_at = ? where org_id = ? and repo = ? and state = 'watching' and live_at is null").run(new Date(ms).toISOString(), org, normRepo(repo));
+  if (!Number.isFinite(ms)) return;
+  const live = new Date(ms).toISOString(), name = normRepo(repo);
+  sqlite.transaction(() => {
+    sqlite.query("update watched_numbers set live_at = ? where org_id = ? and repo = ? and state = 'watching' and live_at is null").run(live, org, name);
+    const due = sqlite.query("select * from watched_numbers where org_id = ? and repo = ? and every_change = 1 and live_at < ?").all(org, name, live) as Watched[];
+    for (const w of due) {
+      const id = randomBytes(8).toString("hex");
+      sqlite.query("insert into watched_numbers (id, org_id, source_id, repo, work, proposal_id, query, window_min, live_at, before_value, after_value, state, note, by, trace_id, at, every_change) values (?, ?, ?, ?, null, null, ?, ?, ?, null, null, 'watching', null, ?, ?, ?, 1)")
+        .run(id, org, w.source_id, name, w.query, w.window_min, live, w.by, traceOfAct(null, id), new Date().toISOString());
+      sqlite.query("update watched_numbers set every_change = 0 where org_id = ? and id = ?").run(org, w.id);
+    }
+  })();
 }
 
 export function mount(ctx: RouteCtx): void {
@@ -137,10 +158,19 @@ export function mount(ctx: RouteCtx): void {
       if (!w.live_at && reads && (tenantOf(db, w.repo) ?? "") === org) return `Loki reads ${w.query} when the change goes live through delivery. You can also say when it went live.`;
       return `${w.query} has not been read yet`;
     };
+    // The standing watch is named only where the pass will read it.
+    const stands = (w: Watched): boolean => w.every_change === 1 && reads && (tenantOf(db, w.repo) ?? "") === org && sourceIn(sql(), org, w.source_id) !== null;
+    const lineOf = (w: Watched): string => {
+      const first = w.state === "read" ? `${movedLine(w.query, num(w.before_value), num(w.after_value))}${w.note ? `, ${w.note}` : ""}` : w.state === "failed" ? `${w.query} could not be read: ${w.note ?? "no reason was given"}` : waits(w);
+      if (!stands(w)) return first;
+      const every = `Watched for every change. Loki reads ${w.query} one window after each change of this repository goes live through delivery.`;
+      if (w.state === "watching" && !w.live_at) return every;
+      return `${first}${first.endsWith(".") ? "" : "."} ${every}`;
+    };
     const watched = rows.map((w) => ({
       reads_at: readsAt(w), live: w.live_at !== null,
       id: w.id, repo: w.repo, work: w.work, query: w.query, state: w.state, before: num(w.before_value), after: num(w.after_value), at: w.at,
-      line: w.state === "read" ? `${movedLine(w.query, num(w.before_value), num(w.after_value))}${w.note ? `, ${w.note}` : ""}` : w.state === "failed" ? `${w.query} could not be read: ${w.note ?? "no reason was given"}` : waits(w),
+      line: lineOf(w), every_change: w.every_change === 1,
     }));
     const marks = sources.map((s) => testOf(s.last_test)?.mark);
     const on = switchOn(sql(), org, "numbers");
@@ -205,12 +235,33 @@ export function mount(ctx: RouteCtx): void {
     if (!s) return no(c, "no such number source", "not_found", 404);
     const live = b["live_at"] === undefined || b["live_at"] === null ? null : Date.parse(String(b["live_at"]));
     if (live !== null && !Number.isFinite(live)) return no(c, "live_at is a date and time", "bad_body", 400);
+    const every = b["every_change"] ?? false;
+    if (typeof every !== "boolean") return no(c, "every_change is true or false", "bad_body", 400);
+    if (every) { const x = notPerson(c); if (x) return x; }
     const id = randomBytes(8).toString("hex"), trace = traceOfAct(b["trace_id"], id), work = plain(b["work"]) || null;
     record(db, "number.watch", id, "intent", org, trace, work);
     sql().query("insert into watched_numbers (id, org_id, source_id, repo, work, proposal_id, query, window_min, live_at, before_value, after_value, state, note, by, trace_id, at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, null, null, 'watching', null, ?, ?, ?)")
       .run(id, org, s.id, repo, work, plain(b["proposal_id"]) || null, query, windowMin, live === null ? null : new Date(live).toISOString(), actorLabel(), trace, new Date().toISOString());
+    if (every) setEvery(sql(), { id, org_id: org, repo, source_id: s.id, query, window_min: windowMin }, true);
     record(db, "number.watch", id, "ok", org, trace, work);
-    return answer(c, `Watching ${query} on ${repo}.`);
+    return answer(c, `Watching ${query} on ${repo}${every ? " for every change" : ""}.`);
+  });
+
+  app.post("/v1/numbers/:id/every", async (c) => {
+    const x = notPerson(c);
+    if (x) return x;
+    const b = await body(c), org = orgNow(), on = b?.["on"];
+    if (typeof on !== "boolean") return no(c, "send on: true or false", "bad_body", 400);
+    // turning it off is always allowed; turning it on asks what the read route asks
+    if (on) { const y = off(c) ?? notOwner(c) ?? stopped(c); if (y) return y; }
+    const w = sql().query("select * from watched_numbers where org_id = ? and id = ?").get(org, c.req.param("id")) as Watched | null;
+    const a = currentActor(), held = a && a.kind !== "owner" ? a.repos : null;
+    if (!w || (held !== null && (w.repo === null || !held.includes(w.repo)))) return no(c, "no such watched number", "not_found", 404);
+    const trace = traceOfAct(null, `number.every:${w.id}:${Date.now()}`);
+    record(db, "number.every", w.id, "intent", org, trace, w.work);
+    setEvery(sql(), w, on);
+    record(db, "number.every", w.id, "ok", org, trace, w.work);
+    return answer(c, on ? `Watching ${w.query} on ${w.repo} for every change.` : "This number is no longer watched for every change.");
   });
 
   app.post("/v1/numbers/:id/read", async (c) => {

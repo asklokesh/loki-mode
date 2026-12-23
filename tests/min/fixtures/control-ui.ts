@@ -304,6 +304,62 @@ await leg("pr-state: a failing gh stores nothing, so the page reads unknown not 
   eq([r.checking, Object.keys(r.states).length, t.db.select().from(prT).all().length], [false, 0, 0], "no state and nothing stored");
 });
 
+// Another host: gh is not asked, the adapter of the checkout's origin is, over a stub wire that keeps every address it was called with.
+await leg("pr-state: another host is read through the adapter of the checkout's origin, and no key leaves that origin", async () => {
+  const { runs: runsT, prState: prT, localRepos: lrT } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { execFileSync } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "loki-ui-host-")), wire: string[] = [], gcalls: string[][] = [];
+  execFileSync("git", ["init", "-q", dir]);
+  execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://gitlab.com/o/r.git"]);
+  const realFetch = globalThis.fetch, key = process.env["LOKI_GITLAB_TOKEN"];
+  let up = false;
+  process.env["LOKI_GITLAB_TOKEN"] = "stub";
+  globalThis.fetch = (async (u: string | URL | Request) => {
+    wire.push(String(u));
+    if (!up) return new Response("", { status: 500 });
+    return Response.json(String(u).includes("state=opened") ? [{ iid: 1, source_branch: "b", title: "t", draft: true }] : { state: "merged", sha: "a".repeat(40) });
+  }) as typeof fetch;
+  try {
+    const t = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true });
+    const { prReader } = await import(join(ROOT, "packages/control-plane/src/server/repos.ts"));
+    let clock = Date.now();
+    const prs = prReader(t.db, async (a: string[]) => { gcalls.push(a); return { code: 1, stdout: "", stderr: "" }; }, () => clock);
+    t.db.insert(lrT).values({ sourceId: "s", realpath: dir, name: "r", discoveredAt: "2026-11-25T00:00:00Z" }).run();
+    const base = { partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 1, tampered: 0, startedAt: "2026-11-25T10:00:00Z", verdict: "VERIFIED" };
+    const at = (n: number) => `https://gitlab.com/o/r/-/merge_requests/${n}`;
+    const rows = [["s", "a", at(1)], ["s", "b", at(2)], ["s", "c", "https://gitlab.com/o/other/-/merge_requests/3"], ["s", "d", "https://elsewhere.example.com/o/r/-/merge_requests/4"], ["no-checkout", "e", at(5)]];
+    for (const [sourceId, runId, prUrl] of rows) t.db.insert(runsT).values({ ...base, sourceId: sourceId!, runId: runId!, prUrl: prUrl! }).run();
+    const settle = async () => { prs.read(); for (let i = 0; i < 50 && prs.read().checking; i++) await new Promise((r) => setTimeout(r, 20)); return prs.read().states; };
+    eq([Object.keys(await settle()).length, t.db.select().from(prT).all().length], [0, 0], "a failed read stores nothing");
+    up = true;
+    clock += 120_000;
+    const s = await settle();
+    eq([s[at(1)]?.state, s[at(1)]?.draft, s[at(2)]?.state, Object.keys(s).length], ["open", true, "merged", 2], "the open one from the list, the other from one read");
+    ok0(wire.every((u) => u.startsWith("https://gitlab.com/api/v4/projects/o%2Fr/") && !/merge_requests\/(3|4|5)\b/.test(u)), `an address outside the origin was asked about: ${wire.join(" ")}`);
+    eq(gcalls, [], "gh is not asked about another host");
+    // a host that does not answer holds up nothing GitHub is asked
+    let answer = (_: Response): void => {};
+    globalThis.fetch = (() => new Promise<Response>((r) => { answer = r; })) as unknown as typeof fetch;
+    const hub = "https://github.com/o/n/pull/1";
+    t.db.delete(prT).run();
+    const slow = prReader(t.db, async () => ({ code: 0, stdout: JSON.stringify([{ number: 1, state: "OPEN", mergedAt: null, isDraft: false }]), stderr: "" }), () => clock);
+    slow.read();
+    await new Promise((r) => setTimeout(r, 50));
+    t.db.insert(runsT).values({ ...base, sourceId: "s", runId: "f", prUrl: hub }).run();
+    slow.read();
+    await new Promise((r) => setTimeout(r, 50));
+    const held = slow.read();
+    eq([held.states[hub]?.state, held.checking], ["open", true], "GitHub is read while the other host is still being waited for");
+    answer(new Response("", { status: 500 }));
+  } finally {
+    globalThis.fetch = realFetch;
+    if (key === undefined) delete process.env["LOKI_GITLAB_TOKEN"]; else process.env["LOKI_GITLAB_TOKEN"] = key;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // #744: a missing run or an unknown repository is named, and "out of date" appears only when /health shows a version mismatch.
 await leg("missing: a run not found and an unknown repository carry a code and name what is missing", async () => {
   const api = await import(join(ui, "api.ts"));

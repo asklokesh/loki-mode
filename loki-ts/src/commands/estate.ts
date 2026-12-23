@@ -8,6 +8,7 @@ import { hubOf, repoNameOf } from "./holes.ts";
 
 export const ESTATE_USAGE = `Usage: loki control estate <command>
   scan <dir>...              Read the versions each checkout declares and give them to the Hub
+                             For a checkout that no runner scans for known holes
   show [--json]              The rules, who complies, and each repository's facts
   rule add <key> <version>   This at least that version, for example: rule add runtime:node 20
   rule remove <id>           Remove a rule

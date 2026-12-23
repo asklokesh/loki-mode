@@ -253,7 +253,7 @@ await leg("F11 a change Loki took back gets one repair where the switch is on, n
     writeRecord(shipRecordDir(a), { ...rec, state: "taken_back", steps: [step] });
     return { ...step, n: 2, state: "taken_back", act: "pause", by: null, change };
   };
-  const pass = (step: object) => deliveryPass(h11.db, { run: async () => ({ exit: 0, stdout: `${JSON.stringify({ ok: true, say: "done", steps: [step] })}\n`, stderr: "" }) });
+  const pass = (step: object, queue?: boolean) => deliveryPass(h11.db, { queue, run: async () => ({ exit: 0, stdout: `${JSON.stringify({ ok: true, say: "done", steps: [step] })}\n`, stderr: "" }) });
   const items = () => sql.query("select id from queue_items where request like '%\"repair:%' order by rowid").all() as { id: string }[];
   const say = (change: string) => { const r = sql.query("select detail from actions where kind = 'delivery.repair' and target = ? order by id desc limit 1").get(`acme/repairs#${change}`) as { detail: string } | null; return r ? JSON.parse(r.detail).say : null; };
   const first = back("7", "r7", null);
@@ -262,6 +262,7 @@ await leg("F11 a change Loki took back gets one repair where the switch is on, n
   recordAction(sql, { actor: "owner", kind: "switch.repair_by", target: "repair", result: "ok", org, detail: "gone" });
   await pass(back("6", "r6", null)); eq([items().length, say("6")], [0, "The repair could not start: the person who turned it on is no longer in this organisation."], "a person who left");
   recordAction(sql, { actor: "owner", kind: "switch.repair_by", target: "repair", result: "ok", org, detail: "owner" });
+  await pass(back("5", "r5", null), false); eq([items().length, say("5")], [0, "The repair could not start: the queue of this Hub is off."], "no queue, so none is said to be started");
   await pass(first); eq([items().length, say("7")], [1, "Loki started a repair for this change."], "one repair");
   await pass(first); eq(items().length, 1, "the same step again");
   await pass(back("8", "r8", "Dana")); eq([items().length, say("8")], [1, null], "a person took it back");

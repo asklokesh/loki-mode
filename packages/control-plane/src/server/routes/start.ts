@@ -7,7 +7,7 @@ import type { StartPlan } from "../spawn.ts";
 import { isLoopbackHost } from "../auth.ts";
 import { askedOf } from "../answers.ts";
 import { dbOf } from "../../db/migrate.ts";
-import { audit } from "../audit.ts";
+import { audit, recordAction } from "../audit.ts";
 import { basename, join, resolve } from "node:path";
 import { parseRemote, writeBatch } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { processStartTime } from "../../../../../loki-ts/src/util/run_pid.ts";
@@ -22,7 +22,7 @@ import { checkMany, hubEnv, makeAppFolder, planMany, planStart, registryRepos, r
 import { addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo, startFolder } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
 import { goalFolder } from "./programs.ts";
-import { hubStart, hubStartIssues, queueSettings, type QueueResult } from "./queue.ts";
+import { enqueueHubBrief, hubStart, hubStartIssues, queueSettings, type QueueResult } from "./queue.ts";
 
 const ISSUE_TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 export { issueKey };
@@ -67,8 +67,10 @@ export const hereWork = (line: string): string => `here-${line}`;
 export interface StartsHere {
   /** why this person may not start work in this repository here and now, as a sentence with the next step; null when they may */
   why(repo: string): string | null;
+  /** a run of this repository is starting or running from this Hub: the one folder rule of every start on this machine */
+  busy(repo: string): boolean;
   /** The caller has claimed the line first and calls this in the same breath. Not ok: nothing runs, so the line may wait again. A throw says nothing either way: the claim stays, and ended() finds out. */
-  start(w: HereWork & { goal: string; trace: string; url?: string }): Promise<{ ok: true } | { ok: false; error: string }>;
+  start(w: HereWork & { goal: string; trace: string; url?: string; opts?: RunOpts; startedBy?: string; actor?: string }): Promise<{ ok: true } | { ok: false; error: string }>;
   /** how it ended, once it did; null while it starts or runs */
   ended(w: HereWork): Promise<string | null>;
 }
@@ -80,6 +82,72 @@ export const NO_ROAD = "The queue of this Hub is off and it starts no work on it
 
 /** Why a yes in a conversation could start nothing in this repository on a Hub whose queue is off; null when it can. */
 export const hereRefusal = (sqlite: Database, repo: string): string | null => { const h = startsHere(sqlite); return h ? h.why(repo) : NO_ROAD; };
+
+/** True when work can start from this Hub at all: through its queue, or on its own machine. */
+export const canStart = (sqlite: Database, queue: boolean): boolean => queue || startsHere(sqlite) !== null;
+
+/** The holder of a queue item that stands for work started on this machine: the queue is off, so no runner holds it, and its lease has no end. */
+const HERE_OWNER = "this-computer";
+const BUSY_HERE = "Another run of this repository is starting or running on this computer. Start this again when it has ended.";
+/** True while work of this repository runs here: self-started work then waits, because two runs in one checkout would collide. */
+export function heldHere(sqlite: Database, queue: boolean, repo: string): boolean {
+  const road = queue ? null : startsHere(sqlite);
+  return !!road && (road.busy(repo) || !!sqlite.query("select 1 x from queue_items where lease_owner = ? and state = 'leased' and lower(repo) = lower(?)").get(HERE_OWNER, repo));
+}
+/** The one start of a brief from the Hub. Queue on: a queue item. Queue off: the same item, held by this computer and started here (LOKI_STARTED_BY names it, so
+ *  every reader of the queue and of runs sees it). The item is the claim and is written before the start. begun: null once it began, else why it did not; the
+ *  item of a start that never began is removed. A crash in between keeps the claim until settleHere looks. */
+export function startBrief(sqlite: Database, queue: boolean, s: Parameters<typeof enqueueHubBrief>[1]): QueueResult & { begun?: Promise<string | null> } {
+  if (queue) return enqueueHubBrief(sqlite, s);
+  const road = startsHere(sqlite), no = road ? road.why(s.repo) : NO_ROAD;
+  if (!road || no) return { status: 409, body: { error: no, code: "not_here" } };
+  const at = new Date().toISOString(), drop = (id: string): void => void sqlite.query("delete from queue_items where id = ? and lease_owner = ?").run(id, HERE_OWNER);
+  let id = "", trace = "";
+  const r = sqlite.transaction((): QueueResult => {
+    const q = enqueueHubBrief(sqlite, s);
+    if (q.status !== 201) return q;
+    id = (q.body.item as { id: string }).id;
+    sqlite.query("update queue_items set state = 'leased', lease_owner = ?, leased_at = ?, change_id = ? where id = ?").run(HERE_OWNER, at, hereWork(id), id);
+    if (road.busy(s.repo)) { drop(id); id = ""; return { status: 409, body: { error: BUSY_HERE, code: "start_busy" } }; }
+    trace = (sqlite.query("select trace_id t from queue_items where id = ?").get(id) as { t: string }).t;
+    return { status: 201, body: { item: { id, change_id: hereWork(id) }, deduped: false } };
+  }).immediate();
+  if (!id) return r;
+  const begun = road.start({ work: hereWork(id), repo: s.repo, at, goal: s.brief, trace, opts: s.opts, startedBy: `queue:${id}`, actor: s.by })
+    .then((x) => { if (x.ok) return null; drop(id); return x.error; }, () => null); // a throw says nothing either way: the claim stays
+  return { ...r, begun };
+}
+/** Closes the items of work started here that ended, or never began. The timer's (routes/app.ts). */
+export async function settleHere(sqlite: Database): Promise<void> {
+  const road = startsHere(sqlite);
+  if (!road) return;
+  for (const q of sqlite.query("select id, repo, change_id w, leased_at at from queue_items where lease_owner = ? and state = 'leased'").all(HERE_OWNER) as { id: string; repo: string; w: string; at: string }[]) {
+    const say = await road.ended({ work: q.w, repo: q.repo, at: q.at });
+    if (say === null) continue;
+    const now = new Date().toISOString(), failed = say.startsWith("No run began");
+    sqlite.query("update queue_items set state = ?, finished_at = ?, updated_at = ?, last_error = ? where id = ? and state = 'leased'").run(failed ? "failed" : "done", now, now, failed ? say : null, q.id);
+  }
+}
+/** An older version queued work of the Hub's own on a Hub whose queue is off, where nothing takes it. Such an item never runs and no longer counts as taken: it
+ *  is cancelled, its via renamed so no reader takes it for a start, and what waited for it may be started again. A queue that runners used is never touched. */
+function dropUntaken(sqlite: Database): void {
+  // where a runner ever took an item the queue is somebody's, off by a wrong start perhaps: it is left as it stands
+  if (sqlite.query("select 1 x from queue_items where leased_at is not null and ifnull(lease_owner, '') <> ? union select 1 from runner_runs").get(HERE_OWNER)) return;
+  const now = new Date().toISOString();
+  const left = sqlite.query("select id, org_id org, json_extract(request, '$.via') via from queue_items where kind = 'start' and state = 'queued' and leased_at is null and json_valid(request)").all() as { id: string; org: string | null; via: string | null }[];
+  for (const q of left) {
+    if (!/^(take|repair|finding|signal|playbook|book|point|a2a):|^holes$/.test(q.via ?? "")) continue;
+    sqlite.transaction(() => {
+      sqlite.query("update queue_items set state = 'cancelled', finished_at = ?, updated_at = ?, last_error = ?, request = json_set(request, '$.via', ?) where id = ? and state = 'queued'")
+        .run(now, now, "Never started: the queue of this Hub is off. Start it again.", `was:${q.via}`, q.id);
+      sqlite.query("update hole_findings set item_id = null, group_key = null where item_id = ?").run(q.id);
+      sqlite.query("update scan_findings set state = 'open', item_id = null where item_id = ? and state = 'fixing'").run(q.id);
+      sqlite.query("update book_edits set state = 'proposed', item_id = null where item_id = ?").run(q.id);
+      sqlite.query("update preview_points set item_id = null where item_id = ?").run(q.id);
+      if (q.via!.startsWith("repair:")) recordAction(sqlite, { actor: "loki", kind: "delivery.repair", target: q.via!.slice("repair:".length), result: "failed", org: q.org ?? "", detail: JSON.stringify({ say: "The repair never started: the queue of this Hub is off. Start it again.", item: null }) });
+    })();
+  }
+}
 
 /** How a piece of work ended, by its change id. ended is when the newest run ended; merged is true when the work index says the piece is merged. */
 export interface WorkEnd { say: string; ended: string | null; merged: boolean; /** delivered or in history */ over: boolean; /** the question the newest run is stopped on; the work is not over */ asks: { source: string; run: string; question: string } | null }
@@ -195,16 +263,18 @@ export function mount(ctx: RouteCtx): void {
       if (cap) return `${cap}.`;
       return startFolder(db, repoDir, repo) ? null : `${repo} has no folder on the computer that runs this Hub, so add it under Repositories in the Hub first and then ask again.`;
     };
+    if (!ctx.queue) dropUntaken(sqlite);
     HERE.set(sqlite, {
       why,
+      busy(repo) { const folder = startFolder(db, repoDir, repo); return !!folder && startClash(startKeys(undefined, folder), inflight); },
       async start(w) {
         mine.set(w.work, null);
         try {
           if (await prior(w)) return { ok: true }; // begun just before this Hub was restarted: taken up, never started a second time
           const no = why(w.repo), a = currentActor();
           if (no) return { ok: false, error: no };
-          const folder = startFolder(db, repoDir, w.repo)!, p = planHere({ target: w.issue ?? maskForModel(w.goal), repo: folder }, "run.start", folder);
-          const env = { LOKI_CHANGE_ID: w.work, LOKI_TRACE_ID: w.trace, ...(a?.kind === "user" && a.userId ? { LOKI_ACTOR: a.userId } : {}) };
+          const folder = startFolder(db, repoDir, w.repo)!, p = planHere({ ...w.opts, target: w.issue ?? maskForModel(w.goal), repo: folder }, "run.start", folder);
+          const env = { LOKI_CHANGE_ID: w.work, LOKI_TRACE_ID: w.trace, ...(a?.kind === "user" && a.userId ? { LOKI_ACTOR: a.userId } : w.actor && w.actor !== "owner" ? { LOKI_ACTOR: w.actor } : {}), ...(w.startedBy ? { LOKI_STARTED_BY: w.startedBy } : {}) };
           const r = "plan" in p ? await begin(p, w.url, { work: w.work, starts, env, opened: (id) => { mine.set(w.work, id); } }) : p;
           return r.body.ok === true ? { ok: true } : { ok: false, error: String(r.body.error ?? "the start was refused") };
         } finally { if (mine.get(w.work) === null) mine.delete(w.work); }
