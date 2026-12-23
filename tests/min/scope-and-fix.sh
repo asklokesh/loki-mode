@@ -7324,5 +7324,10 @@ console.log([m.flickerChecks(f, p).join(), m.flickerChecks(p, f).join(), m.flick
 ' 2>&1 | tail -1)"
 [ "$r" = '1: a|1: a|0|0|true|true|false' ] && ok "flicker: a check that fails then passes is named, a steady one is not, and only a line that failed twice is told as such" || bad "flicker gave: $r"
 grep -q 'if (!worse && keptWas !== null) writeFileSync(kept, keptWas' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && ok "flicker: a second run that is no worse leaves the first run as the tree's kept result" || bad "flicker: thinProof no longer writes the first run's kept record back"
+# No lucky run counts: a first run that was cut is not run twice (it has no kept result to put back), an undone turn puts the tree's result back, and an unchanged script is not run a third time.
+IMP="$ROOT/loki-ts/src/engine10/stages/implement.ts"
+grep -q '&& cachedRerun(ctx.repoDir, ctx.runDir) ? await worktreeTree' "$IMP" && ok "flicker: only a first run that finished is measured again" || bad "flicker: a first run that was cut can be replaced by a second run that passed"
+[ "$(grep -c '} putBack(); ' "$IMP")" = 2 ] && ok "flicker: both undone turns put back the result of the tree that was run twice" || bad "flicker: an undone turn leaves seal to run a flickering proof a third time"
+grep -q 'if (flicker.size && cachedRerun(ctx.repoDir, ctx.runDir)) ctx.emit("proof.kept"' "$IMP" && ok "flicker: a script the prover left as it was is not run a third time" || bad "flicker: an unchanged flickering script is run until it passes"
 
 finish

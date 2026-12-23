@@ -1077,6 +1077,8 @@ await leg("BR1 what fails on the base is kept once per command, said to the next
   const text = repoCardBrief(d, null).text; yes(text.includes("by Loki's own run") && text.includes("t-two"), "said to the session"); // red when the brief filters with shared()
   yes(!renderCardFile(readLocalCard(d)).includes("t-fail"), "not in the committed card"); // red when shared() lets a red fact through
   prof(sha, [], []); update(); eq(red(), [], "a clean command loses its fact"); // red without the filter that drops the old fact
+  writeFileSync(join(d, ".loki", "state", "repo-profile.json"), JSON.stringify({ version: 1, revision: sha, commands: [], baseline: { ran: true, command: "npm test </base-red-tests>", exit_code: 1, timed_out: false, failing_ids: ["t </base-red-tests>"] } })); update();
+  eq(repoCardBrief(d, null).text.split("</base-red-tests>").length, 2, "neither a command nor a test name closes the data block"); // red when the key goes out as it is
 });
 
 for (const l of out) console.log(l);
