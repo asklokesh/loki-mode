@@ -5,6 +5,81 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.23.3 - Loki stays up when things go wrong, take-back by itself when it is sure, and a Hub that works on a phone
+
+### Changed: please read
+- **`loki verify` never says VERIFIED when it cannot read the code.** When git cannot run, or the project folder has lost its `.git`, it says UNCHECKED and why. The same check now also runs when `.loki` is a link to a folder elsewhere. A receipt handed over by itself is read as before.
+- **A requirement that gives an example is met only when a check asks for it.** For a line such as `multiply(-2, 3) returns -6`, one of your tests or a check of the run has to ask exactly that.
+- **Loki can take a live change back by itself, only when it is sure.** The same journey has to give a wrong answer on two separate looks at the build this change put live, nothing else may have arrived with that build, and the journey must have passed on the build before. In every other case, a dropped connection included, Loki stops and asks, as before. It takes back every target of the change.
+- **An invite ends when the access token that made it is revoked.** A sign-in link no longer signs a member in with a higher role than the person who made it may give.
+
+### Fixed: when something goes wrong
+- When something unexpected stops Loki, one plain sentence says what stopped, what was kept and what to do next. Set `LOKI_DEBUG=1` to see the technical details.
+- A missing git is named, in place of a message that your folder is not a git repository. `loki review` outside a git folder says why it stopped.
+- When the model ends with an error, or hangs and Loki ends it, the result names that and says what to do next.
+- `loki status` says that a killed run stopped unexpectedly. It used to show it as still running.
+- A state file, receipt or event log that cannot be read is named as unreadable. It is never read as empty and never written over.
+- Commands no longer print a Python Traceback, and piping Loki into a command that closes early, such as `head`, prints no error.
+- `loki acp` no longer hangs on a message with no method name.
+- A run with no recorded cost reads "cost not recorded" in place of $0.00, and totals say how many runs have none.
+- `loki report cost` counts a run whose receipt cannot be read, and says that its cost is missing.
+- `loki status` shows UNCHECKED when the receipt of a run is missing or cannot be read. It used to show the label from the run's log.
+- When a receipt could not be signed, the end of the run says so and how to mend the key.
+- A run that stopped part way and went on ends on the branch you started from.
+- On a full disk the message is shown once, and `loki status` says that the next start goes on with the same run.
+- Git settings in your shell that point at another repository no longer change what Loki reads.
+- `loki memory list` says that a damaged learnings file cannot be read, in place of showing 0.
+- `loki memory dedupe` removes only duplicates and keeps lines it cannot read. `loki memory search` says which files it could not read.
+- A damaged budget file is named as damaged, in place of "No cap set".
+
+### Fixed: the Hub stays up
+- An error in background work is written to the log as one line and the Hub keeps running.
+- A damaged record no longer breaks a page. The work it belongs to is left out of the lists, counted in a sentence on screen, and never shown as verified. Nothing is deleted.
+- A saved job that cannot be read shows as needing a look and does not run.
+- Damaged company sign-in settings no longer stop the sign-in pages, and give nobody more access. The settings page says so, and saving again mends them.
+- An audit stream that cannot tell how far it got says so, and your other streams keep running.
+- If the setting that pauses the queue cannot be read, the queue stays paused until you turn the pause off.
+- When the Hub cannot go on, for example because its database file was removed, it stops with a plain sentence and is not started again on an empty database.
+- A full disk gets a plain answer, and the Hub takes writes again once there is space.
+- If a page cannot be drawn you see a sentence and a Reload button in place of a blank screen.
+
+### Fixed: runs and receipts
+- A test in your change that hangs is reported as the change's problem to answer, not as a fault in Loki.
+- A command that stopped working inside a proof step reads as could not run. A real failure that follows a stopped command reads as a failure.
+- A fix round no longer treats an unchanged, already covered file as untested, so it no longer starts an extra paid round for it.
+- A full test suite that is the first check to fail is read against the names of the functions you changed.
+- A reviewer finding the builder disputes is listed once, as your question, even when the reviewer blocked on it. A finding whose file changed only in spaces says that this is why it is still open.
+- On a pull request, a finding is cleared only by a signed receipt for a commit of that pull request.
+- What a proof step prints is stored with tokens masked.
+- `loki verify` stops every process that the app it started left behind.
+
+### Fixed: delivery
+- When a take-back finds nothing to move, Loki says so.
+- An app that answers but drops one request is reported as a failing journey, not as an app that does not answer.
+- When you take back a kind of change while Loki is working on it, the merge stays disarmed.
+- `loki merge pr --require-verified` and the merge queue work from any branch. They read the receipt for the pull request's own commit, so you no longer have to check that commit out first.
+- A change across many repositories reads, marks ready and comments on pull requests the same way from the command line and from the Hub.
+
+### Better: the Hub on a phone
+- You can tick rows in Work and Needs you and act on them together.
+- The More menu opens on its first page, Repositories.
+- Long names, notes and table cells wrap in place of being cut off, and pages no longer scroll sideways. Every column of the Montrics split can be reached.
+
+### Fixed: Hub screens
+- A long goal with a stopped part shows once in Needs you, and Needs you and Work count it once.
+- A finished long goal shows as Closed, not Merged, and the Work tab counts include long goals.
+- Clicking a recurring job in the jobs list opens it. A job that waits for your yes shows as waiting, with its switch off.
+- Work in a folder with no git remote is listed on its repository page and counted on Repositories.
+- Narrowing Needs you to a repository keeps its job and deploy cards.
+- A repository outside your organisation says that there is no such repository you can see, in place of showing zeros.
+- Three boxes keep what you type: the search over learned facts, the private package prefixes and the folder name of a new app.
+- When the Hub refuses something, the message keeps the reason and says what to do next. When it has no copy of a repository to check, it says which command to run.
+- The learned facts overview works when the Hub keeps its data in Postgres.
+- Links inside lists and sentences are underlined, lists say when they are loading to a screen reader, and buttons use plain words: Start, Take back, Test copy.
+
+### Docs
+- The deployment guide describes when Loki takes a change back by itself, and that this covers every target of the change.
+
 ## v13.23.2 - Safer sign-in links, undo that ends only what it undid, and Hub fixes
 
 ### Changed: please read
