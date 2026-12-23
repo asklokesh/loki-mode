@@ -335,6 +335,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const impl = outputs.implement, model = typeof impl?.model === "string" ? impl.model : ctx.model, k = attemptsK(model), none = { changed: false, ran: false };
     if (k === 0 || !impl || (impl.exit !== "done" && impl.exit !== "spec_conflict")) return none;
     const note = (why: string): typeof none => { outputs.implement = { ...impl, attempts: { skipped: why } }; return none; };
+    if (readRunControl(ctx.runDir) === "cancel") return note("a stop was asked for"); // no paid session starts after a stop
     const brief0 = savedImplementBrief(ctx);
     if (!brief0) return note("the implement brief was not saved");
     const wallNote = cascadeV0On() ? cascadeWallNote(outputs.verify) : null, introTail = !wallNote && cascadeIntroducedOn() ? cascadeIntroducedTail(ctx.runDir) : null; // CASCADE-V0: the retry is told that independent tests failed, never what they are; VERIFY-PLAN V11: else verify's own introduced failures

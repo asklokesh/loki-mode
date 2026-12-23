@@ -201,6 +201,22 @@ say(ev.ok && ev.value?.kind === "pull_request" && ev.value.change === "7", "gith
 const bad = [await g.event({ headers: {}, body, secret }), await g.event({ headers: { "x-hub-signature-256": sig }, body, secret: null }), await g.event({ headers: { "x-hub-signature-256": sig }, body, secret: "other" })];
 say(bad.every((r) => r.ok && r.value === null), "github: no secret, no header or a wrong secret gives value null");
 say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn === false, "github: can says event is available and the adapter is not a stand-in");
+{ // open findings at their lines: a mark every reader knows as Loki's own, once each, a refused line named, and nothing posted when the comments could not be read
+  const posted: string[] = [];
+  let listed = 0;
+  const placer = githubAdapter({ gh: async (argv) => {
+    if (!argv.includes("POST")) return { code: listed, stdout: posted.join("\n"), stderr: "" };
+    if (argv.includes("path=gone.ts")) return { code: 1, stdout: "", stderr: "HTTP 422" };
+    posted.push(argv.find((x) => x.startsWith("body="))!);
+    return { code: 0, stdout: "{}", stderr: "" };
+  } });
+  const rows = [{ id: "d1", path: "a.ts", line: 3, text: "one" }, { id: "d2", path: "gone.ts", line: 9, text: "two" }];
+  const place = () => placer.placeFindings!({ ...ask, change: "7", head: "a".repeat(40), rows });
+  const first = await place(), again = await place();
+  listed = 1;
+  const blind = await place();
+  say(first.ok && again.ok && again.value.placed.join() === "d1" && again.value.skipped.map((x) => x.id).join() === "d2" && !blind.ok && posted.length === 1 && posted[0]!.startsWith("body=<!-- loki-finding:d1 -->"), "github: an open finding is placed once under Loki's own mark, a refused line is skipped, and unread comments place nothing");
+}
 // GitHub's merge calls: the exact argument lists, and no call ever passes --admin or a force flag
 {
   const sent: string[][] = [];

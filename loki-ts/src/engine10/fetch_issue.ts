@@ -25,7 +25,7 @@ export interface IssueComment { author: string; association: string; created_at:
 // (TRUSTED_ASSOCIATIONS, bot authors, LOKI_COMMENT_MARKER) and commands/verify_pr.ts. Minimized comments are
 // hidden by a maintainer, so they are left out too.
 export const TRUSTED_ASSOCIATIONS: ReadonlySet<string> = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-export const LOKI_COMMENT_MARKER = "<!-- loki-"; // same marker as trigger-server.py: Loki-authored comments never count
+export const LOKI_COMMENT_MARKER = "<!-- loki"; // same marker as trigger-server.py: Loki-authored comments never count
 export const COMMENTS_CAP_BYTES = 16_384;
 interface GhComment { author?: { login?: string; is_bot?: boolean } | null; authorAssociation?: string; body?: string; createdAt?: string; isMinimized?: boolean }
 export function isTrustedGithubComment(c: GhComment): boolean {

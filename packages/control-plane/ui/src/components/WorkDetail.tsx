@@ -497,7 +497,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       ) : null}
       {since ? (
         <Section title="Since the last review">
-          {([["Closed", since.closed], ["Still open", since.open], ["New", since.new]] as const).map(([word, rows]) => rows.length ? (
+          {([["Closed", since.closed], ["Still open", since.open], ["New", since.new]] as const).map(([word, rows]) => rows?.length ? (
             <Fragment key={word}>
               <p className="lk-f2 lk-sm">{word}</p>
               <ul>{rows.map((t, i) => <li key={i} style={{ overflowWrap: "anywhere" }}>{t}</li>)}</ul>

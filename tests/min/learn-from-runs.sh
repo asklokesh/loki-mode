@@ -731,7 +731,7 @@ case "$res" in *PASS*) ;; *) bad "knowledge driver printed no legs: $(head -3 <<
 # REVIEW THREAD OPENED AGAIN (#875): a person's reply in a thread Loki could not settle is judged like a plain comment before any run starts, and the answer
 # "asks for nothing" is remembered until someone writes again; a reply that asks for something runs, a call that failed waits. No model call, no network. Planted
 # faults (each seen red, then restored): pr_lessons.ts respondToReview asks for kind "comment" only (r1 runs a fix); openReviewComments ignores `seen` (r2 asks again), or reads only
-# replies held at the current head (r4 and r5 run a fix for work the person has done).
+# replies held at the current head (r4 and r5 run a fix for work the person has done). Comments 9 and 10 are Loki's own: LOKI_TEXT that misses either mark asks about it in every row.
 cat > "$T/again.ts" <<'EOF'
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -747,7 +747,7 @@ const gh = async (args: string[]) => {
   const a = args.join(" "), J = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
   if (a === "api repos/acme/calc/pulls/5") return J({ head: { ref: "loki/e10-orig", sha: head }, state: "open", user: { login: "lokibot" }, mergeable: true });
   if (a === "api --paginate repos/acme/calc/issues/5/comments") return J([{ id: 1, user: { login: "lokibot" }, body: "<!-- loki-receipt -->\n- Verify: `loki verify e10-orig`\n" }]);
-  if (a === "api --paginate repos/acme/calc/pulls/5/comments") return J([{ id: 11, body: "rename x to y", path: "a.ts", user: { login: "alice" } }, { id: 12, in_reply_to_id: 11, body: `Loki could not finish.\n${m.heldMark(tried)}${m.readMark(11)}`, user: { login: "lokibot" } }, ...later]);
+  if (a === "api --paginate repos/acme/calc/pulls/5/comments") return J([{ id: 9, body: "<!-- loki-finding:d1 -->\nA reviewer found a fault.", path: "a.ts", user: { login: "alice" } }, { id: 10, body: "<!-- loki:deliver -->\nLoki did not merge this.", path: "a.ts", user: { login: "alice" } }, { id: 11, body: "rename x to y", path: "a.ts", user: { login: "alice" } }, { id: 12, in_reply_to_id: 11, body: `Loki could not finish.\n${m.heldMark(tried)}${m.readMark(11)}`, user: { login: "lokibot" } }, ...later]);
   if (a.startsWith("api graphql")) return J({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
   if (a === "api --paginate repos/acme/calc/pulls/5/reviews") return J([]);
   if (a === "api repos/acme/calc/collaborators/alice/permission") return J({ permission: "write" });

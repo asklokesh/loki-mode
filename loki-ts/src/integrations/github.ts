@@ -106,7 +106,7 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       const placed: string[] = [], skipped: { id: string; why: string }[] = [];
       for (const row of a.rows) {
         if (!MARKER.test(`finding-${row.id}`)) { skipped.push({ id: row.id, why: "its id is not in a form Loki will send" }); continue; }
-        const tag = `<!-- loki:finding-${row.id} -->`;
+        const tag = `<!-- loki-finding:${row.id} -->`; // "<!-- loki-" is how every reader of comments knows Loki's own text, which never starts a run
         if (seen.stdout.includes(tag)) { placed.push(row.id); continue; }
         const r = await gh(["api", "-X", "POST", comments, "-f", `body=${tag}\n${row.text}`, "-f", `commit_id=${a.head}`, "-f", `path=${row.path}`, "-F", `line=${Math.trunc(row.line)}`, "-f", "side=RIGHT"], t.env);
         if (r.code === 0) placed.push(row.id); else skipped.push({ id: row.id, why: /HTTP 422/.test(r.stderr) ? "the code host refused this line" : `gh exit ${r.code}` });

@@ -67,7 +67,7 @@ export function faultSection(receipt: Record<string, unknown> | null): string {
 /** The open findings of a receipt that name a file and a line, as rows the code host puts at that line. One with no line stays in the pull request text only.
  *  A finding carries no replacement text, so no row offers a fix to apply. Pure; reads the ledger and writes nothing. */
 export function findingRows(receipt: Record<string, unknown> | null): FindingRow[] {
-  return !receipt ? [] : openFindings(receipt).flatMap((d) => (d.place?.line ? [{ id: d.id, path: d.place.path, line: d.place.line, text: `A reviewer found a fault and it is still open.\n\n${quoteSafe(maskOutbound(d.text))}` }] : []));
+  return !receipt ? [] : openFindings(receipt).flatMap((d) => (d.place?.line ? [{ id: d.id, path: d.place.path, line: d.place.line, text: `A reviewer found a fault. It was open when this commit was checked.\n\n${quoteSafe(maskOutbound(d.text))}` }] : []));
 }
 /** "signed" means one thing on every surface: the run's record carries a signature that `loki verify` checks. */
 export const signedLine = (runId: string, sha: string | null, signed: boolean | null): string => sha === null ? "This run left no signed record." : `The record of this run is ${signed === false ? "not signed (no signing key was found where it ran)" : "signed"}: sha256:${sha.slice(0, 16)}. Check it with \`loki verify ${runId}\`.`;

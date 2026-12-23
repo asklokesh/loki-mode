@@ -223,7 +223,7 @@ const bad = (error: string, code = "bad_request"): QueueResult => ({ status: 400
 
 /** Enqueue one item. Idempotent on dedupe_key while an item with that key is open (200 with deduped true; a different kind, ref or repo under the
  *  same key is a 409). Refused with 429 when the open items reach maxOpen. Finished items older than the retention are removed here, 100 at a time. */
-export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?: QueueLimits; internal?: { changeId: string }; /** #860: the organisation of the token that asked; its repositories only */ org?: string | null } = {}): QueueResult {
+export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?: QueueLimits; internal?: { changeId: string }; /** a person's words for the run, from the Hub's own send back only */ note?: { text: string; by: string }; /** #860: the organisation of the token that asked; its repositories only */ org?: string | null } = {}): QueueResult {
   const lim = o.limits ?? queueLimits();
   if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind) || (b.kind === "task" && !o.internal)) return bad(`kind must be one of ${DEFAULT_LEASE_KINDS.join(", ")}${b.kind === "task" ? " (a task item is queued only by its campaign)" : ""}`);
   if (typeof b.ref !== "string" || b.ref.trim() === "" || b.ref.length > 2000) return bad("ref must be a non-empty string of at most 2000 characters");
@@ -236,7 +236,13 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   // owner's token may name somebody else (chat and the tracker hold it, #956), as for a stop (stopOf)
   if (asking && asking.kind !== "owner") delete request.by;
   if (asking?.kind === "user" && asking.userId) request.by = asking.userId;
-  if (asking && asking.kind !== "owner" && request.note_by !== undefined) request.note_by = actorLabel(); // whose note it is, as the Hub says
+  // a note reaches the run as a direction of a person, so a request that brings its own is not believed: only the Hub's send back sets one
+  delete request.note;
+  delete request.note_by;
+  if (o.note) {
+    request.note = o.note.text;
+    request.note_by = o.note.by;
+  }
   const sk = secretKey(request);
   if (sk) return bad(`request field '${sk}' looks like a credential or a reply address; the queue never stores one`, "secret_refused");
   const requestText = JSON.stringify(request);
@@ -886,26 +892,25 @@ export function runnersHeard(sqlite: Database, now: Date = new Date(), env: Reco
 const heldRepos = (): string[] | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.repos : null; };
 const askingOrg = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
 
+/** A queue item carries no number of tries, so a start that asks for more than one is refused rather than run once without a word. */
+const TRIES_NOT_QUEUED = "This start goes to the work queue, which does not take more than one try yet. Ask for one try. Nothing was started.";
 /** One start item from a Hub click. Only the options the user set are carried, each checked as the start route checks it (runFlags); a cost cap
  *  the user did not set is never added. A retry passes the change id of the run it retries, so the new run joins the same change. */
-export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOpts; via: string; from_run?: string; changeId?: string | null; /** what the person wants the new run to do differently; it becomes a direction once the run exists */ note?: string | null; note_by?: string }): QueueResult {
+export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOpts; via: string; from_run?: string; changeId?: string | null; /** what the person wants the new run to do differently; it becomes a direction once the run exists */ note?: string | null }): QueueResult {
   const m = HUB_ISSUE.exec(s.ref.trim());
   if (!m) return { status: 400, body: { error: "A run on another machine starts from a GitHub issue (owner/repo#N); start this task on the machine that has the folder, or open an issue for it.", code: "not_queueable" } };
   const o = s.opts ?? {};
-  const fl = runFlags({ provider: o.provider, model: o.model, budget: o.budget, roles: o.roles });
+  const fl = runFlags({ provider: o.provider, model: o.model, budget: o.budget, roles: o.roles, tries: o.tries });
   if (!fl.ok) return bad(fl.error, "bad_options");
+  if (fl.env.LOKI_E10_ATTEMPTS !== undefined) return bad(TRIES_NOT_QUEUED, "tries_not_queued");
   const request: Record<string, unknown> = { via: s.via };
   if (fl.provider) request.provider = fl.provider;
   if (fl.model) request.model = fl.model;
   if (fl.budget) request.budget = fl.budget;
   if (fl.roleArgs.length) request.roles = Object.fromEntries(Object.entries(o.roles as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== ""));
   if (s.from_run) request.from_run = s.from_run;
-  if (s.note) {
-    request.note = s.note;
-    request.note_by = s.note_by ?? actorLabel();
-  }
   const repo = normRepo(m[1]!);
-  return enqueue(sqlite, { kind: "start", ref: `${repo}#${m[2]}`, repo, request }, { org: askingOrg(), ...(s.changeId ? { internal: { changeId: s.changeId } } : {}) });
+  return enqueue(sqlite, { kind: "start", ref: `${repo}#${m[2]}`, repo, request }, { org: askingOrg(), ...(s.note ? { note: { text: s.note, by: actorLabel() } } : {}), ...(s.changeId ? { internal: { changeId: s.changeId } } : {}) });
 }
 
 /** GAP-PODS: a brief (text) start from the Hub as a queue item of the GitHub repository it names (owner/name). The options are checked as for an issue. */
@@ -914,8 +919,9 @@ export function enqueueHubBrief(sqlite: Database, s: { brief: string; repo: stri
   if (!briefTextOk(brief)) return bad("a brief for a run on another machine is 1 to 8000 characters, does not start with a dash and has no control characters", "bad_brief");
   if (!REPO_RE.test(s.repo) || s.repo.startsWith("checkout.local/")) return bad("a brief for a run on another machine needs the GitHub repository it runs in (owner/name)", "not_queueable");
   const o = s.opts ?? {};
-  const fl = runFlags({ provider: o.provider, model: o.model, budget: o.budget, roles: o.roles });
+  const fl = runFlags({ provider: o.provider, model: o.model, budget: o.budget, roles: o.roles, tries: o.tries });
   if (!fl.ok) return bad(fl.error, "bad_options");
+  if (fl.env.LOKI_E10_ATTEMPTS !== undefined) return bad(TRIES_NOT_QUEUED, "tries_not_queued");
   const request: Record<string, unknown> = { via: s.via, brief };
   if (fl.provider) request.provider = fl.provider;
   if (fl.model) request.model = fl.model;
@@ -948,10 +954,10 @@ export function hubStart(ctx: RouteCtx, body: unknown, loopback = true): QueueRe
   if (!m && target !== "") {
     const named = typeof b.repo === "string" ? b.repo.trim() : "";
     const gh = REPO_RE.test(named) && !named.startsWith("/") && !named.startsWith(".") ? named : named !== "" ? resolveRepo(ctx.db, named)?.ownerName ?? null : null;
-    if (gh) return hubQueuedAnswer(ctx.sqlite, enqueueHubBrief(ctx.sqlite, { brief: target, repo: gh, opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles }, via: "start" }));
+    if (gh) return hubQueuedAnswer(ctx.sqlite, enqueueHubBrief(ctx.sqlite, { brief: target, repo: gh, opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles, tries: b.tries }, via: "start" }));
   }
   if (!m && loopback) return null;
-  return hubQueuedAnswer(ctx.sqlite, enqueueHubStart(ctx.sqlite, { ref: target, opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles }, via: "start" }));
+  return hubQueuedAnswer(ctx.sqlite, enqueueHubStart(ctx.sqlite, { ref: target, opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles, tries: b.tries }, via: "start" }));
 }
 
 /** POST /v1/repos/start-issues as enqueues, one item per issue, or null when it is not for the queue. Each issue answers queued with its item id,
@@ -1038,8 +1044,14 @@ function noteToRun(sqlite: Database, id: string): void {
   const run = sqlite.query("select source_id, run_id, org_id from runs where started_by = ? and ended_at is null and coalesce(org_id, '') = coalesce((select org_id from queue_items where id = ?), org_id, '') order by started_at desc limit 1")
     .get(`queue:${id}`, id) as { source_id: string; run_id: string; org_id: string | null } | null;
   if (!run) return;
-  sqlite.query("insert or ignore into run_notes (id, org_id, source_id, run_id, actor, body, sha256, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)")
-    .run(sha(`${id}\n${run.source_id}\n${run.run_id}`).slice(0, 16), run.org_id, run.source_id, run.run_id, typeof rq.note_by === "string" ? clip(rq.note_by, 200) : "hub", clean.body, clean.sha256, new Date().toISOString());
+  const noteId = sha(`${id}\n${run.source_id}\n${run.run_id}`).slice(0, 16), by = typeof rq.note_by === "string" ? clip(rq.note_by, 200) : "hub", ts = new Date().toISOString();
+  sqlite.transaction(() => {
+    const put = sqlite.query("insert or ignore into run_notes (id, org_id, source_id, run_id, actor, body, sha256, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(noteId, run.org_id, run.source_id, run.run_id, by, clean.body, clean.sha256, ts);
+    if (!put.changes) return;
+    // the row the run's list of directions is read from (routes/steer.ts steerFeed), under the name of the person who wrote the note
+    recordAction(sqlite, { ts, actor: by, kind: "run.steer", target: `${run.source_id}/${run.run_id}`, result: "ok", detail: JSON.stringify({ id: noteId, sha256: clean.sha256, chars: clean.chars, rev: 0, preview: redactSecrets(clean.text).slice(0, 200) }), org: run.org_id });
+  }).immediate();
 }
 /** A heartbeat of a held item: it carries the directions people gave for its run since the last one. Every one is sent until the runner says it has it. */
 function beatWithNotes(ctx: RouteCtx, sqlite: Database, id: string, b: Record<string, unknown>): QueueResult {

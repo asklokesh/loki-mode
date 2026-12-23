@@ -20,7 +20,7 @@ import { checkMany, hubEnv, makeAppFolder, planMany, planStart, registryRepos, r
 import { addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo, startFolder } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
 import { goalFolder } from "./programs.ts";
-import { hubQueues, hubStart, hubStartIssues, queueSettings, type QueueResult } from "./queue.ts";
+import { hubStart, hubStartIssues, queueSettings, type QueueResult } from "./queue.ts";
 
 const ISSUE_TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 export { issueKey };
@@ -166,16 +166,8 @@ export function mount(ctx: RouteCtx): void {
     audit(db, { kind: "run.start", target, result: r.view.state === "refused" ? "refused" : "started", detail: `pid ${r.view.pid}; request ${req.id}; ${r.view.command}${r.view.state === "refused" ? `; ${r.view.reason ?? ""}` : ""}`.slice(0, 2000) });
     return a;
   };
-  /** A queue item carries no number of tries, so a start that asks for more than one is refused there rather than run once without a word. */
-  const triesNotQueued = (b: unknown): QueueResult | null => {
-    const o = b as { tries?: unknown; repo?: unknown; target?: unknown } | null;
-    if (typeof o?.tries !== "number" || o.tries <= 1) return null;
-    const named = typeof o.repo === "string" && o.repo !== "", issue = typeof o.target === "string" ? ISSUE_TARGET.exec(o.target.trim()) : null;
-    if ((!named && !issue) || !hubQueues(ctx, named || !!(issue && resolveRepo(db, issue[1]!)?.dir))) return null;
-    return { status: 400, body: { error: "This start goes to the work queue, which does not take more than one try yet. Ask for one try. Nothing was started." } };
-  };
   const handler = async (c: Context) => {
-    const q = await queued(c, "run.start", (b) => ((b as RunOpts | null)?.program === true || typeof (b as { new_app?: unknown } | null)?.new_app === "string" ? null : triesNotQueued(b) ?? hubStart(ctx, b))); // a new app is made in a folder on this machine, so it never goes to the queue; HUB-QUEUE: a start for the work queue (routes/queue.ts); null: spawn here. A queue item is one run, so a long goal never goes there
+    const q = await queued(c, "run.start", (b) => ((b as RunOpts | null)?.program === true || typeof (b as { new_app?: unknown } | null)?.new_app === "string" ? null : hubStart(ctx, b))); // a new app is made in a folder on this machine, so it never goes to the queue; HUB-QUEUE: a start for the work queue (routes/queue.ts); null: spawn here. A queue item is one run, so a long goal never goes there
     if (q) return q;
     const p = await prepare(c, "run.start");
     if (p instanceof Response) return p;

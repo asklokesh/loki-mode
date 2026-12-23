@@ -287,22 +287,23 @@ export function ConnectComputer({ address, reachable }: { address: string; reach
 }
 
 // ---- Where settings come from ----
-export interface SettingsFrom { errors: string[]; sources: { key: string; from: "loki.yaml" | "environment" | "default"; set_by_repo: boolean; env?: string }[]; host_only: string[] }
-type SourceRow = SettingsFrom["sources"][number];
+export interface SettingsFrom { errors?: string[]; sources?: { key: string; from: "loki.yaml" | "environment" | "default"; set_by_repo: boolean; env?: string }[]; host_only?: string[] }
+type SourceRow = NonNullable<SettingsFrom["sources"]>[number];
 
 /** One answer per setting of loki.yaml, for the folder this Hub runs in. Set ones show; the ones at their default are folded. */
 export function WhereSettingsView({ a, open, onToggle }: { a: SettingsFrom; open: boolean; onToggle: () => void }) {
-  const set = a.sources.filter((r) => r.from !== "default"), rest = a.sources.filter((r) => r.from === "default");
+  const sources = a.sources ?? [], hostOnly = a.host_only ?? [];
+  const set = sources.filter((r) => r.from !== "default"), rest = sources.filter((r) => r.from === "default");
   const cols: Column<SourceRow>[] = [
     { key: "key", label: "Setting", cell: (r) => <span className="lk-long">{r.key}</span> },
     { key: "from", label: "Comes from", w: 320, cell: (r) => <span className="lk-long">{r.from === "environment" ? `This Hub's environment (${r.env})${r.set_by_repo ? ", over loki.yaml" : ""}` : r.from === "default" ? "Default" : "loki.yaml"}</span> },
-    { key: "pr", label: "Pull request", w: 200, cell: (r) => (a.host_only.includes(r.key) ? "Cannot set it" : "") },
+    { key: "pr", label: "Pull request", w: 200, cell: (r) => (hostOnly.includes(r.key) ? "Cannot set it" : "") },
   ];
   return (
     <section className="lk-sect" aria-label="Where settings come from">
       <h2>Where settings come from</h2>
-      <p className="lk-f2">For the folder this Hub runs in. A pull request cannot set: {a.host_only.join(", ")}.</p>
-      {a.sources.length === 0 ? <p className="lk-f2" role="status">loki.yaml could not be read: {a.errors[0]}</p> : <>
+      <p className="lk-f2">For the folder this Hub runs in.{hostOnly.length ? ` A pull request cannot set: ${hostOnly.join(", ")}.` : ""}</p>
+      {sources.length === 0 ? <p className="lk-f2" role="status">{a.errors?.length ? `loki.yaml could not be read: ${a.errors[0]}` : "This Hub did not say where its settings come from."}</p> : <>
         {set.length ? <DataTable label="Settings that are set" columns={cols} rows={set} rowId={(r) => r.key} flush wrap /> : <p className="lk-f2" role="status">Nothing is set. Every setting is at its default.</p>}
         {rest.length ? <Fold label="At their default" count={rest.length} open={open} onToggle={onToggle} /> : null}
         {open && rest.length ? <DataTable label="Settings at their default" columns={cols} rows={rest} rowId={(r) => r.key} flush wrap /> : null}
@@ -315,7 +316,8 @@ function WhereSettings() {
   const [a, setA] = useState<SettingsFrom | null>(null), [err, setErr] = useState<string | null>(null), [open, setOpen] = useState(false);
   useEffect(() => { get<SettingsFrom>("/v1/config").then(setA, (e: Error) => setErr(e.message)); }, []);
   if (err) return <section className="lk-sect" aria-label="Where settings come from"><h2>Where settings come from</h2><Unread what="The settings could not be read. They show only on the Hub's own computer, to its owner." details={err} /></section>;
-  return a ? <WhereSettingsView a={a} open={open} onToggle={() => setOpen((o) => !o)} /> : null;
+  if (!a) return <section className="lk-sect" aria-label="Where settings come from"><h2>Where settings come from</h2><Loading what="Reading the settings" rows={2} /></section>;
+  return <WhereSettingsView a={a} open={open} onToggle={() => setOpen((o) => !o)} />;
 }
 
 function Providers({ who }: { who: WhoAmI | null }) {

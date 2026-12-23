@@ -294,6 +294,8 @@ for desc, kw in (("author NONE", {"review__author_association": "NONE"}),
     check("review: %s is not run" % desc, st.startswith(("skipped", "rejected")) and len(run_calls()) == 0)
 for desc, kw in (("a reply in a thread", {"comment__in_reply_to_id": 3}),
                  ("a Loki reply", {"comment__body": "Addressed in abc.\n<!-- loki-respond -->"}),
+                 ("a finding Loki placed at its line", {"comment__body": "<!-- loki-finding:d1 -->\nA reviewer found a fault."}),
+                 ("a comment Loki left through a code host adapter", {"comment__body": "<!-- loki:deliver -->\nLoki did not merge this."}),
                  ("a bot comment", {"comment__user": {"login": "x[bot]", "type": "Bot"}}),
                  ("an edited comment", {"action": "edited"})):
     reset(rc=0)

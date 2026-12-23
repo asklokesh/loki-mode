@@ -995,7 +995,7 @@ export function linkedIssue(repo: string, prBody: string): number | null {
 }
 export const MAX_RESPOND = 5;
 const RECEIPT_MARK = "<!-- loki-receipt -->"; // util/receipt_surface.ts renderReceiptComment
-const LOKI_TEXT = "<!-- loki-"; // any Loki-authored text is never an item
+const LOKI_TEXT = "<!-- loki"; // any Loki-authored text is never an item; the code host adapters mark theirs "<!-- loki:"
 
 /** The Loki 10 run id a pull request head branch names (loki/<run id>, engine10/supervisor.ts), else null. */
 export function lokiRunOfBranch(ref: string): string | null { const m = E10_BRANCH_RE.exec(ref); return m ? m[1]! : null; }

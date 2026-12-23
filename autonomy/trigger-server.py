@@ -773,7 +773,7 @@ def steer_ack_text(rev):
 
 
 STEER_ACK_MARKER = "<!-- loki-steer-ack -->"
-LOKI_COMMENT_MARKER = "<!-- loki-"  # any Loki-authored comment (status projector, steer ack) never steers
+LOKI_COMMENT_MARKER = "<!-- loki"  # any Loki-authored comment (status projector, steer ack) never steers
 
 
 def parse_steer_rev(stdout):
