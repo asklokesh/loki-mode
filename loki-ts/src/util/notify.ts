@@ -1,6 +1,7 @@
-// The one notifier: four channels (webhook, email, slack, teams) behind one seat. A notice's link opens a Hub page and never decides anything:
+// The one notifier: the channels (webhook, email, slack, teams and the screen of this computer) behind one seat. A notice's link opens a Hub page and never decides anything:
 // no token, no query, no answer. There is no receive and no answer call here. A channel is set when its address is set; a failure is recorded with one
 // plain sentence and the next channel is still tried. No address, key or secret reaches any note.
+import { execFile } from "node:child_process";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { partOff, offSentence } from "./parts_off.ts";
 import { redactSecrets } from "./redact.ts";
@@ -38,6 +39,17 @@ export function webhookHeaders(secret: string, id: string, body: string, nowSec 
 
 const slackUrl = (env: NodeJS.ProcessEnv): string | null => env[env.LOKI_SLACK_WEBHOOK_ENV || "LOKI_SLACK_WEBHOOK_URL"] || null;
 
+/** Text for the screen: an argument of the program that shows it, never a part of a script or a shell line. */
+const shown = (t: string): string => t.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").slice(0, 200);
+function show(title: string, body: string, env: NodeJS.ProcessEnv): Promise<{ outcome: Delivery; note: string }> {
+  const [program, args]: [string, string[]] = process.platform === "darwin"
+    ? ["osascript", ["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", "--", title, body]]
+    : ["notify-send", ["--", title, body]];
+  return new Promise((done) => {
+    execFile(program, args, { env, timeout: notifyTimeoutMs(env) }, (err) => done(err ? { outcome: "failed", note: `${program} did not show the notice` } : { outcome: "delivered", note: "the notice was shown on the screen" }));
+  });
+}
+
 export const NOTIFIERS: Record<string, Notifier> = {
   webhook: {
     channel: "webhook",
@@ -67,6 +79,12 @@ export const NOTIFIERS: Record<string, Notifier> = {
     address: (env) => env.LOKI_TEAMS_WEBHOOK_URL || null,
     where: () => "LOKI_TEAMS_WEBHOOK_URL holds the address",
     send: (to, n) => post(to, JSON.stringify({ text: [n.title, ...n.lines.map(([a, b]) => `${a}: ${b}`), ...(n.link ? [n.link] : [])].join("\n\n") }), {}),
+  },
+  desktop: {
+    channel: "desktop",
+    address: (env) => (env.LOKI_NOTIFY_DESKTOP !== "0" && process.stdout.isTTY === true && !env.CI && (process.platform === "darwin" || (process.platform === "linux" && !!(env.DISPLAY || env.WAYLAND_DISPLAY))) ? "this computer" : null),
+    where: () => "on by default in a terminal on a computer with a screen; LOKI_NOTIFY_DESKTOP=0 turns it off",
+    send: (_to, n, env) => show(shown(n.title), shown(n.lines[0]?.[1] ?? ""), env),
   },
 };
 export const notifier = (channel: string): Notifier | null => NOTIFIERS[channel] ?? null;
@@ -103,6 +121,8 @@ async function one(n: Notifier, notice: Notice, env: NodeJS.ProcessEnv): Promise
 export interface NoticeIds { source_id: string | null; run_id: string | null; goal: string | null; work: string | null; session: string | null; trace_id: string | null }
 /** A question and a blocked run are asked once, of a person, in the order they chose. Everything else is a report and goes to every set channel. */
 export const ASKS: readonly Notice["kind"][] = ["question", "blocked"];
+/** The kinds the Hub sends, to where each person chose. */
+export const VIA_HUB: readonly Notice["kind"][] = ["question", "blocked", "pr_opened", "finished"];
 
 /** The channels that are set and not turned off, in the order LOKI_NOTIFY_ORDER names (a comma list), else the order of NOTIFIERS. */
 export function noticeOrder(env: NodeJS.ProcessEnv = process.env): string[] {
@@ -151,10 +171,13 @@ export async function hubSend(notice: Notice, ids: NoticeIds, env: NodeJS.Proces
   } catch { return null; }
 }
 
-/** A question or a blocked notice goes to the Hub first, and otherwise through the channels in order, stopping at the first that delivers. Every other kind goes to
- *  every set channel, each tried once; a failure is recorded and the others are still tried. Nothing answers by itself after a wait. */
+/** A kind in VIA_HUB goes to the Hub first, and the Hub's answer is then the whole answer. Otherwise a question or a blocked notice goes through the channels in
+ *  order, stopping at the first that delivers, and every other kind goes to every set channel, each tried once; a failure is recorded and the others are still tried.
+ *  Nothing answers by itself after a wait. */
 export async function sendNotice(notice: Notice, env: NodeJS.ProcessEnv = process.env, ids?: NoticeIds): Promise<NoticeRecord[]> {
-  if (ASKS.includes(notice.kind)) return (ids ? await hubSend(notice, ids, env) : null) ?? sendOnce(notice, noticeOrder(env), env);
+  const viaHub = ids && VIA_HUB.includes(notice.kind) ? await hubSend(notice, ids, env) : null;
+  if (viaHub) return viaHub;
+  if (ASKS.includes(notice.kind)) return sendOnce(notice, noticeOrder(env), env);
   const n = { ...notice, link: cleanLink(notice.link) };
   return Promise.all(Object.values(NOTIFIERS).filter((x) => x.address(env) && !partOff(`notices/${x.channel}`, env)).map((x) => one(x, n, env)));
 }
@@ -165,7 +188,7 @@ export async function testNotice(env: NodeJS.ProcessEnv = process.env, channel?:
   const notice: Notice = { id: `test_${randomUUID()}`, kind: "test", title: "Loki test notice", link, lines: [["Done", "this is a test, nothing ran"], ["Left", "nothing"], ["Who", "nobody"], ["Next", "nothing to do"]] };
   if (!channel) return sendNotice(notice, env);
   const n = notifier(channel), at = new Date().toISOString();
-  if (!n) return [{ channel, outcome: "failed", note: `there is no channel called ${channel}; the four are ${Object.keys(NOTIFIERS).join(", ")}`, at, stand_in: false }];
+  if (!n) return [{ channel, outcome: "failed", note: `there is no channel called ${channel}; the channels are ${Object.keys(NOTIFIERS).join(", ")}`, at, stand_in: false }];
   if (partOff(`notices/${channel}`, env)) return [{ channel, outcome: "failed", note: offSentence(`notices/${channel}`), at, stand_in: false }];
   if (!n.address(env)) return [{ channel, outcome: "failed", note: n.missing?.(env) ?? `${channel} is not set: ${n.where(env)}`, at, stand_in: false }];
   return [await one(n, notice, env)];
