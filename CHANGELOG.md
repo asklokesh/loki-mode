@@ -5,6 +5,25 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.27.1 - Hub pages easier to read, on a phone and on a computer
+
+### On a phone
+
+- **Tables:** Repository readiness, playbooks, tool calls, team budgets, matched chat users and the other wide tables read as short rows instead of squeezed columns.
+- **Scrolling:** long Settings pages no longer let the whole screen, with its title and bottom bar, slide away.
+
+### On every screen
+
+- **Nothing cut off:** the expected cost and time of each part of an assessment, and the state of each repository in Repository readiness, show in full.
+- **Settings:** one heading per part, one Choose for me switch, and more space between items.
+- **A part that cannot be read** says so in one line with Try again, instead of a large box above the page.
+- **Plain words:** times and names are written as on the other pages, and an accepted proposal links to its work.
+- **Screen readers:** each Copy button says what it copies.
+
+### Replaced
+
+- The second Choose for me switch in the model table, the repeated headings in Connections, and the large error boxes of optional parts.
+
 ## v13.27.0 - The Hub works fully in a phone browser and can sit on your home screen
 
 ### New: read and steer Loki from a phone
