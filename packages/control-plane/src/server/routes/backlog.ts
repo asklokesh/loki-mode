@@ -1,13 +1,17 @@
 // The sorted backlog of a repository: one press reads every open issue, sorts it, and keeps the sort. The sort starts nothing and posts nothing.
 // A standing take, set by a person, starts up to their number of ready issues a day. A member's comment on the issue answers a run's waiting question.
+// Where the person also asked for it, words written on Loki's pull request start its issue again, inside the same number a day.
 // New file: no route owns the sorted backlog.
 import type { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import type { Context } from "hono";
 import { pickForTake, sortBacklog, type Group, type Sorted, type SweepItem } from "../../../../../loki-ts/src/features/backlog_sweep.ts";
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
+import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
+import { endpointRefusal, setPolicy } from "../../../../../loki-ts/src/util/company_endpoints.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
+import { policyFor } from "../../db/endpoints.ts";
 import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf } from "../../db/tenancy.ts";
 import { audit } from "../audit.ts";
 import { currentActor, personKey } from "../auth.ts";
@@ -18,6 +22,7 @@ import { stoppedFor } from "../stopper.ts";
 import { expectedFor } from "./expected.ts";
 import { syncWork } from "../work_index.ts";
 import type { RouteCtx } from "./index.ts";
+import { wroteOf } from "./needs.ts";
 import { enqueueHubBrief, normRepo } from "./queue.ts";
 import { switchOn } from "./switches.ts";
 
@@ -31,12 +36,23 @@ const TICK_MS = 60_000, FIRST_PAUSE_MS = 60_000, LONGEST_PAUSE_MS = 3_600_000;
 const COMMENT_JQ = '[.[] | {id, bot: (.user.type == "Bot" or .performed_via_github_app != null), url: .html_url, body: ((.body // "")[0:4000]), by: .author_association, login: .user.login, at: .created_at}]';
 const OWN_MARK = "<!-- loki", OFF = "Turn on Backlog in Settings, Connections first.";
 const OTHER_SAY = "A comment on the issue is from somebody outside the repository's members, so Loki did not use it.";
-const WEEK_MS = 7 * 24 * 3_600_000;
+const WEEK_MS = 7 * 24 * 3_600_000, WROTE_EVERY_MS = 2 * 60_000;
+/** Words Loki posts on a pull request with no "<!-- loki" mark (workspace/comment.ts outside a run, `loki ci --github-comment`): they never count, or Loki could start itself. */
+const UNMARKED = /^Loki workspace `|## Loki CI Quality Report|^Loki CI report generation failed/;
+type Ran = { source: string; run: string; issue: string; pr: string; provider: string | null };
+/** The code host with Loki's unmarked words left out of the plain comments of a pull request. */
+const withoutOwn = (gh: GhRunner): GhRunner => async (args) => {
+  const r = await gh(args);
+  if (r.code !== 0 || !args.some((x) => /\/issues\/\d+\/comments/.test(x))) return r;
+  let list: unknown;
+  try { list = JSON.parse(r.stdout); } catch { return r; }
+  return Array.isArray(list) ? { ...r, stdout: JSON.stringify(list.filter((c) => !UNMARKED.test(String((c as { body?: unknown }).body ?? "")))) } : r;
+};
 type Comment = { id: number; bot?: boolean; url: string; body: string; by: string; login: string; at: string };
 type Waiting = { source: string; run: string; ref: string; origin: string | null; asked: string };
 type Answered = { source: string; issue: string; url: string | null; by_login: string; at: string; used: number; asked: string | null };
 const ONE_JQ = '{title, body: ((.body // "")[0:4000]), state, by: .author_association}';
-type Take = { org_id: string; repo: string; per_day: number; groups: string; by: string; last_day: string | null; taken_today: number; last_say: string | null };
+type Take = { org_id: string; repo: string; per_day: number; groups: string; by: string; last_day: string | null; taken_today: number; last_say: string | null; answer_comments: number };
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
 const today = (at: Date = new Date()): string => at.toLocaleDateString("sv-SE");
 const groupsOf = (v: unknown): Group[] | null => (Array.isArray(v) && v.length > 0 && v.every((g) => GROUPS.some(([k]) => k === g)) ? (v as Group[]) : null);
@@ -91,7 +107,7 @@ export function mount(ctx: RouteCtx): void {
     const sentence = `Start up to ${perDay} ${ready ? "ready issues" : "issues"} of ${repo} a day${ready ? "" : ` from these groups: ${names}`}, written by members, expected ${range} each`;
     return { sentence, shown: sha(sentence) };
   };
-  const takeOf = (org: string, repo: string): Take | null => sqlite.query("select org_id, repo, per_day, groups, by, last_day, taken_today, last_say from backlog_take where org_id = ? and repo = ? and on_now = 1").get(org, repo) as Take | null;
+  const takeOf = (org: string, repo: string): Take | null => sqlite.query("select org_id, repo, per_day, groups, by, last_day, taken_today, last_say, answer_comments from backlog_take where org_id = ? and repo = ? and on_now = 1").get(org, repo) as Take | null;
   const answeredWeek = (org: string, repo: string): number =>
     Number((sqlite.query("select count(*) n from issue_answers where org_id = ? and used = 1 and at >= ? and issue like ?").get(org, new Date(Date.now() - WEEK_MS).toISOString(), `${repo.toLowerCase()}#%`) as { n: number }).n);
   const answer = (org: string, repo: string) => {
@@ -106,7 +122,7 @@ export function mount(ctx: RouteCtx): void {
     const t = takeOf(org, repo);
     // a take Loki ended itself says why until a person sets or stops one
     const ended = t ? null : (sqlite.query("select last_say from backlog_take where org_id = ? and repo = ? and on_now = 0").get(org, repo) as { last_say: string | null } | null)?.last_say ?? null;
-    const take = t ? { per_day: t.per_day, groups: JSON.parse(t.groups) as Group[], taken_today: t.last_day === today() ? t.taken_today : 0, last_say: t.last_say } : null;
+    const take = t ? { per_day: t.per_day, groups: JSON.parse(t.groups) as Group[], taken_today: t.last_day === today() ? t.taken_today : 0, last_say: t.last_say, comments: t.answer_comments === 1 } : null;
     const say = rows.length > 0 ? `${rows.length} open issue${rows.length === 1 ? "" : "s"} sorted: ${groups.map((g) => `${g.rows.length} ${g.name.toLowerCase()}`).join(", ")}.`
       : on ? "The open issues of this repository have not been sorted." : "Sorting the backlog is off. An administrator turns it on in Settings.";
     return { repo, groups, sorted_at: rows[0]?.at ?? null, on, take, say: ended ? `${say} ${ended}` : say, can: { sort, take: on && mayDecide(org) }, answered_week: answeredWeek(org, repo) };
@@ -188,6 +204,7 @@ export function mount(ctx: RouteCtx): void {
     }
     const sorted = sqlite.query("select issue, title, grp, reason, question, same_as from backlog_sort where org_id = ? and repo = ?").all(org, repo) as Sorted[];
     const known = sorted.map((s) => ({ issue: s.issue, title: s.title, body: "", labels: [], by_member: !s.reason.startsWith(OUTSIDE_PREFIX) }));
+    let started = false;
     for (const p of pickForTake(sorted, known, JSON.parse(t.groups) as Group[], sorted.length, takenOf(repo))) {
       // Read again at the moment of the start: it may be closed or changed since the sort.
       const r = await gh(["api", `repos/${ownerName}/issues/${p.issue}`, "--jq", ONE_JQ]);
@@ -211,11 +228,77 @@ export function mount(ctx: RouteCtx): void {
         return note(why);
       }
       record("ok");
+      started = true;
       pauses.delete(key);
     }
     pauses.delete(key);
     const now = takeOf(org, repo), taken = now?.last_day === day ? now.taken_today : 0;
+    // what a comment started stays said until the take itself starts something
+    if (!started && now?.last_day === day && now.last_say?.startsWith("Went on with ")) return;
     note(taken === 0 ? "Nothing ready today." : `Took ${taken} of ${now?.per_day ?? t.per_day} today.`);
+  };
+
+  /** When each pull request was last read for new words. */
+  const readAt = new Map<string, number>();
+  /** Words written on a waiting pull request of Loki start its issue again by the card's own retry, once for the same words and inside the number a day.
+   *  Everything that may stop a start is asked again before each one. */
+  const goOn = async (org: string, repo: string): Promise<void> => {
+    const may = (): Take | null => {
+      const t = takeOf(org, repo);
+      if (!t || t.answer_comments !== 1 || !switchOn(sqlite, org, "backlog") || stoppedFor(sqlite, { org }) || lostRight(org, t.by, repo)) return null;
+      return t.last_day === today() && t.taken_today >= t.per_day ? null : t;
+    };
+    if (!may() || tenantOf(db, repo) !== org) return;
+    syncWork(db);
+    const waiting = sqlite.query("select w.latest_source source, w.latest_run run, r.issue_ref issue, r.pr_url pr, r.provider provider from work_index w join runs r on r.source_id = w.latest_source and r.run_id = w.latest_run where w.org_id = ? and w.state in ('waiting', 'ready') and coalesce(w.waiting_on, '') not in ('answer', 'paused') and w.harm is null and w.hidden = 0 and r.issue_ref is not null and r.pr_url is not null").all(org) as Ran[];
+    for (const w of waiting) {
+      const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,9})$/.exec(w.pr);
+      // only an issue of the pull request's own repository leads a start back to that pull request
+      if (!m || m[1]!.toLowerCase() !== repo || w.issue.trim().replace(/#[1-9]\d*$/, "").toLowerCase() !== repo) continue;
+      const key = `${org}\0${w.pr}`, pause = pauses.get(key);
+      if ((pause && Date.now() < pause.at) || Date.now() - (readAt.get(key) ?? 0) < WROTE_EVERY_MS) continue;
+      if (!may()) return;
+      readAt.set(key, Date.now());
+      let wrote: Awaited<ReturnType<typeof wroteOf>>;
+      try { wrote = await wroteOf(withoutOwn(gh), m[1]!, Number(m[2])); } catch { wait(key, UNREAD); continue; }
+      if (!wrote) continue;
+      const t = may();
+      if (!t) return;
+      const held = { ...process.env };
+      setPolicy(held, policyFor(db, org));
+      if (endpointRefusal(modelEndpoint(w.provider ?? "claude", held), held) !== null) continue;
+      const words = sha(wrote.text), day = today();
+      // the row and the place are written together, before the start: a crash can lose a start and never makes two
+      const claimed = sqlite.transaction((): boolean => {
+        if (sqlite.query("insert or ignore into comment_acts (org_id, pr_url, words_sha, at) values (?, ?, ?, ?)").run(org, w.pr, words, new Date().toISOString()).changes !== 1) return false;
+        if (claimTake(sqlite, org, repo, day)) return true;
+        sqlite.query("delete from comment_acts where org_id = ? and pr_url = ? and words_sha = ?").run(org, w.pr, words);
+        return false;
+      })();
+      if (!claimed) continue;
+      const detail = JSON.stringify({ by: t.by, work: null, run: w.run, trace_id: traceOfAct(null, `backlog.comment:${w.source}/${w.run}`) });
+      const record = (result: string): void => void audit(db, { kind: "backlog.comment_start", target: w.pr, result, detail, org: org || undefined });
+      record("intent");
+      const res = await app.request(`http://127.0.0.1/v1/runs/${encodeURIComponent(w.source)}/${encodeURIComponent(w.run)}/retry`, {
+        method: "POST",
+        headers: { "content-type": "application/json", host: "127.0.0.1", ...(ctx.token ? { authorization: `Bearer ${ctx.token}` } : {}) },
+        body: "{}",
+      });
+      const body = (await res.json().catch(() => null)) as { error?: string; deduped?: boolean } | null;
+      if (res.status !== 200) {
+        giveBackTake(sqlite, org, repo, day);
+        sqlite.query("delete from comment_acts where org_id = ? and pr_url = ? and words_sha = ?").run(org, w.pr, words);
+        const why = `Not started: ${String(body?.error ?? `refused (${res.status})`)}`.slice(0, 300);
+        if (wait(key, why)) record("failed");
+        sqlite.query("update backlog_take set last_say = ? where org_id = ? and repo = ?").run(why, org, repo);
+        continue;
+      }
+      pauses.delete(key);
+      // a start that was already waiting in the queue answers these words too, and takes no second place
+      if (body?.deduped) { giveBackTake(sqlite, org, repo, day); record("waits"); continue; }
+      record("ok");
+      sqlite.query("update backlog_take set last_say = ? where org_id = ? and repo = ?").run(`Went on with pull request ${m[2]} after ${wrote.say.split(" wrote")[0]} wrote.`, org, repo);
+    }
   };
 
   /** Waiting questions whose issue has a later comment from somebody outside the members only. Read again on every tick. */
@@ -287,7 +370,10 @@ export function mount(ctx: RouteCtx): void {
   if (ctx.sqlite && !ctx.far) {
     let busy = false;
     const tick = async (): Promise<void> => {
-      for (const t of sqlite.query("select org_id, repo, per_day, groups, by, last_day, taken_today, last_say from backlog_take where on_now = 1").all() as Take[]) await runTake(t);
+      for (const t of sqlite.query("select org_id, repo, per_day, groups, by, last_day, taken_today, last_say, answer_comments from backlog_take where on_now = 1").all() as Take[]) {
+        await runTake(t);
+        await goOn(t.org_id, t.repo);
+      }
       const org = ownerOrg(db);
       if (org !== null && org !== undefined) await answerFromIssues(org);
     };
@@ -321,7 +407,7 @@ export function mount(ctx: RouteCtx): void {
   app.put("/v1/backlog/take", async (c) => {
     const org = orgOfCaller(), no = takeGate(c, org);
     if (no) return no;
-    const b = await c.req.json().catch(() => null) as { repo?: unknown; per_day?: unknown; groups?: unknown; yes?: unknown; shown?: unknown } | null;
+    const b = await c.req.json().catch(() => null) as { repo?: unknown; per_day?: unknown; groups?: unknown; yes?: unknown; shown?: unknown; comments?: unknown } | null;
     const known = typeof b?.repo === "string" ? resolveRepo(db, b.repo) : null;
     if (!known?.ownerName) return c.json({ error: "repo is owner/name of a repository Loki has run on, on the code host", code: "bad_repo" }, 400);
     const per = b?.per_day, groups = groupsOf(b?.groups);
@@ -329,7 +415,7 @@ export function mount(ctx: RouteCtx): void {
     const repo = normRepo(known.ownerName);
     if (b?.yes !== true || b.shown !== offer(org, repo, per, groups).shown) return c.json({ error: "The text changed since it was shown. Read it again.", code: "text_changed" }, 409);
     takeRecord("backlog.take_on", repo, org, () => {
-      sqlite.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at) values (?, ?, ?, ?, 1, ?, ?) on conflict (org_id, repo) do update set per_day = excluded.per_day, groups = excluded.groups, on_now = 1, by = excluded.by, at = excluded.at, last_say = null").run(org, repo, per, JSON.stringify(groups), personKey(currentActor()), new Date().toISOString());
+      sqlite.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at, answer_comments) values (?, ?, ?, ?, 1, ?, ?, ?) on conflict (org_id, repo) do update set per_day = excluded.per_day, groups = excluded.groups, on_now = 1, by = excluded.by, at = excluded.at, last_say = null, answer_comments = excluded.answer_comments").run(org, repo, per, JSON.stringify(groups), personKey(currentActor()), new Date().toISOString(), b.comments === true ? 1 : 0);
       pauses.delete(`${org}\0${repo}`);
     });
     return c.json({ ...answer(org, repo), say: `The standing take is on: up to ${per} a day.` });
