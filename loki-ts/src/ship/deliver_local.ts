@@ -23,7 +23,7 @@ import { liveUrl } from "./after_deploy.ts";
 import { actAt, goesBackTo, linesFor, moveTo, placeOf, rollBack, verifiedReceipt, yesLine, type Place } from "./environments.ts";
 import type { TargetSpec } from "./targets.ts";
 import { shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
-import { ended, mayBeArmed, mayKey, newRecord, readRecords, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
+import { ended, liveFails, mayBeArmed, mayKey, newRecord, readRecords, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
 import { NONE_CONFIRMED, checkJourneys, journeysAnswer, journeysState, passedIn } from "./journeys.ts";
 
 const no = (reason: string, unsure = false): { ok: false; reason: string; retryable: boolean; unsure?: true } => ({ ok: false, reason, retryable: true, ...(unsure ? { unsure: true as const } : {}) });
@@ -122,7 +122,7 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
     const failed = counting.filter((j) => j.live?.ok === false);
     const bad = failed.filter((j) => passedIn(repoDir, j.id, inBuild, env));
     const early = failed.filter((j) => !bad.includes(j));
-    if (bad.length) failing.push(...bad.map((j) => `${j.words}: fails: ${j.live!.say}`));
+    if (bad.length) failing.push(`On ${t.name}, where build ${build!.slice(0, 12)} is live, this fails: ${bad.map((j) => j.words.replace(/[.\s]+$/, "")).join("; ")}.`); // not the words of the script: they change, and the sentence is posted
     else if (early.length && !first) unsure = `${early[0]!.words}: fails on ${t.name}, and it never passed on a build that is there, so Loki cannot tell whether something broke`;
     else if (answer.reasons.length > early.length) unsure = answer.reasons.find((x) => x !== NONE_CONFIRMED && !early.some((j) => x.startsWith(`${j.words}: fails`))) ?? `the journeys on ${t.name} could not all be told`;
   }
@@ -251,6 +251,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     },
     // two changes that are both answered would hold each other for ever: the one opened first goes first
     mergeTurn: (r) => !readRecords(record).some((o) => o.repo === r.repo && o.change !== r.change && (o.state === "armed" || (o.state === "answered" && `${o.opened_at} ${o.change}` < `${r.opened_at} ${r.change}`))),
+    newest: (r) => !readRecords(record).some((o) => o.repo === r.repo && o.change !== r.change && (o.state === "live" || o.state === "watching") && `${o.merged_at ?? ""} ${o.change}` > `${r.merged_at ?? ""} ${r.change}`),
     look,
     rules: async (r) => {
       const lack = lacks("branchRules", "read branch rules");
@@ -537,7 +538,7 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
       const why = await takeIn(repoDir, env, record);
       if (why) failed.push(`The open pull requests could not be read: ${why}`);
     }
-    // the change merged last goes first: it is the build that is there now, so a journey that breaks is laid to it and not to an older change
+    // the change merged last goes first: it is the one that speaks about what is live
     const due = inTurn(readRecords(record).filter((x) => !ended(x)), Date.now()).sort((a, b) => (b.merged_at ?? "").localeCompare(a.merged_at ?? "") || a.opened_at.localeCompare(b.opened_at)).map((x) => x.change);
     for (const change of due) {
       const r = readRecords(record).find((x) => x.change === change); // read again: a pass is long, and a person may have undone it meanwhile
@@ -558,15 +559,15 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
 }
 
 export interface DeliveryChangeView { change: string; pr_url: string; title: string; state: DeliverStateName; say: string; waits: string | null; run_id: string | null; trace_id: string | null; steps: (DeliverStep & { can_undo: boolean })[] }
-export interface DeliveryView { repo: string; state: DeliverState; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string }; host: { can_arm: boolean; say: string }; changes: DeliveryChangeView[]; batches: { target: string; commit: string; changes: string[]; /** the people whose yes counts, by name */ approvers: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null; /** a person said what they think of it */ answered: boolean }[]; can: ("on" | "off")[] }
+export interface DeliveryView { repo: string; state: DeliverState; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string }; host: { can_arm: boolean; say: string }; changes: DeliveryChangeView[]; batches: { target: string; commit: string; changes: string[]; /** the people whose yes counts, by name */ approvers: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null; /** a person said what they think of it */ answered: boolean }[]; /** a journey fails on what is live: the change that says so, and the step whose undo takes it back */ failing: { change: string; pr_url: string; at: string; say: string; step: number | null }[]; can: ("on" | "off")[] }
 /** What delivery asks of a person, read from this machine alone: no code host and no cost of past runs. */
-export type DeliveryAsks = Pick<DeliveryView, "repo" | "state" | "say" | "changes" | "batches" | "taken_back" | "can">;
+export type DeliveryAsks = Pick<DeliveryView, "repo" | "state" | "say" | "changes" | "batches" | "taken_back" | "failing" | "can">;
 
 export const WILL: readonly string[] = [
   "Answer review comments and failed checks on the pull requests Loki opened, and keep their branches up to date.",
   "Report on each commit whether it may merge without a reviewer, and ask the code host to merge it when your rules allow that.",
   "Put a merged and VERIFIED build in preview and then staging, and run its journeys on the live app every 10 minutes once it is there.",
-  "Take a build back, open a revert pull request and pause delivery when a confirmed journey fails on what is live.",
+  "Tell you when a confirmed journey fails on what is live. It takes nothing back by itself: you take a change back with one press.",
 ];
 export const STILL_YOURS: readonly string[] = [
   "Saying yes to every production deploy.",
@@ -646,6 +647,7 @@ export function deliveryAsks(repoDir: string, env: NodeJS.ProcessEnv = process.e
     changes: records.map((r) => ({ change: r.change, pr_url: r.pr_url, title: r.title, state: r.state, say: stateSay(r), waits: r.waits, run_id: r.run_id, trace_id: r.trace_id, steps: r.steps.map((s) => ({ ...s, can_undo: !s.undone && undoOf(r, s.n) !== null })) })),
     batches,
     taken_back: records.filter((r) => r.state === "taken_back").map((r) => ({ change: r.change, pr_url: r.pr_url, at: r.ended_at ?? r.opened_at, say: stateSay(r), revert_url: revertUrl(r.change), answered: !!r.steps.at(-1)?.by /* a person took it back themselves */ || answered(r.change, r.ended_at ?? r.opened_at) })),
+    failing: records.filter((r) => liveFails(r)).sort((a, b) => (b.merged_at ?? "").localeCompare(a.merged_at ?? "")).slice(0, 1).map((r) => ({ change: r.change, pr_url: r.pr_url, at: r.live_at ?? r.opened_at, say: stateSay(r), step: liveFails(r)!.step })),
     can: state.on ? ["off"] : ["on"],
   };
 }

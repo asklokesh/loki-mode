@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A run sent from another machine keeps the label it was sent with, because its receipt is not on the Hub's machine.
 - **Taking a kind of change back also stops a merge that was already on its way.** Before, a pull request whose merge GitHub was already asked to do could still merge without a reviewer. Now the commit is marked as needing a reviewer, the merge is disarmed at once, and Loki asks again on every look while a merge is armed.
 - **A merge that a person disarmed on GitHub stays disarmed.** The change says so and waits for a person, instead of saying that it will merge by itself, and it no longer holds up the other changes of the repository.
+- **Loki no longer takes a change back by itself when a journey fails on the live app.** The failure did not say which change caused it, so a healthy change could be taken back for a fault of another one. Loki now names the journey and the build that is live, puts nothing new live, and leaves the decision to you: one press on the change, or `loki deliver undo`, takes it back.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.

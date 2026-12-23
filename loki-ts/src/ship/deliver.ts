@@ -25,6 +25,8 @@ export interface DeliverDeps {
   emit(r: DeliveryRecord, s: DeliverStep): void;
   /** false while another change of this repository is in answered or armed. */
   mergeTurn(r: DeliveryRecord): boolean;
+  /** No later change of this repository is live or being watched: the one change that speaks about what is live. */
+  newest(r: DeliveryRecord): boolean;
   look(r: DeliveryRecord): Promise<R<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit: string | null; merged_by: string | null; checks: "green" | "pending" | "red" | "none"; behind: boolean; open_remarks: number; armed: boolean; base?: string | null }>>;
   rules(r: DeliveryRecord): Promise<R<{ requires_status: boolean; auto_merge: boolean; say: string }>>;
   answer(r: DeliveryRecord): Promise<R<{ head: string | null; usd: number | null; left: number }>>;
@@ -134,6 +136,12 @@ const DAY_MS = 86_400_000;
 const OFF = "Delivery is off for this repository.";
 const CLOSED = "The pull request was closed, so Loki stopped.";
 const TAKING_BACK = "A journey fails on what is live, so Loki takes this change back and proposes a revert.";
+/** Kept as a line of its own, so a reader of the record can tell this hold from another. */
+export const LIVE_FAILS = "Something people do with the app fails on what is live.";
+/** What a person can press to take this change out of production, or null. */
+const pressable = (r: DeliveryRecord): number | null => r.steps.findLast((s) => undoOf(r, s.n) === "take_back_production")?.n ?? null;
+/** The change that fails on what is live, for the person who decides: null when none does. */
+export const liveFails = (r: DeliveryRecord): { step: number | null } | null => (r.state === "watching" && r.waits?.startsWith(LIVE_FAILS) ? { step: pressable(r) } : null);
 
 /** Keeps the record; the sentence goes to the pull request only when it changed and delivery still reads as on. */
 async function keep(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
@@ -482,7 +490,7 @@ async function goLive(r: DeliveryRecord, deps: DeliverDeps, before: string): Pro
   return arrived({});
 }
 
-/** Take back each place, then propose the revert, then take the kind back, then pause. One per call; a part the host or target refuses for good is passed. */
+/** The rest of a take-back that had begun: nothing starts one by itself, see watching. Take back each place, then propose the revert, then take the kind back, then pause. One per call; a part the host or target refuses for good is passed. */
 async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const commit = r.merge_commit;
   if (commit === null) return hold(r, deps, before, "The merged commit could not be read.");
@@ -512,7 +520,14 @@ async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): P
   if (r.done.some((k) => k.startsWith("take_back:") || k.startsWith("revert:"))) return takeItBack(r, deps, before);
   const now = await deps.journeys("live");
   if (!now.ok) return hold(r, deps, before, now.reason);
-  if (!now.value.may) return takeItBack(r, deps, before);
+  if (!now.value.may) {
+    // a failure on what is live does not say which change made it: another change, or a build a person put there, may have. So nothing is taken back here.
+    const n = pressable(r);
+    r.waits = [LIVE_FAILS, ...now.value.reasons, "Loki cannot tell which change broke it, so it took nothing back. A person decides.", ...(n === null ? [] : [`To take this change back: loki deliver undo ${r.change} ${n} --by NAME`])].join(" ");
+    if (deps.newest(r)) return keep(r, deps, before);
+    deps.save(r); // said once for the repository, on the change that went live last
+    return r;
+  }
   if (r.watch_until !== null && deps.now().getTime() > Date.parse(r.watch_until)) return move(r, deps, before, "stayed");
   return hold(r, deps, before, null);
 }
