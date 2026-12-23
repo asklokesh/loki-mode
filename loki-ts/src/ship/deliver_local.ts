@@ -16,7 +16,8 @@ import { runCost } from "../util/child_ledger.ts";
 import { isLokiPrBranch } from "../util/pr_lessons.ts";
 import { cleanQuoted, redactSecrets } from "../util/redact.ts";
 import { rawHostId } from "../util/outbox.ts";
-import { createExclusive, ensureSub, holderLive, repoId, withGate } from "../util/repo_record.ts";
+import { deliveredHeadOf, outcomeRows, prRefOf } from "../util/receipt_record.ts";
+import { createExclusive, ensureSub, holderLive, listRuns, recordDir, repoId, withGate } from "../util/repo_record.ts";
 import { processStartTime } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { liveUrl } from "./after_deploy.ts";
@@ -271,6 +272,38 @@ export function personArms(record: string): Map<string, string> {
   return out;
 }
 
+/** What Loki's own record says of this pull request: why nothing is armed, or whether Loki checked this very commit. It reads a verdict and writes none. */
+async function checkedByLoki(repoDir: string, change: string, head: string, env: NodeJS.ProcessEnv): Promise<{ refuse: string } | { checked: boolean }> {
+  const unreadable = (why: string) => ({ refuse: `Loki's record of this repository could not be read (${why}), so nothing was armed.` });
+  try {
+    const rec = await outcomeRows(repoDir, env);
+    const id = repoId(repoDir);
+    if (id.local || id.segments.length !== 2) return { checked: false };
+    const dir = recordDir(id, env);
+    // outcomeRows and listRuns both swallow a read error, which must not pass for "Loki never ran here"
+    if (existsSync(join(dir, "runs.jsonl"))) readFileSync(join(dir, "runs.jsonl"));
+    if (!rec) return existsSync(join(dir, "record.json")) ? unreadable("a file in it is damaged or closed to you") : { checked: false };
+    const all = listRuns(rec.dir); // file order, oldest first: the last match is the newest run
+    const onThis = (url: string | null | undefined): boolean => {
+      const ref = url ? prRefOf(url) : null;
+      return ref !== null && ref.number === Number(change) && ref.host === rec.host && ref.repo.toLowerCase() === rec.repo;
+    };
+    const mine = all.filter((p) => onThis(p.end?.pr_url));
+    // a run still going has no address yet: it is this pull request's by its branch or its issue
+    const same = (p: (typeof all)[number]): boolean => mine.some((m) => m.start.branch === p.start.branch || (m.start.issue !== null && m.start.issue === p.start.issue));
+    const run = [...all].reverse().find((p) => onThis(p.end?.pr_url) || (!p.end && same(p)));
+    if (!run) return { checked: false };
+    if (!run.end) return { refuse: "Loki is still working on this pull request, so nothing was armed." };
+    if (run.end.verdict !== "VERIFIED") return { refuse: `Loki's last run on this pull request ended ${run.end.verdict ?? "with no verdict"}, not VERIFIED, so nothing was armed. Merge it on the code host yourself if you have checked it.` };
+    const sealed = deliveredHeadOf(rec.dir, run);
+    if (sealed === null) return { refuse: "The commit Loki checked could not be read on this machine, so nothing was armed." };
+    if (sealed !== head) return { refuse: `Loki checked commit ${sealed.slice(0, 7)}; the pull request is now at ${head.slice(0, 7)}. Run it again, or merge it on the code host yourself.` };
+    return { checked: true };
+  } catch (e) {
+    return unreadable(said(e));
+  }
+}
+
 /** The code host is asked to merge this one change at this one commit when the branch's rules pass. Delivery need not be on; Loki never merges itself. */
 export async function armByPerson(repoDir: string, change: string, head: string, by: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; say: string }> {
   const refused = (say: string) => ({ ok: false, say });
@@ -285,6 +318,9 @@ export async function armByPerson(repoDir: string, change: string, head: string,
   if (!seen.ok) return refused(seen.reason);
   if (seen.value.state !== "open") return refused(`This pull request is ${seen.value.state}, so there is nothing to arm.`);
   if (seen.value.head !== head) return refused(UNCHECKED);
+  const loki = await checkedByLoki(repoDir, change, head, env);
+  if ("refuse" in loki) return refused(loki.refuse);
+  const unchecked = loki.checked ? "" : " Loki did not build or check this pull request.";
   const record = shipRecordDir(repoDir, env);
   const had = personArms(record).has(change); // a second press the host refuses does not end the first
   const over = (): void => deliverLine(repoDir, "Loki", { act: "disarm", change, head, about: ARM_OVER }, env);
@@ -303,10 +339,10 @@ export async function armByPerson(repoDir: string, change: string, head: string,
   const now = await host.mergeState(ask);
   if (now.ok && now.value.state === "merged") {
     over();
-    return { ok: true, say: `Change ${change} is merged at ${head.slice(0, 12)}: no rule of the branch was left to wait for.` };
+    return { ok: true, say: `Change ${change} is merged at ${head.slice(0, 12)}: no rule of the branch was left to wait for.${unchecked}` };
   }
   const watched = deliverState(repoDir, env).on && readRecords(record).some((r) => r.change === change && !ended(r));
-  return { ok: true, say: `The code host merges change ${change} at ${head.slice(0, 12)} when the rules of the branch pass. ${watched ? "If delivery sees a later push before then, it takes this back." : "A later push is checked by the rules of the branch, not by Loki."}` };
+  return { ok: true, say: `The code host merges change ${change} at ${head.slice(0, 12)} when the rules of the branch pass. ${watched ? "If delivery sees a later push before then, it takes this back." : "A later push is checked by the rules of the branch, not by Loki."}${unchecked}` };
 }
 
 /** Takes the arm back. Nothing but the host itself can refuse this. */
