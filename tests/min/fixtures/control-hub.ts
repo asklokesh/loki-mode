@@ -1670,6 +1670,70 @@ await leg("patch 13.23.1: one reading of the proof word, a step that took someth
   ok(allowSay("tests").includes("without a reviewer") && allowSay("tests").includes("press Take back"), allowSay("tests"));
 });
 
+// CRASH-FUZZ, the Hub half: cut cells one at a time and together, bad bodies on every write route, a rejecting timer and a throwing one.
+await leg("crash: a damaged cell never takes a page down, its work is left out and counted, and it never reads VERIFIED", async () => {
+  const { Database } = await import("bun:sqlite");
+  for (const only of ["events.data", "runs.integrity_reasons", "audit.detail", null]) {
+    const t = mk();
+    await put(t, "s1", "cut-1", { repo: "acme/api", issue: "acme/api#1", title: "One", verdict: "VERIFIED", sealed: true });
+    await put(t, "s1", "cut-2", { repo: "acme/api", issue: "acme/api#2", title: "Two", verdict: "FAILED" });
+    t.db.insert(schema.audit).values({ ts: ts(), action: "x", actor: "owner", detail: { a: 1 } }).run();
+    const gets = [...new Set(t.app.routes.filter((r: any) => r.method === "GET" && !r.path.includes("*") && !r.path.includes("stream")).map((r: any) => r.path as string))] as string[];
+    const at = (p: string) => p.replace(":source", "s1").replace(":run", "cut-1").replace(/:id/, p.includes("/runs/") ? "s1:cut-1" : "cut-1").replace(/:[a-z]+/g, "x");
+    for (const p of gets) await call(t, at(p)); // what already answers 5xx on a clean store is not this leg's
+    const clean = new Set<string>(); for (const p of gets) if ((await call(t, at(p))).status >= 500) clean.add(p);
+    const sql = new Database((t.db as any).$client.filename); // a second connection, as damage from outside arrives
+    for (const cell of only ? [only] : ["events.data", "runs.integrity_reasons", "audit.detail"]) { const [tb, col] = cell.split(".") as [string, string]; sql.query(`update ${tb} set ${col} = substr(${col}, 1, length(${col}) / 2)`).run(); }
+    sql.close();
+    const broke: string[] = [];
+    for (const p of gets) if (!clean.has(p) && (await call(t, at(p))).status >= 500) broke.push(p);
+    eq(broke, [], `${only ?? "all cells"}: pages that answer 5xx`);
+    const u = (await call(t, "/v1/unreadable")).json;
+    if (only === "audit.detail") eq([u.work, u.audit > 0], [0, true], `${only}: counted`);
+    else {
+      eq(u.work, 2, `${only ?? "all"}: counted`);
+      ok(String(u.sentence).startsWith("2 pieces of work could not be read"), `sentence: ${u.sentence}`);
+      eq([(await call(t, "/v1/work")).json.work.length, (await call(t, "/v1/runs")).json.runs.length, (await call(t, "/v1/needs")).json.items.length], [0, 0, 0], "left out of the lists");
+      const one = await call(t, "/v1/runs/s1/cut-1");
+      eq([one.status, one.json.code], [422, "record_unreadable"], "the run's own page says so");
+      eq((t.db as any).$client.query("select count(*) n from runs where verdict = 'VERIFIED'").get().n, 0, "no VERIFIED stands on a damaged record");
+    }
+    t.close();
+  }
+});
+
+await leg("crash: a body that is not an object is a 4xx on every write route", async () => {
+  const t = mk();
+  const writes = [...new Set(t.app.routes.filter((r: any) => ["POST", "PUT", "PATCH", "DELETE"].includes(r.method) && !r.path.includes("*")).map((r: any) => `${r.method} ${r.path}`))] as string[];
+  const bad: string[] = [];
+  for (const w of writes) {
+    const [method, path] = w.split(" ") as [string, string];
+    if (path === "/v1/knowledge/mcp") continue;
+    for (const body of ["null", "[]", "5", '"x"']) { // none of these reaches a route, so nothing is started or spawned
+      const r = await t.app.fetch(new Request(`http://127.0.0.1${path.replace(/:[a-z]+/g, "x")}`, { method, headers: { host: "127.0.0.1", "content-type": "application/json" }, body }), LOOP);
+      if (r.status < 400 || r.status >= 500) bad.push(`${w} ${body} ${r.status}`);
+    }
+  }
+  ok(writes.length > 40, `write routes found: ${writes.length}`);
+  eq(bad, [], "bad bodies");
+  t.close();
+});
+
+await leg("crash: a rejecting timer and a throwing one are one line each and the Hub goes on", async () => {
+  const dir = join(T, "crash-bg"); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "boom.ts"), 'setTimeout(() => { void Promise.reject(new Error("planted rejection")); }, 1500);\nsetTimeout(() => { throw new Error("planted throw"); }, 1600);\n');
+  const p = Bun.spawn([process.execPath, "--preload", join(dir, "boom.ts"), join(CP, "server/serve.ts")], { cwd: dir, env: { ...process.env, HOME: dir, LOKI_CONTROL: "0", PORT: "0", LOKI_CONTROL_DB: join(dir, "c.db"), LOKI_CONTROL_TOKEN: "t" }, stdout: "pipe", stderr: "pipe" });
+  kids.push(p.pid);
+  const first = await p.stdout.getReader().read(), url = /listening on (\S+)/.exec(new TextDecoder().decode(first.value))?.[1];
+  ok(url, "the Hub did not start");
+  await Bun.sleep(2200);
+  const health = await fetch(`${url}health`).then((r) => r.status, () => 0);
+  p.kill("SIGKILL"); await p.exited;
+  const said = await new Response(p.stderr).text();
+  eq(health, 200, `health after both: ${said.slice(0, 300)}`);
+  ok(said.includes("planted rejection. The Hub keeps running") && said.includes("planted throw. The Hub keeps running") && !said.includes("    at "), said.slice(0, 400));
+});
+
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
 
 for (const l of out) process.stdout.write(`${l}\n`);
