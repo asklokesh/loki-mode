@@ -7,6 +7,7 @@ import { cleanupLeakedFixtures } from "../db/fixture-cleanup.ts";
 import { isPgUrl, openDb, storeLabel, type Db } from "../db/migrate.ts";
 import { runs } from "../db/schema.ts";
 import { ingest, strayRun } from "./ingest.ts";
+import { tellReadySoon } from "./notices.ts";
 import { forgetFacts } from "./montrics_facts.ts";
 import { badAnswer, defaultAnswerDir, writeAnswer } from "./answer.ts";
 import { answersOf, askedOf, settle, unnamedAnswer } from "./answers.ts";
@@ -196,6 +197,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     const a = currentActor();
     if (opts.tenancy && a && a.kind !== "owner" && a.item && strayRun(db, a.item, body)) return c.json({ error: "this run token is for another organisation's work", code: "run_not_in_org" }, 403);
     const r = ingest(db, body);
+    if (r.status === 200) tellReadySoon(db);
     return c.json(r.body, r.status);
   });
 
