@@ -511,6 +511,35 @@ await leg("hub actions: \"already opened\" is success with its link; published-p
   eq((await call(t.app, "GET", `/v1/runs/srcH/${HUB}`, { tok: OWNER })).json.delivery && ((await call(t.app, "GET", `/v1/runs/srcH/${HUB}`, { tok: OWNER })).json.delivery as { pr_url: unknown }).pr_url, null, "a record naming another run is ignored");
   rmSync(join(runDir, "published-pr.json"));
 });
+// Another code host: the command prints no github.com link, so the record it wrote for this run is the proof, under the checkout's origin only.
+await leg("hub actions: publish on another code host answers the link of this run's record; another run, host or path is unconfirmed; a second press reads the record", async () => {
+  git("config", "remote.origin.url", "git@git.example.test:team/app.git");
+  const runDir = join(REPO, ".loki", "runs", HUB); mkdirSync(runDir, { recursive: true });
+  const file = join(runDir, "published-pr.json"), link = "https://git.example.test/team/app/-/merge_requests/7";
+  const record = (run_id: string, url: string) => writeFileSync(file, JSON.stringify({ run_id, url, draft: false, existing: false, at: "2026-12-23T00:00:00.000Z" }) + "\n");
+  // The stub writes the record while it runs, as publishFinished does, so the first press does not find one before it.
+  const prior = deps.publish;
+  const press = async (run_id: string, url: string) => {
+    rmSync(file, { force: true });
+    deps.publish = async (argv: string[], cwd: string) => { pubCalls.push([argv, cwd]); record(run_id, url); return { exit: 0, stdout: `published run ${HUB}: PR ${url}\n`, stderr: "" }; };
+    return call(t.app, "POST", PUB, { tok: OWNER, body: {} });
+  };
+  try {
+    for (const [run_id, url] of [["another-run", link], [HUB, "https://other.example.test/team/app/-/merge_requests/7"], [HUB, "https://git.example.test/team/other/-/merge_requests/7"]] as const) {
+      const r = await press(run_id, url);
+      eq([r.status, r.json.code], [502, "publish_unconfirmed"], `refused ${run_id} ${url}`);
+    }
+    const ok1 = await press(HUB, link);
+    eq([ok1.status, ok1.json.pr_url], [200, link], `success ${ok1.text.slice(0, 200)}`);
+    const n0 = pubCalls.length;
+    const again = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
+    eq([again.status, again.json.existing, again.json.pr_url, pubCalls.length - n0], [200, true, link, 0], "answered from the record, nothing run");
+  } finally {
+    deps.publish = prior;
+    rmSync(file, { force: true });
+    git("config", "--unset", "remote.origin.url");
+  }
+});
 await leg("a run that never uses decisions reads the same: GET /v1/runs/:source/:run is identical with and without the module registered", async () => {
   const with1 = (await call(t.app, "GET", "/v1/runs/srcH/hub-r2", { tok: OWNER })).text;
   mods.splice(decAt, 1);

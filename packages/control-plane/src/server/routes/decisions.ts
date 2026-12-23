@@ -32,8 +32,9 @@ import { audit } from "../audit.ts";
 import type { Db } from "../../db/migrate.ts";
 import { isLoopbackHost, runInOrg } from "../auth.ts";
 import { defaultGh, notLocalSentence, runFolderOf, type GhRunner } from "../repos.ts";
+import { readRunJson } from "../diffstat.ts";
 import { noNewStart } from "../result_lines.ts";
-import { holdingItems, loadEvents, runDetail, type HoldingItem, displayFactsFor } from "../runs.ts";
+import { changeAt, holdingItems, loadEvents, runDetail, type HoldingItem, displayFactsFor } from "../runs.ts";
 import { PUBLISH_ARGV, runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -292,9 +293,14 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
       if (r.exit !== 0) return done(502, "error", { error: `loki ${shown} did not open the pull request${r.exit === null ? "" : ` (exit ${r.exit})`}: ${tailWords(`${r.stdout}\n${r.stderr}`) || "it printed nothing"}`, code: "publish_failed", exit: r.exit }, `exit ${r.exit}`);
       // loki start --resume prints "published run <id>: PR <url>" (or "PR reused <url>") on a new pull request and "publish: run <id> already opened its
       // pull request: <url>" when one exists; both exit 0 and both are success. Read both streams: the line goes to stdout today.
-      const url = prUrlIn(`${r.stdout}\n${r.stderr}`);
-      const repoOf = url ? PR_URL.exec(url)![1]!.toLowerCase() : null;
-      if (!url || (v.originRepo && repoOf !== v.originRepo.toLowerCase())) return done(502, "error", { error: `loki ${shown} finished but printed no pull request link for ${v.originRepo ?? "this repository"}, so the Hub cannot confirm one was opened`, code: "publish_unconfirmed" });
+      const printed = prUrlIn(`${r.stdout}\n${r.stderr}`);
+      const repoOf = printed ? PR_URL.exec(printed)![1]!.toLowerCase() : null;
+      // Another code host: the printed words prove nothing. The record the command wrote for this run does, when its link lies under the checkout's origin.
+      const url = printed ?? (() => {
+        const rec = readRunJson(join(repo, ".loki", "runs", k.run), "published-pr.json"), link = rec?.["url"];
+        return rec?.["run_id"] === k.run && typeof link === "string" && changeAt(readOriginUrl(repo) ?? "", link) !== null ? link : null;
+      })();
+      if (!url || (printed && v.originRepo && repoOf !== v.originRepo.toLowerCase())) return done(502, "error", { error: `loki ${shown} finished but printed no pull request link for ${v.originRepo ?? "this repository"}, so the Hub cannot confirm one was opened`, code: "publish_unconfirmed" });
       return done(200, "ok", { ok: true, pr_url: url, command: shown }, `${shown} opened ${url}`);
     } finally { busy.delete(key); }
   });
