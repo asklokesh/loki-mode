@@ -26,8 +26,6 @@ services:
       - audit:/workspace/.loki/audit
       - projects:/workspace
     environment:
-      # Core
-      - LOKI_MODE=standalone
       - LOKI_CONTROL_HOST=0.0.0.0
       # REQUIRED. The Control Plane has no open mode here: compose fails to
       # start without a token (generate one with: openssl rand -hex 24).
@@ -35,7 +33,6 @@ services:
       - LOKI_CONTROL_DB=/workspace/.loki/control/control.db
       # Enterprise features (all opt-in via .env)
       - LOKI_TRACE_ENDPOINT=${LOKI_TRACE_ENDPOINT:-${LOKI_OTEL_ENDPOINT:-}}
-      - LOKI_ENTERPRISE_AUTH=${LOKI_ENTERPRISE_AUTH:-false}
       # Slack integration (read by `loki slack serve` and the `loki trigger` server)
       - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN:-}
       - SLACK_SIGNING_SECRET=${SLACK_SIGNING_SECRET:-}
@@ -44,9 +41,6 @@ services:
       # Jira integration
       - LOKI_JIRA_URL=${LOKI_JIRA_URL:-}
       - LOKI_JIRA_TOKEN=${LOKI_JIRA_TOKEN:-}
-      # OIDC authentication
-      - LOKI_OIDC_ISSUER=${LOKI_OIDC_ISSUER:-}
-      - LOKI_OIDC_CLIENT_ID=${LOKI_OIDC_CLIENT_ID:-}
       # LLM providers (at least one required)
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}

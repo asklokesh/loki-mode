@@ -115,8 +115,6 @@ runs without a bearer token:
   same token, so they ship runs to the Control Plane automatically. Workers do
   not inherit `LOKI_CONTROL_HOST`; it is set on the controlplane container only.
 - `config.dashboardPort` is a deprecated alias of `config.controlPort`.
-  `config.dashboardAllowedHosts` (`LOKI_DASHBOARD_ALLOWED_HOSTS`) is ignored by
-  the Control Plane: protection is the token, not a Host allowlist.
 - The Control Plane SQLite database is on a volume of its own
   (`persistence.controlDb`, on by default from chart 0.2.0, a PVC mounted at the
   directory of `config.controlDb`), so it outlives a restart and an upgrade. Keep
