@@ -84,10 +84,15 @@ export function ActionButtons({ actions, onDone, main = false }: { actions: read
   const [open, setOpen] = useState<string | null>(null);
   const [asked, setAsked] = useState<Record<string, string>>({});
   const { busy, said: msg, act } = useAct(onDone);
+  // a yes to merge leaves the panel open: it says the Hub's answer and offers to take it back, so this act does not finish the card
+  const merge = useAct();
+  const [armed, setArmed] = useState<NeedAction | null>(null);
   // Start it again while another run works in the same repository: the Hub says so with start_busy; the panel tries again by itself while it is on screen
   const [wait, setWait] = useState<{ a: NeedAction; since: number; n: number } | null>(null);
   const [gaveUp, setGaveUp] = useState(false);
-  const go = (a: NeedAction): void => void act(async () => {
+  const merges = (a: NeedAction): boolean => (a.id as string) === "merge_one";
+  const takeBack = (a: NeedAction): void => void merge.act(() => doAction({ ...a, path: "/v1/ship/delivery/unmerge", body: { repo: a.body?.repo, change: a.body?.change } }, {})).then((ok) => { if (ok) setArmed(null); });
+  const go = (a: NeedAction): void => merges(a) ? void merge.act(() => doAction(a, asked)).then((ok) => { if (ok) { setArmed(a); setOpen(null); } }) : void act(async () => {
     try { const r = await doAction(a, asked); setWait(null); return r; } catch (e) {
       if (a.id === "start_again" && e instanceof HttpError && e.code === "start_busy") { setGaveUp(false); setWait((w) => ({ a, since: w?.since ?? Date.now(), n: (w?.n ?? 0) + 1 })); throw new Error(BUSY_SAY); }
       setWait(null);
@@ -113,16 +118,18 @@ export function ActionButtons({ actions, onDone, main = false }: { actions: read
             return h ? <Button key={a.id} kind={kind} href={h} {...(ext ? { target: "_blank", rel: "noopener noreferrer" } : {})}>{a.label}</Button> : null;
           }
           const form = a.ask.length > 0 || a.confirm;
-          return <Button key={a.id} kind={kind} busy={busy && open !== a.id && !form} disabled={busy} aria-expanded={form ? open === a.id : undefined} onClick={() => (form ? setOpen(open === a.id ? null : a.id) : go(a))}>{a.label}</Button>;
+          return <Button key={a.id} kind={kind} busy={busy && open !== a.id && !form} disabled={busy || merge.busy || (!!armed && merges(a))} aria-expanded={form ? open === a.id : undefined} onClick={() => (form ? setOpen(open === a.id ? null : a.id) : go(a))}>{a.label}</Button>;
         })}
       </div>
       {cur ? (
         <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (ready(cur)) go(cur); }}>
           {cur.confirm ? <p className="lk-text">{cur.confirm}</p> : null}
           {cur.ask.map((f) => <TextField key={f.name} label={f.label} kind={f.name === "confirm" ? "code" : "text"} value={asked[f.name] ?? ""} required={f.required} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} />)}
-          <div className="lk-line"><Button kind="main" type="submit" disabled={busy || !ready(cur)}>{cur.label}</Button><Button kind="plain" onClick={() => setOpen(null)}>Cancel</Button></div>
+          <div className="lk-line"><Button kind="main" type="submit" disabled={busy || merge.busy || !ready(cur)}>{cur.label}</Button><Button kind="plain" onClick={() => setOpen(null)}>Cancel</Button></div>
         </form>
       ) : null}
+      <Said said={merge.said} />
+      {armed ? <div className="lk-line"><Button kind="quiet" busy={merge.busy} onClick={() => takeBack(armed)}>Take it back</Button></div> : null}
       {wait ? <Note>{BUSY_SAY}</Note> : gaveUp ? <Note tone="bad">Another run is still working in this repository. Press Start it again to try once more.</Note> : <Said said={msg} />}
     </div>
   );
