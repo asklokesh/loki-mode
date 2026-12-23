@@ -3400,16 +3400,16 @@ rw_engine noscript "$RWD/list.md"; RWF="$(rw_facts)"
 grep -q 'loki-proof.sh' "$RWP.implement0" && grep -q 'acceptance.txt' "$RWP.implement0" && ok "RW-02 no-script: the implement brief carries the proof script instructions an issue run gets" || bad "RW-02 no-script: the implement brief lacks the proof script instructions"
 rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
 rw_engine proved "$RWD/list.md"; RWF="$(rw_facts)"
-# STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22. R2-5: the proof script only reads calc.ts (a change to code), so the run reads NOT PROVEN.
-[ "$RWF" = "NOT_PROVEN road=work source=text lines=2 receipt=met,met own=2 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
-&& [ "$(sed 's/review linecheck/linecheck review/' <<< "$RWSTAGES")" = "implement linecheck review implement linecheck " ] \
-    && ok "RW-02 proved: the same text task with a proof script that passes in Loki's own run is NOT PROVEN (the script only reads calc.ts), both lines met by Loki's own count; 5 model calls ($RWSTAGES)" || bad "RW-02 proved gave: $RWF; sessions '$RWSTAGES' ($(grep -E '^(Outcome|NOT PROVEN)' <<< "$RWOUT" | tr '\n' ' ' | cut -c1-600))"
-# E1 (#682, OUTBOUND-EVIDENCE-MASK): the proved leg again, but each passing step also prints a token set (a whole JWT, a JWT the helper's 300-character cut
-# ends early, a GitHub-shaped token, a Bearer value), assembled here at run time. The label equals the proved leg's; no outbound file of the run holds a
+# The lines state an example (multiply(2, 3) returns 6), and a script that only reads calc.ts asks neither, so both lines read unmet and are handed back once.
+[ "$RWF" = "NOT_PROVEN road=work source=text lines=2 receipt=unmet,unmet own=0 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
+&& [ "$(sed 's/review linecheck/linecheck review/' <<< "$RWSTAGES")" = "implement linecheck review implement linecheck implement implement linecheck " ] \
+    && ok "RW-02 proved: the same text task with a proof script that only reads calc.ts is NOT PROVEN, both example lines unmet although each check passed; the unmet lines are handed back ($RWSTAGES)" || bad "RW-02 proved gave: $RWF; sessions '$RWSTAGES' ($(grep -E '^(Outcome|NOT PROVEN)' <<< "$RWOUT" | tr '\n' ' ' | cut -c1-600))"
+# E1 (#682, OUTBOUND-EVIDENCE-MASK): a run with checks that ask the example lines, where each passing step also prints a token set (a whole JWT, a JWT the helper's 300-character cut
+# ends early, a GitHub-shaped token, a Bearer value), assembled here at run time. The label is that of the same checks printing nothing; no outbound file holds a
 # canary piece (receipt.json without its own signature, receipt.md, events.jsonl; --no-pr writes no PR body or comment). Here the canaries reach the receipt
 # through proof_rerun.tail (step 1 whole, step 2 cut by the helper's 300 characters about 20 characters into the JWT); the acceptance rows are cut before
 # the step output by the long command path and are covered by the OUTBOUND-MASK unit cells in scope-and-fix.sh; proof-rerun.json, the local cache
-# the label reads, still does; no .loki file is committed on the run branch. Shown red on the 11.196.1 tree (no masker on this path).
+# the label reads, holds only the masked marks (masked where Loki first reads it); no .loki file is committed on the run branch. Shown red on the 11.196.1 tree (no masker on this path).
 E1_H="ey""JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"; E1_P="ey""JzdWIiOiJjYW5hcnkifQ"; E1_S="c2lnbmF0dXJl""Y2FuYXJ5c2lnbmF0dXJl"; E1_JWT="$E1_H.$E1_P.$E1_S"
 E1_GH="gh""p_$(printf 'A1b2C3d4E5%.0s' 1 2 3 4)"; E1_BV="$(printf 'Zx9%.0s' 1 2 3 4 5 6 7 8)"
 printf 'export function multiply token {"accessToken":"%s"} key %s Bearer %s\n' "$E1_JWT" "$E1_GH" "$E1_BV" > "$RWD/canary1.txt"
@@ -3420,7 +3420,8 @@ printf 'export function multiply %s %s\n' "$(printf 'p%.0s' $(seq 1 140))" "$E1_
 # events.jsonl or proof-rerun.json holds a piece of it (--no-pr writes no pull request body or comment), and the receipt's own proof records the step as a start failure.
 E1_P2="ey""JzdWIiOiJoaWRkZW4ifQ"; E1_S2="aGlkZGVu""c2lnbmF0dXJlaGlkZGVuc2ln"; printf '%s.%s.%s\n' "$E1_H" "$E1_P2" "$E1_S2" > "$RWD/e1tok.txt"
 printf 'import { readFileSync } from "node:fs";\nif (/export function multiply/.test(readFileSync("calc.ts", "utf8"))) { console.log("multiply is there"); process.exit(0); }\nconsole.log("session token " + readFileSync("%s", "utf8").trim());\nfor (let i = 1; i <= 10; i++) console.log("detail " + i);\nconsole.log("ReferenceError: multiply is not defined");\nprocess.exit(1);\n' "$RWD/e1tok.txt" > "$RWD/e1fail.ts"
-rw_proof "grep -h \"export function multiply\" calc.ts $RWD/canary1.txt" "grep -h \"export function multiply\" calc.ts $RWD/canary2.txt" "bun $RWD/e1fail.ts"
+printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nm1() { grep -h "export function multiply" calc.ts %s && %s; }\nm2() { grep -h "export function multiply" calc.ts %s && %s; }\nloki_cmd 1 "item one" m1\nloki_cmd 2 "item two" m2\nloki_cmd 2 "item two, second check" bun %s\n' \
+    "$RWD/canary1.txt" "$FN_M1" "$RWD/canary2.txt" "$FN_M2" "$RWD/e1fail.ts" > "$RWD/cfg/proof.sh"
 rw_engine canary "$RWD/list.md"; RWF_E1="$(rw_facts)"
 E1C="$(python3 -I - "$RWRUN" "$RWDIR/repo" "${E1_H:0:12}" "$E1_P" "${E1_S:0:16}" "${E1_GH:4:14}" "$E1_BV" <<'E1PY'
 import json, os, subprocess, sys
@@ -3435,6 +3436,7 @@ for k, n in (("md", "receipt.md"), ("events", "events.jsonl")):
     except Exception: out.append(k + "=missing")
 pr = [os.path.join(dp, f) for dp, _, fs in os.walk(store) for f in fs if f == "proof-rerun.json"]
 out.append("cache=" + ("%d" % max(hits(open(p).read()) for p in pr) if pr else "missing"))
+out.append("marked=" + ("yes" if any("[REDACTED" in open(p).read() for p in pr) else "no"))
 try:
     br = subprocess.run(["git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/loki/"], capture_output=True, text=True).stdout.split()
     out.append("committed=" + str(sum(1 for b in br for f in subprocess.run(["git", "-C", repo, "ls-tree", "-r", "--name-only", b], capture_output=True, text=True).stdout.split("\n") if f.startswith(".loki/"))) + "/" + str(len(br)))
@@ -3442,8 +3444,8 @@ except Exception: out.append("committed=error")
 print(" ".join(out))
 E1PY
 )"
-[ "$RWF_E1" = "$RWF" ] && ok "E1 canary (#682): the label and acceptance facts equal the proved leg's ($RWF_E1)" || bad "E1 canary (#682): facts '$RWF_E1', the proved leg gave '$RWF'"
-case "$E1C" in "receipt=0 md=0 events=0 cache="[1-9]*" committed=0/"[1-9]*) ok "E1 canary (#682): no canary piece in receipt.json, receipt.md or events.jsonl; the local proof cache holds them; no .loki file on the run branch ($E1C)" ;; *) bad "E1 canary (#682): got '$E1C'" ;; esac
+[ "$RWF_E1" = "VERIFIED road=work source=text lines=2 receipt=met,met own=2 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] && ok "E1 canary (#682): checks that print tokens read VERIFIED with both lines met ($RWF_E1)" || bad "E1 canary (#682): facts '$RWF_E1'"
+case "$E1C" in "receipt=0 md=0 events=0 cache=0 marked=yes committed=0/"[1-9]*) ok "E1 canary (#682): no canary piece in receipt.json, receipt.md, events.jsonl or the local proof cache, which holds the masked marks; no .loki file on the run branch ($E1C)" ;; *) bad "E1 canary (#682): got '$E1C'" ;; esac
 E1H="$(python3 -I - "$RWRUN" "$RWDIR/repo" "$E1_P2" "${E1_S2:0:16}" <<'E1HPY'
 import json, os, sys
 rd, repo, *can = sys.argv[1:]
@@ -3536,8 +3538,8 @@ RHPY
 RHPRE="${RWSTAGES%%linecheck*}"
 [ "$RHS" = "early=3 follow=0,1,2 closing=2 pf=1 NOT_PROVEN held=open" ] && [ "$(grep -o review <<< "$RHPRE" | wc -l | tr -d ' ')" = 4 ] && ok "REVIEW-HOLDS stub run (a): a flag still open after the one fix is read twice, hands back once, the -rv self review turn the stub changes the tree in gets its closing read (#698 rule 1b, handed back nowhere), no loop line check, and seals NOT_PROVEN held by review open" || bad "REVIEW-HOLDS stub run (a) gave: $RHS (sessions '$RWSTAGES')"
 # SEAL-REUSE stub-run legs (written, not run by their author; the lead runs them after the bundle is rebuilt on the merged tree). The stub reviewer blocks on every call, so the loop reads three times (as in REVIEW-CLOSES) and the last read, the closing one, saw the tree that is sealed.
-# (a) Reuse on: the seal makes no review session and no acceptance line check (the stub log has three review sessions in all and no linecheck), the seal.steps event carries one "cross review" step with reused true and no "acceptance line check" step, and the receipt is NOT PROVEN held by "review open" and "review block". Needs the sealed commit's tree to equal the tree the closing read saw; if the commit step drops a file the loop saw, the reuse does not fire and this leg reads reused=no (the safe direction).
-rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'; : > "$RWD/cfg/turnedit"
+# (a) Reuse on: the seal makes no review session and no acceptance line check (the stub log has three review sessions in all and no linecheck), the seal.steps event carries one "cross review" step with reused true and no "acceptance line check" step, and the receipt is NOT PROVEN held by "review open" and "review defect", not a second time by "review block" (FIR-5). Needs the sealed commit's tree to equal the tree the closing read saw; if the commit step drops a file the loop saw, the reuse does not fire and this leg reads reused=no (the safe direction).
+rw_proof "$FN_M1" "$FN_M2"; : > "$RWD/cfg/turnedit"
 rw_engine sealreuse "$RWD/list.md" LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=BLOCK
 SRS="$(python3 -I - "$RWRUN" <<'SRPY'
 import json, os, sys
@@ -3548,10 +3550,10 @@ except Exception: r = {}
 steps = [s for e in ev if e["type"] == "seal.steps" for s in (e["data"].get("steps") or [])]
 cr = [s for s in steps if s.get("step") == "cross review"]
 kinds = [h.get("kind") for h in r.get("held_by") or []]
-print("cross=" + str(len(cr)), "reused=" + ("yes" if cr and cr[0].get("reused") is True else "no"), "linecheck=" + ("yes" if any(s.get("step") == "acceptance line check" for s in steps) else "no"), r.get("verdict"), "open=" + ("yes" if "review open" in kinds else "no"), "block=" + ("yes" if "review block" in kinds else "no"))
+print("cross=" + str(len(cr)), "reused=" + ("yes" if cr and cr[0].get("reused") is True else "no"), "linecheck=" + ("yes" if any(s.get("step") == "acceptance line check" for s in steps) else "no"), r.get("verdict"), "open=" + ("yes" if "review open" in kinds else "no"), "block=" + ("yes" if "review block" in kinds else "no"), "defect=" + ("yes" if "review defect" in kinds else "no"))
 SRPY
 )"
-[ "$SRS" = "cross=1 reused=yes linecheck=no NOT_PROVEN open=yes block=yes" ] && [ "$(grep -o review <<< "$RWSTAGES" | wc -l | tr -d ' ')" = 3 ] && ! grep -q linecheck <<< "$RWSTAGES" && ok "SEAL-REUSE stub run (a): the loop's last read blocked the sealed tree, so the seal records one reused cross review step, makes no review session and no line check, and seals NOT_PROVEN held by review open and review block" || bad "SEAL-REUSE stub run (a) gave: $SRS (sessions '$RWSTAGES')"
+[ "$SRS" = "cross=1 reused=yes linecheck=no NOT_PROVEN open=yes block=no defect=yes" ] && [ "$(grep -o review <<< "$RWSTAGES" | wc -l | tr -d ' ')" = 3 ] && ! grep -q linecheck <<< "$RWSTAGES" && ok "SEAL-REUSE stub run (a): the loop's last read blocked the sealed tree, so the seal records one reused cross review step, makes no review session and no line check, and seals NOT_PROVEN held by review open and the open review defect (the finding is held once, not also as review block, FIR-5)" || bad "SEAL-REUSE stub run (a) gave: $SRS (sessions '$RWSTAGES')"
 # (b) A verify fix round changes a file after the loop's last read: the sealed tree is not the read tree, so the seal review runs as today (its step has no reused flag).
 rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
 rw_engine sealreuse-fix "$RWD/list.md" LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=BLOCK E2E_STUB_MODE=wrong E2E_STUB_FIX=fixit
@@ -3566,11 +3568,11 @@ SRPY2
 )"
 [ "$SRS2" = "cross=1 reused=no" ] && ok "SEAL-REUSE stub run (b): a verify fix round that changes a file after the last read leaves the seal's own review in place (one cross review step, not reused)" || bad "SEAL-REUSE stub run (b) gave: $SRS2 (sessions '$RWSTAGES')"
 # Leg (b) (a session turn after the review that changes no file: one review.early, no follow-up, not held by review open) is not written: the stub's -pf session always changes the tree and the stub fixture is not in this lane's files. Unit 7 covers its rule (a flag with still_open [] and nothing changed gives no hold).
-rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts' 'false' # line 2 has one passing and one failing check
+rw_proof "$FN_M1" "$FN_M2" 'false' # line 2 has one passing and one failing check
 rw_engine failing "$RWD/list.md"; RWF="$(rw_facts)"
 [ "$RWF" = "NOT_PROVEN road=work source=text lines=2 receipt=met,unmet own=1 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
     && ok "RW-02 failing: one failing check in Loki's own run keeps a text task below VERIFIED and its line unmet" || bad "RW-02 failing gave: $RWF"
-rw_proof 'grep -q "export function multiply" calc.ts' -; : > "$RWD/cfg/shrink"
+rw_proof "$FN_M1" -; : > "$RWD/cfg/shrink"
 rw_engine guard "$RWD/list.md"; RWF="$(rw_facts)"
 [ "$RWF" = "NOT_PROVEN road=work source=text lines=2 receipt=met,unmet own=1 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
     && ok "RW-02 guard: a session that cuts its copy of the acceptance lines to one and proves only that one still faces both lines and is not VERIFIED" || bad "RW-02 guard gave: $RWF"
@@ -3600,12 +3602,12 @@ rw_engine off "$RWD/list.md" LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update; RWF=
 [ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ok "RW-02 off: LOKI_E10_ONE_ROAD=0 keeps a text task on the plain road" || bad "RW-02 off gave: $RWF"
 rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
 rw_engine json-file "$RWD/prose.md" LOKI_E10_ISSUE_JSON="$RWD/issue.json" LOKI_E10_THIN_WRAP=0; RWF="$(rw_facts)" # THIN-WRAP: this leg pins the 11.185.0 issue route (its stub writes the proof in the author session)
-# STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22. R2-5: the proof script only reads calc.ts (a change to code), so the run reads NOT PROVEN.
-[ "$RWF" = "NOT_PROVEN road=issue source=issue lines=2 receipt=met,met own=2 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
+# A script that only reads calc.ts asks neither example line, so both read unmet.
+[ "$RWF" = "NOT_PROVEN road=issue source=issue lines=2 receipt=unmet,unmet own=0 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
     && ok "RW-02 issue json: LOKI_E10_ISSUE_JSON beside a positional file gives the issue's two lines, the issue cap rule, and NOT PROVEN on Loki's own run (the script only reads calc.ts)" || bad "RW-02 issue json (file) gave: $RWF"
 rw_engine json-short "add multiply to calc.ts" LOKI_E10_ISSUE_JSON="$RWD/issue.json" LOKI_E10_THIN_WRAP=0; RWF="$(rw_facts)" # THIN-WRAP: this leg pins the 11.185.0 issue route (its stub writes the proof in the author session)
-# STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22. R2-5: the proof script only reads calc.ts (a change to code), so the run reads NOT PROVEN.
-[ "$RWF" = "NOT_PROVEN road=issue source=issue lines=2 receipt=met,met own=2 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
+# A script that only reads calc.ts asks neither example line, so both read unmet.
+[ "$RWF" = "NOT_PROVEN road=issue source=issue lines=2 receipt=unmet,unmet own=0 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
     && ok "RW-02 issue json: the same with a short positional task" || bad "RW-02 issue json (short) gave: $RWF"
 # The shape of the recorded run playwright 44124 "loki-haiku-issue-road" (11.152.0): a positional file plus LOKI_E10_ISSUE_JSON holding only a title and a prose
 # body. There the plan was skipped, the run had no line, Loki's own proof run passed 2 checks that counted for nothing (proof.rerun statuses []), and the
@@ -3627,12 +3629,11 @@ rw_engine prove-off "$RWD/list.md" LOKI_E10_PROVE_BY_RUNNING=0 E2E_STUB_TEST_EDI
     && ok "RW-02 prove-by-running off: a run that is never asked for a proof script is not on the road, gets no lines and is not held for leaving none" || bad "RW-02 prove-by-running off gave: $RWF"
 # resume: a road run cut by a usage limit in implement, then started again, is still on the road in the resumed worker (lines counted, cap rule, VERIFIED on
 # Loki's own run). Plant R11: supervisor.ts runSupervisor: drop the line that sets the worker's flag from run.started's road (the resumed half reads no lines).
-rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
+rw_proof "$FN_M1" "$FN_M2"
 rw_engine resume "$RWD/list.md" E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK="$T/rw-resume.mark"; RWCUT="$(grep -E '^Outcome:' <<< "$RWOUT" | tr -s ' ')"
 RW_REUSE="$RWDIR" rw_engine resume2 "$RWD/list.md" E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK="$T/rw-resume.mark"; RWF="$(rw_facts)"
-# STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22. R2-5: the proof script only reads calc.ts (a change to code), so the run reads NOT PROVEN.
-[ "$RWCUT" = "Outcome: Stopped" ] && [ "$(ls "$RWDIR"/repo/.loki/runs | wc -l | tr -d ' ')" = 1 ] && [ "$RWF" = "NOT_PROVEN road=work source=text lines=2 receipt=met,met own=2 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
-    && ok "RW-02 resume: a road run cut in implement and started again resumes the same run on the road and is NOT PROVEN on Loki's own count (the script only reads calc.ts)" || bad "RW-02 resume gave: cut '$RWCUT', runs $(ls "$RWDIR"/repo/.loki/runs 2>/dev/null | wc -l | tr -d ' '), $RWF ($(grep -E '^(Outcome|Reason|engine10:)' <<< "$RWOUT" | tr '\n' ' ' | cut -c1-500))"
+[ "$RWCUT" = "Outcome: Stopped" ] && [ "$(ls "$RWDIR"/repo/.loki/runs | wc -l | tr -d ' ')" = 1 ] && [ "$RWF" = "VERIFIED road=work source=text lines=2 receipt=met,met own=2 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
+    && ok "RW-02 resume: a road run cut in implement and started again resumes the same run on the road and is VERIFIED on Loki's own count" || bad "RW-02 resume gave: cut '$RWCUT', runs $(ls "$RWDIR"/repo/.loki/runs 2>/dev/null | wc -l | tr -d ' '), $RWF ($(grep -E '^(Outcome|Reason|engine10:)' <<< "$RWOUT" | tr '\n' ' ' | cut -c1-500))"
 rw_proof -
 # ---- end RW-02 ----
 # ---- THIN-WRAP stub-run legs (#712; the pure cells sit beside SEAL-REUSE) ------------------------------------------------------------------------------------
