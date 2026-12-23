@@ -2091,9 +2091,21 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const step = async (key: string): Promise<void> => { await p.keyboard.press(key); seen.push(await at()); };
         for (let i = 0; i < 6; i++) await step("j");
         const b3 = `#work/${issueChange("acme/api#3")}`, c5 = `#work/${issueChange("acme/api#5")}`; // a run that recorded no change id has its issue's, so every attempt at one issue is one address
-        eq(seen, ["#work/r-plain", "#work/chg-one", b3, "#work/chg-one", c5, c5], "down"); seen.length = 0;
-        for (let i = 0; i < 4; i++) await step("k");
-        eq(seen, ["#work/chg-one", b3, "#work/chg-one", "#work/r-plain"], "up"); await p.close();
+        eq(seen, ["#work/r-plain", "#work/chg-one", "#work/chg-one", b3, "#work/chg-one", c5], "down, newest first"); seen.length = 0;
+        for (let i = 0; i < 5; i++) await step("k");
+        eq(seen, ["#work/chg-one", b3, "#work/chg-one", "#work/chg-one", "#work/r-plain"], "up"); await p.close();
+      });
+      await leg("frame D14: on a fresh page j steps into the list, and a table given only onOpen opens its row on click", async () => {
+        const p = await open(`${W}#all`, 1280, "light", "tr[data-row]");
+        const on = (): Promise<boolean> => p.evaluate(() => !!document.activeElement?.closest("tr[data-row]"));
+        eq(await on(), false, "no row is focused on a fresh page");
+        await p.keyboard.press("j"); eq(await on(), true, "j from outside the list");
+        await p.evaluate(() => (document.activeElement as HTMLElement).blur()); await p.keyboard.press("?"); await p.waitForSelector("dialog[open]");
+        await p.keyboard.press("j"); eq(await on(), false, "not while a dialog is open");
+        await p.close();
+        const q = await open(`${F}#montrics?open=${encodeURIComponent("/v1/montrics/rows?measure=delivered")}`, 1280, "light", "dialog[open] tbody tr[data-row].lk-go");
+        await q.click("dialog[open] tbody tr[data-row] td:last-child"); await q.waitForSelector("dialog[open] tbody tr[data-row].is-open");
+        await q.close();
       });
       await leg("goals H1b: with one goal waiting and one piece of work waiting, the badge, the line and the cards of Needs you all say two, and each card opens its own page", async () => {
         const p = await open(`${F}#needs`, 1280, "light", "tr[data-row]");
