@@ -37,8 +37,12 @@ export function StateMark({ state, sub }: { state: WorkState; sub?: string }) {
 
 export type ProofLabel = "Verified" | "Tested" | "Not proven" | "Failed" | "Not checked yet" | "Did not start";
 /** The one reading of a label word for the Proof mark: the work index's words and every label a run or receipt carries. Every screen takes it from here. */
-const PROOF_WORDS: Record<string, ProofLabel> = { VERIFIED: "Verified", TESTED: "Tested", NOT_PROVEN: "Not proven", FAILED: "Failed", TAMPERED: "Failed", NOT_CHECKED: "Not checked yet" };
-export const proofWord = (label: string | null | undefined): ProofLabel | undefined => PROOF_WORDS[String(label ?? "").toUpperCase().replace(/ /g, "_")];
+/** The words that are not a mark's own name in capitals. */
+const PROOF_ALIAS: Record<string, ProofLabel> = { TAMPERED: "Failed", "NOT CHECKED": "Not checked yet" };
+export const proofWord = (label: string | null | undefined): ProofLabel | undefined => {
+  const v = String(label ?? "").toUpperCase().replace(/_/g, " ");
+  return PROOF_ALIAS[v] ?? (Object.keys(PROOF) as ProofLabel[]).find((k) => k.toUpperCase() === v);
+};
 const PROOF: Record<ProofLabel, { icon: IconId; tone: Tone; why: string }> = {
   Verified: { icon: "check", tone: "ok", why: "Every promise has a test that Loki ran itself" },
   Tested: { icon: "check", tone: "f2", why: "The tests pass, but the same session wrote them" },
@@ -47,11 +51,11 @@ const PROOF: Record<ProofLabel, { icon: IconId; tone: Tone; why: string }> = {
   "Not checked yet": { icon: "dash", tone: "f3", why: "Checking happens at the end" },
   "Did not start": { icon: "x", tone: "bad", why: "The last start did not happen" },
 };
-export function Proof({ label, n = 0, total = 0, over = false, compact = false }: { label: ProofLabel; n?: number; total?: number; over?: boolean; compact?: boolean }) {
-  const p = PROOF[label];
+export function Proof({ label, n = 0, total = 0, over = false, compact = false, unchecked = false }: { label: ProofLabel; n?: number; total?: number; over?: boolean; compact?: boolean; /** this Hub could not check the signature */ unchecked?: boolean }) {
+  const p = PROOF[label], note = unchecked && label === "Verified" ? ", signature not checked here" : "";
   if (compact && !total && label === "Not checked yet") return <span className="lk-mark lk-f3" data-testid="proof" title={p.why}><Icon id="dash" /><span className="lk-sr">{label}</span></span>;
   return (
-    <span className="lk-mark" data-testid="proof" data-proof={label} title={p.why}><Icon id={p.icon} tone={over ? "f3" : p.tone} /><span className={total ? undefined : "lk-f3"}>{label}</span>{total ? <span className="lk-f3">{n} of {total}</span> : null}</span>
+    <span className="lk-mark" data-testid="proof" data-proof={label} title={note ? "This Hub holds no key to check the signature. Run loki verify where the key is." : p.why}><Icon id={p.icon} tone={over ? "f3" : p.tone} /><span className={total ? undefined : "lk-f3"}>{label}</span>{total ? <span className="lk-f3">{n} of {total}{note}</span> : note ? <span className="lk-f3">{note.slice(2)}</span> : null}</span>
   );
 }
 

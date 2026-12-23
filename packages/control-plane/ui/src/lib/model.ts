@@ -4,6 +4,10 @@ import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type
 /** Which files to read first and why, from the run's reading.order event (GET /v1/runs/:source/:run); null when the run recorded none. */
 export interface ReadingOrder { rows: { path: string; added: number; deleted: number; why: string }[]; more: number }
 /** What moved since the last review, from the run's review.since event; null when no follow-up review ran. */
+/** A proof as the server sends it, with whether this Hub checked the signature. */
+export type SignedProof = { label: "verified" | "tested" | "not_proven" | "failed" | "not_checked"; proven: number; total: number; sig?: "checked" | "not_checked" };
+/** True where a page must say beside Verified that the signature was not checked here. */
+export const sigUnchecked = (p: SignedProof | null | undefined): boolean => p?.label === "verified" && p.sig === "not_checked";
 export interface ReviewSince { closed: string[]; open: string[]; new: string[] }
 declare module "../api" {
   interface RunDetail { reading_order?: ReadingOrder | null; review_since?: ReviewSince | null }

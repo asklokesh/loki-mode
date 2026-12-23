@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { actOnGoal, doAction, sendJson, getMe, getQuestionState, HttpError, markSeen, NEED_GROUPS, GROUP_WORDS, postDecision, undoSeen, type Need, type NeedAction, type NeedGroup, type NeedsAnswer, type QuestionState, type RiskView } from "../api";
 import { useAct, useNeeds } from "../lib/data";
 import { pulse } from "../lib/pulse";
-import { safeHttpsHref, resultSay } from "../lib/model";
+import { safeHttpsHref, resultSay, sigUnchecked, type SignedProof } from "../lib/model";
 import { labelText } from "../lib/pages";
 import { href, questionOf, setQuery, useRoute, withQuery } from "../lib/router";
 import { BulkBar, DataTable, FilterBar, type Column, type Group } from "./Table";
@@ -210,9 +210,17 @@ const seenIds = (n: Need): string[] => (n.members && n.members.length > 0 ? n.me
 const canSee = (n: Need): boolean => (groupOf(n) === "stopped" || groupOf(n) === "old") && !!n.actions?.some((a) => a.id === "seen");
 const firstLabel = (n: Need): string => n.actions?.find((a) => !a.instead)?.label ?? (n.kind === "question" ? "Answer" : "Open");
 
+/** The proof mark of a card: the word, the count and the signature note the list of work shows (server proof). A record that was changed reads from the run's own lines. */
+function proofMark(n: Need) {
+  if (!n.lines) return null;
+  const sent = (n as Need & { proof?: SignedProof }).proof, p = n.lines.label === "TAMPERED" ? undefined : sent;
+  const label = proofWord(p ? p.label : labelText(n.lines.label)), count = p ?? n.promises;
+  return label ? <Proof label={label} {...(count?.total ? { n: count.proven, total: count.total } : {})} unchecked={sigUnchecked(p)} /> : null;
+}
+
 function Why({ n }: { n: Need }) {
-  const label = n.lines ? proofWord(labelText(n.lines.label)) : undefined, p = n.promises;
-  if (groupOf(n) === "review" && label) return <span className="lk-line">{p && p.total ? <Proof label={label} n={p.proven} total={p.total} /> : <Proof label={label} />}{n.risk?.tier === "high" ? <Tag icon="alert" tone="bad">High risk</Tag> : null}</span>;
+  const mark = proofMark(n);
+  if (groupOf(n) === "review" && mark) return <span className="lk-line">{mark}{n.risk?.tier === "high" ? <Tag icon="alert" tone="bad">High risk</Tag> : null}</span>;
   const said = n.short ?? firstSentence(n.why, 90), line = <span className="lk-cut">{said}</span>;
   return !n.short && said !== n.why ? <Tip text={n.why}>{line}</Tip> : line;
 }
@@ -221,7 +229,7 @@ const factsOf = (n: Need): string => [repoName(n.repo), n.short ?? firstSentence
 /** What a need is waiting for, drawn in the side panel: its question, its result and what to do now, its items, its promises, its reading and the buttons the server listed. */
 function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /** reads the list again: one of several things in the panel was done */ again: () => void; onClose: () => void }) {
   // words from the pull request (routes/needs.ts withWritten): drawn as text only
-  const g = groupOf(n), [icon, tone] = GROUP_MARK[g], goal = n.goal, actions = n.actions ?? [], l = n.lines ?? null, label = l ? proofWord(labelText(l.label)) : undefined;
+  const g = groupOf(n), [icon, tone] = GROUP_MARK[g], goal = n.goal, actions = n.actions ?? [], l = n.lines ?? null;
   // a goal's own question goes into the goal's record, as an answer in chat or `loki answer` does; its run is never started again by hand
   const sendTo = goal ? async (answer: string | { decide: true }) => {
     const body = goal.run_id ? { run_id: goal.run_id, ...(typeof answer === "string" ? { text: answer } : answer) } : { text: typeof answer === "string" ? answer : "You decide." };
@@ -235,7 +243,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
     <SidePanel held title={<span className="lk-mark"><Icon id={icon} tone={tone} /><span>{GROUP_WORDS[g]}</span></span>} full={n.link} onClose={onClose}>
       <div>
         <h3 className="lk-say lk-long">{titleOf(n)}</h3>
-        <p className="lk-facts">{label ? <Proof label={label} {...(n.promises?.total ? { n: n.promises.proven, total: n.promises.total } : {})} /> : null}{n.risk ? <Tag icon={n.risk.tier === "high" ? "alert" : undefined} tone={n.risk.tier === "high" ? "bad" : undefined}>{TIER_WORD[n.risk.tier]}</Tag> : null}{rec ? <Tag icon="alert" tone="warn">{rec}</Tag> : null}{n.repo ? <span>{repoName(n.repo)}</span> : null}{n.at ? <Time at={n.at} /> : null}</p>
+        <p className="lk-facts">{proofMark(n)}{n.risk ? <Tag icon={n.risk.tier === "high" ? "alert" : undefined} tone={n.risk.tier === "high" ? "bad" : undefined}>{TIER_WORD[n.risk.tier]}</Tag> : null}{rec ? <Tag icon="alert" tone="warn">{rec}</Tag> : null}{n.repo ? <span>{repoName(n.repo)}</span> : null}{n.at ? <Time at={n.at} /> : null}</p>
       </div>
       {asked ? <section className="lk-field"><h3 className="lk-label">The work is paused until you answer</h3><QuestionCard card={n.question!} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={finish} /></section> : (
         <>
