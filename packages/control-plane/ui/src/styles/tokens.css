@@ -1,34 +1,25 @@
 /* Loki Slate tokens: the one place a colour, size, space, corner or shadow is written. Parts and pages use these names only.
    Dark and density only reassign the same names. The dark block also applies under prefers-color-scheme when no theme is set. */
 :root{
-  /* ground */
   --bg:#FFFFFF; --bg-sub:#F6F7F9; --bg-raised:#FFFFFF; --bg-hover:#EDEFF2; --bg-selected:#EBECF8;
   --line:#DCDFE4; --line-strong:#868C96;
-  /* text */
   --fg:#14161A; --fg-2:#454B55; --fg-3:#626975;
-  /* brand */
   --ac:#3D3A9C; --ac-hover:#2E2B7E; --on-ac:#FFFFFF;
-  /* state */
   --ok:#17714A; --ok-bg:#E4F3EA; --warn:#8A5200; --warn-bg:#FAEFD8; --bad:#B4261E; --bad-bg:#FBE8E6;
-  /* type */
   --font:system-ui,-apple-system,"Segoe UI Variable Text","Segoe UI",Roboto,"Noto Sans","Liberation Sans",Arial,sans-serif;
   --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
   /* sizes in rem and line heights without a unit, so text follows the size set on the device */
   --t-xs:.75rem; --l-xs:1.3333; --t-sm:.8125rem; --l-sm:1.5385; --t-md:.875rem; --l-md:1.4286;
   --t-lg:1rem; --l-lg:1.5; --t-xl:1.25rem; --l-xl:1.4; --t-2xl:1.5rem; --l-2xl:1.3333;
   --w-text:400; --w-name:500; --w-head:600;
-  /* space */
   --s-0:2px; --s-1:4px; --s-2:8px; --s-3:12px; --s-4:16px; --s-5:24px; --s-6:32px; --s-7:48px;
-  /* shape */
   --r-1:4px; --r-2:6px; --r-3:8px;
   --shadow:0 0 0 1px rgba(20,22,26,.06),0 8px 24px rgba(20,22,26,.14); --scrim:rgba(15,17,20,.44);
-  /* measures */
-  --side:224px; --side-min:56px; --top:48px; --head:56px; --bar:40px; --rail:320px; --panel:480px; --read:720px;
+  --side:224px; --side-min:56px; --top:48px; --bar:40px; --rail:320px; --panel:480px; --read:720px;
   --row:40px; --row-2:56px; --ctl:32px; --th:32px; --icon:16px;
   /* touch screens: the notch, the on screen keyboard, the target and input sizes */
   --safe-t:env(safe-area-inset-top,0px); --safe-r:env(safe-area-inset-right,0px); --safe-b:env(safe-area-inset-bottom,0px); --safe-l:env(safe-area-inset-left,0px);
   --kb:0px; --tap:44px; --t-in:var(--t-md);
-  /* motion */
   --fast:120ms; --slow:160ms; --ease:cubic-bezier(.2,0,0,1);
 }
 :root[data-theme="dark"]{
