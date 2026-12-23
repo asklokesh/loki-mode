@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Fixed
+- With no repository added, a change across repositories asked of the Hub now says to add repositories first, even when the Hub was started in a folder that is not a checkout.
 - An invite adds only an address the Hub does not already know and that no company sign-in covers. Somebody who has been here before comes back by a sign-in link or the company sign-in.
 - An open invite stops working when the person who made it is removed or given a role below the one it offers.
 - Requiring company sign-in now also ends connected computers, so connect them again after signing in.

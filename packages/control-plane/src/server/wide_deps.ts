@@ -26,14 +26,14 @@ import { emitSpan } from "../../../../loki-ts/src/wide/trace.ts";
 import { LOKI, type Followed, type RunStory, type Started, type UndoLine, type WideDeps, type WideEvent, type WideExample, type WideItem, type WideRecord } from "../../../../loki-ts/src/wide/types.ts";
 import { holdsOf, ownerOrg, standingNow } from "../db/tenancy.ts";
 import { getProvider } from "../db/people.ts";
-import { localRepos, memberships, runs } from "../db/schema.ts";
+import { memberships, runs } from "../db/schema.ts";
 import { BATCH, runSource, sourceId } from "../shipper/ship.ts";
 import { actorStore, HUB_SERVICE, actorLabel } from "./actor.ts";
 import { audit } from "./audit.ts";
 import { ingest } from "./ingest.ts";
 import { effectiveVerdict } from "./integrity.ts";
 import { diffStatFor } from "./diffstat.ts";
-import { knownToKnowledge, prSoon, rememberRepo, runFolderOf } from "./repos.ts";
+import { knownToKnowledge, listedRepos, prSoon, rememberRepo, runFolderOf } from "./repos.ts";
 import { resultLines } from "./result_lines.ts";
 import { pausedRuns, pausedSay } from "./routes/work.ts";
 import { startClash, startKeys } from "./routes/start.ts";
@@ -128,7 +128,7 @@ export async function connectKnown(ctx: RouteCtx, tenant: string, by: string): P
 export function knowsAnyRepo(ctx: RouteCtx, tenant: string, by: string, owner: boolean): boolean {
   try {
     if (new KnowledgeStore(sqliteOf(ctx), knowledgeDir(), tenant, undefined, () => by).sources().some((s) => s.kind === "code")) return true;
-    return owner && ctx.db.select({ s: localRepos.sourceId }).from(localRepos).limit(1).all().length > 0;
+    return owner && listedRepos(ctx.db).length > 0; // the Hub's own folder alone is no repository unless it is a checkout
   } catch { return false; }
 }
 
