@@ -214,12 +214,24 @@ export function prFailureOf(notProven: readonly string[], runId: string): PrFail
 }
 /** An outcome on the terminal: the names docs/exit-codes.md lists, with NOT_PROVEN in the words of the label. */
 export const labelWords = (o: string): string => o.replace(/^NOT_PROVEN\b/, "NOT PROVEN");
+/** What this attempt kept and did not do again, one line each, at most three; empty for a run that kept nothing. */
+export function keptLines(ev: readonly EventEnvelope[]): string[] {
+  const at = currentAttempt(ev);
+  const built = at.findLast((e) => e.type === "stage.completed" && e.stage === "implement")?.data;
+  const from = (built?.["proof_author"] as { reused_from?: unknown } | undefined)?.reused_from;
+  const turns = at.filter((e) => e.type === ("proof.kept" as string)).length;
+  const lines: string[] = [];
+  if (typeof from === "string" && from !== "") lines.push(`Kept from run ${plainLine(from, 80)}: its proof ran again here and was not written again.`);
+  if (built?.["checks_only"] === true) lines.push("No builder session ran: only the checks that were open were run.");
+  if (turns > 0) lines.push(`The proof was not run again after a turn that changed no file (${turns} ${turns === 1 ? "time" : "times"}).`);
+  return lines;
+}
 /** THE end of a run on the terminal: the label, the four lines (each open item on a line of its own), the pull request, what it cost and where the rest is.
  *  The supervisor prints this and nothing else. cost: a caller's own cost words (a partly measured run). more: the file that holds the details. */
-export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; models?: string | null; more?: string | null; dashboard?: string | null; unsigned?: string | null } = {}): string[] {
+export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; models?: string | null; more?: string | null; dashboard?: string | null; unsigned?: string | null; kept?: readonly string[] } = {}): string[] {
   const row = (name: string, text: string): string => `${labelCol(name)}${plainLine(text, 600)}`, pad = " ".repeat(LABEL_WIDTH);
   return [row("Outcome", r.label === "CANCELLED" ? "Stopped" : labelWords(r.label)), ...(o.unsigned ? [row("Signed", o.unsigned)] : []), ...fourLines(r).flatMap(([name, text]) => [row(name, text), ...(name === "Left" && r.left.length > 1 ? [...r.left.slice(0, HOLD_LINES).map((i) => `${pad}${plainLine(leftAsk(i), 300)}`), ...(r.left.length > HOLD_LINES ? [`${pad}and ${r.left.length - HOLD_LINES} more`] : [])] : [])]),
-    ...(r.pr_url ? [`${row("PR", r.pr_url)}${o.draft ? " (draft)" : ""}`] : []), row("Cost", o.cost ?? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`)), ...(o.models ? [row("Models", o.models)] : []), ...(o.dashboard ? [row("Dashboard", o.dashboard)] : []), ...(o.more ? [row("Details", o.more)] : [])];
+    ...(r.pr_url ? [`${row("PR", r.pr_url)}${o.draft ? " (draft)" : ""}`] : []), row("Cost", o.cost ?? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`)), ...(o.models ? [row("Models", o.models)] : []), ...(o.dashboard ? [row("Dashboard", o.dashboard)] : []), ...(o.kept ?? []), ...(o.more ? [row("Details", o.more)] : [])];
 }
 /** The one line a run ends with: which part of it took longest, and what that part cost. null when no stage ended.
  *  Dollars print only when every cost event carries them (the unmetered invoker's zero is not a measurement), so a partial sum is never shown as the run's. */
