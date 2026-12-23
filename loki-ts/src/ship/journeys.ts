@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { appAnswers, runScript, stubbedApp, type Outcome, type ProveOptions } from "../features/app_proof.ts";
+import { appAnswers, routeDrops, runScript, stubbedApp, type Outcome, type ProveOptions } from "../features/app_proof.ts";
 import { ensureSub, repoId, writeAtomic } from "../util/repo_record.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { actIds, appendShip, newShipId, personOf, readShip, sessionProblem, shipRecordDir, type ReadLine } from "./ledger.ts";
@@ -21,7 +21,7 @@ export const NONE_CONFIRMED = "No journey is confirmed for this repository, so a
 export interface Journey { id: string; words: string; expected: string; wrong: string[]; kind: "http" | "browser"; routes: string[]; check: string; sha256: string }
 export interface JourneysFile { v: 1; journeys: Journey[] }
 export type JourneyState = "proposed" | "confirmed" | "changed";
-export interface JourneyResult { ok: boolean | null; say: string; at: string; commit: string | null }
+export interface JourneyResult { ok: boolean | null; say: string; at: string; commit: string | null; /** it failed on a connection that was closed, not on a wrong answer */ dropped?: true }
 export interface JourneyView extends Journey { state: JourneyState; by: string | null; at: string | null; shown_to_fail: JourneyResult | null; head: JourneyResult | null; live: (JourneyResult & { target: string }) | null; flaky: boolean; counts: boolean; can: ("confirm" | "remove" | "check")[]; say: string }
 export interface JourneysState { repo: string; journeys: JourneyView[]; confirmed: number; shown_to_fail: number; can: ("propose")[]; say: string }
 export interface JourneysAnswer { confirmed: number; shown_to_fail: number; passing: number; may: boolean; reasons: string[] }
@@ -251,6 +251,8 @@ export async function checkJourneys(repoDir: string, a: { at: string; url: strin
           result = made(null, again.reason);
         } else if (await silent(again)) {
           result = made(null, NOBODY);
+        } else if (first.dropped || again.dropped || (await routeDrops(a.url, j.routes))) {
+          result.dropped = true;
         }
       }
     }

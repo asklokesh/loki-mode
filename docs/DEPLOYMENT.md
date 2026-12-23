@@ -792,7 +792,8 @@ Delivery carries the pull requests Loki opened to production. It is off until a 
    deploys to production and watches. When a confirmed journey fails on the live app, it puts nothing new live. It takes the change back by itself
    (and opens a pull request that reverts it, takes back what this kind of change may do alone, and pauses delivery) only when it is sure that change
    broke it: the journey failed on two separate looks, ten minutes apart, on the very build this change put live, nothing else arrived with that
-   build, and the journey passed on the build before. In every other case it asks you: the card in Needs you names the journey and the build, and one
+   build, and the journey passed on the build before. A journey that fails because a connection was closed before the app answered never counts here,
+   since a proxy or a network can do that to a good build. The take-back covers every target the change was put on, not only the one that fails. In every other case it asks you: the card in Needs you names the journey and the build, and one
    press takes the change back. An app that
    does not answer is not a journey that fails; Loki says so and looks again. The yes to production counts from a person named under `production.approvers`.
 

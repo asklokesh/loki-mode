@@ -123,7 +123,7 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
     const failed = counting.filter((j) => j.live?.ok === false && j.live.at >= looked_at); // a result kept from an earlier look is not this one
     const bad = failed.filter((j) => passedIn(repoDir, j.id, inBuild, env));
     const early = failed.filter((j) => !bad.includes(j));
-    if (bad.length) fails.push(blamable(repoDir, env, p, t, where, build!, bad.map((j) => j.id)));
+    if (bad.length) fails.push(blamable(repoDir, env, p, t, where, build!, bad.map((j) => j.id), new Set(bad.filter((j) => j.live!.dropped).map((j) => j.id))));
     if (bad.length) failing.push(`On ${t.name}, where build ${build!.slice(0, 12)} is live, this fails: ${bad.map((j) => j.words.replace(/[.\s]+$/, "")).join("; ")}.`); // not the words of the script: they change, and the sentence is posted
     else if (early.length && !first) unsure = `${early[0]!.words}: fails on ${t.name}, and it never passed on a build that is there, so Loki cannot tell whether something broke`;
     else if (answer.reasons.length > early.length) unsure = answer.reasons.find((x) => x !== NONE_CONFIRMED && !early.some((j) => x.startsWith(`${j.words}: fails`))) ?? `the journeys on ${t.name} could not all be told`;
@@ -134,7 +134,7 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
 
 /** Which failing journeys a live build can be blamed for: the build before it is known, is its first parent (so nothing else arrived with it), the journey passed
  *  there while it was live, and it never passed on this build or one that holds it. */
-function blamable(repoDir: string, env: NodeJS.ProcessEnv, p: Place, t: TargetSpec, environment: Environment, build: string, failing: string[]): LiveFail {
+function blamable(repoDir: string, env: NodeJS.ProcessEnv, p: Place, t: TargetSpec, environment: Environment, build: string, failing: string[], dropped: ReadonlySet<string>): LiveFail {
   const not = (why: string): LiveFail => ({ target: t.name, environment, build, ids: [], why });
   const before = liveBefore(linesFor(p.lines, t), t.name, environment, build);
   if (before === null) return not(`No build was live on ${t.name} before this one.`);
@@ -143,7 +143,8 @@ function blamable(repoDir: string, env: NodeJS.ProcessEnv, p: Place, t: TargetSp
   const passedBefore = lived.filter((j) => j.on.includes(before));
   if (!passedBefore.length) return not(`It never passed on the build that was live on ${t.name} before.`);
   const ids = passedBefore.filter((j) => !j.on.some((c) => holds(repoDir, c, build) !== false)).map((j) => j.id);
-  return ids.length ? { target: t.name, environment, build, ids, why: null } : not("It passed on this build earlier.");
+  const wrong = ids.filter((id) => !dropped.has(id)); // a wrong answer counts by itself; only dropped connections are marked
+  return ids.length ? { target: t.name, environment, build, ids: wrong.length ? wrong : ids, why: null, ...(wrong.length ? {} : { dropped: true as const }) } : not("It passed on this build earlier.");
 }
 
 /** Takes one change's build out of a place, for Loki or for a person. A later build that holds it is taken back too; a build that does not hold it is left
@@ -723,7 +724,7 @@ export const WILL: readonly string[] = [
   "Answer review comments and failed checks on the pull requests Loki opened, and keep their branches up to date.",
   "Report on each commit whether it may merge without a reviewer, and ask the code host to merge it when your rules allow that.",
   "Put a merged and VERIFIED build in preview and then staging, and run its journeys on the live app every 10 minutes once it is there.",
-  "When a confirmed journey fails on the live app, take the change back by itself only when it failed on two separate looks on the very build this change put live and passed on the build before. In every other case, stop and ask you.",
+  "When a confirmed journey fails on the live app, take the change back by itself only when it failed on two separate looks on the very build this change put live and passed on the build before. That takes it back from every target the change was put on, not only the one that fails. In every other case, a dropped connection included, stop and ask you.",
 ];
 export const STILL_YOURS: readonly string[] = [
   "Saying yes to every production deploy.",
