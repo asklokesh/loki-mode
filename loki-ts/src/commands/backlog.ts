@@ -58,7 +58,7 @@ async function takeCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o: { url
     const got = await hub.call("GET", `/v1/backlog?repo=${encodeURIComponent(repo)}&per_day=${perDay}&groups=${encodeURIComponent(groups.join(","))}`);
     if (got.status !== 200) return fail(got);
     const offer = got.body["take_offer"] as { sentence: string; shown: string } | undefined;
-    if (!offer) { err("loki control backlog take: the standing take is off, or you may not set one here\n"); return 1; }
+    if (!offer) { err(`loki control backlog take: ${got.body["on"] === false ? "Turn on Backlog in Settings, Connections first." : "you may not set a standing take here"}\n`); return 1; }
     out(`${offer.sentence}\n`);
     r = await hub.call("PUT", "/v1/backlog/take", { repo, per_day: perDay, groups, yes: true, shown: offer.shown });
   }

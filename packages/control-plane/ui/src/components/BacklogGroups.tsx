@@ -78,6 +78,7 @@ export function BacklogGroups({ repo }: { repo: string }) {
           {phone && shut[g.grp] ? null : <DataTable label={g.name} columns={columnsFor(g.grp)} rows={g.rows} rowId={(r) => r.issue} flush wrap
             summary={(r) => ({ icon: "list", title: `#${r.issue} ${r.title}`, facts: [r.question ?? r.reason, g.grp === "ready" ? r.expected?.text ?? "No estimate" : null].filter(Boolean).join(" · "), right: r.question ? <CopyButton small text={r.question} what="the question" /> : undefined })} />}
         </div>))}
+      {a.answered_week ? <p className="lk-f2">{a.answered_week === 1 ? "1 question was" : `${a.answered_week} questions were`} answered on the issue this week.</p> : null}
     </section></div>
   );
 }

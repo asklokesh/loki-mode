@@ -2,6 +2,7 @@
 // Details. Drawn with the shared parts (Button, TextArea, Tag). Own file so the dashboard lanes that edit api.ts, App.tsx and Shell.tsx do not touch it. Also the plain not-proven row (HoldLine).
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { getAnswers, postAnswer, resumeRun, type PlainHold, type QuestionCard as Card, type RunAnswer, type RunAnswers } from "../api";
+import { getIssueAnswer, type IssueAnswer } from "../lib/backlog";
 import { pulse } from "../lib/pulse";
 import { useLive, useTouch } from "../lib/touch";
 import { Button, TextArea } from "./Controls";
@@ -86,6 +87,12 @@ export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card
   const readAnswers = useCallback((): Promise<void> => { const key = `${source}/${run}`; return getAnswers(source, run).then((x) => { if (shown.current === key) setSaid(x); }); }, [source, run]);
   useEffect(() => { setSaid(null); }, [source, run]); // the answers of the run before are never offered for this one
   useLive(readAnswers, ASK_AGAIN_MS, ofRun, `${source}/${run}`);
+  const [onIssue, setOnIssue] = useState<(IssueAnswer & { of: string }) | null>(null);
+  // a run with no issue, or a Hub that keeps no issue answers, shows no line
+  const readIssue = useCallback((): Promise<void> => { const key = `${source}/${run}`; return getIssueAnswer(run).then((x) => { if (shown.current === key) setOnIssue({ ...x, of: key }); }).catch(() => undefined); }, [source, run]);
+  useLive(readIssue, ASK_AGAIN_MS, ofRun, `${source}/${run}`);
+  const issue = ofRun && onIssue?.of === `${source}/${run}` ? onIssue : null;
+  const https = (u: string | null): string | undefined => (u?.startsWith("https://") ? u : undefined);
   useEffect(() => { if (ofRun && asked) void readAnswers().catch(() => undefined); }, [ofRun, readAnswers, asked]);
   useEffect(() => { setText(""); setOwn(card.choices.length === 0); setSent(false); setMsg(null); }, [source, run, card.choices.length]);
   useEffect(() => { if (msg) status.current?.focus(); }, [msg]);
@@ -103,6 +110,10 @@ export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card
     <div className="lk-field" data-testid="question-card">
       <p className="lk-text">{card.summary}</p>
       {said ? <Answers said={said} off={busy} onChoose={(a) => void send({ choose: a.id })} /> : null}
+      {issue?.answered ? (
+        <p className="lk-help" role="status">Answered on the issue by {issue.answered.by}, {new Date(issue.answered.at).toLocaleString()}. {https(issue.answered.url) ? <a className="lk-tap" href={https(issue.answered.url)} target="_blank" rel="noreferrer">Read the comment</a> : null}</p>
+      ) : https(issue?.issue_url ?? null) ? <p className="lk-help"><a className="lk-tap" href={https(issue?.issue_url ?? null)} target="_blank" rel="noreferrer">You can also answer on the issue</a></p> : null}
+      {issue?.say ? <p className="lk-help">{issue.say}</p> : null}
       {card.choices.length > 0 || card.decidable ? (
         <div className="lk-field">
           {card.choices.map((c, i) => <Button key={i} disabled={off} onClick={() => void send(c)}>{c}</Button>)}
