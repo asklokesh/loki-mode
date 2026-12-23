@@ -8,6 +8,7 @@
 //   the signed allow line: keep. The earn bar: keep. Never alone for data: keep.
 //   guarded paths: keep; it already matches every file under .loki/, so the journey files need no row of their own
 //   a VERIFIED receipt and the holds: keep
+//   no commit of anybody else under it (13.23.1): the receipts reach down to the base without a gap
 //   a confirmed journey passes on this commit (13.23.0): a check that runs, not a case a reader judges
 // The delivery switch lives here too: off unless the newest signed deliver line of a person says on. Anything that cannot be read is off.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -18,7 +19,7 @@ import { isSettled, keptAsDelivered, settledOf, takenBack } from "../measures/ke
 import type { CardRow } from "../metrics/scorecard.ts";
 import { actIds, appendShip, newShipId, personOf, readShip, sessionProblem, shipFile, shipRecordDir, type ActIds, type ReadLine } from "./ledger.ts";
 import { CATEGORIES, categoryOf, changeOf, type Category } from "./change.ts";
-import { verifiedReceipt, type Place } from "./environments.ts";
+import { uncovered, verifiedReceipt, type Place } from "./environments.ts";
 import { judgeDir } from "./after_deploy.ts";
 import { holdsOf, holdStates, moreHolds, waitingFor } from "./holds.ts";
 import { POLICY_FILE, productionPolicy } from "./targets.ts";
@@ -134,7 +135,18 @@ export async function allowAlone(repoDir: string, category: string, by: string, 
   return { ok: true, say: `${kind} may now merge without a reviewer when VERIFIED and not held. ${record.say}` };
 }
 
-/** by null: Loki did it itself. Either the policy file or the signed line is enough to end the allow, so each is tried on its own. */
+/** The changes of this kind that may be about to merge: the code host is told no first, then the merge is disarmed. What could not be done, one sentence each. */
+async function reachOpen(repoDir: string, category: string, by: string | null, env: NodeJS.ProcessEnv): Promise<string> {
+  try {
+    const { needReviewer } = await import("./deliver_local.ts"); // it reads this module, so it is loaded here
+    return (await needReviewer(repoDir, category, by, env)).map((x) => ` ${x}`).join("");
+  } catch (e) {
+    return ` Loki could not look for a merge that is armed already: ${(e as Error).message.split("\n")[0]}. Look at the open pull requests.`;
+  }
+}
+
+/** by null: Loki did it itself. Either the policy file or the signed line is enough to end the allow, so each is tried on its own. A change of the kind that is
+ *  armed already is reached at once: the code host could merge it before the next pass. */
 export async function takeBackAlone(repoDir: string, category: string, a: { by: string | null; why: string; pr_url?: string | null }, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; say: string }> {
   let who: string | null = null;
   if (a.by !== null) {
@@ -146,7 +158,7 @@ export async function takeBackAlone(repoDir: string, category: string, a: { by: 
   if (!(CATEGORIES as readonly string[]).includes(category)) return { ok: false, say: `unknown kind of change: ${category} (there are: ${CATEGORIES.join(", ")})` };
   const named = namedIn(repoDir);
   const allowed = newestAct(linesOf(repoDir, env), category)?.data["act"] === "allow";
-  if (!named.includes(category) && !allowed) return { ok: false, say: `${category} already needs a reviewer.` };
+  if (!named.includes(category) && !allowed) return { ok: false, say: `${category} already needs a reviewer.${await reachOpen(repoDir, category, who, env)}` };
   const failed: string[] = [];
   if (named.includes(category)) {
     try {
@@ -162,7 +174,7 @@ export async function takeBackAlone(repoDir: string, category: string, a: { by: 
   }
   // one of the two done: the kind is not allowed any more
   if (failed.length > 1) return { ok: false, say: failed.join("; ") };
-  return { ok: true, say: `${category} needs a reviewer again.${failed.length ? ` Not all of it was written: ${failed[0]}` : ""}` };
+  return { ok: true, say: `${category} needs a reviewer again.${failed.length ? ` Not all of it was written: ${failed[0]}` : ""}${await reachOpen(repoDir, category, who, env)}` };
 }
 
 /** The first bad result takes a kind back: a revert, a rollback or a linked incident of a change of that kind. Returns the kinds it took back. */
@@ -210,6 +222,10 @@ export async function mergeAnswer(p: Place, base: string, head: string): Promise
   if (guarded) reasons.push(guarded);
   const receipt = await verifiedReceipt(p.repoDir, p.recordDir, head);
   if ("why" in receipt) reasons.push(`only a VERIFIED change may merge without a reviewer: ${receipt.why}`);
+  else {
+    const gap = await uncovered(p.repoDir, p.recordDir, base, head);
+    if (gap) reasons.push(gap);
+  }
   const asked = "why" in receipt ? "" : receipt.asked;
   const found = holdsOf(change, asked);
   // the same reading a production deploy gets, asked only when nothing else already needs a reviewer

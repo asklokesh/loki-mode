@@ -11,7 +11,7 @@ import { readEvents } from "../engine10/events.ts";
 import { labelWords } from "../engine10/output.ts";
 import { currentLabel, type Obj } from "../engine10/types.ts";
 import { copyTree, ensureSub, withGate } from "../util/repo_record.ts";
-import { DEFECT_OPEN_LEAD, readVerdict } from "../util/label_gate.ts";
+import { DEFECT_OPEN_LEAD, NO_RECORD, readVerdict } from "../util/label_gate.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { checkAfter, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeHealth, proofAtCommit, proofAtReceipt, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
 import { changeOf, type Change } from "./change.ts";
@@ -96,6 +96,7 @@ function dataWaits(lines: readonly ReadLine[], target: string, environment: Envi
 // ---------- the receipt ----------
 
 export interface BuildReceipt { run_id: string; sha256: string; asked: string; folder: string }
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const PROVEN: readonly unknown[] = ["VERIFIED", "ALREADY_SATISFIED"];
 
 /** The VERIFIED receipt of a build: a run sealed exactly this commit, or a commit with exactly these files, and its signature holds here. */
@@ -110,8 +111,9 @@ export function actAt(p: Place, commit: string | null): ReturnType<typeof actOf>
   if (commit) { try { tree = safeGit(p.repoDir, ["rev-parse", `${commit}^{tree}`]).trim(); } catch { /* a commit this checkout does not have */ } }
   return actOf(receiptRoots(p.repoDir, p.recordDir), commit ? { commit, tree } : null, p.env, p.act);
 }
-export async function verifiedReceipt(repoDir: string, recordDir: string, commit: string): Promise<BuildReceipt | { why: string }> {
+export async function verifiedReceipt(repoDir: string, recordDir: string, commit: string): Promise<BuildReceipt | { why: string; older?: boolean }> {
   const tree = safeGit(repoDir, ["rev-parse", `${commit}^{tree}`]).trim();
+  let older = false;
   let why = `no Loki run sealed ${commit.slice(0, 12)} or the same files`;
   for (const root of receiptRoots(repoDir, recordDir)) {
     let ids: string[] = [];
@@ -131,7 +133,11 @@ export async function verifiedReceipt(repoDir: string, recordDir: string, commit
       if (r["head_sha"] !== commit && r["tree"] !== tree) continue;
       const read = readVerdict(r); // the one rule for a stored word: a finding still open lowers a stored VERIFIED
       if (!PROVEN.includes(read.verdict)) {
-        why = read.why !== null && read.why.startsWith(DEFECT_OPEN_LEAD) ? `run ${id} is not VERIFIED now: ${read.why.replace(/\bDEFECT\b/g, "fault")}` : `run ${id} ended ${labelWords(currentLabel(read.verdict))}, not VERIFIED`;
+        why = read.why !== null && read.why.startsWith(DEFECT_OPEN_LEAD) ? `run ${id} is not VERIFIED now: ${read.why.replace(/\bDEFECT\b/g, "fault")}`
+          : read.why === NO_RECORD ? `run ${id} was sealed VERIFIED by an older version of Loki, and its record cannot show the check that proves it, so it does not count as VERIFIED now`
+          : read.why !== null ? `run ${id} was sealed VERIFIED and does not count as VERIFIED now: ${read.why}`
+          : `run ${id} ended ${labelWords(currentLabel(read.verdict))}, not VERIFIED`;
+        older = read.why === NO_RECORD;
         continue;
       }
       const v = await (await import("../engine10/verify_cmd.ts")).verifyReceipt(path);
@@ -140,9 +146,51 @@ export async function verifiedReceipt(repoDir: string, recordDir: string, commit
         return { run_id: id, sha256: v.receiptSha256, folder: join(root, id), asked: [intake?.["title"], intake?.["task"]].filter((x) => typeof x === "string").join("\n") };
       }
       why = `the receipt of run ${id} does not check out here (${v.reasons[0] ?? v.verdict})`;
+      older = false;
     }
   }
-  return { why };
+  return { why, older };
+}
+
+/** The first commit of `head` that no VERIFIED run of Loki covers and `base` does not hold, as a sentence; null when every one is covered. A receipt covers only what lies
+ *  between the commit it was measured from and the one it sealed: a run on top of somebody else's commit says nothing about that commit. So the receipts are followed
+ *  down, each to the commit it was measured from, until that one is in the base. A plain merge of the base into the branch adds nothing of its own and is passed. */
+export async function uncovered(repoDir: string, recordDir: string, base: string, head: string): Promise<string | null> {
+  const git = (args: string[]): string => safeGit(repoDir, args);
+  const under = (small: string, big: string): boolean => { try { git(["merge-base", "--is-ancestor", small, big]); return true; } catch { return false; } };
+  const all = receiptRoots(repoDir, recordDir).flatMap((root) => {
+    let ids: string[] = [];
+    try { ids = readdirSync(root); } catch { /* no runs kept there */ }
+    return ids.flatMap((id) => {
+      const path = join(root, id, "receipt.json");
+      try {
+        const r = JSON.parse(readFileSync(path, "utf8")) as Obj;
+        return FULL_SHA.test(String(r["base_sha"])) ? [{ path, r, from: String(r["base_sha"]) }] : [];
+      } catch { return []; }
+    });
+  });
+  const { verifyReceipt } = await import("../engine10/verify_cmd.ts");
+  const { mergeOnly } = await import("../util/pr_lessons.ts");
+  const intact = async (path: string): Promise<boolean> => { const v = await verifyReceipt(path); return v.verdict === "VERIFIED" && !!v.receiptSha256; };
+  const seen = new Set<string>();
+  let gap = head;
+  const reaches = async (at: string): Promise<boolean> => {
+    if (under(at, base)) return true;
+    if (seen.has(at)) return false;
+    seen.add(at);
+    gap = at;
+    const tree = git(["rev-parse", `${at}^{tree}`]).trim();
+    const parents = git(["rev-list", "--parents", "-n", "1", at]).trim().split(" ").slice(1);
+    for (const { path, r, from } of all) {
+      if (from === at || !(r["head_sha"] === at || (at === head && r["tree"] === tree)) || !under(from, at)) continue;
+      const brought = parents.length === 2 && r["head_sha"] === at && from === parents[0] && under(parents[1]!, base) && mergeOnly(r, git, from, at, parents[1]!);
+      if ((readVerdict(r).verdict === "VERIFIED" || brought) && (await intact(path)) && (await reaches(from))) return true;
+    }
+    return false;
+  };
+  if (await reaches(head)) return null;
+  const by = git(["log", "-1", "--format=%an", gap]).replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80);
+  return `commit ${gap.slice(0, 12)} by ${by || "an unnamed author"} is in this change, and no VERIFIED run of Loki covers it`;
 }
 
 // ---------- the gate ----------
@@ -200,7 +248,7 @@ export async function prepare(p: Place, a: { target: string; environment: Enviro
   }
   const receipt = await verifiedReceipt(p.repoDir, p.recordDir, a.commit);
   if ("why" in receipt) {
-    if (a.environment === "production") no(`production needs a VERIFIED build: ${receipt.why}`);
+    if (a.environment === "production") no(`production needs a VERIFIED build: ${receipt.why}${receipt.older ? `. Nothing seals the same commit again: make the next change with loki start, and deploy the build that it seals VERIFIED` : ""}`);
   } else got.receipt = receipt;
   const before = NEEDS[a.environment];
   if (before) {

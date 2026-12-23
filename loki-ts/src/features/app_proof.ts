@@ -26,7 +26,7 @@ export const NOT_DETECTED = "the script does not detect the missing behaviour";
 
 export type LineState = "shown" | "not_shown" | "not_runnable";
 export interface LineScript { n: number; line: string; kind: "http" | "browser"; routes: string[]; script: string | null }
-export interface Outcome { state: LineState; reason: string; recording: string | null }
+export interface Outcome { state: LineState; reason: string; recording: string | null; /** the script ended on a connection nobody answered, so its failure says nothing about the app */ unanswered?: true }
 export interface StubOut { result: "fails" | "passes" | "not_run"; reason: string }
 export interface LineRecord { n: number; line: string; kind: "http" | "browser"; routes: string[]; script_file: string | null; /** Of the script as it was run: a kept script that no longer matches is not run again. */ script_sha256: string | null; local: Outcome; stub_out: StubOut; live: Outcome | null; state: LineState; reason: string }
 export interface AppProof {
@@ -75,6 +75,17 @@ export function parseScripts(text: string | null, lines: readonly string[]): Lin
 }
 
 // ---- running one script ----
+const NO_CONNECTION = /\b(ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|UND_ERR_(CONNECT|HEADERS|BODY)_TIMEOUT|UND_ERR_SOCKET|ERR_(CONNECTION|NAME_NOT_RESOLVED|TIMED_OUT|ADDRESS_UNREACHABLE)\w*)\b/;
+/** Whether anything answers at the app's address. No connection, no answer in ten seconds and 502, 503 or 504 (a door with nothing behind it) are no; any other answer, an error page too, is the app's own. */
+export async function appAnswers(url: string, timeoutMs = 10_000): Promise<boolean> {
+  try {
+    const r = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    await r.body?.cancel();
+    return ![502, 503, 504].includes(r.status);
+  } catch {
+    return false;
+  }
+}
 export interface RunOptions { dir: string; timeoutMs?: number; env?: Record<string, string> }
 /** The environment a line script gets: the plain test environment without any variable that looks like a credential, by the rule a session's environment follows (secretShapedName: cloud account names, a URL that carries a password) and by name (KEY, TOKEN, SECRET, PASSWORD, CREDENTIAL, AUTH, SESSION). */
 export const scriptEnv = (base: NodeJS.ProcessEnv = process.env): Record<string, string> => Object.fromEntries(Object.entries(plainTestEnv(base)).filter(([k, v]) => !secretShapedName(k, v) && !/(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|SESSION)/i.test(k)));
@@ -88,14 +99,14 @@ export function runScript(file: string, url: string, tag: string, n: number, o: 
   mkdirSync(recordDir, { recursive: true });
   return new Promise<Outcome>((resolve) => {
     let out = "", done = false, timer: ReturnType<typeof setTimeout> | undefined;
-    const settle = (state: LineState, reason: string): void => {
+    const settle = (state: LineState, reason: string, unanswered = false): void => {
       if (done) return;
       done = true; if (timer) clearTimeout(timer);
       writeFileSync(`${rec}.log`, maskOutbound(tail(out, 20_000)) + (out.endsWith("\n") || out === "" ? "" : "\n"));
       const video = readdirSync(recordDir).filter((f) => f.endsWith(".webm")).sort().pop();
       let recording = `${APP_PROOF_DIR}/line-${n}.${tag}.log`;
       if (video) { copyFileSync(join(recordDir, video), `${rec}.webm`); recording = `${APP_PROOF_DIR}/line-${n}.${tag}.webm`; }
-      resolve({ state, reason: maskOutbound(reason).slice(0, 300), recording });
+      resolve({ state, reason: maskOutbound(reason).slice(0, 300), recording, ...(unanswered ? { unanswered: true as const } : {}) });
     };
     let child;
     try { child = spawn("node", [file], { cwd: o.dir, env: { ...scriptEnv(), ...(o.env ?? {}), APP_URL: url, RECORD_DIR: recordDir }, stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { settle("not_runnable", `could not start node: ${(e as Error).message}`); return; }
@@ -105,7 +116,7 @@ export function runScript(file: string, url: string, tag: string, n: number, o: 
     child.on("close", (code, sig) => {
       const said = lastLine(out);
       if (code === 0) settle("shown", said || "the script passed");
-      else if (code === 1) settle("not_shown", said || "the script failed");
+      else if (code === 1) settle("not_shown", said || "the script failed", NO_CONNECTION.test(out));
       else settle("not_runnable", sig ? `the script was stopped (${sig})` : `the script ended with exit code ${code}${said ? `: ${said}` : ""}`);
     });
     timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } settle("not_runnable", `the script did not finish in ${Math.round((o.timeoutMs ?? 30_000) / 1000)} seconds`); }, o.timeoutMs ?? 30_000);

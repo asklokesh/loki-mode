@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
 import { applyUndo } from "../commands/undo_apply.ts";
 import { readEvents } from "../engine10/events.ts";
-import { STATUS_NAME, answeredFor, deliverLine, deliverOff, deliverSay, deliverState, mergeAnswer, takeBackAlone, type DeliverState } from "./merge_policy.ts";
+import { STATUS_NAME, allowedKinds, answeredFor, deliverLine, deliverOff, deliverSay, deliverState, mergeAnswer, takeBackAlone, type DeliverState } from "./merge_policy.ts";
 import { codeHost } from "../integrations/code_hosts.ts";
 import { unsupported, type AdapterResult } from "../integrations/adapter.ts";
 import { appendDeliveryEvent, originRepo } from "../integrations/delivery.ts";
@@ -23,7 +23,7 @@ import { liveUrl } from "./after_deploy.ts";
 import { actAt, goesBackTo, linesFor, moveTo, placeOf, rollBack, verifiedReceipt, yesLine, type Place } from "./environments.ts";
 import type { TargetSpec } from "./targets.ts";
 import { shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
-import { ended, mayBeArmed, newRecord, readRecords, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
+import { ended, endUnknown, liveFails, mayBeArmed, mayKey, newRecord, readRecords, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
 import { NONE_CONFIRMED, checkJourneys, journeysAnswer, journeysState, passedIn } from "./journeys.ts";
 
 const no = (reason: string, unsure = false): { ok: false; reason: string; retryable: boolean; unsure?: true } => ({ ok: false, reason, retryable: true, ...(unsure ? { unsure: true as const } : {}) });
@@ -122,7 +122,7 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
     const failed = counting.filter((j) => j.live?.ok === false);
     const bad = failed.filter((j) => passedIn(repoDir, j.id, inBuild, env));
     const early = failed.filter((j) => !bad.includes(j));
-    if (bad.length) failing.push(...bad.map((j) => `${j.words}: fails: ${j.live!.say}`));
+    if (bad.length) failing.push(`On ${t.name}, where build ${build!.slice(0, 12)} is live, this fails: ${bad.map((j) => j.words.replace(/[.\s]+$/, "")).join("; ")}.`); // not the words of the script: they change, and the sentence is posted
     else if (early.length && !first) unsure = `${early[0]!.words}: fails on ${t.name}, and it never passed on a build that is there, so Loki cannot tell whether something broke`;
     else if (answer.reasons.length > early.length) unsure = answer.reasons.find((x) => x !== NONE_CONFIRMED && !early.some((j) => x.startsWith(`${j.words}: fails`))) ?? `the journeys on ${t.name} could not all be told`;
   }
@@ -178,7 +178,11 @@ export async function revertPull(repoDir: string, r: DeliveryRecord, env: NodeJS
     const id = `deliver-${r.change}`;
     const branch = `loki/undo-${id}`;
     const dir = ensureSub(shipRecordDir(repoDir, env), "deliver");
-    if (tryGit(repoDir, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`) === null) {
+    const made = tryGit(repoDir, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`);
+    // a branch that adds nothing is what a process left that died before it wrote the revert
+    const empty = made !== null && tryGit(repoDir, "rev-list", "--count", `origin/${r.base}..${branch}`) === "0";
+    if (empty) git(repoDir, "update-ref", "-d", `refs/heads/${branch}`, made!);
+    if (made === null || empty) {
       const out: string[] = [];
       const code = await applyUndo(
         { run_id: id, verdict: "UNCHECKED" as never, base_sha: parents[0]!, head_sha: r.merge_commit, branch: r.branch, branch_local: false, remote_branches: [], default_branch: `origin/${r.base}`, pr_url: r.pr_url, commits: shas.map((sha) => ({ sha, subject: r.title, state: "on-default" as const })), excluded_other_runs: 0, branch_extra_commits: 0, actions: [`revert ${r.pr_url}`], warnings: [] },
@@ -197,6 +201,24 @@ export async function revertPull(repoDir: string, r: DeliveryRecord, env: NodeJS
     return no(said(e));
   }
 }
+
+/** The revert pull request that is open for a change, from what was kept here or from the host. */
+async function revertOpen(repoDir: string, r: DeliveryRecord, env: NodeJS.ProcessEnv): Promise<AdapterResult<{ pr_url: string } | null>> {
+  const kept = revertUrl(shipRecordDir(repoDir, env), r.change);
+  if (kept) return yes({ pr_url: kept });
+  const pinnedOrigin = originOf(repoDir);
+  const open = await codeHost(pinnedOrigin, env).listChanges({ repoDir, pinnedOrigin, env, branchPrefix: "loki/undo-" });
+  if (!open.ok) return open;
+  const url = open.value.find((c) => c.head === `loki/undo-deliver-${r.change}` && !c.fork)?.url;
+  return yes(url ? { pr_url: url } : null);
+}
+const revertUrl = (record: string, change: string): string | null => {
+  try {
+    return readFileSync(join(record, "deliver", `${change}.revert-url`), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+};
 
 /** What the address runs that were kept under `root` since `before` cost; null when one of them has no measured cost. */
 function addressCost(root: string, before: ReadonlySet<string>): number | null {
@@ -242,6 +264,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     save: (r) => {
       const kept = readRecords(record).find((x) => x.change === r.change);
       // a person's undo or off wrote a step meanwhile: theirs stands, unless the merge may be armed, which has to stay known until it is disarmed
+      if (!mayBeArmed(r) && kept?.intent?.press && !r.intent?.press) throw new Error("a person is undoing a step of this delivery, so this step was dropped");
       if (!mayBeArmed(r) && kept?.steps.some((s, i) => r.steps[i]?.at !== s.at || r.steps[i]?.by !== s.by)) throw new Error("a person changed this delivery meanwhile, so this step was dropped");
       writeRecord(record, r);
     },
@@ -251,6 +274,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     },
     // two changes that are both answered would hold each other for ever: the one opened first goes first
     mergeTurn: (r) => !readRecords(record).some((o) => o.repo === r.repo && o.change !== r.change && (o.state === "armed" || (o.state === "answered" && `${o.opened_at} ${o.change}` < `${r.opened_at} ${r.change}`))),
+    newest: (r) => !readRecords(record).some((o) => o.repo === r.repo && o.change !== r.change && (o.state === "live" || o.state === "watching") && `${o.merged_at ?? ""} ${o.change}` > `${r.merged_at ?? ""} ${r.change}`),
     look,
     rules: async (r) => {
       const lack = lacks("branchRules", "read branch rules");
@@ -311,9 +335,18 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
         fetched(repoDir, head);
         const a = await mergeAnswer(placeOf(repoDir, env), git(repoDir, "rev-parse", `origin/${r.base}`), head);
         if (!on()) return no(OFF);
-        const post = await host.setStatus({ repoDir, sha: head, state: a.may ? "success" : "failure", context: STATUS_NAME, description: (a.may ? `${a.category}: VERIFIED, no reviewer needed` : a.reasons[0]!).slice(0, 139), pinnedOrigin, env });
-        if (!post.ok && !post.unsupported) return no(post.reason); // the same status again changes nothing, so this act may be tried again
-        return yes({ may: a.may, category: a.category, reasons: a.reasons });
+        const answer = { may: a.may, category: a.category as string, reasons: a.reasons };
+        if (a.may && r.done.includes(mayKey(r))) return yes(answer); // the commit says so already
+        const post = (state: "success" | "failure", description: string) => host.setStatus({ repoDir, sha: head, state, context: STATUS_NAME, description: description.slice(0, 139), pinnedOrigin, env });
+        const told = await post(a.may ? "success" : "failure", a.may ? `${a.category}: VERIFIED, no reviewer needed` : a.reasons[0]!);
+        if (!told.ok && !told.unsupported) return no(told.reason); // the same status again changes nothing, so this act may be tried again
+        if (a.may && !allowedKinds(repoDir, env).includes(a.category)) {
+          // taken back while the host was being told yes: the last word on the commit is the no
+          const why = againSay(a.category);
+          const last = await post("failure", why);
+          return last.ok || last.unsupported ? yes({ ...answer, may: false, reasons: [why] }) : no(last.reason);
+        }
+        return yes(answer);
       } catch (e) {
         return no(said(e));
       }
@@ -378,10 +411,11 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
       return carries(repoDir, s, commit) ? true : holds(repoDir, s.commit, commit) === false ? false : null;
     },
     revert: async (r) => (on() ? revertPull(repoDir, r, env) : no(OFF)),
+    reverted: (r) => revertOpen(repoDir, r, env),
     takeKindBack: async (r, why) => {
       if (!r.category) return done;
       const got = await takeBackAlone(repoDir, r.category, { by: null, why, pr_url: r.pr_url }, env);
-      return got.ok || / already needs a reviewer\.$/.test(got.say) ? done : no(got.say);
+      return got.ok || / already needs a reviewer\./.test(got.say) ? done : no(got.say);
     },
     pause: (why) => {
       const got = deliverOff(repoDir, { by: null, why, act: "pause" }, env);
@@ -392,6 +426,125 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
       if (on()) await comment(r.change, `loki-delivery-${r.state}-${(r.head ?? "").slice(0, 12)}-${createHash("sha256").update(sentence).digest("hex").slice(0, 8)}`, sentence);
     },
   };
+}
+
+const againSay = (category: string): string => `${category} changes need a reviewer again, so a person merges this one.`;
+/** A kind of change was taken back. For every open change of it that Loki said yes to: the no goes on the commit first, because that is what the code host obeys,
+ *  then the merge is disarmed, then the yes is dropped. Works while delivery is off. Returns a sentence for each thing that could not be done. */
+export async function needReviewer(repoDir: string, category: string, by: string | null, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  const record = shipRecordDir(repoDir, env);
+  const due = readRecords(record).filter((r) => !ended(r) && r.merge_commit === null && r.category === category && (mayBeArmed(r) || r.done.includes(mayKey(r))));
+  if (!due.length) return [];
+  const deps = localDeps(repoDir, env), pinnedOrigin = originOf(repoDir), host = codeHost(pinnedOrigin, env);
+  const why = againSay(category), failed: string[] = [];
+  const because = (reason: string): string => redactSecrets(reason).replace(/\.$/, "");
+  for (const r of due) {
+    try {
+      for (const sha of new Set([r.head, r.armed_head])) {
+        if (sha === null) continue;
+        const post = await host.setStatus({ repoDir, sha, state: "failure", context: STATUS_NAME, description: why.slice(0, 139), pinnedOrigin, env });
+        if (!post.ok && !post.unsupported) failed.push(`The code host was not told about ${r.pr_url}: ${because(post.reason)}.`);
+      }
+      const off = mayBeArmed(r) ? await deps.disarm(r) : null;
+      if (off && !off.ok) failed.push(`${r.pr_url} may still merge by itself, because it could not be disarmed: ${because(off.reason)}. Disarm it on the code host.`);
+      const now = readRecords(record).find((x) => x.change === r.change); // the host took a while, and a pass may have gone on meanwhile
+      if (!now || ended(now) || now.merge_commit !== null) continue;
+      now.done = now.done.filter((k) => k !== mayKey(now)); // with no yes the next pass disarms what could not be disarmed here
+      if (off?.ok) {
+        now.armed_head = null;
+        now.intent = null;
+        now.state = "waiting_for_merge";
+        now.steps.push({ n: now.steps.length + 1, at: new Date().toISOString(), state: now.state, act: "disarm", by, say: why, ok: true, undo: null, undone: false, ids: now.ids, trace_id: now.trace_id });
+      }
+      if (now.state === "waiting_for_merge" || now.state === "answered") now.waits = why;
+      writeRecord(record, now);
+      if (off?.ok) deps.emit(now, now.steps.at(-1)!);
+    } catch (e) {
+      failed.push(`${r.pr_url}: ${said(e)}.`);
+    }
+  }
+  return failed;
+}
+
+/** The process of a person's undo is still there. */
+const pressLive = (i: NonNullable<DeliveryRecord["intent"]>): boolean => !!i.press && holderLive(i.press.host, i.press.pid, i.press.start, !(Date.now() - Date.parse(i.at) < 3_600_000));
+const UNDO_ACT = { disarm: "disarm", revert: "revert", take_back_preview: "take_back", take_back_staging: "take_back", take_back_production: "take_back" } as const;
+/** A person's own undo of one step. It only takes back, so it also works while delivery is off. The press is written down before the act: when this process dies the next
+ *  pass finishes it (finish), and that pass acts again only when a look shows that it did not happen. */
+export async function undoStep(repoDir: string, env: NodeJS.ProcessEnv, a: { change: string; n: number; by: string; finish?: boolean }): Promise<{ ok: boolean; say: string; record: DeliveryRecord | null }> {
+  const record = shipRecordDir(repoDir, env);
+  const refuse = (say: string): { ok: boolean; say: string; record: null } => ({ ok: false, say, record: null });
+  const r = readRecords(record).find((x) => x.change === a.change);
+  if (!r) return refuse(`There is no delivery of change ${a.change} here.`);
+  const undo = undoOf(r, a.n);
+  const target = r.steps.find((s) => s.n === a.n);
+  const was = r.intent;
+  if (was && pressLive(was)) return refuse(`${was.press!.by} is undoing a step of change ${a.change} right now. Try again when that has ended.`);
+  if (!undo || !target || target.undone) {
+    if (a.finish) writeRecord(record, { ...r, intent: null }); // what was pressed cannot be undone any more
+    return refuse(`Step ${a.n} of change ${a.change} cannot be undone.`);
+  }
+  if (!a.finish && was !== null && passRuns(record)) return refuse(`Loki is in the middle of an act on change ${a.change} (${was.act.replace(/_/g, " ")}). Try again when it has ended, or turn delivery off first.`);
+  const act = UNDO_ACT[undo], where = act === "take_back" ? (undo.slice("take_back_".length) as Environment) : null, commit = r.merge_commit;
+  if (where && commit === null) return refuse(`The merged commit of change ${a.change} is not known, so nothing was moved.`);
+  const places = where ? r.targets.filter((x) => r.done.includes(`deploy_${where}:${x}:${commit}`) && !r.done.includes(`no_${where}:${x}`)) : [];
+  const deps = localDeps(repoDir, env);
+  const wait = (why: string): { ok: boolean; say: string; record: DeliveryRecord } => {
+    r.waits = why;
+    writeRecord(record, r);
+    return { ok: false, say: why, record: r };
+  };
+  let open: { pr_url: string } | null = null;
+  if (a.finish && where && places.some((t) => deps.there(where, t, commit!) === null)) return wait(endUnknown(act));
+  if (a.finish && act === "revert") {
+    const seen = await deps.reverted(r);
+    if (!seen.ok) return wait(seen.reason);
+    open = seen.value;
+  }
+  r.intent = { key: `undo:${a.n}`, act, at: new Date().toISOString(), press: { by: a.by, n: a.n, host: rawHostId(), pid: process.pid, start: processStartTime(process.pid) ?? "" } };
+  writeRecord(record, r);
+  let ok = true, again = false, say = "";
+  try {
+    if (act === "disarm") {
+      const got = await deps.disarm(r);
+      ok = got.ok;
+      again = !got.ok && got.retryable;
+      say = got.ok ? `${a.by} disarmed the merge.` : got.reason;
+    } else if (act === "revert") {
+      const got: AdapterResult<{ pr_url: string }> = open ? yes(open) : await revertPull(repoDir, r, env);
+      ok = got.ok;
+      again = !got.ok && got.retryable;
+      say = got.ok ? `${a.by} opened a revert pull request: ${got.value.pr_url}` : got.reason;
+    } else {
+      const heard: string[] = [];
+      for (const t of places) {
+        const m = await takeBackBuild(repoDir, env, { target: t, environment: where!, commit: commit!, by: a.by, reason: "undone by a person" });
+        ok &&= m.ok;
+        again ||= !m.ok && m.retryable && !m.unsure;
+        heard.push(m.ok ? m.value.say : m.reason);
+      }
+      say = `${ok ? `${a.by} took ${where} back.` : `${where} could not be taken back.`} ${heard.join("; ")}`;
+    }
+  } catch (e) {
+    r.intent = was?.press ? null : was;
+    writeRecord(record, r);
+    throw e;
+  }
+  if (a.finish && !ok && again) return wait(say); // the press stays, and the next pass tries again
+  const state: DeliverStateName = !ok ? r.state : undo === "take_back_production" ? "taken_back" : "stopped";
+  const s: DeliverStep = { n: r.steps.length + 1, at: new Date().toISOString(), state, act, by: a.by, say, ok, undo: null, undone: false, ids: r.ids, trace_id: r.trace_id };
+  r.steps.push(s);
+  r.intent = ok || was?.press ? null : was;
+  if (ok) {
+    target.undone = true;
+    r.state = state;
+    r.waits = say;
+    r.armed_head = null;
+    r.ended_at = s.at;
+  }
+  writeRecord(record, r);
+  deps.emit(r, s);
+  return { ok, say, record: r };
 }
 
 export type PassStep = DeliverStep & { change: string; pr_url: string };
@@ -490,15 +643,25 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
       const why = await takeIn(repoDir, env, record);
       if (why) failed.push(`The open pull requests could not be read: ${why}`);
     }
-    // the change merged last goes first: it is the build that is there now, so a journey that breaks is laid to it and not to an older change
+    const named = (after: DeliveryRecord, before: number): PassStep[] => after.steps.slice(before).map((s) => ({ ...s, change: after.change, pr_url: after.pr_url }));
+    for (const r of readRecords(record)) {
+      if (!r.intent?.press || pressLive(r.intent)) continue; // a person's undo whose process died is finished first
+      try {
+        const got = await undoStep(repoDir, env, { change: r.change, n: r.intent.press.n, by: r.intent.press.by, finish: true });
+        if (got.record) steps.push(...named(got.record, r.steps.length));
+      } catch (e) {
+        failed.push(`${basename(r.pr_url)}: ${said(e)}`);
+      }
+    }
+    // the change merged last goes first: it is the one that speaks about what is live
     const due = inTurn(readRecords(record).filter((x) => !ended(x)), Date.now()).sort((a, b) => (b.merged_at ?? "").localeCompare(a.merged_at ?? "") || a.opened_at.localeCompare(b.opened_at)).map((x) => x.change);
     for (const change of due) {
       const r = readRecords(record).find((x) => x.change === change); // read again: a pass is long, and a person may have undone it meanwhile
-      if (!r || ended(r)) continue;
+      if (!r || ended(r) || r.intent?.press) continue;
       const before = r.steps.length;
       try {
         const after = await step(r, deps);
-        steps.push(...after.steps.slice(before).map((s) => ({ ...s, change: after.change, pr_url: after.pr_url })));
+        steps.push(...named(after, before));
       } catch (e) {
         failed.push(`${basename(r.pr_url)}: ${said(e)}`);
       }
@@ -511,15 +674,15 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
 }
 
 export interface DeliveryChangeView { change: string; pr_url: string; title: string; state: DeliverStateName; say: string; waits: string | null; run_id: string | null; trace_id: string | null; steps: (DeliverStep & { can_undo: boolean })[] }
-export interface DeliveryView { repo: string; state: DeliverState; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string }; host: { can_arm: boolean; say: string }; changes: DeliveryChangeView[]; batches: { target: string; commit: string; changes: string[]; /** the people whose yes counts, by name */ approvers: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null; /** a person said what they think of it */ answered: boolean }[]; can: ("on" | "off")[] }
+export interface DeliveryView { repo: string; state: DeliverState; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string }; host: { can_arm: boolean; say: string }; changes: DeliveryChangeView[]; batches: { target: string; commit: string; changes: string[]; /** the people whose yes counts, by name */ approvers: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null; /** a person said what they think of it */ answered: boolean }[]; /** a journey fails on what is live: the change that says so, and the step whose undo takes it back */ failing: { change: string; pr_url: string; at: string; say: string; step: number | null }[]; can: ("on" | "off")[] }
 /** What delivery asks of a person, read from this machine alone: no code host and no cost of past runs. */
-export type DeliveryAsks = Pick<DeliveryView, "repo" | "state" | "say" | "changes" | "batches" | "taken_back" | "can">;
+export type DeliveryAsks = Pick<DeliveryView, "repo" | "state" | "say" | "changes" | "batches" | "taken_back" | "failing" | "can">;
 
 export const WILL: readonly string[] = [
   "Answer review comments and failed checks on the pull requests Loki opened, and keep their branches up to date.",
   "Report on each commit whether it may merge without a reviewer, and ask the code host to merge it when your rules allow that.",
   "Put a merged and VERIFIED build in preview and then staging, and run its journeys on the live app every 10 minutes once it is there.",
-  "Take a build back, open a revert pull request and pause delivery when a confirmed journey fails on what is live.",
+  "Stop and ask you when a confirmed journey fails on the live app: it takes nothing back by itself, and a person takes the change back with one press.",
 ];
 export const STILL_YOURS: readonly string[] = [
   "Saying yes to every production deploy.",
@@ -585,20 +748,14 @@ export function deliveryAsks(repoDir: string, env: NodeJS.ProcessEnv = process.e
       return changes.length ? [{ target: t.name, commit: there.commit, changes, approvers: p.policy.approvers.map((x) => x.name), say: changes.length === 1 ? `1 change is on staging of ${t.name} and waits for a yes.` : `${changes.length} changes are on staging of ${t.name} and wait for a yes.` }] : [];
     });
   }
-  const revertUrl = (change: string): string | null => {
-    try {
-      return readFileSync(join(record, "deliver", `${change}.revert-url`), "utf8").trim() || null;
-    } catch {
-      return null;
-    }
-  };
   return {
     repo: repoId(repoDir).key,
     state,
     say: deliverSay(repoDir, env),
     changes: records.map((r) => ({ change: r.change, pr_url: r.pr_url, title: r.title, state: r.state, say: stateSay(r), waits: r.waits, run_id: r.run_id, trace_id: r.trace_id, steps: r.steps.map((s) => ({ ...s, can_undo: !s.undone && undoOf(r, s.n) !== null })) })),
     batches,
-    taken_back: records.filter((r) => r.state === "taken_back").map((r) => ({ change: r.change, pr_url: r.pr_url, at: r.ended_at ?? r.opened_at, say: stateSay(r), revert_url: revertUrl(r.change), answered: !!r.steps.at(-1)?.by /* a person took it back themselves */ || answered(r.change, r.ended_at ?? r.opened_at) })),
+    taken_back: records.filter((r) => r.state === "taken_back").map((r) => ({ change: r.change, pr_url: r.pr_url, at: r.ended_at ?? r.opened_at, say: stateSay(r), revert_url: revertUrl(record, r.change), answered: !!r.steps.at(-1)?.by /* a person took it back themselves */ || answered(r.change, r.ended_at ?? r.opened_at) })),
+    failing: records.flatMap((r) => { const f = liveFails(r); return f ? [{ change: r.change, pr_url: r.pr_url, ...f, merged_at: r.merged_at ?? "" }] : []; }).sort((a, b) => b.merged_at.localeCompare(a.merged_at)).slice(0, 1).map(({ merged_at: _, ...f }) => f),
     can: state.on ? ["off"] : ["on"],
   };
 }

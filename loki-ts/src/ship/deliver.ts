@@ -14,8 +14,9 @@ export type DeliverAct = "answer" | "post_answer" | "arm" | "disarm" | "deploy_p
 export type DeliverUndo = "disarm" | "revert" | "take_back_preview" | "take_back_staging" | "take_back_production";
 /** by null: Loki. */
 export interface DeliverStep { n: number; at: string; state: DeliverStateName; act: DeliverAct | null; by: string | null; say: string; ok: boolean; undo: DeliverUndo | null; undone: boolean; ids: ActIds; trace_id: string | null }
-export interface DeliverIntent { key: string; act: DeliverAct; at: string }
-export interface DeliveryRecord { v: 1; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; done: string[]; spent_usd: number; answers: number; steps: DeliverStep[] }
+/** press: a person's own undo of step n, and the process that does it. Loki finishes it when that process died. */
+export interface DeliverIntent { key: string; act: DeliverAct; at: string; press?: { by: string; n: number; host: string; pid: number; start: string } }
+export interface DeliveryRecord { v: 1; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; done: string[]; spent_usd: number; answers: number; steps: DeliverStep[] }
 type R<T = undefined> = AdapterResult<T>;
 export interface DeliverDeps {
   now(): Date;
@@ -25,12 +26,15 @@ export interface DeliverDeps {
   emit(r: DeliveryRecord, s: DeliverStep): void;
   /** false while another change of this repository is in answered or armed. */
   mergeTurn(r: DeliveryRecord): boolean;
+  /** No later change of this repository is live or being watched: the one change that speaks about what is live. */
+  newest(r: DeliveryRecord): boolean;
   look(r: DeliveryRecord): Promise<R<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit: string | null; merged_by: string | null; checks: "green" | "pending" | "red" | "none"; behind: boolean; open_remarks: number; armed: boolean; base?: string | null }>>;
   rules(r: DeliveryRecord): Promise<R<{ requires_status: boolean; auto_merge: boolean; say: string }>>;
   answer(r: DeliveryRecord): Promise<R<{ head: string | null; usd: number | null; left: number }>>;
   sealed(commit: string): Promise<R<{ verified: boolean; why: string | null }>>;
   /** first: asked before a production deploy, so a place that holds no build yet has nothing that could fail. */
   journeys(at: string, first?: boolean): Promise<R<{ may: boolean; reasons: string[] }>>;
+  /** The answer now, reported on the commit. Asked again before a merge is armed and for as long as it is. */
   mergeAnswer(r: DeliveryRecord, head: string): Promise<R<{ may: boolean; category: string; reasons: string[] }>>;
   arm(r: DeliveryRecord, head: string): Promise<R>;
   disarm(r: DeliveryRecord): Promise<R>;
@@ -42,6 +46,8 @@ export interface DeliverDeps {
   /** What the signed record says is in the place: true, this build runs there; false, it does not; null, not known. */
   there(environment: Environment, target: string, commit: string): boolean | null;
   revert(r: DeliveryRecord): Promise<R<{ pr_url: string }>>;
+  /** The pull request that reverts this change, or null when the host has none. */
+  reverted(r: DeliveryRecord): Promise<R<{ pr_url: string } | null>>;
   takeKindBack(r: DeliveryRecord, why: string): Promise<R>;
   pause(why: string): R;
   /** usd null: a run was made and its cost could not be measured. */
@@ -54,7 +60,7 @@ const SENTENCE: Record<DeliverStateName, string> = {
   opened: "A pull request is open and Loki is looking after it.",
   answering: "Loki is answering the checks and remarks on the pull request.",
   up_to_date: "The change is up to date and is being checked.",
-  answered: "Every check and remark is answered.",
+  answered: "No check fails and no review asks for changes.",
   armed: "The change will merge by itself once the checks on the code host pass.",
   waiting_for_merge: "The change is ready and waits for a person to merge it.",
   merged: "The change is merged.",
@@ -133,6 +139,15 @@ const DAY_MS = 86_400_000;
 const OFF = "Delivery is off for this repository.";
 const CLOSED = "The pull request was closed, so Loki stopped.";
 const TAKING_BACK = "A journey fails on what is live, so Loki takes this change back and proposes a revert.";
+const REVERT_OPEN = "Loki opened a pull request that reverts the change.";
+/** Kept as a line of its own, so a reader of the record can tell this hold from another. */
+export const LIVE_FAILS = "Something people do with the app fails on what is live.";
+/** What a person can press to take this change out of production, or null. */
+const pressable = (r: DeliveryRecord): number | null => r.steps.findLast((s) => undoOf(r, s.n) === "take_back_production")?.n ?? null;
+const PRESS = " To take this change back: ";
+/** What a person is asked while a journey fails on what is live: since when, what fails on which build, and the step whose undo takes this change back. Null when nothing fails. */
+export const liveFails = (r: DeliveryRecord): { at: string; say: string; step: number | null } | null =>
+  r.state === "watching" && r.fails_since && r.waits?.startsWith(LIVE_FAILS) ? { at: r.fails_since, say: r.waits.split(PRESS)[0]!, step: pressable(r) } : null;
 
 /** Keeps the record; the sentence goes to the pull request only when it changed and delivery still reads as on. */
 async function keep(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
@@ -195,9 +210,11 @@ async function switchedOff(r: DeliveryRecord, deps: DeliverDeps, before: string)
   return move(r, deps, before, "stopped", { act: "disarm", waits: OFF });
 }
 
-/** A process died inside an act: never repeat it. */
+/** Said of an act whose end nothing shows. */
+export const endUnknown = (act: DeliverAct): string => `An act was started and its end is not known: ${act.replace(/_/g, " ")}. A person looks.`;
+/** A process died inside an act: it is done again only when a look shows that it did not happen. */
 async function afterKill(r: DeliveryRecord, deps: DeliverDeps, before: string, intent: DeliverIntent): Promise<DeliveryRecord> {
-  const unknown = `An act was started and its end is not known: ${intent.act.replace(/_/g, " ")}. A person looks.`;
+  const unknown = endUnknown(intent.act);
   if (intent.act !== "answer" && intent.act !== "post_answer" && intent.act !== "arm" && intent.act !== "disarm") return afterMerge(r, deps, before, intent, unknown);
   const was = r.armed_head;
   if (intent.act === "arm") r.armed_head = r.head;
@@ -241,7 +258,8 @@ async function afterKill(r: DeliveryRecord, deps: DeliverDeps, before: string, i
   return move(r, deps, before, "opened");
 }
 
-/** The same after the merge: only the signed record says where a build is. A part of a take-back that is not known is passed, so the pause is always reached. */
+/** The same after the merge: only the signed record says where a build is, and only the host whether a revert is open. A part of a take-back counts as done when the look
+ *  shows it; when it shows that nothing happened the part is done again, and when it shows neither, the record holds. */
 async function afterMerge(r: DeliveryRecord, deps: DeliverDeps, before: string, intent: DeliverIntent, unknown: string): Promise<DeliveryRecord> {
   const commit = r.merge_commit;
   if (intent.act === "take_kind_back" || intent.act === "pause") {
@@ -251,11 +269,21 @@ async function afterMerge(r: DeliveryRecord, deps: DeliverDeps, before: string, 
   const environments: Environment[] = ["preview", "staging", "production"];
   const places = environments.flatMap((environment) => r.targets.map((target) => ({ environment, target })));
   const back = places.find((p) => intent.key === `take_back:${p.environment}:${p.target}:${commit}`);
-  if (intent.act === "revert" || intent.act === "take_back") {
-    const gone = back !== undefined && commit !== null && deps.there(back.environment, back.target, commit) === false;
-    r.done.push(intent.key);
+  if (intent.act === "revert") {
+    const open = await deps.reverted(r);
+    if (!open.ok) return hold(r, deps, before, open.reason);
     r.intent = null;
-    return move(r, deps, before, "watching", { act: intent.act, ok: gone, waits: gone ? TAKING_BACK : unknown });
+    if (open.value === null) return takeItBack(r, deps, before);
+    r.done.push(intent.key);
+    return move(r, deps, before, "watching", { act: "revert", waits: TAKING_BACK, say: REVERT_OPEN });
+  }
+  if (intent.act === "take_back") {
+    const there = back === undefined || commit === null ? null : deps.there(back.environment, back.target, commit);
+    if (there === null) return hold(r, deps, before, unknown);
+    r.intent = null;
+    if (there) return watching(r, deps, before); // it did not happen: a take-back with a part done goes on, and one with none done asks a person
+    r.done.push(intent.key);
+    return move(r, deps, before, "watching", { act: "take_back", waits: TAKING_BACK });
   }
   const put = places.find((p) => intent.key === `deploy_${p.environment}:${p.target}:${commit}`);
   if (put === undefined || commit === null || deps.there(put.environment, put.target, commit) !== true) return hold(r, deps, before, unknown);
@@ -274,9 +302,41 @@ async function merged(r: DeliveryRecord, deps: DeliverDeps, before: string, v: {
   return move(r, deps, before, "merged", { by: v.merged_by });
 }
 
+const HOST_DISARMED = "The merge was disarmed on the code host, so a person merges this change.";
+/** A person disarmed this commit on the code host: Loki does not arm it again. A new commit is a new question. */
+const offKey = (r: DeliveryRecord): string => `host_disarmed:${r.head}`;
 /** The answer holds for one commit going into one branch. */
-const mayKey = (r: DeliveryRecord): string => `may:${r.base}:${r.head}`;
+export const mayKey = (r: DeliveryRecord): string => `may:${r.base}:${r.head}`;
 type Seen = Extract<Awaited<ReturnType<DeliverDeps["look"]>>, { ok: true }>["value"];
+/** Disarms a merge that is armed. Null: nothing is armed any more; else the record as it holds. */
+async function disarmed(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord | null> {
+  if (r.armed_head === null) return null;
+  const res = await outside(r, deps, "disarm", `disarm:${r.armed_head}:${r.steps.length}`, () => deps.disarm(r));
+  if (!res) return r;
+  if (!res.ok) return hold(r, deps, before, res.reason);
+  r.armed_head = null;
+  return null;
+}
+/** A yes is good for the moment it was given: the kind may have been taken back since, a hold added, a journey changed. So it is asked again before the merge is
+ *  armed and on each look while it is armed. A no ends the yes and disarms. An answer that cannot be read is no yes: it disarms too, and is asked again. */
+async function mayStill(r: DeliveryRecord, deps: DeliverDeps, before: string, head: string): Promise<DeliveryRecord | null> {
+  if (!deps.state().on) return r;
+  const armed = r.armed_head !== null;
+  let res: Awaited<ReturnType<DeliverDeps["mergeAnswer"]>>;
+  try {
+    res = await deps.mergeAnswer(r, head);
+  } catch {
+    res = { ok: false, reason: "Whether this change may merge without a reviewer could not be read.", retryable: true };
+  }
+  if (res.ok && res.value.may) return null;
+  if (res.ok) r.done = r.done.filter((k) => k !== mayKey(r));
+  const over = await disarmed(r, deps, before);
+  if (over) return over;
+  const why = res.ok ? (res.value.reasons[0] ?? "A person merges this change.") : res.reason;
+  if (!res.ok && r.state === "waiting_for_merge") return keep(r, deps, before);
+  if (!res.ok && !armed) return hold(r, deps, before, why);
+  return move(r, deps, before, res.ok ? "waiting_for_merge" : "answered", { waits: why, ...(armed ? { act: "disarm" as const } : {}) });
+}
 /** The host is asked first, for as long as a change is not merged. A change that merged, closed, moved, went red or got a remark is not what was checked, so it
  *  goes back to the start, disarmed. */
 async function lookFirst(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<{ over: DeliveryRecord } | { v: Seen }> {
@@ -292,12 +352,8 @@ async function lookFirst(r: DeliveryRecord, deps: DeliverDeps, before: string): 
   const stale = v.behind && r.state !== "waiting_for_merge" && r.done.includes(mayKey(r));
   if ((v.head ?? r.head) === r.head && (v.base ?? r.base) === r.base && v.checks !== "red" && v.open_remarks === 0 && !stale) return { v };
   const armed = r.armed_head !== null;
-  if (armed) {
-    const res = await outside(r, deps, "disarm", `disarm:${r.armed_head}:${r.steps.length}`, () => deps.disarm(r));
-    if (!res) return { over: r };
-    if (!res.ok) return { over: await hold(r, deps, before, res.reason) };
-    r.armed_head = null;
-  }
+  const over = await disarmed(r, deps, before);
+  if (over) return { over };
   r.head = v.head ?? r.head;
   r.base = v.base ?? r.base;
   return { over: await move(r, deps, before, "opened", armed ? { act: "disarm" } : {}) };
@@ -350,6 +406,7 @@ async function checkIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Pr
 
 async function armIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const head = r.head;
+  if (r.done.includes(offKey(r))) return move(r, deps, before, "waiting_for_merge", { waits: HOST_DISARMED });
   if (head === null || !r.done.includes(mayKey(r))) return move(r, deps, before, "waiting_for_merge", { waits: r.waits });
   const first = await lookFirst(r, deps, before);
   if ("over" in first) return first.over;
@@ -358,6 +415,8 @@ async function armIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Prom
   if (!rules.ok) return rules.unsupported ? move(r, deps, before, "waiting_for_merge", { waits: rules.reason }) : hold(r, deps, before, rules.reason);
   if (!rules.value.requires_status || !rules.value.auto_merge) return move(r, deps, before, "waiting_for_merge", { waits: rules.value.say });
   if (!deps.mergeTurn(r)) return hold(r, deps, before, "Another change of this repository merges first.");
+  const no = await mayStill(r, deps, before, head);
+  if (no) return no;
   const res = await outside(r, deps, "arm", `arm:${head}:${r.steps.length}`, () => deps.arm(r, head));
   if (!res) return r;
   if (!res.ok) return res.unsure ? hold(r, deps, before, res.reason) : move(r, deps, before, "waiting_for_merge", { act: "arm", ok: false, waits: res.reason });
@@ -369,6 +428,20 @@ async function armIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Prom
 async function awaitMerge(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const first = await lookFirst(r, deps, before);
   if ("over" in first) return first.over;
+  if (r.armed_head !== null && !first.v.armed) {
+    r.armed_head = null; // it holds no other change up any more
+    r.done.push(offKey(r));
+    return move(r, deps, before, "waiting_for_merge", { waits: HOST_DISARMED });
+  }
+  if (r.head !== null && r.done.includes(mayKey(r))) {
+    const no = await mayStill(r, deps, before, r.head);
+    if (no) return no;
+  } else if (r.armed_head !== null) {
+    // the yes was taken away while the merge was armed, and the disarm did not come through then
+    const over = await disarmed(r, deps, before);
+    if (over) return over;
+    return move(r, deps, before, "waiting_for_merge", { act: "disarm", waits: "This kind of change needs a reviewer again, so a person merges this one." });
+  }
   return r.state === "armed" ? hold(r, deps, before, null) : keep(r, deps, before);
 }
 
@@ -436,7 +509,7 @@ async function goLive(r: DeliveryRecord, deps: DeliverDeps, before: string): Pro
   return arrived({});
 }
 
-/** Take back each place, then propose the revert, then take the kind back, then pause. One per call; a part the host or target refuses for good is passed. */
+/** The rest of a take-back that had begun: nothing starts one by itself, see watching. Take back each place, then propose the revert, then take the kind back, then pause. One per call; a part the host or target refuses for good is passed. */
 async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const commit = r.merge_commit;
   if (commit === null) return hold(r, deps, before, "The merged commit could not be read.");
@@ -456,7 +529,7 @@ async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string):
   };
   const place = places.find((p) => !r.done.includes(p.key));
   if (place) return part("take_back", place.key, () => deps.takeBack(place.environment, place.target, commit, TAKING_BACK), "watching", `A journey fails on what is live, so Loki took the build back from ${place.environment} of ${place.target}.`);
-  if (!r.done.includes(`revert:${commit}`)) return part("revert", `revert:${commit}`, () => deps.revert(r), "watching", "Loki opened a pull request that reverts the change.");
+  if (!r.done.includes(`revert:${commit}`)) return part("revert", `revert:${commit}`, () => deps.revert(r), "watching", REVERT_OPEN);
   if (!r.done.includes(`take_kind_back:${r.change}`)) return part("take_kind_back", `take_kind_back:${r.change}`, () => deps.takeKindBack(r, TAKING_BACK), "watching", "Loki took back what this kind of change may do by itself.");
   await deps.tell(r, end ?? SENTENCE.taken_back); // said before the pause: nothing is posted once delivery reads as off
   return part("pause", `pause:${r.change}`, () => deps.pause(`a journey fails on what is live, so the change of pull request ${r.change} was taken back`), "taken_back", "The change was taken back and delivery of this repository is paused.");
@@ -465,8 +538,21 @@ async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string):
 async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   if (r.done.some((k) => k.startsWith("take_back:") || k.startsWith("revert:"))) return takeItBack(r, deps, before);
   const now = await deps.journeys("live");
-  if (!now.ok) return hold(r, deps, before, now.reason);
-  if (!now.value.may) return takeItBack(r, deps, before);
+  // said once for the repository, on the change that went live last
+  const say = async (why: string): Promise<DeliveryRecord> => {
+    if (deps.newest(r)) return hold(r, deps, before, why);
+    r.waits = why;
+    deps.save(r);
+    return r;
+  };
+  if (!now.ok) return say(now.reason);
+  if (!now.value.may) {
+    // a failure on what is live does not say which change made it: another change, or a build a person put there, may have. So nothing is taken back here.
+    const n = pressable(r);
+    if (deps.newest(r)) r.fails_since ??= deps.now().toISOString();
+    return say([LIVE_FAILS, ...now.value.reasons, "Loki cannot tell which change broke it, so it took nothing back. A person decides."].join(" ") + (n === null ? "" : `${PRESS}loki deliver undo ${r.change} ${n} --by NAME`));
+  }
+  delete r.fails_since;
   if (r.watch_until !== null && deps.now().getTime() > Date.parse(r.watch_until)) return move(r, deps, before, "stayed");
   return hold(r, deps, before, null);
 }
@@ -475,6 +561,7 @@ async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): P
 export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<DeliveryRecord> {
   const r = structuredClone(record);
   if (ended(r)) return r;
+  if (r.intent?.press && deps.state().on) return r; // a person's own undo, finished by undoStep
   const before = stateSay(r);
   if (!deps.state().on) return switchedOff(r, deps, before);
   if (r.intent !== null) return afterKill(r, deps, before, r.intent);
