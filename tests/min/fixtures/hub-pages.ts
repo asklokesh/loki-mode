@@ -218,6 +218,23 @@ const leave = async (p: Page): Promise<void> => {
 };
 const ssoField = (label: string, kind: "OIDC" | "SAML", typed: string, pick: (b: any) => unknown): Field[] => [{ name: `Company sign-in: ${label}`, file: "Org.tsx", at: "#settings/access", reach: then((p) => serve(p, SSO), (p) => p.click(`section[aria-label="Company sign-in"] >> text="${kind}"`)), box: `role=textbox[name="${label}"i]`, typed, press: 'section[aria-label="Company sign-in"] button:text-is("Save")', sends: { path: "/v1/org/sign-in", pick, want: typed } }];
 const planField = (label: string, typed: string, pick: (plan: any) => unknown, want: unknown): Field[] => [{ name: `Plan of a wide change: ${label}`, file: "Wide.tsx", at: "#wide/w1", reach: then((p) => serve(p, SCOPE), (p) => p.click('button:has-text("Plan settings")')), box: `role=textbox[name="${label}"i]`, typed, keys: true, press: 'button:text-is("Save the plan")', sends: { path: "/v1/wide/w1/scope", pick: (b) => pick(b.plan), want } }];
+/** The naming column of a table is at least 200 px wide, on a narrow window and with the side panel open, and the page itself never scrolls sideways. Work's first column is its state, so the column is found by its head.
+ *  Plant (written, not run): Table.tsx NAME_MIN = 0. */
+const nameWidths = async (p: any): Promise<void> => {
+  const APPS = "What is live where", PANEL = "#deploys?open=github.com%2Facme%2Fshop%7Cweb";
+  for (const [hash, table, head, width] of [["#deploys", APPS, "App", 1000], ["#deploys", APPS, "App", 1199], ["#deploys", APPS, "App", 1440], [PANEL, APPS, "App", 1000], [PANEL, APPS, "App", 1280], [PANEL, APPS, "App", 1440], ["#knowledge", "What is known", "Fact", 1000], ["#all", "Work", "Title", 1000]] as const) {
+    await p.setViewportSize({ width, height: 900 });
+    await p.evaluate((h: string) => { location.hash = h; }, hash);
+    await p.waitForSelector(`table[aria-label="${table}"] tbody tr[data-row]`);
+    if (hash === PANEL) await p.waitForSelector("aside.lk-panel");
+    await p.waitForTimeout(300);
+    const got = await p.evaluate(([t, h]: string[]) => {
+      const el = document.querySelector(`table[aria-label="${t}"]`)!, th = [...el.querySelectorAll("th")].find((x) => x.textContent === h), page = el.closest(".lk-scroll");
+      return { name: Math.round(th?.getBoundingClientRect().width ?? 0), over: page ? page.scrollWidth - page.clientWidth : 0 };
+    }, [table, head]);
+    if (got.name < 200 || got.over > 1) throw new Error(`${hash} at ${width} px: the column "${head}" is ${got.name} px wide, and the page scrolls sideways by ${got.over} px`);
+  }
+};
 const wideStart = then(startBox, (p) => p.fill("dialog textarea", LINE), (p) => p.click('role=checkbox[name="In every repository it applies to"i]'));
 const START = 'dialog[open] button:text-matches("^Start")', GIVE = 'button:text-is("Give")', DAY = "2027-02-28";
 const sent = WORDS.replace(/^-/, "*");
@@ -313,6 +330,7 @@ export const FIELDS: readonly Field[] = [
   search("Search a long menu", "Controls.tsx", "#all", 'input[aria-label="Search the list"]', then((p) => serve(p, { "/v1/repos": { repos: Array.from({ length: 14 }, (_, i) => `service-${i + 1}`), default_repo: null } }), startBox, (p) => p.click('dialog button[aria-label="Where"]'))),
   search("Search people", "Org.tsx", "#org/members", 'input[aria-label="Search people"]'),
   { ...search("Search work", "Table.tsx", "#all", 'input[aria-label="Search in list"]'), again: true },
+  { ...search("Search work, after the naming column of the tables was measured", "Table.tsx", "#all", 'input[aria-label="Search in list"]', nameWidths), again: true },
   search("Search everything", "Palette.tsx", "#all", 'input[placeholder^="Type what you want to do"]', (p) => p.click('button[aria-label="Search or do anything"]')),
   { ...search("The text of a filter bar", "Table.tsx", "#knowledge", 'input[aria-label="Search facts"]'), keys: true },
   search("Filter the lines of a run", "WorkDetail.tsx", "#run/s/many/open", 'input[aria-label^="Filter "]', async (p) => { await p.click('button:has-text("Notes that hold nothing")'); await p.click('button:has-text("Files changed outside")'); }),
