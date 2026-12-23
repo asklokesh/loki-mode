@@ -177,7 +177,9 @@ export function mount(ctx: RouteCtx): void {
     // HUB-QUEUE: the retry as a start item for a worker (routes/queue.ts): the same issue, the carried options, the change of the run it retries
     const viaQueue = (): Response => {
       const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : null;
-      const x = hubQueuedAnswer(ctx.sqlite!, enqueueHubStart(ctx.sqlite!, { ref: row.issueRef!, opts: carry.opts, via: "retry", from_run: a.run, changeId: change }), { where: "queue", carried: shownCarry, note_carried: false, ...(note !== null ? { note_reason: "a note is not carried to a run on another machine yet; send it as a direction once the run has begun" } : {}), from_run: a.run });
+      const queued = enqueueHubStart(ctx.sqlite!, { ref: row.issueRef!, opts: carry.opts, via: "retry", from_run: a.run, changeId: change, note });
+      const joined = queued.body.deduped === true; // the item that was already open keeps its own request
+      const x = hubQueuedAnswer(ctx.sqlite!, queued, { where: "queue", carried: shownCarry, note_carried: note !== null && !joined && queued.status < 300, ...(note !== null && joined ? { note_reason: "this issue was already queued, so the note was not added; send it as a direction once the run has begun" } : {}), from_run: a.run });
       return done(x.status as 200 | 400 | 409, x.status === 200 ? "queued" : "refused", x.body);
     };
     if (ref && hubQueues(ctx, true)) return viaQueue();

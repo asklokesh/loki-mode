@@ -31,6 +31,7 @@ import { githubRepoFromUrl, readOriginUrl } from "../../../../../loki-ts/src/uti
 import { footprintOf, meets, type Footprint } from "../../../../../loki-ts/src/ship/footprint.ts";
 import { switchOn } from "./switches.ts";
 import { STOP_BOUND_S, stopOrderOf, type StopOrder } from "../../../../../loki-ts/src/util/run_control.ts";
+import { cleanSteerText } from "./steer.ts";
 
 export const queueOn = (env: Record<string, string | undefined>): boolean => (env.LOKI_QUEUE ?? "").trim().toLowerCase() === "control";
 
@@ -235,6 +236,7 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   // owner's token may name somebody else (chat and the tracker hold it, #956), as for a stop (stopOf)
   if (asking && asking.kind !== "owner") delete request.by;
   if (asking?.kind === "user" && asking.userId) request.by = asking.userId;
+  if (asking && asking.kind !== "owner" && request.note_by !== undefined) request.note_by = actorLabel(); // whose note it is, as the Hub says
   const sk = secretKey(request);
   if (sk) return bad(`request field '${sk}' looks like a credential or a reply address; the queue never stores one`, "secret_refused");
   const requestText = JSON.stringify(request);
@@ -886,7 +888,7 @@ const askingOrg = (): string | null => { const a = currentActor(); return a && a
 
 /** One start item from a Hub click. Only the options the user set are carried, each checked as the start route checks it (runFlags); a cost cap
  *  the user did not set is never added. A retry passes the change id of the run it retries, so the new run joins the same change. */
-export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOpts; via: string; from_run?: string; changeId?: string | null }): QueueResult {
+export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOpts; via: string; from_run?: string; changeId?: string | null; /** what the person wants the new run to do differently; it becomes a direction once the run exists */ note?: string | null; note_by?: string }): QueueResult {
   const m = HUB_ISSUE.exec(s.ref.trim());
   if (!m) return { status: 400, body: { error: "A run on another machine starts from a GitHub issue (owner/repo#N); start this task on the machine that has the folder, or open an issue for it.", code: "not_queueable" } };
   const o = s.opts ?? {};
@@ -898,6 +900,10 @@ export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOp
   if (fl.budget) request.budget = fl.budget;
   if (fl.roleArgs.length) request.roles = Object.fromEntries(Object.entries(o.roles as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== ""));
   if (s.from_run) request.from_run = s.from_run;
+  if (s.note) {
+    request.note = s.note;
+    request.note_by = s.note_by ?? actorLabel();
+  }
   const repo = normRepo(m[1]!);
   return enqueue(sqlite, { kind: "start", ref: `${repo}#${m[2]}`, repo, request }, { org: askingOrg(), ...(s.changeId ? { internal: { changeId: s.changeId } } : {}) });
 }
@@ -1021,10 +1027,25 @@ function notesDone(sqlite: Database, said: unknown, now: string): void {
     if (typeof n.id === "string") sqlite.query("update run_notes set taken_at = ?, refused = ? where id = ? and taken_at is null").run(now, typeof n.why === "string" ? clip(n.why, 300) : null, n.id);
   }
 }
+/** The note a start item carries becomes one direction of the run that item became, once that run is known here. The id is derived from the item and the
+ *  run, so asking on every heartbeat writes it once. */
+function noteToRun(sqlite: Database, id: string): void {
+  const item = sqlite.query("select request from queue_items where id = ? and kind = 'start'").get(id) as { request: string } | null;
+  const rq = (item ? readCell(item.request, true) : null) as { note?: unknown; note_by?: unknown } | null;
+  if (typeof rq?.note !== "string") return;
+  const clean = cleanSteerText(rq.note);
+  if (!clean.ok) return;
+  const run = sqlite.query("select source_id, run_id, org_id from runs where started_by = ? and ended_at is null and coalesce(org_id, '') = coalesce((select org_id from queue_items where id = ?), org_id, '') order by started_at desc limit 1")
+    .get(`queue:${id}`, id) as { source_id: string; run_id: string; org_id: string | null } | null;
+  if (!run) return;
+  sqlite.query("insert or ignore into run_notes (id, org_id, source_id, run_id, actor, body, sha256, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(sha(`${id}\n${run.source_id}\n${run.run_id}`).slice(0, 16), run.org_id, run.source_id, run.run_id, typeof rq.note_by === "string" ? clip(rq.note_by, 200) : "hub", clean.body, clean.sha256, new Date().toISOString());
+}
 /** A heartbeat of a held item: it carries the directions people gave for its run since the last one. Every one is sent until the runner says it has it. */
 function beatWithNotes(ctx: RouteCtx, sqlite: Database, id: string, b: Record<string, unknown>): QueueResult {
   const r = heartbeat(sqlite, id, b);
   if (r.status !== 200) return r;
+  noteToRun(sqlite, id);
   // only runs that go on: a direction nobody took before its run ended stays untaken for ever, and must not stand in the way of a later one
   const waiting = sqlite.query(`select n.id, n.source_id, n.run_id, n.actor, n.body from run_notes n join runs r on r.source_id = n.source_id and r.run_id = n.run_id
     where n.taken_at is null and r.ended_at is null order by n.created_at, n.id`).all() as { id: string; source_id: string; run_id: string; actor: string; body: string }[];
