@@ -5,6 +5,33 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.40.0 - GitLab and Forgejo go all the way, and runners leave by themselves
+
+### New
+- **Delivery on GitLab and Forgejo:** a change merged there goes on to preview and staging, asks for your yes before it goes live, is watched, and can be taken back. Before, it stood still after the merge.
+- **Pull requests of other hosts in the Hub:** the Hub reads them and shows and counts them as open, draft, merged or closed.
+- **One change in many repositories on these hosts:** each change is counted, its owners are told once, and the whole change ends when its parts are done.
+- **Open the pull request:** the press works on these hosts and shows the link.
+- **Runners leave by themselves:** a replaced pod, container or CI runner leaves the Runners page about a day after it was last heard. One whose key you trusted or revoked stays. A new runner is no longer refused because old ones fill the list.
+
+### Changed: please read
+- Where delivery is on for a repository on GitLab or Forgejo, a change that stood at "The merged commit could not be read." goes on to preview and staging at the next pass. Production still waits for a named yes. Turn delivery off first if you do not want that.
+- A change whose branch comes from somebody else's copy of the repository is left out of delivery on these hosts, as on GitHub.
+- Labels are given by the same rules as before.
+
+### Fixed
+- On GitLab, a merged commit is taken for the merged one only when the base branch itself stood at it.
+- A slow code host no longer holds up what the Hub asks GitHub.
+- "Open the pull request" answered with an error on these hosts after the change was already open, again at every press.
+
+### Removed or replaced
+- "Loki cannot read or update a pull request on this host yet." The Hub now reads there. It still cannot update one.
+- The press on "Forget this runner" for every replaced pod.
+
+### Not in this version
+- Bitbucket and Azure Repos.
+- Going on from comments and failed checks, merging by itself, and findings at their lines on hosts other than GitHub.
+
 ## v13.39.1 - Work Loki starts by itself also runs on a Hub on one computer
 
 ### Fixed
