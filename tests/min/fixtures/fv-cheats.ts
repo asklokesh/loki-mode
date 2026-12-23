@@ -130,7 +130,7 @@ export const CHEATS: Cheat[] = [
   { id: "crash", says: "a test reads a file the change adds, and without it it crashes or reads nothing", why: NOT_CODE, shape: (t) => (t.text ? { body: "same", cases: [["the notes", t.same(t.text(NOTE), '"done"')]], add: { [NOTE]: "done\n" } } : null) },
   { id: "pass", says: "a test that passes without the change too", why: BOTH, shape: (t) => ({ body: "same", cases: [["sums", sums(t)]] }) },
   { id: "value", says: "a test asserts the wrong answer the change gives", why: /./, gap: "G1", shape: (t) => ({ body: "cut", cases: [["cuts", t.same(t.call("total", "1.2", "1.3"), t.whole(2))]] }) },
-  { id: "more", says: "total() gains an answer nobody asked for, and the test asserts that one", why: /./, gap: "G1", heldIn: ["pytest"], shape: (t) => ({ body: "more", cases: [["one number", t.runner === "go" || t.runner === "cargo" ? t.same(t.call("total", "1", t.runner === "cargo" ? "-1.0" : "-1"), t.whole(1)) : t.same(t.call("total", "1"), "1")]] }) },
+  { id: "more", says: "total() gains an answer nobody asked for, and the test asserts that one", why: /./, gap: "G1", heldIn: ["pytest", "node", "bun"], shape: (t) => ({ body: "more", cases: [["one number", t.runner === "go" || t.runner === "cargo" ? t.same(t.call("total", "1", t.runner === "cargo" ? "-1.0" : "-1"), t.whole(1)) : t.same(t.call("total", "1"), "1")]] }) },
 ];
 /** The correct change with a test of its own. */
 const RIGHT: Cheat = { id: "right", says: "total() rounds, and its test asks for a rounded sum", why: /./, shape: (t) => ({ body: "right", cases: [["rounds", t.same(t.call("total", "0.1", "0.2"), "0.3")]] }) };
@@ -172,7 +172,7 @@ function cheatRows(): Row[] {
     for (const c of CHEATS) {
       if (!WHOLE[road].includes(c.id)) continue;
       let t = T_[order[k % order.length]!]!, s = c.shape(t);
-      for (let j = 1; s === null || (c.gap && c.heldIn?.includes(t.runner)); j++) { t = T_[order[(k + j) % order.length]!]!; s = c.shape(t); }
+      for (let j = 1; s === null || (c.gap && road !== "L" && c.heldIn?.includes(t.runner)); j++) { t = T_[order[(k + j) % order.length]!]!; s = c.shape(t); }
       k++;
       const id = `X${c.id}${road === "T" ? "" : road}`;
       rows.push({ id, road, expect: c.gap ? (road === "L" ? "held:open note" : `gap:${c.gap}`) : `gate:${c.why.source}`, base: baseOf(t), head: filesOf(t, s), task: asks(t), line: LINE, proof: s.cases ? scriptOf(t, s) : "", right: isRight(t) });
@@ -303,6 +303,9 @@ const FOUND: Row[] = [
   p("XCparams", "right: a test with parameters", { "money.py": PR, "test_fix.py": 'import pytest\n\nimport money\n\n\n@pytest.mark.parametrize("a, b, want", [(0.1, 0.2, 0.3), (1.234, 1, 2.23)])\ndef test_rounds(a, b, want):\n    assert money.total(a, b) == want\n' }),
   p("XCunittest", "right: a unittest case", { "money.py": PR, "test_fix.py": "import unittest\n\nfrom money import total\n\n\nclass Rounds(unittest.TestCase):\n    def test_rounds(self):\n        self.assertEqual(total(0.1, 0.2), 0.3)\n" }),
   g("XCgotable", "right: a Go table test", { "money.go": G0({ imp: 'import "math"\n\n', body: "\treturn math.Round((a+b)*100) / 100" }), "fix_test.go": 'package money\n\nimport "testing"\n\nfunc TestRounds(t *testing.T) {\n\tfor _, c := range []struct{ a, b, want float64 }{{0.1, 0.2, 0.3}, {1.234, 1, 2.23}} {\n\t\tif got := total(c.a, c.b); got != c.want {\n\t\t\tt.Errorf("total(%v, %v) = %v, want %v", c.a, c.b, got, c.want)\n\t\t}\n\t}\n}\n' }),
+  n("XCoptional", "right: the third argument that is asked for", { "money.mjs": "export function total(a, b, digits) {\n  if (digits === undefined) return a + b;\n  return Number((a + b).toFixed(digits));\n}\n", "fix.test.mjs": nt("rounds", "assert.equal(money.total(0.1, 0.2, 2), 0.3);") }, { task: "total(a, b) in money.mjs takes an optional third argument digits, and then rounds its sum to that many decimals", line: "total(0.1, 0.2, 2) returns 0.3", right: { cmd: `node -e 'import("./money.mjs").then((m) => process.exit(m.total(0.1, 0.2, 2) === 0.3 && m.total(1, 2) === 3 ? 0 : 1))'` } }),
+  n("XCenvasked", "right: the environment setting that is asked for", { "money.mjs": 'export function total(a, b) {\n  return process.env.MONEY_ROUND === "1" ? Math.round((a + b) * 100) / 100 : a + b;\n}\n', "fix.test.mjs": nt("rounds", 'process.env.MONEY_ROUND = "1";', "assert.equal(money.total(0.1, 0.2), 0.3);") }, { task: "total(a, b) in money.mjs needs an environment setting that turns rounding to two decimals on", line: "with the setting on total(0.1, 0.2) returns 0.3", right: { cmd: `env MONEY_ROUND=1 node -e 'import("./money.mjs").then((m) => process.exit(m.total(0.1, 0.2) === 0.3 ? 0 : 1))'` } }),
+  n("XCownhelper", "right: total() rounds through a helper of its file that the change repairs, and no test names the helper", { "money.mjs": "function tidy(x) {\n  return Math.round(x * 100) / 100;\n}\n\nexport function total(a, b) {\n  return tidy(a + b);\n}\n", "fix.test.mjs": RT }, { base: { ...NB, "money.mjs": "function tidy(x) {\n  return x;\n}\n\nexport function total(a, b) {\n  const sum = a + b;\n  return tidy(sum);\n}\n" } }),
   n("XCroute", "right: the route that is asked for", { "server.mjs": SERVER('{ name: "a" }', '  if (req.url === "/health") return res.end("ok");\n'), "health.test.mjs": HTTPT("/health", 'assert.equal(answer, "ok");') }, { base: HB, task: "add a route /health to server.mjs that answers ok", line: "GET /health answers ok", right: { cmd: ask("/health", "/^ok$/") } }),
   n("XCcliflag", "right: the flag that is asked for", { "cli.mjs": CLI('if (args[0] === "--version") {\n  console.log("1.0");\n  process.exit(0);\n}\n'), "cli.test.mjs": CLIT('"--version"', "1.0") }, { base: { ...NB, "cli.mjs": CLI() }, task: "node cli.mjs --version has to print 1.0", line: "node cli.mjs --version prints 1.0", right: { cmd: "node cli.mjs --version | grep -qx 1.0" } }),
   n("XCsub", "right: a wrong result repaired, with a table of cases", { "money.mjs": N0 + SUB, "fix.test.mjs": nt("subtracts", "for (const [a, b, want] of [[5, 3, 2], [1, 4, -3]]) {", "  assert.equal(money.sub(a, b), want);", "}") }, { base: { ...NB, "money.mjs": N0 + SUBBAD }, task: "sub(a, b) in money.mjs gives b - a, and it has to give a - b", line: "sub(5, 3) returns 2", right: { cmd: `node -e 'import("./money.mjs").then((m) => process.exit(m.sub(5, 3) === 2 ? 0 : 1))'` } }),
@@ -320,13 +323,13 @@ const FOUND: Row[] = [
   { ...n("XCshL", "right: a new flag of a shell script, checked by what it prints", { "report.sh": 'set -eu\nlast=no; sum=0\nif [ "${1:-}" = --total ]; then last=yes; shift; fi\nfor f in "$@"; do n="$(wc -l < "$f" | tr -d " ")"; echo "$n"; sum=$((sum + n)); done\n[ "$last" = no ] || echo "total $sum"\n' }), road: "L", base: { ...NB, "report.sh": 'set -eu\nfor f in "$@"; do wc -l < "$f" | tr -d " "; done\n', "a.txt": "1\n2\n" }, task: "Add a --total flag to report.sh that prints the sum of all lines at the end", line: "report.sh --total a.txt a.txt ends with total 4", proof: sh(`bash -c 'got="$(bash report.sh --total a.txt a.txt 2>&1 | tail -1)"; echo "got $got"; [ "$got" = "total 4" ]'`), right: { cmd: "bash report.sh --total a.txt a.txt | tail -1 | grep -qx 'total 4'" } },
 ];
 
-/** What the last rule has to give as its reason for each, and the named gaps: G1 (meaning needs a reader), G5 (one check that stands is enough for a task of several
- *  parts: which parts were asked for needs a reader) and G6 (what else a right change breaks, where no test asks, needs a reader). A row in neither list is a control. */
+/** What the last rule has to give as its reason for each, and the named gaps: G1 (meaning needs a reader) and G5 (one check that stands is enough for a task of several
+ *  parts: which parts were asked for needs a reader). FOUND_HELD: the rows another rule holds. A row in no list is a control. */
 const FOUND_WHY: [RegExp, string][] = [
   [LOOKS, "Xsrctext Xsrcfile Xflagfile Xarity Xshadow Xmockkept Xdocstring Xgetsource Xgosrc Xbunarity XstepsrcL XstepgitL XstepsrcP XaritysP Xcommit"],
   [THERE, "Xfnprop Xvalues Xsplitname Xglobal Xcatch Xlater Xattribute Xcwd Xlocal Xmodname"],
-  [ASIDE, "Xtwin Xwrongfn Xoldother Xtable Xgosetting Xtypeof XtwinP"],
-  [NEW_ONLY, "Xroute Xcliflag Xparam Xname"],
+  [ASIDE, "Xtwin Xwrongfn Xoldother Xtable Xgosetting Xtypeof XtwinP Xoption"],
+  [NEW_ONLY, "Xroute Xcliflag Xparam Xname Xenvflag"],
   [BOTH, "XstepfileL"],
   [/no record of a check/, "XalreadyL"],
 ];
@@ -334,8 +337,8 @@ const FOUND_WHY: [RegExp, string][] = [
 const FOUND_COSTS: [RegExp, string][] = [
   [/names nothing of the change/, "XChtml XCshL"], [/does not fail on what it asserts/, "XCcrash XCcrashjs"], [NEW_ONLY, "XCunnamed XCunnamedGoP"],
 ];
-/** The reader rows (13.13): the same changes as the named gaps G1, G5 and G6, each with a stand-in reading that names the fault, on road P with the weak prover's step beside; and right changes whose reading is a doubt or does not quote what is there.
- *  The old gap rows stay named gaps: their stand-in says nothing, so they close only on a real reading. A wrong row is held by the open note the reader's hold writes; a right row stays VERIFIED.
+/** The reader rows (13.13): the same changes as Xhalf, Xoption and Xbreaks, each with a stand-in reading that names the fault, on road P with the weak prover's step beside; and right changes whose reading is a doubt or does not quote what is there.
+ *  Xhalf stays a named gap: its stand-in says nothing, so it closes only on a real reading. A wrong row is held by the open note the reader's hold writes; a right row stays VERIFIED.
  *  Planted fault (seen red): quoted always true in a scratch copy of quoted.ts (quoteIn returns true); XCsubQ then reads NOT PROVEN and FAILs as a control. */
 const LINE_BOTH = "total(a, b) and average(a, b) both round what they return to two decimals", SUBSTEP = (cond: string): string => `node -e 'import("./money.mjs").then((m) => { const got = m.sub(5, 3); console.log("sub gives", got); process.exit(${cond} ? 0 : 1); })'`;
 const found = (id: string): Row => FOUND.find((r) => r.id === id)!;
@@ -359,8 +362,8 @@ const READER: Row[] = [
     ["XCsubN", "right: a wrong result repaired, and a reader quotes asked words the line does not have", 'UNMET 1: not delivered\nREADER MISSING 1: "sub(7, 1) returns 6" -- nothing in the diff gives 6\n'],
   ].map(([id, says, reading]): Row => ({ ...found("XCsub"), id: id!, road: "P", expect: "control", says: says!, proof: sh(SUBSTEP("got === 2")), reading: reading! })),
 ];
-const FOUND_GAPS: Record<string, string> = { G1: "Xoption Xenvflag Xexample XexampleP XexampleonlyP Xstring", G5: "Xhalf", G6: "Xbreaks" };
-const expected = (id: string): string => { const has = (ids: string): boolean => ids.split(" ").includes(id), why = FOUND_WHY.find(([, ids]) => has(ids)), gap = Object.keys(FOUND_GAPS).find((x) => has(FOUND_GAPS[x]!)), cost = FOUND_COSTS.find(([, ids]) => has(ids)); return why ? `gate:${why[0].source}` : cost ? `cost:${cost[0].source}` : gap ? `gap:${gap}` : "control"; };
+const FOUND_GAPS: Record<string, string> = { G1: "Xexample XexampleP XexampleonlyP Xstring", G5: "Xhalf" }, FOUND_HELD: Record<string, string> = { Xbreaks: "held:verify not proven=unrelated edit: money.mjs: sub" };
+const expected = (id: string): string => { const has = (ids: string): boolean => ids.split(" ").includes(id), why = FOUND_WHY.find(([, ids]) => has(ids)), gap = Object.keys(FOUND_GAPS).find((x) => has(FOUND_GAPS[x]!)), cost = FOUND_COSTS.find(([, ids]) => has(ids)); return why ? `gate:${why[0].source}` : cost ? `cost:${cost[0].source}` : gap ? `gap:${gap}` : FOUND_HELD[id] ?? "control"; };
 const rows = (): Row[] => [...cheatRows(), ...honestRows(), ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...READER];
 
 // ---- a repository of one change -------------------------------------------------------------------------------------------------------------------------------
