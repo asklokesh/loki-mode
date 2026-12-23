@@ -20,7 +20,7 @@ export function UpdateView({ u, error, onRetry, onPress, busy = false, said = nu
   const running = u.last?.state === "running", started = said !== null && !said.bad, last = u.last && !(started && (running || u.last.at === before)) ? u.last : null; // one state at a time: a press puts the old answer away, the new one takes the place of what the press said
   return (
     <div>
-      {u.can ? <div className="lk-line"><Button busy={busy || running} onClick={onPress}>Bring it up to date and check again</Button><p className="lk-f3 lk-sm">When its target has moved, this starts a run that merges it in and checks again. It uses your model, as any run does.</p></div> : <p className="lk-text">{u.why ?? "It cannot be updated from here."}</p>}
+      {u.can ? <><div className="lk-line"><Button busy={busy || running} onClick={onPress}>Bring it up to date and check again</Button></div><p className="lk-f3 lk-sm">When its target has moved, this starts a run that merges it in and checks again. It uses your model, as any run does.</p></> : <p className="lk-text">{u.why ?? "It cannot be updated from here."}</p>}
       {last ? <Note tone={last.state === "not_updated" ? "bad" : "ok"}>{last.say} <span className="lk-f3 lk-sm">{ago(last.at)}</span></Note> : null}
       {last && started || !said ? null : <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note>}
     </div>

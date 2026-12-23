@@ -16,7 +16,7 @@ const MARK: Record<"ok" | "bad" | "info", [IconId, Tone]> = { ok: ["check", "ok"
 /** One fact about the branch: a mark, the sentence, and what is quiet beside it. */
 function Fact({ tone, children, aside }: { tone: "ok" | "bad" | "info"; children: React.ReactNode; aside?: React.ReactNode }) {
   const [icon, t] = MARK[tone];
-  return <p className="lk-line" data-testid="branch-fact"><Icon id={icon} tone={t} /><span>{children}</span>{aside ? <span className="lk-f3 lk-xs lk-grow">{aside}</span> : null}</p>;
+  return <p className="lk-line" data-testid="branch-fact"><Icon id={icon} tone={t} /><span>{children}{aside ? <span className="lk-f3 lk-xs"> {aside}</span> : null}</span></p>;
 }
 
 function MergeRow({ m }: { m: MergeState }) {

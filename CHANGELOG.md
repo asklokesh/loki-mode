@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A run sent from another machine keeps the label it was sent with, because its receipt is not on the Hub's machine.
 - Allowing a kind of change to merge without a reviewer now asks first, and says what it allows and how to take it back.
 - Montrics gives one number for what waits on people, in its opening sentence and on the Needs you tile.
+- On a phone, the pull request link and the text under the update button stay on the screen, and a long file path no longer runs under its label.
+- The actions of Known holes are no longer cut off on a wide screen.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.

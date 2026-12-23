@@ -123,7 +123,7 @@ export function Holes({ repo }: { repo?: string }) {
     { key: "pkg", label: "Package", cell: (r) => <><strong>{r.name}</strong>{r.versions?.length ? <span className="lk-f3"> {r.versions.join(", ")}</span> : null}{repo ? null : <div className="lk-f3">{r.repo}</div>}</> },
     { key: "ids", label: "Hole", from: 1280, cell: (r) => <span className="lk-f2">{r.ids.slice(0, 2).join(", ")}{r.ids.length > 2 ? ` and ${r.ids.length - 2} more` : ""}</span> },
     { key: "state", label: "Where it stands", cell: (r) => <><Tag>{r.state}</Tag><div className="lk-f3">{r.say}{r.due_at ? <> Fix by <Time at={r.due_at} ago={false} />.</> : null}</div></> },
-    { key: "act", label: "Actions", cell: (r) => <>{(r.actions ?? []).filter((x) => x.id === "decide_hole").map((x) => <Button key={x.label} small onClick={() => setDeciding({ row: r, kind: x })}>{x.label}</Button>)}</> },
+    { key: "act", label: "Actions", w: 210, cell: (r) => <>{(r.actions ?? []).filter((x) => x.id === "decide_hole").map((x) => <Button key={x.label} small onClick={() => setDeciding({ row: r, kind: x })}>{x.label}</Button>)}</> },
   ];
   const gcols: Column<HoleGroup>[] = [
     { key: "what", label: "Step", cell: (g) => <><strong>{g.steps.slice(0, 2).map((x) => `${x.name} ${x.from} to ${x.to ?? "no fix"}`).join(", ")}{g.steps.length > 2 ? ` and ${g.steps.length - 2} more` : ""}</strong>{repo ? null : <div className="lk-f3">{g.repo}</div>}</> },
@@ -155,12 +155,12 @@ export function Holes({ repo }: { repo?: string }) {
       ))}
       {read ? <FactList items={[["Open", <Count key="o" n={a.counts.open} />], ["Past the date", <Count key="p" n={a.counts.past_fix_by} hot={a.counts.past_fix_by > 0} />], ["Fixed", <Count key="g" n={a.counts.gone} />], ["Came back", <Count key="c" n={a.counts.came_back} hot={a.counts.came_back > 0} />], ["Not judged", <Count key="n" n={a.counts.not_judged} />]]} /> : null}
       <Segmented label="Show" value={f} options={FILTERS.map(([value, label]) => ({ value, label }))} onChange={setF} />
-      <DataTable<HoleRow> label="Known holes" columns={cols} rows={rows} rowId={(r) => r.key} flush
+      <DataTable<HoleRow> label="Known holes" columns={cols} rows={rows} rowId={(r) => r.key} flush wrap
         summary={(r) => ({ icon: SEV[r.severity]?.[1] ?? "dash", tone: SEV[r.severity]?.[2], title: `${r.name} ${(r.versions ?? []).join(", ")}`.trim(), facts: `${r.state} · ${r.say}` })}
         empty={!read ? <Empty icon="list" title="Not scanned yet">Press Scan now, and Loki reads the package files of {repo ? "this repository" : "your repositories"}.</Empty> : <Empty icon="check" title={all.length ? "Nothing here" : "No known hole"}>{all.length ? "No hole is in this state." : "Nothing was found in what was read. Scan now reads again."}</Empty>} />
       {groups.length ? <>
         <h2>What Loki proposes</h2>
-        <DataTable<HoleGroup> label="Proposed fixes" columns={gcols} rows={groups} rowId={(g) => g.key} flush summary={(g) => ({ icon: "pr", title: g.steps[0] ? `${g.steps[0].name} ${g.steps[0].from} to ${g.steps[0].to ?? "no fix"}` : g.key, facts: `${KIND[g.kind]} · ${g.say ?? stepSay(g)}` })} />
+        <DataTable<HoleGroup> label="Proposed fixes" columns={gcols} rows={groups} rowId={(g) => g.key} flush wrap summary={(g) => ({ icon: "pr", title: g.steps[0] ? `${g.steps[0].name} ${g.steps[0].from} to ${g.steps[0].to ?? "no fix"}` : g.key, facts: `${KIND[g.kind]} · ${g.say ?? stepSay(g)}` })} />
       </> : null}
       {rule ? <><Button icon={rulesOpen ? "up" : "down"} onClick={() => setRulesOpen(!rulesOpen)}>The rule</Button>{rulesOpen ? <RuleForm rule={rule} onSaved={setRule} /> : null}</> : null}
       {deciding ? <Decide row={deciding.row} kind={deciding.kind} onClose={() => setDeciding(null)} onDone={load} /> : null}
