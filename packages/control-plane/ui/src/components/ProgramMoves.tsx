@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { askMove, HttpError, moveProgram, type ProgramAnswer, type ProgramMove, type ProgramRow, type ShipEnvironment, type ShipProgram } from "../api";
 import { ago, dot, goalTitle } from "../lib/model";
 import { useLive } from "../lib/touch";
-import { Button, Select, TextField } from "./Controls";
+import { Field, Button, Select, TextField } from "./Controls";
 import { type IconId, type Tone } from "./Icon";
 import { Note, Tag } from "./Status";
 import { Say } from "./Shell";
@@ -184,7 +184,7 @@ function MoveForm({ repo, c, kind, onDone, onClose }: { repo: string; c: Change;
       <div role="list" className="lk-sect">{steps.map((x, i) => <div role="listitem" key={`${x}-${i}`}><b className="lk-name">{nameOf(c.latest, x)}</b></div>)}</div>
       <details><summary>How it goes on from a hold</summary><p className="lk-f2 lk-sm">If a new build is put on hold, the steps before it stay until you accept it or take the change back.{back ? " The signed statement gives the order. It is normally the reverse of how the change went live." : ""}</p></details>
       {c.latest.twice && !back ? <Note>This change moves one repository in two steps, so only preview takes all of it at once. Past preview, move each step by itself, in this order, with <Say text="`loki deploy to`" /> in a terminal.</Note> : null}
-      <Select label="Where" value={placeKey({ target, environment: env })} options={spots.map((x) => ({ value: placeKey(x), label: cap(placeKey(x)) }))} onChange={(v) => { setAt(v); setTyped(""); }} />
+      <Field label="Where">{(f) => <Select id={f.id} label="Where" value={placeKey({ target, environment: env })} options={spots.map((x) => ({ value: placeKey(x), label: cap(placeKey(x)) }))} onChange={(v) => { setAt(v); setTyped(""); }} />}</Field>
       {back ? <TextField label="Why it is taken back" type="text" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" autoFocus error={dash ? "The reason must not start with a dash." : undefined} /> : null}
       {prod ? <TextField label={`Type production to ${back ? "take back" : "put it live"}`} kind="code" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
       <div className="lk-line">

@@ -8,14 +8,10 @@ import { DataTable, type Column } from "./Table";
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-/** What a rule's row says about repositories that fell out of it since its last start; `most` keeps a row short. */
-function fellSay(fell: readonly string[], most = Infinity): string {
-  const more = fell.length - most;
-  const names = more > 0 ? `${fell.slice(0, most).join(", ")} and ${more} more` : fell.join(", ");
-  return `${fell.length} ${fell.length === 1 ? "repository" : "repositories"} stopped meeting this rule since it was last started: ${names}.`;
-}
+/** Which repositories fell out of a rule since its last start. The row holds only how many; the names stand under the table. */
+const fellSay = (fell: readonly string[]): string =>
+  `${fell.length} ${fell.length === 1 ? "repository" : "repositories"} stopped meeting this rule since it was last started: ${fell.join(", ")}.`;
 /** The row names this many; a longer list stands whole under the table. */
-const ROW_NAMES = 2;
 
 export function Estate() {
   const [data, setData] = useState<EstateAnswer | null>(null), [err, setErr] = useState<string | null>(null), [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
@@ -29,7 +25,7 @@ export function Estate() {
   const starting = data.rules.find((r) => r.id === asking);
   const acts = (r: EstateRule) => <span className="lk-line">{r.started?.wide_id ? <a className="lk-tap" href={`#wide/${r.started.wide_id}`}>Change started</a> : null}{r.can?.start ? <Button small className="lk-tap" onClick={() => setAsking(r.id)}>Start this change</Button> : null}{data.can.rule ? <Button small className="lk-tap" onClick={() => change(removeRule(r.id))}>Remove</Button> : null}</span>;
   const rules: Column<EstateRule>[] = [
-    { key: "rule", label: "Rule", cell: (r) => <span><Tip text={`Written by ${r.by}`}><span className="lk-long">{r.key} at least {r.version}</span></Tip>{r.fell?.length ? <><br /><span className="lk-long">{fellSay(r.fell, ROW_NAMES)}</span></> : null}</span> },
+    { key: "rule", label: "Rule", cell: (r) => <span><Tip text={`Written by ${r.by}`}><span className="lk-long">{r.key} at least {r.version}</span></Tip>{r.fell?.length ? <><br /><span className="lk-f2 lk-sm">{r.fell.length} fell below since the last start</span></> : null}</span> },
     { key: "yes", label: "Meets it", num: true, cell: (r) => r.yes },
     { key: "no", label: "Below it", num: true, cell: (r) => r.no },
     { key: "not_read", label: "Not read", num: true, cell: (r) => r.not_read },
@@ -47,8 +43,8 @@ export function Estate() {
       <p>{data.say}</p>
       {said ? <Note tone={said.ok ? "ok" : "bad"}>{said.text}</Note> : null}
       {data.rules.length > 0 ? <DataTable label="Rules" columns={rules} rows={data.rules} rowId={(r) => r.id} wrap
-        summary={(r) => ({ icon: r.no ? "alert" : r.not_read || !r.yes ? "dash" : "check", title: `${r.key} at least ${r.version}`, facts: `Meets it ${r.yes} · Below it ${r.no} · Not read ${r.not_read} · Written by ${r.by}${r.fell?.length ? ` · ${fellSay(r.fell, ROW_NAMES)}` : ""}`, right: acts(r) })} /> : null}
-      {data.rules.filter((r) => (r.fell?.length ?? 0) > ROW_NAMES).map((r) => <p key={r.id} className="lk-long">{r.key} at least {r.version}: {fellSay(r.fell!)}</p>)}
+        summary={(r) => ({ icon: r.no ? "alert" : r.not_read || !r.yes ? "dash" : "check", title: `${r.key} at least ${r.version}`, facts: `Meets it ${r.yes} · Below it ${r.no} · Not read ${r.not_read} · Written by ${r.by}${r.fell?.length ? ` · ${r.fell.length} fell below since the last start` : ""}`, right: acts(r) })} /> : null}
+      {data.rules.filter((r) => r.fell?.length).map((r) => <p key={r.id} className="lk-long">{r.key} at least {r.version}: {fellSay(r.fell!)}</p>)}
       {starting?.shown && starting.can?.start ? (
         <div>
           <p className="lk-long">{starting.ask}</p>

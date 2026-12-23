@@ -1,7 +1,7 @@
 // The chat door in the Hub: the thread behind a piece of work, and the seven steps that connect a chat system. New file: no component owned chat.
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { forgetDoorKey, getDoor, getPeople, getThread, keepDoorKey, matchPerson, putDoor, testChat, unmatchPerson, type ChatDoorAnswer, type ChatTestAnswer, type DoorKey, type PeopleAnswer, type ThreadAnswer } from "../lib/chat";
-import { Button, Segmented, Select, TextField, toast, CopyButton } from "./Controls";
+import { Field, Button, Segmented, Select, TextField, toast, CopyButton } from "./Controls";
 import { DataTable, type Column } from "./Table";
 import { Loading, Note, plainTimes, Time, Unread } from "./Status";
 import { byName } from "../lib/wide";
@@ -95,7 +95,7 @@ export function ChatDoor() {
       {a.can.change ? (
         <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); run(async () => { setA(await matchPerson(user.trim(), chosen)); setUser(""); setD(await getDoor()); }); }}>
           <TextField kind="code" label="Member ID" value={user} onChange={(e) => setUser(e.target.value)} width="s" />
-          <Select label="Person on this Hub" value={chosen || null} onChange={setPerson} options={a.members.map((m) => ({ value: m.id, label: m.label }))} />
+          <Field label="Person on this Hub">{(f) => <Select id={f.id} label="Person on this Hub" value={chosen || null} onChange={setPerson} options={a.members.map((m) => ({ value: m.id, label: m.label }))} />}</Field>
           <Button type="submit" busy={busy} disabled={!user.trim() || !chosen}>Match</Button>
         </form>
       ) : null}

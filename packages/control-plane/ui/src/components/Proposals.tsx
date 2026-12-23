@@ -2,7 +2,7 @@
 // Proposals self-reads GET /v1/proposals. Accept shows the text and the expected cost first, then sends yes to that text. SignalDoor shows the sources, their addresses and the last signals.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { decideProposal, forgetSourceSecret, getLook, getProposals, getSources, startLook, type Look, type LookKind, putSource, removeSource, testSource, type Proposal, type ProposalsAnswer, type SignalSourceRow, type SourcesAnswer } from "../lib/signals";
-import { Button, Dialog, Select, TextField, toast } from "./Controls";
+import { Field, Button, Dialog, Select, TextField, toast } from "./Controls";
 import { Empty, Loading, Note, plainTimes, Tag, Time, Unread } from "./Status";
 import { href } from "../lib/router";
 import { useLive } from "../lib/touch";
@@ -76,7 +76,7 @@ function Accept({ p, repos, onClose, onDone }: { p: Proposal; repos: string[]; o
   return (
     <Dialog title="Accept this proposal" onClose={onClose} foot={cost ? <Button kind="main" busy={busy} onClick={() => void start()}>Yes, start it</Button> : <Button kind="main" busy={busy} disabled={!repo} onClick={() => void check()}>See the expected cost</Button>}>
       <p>{p.title}</p>
-      {repos.length ? <Select label="Repository" value={repo} onChange={pick} options={repos.map((r) => ({ value: r, label: r }))} /> : <TextField label="Repository (owner/name)" kind="code" value={repo} onChange={(e) => pick(e.target.value)} />}
+      {repos.length ? <Field label="Repository">{(f) => <Select id={f.id} label="Repository" value={repo} onChange={pick} options={repos.map((r) => ({ value: r, label: r }))} />}</Field> : <TextField label="Repository (owner/name)" kind="code" value={repo} onChange={(e) => pick(e.target.value)} />}
       {cost && shown ? <pre style={{ whiteSpace: "pre-wrap" }}>{shown.brief}</pre> : null}
       {cost ? <Note tone="ok">{cost}</Note> : null}
       {err ? <Note tone="bad">{err}</Note> : null}
@@ -141,14 +141,14 @@ function Sources({ repos }: { repos: string[] }) {
         </li>
       ))}</ul>
       {data.can.add ? <div className="lk-blocks">
-        <Select label="Sender" value={kind || null} onChange={setKind} options={data.kinds.map((k) => ({ value: k, label: k }))} />
+        <Field label="Sender">{(f) => <Select id={f.id} label="Sender" value={kind || null} onChange={setKind} options={data.kinds.map((k) => ({ value: k, label: k }))} />}</Field>
         <TextField label="Name" kind="name" value={name} onChange={(e) => setName(e.target.value)} />
         <TextField label="Secret" kind="secret" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} help="The secret the sender signs or sends with. It is kept on this Hub and never shown again." />
         <details><summary>Read the secret from an environment variable instead</summary>
           <TextField label="Environment variable" kind="code" value={ref} disabled={!!secret} onChange={(e) => setRef(e.target.value)} help="Its name, never the secret itself." />
         </details>
         {kind === "github" ? <>
-          <Select label="Repository" value={repo || null} onChange={setRepo} options={repos.map((r) => ({ value: r, label: r }))} />
+          <Field label="Repository">{(f) => <Select id={f.id} label="Repository" value={repo || null} onChange={setRepo} options={repos.map((r) => ({ value: r, label: r }))} />}</Field>
           <TextField label="Label" kind="code" value={label} onChange={(e) => setLabel(e.target.value)} />
         </> : null}
         <Button kind="main" disabled={!kind || !name || (!secret && !ref) || (kind === "github" && (!repo || !label))} onClick={add}>Add source</Button>

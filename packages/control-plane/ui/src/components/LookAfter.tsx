@@ -62,7 +62,7 @@ export function LookAfterView({ a, error, onRetry, onSwitch, busy = false, said 
   if (!a) return error ? <ErrorNote what={error.message} action={<Button onClick={onRetry}>Try again</Button>} /> : <Loading what="Reading what is watched" rows={2} />;
   return (
     <div role="group" aria-label="Look after this app" className="lk-sect">
-      <Switch label="Look after this app" checked={a.on} disabled={!a.can.switch || busy || (!a.on && !!a.shown)} onChange={(on) => onSwitch(on)} />
+      <p className="lk-line"><Switch label="Look after this app" checked={a.on} disabled={!a.can.switch || busy || (!a.on && !!a.shown)} onChange={(on) => onSwitch(on)} /><span>Look after this app</span></p>
       <p className="lk-f2">{clean(a.say)}</p>
       {a.shown ? <Shown s={a.shown} can={a.can.switch} busy={busy} onYes={(sha) => onSwitch(true, sha)} /> : null}
       {!a.can.switch ? <NotAllowed>Only a person who may change this app can turn this on or off.</NotAllowed> : null}

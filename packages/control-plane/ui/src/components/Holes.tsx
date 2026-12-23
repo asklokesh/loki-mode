@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { get, sendJson } from "../api";
 import { day } from "../lib/model";
-import { Button, Dialog, PageHead, Segmented, Select, Switch, TextArea, TextField } from "./Controls";
+import { Field, Button, Dialog, PageHead, Segmented, Select, Switch, TextArea, TextField } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { repoTabs } from "./Repos";
 import { FindingsImported } from "./FindingsImported";
@@ -110,10 +110,10 @@ function RuleForm({ rule, onSaved }: { rule: HoleRule; onSaved: (r: HoleRule) =>
       <h2>The rule</h2>
       <p>Days to fix a hole once it is found, by how dangerous it is. Empty means no date.</p>
       {(["exploited", "critical", "high", "moderate", "low"] as const).map((k) => <TextField key={k} width="s" label={k === "exploited" ? "Known to be used in attacks" : SEV[k][0]} inputMode="numeric" value={days(k)} onChange={(e) => setDays(k, e.target.value)} />)}
-      <Select label="A new hole at or above" value={v.hold_new_at ?? ""} placeholder="Never holds a label" onChange={(x) => setV({ ...v, hold_new_at: (x || null) as Sev | null })} options={[{ value: "", label: "Never holds a label" }, ...(["critical", "high", "moderate", "low"] as const).map((k) => ({ value: k, label: SEV[k][0] }))]} />
+      <Field label="Hold a label back when a change brings a hole at or above">{(f) => <Select id={f.id} label="Hold a label back when a change brings a hole at or above" value={v.hold_new_at ?? ""} placeholder="Never holds a label" onChange={(x) => setV({ ...v, hold_new_at: (x || null) as Sev | null })} options={[{ value: "", label: "Never holds a label" }, ...(["critical", "high", "moderate", "low"] as const).map((k) => ({ value: k, label: SEV[k][0] }))]} />}</Field>
       <TextField width="s" label="Safe fixes Loki starts by itself each day" help="Empty means none. A safe fix moves a package to a version that breaks nothing known and brings nothing new. Breaking steps still wait for your go." inputMode="numeric" value={v.fix_safe_a_day ?? ""} onChange={(e) => setV({ ...v, fix_safe_a_day: Number(e.target.value) >= 1 ? Math.floor(Number(e.target.value)) : null })} />
-      <Switch label="Count days from the date the advisory was listed" checked={v.use_list_date} onChange={(b) => setV({ ...v, use_list_date: b })} />
-      <Switch label="Ask the advisory source about packages it does not know by name" checked={v.send_unknown} onChange={(b) => setV({ ...v, send_unknown: b })} />
+      <p className="lk-line"><Switch label="Count days from the date the advisory was listed" checked={v.use_list_date} onChange={(b) => setV({ ...v, use_list_date: b })} /><span>Count days from the date the advisory was listed</span></p>
+      <p className="lk-line"><Switch label="Ask the advisory source about packages it does not know by name" checked={v.send_unknown} onChange={(b) => setV({ ...v, send_unknown: b })} /><span>Ask the advisory source about packages it does not know by name</span></p>
       <TextArea label="Private package prefixes, one per line or comma" help="Names that start with these are never sent out." value={prefixes} onChange={(e) => { setPrefixes(e.target.value); setV({ ...v, private_prefixes: e.target.value.split(/[\n,]/).map((t) => t.trim()).filter(Boolean) }); }} />
       <div><Button kind="main" busy={busy} onClick={save}>Save the rule</Button></div>
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}

@@ -9,7 +9,7 @@ import { safeHttpsHref, resultSay, sigUnchecked } from "../lib/model";
 import { labelText } from "../lib/pages";
 import { href, questionOf, setQuery, useRoute, withQuery } from "../lib/router";
 import { BulkBar, DataTable, FilterBar, type Column, type Group } from "./Table";
-import { Button, Dialog, MenuButton, SidePanel, Tabs, TextArea, TextField, toast, Select, Tip } from "./Controls";
+import { Field, Button, Dialog, MenuButton, SidePanel, Tabs, TextArea, TextField, toast, Select, Tip } from "./Controls";
 import { useTouch } from "../lib/touch";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { FactList, Empty, ErrorNote, Note, Person, Proof, RepoName, Tag, Time, proofWord } from "./Status";
@@ -170,7 +170,7 @@ function WrongCall({ a, mine, onDone }: { a: NeedAction; mine: RiskView["mine"];
       <div><Button aria-expanded={open} onClick={() => setOpen(!open)}>{a.label}</Button></div>
       {open ? (
         <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (said) void act(() => doAction(a, { said, ...(note.trim() ? { note: note.trim() } : {}) })).then((ok) => { if (ok) setOpen(false); }); }}>
-          <Select label="Too high or too low" value={said || null} placeholder="Choose one" options={[{ value: "too_high", label: "Too high" }, { value: "too_low", label: "Too low" }]} onChange={(v) => setSaid(v as "too_high" | "too_low")} />
+          <Field label="Too high or too low">{(f) => <Select id={f.id} label="Too high or too low" value={said || null} placeholder="Choose one" options={[{ value: "too_high", label: "Too high" }, { value: "too_low", label: "Too low" }]} onChange={(v) => setSaid(v as "too_high" | "too_low")} />}</Field>
           <TextField label="Why (optional)" kind="text" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} autoComplete="off" />
           <div className="lk-line"><Button kind="main" type="submit" disabled={busy || !said}>Send</Button><Button kind="plain" onClick={() => setOpen(false)}>Cancel</Button></div>
         </form>
