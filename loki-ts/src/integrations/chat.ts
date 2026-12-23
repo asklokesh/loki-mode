@@ -18,6 +18,13 @@ export interface ChatAdapter {
   publicChannel?(channel: string, env: NodeJS.ProcessEnv): Promise<boolean>;
   /** The headers the chat system would send for this body; only the conformance check and a stand-in caller use it. */
   signed(rawBody: string, env: NodeJS.ProcessEnv, atSeconds?: number): Headers;
+  /** The bot this setting signs in as, asked of the chat system itself. Never throws. */
+  whoAmI?(env: NodeJS.ProcessEnv): Promise<AdapterResult<{ id: string; name: string; standIn: boolean }>>;
+  /** Opens an outgoing connection that brings events in, for a Hub with no public address. An event is acknowledged once onEvent returns; one it
+   *  refuses (throws) is left to be sent again. Rejects when the first connection cannot be opened. */
+  listen?(env: NodeJS.ProcessEnv, onEvent: (rawBody: string, eventId: string) => Promise<void>): Promise<{ stop(): void }>;
+  /** The app description to paste into the chat system. hubAddress is the Hub's public address, null when it has none. */
+  manifest?(hubAddress: string | null, mode: "socket" | "signed"): string;
 }
 
 const event = (type: string, channelType: string, text: string): string =>
@@ -42,5 +49,22 @@ export async function conformance(x: ChatAdapter, env: NodeJS.ProcessEnv = proce
     const r = await x.post({ channel: "C0CONFORM", thread: "1.0" }, "Loki connection test.", env);
     out.push({ id: 8, name: "a post answers without throwing", result: "pass", why: r.ok ? "" : r.reason });
   } catch (e) { check(8, "a post answers without throwing", false, e instanceof Error ? e.message : String(e)); }
+  if (x.whoAmI) {
+    try {
+      const w = await x.whoAmI(env);
+      check(9, "the bot's own id and name are answered", w.ok && !!w.value.id && !!w.value.name, w.ok ? "the id or the name was empty" : w.reason);
+    } catch (e) { check(9, "the bot's own id and name are answered", false, e instanceof Error ? e.message : String(e)); }
+  }
+  if (x.listen) {
+    try {
+      // every event is refused here, so the check never takes one away from the Hub's own listener
+      (await x.listen(env, () => Promise.reject(new Error("conformance check")))).stop();
+      check(10, "the listening connection opens and closes", true, "");
+    } catch (e) { check(10, "the listening connection opens and closes", false, e instanceof Error ? e.message : String(e)); }
+  }
+  if (x.manifest) {
+    const address = "https://hub.example.test", signed = x.manifest(address, "signed"), socket = x.manifest(null, "socket");
+    check(11, "the app description names the signed address only in signed mode", signed.includes(`${address}/v1/chat/in/${x.name}`) && !socket.includes("/v1/chat/in/") && !!socket.trim(), "the address is missing or in the wrong mode");
+  }
   return out;
 }

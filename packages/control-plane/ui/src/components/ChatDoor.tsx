@@ -1,7 +1,7 @@
 // The chat door in the Hub: the thread behind a piece of work, and the matched people with a Test button. New file: no component owned chat.
 import { useCallback, useEffect, useState } from "react";
-import { getPeople, getThread, matchPerson, testChat, unmatchPerson, type ChatTestAnswer, type PeopleAnswer, type ThreadAnswer } from "../lib/chat";
-import { Button, TextField } from "./Controls";
+import { getDoor, getPeople, getThread, matchPerson, putDoor, testChat, unmatchPerson, type ChatDoorAnswer, type ChatTestAnswer, type PeopleAnswer, type ThreadAnswer } from "../lib/chat";
+import { Button, Segmented, TextField } from "./Controls";
 import { DataTable, type Column } from "./Table";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 
@@ -34,10 +34,47 @@ export function ChatThread({ workId }: { workId: string }) {
 
 type Person = PeopleAnswer["people"][number];
 
+const copy = (t: string): void => { try { void navigator.clipboard?.writeText(t); } catch { /* the text stays on the page to select */ } };
+const SECRET_FIELDS = [["token_ref", "Bot token name"], ["app_token_ref", "App level token name"], ["signing_ref", "Signing secret name"]] as const;
+
+/** The connection to the chat system: mode, the app description to paste, the names of the secrets and the Test. */
+function DoorBlock() {
+  const [d, setD] = useState<ChatDoorAnswer | null>(null);
+  const [form, setForm] = useState({ mode: "socket" as ChatDoorAnswer["mode"], signing_ref: "", token_ref: "", app_token_ref: "" });
+  const [test, setTest] = useState<ChatTestAnswer | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const take = useCallback((x: ChatDoorAnswer) => { setD(x); setForm({ mode: x.mode, signing_ref: x.signing_ref ?? "", token_ref: x.token_ref ?? "", app_token_ref: x.app_token_ref ?? "" }); }, []);
+  useEffect(() => { getDoor().then(take, (e: unknown) => setFailed(words(e))); }, [take]);
+  const run = (job: () => Promise<void>) => { setBusy(true); setFailed(null); job().catch((e: unknown) => setFailed(words(e))).finally(() => setBusy(false)); };
+  if (!d) return failed !== null ? <ErrorNote what="The chat connection could not be read." who={failed} /> : <Loading what="Reading the chat connection" rows={2} />;
+  return (
+    <div>
+      <h3>Connection: {d.mark}</h3>
+      <p className="lk-f2">{d.say}</p>
+      {d.bot_name ? <p>Bot: {d.bot_name}</p> : null}
+      {d.last_test ? <p className="lk-f3">Last test: {d.last_test}</p> : null}
+      {failed !== null ? <ErrorNote what="That did not work." who={failed} /> : null}
+      <Segmented label="Mode" value={form.mode} options={[{ value: "socket", label: "Socket (no public address)" }, { value: "signed", label: "Signed address" }]} onChange={(v) => setForm({ ...form, mode: v as ChatDoorAnswer["mode"] })} />
+      <form onSubmit={(e) => { e.preventDefault(); run(async () => { take(await putDoor(form)); setTest(null); }); }}>
+        {SECRET_FIELDS.filter(([k]) => (form.mode === "socket" ? k !== "signing_ref" : k !== "app_token_ref")).map(([k, label]) => (
+          <TextField key={k} label={label} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} disabled={!d.can.change} width="m" />
+        ))}
+        {d.can.change ? <Button type="submit" busy={busy}>Save</Button> : null}
+        {d.can.change ? <Button busy={busy} onClick={() => run(async () => { setTest(await testChat()); take(await getDoor()); })}>Test</Button> : null}
+      </form>
+      {test ? <p>{test.say}</p> : null}
+      {d.mode === "signed" ? <p>{d.address ? `Event address: ${d.address}` : "This Hub has no public address, so signed mode cannot receive anything."}</p> : null}
+      <p>App description to paste (saved mode: {d.mode})</p>
+      <pre style={{ whiteSpace: "pre-wrap" }}>{d.manifest}</pre>
+      <Button small onClick={() => copy(d.manifest)}>Copy</Button>
+    </div>
+  );
+}
+
 export function ChatDoor() {
   const [a, setA] = useState<PeopleAnswer | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const [test, setTest] = useState<ChatTestAnswer | null>(null);
   const [user, setUser] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -55,6 +92,7 @@ export function ChatDoor() {
     <section className="lk-sect" aria-label="Team chat">
       <h2>Team chat</h2>
       <p className="lk-f2">{a.say}</p>
+      <DoorBlock />
       {failed !== null ? <ErrorNote what="That did not work." who={failed} /> : null}
       {a.people.length === 0 ? <Empty icon="list" title="No chat user is matched">Match a chat user to a person here before they can start work from chat.</Empty> : <DataTable label="Matched chat users" columns={cols} rows={a.people} rowId={(p) => `${p.adapter}:${p.chat_user}`} />}
       {a.can.change ? (
@@ -62,14 +100,7 @@ export function ChatDoor() {
           <TextField label="Chat user id" value={user} onChange={(e) => setUser(e.target.value)} width="s" />
           <TextField label="Person" value={name} onChange={(e) => setName(e.target.value)} width="s" />
           <Button type="submit" busy={busy} disabled={!user.trim() || !name.trim()}>Match</Button>
-          <Button busy={busy} onClick={() => run(async () => setTest(await testChat()))}>Test</Button>
         </form>
-      ) : null}
-      {test ? (
-        <>
-          <p>{test.say}</p>
-          <ul>{test.checks.map((c) => <li key={c.id}>{c.result === "pass" ? "Passed" : c.result === "fail" ? "Failed" : "Not run"}: {c.name}{c.why ? ` (${c.why})` : ""}</li>)}</ul>
-        </>
       ) : null}
     </section>
   );

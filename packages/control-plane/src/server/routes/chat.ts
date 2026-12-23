@@ -3,15 +3,15 @@
 // signature before its body is read as data. Chat text is data: stored clipped, shown as text, never run as a command.
 //
 //   POST /v1/chat/in/:adapter         one mention: a question goes to Ask, a start waits for the same person's yes
+//   GET, PUT /v1/chat/door            socket or signed mode, and the names of the secrets (never their values)
 //   GET  /v1/chat/thread?work=        the lines of the threads that led to this work
 //   GET, PUT, DELETE /v1/chat/people  which chat user is which person here
-//   POST /v1/chat/test                the conformance check of the configured adapter
+//   POST /v1/chat/test                asks the chat system who the bot is; only that marks the door real
 import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import type { ChatAdapter, ChatMention } from "../../../../../loki-ts/src/integrations/chat.ts";
-import { conformance } from "../../../../../loki-ts/src/integrations/chat.ts";
-import { slackChat } from "../../../../../loki-ts/src/integrations/chat_slack.ts";
+import { APP_TOKEN_ENV, SECRET_ENV, slackChat, TOKEN_ENV } from "../../../../../loki-ts/src/integrations/chat_slack.ts";
 import { standInChat } from "../../../../../loki-ts/src/integrations/chat_stand_in.ts";
 import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
@@ -20,6 +20,7 @@ import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/red
 import { activeCount, addTurn, createThread, getMessage } from "../../ask/store.ts";
 import { runAskJob } from "../../ask/worker.ts";
 import { policyFor } from "../../db/endpoints.ts";
+import { readSecret } from "../../db/people.ts";
 import { ownerOrg, tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
@@ -29,13 +30,19 @@ import { resolveRepo } from "../repos.ts";
 import { planStart, runCheck } from "../spawn.ts";
 import { askEnabled } from "./ask.ts";
 import { mayAct } from "./decisions.ts";
+import { hubAddress } from "./door.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubBrief } from "./queue.ts";
 import { switchOn } from "./switches.ts";
+import { keyRef } from "./tools.ts";
 
 const ADAPTERS: readonly ChatAdapter[] = [slackChat, standInChat];
-const configured = (): ChatAdapter | null => ADAPTERS.find((a) => a.name === (process.env.LOKI_CHAT_ADAPTER ?? "").trim()) ?? null;
-const markOf = (a: ChatAdapter | null): "stand-in" | "real" | "not run" => (!a ? "not run" : a === standInChat ? "stand-in" : "real");
+const configured = (): ChatAdapter | null => ADAPTERS.find((a) => a.name === ((process.env.LOKI_CHAT_ADAPTER ?? "").trim() || "slack")) ?? null;
+/** The three secrets of a door: the column that names one, and the environment name the adapter reads, which is also the default place. */
+const SECRETS = [["signing_ref", SECRET_ENV], ["token_ref", TOKEN_ENV], ["app_token_ref", APP_TOKEN_ENV]] as const;
+/** How often the listening connection is matched to the switch and the door row; and how long after a failed opening before the next. */
+const SYNC_MS = 5000, RETRY_MS = 60_000;
+interface Door { adapter: string; mode: "socket" | "signed"; signing_ref: string | null; token_ref: string | null; app_token_ref: string | null; bot_name: string | null; bot_id: string | null; last_test: string | null; real_at: string | null; by: string; at: string }
 const RULE = "Loki answers only in public channels, and starts work only for a matched person who then replies yes in the thread.";
 const CLIP = 4000;
 const START = /^start\s+([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(#\d+)?(?:\s+([\s\S]+))?$/i;
@@ -49,6 +56,19 @@ export function mount(ctx: RouteCtx): void {
   const org = (): string => ownerOrg(db) ?? "";
   const on = (): boolean => !!ctx.sqlite && switchOn(ctx.sqlite, ownerOrg(db), "chat");
   const off = (c: Context) => c.json({ error: "The chat door is off. An administrator turns it on in the Hub.", code: "off" }, 404);
+  const doorOf = (adapter: string): Door | null => sql().query("select * from chat_doors where org_id = ? and adapter = ?").get(org(), adapter) as Door | null;
+  /** The environment an adapter is called with: each secret read now, from the place the door names. */
+  const doorEnv = (a: ChatAdapter): NodeJS.ProcessEnv => {
+    const d = doorOf(a.name), env: NodeJS.ProcessEnv = { ...process.env };
+    for (const [column, name] of SECRETS) {
+      let value: string | undefined;
+      try { value = readSecret(d?.[column] ?? `env:${name}`); } catch { value = undefined; }
+      if (value === undefined) delete env[name];
+      else env[name] = value;
+    }
+    return env;
+  };
+  const markOf = (a: ChatAdapter | null): "stand-in" | "real" | "not run" => (!a ? "not run" : a === standInChat ? "stand-in" : doorOf(a.name)?.real_at ? "real" : "not run");
   const act = (kind: string, target: string, result: string, traceId: string, work: string | null = null): void => {
     audit(db, { kind: `chat.${kind}`, target, result, detail: JSON.stringify({ goal: null, work, run: null, session: null, trace_id: traceId }), org: org() });
   };
@@ -58,7 +78,7 @@ export function mount(ctx: RouteCtx): void {
       .run(l.id, org(), l.adapter, l.channel, l.thread, l.chat_user, l.person, l.kind, redactSecrets(l.text).slice(0, CLIP), l.trace_id, l.at).changes > 0;
   const say = async (a: ChatAdapter, m: ChatMention, from: string, text: string, kind: "say" | "answer" | "refused" = "say"): Promise<boolean> => {
     const clipped = redactSecrets(text).slice(0, CLIP), trace = traceOfAct(null, from);
-    const r = await a.post({ channel: m.channel, thread: m.thread }, clipped, process.env);
+    const r = await a.post({ channel: m.channel, thread: m.thread }, clipped, doorEnv(a));
     act("post", from, r.ok ? "posted" : "failed", trace);
     if (!r.ok) return false;
     keep({ id: `${from}:${kind}`, adapter: a.name, channel: m.channel, thread: m.thread, chat_user: "loki", person: null, kind, text: clipped, trace_id: trace, at: new Date().toISOString() });
@@ -129,19 +149,19 @@ export function mount(ctx: RouteCtx): void {
   const handle = async (a: ChatAdapter, m: ChatMention): Promise<void> => {
     const id = `chl_${createHash("sha256").update(JSON.stringify([a.name, m.channel, m.thread, m.chatUser, m.at, m.text])).digest("hex").slice(0, 24)}`;
     const trace = traceOfAct(null, id);
-    const isPublic = m.isPublic || (await a.publicChannel?.(m.channel, process.env)) === true;
+    const isPublic = m.isPublic || (await a.publicChannel?.(m.channel, doorEnv(a))) === true;
     if (!isPublic) {
       // nothing said outside a public channel is kept
       act("refused", id, "not_public", trace);
-      await a.post({ channel: m.channel, thread: m.thread }, "I answer only in public channels.", process.env);
+      await a.post({ channel: m.channel, thread: m.thread }, "I answer only in public channels.", doorEnv(a));
       return;
     }
     const person = (sql().query("select person from chat_people where org_id = ? and adapter = ? and chat_user = ?").get(org(), a.name, m.chatUser) as { person: string } | null)?.person ?? null;
     const match = START.exec(m.text), yes = /^yes[.!]?$/i.test(m.text), starting = !!match || yes || /^start\b/i.test(m.text);
     if (!keep({ id, adapter: a.name, channel: m.channel, thread: m.thread, chat_user: m.chatUser, person, kind: starting ? "say" : "ask", text: m.text, trace_id: trace, at: m.at })) return;
-    if (starting && !person) {
+    if (!person) {
       act("refused", id, "unmatched", trace);
-      await say(a, m, id, "You are not matched to a person on this Hub, so nothing was started. An administrator can match you under Settings.", "refused");
+      await say(a, m, id, "I can only answer people who are matched to this Hub. An administrator can match you under Settings.", "refused");
       return;
     }
     if (yes) await startPlanned(a, m, id);
@@ -150,20 +170,62 @@ export function mount(ctx: RouteCtx): void {
     else await askLoki(a, m, id, trace);
   };
 
+  /** Records an event before anything is done with it; false for one already seen, however it came in. */
+  const fresh = (adapter: string, eventId: string): boolean =>
+    sql().query("insert into chat_seen(org_id, adapter, event_id, at) values(?,?,?,?) on conflict do nothing").run(org(), adapter, eventId, new Date().toISOString()).changes > 0;
+  const eventIdOf = (raw: string): string => {
+    try { const id = (JSON.parse(raw) as { event_id?: unknown } | null)?.event_id; if (typeof id === "string" && id) return id.slice(0, 200); } catch { /* not JSON: named by its bytes */ }
+    return createHash("sha256").update(raw).digest("hex");
+  };
+  /** One event of either road: recorded, read, and worked on behind the answer. */
+  const take = (a: ChatAdapter, raw: string, eventId: string): void => {
+    if (!fresh(a.name, eventId)) return;
+    const m = a.read(raw);
+    if (!m || "challenge" in m) return;
+    void handle(a, m).catch((e: unknown) => background("a chat mention", e));
+  };
+
   app.post("/v1/chat/in/:adapter", async (c) => {
     if (!on()) return off(c);
     const a = configured();
     if (!a || a.name !== c.req.param("adapter")) return c.json({ error: "no such chat adapter is configured" }, 404);
     const raw = await c.req.text();
     if (raw.length > 1_000_000) return c.json({ error: "body too large" }, 413);
-    if (!a.verify(c.req.raw.headers, raw, process.env)) return c.json({ error: "invalid signature" }, 401);
+    if (!a.verify(c.req.raw.headers, raw, doorEnv(a))) return c.json({ error: "invalid signature" }, 401);
     const m = a.read(raw);
-    if (!m) return c.json({ ok: true });
-    if ("challenge" in m) return c.json({ challenge: m.challenge });
+    if (m && "challenge" in m) return c.json({ challenge: m.challenge });
     // answered at once; the work goes on behind the answer
-    void handle(a, m).catch((e: unknown) => background("a chat mention", e));
+    take(a, raw, eventIdOf(raw));
     return c.json({ ok: true });
   });
+
+  // The listening connection lives while the switch is on and a socket door is stored. The switch is another route's, so it is looked at again on a timer.
+  let listening: { key: string; stop(): void } | null = null, failed: { key: string; at: number; why: string } | null = null, syncing = false;
+  const sync = async (): Promise<void> => {
+    if (syncing) return;
+    syncing = true;
+    try {
+      const a = configured(), d = a ? doorOf(a.name) : null;
+      const key = a?.listen && d?.mode === "socket" && on() ? JSON.stringify([a.name, d.signing_ref, d.token_ref, d.app_token_ref]) : null;
+      if (listening && listening.key !== key) { listening.stop(); listening = null; }
+      if (!key || !a?.listen || listening || (failed?.key === key && Date.now() - failed.at < RETRY_MS)) return;
+      try {
+        const l = await a.listen(doorEnv(a), async (raw, eventId) => { if (on()) take(a, raw, eventId); });
+        listening = { key, stop: () => l.stop() };
+        failed = null;
+      } catch (e) {
+        failed = { key, at: Date.now(), why: redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 300) };
+        background("the chat listening connection", e);
+      }
+    } finally { syncing = false; }
+  };
+  if (ctx.sqlite) {
+    const timer = setInterval(() => {
+      // a closed database ends the loop, and the connection with it
+      void sync().catch(() => { clearInterval(timer); listening?.stop(); });
+    }, SYNC_MS);
+    timer.unref?.();
+  }
 
   /** The gate of every other chat route: the switch, then the organisation this slice serves. */
   const gate = (c: Context): Response | null => {
@@ -181,7 +243,7 @@ export function mount(ctx: RouteCtx): void {
     const rows = sql().query(`select * from chat_lines where org_id = ? and (adapter, channel, thread) in (select adapter, channel, thread from chat_lines where org_id = ? and (work = ? or item_id = ? or work in (select change_id from work_index where id = ?))) order by at, id`)
       .all(org(), org(), work, work, work) as Line[];
     return c.json({
-      lines: rows.map((l) => ({ id: l.id, who: l.chat_user === "loki" ? "Loki" : l.person ?? l.chat_user, person: l.person, kind: l.kind, text: l.text, at: l.at })),
+      lines: rows.map((l) => ({ id: l.id, who: l.chat_user === "loki" ? doorOf(l.adapter)?.bot_name ?? "Loki" : l.person ?? l.chat_user, person: l.person, kind: l.kind, text: l.text, at: l.at })),
       say: rows.length ? `${rows.length} lines from the chat thread.` : "This work was not asked for in chat.",
       mark: rows.length ? markOf(ADAPTERS.find((a) => a.name === rows[0]!.adapter) ?? null) : "not run",
       can: {},
@@ -211,14 +273,65 @@ export function mount(ctx: RouteCtx): void {
     });
   }
 
+  const doorAnswer = (c: Context) => {
+    const a = configured(), d = a ? doorOf(a.name) : null;
+    const mode = d?.mode ?? "socket", at = hubAddress(ctx, c), address = at.here ? null : `${at.url.replace(/\/+$/, "")}/v1/chat/in/${a?.name ?? "slack"}`;
+    const refs = Object.fromEntries(SECRETS.map(([column, name]) => [column, d?.[column] ?? `env:${name}`])) as Record<(typeof SECRETS)[number][0], string>;
+    const mark = a === standInChat && d?.last_test ? "stand-in" : d?.real_at ? `real, tested ${d.real_at.slice(0, 10)}` : "not connected yet";
+    const trouble = failed ? ` The listening connection could not be opened: ${failed.why}.` : "";
+    return c.json({
+      adapter: a?.name ?? "", mode, ...refs, bot_name: d?.bot_name ?? null, address: mode === "signed" ? address : null,
+      manifest: a?.manifest?.(at.here ? null : at.url, mode) ?? "", last_test: d?.last_test ?? null, mark,
+      say: `The chat door is in ${mode} mode${d ? "" : " and nothing is saved yet"}; ${mark}. Put each secret in the environment variable of the Hub that its name gives. Loki keeps the names only.${trouble}`,
+      can: { change: mayAct(currentActor(), "publish").ok },
+    });
+  };
+  app.get("/v1/chat/door", (c) => gate(c) ?? doorAnswer(c));
+  app.put("/v1/chat/door", async (c) => {
+    const g = gate(c) ?? person(c);
+    if (g) return g;
+    if (!mayAct(currentActor(), "publish").ok) return c.json({ error: "An administrator of the organisation sets up the chat door." }, 403);
+    const a = configured();
+    if (!a) return c.json({ error: "no such chat adapter is configured" }, 400);
+    const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    const mode = b?.["mode"];
+    if (mode !== "socket" && mode !== "signed") return c.json({ error: "mode is socket or signed" }, 400);
+    const have = doorOf(a.name), refs: (string | null)[] = [];
+    for (const [column, name] of SECRETS) {
+      const v = b?.[column];
+      // a field left out keeps what is stored; the default name is stored as no name
+      if (v === undefined) { refs.push(have?.[column] ?? null); continue; }
+      const k = v === name || v === `env:${name}` ? { ref: null } : keyRef(v);
+      if ("no" in k) return c.json({ error: k.no, code: "bad_key_ref" }, 400);
+      refs.push(k.ref);
+    }
+    sql().query(`insert into chat_doors(org_id, adapter, mode, signing_ref, token_ref, app_token_ref, bot_name, bot_id, last_test, real_at, by, at) values(?,?,?,?,?,?,null,null,null,null,?,?)
+      on conflict(org_id, adapter) do update set mode = excluded.mode, signing_ref = excluded.signing_ref, token_ref = excluded.token_ref, app_token_ref = excluded.app_token_ref, bot_name = null, bot_id = null, last_test = null, real_at = null, by = excluded.by, at = excluded.at`)
+      .run(org(), a.name, mode, refs[0]!, refs[1]!, refs[2]!, actorLabel(), new Date().toISOString());
+    failed = null;
+    act("door", a.name, "ok", traceOfAct(null, `chat-door:${a.name}`));
+    await sync();
+    return doorAnswer(c);
+  });
+
   app.post("/v1/chat/test", async (c) => {
     const g = gate(c) ?? person(c);
     if (g) return g;
     const a = configured();
-    if (!a) return c.json({ checks: [], say: "No chat adapter is configured. Set LOKI_CHAT_ADAPTER on the Hub.", mark: "not run", can: {} });
-    const checks = await conformance(a, process.env);
-    const failed = checks.filter((x) => x.result === "fail").length;
-    act("test", a.name, failed ? "failed" : "ok", traceOfAct(null, `chat-test:${a.name}`));
-    return c.json({ checks, say: `Checked the ${a.name} adapter (${markOf(a)}): ${checks.length - failed} of ${checks.length} checks passed.`, mark: markOf(a), can: {} });
+    if (!a?.whoAmI) return c.json({ checks: [], say: "No chat adapter is configured. Set LOKI_CHAT_ADAPTER on the Hub.", mark: "not run", can: {} });
+    const who = await a.whoAmI(doorEnv(a)), at = new Date().toISOString(), standIn = a === standInChat || (who.ok && who.value.standIn);
+    const why = who.ok ? "" : redactSecrets(who.reason).slice(0, 300);
+    const name = who.ok ? redactSecrets(who.value.name).slice(0, 200) : null;
+    // the row is made with the default names when a test comes before any save
+    sql().query("insert into chat_doors(org_id, adapter, mode, by, at) values(?,?,'socket',?,?) on conflict(org_id, adapter) do nothing").run(org(), a.name, actorLabel(), at);
+    sql().query("update chat_doors set bot_name = ?, bot_id = ?, last_test = ?, real_at = ? where org_id = ? and adapter = ?")
+      .run(name, who.ok ? who.value.id : null, who.ok ? `${at} passed as ${name}` : `${at} failed: ${why}`, who.ok && !standIn ? at : null, org(), a.name);
+    failed = null;
+    act("test", a.name, who.ok ? "ok" : "failed", traceOfAct(null, `chat-test:${a.name}`));
+    return c.json({
+      checks: [{ id: 1, name: "the chat system says who the bot is", result: who.ok ? "pass" : "fail", why }],
+      say: who.ok ? `${standIn ? "A stand-in" : "The chat system"} answered: the bot is ${name}.` : `The test did not pass: ${why}.`,
+      mark: markOf(a), can: {},
+    });
   });
 }
