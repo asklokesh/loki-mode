@@ -81,6 +81,14 @@ export function giveBackTake(sqlite: Database, org: string, repo: string, day: s
   sqlite.query("update backlog_take set taken_today = taken_today - 1 where org_id = ? and repo = ? and last_day = ? and taken_today > 0").run(org, repo, day);
 }
 
+/** True when the try before this one of the same work left no more open than this one did, or has no result: Loki then does not go on for its own next step. */
+export function closedNothing(db: RouteCtx["db"], source: string, run: string, leftNow: number): boolean {
+  const before = db.$client.query("select r.source_id source, r.run_id run from work_runs me join work_runs o on o.work_id = me.work_id join runs r on r.source_id = o.source_id and r.run_id = o.run_id where me.source_id = ? and me.run_id = ? and not (o.source_id = me.source_id and o.run_id = me.run_id) order by r.started_at desc limit 1").get(source, run) as { source: string; run: string } | null;
+  if (!before) return false;
+  const left = resultLines(db, before.source, before.run, "open")?.left_count;
+  return left === undefined || leftNow >= left;
+}
+
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const sqlite = db.$client;
@@ -294,13 +302,9 @@ export function mount(ctx: RouteCtx): void {
     if (!lines?.can_rerun || lines.who !== "loki") return null;
     const words = sha(`turn:${w.run}`);
     if (acted(org, w.pr, words)) return null;
-    const before = sqlite.query("select r.source_id source, r.run_id run from work_runs me join work_runs o on o.work_id = me.work_id join runs r on r.source_id = o.source_id and r.run_id = o.run_id where me.source_id = ? and me.run_id = ? and not (o.source_id = me.source_id and o.run_id = me.run_id) order by r.started_at desc limit 1").get(w.source, w.run) as { source: string; run: string } | null;
-    if (before) {
-      const left = resultLines(db, before.source, before.run, "open")?.left_count;
-      if (left === undefined || lines.left_count >= left) {
-        tell(org, repo, num, `Pull request ${num} waits for you: the last try closed nothing more.`);
-        return null;
-      }
+    if (closedNothing(db, w.source, w.run, lines.left_count)) {
+      tell(org, repo, num, `Pull request ${num} waits for you: the last try closed nothing more.`);
+      return null;
     }
     return { words, say: `Went on with pull request ${num}: the next step was Loki's own, ${lines.left_count} thing${lines.left_count === 1 ? " was" : "s were"} left.` };
   };
