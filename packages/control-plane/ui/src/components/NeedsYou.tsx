@@ -2,14 +2,14 @@
 // buttons. Nothing here is counted, ordered or worded by the browser. One grouped table; a row opens in place in the side panel (the question card with its answers, or the
 // result, what to do now, the promises, how closely to read a change, and the buttons the server said exist for this viewer, run through doAction).
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { actOnGoal, doAction, getMe, getQuestionState, HttpError, markSeen, NEED_GROUPS, GROUP_WORDS, postDecision, undoSeen, type Need, type NeedAction, type NeedGroup, type NeedsAnswer, type QuestionState, type RiskView } from "../api";
+import { actOnGoal, doAction, sendJson, getMe, getQuestionState, HttpError, markSeen, NEED_GROUPS, GROUP_WORDS, postDecision, undoSeen, type Need, type NeedAction, type NeedGroup, type NeedsAnswer, type QuestionState, type RiskView } from "../api";
 import { useAct, useNeeds } from "../lib/data";
 import { pulse } from "../lib/pulse";
 import { safeHttpsHref, resultSay } from "../lib/model";
 import { labelText } from "../lib/pages";
 import { href, questionOf, setQuery, useRoute, withQuery } from "../lib/router";
 import { BulkBar, DataTable, FilterBar, type Column, type Group } from "./Table";
-import { Button, MenuButton, SidePanel, Tabs, TextArea, TextField, toast, Select, Tip } from "./Controls";
+import { Button, Dialog, MenuButton, SidePanel, Tabs, TextArea, TextField, toast, Select, Tip } from "./Controls";
 import { useTouch } from "../lib/touch";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { FactList, Empty, ErrorNote, Note, Person, Proof, RepoName, Tag, Time, proofWord } from "./Status";
@@ -250,6 +250,36 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
   );
 }
 
+/** Alike changes that wait for a yes: the server grouped them (routes/needs.ts alike). */
+type Alike = Need & { alike?: { key: string; label: string; size: number } };
+
+/** One yes for the whole group, after every title was listed. The titles sent are the ones shown: the server leaves out a change that has another one now. */
+function AcceptGroup({ rows, onDone }: { rows: Alike[]; onDone: () => void }) {
+  const [list, setList] = useState<Alike[] | null>(null), touch = useTouch();
+  const { busy, said: msg, act } = useAct(onDone);
+  const yes = (): void => void act(async () => (await sendJson<{ say: string }>("POST", "/v1/needs/accept-group", { ids: list!.map((n) => n.id), shown: list!.map((n) => n.title), yes: true })).say).then((ok) => { if (ok) setList(null); });
+  return (
+    <>
+      <Button small={!touch} onClick={() => setList(rows)}>Accept these {rows.length}</Button>
+      {msg && !list ? <span className="lk-f3 lk-sm">{msg.t}</span> : null}
+      {list ? (
+        <Dialog title={`Accept these ${list.length}`} onClose={() => setList(null)} foot={<><Button onClick={() => setList(null)}>Cancel</Button><Button kind="main" full busy={busy} disabled={busy} onClick={yes}>Accept these {list.length}</Button></>}>
+          <ul className="lk-left">
+            {list.map((n) => (
+              <li key={n.id}>
+                <Icon id="half" tone="warn" />
+                <div><span className="lk-long">{n.title}</span><div className="lk-f3 lk-sm">{n.items.map((i) => i.plain).join(" ")}</div></div>
+                <span />
+              </li>
+            ))}
+          </ul>
+          <Said said={msg} />
+        </Dialog>
+      ) : null}
+    </>
+  );
+}
+
 export interface NeedsViewProps { a: NeedsAnswer | null; error: string | null; loading: boolean; onRetry: () => void; onDone: () => void; onMore?: () => void; /** what an old address to a question says now: answered or gone */ told?: QuestionState | null; /** drawn above the page: the line of a start that was just made */ top?: ReactNode; /** the person's own name, for the Mine tab; null: the tab is not drawn */ me?: string | null }
 
 /** The page, pure in its props. The count is a.count, else a.total: the server's. */
@@ -275,8 +305,14 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
       setPicked(new Set()); pulse(); onDone();
     }, (e: Error) => toast({ text: e.message, error: true }));
   };
+  // alike changes stand under one head of their own; a row there still opens and is decided alone
+  const alike = new Map<string, Alike[]>();
+  for (const n of shown as Alike[]) if (n.alike) alike.set(n.alike.key, [...(alike.get(n.alike.key) ?? []), n]);
+  for (const [k, v] of alike) if (v.length < 2) alike.delete(k);
+  const together = new Set<Need>([...alike.values()].flat());
+  const heads: Group<Need>[] = [...alike].map(([k, v]) => ({ id: `alike:${k}`, label: v.length === v[0]!.alike!.size ? v[0]!.alike!.label : `${v.length} of ${v[0]!.alike!.label}`, count: v.length, rows: v, action: <AcceptGroup rows={v} onDone={onDone} /> }));
   const groups: Group<Need>[] = NEED_GROUPS.map((g) => {
-    const mine = shown.filter((n) => groupOf(n) === g), count = !text && !kind && counts ? counts[g] : mine.length;
+    const mine = shown.filter((n) => groupOf(n) === g && !together.has(n)), count = !text && !kind && counts ? counts[g] - [...together].filter((n) => groupOf(n) === g).length : mine.length;
     const clear = mine.filter(canSee);
     return {
       id: g, label: GROUP_WORDS[g], count, rows: g === "old" && !oldOpen ? [] : mine, note: g === "questions" ? "The work is paused until you answer" : undefined,
@@ -284,6 +320,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
       ...(clear.length > 1 && (g === "stopped" || oldOpen) ? { action: <Button small={!touch} kind="plain" onClick={() => seen(clear.flatMap(seenIds))}>Mark all {clear.length} as seen</Button> } : {}),
     };
   }).filter((g) => g.count > 0 || g.rows.length > 0);
+  groups.unshift(...heads);
   const columns: Column<Need>[] = [
     { key: "what", label: "What", cell: (n, ctx) => { const [i, t] = GROUP_MARK[groupOf(n)]; return <span className="lk-line">{ctx.slot(<Icon id={i} tone={t} />)}<a className="lk-name lk-cut lk-long" href={n.link}>{titleOf(n)}</a>{n.goal ? <Tag>Long goal</Tag> : null}{n.repeats && n.repeats > 1 ? <Tag>{n.repeats} times</Tag> : null}</span>; } },
     { key: "why", label: "Why", w: 264, from: 1280, cell: (n) => <Why n={n} /> },

@@ -19,6 +19,13 @@ import { listWork, ownView } from "./work.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { readRunnerBaseId } from "../../../../../loki-ts/src/e10ext/runner_report.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
+import type { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { mergeFor } from "../diffstat.ts";
+import { defaultGh } from "../repos.ts";
+import { stoppedFor } from "../stopper.ts";
+import { switchOn } from "./switches.ts";
 
 type ChangeRow = typeof changes.$inferSelect;
 const prStates = (db: Db, urls: (string | null)[]): Map<string, { state: string; merged_at: string | null; checked_at: string }> => {
@@ -108,6 +115,29 @@ const sayOfLog = (lines: readonly string[]): string | null => {
 };
 const clipSay = (s: string): string => s.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 400);
 
+export interface WaitingChange { id: string; repo: string; base: string; head: string; pr_url: string | null }
+const PLAIN_ID = /^[\w.-]{1,200}$/;
+/** The base and head the latest run of a change recorded, read from its receipt on this machine; null when that folder is not here. */
+function rangeOfRun(sqlite: Database, source: string, run: string): { base: string; head: string } | null {
+  if (!PLAIN_ID.test(run) || run.includes("..")) return null;
+  const at = sqlite.query("select realpath from local_repos where source_id = ?").get(source) as { realpath: string } | null;
+  if (!at) return null;
+  try {
+    const r = JSON.parse(readFileSync(join(at.realpath, ".loki", "runs", run, "receipt.json"), "utf8")) as { base_sha?: unknown; head_sha?: unknown };
+    return typeof r.base_sha === "string" && typeof r.head_sha === "string" ? { base: r.base_sha, head: r.head_sha } : null;
+  } catch { return null; }
+}
+const waitingRowsOf = (sqlite: Database, org: string) => sqlite.query("select w.change_id id, w.origin_repo repo, c.pr_url pr_url, w.latest_source source, w.latest_run run from work_index w join changes c on c.change_id = w.change_id left join pr_state p on p.pr_url = c.pr_url where (w.org_id = ? or (w.org_id is null and ? = (select id from orgs where owner = 1 limit 1))) and w.waiting_on in ('review', 'decide') and c.pr_url is not null and (p.state is null or lower(p.state) not in ('merged', 'closed'))").all(org, org) as { id: string; repo: string | null; pr_url: string | null; source: string; run: string }[];
+/** The open changes of Loki that wait for a person's yes, of one organisation. A change whose run is not on this machine has no head to name and is left out. */
+export function waitingChanges(sqlite: Database, org: string): WaitingChange[] {
+  return waitingRowsOf(sqlite, org).flatMap((w) => {
+    const range = rangeOfRun(sqlite, w.source, w.run);
+    return range ? [{ id: w.id, repo: w.repo ?? "", pr_url: w.pr_url, ...range }] : [];
+  });
+}
+const KEEP_UP = "keep_up" as Parameters<typeof switchOn>[2];
+const KEEP_MS = 60_000;
+
 export function mount(ctx: RouteCtx): void {
   const sqlite = ctx.sqlite ?? ctx.db.$client, requests = ctx.requests ?? new StartRequests(null), updating = new Set<string>();
   /** The pull request of a change as owner/repo#N, only when it is still open on this Hub's reading (a merged or closed one cannot be updated). */
@@ -149,6 +179,13 @@ export function mount(ctx: RouteCtx): void {
     if (!row) return c.json({ error: "change not found", code: "change_not_found" }, 404);
     const may = mayUpdate(c, row);
     if (!may.ok) return c.json({ ok: false, say: may.why, request: null, ...(may.code ? { code: may.code } : {}) }, may.status);
+    const started = await startOn(row, may, c.req.url);
+    if ("error" in started) return c.json({ ok: false, say: clipSay(started.error), request: null }, 409);
+    return c.json({ ok: true, say: "Updating the branch now. It is merged with its target, checked again and pushed only if the check holds. The result shows here when it ends.", request: started.request });
+  });
+
+  /** The one update of one change: the button and the keep-up pass both come here. */
+  async function startOn(row: ChangeRow, may: { ref: string; dir: string }, url: string | undefined, then?: (say: string) => void): Promise<{ request: string } | { error: string }> {
     const last = row.lastRunId && row.lastSourceId ? traceOfRun(ctx.db, row.lastSourceId, row.lastRunId) : null;
     const ids = (say: string) => JSON.stringify({ trace_id: last ?? traceOfAct(null, `change:${row.changeId}`), source: row.lastSourceId, run: row.lastRunId, goal: null, work: row.changeId, session: null, say: clipSay(say) });
     const argv = [ctx.startBin ?? "loki", "address", may.ref, "--watch", "--once", "--update", "--post"];
@@ -160,17 +197,64 @@ export function mount(ctx: RouteCtx): void {
       updating.delete(row.changeId);
       const say = sayOfLog(logTail(r.log, 40)) ?? `Not updated: loki stopped${code ? ` with code ${code}` : signal ? ` on ${signal}` : ""} and said nothing. Look at the pull request.`;
       audit(ctx.db, { actor: who, kind: UPDATE_KINDS[1], target: row.changeId, result: stateOfSay(say) === "not_updated" ? "refused" : "ok", org: row.orgId, detail: ids(say) });
+      then?.(say);
     };
-    const ran = await (ctx.spawnImpl ?? spawnStart)(argv, may.dir, ended, { LOKI_CONTROL: "0", ...hubEnv(c.req.url) }, r.log ? { logFile: r.log } : {});
+    const ran = await (ctx.spawnImpl ?? spawnStart)(argv, may.dir, ended, { LOKI_CONTROL: "0", ...hubEnv(url) }, r.log ? { logFile: r.log } : {});
     if ("error" in ran) {
       updating.delete(row.changeId);
       audit(ctx.db, { actor: who, kind: UPDATE_KINDS[0], target: row.changeId, result: "refused", org: row.orgId, detail: ids(ran.error) });
-      return c.json({ ok: false, say: clipSay(ran.error), request: null }, 409);
+      then?.(`Not updated: ${ran.error}`);
+      return { error: ran.error };
     }
     r.pid = ran.pid;
     audit(ctx.db, { actor: who, kind: UPDATE_KINDS[0], target: row.changeId, result: "ok", org: row.orgId, detail: ids(`Update of ${may.ref} started by ${who}.`) });
-    return c.json({ ok: true, say: "Updating the branch now. It is merged with its target, checked again and pushed only if the check holds. The result shows here when it ends.", request: r.id });
-  });
+    return { request: r.id };
+  }
+
+  // KEEP UP: with the switch keep_up on, a change that waits for a person is brought up to date once for each new tip of its target; a conflict is written and not tried again for that tip.
+  // It runs with the sign-ins of this machine, so only the changes of the organisation that owns this Hub are updated.
+  const ownerOrgId = (): string => (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
+  async function keepUp(): Promise<void> {
+    const org = ownerOrgId();
+    if (!org || !switchOn(sqlite, org, KEEP_UP) || stoppedFor(sqlite, { org })) return;
+    for (const w of waitingRowsOf(sqlite, org)) {
+      const row = changeRow(ctx.db, w.id), pr = row ? prOf(row) : null;
+      if (!row || !pr || "why" in pr || updating.has(row.changeId)) continue;
+      const range = rangeOfRun(sqlite, w.source, w.run);
+      if (!range) continue;
+      const target = (mergeFor(ctx.db, w.source, w.run)?.target ?? "").replace(/^origin\//, "");
+      const ref = /^[\w./-]{1,100}$/.test(target) && !target.includes("..") ? target : "HEAD";
+      const read = await (ctx.ghImpl ?? defaultGh)(["api", `repos/${pr.repo}/commits/${ref}`, "--jq", ".sha"]);
+      const tip = read.code === 0 ? read.stdout.trim() : "";
+      if (!/^[0-9a-f]{40}$/.test(tip) || tip === range.base) continue;
+      if (sqlite.query("select 1 from change_updates where org_id = ? and change_id = ? and base = ?").get(org, row.changeId, tip)) continue;
+      if (stoppedFor(sqlite, { org })) return;
+      const named = repositories(ctx.repoDir, pr.repo), exact = named.find((x) => x.key.endsWith(`/${pr.repo}`) || x.key === pr.repo), dir = (exact ?? (named.length === 1 ? named[0] : undefined))?.dir;
+      if (!dir) continue;
+      sqlite.query("insert into change_updates (org_id, change_id, base, at, result, note) values (?, ?, ?, ?, 'failed', ?)").run(org, row.changeId, tip, new Date().toISOString(), "Not known whether it finished.");
+      await startOn(row, { ref: pr.ref, dir }, undefined, (say) => {
+        const result = stateOfSay(say) !== "not_updated" ? "ok" : /conflict/i.test(say) ? "conflict" : "failed";
+        sqlite.query("update change_updates set at = ?, result = ?, note = ? where org_id = ? and change_id = ? and base = ?").run(new Date().toISOString(), result, clipSay(say), org, row.changeId, tip);
+      });
+    }
+  }
+  let keeping = false;
+  const timer = setInterval(() => {
+    if (keeping) return;
+    keeping = true;
+    // a closed database ends the loop
+    void keepUp().catch((e) => {
+      if (/closed/i.test(String(e))) clearInterval(timer);
+      else process.stderr.write(`loki-control: keeping changes up to date: ${e instanceof Error ? e.message : String(e)}\n`);
+    }).finally(() => { keeping = false; });
+  }, KEEP_MS);
+  timer.unref?.();
+  /** What the keep-up pass last did for a change; on false leaves the button as it was. */
+  const keptUp = (r: ChangeRow): { on: boolean; last: { at: string; result: string; note: string | null } | null } => {
+    const org = ownerOrgId();
+    if ((r.orgId && r.orgId !== org) || !switchOn(sqlite, org, KEEP_UP)) return { on: false, last: null };
+    return { on: true, last: sqlite.query("select at, result, note from change_updates where org_id = ? and change_id = ? order by at desc limit 1").get(org, r.changeId) as { at: string; result: string; note: string | null } | null };
+  };
 
   // S4: the files of one piece of work and, for one file, its patch. Reads git in the folder of the attempt on this machine (diffstat.ts, the checks view's own reader);
   // the Hub stores no patch. A folder that is not here answers here:false and no patch. Lines are masked with the same redactor as every log line. Only the owner on a
@@ -210,7 +294,7 @@ export function mount(ctx: RouteCtx): void {
     const d = changeDetail(ctx.db, c.req.param("id"), asked.view);
     if (!d) return c.json({ error: "change not found", code: "change_not_found" }, 404);
     const row = changeRow(ctx.db, d.change_id, asked.view), may = row ? mayUpdate(c, row) : null;
-    return c.json({ ...d, update: { can: may?.ok === true, why: may && !may.ok ? may.why : null, last: lastUpdate(d.change_id) } });
+    return c.json({ ...d, update: { can: may?.ok === true, why: may && !may.ok ? may.why : null, last: lastUpdate(d.change_id), keep: row ? keptUp(row) : { on: false, last: null } } });
   });
 }
 
