@@ -273,6 +273,18 @@ await leg("an invite link made in the Hub: one use, a role at or below the invit
   eq(["invite.create", "invite.use", "invite.take_back"].map((k) => audits(h, k).length > 0), [true, true, true], "each step is in the audit list"); ok(!JSON.stringify(h.db.$client.query("select detail, target from actions").all()).includes(secret), "no secret in the audit list");
   await oidcOn(h, "acme"); eq([(await api(h, "POST", "/v1/org/invites?org=acme", OWNER, { role: "viewer" })).json.code, ((await join(four.json.url, "name=Zed&email=zed%40acme.example")).status)], ["refused", 400], "where the company has a sign-in, no invite is made and none opens"); h.stop();
 });
+await leg("an invite or sign-in link ends with the access of whoever made it: a revoked token's invite, a link for somebody since raised above its maker", async () => {
+  const h = hub(); ORG(h); const mk = (name: string, o: { role?: string; userId?: string }) => ten.createToken(h.db, { orgId: "acme", name, ...o }).token as string;
+  const post = (url: string, body: unknown) => fetch(`${h.url}${url.slice(url.indexOf(url.includes("/link/") ? "/link/" : "/invite/"))}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const bot = mk("bot", { role: "admin" }), inv = await api(h, "POST", "/v1/org/invites", bot, { role: "admin" }); eq(inv.status, 200, "made");
+  ten.revokeToken(h.db, { ref: "bot", orgId: "acme" });
+  eq([(await post(inv.json.url, { name: "Eve", email: "eve@acme.example" })).status, (await api(h, "GET", `/auth/invite/${inv.json.url.split("/invite/")[1]}`, "")).json.state], [400, "ended"], "the revoked token's invite opens nothing");
+  const adm = mk("adm", { role: "admin" }), first = await api(h, "POST", "/v1/org/invites", adm, { role: "viewer" }); eq((await post(first.json.url, { name: "Ivy", email: "ivy@acme.example" })).status, 200, "a live token's invite works (control)");
+  const link = await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", adm, {}); eq(link.status, 200, "a link for a viewer");
+  eq((await api(h, "PUT", "/v1/org/members/ivy@acme.example?org=acme", OWNER, { role: "owner" })).status, 200, "made an owner");
+  eq((await post(link.json.url, {})).status, 400, "the admin's link no longer signs in the owner");
+  const own = await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", OWNER, {}); eq((await post(own.json.url, {})).status, 200, "the Hub owner's link does (control)"); h.stop();
+});
 await leg("people: last seen and spent this month for everyone, and a person's own views, density and theme", async () => {
   const h = hub(); ORG(h); ten.createUser(h.db, { id: "ann@acme.example", name: "Ann Lee" }); ten.createUser(h.db, { id: "bob@acme.example" }); ten.setMembership(h.db, { orgId: "acme", userId: "ann@acme.example", role: "admin" }); ten.setMembership(h.db, { orgId: "acme", userId: "bob@acme.example", role: "member" });
   const ann = ten.createToken(h.db, { orgId: "acme", name: "ann", userId: "ann@acme.example" }).token as string, bob = ten.createToken(h.db, { orgId: "acme", name: "bob", userId: "bob@acme.example" }).token as string;

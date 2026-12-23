@@ -241,10 +241,15 @@ export function giveRole(db: Db, o: { orgId: string; userId: string; role: strin
 const GIVES: Record<string, number> = { viewer: 1, member: 2, operator: 3, admin: 4, owner: 5 };
 /** The highest role this person may invite someone to now: their own when they are an admin or owner, else none. */
 const mayGive = (db: Db, orgId: string, userId: string): number => { const r = roleNow(db, orgId, userId); return r === "admin" || r === "owner" ? GIVES[r]! : 0; };
-/** False when the person who made this invite or link (invited_by) was removed or lowered below what it gives. Asked when it is used, so every way a role changes is covered. */
+/** False when whoever made this invite or link (invited_by) was removed or lowered below what it gives: a person's role, or a service token that is revoked or
+ *  ended (its name is never given to another). Asked when it is used, so every way a role changes is covered. The Hub's owner carries neither lead. */
 export function inviterStill(db: Db, orgId: string, invitedBy: string, role: string): boolean {
-  const tail = `@${orgId}`;
-  return !invitedBy.startsWith("user:") || !invitedBy.endsWith(tail) || (GIVES[role] ?? 9) <= mayGive(db, orgId, invitedBy.slice(5, -tail.length));
+  const tail = `@${orgId}`, gives = GIVES[role] ?? 9, lead = /^(user|service):/.exec(invitedBy)?.[1];
+  if (!lead || !invitedBy.endsWith(tail)) return true;
+  const who = invitedBy.slice(lead.length + 1, -tail.length);
+  if (lead === "user") return gives <= mayGive(db, orgId, who);
+  const t = db.select().from(apiTokens).where(and(eq(apiTokens.orgId, orgId), eq(apiTokens.name, who), isNull(apiTokens.userId), isNull(apiTokens.revokedAt))).get();
+  return !!t && !(t.expiresAt && Date.parse(t.expiresAt) <= Date.now()) && (t.role === "admin" || t.role === "owner") && gives <= GIVES[t.role]!;
 }
 /** Takes back the open invites a person may no longer give, and the sign-in links for them once they are no member, so access given back later revives none. */
 function takeBackInvites(db: Db, orgId: string, userId: string, at = new Date()): void {
