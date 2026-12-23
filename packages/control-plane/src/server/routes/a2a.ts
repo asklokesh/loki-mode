@@ -28,6 +28,7 @@ export function mount(ctx: RouteCtx): void {
   if (!sqlite) return;
   const db = dbOf(sqlite), app = ctx.app;
   const mine = (): { org: string | null; repos: string[] | null } => { const a = currentActor(); return a && a.kind !== "owner" ? { org: a.orgId, repos: a.repos } : { org: null, repos: null }; };
+  const mayStop = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("work:start")); };
   const agent = (): boolean => currentActor()?.kind === "service";
   const off = (c: Context): Response | null => (switchOn(sqlite, mine().org, "a2a") ? null : c.json({ error: "A2A is off. An administrator turns it on.", code: "off" }, 404));
   const visible = (r: Row): boolean => { const m = mine(); return (m.org === null || r.org_id === m.org) && (m.repos === null || (r.repo !== null && m.repos.includes(r.repo))); };
@@ -74,7 +75,7 @@ export function mount(ctx: RouteCtx): void {
     const no = off(c); if (no) return no;
     const rows = (sqlite.query("select * from a2a_tasks order by at desc").all() as Row[]).filter(visible);
     const tasks = rows.map((r) => ({ id: r.id, caller: r.caller, text: r.text, state: taskOf(r).status.state as string, work: r.item_id, at: r.at }));
-    return c.json({ card_address: `${(ctx.publicUrl ?? new URL(c.req.url).origin).replace(/\/+$/, "")}/v1/a2a/card`, tasks, say: tasks.length ? `${tasks.length} task(s) from other agents.` : "No other agent has sent a task.", can: { cancel: !agent() } });
+    return c.json({ card_address: `${(ctx.publicUrl ?? new URL(c.req.url).origin).replace(/\/+$/, "")}/v1/a2a/card`, tasks, say: tasks.length ? `${tasks.length} task(s) from other agents.` : "No other agent has sent a task.", can: { cancel: mayStop() } });
   });
 
   app.post("/v1/a2a", async (c) => {
@@ -98,6 +99,9 @@ export function mount(ctx: RouteCtx): void {
       if (t.status.state === "TASK_STATE_CANCELED") return done(t);
       if (ENDED.includes(t.status.state)) return fail(RPC.notCancelable, "the task has ended");
       if (r.item_id) {
+        // the queue answers two equal starts with one item: work somebody else started is not stopped from here
+        const from = sqlite.query("select json_extract(request, '$.via') as via from queue_items where id = ?").get(r.item_id) as { via: string | null } | null;
+        if (from && from.via !== `a2a:${r.id}`) return fail(RPC.notCancelable, "the same work was already started by somebody else; stop it on its own page");
         const got = cancel(sqlite, r.item_id);
         if (got.status !== 200) return fail(RPC.notCancelable, String(got.body["error"] ?? "the work could not be stopped"));
       }
@@ -117,6 +121,7 @@ export function mount(ctx: RouteCtx): void {
       if (r.state !== "TASK_STATE_INPUT_REQUIRED" || !YES.test(text)) return done({ task: taskOf(r) });
       if (agent()) return personOnly();
       if (r.caller !== actorLabel()) return fail(RPC.unsupported, "only the caller of this task can say yes to it");
+      if (!ctx.queue) return fail(RPC.unsupported, "the queue of this Hub is off, so work cannot start from here");
       // one yes wins: a repeat finds the task no longer waiting
       if (sqlite.query("update a2a_tasks set state = 'TASK_STATE_SUBMITTED' where id = ? and state = 'TASK_STATE_INPUT_REQUIRED'").run(r.id).changes === 0) return done({ task: taskOf(rowOf(r.id)!) });
       const got = enqueueHubBrief(sqlite, { brief: maskForModel(r.text), repo: r.repo!, via: `a2a:${r.id}` });

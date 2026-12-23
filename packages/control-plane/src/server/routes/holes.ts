@@ -504,7 +504,7 @@ export function mount(ctx: RouteCtx): void {
           s.query("update scan_findings set last_seen = ?, state = case when state = 'closed' then 'open' else state end where key = ?").run(now, f.key);
         } else {
           added++;
-          s.query("insert into scan_findings (key, org_id, repo, tool, rule, file, line, severity, text, state, first_seen, last_seen, import_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)")
+          s.query("insert into scan_findings (key, org_id, repo, tool, rule, file, line, severity, text, state, first_seen, last_seen, import_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?) on conflict (key) do update set org_id = excluded.org_id, state = 'open', last_seen = excluded.last_seen, import_id = excluded.import_id") // a repository that moved to another organisation takes its findings along
             .run(f.key, org, repo, f.tool, f.rule, f.file, f.line, f.severity, f.text, now, now, id);
         }
       }

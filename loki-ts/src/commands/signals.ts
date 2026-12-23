@@ -7,7 +7,7 @@ import { hubHeaders } from "../util/credential_env.ts";
 export const SIGNALS_USAGE = `Usage: loki control signals <command>
   send FILE.json|FILE.csv           Send signals to the Hub (a token of the intake role)
   list [--json]                     The proposals, most signals first
-  accept ID --repo OWNER/NAME --yes Start the work (a person only). Without --yes the expected cost is shown and nothing starts
+  accept ID --repo OWNER/NAME --yes Start the work (a person only). Without --yes the text and the expected cost are shown and nothing starts
   reject ID                         Nothing is started
   withdraw ID                       Take back an accept that has not started, or reopen a rejected proposal
 `;
@@ -43,19 +43,22 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
   if (!arg) return fail(SIGNALS_USAGE, 2);
   if (agentSeated(env)) return fail("Only a person can decide a proposal. This is an agent's session.");
   const at = rest.indexOf("--repo"), repo = at >= 0 ? rest[at + 1] : undefined, yes = rest.includes("--yes");
+  let seen = "";
   if (act === "accept") {
     if (!repo) return fail("accept needs --repo OWNER/NAME", 2);
+    // the text a start hands to a model is printed first; the Hub refuses a yes to any other text
+    const shown = await hub.call("POST", `/v1/proposals/${encodeURIComponent(arg)}/decide`, { act, repo });
+    if (shown.status !== 200) return fail(said(shown.body, shown.status));
+    seen = String(shown.body["seen"] ?? "");
+    out(String(shown.body["brief"] ?? ""));
     if (!yes) {
-      const list = await hub.call("GET", "/v1/proposals");
-      const p = ((list.body["proposals"] ?? []) as Row[]).find((x) => x.id === arg);
-      if (!p) return fail(list.status === 200 ? "No such proposal." : said(list.body, list.status));
-      const c = await hub.call("POST", "/v1/contract", { input: p.title, repo });
+      const c = await hub.call("POST", "/v1/contract", { input: shown.body["brief"], repo });
       const e = c.body["estimate"] as { usd_low: number; usd_high: number } | null | undefined;
       out(e ? `Expected cost: ${e.usd_low.toFixed(2)} to ${e.usd_high.toFixed(2)} USD.` : "No expected cost is known for this repository yet.");
       return fail("Nothing was started. Add --yes to start it.");
     }
   }
-  const r = await hub.call("POST", `/v1/proposals/${encodeURIComponent(arg)}/decide`, { act, ...(act === "accept" ? { repo, yes } : {}) });
+  const r = await hub.call("POST", `/v1/proposals/${encodeURIComponent(arg)}/decide`, { act, ...(act === "accept" ? { repo, yes, seen } : {}) });
   if (r.status !== 200) return fail(said(r.body, r.status));
   out(said(r.body, r.status));
   return 0;

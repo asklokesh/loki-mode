@@ -1,5 +1,5 @@
 // Driver for tests/min/workspace.sh (its last block): the Hub's known holes (packages/control-plane/src/server/routes/holes.ts). Prints "PASS <leg>" or "FAIL <leg>: <why>".
-// New file: no fixture drove the holes routes. Two made-up organisations (acme: acme/api, acme/web; beta: beta/app), scans made up here, no outside call.
+// Its last legs hold the doors of 13.24.0 (tools, signals, other agents, chat) on the same two organisations. New file: no fixture drove the holes routes. Two made-up organisations (acme: acme/api, acme/web; beta: beta/app), scans made up here, no outside call.
 // Usage: bun control-holes.ts <repo root> <temp dir>
 //
 // Plants (each alone, its leg red, then restored): holes.ts listing without the view (the other organisation's rows appear); the scan route without orgFor (a token sends a scan
@@ -144,6 +144,66 @@ await leg("a breaking group does not start without a person's go; with it, a bri
   eq((await api(q, "POST", `/v1/holes/${encodeURIComponent(g.key)}/decide`, p, { kind: "go_breaking" })).status, 200, "go");
   const r2 = await api(q, "POST", "/v1/holes/fix", p, { groups: [g.key] });
   eq(r2.json.started.length, 1, "started");
+});
+// The doors of 13.24.0 (routes/switches.ts, tools.ts, signals.ts, a2a.ts, chat.ts) on the same two organisations. Plants: tools.ts without hubOwner; signals.ts without
+// the seen check, and app.ts without the /v1/signals exemption; holes.ts without on conflict; a2a.ts without the via check; chat.ts without mayStart, and without the thread check on a yes.
+const door = async (tok: string, name: string) => eq((await api(q, "PUT", `/v1/switches/${name}`, tok, { on: true })).status, 200, `${name} on`);
+await leg("a door is off until an admin who is a person turns it on", async () => {
+  eq((await api(q, "GET", "/v1/tools", QA)).json.code, "off", "off by default");
+  eq((await api(q, "PUT", "/v1/switches/tools", QA, { on: true })).status, 403, "a service token turns nothing on");
+});
+await leg("an admin of an organisation cannot send a secret of the Hub to a tool server, nor point one at the Hub's own machine", async () => {
+  const p = person(q, "acme", "tia", "admin"); await door(p, "tools");
+  eq((await api(q, "PUT", "/v1/tools", p, { name: "far", address: "https://tools.invalid/mcp", key_ref: "HUB_MODEL_API_KEY", yes: true })).json.code, "owner_only", "a secret");
+  eq((await api(q, "PUT", "/v1/tools", p, { name: "near", address: "http://127.0.0.1:9/" })).json.code, "owner_only", "this machine");
+  eq((await api(q, "PUT", "/v1/tools", p, { name: "plain", address: "https://tools.invalid/mcp", yes: true })).status, 200, "a server with no key");
+});
+await leg("a proposal starts only with the text the person was shown", async () => {
+  const p = person(q, "acme", "sam", "admin"), I = svc(q, "acme", "a-intake", "intake"); await door(p, "signals");
+  const say = "word ".repeat(100), sig = (id: string, tail: string) => [{ id, source: "desk", customer: "c1", text: `${say}${tail}`, count: 1, at: "2026-12-01T00:00:00Z" }];
+  eq((await api(q, "POST", "/v1/signals", I, sig("1", "first"))).json?.added, 1, "a JSON list is taken");
+  const id = (await api(q, "GET", "/v1/proposals", p)).json.proposals[0].id, at = `/v1/proposals/${id}/decide`;
+  const shown = (await api(q, "POST", at, p, { act: "accept", repo: "acme/api" })).json;
+  ok(shown.brief.includes("first") && shown.proposals[0].state === "proposed", "the text is shown and nothing started");
+  await api(q, "POST", "/v1/signals", I, sig("2", "second"));
+  eq((await api(q, "POST", at, p, { act: "accept", repo: "acme/api", yes: true, seen: shown.seen })).json.code, "changed", "text that came in later");
+  const again = (await api(q, "POST", at, p, { act: "accept", repo: "acme/api" })).json;
+  eq((await api(q, "POST", at, p, { act: "accept", repo: "acme/api", yes: true, seen: again.seen })).json.proposals[0].state, "accepted", "accepted");
+});
+await leg("imported findings follow a repository that moves to another organisation", async () => {
+  const sarif = { version: "2.1.0", runs: [{ tool: { driver: { name: "lint" } }, results: [{ ruleId: "r1", message: { text: "a finding" }, locations: [{ physicalLocation: { artifactLocation: { uri: "a.js" }, region: { startLine: 1 } } }] }] }] };
+  eq((await api(q, "PUT", "/v1/holes/imports", OWNER, { repo: "gone/lib", sarif })).status, 200, "first");
+  ten.createOrg(q.db, { id: "beta2" }); ten.addProjectRepos(q.db, { orgId: "beta2", repos: ["gone/lib"] });
+  eq((await api(q, "PUT", "/v1/holes/imports", OWNER, { repo: "gone/lib", sarif })).status, 200, "after the move");
+  eq((await api(q, "GET", "/v1/holes/imported", svc(q, "beta2", "b2-admin"))).json.rows.length, 1, "beta2 has it");
+});
+await leg("cancelling an agent's task does not stop the same work somebody else started", async () => {
+  const p1 = person(q, "acme", "ann", "admin"), p2 = person(q, "acme", "bob", "admin"); await door(p1, "a2a");
+  const rpc = async (tok: string, method: string, params: unknown) => (await api(q, "POST", "/v1/a2a", tok, { jsonrpc: "2.0", id: 1, method, params })).json;
+  const msg = (id: string, text: string, more = {}) => ({ message: { messageId: id, role: "ROLE_USER", parts: [{ text }], ...more }, metadata: { repo: "acme/web" } });
+  const ids: string[] = [];
+  for (const p of [p1, p2]) {
+    const t = (await rpc(p, "SendMessage", msg("m1", "add a page about shipping"))).result.task;
+    eq(t.status.state, "TASK_STATE_INPUT_REQUIRED", "waits for a yes");
+    await rpc(p, "SendMessage", msg("m2", "yes", { taskId: t.id })); ids.push(t.id);
+  }
+  ok((await rpc(p2, "CancelTask", { id: ids[1] })).error, "the second task does not stop the first's work");
+  eq((await rpc(p1, "GetTask", { id: ids[0] })).result.status.state, "TASK_STATE_SUBMITTED", "still queued");
+});
+await leg("chat answers and starts only for a matched person with the right to, and leaves other people's yes alone", async () => {
+  const env = process.env, { startStandInChat } = await import(join(ROOT, "loki-ts/src/integrations/chat_stand_in.ts"));
+  env.LOKI_CHAT_ADAPTER = "stand-in"; env.LOKI_CHAT_SLACK_SIGNING_SECRET = "made-up-for-this-suite";
+  const chat = startStandInChat(env); env.LOKI_CHAT_STAND_IN_URL = chat.url;
+  const said = async (n: number) => { for (let i = 0; i < 100 && chat.posts.length < n; i++) await Bun.sleep(20); eq(chat.posts.length, n, "posts"); return chat.posts[n - 1]?.text ?? ""; };
+  try {
+    await door(OWNER, "chat"); person(q, "main", "mem", "member");
+    eq((await api(q, "PUT", "/v1/chat/people", OWNER, { chat_user: "U1", person: "nobody here" })).json.code, "no_person", "a name of nobody");
+    eq((await api(q, "PUT", "/v1/chat/people", OWNER, { chat_user: "U1", person: "mem" })).status, 200, "matched");
+    await chat.mention(q.url, { user: "U1", text: "yes", thread: "9.9" });
+    await chat.mention(q.url, { user: "U2", text: "what is running", thread: "1.1" }); ok(/not matched/.test(await said(1)), "a stranger is not answered");
+    await chat.mention(q.url, { user: "U1", text: "start some/repo fix the page", thread: "2.2" }); ok(/may not start/.test(await said(2)), "a member may not start work");
+    eq((await chat.mention(q.url, { user: "U1", text: "yes", wrongSignature: true })).status, 401, "a wrong signature");
+  } finally { chat.stop(); }
 });
 q.stop();
 console.log(out.join("\n"));

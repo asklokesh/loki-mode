@@ -56,11 +56,11 @@ export function ChatDoor() {
       <h2>Team chat</h2>
       <p className="lk-f2">{a.say}</p>
       {failed !== null ? <ErrorNote what="That did not work." who={failed} /> : null}
-      {a.people.length === 0 ? <Empty icon="list" title="No chat user is matched">Match a chat user to a person here before they can start work from chat.</Empty> : <DataTable label="Matched chat users" columns={cols} rows={a.people} rowId={(p) => `${p.adapter}:${p.chat_user}`} />}
+      {a.people.length === 0 ? <Empty icon="list" title="No chat user is matched">Match a chat user to a person here before they can ask or start work from chat.</Empty> : <DataTable label="Matched chat users" columns={cols} rows={a.people} rowId={(p) => `${p.adapter}:${p.chat_user}`} />}
       {a.can.change ? (
         <form onSubmit={(e) => { e.preventDefault(); run(async () => { setA(await matchPerson(user.trim(), name.trim())); setUser(""); setName(""); }); }}>
           <TextField label="Chat user id" value={user} onChange={(e) => setUser(e.target.value)} width="s" />
-          <TextField label="Person" value={name} onChange={(e) => setName(e.target.value)} width="s" />
+          <TextField label="Person (id or email)" value={name} onChange={(e) => setName(e.target.value)} width="s" />
           <Button type="submit" busy={busy} disabled={!user.trim() || !name.trim()}>Match</Button>
           <Button busy={busy} onClick={() => run(async () => setTest(await testChat()))}>Test</Button>
         </form>

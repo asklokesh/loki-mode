@@ -52,6 +52,9 @@ export function mount(ctx: RouteCtx): void {
   };
   const no = (c: Context, error: string, code: string, status: 400 | 403 | 404 | 409 | 502) => c.json({ error, code, say: error }, status);
   const off = (c: Context): Response | null => (ctx.sqlite && switchOn(ctx.sqlite, orgNow(), "tools") ? null : no(c, "Company tools are turned off; an administrator can turn them on in Settings.", "off", 404));
+  /** The person who runs this Hub: only they may point a server at this machine or name one of its secrets, or an admin of one organisation could read either. */
+  const hubOwner = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (a.kind === "user" && a.role === "owner" && a.orgId === ownerOrg()); };
+  const mayChange = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("org:admin")); };
   const personOnly = (c: Context): Response | null => (currentActor()?.kind === "service" ? no(c, "Only a person can do this.", "person_only", 403) : null);
   const body = async (c: Context): Promise<Record<string, unknown> | null> => {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
@@ -80,7 +83,7 @@ export function mount(ctx: RouteCtx): void {
       };
     });
     const live = servers.filter((s) => !s.removed).length;
-    return c.json({ servers, say: say ?? (live ? `${live} tool server${live === 1 ? "" : "s"}; a tool with no rule is refused.` : "No tool server has been added."), can: { change: currentActor()?.kind !== "service" } });
+    return c.json({ servers, say: say ?? (live ? `${live} tool server${live === 1 ? "" : "s"}; a tool with no rule is refused.` : "No tool server has been added."), can: { change: mayChange() } });
   };
 
   app.get("/v1/tools", (c) => off(c) ?? answer(c));
@@ -105,6 +108,7 @@ export function mount(ctx: RouteCtx): void {
     if (linkLocal(url.host)) return no(c, "this address is not one a tool server can have", "bad_address", 400);
     const k = keyRef(b["key_ref"]);
     if ("no" in k) return no(c, k.no, "bad_key_ref", 400);
+    if ((k.ref || loopback(url.hostname)) && !hubOwner()) return no(c, "Only the owner of this Hub names one of its secrets or a server on this machine.", "owner_only", 403);
     if (k.ref && url.protocol === "http:" && !loopback(url.hostname)) return no(c, "a key is sent over https only, except to this machine", "bad_address", 400);
     if (!loopback(url.hostname) && b["yes"] !== true) return c.json({ error: `this server is on another host: ${url.host}`, say: `This server is on another host: ${url.host}. Calls and the key go there. Say yes to save it.`, code: "confirm_host", host: url.host }, 409);
     const org = orgNow(), at = new Date().toISOString();
@@ -183,7 +187,11 @@ export function mount(ctx: RouteCtx): void {
     const work = run ? (sqlite().query("select work_id from work_runs where source_id = ? and run_id = ?").get(run.source_id, run.run_id) as { work_id: string } | null)?.work_id ?? null : null;
     const id = randomBytes(8).toString("hex"), trace = traceOfAct(b["trace_id"], id);
     let outcome: "allowed" | "refused" | "failed" = "refused", ms: number | null = null, text = "", say = `${tool} on ${s.name} is refused: no rule allows it.`;
-    if (decide(rulesOf(s.id), tool) === "allow") {
+    const allowed = decide(rulesOf(s.id), tool) === "allow";
+    // the row is written before the call, so a Hub that stops halfway still shows that the tool was called
+    sqlite().query("insert into tool_calls (id, org_id, server_id, tool, outcome, ms, source_id, run_id, session, work, goal, trace_id, at) values (?, ?, ?, ?, ?, null, ?, ?, null, ?, ?, ?, ?)")
+      .run(id, org, s.id, tool, allowed ? "failed" : "refused", run?.source_id ?? null, run?.run_id ?? null, work, run?.goal_id ?? null, trace, new Date().toISOString());
+    if (allowed) {
       const k = keyOf(s);
       if ("no" in k) { outcome = "failed"; say = k.no; }
       else {
@@ -194,8 +202,7 @@ export function mount(ctx: RouteCtx): void {
         else { outcome = "failed"; say = `${tool} on ${s.name} failed: ${clean(r.reason).slice(0, 500)}`; }
       }
     }
-    sqlite().query("insert into tool_calls (id, org_id, server_id, tool, outcome, ms, source_id, run_id, session, work, goal, trace_id, at) values (?, ?, ?, ?, ?, ?, ?, ?, null, ?, ?, ?, ?)")
-      .run(id, org, s.id, tool, outcome, ms, run?.source_id ?? null, run?.run_id ?? null, work, run?.goal_id ?? null, trace, new Date().toISOString());
+    if (allowed) sqlite().query("update tool_calls set outcome = ?, ms = ? where id = ?").run(outcome, ms, id);
     audit(db, { kind: "tool.call", target: `${s.name}/${tool}`, result: outcome, org, detail: JSON.stringify({ goal: run?.goal_id ?? null, work, run: run?.run_id ?? null, session: null, trace_id: trace }) });
     return c.json({ outcome, text, say, can: {} });
   });
