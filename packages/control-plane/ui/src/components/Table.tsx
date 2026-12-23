@@ -46,10 +46,10 @@ export interface Selection<R> { ids: Set<string>; onChange: (ids: Set<string>) =
 const WINDOW_AFTER = 200, OVER = 20;
 const FIELD = "input:not([type=checkbox]),textarea,select,[contenteditable]";
 
-export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf, onPeek, onOpen, openId, select, groups, loading, error, empty, flush, wrap, summary, onNeedMore, panel }: {
+export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf, onPeek, onOpen, openId, select, groups, loading, error, empty, flush, wrap, summary, onNeedMore, panel, loadingSay = "Loading" }: {
   label: string; columns: Column<R>[]; rows: R[]; rowId: (r: R) => string; sort?: { key: string; dir: "asc" | "desc" }; onSort?: (key: string) => void;
   hrefOf?: (r: R) => string; onPeek?: (r: R) => void; onOpen?: (r: R) => void; openId?: string | null; select?: Selection<R>; groups?: Group<R>[];
-  loading?: boolean; error?: ReactNode; empty?: ReactNode; flush?: boolean; wrap?: boolean; summary?: (r: R) => Summary; onNeedMore?: () => void; panel?: boolean;
+  loading?: boolean; /** what a screen reader hears while it loads */ loadingSay?: string; error?: ReactNode; empty?: ReactNode; flush?: boolean; wrap?: boolean; summary?: (r: R) => Summary; onNeedMore?: () => void; panel?: boolean;
 }) {
   const width = useWidth();
   const phone = usePhone(), wrapRef = useRef<HTMLDivElement>(null), anchor = useRef<string | null>(null);
@@ -105,7 +105,7 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
   const act = onPeek ?? onOpen;
   if (phone && summary) {
     const one = (r: R): ReactNode => { const s = summary(r); return <ListRow key={rowId(r)} href={s.href ?? hrefOf?.(r)} onClick={act && !s.href && !hrefOf ? () => act(r) : undefined} icon={s.icon} tone={s.tone} spin={s.spin} title={s.title} facts={s.facts} right={s.right} />; };
-    if (loading) return <Skeleton />;
+    if (loading) return <Skeleton say={loadingSay} />;
     if (error) return <>{error}</>;
     if (all.length === 0) return <>{empty}</>;
     return <ListRows label={label}>{groups ? groups.map((g) => <Fragment key={g.id}><ListGroup label={g.label} count={g.count} />{g.rows.map(one)}</Fragment>) : rows.map(one)}</ListRows>;
@@ -153,11 +153,11 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
         </tr></thead>
         <tbody className={loading ? "lk-delay" : undefined}>{body}</tbody>
       </table>
-      {!loading && all.length === 0 ? empty : null}
+      {loading ? <span className="lk-sr" role="status">{loadingSay}</span> : empty && all.length === 0 ? empty : null}
     </div>
   );
 }
-const Skeleton = (): ReactNode => <div className="lk-skel" role="status"><span className="lk-sr">Loading</span>{Array.from({ length: 8 }, (_, i) => <i key={i} />)}</div>;
+const Skeleton = ({ say }: { say: string }): ReactNode => <div className="lk-skel" role="status"><span className="lk-sr">{say}</span>{Array.from({ length: 8 }, (_, i) => <i key={i} />)}</div>;
 
 /* ---------- list rows ---------- */
 export function ListRows({ label, children }: { label: string; children: ReactNode }) {

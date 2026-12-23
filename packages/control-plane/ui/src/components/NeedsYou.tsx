@@ -310,7 +310,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
         search={{ value: find, onChange: setFind }} right={<span className="lk-f3 lk-sm">{total} wait{total === 1 ? "s" : ""} on {person ? "you" : "people"}</span>} /> : null}
       <div className="lk-scroll" tabIndex={0} aria-label="What waits">
         {list || (!a && !error) ? (
-          <DataTable label="Needs you" columns={columns} rows={[]} rowId={keyOf} groups={groups} loading={!a && !error} openId={openId} onPeek={look} onOpen={look}
+          <DataTable label="Needs you" columns={columns} rows={[]} rowId={keyOf} groups={groups} loading={!a && !error} loadingSay="Reading what waits on you" openId={openId} onPeek={look} onOpen={look}
             select={{ ids: picked, onChange: setPicked, canSelect: canSee }}
             empty={shown.length === 0 ? <Empty icon="filter" title="Nothing matches" action={<Button onClick={() => { setFind(""); setQuery({ kind: null, repo: null }); }}>Clear filters</Button>}>No row of what waits on you has these words.</Empty> : undefined}
             summary={(n) => ({ icon: GROUP_MARK[groupOf(n)][0], tone: GROUP_MARK[groupOf(n)][1], title: titleOf(n), facts: `${factsOf(n)}${n.at ? ` \u00b7 ` : ""}`.replace(/ \u00b7 $/, "") }) } />

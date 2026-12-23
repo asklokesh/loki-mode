@@ -308,7 +308,7 @@ await leg("959 role: a viewer is shown no question to answer and told how much w
   eq([viewer.items, viewer.can, viewer.others], [[], { answer: false, start: false }, 1], "a viewer");
   eq((await h.ask("GET", "/v1/needs", undefined, h.person("mia", "member"))).json.items.length, 1, "a member may answer");
   tenancy.createOrg(h.db, { id: "beta" });
-  eq((await h.ask("GET", "/v1/needs", undefined, h.person("bob", "member", "beta"))).json, { items: [], changes: [], odd: [], total: 0, next_cursor: null, can: { answer: true, start: false }, others: 0 }, "another organisation");
+  eq((await h.ask("GET", "/v1/needs", undefined, h.person("bob", "member", "beta"))).json, { queue: [], groups: { harm: 0, questions: 0, yes: 0, review: 0, stopped: 0, old: 0 }, count: 0, items: [], changes: [], odd: [], total: 0, next_cursor: null, can: { answer: true, start: false }, others: 0 }, "another organisation");
   h.close();
 });
 const goalRow = (o: Record<string, unknown> = {}): any => ({ program_id: "1a2b3c4d5e6f7a8b", goal: "Add an invoice export.", repo: "shop", origin: "acme/shop", bucket: "needs", state: "waiting", questions: [], waiting_for: null, ...o });
@@ -330,13 +330,19 @@ await leg("959: the page draws one question, one approval and one hold in plain 
     { ...base, id: "3", kind: "hold", title: "Keep the search text", why: "The run left items that need a decision.", link: "#work/c" },
   ];
   const on = { error: null, loading: false, onRetry: () => undefined, onDone: () => undefined };
-  const html = draw(NeedsView, { ...on, a: { items, total: 3, next_cursor: null, can: { answer: true }, others: 0 } });
+  const at = (hash: string): string => { const l = globalThis.location as { hash: string }, was = l.hash; l.hash = hash; try { return draw(NeedsView, { ...on, a: { items, total: 3, next_cursor: null, can: { answer: true }, others: 0 } }); } finally { l.hash = was; } };
+  // the list is a table with one button on each row; the answer is in the panel its row opens (#needs?open=<id>)
+  const html = at("#needs");
   const t = text(html);
-  for (const w of ["3 things wait on you.", "Export the invoices Loki needs a decision Which format should the export use? CSV PDF Let Loki decide", "Round the totals A test was edited tests/a.test.ts Approve A snapshot changed Approve Approve all 2", "Keep the search text The run left items that need a decision."]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  for (const w of ["3 wait on people", "Export the invoices The run stopped on a question that only a person can answer. shop Answer", "Keep the search text The run left items that need a decision. shop Open", "Round the totals 2 things need a yes from a person before it can be merged. shop Open"]) ok(t.includes(w), `missing: ${w} in ${t}`);
   ok(html.includes('href="#work/b"') && !/r&quot;|e10-/.test(html), "links, and no run id in the words");
+  for (const [id, words] of [["1", ["Which format should the export use?", "CSV", "PDF", "Let Loki decide"]], ["2", ["A test was edited", "tests/a.test.ts", "A snapshot changed", "Approve all 2"]], ["3", ["Keep the search text", "The run left items that need a decision."]]] as const) {
+    const p = text(at(`#needs?open=${id}`));
+    for (const w of words) ok(p.includes(w), `the panel of ${id} is missing: ${w} in ${p}`);
+  }
   const say = (props: Record<string, unknown>): string => text(draw(NeedsView, { ...on, ...props }));
   eq([say({ a: { items: [], total: 0, next_cursor: null, can: { answer: true }, others: 0 } }), say({ a: { items: [], total: 0, next_cursor: null, can: { answer: false }, others: 2 } }), say({ a: null, error: "The Hub did not answer." }), say({ a: null })],
-    ["Nothing is waiting on you. Start something", "2 things wait on other people. See the work", "The Hub did not answer. Try again", "Reading what waits on you"], "the four states");
+    ["Everyone 0 Nothing waits on you. Start something with the button above, or look at work that is running. See running work", "Everyone Nothing here waits on you 2 things wait on other people. See the work", "Everyone Something went wrong What waits on you could not be read. Try again; if it keeps failing, the person who runs this Hub can read the details. Try again Details The Hub did not answer. Copy details", "Everyone What Why Repository Asked by Waiting Actions Reading what waits on you"], "the four states");
 });
 await leg("959 messages: every chat and ticket message that needs a person links to the page, one that needs nobody does not, and with no Hub there is no link", async () => {
   const { Entry } = await import(join(LK, "features/runner_entry.ts"));
