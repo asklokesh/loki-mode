@@ -129,6 +129,13 @@ leg("M24 the stay period is imported, not copied", !/STAY_DAYS\s*=\s*14/.test(re
 leg("M25 a try whose record was edited leaves its money out and is named", (() => { const f2 = structuredClone(facts); f2.pieces[0].tries[0].label = "TAMPERED"; const g = fig("spent", {}, P, f2); return g.value === 34.15 && /edited/.test(g.note); })(), null);
 const { tokensSay } = await m("stages.ts"), part = { key: "proof", name: "Writing the proof", usd: 1, minutes: 2, sessions: 1, share_pct: 5 };
 leg("M25b a part with no token counts, or from a Hub that does not send them, says nothing about tokens", tokensSay(part) === null && tokensSay({ ...part, tokens: null, called_back: 0, written_again: null }) === null && /^Writing the proof: the model wrote 4 tokens and read 2 from its cache/.test(tokensSay({ ...part, tokens: { fresh: 1, read: 2, written: 3, out: 4 }, called_back: 0, written_again: null }) ?? ""), null);
+const S = await m("stages.ts"), one = [{ id: "x", asked_at: null, started_at: null, ended_at: null, merged_at: null, live_at: null, runs: ["s/r"] }];
+const cost = (stage: string, session: string, usd: number | null) => ({ run: "s/r", stage, session, usd, seconds: null, own_agents: false, tokens: null });
+const building = S.stageRows(one, [], [], [cost("implement", "r-impl", 1.004), cost("implement", "reader:7", 0.314), cost("implement", "judge:k", 0.004), cost("other", "s2", 0.004)]).rows.find((r: { key: string }) => r.key === "build");
+leg("M28 the second reader is its own part and the parts sum to the building row", building.parts.some((p: { name: string }) => p.name === "The second reader's reads") && building.parts.reduce((n: number, p: { usd: number }) => n + Math.round(p.usd * 100), 0) === Math.round(building.usd * 100), building);
+const unread = S.stageRows(one, [], [], [cost("implement", "reader:7", null)]).rows.find((r: { key: string }) => r.key === "build");
+leg("M29 a read with no price is not measured, never zero", unread.usd === null && unread.parts[0].usd === null, unread);
+leg("M30 a look of 5 cents shows, and looks with no price read not measured", S.looksSay({ n: 1, usd: 0.05, unpriced: 0 }) === "Looks before a yes: 1, $0.05. They belong to no run." && S.looksSay({ n: 4, usd: null, unpriced: 4 }) === "Looks before a yes: 4, cost not measured. They belong to no run.", null);
 const throwaway = join(process.env["TMPDIR"] ?? "/tmp", `loki-measures-${process.pid}`);
 const local = (await import("node:fs")).mkdirSync(throwaway, { recursive: true }) && localFacts(throwaway, at(NOW));
 leg("M26 a machine with no runs and no Hub gives sentences", local.pieces.length === 0 && C.figure("delivered", local, {}, P, addr).text === "Nothing recorded yet", local);

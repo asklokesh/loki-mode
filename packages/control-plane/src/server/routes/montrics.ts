@@ -1,16 +1,16 @@
 // The Hub's one answer for every number (GET /v1/montrics and what hangs off it). Nothing here counts: the facts are read once (montrics_facts.ts) and every figure, row, list,
 // split and CSV below is the measures module's (loki-ts/src/measures), so the number on the page, the rows behind it, the CSV and the command line cannot disagree.
 // A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gte, inArray, lt, ne } from "drizzle-orm";
 import type { Context } from "hono";
 import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, scoped, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
 import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
-import { stageRows, type PieceTimes, type RunStep, type StageCost, type StageSpan, type TokenSplit } from "../../../../../loki-ts/src/measures/stages.ts";
+import { stageRows, type Looks, type PieceTimes, type RunStep, type StageCost, type StageSpan, type TokenSplit } from "../../../../../loki-ts/src/measures/stages.ts";
 import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
-import type { View } from "../../db/company.ts";
+import { within, type View } from "../../db/company.ts";
 import type { Db } from "../../db/migrate.ts";
-import { events, montricsSettings, orgs } from "../../db/schema.ts";
+import { events, looks, montricsSettings, orgs } from "../../db/schema.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
@@ -154,9 +154,9 @@ function stagesOf(db: Db, a: Asked) {
   const spans: StageSpan[] = [], fullSuite: { run: string; seconds: number }[] = [];
   const spent: (Omit<StageCost, "own_agents">)[] = [], ownAgents = new Set<string>(), steps: RunStep[] = [];
   for (let i = 0; i < ids.length; i += 500) {
-    const found = db.select({ s: events.sourceId, r: events.runId, type: events.type, stage: events.stage, d: events.data }).from(events).where(and(inArray(events.type, ["stage.completed", "stage.failed", "cost", "session.started", "work.step", "judge"]), inArray(events.runId, ids.slice(i, i + 500)))).all();
+    const found = db.select({ s: events.sourceId, r: events.runId, type: events.type, stage: events.stage, seq: events.seq, d: events.data }).from(events).where(and(inArray(events.type, ["stage.completed", "stage.failed", "cost", "session.started", "work.step", "judge", "review.early"]), inArray(events.runId, ids.slice(i, i + 500)))).all();
     for (const e of found) {
-      const run = `${e.s}/${e.r}`, d = e.d as { duration_s?: unknown; checks?: unknown; session_id?: unknown; usd?: unknown; duration_ms?: unknown; source?: unknown; ultracode?: unknown; input_tokens?: unknown; cache_read_tokens?: unknown; cache_creation_tokens?: unknown; output_tokens?: unknown; step?: unknown; key?: unknown };
+      const run = `${e.s}/${e.r}`, d = e.d as { duration_s?: unknown; checks?: unknown; session_id?: unknown; usd?: unknown; duration_ms?: unknown; source?: unknown; ultracode?: unknown; input_tokens?: unknown; cache_read_tokens?: unknown; cache_creation_tokens?: unknown; output_tokens?: unknown; step?: unknown; key?: unknown; level?: unknown };
       if (!want.has(run)) continue;
       if (e.type === "work.step") {
         if (typeof d.step === "string") steps.push({ run, step: d.step });
@@ -176,6 +176,12 @@ function stagesOf(db: Db, a: Asked) {
         spent.push({ run, stage: e.stage ?? "", session, usd, seconds: typeof d.duration_ms === "number" ? d.duration_ms / 1000 : null, tokens });
         continue;
       }
+      if (e.type === "review.early") {
+        // the second reader's dollars; a read that did not run and names no price is no row
+        const usd = typeof d.usd === "number" ? d.usd : null;
+        if (usd !== null || d.level !== "not_run") spent.push({ run, stage: e.stage ?? "", session: `reader:${e.seq}`, usd, seconds: null, tokens: null });
+        continue;
+      }
       if (e.type === "judge") {
         // a judge call is never a session with a cost event, so nothing is counted twice; a reused answer is logged with usd 0 and adds nothing
         if (typeof d.usd === "number" && d.usd > 0) spent.push({ run, stage: e.stage ?? "", session: `judge:${String(d.key ?? "")}`, usd: d.usd, seconds: null, tokens: null });
@@ -191,7 +197,21 @@ function stagesOf(db: Db, a: Asked) {
   const usdOf = new Map<string, number>();
   for (const x of costs) if (x.usd !== null) usdOf.set(x.run, (usdOf.get(x.run) ?? 0) + x.usd);
   const notDelivered = [...new Set(open)].map((run) => ({ run, usd: usdOf.get(run) ?? null }));
-  return { ...stageRows(pieces, spans, fullSuite, costs, notDelivered, steps), period: a.p, scope: a.scope, read_at: a.f.read_at };
+  return { ...stageRows(pieces, spans, fullSuite, costs, notDelivered, steps), period: a.p, scope: a.scope, read_at: a.f.read_at, ...looksOf(db, a) };
+}
+
+/** The looks asked for in the period. A look belongs to no run, so under a filter only a run has, none are given. */
+function looksOf(db: Db, a: Asked): { looks?: Looks } {
+  const s = a.scope;
+  if (s.team || s.model || s.person || s.goal || s.cause || s.wait) return {};
+  const where = [gte(looks.at, a.p.from), lt(looks.at, a.p.to), ne(looks.state, "running")];
+  if (a.view) where.push(within(a.view, looks.orgId, looks.repo));
+  if (s.org) where.push(eq(looks.orgId, s.org));
+  const found = db.select({ repo: looks.repo, usd: looks.usd }).from(looks).where(and(...where)).all()
+    .filter((x) => !s.repo || x.repo.toLowerCase() === s.repo || x.repo.toLowerCase().endsWith(`/${s.repo}`));
+  if (found.length === 0) return {};
+  const priced = found.flatMap((x) => (x.usd === null ? [] : [x.usd]));
+  return { looks: { n: found.length, usd: priced.length ? priced.reduce((n, v) => n + v, 0) : null, unpriced: found.length - priced.length } };
 }
 
 /** One CSV cell: quoted when it needs it, and a leading = + - or @ defused so a spreadsheet never runs it as a formula. */
