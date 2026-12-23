@@ -1,17 +1,11 @@
 // The whole UI: load the runs once, pick the pane from the address, draw it inside the shell. "Search or do anything" opens on K and Cmd or Ctrl K.
-import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, type ComponentType } from "react";
+import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { RepoUnknown, Shell } from "./components/Shell";
-import { afterSignIn, AllowBrowser, ConnectComputer, Join, LinkIn, NoRights, Restarting, SignIn } from "./components/SignIn";
-import { NewWork, StartBox } from "./components/StartBox";
 import type { SettingsTab } from "./components/Settings";
-import { Palette, paletteActions } from "./components/Palette";
-import { Button, Dialog, useMedia } from "./components/Controls";
+import { Button, Dialog, toast, useMedia } from "./components/Controls";
 import { ErrorNote, FactList, Loading } from "./components/Status";
-import { Lines } from "./components/Lines";
-import { VerifySetup } from "./components/VerifySetup";
 import type { RepoTab } from "./components/Repo";
 import { NeedsYou } from "./components/NeedsYou";
-import { GetStarted } from "./components/GetStarted";
 import { StartedLine } from "./components/Started";
 import { authToken, getService, getWorkCaps, signOut } from "./api";
 import { useAsks, useData, useDoor, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useTenancy, useViewer } from "./lib/data";
@@ -23,7 +17,7 @@ import { href, HUB_TITLES, parse, useRoute, withQuery } from "./lib/router";
 
 const isListView = (v: View): v is ListView => v in VIEWS;
 
-// Each page is a part of its own, asked for when it is first opened. Shell, Needs you and Sign in come with the first script.
+// Each page is a part of its own, asked for when it is first opened. Shell, Needs you and the line of what was started come with the first script.
 const LAST_PART = "loki.part", parts = new Map<string, () => Promise<unknown>>();
 const lastPart = ((): string | null => { try { return localStorage.getItem(LAST_PART); } catch { return null; } })(); // read before this visit writes its own
 const Again = createContext<() => void>(() => undefined);
@@ -31,7 +25,8 @@ function PartMissing() {
   const again = useContext(Again);
   return <div className="lk-scroll"><div className="lk-pad"><ErrorNote what="This page did not load. Check the connection." action={<Button onClick={again}>Try again</Button>} /></div></div>;
 }
-function lazyPage<P extends object>(name: string, load: () => Promise<ComponentType<P>>): ComponentType<P> {
+/** page false: a part drawn inside a page, so it is not remembered as the page opened last. */
+function lazyPage<P extends object>(name: string, load: () => Promise<ComponentType<P>>, page = true): ComponentType<P> {
   let retried = false;
   // A browser may remember that a part failed and answer the same again: a retry that fails while online loads the Hub again, at the same address.
   const make = () => lazy(() => load().then((c) => ({ default: c }), () => { if (retried && navigator.onLine) location.reload(); return { default: PartMissing as ComponentType<P> }; }));
@@ -39,7 +34,7 @@ function lazyPage<P extends object>(name: string, load: () => Promise<ComponentT
   parts.set(name, load);
   return function Page(props: P) {
     const [, draw] = useState(0);
-    useEffect(() => { try { localStorage.setItem(LAST_PART, name); } catch { /* private window: nothing is remembered */ } }, []);
+    useEffect(() => { if (page) try { localStorage.setItem(LAST_PART, name); } catch { /* private window: nothing is remembered */ } }, []);
     const Drawn = Part as unknown as ComponentType<P>;
     return <Again.Provider value={() => { retried = true; Part = make(); draw((n) => n + 1); }}><Drawn {...props} /></Again.Provider>;
   };
@@ -59,12 +54,30 @@ const Deploys = lazyPage("deploys", () => import("./components/Deploys").then((m
 const Moves = lazyPage("moves", () => import("./components/Moves").then((m) => m.Moves));
 const Holes = lazyPage("holes", () => import("./components/Holes").then((m) => m.Holes));
 const Wide = lazyPage("wide", () => import("./components/Wide").then((m) => m.Wide));
+// Parts most opens never show. The sign-in ones are one module, so asking for one of them brings all.
+const signIn = () => import("./components/SignIn"), palette = () => import("./components/Palette");
+const SignIn = lazyPage("signin", () => signIn().then((m) => m.SignIn), false);
+const Join = lazyPage("join", () => signIn().then((m) => m.Join), false);
+const LinkIn = lazyPage("link", () => signIn().then((m) => m.LinkIn), false);
+const Restarting = lazyPage("restarting", () => signIn().then((m) => m.Restarting), false);
+const NoRights = lazyPage("norights", () => signIn().then((m) => m.NoRights), false);
+const AllowBrowser = lazyPage("allowbrowser", () => signIn().then((m) => m.AllowBrowser), false);
+const ConnectComputer = lazyPage("connectcomputer", () => signIn().then((m) => m.ConnectComputer), false);
+const StartBox = lazyPage("startbox", () => import("./components/StartBox").then((m) => m.StartBox), false);
+const NewWork = lazyPage("newwork", () => import("./components/StartBox").then((m) => m.NewWork), false);
+const Lines = lazyPage("lines", () => import("./components/Lines").then((m) => m.Lines), false);
+const GetStarted = lazyPage("getstarted", () => import("./components/GetStarted").then((m) => m.GetStarted), false);
+const VerifySetup = lazyPage("verifysetup", () => import("./components/VerifySetup").then((m) => m.VerifySetup), false);
+/** A part drawn before there is a shell. */
+const alone = (part: ReactNode) => <Suspense fallback={<Loading what="Opening" />}>{part}</Suspense>;
 
 /** Once the first page is drawn and the browser is idle, the parts of Work, Deploys and the page opened last, so the bottom bar answers at once. None when the connection asks to save data. */
 function useWarmParts(drawn: boolean): void {
   useEffect(() => {
-    if (!drawn || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
-    const ask = (): void => { for (const name of new Set(["work", "deploys", lastPart])) if (name) parts.get(name)?.().catch(() => undefined); };
+    if (!drawn) return;
+    signIn().catch(() => undefined); // asked even when saving data: the page shown while the Hub restarts cannot be fetched then
+    if ((navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    const ask = (): void => { for (const name of new Set(["work", "deploys", "newwork", lastPart])) if (name) parts.get(name)?.().catch(() => undefined); palette().catch(() => undefined); };
     if (typeof requestIdleCallback === "function") { const id = requestIdleCallback(ask); return () => cancelIdleCallback(id); }
     const t = setTimeout(ask, 1500);
     return () => clearTimeout(t);
@@ -100,6 +113,13 @@ export function App() {
   const [last, setLast] = useState<ListView>(() => (route.run || route.work ? "all" : isListView(route.view) ? route.view : "needs")); // the list a run was opened from, for the back link
   useEffect(() => { if (!route.run && !route.work && (!route.hub || route.hub === "needs") && isListView(route.view)) setLast(route.view); }, [route.view, route.run, route.work, route.hub]);
   const lastRef = useRef(last); lastRef.current = last;
+  // the palette's part is asked when it is first wanted; a press before it arrived stays in palOpen (or keysOpen) and opens it then
+  const [pal, setPal] = useState<Awaited<ReturnType<typeof palette>> | null>(null), newSeen = useRef(false);
+  if (newOpen) newSeen.current = true; // once opened, the dialog stays mounted and keeps what was typed
+  useEffect(() => {
+    if (pal || !(palOpen || keysOpen)) return;
+    palette().then(setPal, () => { setPalOpen(false); setKeysOpen(false); toast({ text: "This did not load. Check the connection.", error: true }); });
+  }, [pal, palOpen, keysOpen]);
   useEffect(() => {
     const on = (e: KeyboardEvent): void => {
       // Cmd or Ctrl K opens the palette from anywhere, even a text box; a plain capital K (Shift K) when not typing. Lower-case k still steps up the list.
@@ -162,14 +182,14 @@ export function App() {
   const q = route.query ?? {};
   // someone who is signed in and opens #signin goes on to the page they asked for: a used link or an ended sign-in is no news to a browser that is in
   const why = q["why"] && !(!d.signedOut && ["link_used", "ended", "setup"].includes(q["why"])) ? q["why"] : null;
-  useEffect(() => { if (route.hub === "signin" && !d.signedOut && !d.loading && !d.restarting && !why) location.hash = afterSignIn(q["to"]); }, [route.hub, d.signedOut, d.loading, d.restarting, why, q["to"]]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (route.hub === "signin" && !d.signedOut && !d.loading && !d.restarting && !why) signIn().then((m) => { location.hash = m.afterSignIn(q["to"]); }, () => undefined); }, [route.hub, d.signedOut, d.loading, d.restarting, why, q["to"]]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (route.hub === "join" && route.code) return <Join token={route.code} />;
-  if (route.hub === "link" && route.code) return <LinkIn token={route.code} />;
+  if (route.hub === "join" && route.code) return alone(<Join token={route.code} />);
+  if (route.hub === "link" && route.code) return alone(<LinkIn token={route.code} />);
   // No answer, 502 and 503 are the Hub starting again: that page comes back by itself and nobody is signed out for it.
-  if ((d.restarting && d.runs.length === 0) || door.restarting) return <Restarting />;
-  if (d.forbidden) return <NoRights role={me?.role ?? null} org={me?.org_name ?? me?.org ?? null} />;
-  if (d.signedOut || (route.hub === "signin" && (!!why || d.loading))) return <SignIn door={door.door} why={q["why"] ?? (d.ended ? "ended" : null)} detail={q["detail"] ?? null} to={q["to"] ?? null} />;
+  if ((d.restarting && d.runs.length === 0) || door.restarting) return alone(<Restarting />);
+  if (d.forbidden) return alone(<NoRights role={me?.role ?? null} org={me?.org_name ?? me?.org ?? null} />);
+  if (d.signedOut || (route.hub === "signin" && (!!why || d.loading))) return alone(<SignIn door={door.door} why={q["why"] ?? (d.ended ? "ended" : null)} detail={q["detail"] ?? null} to={q["to"] ?? null} />);
 
   let main;
   const showWork = (r: string): void => { location.hash = withQuery("#work", { repo: r }); };
@@ -215,16 +235,16 @@ export function App() {
   const goal = route.goal ? allGoals?.find((g) => g.program_id === route.goal) : undefined, openRow = selRow ?? (route.work ? d.runs.find((r) => r.change_id === route.work!.id) : undefined);
   const place = goal ? { title: goalTitle(goal.goal), repo: goal.origin ?? goal.repo } : openRow ? { title: runTitle(openRow), repo: repoName(openRow) } : undefined;
   const browserAsk = asks.asks.find((a) => a.kind === "browser");
-  const actions = paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), onNew: openNew, onToggleTheme: toggleTheme }).filter((x) => canStart || x.go !== openNew);
+  const actions = pal?.paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), onNew: openNew, onToggleTheme: toggleTheme }).filter((x) => canStart || x.go !== openNew) ?? [];
   return (
     <Shell menu={menu} title={page} place={place} onSearch={() => setPalOpen(true)} name={me?.name} role={me?.role} org={tenancy.on && me?.org ? { name: me.org_name ?? me.org } : null} known={repoKnown === true} release={release} down={d.down} needs={needs} harm={(queue?.groups?.harm ?? 0) > 0}
       runners={side.runners} views={side.views.map(viewLink)} canStart={canStart} open={(!!route.run || !!route.work || !!route.goal) && !hub} onStart={() => setNewOpen(true)}
       theme={theme} onTheme={setTheme} density={density} onDensity={setDensity} onKeys={() => setKeysOpen(true)} onSignOut={authToken() ? () => void signOut() : undefined}>
       <Suspense fallback={<div className="lk-scroll"><div className="lk-pad"><Loading what={`Opening ${page}`} /></div></div>}>{main}</Suspense>
-      {browserAsk ? <AllowBrowser key={browserAsk.id} ask={browserAsk} onAnswer={asks.answer} /> : null}
-      <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={actions} />
-      {keysOpen ? <Dialog title="Keys" slim onClose={() => setKeysOpen(false)}><FactList items={actions.filter((a) => a.group === "Keys").map((a) => [a.cli ?? "", a.label])} /></Dialog> : null}
-      <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo} onStarted={d.reload} />
+      {browserAsk ? <Suspense fallback={null}><AllowBrowser key={browserAsk.id} ask={browserAsk} onAnswer={asks.answer} /></Suspense> : null}
+      {pal ? <pal.Palette open={palOpen} onClose={() => setPalOpen(false)} actions={actions} /> : null}
+      {keysOpen && pal ? <Dialog title="Keys" slim onClose={() => setKeysOpen(false)}><FactList items={actions.filter((a) => a.group === "Keys").map((a) => [a.cli ?? "", a.label])} /></Dialog> : null}
+      {newSeen.current ? <Suspense fallback={null}><NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo} onStarted={d.reload} /></Suspense> : null}
     </Shell>
   );
 }

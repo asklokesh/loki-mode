@@ -4,7 +4,7 @@
 // No second store: the program's own record (<folder>/.loki/milestones/<id>.json) is the only truth. Reading goes through the CLI's own `loki status --json`
 // in each folder; nothing is written to the Hub's database but the audit row every action leaves.
 //
-// GET  /v1/programs                { read_at, programs: Goal[], skipped: [{ repo, why }] }: one goal per folder this machine knows, the one `loki status` names there.
+// GET  /v1/programs                { read_at, fresh, programs: Goal[], skipped: [{ repo, why }] }: one goal per folder this machine knows, the one `loki status` names there.
 //                                  A folder that is slow, fails or holds a damaged record is in skipped with its sentence; it never holds the others up.
 // GET  /v1/programs/:id            that Goal, and on each part `run`: the Hub's own row for the part's run, or null. ?repo=<name> when two folders hold the same goal.
 // POST /v1/programs/:id/steer      { text, repo? }: one direction. While the goal's driver is the only run in the folder: the inbox `loki steer` writes, read before the
@@ -186,9 +186,11 @@ const atRest = (a: Answer | null | undefined): boolean => !!a && "program" in a 
  *  while the folder's stamp is the same: STATUS_KEEP_MS for a goal that runs or waits and for a folder that could not be read; for a goal at rest until
  *  STATUS_REST_MS, and then the page still gets it at once and the folder is asked behind it. A changed stamp is always asked again and waited for. A page
  *  waits at most waitMs: then it gets the folder's answer from before (read_at says when that was), or null when there is none yet, and the question goes on
- *  for the next page. ask never rejects. forget() is called after an action, so the next page sees its effect. */
-type Dated = Answer & { read_at: string };
-export function statusReader(ask: (dir: string) => Promise<Answer>, now: () => number = Date.now, waitMs = STATUS_WAIT_MS, stamp: (dir: string) => string = goalStamp): { read: (dir: string) => Promise<Dated | null>; forget: (dir: string) => void } {
+ *  for the next page. ask never rejects. forget() is called after an action, so the next page sees its effect.
+ *  atOnce (the list): an earlier answer is given without waiting, whatever its age; unless it was read less than STATUS_KEEP_MS ago and the stamp is the same it says
+ *  fresh: false and one read goes on behind it, never a second while one is on its way. */
+type Dated = Answer & { read_at: string; fresh?: boolean };
+export function statusReader(ask: (dir: string) => Promise<Answer>, now: () => number = Date.now, waitMs = STATUS_WAIT_MS, stamp: (dir: string) => string = goalStamp): { read: (dir: string, atOnce?: boolean) => Promise<Dated | null>; forget: (dir: string) => void } {
   /** behind: asked only because a goal at rest was asked long ago, so no page waits for it. */
   type Asked = { p: Promise<Dated>; at: number | null; got: Dated | null; stamp: string; behind: boolean };
   const kept = new Map<string, Asked>(), waiting: (() => void)[] = [];
@@ -200,13 +202,20 @@ export function statusReader(ask: (dir: string) => Promise<Answer>, now: () => n
   /** An answer that came is old when its folder changed, its time is up, or the clock was set back behind it. */
   const old = (e: Asked, same: boolean): boolean => { const age = now() - e.at!; return !same || age < 0 || age >= (atRest(e.got) ? STATUS_REST_MS : STATUS_KEEP_MS); };
   return {
-    read: async (dir) => {
+    read: async (dir, atOnce = false) => {
       const seen = stamp(dir); // taken before the question, so a change while Loki answers is seen by the next page
       let e = kept.get(dir); const same = e?.stamp === seen;
-      if (!e || (e.at === null ? e.behind && !same : old(e, same))) {
+      const again = (): Asked => {
         const mine: Asked = { at: null, got: e?.got ?? null, stamp: seen, behind: same && atRest(e?.got), p: turn(dir).then((a) => { mine.at = now(); return (mine.got = { ...a, read_at: new Date().toISOString() }); }) };
-        kept.set(dir, e = mine);
+        kept.set(dir, mine);
+        return mine;
+      };
+      if (atOnce && e?.got) {
+        const age = e.at === null ? null : now() - e.at, fresh = same && age !== null && age >= 0 && age < STATUS_KEEP_MS;
+        if (!fresh && age !== null) again();
+        return { ...e.got, fresh };
       }
+      if (!e || (e.at === null ? e.behind && !same : old(e, same))) e = again();
       if (e.behind && e.got) return e.got;
       let timer: ReturnType<typeof setTimeout> | undefined; const late = new Promise<null>((r) => { timer = setTimeout(() => r(null), waitMs); });
       try { return (await Promise.race([e.p, late])) ?? e.got; } finally { clearTimeout(timer); }
@@ -298,14 +307,15 @@ export function registerPrograms(ctx: RouteCtx): void {
 
   act.get("/v1/programs", async (c) => {
     const no = refuse(c); if (no) return no;
-    const programs: GoalView[] = [], skipped: { repo: string; why: string }[] = [], at = goalCheckouts(db, repoDir), got = await Promise.all(at.map((x) => status.read(x.dir)));
+    const programs: GoalView[] = [], skipped: { repo: string; why: string }[] = [], at = goalCheckouts(db, repoDir), got = await Promise.all(at.map((x) => status.read(x.dir, true)));
     at.forEach((x, i) => {
       const a = got[i]!, why = [a === null ? STILL : "why" in a ? a.why : null, damagedIn(x.dir)].filter(Boolean).join(" ");
       if (a && "program" in a && a.program) programs.push({ ...goalOf(x, a.program), read_at: a.read_at });
       if (why) skipped.push({ repo: x.name, why });
     });
     if (ctx.goals) ctx.goals.rows = programs; // the work list and its counts stand a goal's row for its parts from here on
-    return c.json({ read_at: new Date().toISOString(), programs, skipped });
+    const kept = got.flatMap((a) => (a?.fresh === false ? [a.read_at] : [])).sort(); // answers from before: read_at is then the oldest of them
+    return c.json({ read_at: kept[0] ?? new Date().toISOString(), fresh: !kept.length, programs, skipped });
   });
 
   act.get("/v1/programs/:id", async (c) => {
