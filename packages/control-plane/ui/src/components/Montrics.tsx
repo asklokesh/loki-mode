@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { downloadMontricsCsv, getMontrics, getMontricsSplit, getNeeds, GROUP_WORDS, HttpError, NEED_GROUPS, type Figure, type MeasureId, type MontricsPage, type NeedsAnswer, type SplitRow, type WhoAmI } from "../api";
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
-import { getStages, getTarget, removeTarget, setTarget, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
+import { getStages, getTarget, removeTarget, setTarget, type BuildPart, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
 import { setQuery, useRoute, withQuery } from "../lib/router";
 import { copyText, useLive, useTouch } from "../lib/touch";
 import { Bars, Columns, Tile, Tiles } from "./Chart";
@@ -158,10 +158,21 @@ function Target({ target, changed }: { target: TargetView; changed: () => void }
   );
 }
 
-/** Where the time of a delivered piece goes: one bar per part of the road, as the Hub counted it. */
+const measured = <T,>(v: T | null | undefined, text: (v: T) => string): string => (v === null || v === undefined ? "not measured" : text(v));
+const dollars = (usd: number | null | undefined): string => measured(usd, (n) => `${n.toFixed(2)} dollars`);
+const PART_COLUMNS: Column<BuildPart>[] = [
+  { key: "name", label: "Part of building", cell: (p) => p.name },
+  { key: "usd", label: "Dollars", num: true, cell: (p) => measured(p.usd, (n) => n.toFixed(2)) },
+  { key: "minutes", label: "Minutes", num: true, cell: (p) => measured(p.minutes, String) },
+  { key: "sessions", label: "Sessions", num: true, cell: (p) => p.sessions },
+  { key: "share", label: "Share", num: true, cell: (p) => measured(p.share_pct, (n) => `${n} percent`) },
+];
+
+/** Where the time and the dollars of a delivered piece go: one bar per part of the road, as the Hub counted it. */
 function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
   const [got, setGot] = useState<StagesAnswer | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
   const key = JSON.stringify(q);
   useEffect(() => { setGot(null); }, [key]);
   useEffect(() => {
@@ -177,13 +188,18 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
         <div className="lk-hbars">
           {got.rows.map((r) => (
             <div key={r.key}>
-              <p className="lk-sm"><span className="lk-name">{r.name}</span> <span className="lk-f2">{r.n === 0 ? "not measured" : `${r.text}${r.share_pct === null ? "" : `, ${r.share_pct} percent`}`}</span>{r.longest ? <b> (longest)</b> : null}</p>
+              <p className="lk-sm"><span className="lk-name">{r.name}</span> <span className="lk-f2">{r.n === 0 ? "not measured" : r.text}{r.whose === "Loki" ? `, ${dollars(r.usd)}` : null}{r.n === 0 || r.share_pct === null ? null : `, ${r.share_pct} percent of the time`}</span>{r.longest ? <b> (longest)</b> : null}</p>
               <span className="lk-track" aria-hidden="true"><span className="lk-fill" style={vars({ "--w": r.n === 0 ? 0 : r.share_pct ?? 0 })} /></span>
               {r.note ? <p className="lk-f3 lk-sm">{r.note}</p> : null}
+              {r.parts?.length ? <>
+                <Fold label="Parts of building" open={open} onToggle={() => setOpen(!open)} count={r.parts.length} />
+                {open ? <DataTable label="Parts of building" columns={PART_COLUMNS} rows={r.parts} rowId={(p) => p.key} figures /> : null}
+              </> : null}
               {r.longest && r.do ? <p className="lk-sm">{r.do.href ? <a className="lk-tap" href={r.do.href}>{r.do.say}</a> : r.do.say}</p> : null}
             </div>
           ))}
         </div>
+        <p className="lk-sm">{got.money_say}</p>
       </>}
     </section>
   );
