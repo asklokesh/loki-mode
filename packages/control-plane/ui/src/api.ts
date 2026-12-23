@@ -329,6 +329,8 @@ export const getLearning = (repo: string): Promise<Learning> => get<Learning>(`/
 export interface LearningDone { ok: true; say: string }
 /** A person's yes to a note from a review; shown is the hash of the words that were on the page. */
 export const approveReviewNote = (repo: string, id: string, shown: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/approve`, { repo, shown });
+/** A person's no: the note is removed and no run reads it. */
+export const dropReviewNote = (repo: string, id: string, shown: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/drop`, { repo, shown });
 export const tryLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/try`, { repo });
 export const takeBackLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/take-back`, { repo });
 export const allowAlone = (repo: string, kind: string): Promise<LearningDone> => postJson<LearningDone>("/v1/learning/alone/allow", { repo, kind });
@@ -865,7 +867,7 @@ export interface ResultLines {
 export interface AppRef { name: string; folder: string }
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string; record?: "edited" | "unsigned"; places?: string[] }
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "put_batch_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone"; label: string; primary: boolean; method: "POST" | "LINK"; path: string;
+  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "put_batch_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair"; label: string; primary: boolean; method: "POST" | "LINK"; path: string;
   body: Record<string, unknown> | null; ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
 /** The four lines, the odd thing and the actions the server sent for one run; lines is null for a run that has not ended. */
@@ -1102,7 +1104,7 @@ export interface DeliveryChangeView { change: string; pr_url: string; title: str
 export interface DeliveryState { on: boolean; by: string | null; targets: string[]; until: string | null; limit_usd: number | null; spent_usd: number }
 export interface DeliveryView {
   repo: string; state: DeliveryState; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string }; host: { can_arm: boolean; say: string };
-  changes: DeliveryChangeView[]; batches: { target: string; commit: string; changes: string[]; approvers: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null; answered: boolean; /** what Loki did about a repair; absent on an older server */ repair?: { say: string; work: string | null } | null }[]; can: ("on" | "off")[];
+  changes: DeliveryChangeView[]; batches: { target: string; commit: string; changes: string[]; approvers: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null; answered: boolean; /** what Loki did about a repair; absent on an older server */ repair?: { say: string; work: string | null } | null; /** this viewer may start one now */ can_repair?: boolean }[]; can: ("on" | "off")[];
 }
 export interface JourneyResult { ok: boolean | null; say: string; at: string; commit: string | null }
 export interface JourneyView {

@@ -116,7 +116,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/grants/check", "runs:ingest"],
   // what Loki learned in a repository and what it may do alone there (routes/improve.ts): a reader of runs reads; the four acts are a person's, the route refuses any other credential, and allowing a kind is an administrator's
   ["GET", "/v1/learning", "runs:read"],
-  ["POST", "/v1/learning/lessons/:id/try", "work:start"], ["POST", "/v1/learning/lessons/:id/take-back", "work:start"], ["POST", "/v1/learning/reviews/:id/approve", "work:start"],
+  ["POST", "/v1/learning/lessons/:id/try", "work:start"], ["POST", "/v1/learning/lessons/:id/take-back", "work:start"], ["POST", "/v1/learning/reviews/:id/approve", "work:start"], ["POST", "/v1/learning/reviews/:id/drop", "work:start"],
   ["POST", "/v1/learning/alone/allow", "org:admin"], ["POST", "/v1/learning/alone/take-back", "work:start"],
   ["GET", "/v1/runs/:source/:run/safety", "runs:read"],
   ["GET", "/v1/runs/:source/:run/trace", "runs:read"],
@@ -356,7 +356,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/ship/program/:id", "machine"],
   // delivery and journeys (routes/ship.ts): a person only, and the handler asks the role again
   ["GET", "/v1/ship/delivery", "runs:read"], ["POST", "/v1/ship/delivery/on", "org:admin"], ["POST", "/v1/ship/delivery/off", "work:start"], ["POST", "/v1/ship/delivery/undo", "work:start"], ["POST", "/v1/ship/delivery/merge", "work:start"], ["POST", "/v1/ship/delivery/merge-many", "work:start"], ["POST", "/v1/ship/delivery/unmerge", "work:start"],
-  ["POST", "/v1/ship/delivery/yes", "runs:write"], ["POST", "/v1/ship/delivery/wrong-call", "work:start"], ["GET", "/v1/ship/journeys", "runs:read"], ["POST", "/v1/ship/journeys/propose", "work:start"],
+  ["POST", "/v1/ship/delivery/yes", "runs:write"], ["POST", "/v1/ship/delivery/wrong-call", "work:start"], ["POST", "/v1/ship/delivery/repair", "work:start"], ["GET", "/v1/ship/journeys", "runs:read"], ["POST", "/v1/ship/journeys/propose", "work:start"],
   ["POST", "/v1/ship/journeys/confirm", "org:admin"], ["POST", "/v1/ship/journeys/remove", "org:admin"], ["POST", "/v1/ship/journeys/check", "work:start"],
   ["POST", "/v1/ship/yes", "runs:write"], // a named approver's yes from chat (runner_entry.ts); REMOTE_SCOPES holds the same
   ["GET", "/v1/transforms", "machine"], // #1024: read from the folders of this machine, as the long goals are
@@ -386,7 +386,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/preview", "runs:read"], ["PUT", "/v1/preview", "runs:write"], ["PUT", "/v1/preview/points", "runs:write"], ["POST", "/v1/preview/points/:id/decide", "work:start"],
   ["GET", "/v1/estate", "org:read"], ["PUT", "/v1/estate", "runs:write"], ["PUT", "/v1/estate/rules", "org:admin"], ["DELETE", "/v1/estate/rules/:id", "org:admin"],
   ["GET", "/v1/teams/pools", "org:read"], ["PUT", "/v1/teams/pools", "org:admin"], ["DELETE", "/v1/teams/pools", "org:admin"],
-  ["GET", "/v1/numbers", "runs:read"], ["PUT", "/v1/numbers/sources", "org:admin"], ["POST", "/v1/numbers/sources/:id/test", "org:admin"], ["PUT", "/v1/numbers", "runs:write"], ["POST", "/v1/numbers/:id/read", "runs:write"],
+  ["GET", "/v1/numbers", "runs:read"], ["PUT", "/v1/numbers/sources", "org:admin"], ["POST", "/v1/numbers/sources/:id/test", "org:admin"], ["PUT", "/v1/numbers", "runs:write"], ["POST", "/v1/numbers/:id/read", "runs:write"], ["POST", "/v1/numbers/:id/every", "runs:write"],
   // talk, a person's own notices, taking ready issues, group accept, stations and the copy of the store (13.28.0)
   ["GET", "/v1/talk", "runs:read"], ["GET", "/v1/talk/threads", "runs:read"], ["POST", "/v1/talk", "work:start"],
   ["GET", "/v1/push", "org:read"], ["PUT", "/v1/push/subs", "org:read"], ["DELETE", "/v1/push/subs/:id", "org:read"], ["POST", "/v1/push/test", "org:read"],

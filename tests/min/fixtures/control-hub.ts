@@ -2105,6 +2105,44 @@ await leg("standing rules: a second press while the change of the rule is going 
   rmSync(at, { recursive: true, force: true });
   t.close();
 });
+await leg("standing rules by themselves: a repository that falls below a started rule gets one change, never a second, and none without the switch, the start or the right", async () => {
+  const { estateTick } = await import(join(CP, "server/routes/estate.ts")), { wideRoot } = await import(join(ROOT, "loki-ts/src/wide/record.ts"));
+  const { recordAction } = await import(join(CP, "server/audit.ts"));
+  const dir = join(T, "estate-alone"); mkdirSync(join(dir, "repo"), { recursive: true });
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, startBin: "/usr/bin/true", ghImpl: (async () => ({ code: 1, stdout: "", stderr: "stub" })) as never });
+  const sql = t.db.$client, org = ten.ownerOrg(t.db) ?? "", made: string[] = [];
+  const old = (repo: string) => send(t, "PUT", "/v1/estate", { repo, facts: [{ key: "runtime:node", value: "18", evidence: ".nvmrc" }] });
+  const set = async (on: boolean) => eq((await send(t, "PUT", "/v1/switches/estate", { on })).status, 200, `the switch ${on}`);
+  const own = () => sql.query("select wide_id, state, repos from estate_starts where id <> 'es-person' order by rowid").all() as { wide_id: string | null; state: string; repos: string }[];
+  try {
+    await old("acme/api"); await old("acme/web");
+    const rule = (await send(t, "PUT", "/v1/estate/rules", { key: "runtime:node", version: "20" })).json.rules[0];
+    await set(true); estateTick(sql); eq(own(), [], "a rule nobody started opens nothing");
+    sql.query("insert into estate_starts (id, org_id, rule_id, wide_id, repos, by, at, state) values ('es-person', ?, ?, null, '[\"acme/api\"]', 'owner', ?, 'started')").run(org, rule.id, ts());
+    await set(false); estateTick(sql); eq(own(), [], "the switch is off");
+    await set(true); eq((await post(t, "/v1/stop", { body: { scope: "all" } })).status, 200, "a stop");
+    estateTick(sql); eq(own(), [], "a stop is open");
+    sql.query("update stops set lifted_at = ?").run(ts());
+    estateTick(sql); const first = own(); made.push(...first.flatMap((r) => r.wide_id ?? []));
+    eq(first.map((r) => [r.state, r.repos]), [["started", '["acme/web"]']], "one change, for the one that fell");
+    estateTick(sql); eq(own().length, 1, "a second tick opens none");
+    const at = join(wideRoot(null), made[0]!, "record.json");
+    writeFileSync(at, JSON.stringify({ ...JSON.parse(readFileSync(at, "utf8")), stage: "stopped" }));
+    estateTick(sql); eq(own().length, 1, "stopped and still below: it is a person's");
+    await old("acme/late");
+    recordAction(sql, { actor: "suite", kind: "switch.estate_by", target: "estate", result: "ok", detail: "u-gone", org });
+    estateTick(sql); eq(own().map((r) => r.state), ["started", "refused"], "the person who turned it on left");
+    eq((await call(t, "/v1/estate")).json.rules[0].alone, "Loki did not open a change: the person who turned this on may no longer start work here. It waits for you.", "the row says so");
+    const shown = (await call(t, "/v1/estate")).json.rules[0].shown;
+    const r = await post(t, `/v1/estate/rules/${rule.id}/start`, { body: { yes: true, shown } });
+    eq(r.status, 200, `a person's Start: ${r.text}`);
+    const last = own().at(-1)!; if (last.wide_id) made.push(last.wide_id);
+    eq([last.state, last.repos], ["started", '["acme/api","acme/late","acme/web"]'], "every repository that is below");
+  } finally {
+    for (const id of made) rmSync(join(wideRoot(null), id), { recursive: true, force: true });
+  }
+  t.close();
+});
 await leg("versions by themselves: a checkout never read is read, one read an hour ago is not, and a repository below a rule since its start is named and starts nothing", async () => {
   const { estateTick } = await import(join(CP, "server/routes/estate.ts"));
   const t = mk(), sql = t.db.$client, dir = join(T, "estate-own"), hour = 3_600_000, now = Date.now(), was = process.env.LOKI_CONTROL_ALLOW_TMP;

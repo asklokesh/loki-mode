@@ -217,7 +217,7 @@ export const heldDeployNeeds = (ctx: RouteCtx): Need[] => repositories(ctx.repoD
 
 /** What delivery asks of a person: one yes for each batch that is healthy on staging, and one look for each change that was taken back and nobody answered for.
  *  as: the name this viewer signs with. Only a named approver's yes counts, so anybody else reads who can say it. */
-export function needsOfDelivery(repo: string, v: Omit<DeliveryAsks, "taken_back"> & { taken_back: (DeliveryAsks["taken_back"][number] & { repair?: { say: string } | null })[] }, as: string | null): Need[] {
+export function needsOfDelivery(repo: string, v: Omit<DeliveryAsks, "taken_back"> & { taken_back: (DeliveryAsks["taken_back"][number] & { repair?: { say: string } | null; can_repair?: boolean })[] }, as: string | null): Need[] {
   const named = (changes: readonly string[]): string => {
     const titles = changes.map((c) => v.changes.find((x) => x.change === c)?.title.trim().replace(/[.\s]+$/, "") || `pull request ${c}`);
     return `${titles.slice(0, 3).join("; ")}${titles.length > 3 ? `; and ${titles.length - 3} more` : ""}`;
@@ -238,7 +238,7 @@ export function needsOfDelivery(repo: string, v: Omit<DeliveryAsks, "taken_back"
   const taken = v.taken_back.filter((t) => !t.answered).map((t): Need => ({
     ...base, id: `delivery:taken:${repo}:${t.change}`, kind: "hold", title: `Taken back: ${named([t.change])}`, why: `A journey failed on the live app after this change. ${t.say}${t.repair ? ` ${t.repair.say}` : ""}`, at: t.at, pr_url: t.pr_url,
     actions: [
-      ...((t as { can_repair?: boolean }).can_repair === true ? [act({ id: "repair", label: "Start a repair", primary: !t.revert_url, path: "/v1/ship/delivery/repair", body: { repo, change: t.change }, confirm: "Loki starts one piece of work that looks for the cause and proposes a fix as a new pull request. It costs one run." })] : []),
+      ...(t.can_repair === true ? [act({ id: "repair", label: "Start a repair", primary: !t.revert_url, path: "/v1/ship/delivery/repair", body: { repo, change: t.change }, confirm: "Loki starts one piece of work that looks for the cause and proposes a fix as a new pull request. It costs one run." })] : []),
       ...(t.revert_url ? [act({ id: "open_pr", label: "Open the revert", primary: true, method: "LINK", path: t.revert_url, body: null })] : []),
       act({ id: "wrong_call", label: "This was a wrong call", primary: false, path: "/v1/ship/delivery/wrong-call", body: { repo, change: t.change } }),
       ...(v.can.includes("on") ? [act({ id: "on", label: "Turn delivery on", primary: false, path: "/v1/ship/delivery/on", body: { repo }, confirm: "Delivery goes on for every target, with no money limit and no end date. To set them, turn it on from the repository page." })] : []),

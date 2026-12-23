@@ -408,6 +408,31 @@ await leg("a watched number reads itself once, a window after delivery put its c
     await numbersTick(sql); eq(asked, after, "a failed read is a person's");
   } finally { src.stop(true); }
 });
+await leg("a number watched for every change gets one new row for each later live time, until a person stops it", async () => {
+  const { numbersTick, noteLive } = await import(join(CP, "server/routes/numbers.ts")), sql = q.db.$client, org = mainOrg();
+  let asked = 0;
+  const src = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => (asked++, Response.json({ status: "success", data: { resultType: "scalar", result: [0, "4"] } })) });
+  try {
+    await door(OWNER, "numbers");
+    const source = (await api(q, "PUT", "/v1/numbers/sources", OWNER, { name: "each", address: `http://127.0.0.1:${src.port}/` })).json.sources.find((s: { name: string }) => s.name === "each").id;
+    const rows = (query: string) => sql.query("select id, state, live_at, every_change from watched_numbers where query = ? order by rowid").all(query) as { id: string; state: string; live_at: string | null; every_change: number }[];
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString(), live = (at: string) => noteLive(sql, org, "main/each", at);
+    await api(q, "PUT", "/v1/numbers", OWNER, { source, repo: "main/each", query: "plain_once", window_min: 5 });
+    await api(q, "PUT", "/v1/numbers", OWNER, { source, repo: "main/each", query: "each_time", window_min: 5, every_change: true });
+    const first = ago(30), second = ago(20), third = ago(10);
+    live(first); live(second);
+    eq([rows("plain_once").length, rows("each_time").map((r) => [r.live_at, r.every_change])], [1, [[first, 0], [second, 1]]], "a second change while the first still waits");
+    live(second); live(first); eq(rows("each_time").length, 2, "the same time and an earlier one make none");
+    const set = (state: string) => sql.query("update org_switches set state = ? where org_id = ? and name = 'numbers'").run(state, org);
+    set("off"); await numbersTick(sql); eq(asked, 0, "the switch is off");
+    set("on"); for (let i = 0; i < 4; i++) await numbersTick(sql);
+    eq([rows("each_time").map((r) => r.state), asked], [["read", "read"], 6], "each row is read once");
+    const last = rows("each_time")[1]!.id, at = `/v1/numbers/${last}/every`;
+    eq((await api(q, "POST", at, svc(q, org, "m-every"), { on: false })).status, 403, "a service");
+    eq((await api(q, "POST", at, OWNER, { on: false })).status, 200, "a person stops it");
+    live(third); eq(rows("each_time").length, 2, "the chain ended");
+  } finally { src.stop(true); }
+});
 await leg("what happened while events out was off is not sent when it comes on", async () => {
   const got: { type: string; subject: string }[] = [], to = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (r) => { got.push(await r.json() as never); return new Response(null, { status: 204 }); } });
   const { recordAction } = await import(join(CP, "server/audit.ts")), act = (target: string) => recordAction(q.db.$client, { actor: "suite", kind: "suite.act", target, result: "ok", org: mainOrg() });

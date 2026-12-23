@@ -19,6 +19,7 @@ import { runs, scorecards } from "../db/schema.ts";
 import { isRole, ROLE_SCOPES, standingNow, tenantOf } from "../db/tenancy.ts";
 import { audit, recordAction } from "./audit.ts";
 import { forgetFacts } from "./montrics_facts.ts";
+import { tellDelivery } from "./notices.ts";
 import { listedRepos } from "./repos.ts";
 import { storeParts } from "./routes/company.ts";
 import { noteLive } from "./routes/numbers.ts";
@@ -236,6 +237,10 @@ export async function deliveryPass(db: Db, o: { env?: NodeJS.ProcessEnv; run?: t
       } catch (e) {
         process.stderr.write(`loki-control: no repair for ${r.repo}#${s.change}: ${e instanceof Error ? e.message : String(e)}\n`);
       }
+      // after the repair, so the notice can say whether one was started
+      void tellDelivery(db, r.org ?? tenantOf(db, null) ?? "", { repo: r.repo, change: s.change, state: s.state, say: s.say, by: s.by }, o.env ?? process.env).catch((e: unknown) => {
+        process.stderr.write(`loki-control: the notice for ${r.repo}#${s.change} could not be sent: ${e instanceof Error ? e.message : String(e)}\n`);
+      });
     }
   }
   if (out.steps) forgetFacts(db);

@@ -195,18 +195,18 @@ say("K9 forgetting the key leaves none kept", kf.status === 200 && kf.body.kept 
 const { tellDelivery } = await import(`${cp}/server/notices.ts`);
 const got: string[] = [];
 const hook = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => { got.push(await req.text()); return new Response("ok"); } });
-const kept = () => a.db.$client.query("select outcome from notice_record where question_key like 'delivery:taken:%'").all() as { outcome: string }[];
+const toldRows = () => a.db.$client.query("select outcome from notice_record where question_key like 'delivery:taken:%'").all() as { outcome: string }[];
 const own = tn.tenantOf(a.db, null) ?? "";
 const env = { LOKI_WEBHOOK_URL: `http://127.0.0.1:${hook.port}/x`, LOKI_WEBHOOK_SECRET: "stand-in-secret", LOKI_CONTROL_PUBLIC_URL: "http://127.0.0.1:1" };
 const step = { repo: "red/api", change: "4", state: "taken_back", say: "A journey failed twice after this change went live.", by: null };
 await tellDelivery(a.db, own, step, {});
-say("K10 with no channel nothing is sent and no row is written", got.length === 0 && kept().length === 0, [got, kept()]);
+say("K10 with no channel nothing is sent and no row is written", got.length === 0 && toldRows().length === 0, [got, toldRows()]);
 await tellDelivery(a.db, own, { ...step, state: "live" }, env);
 await tellDelivery(a.db, "red", step, env);
-say("K10 another state, or an organisation that is not the Hub owner's, sends nothing", got.length === 0 && kept().length === 0, [got, kept()]);
+say("K10 another state, or an organisation that is not the Hub owner's, sends nothing", got.length === 0 && toldRows().length === 0, [got, toldRows()]);
 await tellDelivery(a.db, own, { ...step, title: "Outside title" } as typeof step, env);
 await tellDelivery(a.db, own, { ...step, say: "Said another way." }, env);
-say("K10 a taken back change is told once", got.length === 1 && kept().filter((r) => r.outcome === "delivered").length === 1, [got, kept()]);
+say("K10 a taken back change is told once", got.length === 1 && toldRows().filter((r) => r.outcome === "delivered").length === 1, [got, toldRows()]);
 say("K10 the notice links the Hub's page and holds no title", got[0]?.includes("http://127.0.0.1:1/#needs") && got[0].includes("No repair was started.") && !got[0].includes("Outside title"), got[0]);
 hook.stop(true);
 
