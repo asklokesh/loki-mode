@@ -1,28 +1,16 @@
 // The whole UI: load the runs once, pick the pane from the address, draw it inside the shell. "Search or do anything" opens on K and Cmd or Ctrl K.
-import { useEffect, useRef, useState } from "react";
+import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, type ComponentType } from "react";
 import { RepoUnknown, Shell } from "./components/Shell";
 import { afterSignIn, AllowBrowser, ConnectComputer, Join, LinkIn, NoRights, Restarting, SignIn } from "./components/SignIn";
-import Setup from "./components/Setup";
-import { WorkList } from "./components/WorkList";
-import { WorkDetail, WorkPage } from "./components/WorkDetail";
 import { NewWork, StartBox } from "./components/StartBox";
-import { Montrics } from "./components/Montrics";
-import { Settings, type SettingsTab } from "./components/Settings";
-import { Repos } from "./components/Repos";
+import type { SettingsTab } from "./components/Settings";
 import { Palette, paletteActions } from "./components/Palette";
 import { Button, Dialog, useMedia } from "./components/Controls";
 import { ErrorNote, FactList, Loading } from "./components/Status";
-import { Checks } from "./components/Checks";
-import { Goals } from "./components/Goals";
 import { Lines } from "./components/Lines";
 import { VerifySetup } from "./components/VerifySetup";
-import { Repo, type RepoTab } from "./components/Repo";
+import type { RepoTab } from "./components/Repo";
 import { NeedsYou } from "./components/NeedsYou";
-import { Knowledge } from "./components/Knowledge";
-import { Deploys } from "./components/Deploys";
-import { Moves } from "./components/Moves";
-import { Holes } from "./components/Holes";
-import { Wide } from "./components/Wide";
 import { GetStarted } from "./components/GetStarted";
 import { StartedLine } from "./components/Started";
 import { authToken, getService, getWorkCaps, signOut } from "./api";
@@ -35,8 +23,57 @@ import { href, HUB_TITLES, parse, useRoute, withQuery } from "./lib/router";
 
 const isListView = (v: View): v is ListView => v in VIEWS;
 
+// Each page is a part of its own, asked for when it is first opened. Shell, Needs you and Sign in come with the first script.
+const LAST_PART = "loki.part", parts = new Map<string, () => Promise<unknown>>();
+const lastPart = ((): string | null => { try { return localStorage.getItem(LAST_PART); } catch { return null; } })(); // read before this visit writes its own
+const Again = createContext<() => void>(() => undefined);
+function PartMissing() {
+  const again = useContext(Again);
+  return <div className="lk-scroll"><div className="lk-pad"><ErrorNote what="This page did not load. Check the connection." action={<Button onClick={again}>Try again</Button>} /></div></div>;
+}
+function lazyPage<P extends object>(name: string, load: () => Promise<ComponentType<P>>): ComponentType<P> {
+  let retried = false;
+  // A browser may remember that a part failed and answer the same again: a retry that fails while online loads the Hub again, at the same address.
+  const make = () => lazy(() => load().then((c) => ({ default: c }), () => { if (retried && navigator.onLine) location.reload(); return { default: PartMissing as ComponentType<P> }; }));
+  let Part = make();
+  parts.set(name, load);
+  return function Page(props: P) {
+    const [, draw] = useState(0);
+    useEffect(() => { try { localStorage.setItem(LAST_PART, name); } catch { /* private window: nothing is remembered */ } }, []);
+    const Drawn = Part as unknown as ComponentType<P>;
+    return <Again.Provider value={() => { retried = true; Part = make(); draw((n) => n + 1); }}><Drawn {...props} /></Again.Provider>;
+  };
+}
+const Setup = lazyPage("setup", () => import("./components/Setup").then((m) => m.default));
+const WorkList = lazyPage("work", () => import("./components/WorkList").then((m) => m.WorkList));
+const WorkDetail = lazyPage("run", () => import("./components/WorkDetail").then((m) => m.WorkDetail));
+const WorkPage = lazyPage("piece", () => import("./components/WorkDetail").then((m) => m.WorkPage));
+const Montrics = lazyPage("montrics", () => import("./components/Montrics").then((m) => m.Montrics));
+const Settings = lazyPage("settings", () => import("./components/Settings").then((m) => m.Settings));
+const Repos = lazyPage("repos", () => import("./components/Repos").then((m) => m.Repos));
+const Repo = lazyPage("repo", () => import("./components/Repo").then((m) => m.Repo));
+const Checks = lazyPage("checks", () => import("./components/Checks").then((m) => m.Checks));
+const Goals = lazyPage("goals", () => import("./components/Goals").then((m) => m.Goals));
+const Knowledge = lazyPage("knowledge", () => import("./components/Knowledge").then((m) => m.Knowledge));
+const Deploys = lazyPage("deploys", () => import("./components/Deploys").then((m) => m.Deploys));
+const Moves = lazyPage("moves", () => import("./components/Moves").then((m) => m.Moves));
+const Holes = lazyPage("holes", () => import("./components/Holes").then((m) => m.Holes));
+const Wide = lazyPage("wide", () => import("./components/Wide").then((m) => m.Wide));
+
+/** Once the first page is drawn and the browser is idle, the parts of Work, Deploys and the page opened last, so the bottom bar answers at once. None when the connection asks to save data. */
+function useWarmParts(drawn: boolean): void {
+  useEffect(() => {
+    if (!drawn || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    const ask = (): void => { for (const name of new Set(["work", "deploys", lastPart])) if (name) parts.get(name)?.().catch(() => undefined); };
+    if (typeof requestIdleCallback === "function") { const id = requestIdleCallback(ask); return () => cancelIdleCallback(id); }
+    const t = setTimeout(ask, 1500);
+    return () => clearTimeout(t);
+  }, [drawn]);
+}
+
 export function App() {
   const d = useData();
+  useWarmParts(!d.loading && !d.signedOut);
   const route = useRoute();
   const { me, theme, setTheme, toggleTheme, density, setDensity } = useViewer();
   const tenancy = useTenancy();
@@ -183,7 +220,7 @@ export function App() {
     <Shell menu={menu} title={page} place={place} onSearch={() => setPalOpen(true)} name={me?.name} role={me?.role} org={tenancy.on && me?.org ? { name: me.org_name ?? me.org } : null} known={repoKnown === true} release={release} down={d.down} needs={needs} harm={(queue?.groups?.harm ?? 0) > 0}
       runners={side.runners} views={side.views.map(viewLink)} canStart={canStart} open={(!!route.run || !!route.work || !!route.goal) && !hub} onStart={() => setNewOpen(true)}
       theme={theme} onTheme={setTheme} density={density} onDensity={setDensity} onKeys={() => setKeysOpen(true)} onSignOut={authToken() ? () => void signOut() : undefined}>
-      {main}
+      <Suspense fallback={<div className="lk-scroll"><div className="lk-pad"><Loading what={`Opening ${page}`} /></div></div>}>{main}</Suspense>
       {browserAsk ? <AllowBrowser key={browserAsk.id} ask={browserAsk} onAnswer={asks.answer} /> : null}
       <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={actions} />
       {keysOpen ? <Dialog title="Keys" slim onClose={() => setKeysOpen(false)}><FactList items={actions.filter((a) => a.group === "Keys").map((a) => [a.cli ?? "", a.label])} /></Dialog> : null}
