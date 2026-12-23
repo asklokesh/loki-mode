@@ -5472,6 +5472,9 @@ fir_run declined FIR_MODE=fix FIR_FIX=decline FIR_REVIEW=late E2E_STUB_FIX=fixit
 case "$FIR_FACTS" in "NOT_PROVEN sessions=1 head_ok=yes "*" items=the builder disagrees with it, so it is a question for you summary="*) ok "FIR-5 fix in run (#769): one turn on the finding, nothing else is changed, and the record never calls it fixed ($FIR_FACTS)" ;; *) bad "FIR-5 fix in run gave: $FIR_FACTS" ;; esac
 grep -Eq '^Outcome:[[:space:]]+TESTED' <<< "$FIR_OUT" && grep -Eq '^Who:[[:space:]]+you' <<< "$FIR_OUT" && ! grep -q "has to be fixed" <<< "$FIR_OUT" && ! grep -q "Start it again" <<< "$FIR_OUT" \
     && ok "FIR-5 fix in run: the disputed finding is one question to the person, not a held finding" || { bad "FIR-5 fix in run: the result is not one question"; printf '%s\n' "$FIR_OUT" | tail -12 | sed 's/^/    | /'; }
+# the reviewer's BLOCK has no note but its finding: the finding's own hold is what keeps the label, once, and no second hold repeats it
+FIR5_HELD="$(python3 -I -c 'import json,sys; print(",".join(h["kind"] for h in json.load(open(sys.argv[1])).get("held_by", [])))' "$(ls "$T"/fir.declined.*/repo/.loki/runs/*/receipt.json)" 2>/dev/null)"
+case ",$FIR5_HELD," in *",review block,"*) bad "FIR-5 fix in run: the finding is held a second time as a review block ($FIR5_HELD)" ;; *",review defect,"*) ok "FIR-5 fix in run: the open finding holds the run as a review defect ($FIR5_HELD)" ;; *) bad "FIR-5 fix in run: nothing holds the open finding ($FIR5_HELD)" ;; esac
 has "FIR-4 and the record: the round says whether a test shows the fix" "$(cat "$T"/fir.seal.*/repo/.loki/runs/*/receipt.md 2>/dev/null)" "closure round 1: 1 reviewer finding went back to the builder; "
 # ---- FIX IN RUN end ----
 
