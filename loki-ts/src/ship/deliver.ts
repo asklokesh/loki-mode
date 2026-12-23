@@ -287,7 +287,7 @@ async function afterMerge(r: DeliveryRecord, deps: DeliverDeps, before: string, 
     const there = back === undefined || commit === null ? null : deps.there(back.environment, back.target, commit);
     if (there === null) return hold(r, deps, before, unknown);
     r.intent = null;
-    if (there) return watching(r, deps, before); // it did not happen: a take-back with a part done goes on, and one with none done asks a person
+    if (there) return watching(r, deps, before); // it did not happen: a take-back with a part done goes on, and one with none done is judged again
     r.done.push(intent.key);
     return move(r, deps, before, "watching", { act: "take_back", waits: TAKING_BACK });
   }
@@ -515,7 +515,7 @@ async function goLive(r: DeliveryRecord, deps: DeliverDeps, before: string): Pro
   return arrived({});
 }
 
-/** The rest of a take-back that had begun: nothing starts one by itself, see watching. Take back each place, then propose the revert, then take the kind back, then pause. One per call; a part the host or target refuses for good is passed. */
+/** A take-back: watching starts one only when blameOf is sure, and goes on with one that had begun. Take back each place, then propose the revert, then take the kind back, then pause. One per call; a part the host or target refuses for good is passed. */
 async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const commit = r.merge_commit;
   if (commit === null) return hold(r, deps, before, "The merged commit could not be read.");
@@ -579,8 +579,8 @@ async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): P
       r.fails_since ??= deps.now().toISOString();
       r.live_fail = blame.live_fail;
     }
-    const read = blame?.why ?? "A later change is live too.";
-    return say([LIVE_FAILS, ...now.value.reasons, `${read} ${blame?.sure ? "A person takes it back." : "So Loki took nothing back. A person decides."}`].join(" ") + (n === null ? "" : `${PRESS}loki deliver undo ${r.change} ${n} --by NAME`));
+    if (blame?.sure) return takeItBack(r, deps, before);
+    return say([LIVE_FAILS, ...now.value.reasons, `${blame?.why ?? "A later change is live too."} So Loki took nothing back. A person decides.`].join(" ") + (n === null ? "" : `${PRESS}loki deliver undo ${r.change} ${n} --by NAME`));
   }
   delete r.fails_since;
   delete r.live_fail;

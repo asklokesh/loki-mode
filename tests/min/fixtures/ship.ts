@@ -1608,7 +1608,7 @@ await leg("J13 a change is blamed for a failing live journey only on two separat
   const { localDeps, liveNowAndThen } = await import(src("ship/deliver_local.ts"));
   const { step, newRecord, writeRecord: keepRecord } = await import(src("ship/deliver.ts"));
   let how: "up" | "down" | "wrong" = "up";
-  const live = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (how === "down" ? new Response("no", { status: 503 }) : how === "wrong" ? new Response("no", { status: 404 }) : new Response("page /hello")) });
+  const live = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (q) => (how === "down" ? new Response("no", { status: 503 }) : how === "wrong" && !q.url.endsWith("/health") ? new Response("no", { status: 404 }) : new Response("page /hello")) });
   const url = `http://127.0.0.1:${live.port}`;
   try {
     /** Build A is live and was looked at, then build B of the change goes live. passed: what the app said while A was live. */
@@ -1694,7 +1694,8 @@ await leg("J13 a change is blamed for a failing live journey only on two separat
     how = "wrong";
     r = await step(w.r, w.deps);
     r = await step(older(r), w.deps);
-    eq([String(r.waits).includes("Loki read that this change broke it"), now(w.dir, "production").commit], [true, w.b], `${r.waits}`);
+    eq([now(w.dir, "production").commit, r.done.filter((k: string) => k.startsWith("take_back:"))], [w.a, [`take_back:production:web:${w.b}`]], `taken back to the build before: ${r.waits} / ${r.steps.at(-1).say}`);
+    yes(r.steps.at(-1).say.includes("took the build back from production of web"), r.steps.at(-1).say);
   } finally {
     live.stop(true);
   }

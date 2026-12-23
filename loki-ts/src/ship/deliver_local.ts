@@ -715,7 +715,7 @@ export const WILL: readonly string[] = [
   "Answer review comments and failed checks on the pull requests Loki opened, and keep their branches up to date.",
   "Report on each commit whether it may merge without a reviewer, and ask the code host to merge it when your rules allow that.",
   "Put a merged and VERIFIED build in preview and then staging, and run its journeys on the live app every 10 minutes once it is there.",
-  "Stop and ask you when a confirmed journey fails on the live app: it takes nothing back by itself, and a person takes the change back with one press.",
+  "When a confirmed journey fails on the live app, take the change back by itself only when it failed on two separate looks on the very build this change put live and passed on the build before. In every other case, stop and ask you.",
 ];
 export const STILL_YOURS: readonly string[] = [
   "Saying yes to every production deploy.",
