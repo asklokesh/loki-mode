@@ -301,6 +301,24 @@ await leg("959 queue: one list holds every question, approval and hold of the ca
   eq([after.items, after.why], [[], "Everything that held it is approved. Review the pull request, then merge it."], "it no longer asks for that yes");
   h.close();
 });
+await leg("proof sentence: a row with every promise met and no pass says what is missing, every other row reads as before, and no stored label moves", async () => {
+  const h = hub(), seal = (met: number) => ({ type: "stage.completed", stage: "seal", data: { issue_acceptance: Array.from({ length: 17 }, (_, i) => ({ status: i < met ? "met" : "not_met" })) } });
+  const run = (id: string, met: number, verdict: string, left: string[]) => h.ship("src-p", id, [{ type: "run.started", data: { task_source: "text", origin_repo: "acme/shop" } }, seal(met), { type: "run.completed", data: { verdict, not_proven: left } }]);
+  await run("e10-all", 17, "NOT_PROVEN", ["the full test run did not pass"]);
+  await run("e10-few", 3, "NOT_PROVEN", ["the full test run did not pass"]);
+  await run("e10-ok", 17, "VERIFIED", []);
+  h.db.$client.query("update runs set attested = 1, sig_checked = 1 where run_id = 'e10-ok'").run();
+  const rows = (await h.ask("GET", "/v1/work?state=all")).json.work;
+  const proof = (id: string): any => rows.find((w: any) => w.latest.run_id === id).proof;
+  eq(["e10-all", "e10-few", "e10-ok"].map((id) => [proof(id).label, "missing" in proof(id)]), [["not_proven", true], ["not_proven", false], ["verified", false]], "which rows carry it, and their labels");
+  const csv = (await h.ask("GET", "/v1/work?format=csv")).text;
+  ok(proof("e10-all").missing && csv.includes(`Not proven: all 17 promises are met, still missing: ${String(proof("e10-all").missing).replace(/"/g, '""')}.`), `the sentence names it: ${csv}`);
+  ok(csv.includes('"Not proven 3 of 17"') && csv.includes('"Verified 17 of 17"'), "the other rows read as before");
+  const { Proof } = await view("Status.tsx");
+  ok(text(draw(Proof, { label: "Not proven", n: 17, total: 17, missing: null })).includes("but the run does not say what is missing. Open it to read the record."), "nothing named");
+  ok(text(draw(Proof, { label: "Failed", n: 9, total: 9, missing: "the record was changed after it was sealed" })).includes("Failed: all 9 promises are met, what failed: the record was changed after it was sealed."), "a changed record");
+  h.close();
+});
 await leg("959 role: a viewer is shown no question to answer and told how much waits for others; a member of another organisation sees none of it", async () => {
   const h = hub();
   await h.ship("src-a", "e10-q1", [{ type: "run.started", data: { task_source: "text", origin_repo: "acme/shop" } }, { type: "run.completed", data: { verdict: "SPEC_CONFLICT", not_proven: [] } }]);
