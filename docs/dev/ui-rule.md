@@ -16,10 +16,13 @@ New file: no other document owns what a Hub page must do before a release. One p
    and the one button that fixes or retries it, with the raw text under Details. A page that breaks falls to `ErrorBoundary`
    in the same file, which the frame draws around every page (Reload, Copy details).
 6. **Keys and readers.** Every action works from the keyboard, every chip and icon has words, and axe-core finds nothing. `j` and `k` step a list and the arrow keys only scroll; every tab of a page has an address; a new key is listed in the palette (`paletteActions` in `components/Palette.tsx`).
-   Leg D8 runs it on the pages named there, with work in them; add a new page to that list.
-7. **Phone width.** The page works at 375 px with no sideways scroll of the page itself. A table is the Data table part
-   (`components/Table.tsx`), which becomes two-line list rows under 620 px. A page not yet moved to the part keeps its table in
-   `.tw`, which stacks it by the one rule in `styles/old.css`.
+   A hint that says what the line does not is `Tip`, not
+   `title`, and a key hint is hidden under touch. Leg D8 runs it on the pages named there, with work in them; add a new page to that list.
+7. **Phone width.** The page works at 360 px with no sideways scroll of the page itself. The breakpoints are five, held in
+   `MEDIA` of `lib/touch.ts` and used as they are by the sheets: phone (up to 619 px), tablet (620 to 1023), narrow (up to
+   1023), touch (a coarse pointer, up to 1023) and short (up to 500 px high and 1023 wide). Nothing changes from 1024 px up.
+   A table is the Data table part (`components/Table.tsx`), which becomes two-line list rows on a phone; a table of figures
+   keeps its columns and scrolls in its own box; any other table stacks by `.lk-cards`.
 8. **One system.** Every size, colour, corner, shadow and space comes from `styles/tokens.css`. Every page is built from the
    parts (`Controls.tsx`, `Table.tsx`, `Status.tsx`, `Run.tsx`, `Chart.tsx`); `components/Shell.tsx` fills the frame, and a page says its
    title and repository to it with `useFrame`. No page has a frame, an inline style or a
@@ -39,9 +42,11 @@ New file: no other document owns what a Hub page must do before a release. One p
     entries.
 12. **Buttons come from the server's actions.** A button is drawn only when the server said the action exists for this viewer
     (`NeedAction`, `caps`, or `lines.can_rerun`); otherwise the sentence says what to do instead. No dead button.
-13. **Phone has a bottom bar of four.** Under 620 px the bar holds Needs you, Work, Deploys and More (Repositories, Montrics,
-    Settings; `PHONE` and `MORE` in `lib/nav.ts`): six entries at 375 px leave 62 px each, with words of 10.5 px. The badge sits
-    beside the icon and is red only when the queue holds an item that could cause harm, as in the side bar. There is no drawer.
+13. **Phone has a bottom bar of four.** Under 620 px the bar holds Needs you, Work, Deploys and More (`PHONE` in
+    `lib/nav.ts`). More opens a sheet of three groups: Places (Repositories, Montrics, Settings), Yours (saved views, recent
+    repositories, the organisation switch) and This Hub (runners, Theme, Density, version, Sign out). The 56 px rail of a
+    tablet or a phone on its side opens the same sheet from the person's entry. The badge sits beside the icon and is red only
+    when the queue holds an item that could cause harm, as in the side bar. There is no drawer.
 
 Two more things every list page holds to. Which list a piece of work is on, why it waits on a person, how many there are, what the filters offer and which goal stands for
 its parts is decided once, on the server: `waitingOf` and `listWork` in `packages/control-plane/src/server/routes/work.ts`, and `goalBucket` in `routes/programs.ts` for a long
