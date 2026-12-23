@@ -154,6 +154,17 @@ cp "$W/receipt.json" "$W/e/receipt.json"
 r="$(verdict --pubkey "$W/pubkey.jwk" "$W/e/receipt.json")"
 [ "$r" = "1 TAMPERED" ] && ok "appended event: TAMPERED rc 1" || bad "edited events gave: $r"
 
+# CRASH-FREE: a git that cannot answer is never "no drift". The receipt sits in a checkout's .loki/runs; the git on PATH fails as a broken or missing one does.
+# Planted defect: util/seal_drift.ts sealDrift, return null when rev-parse fails; the first leg reads "0 VERIFIED".
+mkdir -p "$W/co/.git" "$W/co/.loki/runs/r1" "$W/alone/.loki/runs/r1" "$W/nogit"
+cp "$W/receipt.json" "$W/events.orig" "$W/co/.loki/runs/r1/"; mv "$W/co/.loki/runs/r1/events.orig" "$W/co/.loki/runs/r1/events.jsonl"
+cp "$W/co/.loki/runs/r1/receipt.json" "$W/co/.loki/runs/r1/events.jsonl" "$W/alone/.loki/runs/r1/"
+printf '#!/bin/sh\nexit 127\n' > "$W/nogit/git"; chmod +x "$W/nogit/git"
+r="$(PATH="$W/nogit:$PATH" verdict --pubkey "$W/pubkey.jwk" "$W/co/.loki/runs/r1/receipt.json")"
+[ "$r" = "2 UNCHECKED" ] && ok "git cannot run in a checkout: UNCHECKED rc 2 (never VERIFIED)" || bad "verify with a git that cannot run gave: $r"
+r="$(PATH="$W/nogit:$PATH" verdict --pubkey "$W/pubkey.jwk" "$W/alone/.loki/runs/r1/receipt.json")"
+[ "$r" = "0 VERIFIED" ] && ok "receipt handed over in no checkout: VERIFIED as before" || bad "a receipt in no checkout gave: $r"
+
 # ---- FR08: proof passport, review queue, merge gate ----
 PP="$T/pp"
 mkdir -p "$PP/bin" "$PP/gh" "$PP/out"
