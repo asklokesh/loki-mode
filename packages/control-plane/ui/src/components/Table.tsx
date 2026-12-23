@@ -13,12 +13,12 @@
 //   The naming column (the first with no w, else the first) keeps a readable width: when the table's own box is too narrow the other columns give way (squeeze), and past that the table scrolls inside its box.
 //   Keys: j and k move (also with no row focused, unless a field, menu or dialog is in use: they step into the first table), Enter opens, x selects, Shift x selects a range, o opens in the panel. Arrow keys only scroll.
 // Under 620 px a row that select can choose keeps a box beside it, so choosing in bulk works on a phone.
-// ListRows / ListRow {href?, onClick?, icon, tone?, spin?, title, facts?, right?}: 60 px on a phone, two lines of name at most, one line of facts split by " · ". ListGroup {label, count?} heads a group.
+// ListRows / ListRow {href?, onClick?, icon, tone?, spin?, title, facts?, right?}: 60 px on a phone, two lines of name at most, one line of facts split by " · ". ListGroup {label, count?, action?, fold?} heads a group.
 // FilterBar {lead?, filters, search?, right?, compact?}: lead (the view menu) is not drawn on a phone; filters: {key, label, options: {value, label}[], value: string[], onChange(values), total?}[] (total above the options says "Showing 200 of 340"); search: {value, onChange, placeholder?}.
 // ViewMenu {label, views: {id, label, href, current?}[], onSave?, onCopy?}: the saved views menu. BulkBar {count, children, onClear, note?}: replaces the toolbar while rows are selected.
 // ColumnsMenu {columns: {key, label, on}[], onToggle(key)}. usePhone(): true under 620 px.
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, isValidElement, type ReactNode } from "react";
-import { Button, Dialog, MenuButton, Select, vars, type MenuItem, useMedia } from "./Controls";
+import { Button, Dialog, Fold, MenuButton, Select, vars, type MenuItem, useMedia } from "./Controls";
 import { MEDIA } from "../lib/touch";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { Count } from "./Status";
@@ -143,7 +143,7 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
     if (loading) return <Skeleton say={loadingSay} />;
     if (error) return <>{error}</>;
     if (all.length === 0) return <>{empty}</>;
-    return <ListRows label={label}>{groups ? groups.map((g) => <Fragment key={g.id}><ListGroup label={g.label} count={g.count} />{g.rows.map(block)}</Fragment>) : rows.map(block)}</ListRows>;
+    return <ListRows label={label}>{groups ? groups.map((g) => <Fragment key={g.id}><ListGroup label={g.label} count={g.count} action={g.action} fold={g.fold} />{g.fold && !g.fold.open ? null : g.rows.map(block)}</Fragment>) : rows.map(block)}</ListRows>;
   }
   if (phone && summary) {
     const one = (r: R): ReactNode => {
@@ -154,7 +154,7 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
     if (loading) return <Skeleton say={loadingSay} />;
     if (error) return <>{error}</>;
     if (all.length === 0) return <>{empty}</>;
-    return <ListRows label={label}>{groups ? groups.map((g) => <Fragment key={g.id}><ListGroup label={g.label} count={g.count} />{g.rows.map(one)}</Fragment>) : rows.map(one)}</ListRows>;
+    return <ListRows label={label}>{groups ? groups.map((g) => <Fragment key={g.id}><ListGroup label={g.label} count={g.count} action={g.action} fold={g.fold} />{g.fold && !g.fold.open ? null : g.rows.map(one)}</Fragment>) : rows.map(one)}</ListRows>;
   }
   if (error) return <>{error}</>;
 
@@ -209,7 +209,11 @@ const Skeleton = ({ say }: { say: string }): ReactNode => <div className="lk-ske
 export function ListRows({ label, children }: { label: string; children: ReactNode }) {
   return <div className="lk-rows" data-testid="list-rows" data-label={label}>{children}</div>;
 }
-export const ListGroup = ({ label, count }: { label: string; count?: number }) => <h2>{label}{count !== undefined ? <> <span className="lk-f3">{count}</span></> : null}</h2>;
+export const ListGroup = ({ label, count, action, fold }: { label: string; count?: number; action?: ReactNode; fold?: Group<unknown>["fold"] }) => {
+  const head = <h2 className={action ? "lk-grow lk-long" : undefined}>{fold ? <Fold label={label} count={count} open={fold.open} onToggle={fold.onToggle} /> : <>{label}{count !== undefined ? <> <span className="lk-f3">{count}</span></> : null}</>}</h2>;
+  // the action sits beside the heading, not inside it, so what it opens does not take the heading's type
+  return action ? <div className="lk-line">{head}{action}</div> : head;
+};
 export function ListRow({ href, onClick, icon, tone, spin, title, facts, right }: { href?: string; onClick?: () => void; icon: IconId; tone?: Tone; spin?: boolean; title: string; facts?: string; right?: ReactNode }) {
   const body = <><Icon id={icon} tone={tone} spin={spin} /><span className="lk-grow"><span className="lk-name lk-two2">{title}</span>{facts ? <span className="lk-xs lk-f3">{facts}</span> : null}</span>{right ?? (href || onClick ? <Icon id="right" /> : null)}</>;
   if (href) return <a className="lk-row" href={href} data-testid="list-row">{body}</a>;
