@@ -10,6 +10,7 @@ import { cliAnswer, reposToStop } from "../follow.ts";
 import { runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { endUpdates } from "./changes.ts";
+import { endLooks } from "./looks.ts";
 import { stopScans } from "./org_ready.ts";
 import { sameOrigin } from "./session_control.ts";
 import { liftStop, listStops, stopNow, type StopDriver, type StopKind } from "../stopper.ts";
@@ -97,7 +98,7 @@ export function mount(ctx: RouteCtx): void {
     const view = await stopNow(sqlite, { kind: scope as StopKind, target, org, within: own, reason, by: actorLabel(), driver: await driverNow() });
     const delivery = await deliveryOff(ctx, { kind: scope as StopKind, target });
     view.reached.not_reached.push(...delivery.not_reached);
-    if (scope === "all" || scope === "org") view.reached.not_reached.push(...stopScans(sqlite, scope === "org" ? target : null), ...endUpdates(sqlite, ctx.requests?.dir ?? null, scope === "org" ? target : null));
+    if (scope === "all" || scope === "org") view.reached.not_reached.push(...stopScans(sqlite, scope === "org" ? target : null), ...endUpdates(sqlite, ctx.requests?.dir ?? null, scope === "org" ? target : null), ...endLooks(sqlite, scope === "org" ? target : null));
     return c.json({ stop: view, delivery }, 200);
   });
 

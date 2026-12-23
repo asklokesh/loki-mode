@@ -18,4 +18,4 @@ const gh: GhRunner = async (argv) => {
 const got = await wroteOf(gh, "o/r", 7);
 if (got?.say !== "1 person wrote on this pull request since Loki last answered.") throw new Error(`count: ${got?.say}`);
 if (got.text !== "writer: Rename this.") throw new Error(`words: ${got.text}`);
-console.log("control-needs: ok");
+console.log("PASS the Needs you card counts and shows only people with write access");
