@@ -109,7 +109,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", 
           <div className="lk-scroll" tabIndex={0} aria-label="Work of this repository">
             <DataTable label="Work" columns={columns} rows={work ?? []} rowId={(w) => w.id} hrefOf={workHref} loading={!work && !d.workErr}
               error={d.workErr ? <ErrorNote title="The work could not be read" what={d.workErr} action={onRetry ? <Button onClick={onRetry}>Try again</Button> : undefined} /> : undefined}
-              empty={<Empty icon="work" title="No work from this repository yet" action={onHandIn ? <Button onClick={() => onHandIn(name)}>Start work</Button> : undefined}>This Hub has recorded no work in it.</Empty>}
+              empty={<Empty icon="work" title="No work from this repository yet" action={onHandIn ? <Button onClick={() => onHandIn(name)}>Start</Button> : undefined}>This Hub has recorded no work in it.</Empty>}
               summary={(w) => ({ icon: w.state === "running" ? "running" : w.state === "merged" ? "merged" : w.state === "closed" ? "closed" : w.state === "ready" ? "ready" : w.state === "waiting" ? "needs" : "queued", title: workTitle(w), facts: `${w.state ?? "work"} · ${w.attempts} attempt${w.attempts === 1 ? "" : "s"}`, href: workHref(w) })} />
           </div>
           </>)}

@@ -64,7 +64,7 @@ export function stateOf(r: ConnectionRow): PartState {
   const can = r.actions;
   if (r.off) return { word: "Removed", icon: "closed", tone: "f3", action: can.includes("put_back") ? "Put back" : null };
   if (r.last_answer === "did not answer") return { word: "Failed", icon: "x", tone: "bad", action: "Fix" };
-  if (r.last_answer === "answered") return { word: r.stand_in || r.mark === "stand-in" ? "Works on a stand-in" : "Connected", icon: "check", tone: r.stand_in || r.mark === "stand-in" ? "f2" : "ok", action: can.includes("test") ? "Test" : null };
+  if (r.last_answer === "answered") return { word: r.stand_in || r.mark === "stand-in" ? "Works on a test copy" : "Connected", icon: "check", tone: r.stand_in || r.mark === "stand-in" ? "f2" : "ok", action: can.includes("test") ? "Test" : null };
   if (r.last_answer === "not called") return { word: "Nothing missing", icon: "check", tone: "f2", action: can.includes("test") ? "Test" : null };
   return { word: "Not tested yet", icon: "dash", tone: "f3", action: can.includes("test") ? "Test" : "Connect" };
 }
@@ -80,7 +80,7 @@ export function NoticeLines({ out }: { out: NoticeTest | null }) {
   if (!out) return null;
   const silent = out.silent ?? [];
   if (out.results.length === 0 && silent.length === 0) return <Note tone="warn" icon="alert">{NO_CHANNEL}</Note>;
-  return <ul>{out.results.map((n) => <li key={n.channel}><b>{n.channel}</b>: {noticeWords[n.outcome]}. {dot(n.note)}{n.stand_in ? " This was a stand-in, not the real service." : ""}</li>)}{silent.map((n) => <li key={n.channel}><b>{n.channel}</b>: nothing sent. {dot(n.note)}</li>)}</ul>;
+  return <ul>{out.results.map((n) => <li key={n.channel}><b>{n.channel}</b>: {noticeWords[n.outcome]}. {dot(n.note)}{n.stand_in ? " This was a test copy, not the real service." : ""}</li>)}{silent.map((n) => <li key={n.channel}><b>{n.channel}</b>: nothing sent. {dot(n.note)}</li>)}</ul>;
 }
 export const TELL_NOWHERE = "No channel is chosen, so Loki tells you nowhere. Use one below, then save.";
 export const NO_SET_CHANNEL = "No channel is set for this Hub, so there is nowhere to be told. Set a webhook, an email address, Slack or Teams first.";
@@ -112,7 +112,7 @@ export function TellHereView({ c, order, error, busy, notice, on }: TellHereProp
         <>
           {can.some(where) ? <ul>{can.filter(where).map((ch) => <li key={ch}>{ch} is set by <code>{where(ch)}</code></li>)}</ul> : null}
           {c.record.length === 0 ? <p className="lk-f2">No notice has been sent to you yet.</p> : (
-            <ul>{c.record.map((r, i) => <li key={`${r.question_key} ${r.channel} ${i}`}><b>{r.channel}</b>: {noticeWords[r.outcome]}, <Time at={r.at} />.{r.note ? ` ${dot(r.note)}` : ""}{r.stand_in ? " This was a stand-in, not the real service." : ""}{r.run ? <> <a href={href.run(r.run.source_id, r.run.run_id)}>Open the run</a></> : null}</li>)}</ul>
+            <ul>{c.record.map((r, i) => <li key={`${r.question_key} ${r.channel} ${i}`}><b>{r.channel}</b>: {noticeWords[r.outcome]}, <Time at={r.at} />.{r.note ? ` ${dot(r.note)}` : ""}{r.stand_in ? " This was a test copy, not the real service." : ""}{r.run ? <> <a href={href.run(r.run.source_id, r.run.run_id)}>Open the run</a></> : null}</li>)}</ul>
           )}
         </>
       ) : null}
@@ -147,8 +147,8 @@ export function PartPanel({ r, says, busy, on }: PartPanelProps) {
       <p>{r.can[0] ?? "What it does is not described yet."}</p>
       {r.can.length > 1 ? <ul>{r.can.slice(1).map((c) => <li key={c}>{c}</li>)}</ul> : null}
       {r.cannot.length ? <ul>{r.cannot.map((c) => <li key={c.call}>{c.call}: {c.why}</li>)}</ul> : null}
-      {r.stand_in ? <Note tone="warn" icon="alert">This is a stand-in, not the real system.</Note> : r.mark === "stand-in" ? <Note tone="warn" icon="alert">So far it was tried on a stand-in, not on the real system.</Note> : null}
-      <FactList rail items={[["Where the key goes", r.key_where ?? "It needs no key"], ["Tried before release", r.mark_words || (r.mark === "real" ? "passed on the real system" : r.mark === "stand-in" ? "passed on a stand-in" : "not run")], ["Ran against", r.against ?? "Nothing yet"], ["Checked", r.checked_at ? <Time key="c" at={r.checked_at} /> : "Not checked in this build"], ["Address", <code key="a">{r.id}</code>]]} />
+      {r.stand_in ? <Note tone="warn" icon="alert">This is a test copy, not the real system.</Note> : r.mark === "stand-in" ? <Note tone="warn" icon="alert">So far it was tried on a test copy, not on the real system.</Note> : null}
+      <FactList rail items={[["Where the key goes", r.key_where ?? "It needs no key"], ["Tried before release", r.mark_words || (r.mark === "real" ? "passed on the real system" : r.mark === "stand-in" ? "passed on a test copy" : "not run")], ["Ran against", r.against ?? "Nothing yet"], ["Checked", r.checked_at ? <Time key="c" at={r.checked_at} /> : "Not checked in this build"], ["Address", <code key="a">{r.id}</code>]]} />
       {r.kind === "model" ? <p className="lk-f2">To test one from a terminal, by its address: <code>loki doctor --model http://localhost:11434</code></p> : null}
       {r.remove_instead && !can.includes("remove") && !r.off ? <p className="lk-f2">{r.remove_instead}</p> : null}
       <div className="lk-acts">
@@ -171,7 +171,7 @@ export function ConnectionTable({ data, open, busy, find, kind, state, on }: Con
     return a ? <Button small kind={a === "Fix" ? "quiet" : "plain"} busy={busy && a === "Test"} aria-label={`${a} ${r.title}`} onClick={() => (a === "Test" ? on.test(r) : on.peek(r))}>{a}</Button> : null;
   };
   const cols: Column<ConnectionRow>[] = [
-    { key: "name", label: "Name", cell: (r) => <span className="lk-line"><b className="lk-name lk-cut">{r.title}</b>{r.stand_in ? <Tag>Stand-in</Tag> : null}</span> },
+    { key: "name", label: "Name", cell: (r) => <span className="lk-line"><b className="lk-name lk-cut">{r.title}</b>{r.stand_in ? <Tag>Test copy</Tag> : null}</span> },
     { key: "kind", label: "Kind", from: 1280, w: 140, cell: (r) => KIND_WORD[r.kind] ?? r.kind },
     { key: "state", label: "State", w: 190, cell: (r) => { const s = stateOf(r); return <span className="lk-mark"><Icon id={s.icon} tone={s.tone} />{s.word}</span>; } },
     { key: "tested", label: "Last tested", from: 1280, w: 120, num: true, cell: (r) => (r.last_answered_at ? <Time at={r.last_answered_at} /> : <span className="lk-f3">Never</span>) },
@@ -184,7 +184,7 @@ export function ConnectionTable({ data, open, busy, find, kind, state, on }: Con
   );
 }
 
-const STATES = ["Connected", "Works on a stand-in", "Nothing missing", "Not tested yet", "Failed", "Removed"];
+const STATES = ["Connected", "Works on a test copy", "Nothing missing", "Not tested yet", "Failed", "Removed"];
 /** The page: reads the list, and reads it again after every action. */
 export function Connect() {
   const route = useRoute(), open = route.query?.["open"] ?? null;

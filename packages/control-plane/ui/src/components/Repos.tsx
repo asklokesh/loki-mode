@@ -114,7 +114,7 @@ export function Repos({ repos, tick, onHandIn, folders, loading = false, error =
     { key: "all", label: "All work", w: 96, num: true, sortable: true, from: 1400, cell: (r) => r.all },
     { key: "spent30", label: "Spent (30 d)", w: 128, num: true, sortable: true, from: 1280, cell: (r) => (r.all === 0 ? "" : <Money usd={r.spent30} missing="not measured" />) },
     { key: "last", label: "Last work", w: 112, sortable: true, cell: (r) => <Time at={r.last} /> },
-    { key: "act", label: "", w: 80, num: true, cell: (r) => <span className="lk-late"><Button small onClick={() => onHandIn(r.repo)} aria-label={`Start work in ${r.repo}`}>Start</Button></span> },
+    { key: "act", label: "", w: 80, num: true, cell: (r) => <span className="lk-late"><Button small onClick={() => onHandIn(r.repo)} aria-label={`Start in ${r.repo}`}>Start</Button></span> },
   ];
   const failed = err ?? error, waiting = work === null && !err, none = !waiting && rows.length === 0;
   const add = <Button kind="main" icon="plus" onClick={() => setDlg(true)}>Add a repository</Button>;

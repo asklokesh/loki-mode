@@ -594,7 +594,7 @@ export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const capsOf = (c: Parameters<RouteCtx["peerIsLoopback"]>[0], at: { source_id: string; run_id: string } | null): WorkCaps => {
     const act = ownerHere(ctx, c), start = mayStart(ctx, c);
-    const start_who = start ? null : ctx.act === ctx.app ? "Only the owner of this Hub, on the machine that runs it, can start work here." : "Only the owner of this Hub, on the machine that runs it, or a person who was given leave to start work can start it.";
+    const start_who = start ? null : ctx.act === ctx.app ? "Only the owner of this Hub, on the machine that runs it, can start here." : "Only the owner of this Hub, on the machine that runs it, or a person who was given leave to start work can start it.";
     return { act, queue: !!ctx.queue, repo_local: at ? runFolderOf(db, at.source_id, at.run_id) !== null : null, start, start_who };
   };
   // Reading the list is what keeps its pull requests true, on a shared Hub too: no page has to ask for that on the machine that runs Loki.

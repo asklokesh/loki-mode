@@ -39,7 +39,7 @@ const GROUPS: { kind: Kind; title: string }[] = [
   { kind: "model", title: "Model endpoints" },
   { kind: "trigger", title: "When work starts by itself" },
 ];
-const MARK_WORDS: Record<string, string> = { real: "passed on the real system", "stand-in": "passed on a stand-in", "not run": "not run" };
+const MARK_WORDS: Record<string, string> = { real: "passed on the real system", "stand-in": "passed on a test copy", "not run": "not run" };
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const OUTCOMES = new Set(["delivered", "failed", "unknown"]);
 const MAX_OUT = 1_000_000;

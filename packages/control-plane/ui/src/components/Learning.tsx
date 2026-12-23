@@ -30,7 +30,7 @@ function NoteRow({ c, act, busy, onAct }: { c: CandidateView; act: boolean; busy
       <p className="lk-f2 lk-sm">{c.evidence}</p>
       {act && c.can.length ? <p className="lk-line">
         {c.can.includes("try") ? <Button small busy={busy} onClick={() => onAct("try", c.id)}>Try it</Button> : null}
-        {c.can.includes("take_back") ? <Button small busy={busy} onClick={() => onAct("take_back", c.id)}>Take it back</Button> : null}
+        {c.can.includes("take_back") ? <Button small busy={busy} onClick={() => onAct("take_back", c.id)}>Take back</Button> : null}
       </p> : null}
       <details><summary>Details</summary><p className="lk-f3 lk-xs">{counts("Watched", c.observe)}</p>{c.trial.n ? <p className="lk-f3 lk-xs">{counts("Tried", c.trial)}</p> : null}{c.why ? <p className="lk-f3 lk-xs">{c.why}</p> : null}</details>
     </div>
@@ -88,7 +88,7 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff 
   // a limit that would be left out is never a yes to spending without one
   const wrongLimit = badLimit || (limit.trim() !== "" && onAsk(limit, "", "").limit_usd === undefined);
   const flip = press ? <p className="lk-line"><Switch label="Deliver the changes of this repository" checked={on} disabled={busy || (!on && wrongLimit)} onChange={(v) => (v ? onOn(onAsk(limit, until, targets)) : onOff())} /><span>Deliver the changes of this repository{on ? <span className="lk-f2 lk-sm"> (switch it off to stop)</span> : null}</span></p>
-    : /An administrator can turn it on/.test(data.say) ? null : <NotAllowed>You can read this. An administrator turns delivery on; a person who may start work can turn it off.</NotAllowed>;
+    : /An administrator can turn it on/.test(data.say) ? null : <NotAllowed>You can read this. An administrator turns delivery on; a person who may start here can turn it off.</NotAllowed>;
   const means = <>{list("Loki will:", data.will)}{list("Still yours:", data.still_yours)}</>;
   const facts = (
     <>

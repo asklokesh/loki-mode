@@ -919,7 +919,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq([...again.matchAll(/class="lk-btn lk-main"[^>]*>([^<]+)</g)].map((m) => m[1]), ["Have Loki fix these 3"], "with a pull request the fix is the one primary action");
     eq([model.nextAction({ canPublish: true, canFix: true, findings: 2, holding: 2, canReady: false }), model.nextAction({ canPublish: false, canFix: true, findings: 0, holding: 1, canReady: false }), model.nextAction({ canPublish: false, canFix: true, findings: 0, holding: 1, canReady: true }), model.nextAction({ canPublish: false, canFix: true, findings: 0, holding: 0, canReady: false })], ["publish", "check", "ready", null], "the order");
     const failed = page("overview", { verdict: "FAILED", effective_verdict: "FAILED", display_label: "FAILED" });
-    if (!/<button type="button" class="lk-btn[^"]*" aria-disabled="true" title="Loki opens a pull request only for work labelled[^"]*">Open the pull request<\/button>/.test(failed)) throw new Error("a FAILED run's Open the pull request is not off with its reason");
+    if (!/<button type="button" class="lk-btn[^"]*" aria-disabled="true" title="Loki opens a pull request only for work labelled[^"]*"[^>]*>Open the pull request<\/button>/.test(failed)) throw new Error("a FAILED run's Open the pull request is not off with its reason");
   });
   // The work page (lane 8, 12.0.0). Plants (each turned its leg red, then restored): the overview draws the tiles again (W1); WorkSummary's cost card back above the verdict (W1);
   // `again` asks for an issue ref (W2); a tab is a button again (W3); App.tsx steps on ArrowDown (W4).
@@ -1619,9 +1619,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const table = (data: unknown): string => draw(cx.ConnectionTable, { data, open: null, busy: false, find: "", kind: [], state: [], on }), part = (r: { id: string }, says: string | null = null): string => draw(cx.PartPanel, { r, says, busy: false, on });
     const row9 = (id: string): { id: string } => fx.CONNECTIONS.rows.find((r: { id: string }) => r.id === id)!;
     const h = table(fx.CONNECTIONS), all9 = fx.CONNECTIONS.rows.map((r: { id: string }) => part(r)).join(" "), t = text(h) + " " + text(all9);
-    for (const w of ["Plain git", "GitHub", "Kubernetes", "Postgres", "A file of keys", "A webhook", "A model endpoint", "passed on a stand-in", "not run", "the gh login on this machine", "It needs no key", "Not tested yet", "Last tested", "Tried before release"]) ok(t.includes(w), `missing "${w}"`);
-    ok(t.includes("This is a stand-in, not the real system.") && t.includes("a local folder standing in for the remote"), "a stand-in is not said to be one, or not what it ran against");
-    ok(text(part({ ...row9("deploy/kubernetes"), mark: "stand-in", mark_words: "passed on a stand-in" } as never)).includes("So far it was tried on a stand-in, not on the real system."), "a real part that only passed on a stand-in is not said to be so");
+    for (const w of ["Plain git", "GitHub", "Kubernetes", "Postgres", "A file of keys", "A webhook", "A model endpoint", "passed on a test copy", "not run", "the gh login on this machine", "It needs no key", "Not tested yet", "Last tested", "Tried before release"]) ok(t.includes(w), `missing "${w}"`);
+    ok(t.includes("This is a test copy, not the real system.") && t.includes("a local folder standing in for the remote"), "a stand-in is not said to be one, or not what it ran against");
+    ok(text(part({ ...row9("deploy/kubernetes"), mark: "stand-in", mark_words: "passed on a test copy" } as never)).includes("So far it was tried on a test copy, not on the real system."), "a real part that only passed on a test copy is not said to be so");
     ok(t.includes("Plain git is what Loki falls back to, so it cannot be removed.") && !all9.includes('aria-label="Remove Plain git"'), "a default row offers Remove, or does not say why not");
     ok(all9.includes('aria-label="Test Plain git"') && all9.includes('aria-label="Remove GitHub"') && all9.includes('aria-label="Put back Kubernetes"') && !all9.includes('aria-label="Remove Kubernetes"'), "buttons do not follow the row's actions");
     ok(t.includes("Removed") && t.includes("Failed") && !t.includes("Last answered"), "removed row or failed answer missing");
@@ -1633,7 +1633,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     ok(n.includes("webhook : delivered. The webhook took it.") && n.includes("email : failed. No mail server answered.") && n.includes("slack : not known. Slack sent no answer."), n);
     const quiet = text(draw(cx.NoticeLines, { out: { none_set: true, results: [], silent: [{ channel: "slack", note: "it is set, and it was removed. Put it back" }] } }));
     ok(quiet.includes("slack : nothing sent. It is set, and it was removed. Put it back.".replace("It is", "it is")) && !quiet.includes(cx.NO_CHANNEL), `a channel that is set and removed reads as not set: ${quiet}`);
-    ok(text(draw(cx.NoticeLines, { out: { none_set: false, results: [{ channel: "email", outcome: "failed", note: "the mail server stopped answering", at: "x", stand_in: true }] } })).includes("stopped answering. This was a stand-in"), "two sentences run into each other");
+    ok(text(draw(cx.NoticeLines, { out: { none_set: false, results: [{ channel: "email", outcome: "failed", note: "the mail server stopped answering", at: "x", stand_in: true }] } })).includes("stopped answering. This was a test copy"), "two sentences run into each other");
     ok(text(draw(cx.NoticeLines, { out: { none_set: true, results: [] } })).includes(cx.NO_CHANNEL), "no channel set is not said");
     ok(se.settingsTabsOf(false, { kind: "owner", actor: "a" }).map((x: [string, string]) => x[1]).slice(0, 2).join() === "This Hub,Connections", "Connections is not the tab after This Hub");
     ok(!se.settingsTabsOf(false, { kind: "person", actor: "a", scopes: [] }).some((x: [string, string]) => x[0] === "connections"), "a person who may not change it sees the tab");
@@ -1731,7 +1731,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       ok(t.includes("Where you are told") && t.indexOf("slack") < t.indexOf("email") && t.includes("Save") && t.includes("Send a test notice"), t);
       ok(!t.includes("teams is set"), "a channel that is not set is not offered");
       // the record is under a fold that is drawn once opened: its sentence is read in the source
-      ok(readFileSync(join(ui, "components/Connect.tsx"), "utf8").includes('{r.stand_in ? " This was a stand-in, not the real service." : ""}'), "a stand-in row is named as one");
+      ok(readFileSync(join(ui, "components/Connect.tsx"), "utf8").includes('{r.stand_in ? " This was a test copy, not the real service." : ""}'), "a row from a test copy is named as one");
       ok(plain(draw(cx.TellHereView, { c: { ...c, channels: [] }, order: [], error: null, busy: false, said: null, notice: null, on })).includes(cx.TELL_NOWHERE), "an empty order says nowhere");
       ok(plain(draw(cx.TellHereView, { c: { ...c, available: [] }, order: [], error: null, busy: false, said: null, notice: null, on })).includes(cx.NO_SET_CHANNEL), "no channel set");
       ok(!t.includes("a channel") && t.includes("Where each is set, and what was sent to you"), "the name of a setting is under a fold");
@@ -1788,7 +1788,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const acts = pal.paletteActions({ repos: [], org: false, onNew: () => {}, onToggleTheme: () => {} }), up = (search: unknown, extra: Record<string, unknown> = {}) => draw(pal.PaletteDialog, { onClose: () => {}, actions: acts, search, ...extra });
     const fine = up(() => ({ hits: [], failed: false })), down = up(() => ({ hits: [], failed: true }));
     // the keys left the search for a dialog of their own in 13.18.0 (App.tsx "Keys"), drawn from the same list
-    ok(!fine.includes("Move down and up the list") && acts.some((x: { group: string; label: string; cli?: string }) => x.group === "Keys" && x.label === "Start work" && x.cli === "n"), "a key is a row to choose, or the list of keys is gone");
+    ok(!fine.includes("Move down and up the list") && acts.some((x: { group: string; label: string; cli?: string }) => x.group === "Keys" && x.label === "Start" && x.cli === "n"), "a key is a row to choose, or the list of keys is gone");
     ok(/<Dialog title="Keys".*<FactList items=\{actions\.filter\(\(a\) => a\.group === "Keys"\)/.test(readFileSync(join(ui, "App.tsx"), "utf8")), "the keys are not drawn as text");
     ok(down.includes("The search did not answer") && down.includes("Try again.") && !down.includes("Nothing matches"), "a failed search is not said");
     eq(await pal.findWork("x", (async () => { throw new Error("500"); }) as never), { hits: [], failed: true }, "a search that threw reads as no match");

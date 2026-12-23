@@ -11,15 +11,17 @@ const runPath = (source: string, run: string): string => `/v1/runs/${encodeURICo
 /** One event as GET .../events and .../stream send it. */
 export interface RunEvent { seq: number; ts: string; type: string; stage: string | null; data: Record<string, unknown> }
 
+/** The event a run sends while it works: an event type, not words for a page. */
+export const BEAT = "heartbeat";
 /** Only the event types the detail reads are kept, so a long run's heartbeats and check results do not fill memory. */
-const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "receipt.sealed", "pr.opened", "issue.preflight", "heartbeat", "cost", "spend.now", "blocked", "fix.round", "next.decided", "route.escalated", "wall.sealed"]);
+const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "receipt.sealed", "pr.opened", "issue.preflight", BEAT, "cost", "spend.now", "blocked", "fix.round", "next.decided", "route.escalated", "wall.sealed"]);
 export const keepEvent = (e: RunEvent): boolean => KEEP.has(e.type);
 const MAX_KEPT = 2000;
 /** The newest MAX_KEPT events, the oldest heartbeats dropped first: a run of many hours sends thousands, and its rounds and dollars are counted from the rest. */
 function capped(es: RunEvent[]): RunEvent[] {
   let over = es.length - MAX_KEPT;
   if (over <= 0) return es;
-  return es.filter((e) => e.type !== "heartbeat" || over-- <= 0).slice(-MAX_KEPT);
+  return es.filter((e) => e.type !== BEAT || over-- <= 0).slice(-MAX_KEPT);
 }
 /** What the seal stage stored about how the change was argued over (contract section 5). Every field is checked by type: an older or newer Loki may write less or more. */
 export interface StorySize { files: number; added: number; removed: number }
@@ -382,7 +384,7 @@ export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string |
     case "pr.opened": return d.draft === true ? "Draft pull request opened." : "Pull request opened.";
     case "blocked": return "Stopped to ask you a question.";
     case "run.completed": return "Run finished.";
-    case "heartbeat": return "Still working. Heartbeat received.";
+    case BEAT: return "Still working.";
     default: return null;
   }
 }
@@ -393,7 +395,7 @@ export function feedOf(events: readonly RunEvent[], max = 12): { ts: string; tex
     if (e.type === "cost") continue;
     const t = feedLine(e);
     if (!t) continue;
-    const quiet = e.type === "heartbeat";
+    const quiet = e.type === BEAT;
     if (quiet && out.length && out[out.length - 1]!.quiet) { out[out.length - 1] = { ts: e.ts, text: t, quiet }; continue; }
     out.push({ ts: e.ts, text: t, quiet });
   }

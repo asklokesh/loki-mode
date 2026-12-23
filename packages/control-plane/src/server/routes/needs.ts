@@ -179,7 +179,7 @@ export function needsOfDeploys(repo: string, lines: readonly ReadLine[]): Need[]
       why: `A build is there and nobody has accepted it.${reason ? ` ${sentence(reason)}` : ""}`, run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null, steps: [], app: null, risk: null,
       actions: [
         { id: "accept", label: "Accept it", primary: true, method: "POST", path: "/v1/ship/accept", body, ask, confirm: null, instead: null },
-        { id: "roll_back", label: "Take it back", primary: false, method: "POST", path: "/v1/ship/rollback", body, ask: x.environment === "production" ? [...ask, { name: "confirm", label: "Type production to confirm", required: true }] : ask, confirm: "This takes the last deploy back, code and data.", instead: null },
+        { id: "roll_back", label: "Take back", primary: false, method: "POST", path: "/v1/ship/rollback", body, ask: x.environment === "production" ? [...ask, { name: "confirm", label: "Type production to confirm", required: true }] : ask, confirm: "This takes the last deploy back, code and data.", instead: null },
       ],
     } satisfies Need;
   });

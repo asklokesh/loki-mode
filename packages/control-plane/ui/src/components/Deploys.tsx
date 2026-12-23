@@ -125,7 +125,7 @@ function Decide({ repo, target, environment, onDone }: { repo: string; target: s
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }}>
           <p>{kind === "accept" ? "Accepting says this build may stay here. Your name and reason are signed into the record." : `This takes the last deploy of ${target} in ${environment} back, code and data.`}</p>
           <TextField label="Reason" type="text" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" autoFocus />
-          {needsName ? <TextField label={`Type ${environment} to take it back`} type="text" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
+          {needsName ? <TextField label={`Type ${environment} to take back`} type="text" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
           <div className="lk-line"><Button type="submit" kind={kind === "accept" ? "main" : "harm"} busy={busy} disabled={!ready}>{kind === "accept" ? "Accept" : `Take back in ${environment}`}</Button><Button onClick={() => setKind(null)}>Cancel</Button></div>
         </form>
       ) : null}
@@ -225,7 +225,7 @@ function AppPanel({ a, at, canDecide, onDecided, onClose }: { a: App; at: ShipEn
       <div className="lk-pad">
         <p className="lk-f3 lk-sm">{repoName(a.repo.repo)}</p>
         {order.map((e, i) => <Place key={e} a={a} env={e} canDecide={canDecide} onDecided={onDecided} first={i === 0} />)}
-        {door ? <section className="lk-sect" aria-label="Moves"><h2>Put it somewhere or take it back</h2>{canDecide ? <DoorActions repo={a.repo.repo} door={door} onDone={onDecided} /> : <p className="lk-f2">The person who runs this Hub makes these moves.</p>}</section> : null}
+        {door ? <section className="lk-sect" aria-label="Moves"><h2>Put it somewhere, or take back</h2>{canDecide ? <DoorActions repo={a.repo.repo} door={door} onDone={onDecided} /> : <p className="lk-f2">The person who runs this Hub makes these moves.</p>}</section> : null}
         {door ? <section className="lk-sect" aria-label="Look after this app"><h2>Look after this app</h2><LookAfter target={a.name} repo={a.repo.repo} /></section> : null}
         {elsewhere.length ? <details><summary>Approvals and notes ({elsewhere.length})</summary><div role="list">{[...elsewhere].reverse().map((l) => <Line key={l.id} l={l} />)}</div></details> : null}
       </div>

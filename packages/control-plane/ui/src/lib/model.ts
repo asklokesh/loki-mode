@@ -440,7 +440,7 @@ export function canDo(action: WorkAction, caps: WorkCaps | null | undefined, o: 
   if (retry && o.running) return no("the latest attempt is still running");
   if (action === "publish" && o.running) return no("the run is still running");
   if (!caps) return { ok: true, why: null };
-  if (action === "start" && caps.start === false) return { ok: false, why: caps.start_who ?? "You cannot start work from this page." };
+  if (action === "start" && caps.start === false) return { ok: false, why: caps.start_who ?? "You cannot start from this page." };
   if (action === "start") return caps.act || caps.queue ? { ok: true, why: null } : no(NO_ACT);
   if (!caps.act) return no(NO_ACT);
   if (retry && caps.repo_local === false && !o.issue) return no("this task ran from a folder that is not on this machine, so it can only be started again where it ran");
