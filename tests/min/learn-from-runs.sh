@@ -665,6 +665,7 @@ lk_loop() { (cd "$REPO" && LOKI_NO_COMPLETIONS=1 LOKI_IMPROVE_MIN_OBSERVE=2 env 
 UNSET=(-u LOKI_PR_LESSONS -u LOKI_WORKED_EXAMPLE)
 # Earlier legs' repositories have ledgers of their own by now; LOOPJ reads the one ledger of this HOME, so start it from none.
 find "$T" "$HOME/.loki/repos" -type f \( -name loop.json -o -name history.jsonl \) -path '*/improve/*' -delete 2>/dev/null
+find "$HOME/.loki/improve" -depth -type d -empty -delete 2>/dev/null # an earlier leg leaves the folder empty; one that holds anything still reads as the legacy store
 new_repo "$T/repo-loop"
 run_engine L1 "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_IMPROVE_MIN_OBSERVE=2
 echo "    L1 $RID $(outcome)"
