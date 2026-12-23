@@ -7316,4 +7316,13 @@ console.log(["2 findings raised, 1 closed, 1 declined, 1 round undone", "1 file 
 ' 2>&1 | tail -1)"
 [ "$r" = 'true [1,1,null] true false true null true' ] && ok "rounds record: a finding that went back twice counts once by its last read, an undone round closes nothing, a round that changed no file is not called undone, a turn waits for the next read, and a file someone else wrote puts no words on the receipt" || bad "rounds totals gave: $r"
 
+# FLICKER (implement.ts T2c): a check that says two things on one tree is named; the builder hears only lines that failed both times; the second run never replaces a worse first record.
+r="$(cd "$ROOT/loki-ts" && env HOME="$T/flicker-home" bun -e '
+const m = await import("./src/engine10/stages/implement.ts");
+const f = [{ item: "1", what: "a", ok: false }], p = [{ item: "1", what: "a", ok: true }];
+console.log([m.flickerChecks(f, p).join(), m.flickerChecks(p, f).join(), m.flickerChecks(f, f).length, m.flickerChecks(p, p).length, m.linesNotShown([], ["l"], true) === "", m.linesNotShown(f, ["l"], true).includes("failed both times"), m.linesNotShown(f, ["l"]).includes("failed both times")].join("|"));
+' 2>&1 | tail -1)"
+[ "$r" = '1: a|1: a|0|0|true|true|false' ] && ok "flicker: a check that fails then passes is named, a steady one is not, and only a line that failed twice is told as such" || bad "flicker gave: $r"
+grep -q 'if (!worse && keptWas !== null) writeFileSync(kept, keptWas' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && ok "flicker: a second run that is no worse leaves the first run as the tree's kept result" || bad "flicker: thinProof no longer writes the first run's kept record back"
+
 finish
