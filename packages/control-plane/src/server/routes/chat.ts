@@ -28,6 +28,7 @@ import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { background } from "../error_words.ts";
 import { questionLink } from "../notices.ts";
+import { listedRepos } from "../repos.ts";
 import { askMs, askStore, NO_STORE_ADDRESS, sweepAsk } from "./ask.ts";
 import { mayAct } from "./decisions.ts";
 import { hubAddress, onlyNear } from "./door.ts";
@@ -38,6 +39,7 @@ import { deliveryRole, mergeDoor, signsAs } from "./ship.ts";
 import { hereRefusal, hereWork, NO_ROAD, startsHere, workEndSay, type WorkEnd } from "./start.ts";
 import { switchOn } from "./switches.ts";
 import { syncWork } from "../work_index.ts";
+import { originSlug } from "./workspace.ts";
 import { doorKey, hubOwner, keepKey, keyGate, keyKept, keyRef, keyValue } from "./tools.ts";
 
 const ADAPTERS: readonly ChatAdapter[] = [slackChat, standInChat];
@@ -62,16 +64,26 @@ export const goalOf = (m: RegExpExecArray): string => {
 const ISSUE_PLAN = "Plan: start work on issue ";
 /** The issue a start names with no words after it. */
 const issueOf = (m: RegExpExecArray): string | null => (m[2] && !(m[3] ?? "").trim() ? `${m[1]!}${m[2]}` : null);
-/** The repositories of the owner organisation that the person asking may start work in. */
-export const startRepos = (sqlite: Database, db: RouteCtx["db"]): string[] => {
-  const a = currentActor(), only = a && a.kind !== "owner" ? a.repos : null;
-  const all = (sqlite.query("select distinct repo from project_repos where org_id = ? order by repo").all(ownerOrg(db) ?? "") as { repo: string }[]).map((r) => r.repo);
-  return only ? all.filter((r) => only.includes(r.toLowerCase())) : all;
+/** The repositories of one organisation that the person asking may start work in: those put into it by name, and the listed folders of this computer whose origin is one of
+ *  its repositories (an ordinary Hub puts none in by name). The caller names its own organisation: chat the owner's, Talk the signed-in person's. */
+export const startRepos = (sqlite: Database, db: RouteCtx["db"], org: string): string[] => {
+  const a = currentActor(), only = a && a.kind !== "owner" ? a.repos : null, out = new Map<string, string>();
+  for (const r of sqlite.query("select distinct repo from project_repos where org_id = ?").all(org) as { repo: string }[]) out.set(r.repo.toLowerCase(), r.repo);
+  for (const f of listedRepos(db)) {
+    const slug = originSlug(f.realpath);
+    if (slug && !out.has(slug) && START.test(`start ${slug}`) && tenantOf(db, slug) === org) out.set(slug, slug);
+  }
+  return [...out].filter(([key]) => !only || only.includes(key)).map(([, repo]) => repo).sort();
 };
 /** A question on one line, cut at a word. */
 const oneLine = (q: string): string => {
   const flat = redactSecrets(q).replace(/\s+/g, " ").trim();
   return flat.length <= 300 ? flat : `${flat.slice(0, 301).replace(/\s+\S*$/, "").slice(0, 300)} ...`;
+};
+/** The question a run is stopped on, in the words every thread uses. The caller adds where to answer it. */
+export const askSay = (asks: NonNullable<WorkEnd["asks"]>): string => {
+  const question = oneLine(asks.question);
+  return `Loki has a question before it can go on: ${question}${/[.?!]$/.test(question) ? "" : "."}`;
 };
 /** Why a question got no answer, as something the reader can do. */
 const whyNot = (status: string, error: string): string =>
@@ -227,7 +239,7 @@ export function mount(ctx: RouteCtx): void {
   };
   /** A start that names no repository: the only one this person may start work in is planned for, several are asked about. No word of the message picks one. */
   const planWhere = async (a: ChatAdapter, m: ChatMention, id: string, words: string): Promise<void> => {
-    const repos = startRepos(sql(), db);
+    const repos = startRepos(sql(), db, org());
     if (!repos.length) { act("refused", id, "no_repo", traceOfAct(null, id)); await say(a, m, id, "No repository on this Hub is one you may start work in, so nothing was started.", "refused"); return; }
     if (repos.length > 1) { await say(a, m, id, `Which repository? Say it again with its name, like: start ${repos[0]!} and then the goal. You may start work in: ${repos.join(", ")}.`); return; }
     // the kept line is what a yes reads, so it names the repository from here on
@@ -360,9 +372,9 @@ export function mount(ctx: RouteCtx): void {
   const tellAsk = async (a: ChatAdapter, l: Line, asks: NonNullable<WorkEnd["asks"]>): Promise<void> => {
     const key = `${l.id}:ask:${createHash("sha256").update(`${asks.source}/${asks.run}\n${asks.question}`).digest("hex").slice(0, 12)}`;
     if (!on() || !due(key) || !fresh(a.name, key)) return;
-    const question = oneLine(asks.question), base = ctx.publicUrl?.replace(/\/+$/, "");
+    const base = ctx.publicUrl?.replace(/\/+$/, "");
     const where = base ? questionLink(`${base}/#needs/answer`, asks.source, asks.run) : "the Needs you page of the Hub";
-    if (await say(a, l, key, `Loki has a question before it can go on: ${question}${/[.?!]$/.test(question) ? "" : "."} Answer it here: ${where}`)) {
+    if (await say(a, l, key, `${askSay(asks)} Answer it here: ${where}`)) {
       tries.delete(key);
       tie(a, l, l.id, l.work!, l.item_id!);
       return;

@@ -17,11 +17,11 @@ import { personKey } from "../auth.ts";
 import { background } from "../error_words.ts";
 import { stoppedFor } from "../stopper.ts";
 import { askGone } from "./ask.ts";
-import { goalOf, mayStart, START, takeMention, type MentionHub } from "./chat.ts";
+import { askSay, goalOf, mayStart, START, startRepos, takeMention, type MentionHub } from "./chat.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubBrief, enqueueHubStart } from "./queue.ts";
-import { hereRefusal, hereWork, NO_ROAD, startsHere, workEndSay } from "./start.ts";
+import { hereRefusal, hereWork, NO_ROAD, startsHere, workEndSay, type WorkEnd } from "./start.ts";
 import { syncWork } from "../work_index.ts";
 
 export interface TalkLine { id: string; by: "person" | "loki"; text: string; at: string; waits: { shown: string; text: string; repo: string; expected: Expected | null; issue?: string } | null; item_id: string | null }
@@ -29,12 +29,6 @@ export interface TalkAnswer { thread: string | null; title: string; lines: TalkL
 
 const CLIP = 4000;
 const WHICH = "Which repository?";
-/** The repositories of this organisation the asking person may start work in. */
-const startRepos = (sqlite: Database, org: string): string[] => {
-  const a = currentActor(), only = a && a.kind !== "owner" ? a.repos : null;
-  const all = (sqlite.query("select distinct repo from project_repos where org_id = ? order by repo").all(org) as { repo: string }[]).map((r) => r.repo);
-  return only ? all.filter((r) => only.includes(r.toLowerCase())) : all;
-};
 /** The questions this process is answering now, by line id. */
 const answering = new Set<string>();
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -63,9 +57,10 @@ export function mount(ctx: RouteCtx): void {
     (sql().query("select id, by, text, at, waits, item_id from talk_lines where org_id = ? and thread_id = ? order by at, id").all(o, thread) as LineRow[])
       .map((l) => ({ id: l.id, by: l.by, text: l.text, at: l.at, waits: l.waits ? JSON.parse(l.waits) as TalkLine["waits"] : null, item_id: l.item_id }));
 
-  /** One end in chat's words (workEndSay). Work that waits for a person is said once and its line stays open for the true end. */
-  const sayEnd = (o: string, thread: string, line: string, how: string, work: string): void => {
-    const id = how.startsWith("The work ended and waits") ? `tl_wait_${line}_${sha(how).slice(0, 12)}` : `tl_end_${line}`;
+  /** One end in chat's words (workEndSay). Work that waits for a person, or for an answer, is said once and its line stays open for the true end. */
+  const sayEnd = (o: string, thread: string, line: string, end: Pick<WorkEnd, "say" | "over" | "asks">, work: string): void => {
+    const how = end.asks ? `${askSay(end.asks)} Answer it on the Needs you page of the Hub.` : end.say;
+    const id = end.over ? `tl_end_${line}` : `tl_wait_${line}_${sha(end.asks ? `${end.asks.source}/${end.asks.run}\n${end.asks.question}` : how).slice(0, 12)}`;
     keep(o, thread, "loki", redactSecrets(`${how} Its work page is #work/${encodeURIComponent(work)}`).slice(0, CLIP), null, id);
   };
   /** Talk hears nothing when its work ends, so the end is read when the thread is read. */
@@ -78,9 +73,9 @@ export function mount(ctx: RouteCtx): void {
       const q = sql().query("select state, change_id from queue_items where id = ? and org_id = ?").get(l.item_id!, o) as { state: string; change_id: string | null } | null;
       const work = q?.change_id ?? l.item_id!;
       const end = workEndSay(sql(), o, work);
-      if (end) sayEnd(o, thread, l.id, end.say, work);
+      if (end) sayEnd(o, thread, l.id, end, work);
       // a queue item that failed or was cancelled before any piece of work existed has ended too
-      else if (q && (q.state === "failed" || q.state === "cancelled") && !sql().query("select 1 from work_index where org_id = ? and (change_id = ? or id = ?)").get(o, work, work)) sayEnd(o, thread, l.id, `The work ended: ${q.state}.`, work);
+      else if (q && (q.state === "failed" || q.state === "cancelled") && !sql().query("select 1 from work_index where org_id = ? and (change_id = ? or id = ?)").get(o, work, work)) sayEnd(o, thread, l.id, { say: `The work ended: ${q.state}.`, over: true, asks: null }, work);
     }
   };
   /** A question whose answerer is gone (this Hub restarted) is said to be lost, so no thread waits for ever. On a database server another Hub may be
@@ -97,7 +92,7 @@ export function mount(ctx: RouteCtx): void {
     const lines = t ? linesOf(o, t.id) : [];
     // a question about the repository is worked out from the two newest lines; two lines of one millisecond may sort either way
     const two = lines.slice(-2), said = two.find((l) => l.by === "person");
-    const repos = said && two.some((l) => l.by === "loki" && l.text === WHICH) && /^start\b/i.test(said.text) && !START.test(said.text) ? startRepos(sql(), o) : [];
+    const repos = said && two.some((l) => l.by === "loki" && l.text === WHICH) && /^start\b/i.test(said.text) && !START.test(said.text) ? startRepos(sql(), db, o) : [];
     return {
       thread: t?.id ?? null, title: t?.title ?? "", lines, work: t?.work ?? null,
       say: say ?? (lines.length ? `${lines.length} lines in this thread.` : "Ask a question, or say start and then what to do."),
@@ -124,7 +119,7 @@ export function mount(ctx: RouteCtx): void {
   };
   /** A start line that names no repository: the only one there is, or the question which. No word of the line picks one. */
   const planUnnamed = (o: string, thread: string, goal: string): void => {
-    const repos = startRepos(sql(), o);
+    const repos = startRepos(sql(), db, o);
     if (!repos.length) keep(o, thread, "loki", "No repository on this Hub is one you may start work in, so nothing was started.");
     else if (!goal) keep(o, thread, "loki", "Say what to do: start and then what to do.");
     else if (repos.length === 1) plan(o, thread, repos[0]!, goal);
@@ -165,7 +160,7 @@ export function mount(ctx: RouteCtx): void {
     if (!road) return c.json({ error: NO_ROAD, code: "queue_off" }, 409);
     if (sql().query("update talk_lines set item_id = ? where id = ? and org_id = ? and item_id is null").run(work, line.id, o).changes === 0) return again();
     act("start", line.id, "intent", trace, o);
-    const r = await road.start({ work, repo: line.waits!.repo, at: line.at, goal: line.waits!.text, trace, url: c.req.url });
+    const r = await road.start({ work, repo: line.waits!.repo, at: line.at, goal: line.waits!.text, issue: line.waits!.issue, trace, url: c.req.url });
     if (!r.ok) {
       sql().query("update talk_lines set item_id = null where id = ? and org_id = ? and item_id = ?").run(line.id, o, work);
       act("start", line.id, "failed", trace, o);
@@ -183,7 +178,8 @@ export function mount(ctx: RouteCtx): void {
     for (const l of lines) {
       if (!l.waits || l.item_id !== hereWork(l.id) || lines.some((x) => x.id === `tl_end_${l.id}`)) continue;
       const how = await road!.ended({ work: l.item_id, repo: l.waits.repo, at: l.at });
-      if (how !== null) sayEnd(o, thread, l.id, how, l.item_id);
+      // no piece of work: no run began, and that is its end
+      if (how !== null) sayEnd(o, thread, l.id, workEndSay(sql(), o, l.item_id) ?? { say: how, over: true, asks: null }, l.item_id);
     }
   };
 
@@ -225,8 +221,7 @@ export function mount(ctx: RouteCtx): void {
     const match = START.exec(text);
     if (match || /^start\b/i.test(text)) {
       if (!mayStart()) { act("refused", lineId, "role_cannot", trace, o); keep(o, thread, "loki", "You may not start work on this Hub, so nothing was started."); }
-      // the road on this machine takes words only, so there the issue is not promised
-      else if (match) plan(o, thread, match[1]!, goalOf(match), ctx.queue && match[2] && !match[3]?.trim() ? `${match[1]!}${match[2]}` : undefined);
+      else if (match) plan(o, thread, match[1]!, goalOf(match), match[2] && !match[3]?.trim() ? `${match[1]!}${match[2]}` : undefined);
       else planUnnamed(o, thread, text.replace(/^start\b\s*/i, ""));
       return c.json(answer(o, t));
     }

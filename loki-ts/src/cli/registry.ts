@@ -852,6 +852,10 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Versions of the repositories on the Hub's machine read again every six hours, and the repositories that stopped meeting a rule named", "Versions in the Hub; GET /v1/estate fell", codeOnly("new; written against made-up checkouts")),
   feat("Review words on a pull request of Loki's that was closed without merging, kept as a note that waits for a yes", "loki memory learn; Learning in the Hub", codeOnly("new; written against a stand-in GitHub, no real closed pull request has been read")),
   feat("An issue sorted as too big for one run started in parts by the standing take, after a yes to the sentence that names parts", "Standing take in the Hub; queue items with split", codeOnly("new; no runner has built one in parts from the queue")),
+  feat("A chat thread hears Loki's question and the true end; a start takes plain words or the issue itself", "the chat door, in the thread the work was started in", codeOnly("typecheck only; no chat system, no second repository and no sender was called")),
+  feat("A goal over several repositories read as one: every repository with its parts and pull request, the order to merge, and known folders as buttons", "the goal's page in the Hub; loki status --json merge_order", codeOnly("typecheck only; no chat system, no second repository and no sender was called")),
+  feat("Talk takes a start without the repository, starts a named issue as the issue, and says a question and the end in the words of chat", "Talk in the Hub; POST /v1/talk", codeOnly("typecheck only; no chat system, no second repository and no sender was called")),
+  feat("A proposal knows which repository it is about and says how its work ended", "Proposals in the Hub; GET /v1/proposals", codeOnly("typecheck only; no chat system, no second repository and no sender was called")),
 ];
 
 /** The settings a person is supported in setting. Every other LOKI_ name in the code is internal and may change without notice. The page

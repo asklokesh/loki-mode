@@ -70,7 +70,7 @@ export function mount(ctx: RouteCtx): void {
   /** How the work of an accepted proposal ended, or null while it runs. A person held to some repositories is told of those only. */
   const endOfProposal = (p: PRow, org: string): string | null => {
     const a = currentActor(), only = a && a.kind !== "owner" ? a.repos : null;
-    if (only && !(p.repo && only.includes(p.repo))) return null;
+    if (only && !(p.repo && only.includes(p.repo.toLowerCase()))) return null;
     const item = sqlite.query("select change_id from queue_items where id = ?").get(p.item_id) as { change_id: string | null } | null;
     return workEndSay(sqlite, org, item?.change_id ?? p.item_id!)?.say ?? null;
   };
