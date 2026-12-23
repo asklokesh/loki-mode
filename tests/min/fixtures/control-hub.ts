@@ -1705,6 +1705,19 @@ await leg("crash: a damaged cell never takes a page down, its work is left out a
   }
 });
 
+await leg("crash: a stored job of the wrong shape takes no page down, says it cannot be read and never looks healthy", async () => {
+  const t = mk(), sql = (t.db as any).$client;
+  sql.query("insert into lines (id, org_id, repo, name, file, spec, spec_sha256, off, first_read_at, read_at) values ('l1', 'main', 'acme/api', 'nightly', 'loki/jobs/nightly.json', '{}', 'abc', 0, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')").run();
+  for (const spec of ["{}", "[]", "5", '"x"', "null", '{"when":null}', '{"when":{}}', "{"]) {
+    sql.query("update lines set spec = ?").run(spec);
+    for (const p of ["/v1/work", "/v1/needs", "/v1/montrics", "/v1/jobs"]) eq((await call(t, p)).status, 200, `${spec}: ${p}`);
+    const j = (await call(t, "/v1/jobs")).json.jobs[0];
+    eq([j.lamp, j.waits, j.on_by, j.next_due, j.actions.map((x: any) => x.id)], ["red", null, null, null, ["off"]], `${spec}: the job`);
+    ok(String(j.lamp_why).includes("cannot be read"), `${spec}: why: ${j.lamp_why}`);
+  }
+  t.close();
+});
+
 await leg("crash: a body that is not an object is a 4xx on every write route", async () => {
   const t = mk();
   const writes = [...new Set(t.app.routes.filter((r: any) => ["POST", "PUT", "PATCH", "DELETE"].includes(r.method) && !r.path.includes("*")).map((r: any) => `${r.method} ${r.path}`))] as string[];

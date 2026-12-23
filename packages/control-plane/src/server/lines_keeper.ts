@@ -16,7 +16,7 @@ import { stoppedFor } from "./stopper.ts";
 import { memberships } from "../db/schema.ts";
 import { isRole, ownerOrg, ROLE_SCOPES, tenantOf } from "../db/tenancy.ts";
 import { firingId, getLine, insertFiring, lineId, mendStarts, mendTimes, newestDue, runOfFiring, startsOf, traceOfFiring, updateFiring, upsertLine, type LineRow } from "../db/lines.ts";
-import { leaveEnded, mayOpenReady, moveSchedules, oldFacts, readLine, readLines, type LineSpec } from "../../../../loki-ts/src/lines/line_file.ts";
+import { leaveEnded, mayOpenReady, moveSchedules, oldFacts, parseLine, readLine, readLines, type LineSpec } from "../../../../loki-ts/src/lines/line_file.ts";
 import { trigger } from "../../../../loki-ts/src/lines/trigger.ts";
 import { maskForModel } from "../../../../loki-ts/src/util/redact.ts";
 import { lastDue } from "../../../../loki-ts/src/lines/schedule.ts";
@@ -42,7 +42,8 @@ const STARTING_MS = 120_000;
 export const tickMsOf = (env: NodeJS.ProcessEnv = process.env): number => { const n = Number(env.LOKI_JOBS_TICK_MS); return Number.isFinite(n) && n > 0 ? n : 20000; };
 /** A person who runs the job now, or the job itself, in the audit row: never the owner's name for a start no person made. */
 const actorOf = (line: LineRow, by: string | null): string => by ?? `job:${line.name}`;
-export const specOf = (l: LineRow): LineSpec | null => { try { return JSON.parse(l.spec) as LineSpec; } catch { return null; } };
+/** The stored copy of a job's file, read by the file's own reader: anything it would not accept from a repository is null, never half a job. */
+export const specOf = (l: LineRow): LineSpec | null => { const r = parseLine(l.spec, `${l.name}.json`); return r.ok ? r.line : null; };
 /** The tenant of a repository key such as github.com/owner/name: the organisation holding owner/name, else the owner's; a local repository is the owner's. */
 export const orgOfKey = (ctx: RouteCtx, key: string): string | null => tenantOf(ctx.db, key.startsWith("local/") ? null : key.slice(key.indexOf("/") + 1));
 export const folderOf = (ctx: Pick<RouteCtx, "repoDir">, repo: string): string | null => repositories(ctx.repoDir, repo).find((r) => r.key === repo)?.dir ?? null;
