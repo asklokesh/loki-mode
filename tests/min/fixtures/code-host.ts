@@ -210,6 +210,21 @@ for (const kind of ["gitlab", "forgejo"] as const) {
   } finally { s.close(); rmSync(dir, { recursive: true, force: true }); }
 }
 
+// a merged change on each of the two hosts says which commit it became, who merged it and its base; a wrong shape reads as not given
+for (const kind of ["gitlab", "forgejo"] as const) {
+  const dir = mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-host-merged.")), r = join(dir, "work"), at = "https://git.example.com/o/r.git", made = "b".repeat(40), head = "a".repeat(40);
+  gitOut(["init", "--quiet", r]); gitOut(["remote", "add", "origin", at], r);
+  const read = async (merged: boolean, commit: string, base: string) => {
+    const wire = kind === "gitlab" ? { state: merged ? "merged" : "opened", sha: head, merge_commit_sha: commit, merge_user: { username: "ada" }, target_branch: base } : { state: merged ? "closed" : "open", merged, head: { sha: head }, merge_commit_sha: commit, merged_by: { login: "ada" }, base: { ref: base } };
+    const adapter = (kind === "gitlab" ? gitlabAdapter : forgejoAdapter)({ fetchImpl: (async () => Response.json(wire)) as unknown as typeof fetch });
+    const m = await adapter.mergeState({ repoDir: r, pinnedOrigin: at, env: { [adapter.secretNames![0]!]: "k" }, change: "1" });
+    return m.ok ? [m.value.state, m.value.merge_commit, m.value.merged_by, m.value.base].join(" ") : m.reason;
+  };
+  const got = [await read(true, made, "main"), await read(true, "not-a-commit", "main"), await read(false, made, "main"), await read(true, made, "-x y")];
+  say(got.join("|") === [`merged ${made} ada main`, "merged  ada main", "open   main", `merged ${made} ada `].join("|"), `${kind}: a merged change says its commit, who merged it and its base, and a wrong shape reads as not given (${got.join(" | ")})`);
+  rmSync(dir, { recursive: true, force: true });
+}
+
 // GitHub through a stand-in gh: one argv per call, no shell, a marker posts once, an unproven event starts nothing, a foreign remote is refused, no token in a reason
 const calls: string[][] = [], bodies: string[] = [];
 const gh = async (argv: string[]) => {

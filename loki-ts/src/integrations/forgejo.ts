@@ -77,7 +77,14 @@ const forgejo: RestDialect = {
     const j = obj(r.json), s = j["state"];
     if (s !== "open" && s !== "closed") return { ok: false, reason: "Forgejo gave a state Loki does not know", retryable: false, unsure: true };
     const sha = obj(j["head"])["sha"];
-    return { ok: true, value: { state: j["merged"] === true ? "merged" : s, head: typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha) ? sha : null } };
+    const merged = j["merged"] === true;
+    return { ok: true, value: {
+      state: merged ? "merged" : s,
+      head: typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha) ? sha : null,
+      merge_commit: merged ? hostText(j["merge_commit_sha"], 100) || null : null,
+      merged_by: merged ? hostText(obj(j["merged_by"])["login"], 100) || null : null,
+      base: hostText(obj(j["base"])["ref"], 201) || null,
+    } };
   },
   async list(w) {
     const r = await pages(w, "/pulls?state=open"); if (!r.ok) return r;
