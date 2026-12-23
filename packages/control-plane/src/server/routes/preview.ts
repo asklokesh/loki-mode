@@ -1,0 +1,159 @@
+// A local preview and what a person points at in it: the previews, the points said, and the yes that starts one as work. New file: no route owned input from a preview.
+import { createHash, randomBytes } from "node:crypto";
+import type { Database } from "bun:sqlite";
+import type { Context } from "hono";
+import { pointBrief, readPoint } from "../../../../../loki-ts/src/ship/point.ts";
+import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
+import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
+import { ownerOrg } from "../../db/tenancy.ts";
+import { actorLabel } from "../actor.ts";
+import { audit } from "../audit.ts";
+import { currentActor } from "../auth.ts";
+import { stoppedFor } from "../stopper.ts";
+import { mayAct } from "./decisions.ts";
+import { expectedFor } from "./expected.ts";
+import type { RouteCtx } from "./index.ts";
+import { enqueueHubBrief, normRepo } from "./queue.ts";
+import { switchOn, type SwitchName } from "./switches.ts";
+
+const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const ADDRESS = /^http:\/\/(127\.0\.0\.1|localhost):\d{2,5}$/;
+type Preview = { id: string; org_id: string; work: string | null; repo: string; address: string; state: string; by: string; at: string };
+type PointRow = { id: string; org_id: string; preview_id: string; route: string; element: string; text: string; area: string | null; by: string; state: string; item_id: string | null; trace_id: string; at: string; repo: string; work: string | null };
+
+const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
+
+export function mount(ctx: RouteCtx): void {
+  const { app, act, db } = ctx;
+  const orgOfCaller = (sqlite: Database): string => {
+    const a = currentActor();
+    if (a && a.kind !== "owner") return a.orgId;
+    return (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
+  };
+  const sees = (repo: string): boolean => {
+    const a = currentActor();
+    return !a || a.kind === "owner" || a.repos === null || a.repos.includes(repo);
+  };
+  const mayDecide = (): boolean => {
+    const a = currentActor();
+    return !a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("work:start") && mayAct(a, "retry").ok);
+  };
+  const bad = (c: Context, error: string, code = "bad_body", status: 400 | 403 | 404 | 409 | 503 = 400) => c.json({ error, code }, status);
+  const json = async (c: Context): Promise<Record<string, unknown> | null> => {
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
+    try {
+      const v: unknown = JSON.parse(await c.req.text());
+      return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null;
+    } catch { return null; }
+  };
+  const note = (kind: string, target: string, org: string, work: string | null, trace: string, result: "intent" | "ok" | "failed"): void => {
+    audit(db, { kind, target, result, detail: JSON.stringify({ by: actorLabel(), work, run: null, trace_id: trace }), org: org || undefined });
+  };
+  /** The switch and the owner organisation, for the two routes that serve this machine's own preview. */
+  const refused = (c: Context, sqlite: Database, org: string): Response | null => {
+    if (!switchOn(sqlite, org, "preview" as SwitchName)) return bad(c, "Preview is off for your organisation.", "off", 404);
+    if (org !== (ownerOrg(db) ?? "")) return bad(c, "A preview runs on this Hub's own machine, for the owner organisation only.", "owner_only", 403);
+    return null;
+  };
+
+  const view = (sqlite: Database, work: string) => {
+    const org = orgOfCaller(sqlite);
+    const all = sqlite.query("select * from previews where org_id = ? order by at desc").all(org) as Preview[];
+    const previews = all.filter((p) => sees(p.repo) && (!work || p.work === work)).map((p) => ({ id: p.id, address: p.address, state: p.state, by: p.by, at: p.at }));
+    const rows = sqlite.query("select p.*, v.repo as repo, v.work as work from preview_points p join previews v on v.id = p.preview_id and v.org_id = p.org_id where p.org_id = ? order by p.at desc").all(org) as PointRow[];
+    const points = rows.filter((p) => sees(p.repo) && (!work || p.work === work)).map((p) => {
+      const shown = pointBrief(p);
+      return { id: p.id, route: p.route, element: p.element, text: p.text, by: p.by, state: p.state, work: p.work, shown, expected: p.state === "said" ? expectedFor(db, org, p.repo, shown) : null, at: p.at };
+    });
+    const waiting = points.filter((p) => p.state === "said").length;
+    const say = !switchOn(sqlite, org, "preview" as SwitchName) ? "Preview is off for your organisation."
+      : previews.length === 0 ? "No preview yet."
+        : waiting === 0 ? "No change is waiting for a yes." : `${waiting} change${waiting === 1 ? " is" : "s are"} waiting for a yes.`;
+    return { previews, points, say, can: { decide: mayDecide() && !!ctx.queue } };
+  };
+
+  app.get("/v1/preview", (c) => (ctx.sqlite ? c.json(view(ctx.sqlite, c.req.query("work") ?? "")) : bad(c, "This Hub cannot keep previews.", "no_store", 503)));
+
+  act.put("/v1/preview", async (c) => {
+    const sqlite = ctx.sqlite;
+    if (!sqlite) return bad(c, "This Hub cannot keep previews.", "no_store", 503);
+    const org = orgOfCaller(sqlite), no = refused(c, sqlite, org);
+    if (no) return no;
+    const b = await json(c), state = b?.["state"];
+    if (state === "down") {
+      const row = sqlite.query("select * from previews where id = ? and org_id = ?").get(String(b?.["id"] ?? ""), org) as Preview | null;
+      if (!row || !sees(row.repo)) return bad(c, "No such preview.", "no_preview", 404);
+      const trace = traceOfAct(null, `preview.down:${row.id}`);
+      note("preview.down", row.repo, org, row.work, trace, "intent");
+      sqlite.query("update previews set state = 'down' where id = ? and org_id = ?").run(row.id, org);
+      note("preview.down", row.repo, org, row.work, trace, "ok");
+      return c.json({ id: row.id, say: "The preview is down." });
+    }
+    const named = typeof b?.["repo"] === "string" ? b["repo"] : "", address = typeof b?.["address"] === "string" ? b["address"] : "";
+    const work = typeof b?.["work"] === "string" && b["work"] ? b["work"].slice(0, 200) : null;
+    if (state !== "up" || !REPO.test(named) || !ADDRESS.test(address)) return bad(c, "A preview is up or down, with its repository (owner/name) and its loopback address.");
+    const repo = normRepo(named);
+    if (!sees(repo)) return bad(c, "No such repository.", "no_repo", 404);
+    if (stoppedFor(sqlite, { org })) return bad(c, "Everything is stopped, so no preview is added.", "stopped", 409);
+    const id = `prv-${randomBytes(8).toString("hex")}`, trace = traceOfAct(null, `preview.up:${id}`);
+    note("preview.up", repo, org, work, trace, "intent");
+    sqlite.query("insert into previews (id, org_id, work, repo, address, state, by, at) values (?, ?, ?, ?, ?, 'up', ?, ?)").run(id, org, work, repo, address, actorLabel(), new Date().toISOString());
+    note("preview.up", repo, org, work, trace, "ok");
+    return c.json({ id, say: `The preview of ${repo} is up.` });
+  });
+
+  act.put("/v1/preview/points", async (c) => {
+    const sqlite = ctx.sqlite;
+    if (!sqlite) return bad(c, "This Hub cannot keep previews.", "no_store", 503);
+    const org = orgOfCaller(sqlite), no = refused(c, sqlite, org);
+    if (no) return no;
+    const b = await json(c);
+    const row = sqlite.query("select * from previews where id = ? and org_id = ?").get(String(b?.["preview_id"] ?? ""), org) as Preview | null;
+    if (!row || !sees(row.repo)) return bad(c, "No such preview.", "no_preview", 404);
+    if (row.state !== "up") return bad(c, "That preview is down.", "preview_down", 409);
+    const p = readPoint(b);
+    if ("error" in p) return bad(c, p.error);
+    const id = `pt-${randomBytes(8).toString("hex")}`, trace = traceOfAct(null, `preview.point:${id}`);
+    note("preview.point", row.repo, org, row.work, trace, "intent");
+    sqlite.query("insert into preview_points (id, org_id, preview_id, route, element, text, area, by, state, item_id, trace_id, at) values (?, ?, ?, ?, ?, ?, ?, ?, 'said', null, ?, ?)")
+      .run(id, org, row.id, maskForModel(p.route), maskForModel(p.element), maskForModel(p.text), p.area, actorLabel(), trace, new Date().toISOString());
+    note("preview.point", row.repo, org, row.work, trace, "ok");
+    return c.json({ id, say: "Kept. It starts only after a yes on the Hub." });
+  });
+
+  act.post("/v1/preview/points/:id/decide", async (c) => {
+    const sqlite = ctx.sqlite;
+    if (!sqlite) return bad(c, "This Hub cannot keep previews.", "no_store", 503);
+    if (currentActor()?.kind === "service") return bad(c, "A person decides on a change; an agent cannot.", "person_only", 403);
+    const b = await json(c), org = orgOfCaller(sqlite), id = c.req.param("id");
+    const p = sqlite.query("select p.*, v.repo as repo, v.work as work from preview_points p join previews v on v.id = p.preview_id and v.org_id = p.org_id where p.id = ? and p.org_id = ?").get(id, org) as PointRow | null;
+    if (!p || !sees(p.repo)) return bad(c, "No such change.", "no_point", 404);
+    const drop = b?.["drop"] === true;
+    if (!drop && b?.["yes"] !== true) return bad(c, "Say yes to make the change, or drop it.");
+    if (p.state !== "said") return bad(c, "That change was already decided.", "decided", 409);
+    if (!mayDecide()) return bad(c, "Your role does not start work.", "forbidden", 403);
+    const trace = p.trace_id;
+    if (drop) {
+      note("preview.drop", p.repo, org, p.work, trace, "intent");
+      sqlite.query("update preview_points set state = 'dropped' where id = ? and org_id = ? and state = 'said'").run(id, org);
+      note("preview.drop", p.repo, org, p.work, trace, "ok");
+      return c.json({ say: "The change is dropped." });
+    }
+    const brief = pointBrief(p);
+    if (b?.["shown"] !== sha(brief)) return bad(c, "The text changed since it was shown. Read it again.", "text_changed", 409);
+    if (stoppedFor(sqlite, { org })) return bad(c, "Everything is stopped, so nothing starts.", "stopped", 409);
+    // Claimed before the start, so two yeses start it once.
+    if (sqlite.query("update preview_points set state = 'started' where id = ? and org_id = ? and state = 'said'").run(id, org).changes !== 1) return bad(c, "That change was already decided.", "decided", 409);
+    note("preview.decide", p.repo, org, p.work, trace, "intent");
+    const r = enqueueHubBrief(sqlite, { brief: maskForModel(brief), repo: p.repo, via: `point:${id}` });
+    if (r.status !== 200 && r.status !== 201) {
+      sqlite.query("update preview_points set state = 'said' where id = ? and org_id = ?").run(id, org);
+      note("preview.decide", p.repo, org, p.work, trace, "failed");
+      return c.json(r.body, r.status as 400);
+    }
+    const item = (r.body["item"] as { id?: unknown } | undefined)?.id;
+    sqlite.query("update preview_points set item_id = ? where id = ? and org_id = ?").run(item === undefined ? null : String(item), id, org);
+    note("preview.decide", p.repo, org, p.work, trace, "ok");
+    return c.json({ say: "The change is queued as work.", item_id: item ?? null });
+  });
+}
