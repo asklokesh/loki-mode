@@ -25,6 +25,8 @@ import { SignalDoor } from "./Proposals";
 import { A2aDoor } from "./A2aDoor";
 import { NumberDoor } from "./Moved";
 import { EventsOut } from "./EventsOut";
+import { Notices } from "./Notices";
+import { Backup } from "./Backup";
 
 /** The service's facts, pure: what a person wants first (version, since when), then the process ids under Details. */
 export function ServiceFacts({ info }: { info: ServiceInfo }) {
@@ -133,11 +135,14 @@ function SignOut({ who }: { who: WhoAmI | null }) {
 }
 
 // ---- On the network ----
-export interface Share { on: boolean; /** why nothing answers on the network although the switch is on */ problem?: string | null; port: number; addresses: { url: string; kind: "ip" | "name" }[]; names: string[]; encrypted: boolean; /** this computer made the certificate */ made_here?: boolean; cert: { subject: string; ends_at: string } | null; sign_in: "invite" | "company"; public_url: string | null }
-export interface NetworkViewProps { share: Share; busy: boolean; restarting: boolean; onSwitch: (on: boolean) => void; onCert: (c: { cert_file: string; key_file: string } | null) => void; onNames: (names: string[]) => void; onInvite: () => void; /** opens the Hub to a phone over https and makes its link */ onPhone?: () => void; phone?: PhoneLink | null }
-export interface PhoneLink { url: string; link: string; others: string[]; made_here: boolean; fingerprint: string | null }
+export interface Share { on: boolean; /** why nothing answers on the network although the switch is on */ problem?: string | null; port: number; addresses: { url: string; kind: "ip" | "name" }[]; names: string[]; encrypted: boolean; /** this computer made the certificate */ made_here?: boolean; cert: { subject: string; ends_at: string } | null; sign_in: "invite" | "company"; public_url: string | null; away?: Away }
+export interface Away { through: string | null; url: string | null; since: string | null; state: "unset" | "on" | "waiting" | "stopped" }
+export interface NetworkViewProps { share: Share; busy: boolean; restarting: boolean; onSwitch: (on: boolean) => void; onCert: (c: { cert_file: string; key_file: string } | null) => void; onNames: (names: string[]) => void; onInvite: () => void; /** opens the Hub to a phone over https and makes its link */ onPhone?: () => void; phone?: PhoneLink | null; onAwayLink?: () => void; awayLink?: { url: string; link: string } | null; /** when this browser signed in */ signedAt?: string | null }
+export interface PhoneLink { url: string; link: string; others: string[]; made_here: boolean; fingerprint: string | null; away?: { url: string; link: string } }
+const AWAY_COMMAND = "loki dashboard share --away --through '<your carrier command with {port}>'";
 /** The card "On the network": one switch, and when it is on each address to give out, what the connection is, how people sign in and the two folds. */
-export function NetworkView({ share, busy, restarting, onSwitch, onCert, onNames, onInvite, onPhone, phone }: NetworkViewProps) {
+export function NetworkView({ share, busy, restarting, onSwitch, onCert, onNames, onInvite, onPhone, phone, onAwayLink, awayLink, signedAt }: NetworkViewProps) {
+  const away = share.away;
   const [cert, setCert] = useState(false), [names, setNames] = useState(false);
   const [files, setFiles] = useState({ cert_file: "", key_file: "" }), [typed, setTyped] = useState(share.names.join(", "));
   if (restarting) return <section className="lk-sect" aria-label="On the network"><h2>On the network</h2><Loading what="Loki Hub is restarting" rows={2} /><p className="lk-f2">Loki Hub is restarting. This page reads again when it answers.</p></section>;
@@ -151,6 +156,17 @@ export function NetworkView({ share, busy, restarting, onSwitch, onCert, onNames
           <p className="lk-line"><code className="lk-grow lk-long">{phone.link}</code><CopyButton text={phone.link} what="the phone link" /></p>
           {phone.made_here ? <p className="lk-f2">The phone warns once, because this computer made the certificate itself. iPhone: Show Details, then visit this website. Android: Advanced, then Proceed.</p> : null}
           {phone.fingerprint ? <p className="lk-f2" style={{ overflowWrap: "anywhere" }}>SHA-256 fingerprint of the certificate: {phone.fingerprint}</p> : null}
+        </div>
+      ) : null}
+      {away ? (
+        <div className="lk-part">
+          <h3>Away from home</h3>
+          {away.state === "on" ? <p className="lk-long">On at {away.url}{away.since ? <> since <Time at={away.since} /></> : null}.</p>
+            : <p>{away.state === "unset" ? "Not set. This Hub cannot be opened from outside your network this way." : away.state === "waiting" ? "Waiting for the carrier to print its address." : "The carrier stopped. Run the command again on this computer, or restart this Hub."}</p>}
+          {away.state === "unset" ? <p className="lk-line"><code className="lk-grow lk-long">{AWAY_COMMAND}</code><CopyButton text={AWAY_COMMAND} what="the away command" /></p> : null}
+          {away.state === "on" && signedAt && away.since && away.since > signedAt ? <Note tone="warn" icon="alert">The address changed since this phone signed in: open the new link once.</Note> : null}
+          {away.state === "on" && onAwayLink ? <div><Button busy={busy} onClick={onAwayLink}>Get the away link</Button></div> : null}
+          {away.state === "on" && awayLink ? <p className="lk-line"><code className="lk-grow lk-long">{awayLink.link}</code><CopyButton text={awayLink.link} what="the away link" /></p> : null}
         </div>
       ) : null}
       {!share.on ? <p className="lk-f2">Only this computer can open this Hub.</p> : (
@@ -187,6 +203,8 @@ const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 /** The card, loaded. Only the owner at the Hub's own computer may change it; the server refuses everybody else and the card then says so. After the switch the Hub restarts: this reads again every second until it answers. */
 function Network({ share: s, onShare, owner }: { share: ReturnType<typeof useRead<Share>>; onShare: (v: Share) => void; owner: boolean }) {
   const [restarting, setRestarting] = useState(false), [inviting, setInviting] = useState(false), [phone, setPhone] = useState<PhoneLink | null>(null), alive = useRef(true);
+  const [awayLink, setAwayLink] = useState<{ url: string; link: string } | null>(null);
+  const sessions = useRead(() => (owner ? get<{ sessions: SessionRow[] }>("/v1/sessions") : Promise.resolve(null)), [owner]);
   const { busy, run } = useDo();
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   if (!owner) return <section className="lk-sect" aria-label="On the network"><h2>On the network</h2><NotAllowed>Only the person who runs this Hub can change this, on its own computer.</NotAllowed></section>;
@@ -211,6 +229,8 @@ function Network({ share: s, onShare, owner }: { share: ReturnType<typeof useRea
       onSwitch={(on) => put({ on }, on ? "This Hub can be opened from your network." : "Only this computer can open this Hub now.")}
       onCert={(cert) => put({ cert }, cert ? "This Hub uses your certificate." : "The certificate is not used any more.")}
       onNames={(names) => put({ names }, "The names are saved.")} onInvite={() => setInviting(true)} phone={phone}
+      awayLink={awayLink} signedAt={sessions.data?.sessions.find((x) => x.current)?.created_at ?? null}
+      onAwayLink={() => void run(async () => { setAwayLink((await sendJson<PhoneLink>("POST", "/v1/share/link", {})).away ?? null); return "The away link is ready."; })}
       onPhone={() => put({ on: true, phone: true }, "The link for the phone is ready.", async () => setPhone(await sendJson<PhoneLink>("POST", "/v1/share/link", {})))} />
     {inviting ? <InviteHere onClose={() => setInviting(false)} /> : null}
   </>;
@@ -291,9 +311,9 @@ function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
   const owner = who === null || who.kind === "owner";
   const share = useRead(() => (owner ? get<Share>("/v1/share") : Promise.resolve(null as unknown as Share)), [owner]);
   // a person who signed in here reads what is theirs: this browser, their computers, the way out. The Hub's own service and network are its owner's.
-  if (!owner) return <><PageHead title="This Hub" facts={<span>{personOf(who)}</span>} /><Sessions mine /><ConnectComputer address={typeof location === "undefined" ? "" : location.origin} reachable={!ownComputer()} /><SignOut who={who} /></>;
+  if (!owner) return <><PageHead title="This Hub" facts={<span>{personOf(who)}</span>} /><Sessions mine /><Notices /><ConnectComputer address={typeof location === "undefined" ? "" : location.origin} reachable={!ownComputer()} /><SignOut who={who} /></>;
   const ours = owner && share.data?.on ? share.data.addresses[0]?.url : undefined;
-  return <><Dashboard tick={tick} /><Network share={share} onShare={share.set} owner={owner} /><Sessions /><ConnectComputer address={ours ?? (typeof location === "undefined" ? "" : location.origin)} reachable={!!ours || !ownComputer()} /><Providers who={who} /></>;
+  return <><Dashboard tick={tick} /><Network share={share} onShare={share.set} owner={owner} /><Sessions /><Notices /><Backup /><ConnectComputer address={ours ?? (typeof location === "undefined" ? "" : location.origin)} reachable={!!ours || !ownComputer()} /><Providers who={who} /></>;
 }
 
 const DOORS: readonly [string, string, () => ReactNode][] = [

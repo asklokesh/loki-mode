@@ -1,5 +1,6 @@
 // Signing in on this machine, and opening the Hub to a network. New file: no route file owns the door (auth.ts holds the guards only).
 //  - GET /auth/door tells the sign-in page what it can offer; POST /open/ask and GET /open/ask/:id let a new browser (or a computer) ask a person to let it in.
+//  - share.json may name a carrier program (server/carrier.ts) that brings the listener to an outside address; this computer only sets it.
 //  - /v1/open/asks is where the person answers; /v1/sessions lists and ends sign-ins; /v1/share turns the network door on and off (loopback app, owner only).
 // A browser never gets the Hub's own token: an allowed ask mints its own lkb_ sign-in (auth.ts mintBrowser).
 import { createHash, randomBytes, randomInt, X509Certificate } from "node:crypto";
@@ -15,6 +16,7 @@ import { createToken, ROLE_SCOPES, type Scope } from "../../db/tenancy.ts";
 import { companies, domainsSet } from "../../db/people.ts";
 import { nearIp } from "../../../../../loki-ts/src/integrations/a2a.ts";
 import { audit } from "../audit.ts";
+import { carrierArgv, commandCarrier, type Carrier } from "../carrier.ts";
 import { browserIdOf, browserLabel, hostName, mintBrowser, OPEN_LINK_MS, phoneLink, tokenMatches } from "../auth.ts";
 import { currentActor } from "../actor.ts";
 import { peerOf, screenPossible, askOnScreen, type PeerResult } from "../peer.ts";
@@ -24,8 +26,8 @@ import type { RouteCtx } from "./index.ts";
 export const SHARE_PORT = 47822;
 
 // ---- the share file: share.json beside the Hub token (0600) ----
-export interface ShareFile { on: boolean; port: number; names: string[]; cert_file: string | null; key_file: string | null; public_url: string | null }
-const NO_SHARE: ShareFile = { on: false, port: SHARE_PORT, names: [], cert_file: null, key_file: null, public_url: null };
+export interface ShareFile { on: boolean; port: number; names: string[]; cert_file: string | null; key_file: string | null; public_url: string | null; carrier: string | null; /** the address the owner gave for the carrier */ away_address: string | null; away_url: string | null; away_pid: number | null; away_since: string | null; /** the address before, so away_since moves only when it changes */ away_last: string | null }
+const NO_SHARE: ShareFile = { on: false, port: SHARE_PORT, names: [], cert_file: null, key_file: null, public_url: null, carrier: null, away_address: null, away_url: null, away_pid: null, away_since: null, away_last: null };
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 /** The share file as it is on disk; a missing or unreadable file is "off". */
 export function readShare(file: string | null | undefined): ShareFile {
@@ -33,7 +35,7 @@ export function readShare(file: string | null | undefined): ShareFile {
   try {
     const j = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
     const port = Number(j.port);
-    return { on: j.on === true, port: Number.isInteger(port) && port > 0 && port < 65536 ? port : SHARE_PORT, names: Array.isArray(j.names) ? j.names.filter((n): n is string => typeof n === "string") : [], cert_file: str(j.cert_file), key_file: str(j.key_file), public_url: str(j.public_url) };
+    return { on: j.on === true, port: Number.isInteger(port) && port > 0 && port < 65536 ? port : SHARE_PORT, names: Array.isArray(j.names) ? j.names.filter((n): n is string => typeof n === "string") : [], cert_file: str(j.cert_file), key_file: str(j.key_file), public_url: str(j.public_url), carrier: str(j.carrier), away_address: str(j.away_address), away_url: str(j.away_url), away_pid: typeof j.away_pid === "number" && j.away_pid > 1 ? j.away_pid : null, away_since: str(j.away_since), away_last: str(j.away_last) };
   } catch { return { ...NO_SHARE }; }
 }
 function writeShare(file: string, s: ShareFile): void {
@@ -49,12 +51,72 @@ const machineAddresses = (): string[] => {
   return [...new Set(out)];
 };
 const shortName = (): string => hostname().split(".")[0]!.toLowerCase();
+// ---- away from home: the one carrier of this process. Both apps of the process read its host from here ----
+let carried: { run: Carrier; pid: number | null; port: number; host: string | null } | null = null, exitHooked = false;
+const hostOf = (url: string): string | null => { try { return hostName(new URL(url).host); } catch { return null; } };
+/** True when a request came through the carrier's address over https (the carrier ends TLS there). */
+export function cameAway(c: Context): boolean {
+  const host = (c.req.header("host") ?? "").toLowerCase();
+  return !!carried?.host && hostName(host) === carried.host && (c.req.header("x-forwarded-proto") ?? "https") === "https";
+}
+function endCarried(): void {
+  const was = carried;
+  carried = null;
+  if (was?.pid) was.run.stop(was.pid);
+}
+/** A carrier left by a Hub that was killed: ended only when that process id still runs this very command. */
+function endLeft(s: ShareFile): void {
+  if (!s.away_pid || !s.carrier) return;
+  const r = spawnSync("ps", ["-p", String(s.away_pid), "-o", "command="], { encoding: "utf8" });
+  if (r.status === 0 && r.stdout.trim() === carrierArgv(s.carrier, s.port).join(" ")) { try { process.kill(s.away_pid); } catch { /* gone */ } }
+}
+const awayState = (s: ShareFile): "unset" | "on" | "waiting" | "stopped" => (!s.carrier ? "unset" : s.away_url ? "on" : carried?.pid ? "waiting" : "stopped");
+/** Ends the carrier that runs and starts the one share.json names, when the listener it carries is up in this process. Never waits for the address. */
+function carry(file: string, listening: number | null, note: (result: "intent" | "ok" | "failed", detail: string) => void): void {
+  endCarried();
+  const write = (change: Partial<ShareFile>): void => { try { writeShare(file, { ...readShare(file), ...change }); } catch { /* the folder is gone */ } };
+  const s = readShare(file);
+  if (s.away_url || s.away_pid) write({ away_url: null, away_pid: null });
+  if (!s.on || !s.carrier || s.port !== listening) return;
+  note("intent", "start the carrier");
+  const mine: NonNullable<typeof carried> = { run: null as unknown as Carrier, pid: null, port: s.port, host: s.away_address ? hostOf(s.away_address) : null };
+  mine.run = commandCarrier(s.carrier, {
+    address: s.away_address,
+    onStart: (pid) => { mine.pid = pid; write({ away_pid: pid }); },
+    onExit: (_pid, last) => {
+      if (carried !== mine) return;
+      carried = null;
+      write({ away_url: null, away_pid: null });
+      note("failed", `the carrier ended${last ? `: ${last.slice(0, 300)}` : ""}`);
+    },
+  });
+  carried = mine;
+  if (!exitHooked) {
+    exitHooked = true;
+    process.on("exit", endCarried);
+    for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => { endCarried(); process.kill(process.pid, sig); });
+  }
+  mine.run.start(s.port).then(({ url }) => {
+    if (carried !== mine) return;
+    mine.host = hostOf(url);
+    const now = readShare(file);
+    write({ away_url: url, away_last: url, away_since: url === now.away_last && now.away_since ? now.away_since : new Date().toISOString() });
+    note("ok", `on at ${url}`);
+  }).catch((e: Error) => {
+    if (carried !== mine) return; // ended on purpose, or onExit has written it down
+    carried = null;
+    write({ away_url: null, away_pid: null });
+    note("failed", e.message.slice(0, 300));
+  });
+}
 /** The names the second listener answers to: this machine's addresses, its host name, host name.local, the names the owner added and the public address. A function, so a changed address is followed. */
 export const farHosts = (share: Pick<ShareFile, "names" | "public_url">): (() => ReadonlySet<string>) => () => {
-  const set = new Set<string>(["127.0.0.1", "localhost", "::1", hostname().toLowerCase(), shortName(), `${shortName()}.local`, ...share.names.map((n) => n.toLowerCase())]);
+  // while a carrier runs, its connections come from this computer: a loopback name is then refused, so none of them passes for this computer
+  const set = new Set<string>([...(carried ? [] : ["127.0.0.1", "localhost", "::1"]), hostname().toLowerCase(), shortName(), `${shortName()}.local`, ...share.names.map((n) => n.toLowerCase())]);
   for (const list of Object.values(networkInterfaces())) for (const a of list ?? []) set.add(a.address.replace(/%.*$/, "").toLowerCase());
   const pub = share.public_url ? hostName(new URL(share.public_url).host) : null;
   if (pub) set.add(pub);
+  if (carried?.host) set.add(carried.host);
   return set;
 };
 
@@ -150,6 +212,15 @@ export function mount(ctx: RouteCtx): void {
   const peer = seam.peer ?? peerOf, screenOk = seam.screen?.possible ?? screenPossible, screenAsk = seam.screen?.ask ?? askOnScreen;
   const shareFile = ctx.shareFile ?? null;
   const asks = new Map<string, Ask>();
+  const note = (result: "intent" | "ok" | "failed", detail: string): void => { try { audit(db, { actor: "service:door", kind: "away.start", result, detail }); } catch { /* the store is closed */ } };
+  // the port of the listener this process opens (serve.ts reads the same file at start); null: there is none to carry
+  const first = !ctx.far && shareFile ? readShare(shareFile) : null;
+  const listening = first?.on ? first.port : null;
+  const carryNow = (): void => carry(shareFile!, ctx.shareState?.problem ? null : listening, note);
+  if (first?.carrier) {
+    endLeft(first);
+    setTimeout(carryNow, 0); // after serve.ts has said whether the listener is up
+  }
   /** The asks a person can still answer. One past its ten minutes ends here and is forgotten ten minutes later. */
   const live = (kind: Ask["kind"]): Ask[] => {
     for (const [id, a] of asks) {
@@ -349,7 +420,7 @@ export function mount(ctx: RouteCtx): void {
     const s = readShare(shareFile), encrypted = !!(s.cert_file && s.key_file), problem = s.on ? ctx.shareState?.problem ?? null : null;
     let company = false;
     try { company = companies(db).length > 0; } catch { /* no table */ }
-    return { on: s.on, port: s.port, /** why nothing answers on the network although the switch is on, or null */ problem, addresses: s.on && !problem ? networkAddresses(s) : [], names: s.names, encrypted, /** this computer made the certificate, so a browser warns once */ made_here: encrypted && madeHere(shareFile, s), cert: certOf(s.cert_file), sign_in: company ? "company" : "invite", public_url: s.public_url };
+    return { on: s.on, port: s.port, /** why nothing answers on the network although the switch is on, or null */ problem, addresses: s.on && !problem ? networkAddresses(s) : [], names: s.names, encrypted, /** this computer made the certificate, so a browser warns once */ made_here: encrypted && madeHere(shareFile, s), cert: certOf(s.cert_file), sign_in: company ? "company" : "invite", public_url: s.public_url, away: { through: s.carrier, url: s.away_url, since: s.away_since, state: awayState(s) } };
   };
   const ownerOnly = (c: Context): Response | null => (currentActor()?.kind === "owner" ? null : c.json({ error: "only the owner of this machine changes this", code: "owner_only" }, 403));
   act.get("/v1/share", (c) => ownerOnly(c) ?? c.json(shown(), 200, { "cache-control": "no-store" }));
@@ -358,7 +429,7 @@ export function mount(ctx: RouteCtx): void {
     if (no) return no;
     if (!ctx.local(c)) return c.json({ error: "loopback JSON requests only", code: "loopback_only" }, 403);
     if (!shareFile) return c.json({ error: "this Hub keeps no share file", code: "no_share_file" }, 409);
-    type ShareBody = { on?: unknown; /** true: https for a phone, with a certificate made here when there is none */ phone?: unknown; names?: unknown; cert?: unknown; public_url?: unknown; port?: unknown };
+    type ShareBody = { on?: unknown; /** true: https for a phone, with a certificate made here when there is none */ phone?: unknown; names?: unknown; cert?: unknown; public_url?: unknown; port?: unknown; /** { through, address? } or "off"; this computer only */ away?: unknown };
     let b: ShareBody | null = null;
     try { b = JSON.parse(await c.req.text()) as ShareBody; } catch { b = null; }
     if (!b || typeof b !== "object" || Array.isArray(b)) return c.json({ error: "send a JSON object", code: "bad_request" }, 400);
@@ -383,6 +454,17 @@ export function mount(ctx: RouteCtx): void {
       if (b.public_url === null || b.public_url === "") next.public_url = null;
       else { try { const u = new URL(String(b.public_url)); if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("scheme"); next.public_url = u.origin; } catch { return bad("public_url is an address such as https://hub.example.com", "bad_url"); } }
     }
+    if (b.away !== undefined) {
+      if (b.away === "off") { next.carrier = null; next.away_address = null; } else {
+        const { through, address } = (b.away ?? {}) as { through?: unknown; address?: unknown };
+        if (typeof through !== "string" || !through.trim() || through.length > 4000) return bad("away is off, or through: the command that carries the Hub, with {port} in it", "bad_carrier");
+        let at: string | null = null;
+        if (address !== undefined && address !== null && address !== "") {
+          try { const u = new URL(String(address)); if (u.protocol !== "https:") throw new Error("scheme"); at = u.origin; } catch { return bad("the away address is an https address such as https://hub.example.com", "bad_url"); }
+        }
+        next.carrier = through.trim(); next.away_address = at;
+      }
+    }
     let made = false;
     if (b.phone === true && !next.public_url?.startsWith("https://")) { // a proxy that ends TLS at the public address speaks http to this listener
       if (!next.cert_file) Object.assign(next, madeCert(shareFile));
@@ -391,9 +473,12 @@ export function mount(ctx: RouteCtx): void {
     const changed = made || JSON.stringify(next) !== JSON.stringify(was);
     if (changed) {
       writeShare(shareFile, next);
+      if (next.carrier !== was.carrier) audit(db, { kind: next.carrier ? "away.set" : "away.off", result: "ok", detail: next.carrier ? "a carrier command was saved" : "no carrier" });
       audit(db, { kind: next.on ? "share.on" : "share.off", result: "ok", detail: next.on ? `port ${next.port}${next.cert_file ? ", encrypted" : ""}${next.names.length ? `, names ${next.names.join(" ")}` : ""}` : "closed" });
     }
     const svc = ctx.service, restarting = changed && typeof svc?.keeperPid === "number" && !svc.leaving?.();
+    // the owner saving the same command again starts a stopped carrier; a restart starts it in the new process
+    if (!restarting && (b.away !== undefined || next.on !== was.on || next.port !== was.port)) carryNow();
     if (restarting) setTimeout(() => svc!.exit(75), 250); // after the answer has gone out; the wrapper starts the Hub again, now with the share file read
     return c.json({ ok: true, restarting });
   });
@@ -403,11 +488,14 @@ export function mount(ctx: RouteCtx): void {
     if (no) return no;
     if (!ctx.local(c)) return c.json({ error: "loopback JSON requests only", code: "loopback_only" }, 403);
     const s = readShare(shareFile), at = shareFile && s.on && !ctx.shareState?.problem ? phoneAddress(shareFile, s) : null;
+    const away = ctx.token && s.on && s.away_url ? { url: s.away_url, link: phoneLink(s.away_url, ctx.token) } : null;
+    if (away) audit(db, { kind: "open.phone_link", result: "ok", detail: "a one-time link for the away address, ten minutes" });
+    if (away && !at) return c.json({ ...away, others: [], made_here: false, fingerprint: null, away }, 200, { "cache-control": "no-store" });
     if (!ctx.token || !at) return c.json({ error: ctx.shareState?.problem ?? "This Hub is not open to a phone over https yet. Run: loki dashboard share --phone", code: "not_shared" }, 409);
     let fingerprint: string | null = null;
     if (at !== s.public_url) try { fingerprint = new X509Certificate(readFileSync(s.cert_file!)).fingerprint256; } catch { /* the page of the certificate says it */ }
     audit(db, { kind: "open.phone_link", result: "ok", detail: "a one-time link for a phone, ten minutes" });
-    return c.json({ url: at, link: phoneLink(at, ctx.token), others: at === s.public_url ? [] : networkAddresses(s).map((a) => a.url).filter((u) => u !== at), made_here: at !== s.public_url && madeHere(shareFile, s), fingerprint }, 200, { "cache-control": "no-store" });
+    return c.json({ url: at, link: phoneLink(at, ctx.token), others: at === s.public_url ? [] : networkAddresses(s).map((a) => a.url).filter((u) => u !== at), made_here: at !== s.public_url && madeHere(shareFile, s), fingerprint, ...(away ? { away } : {}) }, 200, { "cache-control": "no-store" });
   });
   // a phone that is the owner still does not open or close the network door: said plainly instead of a 404
   if (ctx.far) for (const p of ["/v1/share", "/v1/share/link"]) app.all(p, (c) => c.json({ error: "Who can reach this Hub is changed on its own computer only.", code: "loopback_only" }, 403));
