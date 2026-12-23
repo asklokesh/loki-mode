@@ -1,5 +1,5 @@
 // Events out: one address an administrator names, and the pump that sends it what happened in the Hub. New file: no route owns events sent out.
-// The pump reads the actions the Hub already writes down (server/audit.ts) and sends each once; a failed one stays listed and is not retried.
+// The pump reads the actions the Hub already writes down (server/audit.ts) and sends each once; a failed one is kept and sent again with a growing pause until it arrives or a person stops it.
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { addressRefusal, eventOf, sendEvent } from "../../../../../loki-ts/src/integrations/events_out.ts";
@@ -16,8 +16,9 @@ import { switchOn } from "./switches.ts";
 import { hubOwner, keyRef } from "./tools.ts";
 
 const SWITCH = "events_out";
-const EVERY_MS = 5_000, BATCH = 50;
+const EVERY_MS = 5_000, BATCH = 50, FIRST_PAUSE_MS = 30_000, LONGEST_PAUSE_MS = 3_600_000;
 interface Out { org_id: string; address: string; secret_ref: string | null; last_test: string | null; cursor_at: string }
+interface Kept { id: string; type: string; subject: string; tries: number }
 interface Act { id: number; ts: string; kind: string; target: string; result: string; detail: string | null }
 
 const outOf = (sqlite: Database, org: string): Out | null => sqlite.query("select org_id, address, secret_ref, last_test, cursor_at from events_out where org_id = ?").get(org) as Out | null;
@@ -39,6 +40,25 @@ async function deliver(out: Out, e: ReturnType<typeof eventOf>): Promise<{ ok: b
   return r.ok ? { ok: true, note: "the address took the event" } : { ok: false, note: r.reason };
 }
 
+/** How one try ended. A failed one is due again after a pause that doubles each time. */
+function settle(sqlite: Database, org: string, id: string, tries: number, r: { ok: boolean; note: string }): void {
+  const next = r.ok ? null : new Date(Date.now() + Math.min(FIRST_PAUSE_MS * 2 ** Math.max(0, tries - 1), LONGEST_PAUSE_MS)).toISOString();
+  sqlite.query("update events_sent set state = ?, note = ?, tries = ?, next_try_at = ? where id = ? and org_id = ?").run(r.ok ? "sent" : "failed", r.note, tries, next, id, org);
+}
+
+/** Sends one kept event again, rebuilt from the action it was made from. Null when it cannot be rebuilt or another pass holds it. */
+async function again(ctx: RouteCtx, sqlite: Database, org: string, out: Out, k: Kept): Promise<{ ok: boolean; note: string } | null> {
+  const a = sqlite.query("select id, ts, kind, target, result, detail from actions where org_id = ? and id = ?").get(org, Number(k.id.replace(/^audit-/, ""))) as Act | null;
+  if (!a) {
+    sqlite.query("update events_sent set stopped = 1, note = 'what this event told of is no longer kept' where id = ? and org_id = ?").run(k.id, org);
+    return null;
+  }
+  if (!sqlite.query("update events_sent set state = 'pending' where id = ? and org_id = ? and state = 'failed'").run(k.id, org).changes) return null;
+  const r = await deliver(out, { ...eventOf(ctx.publicUrl ?? "", a.kind, redactSecrets(a.target ?? ""), dataOf(a), new Date(a.ts)), id: k.id });
+  settle(sqlite, org, k.id, k.tries + 1, r);
+  return r;
+}
+
 /** One pass: sends the owner organisation's newer actions in order. Nothing is sent while the switch is off, no address is set or a stop holds. */
 async function pump(ctx: RouteCtx, sqlite: Database): Promise<void> {
   const org = ownerOrg(ctx.db);
@@ -46,6 +66,13 @@ async function pump(ctx: RouteCtx, sqlite: Database): Promise<void> {
   const may = (): Out | null => (switchOn(sqlite, org, SWITCH) && !stoppedFor(sqlite, { org }) ? outOf(sqlite, org) : null);
   const first = may();
   if (!first) return;
+  const due = sqlite.query("select id, type, subject, tries from events_sent where org_id = ? and state = 'failed' and stopped = 0 and next_try_at is not null and next_try_at <= ? order by next_try_at, id limit ?")
+    .all(org, new Date().toISOString(), BATCH) as Kept[];
+  for (const k of due) {
+    const out = may();
+    if (!out || out.address !== first.address) return;
+    await again(ctx, sqlite, org, out, k);
+  }
   // what happened while the switch was off is not sent when it comes on
   const on = (sqlite.query("select at from org_switches where org_id = ? and name = ?").get(org, SWITCH) as { at: string } | null)?.at ?? "";
   const since = on > first.cursor_at ? on : first.cursor_at;
@@ -58,7 +85,7 @@ async function pump(ctx: RouteCtx, sqlite: Database): Promise<void> {
     const claimed = sqlite.query("insert into events_sent (id, org_id, type, subject, state, note, at) values (?, ?, ?, ?, 'pending', null, ?) on conflict (id) do nothing").run(e.id, org, e.type, e.subject, new Date().toISOString());
     if (!claimed.changes) continue;
     const r = await deliver(out, e);
-    sqlite.query("update events_sent set state = ?, note = ? where id = ? and org_id = ?").run(r.ok ? "sent" : "failed", r.note, e.id, org);
+    settle(sqlite, org, e.id, 1, r);
     sqlite.query("update events_out set cursor_at = ? where org_id = ? and address = ? and cursor_at < ?").run(a.ts, org, out.address, a.ts);
   }
 }
@@ -79,7 +106,7 @@ export function mount(ctx: RouteCtx): void {
   const ownerOnly = (c: Context) => bad(c, "Only the organisation that owns this Hub sends events out.", "owner_only", 403);
   const answer = (sqlite: Database) => {
     const org = orgOfCaller(sqlite), out = outOf(sqlite, org), on = switchOn(sqlite, org, SWITCH);
-    const sent = sqlite.query("select id, type, subject, state, note, at from events_sent where org_id = ? order by at desc, id desc limit ?").all(org, BATCH);
+    const sent = sqlite.query("select id, type, subject, state, note, at, tries, next_try_at, stopped from events_sent where org_id = ? order by at desc, id desc limit ?").all(org, BATCH);
     const say = !out ? "No events address is set." : !on ? "Events out is off, so nothing is sent." : stoppedFor(sqlite, { org }) ? "Work is stopped, so no events are sent." : `Events are sent to ${out.address}.`;
     return { out: out ? { address: out.address, secret_ref: out.secret_ref, last_test: out.last_test } : null, sent, on, say, can: { set: maySet() && owners(org) } };
   };
@@ -146,6 +173,34 @@ export function mount(ctx: RouteCtx): void {
     return c.json({ ...answer(sqlite), say: r.ok ? "The test event was taken." : `The test event failed: ${r.note}.` });
   });
 
+  act.post("/v1/events/out/sent/:id", async (c) => {
+    const sqlite = ctx.sqlite;
+    if (!sqlite) return noStore(c);
+    const org = orgOfCaller(sqlite);
+    if (!switchOn(sqlite, org, SWITCH)) return bad(c, "Events out is off.", "off", 404);
+    if (!person()) return personOnly(c);
+    if (!owners(org)) return ownerOnly(c);
+    let what: unknown;
+    try { what = (JSON.parse(await c.req.text()) as Record<string, unknown> | null)?.["act"]; } catch { return bad(c, "A JSON object is required."); }
+    if (what !== "again" && what !== "stop") return bad(c, "act is again or stop.");
+    if (what === "again" && stoppedFor(sqlite, { org })) return bad(c, "Work is stopped, so nothing is sent.", "stopped", 409);
+    const k = sqlite.query("select id, type, subject, tries from events_sent where org_id = ? and id = ? and state = 'failed'").get(org, c.req.param("id")) as Kept | null;
+    if (!k) return bad(c, "No failed event of that name.", "not_found", 404);
+    const out = outOf(sqlite, org);
+    if (what === "again" && !out) return bad(c, "No events address is set.", "not_found", 404);
+    const done = intent(`events.${what}`, k.id, org);
+    if (!done) return notWritten(c);
+    if (what === "stop") {
+      sqlite.query("update events_sent set stopped = 1 where id = ? and org_id = ?").run(k.id, org);
+      done(true);
+      return c.json({ ...answer(sqlite), say: "This event is not sent again." });
+    }
+    sqlite.query("update events_sent set stopped = 0 where id = ? and org_id = ?").run(k.id, org);
+    const r = await again(ctx, sqlite, org, out!, k);
+    done(!!r?.ok);
+    return c.json({ ...answer(sqlite), say: r?.ok ? "The address took the event." : `It did not arrive: ${r?.note ?? "it could not be sent"}.` });
+  });
+
   const sqlite = ctx.sqlite;
   if (!sqlite || ctx.far) return;
   let busy = false, begun = false;
@@ -153,8 +208,8 @@ export function mount(ctx: RouteCtx): void {
     if (busy) return;
     busy = true;
     void (async () => {
-      // an event that was being sent when the Hub stopped has no answer: it is not sent twice, and it does not say Sending for ever
-      if (!begun) sqlite.query("update events_sent set state = 'failed', note = 'the Hub stopped before the address answered' where state = 'pending'").run();
+      // an event that was being sent when the Hub stopped has no answer: it is sent again under the same id, so the receiver can tell it is the same one
+      if (!begun) sqlite.query("update events_sent set state = 'failed', note = 'the Hub stopped before the address answered', next_try_at = ? where state = 'pending'").run(new Date().toISOString());
       begun = true;
       await pump(ctx, sqlite);
     })()
