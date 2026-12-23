@@ -30,7 +30,7 @@ import { planStart, runCheck } from "../spawn.ts";
 import { askEnabled } from "./ask.ts";
 import { mayAct } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
-import { enqueueHubBrief } from "./queue.ts";
+import { enqueueHubBrief, queueSettings } from "./queue.ts";
 import { switchOn } from "./switches.ts";
 
 const ADAPTERS: readonly ChatAdapter[] = [slackChat, standInChat];
@@ -81,6 +81,7 @@ export function mount(ctx: RouteCtx): void {
 
   const askLoki = async (a: ChatAdapter, m: ChatMention, id: string, trace: string): Promise<void> => {
     if (!askEnabled() || !(db.$client instanceof Database)) { await say(a, m, id, "Ask is off on this Hub, so I cannot answer questions here."); return; }
+    if (queueSettings(sql()).halted) { await say(a, m, id, "Everything on this Hub is stopped, so I do not answer until a person lifts the stop.", "refused"); return; }
     const held = { ...process.env };
     setPolicy(held, policyFor(db, ownerOrg(db)));
     const refused = endpointRefusal(modelEndpoint("claude", held), held);

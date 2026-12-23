@@ -14,6 +14,7 @@ import { audit } from "../audit.ts";
 import { askedView, currentActor } from "../auth.ts";
 import { spawnStart } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
+import { queueSettings } from "./queue.ts";
 
 const OWNER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const REPO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
@@ -90,6 +91,7 @@ export function mount(ctx: RouteCtx): void {
     if (!ctx.local(c)) return bad(c, `Run loki onboard org ${owner} on a machine that can clone its repositories.`, "not_local", 409);
     const v = askedView(c, db);
     if (v instanceof Response) return v;
+    if (queueSettings(sqlite()).halted) return bad(c, "Everything on this Hub is stopped. Lift the stop first.", "stopped", 409);
     const key = owner.toLowerCase();
     if (scanning.has(key)) return c.json(answer(v.view, owner));
     scanning.add(key);
