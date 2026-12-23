@@ -405,6 +405,7 @@ export function mount(ctx: RouteCtx): void {
       }
       let b: Record<string, unknown> = {};
       try { b = JSON.parse(await c.req.text()) as Record<string, unknown>; } catch { return c.json({ error: "invalid JSON" }, 400); }
+      if (!b || typeof b !== "object" || Array.isArray(b)) return c.json({ error: "the request body must be a JSON object", code: "bad_body" }, 400);
       const text = (k: string): string => (typeof b[k] === "string" ? clean(b[k] as string) : "");
       const repo = typeof b["repo"] === "string" ? b["repo"] : "", target = typeof b["target"] === "string" ? b["target"] : "", environment = typeof b["environment"] === "string" ? b["environment"] : "";
       const reason = text("reason"), program = text("program"), by = text("by"), via = text("via"), commit = text("commit");

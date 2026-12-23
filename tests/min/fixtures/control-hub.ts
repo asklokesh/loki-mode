@@ -1725,9 +1725,11 @@ await leg("crash: a body that is not an object is a 4xx on every write route", a
   for (const w of writes) {
     const [method, path] = w.split(" ") as [string, string];
     if (path === "/v1/knowledge/mcp") continue;
-    for (const body of ["null", "[]", "5", '"x"']) { // none of these reaches a route, so nothing is started or spawned
-      const r = await t.app.fetch(new Request(`http://127.0.0.1${path.replace(/:[a-z]+/g, "x")}`, { method, headers: { host: "127.0.0.1", "content-type": "application/json" }, body }), LOOP);
-      if (r.status < 400 || r.status >= 500) bad.push(`${w} ${body} ${r.status}`);
+    for (const body of ["null", "[]", "5", '"x"']) for (const type of ["application/json", null]) { // none of these starts or spawns anything
+      // the body is sent as bytes when no type is named, so none is filled in
+      const r = await t.app.fetch(new Request(`http://127.0.0.1${path.replace(/:[a-z]+/g, "x")}`, { method, headers: { host: "127.0.0.1", ...(type ? { "content-type": type } : {}) }, body: type ? body : new TextEncoder().encode(body) }), LOOP);
+      // with no type named a route may take a body it never reads; what it may not do is fail on it
+      if (r.status >= 500 || (type && r.status < 400)) bad.push(`${w} ${body} ${type ?? "no type"} ${r.status}`);
     }
   }
   ok(writes.length > 40, `write routes found: ${writes.length}`);
