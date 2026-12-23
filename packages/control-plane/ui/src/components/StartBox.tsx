@@ -3,7 +3,8 @@
 // button shows what Loki promises and what it should cost before anything is spent. These are the fields POST /v1/start takes (server/spawn.ts planStart),
 // plus new_app; POST /v1/contract takes the same input for the preview and POST /v1/repos/add puts a repository on this machine.
 import { useEffect, useState, type ReactNode } from "react";
-import { Button, Checkbox, Dialog, Field, Fold, Select, TextArea, TextField } from "./Controls";
+import { Button, Checkbox, Dialog, Field, Fold, Segmented, Select, TextArea, TextField } from "./Controls";
+import { useTalk } from "./Talk";
 import { useTouch } from "../lib/touch";
 import { usePhone } from "./Table";
 import { Icon } from "./Icon";
@@ -210,8 +211,12 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   return frame ? <>{frame(form, inFoot ? acts : undefined)}</> : form;
 }
 
-/** New work: the start box in a dialog. */
+/** New work: the start box, or a thread with Loki, in one dialog. */
 export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { open: boolean; onClose: () => void; origins: string[]; defaultRepo: string | null; onStarted: () => void }) {
+  const [tab, setTab] = useState("start");
+  const talk = useTalk(open && tab === "talk", onClose);
   if (!open) return null;
-  return <StartBox defaultRepo={defaultRepo} origins={origins} onStarted={onStarted} onFollow={onClose} autoFocus ids="nw" frame={(body, foot) => <Dialog title="New work" onClose={onClose} foot={foot}>{body}</Dialog>} />;
+  const tabs = <Segmented label="How to ask" value={tab} options={[{ value: "start", label: "Start" }, { value: "talk", label: "Talk" }]} onChange={setTab} />;
+  // one dialog for both tabs, so the start box keeps what was typed
+  return <StartBox defaultRepo={defaultRepo} origins={origins} onStarted={onStarted} onFollow={onClose} autoFocus ids="nw" frame={(body, foot) => <Dialog title="New work" onClose={onClose} foot={tab === "talk" ? talk.foot : foot}>{tabs}{tab === "talk" ? talk.body : <>{body}</>}</Dialog>} />;
 }

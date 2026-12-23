@@ -1,0 +1,65 @@
+// The thread a signed-in person has with Loki. New file: no component owned a conversation with Loki inside the Hub.
+// It gives a dialog its two parts, so the field and the send button stay in the foot, above the keyboard of a phone.
+import { useEffect, useState, type ReactNode } from "react";
+import { getTalk, getThreads, sayLine, sayYes, type TalkAnswer } from "../lib/talk";
+import { href } from "../lib/router";
+import { Button, TextField } from "./Controls";
+import { Time } from "./Status";
+
+const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/** How often a thread with a question still open is read again, and how often one with work still open. */
+const ASKING_MS = 3000, WORKING_MS = 15_000;
+
+export function useTalk(active: boolean, onFollow: () => void): { body: ReactNode; foot: ReactNode } {
+  const [a, setA] = useState<TalkAnswer | null>(null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const run = (job: () => Promise<TalkAnswer>, done?: () => void): void => {
+    setBusy(true);
+    setErr(null);
+    job().then((x) => { setA(x); done?.(); }, (e: unknown) => setErr(words(e))).finally(() => setBusy(false));
+  };
+  // the newest thread of this person, once the tab is opened
+  useEffect(() => {
+    if (!active || a) return;
+    let live = true;
+    getThreads().then((t) => (t.threads[0] ? getTalk(t.threads[0].id) : null)).then((x) => { if (live && x) setA((now) => now ?? x); }, (e: unknown) => { if (live) setErr(words(e)); });
+    return () => { live = false; };
+  }, [active, a]);
+  const thread = a?.thread ?? null, asking = a?.lines.at(-1)?.by === "person";
+  useEffect(() => {
+    if (!active || !thread || (!asking && !a?.work)) return;
+    const timer = setInterval(() => { getTalk(thread).then((x) => setA((now) => (now?.thread === x.thread ? x : now)), () => {}); }, asking ? ASKING_MS : WORKING_MS);
+    return () => clearInterval(timer);
+  }, [active, thread, asking, a?.work]);
+  const plan = a?.lines.filter((l) => l.waits).at(-1);
+  const body = (
+    <div>
+      {a && a.lines.length ? (
+        <>
+          <ul>
+            {a.lines.map((l) => (
+              <li key={l.id}>
+                <strong>{l.by === "loki" ? "Loki" : "You"}</strong> <span className="lk-f3"><Time at={l.at} /></span>
+                <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{l.text}</div>
+                {l === plan && l.item_id === null && a.can.start && thread ? <Button kind="main" disabled={busy} onClick={() => run(() => sayYes(thread, l.waits!.shown))}>Yes, start this</Button> : null}
+              </li>
+            ))}
+          </ul>
+          {asking ? <p className="lk-note" role="status">Loki is reading.</p> : null}
+          {a.work ? <p><a href={href.work(a.work)} onClick={onFollow}>Open the work</a></p> : null}
+          <Button disabled={busy} onClick={() => setA({ thread: null, title: "", lines: [], work: null, say: "", can: a.can })}>New thread</Button>
+        </>
+      ) : <p className="lk-note">Ask a question, for example: what waits for me? Or start work: start owner/repo and then what to do.</p>}
+      {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
+    </div>
+  );
+  const foot = (
+    <form style={{ display: "flex", gap: 8, alignItems: "end", width: "100%" }} onSubmit={(e) => { e.preventDefault(); const said = text.trim(); if (said) run(() => sayLine(thread, said), () => setText("")); }}>
+      <div style={{ flex: 1, minWidth: 0 }}><TextField label="Your line" value={text} onChange={(e) => setText(e.target.value)} autoComplete="off" /></div>
+      <Button kind="main" type="submit" disabled={busy || !text.trim()}>Send</Button>
+    </form>
+  );
+  return { body, foot };
+}
