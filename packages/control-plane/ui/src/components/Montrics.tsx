@@ -165,7 +165,7 @@ const PART_COLUMNS: Column<BuildPart>[] = [
   { key: "usd", label: "Dollars", num: true, cell: (p) => measured(p.usd, (n) => n.toFixed(2)) },
   { key: "minutes", label: "Minutes", num: true, cell: (p) => measured(p.minutes, String) },
   { key: "sessions", label: "Sessions", num: true, cell: (p) => p.sessions },
-  { key: "share", label: "Share", num: true, cell: (p) => measured(p.share_pct, (n) => `${n} percent`) },
+  { key: "share", label: "Share", num: true, cell: (p) => measured(p.share_pct, (n) => `${n}%`) },
 ];
 
 /** Where the time and the dollars of a delivered piece go: one bar per part of the road, as the Hub counted it. */
