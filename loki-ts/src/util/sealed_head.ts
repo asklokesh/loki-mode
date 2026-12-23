@@ -69,3 +69,11 @@ export async function headCovered(repoDir: string, run: string, sealed: SealedHe
   const at = (a: string): string => (a === "HEAD" ? prHead : a === "HEAD^" ? `${prHead}^` : a.startsWith("HEAD:") ? `${prHead}:${a.slice(5)}` : a);
   return wallChild(async (args) => readGit(repoDir, args.map(at)), run, repoDir, sealed.wallFiles);
 }
+
+/** The commit to ask a merge for: the tip of the run's branch when it is the run's Wall child of the sealed commit, else the sealed commit. null when the receipt does not hold. */
+export async function mergeHeadOf(repoDir: string, run: string, branch: string): Promise<string | null> {
+  const sealed = sealedHeadOf(repoDir, run, null);
+  if ("error" in sealed) return null;
+  const tip = readGit(repoDir, ["rev-parse", "--verify", "-q", `${branch}^{commit}`]).out.trim();
+  return (await headCovered(repoDir, run, sealed, tip)) ? tip : sealed.head;
+}

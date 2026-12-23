@@ -898,7 +898,7 @@ export interface Need {
   /** the stored reading of a finished run (routes/needs.ts riskOf); null when the run has none: no reading is never "routine" */ risk?: RiskView | null;
   /** The group it stands in, the one order of the queue (server needsQueue); repeats of one cause in one repository are one row that stands for that many, with its members. */
   group?: NeedGroup; cause_key?: string | null; repeats?: number; members?: { id: string; title: string; at: string | null }[];
-  asked_by?: string | null; owner?: string | null; stale?: boolean; due_at?: string | null; /** why it waits, in at most eight words */ short?: string; promises?: { proven: number; total: number } | null;
+  asked_by?: string | null; owner?: string | null; stale?: boolean; due_at?: string | null; /** why it waits, in a few words */ short?: string; promises?: { proven: number; total: number } | null;
 }
 export type NeedGroup = "harm" | "questions" | "yes" | "review" | "stopped" | "old";
 export const NEED_GROUPS: readonly NeedGroup[] = ["harm", "questions", "yes", "review", "stopped", "old"];

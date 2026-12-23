@@ -2050,6 +2050,102 @@ await leg("a start with tries 2 hands the engine two tries; one or none hands it
   const seven = await post(t, "/v1/start", { body: { target: "sort the imports", repo: "repo", tries: 7 } });
   eq([seven.status, spawned.length - s0], [400, 2], "refused, nothing started");
   t.close();
+// The 13.34.0 join. Plants: decidedBefore skips the r.j.decision check or the org check; montrics keeps a judge event of usd 0; shortText cuts by
+// a count of words; mergeLine drops the draft or the done condition; armByPerson does not read the run record.
+await leg("a hole decided does_not_apply in one repository shows that decision on the same hole in another, until it has its own or the first is withdrawn", async () => {
+  const { decidedBefore } = await import(join(CP, "server/routes/holes.ts"));
+  const now = "2026-12-20T00:00:00.000Z", d = (kind: string, at: string) => ({ kind, reason: "not used", until: null, by: "ann", at });
+  const row = (repo: string, decisions: unknown[] = [], org = "o1", own: unknown = null) => ({ org, f: { repo, ecosystem: "npm", name: "left", group: "G" }, j: { decision: own }, decisions }) as never;
+  const a = row("acme/a", [d("does_not_apply", "2026-12-01T00:00:00.000Z")]), b = row("acme/b");
+  eq(decidedBefore([a, b], b, now)?.repo, "acme/a", "shown on the other repository");
+  const own = row("acme/b", [d("does_not_apply", "2026-12-02T00:00:00.000Z")], "o1", { kind: "does_not_apply" });
+  eq(decidedBefore([a, own], own, now), null, "it has its own decision");
+  eq(decidedBefore([row("acme/a", [d("does_not_apply", "2026-12-01T00:00:00.000Z"), d("withdraw", "2026-12-02T00:00:00.000Z")]), b], b, now), null, "withdrawn");
+  const c = row("acme/c", [], "o2");
+  eq(decidedBefore([a, c], c, now), null, "another organisation");
+});
+await leg("the dollars of a judge call are a part of building, and a judge event of usd 0 adds none", async () => {
+  const S = await import(join(ROOT, "loki-ts/src/measures/stages.ts"));
+  const piece = { id: "p", asked_at: null, started_at: null, ended_at: null, merged_at: null, live_at: null, runs: ["s/r"] };
+  const cost = (session: string, usd: number) => ({ run: "s/r", stage: "implement", session, usd, seconds: null, own_agents: false, tokens: null });
+  const answer = S.stageRows([piece], [], [], [cost("s1", 1), cost("judge:k1", 0.25)], []);
+  eq(answer.rows.find((r: { key: string }) => r.key === "build")?.parts?.find((x: { key: string }) => x.key === "judging")?.usd, 0.25, "the judging part");
+  const t = mk(), events = runEvents("judge-run", { repo: "acme/api", verdict: "VERIFIED" });
+  events.splice(events.length - 1, 0, ev("judge-run", 0, "cost", { session_id: "s1", usd: 1 }, "implement"), ev("judge-run", 0, "judge", { key: "k1", usd: 0.25 }, "implement"), ev("judge-run", 0, "judge", { key: "k2", usd: 0 }, "implement"));
+  await ingestNow(t, "srcJudge", "judge-run", events);
+  eq((await call(t, "/v1/montrics/stages")).json.usd_not_delivered, 1.25, "the run's dollars hold the judge call once");
+  const { localStages } = await import(join(ROOT, "loki-ts/src/measures/local.ts")); // loki stats stages counts what the Hub counts
+  const here = join(T, "judge-local"), log = join(here, ".loki/runs/judge-run");
+  mkdirSync(log, { recursive: true });
+  writeFileSync(join(log, "events.jsonl"), `${events.map((e) => JSON.stringify(e)).join("\n")}\n`);
+  eq(localStages(here).usd_not_delivered, 1.25, "the same dollars from the log of this checkout");
+  t.close();
+});
+await leg("the short reason a piece waits never ends in a comma or the word then", async () => {
+  const { shortText } = await import(join(CP, "server/routes/needs.ts"));
+  for (const why of ["Sign in to your AI provider again, then start the run again from the Hub.", "This change deletes rows of the live database and cannot be taken back, so a person must say yes.", "Should the export keep the old column names for the reports that still read them, or take the new ones?"]) {
+    const short = shortText(why);
+    ok(!/(,|\bthen)\s*$/.test(short), `${why} -> ${short}`);
+  }
+});
+await leg("the merge command is named only for a ready, sealed, VERIFIED change", async () => {
+  const { mergeLine } = await import(join(ROOT, "loki-ts/src/engine10/output.ts"));
+  const head = "a".repeat(40), r = { label: "VERIFIED", verdict: "VERIFIED", done: "1 of 1", left: [], pr_url: "https://github.com/acme/api/pull/7" };
+  eq(mergeLine(r as never, head, false), `loki deliver arm 7 --head ${head} --by "$USER"`, "the full case");
+  eq([mergeLine(r as never, head, true), mergeLine({ ...r, label: "TESTED" } as never, head, false), mergeLine({ ...r, left: [{}] } as never, head, false), mergeLine({ ...r, done: null } as never, head, false), mergeLine(r as never, "a".repeat(39), false)], [null, null, null, null, null], "draft, TESTED, one left, no acceptance line, short head");
+});
+await leg("arming from a terminal refuses a run not VERIFIED or sealed at another commit, and with no record says Loki did not check it", async () => {
+  const { armByPerson, personArms } = await import(join(ROOT, "loki-ts/src/ship/deliver_local.ts"));
+  const { shipRecordDir } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const R = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
+  const head = "a".repeat(40);
+  const arm = async (name: string, run: { verdict: string; sealed: string; repo?: string } | null, more?: (dir: string, repo: string) => void) => {
+    const home = join(T, `arm-${name}`), repo = join(home, "repo"), bin = join(home, "bin");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    execFileSync("git", ["-C", repo, "remote", "add", "origin", "https://github.com/acme/api.git"]);
+    writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash\ncase "$1 $2" in "pr view") printf '{"state":"OPEN","headRefOid":"${head}","baseRefName":"main","autoMergeRequest":null}' ;; esac\nexit 0\n`, { mode: 0o755 });
+    const env = { ...process.env, HOME: home, LOKI_HOME: join(home, ".loki"), PATH: `${bin}:${process.env.PATH}` };
+    if (run) {
+      const dir = R.repoRecord(repo, { env }).dir;
+      R.appendRun(dir, { ev: "start", run_id: "arm-run", host_id: "h", source_id: "s", path: repo, kind: "user", issue: null, branch: "loki/x", started_at: ts() });
+      R.appendRun(dir, { ev: "end", run_id: "arm-run", host_id: "h", ended_at: ts(), verdict: run.verdict, pr_url: `https://github.com/${run.repo ?? "acme/api"}/pull/7`, pushed: true, worktree: "none", kept_reason: null, copy: "copy" });
+      mkdirSync(join(dir, "copy"), { recursive: true });
+      writeFileSync(join(dir, "copy", "receipt.json"), JSON.stringify({ head_sha: run.sealed }));
+      more?.(dir, repo);
+    }
+    const got = await armByPerson(repo, "7", head, "ann", env);
+    return { ...got, armed: personArms(shipRecordDir(repo, env)).has("7") };
+  };
+  const tested = await arm("tested", { verdict: "TESTED", sealed: head });
+  eq([tested.ok, tested.armed], [false, false], tested.say);
+  const moved = await arm("moved", { verdict: "VERIFIED", sealed: "b".repeat(40) });
+  eq([moved.ok, moved.armed], [false, false], moved.say);
+  // plants: read a run with no end as going whether or not its process lives; take the last line of the record for the newest run; match the address of the
+  // pull request as well as its number
+  const { processStartTime } = await import(join(ROOT, "loki-ts/src/util/run_pid.ts"));
+  const { rawHostId } = await import(join(ROOT, "loki-ts/src/util/outbox.ts"));
+  const good = { verdict: "VERIFIED", sealed: head };
+  const start = (repo: string, run_id: string, over: object = {}) => ({ ev: "start", run_id, host_id: rawHostId(), source_id: "s", path: repo, kind: "user", issue: null, branch: "loki/x", started_at: ts(), ...over });
+  const dead = await arm("dead", good, (dir, repo) => R.appendRun(dir, start(repo, "arm-later")));
+  eq([dead.ok, dead.armed], [true, true], `a run that died is not going: ${dead.say}`);
+  const going = await arm("going", good, (dir, repo) => {
+    R.appendRun(dir, start(repo, "arm-later"));
+    mkdirSync(join(repo, ".loki/runs/arm-later"), { recursive: true });
+    writeFileSync(join(repo, ".loki/runs/arm-later/run.pid"), JSON.stringify({ pid: process.pid, start: processStartTime(process.pid), argv: [], run_id: "arm-later" }));
+  });
+  eq([going.ok, going.armed, going.say.includes("still working")], [false, false, true], going.say);
+  const older = await arm("older", good, (dir) => {
+    R.appendRun(dir, start("", "e10-20200101T000000Z-aaaa", { host_id: "remote" }));
+    R.appendRun(dir, { ev: "end", run_id: "e10-20200101T000000Z-aaaa", host_id: "remote", ended_at: ts(), verdict: null, pr_url: "https://github.com/acme/api/pull/7", pushed: true, worktree: "none", kept_reason: null, copy: null });
+  });
+  eq([older.ok, older.armed], [true, true], `an older run read in later is not the newest: ${older.say}`);
+  const renamed = await arm("renamed", { verdict: "TESTED", sealed: head, repo: "acme/old" });
+  eq([renamed.ok, renamed.armed], [false, false], `the repository was renamed: ${renamed.say}`);
+  const none = await arm("none", null);
+  eq([none.ok, none.armed], [true, true], none.say);
+  ok(none.say.includes("Loki did not build or check this pull request."), none.say);
 });
 
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
