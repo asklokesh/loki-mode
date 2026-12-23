@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { runScript, stubbedApp, type ProveOptions } from "../features/app_proof.ts";
+import { appAnswers, runScript, stubbedApp, type Outcome, type ProveOptions } from "../features/app_proof.ts";
 import { ensureSub, repoId, writeAtomic } from "../util/repo_record.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { actIds, appendShip, newShipId, personOf, readShip, sessionProblem, shipRecordDir, type ReadLine } from "./ledger.ts";
@@ -193,6 +193,7 @@ export function journeysAnswer(repoDir: string, at: string, env: NodeJS.ProcessE
     else against.push(`${clean(j.words)}: its check was never seen to fail when the feature is taken away, so it does not count.`);
     if (s?.flaky) against.push(`${clean(j.words)}: its check failed and then passed on the same commit, so it does not count.`);
     if (!r) against.push(`${clean(j.words)}: not run on this commit.`);
+    else if (r.ok === null) against.push(`${clean(j.words)}: Loki cannot tell: ${clean(r.say)}`);
     else if (r.ok !== true) against.push(`${clean(j.words)}: fails: ${clean(r.say)}`);
     else if (shown && !s.flaky) out.passing++;
   }
@@ -212,6 +213,7 @@ export function passedIn(repoDir: string, id: string, inBuild: (commit: string) 
   return [...(s?.lived ?? []), ...passed].some(inBuild);
 }
 
+const NOBODY = "the app did not answer";
 /** Runs the check of each confirmed journey against `url` and keeps what was seen. An agent session stores nothing: it could name any address. */
 export async function checkJourneys(repoDir: string, a: { at: string; url: string; target?: string; /** with at live: the build that is there */ build?: string | null; prove?: boolean }, env: NodeJS.ProcessEnv = process.env): Promise<JourneysAnswer> {
   if (sessionProblem(env) || (a.at !== "live" && !COMMIT.test(a.at))) return journeysAnswer(repoDir, a.at, env);
@@ -226,16 +228,25 @@ export async function checkJourneys(repoDir: string, a: { at: string; url: strin
     if (state !== "confirmed") continue;
     const script = join(resolve(repoDir), j.check);
     const made = (ok: boolean | null, say: string): JourneyResult => ({ ok, say: clean(say), at: new Date().toISOString(), commit });
-    const first = await runScript(script, a.url, j.id, n, { dir });
+    // a script ends the same way when the app is wrong and when nobody answers, so the address itself is asked before it runs and after it failed
+    const silent = async (o: Outcome): Promise<boolean> => o.unanswered === true || (o.state === "not_shown" && !(await appAnswers(a.url)));
     let flaky = false;
-    let result = made(first.state === "shown" ? true : first.state === "not_shown" ? false : null, first.reason);
-    if (first.state === "not_shown") {
-      const again = await runScript(script, a.url, `${j.id}.again`, n, { dir });
-      if (again.state === "shown") {
-        flaky = true;
-        result = made(null, "it failed and then passed on the same commit, so it is flaky");
-      } else if (again.state !== "not_shown") {
-        result = made(null, again.reason);
+    let result = made(null, NOBODY);
+    if (await appAnswers(a.url)) {
+      const first = await runScript(script, a.url, j.id, n, { dir });
+      result = made(first.state === "shown" ? true : first.state === "not_shown" ? false : null, first.reason);
+      if (await silent(first)) {
+        result = made(null, NOBODY);
+      } else if (first.state === "not_shown") {
+        const again = await runScript(script, a.url, `${j.id}.again`, n, { dir });
+        if (again.state === "shown") {
+          flaky = true;
+          result = made(null, "it failed and then passed on the same commit, so it is flaky");
+        } else if (again.state !== "not_shown") {
+          result = made(null, again.reason);
+        } else if (await silent(again)) {
+          result = made(null, NOBODY);
+        }
       }
     }
     let shown: JourneyResult | null = null;
@@ -248,6 +259,7 @@ export async function checkJourneys(repoDir: string, a: { at: string; url: strin
           const r = await runScript(script, stub.url, `${j.id}.stub`, n, { dir });
           shown = r.state === "shown" ? made(false, "the check passed with the feature taken away")
             : r.state !== "not_shown" ? made(null, r.reason)
+            : await silent(r) ? made(null, NOBODY)
             : stub.hits() === 0 ? made(null, "the check failed without calling any of its routes")
             : made(true, r.reason);
         } finally {

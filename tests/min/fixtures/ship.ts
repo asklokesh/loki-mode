@@ -1498,6 +1498,35 @@ await leg("J8 one look at the live app holds for its minutes, not past a new bui
   eq(seen.size, 23, "each had its turn");
 });
 
+await leg("J10 an app that does not answer is never read as a journey that fails, and leaves no mark on the journey; a wrong answer still is", async () => { // plant: read exit 1 as a failure
+  const { localDeps } = await import(src("ship/deliver_local.ts"));
+  let how: "up" | "down" | "wrong" = "up";
+  const open = (port = 0) => Bun.serve({ port, hostname: "127.0.0.1", fetch: () => (how === "down" ? new Response("no", { status: 503 }) : how === "wrong" ? new Response("no", { status: 404 }) : new Response("page /hello")) });
+  let live = open();
+  const port = live.port!;
+  try {
+    const dir = withJourney();
+    writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [target({ url: { production: `http://127.0.0.1:${port}` } })] } }));
+    await journeys.confirmJourney(dir, "hello", "Dana");
+    eq((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, true, "on");
+    const commit = head(dir);
+    eq((await journeys.checkJourneys(dir, { at: commit, url: `http://127.0.0.1:${port}`, prove: true })).may, true, "it passes on this build");
+    ledger.appendShip(place(dir).recordDir, { id: ledger.newShipId(new Date()), kind: "deploy", at: new Date().toISOString(), target: "web", environment: "production", commit, by: "Dana", data: { end: "accepted", rehearsal: true, now: { commit, state: "live", healthy: true, url: null }, verified: true } });
+    const ask = async () => { const r = await localDeps(dir).journeys("live"); return r.ok ? r.value.may : r.reason; };
+    eq(await ask(), true, "up");
+    how = "down";
+    const door = await ask();
+    live.stop(true);
+    const gone = await ask();
+    how = "up";
+    live = open(port);
+    eq([door, gone, await ask(), journeys.journeysState(dir).journeys[0].flaky], ["A visitor is greeted: Loki cannot tell: the app did not answer", "A visitor is greeted: Loki cannot tell: the app did not answer", true, false], "no answer");
+    how = "wrong";
+    eq(await ask(), false, "a wrong answer");
+  } finally {
+    live.stop(true);
+  }
+});
 /** A delivery record of the newest commit, as the line keeps it. */
 const delivery = async (dir: string, more: Record<string, unknown> = {}): Promise<string> => {
   const { newRecord, writeRecord: keepRecord } = await import(src("ship/deliver.ts"));

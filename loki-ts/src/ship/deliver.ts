@@ -519,14 +519,18 @@ async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string):
 async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   if (r.done.some((k) => k.startsWith("take_back:") || k.startsWith("revert:"))) return takeItBack(r, deps, before);
   const now = await deps.journeys("live");
-  if (!now.ok) return hold(r, deps, before, now.reason);
+  // said once for the repository, on the change that went live last
+  const say = async (why: string): Promise<DeliveryRecord> => {
+    if (deps.newest(r)) return hold(r, deps, before, why);
+    r.waits = why;
+    deps.save(r);
+    return r;
+  };
+  if (!now.ok) return say(now.reason);
   if (!now.value.may) {
     // a failure on what is live does not say which change made it: another change, or a build a person put there, may have. So nothing is taken back here.
     const n = pressable(r);
-    r.waits = [LIVE_FAILS, ...now.value.reasons, "Loki cannot tell which change broke it, so it took nothing back. A person decides.", ...(n === null ? [] : [`To take this change back: loki deliver undo ${r.change} ${n} --by NAME`])].join(" ");
-    if (deps.newest(r)) return keep(r, deps, before);
-    deps.save(r); // said once for the repository, on the change that went live last
-    return r;
+    return say([LIVE_FAILS, ...now.value.reasons, "Loki cannot tell which change broke it, so it took nothing back. A person decides.", ...(n === null ? [] : [`To take this change back: loki deliver undo ${r.change} ${n} --by NAME`])].join(" "));
   }
   if (r.watch_until !== null && deps.now().getTime() > Date.parse(r.watch_until)) return move(r, deps, before, "stayed");
   return hold(r, deps, before, null);
