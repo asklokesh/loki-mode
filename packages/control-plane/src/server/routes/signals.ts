@@ -103,7 +103,7 @@ export function mount(ctx: RouteCtx): void {
         const n = sqlite.query("select count(*) n, count(distinct customer) m, max(at) at from signals where proposal_id = ?").get(pid) as { n: number; m: number; at: string };
         sqlite.query("update proposals set why = ?, at = ?, updated_at = ? where id = ?").run(`${n.n} signals from ${n.m} customers say this`, n.at, now, pid);
       }
-    })();
+    }).immediate(); // two Hubs may take the same delivery at once
     act("signal.in", `signals:${now}`, org, { added, repeated, proposals: made });
     return { ok: true, added, repeated, proposals: made, say: `${added} signals taken, ${repeated} already counted, ${made} new proposals.`, can: {} };
   };

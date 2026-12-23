@@ -1,4 +1,5 @@
 // loki control a2a card|tasks|cancel ID: what other platforms' agents see and sent. New file: no command speaks for the A2A door.
+import { agentSeated } from "../util/agent_identity.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 
 export const A2A_USAGE = `Usage: loki control a2a <command>
@@ -14,6 +15,10 @@ export async function a2aCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o:
   const [verb, id, limit] = rest;
   const add = verb === "caller-add" && !!id && !!limit, remove = verb === "caller-remove" && !!id, cancel = verb === "cancel" && !!id;
   if (verb !== "card" && verb !== "tasks" && verb !== "callers" && !cancel && !add && !remove) { process.stderr.write(A2A_USAGE); return 2; }
+  if ((add || remove) && agentSeated(env)) {
+    process.stderr.write("Only a person names the services that may start work. This is an agent's session.\n");
+    return 1;
+  }
   const path = cancel ? "/v1/a2a" : remove ? `/v1/a2a/callers/${encodeURIComponent(id!)}` : add || verb === "callers" ? "/v1/a2a/callers" : `/v1/a2a/${verb}`;
   const send = cancel ? { jsonrpc: "2.0", id: 1, method: "CancelTask", params: { id } } : add ? { caller: id, limit_usd: limit } : null;
   let status = 0, body: Record<string, unknown> = {};

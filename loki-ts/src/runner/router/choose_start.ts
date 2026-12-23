@@ -51,6 +51,9 @@ export async function chooseAtStart(o: { env: Env; provider: string; repoDir: st
   if (!choice || typeof choice.model !== "string") return stay("the Hub's answer could not be read, so the usual model is used");
   if (choice.from === "off") return unchanged;
   if (!choice.chosen || sameModel(choice.model, usual)) return { policy: { ...policy, chosen: choice }, env: {}, choice };
+  // the Hub's word is checked here: only a model this run offered, and never one that checks its work
+  if (!body.runnable.some((m) => sameModel(m, choice.model))) return stay("the Hub named a model this run may not use, so the usual model is used");
+  if (Object.values(policy.checker).some((c) => c.model !== "" && sameModel(c.model, choice.model))) return stay("the Hub named a model that checks this run, so the usual model is used");
   // the chosen model first and the usual one next, so the path for a model that stalls or stops answering falls back to it and writes that down
   const build = [choice.model, usual, ...policy.build.slice(1).filter((m) => !sameModel(m, choice.model) && !sameModel(m, usual))];
   const next: ModelPolicy = { ...policy, build, chosen: choice };

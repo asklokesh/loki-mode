@@ -23,7 +23,7 @@ export function A2aDoor() {
     p.then(() => { after(); load(); }, (e: unknown) => setError({ off: false, message: (e as Error).message })).finally(() => setBusy(false));
   };
   const add = (): void => {
-    const who = name.trim(), had = a?.callers.find((x) => x.caller === who && !x.removed);
+    const who = name.trim(), had = a?.callers?.find((x) => x.caller === who && !x.removed);
     act(putA2aCaller(who, limit.trim()), () => {
       setUndo({ say: `${who} may start work up to $${limit.trim()}.`, back: () => (had ? putA2aCaller(who, had.limit_usd) : removeA2aCaller(who)) });
       setName("");
@@ -37,7 +37,7 @@ export function A2aDoor() {
     { key: "spent", label: "Spent", w: 110, cell: (r) => `$${r.spent_usd}` },
     { key: "act", label: "", w: 100, cell: (r) => <Button small disabled={busy} onClick={() => remove(r.caller, r.limit_usd)}>Remove</Button> },
   ];
-  const live = a?.callers.filter((x) => !x.removed) ?? [];
+  const live = a?.callers?.filter((x) => !x.removed) ?? [];
   const cancel = (id: string): void => {
     setBusy(true);
     cancelA2aTask(id).then(load, (e: unknown) => setError({ off: false, message: (e as Error).message })).finally(() => setBusy(false));
@@ -56,7 +56,7 @@ export function A2aDoor() {
         : error ? <ErrorNote what="The tasks from other agents could not be read." who={error.message} action={<Button onClick={load}>Try again</Button>} />
         : !a ? <Loading what="Reading the tasks from other agents" rows={2} />
         : <>
-          <p className="lk-f2">An agent on another platform reads this card: {a.card_address} ({a.card_mark})</p>
+          <p className="lk-f2">An agent on another platform reads this card: {a.card_address}{a.card_mark ? ` (${a.card_mark})` : ""}</p>
           {a.can.change ? <>
             <h3>Services that may start work</h3>
             {live.length === 0 ? <p className="lk-f2">None. A person says yes to each task.</p> : <DataTable label="Services that may start work" columns={callerCols} rows={live} rowId={(r) => r.caller} flush wrap />}

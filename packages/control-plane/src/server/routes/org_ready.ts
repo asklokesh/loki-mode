@@ -5,6 +5,7 @@
 //   POST   /v1/org/ready/stop     { repo }: ends the recorded scan process of that repository
 //   POST   /v1/org/ready/scan     { owner }: starts `loki onboard org <owner>` on this machine
 //   DELETE /v1/org/ready?repo=    forgets one row
+import type { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
@@ -35,6 +36,22 @@ const isScan = (pid: number): boolean => /\bonboard\b/.test(spawnSync("ps", ["-p
 const clip = (v: unknown, n: number): string | null => (typeof v === "string" && v !== "" ? v.slice(0, n) : null);
 const mayAdmin = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("org:admin")); };
 
+/** Stop everything ends the scans too: each recorded process on this machine that is still a scan, once. Returns what could not be reached. */
+export function stopScans(sqlite: Database, org: string | null): string[] {
+  const running = (sqlite.query("select id, org_id, owner, repo, pid from org_scans where state = 'running'").all() as Scan[]).filter((s) => org === null || s.org_id === org);
+  const missed = new Set<string>(), signalled = new Set<number>();
+  for (const s of running) {
+    if (s.pid === null) { missed.add(`the scan of ${s.owner}: it runs on another machine, or has only just started`); continue; }
+    if (!signalled.has(s.pid) && alive(s.pid)) {
+      if (!isScan(s.pid)) { missed.add(`the scan of ${s.owner}: its recorded process is no longer the scan`); continue; }
+      try { process.kill(s.pid, "SIGTERM"); } catch { /* it ended on its own */ }
+    }
+    signalled.add(s.pid);
+    sqlite.query("update org_scans set state = 'stopped', note = ?, ended_at = ? where id = ?").run(STOPPED, new Date().toISOString(), s.id);
+  }
+  return [...missed];
+}
+
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const sqlite = () => ctx.sqlite!;
@@ -57,7 +74,7 @@ export function mount(ctx: RouteCtx): void {
     sqlite().query("insert into org_scans (id, org_id, owner, repo, state, step, pid, started_at, ended_at, note) values (?,?,?,?,?,?,?,?,?,?)")
       .run(`scan_${randomBytes(8).toString("hex")}`, org, owner, repo, "running", step, pid, started, null, null);
   };
-  const closeRunning = (owner: string, note: string): void => { for (const s of scansOf(owner)) if (s.state === "running") end(s.id, s.repo === "" ? "done" : "closed", note); };
+  const closeRunning = (owner: string, note: string, its: (s: Scan) => boolean = () => true): void => { for (const s of scansOf(owner)) if (s.state === "running" && its(s)) end(s.id, s.repo === "" ? "done" : "closed", note); };
   // What was running when the Hub went down: a process still alive keeps running, anything else is closed.
   if (ctx.sqlite) for (const s of sqlite().query(`${SCAN} where state = 'running'`).all() as Scan[]) if (s.pid === null || !alive(s.pid)) end(s.id, "closed", RESTARTED);
 
@@ -126,7 +143,7 @@ export function mount(ctx: RouteCtx): void {
         for (const sc of scansOf(owner)) if (sc.org_id === org && sc.repo.toLowerCase() === repo.toLowerCase() && sc.state === "running") end(sc.id, "done", null);
       }
     })();
-    if (b.done === true) closeRunning(owner, ENDED);
+    if (b.done === true) closeRunning(owner, ENDED, (x) => mine(x.org_id, x.repo)); // never another organisation's scan
     const trace_id = traceOfAct(b.trace_id, id);
     if (b.done === true || b.partial !== true) audit(db, { kind: "org.scan", target: owner, result: "ok", detail: JSON.stringify({ goal: null, work: null, run: id, session: null, trace_id }), org: held[0]?.org || (a && a.kind !== "owner" ? a.orgId : "") || undefined });
     const v = askedView(c, db);

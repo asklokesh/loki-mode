@@ -189,14 +189,14 @@ export function mount(ctx: RouteCtx): void {
     return c.json({ ok: true });
   });
 
-  // The listening connection lives while the switch is on and a socket door is stored. The switch is another route's, so it is looked at again on a timer.
+  // The listening connection lives while the switch is on and a socket door is stored; saving the door opens it again. The switch is another route's, so it is looked at again on a timer.
   let listening: { key: string; stop(): void } | null = null, failed: { key: string; at: number; why: string } | null = null, syncing = false;
   const sync = async (): Promise<void> => {
-    if (syncing) return;
+    if (syncing || ctx.far) return; // one connection for one store: the second app of a process shares it
     syncing = true;
     try {
       const a = configured(), d = a ? doorOf(a.name) : null;
-      const key = a?.listen && d?.mode === "socket" && on() ? JSON.stringify([a.name, d.signing_ref, d.token_ref, d.app_token_ref]) : null;
+      const key = a?.listen && d?.mode === "socket" && on() ? JSON.stringify([a.name, d.signing_ref, d.token_ref, d.app_token_ref, d.at]) : null;
       if (listening && listening.key !== key) { listening.stop(); listening = null; }
       if (!key || !a?.listen || listening || (failed?.key === key && Date.now() - failed.at < RETRY_MS)) return;
       try {
@@ -209,7 +209,7 @@ export function mount(ctx: RouteCtx): void {
       }
     } finally { syncing = false; }
   };
-  if (ctx.sqlite) {
+  if (ctx.sqlite && !ctx.far) {
     const timer = setInterval(() => {
       // a closed database ends the loop, and the connection with it
       void sync().catch(() => { clearInterval(timer); listening?.stop(); });

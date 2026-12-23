@@ -95,29 +95,34 @@ export function mount(ctx: RouteCtx): void {
 
   const liveCaller = (org: string): Caller | null => sqlite.query("select caller, limit_usd, removed_at from a2a_callers where org_id = ? and caller = ? and removed_at is null").get(org, actorLabel()) as Caller | null;
 
-  /** What a caller's started work has spent, by the spent measure, and what is still held for its open work: a yes counts before any money is reported. */
+  /** What a caller's started work has spent, by the spent measure, and what is held for the work whose cost is not reported yet: open work, and work that
+   *  ran and ended with no cost on record. The task keeps the trace of its work, so work the queue has forgotten still counts. */
   const spentBy = (org: string, caller: string): { spent: number; held: number } => {
-    const work = sqlite.query("select q.trace_id trace, q.state state, t.text text, t.repo repo from a2a_tasks t join queue_items q on q.id = t.item_id where t.org_id = ? and t.caller = ?").all(org, caller) as { trace: string | null; state: string; text: string; repo: string | null }[];
-    const ids = new Set(work.map((w) => w.trace).filter((t): t is string => !!t)), facts = factsOf(db, undefined);
+    const work = sqlite.query("select t.trace_id trace, q.state state, q.leased_at leased, t.text text, t.repo repo from a2a_tasks t left join queue_items q on q.id = t.item_id where t.org_id = ? and t.caller = ? and t.item_id is not null").all(org, caller) as { trace: string; state: string | null; leased: string | null; text: string; repo: string | null }[];
+    const ids = new Set(work.map((w) => w.trace)), facts = factsOf(db, undefined);
     const pieces = facts.pieces.map((x) => ({ ...x, tries: x.tries.filter((t) => !!t.trace_id && ids.has(t.trace_id)) })).filter((x) => x.tries.length > 0);
     const by = new Map<string, number>();
     let spent = 0;
     for (const row of MEASURES.spent.rows({ ...facts, pieces }, {}, ALL_TIME)) {
       spent += row.usd ?? 0;
-      if (row.trace_id) by.set(row.trace_id, (by.get(row.trace_id) ?? 0) + (row.usd ?? 0));
+      if (row.trace_id && row.usd !== null) by.set(row.trace_id, (by.get(row.trace_id) ?? 0) + row.usd);
     }
     let held = 0;
-    for (const w of work) if (w.state === "queued" || w.state === "leased") held += Math.max(0, (expectedFor(db, org || null, w.repo, w.text).usd?.[1] ?? 0) - (by.get(w.trace ?? "") ?? 0));
+    for (const w of work) {
+      const open = w.state === "queued" || w.state === "leased";
+      if (open || (w.leased !== null && !by.has(w.trace))) held += Math.max(0, (expectedFor(db, org || null, w.repo, w.text).usd?.[1] ?? 0) - (by.get(w.trace) ?? 0));
+    }
     return { spent, held };
   };
 
-  /** The sentence that refuses a service's yes, or null when the new work fits its limit. No cost range is a refusal: a limit cannot be kept without one. */
-  const overLimit = (r: Row, limit: string): string | null => {
+  /** What a service's new work may cost, for its run to stop at, or the sentence that refuses its yes. No cost range is a refusal: a limit cannot be kept without one. */
+  const room = (r: Row, limit: string): { budget: string } | { no: string } => {
     const e = expectedFor(db, r.org_id || null, r.repo, r.text);
-    if (!e.usd) return `This start is refused because no expected cost range can be worked out, so the limit of $${limit} cannot be kept: ${e.text}`;
+    if (!e.usd) return { no: `This start is refused because no expected cost range can be worked out, so the limit of $${limit} cannot be kept: ${e.text}` };
     const got = spentBy(r.org_id, r.caller);
-    if (got.spent + got.held + e.usd[1] <= Number(limit)) return null;
-    return `This start is refused: ${r.caller} has spent ${usd(got.spent)}${got.held ? ` with ${usd(got.held)} held for its open work` : ""}, this work is expected to cost up to ${usd(e.usd[1])}, and its limit is $${limit}.`;
+    const left = Math.floor((Number(limit) - got.spent - got.held) * 100) / 100;
+    if (left > 0 && e.usd[1] <= left) return { budget: Math.min(left, 999_999).toFixed(2) };
+    return { no: `This start is refused: ${r.caller} has spent ${usd(got.spent)}${got.held ? ` with ${usd(got.held)} held for work whose cost is not reported yet` : ""}, this work is expected to cost up to ${usd(e.usd[1])}, and its limit is $${limit}.` };
   };
 
   const orgOf = (c: Context): string | null => {
@@ -174,7 +179,7 @@ export function mount(ctx: RouteCtx): void {
           if (closed) return;
           try {
             const r = sqlite.query("select * from a2a_tasks where id = ?").get(taskId) as Row | null;
-            if (!r) return end();
+            if (!r || !switchOn(sqlite, r.org_id || null, "a2a")) return end();
             const t = taskOf(r), contextId = t.contextId ?? t.id;
             if (last === null) send({ task: t });
             else if (t.status.state !== last) {
@@ -297,6 +302,9 @@ export function mount(ctx: RouteCtx): void {
       if (t.status.state === "TASK_STATE_CANCELED") return done(t);
       if (ENDED.includes(t.status.state)) return fail(RPC.notCancelable, "the task has ended");
       if (r.item_id) {
+        // the queue answers two equal starts with one item: work somebody else started is not stopped from here
+        const from = sqlite.query("select json_extract(request, '$.via') as via from queue_items where id = ?").get(r.item_id) as { via: string | null } | null;
+        if (from && from.via !== `a2a:${r.id}`) return fail(RPC.notCancelable, "the same work was already started by somebody else; stop it on its own page");
         const got = cancel(sqlite, r.item_id);
         if (got.status !== 200) return fail(RPC.notCancelable, String(got.body["error"] ?? "the work could not be stopped"));
       }
@@ -318,22 +326,26 @@ export function mount(ctx: RouteCtx): void {
       if (agent() && !named) return personOnly();
       if (r.caller !== actorLabel()) return fail(RPC.unsupported, "only the caller of this task can say yes to it");
       const limit: Record<string, string> = named ? { caller: named.caller, limit_usd: named.limit_usd } : {};
-      const refused = named ? overLimit(r, named.limit_usd) : null;
-      if (refused) {
+      if (named) factsOf(db, undefined); // read before the write lock is taken
+      // one yes wins, on this Hub or a second one: the limit, the claim, the work and its trace are one write, so a stop halfway leaves the task waiting
+      const refused = sqlite.transaction((): string | null => {
+        const fits = named ? room(r, named.limit_usd) : null;
+        if (fits && "no" in fits) return fits.no;
+        if (sqlite.query("update a2a_tasks set state = 'TASK_STATE_SUBMITTED' where id = ? and state = 'TASK_STATE_INPUT_REQUIRED'").run(r.id).changes === 0) return null;
+        const got = enqueueHubBrief(sqlite, { brief: maskForModel(r.text), repo: r.repo!, via: `a2a:${r.id}`, ...(fits ? { opts: { budget: fits.budget } } : {}) });
+        const item = (got.body["item"] as { id?: string } | undefined)?.id;
+        if (!item) {
+          set(r.id, "TASK_STATE_INPUT_REQUIRED");
+          return String(got.body["error"] ?? "the work was not queued");
+        }
+        sqlite.query("update a2a_tasks set item_id = ?, trace_id = coalesce((select trace_id from queue_items where id = ?), trace_id), updated_at = ? where id = ?").run(item, item, new Date().toISOString(), r.id);
+        note("a2a.start", rowOf(r.id)!, "queued", limit);
+        return null;
+      }).immediate();
+      if (refused !== null) {
         note("a2a.start", r, "refused", limit);
         return fail(RPC.unsupported, refused);
       }
-      // one yes wins: a repeat finds the task no longer waiting
-      if (sqlite.query("update a2a_tasks set state = 'TASK_STATE_SUBMITTED' where id = ? and state = 'TASK_STATE_INPUT_REQUIRED'").run(r.id).changes === 0) return done({ task: taskOf(rowOf(r.id)!) });
-      const got = enqueueHubBrief(sqlite, { brief: maskForModel(r.text), repo: r.repo!, via: `a2a:${r.id}` });
-      const item = (got.body["item"] as { id?: string } | undefined)?.id;
-      if (!item) {
-        set(r.id, "TASK_STATE_INPUT_REQUIRED");
-        note("a2a.start", r, "refused", limit);
-        return fail(RPC.unsupported, String(got.body["error"] ?? "the work was not queued"));
-      }
-      sqlite.query("update a2a_tasks set item_id = ?, updated_at = ? where id = ?").run(item, new Date().toISOString(), r.id);
-      note("a2a.start", { ...r, item_id: item }, "queued", limit);
       return done({ task: taskOf(rowOf(r.id)!) });
     }
 

@@ -34,7 +34,7 @@ export function mount(ctx: RouteCtx): void {
     const repo = text(b["repo"]).toLowerCase(), run = text(b["run"]);
     const a = currentActor();
     const item = a && a.kind !== "owner" && "item" in a && typeof a.item === "string" ? a.item : null;
-    if (repo && item && outsideItem(db, item, tenantOf(db, repo))) return no(c, "this run token is for another organisation's work", "repo_not_in_org", 403);
+    if (item && outsideItem(db, item, tenantOf(db, repo || null))) return no(c, "this run token is for another organisation's work", "repo_not_in_org", 403);
     const org = a && a.kind !== "owner" && a.orgId ? a.orgId : (tenantOf(db, repo || null) ?? "");
     const on = !!ctx.sqlite && switchOn(ctx.sqlite, org, "choose_model");
     let repoRows: LevelRow[] = [], orgRows: LevelRow[] = [];

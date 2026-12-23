@@ -992,4 +992,19 @@ console.log([b.brief, q.brief, engineArgv(b, b.prdPath, false).slice(2).join(","
 [ "$DT" = "true||--words,--,README.md|--no-pr,--words,--,-h|fix x|--,Add x." ] \
     && ok "DASH twin start.ts: a --brief value is marked as words (never read as a file) and goes after --, as does a PRD's content; a typed positional keeps its place" || bad "DASH twin start.ts gave: $DT"
 
+# CHOOSE: what the Hub answers at the start of a run is checked before it is used. Plants: choose_start.ts without the runnable check; without the checker check.
+CH="$(cd "$ROOT/loki-ts" && env -u LOKI_ROUTER -u LOKI_SESSION_MODEL -u LOKI_MODEL_OVERRIDE -u LOKI_MODELS -u LOKI_CONTROL HOME="$T/choose-home" CH_REPO="$T" bun -e '
+const { chooseAtStart } = await import("./src/runner/router/choose_start.ts"), { resolveModelPolicy } = await import("./src/runner/router/policy.ts");
+let named = "";
+const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ choice: { model: named, chosen: true, from: "repo", because: "made up" } }) });
+const env = { ...process.env, LOKI_CONTROL_URL: `http://127.0.0.1:${hub.port}` }, policy = resolveModelPolicy({ env, adapter: "claude", runModel: "sonnet", repoDir: null, file: null });
+const ask = async (model) => { named = model; const r = await chooseAtStart({ env, provider: "claude", repoDir: process.env.CH_REPO, runId: "r1", runModel: "sonnet", policy }); return `${r.choice?.chosen}:${r.policy.build[0] === policy.build[0]}`; };
+const apart = { ...policy, build: ["a-usual-model"] };
+named = policy.checker["blind-writer"].model;
+const checker = await chooseAtStart({ env, provider: "claude", repoDir: process.env.CH_REPO, runId: "r1", runModel: "sonnet", policy: apart });
+console.log([await ask("a-model-nobody-offered"), `${checker.choice?.chosen}:${checker.policy.build[0]}`].join(" "));
+hub.stop(true);' 2>&1)"
+[ "$CH" = "false:true false:a-usual-model" ] \
+    && ok "CHOOSE: a model the run did not offer, or one that checks the run, is never built with, whatever the Hub answers" || bad "CHOOSE gave: $CH"
+
 finish

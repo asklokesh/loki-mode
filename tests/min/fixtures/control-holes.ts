@@ -145,6 +145,37 @@ await leg("a breaking group does not start without a person's go; with it, a bri
   const r2 = await api(q, "POST", "/v1/holes/fix", p, { groups: [g.key] });
   eq(r2.json.started.length, 1, "started");
 });
+// Work that starts without a person (routes/a2a.ts, org_ready.ts, stop.ts). Plants: spentBy without the leased check (the second yes passes); a2a.ts without opts.budget;
+// the PUT of org_ready.ts closing every organisation's scans; stop.ts without stopScans.
+await leg("a named service stays inside its limit: its run gets the rest as its budget, and work that ran and ended with no cost on record still counts", async () => {
+  const sql = q.db.$client, p = person(q, "acme", "lim", "admin"), rpc = async (id: string, text: string, taskId?: string) =>
+    (await api(q, "POST", "/v1/a2a", QA, { jsonrpc: "2.0", id: 1, method: "SendMessage", params: { message: { messageId: id, role: "ROLE_USER", parts: [{ text }], ...(taskId ? { taskId } : {}) }, metadata: { repo: "acme/web" } } })).json;
+  eq((await api(q, "PUT", "/v1/switches/a2a", p, { on: true })).status, 200, "on");
+  sql.query("insert into assessments (org_id, repo, commit_sha, body, by, at) values ('acme', 'acme/web', 'c1', ?, 'suite', '2026-12-01T00:00:00Z')").run(JSON.stringify({ parts: [{ files: 40, lines: 4000 }] }));
+  const one = (await rpc("s1", "add a page on shipping")).result.task.id, two = (await rpc("s2", "add a page on returned")).result.task.id;
+  const caller = (sql.query("select caller from a2a_tasks where id = ?").get(one) as { caller: string }).caller;
+  ok((await rpc("s3", "yes", one)).error, "a service nobody named starts nothing");
+  const top = (await api(q, "GET", "/v1/expected?repo=acme/web&text=add%20a%20page%20on%20shipping", p)).json.expected.usd[1] as number, limit = (top * 1.5 + 0.02).toFixed(2);
+  eq((await api(q, "PUT", "/v1/a2a/callers", p, { caller, limit_usd: limit })).status, 200, "named");
+  ok((await rpc("s4", "yes", one)).result, "inside the limit");
+  const item = sql.query("select q.id id, q.request request, q.trace_id = t.trace_id same from a2a_tasks t join queue_items q on q.id = t.item_id where t.id = ?").get(one) as { id: string; request: string; same: number };
+  eq([Number(JSON.parse(item.request).budget), item.same], [Number(limit), 1], "the budget of the run, and one trace");
+  sql.query("update queue_items set state = 'cancelled', leased_at = ?, finished_at = ? where id = ?").run("2026-12-02T00:00:00Z", "2026-12-02T00:01:00Z", item.id);
+  ok(/not reported yet/.test((await rpc("s5", "yes", two)).error?.message ?? ""), "started and cancelled does not free the limit");
+  eq((sql.query("select state from a2a_tasks where id = ?").get(two) as { state: string }).state, "TASK_STATE_INPUT_REQUIRED", "and the second still waits");
+});
+await leg("the end of one organisation's scan closes no other's, and Stop everything ends a scan on this machine", async () => {
+  const sql = q.db.$client, put = (id: string, org: string, repo: string, pid: number | null) => sql.query("insert into org_scans (id, org_id, owner, repo, state, step, pid, started_at) values (?, ?, 'shared', ?, 'running', 'build', ?, '2026-12-01T00:00:00Z')").run(id, org, repo, pid);
+  const state = (id: string) => (sql.query("select state from org_scans where id = ?").get(id) as { state: string }).state;
+  put("sc-a", "acme", "shared/a", null); put("sc-b", "beta", "shared/b", null);
+  eq((await api(q, "PUT", "/v1/org/ready", QA, { owner: "shared", rows: [], partial: true, done: true })).status, 200, "done");
+  eq([state("sc-a"), state("sc-b")], ["closed", "running"], "only its own");
+  const { stopScans } = await import(join(CP, "server/routes/org_ready.ts")), kid = Bun.spawn(["bash", "-c", "exec -a onboard sleep 60"]);
+  await Bun.sleep(200);
+  put("sc-c", "beta", "shared/c", kid.pid);
+  eq(stopScans(sql, null).length, 1, "the one on another machine is named"); await kid.exited;
+  eq([state("sc-c"), kid.signalCode], ["stopped", "SIGTERM"], "ended");
+});
 q.stop();
 console.log(out.join("\n"));
 process.exit(0);
