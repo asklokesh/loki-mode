@@ -25,7 +25,7 @@ import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loa
 import { goalInRepo, goalOfChange, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
 import { queueEnds, type QueueEnd } from "./queue.ts";
-import { unnamedFolders } from "./workspace.ts";
+import { folderSources } from "./workspace.ts";
 import { resultLines, whoOf, type ResultLines } from "../result_lines.ts";
 import { actionsOf, deliveryNeeds, deliveryRepos, heldDeployNeeds, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
 import { wideNeeds } from "./wide.ts";
@@ -288,7 +288,7 @@ function afterCursor(r: Row, cursor: string): boolean {
 function inRepo(db: Db, repo: string) {
   const r = repo.toLowerCase(), named = sql`(${runs.originRepo} is null and substr(lower(${runs.issueRef}), 1, ${r.length + 1}) = ${`${r}#`})`;
   if (r.includes("/")) return sql`(lower(${runs.originRepo}) = ${r} or ${named})`;
-  const folders = Object.entries(unnamedFolders(db)).filter(([, n]) => n.toLowerCase() === r).map(([s]) => s);
+  const folders = folderSources(db, r);
   return sql`(lower(${runs.originRepo}) = ${r} or substr(lower(${runs.originRepo}), length(${runs.originRepo}) - ${r.length}) = ${`/${r}`} or ${folders.length ? sql`(${runs.originRepo} is null and ${inArray(runs.sourceId, folders)})` : sql`1 = 0`})`;
 }
 

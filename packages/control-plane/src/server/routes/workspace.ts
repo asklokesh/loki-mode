@@ -77,6 +77,11 @@ export function unnamedFolders(db: Db): Record<string, string> {
   const sources = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
   return Object.fromEntries(db.select({ s: localRepos.sourceId, n: localRepos.name }).from(localRepos).all().filter((r) => sources.has(r.s)).map((r) => [r.s, r.n]));
 }
+/** The sources a repository name without a slash means among the work that names no repository: the folders of that name (any case). */
+export function folderSources(db: Db, name: string): string[] {
+  const n = name.toLowerCase();
+  return Object.entries(unnamedFolders(db)).filter(([, v]) => v.toLowerCase() === n).map(([s]) => s);
+}
 /** The GitHub repositories this machine has a Loki record of (~/.loki/repos/github.com/<owner>/<name>/record.json), as owner/name in the record's own
  *  spelling. A record outlives this Hub's database, so a repository stays listed after the database is reset. Read only; never throws. */
 export function recordedRepos(env: NodeJS.ProcessEnv = process.env): string[] {

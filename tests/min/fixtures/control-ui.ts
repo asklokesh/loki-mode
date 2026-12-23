@@ -1858,6 +1858,16 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const w = await ask("/v1/workspace"); eq([w.folders, JSON.stringify(w).includes(box)], [{ [folderSource]: "plain-folder" }, false], "folder name, never its path");
   });
 
+  await leg("frame D12b: the repository filter of the work index finds work in a folder with no git remote by the folder's name, only for a reader who may see it", async () => {
+    const total = async (repo: string): Promise<number> => { const a = await ask(`/v1/work?state=all&repo=${repo}`); if (typeof a.total !== "number") throw new Error(`no list: ${JSON.stringify(a).slice(0, 200)}`); return a.total; };
+    eq([await total("plain-folder"), await total("PLAIN-FOLDER"), await total("no-such-folder")], [1, 1, 0], "by the folder's name, any case");
+    const { queryIndex, waitingRows } = await import(join(ROOT, "packages/control-plane/src/server/work_index.ts")), db = worked.db;
+    const org = queryIndex(db, { repo: "plain-folder" }).rows[0]!.orgId;
+    eq(queryIndex(db, { repo: "plain-folder", view: { orgs: [org], repos: ["acme/api"] } }).total, 0, "a reader limited to named repositories");
+    eq(queryIndex(db, { repo: "plain-folder", view: { orgs: [`${org}-other`], repos: null } }).total, 0, "another organisation");
+    eq(waitingRows(db, { repo: "plain-folder", view: { orgs: [org], repos: null } }).length, waitingRows(db, { view: { orgs: [org], repos: null } }).filter((x: { originRepo: string | null }) => !x.originRepo).length, "what waits there");
+  });
+
   // Which rows of local_repos are repositories to list (repos.ts listedRepos), and what syncLocalRepos removes. Its own store and folders; LOKI_CONTROL_ALLOW_TMP is
   // passed as env only where the folders (under the temp folder) are meant to count.
   await leg("repositories: only a checkout of its own, or a folder whose runs name no origin, is listed; a sync drops only rows without runs", async () => {
@@ -2053,7 +2063,10 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await snap(p, "folder-1280-light"); await p.evaluate(() => { location.hash = "#work?repo=plain-folder"; });
         await p.waitForFunction(() => document.querySelectorAll("tr[data-row]").length === 1 && document.body.innerText.includes("plain-folder"));
         await p.evaluate(() => { location.hash = "#repos"; }); await p.waitForFunction(() => document.querySelectorAll("tr[data-row]").length === 3);
-        eq(await p.evaluate(() => [...document.querySelectorAll<HTMLElement>("tr[data-row]")].map((r) => [r.querySelector("a")!.innerText, r.innerText.replace(/\s+/g, " "), r.querySelector("a")!.getAttribute("href")])), [["acme/api", "5", "#repo/acme%2Fapi"], ["Acme/Recorded", "0", "#repo/Acme%2FRecorded"], ["plain-folder", "1", "#repo/plain-folder"]], "each repository with its count of work and its page"); await p.close();
+        // "All work" is a column from 1400 px; the table opens with the most waiting first
+        await p.setViewportSize({ width: 1440, height: 900 }); await p.waitForSelector('th:has-text("All work")');
+        eq(await p.evaluate(() => { const heads = [...document.querySelectorAll<HTMLElement>("th")].map((h) => h.innerText.trim().toLowerCase()), at = heads.indexOf("all work"); return [...document.querySelectorAll<HTMLElement>("tr[data-row]")].map((r) => [r.querySelector("a")!.innerText, (r.children[at] as HTMLElement).innerText.trim(), r.querySelector("a")!.getAttribute("href")]); }),
+          [["acme/api", "5", "#repo/acme%2Fapi"], ["plain-folder", "1", "#repo/plain-folder"], ["Acme/Recorded", "0", "#repo/Acme%2FRecorded"]], "each repository with its count of work and its page"); await p.close();
       });
       await leg("974 plan: a line is changed on the goal's page, Loki plans again, and the new plan with its Go comes back to the page by itself", async () => {
         const p = await b.newPage({ viewport: { width: 1280, height: 900 } }), at = new Date().toISOString();
