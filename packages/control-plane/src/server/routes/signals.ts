@@ -5,7 +5,7 @@
 //   POST /v1/signals               the source kind plain: store each signal and join it to the proposal of its group key; a repeated id is counted once
 //   POST /v1/signals/in/:kind/:id  a source's own address, named by the sender's check; no sign-in
 //   GET, PUT, DELETE /v1/signals/sources and POST .../:id/test   the sources (DELETE with ?forget=1 forgets the kept secret and leaves the source); a test posts the sender's own sample and is a stand-in pass
-//   GET  /v1/proposals             proposals ranked by signals, then customers, then newest; the address to give a sender; the last signals received
+//   GET  /v1/proposals             proposals ranked by signals, then customers, then newest, each with how its accepted work ended; the address to give a sender; the last signals received
 //   POST /v1/proposals/:id/decide  accept (needs repo; without yes it only shows the brief; yes: true needs seen, the mark of the brief shown), reject, withdraw; an agent's credential is refused
 import { createHash, randomBytes } from "node:crypto";
 import { networkInterfaces } from "node:os";
@@ -20,11 +20,13 @@ import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
 import { dbOf } from "../../db/migrate.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
+import { syncWork } from "../work_index.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { cancel, enqueueHubBrief } from "./queue.ts";
+import { workEndSay } from "./start.ts";
 import { switchOn } from "./switches.ts";
 import { doorKey, hubOwner, keepKey, keyGate, keyKept, keyRef, keyValue } from "./tools.ts";
 
@@ -62,6 +64,17 @@ export function mount(ctx: RouteCtx): void {
     return only ? all.filter((r) => only.includes(r)) : all;
   };
 
+  /** The connected repository of this organisation that this name means, in its stored spelling, or null. */
+  const connected = (org: string, repo: string): string | null => (sqlite.query("select repo from project_repos where org_id = ? and lower(repo) = lower(?)").get(org, repo) as { repo: string } | null)?.repo ?? null;
+
+  /** How the work of an accepted proposal ended, or null while it runs. A person held to some repositories is told of those only. */
+  const endOfProposal = (p: PRow, org: string): string | null => {
+    const a = currentActor(), only = a && a.kind !== "owner" ? a.repos : null;
+    if (only && !(p.repo && only.includes(p.repo))) return null;
+    const item = sqlite.query("select change_id from queue_items where id = ?").get(p.item_id) as { change_id: string | null } | null;
+    return workEndSay(sqlite, org, item?.change_id ?? p.item_id!)?.say ?? null;
+  };
+
   /** What a start would hand to a model, and its mark: a signal that comes in after a person read it changes the mark. */
   const briefOf = (id: string, org: string): { brief: string; seen: string } => {
     const texts = (sqlite.query("select text from signals where proposal_id = ? and org_id = ? order by at desc, id").all(id, org) as { text: string }[]).map((s) => `> ${s.text}`);
@@ -74,9 +87,11 @@ export function mount(ctx: RouteCtx): void {
     const signals = sqlite.query("select * from signals where org_id = ? order by at desc").all(org) as SRow[];
     const by = new Map<string, SRow[]>();
     for (const s of signals) by.set(s.proposal_id, [...(by.get(s.proposal_id) ?? []), s]);
+    const ran = (p: PRow): boolean => p.state === "accepted" && p.item_id !== null;
+    if (rows.some(ran)) syncWork(db);
     const proposals = rows.map((p) => {
       const mine = by.get(p.id) ?? [];
-      return { id: p.id, title: p.title, why: p.why, repo: p.repo, signals: mine.length, customers: new Set(mine.flatMap((s) => (s.customer ? [s.customer] : []))).size, sources: [...new Set(mine.map((s) => s.source))], state: p.state, work: p.item_id, work_run: p.item_id ? (sqlite.query("select run_id from runs where started_by = ? and coalesce(org_id, ?) = ? order by started_at desc limit 1").get(`queue:${p.item_id}`, org, org) as { run_id: string } | null)?.run_id ?? null : null, at: p.at };
+      return { id: p.id, title: p.title, why: p.why, repo: p.repo, signals: mine.length, customers: new Set(mine.flatMap((s) => (s.customer ? [s.customer] : []))).size, sources: [...new Set(mine.map((s) => s.source))], state: p.state, end: ran(p) ? endOfProposal(p, org) : null, work: p.item_id, work_run: p.item_id ? (sqlite.query("select run_id from runs where started_by = ? and coalesce(org_id, ?) = ? order by started_at desc limit 1").get(`queue:${p.item_id}`, org, org) as { run_id: string } | null)?.run_id ?? null : null, at: p.at };
     }).sort((a, b) => b.signals - a.signals || b.customers - a.customers || b.at.localeCompare(a.at));
     const a = currentActor(), waiting = proposals.filter((p) => p.state === "proposed").length;
     return c.json({
@@ -100,9 +115,12 @@ export function mount(ctx: RouteCtx): void {
         const id = `${org}|${source}|${clip(s.id, 200)}`, key = groupKey(text) || text;
         if (sqlite.query("select 1 from signals where id = ?").get(id)) { repeated++; continue; }
         const pid = `p-${createHash("sha256").update(`${org}\n${key}`).digest("hex").slice(0, 16)}`;
-        if (!sqlite.query("select 1 from proposals where id = ?").get(pid)) {
-          sqlite.query("insert into proposals (id, org_id, repo, title, why, state, decided_by, decided_at, item_id, at, updated_at) values (?, ?, null, ?, '', 'proposed', null, null, null, ?, ?)").run(pid, org, clip(text, TITLE_MAX), s.at, now);
+        const have = sqlite.query("select repo, state from proposals where id = ?").get(pid) as { repo: string | null; state: string } | null;
+        if (!have) {
+          sqlite.query("insert into proposals (id, org_id, repo, title, why, state, decided_by, decided_at, item_id, at, updated_at) values (?, ?, ?, ?, '', 'proposed', null, null, null, ?, ?)").run(pid, org, s.repo ? connected(org, s.repo) : null, clip(text, TITLE_MAX), s.at, now);
           made++;
+        } else if (have.state === "proposed" && have.repo && s.repo && s.repo.toLowerCase() !== have.repo.toLowerCase()) {
+          sqlite.query("update proposals set repo = null where id = ?").run(pid); // two signals disagree: a person chooses
         }
         sqlite.query("insert into signals (id, org_id, source, customer, text, count, proposal_id, stand_in, at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, org, source, s.customer ? maskForModel(clip(s.customer, 120)) : null, text, s.count, pid, standIn(source) ? 1 : 0, s.at);
         touched.add(pid);
@@ -143,8 +161,7 @@ export function mount(ctx: RouteCtx): void {
     let mine = read;
     if (src.kind === "github") {
       const repo = (src.repo ?? "").toLowerCase();
-      const connected = (sqlite.query("select 1 from project_repos where org_id = ? and lower(repo) = ?").get(src.org_id, repo)) !== null;
-      if (!connected || read.some((s) => (s.repo ?? "").toLowerCase() !== repo)) return refused(c, src, "repo_not_in_org", "This repository is not the source's connected repository.", 403);
+      if (!connected(src.org_id, repo) || read.some((s) => (s.repo ?? "").toLowerCase() !== repo)) return refused(c, src, "repo_not_in_org", "This repository is not the source's connected repository.", 403);
       mine = read.filter((s) => (s.labels ?? []).includes(src.label ?? ""));
     }
     let real = src.real_at;
@@ -152,7 +169,7 @@ export function mount(ctx: RouteCtx): void {
       real = new Date().toISOString();
       sqlite.query("update signal_sources set real_at = ? where id = ?").run(real, src.id);
     }
-    return c.json(take(src.org_id, mine.map((s) => ({ ...s, source: src.name })), () => !real));
+    return c.json(take(src.org_id, mine.map((s) => ({ ...s, source: src.name, repo: s.repo ?? src.repo ?? undefined })), () => !real));
   });
 
   const sources = (c: Context, org: string, say?: string) => {
@@ -190,13 +207,12 @@ export function mount(ctx: RouteCtx): void {
     const k = keyRef(pasted ? `SIGNAL_${createHash("sha256").update(JSON.stringify([org, name])).digest("hex").slice(0, 12).toUpperCase()}_SECRET` : b["secret_ref"]);
     if ("no" in k) return bad(k.no, "bad_secret_ref");
     if (!k.ref) return bad("paste the secret the sender signs or sends with", "bad_secret_ref");
-    let repo: string | null = null, label: string | null = null;
-    if (kind === "github") {
-      repo = typeof b["repo"] === "string" ? b["repo"].trim() : "";
-      label = typeof b["label"] === "string" ? b["label"].trim() : "";
-      if (!held(org).some((r) => r.toLowerCase() === repo!.toLowerCase())) return bad("choose a repository connected to this organisation", "bad_repo");
-      if (!label) return bad("name the label that marks an issue as a signal", "bad_label");
-    }
+    // any source may say which repository its signals are about; the one kind that posts issues must
+    const named = typeof b["repo"] === "string" ? b["repo"].trim() : "";
+    const repo = held(org).find((r) => r.toLowerCase() === named.toLowerCase()) ?? null;
+    const label = kind === "github" && typeof b["label"] === "string" ? b["label"].trim() : null;
+    if (!repo && (named || kind === "github")) return bad("choose a repository connected to this organisation", "bad_repo");
+    if (kind === "github" && !label) return bad("name the label that marks an issue as a signal", "bad_label");
     if (pasted && "value" in pasted) { const no = keepKey(k.ref.slice(4), pasted.value); if (no) return c.json({ error: no, code: "not_kept" }, 409); }
     const at = new Date().toISOString(), by = actorLabel();
     const have = sqlite.query("select * from signal_sources where org_id = ? and name = ?").get(org, name) as Src | null;
