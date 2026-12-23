@@ -152,10 +152,10 @@ export function openSession(db: Db, orgId: string, userId: string, how: How, at 
   const id = randomBytes(8).toString("hex");
   return createToken(db, { orgId, name: how === "sso" ? `signin-${id}` : `signin-${how}-${id}`, userId, ...(how === "sso" || getProvider(db, orgId) ? { expiresMs: SESSION_MS } : {}), at });
 }
-/** Gives an end to the sign-ins that had none, from now on: the organisation has a provider. */
+/** Gives an end to the sign-ins and connected computers that had none, from now on: the organisation has a provider. */
 export function limitSessions(db: Db, orgId: string, at = new Date()): void {
   db.update(apiTokens).set({ expiresAt: new Date(at.getTime() + SESSION_MS).toISOString() })
-    .where(and(eq(apiTokens.orgId, orgId), like(apiTokens.name, "signin-%"), isNull(apiTokens.expiresAt), isNull(apiTokens.revokedAt))).run();
+    .where(and(eq(apiTokens.orgId, orgId), or(like(apiTokens.name, "signin-%"), like(apiTokens.name, "computer-%")), isNull(apiTokens.expiresAt), isNull(apiTokens.revokedAt))).run();
 }
 /** Ends the sign-ins of one person (user), or of every person (none), and the computers they connected. How many were ended. */
 export function endSessions(db: Db, orgId: string, userId?: string, at = new Date()): number {
@@ -168,13 +168,13 @@ export function requireRefusal(db: Db, orgId: string): string | null {
   if (!p) return "this organisation has no live company sign-in";
   return goodTest(db, orgId, p) ? null : "test the company sign-in first: a good test of the settings that are live is needed before everyone is held to it";
 }
-/** Turns required on or off. On: ends every sign-in not made by the provider. Returns how many ended. */
+/** Turns required on or off. On: ends every sign-in not made by the provider, and every connected computer. Returns how many ended. */
 export function setRequired(db: Db, orgId: string, on: boolean, at = new Date()): number {
   if (on) { const no = requireRefusal(db, orgId); if (no) refuse(no); }
   else if (!getProvider(db, orgId)) return 0;
   db.$client.query("update sso_providers set required = ? where org_id = ?").run(on ? 1 : 0, orgId);
   if (!on) return 0;
-  return db.update(apiTokens).set({ revokedAt: at.toISOString() }).where(and(eq(apiTokens.orgId, orgId), isNull(apiTokens.revokedAt), or(...HUB_MADE.map((h) => like(apiTokens.name, `signin-${h}-%`)))!)).returning().all().length;
+  return db.update(apiTokens).set({ revokedAt: at.toISOString() }).where(and(eq(apiTokens.orgId, orgId), isNull(apiTokens.revokedAt), or(like(apiTokens.name, "computer-%"), ...HUB_MADE.map((h) => like(apiTokens.name, `signin-${h}-%`)))!)).returning().all().length;
 }
 
 /** Why a setting may not name this place for a secret, or null. A variable must read as a secret by its name: that is how Loki keeps it from the model

@@ -427,6 +427,15 @@ await leg("a removed or lowered admin's open invites end with them, and an invit
   eq((await take(h, byRex.json.path, "Rex", "rex2@acme.example")).status, 400, "the maker is asked about again when the invite is used");
   h.stop();
 });
+await leg("company sign-in required ends the computers people connected, and a provider arriving gives each an end", async () => {
+  const h = hub(); ORG(h); person(h, "acme", "cal@acme.example", "member");
+  const pc = ten.createToken(h.db, { orgId: "acme", name: "computer-laptop", userId: "cal@acme.example" }).token as string;
+  await oidcOn(h, "acme", { default_role: "viewer" });
+  eq((h.db.$client.query("select count(*) n from api_tokens where name = 'computer-laptop' and expires_at is null").get() as { n: number }).n, 0, "it has an end");
+  ok((await testIn(h, { sub: "u-1", email: "mia@acme.example" })).kept.ok, "tested");
+  eq([(await api(h, "GET", "/v1/whoami", pc)).status, (await api(h, "PUT", "/v1/org/sign-in?org=acme", OWNER, { required: true })).status, (await api(h, "GET", "/v1/whoami", pc)).status], [200, 200, 401], "the computer is out once the company sign-in is required");
+  h.stop();
+});
 idpServer.stop(true);
 for (const l of out) console.log(l);
 process.exit(0);
