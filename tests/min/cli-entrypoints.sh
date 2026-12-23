@@ -1351,6 +1351,15 @@ ge_wt="$(ge "$GE/wt" GIT_DIR="$GE/a/.git/worktrees/wt" GIT_INDEX_FILE="$GE/a/.gi
 ge_v="$(cd "$GE/a" && HOME="$GE/home" LOKI_CONTROL=0 GIT_DIR="$GE/b/.git" "$ROOT/bin/loki" verify 2>&1 | grep '^revision:')"
 [[ "$ge_v" == "revision: $(git -C "$GE/a" rev-parse --short=7 HEAD) "* ]] && ok "loki verify reads this folder under another repository's GIT_DIR" || bad "verify under a foreign GIT_DIR: $ge_v"
 
+# A full disk: a run whose log ends in a half-written line still reads as one the next start goes on with, and the sentence is said once.
+# Plant: util/run_outputs.ts stagesResumable reads the raw log; runner/crash.ts endPlainly drops the SAID test.
+cp -R "$CF/base" "$CF/torn" && ft="$CF/torn/.loki/runs/$CF_RUN/events.jsonl" && ft_n="$(grep -n '"type":"stage.started","stage":"implement"' "$ft" | head -1 | cut -d: -f1)"
+head -n "${ft_n:-1}" "$ft" > "$ft.n" && printf '{"v":1,"se' >> "$ft.n" && mv "$ft.n" "$ft"
+ft_o="$(cd "$CF/torn" && HOME="$CF/home" cf_env "$ROOT/bin/loki" status 2>&1)"
+grep -q 'goes on with it from where it stopped' <<< "$ft_o" && ! grep -q 'begins a new run' <<< "$ft_o" && ok "status after a half-written last line says the next start goes on with the run" || bad "status on a torn log: $ft_o"
+fd_o="$(cd "$ROOT/loki-ts" && HOME="$CF/home" bun --no-env-file -e 'const c = await import("./src/runner/crash.ts"); const e = Object.assign(new Error("x"), { code: "ENOSPC" }); c.endPlainly(e); c.saidByWorker(28); c.endPlainly(e);' 2>&1)"
+[ "$(grep -c 'the disk is full' <<< "$fd_o")" = 1 ] && ok "a full disk is said once when the worker said it" || bad "full disk: $fd_o"
+
 # A learnings file that cannot be read is said, never counted as 0: a damaged one with no line left that parses, and one that is a folder. A file that is
 # not there still counts 0. Plant: commands/memory.ts learned() drops the damaged-file rule (Patterns reads 0).
 ML="$T/memlist"; mkdir -p "$ML/home/.loki/learnings/successes.jsonl" "$ML/work"
