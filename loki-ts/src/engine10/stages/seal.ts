@@ -45,6 +45,7 @@ import { capGroupVerdict, sealGroup } from "../../features/speed/seal_group.ts";
 import { holeCandidates, installNeededFor } from "../../supply/hole_proof.ts";
 import { readDeclared, supplyGuard, supplyVerdict } from "../../supply/supply_guard.ts";
 import { hooks } from "../hooks.ts"; import { readEvents } from "../events.ts"; import { type Cause, causeOfKind, holdBasis, NO_MERGE_NOTE, QUESTION_OPEN } from "../hold_labels.ts"; import { partialCostText } from "../output.ts"; import { COULD_NOT_RUN_LEAD, LOKI_OWN_LEAD, verifiedReceiptBlock, type CapReason, ruleOf, notesCapped, reviewHoldsAfter, reviewNoteBody, reviewReread, verificationStamp, failureClasses, fileOfCheck, fullPassGap, wallCheckNames } from "../closure.ts";
+import { HUNG_LEAD } from "../../runner/worker_proc.ts";
 import { atomicWriteText } from "../../util/atomic.ts";
 import { type Candidate, carriedFindings, type Defect, defectId, defectLine, label, openDefects, type ProofBlock, proofBlock, storedDefects, whyNot } from "../../util/label_gate.ts";
 import { type ChangedFile, type ChangeNames, changeNames, heldFirst, keptLines, type Reach, saysName, stepCandidate, taskNames, testCandidates, type TestFiles } from "../../util/proof_facts.ts";
@@ -721,7 +722,7 @@ const reviewCause = (note: string): Cause => (note.startsWith(QUESTION_OPEN) ? "
 const verifyCause = (n: string): Cause => causeOfKind(ruleOf(n) ?? "") ?? (/^fix round\b.* changed nothing|: failed in an earlier verify |^holdout check failed/.test(n) ? "change" : /\bbase\b|not run here|\binstall|not found/i.test(n) ? "environment" : "loki");
 /** Why a check gave no result. The machine's only when the reason shows it; Loki's when it stopped or could not read the check itself. Anything else (a test that
  *  never ended, a file whose tests are all skipped, a failure with its service up) was not measured without the change, so it is the change's to answer. */
-export const notRunCause = (c: { owner?: unknown; reason?: unknown } | undefined): Cause => { const r = String(c?.reason ?? ""); return c?.owner === "harness" ? "loki" : NOT_HERE.test(r) ? "environment" : r.startsWith(NO_TESTS_REASON) || /^(?:stopped after|timed out)|^Loki (?:started|ran) /.test(r) ? "change" : "loki"; };
+export const notRunCause = (c: { owner?: unknown; reason?: unknown } | undefined): Cause => { const r = String(c?.reason ?? ""); return c?.owner === "harness" ? "loki" : NOT_HERE.test(r) ? "environment" : r.startsWith(NO_TESTS_REASON) || r.startsWith(HUNG_LEAD) || /^(?:stopped after|timed out)|^Loki (?:started|ran) /.test(r) ? "change" : "loki"; };
 /** E5: the harness session stops (implement, then each fix round) for the receipt. */
 export const sessionCaps = (o: Partial<Record<string, Obj>>): string[] => [...(typeof o.implement?.session_cap === "string" ? [`implement: ${o.implement.session_cap}`] : []), ...strs(o.fix?.session_caps)];
 export const sealStage: Stage = {

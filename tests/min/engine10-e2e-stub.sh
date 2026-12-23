@@ -6278,7 +6278,7 @@ case "$HC" in "VERIFIED pass 1 - "*" True") ok "hold cause HC-2: the proof ran t
 # failed with its service up: the judge is asked. Plant K6: seal.ts notRunCause: return "environment" for every other reason.
 hc_asked() { [ -e "$HC_LOG" ] && echo asked || echo silent; rm -f "$HC_LOG"; }
 rm -f "$HC_LOG"; HC_VAR=MODE HC_TEST='test("never ends", () => { Bun.sleepSync(3600000); });' LOKI_E10_CMD_SILENCE_S=4 LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 E2E_STUB_PROVER=0 run_engine done; HC="$(hc_asked) $(hc_facts)"
-case "$HC" in "asked "*" not_run "*"check not run=change"*" True") ok "hold cause HC-8: a test of the change that never ends is the change's to answer, and the judge is asked ($HC)" ;; *) bad "hold cause HC-8 (hang): $HC" ;; esac
+case "$HC" in "asked NOT_PROVEN not_run "*"check not run=change"*" True") ok "hold cause HC-8: a test of the change that never ends is the change's to answer, and the judge is asked ($HC)" ;; *) bad "hold cause HC-8 (hang): $HC" ;; esac
 HC_VAR=MODE HC_TEST='test.skip("later", () => { expect(1).toBe(1); });' E2E_STUB_PROVER=0 run_engine done; HC="$(hc_asked) $(hc_facts)"
 case "$HC" in "asked NOT_PROVEN not_run "*"check not run=change"*" True") ok "hold cause HC-8: a test the change wrote as skipped is the change's to answer ($HC)" ;; *) bad "hold cause HC-8 (skipped): $HC" ;; esac
 printf '#!/bin/sh\nexit 0\n' > "$HCD/fix/bin/redis-server"; chmod +x "$HCD/fix/bin/redis-server"
