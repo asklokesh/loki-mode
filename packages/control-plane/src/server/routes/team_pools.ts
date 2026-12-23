@@ -1,0 +1,90 @@
+// A team's shared monthly budget: one pool, one owner. New file: no route owns a team's shared budget. db/caps.ts holds work to it.
+import type { Database } from "bun:sqlite";
+import type { Context } from "hono";
+import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
+import { teamSpent } from "../../db/caps.ts";
+import { meterPeriod } from "../../db/usage.ts";
+import { actorLabel } from "../actor.ts";
+import { audit } from "../audit.ts";
+import { currentActor } from "../auth.ts";
+import type { RouteCtx } from "./index.ts";
+
+const dollars = (micros: number): number => Math.round(micros / 10_000) / 100;
+
+export function mount(ctx: RouteCtx): void {
+  const { app, act, db } = ctx;
+  const orgOfCaller = (sqlite: Database): string => {
+    const a = currentActor();
+    if (a && a.kind !== "owner") return a.orgId;
+    return (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
+  };
+  const person = (): boolean => currentActor()?.kind !== "service";
+  const maySet = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("org:admin")); };
+  const bad = (c: Context, error: string, code = "bad_body", status: 400 | 403 | 404 | 503 = 400) => c.json({ error, code }, status);
+  const answer = (sqlite: Database) => {
+    const org = orgOfCaller(sqlite), at = new Date(), month = meterPeriod("month", at.getTime())!.since.slice(0, 7);
+    const list = sqlite.query("select id, name from teams where org_id = ? order by name, id").all(org) as { id: string; name: string }[];
+    const count = (table: "team_members" | "team_repos", team: string): number => Number((sqlite.query(`select count(*) as n from ${table} where org_id = ? and team_id = ?`).get(org, team) as { n: number }).n);
+    const teams = list.map((t) => {
+      const pool = sqlite.query("select usd, owner from team_pools where org_id = ? and team = ?").get(org, t.id) as { usd: number; owner: string } | null;
+      return { team: t.id, name: t.name, spent_usd: dollars(teamSpent(db, org, t.id, at).micros), pool_usd: pool ? dollars(Number(pool.usd)) : null, owner: pool?.owner ?? null, people: count("team_members", t.id), repos: count("team_repos", t.id) };
+    });
+    const set = teams.filter((t) => t.pool_usd !== null).length;
+    const say = teams.length === 0 ? "No teams yet." : set === 0 ? "No team has a shared budget yet." : `${set} of ${teams.length} team${teams.length === 1 ? "" : "s"} ${set === 1 ? "has" : "have"} a shared budget.`;
+    return { teams, month, say, can: { set: maySet() } };
+  };
+  /** Written down first, then done, then written down again with how it ended. */
+  const written = (kind: string, team: string, org: string, extra: Record<string, unknown>, write: () => void): void => {
+    const detail = JSON.stringify({ by: actorLabel(), ...extra, trace_id: traceOfAct(null, `${kind}:${team}:${Date.now()}`) });
+    const row = (result: "intent" | "ok" | "failed") => audit(db, { kind, target: team, result, detail, org: org || undefined });
+    row("intent");
+    try {
+      write();
+    } catch (e) {
+      row("failed");
+      throw e;
+    }
+    row("ok");
+  };
+  const teamOf = (sqlite: Database, org: string, id: string): { name: string } | null => sqlite.query("select name from teams where org_id = ? and id = ?").get(org, id) as { name: string } | null;
+
+  app.get("/v1/teams/pools", (c) => (ctx.sqlite ? c.json(answer(ctx.sqlite)) : bad(c, "This Hub cannot keep team budgets.", "no_store", 503)));
+
+  act.put("/v1/teams/pools", async (c) => {
+    const sqlite = ctx.sqlite;
+    if (!sqlite) return bad(c, "This Hub cannot keep team budgets.", "no_store", 503);
+    if (!person()) return bad(c, "A person sets a team's budget; an agent cannot.", "person_only", 403);
+    let b: Record<string, unknown> | null = null;
+    if ((c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) {
+      try {
+        const v: unknown = JSON.parse(await c.req.text());
+        if (v && typeof v === "object" && !Array.isArray(v)) b = v as Record<string, unknown>;
+      } catch { b = null; }
+    }
+    if (!b) return bad(c, "A JSON object is required.");
+    const org = orgOfCaller(sqlite), team = typeof b["team"] === "string" ? b["team"].trim() : "", usd = b["usd"], who = typeof b["owner"] === "string" ? b["owner"].trim().toLowerCase() : "";
+    const found = teamOf(sqlite, org, team);
+    if (!found) return bad(c, "There is no such team.", "not_found", 404);
+    if (typeof usd !== "number" || !Number.isFinite(usd) || usd <= 0 || usd > 1e9) return bad(c, "The budget must be an amount of dollars above zero.");
+    const owner = sqlite.query("select u.id as id from memberships m join users u on u.id = m.user_id where m.org_id = ? and (lower(u.id) = ? or lower(u.email) = ?) order by case when lower(u.id) = ? then 0 else 1 end limit 1").get(org, who, who, who) as { id: string } | null;
+    if (!owner) return bad(c, "The owner must be a member of your organisation.", "not_member");
+    const micros = Math.round(usd * 1e6);
+    written("team.pool_set", team, org, { usd, owner: owner.id }, () => {
+      sqlite.query("insert into team_pools (org_id, team, usd, owner, by, at) values (?, ?, ?, ?, ?, ?) on conflict(org_id, team) do update set usd = excluded.usd, owner = excluded.owner, by = excluded.by, at = excluded.at")
+        .run(org, team, micros, owner.id, actorLabel(), new Date().toISOString());
+    });
+    return c.json({ ...answer(sqlite), say: `The team ${found.name} shares $${(micros / 1e6).toFixed(2)} a month, owned by ${owner.id}.` });
+  });
+
+  act.delete("/v1/teams/pools", (c) => {
+    const sqlite = ctx.sqlite;
+    if (!sqlite) return bad(c, "This Hub cannot keep team budgets.", "no_store", 503);
+    if (!person()) return bad(c, "A person removes a team's budget; an agent cannot.", "person_only", 403);
+    const org = orgOfCaller(sqlite), team = c.req.query("team") ?? "", found = teamOf(sqlite, org, team);
+    if (!found || !sqlite.query("select 1 as x from team_pools where org_id = ? and team = ?").get(org, team)) return bad(c, "There is no budget for that team.", "not_found", 404);
+    written("team.pool_remove", team, org, {}, () => {
+      sqlite.query("delete from team_pools where org_id = ? and team = ?").run(org, team);
+    });
+    return c.json({ ...answer(sqlite), say: `The team ${found.name} has no shared budget any more.` });
+  });
+}
