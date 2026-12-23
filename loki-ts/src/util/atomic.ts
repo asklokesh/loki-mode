@@ -14,6 +14,7 @@ import {
   closeSync,
   constants as fsConstants,
   readdirSync,
+  readFileSync,
   fstatSync,
   fsyncSync,
   lstatSync,
@@ -359,4 +360,36 @@ export function withFileLockSync<T>(
       // ignore
     }
   }
+}
+
+// ---- The one tolerant reader of state files (the read side of the writes above) ----
+// It never throws. It answers the value, or why there is none, so a caller can tell "not there" from "there and cannot be read". A reader that feeds a label,
+// a count or a pass must not turn the second into "empty".
+export type ReadWhy = "missing" | "unreadable" | "wrong shape";
+export type ReadState<T> = { value: T; why: null } | { value: null; why: ReadWhy };
+export const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+const readText = (path: string): ReadState<string> => {
+  try { return { value: readFileSync(path, "utf8"), why: null }; } catch (e) { return { value: null, why: (e as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable" }; }
+};
+export function readState<T>(path: string, isValid: (v: unknown) => v is T = (_v): _v is T => true): ReadState<T> {
+  const text = readText(path);
+  if (text.why !== null) return { value: null, why: text.why };
+  let v: unknown;
+  try { v = JSON.parse(text.value); } catch { return { value: null, why: "unreadable" }; }
+  return isValid(v) ? { value: v, why: null } : { value: null, why: "wrong shape" };
+}
+/** The value, or null for any reason: for a cache or an optional file, where every reason means the same. */
+export const readJson = <T>(path: string, isValid?: (v: unknown) => v is T): T | null => readState<T>(path, isValid).value;
+export const readRecord = (path: string): Record<string, unknown> | null => readJson(path, isRecord);
+/** A .jsonl file: the rows that parse, and how many lines did not (a torn or edited line is counted, never dropped in silence). */
+export function readLines(path: string): { rows: unknown[]; dropped: number; why: "missing" | "unreadable" | null } {
+  const text = readText(path);
+  if (text.why !== null) return { rows: [], dropped: 0, why: text.why === "missing" ? "missing" : "unreadable" };
+  const rows: unknown[] = [];
+  let dropped = 0;
+  for (const line of text.value.split("\n")) {
+    if (line.trim() === "") continue;
+    try { rows.push(JSON.parse(line)); } catch { dropped++; }
+  }
+  return { rows, dropped, why: null };
 }

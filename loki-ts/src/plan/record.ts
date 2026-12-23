@@ -6,7 +6,7 @@ import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { verifyReceipt as VerifyReceiptFn } from "../engine10/verify_cmd.ts";
-import { atomicWriteJson } from "../util/atomic.ts";
+import { atomicWriteJson, isRecord, readRecord as readJson, readState } from "../util/atomic.ts";
 import { processStartTime } from "../util/run_pid.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { consumeSteer, type IntentRevision } from "../util/steer.ts";
@@ -17,7 +17,7 @@ const git = (dir: string, args: string[]): string => {
 };
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 const PART_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-export const readJson = (p: string): Record<string, unknown> | null => { try { const v = JSON.parse(readFileSync(p, "utf8")) as unknown; return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null; } catch { return null; } };
+export { readJson };
 export const headSha = (repoDir: string): string | null => git(repoDir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]) || null;
 // The milestone record (features/speed/run_group.ts runMilestonesLocal) is the same file with none of a goal's fields.
 export interface MilestoneRun { n: number; title: string; run_id: string | null; verdict: string | null; rc: number; head_sha: string | null; receipt: string | null }
@@ -173,6 +173,8 @@ function newProgram(goal: string): ProgramRecord {
 }
 /** Reads or creates (and writes) the record for this goal. The opener (host, pid) is stamped on every open. */
 export function openProgram(repoDir: string, goal: string, planText?: string): Program & { created: boolean } {
+  const at = programRecordPath(repoDir, goal), why = readState(at, isRecord).why;
+  if (why === "unreadable" || why === "wrong shape") throw new ProgramWriteError(`the record of this goal (${at}) cannot be read, so nothing was run. It was left as it is. Fix it, or move it aside to start this goal fresh, then run this again`);
   const found = readProgram(repoDir, goal, planText), p = found ?? { path: programRecordPath(repoDir, goal), rec: newProgram(goal) };
   p.rec.opened_by = opener();
   for (const l of p.rec.acceptance) if (l.state === "dropped" && !l.accepted) Object.assign(l, { state: "open", drop: { reason: l.reason ?? "no reason written", round: l.added_wave, at: nowIso() } }); // #966: a record from before a person had to agree
@@ -188,6 +190,7 @@ export function openProgramFor(repoDir: string, goal?: string): Program | null {
   for (const n of names) {
     if (!/^[0-9a-f]{16}\.json$/.test(n)) continue;
     const path = join(dir, n), r = readJson(path);
+    if (r === null) process.stderr.write(`loki: ${path} cannot be read, so it was not looked at; it was left as it is\n`);
     if (!isProgram(r) || r.complete || r.wanted === "stopped") continue;
     let at = 0; try { at = statSync(path).mtimeMs; } catch { continue; }
     if (!best || at > best.at) best = { path, rec: r, at };

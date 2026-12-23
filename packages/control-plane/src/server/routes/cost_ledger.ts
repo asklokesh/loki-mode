@@ -2,6 +2,7 @@
 // <repo>/.loki/metrics/efficiency/iteration-*.json, metrics/budget.json, context/tracking.json, proofs/<run>/proof.json, pricing.json.
 // A run works in a worktree of its own by default, so its sessions are not in those files: they are read from the cost events of its log (readRun).
 // Honest data: a present record is not a measurement. Anything not measured is null, never a summed 0.
+import { readState } from "../../../../../loki-ts/src/util/atomic.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { endedCostUsd, fold, readEvents, runCostUsd } from "../../../../../loki-ts/src/engine10/events.ts";
@@ -27,9 +28,7 @@ export const MEASURED_FIELDS = ["cost_usd", "input_tokens", "output_tokens", "ca
 export const BUDGET_WARN_FRACTION = 0.8;
 export const NOT_MEASURED = "not measured";
 
-export function readJson(path: string): unknown {
-  try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; }
-}
+export const readJson = (path: string): unknown => readState(path).value;
 
 /** One record carries an observed (non-zero numeric) value in at least one measured field; mirrors autonomy/lib/efficiency_cost.py record_is_measured. */
 export function recordIsMeasured(rec: unknown, skip?: string): boolean {
