@@ -141,7 +141,7 @@ async function ghText(gh: GhClient, args: string[]): Promise<string> {
 
 const idFor = (url: string): string => `prl-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`;
 
-export interface LearnResult { added: number; duplicates: number; skipped: number; reason?: string; proposed?: number }
+export interface LearnResult { added: number; duplicates: number; skipped: number; reason?: string; proposed?: number; /** the pull request was closed without merging */ closed?: boolean }
 
 // R3 APPROVED LEARNING (LOKI_PR_LESSONS_APPROVAL, default on; 0 opts out). A lesson learnFromPr stores is PROPOSED: runs never read it until an
 // engineer approves it (`loki lessons approve <id>`, local state in this store) or the base commit's guidance carries it (a guide line with its
@@ -352,8 +352,8 @@ export async function learnFromPr(repoDir: string, ref: string, gh: GhClient = d
   if (!pr) throw new GhError(`Invalid PR reference '${ref}'. Expected owner/repo#123.`);
   const base = `repos/${pr.repo}/pulls/${pr.num}`;
   const meta = JSON.parse(await ghText(gh, ["api", base])) as { merged_at?: string | null; html_url?: string; body?: string | null; state?: string; closed_at?: string | null };
-  const rejected = !meta.merged_at && meta.state === "closed" && process.env["LOKI_LESSONS_REJECTED"] === "1";
-  if (!meta.merged_at && !rejected) throw new GhError(`${ref} is not merged; lessons are only learned from merged PRs.`);
+  const rejected = !meta.merged_at && meta.state === "closed";
+  if (!meta.merged_at && !rejected) throw new GhError(`${ref} is not merged or closed; lessons are learned once it is.`);
   const prUrl = meta.html_url ?? `https://github.com/${pr.repo}/pull/${pr.num}`;
   let inline = parsePages(await ghText(gh, ["api", "--paginate", `${base}/comments`]));
   let reviews = parsePages(await ghText(gh, ["api", "--paginate", `${base}/reviews`]));
@@ -376,10 +376,10 @@ export async function learnFromPr(repoDir: string, ref: string, gh: GhClient = d
   for (const r of reviews) items.push({ url: String(r.html_url ?? ""), body: String(r.body ?? ""), kind: "review", author: String(r.user?.login ?? "") });
   const edits: NonNullable<Awaited<ReturnType<typeof humanEditItem>>>[] = [];
   if (runId) for (const c of humanCommits(commits)) { const e = await humanEditItem(gh, pr.repo, c); if (e) edits.push(e); }
-  if (rejected && edits.length === 0 && !items.some((it) => it.url !== "" && it.body.trim() !== "")) return { added: 0, duplicates: 0, skipped: 0, reason: `${ref} was closed without merge and has no human comments; nothing to learn` };
+  if (rejected && edits.length === 0 && !items.some((it) => it.url !== "" && it.body.trim() !== "")) return { added: 0, duplicates: 0, skipped: 0, closed: true, reason: `${ref} was closed without merge and has no human comments; nothing to learn` };
   const lessons = loadLessons(repoDir);
   const have = new Set(lessons.map((l) => l.id));
-  const res: LearnResult = { added: 0, duplicates: 0, skipped: 0, proposed: 0 };
+  const res: LearnResult = { added: 0, duplicates: 0, skipped: 0, proposed: 0, ...(rejected ? { closed: true } : {}) };
   // R3: stored as proposed (observe) while the switch is on; a review comment worth keeping also carries its proposed guidance edit.
   const approval = (id: string, text: string, kind: string, author: string, url: string, path?: string): { approval?: LessonApproval } => {
     if (!approvalOn()) return {};

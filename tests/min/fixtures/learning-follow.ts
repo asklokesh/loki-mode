@@ -206,4 +206,36 @@ await leg("F9 the delivery pass steps only a repository whose delivery is on, an
   h9.close();
 });
 
+await leg("F10 a closed pull request of Loki's is read with no setting and its note waits for a yes", async () => { // plant: skip a closed, unmerged one
+  const { learnFromPr, loadLessons } = await import(src("util/pr_lessons.ts"));
+  const { readReviews, learningIo } = await import(cp("server/routes/improve.ts"));
+  const dir = checkout("closed").dir;
+  const meta = (merged_at: string | null) => ({ state: "closed", merged_at, html_url: "https://github.com/acme/closed/pull/41", body: "## Loki receipt\n- Run: r41\n" });
+  const comment = { html_url: "https://github.com/acme/closed/pull/41#r1", body: "Keep the old name.", user: { login: "dana" } };
+  const api = (m: object) => (args: string[]) => {
+    const path = args.at(-1)!;
+    const out = path.endsWith("/pulls/41") ? m : path.endsWith("/comments") ? [comment] : [];
+    return Promise.resolve({ code: 0, stdout: JSON.stringify(out), stderr: "" });
+  };
+  const got = await learnFromPr(dir, "acme/closed#41", api(meta(null)));
+  eq([got.added, got.closed, loadLessons(dir)[0].approval?.state], [1, true, "proposed"], "closed");
+  const merged = await learnFromPr(checkout("merged41").dir, "acme/closed#41", api(meta(new Date(NOW).toISOString())));
+  eq([merged.added, merged.closed], [1, undefined], "merged");
+  const other = await learnFromPr(checkout("notloki").dir, "acme/closed#41", api({ ...meta(null), body: "" }));
+  eq([other.added, /not a Loki PR/.test(other.reason ?? "")], [0, true], "not Loki's");
+  const h10 = hub([dir]);
+  const real = learningIo.learn;
+  let calls = 0;
+  learningIo.learn = async () => (calls++, got);
+  const u41 = "https://github.com/acme/closed/pull/41";
+  h10.db.$client.query("insert into changes (change_id, repo, status, pr_url, run_count, tampered, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, decision_count, approval_count) values ('c41', 'acme/closed', 'pr_opened', ?, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)").run(u41);
+  h10.db.$client.query("insert into pr_state (pr_url, state, checked_at) values (?, 'closed', ?)").run(u41, new Date(NOW).toISOString());
+  process.env["LOKI_PR_LESSONS_APPROVAL"] = "0";
+  await readReviews(h10.db, h10.db.$client);
+  delete process.env["LOKI_PR_LESSONS_APPROVAL"];
+  eq(calls, 0, "approval off");
+  learningIo.learn = real;
+  h10.close();
+});
+
 process.exit(bad ? 1 : 0);
