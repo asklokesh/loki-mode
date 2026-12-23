@@ -5,6 +5,58 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.29.0 - Fewer switches, one set-up, and work that goes on when you answer on the issue
+
+### New: each part is on a page you already have
+- **Set up for me:** Start here and the top of Settings, Connections offer "Just me", "A team" and "A company". Pick one, read the list of parts with what each one uses, untick any, and say yes once. "Put it back" undoes exactly what it turned on. `loki control setup` does the same.
+- **Answer on the issue:** when Loki stops on a question about an issue, a member of the repository can answer in a comment on that issue. Loki continues, and the Hub says who answered. Answering in the Hub works as before.
+- **Loki reads the review of its own changes:** after a pull request of Loki is merged, what the reviewers wrote arrives as proposed notes on the Knowledge tab of the repository. No run reads a note until you press "Approve this note".
+- **Questions on any Hub:** Talk and Ask answer on a Hub that runs on a database server. When Loki cannot answer, the thread says why.
+
+- **Start work from Slack and from Talk on any Hub:** say what to build in the thread, read the plan, answer yes, and the work starts on this computer. No queue and no runner is needed. The thread says how it ended. When you answer a question in the thread, that work goes on by itself.
+
+### Changed: please read
+- A person you matched in Settings and who may start work can now start it on the computer that runs the Hub, from Slack or Talk. Spend limits and "Stop everything" hold there too.
+- Answers in Slack are short lists with working links, in place of raw tables.
+- The Slack set-up steps follow the pages Slack shows today.
+- Connections opens with the parts of the Hub; the outside systems are listed below them.
+- Work that waits behind other work names that work by its title.
+- If you had "Saved environments" on and "Keep environments by itself" off, runs in a box now keep their environment by themselves: one image per repository, replaced and never added. The total size is beside the switch. Turn Environments off to stop it.
+- "Saved environments" and "Keep environments by itself" are one switch, Environments. "Backlog sorting" and "Standing take" are one switch, Backlog. A standing take is on when you set its number and Backlog is on.
+- Settings, Connections is in four groups: How work starts, How Loki builds, How changes land, What leaves this Hub. Each group says how many of its parts are on, and a field at the top finds a part by name.
+- A part that needs an address or a key has no bare switch any more. It reads "Not set up" with a Set up button, and "Turn off" once it is on.
+- Nothing is turned on by itself. The guided set-up never turns on a part that needs an address, and never "Choose for me".
+- If Backlog was already on, Loki now also reads answers on the issue. Turn Backlog off to stop it.
+- An answer on an issue counts only from an owner, member or collaborator of a repository your organisation holds, only when it was written after Backlog was turned on, and only once per question. Comments by bots and apps are not answers.
+- The goals list shows the last read at once with its age and reads again behind it.
+- On a phone, buttons beside a list keep their words on one line, and the assessment tables show as cards.
+- Text follows the text size of your phone or browser, and pages hold at 200 percent zoom.
+- A cost that was not measured reads "not measured" on every page. A run with no recorded tokens no longer reads $0.00.
+- An environment kept by a runner that holds only a run token is now in the Hub's list.
+- The Hub adds new tables and merges the switch rows the first time it starts on this version, on SQLite and on Postgres.
+
+### Removed or replaced
+- The refusal "The queue of this Hub is off, so work cannot start from chat" is gone.
+- The pointer to a "Compose page" that does not exist is gone.
+- The switches "Keep environments by itself" and "Standing take" are gone; their work is under Environments and Backlog.
+- The flat list of fourteen sections in Settings, Connections is replaced by four groups.
+- Turning parts on one by one is no longer the only way.
+- `loki memory learn` is no longer the only way a review remark becomes a note.
+- The refusal "Ask Loki works on the local file store only" is gone.
+- The wait for a fresh read on every open of the goals list is gone.
+- The first script no longer carries the set-up pages, the palette and the new work sheet; they load when used.
+- Fixed text sizes are replaced by sizes that follow your device.
+- Six ways of writing a cost are replaced by one.
+
+### Not in this version
+- A start is not faster or cheaper in this version.
+- A new sign-in from outside your network still needs a link made at the computer. Passkeys come later.
+- Loki does not post its question as a comment where it did not before, and reads answers only on the code host it reads issues from.
+- Review remarks are read on pull requests of Loki only, for repositories this computer holds.
+- A part that needs an address still has its switch underneath; Set up turns it on for you.
+- The Hub does not open without a network.
+- On a Hub with its queue on, work started from Slack does not yet say in the thread how it ended.
+- An agent that comments with a person's own login cannot be told apart from that person.
 ## v13.28.0 - Talk to Loki in the Hub, reach it away from home, and work that starts and lands with fewer presses
 
 ### New: each part is on a page you already have
