@@ -1321,6 +1321,18 @@ nr="$(cd "$CF/norec" && HOME="$CF/home" cf_env "$ROOT/bin/loki" status 2>&1; cd 
 grep -q "^Loki 10 run $CF_RUN: UNCHECKED" <<< "$nr" && grep -q '"outcome":"UNCHECKED"' <<< "$nr" && ! grep -qE ': VERIFIED|"(label|outcome|verdict)":"VERIFIED"|^ +proven ' <<< "$nr" \
     && ok "status with no receipt shows no VERIFIED label" || bad "status with no receipt: $(head -c 400 <<< "$nr")"
 
+# Damaged learnings lines survive a dedupe and are counted; a memory file that cannot be read is said, never "No matches".
+# Plant: commands/memory.ts dedupe skips a line that does not parse; searchMemory drops the unread push.
+MD="$T/memdedupe"; mkdir -p "$MD/home/.loki/learnings" "$MD/work/.loki/decisions"
+printf '{"description":"a"}\nnot json\n{"description":"a"}\n' > "$MD/home/.loki/learnings/patterns.jsonl"
+md="$(cd "$MD/work" && HOME="$MD/home" LOKI_CONTROL=0 "$ROOT/bin/loki" memory dedupe 2>&1)"
+grep -qx 'not json' "$MD/home/.loki/learnings/patterns.jsonl" && grep -q 'patterns: 1 line(s) could not be read; they are kept' <<< "$md" && grep -q 'removed 1 duplicates' <<< "$md" \
+    && ok "memory dedupe keeps damaged lines and says how many" || bad "memory dedupe: $md"
+printf 'needle\n' > "$MD/work/.loki/decisions/d.md"; chmod 000 "$MD/work/.loki/decisions/d.md"
+ms="$(cd "$MD/work" && HOME="$MD/home" LOKI_CONTROL=0 "$ROOT/bin/loki" memory search needle 2>&1)"; msrc=$?
+chmod 600 "$MD/work/.loki/decisions/d.md"
+[ "$(id -u)" = 0 ] || { [ "$msrc" = 1 ] && grep -q 'could not be read' <<< "$ms" && ! grep -q '^No matches' <<< "$ms" && ok "memory search says a file could not be read" || bad "memory search: rc $msrc: $ms"; }
+
 # GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE of another repository are dropped by bin/loki; those of this folder's own (a git hook) are kept.
 # Plant: bin/loki, drop the `unset GIT_DIR ...` line.
 GE="$T/gitenv"; mkdir -p "$GE/a" "$GE/b" "$GE/home"
