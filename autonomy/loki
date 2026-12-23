@@ -14275,6 +14275,7 @@ cmd_cost() {
     _loki_py 3<<< "$run_dirs" << 'COST_SCRIPT'
 import json
 import os
+import subprocess
 import sys
 from datetime import datetime, timezone
 
@@ -14321,6 +14322,78 @@ def _receipt_usd(d):
         return None
     return c.get("usd")
 
+# One reader of a run's event log, for the current run and for a run with no receipt.
+# usd: the last run.completed's cost_usd, else the sum of the usd its cost events carry; None,
+# never 0.0, when nothing recorded a figure. whole: False when a part of the run has no price,
+# so usd is not the run's total. going: the run is still at work (the rule of `loki status`).
+def _events_usd(run_dir):
+    r = {"usd": None, "whole": True, "going": False, "model": "",
+         "tokens": {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_creation_tokens": 0}}
+    total, found, done, last_ts, kinds = 0.0, False, None, None, set()
+    try:
+        with open(os.path.join(run_dir, "events.jsonl"), encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict):
+                    continue
+                d = e.get("data") if isinstance(e.get("data"), dict) else {}
+                kind, last_ts = e.get("type"), e.get("ts") or last_ts
+                if kind == "run.started" and isinstance(d.get("model"), str):
+                    r["model"] = d["model"]
+                elif kind == "run.completed":
+                    done = d
+                elif kind == "run.resumed":
+                    done = None
+                elif kind == "tamper.detected":
+                    r["whole"] = False
+                elif kind == "cost":
+                    u = d.get("usd")
+                    kinds.add(d.get("source") == "cli-invoker-unmetered")
+                    if not _is_num(u):
+                        r["whole"] = False
+                    elif not (u == 0 and d.get("source") == "cli-invoker-unmetered"):
+                        total += float(u)
+                        found = True
+                    for k in r["tokens"]:
+                        if isinstance(d.get(k), int) and not isinstance(d.get(k), bool):
+                            r["tokens"][k] += d[k]
+    except OSError:
+        pass
+    except ValueError: # not UTF-8: unreadable, so not recorded, never a partial sum
+        total, found, done, r["tokens"] = 0.0, False, None, dict.fromkeys(r["tokens"], 0)
+    if done is not None and _is_num(done.get("cost_usd")) and done["cost_usd"] >= 0:
+        if done["cost_usd"] > 0 or kinds != {True}: # a zero over nothing but placeholders was never measured
+            total, found = float(done["cost_usd"]), True
+    elif done is not None and "cost_usd" in done: # the run itself said its total is not known
+        r["whole"] = False
+    r["usd"] = round(total, 6) if found else None
+    r["going"] = _owner_alive(run_dir)
+    if not r["going"] and done is None and last_ts and not any(os.path.exists(os.path.join(run_dir, n)) for n in ("run.pid", "alive")):
+        try: # no process on record: going while its last event is under 30 minutes old
+            r["going"] = (datetime.now(timezone.utc) - datetime.fromisoformat(str(last_ts).replace("Z", "+00:00"))).total_seconds() <= 1800
+        except (TypeError, ValueError):
+            pass
+    return r
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf")
+
+# run_pid.ts runOwnerAlive: the recorded pid lives and has the recorded start time.
+def _owner_alive(run_dir):
+    try:
+        rec = json.load(open(os.path.join(run_dir, "run.pid"), encoding="utf-8"))
+        pid, start = rec["pid"], rec["start"]
+        if not isinstance(pid, int) or pid <= 1:
+            return False
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                             timeout=5, env=dict(os.environ, LC_ALL="C")).stdout
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return False
+    return bool(out.strip()) and " ".join(out.split()) == start
+
 # --- the runs: id -> folder. The list bash was given, else this checkout's own ---
 with os.fdopen(3, encoding="utf-8") as _fh:
     run_dirs = [l for l in _fh.read().split("\n") if l]
@@ -14330,9 +14403,7 @@ if not run_dirs:
 run_at = {os.path.basename(d): d for d in run_dirs}
 
 # --- current run: the newest run (by run id) -----------------------------
-# Its sealed receipt's cost.usd when there is one, else the sum of the usd its
-# cost events carry; tokens are summed from the same cost events. None, never
-# 0.0, when nothing recorded a figure.
+# Its sealed receipt's cost.usd when there is one, else what its event log says.
 current_run = None
 current_cost = None
 current_tokens = None
@@ -14341,52 +14412,36 @@ _ids = sorted(n for n, d in run_at.items() if os.path.isfile(os.path.join(d, "ev
 if _ids:
     current_run = _ids[-1]
     _rd = run_at[current_run]
-    _sum, _found = 0.0, False
-    _tk = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_creation_tokens": 0}
-    try:
-        for _line in open(os.path.join(_rd, "events.jsonl")):
-            try:
-                _e = json.loads(_line)
-            except ValueError:
-                continue
-            if not isinstance(_e, dict):
-                continue
-            _d = _e.get("data") if isinstance(_e.get("data"), dict) else {}
-            if _e.get("type") == "run.started" and isinstance(_d.get("model"), str):
-                current_model = _d["model"]
-            elif _e.get("type") == "cost":
-                _u = _d.get("usd")
-                if isinstance(_u, (int, float)) and not isinstance(_u, bool) and not (_u == 0 and _d.get("source") == "cli-invoker-unmetered"):
-                    _sum += float(_u)
-                    _found = True
-                for _k in _tk:
-                    if isinstance(_d.get(_k), int) and not isinstance(_d.get(_k), bool):
-                        _tk[_k] += _d[_k]
-    except OSError:
-        pass
-    except ValueError: # not UTF-8: unreadable, so not recorded, never a partial sum
-        _sum, _found, _tk = 0.0, False, dict.fromkeys(_tk, 0)
+    _ev = _events_usd(_rd)
+    current_cost, current_model, _tk = _ev["usd"], _ev["model"], _ev["tokens"]
     try:
         _rc = json.load(open(os.path.join(_rd, "receipt.json")))
         _ru = _receipt_usd(_rc)
         if isinstance(_ru, (int, float)) and not isinstance(_ru, bool):
-            _sum, _found = float(_ru), True
+            current_cost = round(float(_ru), 6)
         if not current_model and isinstance(_rc, dict) and isinstance(_rc.get("model"), str):
             current_model = _rc["model"]
     except (OSError, ValueError):
         pass
-    current_cost = round(_sum, 6) if _found else None
     if any(_tk.values()):
         _read_in = _tk["input_tokens"] + _tk["cache_read_tokens"]
         current_tokens = dict(_tk, total_tokens=sum(_tk.values()),
                               cache_hit_ratio=round(_tk["cache_read_tokens"] / _read_in, 4) if _read_in > 0 else None)
 
-# --- per-run history from the sealed receipts (<run>/receipt.json) ---
+# --- per-run history from the sealed receipts (<run>/receipt.json); a run without one from its event log ---
 runs = []
 project_total = 0.0
 for name in sorted(run_at):
     rp = os.path.join(run_at[name], "receipt.json")
     if not os.path.isfile(rp):
+        try:
+            seen = datetime.fromtimestamp(os.path.getmtime(os.path.join(run_at[name], "events.jsonl")), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except OSError: # neither file: not a run
+            continue
+        ev = _events_usd(run_at[name])
+        usd = ev["usd"] if ev["whole"] else None
+        project_total += usd or 0.0
+        runs.append({"run_id": name, "generated_at": seen, "model": ev["model"] or None, "cost_usd": usd, "final_verdict": "running" if ev["going"] else "no receipt"})
         continue
     d = sealed = None
     try:
@@ -15349,7 +15404,8 @@ _docs_write_manifest() {
         fname=$(basename "$doc_file")
         if [ -f "$docs_dir/$fname" ]; then
             local file_sha
-            file_sha=$(shasum -a 256 "$docs_dir/$fname" 2>/dev/null | awk '{print $1}' || echo "unknown")
+            file_sha=$({ sha256sum "$docs_dir/$fname" 2>/dev/null || shasum -a 256 "$docs_dir/$fname" 2>/dev/null; } | awk '{print $1}') || file_sha=""
+            [ -n "$file_sha" ] || file_sha="unknown"
             if [ "$first" = true ]; then
                 first=false
             else
@@ -17979,7 +18035,7 @@ cmd_proof() {
             echo ""
             echo "Subcommands:"
             echo "  key                  Print the public key that signs receipts (same as loki keys export)"
-            echo "  list [--json]        List the sealed receipts in .loki/runs/"
+            echo "  list [--json]        List the runs in .loki/runs/ and their receipts"
             echo "  show [<run-id>]      Check the receipt as 'loki verify <run-id>' does; --json prints it; no id: the newest"
             echo "  verify <run-id>      'loki verify <run-id>' (options: --pubkey <file>, --explain, --json,"
             echo "                       --max-age, --allow-unsigned). Exit 0 verified, 1 tampered,"

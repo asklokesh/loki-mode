@@ -18,10 +18,13 @@ import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { lokiDir } from "../util/paths.ts";
 import { allRunDirs } from "../util/repo_record.ts";
+import { runOwnerAlive } from "../util/run_pid.ts";
 import { run } from "../util/shell.ts";
+import { summarize } from "./run_status.ts";
 import { BOLD, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
 import { main as verifyRunMain, verifyReceipt } from "../engine10/verify_cmd.ts";
-import { currentLabel } from "../engine10/types.ts";
+import { fold, onlyUnmetered, readEvents, runCostUsd } from "../engine10/events.ts";
+import { currentLabel, type EventEnvelope } from "../engine10/types.ts";
 import { outcomeOf, runIdGuard } from "../features/receipt_dsse.ts";
 import { buildAuditBundle, buildPassport, buildReceiptBundle, commitsInRange, receiptsInRange } from "../util/receipt_bundle.ts";
 import { runSecureScan } from "../util/secure_scan.ts";
@@ -38,7 +41,7 @@ Subcommands:
   key                  Print the public key that signs receipts (JWK + kid), the
                        same output as 'loki keys export'; check a receipt with it:
                        loki verify --pubkey <file> <run-id>
-  list [--json]        List the sealed receipts in .loki/runs/ (run id, sealed time, verdict, cost)
+  list [--json]        List the runs in .loki/runs/ and their receipts (run id, sealed time, verdict, cost)
   show [<run-id>] [--json]
                        Check the receipt as 'loki verify <run-id>' does; --json prints it;
                        with no run id, the newest sealed receipt in this folder
@@ -108,7 +111,17 @@ function receiptOr(id: string | undefined, usageCode: number, missingCode: numbe
   return missingCode;
 }
 
-/** The sealed receipts of this project's Loki 10 runs (.loki/runs/<run id>/receipt.json), newest first. */
+/** A run folder with an event log and no receipt. RUNNING while `loki status` would call it running, else UNCHECKED: a run still at work has not lost its receipt. */
+function bareRow(dir: string, id: string): ReceiptRow {
+  let events: EventEnvelope[] = [];
+  try { events = readEvents(join(dir, id, "events.jsonl")); } catch { /* cannot be read: listed, with no cost */ }
+  const going = runOwnerAlive(join(dir, id)) || (events.length > 0 && summarize(id, events, dir, Date.now()).outcome === "running");
+  const f = fold(events), end = events.findLastIndex((e) => e.type === "run.completed"), resumed = events.findLastIndex((e) => e.type === "run.resumed");
+  const done = end > resumed && !f.run.tampered ? events[end]!.data["cost_usd"] : null; // the order the Hub reads a run's cost in (control-plane server/runs.ts)
+  return { id, verdict: going ? "RUNNING" : "UNCHECKED", sealed: null, cost_usd: typeof done === "number" && Number.isFinite(done) && done >= 0 && !(done === 0 && onlyUnmetered(events)) ? done : runCostUsd(events, f.run.tampered, lokiDir()) };
+}
+
+/** This project's Loki 10 runs (.loki/runs/<run id>), newest first: the sealed receipt of each, or a row that says it has none. */
 type ReceiptRow = { id: string; verdict: string | null; sealed: string | null; cost_usd: number | null };
 function receiptRows(): ReceiptRow[] {
   const dir = join(lokiDir(), "runs");
@@ -120,16 +133,21 @@ function receiptRows(): ReceiptRow[] {
     process.stderr.write(`loki receipt: stopped: ${dir} cannot be read (${code}). Nothing was changed. Check that you own it and can read it, then run this again.\n`);
     process.exit(2);
   }
-  const rows: ReceiptRow[] = [];
+  const rows: { at: string; row: ReceiptRow }[] = [];
   for (const id of names) {
     const rp = join(dir, id, "receipt.json");
-    if (!existsSync(rp)) continue;
+    if (!existsSync(rp)) {
+      let at: string;
+      try { at = statSync(join(dir, id, "events.jsonl")).mtime.toISOString(); } catch { continue; } // neither file: not a run
+      rows.push({ at, row: bareRow(dir, id) });
+      continue;
+    }
     const read = readRecord(rp), d = read ?? {}; // a receipt that cannot be read is listed as UNCHECKED
     let sealed: string | null = null;
     try { sealed = statSync(rp).mtime.toISOString(); } catch { /* none */ }
-    rows.push({ id, verdict: read === null ? "UNCHECKED" : typeof d["verdict"] === "string" ? currentLabel(outcomeOf(d)) : null, sealed, cost_usd: receiptUsd(d["cost"]) });
+    rows.push({ at: sealed ?? "", row: { id, verdict: read === null ? "UNCHECKED" : typeof d["verdict"] === "string" ? currentLabel(outcomeOf(d)) : null, sealed, cost_usd: receiptUsd(d["cost"]) } });
   }
-  return rows.sort((x, y) => ((x.sealed ?? "") === (y.sealed ?? "") ? (x.id < y.id ? 1 : -1) : (x.sealed ?? "") < (y.sealed ?? "") ? 1 : -1));
+  return rows.sort((x, y) => (x.at === y.at ? (x.row.id < y.row.id ? 1 : -1) : x.at < y.at ? 1 : -1)).map((r) => r.row);
 }
 
 function listProofs(asJson = false): number {
@@ -140,14 +158,14 @@ function listProofs(asJson = false): number {
     return 0;
   }
   process.stdout.write(`${pad("RUN_ID", 34)}  ${pad("SEALED", 20)}  ${pad("VERDICT", 18)}  COST_USD\n`);
-  for (const r of rows) process.stdout.write(`${pad(r.id, 34)}  ${pad((r.sealed ?? "-").slice(0, 19), 20)}  ${pad(r.verdict ?? "-", 18)}  ${r.cost_usd === null ? "cost not recorded" : r.cost_usd.toFixed(4)}\n`);
+  for (const r of rows) process.stdout.write(`${pad(r.id, 34)}  ${pad(r.sealed?.slice(0, 19) ?? (r.verdict === "RUNNING" ? "not sealed yet" : "no receipt"), 20)}  ${pad(r.verdict ?? "-", 18)}  ${r.cost_usd === null ? "cost not recorded" : r.cost_usd.toFixed(4)}\n`);
   return 0;
 }
 
 /** `loki receipt show <run id>`: the sealed receipt through the same check `loki verify` runs; --json prints the receipt as stored. */
 async function showProof(args: readonly string[]): Promise<number> {
   const asJson = args.includes("--json");
-  const rp = receiptOr(args.find((a) => a !== "--json") ?? receiptRows()[0]?.id, 2, 1); // no run id: the newest sealed receipt, in the order 'loki receipt list' prints
+  const rp = receiptOr(args.find((a) => a !== "--json") ?? receiptRows().find((r) => r.sealed !== null)?.id, 2, 1); // no run id: the newest sealed receipt, in the order 'loki receipt list' prints
   if (typeof rp === "number") return rp;
   if (asJson) {
     process.stdout.write(readFileSync(rp, "utf8"));
