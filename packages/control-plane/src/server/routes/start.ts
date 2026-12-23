@@ -79,6 +79,21 @@ export const NO_ROAD = "The queue of this Hub is off and it starts no work on it
 /** Why a yes in a conversation could start nothing in this repository on a Hub whose queue is off; null when it can. */
 export const hereRefusal = (sqlite: Database, repo: string): string | null => { const h = startsHere(sqlite); return h ? h.why(repo) : NO_ROAD; };
 
+/** How a piece of work ended, by its change id. ended is when the newest run ended; merged is true when the work index says the piece is merged. */
+export interface WorkEnd { say: string; ended: string | null; merged: boolean }
+/** Undefined: the index has no piece with this change id. Null: it has one and it still runs. */
+function endOf(sqlite: Database, org: string, change: string): WorkEnd | null | undefined {
+  const row = sqlite.query("select w.bucket bucket, w.state state, w.closed_because because, w.proof_label proof, r.ended_at ended, r.pr_url pr from work_index w left join runs r on r.source_id = w.latest_source and r.run_id = w.latest_run where w.org_id = ? and w.change_id = ? order by w.updated_at desc limit 1")
+    .get(org, change) as { bucket: string; state: string; because: string | null; proof: string; ended: string | null; pr: string | null } | null;
+  if (!row) return undefined;
+  const over = row.bucket === "delivered" || row.bucket === "history";
+  if (!over && !(row.bucket === "needs" && row.ended)) return null;
+  const say = `${over ? `The work ended: ${(row.because ?? row.state).replace(/_/g, " ")}.` : `The work ended and waits for a person. Its proof: ${row.proof.replace(/_/g, " ")}.`}${row.pr ? ` Pull request: ${row.pr}` : ""}`;
+  return { say, ended: row.ended, merged: row.state === "merged" };
+}
+/** Null while the piece runs or is not in the index. It reads the index as it stands: the caller brings it up to date (syncWork). */
+export const workEndSay = (sqlite: Database, org: string, change: string): WorkEnd | null => endOf(sqlite, org, change) ?? null;
+
 type Planned = { plan: Extract<StartPlan, { ok: true }>; target: string | undefined; body: unknown };
 type Said = { status: 200 | 400 | 409 | 500; body: Record<string, unknown> };
 
@@ -193,13 +208,8 @@ export function mount(ctx: RouteCtx): void {
         const id = mine.get(w.work);
         if (id === null) return null;
         syncWork(db);
-        const row = sqlite.query("select w.bucket bucket, w.state state, w.closed_because because, w.proof_label proof, r.ended_at ended, r.pr_url pr from work_index w left join runs r on r.source_id = w.latest_source and r.run_id = w.latest_run where w.org_id = ? and w.change_id = ? order by w.updated_at desc limit 1")
-          .get(ownerOrg(db) ?? "", w.work) as { bucket: string; state: string; because: string | null; proof: string; ended: string | null; pr: string | null } | null;
-        if (row) {
-          const over = row.bucket === "delivered" || row.bucket === "history";
-          if (!over && !(row.bucket === "needs" && row.ended)) return null;
-          return `${over ? `The work ended: ${(row.because ?? row.state).replace(/_/g, " ")}.` : `The work ended and waits for a person. Its proof: ${row.proof.replace(/_/g, " ")}.`}${row.pr ? ` Pull request: ${row.pr}` : ""}`;
-        }
+        const end = endOf(sqlite, ownerOrg(db) ?? "", w.work);
+        if (end !== undefined) return end?.say ?? null;
         const none = (reason: string | null): string => `No run began${reason ? `: ${reason.replace(/[.\s]+$/, "")}` : ", because this Hub was stopped while it was starting"}. Send your start line again to try once more.`;
         const rq = id ? requests.get(id) : undefined;
         if (rq) {
