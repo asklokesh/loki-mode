@@ -2382,7 +2382,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       await leg("learning U5 U6 U8: by keyboard, Try it and Allow each post once, show the server's sentence and read again; a 409 shows the server's sentence; no sideways scroll at 375 px", async () => {
         const p = await open(`${F}#repo/acme%2Fapi/knowledge`, 375, "light", '[data-testid="learned-note"]');
         try {
-          const press = async (name: string, say: string): Promise<void> => { const reads = learnReads, posts = learnPosts.length; await p.getByRole("button", { name, exact: true }).first().press("Enter"); await p.waitForSelector(`text=${say}`); await p.waitForTimeout(400); eq([learnPosts.length - posts, learnReads > reads], [1, say.startsWith("Done")], `${name}: one post, then read again`); };
+          const press = async (name: string, say: string): Promise<void> => { const reads = learnReads, posts = learnPosts.length; await p.getByRole("button", { name, exact: true }).first().press("Enter");
+            if (name === "Allow") { const yes = p.locator("dialog[open]").getByRole("button", { name, exact: true }); await yes.waitFor(); eq(learnPosts.length, posts, "nothing is posted before the person says yes"); await yes.press("Enter"); }
+            await p.waitForSelector(`text=${say}`); await p.waitForTimeout(400); eq([learnPosts.length - posts, learnReads > reads], [1, say.startsWith("Done")], `${name}: one post, then read again`); };
           await press("Try it", "Done: try.");
           await press("Allow", "Done: allow.");
           learnRefuse = true;
