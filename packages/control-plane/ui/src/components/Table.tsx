@@ -10,13 +10,14 @@
 //   loading: 8 skeleton rows after 200 ms; error and empty are the Status parts drawn in place of the body. Rows are fixed height; past 200 rows only the rows on screen are drawn.
 //   onNeedMore(): called when the last rows come into view, so a page can ask the server for the next 100 by cursor.
 //   summary(r): {icon, title, facts, right?, href?} the same row as a two-line list row; used under 620 px instead of the table.
+//   The naming column (the first with no w, else the first) keeps a readable width: when the table's own box is too narrow the other columns give way (squeeze), and past that the table scrolls inside its box.
 //   Keys: j and k move (also with no row focused, unless a field, menu or dialog is in use: they step into the first table), Enter opens, x selects, Shift x selects a range, o opens in the panel. Arrow keys only scroll.
 // Under 620 px a row that select can choose keeps a box beside it, so choosing in bulk works on a phone.
 // ListRows / ListRow {href?, onClick?, icon, tone?, spin?, title, facts?, right?}: 60 px on a phone, two lines of name at most, one line of facts split by " · ". ListGroup {label, count?} heads a group.
 // FilterBar {lead?, filters, search?, right?, compact?}: lead (the view menu) is not drawn on a phone; filters: {key, label, options: {value, label}[], value: string[], onChange(values), total?}[] (total above the options says "Showing 200 of 340"); search: {value, onChange, placeholder?}.
 // ViewMenu {label, views: {id, label, href, current?}[], onSave?, onCopy?}: the saved views menu. BulkBar {count, children, onClear, note?}: replaces the toolbar while rows are selected.
 // ColumnsMenu {columns: {key, label, on}[], onToggle(key)}. usePhone(): true under 620 px.
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Dialog, MenuButton, Select, vars, type MenuItem } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { Count } from "./Status";
@@ -45,6 +46,21 @@ export interface Group<R> { id: string; label: string; note?: string; count: num
 export interface Summary { icon: IconId; tone?: Tone; spin?: boolean; title: string; facts: string; right?: ReactNode; href?: string }
 export interface Selection<R> { ids: Set<string>; onChange: (ids: Set<string>) => void; canSelect?: (r: R) => boolean; column?: boolean }
 const WINDOW_AFTER = 200, OVER = 20;
+/** NAME_MIN: the least width of the naming column; SHARE: the same for it and each other column with no w, when it has such neighbours; TIGHTEST: how far the other columns may shrink. */
+const NAME_MIN = 220, SHARE = 160, TIGHTEST = 0.6, PICK = 52;
+/** The column widths for a box of `room` px, or null while the columns' own widths leave the naming column enough. min: the table's width once it no longer fits.
+ *  The first column (a state or a name) and a column with no label (buttons) keep their width. */
+function squeeze<R>(cols: Column<R>[], room: number, pick: boolean): { w: (number | undefined)[]; min?: number } | null {
+  const free = cols.filter((c) => !c.w).length, name = Math.max(0, cols.findIndex((c) => !c.w));
+  const own = cols.map((c, i) => c.w ?? (i === name && free === 1 ? NAME_MIN : SHARE)), least = Math.min(NAME_MIN, own[name] ?? 0);
+  const gives = cols.map((c, i) => i !== name && i !== 0 && c.label !== "");
+  const sum = (ws: number[]): number => ws.reduce((a, b) => a + b, pick ? PICK : 0);
+  if (!room || sum(own) <= room) return null;
+  const soft = own.reduce((a, w, i) => a + (gives[i] ? w : 0), 0), firm = sum(own.map((w, i) => (i === name ? least : gives[i] ? 0 : w)));
+  const k = soft ? Math.min(1, Math.max(TIGHTEST, (room - firm) / soft)) : 1;
+  const ws = own.map((w, i) => (i === name ? least : gives[i] ? Math.floor(w * k) : w)), min = sum(ws);
+  return min > room ? { w: ws, min } : { w: ws.map((w, i) => (i === name ? undefined : w)) }; // the naming column takes what is left
+}
 const FIELD = "input:not([type=checkbox]),textarea,select,[contenteditable]";
 
 export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf, onPeek, onOpen, openId, select, groups, loading, error, empty, flush, wrap, summary, onNeedMore, panel, loadingSay = "Loading" }: {
@@ -55,6 +71,18 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
   const width = useWidth();
   const phone = usePhone(), wrapRef = useRef<HTMLDivElement>(null), anchor = useRef<string | null>(null);
   const [win, setWin] = useState({ a: 0, b: 80 }), rowH = useRef(40);
+  const [room, setRoom] = useState(0), drawn = !error && !(phone && summary);
+  // Read before the first paint, so the widths never jump. The box is as wide as its page whatever the table does, so a new width cannot start a loop.
+  useLayoutEffect(() => {
+    const el = wrapRef.current;
+    if (!el || el.closest(".lk-xscroll")) return; // that box already scrolls its table
+    const read = (): void => setRoom(el.clientWidth);
+    read();
+    if (typeof ResizeObserver !== "function") return;
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [drawn]);
   const all = groups ? groups.flatMap((g) => g.rows) : rows;
   const virtual = !groups && !phone && all.length > WINDOW_AFTER;
   const chosen = select?.ids ?? new Set<string>();
@@ -120,7 +148,7 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
   const beside = (panel ?? openId != null) && width >= 1280 && width < 1920;
   const cols = columns.filter((c) => !c.from || (width >= c.from && !beside)), pick = !!select?.column;
   const allIds = all.filter(can).map(rowId), nSel = allIds.filter((i) => chosen.has(i)).length;
-  const span = cols.length + (pick ? 1 : 0);
+  const span = cols.length + (pick ? 1 : 0), tight = phone ? null : squeeze(cols, room, pick);
   const aria = (c: Column<R>): "ascending" | "descending" | undefined => (sort?.key === c.key ? (sort.dir === "asc" ? "ascending" : "descending") : undefined);
   const row = (r: R): ReactNode => {
     const id = rowId(r), on = chosen.has(id), canPick = !!select && can(r);
@@ -146,13 +174,13 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
         </Fragment>))
       : virtual ? <>{spacer(win.a * rowH.current)}{rows.slice(win.a, win.b).map(row)}{spacer((rows.length - Math.min(win.b, rows.length)) * rowH.current)}</> : rows.map(row);
   return (
-    <div ref={wrapRef} data-testid="data-table">
-      <table className={`lk-table${flush ? " lk-flush" : ""}${wrap ? " lk-wrap" : ""}${chosen.size ? " is-picking" : ""}`} aria-label={label} aria-rowcount={all.length}>
-        <colgroup>{pick ? <col width="52" /> : null}{cols.map((c) => <col key={c.key} width={phone ? undefined : c.w} />)}</colgroup>
+    <div ref={wrapRef} data-testid="data-table" {...(tight?.min ? { className: "lk-wider", tabIndex: 0, role: "group", "aria-label": `${label}, scrolls sideways` } : {})}>
+      <table style={tight?.min ? vars({ "--min": `${tight.min}px` }) : undefined} className={`lk-table${tight ? " lk-tight" : ""}${flush ? " lk-flush" : ""}${wrap ? " lk-wrap" : ""}${chosen.size ? " is-picking" : ""}`} aria-label={label} aria-rowcount={all.length}>
+        <colgroup>{pick ? <col width={PICK} /> : null}{cols.map((c, i) => <col key={c.key} width={phone ? undefined : tight ? tight.w[i] : c.w} />)}</colgroup>
         <thead className={groups ? "lk-sr" : undefined}><tr>
           {pick ? <th scope="col"><input type="checkbox" className="lk-box" aria-label="Select all rows" checked={allIds.length > 0 && nSel === allIds.length} ref={(el) => { if (el) el.indeterminate = nSel > 0 && nSel < allIds.length; }} onChange={(e) => select?.onChange(e.target.checked ? new Set(allIds) : new Set())} /></th> : null}
           {cols.map((c) => (
-            <th key={c.key} scope="col" className={c.num ? "lk-num" : undefined} aria-sort={aria(c)}>
+            <th key={c.key} scope="col" title={tight && c.label ? c.label : undefined} className={c.num ? "lk-num" : undefined} aria-sort={aria(c)}>
               {c.sortable && onSort && c.label ? <button type="button" onClick={() => onSort(c.key)}>{c.label}{sort?.key === c.key ? <Icon id={sort.dir === "asc" ? "up" : "dn"} /> : null}</button> : c.label || <span className="lk-sr">Actions</span>}
             </th>))}
         </tr></thead>
