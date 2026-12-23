@@ -1178,6 +1178,21 @@ export const proposals = sqliteTable("proposals", {
   at: text("at").notNull(),
   updatedAt: text("updated_at").notNull(),
 }, (t) => [index("proposals_org_state").on(t.orgId, t.state)]);
+export const looks = sqliteTable("looks", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  kind: text("kind").notNull(),
+  ref: text("ref").notNull(),
+  repo: text("repo").notNull(),
+  commitSha: text("commit_sha").notNull(),
+  state: text("state").notNull(),
+  answer: text("answer"),
+  why: text("why"),
+  usd: real("usd"),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+  endedAt: text("ended_at"),
+}, (t) => [index("looks_row").on(t.orgId, t.kind, t.ref)]);
 export const assessments = sqliteTable("assessments", {
   orgId: text("org_id").notNull(),
   repo: text("repo").notNull(),
