@@ -224,6 +224,24 @@ export function approveLesson(repoDir: string, id: string, now: () => Date = () 
   if (j >= 0) { promoted[j] = stamp(promoted[j]!); savePromoted(promoted); }
   return i >= 0 ? lessons[i]! : promoted[j]!;
 }
+/** A change of Loki that was merged and then taken back leaves one proposed note, read by no run until a person approves it. Nothing is added with
+ *  the approval switch off, where a proposed note would be read unapproved. */
+export function proposeFromTakenBack(repoDir: string, a: { run_id: string; pr: string; pr_url: string; how: "reverted" | "rolled back"; title: string; files: string[] }, now: () => Date = () => new Date()): { added: boolean } {
+  if (!approvalOn()) return { added: false };
+  const id = `tb-${createHash("sha256").update(a.pr).digest("hex").slice(0, 12)}`;
+  const lessons = loadLessons(repoDir);
+  if (lessons.some((l) => l.id === id)) return { added: false };
+  const to = a.files.length ? ` to ${a.files.slice(0, 3).join(", ")}` : "";
+  const text = guideText(`A change${to} was merged and then ${a.how}: ${a.title.slice(0, 200)}. Look again at this kind of change before calling it done.`);
+  lessons.push({
+    id, kind: "rejected", text,
+    source: { pr: a.pr, pr_url: a.pr_url, comment_url: a.pr_url, kind: "run", author: "loki" },
+    learned_at: now().toISOString(), uses: [],
+    approval: { state: "proposed", text_sha256: textSha(text) },
+  });
+  save(repoDir, lessons);
+  return { added: true };
+}
 /** The guide text with `line` added at the end of its GUIDE_SECTION (created at the end of the file when absent). */
 export function withGuideLine(text: string, line: string): string {
   const lines = text.replace(/\n+$/, "") === "" ? [] : text.replace(/\n+$/, "").split("\n");
