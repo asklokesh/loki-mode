@@ -1,4 +1,4 @@
-// `loki stats`: --outcomes (this repository's runs, from their own event logs) and --metering (usage per period, read from the Control Plane).
+// `loki stats`: stages (where the time of delivered work went), --outcomes (this repository's runs, from their own event logs) and --metering (usage per period, read from the Control Plane).
 // The session panel this command used to print read files of the removed loop that nothing writes, so every gate and review in it was 0; what became of
 // Loki's changes is `loki report scorecard`.
 import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { lokiDir } from "../util/paths.ts";
 import { repoRuns } from "../util/repo_record.ts";
 import { BOLD, NC } from "../util/colors.ts";
+import { localStages } from "../measures/local.ts";
+import type { StagesAnswer } from "../measures/stages.ts";
 import { readEvents } from "../engine10/events.ts";
 import { labelVersionOf, labelVersionWords } from "../engine10/types.ts";
 import { contextRecallMedian } from "../util/context_pack.ts";
@@ -88,6 +90,18 @@ function renderOutcomes(rows: LocalRun[], json: boolean, dirs: readonly string[]
   return lines.join("\n");
 }
 
+// ---- Stages: where the time of the pieces delivered in the last 30 days went ----
+
+function renderStages(a: StagesAnswer): string {
+  const lines = [a.say, ""];
+  for (const r of a.rows) {
+    lines.push(`  ${padRight(r.name, 46)}${padRight(r.text, 16)}${padRight(r.share_pct === null ? "" : `${r.share_pct}%`, 6)}n=${r.n}`);
+    if (r.note) lines.push(`    ${r.note}`);
+    if (r.longest && r.do) lines.push(`    ${r.do.say}`);
+  }
+  return lines.join("\n");
+}
+
 // ---- Entry point ----
 
 export type StatsResult = {
@@ -99,7 +113,10 @@ export type StatsResult = {
 const STATS_HELP = [
   `${BOLD}Loki Mode -- run statistics${NC}`,
   "",
-  "Usage: loki stats --outcomes | --metering [options]",
+  "Usage: loki stats stages | --outcomes | --metering [options]",
+  "",
+  "  stages          Where the time of the work delivered in the last 30 days went, one line per part,",
+  "                  from this repository's runs on this computer (no Hub needed); takes --json",
   "",
   "Options:",
   "  --json          JSON output (machine-readable)",
@@ -121,6 +138,7 @@ const STATS_HELP = [
 export function computeStats(argv: readonly string[]): StatsResult {
   let showJson = false;
   let showOutcomes = false;
+  let showStages = false;
   let since: string | null = null;
   for (const arg of argv) {
     if (arg === "--help" || arg === "-h" || arg === "help") {
@@ -131,6 +149,7 @@ export function computeStats(argv: readonly string[]): StatsResult {
     const arg = argv[i]!;
     if (arg === "--json") showJson = true;
     else if (arg === "--outcomes") showOutcomes = true;
+    else if (arg === "stages") showStages = true;
     else if (arg === "--since" || arg.startsWith("--since=")) {
       const v = arg === "--since" ? argv[++i] : arg.slice("--since=".length);
       if (v === undefined || !/^\d{4}-\d{2}-\d{2}/.test(v) || Number.isNaN(Date.parse(v))) {
@@ -146,7 +165,13 @@ export function computeStats(argv: readonly string[]): StatsResult {
     }
   }
 
-  if (!showOutcomes) return { exitCode: 2, stdout: "", stderr: "loki stats needs --outcomes or --metering; the session panel is gone (use: loki report scorecard)" };
+  if (showStages) {
+    if (showOutcomes || since !== null) return { exitCode: 2, stdout: "", stderr: "loki stats stages takes --json only (see: loki stats --help)" };
+    const answer = localStages(process.cwd());
+    return { exitCode: 0, stdout: showJson ? JSON.stringify(answer, null, 2) : renderStages(answer) };
+  }
+
+  if (!showOutcomes) return { exitCode: 2, stdout: "", stderr: "loki stats needs stages, --outcomes or --metering; the session panel is gone (use: loki report scorecard)" };
   const found = repoRuns(process.cwd(), lokiDir());
   return { exitCode: 0, stdout: renderOutcomes(localRuns(found, since), showJson, found.map((r) => r.dir)) };
 }
