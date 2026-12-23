@@ -79,6 +79,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [choice, setChoice] = useState<RunChoice>(NO_CHOICE);
   const [budget, setBudget] = useState("");
   const [split, setSplit] = useState(false);
+  const [tries, setTries] = useState("1"); // more than one: the same choice again when the first try does not pass every check, and checks choose
   const [goal, setGoal] = useState(false); // --program: a long goal, worked on in parts
   const [sign, setSign] = useState(""); // for a wide change: the text a repository that needs it contains; empty, Loki works it out
   const [exKind, setExKind] = useState<"commit" | "issue" | "file">("commit"), [exRef, setExRef] = useState(""); // an example of the change done by hand (optional)
@@ -109,7 +110,9 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const idle = !busy && !checking && !adding && words && !goalIssue && (!asIssue || read.known) && choices !== null;
   const line = startLine(read, { chosen: chosen?.label ?? null, app: appName });
 
-  const options = () => ({ ...choiceOptions(choice), ...(dollarText(budget) ? { budget: dollarText(budget) } : {}), ...(goal ? { program: true } : split ? { split: true } : {}) });
+  const several = tries !== "1" && !goal && !split && !wide;
+  const triesCost = several ? `Up to ${tries} tries, so up to ${tries} times the cost of one, plus a short review when two tie. ${dollarText(budget) ? "The cost you set holds for all tries together." : "No cost limit is set."}` : null;
+  const options = () => ({ ...choiceOptions(choice), ...(dollarText(budget) ? { budget: dollarText(budget) } : {}), ...(goal ? { program: true } : split ? { split: true } : {}), ...(several ? { tries: Number(tries) } : {}) });
   const body = () => ({ target: read.target, ...(repoValue ? { repo: repoValue } : {}), ...(newApp ? { new_app: appName } : {}), ...options() });
   const noted = (r: StartAck, kind: Started["kind"]): void => noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo }));
   const kindOf = (): Started["kind"] => (goal ? "goal" : asIssue ? "issue" : newApp ? "app" : "idea");
@@ -160,7 +163,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   );
   const acts = (
         <div className="lk-acts">
-          {goal || wide ? null : <Button disabled={!idle} busy={checking} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</Button>}
+          {goal || wide || several ? null : <Button disabled={!idle} busy={checking} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</Button>}
           <Button kind="main" type={inFoot ? "button" : "submit"} onClick={inFoot ? () => void submit() : undefined} busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : wide ? "Find the repositories" : goal ? "Start the goal" : "Start"}</Button>
         </div>
   );
@@ -198,10 +201,12 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
             <label>Model for the build<ModelField role="dev" name="Model for the build" value={choice} onChange={setChoice} /></label>
             <RunChoices value={choice} onChange={setChoice} roles={ROLES.filter((r) => r.key !== "dev")} />
             <Checkbox label="Split one run into parallel pieces" checked={split && !goal} disabled={goal} onChange={setSplit} />
+            {goal || split || wide ? null : <Field label="Tries" help="More than one: if the first try does not pass every check, Loki makes the others with the same choices and keeps the one the checks favour.">{(p) => <Select id={p.id} label="Tries" value={tries} onChange={setTries} options={["1", "2", "3", "4", "5", "6"].map((n) => ({ value: n, label: n }))} />}</Field>}
           </div>
         ) : null}
       </div>
       <div className="lk-sect">
+        {triesCost ? <p className="lk-note" role="status">{triesCost}</p> : null}
         {inFoot ? null : acts}
         {!can.ok ? <p className="lk-note" role="status">{can.why}</p> : queueLine ? <p className="lk-note">{queueLine}</p> : null}
         {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
