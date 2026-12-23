@@ -211,6 +211,7 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
         </div>
         <p>{got.money_say}</p>
         {got.looks ? <p>{looksSay(got.looks)}</p> : null}
+        {parts?.map((p) => (p.note ? <p key={p.key}>{p.note}</p> : null))}
         {parts?.length ? <>
           <Fold label="Parts of building" open={open} onToggle={() => setOpen(!open)} count={parts.length} />
           {open ? <>

@@ -135,6 +135,13 @@ const building = S.stageRows(one, [], [], [cost("implement", "r-impl", 1.004), c
 leg("M28 the second reader is its own part and the parts sum to the building row", building.parts.some((p: { name: string }) => p.name === "The second reader's reads") && building.parts.reduce((n: number, p: { usd: number }) => n + Math.round(p.usd * 100), 0) === Math.round(building.usd * 100), building);
 const unread = S.stageRows(one, [], [], [cost("implement", "reader:7", null)]).rows.find((r: { key: string }) => r.key === "build");
 leg("M29 a read with no price is not measured, never zero", unread.usd === null && unread.parts[0].usd === null, unread);
+const ev = (seq: number, type: string, data: Record<string, unknown>) => ({ type, stage: type === "review.cost" ? null : "implement", seq, data });
+const read = [ev(1, "review.cost", { cost_iteration: "a", early: true, usd: 0.2 }), ev(2, "review.early", { level: "flags", usd: 0.2 }), ev(3, "review.cost", { cost_iteration: "b", early: true, usd: 0.1 }), ev(4, "review.discarded", { cost_iteration: "b" }), ev(5, "review.cost", { cost_iteration: "c", early: false, usd: 0.12 })];
+const split = S.stageRows(one, [], [], [cost("implement", "r-impl", 1), ...S.readerReads("s/r", read)]).rows;
+const [made3, seen] = ["build", "review"].map((key) => split.find((r: { key: string }) => r.key === key));
+const reader = made3.parts.find((p: { key: string }) => p.key === "reader");
+leg("M31 an early, a thrown away and a final read are each priced once and the parts sum to the building row", S.readerReads("s/r", read).length === 3 && seen.usd === 0.12 && reader.usd === 0.3 && made3.usd === 1.3 && made3.parts.reduce((n: number, p: { usd: number }) => n + Math.round(p.usd * 100), 0) === 130 && reader.note === "The second reader's reads: 2, $0.30. 1 of them was thrown away because the change moved on.", [made3, seen]);
+leg("M32 an old run is read from review.early, and a read with no price is not measured", S.readerReads("s/r", [ev(1, "review.early", { level: "flags", usd: 0.2 }), ev(2, "review.early", { level: "not_run" })]).map((c: { usd: number | null }) => c.usd).join() === "0.2" && S.readerReads("s/r", [ev(1, "review.cost", { cost_iteration: "a", early: false })])[0].usd === null, null);
 leg("M30 a look of 5 cents shows, and looks with no price read not measured", S.looksSay({ n: 1, usd: 0.05, unpriced: 0 }) === "Looks before a yes: 1, $0.05. They belong to no run." && S.looksSay({ n: 4, usd: null, unpriced: 4 }) === "Looks before a yes: 4, cost not measured. They belong to no run.", null);
 const throwaway = join(process.env["TMPDIR"] ?? "/tmp", `loki-measures-${process.pid}`);
 const local = (await import("node:fs")).mkdirSync(throwaway, { recursive: true }) && localFacts(throwaway, at(NOW));

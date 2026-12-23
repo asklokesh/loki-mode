@@ -510,6 +510,7 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   }
   if (threw === reads.length) return tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable`] });
   writeReviewerCost(join(ctx.repoDir, ".loki"), costId, { reviewer: `xreview-${p}`, provider: p, model: p === "claude" ? agent?.model || pin : undefined, stdout: outs.length === 1 ? outs[0]!.stdout : summedCostJson(outs.map((o) => o.stdout)), stderr: outs.map((o) => o.stderr).join("\n") });
+  if (outs.length) emitReviewCost(ctx, costId, early); // the one place every read passes, the final one too
   const { parts: _reads, ...whole } = mergeReviews(p, results, follow ? follow.earlier.length : null), merged: CrossReview = { ...whole, ...(parts.length > 1 ? { parts: parts.length } : {}) };
   if (merged.level === "not_run") return { ...tag(merged), cost_iteration: costId };
   const parsed = { ...tag(merged), cost_iteration: costId };
@@ -527,6 +528,12 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
     ctx.emit("review.since", null, { closed: say(follow.earlier.filter(closed)), open: say(follow.earlier.filter((e, i) => !closed(e, i))), new: say(handBackReasons(read).filter((x) => !follow.earlier.some((e) => sameFinding(e, x)))) });
   } catch { /* the review stands without it */ }
   return read;
+}
+/** review.cost: what one read of the second reader cost, from the result-cost file written for it; `usd` is absent when the file names no price. */
+function emitReviewCost(ctx: RunContext, costId: string, early: boolean): void {
+  let usd: unknown;
+  try { usd = (JSON.parse(readFileSync(join(ctx.repoDir, ".loki", "metrics", `result-cost-${costId}.json`), "utf8")) as { total_cost_usd?: unknown }).total_cost_usd; } catch { /* no file: the price was not measured */ }
+  try { ctx.emit("review.cost" as EventType, null, { cost_iteration: costId, early, ...(typeof usd === "number" && Number.isFinite(usd) && usd >= 0 ? { usd } : {}) }); } catch { /* the split is a record only */ }
 }
 /** The same finding as the ledger sees it (label_gate.ts findingKey): the note of a receipt and the whole reason it came from read the same. */
 export const sameFinding = (a: string, b: string): boolean => findingKey(reviewNoteBody(a)) === findingKey(reviewNoteBody(b));

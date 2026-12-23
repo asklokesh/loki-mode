@@ -15,7 +15,7 @@ import { currentLabel } from "../engine10/types.ts";
 import { wideOfChange } from "../wide/types.ts";
 import { causeOf, kindOfRun, rowsOf } from "./compute.ts";
 import { settledOf, stayedOf } from "./kept.ts";
-import { stageRows, type PieceTimes, type RunStep, type StageCost, type StageSpan, type StagesAnswer } from "./stages.ts";
+import { readerReads, stageRows, type PieceTimes, type RunStep, type StageCost, type StageSpan, type StagesAnswer } from "./stages.ts";
 import { lastDays, type Deploy, type Facts, type Piece, type Pr, type Try } from "./types.ts";
 
 /** The pull request a run opened, as the repository record last read it. */
@@ -61,7 +61,7 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
   return { now: iso, pieces: [...groups.values()], deploys, ship_records: lines.length > 0 ? 1 : 0, read_at: { runs: iso, prs: [...outcomes.values()].map((o) => o.read_at).sort().pop() ?? null }, late: [], removed_runs: 0 };
 }
 
-/** The dollars and tokens of one run, one entry per cost event, per judge call that cost something and per read of the second reader, as the Hub counts them (routes/montrics.ts). A session that asked for its own agents says so on its session.started. */
+/** The dollars and tokens of one run, one entry per cost event, per judge call that cost something and per read of the second reader (readerReads), as the Hub counts them (routes/montrics.ts). A session that asked for its own agents says so on its session.started. */
 function costsOf(run: string, events: ReturnType<typeof readEvents>): StageCost[] {
   const own = new Set(events.filter((e) => e.type === "session.started" && !!e.data["ultracode"]).map((e) => e.data["session_id"]));
   const judged = events.filter((e) => e.type === "judge").flatMap((e): StageCost[] => {
@@ -78,12 +78,7 @@ function costsOf(run: string, events: ReturnType<typeof readEvents>): StageCost[
     const measured = typeof usd === "number" && !(source === "cli-invoker-unmetered" && usd === 0);
     return { run, stage: e.stage ?? "", session: typeof session_id === "string" ? session_id : "", usd: measured ? usd : null, seconds: typeof duration_ms === "number" ? duration_ms / 1000 : null, own_agents: own.has(session_id), tokens };
   });
-  // the second reader's dollars, read as the Hub reads them (routes/montrics.ts); a read that did not run and names no price is no row
-  const reads = events.filter((e) => e.type === "review.early" && (typeof e.data["usd"] === "number" || e.data["level"] !== "not_run")).map((e): StageCost => {
-    const { usd } = e.data;
-    return { run, stage: e.stage ?? "", session: `reader:${e.seq}`, usd: typeof usd === "number" ? usd : null, seconds: null, own_agents: false, tokens: null };
-  });
-  return [...sessions, ...judged, ...reads];
+  return [...sessions, ...judged, ...readerReads(run, events)];
 }
 
 /** How each run began, one entry per work.step event of its log. */
