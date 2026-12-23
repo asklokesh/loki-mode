@@ -88,6 +88,18 @@ function row(name: string, expected: unknown, got: unknown): void {
 }
 {
   const w = world();
+  let r = await armed(w);
+  w.look = { ...w.look, state: "merged", merge_commit: null, armed: false };
+  w.acts.length = 0;
+  r = await walk(w, r, "watching");
+  row("a merge whose commit cannot be read holds and builds nothing", [null, "The merged commit could not be read.", []], [r.merge_commit, r.waits, w.acts]);
+  merge(w);
+  w.yes = "Ana";
+  r = await walk(w, r, "watching");
+  row("and goes on at the next pass once the host says the commit", ["watching", "ccc"], [r.state, r.merge_commit]);
+}
+{
+  const w = world();
   w.look.checks = "red";
   const r = await line.step(fresh(), w.deps);
   row("a red check is answered", ["answering", ["answer"]], [r.state, w.acts]);

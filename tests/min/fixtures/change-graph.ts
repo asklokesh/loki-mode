@@ -521,7 +521,7 @@ await leg("C34 a merge request on a host the Hub does not read is not called mis
     const url = "https://gitlab.example.com/acme/web/-/merge_requests/12";
     for (const r of [new Run(rid(90), 26).started({ origin_repo: "gitlab.example.com/acme/web", change_id: "mr-1" }).seal("VERIFIED", url), new Run(rid(91), 26).started({ origin_repo: "acme/web", change_id: "mr-2" }).seal("VERIFIED")]) eq((await ingest(w.app, r.id, r.evs)).status, 200, `ingest ${r.id}`);
     eq((await getJ(w.app, "/v1/changes/mr-1")).body.pr_url, url, "the stored link");
-    eq([(await why("mr-1")).can, (await why("mr-1")).why, (await why("mr-2")).why], [false, "Loki cannot read or update a pull request on this host yet.", "This change has no pull request yet."], "why it cannot be updated");
+    eq([(await why("mr-1")).can, (await why("mr-1")).why, (await why("mr-2")).why], [false, "Loki cannot update a pull request on this host yet.", "This change has no pull request yet."], "why it cannot be updated");
   } finally { w.close(); }
 });
 

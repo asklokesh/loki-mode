@@ -100,7 +100,7 @@ const gitlab: RestDialect = {
   },
   async reviews(w, id) {
     const ap = await w.get(`/merge_requests/${id}/approvals`); if (!ap.ok) return ap;
-    const notes = await pages(w, `/merge_requests/${id}/notes`); if (!notes.ok) return notes;
+    const notes = await pages(w, `/merge_requests/${id}/notes?sort=asc&order_by=created_at`); if (!notes.ok) return notes;
     const approved = arr(obj(ap.json)["approved_by"]).map((x) => ({ by: hostText(obj(x["user"])["username"], 100), state: "approved" as const, body: "" }));
     const said = notes.value.filter((n) => n["system"] !== true).map((n) => ({ by: hostText(obj(n["author"])["username"], 100), state: "comment" as const, body: hostText(n["body"], 20_000) }));
     return { ok: true, value: [...approved, ...said] };

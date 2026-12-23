@@ -612,7 +612,14 @@ export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<D
     case "waiting_for_merge":
       return awaitMerge(r, deps, before);
     case "merged": {
-      if (r.merge_commit === null) return hold(r, deps, before, "The merged commit could not be read.");
+      if (r.merge_commit === null) {
+        // the host did not say the commit when the merge was seen: ask again, so a change that waited here goes on once it can be read
+        const seen = await deps.look(r);
+        if (!seen.ok) return hold(r, deps, before, seen.reason);
+        if (seen.value.state !== "merged" || seen.value.merge_commit === null) return hold(r, deps, before, "The merged commit could not be read.");
+        r.merge_commit = seen.value.merge_commit;
+        r.merged_by = r.merged_by ?? seen.value.merged_by;
+      }
       const seal = await deps.sealed(r.merge_commit);
       if (!seal.ok) return hold(r, deps, before, seal.reason);
       if (!seal.value.verified) return move(r, deps, before, "stopped", { ok: false, waits: seal.value.why ?? "The merged build is not verified." });

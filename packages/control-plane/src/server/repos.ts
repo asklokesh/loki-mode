@@ -29,7 +29,7 @@ import { ownerOrg } from "../db/tenancy.ts";
 import { actorLabel } from "./actor.ts";
 import { readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
 import { otherHostFor } from "../../../../loki-ts/src/integrations/other_hosts.ts";
-import { remoteAddress } from "../../../../loki-ts/src/integrations/host_names.ts";
+import { changeAt } from "../../../../loki-ts/src/integrations/host_names.ts";
 
 type RepoRow = { sourceId: string; realpath: string; name: string };
 /** The top folder of a git checkout of its own: a .git directory, or a .git file of a submodule or of a worktree whose main folder is gone. A linked worktree whose
@@ -246,17 +246,6 @@ async function refreshPrState(db: Db, gh: GhRunner, want: string[], failed: Map<
       if (kind) save(url, kind, mergedAt, draft); else failed.set(url, now());
     }
   }
-}
-
-/** The number of the change this web address names, when it is an https address on the host of this origin and under its path; else null. No network. */
-function changeAt(origin: string, url: string): string | null {
-  const a = remoteAddress(origin);
-  let u: URL;
-  try { u = new URL(url.trim()); } catch { return null; }
-  if (!a || u.protocol !== "https:" || u.username || u.password || u.search || u.hash || u.host.toLowerCase() !== a.host) return null;
-  const path = u.pathname.replace(/\/+$/, ""), under = `/${a.path.replace(/^\/+|\/+$/g, "")}/`;
-  if (!path.toLowerCase().startsWith(under.toLowerCase())) return null;
-  return /\/(?:-\/merge_requests|pulls|pull)\/(\d{1,9})$/.exec(path)?.[1] ?? null;
 }
 
 /** refreshPrState for pull requests that are not on github.com. The host is the one of the checkout's origin, so the key goes there only; the address gives

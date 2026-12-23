@@ -9,7 +9,7 @@ import { judgeModel, judgeOff } from "../features/opus_consult.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { CODE_HOSTS, codeHost } from "../integrations/code_hosts.ts";
 import { githubRepoFromUrl, readOriginUrl } from "../util/engine_origin.ts";
-import { remoteAddress } from "../integrations/host_names.ts";
+import { changeAt } from "../integrations/host_names.ts";
 import { otherHostFor } from "../integrations/other_hosts.ts";
 import { openLayer } from "../knowledge/knowledge.ts";
 import { LOCAL } from "../knowledge/store.ts";
@@ -163,16 +163,6 @@ export async function findRun(folder: string, changeId: string, since: string, e
 type PrRead = Pick<Followed, "pr_state" | "pr_draft" | "owner_said">;
 const prCache = new Map<string, { read: PrRead; at: number }>();
 const PR_URL = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+$/;
-/** The number of the change this web address names, when it is an https address on the host of this origin and under its path; else null. No network. */
-function changeAt(origin: string, url: string): string | null {
-  const a = remoteAddress(origin);
-  let u: URL;
-  try { u = new URL(url.trim()); } catch { return null; }
-  if (!a || u.protocol !== "https:" || u.username || u.password || u.search || u.hash || u.host.toLowerCase() !== a.host) return null;
-  const path = u.pathname.replace(/\/+$/, ""), under = `/${a.path.replace(/^\/+|\/+$/g, "")}/`;
-  if (!path.toLowerCase().startsWith(under.toLowerCase())) return null;
-  return /\/(?:-\/merge_requests|pulls|pull)\/(\d{1,9})$/.exec(path)?.[1] ?? null;
-}
 /** The adapter of a code host beyond GitHub for this checkout, and the call that names this change there; null when the address is not one of its repository. */
 function elsewhere(url: string, folder: string, env: NodeJS.ProcessEnv) {
   const origin = readOriginUrl(folder);

@@ -225,6 +225,32 @@ for (const kind of ["gitlab", "forgejo"] as const) {
   rmSync(dir, { recursive: true, force: true });
 }
 
+// a fast-forward merge names no commit of its own: git on this machine says the head is in the base, else the merged commit stays unread
+{
+  const { localDeps } = await import("../../../loki-ts/src/ship/deliver_local.ts");
+  const dir = mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-host-forward.")), r = join(dir, "work"), host = "127.0.0.1:9", realFetch = globalThis.fetch;
+  gitOut(["init", "--quiet", r]);
+  gitOut(["remote", "add", "origin", `http://${host}/o/r.git`], r);
+  gitOut(["commit", "--quiet", "--allow-empty", "-m", "one"], r);
+  const inBase = gitOut(["rev-parse", "HEAD"], r);
+  gitOut(["update-ref", "refs/remotes/origin/main", inBase], r);
+  gitOut(["commit", "--quiet", "--allow-empty", "-m", "two"], r);
+  const outside = gitOut(["rev-parse", "HEAD"], r);
+  const env = { ...process.env, HOME: dir, LOKI_CODE_HOSTS: `${host}=gitlab`, LOKI_GITLAB_TOKEN: "k" } as NodeJS.ProcessEnv;
+  const commitOf = async (head: string): Promise<unknown> => {
+    globalThis.fetch = (async (u: unknown) => Response.json(/\/merge_requests\/1$/.test(new URL(String(u)).pathname) ? { state: "merged", sha: head, merge_commit_sha: null, target_branch: "main" } : /\/approvals$/.test(new URL(String(u)).pathname) ? { approved_by: [] } : [])) as unknown as typeof fetch;
+    const got = await localDeps(r, env).look({ change: "1", branch: "loki/x", base: "main", armed_head: null } as never);
+    return got.ok ? got.value.merge_commit : got.reason;
+  };
+  try {
+    const [yes, no] = [await commitOf(inBase), await commitOf(outside)];
+    say(yes === inBase && no === null, `delivery: a merged head that is in the fetched base is the merged commit, one that is not leaves it unread (${String(yes)} | ${String(no)})`);
+  } finally {
+    globalThis.fetch = realFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // GitHub through a stand-in gh: one argv per call, no shell, a marker posts once, an unproven event starts nothing, a foreign remote is refused, no token in a reason
 const calls: string[][] = [], bodies: string[] = [];
 const gh = async (argv: string[]) => {
