@@ -109,7 +109,14 @@ const gitlab: RestDialect = {
     const r = await w.get(`/merge_requests/${id}`); if (!r.ok) return r;
     const j = obj(r.json), s = j["state"];
     if (s !== "opened" && s !== "merged" && s !== "closed" && s !== "locked") return { ok: false, reason: "GitLab gave a state Loki does not know", retryable: false, unsure: true };
-    return { ok: true, value: { state: s === "merged" ? "merged" : s === "closed" ? "closed" : "open", head: typeof j["sha"] === "string" && /^[0-9a-f]{40}$/.test(j["sha"]) ? j["sha"] : null } };
+    const merged = s === "merged";
+    return { ok: true, value: {
+      state: merged ? "merged" : s === "closed" ? "closed" : "open",
+      head: typeof j["sha"] === "string" && /^[0-9a-f]{40}$/.test(j["sha"]) ? j["sha"] : null,
+      merge_commit: merged ? hostText(j["merge_commit_sha"], 100) || hostText(j["squash_commit_sha"], 100) || null : null,
+      merged_by: merged ? hostText(obj(j["merge_user"])["username"], 100) || hostText(obj(j["merged_by"])["username"], 100) || null : null,
+      base: hostText(j["target_branch"], 201) || null,
+    } };
   },
   async list(w) {
     const r = await pages(w, "/merge_requests?state=opened"); if (!r.ok) return r;

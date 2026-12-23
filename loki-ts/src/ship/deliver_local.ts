@@ -405,6 +405,9 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     fetched(repoDir, r.branch);
     const last = new Map<string, string>();
     for (const v of reviews.ok ? reviews.value : []) if (v.state !== "comment") last.set(v.by, v.state);
+    // a fast-forward merge has no commit of its own: git on this machine, not the host, says the head is in the base
+    const forward = m.value.state === "merged" && !m.value.merge_commit && m.value.head !== null && tryGit(repoDir, "merge-base", "--is-ancestor", m.value.head, `origin/${base}`) !== null;
+    const commit = forward ? m.value.head : (m.value.merge_commit ?? null);
     const behind = m.value.state === "open" && m.value.head !== null && tryGit(repoDir, "merge-base", "--is-ancestor", `origin/${base}`, m.value.head) === null;
     let armed = m.value.armed === true;
     // a person's yes is for one commit, and the host does not promise to drop it on a later push: a pass that sees a moved head takes it back
@@ -415,7 +418,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
       deliverLine(repoDir, "Loki", { act: "disarm", change: r.change, head: m.value.head, about: BY_PERSON }, env);
       armed = false;
     }
-    return yes({ state: m.value.state, head: m.value.head, merge_commit: m.value.merge_commit ?? null, merged_by: r.armed_head !== null ? null : (m.value.merged_by ?? null) /* an armed merge is the host's: GitHub names the account that armed it */, checks: checks.ok ? checks.value.state : "none", behind, open_remarks: [...last.values()].filter((s) => s === "changes").length, armed, base });
+    return yes({ state: m.value.state, head: m.value.head, merge_commit: commit, merged_by: r.armed_head !== null ? null : (m.value.merged_by ?? null) /* an armed merge is the host's: GitHub names the account that armed it */, checks: checks.ok ? checks.value.state : "none", behind, open_remarks: [...last.values()].filter((s) => s === "changes").length, armed, base });
   };
   return {
     now: () => new Date(),
@@ -454,7 +457,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     answer: async (r) => {
       if (!on()) return no(OFF);
       const slug = originRepo(repoDir);
-      if (!slug) return unsupported("Loki answers review comments on GitHub only.");
+      if (!slug) return unsupported(`Loki does not answer remarks or failed checks on ${host.title ?? host.system} yet. Answer them there; delivery goes on when the change is merged.`);
       if (!r.head) return no("the head of the pull request is not known", true);
       const now = await look(r);
       if (!now.ok) return now;
