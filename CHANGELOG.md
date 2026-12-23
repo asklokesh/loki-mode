@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A finding whose fix was later taken back is open again.
 - `loki receipt badge`, `loki receipt md` and `loki receipt list` show the label a receipt has under today's rule, so a run with a reviewer's finding still open no longer gets the VERIFIED badge.
 - The Hub reads a receipt longer than one megabyte like any other, and a receipt that cannot be read no longer leaves a run marked Verified.
+- When a round of fixes is undone, what the reviewer found in that round stays on the receipt.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.

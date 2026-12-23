@@ -475,7 +475,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   let closureNotes: (() => void) | null = null; // the receipt's lines about the rounds, written once the full pass after them was read
   /** `start`: the reading to go on from (the one the full pass gave after kept rounds); absent, the work is read first. */
   const closeOpenItems = async (start: import("./stages/seal.ts").SealEvaluation | null = null): Promise<boolean> => { // true when a round was kept (the published reading is better than the first)
-    const { evaluateSeal, refusedText, shownByRound } = await import("./stages/seal.ts"), fir = await import("./fix_in_run.ts"), { judge } = await import("../features/opus_consult.ts"), { ADJUDICATE_MIN_CONFIDENCE, saveLedger } = await import("./stages/xreview.ts");
+    const { evaluateSeal, refusedText, shownByRound } = await import("./stages/seal.ts"), fir = await import("./fix_in_run.ts"), { judge } = await import("../features/opus_consult.ts"), { ADJUDICATE_MIN_CONFIDENCE, mergeDefects, sameFinding, saveLedger } = await import("./stages/xreview.ts");
     const bounds = verifiedBounds(), { t0, spent0 } = (closureFrom ??= { t0: ctx.clock.now(), spent0: ctx.cost.read(ctx.repoDir, [...startedIds]) }), roundsBefore = closureRounds().filter((r) => r.session).length, useJudge = !judgeOff(), verified = verifiedOn();
     const tokensOf = (c: { inputTokens: number; outputTokens: number }): number => c.inputTokens + c.outputTokens;
     outputs.fix ??= {}; // the holder every reading's snapshot shares: lines added to it below reach whichever reading is published
@@ -579,9 +579,10 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         }
         if (reverted) sealKept = null;
         if (undone) { saveLedger(ctx.runDir, ev.defects) /* what the undone round was read as goes with it */; outputs.verify = saved.verify; outputs.prove = saved.prove; outputs.fix = saved.fix ?? holder; outputs.commit = saved.commit ? { ...saved.commit, ...(committed ? { scope_notes: [...((saved.commit.scope_notes as string[] | undefined) ?? []), `closure round ${round} closed nothing and was undone`] } : {}) } : saved.commit; }
-        const stray = undone && !reverted ? (read?.defects ?? []).filter((d) => !d.closed && d.place !== null && !roundPaths.includes(d.place.path) && !(ev as import("./stages/seal.ts").SealEvaluation).defects.some((x) => x.id === d.id)) : [];
-        if (stray.length) { // a finding the round's read made on a file the round did not touch is about the work that stands: it stays, and the reading is made again with it
-          saveLedger(ctx.runDir, [...ev.defects, ...stray]); const re = await evaluateSeal(sctx, capCtl.signal, ev.review); if ("failed" in re) { sealKept = null; return roundsKept > 0; } ev = re; sealKept = re;
+        const kept = (ev as import("./stages/seal.ts").SealEvaluation).defects, stray = undone ? (read?.defects ?? []).filter((d) => !d.closed && !kept.some((x) => !x.closed && (x.id === d.id || sameFinding(x.text, d.text)))) : [];
+        if (stray.length) { // a finding the round's read made, wherever its place is, or opened again: it can be about the work that stands, so it stays, on the tree it was read on. The next reading asks about each whose place the undo changed, and closes it when it went with the round
+          saveLedger(ctx.runDir, mergeDefects(kept, stray, true));
+          if (!reverted) { const re = await evaluateSeal(sctx, capCtl.signal, ev.review); if ("failed" in re) { sealKept = null; return roundsKept > 0; } ev = re; sealKept = re; }
         }
         if (!undone) { sealKept = null; note(`closure round ${round} closed nothing and could not be undone: its change is in this commit`); } // the seal stage then reads the tree as it is
         if (commitFail) note(commitFail); if (words !== null) (outputs.fix ?? holder).hook_refused = [refusedText(words, ctx.runId, true)];
