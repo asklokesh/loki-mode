@@ -526,6 +526,8 @@ It shows a code and opens the Hub. The person, signed in there, checks the code 
 
 ```bash
 loki dashboard share                         # open it; prints the addresses
+loki dashboard share --phone                 # for your own phone: https and a one-time owner link
+loki dashboard link --phone                  # a new link for a phone
 loki dashboard share --name loki.office      # another name people use for this computer
 loki dashboard share --cert cert.pem --key key.pem    # https with your certificate
 loki dashboard share status
@@ -536,6 +538,23 @@ The Hub keeps its address on this computer exactly as it was. The network gets a
 page. Nobody on the network gets in without an invite or your company sign-in, and this computer's own sign-ins do not work there. Without a certificate the
 connection is not encrypted, and the command says so. When the port is taken or the certificate cannot be read, the Hub on this computer goes on and
 `loki dashboard share status` says what is wrong.
+
+**Your own phone.** `loki dashboard share --phone` (or "Use it on my phone" in Settings, This Hub) opens the Hub over https and prints a link that signs the
+phone in as the owner of this Hub. Then paste the chat keys on the phone under More, Settings, Connections, Chat.
+
+- The link works once, for ten minutes, on the network address and over https only. It is short enough to type. Do not share it: whoever opens it first is the owner.
+- When you gave no certificate, this computer makes one with its `openssl` (`~/.loki/control/loki-made-cert.pem`, the key beside it is readable by you only). It
+  names this computer's network addresses, its `.local` name and the names you gave, and lasts 397 days. It is made again when an address or a name is not in it or it ends
+  within 30 days; a certificate you gave is never touched. With no `openssl` the command says so and opens nothing: pass `--cert` and `--key`.
+- The phone warns once, because no company vouches for a certificate your computer made. Compare the SHA-256 fingerprint the command prints. iPhone (Safari):
+  Show Details, visit this website, Visit Website. Android (Chrome): Advanced, Proceed. After the certificate is made again it warns once more.
+- Everyone on the network then uses the https address; the http one no longer answers.
+- The phone's sign-in shows in Settings, This Hub, "Browsers and computers signed in" as "A link for a phone". It lasts until you sign it out there. Making and
+  using a link are both in the audit log. Ten wrong links from one device stop its tries for ten minutes.
+- The phone is the owner, but these stay on this computer: opening or closing the network and making a phone link, starting, stopping or changing runs that work in this computer's own
+  folders, its settings file, restarting or stopping the Hub, and the list of parts and the notices under Connections (chat is not one of them).
+- When the phone cannot open the address, check that both are on the same Wi-Fi (a guest network often keeps devices apart) and that the firewall of this
+  computer allows Loki to take connections.
 
 ---
 

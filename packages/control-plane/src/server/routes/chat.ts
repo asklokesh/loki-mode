@@ -27,7 +27,7 @@ import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { background } from "../error_words.ts";
 import { mayAct } from "./decisions.ts";
-import { hubAddress } from "./door.ts";
+import { hubAddress, onlyNear } from "./door.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubBrief, queueSettings } from "./queue.ts";
@@ -59,6 +59,10 @@ const whyNot = (status: string, error: string): string =>
 const num = (v: string | undefined, d: number): number => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
 
 interface Line { id: string; org_id: string; adapter: string; channel: string; thread: string; chat_user: string; person: string | null; kind: string; text: string; work: string | null; item_id: string | null; trace_id: string; at: string }
+
+/** The one listening connection of a store, held by the first app of the process: the second app (a phone on the network) asks and reads the same one. */
+interface Listening { sync: () => Promise<void>; open: () => boolean; why: () => string; again: () => void }
+const LISTENING = new WeakMap<object, Listening>();
 
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
@@ -243,9 +247,11 @@ export function mount(ctx: RouteCtx): void {
 
   // The listening connection lives while the switch is on and a socket door is stored; saving the door opens it again. The switch is another route's, so it is looked at again on a timer.
   let listening: { key: string; stop(): void } | null = null, failed: { key: string; at: number; why: string } | null = null, syncing: Promise<void> | null = null;
+  const own: Listening = { sync: () => (syncing ??= syncOnce().finally(() => { syncing = null; })), open: () => listening !== null, why: () => failed?.why ?? "", again: () => { failed = null; } };
+  if (ctx.sqlite && !ctx.far) LISTENING.set(ctx.sqlite, own);
   // one connection for one store: the second app of a process shares it
-  const sync = (): Promise<void> => (ctx.far ? Promise.resolve() : (syncing ??= syncOnce().finally(() => { syncing = null; })));
-  const whyShut = (): string => failed?.why ?? "";
+  const line = (): Listening | null => (ctx.far ? LISTENING.get(ctx.sqlite!) ?? null : own);
+  const sync = async (): Promise<void> => { await line()?.sync(); };
   const syncOnce = async (): Promise<void> => {
     const a = configured(), d = a ? doorOf(a.name) : null;
     const key = a?.listen && d?.mode === "socket" && on() ? JSON.stringify([a.name, d.signing_ref, d.token_ref, d.app_token_ref, d.at]) : null;
@@ -324,7 +330,7 @@ export function mount(ctx: RouteCtx): void {
   const doorAnswer = (c: Context) => {
     const a = configured(), d = a ? doorOf(a.name) : null;
     // the chat system sends to an https address only
-    const mode = d?.mode ?? "socket", at = hubAddress(ctx, c), open = !at.here && at.url.startsWith("https://") ? at.url.replace(/\/+$/, "") : null;
+    const mode = d?.mode ?? "socket", at = hubAddress(ctx, c), open = !at.here && at.url.startsWith("https://") && !onlyNear(at.url) ? at.url.replace(/\/+$/, "") : null;
     const refs = Object.fromEntries(SECRETS.map(([column, name]) => [column, d?.[column] ?? `env:${name}`])) as Record<(typeof SECRETS)[number][0], string>;
     const mark = a === standInChat && d?.last_test ? "stand-in" : d?.real_at ? `real, tested ${d.real_at.slice(0, 10)}` : "not connected yet";
     const keys = a ? keysOf(a, d, mode) : [], missing = keys.filter((k) => k.from === "missing").map((k) => k.label);
@@ -332,7 +338,7 @@ export function mount(ctx: RouteCtx): void {
     const next = !a ? "LOKI_CHAT_ADAPTER names no chat adapter of this Hub."
       : mode === "signed" && !open ? "This Hub has no public https address, so nothing can reach it in signed mode. Choose Socket."
         : missing.length ? `Next: follow steps 1 to 4. Missing: ${missing.join(", ")}.`
-          : failed?.why ? `The keys are here, but the listening connection could not be opened: ${failed.why}. Look at steps 3 and 4 again.`
+          : line()?.why() ? `The keys are here, but the listening connection could not be opened: ${line()!.why()}. Look at steps 3 and 4 again.`
             : !d?.bot_name ? "The keys are here. Next: step 5, press Test."
               : matched === 0 ? `Connected as ${d.bot_name}. Next: step 6, match your chat user.`
                 : `Connected as ${d.bot_name}. Invite the bot to a public channel (step 7) and ask it something.`;
@@ -366,7 +372,7 @@ export function mount(ctx: RouteCtx): void {
     sql().query(`insert into chat_doors(org_id, adapter, mode, signing_ref, token_ref, app_token_ref, bot_name, bot_id, last_test, real_at, by, at) values(?,?,?,?,?,?,null,null,null,null,?,?)
       on conflict(org_id, adapter) do update set mode = excluded.mode, signing_ref = excluded.signing_ref, token_ref = excluded.token_ref, app_token_ref = excluded.app_token_ref, bot_name = null, bot_id = null, last_test = null, real_at = null, by = excluded.by, at = excluded.at`)
       .run(org(), a.name, mode, refs[0]!, refs[1]!, refs[2]!, actorLabel(), new Date().toISOString());
-    failed = null;
+    line()?.again();
     act("door", a.name, "ok", traceOfAct(null, `chat-door:${a.name}`));
     await sync();
     return doorAnswer(c);
@@ -390,7 +396,7 @@ export function mount(ctx: RouteCtx): void {
       // the time is part of what the listening connection is opened for, so a new key opens it again; what an earlier key proved is gone
       const at = new Date().toISOString();
       sql().query("insert into chat_doors(org_id, adapter, mode, by, at) values(?,?,'socket',?,?) on conflict(org_id, adapter) do update set bot_name = null, bot_id = null, last_test = null, real_at = null, by = excluded.by, at = excluded.at").run(org(), a.name, actorLabel(), at);
-      failed = null;
+      line()?.again();
       act(value === null ? "key.forget" : "key.keep", slot[0], "ok", traceOfAct(null, `chat-key:${slot[0]}:${at}`));
       await sync();
       return doorAnswer(c);
@@ -409,19 +415,19 @@ export function mount(ctx: RouteCtx): void {
     sql().query("insert into chat_doors(org_id, adapter, mode, by, at) values(?,?,'socket',?,?) on conflict(org_id, adapter) do nothing").run(org(), a.name, actorLabel(), at);
     sql().query("update chat_doors set bot_name = ?, bot_id = ?, last_test = ?, real_at = ? where org_id = ? and adapter = ?")
       .run(name, who.ok ? who.value.id : null, who.ok ? `${at} passed as ${name}` : `${at} failed: ${why}`, who.ok && !standIn ? at : null, org(), a.name);
-    failed = null;
+    line()?.again();
     const checks = [{ id: 1, name: "the chat system says who the bot is", result: who.ok ? "pass" : "fail", why }];
     // the bot token alone answers nobody: in socket mode the app level token must open the listening connection too
     const mode = doorOf(a.name)?.mode ?? "socket", lacks = keysOf(a, doorOf(a.name), mode).filter((k) => k.from === "missing").map((k) => k.label).join(", ");
-    if (a.listen && !ctx.far && mode === "socket") {
+    if (a.listen && line() && mode === "socket") {
       await sync();
-      checks.push({ id: 2, name: "the listening connection opens", result: listening ? "pass" : "fail", why: listening ? "" : whyShut() || (lacks ? `missing: ${lacks}` : "it did not open") });
+      checks.push({ id: 2, name: "the listening connection opens", result: line()!.open() ? "pass" : "fail", why: line()!.open() ? "" : line()!.why() || (lacks ? `missing: ${lacks}` : "it did not open") });
     } else if (lacks) checks.push({ id: 2, name: "both keys are here", result: "fail", why: `missing: ${lacks}` });
     const wrong = checks.filter((x) => x.result === "fail").map((x) => x.why).join("; ");
     act("test", a.name, who.ok ? "ok" : "failed", traceOfAct(null, `chat-test:${a.name}`));
     return c.json({
       checks,
-      say: wrong ? `The test did not pass: ${wrong}.` : `${standIn ? "A stand-in" : "The chat system"} answered: the bot is ${name}${listening ? ", and the listening connection is open" : ""}.`,
+      say: wrong ? `The test did not pass: ${wrong}.` : `${standIn ? "A stand-in" : "The chat system"} answered: the bot is ${name}${line()?.open() ? ", and the listening connection is open" : ""}.`,
       mark: markOf(a), can: {},
     });
   });

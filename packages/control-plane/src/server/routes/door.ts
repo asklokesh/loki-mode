@@ -3,15 +3,19 @@
 //  - /v1/open/asks is where the person answers; /v1/sessions lists and ends sign-ins; /v1/share turns the network door on and off (loopback app, owner only).
 // A browser never gets the Hub's own token: an allowed ask mints its own lkb_ sign-in (auth.ts mintBrowser).
 import { createHash, randomBytes, randomInt, X509Certificate } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { isIP, isIPv4 } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
+import { dirname, join } from "node:path";
 import { and, desc, eq, isNull, like, or } from "drizzle-orm";
 import type { Context } from "hono";
 import { apiTokens, hubBrowsers } from "../../db/schema.ts";
 import { createToken, ROLE_SCOPES, type Scope } from "../../db/tenancy.ts";
 import { companies, domainsSet } from "../../db/people.ts";
+import { nearIp } from "../../../../../loki-ts/src/integrations/a2a.ts";
 import { audit } from "../audit.ts";
-import { browserIdOf, browserLabel, hostName, mintBrowser, OPEN_LINK_MS, tokenMatches } from "../auth.ts";
+import { browserIdOf, browserLabel, hostName, mintBrowser, OPEN_LINK_MS, phoneLink, tokenMatches } from "../auth.ts";
 import { currentActor } from "../actor.ts";
 import { peerOf, screenPossible, askOnScreen, type PeerResult } from "../peer.ts";
 import type { RouteCtx } from "./index.ts";
@@ -66,11 +70,57 @@ export function hubAddress(ctx: Pick<RouteCtx, "publicUrl" | "shareFile" | "loop
   const at = share.on ? networkAddresses(share)[0] : undefined;
   return at ? { url: at.url, here: false } : { url: cameTo(c), here: !!ctx.loopback };
 }
+/** True when an address works on this network only (a private number address, a .local name, a bare name), so a service on the internet cannot send to it. */
+export function onlyNear(url: string): boolean {
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+  return isIP(host) ? nearIp(host) : !host.includes(".") || host.endsWith(".local");
+}
 /** The addresses the network listener answers at: a name the owner added first when there is a certificate (it is made for a name), then this machine's addresses and its .local name. */
 function networkAddresses(s: ShareFile): { url: string; kind: "ip" | "name" }[] {
   const secure = !!(s.cert_file && s.key_file), at = (n: string, kind: "ip" | "name") => ({ url: `${secure ? "https" : "http"}://${n}:${s.port}`, kind });
   const own = s.names.map((n) => at(n, "name")), ips = machineAddresses().map((n) => at(n, "ip")), local = s.names.includes(`${shortName()}.local`) ? [] : [at(`${shortName()}.local`, "name")];
   return secure ? [...own, ...ips, ...local] : [...ips, ...own, ...local];
+}
+
+/** The https address a phone on the network opens: the public address when it is https, else a number address with a certificate made here (a name may not be known on the phone) or the name the owner's own is for. */
+function phoneAddress(file: string, s: ShareFile): string | null {
+  if (s.public_url?.startsWith("https://")) return s.public_url;
+  if (!s.cert_file || !s.key_file) return null;
+  const all = networkAddresses(s);
+  return ((madeHere(file, s) ? all.find((a) => a.kind === "ip") : undefined) ?? all[0])?.url ?? null;
+}
+
+// ---- the certificate this computer makes for itself (loki dashboard share --phone): loki-made-cert.pem and its key (0600) beside share.json ----
+const CERT_DAYS = 397, RENEW_MS = 30 * 86_400_000, HOST_NAME = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/;
+const madeCert = (file: string) => ({ cert_file: join(dirname(file), "loki-made-cert.pem"), key_file: join(dirname(file), "loki-made-key.pem") });
+export const madeHere = (file: string | null, s: Pick<ShareFile, "cert_file">): boolean => !!file && s.cert_file === madeCert(file).cert_file;
+const NO_OPENSSL = "This computer has no openssl, so Loki cannot make a certificate. Give one of your own: loki dashboard share --phone --cert FILE --key FILE";
+/** Makes the certificate of this computer (again) when share uses it and it is missing, ends within 30 days or lacks an address or name of now. True when it was made. Any other certificate is never touched. */
+export function freshCert(file: string, s: ShareFile): boolean {
+  if (!madeHere(file, s)) return false;
+  const { cert_file, key_file } = madeCert(file), own = shortName();
+  const want = [...new Set([...machineAddresses(), `${own}.local`, ...s.names.map((n) => n.toLowerCase())])].filter((n) => n.length <= 253 && HOST_NAME.test(n));
+  try {
+    const x = new X509Certificate(readFileSync(cert_file)), has = new Set((x.subjectAltName ?? "").split(/,\s*/).map((n) => n.replace(/^(DNS|IP Address):/, "").toLowerCase()));
+    if (existsSync(key_file) && Date.parse(x.validTo) - Date.now() > RENEW_MS && want.every((n) => has.has(n))) return false;
+  } catch { /* none yet, or unreadable: made below */ }
+  const dir = mkdtempSync(join(dirname(file), "making-cert-")), at = (n: string): string => join(dir, n); // 0700, on the same disk as the final names
+  try {
+    // the names go in a config file: LibreSSL of macOS has no -addext in every version
+    const alt = want.map((n, i) => `${isIPv4(n) ? "IP" : "DNS"}.${i + 1} = ${n}`).join("\n");
+    writeFileSync(at("req.cnf"), `[req]\ndistinguished_name = dn\nprompt = no\nx509_extensions = ext\n[dn]\nO = Loki Hub, made by this computer\nCN = Loki Hub\n[ext]\nbasicConstraints = critical, CA:FALSE\nkeyUsage = critical, digitalSignature, keyEncipherment\nextendedKeyUsage = serverAuth\nsubjectAltName = @alt\n[alt]\n${alt}\n`, { mode: 0o600 });
+    writeFileSync(at("key.pem"), "", { mode: 0o600 });
+    const args = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", String(CERT_DAYS), "-config", at("req.cnf"), "-keyout", at("key.pem"), "-out", at("cert.pem")];
+    let r = spawnSync("openssl", args, { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+    if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") r = spawnSync("/usr/bin/openssl", args, { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+    if (r.error) throw new Error((r.error as NodeJS.ErrnoException).code === "ENOENT" ? NO_OPENSSL : `openssl could not run: ${r.error.message}`);
+    if (r.status !== 0) throw new Error(`openssl did not make the certificate: ${(r.stderr ?? "").trim().split("\n").at(-1)?.slice(0, 200) || `it ended with ${r.status}`}`);
+    new X509Certificate(readFileSync(at("cert.pem")));
+    chmodSync(at("key.pem"), 0o600);
+    renameSync(at("key.pem"), key_file);
+    renameSync(at("cert.pem"), cert_file);
+    return true;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 /** True when this credential may make a sign-in for somebody (an invite, a sign-in link): the owner, or one that holds all its role does and is no connected computer's. */
@@ -299,7 +349,7 @@ export function mount(ctx: RouteCtx): void {
     const s = readShare(shareFile), encrypted = !!(s.cert_file && s.key_file), problem = s.on ? ctx.shareState?.problem ?? null : null;
     let company = false;
     try { company = companies(db).length > 0; } catch { /* no table */ }
-    return { on: s.on, port: s.port, /** why nothing answers on the network although the switch is on, or null */ problem, addresses: s.on && !problem ? networkAddresses(s) : [], names: s.names, encrypted, cert: certOf(s.cert_file), sign_in: company ? "company" : "invite", public_url: s.public_url };
+    return { on: s.on, port: s.port, /** why nothing answers on the network although the switch is on, or null */ problem, addresses: s.on && !problem ? networkAddresses(s) : [], names: s.names, encrypted, /** this computer made the certificate, so a browser warns once */ made_here: encrypted && madeHere(shareFile, s), cert: certOf(s.cert_file), sign_in: company ? "company" : "invite", public_url: s.public_url };
   };
   const ownerOnly = (c: Context): Response | null => (currentActor()?.kind === "owner" ? null : c.json({ error: "only the owner of this machine changes this", code: "owner_only" }, 403));
   act.get("/v1/share", (c) => ownerOnly(c) ?? c.json(shown(), 200, { "cache-control": "no-store" }));
@@ -308,7 +358,7 @@ export function mount(ctx: RouteCtx): void {
     if (no) return no;
     if (!ctx.local(c)) return c.json({ error: "loopback JSON requests only", code: "loopback_only" }, 403);
     if (!shareFile) return c.json({ error: "this Hub keeps no share file", code: "no_share_file" }, 409);
-    type ShareBody = { on?: unknown; names?: unknown; cert?: unknown; public_url?: unknown; port?: unknown };
+    type ShareBody = { on?: unknown; /** true: https for a phone, with a certificate made here when there is none */ phone?: unknown; names?: unknown; cert?: unknown; public_url?: unknown; port?: unknown };
     let b: ShareBody | null = null;
     try { b = JSON.parse(await c.req.text()) as ShareBody; } catch { b = null; }
     if (!b || typeof b !== "object" || Array.isArray(b)) return c.json({ error: "send a JSON object", code: "bad_request" }, 400);
@@ -333,7 +383,12 @@ export function mount(ctx: RouteCtx): void {
       if (b.public_url === null || b.public_url === "") next.public_url = null;
       else { try { const u = new URL(String(b.public_url)); if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("scheme"); next.public_url = u.origin; } catch { return bad("public_url is an address such as https://hub.example.com", "bad_url"); } }
     }
-    const changed = JSON.stringify(next) !== JSON.stringify(was);
+    let made = false;
+    if (b.phone === true && !next.public_url?.startsWith("https://")) { // a proxy that ends TLS at the public address speaks http to this listener
+      if (!next.cert_file) Object.assign(next, madeCert(shareFile));
+      try { made = freshCert(shareFile, next); } catch (e) { return c.json({ error: (e as Error).message.split("\n")[0], code: "no_cert" }, 409); }
+    }
+    const changed = made || JSON.stringify(next) !== JSON.stringify(was);
     if (changed) {
       writeShare(shareFile, next);
       audit(db, { kind: next.on ? "share.on" : "share.off", result: "ok", detail: next.on ? `port ${next.port}${next.cert_file ? ", encrypted" : ""}${next.names.length ? `, names ${next.names.join(" ")}` : ""}` : "closed" });
@@ -342,4 +397,18 @@ export function mount(ctx: RouteCtx): void {
     if (restarting) setTimeout(() => svc!.exit(75), 250); // after the answer has gone out; the wrapper starts the Hub again, now with the share file read
     return c.json({ ok: true, restarting });
   });
+  // a link that signs one phone in as the owner, once, for ten minutes, on the network listener (auth.ts phoneRoute); made here only, by the owner
+  act.post("/v1/share/link", (c) => {
+    const no = ownerOnly(c);
+    if (no) return no;
+    if (!ctx.local(c)) return c.json({ error: "loopback JSON requests only", code: "loopback_only" }, 403);
+    const s = readShare(shareFile), at = shareFile && s.on && !ctx.shareState?.problem ? phoneAddress(shareFile, s) : null;
+    if (!ctx.token || !at) return c.json({ error: ctx.shareState?.problem ?? "This Hub is not open to a phone over https yet. Run: loki dashboard share --phone", code: "not_shared" }, 409);
+    let fingerprint: string | null = null;
+    if (at !== s.public_url) try { fingerprint = new X509Certificate(readFileSync(s.cert_file!)).fingerprint256; } catch { /* the page of the certificate says it */ }
+    audit(db, { kind: "open.phone_link", result: "ok", detail: "a one-time link for a phone, ten minutes" });
+    return c.json({ url: at, link: phoneLink(at, ctx.token), others: at === s.public_url ? [] : networkAddresses(s).map((a) => a.url).filter((u) => u !== at), made_here: at !== s.public_url && madeHere(shareFile, s), fingerprint }, 200, { "cache-control": "no-store" });
+  });
+  // a phone that is the owner still does not open or close the network door: said plainly instead of a 404
+  if (ctx.far) for (const p of ["/v1/share", "/v1/share/link"]) app.all(p, (c) => c.json({ error: "Who can reach this Hub is changed on its own computer only.", code: "loopback_only" }, 403));
 }

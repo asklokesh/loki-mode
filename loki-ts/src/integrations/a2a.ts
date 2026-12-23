@@ -46,6 +46,9 @@ const PRIVATE = new BlockList();
 for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4]] as const) PRIVATE.addSubnet(net, bits, "ipv4");
 for (const [net, bits] of [["fc00::", 7], ["fe80::", 10], ["fec0::", 10], ["ff00::", 8], ["64:ff9b::", 96], ["2002::", 16]] as const) PRIVATE.addSubnet(net, bits, "ipv6");
 
+/** Whether an address is private, loopback, link-local or unspecified: nothing on the internet reaches it. "::" leads the unspecified, loopback and IPv4 carrying forms. */
+export const nearIp = (ip: string): boolean => linkLocal(ip) || (isIP(ip) === 6 ? ip.startsWith("::") || PRIVATE.check(ip, "ipv6") : PRIVATE.check(ip, "ipv4"));
+
 /** May a push notification be sent to this address. https only; the name is resolved now and the caller sends to the returned ip, so a later answer of the
  *  name server changes nothing. Every address the name resolves to must be public. */
 export async function safePushAddress(url: string): Promise<{ ok: true; ip: string } | { ok: false; why: string }> {
@@ -56,8 +59,7 @@ export async function safePushAddress(url: string): Promise<{ ok: true; ip: stri
   const host = u.hostname.replace(/^\[|\]$/g, "");
   let found: string[];
   try { found = isIP(host) ? [host] : (await lookup(host, { all: true })).map((a) => a.address); } catch { return { ok: false, why: `${host} does not resolve` }; }
-  // "::" leads the unspecified, loopback and IPv4 carrying forms
-  const bad = found.find((ip) => linkLocal(ip) || (isIP(ip) === 6 ? ip.startsWith("::") || PRIVATE.check(ip, "ipv6") : PRIVATE.check(ip, "ipv4")));
+  const bad = found.find(nearIp);
   if (!found.length || bad) return { ok: false, why: `${host} is a private, loopback, link-local or unspecified address` };
   return { ok: true, ip: found[0]! };
 }

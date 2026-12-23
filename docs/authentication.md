@@ -113,7 +113,7 @@ they come from the store, and saving the workspace in the UI writes both. A save
 
 Settings, This Hub, "On the network" (or `loki dashboard share`) lets people on your network open the Hub. It adds a second listener beside the one on
 127.0.0.1, which does not change. People who reach it see the sign-in page. The owner token and the browser sign-ins of this machine are not accepted
-there, and only this machine's own addresses and names are answered. To get in they need an invite link or your company sign-in. With a certificate the
+there (the owner's phone signs in with a one-time link of its own, over https: `loki dashboard share --phone`), and only this machine's own addresses and names are answered. To get in they need an invite link or your company sign-in. With a certificate the
 network listener is https; without one the page says the connection is not encrypted. When the listener cannot start (another program has the port, the
 certificate file is gone), this computer keeps its Hub, and Settings and `loki dashboard share status` say why. An invite made while the switch is off
 opens on this computer only, and the page that makes it says so. To run the Hub as a service that is always on, so anyone in the

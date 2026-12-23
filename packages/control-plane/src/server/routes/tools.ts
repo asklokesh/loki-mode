@@ -85,7 +85,7 @@ export function keyGate(ctx: RouteCtx, c: Context): Response | null {
   const no = (error: string, code: string) => c.json({ error, code }, 403);
   if (!hubOwner(ctx.sqlite!)) return no("Only the owner of this Hub hands over or forgets a key.", "owner_only");
   if (!sameOrigin(c)) return no("origin not allowed", "refused");
-  if (!ctx.local(c) && !hubAddress(ctx, c).url.startsWith("https://")) return no("A key is handed over on the Hub's own computer or over https, so that nobody on the way can read it.", "not_private");
+  if (!ctx.local(c) && !(ctx.secure ? ctx.secure(c) : hubAddress(ctx, c).url.startsWith("https://"))) return no("A key is handed over on the Hub's own computer or over https, so that nobody on the way can read it.", "not_private");
   return null;
 }
 

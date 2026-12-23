@@ -178,7 +178,7 @@ await leg("S1 share, service, link and connect parse their flags and refuse the 
     ["share --cert alone", () => ctl.shareCmd(["--cert", "/tmp/none.pem"], e, { ...quiet() })], ["share --name bad name", () => ctl.shareCmd(["--name", "a b"], e, { ...quiet() })],
     ["share off --port", () => ctl.shareCmd(["off", "--port", "1"], e, { ...quiet() })], ["share --nope", () => ctl.shareCmd(["--nope"], e, { ...quiet() })],
     ["service nope", () => ctl.serviceCmd(["nope"], e, { ...quiet() })], ["service install --nope", () => ctl.serviceCmd(["install", "--nope"], e, { ...quiet() })],
-    ["link --nope", () => ctl.linkCmd(["--nope"], e, { ...quiet() })], ["connect (no address, none kept)", () => ctl.connectCmd([], e, { ...quiet() })], ["connect two addresses", () => ctl.connectCmd(["a", "b"], e, { ...quiet() })],
+    ["link --nope", () => ctl.linkCmd(["--nope"], e, { ...quiet() })], ["link --phone --setup", () => ctl.linkCmd(["--phone", "--setup"], e, { ...quiet() })], ["share off --phone", () => ctl.shareCmd(["off", "--phone"], e, { ...quiet() })], ["connect (no address, none kept)", () => ctl.connectCmd([], e, { ...quiet() })], ["connect two addresses", () => ctl.connectCmd(["a", "b"], e, { ...quiet() })],
   ];
   for (const [what, f] of bad) ok((await f()) === 2, `${what} did not exit 2`);
   for (const [what, f] of [["share", () => ctl.shareCmd(["--help"], e, quiet())], ["service", () => ctl.serviceCmd(["--help"], e, quiet())], ["link", () => ctl.linkCmd(["--help"], e, quiet())], ["connect", () => ctl.connectCmd(["--help"], e, quiet())]] as [string, () => Promise<number>][]) ok((await f()) === 0, `${what} --help did not exit 0`);

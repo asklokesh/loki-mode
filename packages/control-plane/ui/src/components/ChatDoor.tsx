@@ -34,7 +34,11 @@ export function ChatThread({ workId }: { workId: string }) {
 
 type Person = PeopleAnswer["people"][number];
 
-const copy = (t: string): void => { try { void navigator.clipboard?.writeText(t).then(() => toast({ text: "Copied." })); } catch { /* the text stays on the page to select */ } };
+/** Copies, or shows the text to select where the browser does not allow it (a page over http has no clipboard). */
+const copy = (t: string, show: () => void): void => {
+  const no = (): void => { show(); toast({ text: "Your browser did not allow copying. Hold a finger on the text below, or select it, and copy it.", error: true }); };
+  try { void navigator.clipboard.writeText(t).then(() => toast({ text: "Copied." }), no); } catch { no(); }
+};
 /** The steps when the adapter names none (the stand-in). */
 const STEPS = ["Copy the app description.", "Make an app in the chat system from it.", "Make its second key.", "Paste the keys.", "Press Test.", "Match your chat user to your name on this Hub.", "Invite the bot to a public channel and mention it with a question."];
 
@@ -60,6 +64,7 @@ export function ChatDoor() {
   const [person, setPerson] = useState<string | null>(null);
   const [refs, setRefs] = useState<Partial<Record<DoorKey, string>>>({});
   const [busy, setBusy] = useState(false);
+  const [shown, setShown] = useState(false);
   const load = useCallback(() => { setFailed(null); Promise.all([getDoor(), getPeople()]).then(([x, y]) => { setD(x); setA(y); }, (e: unknown) => setFailed(words(e))); }, []);
   useEffect(load, [load]);
   const run = (job: () => Promise<void>) => { setBusy(true); setFailed(null); job().catch((e: unknown) => setFailed(words(e))).finally(() => setBusy(false)); };
@@ -72,7 +77,7 @@ export function ChatDoor() {
     { key: "undo", label: "", cell: (p) => (a.can.change ? <Button small kind="harm" disabled={busy} onClick={() => run(async () => { setA(await unmatchPerson(p.chat_user, p.adapter)); setD(await getDoor()); })}>Remove</Button> : null) },
   ];
   const parts: ReactNode[] = [
-    d.manifest ? <><Button small onClick={() => copy(d.manifest)}>Copy the app description</Button><details><summary>Show it</summary><pre style={{ whiteSpace: "pre-wrap" }}>{d.manifest}</pre></details></> : <p>There is no description to copy yet. {d.say}</p>,
+    d.manifest ? <><Button small onClick={() => copy(d.manifest, () => setShown(true))}>Copy the app description</Button><details open={shown} onToggle={(e) => setShown(e.currentTarget.open)}><summary>Show it</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", userSelect: "all", WebkitUserSelect: "all" }}>{d.manifest}</pre></details></> : <p>There is no description to copy yet. {d.say}</p>,
     d.setup_url ? <p><a href={d.setup_url} target="_blank" rel="noreferrer">Open the page where apps are made</a></p> : null,
     null,
     <>
@@ -88,7 +93,7 @@ export function ChatDoor() {
     <>
       {change ? <Button busy={busy} onClick={() => run(async () => { setTest(await testChat()); setD(await getDoor()); })}>Test</Button> : null}
       {test ? <Note tone={test.checks.some((x) => x.result === "fail") ? "bad" : "ok"}>{test.say}</Note> : d.last_test ? <p className="lk-f3">Last test: {d.last_test}</p> : null}
-      {d.address ? <p>The address the chat system sends to: <code>{d.address}</code></p> : null}
+      {d.address ? <p>The address the chat system sends to: <code style={{ overflowWrap: "anywhere" }}>{d.address}</code></p> : null}
     </>,
     <>
       {a.people.length ? <DataTable label="Matched chat users" columns={cols} rows={a.people} rowId={(p) => `${p.adapter}:${p.chat_user}`} /> : null}
