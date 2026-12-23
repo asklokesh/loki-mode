@@ -143,13 +143,30 @@ export function Delivery({ repo }: { repo: string }) {
   return <DeliverSwitchView data={data} err={err} busy={busy} said={said} onRetry={retry} onOn={(a) => { if (!busy) void act(() => deliveryOn(repo, a)); }} onOff={() => { if (!busy) void act(() => deliveryOff(repo)); }} />;
 }
 
+/** What GET /v1/learning adds about the reviews it read by itself. */
+type Reviews = { read?: { say: string }; review_notes?: { id: string; text: string; pr_url: string; number: number }[] };
+
+function ReviewNoteRow({ n }: { n: NonNullable<Reviews["review_notes"]>[number] }) {
+  const h = safeHttpsHref(n.pr_url);
+  return (
+    <div className="lk-sect lk-each" data-testid="review-note">
+      <p>&ldquo;{n.text}&rdquo;</p>
+      <p className="lk-f2 lk-sm">{h ? <a className="lk-link lk-tap" href={h} target="_blank" rel="noopener noreferrer">From the review of #{n.number}</a> : <>From the review of #{n.number}</>} · Proposed: no run reads it until a person approves it.</p>
+      <details><summary className="lk-tap">Details</summary><p className="lk-f3 lk-xs">To approve it, in the checkout: <code>loki lessons approve {n.id}</code></p></details>
+    </div>
+  );
+}
+
 /** The three sections, pure in their props. */
-export function LearningView({ data, err, busy, said, onRetry, onAct, delivery = null }: { data: Answer | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: LearningAct, id: string) => void; /** the way to the Delivery tab */ delivery?: ReactNode }) {
+export function LearningView({ data, err, busy, said, onRetry, onAct, delivery = null }: { data: (Answer & Reviews) | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: LearningAct, id: string) => void; /** the way to the Delivery tab */ delivery?: ReactNode }) {
   const wrap = (body: ReactNode): ReactNode => <section className="lk-pad" data-testid="learning">{body}</section>;
   if (err?.status === 403 || err?.status === 404) return wrap(<NotAllowed>You are not allowed to read what Loki learned here. Ask an admin of this Hub.</NotAllowed>);
   if (err && !data) return wrap(<ErrorNote title="What Loki learned could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} />);
   if (!data) return wrap(<Loading what="Reading what Loki learned here" rows={3} />);
-  if (!data.local) return wrap(<p className="lk-f2">{data.say}</p>);
+  const readSay = data.read ? <p role="status">{data.read.say}</p> : null;
+  const notes = data.review_notes ?? [];
+  const reviewRows = notes.map((n) => <ReviewNoteRow key={n.id} n={n} />);
+  if (!data.local) return wrap(<>{readSay}<p className="lk-f2">{data.say}</p></>);
   const { loop, alone, people, can_act: act } = data;
   const again = <Button onClick={onRetry}>Read again</Button>;
   const unread = (what: string): ReactNode => <ErrorNote title="This part could not be read" what={what} action={<Button onClick={onRetry}>Try again</Button>} />;
@@ -160,9 +177,11 @@ export function LearningView({ data, err, busy, said, onRetry, onAct, delivery =
       {act ? null : <NotAllowed>You can read this. Only the owner, or a person of this repository's organisation, can try a note or allow a kind.</NotAllowed>}
       <section className="lk-sect" aria-label="What Loki learned here">
         <h2>What Loki learned here</h2>
+        {readSay}
+        {reviewRows}
         {loop ? <>
           <p>{loop.say}</p>
-          {loop.candidates.length ? loop.candidates.map((c) => <NoteRow key={c.id} c={c} act={act} busy={busy} onAct={onAct} />) : <Empty small icon="book" title="No note yet" action={again}>{loop.mode_say}</Empty>}
+          {loop.candidates.length ? loop.candidates.map((c) => <NoteRow key={c.id} c={c} act={act} busy={busy} onAct={onAct} />) : notes.length ? null : <Empty small icon="book" title="No note yet" action={again}>{loop.mode_say}</Empty>}
           {loop.note && loop.candidates.length ? <p className="lk-f3 lk-xs">{loop.note}</p> : null}
         </> : unread(data.loop_say ?? "")}
       </section>
@@ -186,7 +205,7 @@ export function LearningView({ data, err, busy, said, onRetry, onAct, delivery =
 const CALL: Record<LearningAct, (repo: string, id: string) => Promise<LearningDone>> = { try: tryLesson, take_back: takeBackLesson, allow: allowAlone, take_back_alone: takeBackAlone };
 
 export function Learning({ repo }: { repo: string }) {
-  const [data, setData] = useState<Answer | null>(null);
+  const [data, setData] = useState<(Answer & Reviews) | null>(null);
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
   const [again, setAgain] = useState(0);
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
