@@ -83,6 +83,9 @@ function loadCatalog(dir: string | null): { providers: Record<string, CatalogPro
 }
 
 export async function listProviders(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown> {
+  // the same "cannot" list `loki doctor` prints for each agent; the PATH probe is left out, this route does its own
+  const { agentRows } = await import("../../../../../loki-ts/src/commands/doctor.ts");
+  const cannot = new Map<string, string[]>((await agentRows(async () => null)).map((r) => [r.name, r.cannot]));
   const cat = loadCatalog(providersDir());
   const agents: readonly string[] = IMAGE_PROVIDERS, names = [...ORDER, ...agents];
   const rows = await Promise.all(names.map(async (name) => {
@@ -106,6 +109,7 @@ export async function listProviders(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unk
       auth_present: envSet.length > 0,
       tiers,
       models,
+      cannot: cannot.get(name) ?? [],
     };
   }));
   return { providers: rows, catalog_updated: cat.updated, probe_timeout_ms: timeoutMs };
