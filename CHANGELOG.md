@@ -5,6 +5,40 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.32.0 - Less done twice in a run, and a merge from chat
+
+### New
+- **The same code is not proven twice:** when the builder is sent back and changes no file, and the proof had passed whole, Loki keeps the result it already has for that code. It no longer runs the whole proof again, and it no longer calls the proof writer back with nothing new to say.
+- **What each part read and wrote:** the parts of building on Montrics and in `loki stats stages` now say how many tokens the model wrote, how many it read from its cache, and how many were put in the cache. For sessions that were called back after a wait they also say how much was put in again.
+- **Went on or started over:** the sentence on how many runs a delivered piece took now says how many of the later runs went on from the run before and how many started over.
+- **A run says what it kept:** a run that goes on from an earlier one ends with what it kept and did not do again: a proof it ran without writing it anew, checks it ran without a builder session.
+- **Merge from chat:** in a public thread, write `merge owner/repo#12`. Loki answers with the commit it checked. Your plain yes in that thread asks the code host to merge it when the rules of the branch pass; a branch with no rules merges at once. Only you can say that yes. You take a merge back in the Hub or with `loki deliver disarm`.
+
+### Fixed
+- On a phone, a folded group on Needs you, such as "Older than 14 days", opens when you tap it. Before, only its count was shown.
+- On a phone, "Accept these" is shown beside the heading of its group.
+- Long titles wrap in the window that accepts a group.
+- A review note that comes from a change that was merged and then taken back says so.
+
+### Changed: please read
+- A run where the builder was sent back and changed nothing shows one proof run where it showed three, and a line that the result was kept.
+- Labels are given by the same rules as before. Nothing in this version makes VERIFIED easier to reach.
+- `loki stats stages` prints one more line under each part of building.
+- A yes in a chat thread acts on your newest line there and on nothing older. If you wrote something else after a start or a merge, write that line again first.
+
+### Removed or replaced
+- The second and third run of an unchanged proof on unchanged code.
+- The call back to the proof writer that carried no finding.
+- The merge button's own copy of the merge checks: the Hub and chat now use the same one.
+
+### Not in this version
+- A builder that is called back after a long wait still reads its own work in again. The new token lines show how much.
+- The review still runs beside the proof, and its findings still go back after the proof.
+- Tokens are shown as a sum for the period, not per piece, and not in the csv.
+- The reviewer's own cost is not yet a part of building.
+- A plain yes acts on your newest line however old it is, as long as the pull request has not changed.
+- One merge for one yes. A kind of change that has earned merging alone is not offered in chat.
+
 ## v13.31.0 - Where the dollars go, and a finished change that comes to you
 
 ### New
