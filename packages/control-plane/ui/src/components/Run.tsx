@@ -198,10 +198,10 @@ export function TraceView({ t, runId }: { t: RunTrace; runId: string }) {
   const rows = all ? shown : shown.slice(0, FIRST);
   const t0 = Math.min(...shown.map((s) => Date.parse(s.start))), t1 = Math.max(...shown.map((s) => Date.parse(s.end)));
   const span = Number.isFinite(t0) && t1 > t0 ? t1 - t0 : 1;
-  const link = safeHttpsHref(t.link);
+  const link = safeHttpsHref(t.link), sessions = shown.filter((s) => s.kind === "session");
   return (
     <div className="lk-trace" data-testid="trace">
-      <p className="lk-sm lk-f3">{t.goal_id ? <>Goal <b>{t.goal_id}</b> / </> : null}Work <b>{t.work_id ?? "none"}</b> / run <b>{runId}</b></p>
+      <p className="lk-sm lk-f3">{t.goal_id ? <>Goal <b>{t.goal_id}</b> / </> : null}Work <b>{t.work_id ?? "none"}</b> / run <b>{runId}</b> / session <b>{sessions.length === 0 ? "none recorded" : sessions[0]!.session ?? sessions[0]!.id}</b>{sessions.length > 1 ? ` and ${sessions.length - 1} more` : ""}</p>
       {shown.length === 0 ? <p className="lk-f2">This run recorded no steps yet.</p> : (
         <div role="group" aria-label="Timeline of the run: agents, model calls, checks and outside acts in order">
           {rows.map((s) => {
