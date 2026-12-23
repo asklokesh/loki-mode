@@ -5,6 +5,35 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.37.0 - Loki goes on by itself, and says plainly what is missing
+
+### New
+- **Going on by itself, twice more:** a standing take has a second box, "Also go on when the repository's checks fail on Loki's pull request, or when the next step is Loki's own, inside the same number a day." It is off until you tick it. Loki stops and says so when a try closes nothing more, when the same checks still fail after its last try, and when those checks fail on the main branch as well. It never goes on by itself after a run that a person stopped or marked as not trusted. GitHub only.
+- **Needs you holds what needs you:** a card Loki will go on with by itself says so and stands below the ones that wait for a person.
+- **Findings on GitLab:** open findings stand at their lines of a merge request. Closed ones are answered and their threads are resolved.
+- **Several tries for many issues:** the bar that starts many issues at once has a "Tries" field and says what it can cost.
+- **Looks on any runner:** a runner that takes every repository now also does "Look into this first". It gets its own copy of the repository and removes it afterwards.
+
+### Changed: please read
+- A row that read "Not proven 17 of 17" now says what holds it back, such as "Not proven: 17 of 17 met, but no tests ran". The label is the same as before.
+- The sentence you agree to for a standing take names each option you ticked. A take that is already on keeps exactly what it had. If its page was open during the update, read the sentence again before you agree.
+- A start made by a standing take carries the name of the person who set it.
+- Montrics and `loki stats stages` count the final review and the early reads that were thrown away, for runs from this version on.
+- "Start it again" is a plain button on a card Loki takes by itself.
+- Labels are given by the same rules as before. Loki still never merges by itself.
+
+### Fixed
+- A thread on a pull request whose reply went out but that was not resolved is resolved at the next run. The page of the change says which threads could not be closed and why. A thread that a person opened again stays open.
+- When the same words are written twice on a pull request, the take says that it did not go on.
+
+### Removed or replaced
+- The rule that a runner for every repository takes no looks.
+- One try as the only choice when many issues start at once.
+
+### Not in this version
+- Going on from comments or checks on code hosts other than GitHub.
+- Threads on Forgejo and Bitbucket.
+
 ## v13.36.0 - Loki goes on when people write, and every page says the same
 
 ### New
