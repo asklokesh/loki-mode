@@ -373,6 +373,17 @@ export function standInForge(dir: string): StandInForge {
       f.comments.push({ change: a.change, marker: a.marker, body: a.body }); write(f);
       return { ok: true, value: { posted: true } };
     },
+    async placeFindings(a) {
+      const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
+      const f = read();
+      if (!find(f, a.change)) return gone();
+      for (const row of a.rows) {
+        const marker = `finding-${row.id}`;
+        if (!f.comments.some((c) => c.change === a.change && c.marker === marker)) f.comments.push({ change: a.change, marker, body: `${row.path}:${row.line}\n${row.text}` });
+      }
+      write(f);
+      return { ok: true, value: { placed: a.rows.map((row) => row.id), skipped: [] } };
+    },
     async setStatus(a) {
       const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
       if (!/^[0-9a-f]{40}$/.test(a.sha)) return { ok: false, reason: "the head is not a full commit id", retryable: false };
