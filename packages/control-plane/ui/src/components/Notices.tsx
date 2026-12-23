@@ -1,7 +1,7 @@
 // Notices on this device: one switch, this person's devices and a test. New file: no screen part holds a person's notice choice.
 import { useCallback, useEffect, useState } from "react";
 import { deviceEndpoint, disable, enable, getPush, removeSub, supported, testPush, type PushAnswer } from "../lib/push";
-import { Button, Switch } from "./Controls";
+import { Button, Checkbox, Switch } from "./Controls";
 import { Loading, Note, plainTimes, Unread } from "./Status";
 import { ListRow, ListRows } from "./Table";
 
@@ -26,7 +26,7 @@ export function Notices() {
   };
   if (err) return <Unread what="The notices could not be read." details={err} retry={load} />;
   if (!data) return <Loading what="Reading the notices" />;
-  const on = data.subs.some((s) => s.endpoint === here);
+  const own = data.subs.find((s) => s.endpoint === here), on = !!own;
   const whyNot = data.why_not ?? (supported() ? null : "This browser takes no notices from the Hub.");
   const dead = !on && (!!whyNot || !data.can.subscribe); // no switch that cannot be pressed: the line says why
   return (
@@ -35,6 +35,7 @@ export function Notices() {
       <p className="lk-f2">{dead ? whyNot ?? data.say : data.say}</p>
       {!dead && whyNot && whyNot !== data.say ? <Note tone="bad">{whyNot}</Note> : null}
       {dead ? null : <p className="lk-line"><Switch label="Tell me when Loki needs me" checked={on} disabled={busy} onChange={(v) => change(v ? enable(data.key) : disable(data.subs))} /><span>Tell me when Loki needs me</span></p>}
+      {!dead && own ? <Checkbox label="Also tell this device when work I started ends" checked={own.ends} disabled={busy} onChange={(v) => change(enable(data.key, v))} /> : null}
       {data.subs.length > 0 ? (
         <ListRows label="Your devices">
           {data.subs.map((s) => (
