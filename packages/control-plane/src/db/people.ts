@@ -9,6 +9,7 @@ import { and, eq, inArray, isNotNull, isNull, like, lt, ne, or, sql } from "driz
 import { secretShapedName } from "../../../../loki-ts/src/util/credential_env.ts";
 import type { Db } from "./migrate.ts";
 import { apiTokens, identities, memberships, orgs, ssoProviders, teamMembers, teams, users, orgInvites } from "./schema.ts";
+import { teamJoined } from "./company.ts";
 import { createToken, removeMembership, setMembership, TenancyError, USER_ID, type CreatedToken } from "./tenancy.ts";
 
 export const SESSION_MS = 12 * 3_600_000;
@@ -401,6 +402,8 @@ export function putGroup(db: Db, orgId: string, id: string | null, g: { name: st
     else tx.insert(teams).values({ orgId, id: key, name: g.name, createdAt: at.toISOString(), provisioned: 1 }).run();
     tx.delete(teamMembers).where(and(eq(teamMembers.orgId, orgId), eq(teamMembers.teamId, key))).run();
     for (const userId of wanted) tx.insert(teamMembers).values({ orgId, teamId: key, userId }).run();
+    // leaving needs no call: heldTo reads team_members
+    for (const userId of wanted) if (!was?.members.includes(userId)) teamJoined(tx, orgId, key, userId, "identity provider");
     settleAll(tx, orgId, [...(was?.members ?? []), ...wanted]);
     return listGroups(tx, orgId).find((x) => x.id === key)!;
   });

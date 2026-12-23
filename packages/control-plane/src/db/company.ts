@@ -5,12 +5,12 @@
 //   company       a person of the company reads the runs and figures of each organisation in it. Never a fact, a setting or a member list of one, and never
 //                 a write: those stay with the organisation's own people. A company holds no record.
 //   organisation  what a member's role allows, over every repository of the organisation. This is what a member has when nothing narrower is set.
-//   team          the repositories the organisation put in that team, now.
+//   team          the repositories the organisation put in that team, now. For a team the identity provider keeps, only while the person is in it.
 //   repository    that repository.
 // A person held to teams or repositories keeps their role, for those repositories only, and reaches no route that spans the organisation.
 import { and, eq, inArray, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
-import { companies, companyMembers, memberScopes, memberships, orgs, teamRepos, teams } from "./schema.ts";
+import { companies, companyMembers, memberScopes, memberships, orgs, teamMembers, teamRepos, teams } from "./schema.ts";
 import { orgRepos, TenancyError } from "./tenancy.ts";
 
 const refuse = (m: string): never => { throw new TenancyError(m); };
@@ -98,6 +98,8 @@ export interface Held {
   named: string[];
   /** Everything they may see: the repositories named, and those of the teams, that the organisation has now. */
   repos: string[];
+  /** Teams of this hold the identity provider keeps and the person is not in now: they give nothing. */
+  waiting: string[];
 }
 /** What a member is held to, or null for the whole organisation. A team that is gone, or a repository that left, gives nothing: it never widens. */
 export function heldTo(db: Db, org: string, userId: string): Held | null {
@@ -105,9 +107,14 @@ export function heldTo(db: Db, org: string, userId: string): Held | null {
   if (rows.length === 0) return null;
   const of = (scope: string): string[] => rows.filter((r) => r.scope === scope).map((r) => r.subject).sort();
   const [inTeams, named] = [of("team"), of("repository")];
-  const theirs = inTeams.length > 0 ? db.select({ r: teamRepos.repo }).from(teamRepos).where(and(eq(teamRepos.orgId, org), inArray(teamRepos.teamId, inTeams))).all().map((x) => x.r.toLowerCase()) : [];
+  // team_members is the one list of who is in a team the identity provider keeps; a team made by hand counts by the hold itself
+  const kept = inTeams.length > 0 ? db.select({ id: teams.id, p: teams.provisioned }).from(teams).where(and(eq(teams.orgId, org), inArray(teams.id, inTeams))).all() : [];
+  const isIn = new Set(db.select({ t: teamMembers.teamId }).from(teamMembers).where(and(eq(teamMembers.orgId, org), eq(teamMembers.userId, userId))).all().map((x) => x.t));
+  const waiting = kept.filter((t) => t.p === 1 && !isIn.has(t.id)).map((t) => t.id).sort();
+  const counted = kept.map((t) => t.id).filter((t) => !waiting.includes(t));
+  const theirs = counted.length > 0 ? db.select({ r: teamRepos.repo }).from(teamRepos).where(and(eq(teamRepos.orgId, org), inArray(teamRepos.teamId, counted))).all().map((x) => x.r.toLowerCase()) : [];
   const now = new Set(orgRepos(db, org));
-  return { teams: inTeams, named, repos: [...new Set([...named, ...theirs])].filter((r) => now.has(r)).sort() };
+  return { teams: inTeams, named, repos: [...new Set([...named, ...theirs])].filter((r) => now.has(r)).sort(), waiting };
 }
 /** Holds a member to these teams and repositories, in place of what was set; none of either gives back the whole organisation. */
 export function holdTo(db: Db, o: { org: string; userId: string; teams: readonly string[]; repos: readonly string[]; by: string; at?: Date }): void {
@@ -119,10 +126,21 @@ export function holdTo(db: Db, o: { org: string; userId: string; teams: readonly
   const repos = o.repos.map((r) => r.toLowerCase());
   for (const r of repos) if (!now.has(r)) refuse(`${r} is not a repository of ${o.org}`);
   db.transaction((t) => {
+    // for a team made by hand, the hold and the membership are one act; a provisioned team's members stay the identity provider's
+    const byHand = new Set(t.select({ id: teams.id }).from(teams).where(and(eq(teams.orgId, o.org), eq(teams.provisioned, 0))).all().map((x) => x.id));
+    const before = t.select().from(memberScopes).where(and(eq(memberScopes.orgId, o.org), eq(memberScopes.userId, o.userId), eq(memberScopes.scope, "team"))).all().map((x) => x.subject);
+    for (const team of before) if (byHand.has(team) && !o.teams.includes(team)) t.delete(teamMembers).where(and(eq(teamMembers.orgId, o.org), eq(teamMembers.teamId, team), eq(teamMembers.userId, o.userId))).run();
+    for (const team of o.teams) if (byHand.has(team)) t.insert(teamMembers).values({ orgId: o.org, teamId: team, userId: o.userId }).onConflictDoNothing().run();
     t.delete(memberScopes).where(and(eq(memberScopes.orgId, o.org), eq(memberScopes.userId, o.userId))).run();
     const at = (o.at ?? new Date()).toISOString();
     for (const [scope, subjects] of [["team", o.teams], ["repository", repos]] as const) {
       for (const subject of new Set(subjects)) t.insert(memberScopes).values({ orgId: o.org, userId: o.userId, scope, subject, setBy: o.by, setAt: at }).run();
     }
   });
+}
+/** A held person who joins a team is held to it too. A person with no hold keeps the whole organisation. */
+export function teamJoined(db: Db, org: string, team: string, userId: string, by: string): void {
+  const rows = db.select().from(memberScopes).where(and(eq(memberScopes.orgId, org), eq(memberScopes.userId, userId))).all();
+  if (rows.length === 0 || rows.some((r) => r.scope === "team" && r.subject === team)) return;
+  db.insert(memberScopes).values({ orgId: org, userId, scope: "team", subject: team, setBy: by, setAt: new Date().toISOString() }).run();
 }
