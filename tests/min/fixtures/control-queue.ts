@@ -1581,6 +1581,25 @@ await leg("X5 /health of a Hub other machines reach names its folder and its dat
   a.close();
 });
 
+await leg("GP4 --any-repo takes looks: a look of another repository that cannot be copied ends with its reason, never left leased", async () => {
+  const a = mk({ queue: true }), d = checkout("gp4"), db = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
+  const made = Q.enqueue(db, { kind: "look", ref: "look:look-0123456789abcdef", repo: "acme/web", max_attempts: 1, request: { text: "read it" } }, { internal: { changeId: "look-0123456789abcdef" } });
+  const id = (made.body.item as { id: string }).id;
+  const c = cli(a, d, { GH_HOST: "nowhere.invalid" });
+  await c.run(["work", "--once", "--any-repo"], { runner: gpRunner([]) });
+  const row = db.query("select state, result from queue_items where id = ?").get(id) as { state: string; result: string | null };
+  ok(row.state !== "leased" && row.state !== "queued" && (row.result ?? "").includes("The look could not get a copy of this repository"), JSON.stringify(row));
+  a.close();
+});
+await leg("GP5 a start of 2 issues with 3 tries reaches each queued start as 3; no tries reads as 1", async () => {
+  const a = mk({ queue: true }), db = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
+  const triesOf = () => (db.query("select request from queue_items where kind = 'start' order by rowid").all() as { request: string | null }[]).map((r) => (JSON.parse(r.request ?? "{}") as { tries?: number }).tries ?? 1);
+  await call(a, "POST", "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [21, 22], tries: 3 } });
+  await call(a, "POST", "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [23] } });
+  eq(triesOf(), [3, 3, 1], "tries");
+  a.close();
+});
+
 for (const l of out) console.log(l);
 // a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here, non-zero when any leg failed (review S8)
 process.exit(out.some((l) => l.startsWith("FAIL ")) ? 1 : 0);

@@ -16,7 +16,7 @@ import { ownerOrg, tenantOf } from "../../db/tenancy.ts";
 import { currentActor } from "../actor.ts";
 import { stoppedFor } from "../stopper.ts";
 import { syncWork } from "../work_index.ts";
-import { checkMany, hubEnv, makeAppFolder, planMany, planStart, registryRepos, runCheck, spawnStart, START_BODY_MAX, spawnWatched, startAnswer, StartRequests, type RunOpts } from "../spawn.ts";
+import { checkMany, hubEnv, makeAppFolder, planMany, planStart, registryRepos, runCheck, spawnStart, START_BODY_MAX, spawnWatched, startAnswer, StartRequests, runFlags, type RunOpts } from "../spawn.ts";
 import { addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo, startFolder } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
 import { goalFolder } from "./programs.ts";
@@ -254,7 +254,7 @@ export function mount(ctx: RouteCtx): void {
     return r.ok ? c.json({ repo: r.repo, folder: r.folder }) : c.json({ error: r.error }, r.status);
   });
 
-  // POST /v1/repos/start-issues {repo, numbers[], where: "managed"|"checkout", checkout?, per_run_usd? (absent, null or empty: no cost cap), parallel?}
+  // POST /v1/repos/start-issues {repo, numbers[], where: "managed"|"checkout", checkout?, per_run_usd? (absent, null or empty: no cost cap), parallel?, tries?}
   //   -> 200 {ok: true, pid, command, batch, issues: IssueAnswer[]} when at least one issue started (one detached loki start for all of them),
   //   -> 409 {ok: false, error, issues: IssueAnswer[]} when none did (each refused or skipped with its reason), other refusals {error} with 400/403/413/502/500.
   // Per issue: refused when it is already starting from this Hub (key: repository and number) or a live lease in the record holds it; skipped when an
@@ -278,6 +278,9 @@ export function mount(ctx: RouteCtx): void {
     if (!first.ok) return refuse(400, first.error, target);
     const m = checkMany(body);
     if (!m.ok) return refuse(400, m.error, target);
+    const tries = (body as { tries?: unknown }).tries;
+    const many = runFlags({ tries });
+    if (!many.ok) return refuse(400, many.error, target);
     const covered = await openLokiPrs(ctx.ghImpl ?? defaultGh, known.ownerName);
     if (!covered) return refuse(502, "could not list the open pull requests with gh, so a start could open a duplicate; nothing was started", target);
     const answers: IssueAnswer[] = [], go: number[] = [];
@@ -299,8 +302,8 @@ export function mount(ctx: RouteCtx): void {
     if (!plan.ok) return refuse(400, plan.error, target);
     const keys = go.map((n) => issueKey(known.key, n));
     for (const k of keys) inflight.add(k);
-    const req = requests.open({ kind: "run.start_issues", target, cwd: plan.cwd, recordDir: known.dir, issues: go, opts: m.b.per_run_usd === null ? {} : { budget: m.b.per_run_usd } });
-    const r = await spawnWatched(watch, req, plan.argv, plan.cwd, { ...plan.env, ...hubEnv(c.req.url) }, () => { for (const k of keys) inflight.delete(k); });
+    const req = requests.open({ kind: "run.start_issues", target, cwd: plan.cwd, recordDir: known.dir, issues: go, opts: { ...(m.b.per_run_usd === null ? {} : { budget: m.b.per_run_usd }), ...(tries === undefined ? {} : { tries }) } });
+    const r = await spawnWatched(watch, req, plan.argv, plan.cwd, { ...plan.env, ...many.env, ...hubEnv(c.req.url) }, () => { for (const k of keys) inflight.delete(k); });
     if ("error" in r) {
       for (const k of keys) inflight.delete(k);
       each((a) => (a.status === "started" ? "error" : a.status), (a) => (a.status === "started" ? r.error : a.reason ?? ""));
@@ -314,7 +317,7 @@ export function mount(ctx: RouteCtx): void {
       return c.json(x.body, x.status);
     }
     let batch: string | null = `hub-${new Date().toISOString().replace(/[-:.]/g, "").slice(0, 15)}-${randomBytes(3).toString("hex")}`;
-    try { writeBatch(known.dir!, { id: batch, numbers: go, per_run_usd: m.b.per_run_usd, parallel: m.b.parallel, pid: v.pid, pid_start: processStartTime(v.pid) ?? "", created_at: new Date().toISOString(), where: m.b.where, checkout: m.b.checkout }); } catch { batch = null; }
+    try { writeBatch(known.dir!, { id: batch, numbers: go, per_run_usd: m.b.per_run_usd, parallel: m.b.parallel, pid: v.pid, pid_start: processStartTime(v.pid) ?? "", created_at: new Date().toISOString(), where: m.b.where, checkout: m.b.checkout, ...(many.env.LOKI_E10_ATTEMPTS === undefined ? {} : { tries: Number(many.env.LOKI_E10_ATTEMPTS) }) }); } catch { batch = null; }
     each((a) => a.status, (a) => (a.status === "started" ? `pid ${v.pid}; request ${req.id}; batch ${batch ?? "not written"}; ${shown}` : a.reason ?? ""));
     const x = startAnswer(v, { batch, issues: answers });
     return c.json(x.body, x.status);

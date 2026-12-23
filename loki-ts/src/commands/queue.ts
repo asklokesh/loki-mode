@@ -11,7 +11,7 @@
 import { inOwnFolder } from "../runner/providers.ts";
 import { instructionProblem } from "../util/redact.ts";
 import { mintRunToken } from "../../../packages/control-plane/src/db/tenancy.ts";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
@@ -646,7 +646,7 @@ export function readLook(argv: string[], dir: string, env: Record<string, string
   return { pid: child.pid ?? 0, done };
 }
 
-/** A look a Hub with no checkout queued: the same reader, held to this runner's checkout. A look that could not be made is an answer too, so it is not paid for twice. */
+/** A look a Hub with no checkout queued: the same reader, held to this runner's checkout or to a copy made for this look. A look that could not be made is an answer too, so it is not paid for twice. */
 async function lookItem(request: Record<string, unknown> | null, dir: string, base: NodeJS.ProcessEnv, signal: AbortSignal): Promise<LookSaid & { commit: string | null }> {
   const { modelEndpoint, reviewArgv } = await import("../runner/providers.ts");
   const { endpointRefusal, setPolicy } = await import("../util/company_endpoints.ts");
@@ -1126,7 +1126,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   let spent = 0, last = 0, held: string | null = null, end: string | null = null, busy = 0;
   const lockId = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
   // HUB-QUEUE: a start worker leases start and answer items; a Hub older than answer items refuses that list (400), and the worker then leases start only
-  let leaseKinds: string[] = o.task ? ["task"] : ["start", "answer", "part", "scan", ...(anyRepo ? [] : ["look"])]; // a look only where the checkout is this runner's own; fleet lane 5: part items too (one attempt of a program part whose driver runs elsewhere); known holes: scan items, which only a worker of this release asks for by name
+  let leaseKinds: string[] = o.task ? ["task"] : ["start", "answer", "part", "scan", "look"]; // fleet lane 5: part items too (one attempt of a program part whose driver runs elsewhere); known holes: scan items, which only a worker of this release asks for by name
   let lastHolder: string | null = null, taskLoki: string | null = null;
   // Runner registry: with LOKI_CONTROL_URL set, or a discovered Hub on a loopback address (RELEASE C), the worker reports itself (capacity 1, the item it holds) on its own timer, idle included; else nothing
   const discovered = runnerReportsOn(o.env) ? null : await import("../../../packages/control-plane/src/shipper/discover.ts").then((m) => m.discoverControlUrl(o.env)).catch(() => null);
@@ -1270,7 +1270,12 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         continue;
       }
       if (!o.task && item.kind === "look") {
-        const said = await lookItem(item.request, join(d.lokiDir, ".."), o.ci.env ?? process.env, runAbort.signal).catch((e: unknown) => ({ answer: null, why: `The reader could not be started: ${e instanceof Error ? e.message : String(e)}`, usd: null, commit: null }));
+        // a look of another repository is read in a clone of its own (the brief argument only makes itemPlace clone), removed once the reader has answered
+        const copy = anyRepo && item.repo && item.repo !== repo && !isLocalRepo(item.repo) ? itemPlace(d.lokiDir, item, "look", o.ci.env ?? process.env) : null;
+        const said = copy && "fail" in copy
+          ? { answer: null, why: `The look could not get a copy of this repository: ${copy.fail.replace(/\.$/, "")}.`, usd: null, commit: null }
+          : await lookItem(item.request, copy ? copy.cwd : join(d.lokiDir, ".."), o.ci.env ?? process.env, runAbort.signal).catch((e: unknown) => ({ answer: null, why: `The reader could not be started: ${e instanceof Error ? e.message : String(e)}`, usd: null, commit: null }));
+        if (copy && "cwd" in copy) rmSync(copy.cwd, { recursive: true, force: true });
         // also when this runner is being stopped: the item ends here with its cost, so no other runner pays for the same look
         if (!lost) { try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/complete`, leased(token, epoch, { result: said })); } catch { /* the lease expires */ } }
         d.err(`loki queue ${name}: ${item.id}: look ${said.why === null ? "done" : `gave no answer: ${said.why}`}\n`);

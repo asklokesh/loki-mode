@@ -13,11 +13,13 @@ import { answerText, capWords, costLine, ISSUES_AT_ONCE, issueBlock, keepSelecte
 
 export interface IssuesState { data: IssuesResponse | null; err: string | null; loading: boolean }
 export interface StartOutcome { ok: boolean; text: string; issues: IssueAnswer[] }
+/** The start form with the tries asked for each issue (absent or 1: one try). */
+export type IssuesForm = StartForm & { tries?: number };
 export interface IssuesViewProps {
-  repo: string; st: IssuesState; form: StartForm; busy: boolean; outcome: StartOutcome | null; now?: number;
+  repo: string; st: IssuesState; form: IssuesForm; busy: boolean; outcome: StartOutcome | null; now?: number;
   /** what this Hub can do (GET /v1/work caps): Start is off with canDo's reason when it cannot start or queue; null (an older server) leaves it on */
   caps?: WorkCaps | null;
-  onToggle: (n: number) => void; onAll: () => void; onClear: () => void; onForm: (p: Partial<StartForm>) => void; onStart: () => void; onRefresh: () => void;
+  onToggle: (n: number) => void; onAll: () => void; onClear: () => void; onForm: (p: Partial<IssuesForm>) => void; onStart: () => void; onRefresh: () => void;
 }
 
 /** The reason the list itself turns Start off: it did not load, this machine cannot start runs of the repository, or this Hub can neither start
@@ -77,6 +79,8 @@ export function IssuesView(p: IssuesViewProps) {
           )}
           <TextField label="Cost cap per run in USD (optional)" help="Leave empty and each run continues until it is done." inputMode="decimal" placeholder="No cap" value={form.cap} onChange={(e) => p.onForm({ cap: e.target.value })} error={form.cap.trim() !== "" && bar.cap === null ? "Write a number, such as 5 or 2.50." : undefined} />
           {bar.count > 1 ? <Select label="How many at once" value={String(bar.parallel)} options={Array.from({ length: Math.min(bar.count, PARALLEL_MAX) }, (_, k) => ({ value: String(k + 1), label: String(k + 1) }))} onChange={(v) => p.onForm({ parallel: Number(v) })} /> : null}
+          <Select label="Tries" value={String(form.tries ?? 1)} options={["1", "2", "3", "4", "5", "6"].map((n) => ({ value: n, label: n }))} onChange={(v) => p.onForm({ tries: Number(v) })} />
+          {(form.tries ?? 1) > 1 ? <p className="lk-text lk-f2">Up to {form.tries} tries for each issue, so up to {form.tries} times the cost of each. {bar.cap === null ? "No cost limit is set." : "The cost you set holds for all tries of one issue together."}</p> : null}
           <p className="lk-text lk-f2">{costLine(bar, usd)}</p>
         </section>
       ) : null}
@@ -90,13 +94,13 @@ export function IssuesView(p: IssuesViewProps) {
   );
 }
 
-const EMPTY: StartForm = { selected: [], cap: "", parallel: PARALLEL_DEFAULT, where: "managed", checkout: null };
+const EMPTY: IssuesForm = { selected: [], cap: "", parallel: PARALLEL_DEFAULT, where: "managed", checkout: null };
 
 /** Loads the open issues (on mount, after a start, and on Refresh; each load asks GitHub twice, so never on a timer). Repo.tsx keys the card by the
  *  repository, so another repository gets a new card; a start's answer that comes back after that is dropped (the alive check), never shown on it. */
 export function IssuesCard({ repo }: { repo: string }) {
   const [st, setSt] = useState<IssuesState>({ data: null, err: null, loading: true });
-  const [form, setForm] = useState<StartForm>(EMPTY);
+  const [form, setForm] = useState<IssuesForm>(EMPTY);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<StartOutcome | null>(null);
   const [caps, setCaps] = useState<WorkCaps | null>(null);
@@ -114,7 +118,7 @@ export function IssuesCard({ repo }: { repo: string }) {
     const body = startBody(repo, form, st.data ? st.data.prs_checked : true, listBlock(st, caps));
     if (!body || busy) return;
     setBusy(true); setOutcome(null);
-    startIssues(body)
+    startIssues({ ...body, ...((form.tries ?? 1) > 1 ? { tries: form.tries } : {}) })
       .then((r) => { if (!alive.current) return; setOutcome({ ok: r.ok, text: outcomeText(r.ok, r.issues, r.ok ? undefined : r.error, capWords(body.per_run_usd, body.numbers.length, usd)), issues: r.issues }); if (r.ok) setForm((f) => ({ ...f, selected: [] })); })
       .catch((e: unknown) => { if (alive.current) setOutcome({ ok: false, text: (e as Error).message || "The start failed.", issues: [] }); }) // a lost answer says runs may have started (api.ts)
       .finally(() => { if (!alive.current) return; setBusy(false); load(); });
