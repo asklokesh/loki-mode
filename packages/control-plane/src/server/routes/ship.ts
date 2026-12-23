@@ -27,7 +27,7 @@ import { runView } from "./decisions.ts";
 import { runFolderOf } from "../repos.ts";
 import { syncWork } from "../work_index.ts";
 import { sameOrigin } from "./session_control.ts";
-import { originOk } from "./start.ts";
+import { canStart, originOk } from "./start.ts";
 import { repoDirsOf } from "./workspace.ts";
 import { ownerHere } from "./work.ts";
 import { digest } from "../../../../../loki-ts/src/ship/providers.ts";
@@ -404,7 +404,7 @@ export function mergeDoor(ctx: RouteCtx): MergeDoor {
   };
 }
 
-/** Under each change that was taken back, what Loki did about a repair (the newest delivery.repair row of follow.ts that says something), and whether this caller may start one. queue: whether the queue of this Hub is on; without it a repair would never run. */
+/** Under each change that was taken back, what Loki did about a repair (the newest delivery.repair row of follow.ts that says something), and whether this caller may start one. queue: whether work can start from this Hub (start.ts canStart). */
 export function withRepairs<V extends DeliveryAsks>(db: Db, v: V, repo: string, queue: boolean): V & { taken_back: (V["taken_back"][number] & { repair: { say: string; work: string | null } | null; can_repair: boolean })[] } {
   const sqlite = db.$client, org = tenantOf(db, repo) ?? tenantOf(db, null) ?? "";
   const repairOf = (change: string): { say: string; work: string | null } | null => {
@@ -442,7 +442,7 @@ function mountDelivery(ctx: RouteCtx): void {
       }
     });
   };
-  read("/v1/ship/delivery", async (dir, repo) => withRepairs(ctx.db, deliveryFor(await deliveryIo.deliveryOf(dir), deliveryRole()), repo, !!ctx.queue));
+  read("/v1/ship/delivery", async (dir, repo) => withRepairs(ctx.db, deliveryFor(await deliveryIo.deliveryOf(dir), deliveryRole()), repo, canStart(ctx.db.$client, !!ctx.queue)));
   read("/v1/ship/journeys", (dir) => journeysFor(deliveryIo.journeysState(dir), deliveryRole()));
 
   /** commands: the loki commands to run one after another for this body, or the sentence that says what is wrong with it.
@@ -538,9 +538,10 @@ function mountDelivery(ctx: RouteCtx): void {
   post("/v1/ship/delivery/wrong-call", "delivery.wrong_call", "act", (b, by) => (CHANGE.test(text(b, "change")) ? [signed("deliver", by, "wrong-call", text(b, "change"))] : "Name the change."));
   // the person's press for the repair of a taken back change: it needs no switch, and one change gets one repair, whoever starts it
   post("/v1/ship/delivery/repair", "delivery.repair_asked", "act", (b) => (CHANGE.test(text(b, "change")) ? [] : "Name the change."), undefined, async (b, repo, org, by) => {
-    if (!ctx.queue) return { ok: false, code: "no_queue", say: "The queue of this Hub is off, so work cannot start from here." };
-    const done = startRepair(ctx.db, { dir: repoDirsOf(ctx.db, repo)[0]!, org: org ?? tenantOf(ctx.db, null) ?? "", repo, change: text(b, "change"), by: { key: personKey(currentActor()), label: by }, env: process.env });
-    return { ...done, code: done.ok ? undefined : "no_repair" };
+    if (!canStart(ctx.db.$client, !!ctx.queue)) return { ok: false, code: "no_queue", say: "The queue of this Hub is off, so work cannot start from here." };
+    const done = startRepair(ctx.db, { dir: repoDirsOf(ctx.db, repo)[0]!, org: org ?? tenantOf(ctx.db, null) ?? "", repo, change: text(b, "change"), by: { key: personKey(currentActor()), label: by }, env: process.env, queue: !!ctx.queue });
+    const { ok, say } = (await done.begun) ?? done;
+    return { ok, say, code: ok ? undefined : "no_repair" };
   });
   post("/v1/ship/journeys/propose", "journey.propose", "act", (_b, by) => [signed("journeys", by, "propose")]);
   for (const verb of ["confirm", "remove"] as const) post(`/v1/ship/journeys/${verb}`, `journey.${verb}`, "admin", (b, by) => (JOURNEY_ID.test(text(b, "id")) ? [signed("journeys", by, verb, text(b, "id"))] : "Name the journey."));

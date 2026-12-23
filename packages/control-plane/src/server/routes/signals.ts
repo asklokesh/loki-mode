@@ -24,7 +24,8 @@ import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
-import { cancel, enqueueHubBrief } from "./queue.ts";
+import { cancel } from "./queue.ts";
+import { canStart, startBrief } from "./start.ts";
 import { switchOn } from "./switches.ts";
 import { doorKey, hubOwner, keepKey, keyGate, keyKept, keyRef, keyValue } from "./tools.ts";
 
@@ -282,15 +283,17 @@ export function mount(ctx: RouteCtx): void {
     const repo = typeof b.repo === "string" && REPO.test(b.repo) ? b.repo : "";
     if (!repo) return c.json({ error: "Choose the repository, as owner/name.", code: "bad_repo" }, 400);
     if (a && a.kind !== "owner" && (tenantOf(db, repo) !== a.orgId || (a.repos !== null && !a.repos.includes(repo)))) return c.json({ error: `${repo} is not a repository of your organisation`, code: "repo_not_in_org" }, 403);
-    if (!ctx.queue) return wrong("The queue of this Hub is off, so work cannot start from here.", "queue_off");
+    if (!canStart(sqlite, !!ctx.queue)) return wrong("The queue of this Hub is off, so work cannot start from here.", "queue_off");
     const { brief, seen } = briefOf(id, org);
     if (b.yes !== true) return answer(c, org, "Nothing was started. Read the text and the expected cost, then confirm.", { brief, seen, expected: expectedFor(db, org, repo, brief).text });
     if (b.seen !== seen) return wrong("The text of this proposal is not the one you were shown. Read it again, then confirm.", "changed");
-    const q = enqueueHubBrief(sqlite, { brief, repo, via: `signal:${id}` });
+    const q = startBrief(sqlite, !!ctx.queue, { brief, repo, via: `signal:${id}` });
     if (q.status >= 300) return c.json(q.body, q.status as 400);
+    const late = await q.begun;
+    if (late) return wrong(late, "not_started");
     const item = (q.body as { item?: { id?: string } }).item?.id ?? null;
     set("accepted", repo, item);
     act("proposal.accept", id, org, { work: item });
-    return answer(c, org, "Accepted. The work is queued.");
+    return answer(c, org, ctx.queue ? "Accepted. The work is queued." : "Accepted. The work runs on the computer that runs this Hub.");
   });
 }

@@ -295,6 +295,28 @@ await leg("chat answers and starts only for a matched person with the right to, 
 // An ordinary Hub: on this machine only, its queue off. Plants: the claim without "item_id is null" (two starts); why() without stoppedFor (a stopped Hub starts); prior() answering
 // false always (a line left by a stopped Hub starts a second time); sayEnds in chat.ts without its "not exists" (the end is said twice); newestOf reading only kind 'start', or
 // without "at <= ?" (a yes starts a plan it was not said to).
+// Plants, each alone: startFixes or holesPass asking ctx.queue alone; heldHere not read in holesFixPass.
+await leg("with the queue off a fix and a scan run on this machine, one repository's run at a time", async () => {
+  const dir = join(T, "fix-here"), repo = join(dir, "repo"); mkdirSync(repo, { recursive: true });
+  for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/main/fix.git"]]) Bun.spawnSync(["git", "-C", repo, ...a]);
+  const begun: { argv: string[]; env: Record<string, string> }[] = [];
+  const app = createApp({ dbPath: join(dir, "control.db"), repoDir: repo, answerDir: join(dir, "a"), loopbackOnly: true, token: OWNER, tenancy: true, queue: false, owner: "owner",
+    spawnImpl: (async (argv: string[], _cwd: string, _onExit: unknown, e: Record<string, string> = {}) => { begun.push({ argv, env: e }); return { pid: 4_000_000 + begun.length }; }) as never });
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.app.fetch }), l = { ...app, url: `http://127.0.0.1:${s.port}`, stop: () => { s.stop(true); app.close(); } };
+  const { holesTick } = await import(join(CP, "server/routes/holes.ts")), sql = l.db.$client, later = (h: number) => new Date(Date.now() + h * 3_600_000);
+  try {
+    eq((await api(l, "PUT", "/v1/holes/scans", OWNER, scan("main/fix", "bbbb111", { holes: [ONE] }))).status, 200, "a scan");
+    const g = (await api(l, "GET", "/v1/holes/groups", OWNER)).json.groups[0];
+    eq(g.actions.length, 1, "Fix is offered");
+    const r = (await api(l, "POST", "/v1/holes/fix", OWNER, { groups: [g.key] })).json;
+    const item = sql.query("select id from queue_items").get() as { id: string };
+    eq([r.started.length, begun.length, begun[0]?.env.LOKI_STARTED_BY], [1, 1, `queue:${item.id}`], "started here");
+    eq((await api(l, "GET", "/v1/holes/groups", OWNER)).json.groups[0].running, true, "and shown as running");
+    holesTick(sql, later(24 * 30)); await Bun.sleep(100);
+    holesTick(sql, later(24 * 30)); await Bun.sleep(100);
+    eq(begun.slice(1).map((b) => b.argv.slice(1).join(" ")), ["control holes scan main/fix"], "one rescan by this machine's own command, once in its time");
+  } finally { l.stop(); }
+});
 await leg("with the queue off a yes in chat or in Talk starts the work on this machine once, under the person who said it, and the thread hears the end", async () => {
   const env = process.env, home = env.HOME, dir = join(T, "local"), repo = join(dir, "repo"); mkdirSync(repo, { recursive: true }); env.HOME = dir;
   for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/main/site.git"]]) Bun.spawnSync(["git", "-C", repo, ...a]);

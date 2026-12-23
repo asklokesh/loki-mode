@@ -1924,6 +1924,37 @@ const waking = (name: string, gh: unknown): { t: App; tick: () => Promise<void>;
     end: () => { Date.now = clock; t.close(); },
   };
 };
+// Plants, each alone: runTake asking the queue with the queue off; heldHere not read; dropUntaken gone.
+await leg("standing take with the queue off: one start on this machine, the next waits for it, and an untaken item of an older version holds nothing back", async () => {
+  const gh = async (args: string[]) => {
+    const n = /^repos\/acme\/api\/issues\/([12])$/i.exec(args[1] ?? "")?.[1];
+    return n ? { code: 0, stdout: JSON.stringify({ title: `Fix ${n}`, body: "b", state: "open", by: "MEMBER" }), stderr: "" } : { code: 1, stdout: "", stderr: "stub" };
+  };
+  const dir = join(T, "take-here"), repo = join(dir, "repo"), begun: Record<string, string>[] = [], fns: (() => void)[] = [], real = globalThis.setInterval;
+  mkdirSync(repo, { recursive: true });
+  git(repo, "init", "-q"); git(repo, "remote", "add", "origin", "https://github.com/acme/api.git");
+  const open = () => createApp({ dbPath: join(dir, "control.db"), repoDir: repo, answerDir: join(dir, "answers"), loopbackOnly: true, startBin: BIN, ghImpl: gh as never,
+    spawnImpl: (async (_a: string[], _c: string, _x: unknown, e: Record<string, string>) => { begun.push(e); return { pid: 4_000_000 + begun.length }; }) as never });
+  const first = open(), sql0 = first.db.$client;
+  await put(first, "s1", "w-take-here", { repo: "acme/api", title: "Paging", verdict: "FAILED" });
+  const org = onSwitch(first, "backlog");
+  (await import(join(CP, "server/routes/queue.ts"))).enqueueHubBrief(sql0, { brief: "old", repo: "acme/api", via: "take:acme/api#1" });
+  first.close();
+  globalThis.setInterval = ((f: () => void, ms?: number) => { if (ms === 60_000) fns.push(f); return real(f, ms); }) as typeof setInterval;
+  let t: App;
+  try { t = open(); } finally { globalThis.setInterval = real; }
+  const sql = t.db.$client, tick = async () => { for (const f of fns) f(); await Bun.sleep(500); };
+  try {
+    eq(sql.query("select state from queue_items").all(), [{ state: "cancelled" }], "the old item never runs");
+    for (const n of [1, 2]) sql.query("insert into backlog_sort (org_id, repo, issue, title, grp, reason, question, same_as, expected, sweep_id, at) values (?, 'acme/api', ?, 'x', 'ready', '', null, null, null, 's', ?)").run(org, n, new Date().toISOString());
+    sql.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at) values (?, 'acme/api', 2, '[\"ready\"]', 1, 'owner', ?)").run(org, ts());
+    await tick();
+    await tick();
+    const item = sql.query("select id, state from queue_items where state != 'cancelled'").all() as { id: string; state: string }[];
+    eq([begun.length, item.length, item[0]?.state, begun[0]?.LOKI_STARTED_BY], [1, 1, "leased", `queue:${item[0]?.id}`], "issue 1 starts once on this machine, and issue 2 waits for it");
+    eq((sql.query("select taken_today n from backlog_take").get() as { n: number }).n, 1, "only the start that was made is counted");
+  } finally { t.close(); }
+});
 // Plants, each alone: answer_comments not read in may(); the comment_acts row not written; UNMARKED gone; claimTake's answer not read.
 await leg("words on Loki's pull request: off unless asked, once for the same words, never Loki's own, never past the number a day", async () => {
   let body = "please rename it";

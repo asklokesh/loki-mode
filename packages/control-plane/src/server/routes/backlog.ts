@@ -24,7 +24,8 @@ import { expectedFor } from "./expected.ts";
 import { syncWork } from "../work_index.ts";
 import type { RouteCtx } from "./index.ts";
 import { wroteOf } from "./needs.ts";
-import { enqueueHubBrief, normRepo } from "./queue.ts";
+import { normRepo } from "./queue.ts";
+import { heldHere, startBrief } from "./start.ts";
 import { switchOn } from "./switches.ts";
 
 const GROUPS: readonly [Group, string][] = [["ready", "Ready"], ["ask", "Needs one answer"], ["split", "Too big for one run"], ["same", "Same as another"], ["not", "Not for an agent"]];
@@ -207,7 +208,7 @@ export function mount(ctx: RouteCtx): void {
     }
     const sorted = sqlite.query("select issue, title, grp, reason, question, same_as from backlog_sort where org_id = ? and repo = ?").all(org, repo) as Sorted[];
     const known = sorted.map((s) => ({ issue: s.issue, title: s.title, body: "", labels: [], by_member: !s.reason.startsWith(OUTSIDE_PREFIX) }));
-    let started = false, inParts = "";
+    let started = false, inParts = "", held = false;
     for (const p of pickForTake(sorted, known, JSON.parse(t.groups) as Group[], sorted.length, takenOf(repo))) {
       // Read again at the moment of the start: it may be closed or changed since the sort.
       const r = await gh(["api", `repos/${ownerName}/issues/${p.issue}`, "--jq", ONE_JQ]);
@@ -217,17 +218,18 @@ export function mount(ctx: RouteCtx): void {
       if (issue.state !== "open" || !MEMBERS.has(issue.by)) continue;
       if (stoppedFor(sqlite, { org }) || !switchOn(sqlite, org, "backlog") || !takeOf(org, repo)) return;
       const via = `take:${repo}#${p.issue}`;
+      if ((held = heldHere(sqlite, !!ctx.queue, ownerName))) break;
       if (!claimTake(sqlite, org, repo, day)) break;
       const detail = JSON.stringify({ by: t.by, work: null, run: null, trace_id: traceOfAct(null, via) });
       const record = (result: string): void => void audit(db, { kind: "backlog.take_start", target: `${repo}#${p.issue}`, result, detail, org: org || undefined });
       if (!pauses.get(key)?.why.startsWith("Not started")) record("intent"); // a second try of the same start is one more row only when its reason is new
       const brief = maskForModel(`Resolve issue #${p.issue} of ${ownerName}: ${String(issue.title)}\n\n${String(issue.body)}`).replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " ").slice(0, 4000);
       const parts = p.grp === "split" && (t.answer_comments & ON_PARTS) !== 0; // only a yes that named parts covers them
-      const q = enqueueHubBrief(sqlite, { brief, repo: ownerName, via, by: t.by, ...(parts ? { opts: { split: true } } : {}) });
-      const ok = q.status === 200 || q.status === 201;
-      if (!ok) {
+      const q = startBrief(sqlite, !!ctx.queue, { brief, repo: ownerName, via, by: t.by, ...(parts ? { opts: { split: true } } : {}) });
+      const no = q.status === 200 || q.status === 201 ? await q.begun : String(q.body.error ?? "the queue refused it");
+      if (no) {
         giveBackTake(sqlite, org, repo, day);
-        const why = `Not started: ${String(q.body.error ?? "the queue refused it")}`.slice(0, 300);
+        const why = `Not started: ${no}`.slice(0, 300);
         if (wait(key, why)) record("failed");
         return note(why);
       }
@@ -240,7 +242,7 @@ export function mount(ctx: RouteCtx): void {
     const now = takeOf(org, repo), taken = now?.last_day === day ? now.taken_today : 0;
     // what a comment started stays said until the take itself starts something
     if (!started && now?.last_day === day && (ABOUT_PR.test(now.last_say ?? "") || (now.last_say ?? "").endsWith(" in parts."))) return;
-    note(inParts || (taken === 0 ? "Nothing ready today." : `Took ${taken} of ${now?.per_day ?? t.per_day} today.`));
+    note(inParts || (taken === 0 ? (held ? "Waits for the work that runs in this repository on this computer." : "Nothing ready today.") : `Took ${taken} of ${now?.per_day ?? t.per_day} today.`));
   };
 
   /** What the take says about a pull request, written only when it differs; it never covers a start of another pull request. */

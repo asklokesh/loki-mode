@@ -4,6 +4,7 @@
 //
 // Nothing is answered here. A question is answered, and an item approved, on the routes team chat and the tracker use (POST .../answer, POST .../decisions,
 // loki-ts features/runner_entry.ts), so an answer reaches the run the same way from every place.
+import { canStart } from "./start.ts";
 import { statSync } from "node:fs";
 import { DISPLAY_READY } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { QuestionCard } from "../../../../../loki-ts/src/engine10/events.ts";
@@ -335,7 +336,7 @@ export function deliveryNeeds(ctx: RouteCtx): Need[] {
   const may = deliveryRole(), a = currentActor(), alone = [...aloneNeeds(ctx), ...noteNeeds(ctx)];
   if (!may.act) return alone;
   const as = signsAs();
-  return [...alone, ...(deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || tenantOf(ctx.db, d.repo) === a!.orgId).flatMap((d) => needsOfDelivery(d.repo, withRepairs(ctx.db, deliveryFor(d.view, may), d.repo, !!ctx.queue), as))];
+  return [...alone, ...(deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || tenantOf(ctx.db, d.repo) === a!.orgId).flatMap((d) => needsOfDelivery(d.repo, withRepairs(ctx.db, deliveryFor(d.view, may), d.repo, canStart(ctx.db.$client, !!ctx.queue)), as))];
 }
 
 /** The repository of each delivery card, for the counts, as jobRepos gives them. */

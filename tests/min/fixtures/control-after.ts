@@ -130,6 +130,22 @@ await leg("P1: a person's press starts one repair with the switch off, also for 
   ok(view.taken_back.every((t: { can_repair: boolean }) => t.can_repair === false), "no press is offered without a person, or once one was started");
   const { actorStore } = await import(cp("server/actor.ts")), offered = (queue: boolean) => actorStore.run({ kind: "owner", label: "owner" } as never, () => withRepairs(h.db, { ...view, taken_back: [{ change: "10" }] } as never, repo, queue).taken_back[0]!.can_repair);
   ok(offered(true) === true && offered(false) === false, "no press where the queue of this Hub is off");
+  // plants: startRepair asking the queue with the queue off; the row of a failed start left in queue_items
+  const at2 = join(T, "pressed-here"), begun: Record<string, string>[] = [];
+  mkdirSync(at2, { recursive: true });
+  for (const a of [["init", "-q", "-b", "main"], ["remote", "add", "origin", `https://github.com/${repo}.git`]]) spawnSync("git", a, { cwd: at2 });
+  let refuse = true;
+  const l = createApp({ dbPath: join(at2, "control.db"), repoDir: at2, answerDir: join(at2, "answers"), loopbackOnly: true, startBin: "/usr/bin/true",
+    spawnImpl: (async (_a: string[], _c: string, _x: unknown, e: Record<string, string>) => { if (refuse) return { error: "could not start loki" }; begun.push(e); return { pid: 4_000_001 }; }) as never });
+  l.db.delete(schema.localRepos).run();
+  const horg = tenantOf(l.db, repo) ?? tenantOf(l.db, null) ?? "", here = async () => { const r = startRepair(l.db, { dir, org: horg, repo, change: "7", by: { key: "owner", label: "Asha" }, env: process.env, queue: false }); return (await r.begun) ?? r; };
+  const left = (): number => (l.db.$client.query("select count(*) n from queue_items").get() as { n: number }).n;
+  const no = await here();
+  ok(!no.ok && no.say === "The repair could not start: could not start loki." && left() === 0, `a start that never began holds nothing: ${no.say}`);
+  refuse = false;
+  ok((await here()).ok && begun.length === 1 && left() === 1 && /^queue:q-/.test(begun[0]!.LOKI_STARTED_BY ?? ""), "the repair starts on this machine, under its item");
+  ok((await here()).say === "A repair for this change was already started." && begun.length === 1, "and only once");
+  l.close();
   back("11", null);
   recordAction(sql, { actor: "loki-control", kind: "delivery.repair", target: `${repo}#11`, result: "intent", org, detail: JSON.stringify({ say: "", item: null }) });
   ok(press("11").say === "A repair for this change was already started." && items() === 2, "a claim left by a crash or held by another Hub starts no second one");

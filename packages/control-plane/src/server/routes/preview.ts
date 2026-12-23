@@ -13,7 +13,8 @@ import { stoppedFor } from "../stopper.ts";
 import { mayAct } from "./decisions.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
-import { enqueueHubBrief, normRepo } from "./queue.ts";
+import { normRepo } from "./queue.ts";
+import { canStart, startBrief } from "./start.ts";
 import { switchOn } from "./switches.ts";
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -72,7 +73,7 @@ export function mount(ctx: RouteCtx): void {
     const say = !switchOn(sqlite, org, "preview") ? "Preview is off for your organisation."
       : previews.length === 0 ? "No preview yet."
         : waiting === 0 ? "No change is waiting for a yes." : `${waiting} change${waiting === 1 ? " is" : "s are"} waiting for a yes.`;
-    return { previews, points, say, can: { decide: mayDecide() && !!ctx.queue } };
+    return { previews, points, say, can: { decide: mayDecide() && !!ctx.sqlite && canStart(ctx.sqlite, !!ctx.queue) } };
   };
 
   app.get("/v1/preview", (c) => (ctx.sqlite ? c.json(view(ctx.sqlite, c.req.query("work") ?? "")) : bad(c, "This Hub cannot keep previews.", "no_store", 503)));
@@ -148,15 +149,16 @@ export function mount(ctx: RouteCtx): void {
     // Claimed before the start, so two yeses start it once.
     if (sqlite.query(`update preview_points set state = 'started' where id = ? and org_id = ? and ${WAITS}`).run(id, org).changes !== 1) return bad(c, "That change was already decided.", "decided", 409);
     note("preview.decide", p.repo, org, p.work, trace, "intent");
-    const r = enqueueHubBrief(sqlite, { brief: maskForModel(brief), repo: p.repo, via: `point:${id}` });
-    if (r.status !== 200 && r.status !== 201) {
+    const r = startBrief(sqlite, !!ctx.queue, { brief: maskForModel(brief), repo: p.repo, via: `point:${id}` });
+    const no = r.status === 200 || r.status === 201 ? await r.begun : null;
+    if (no || (r.status !== 200 && r.status !== 201)) {
       sqlite.query("update preview_points set state = 'said' where id = ? and org_id = ?").run(id, org);
       note("preview.decide", p.repo, org, p.work, trace, "failed");
-      return c.json(r.body, r.status as 400);
+      return no ? bad(c, no, "not_started", 409) : c.json(r.body, r.status as 400);
     }
     const item = (r.body["item"] as { id?: unknown } | undefined)?.id;
     sqlite.query("update preview_points set item_id = ? where id = ? and org_id = ?").run(item === undefined ? null : String(item), id, org);
     note("preview.decide", p.repo, org, p.work, trace, "ok");
-    return c.json({ say: "The change is queued as work.", item_id: item ?? null });
+    return c.json({ say: ctx.queue ? "The change is queued as work." : "The change runs as work on the computer that runs this Hub.", item_id: item ?? null });
   });
 }

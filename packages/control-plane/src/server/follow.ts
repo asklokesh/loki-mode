@@ -23,7 +23,7 @@ import { tellDelivery } from "./notices.ts";
 import { listedRepos } from "./repos.ts";
 import { storeParts } from "./routes/company.ts";
 import { noteLive } from "./routes/numbers.ts";
-import { enqueueHubBrief } from "./routes/queue.ts";
+import { heldHere, startBrief, startsHere } from "./routes/start.ts";
 import { switchOn } from "./routes/switches.ts";
 import { runCollect } from "./spawn.ts";
 import { openStops, stoppedFor } from "./stopper.ts";
@@ -161,7 +161,7 @@ export function repairHeld(db: Db, org: string, repo: string, change: string, ru
 
 /** The one start of a repair, for the pass and for a person's press. The audit row that claims the change is written before the start, so a crash can lose a start and never makes two.
  *  by: the person who pressed, or null when Loki starts it itself; then person is who turned the switch on. say: what happened, the record's sentence when not given. */
-export function startRepair(db: Db, a: { dir: string; org: string; repo: string; change: string; say?: string; by: { key: string; label: string } | null; person?: string | null; env: NodeJS.ProcessEnv }): { ok: boolean; say: string } {
+export function startRepair(db: Db, a: { dir: string; org: string; repo: string; change: string; say?: string; by: { key: string; label: string } | null; person?: string | null; env: NodeJS.ProcessEnv; queue?: boolean }): { ok: boolean; say: string; begun?: Promise<{ ok: boolean; say: string } | null> } {
   const sqlite = db.$client, { org, repo, change } = a;
   const rec = readRecords(shipRecordDir(a.dir, a.env)).find((x) => x.change === change);
   if (rec?.state !== "taken_back") return { ok: false, say: "This change is not taken back, so there is nothing to repair." };
@@ -185,9 +185,11 @@ Title of the change: ${data(rec.title)}
     return no;
   }).immediate();
   if (held) return { ok: false, say: held };
-  const q = enqueueHubBrief(sqlite, { brief, repo, via: `repair:${target}`, by: a.by?.key ?? a.person ?? undefined });
-  if (q.status !== 200 && q.status !== 201) return row("failed", `The repair could not start: ${String(q.body.error ?? "the queue refused it").slice(0, 300).replace(/\.$/, "")}.`);
-  return row("ok", a.by ? `Loki started a repair for this change, asked by ${a.by.label}.` : REPAIR_STARTED, (q.body.item as { id?: string } | undefined)?.id ?? null);
+  const q = startBrief(sqlite, a.queue !== false, { brief, repo, via: `repair:${target}`, by: a.by?.key ?? a.person ?? undefined });
+  const failed = (why: string): { ok: boolean; say: string } => row("failed", `The repair could not start: ${why.slice(0, 300).replace(/\.$/, "")}.`);
+  if (q.status !== 200 && q.status !== 201) return failed(String(q.body.error ?? "the queue refused it"));
+  const done = row("ok", a.by ? `Loki started a repair for this change, asked by ${a.by.label}.` : REPAIR_STARTED, (q.body.item as { id?: string } | undefined)?.id ?? null);
+  return { ...done, begun: q.begun?.then((no) => (no === null ? null : failed(no))) };
 }
 
 /** One repair by itself for one change Loki itself took back, while the switch is on. A change that has any repair row or item is left alone. */
@@ -219,13 +221,13 @@ function repairTakenBack(db: Db, r: Delivering, s: DeliverStep & { change: strin
   const known = !!rec.run_id && !!sqlite.query("select 1 x from runs where run_id = ?").get(rec.run_id);
   if (!known && sqlite.query("select 1 x from actions where kind = 'delivery.repair' and result = 'ok' and lower(substr(target, 1, ?)) = lower(?) and org_id = ?").get(r.repo.length + 1, `${r.repo}#`, org)) return row("refused", REPAIR_NOT_KNOWN);
   const person = (sqlite.query("select detail from actions where kind = 'switch.repair_by' and org_id = ? order by id desc limit 1").get(org) as { detail: string | null } | null)?.detail?.replace(/, away$/, "") ?? null;
-  const lost = queue === false ? "the queue of this Hub is off" : repairRightLost(db, org, person, r.repo);
+  const lost = queue === false && !startsHere(sqlite) ? "the queue of this Hub is off" : repairRightLost(db, org, person, r.repo) ?? (heldHere(sqlite, queue !== false, r.repo) ? "other work of this repository is running, so press Repair when it has ended" : null);
   if (lost) return row("failed", `The repair could not start: ${lost}.`);
-  startRepair(db, { dir: r.dir, org, repo: r.repo, change: s.change, say: s.say, by: null, person, env });
+  startRepair(db, { dir: r.dir, org, repo: r.repo, change: s.change, say: s.say, by: null, person, env, queue });
 }
 
 /** One step of the delivery of each repository that is on and that no open stop covers, and of each that is off with a merge still armed. The caller holds one pass at a time.
- *  queue: false where the queue of this Hub is off; a repair would never run there, so none is said to be started. */
+ *  queue: false where the queue of this Hub is off; a repair then starts on this machine, or, where this Hub starts none, is not said to be started. */
 export async function deliveryPass(db: Db, o: { env?: NodeJS.ProcessEnv; run?: typeof runCollect; bin?: string; queue?: boolean } = {}): Promise<{ repos: number; steps: number }> {
   const run = o.run ?? runCollect, out = { repos: 0, steps: 0 };
   const stops = openStops(db.$client);
