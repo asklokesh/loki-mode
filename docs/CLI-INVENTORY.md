@@ -11,7 +11,7 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 - FOLD: 48
 - REMOVED: 45
 - Total rows: 158
-- Registry paths (commands and nested subcommands): 378
+- Registry paths (commands and nested subcommands): 379
 
 ## Commands
 
@@ -21,7 +21,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | --- | --- | --- | --- | --- | --- |
 | version | loki-ts/src/cli.ts | HIDE | code only | Bun-native, no legacy dependency |  |
 | status | bun route, bash fallthrough | KEEP | test suite | Reads both engines; fold legacy fields into the v10 view |  |
-| stats | loki-ts/src/cli.ts | HIDE | code only | Numbers per run; what became of changes is report scorecard |  |
+| stats | loki-ts/src/cli.ts | HIDE | code only | Numbers per run (stats stages: where the time of a piece goes); what became of changes is report scorecard |  |
 | doctor | bun route, bash fallthrough | KEEP | test suite | Core onboarding gate |  |
 | provider | bun route, bash fallthrough | FOLD | code only | Provider-agnostic core | loki config set provider NAME |
 | memory | loki-ts/src/cli.ts | HIDE | code only | TypeScript; the Python store code is gone |  |

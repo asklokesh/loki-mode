@@ -1573,3 +1573,16 @@ export const learnLooks = sqliteTable("learn_looks", {
   note: text("note"),
   at: text("at").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.repo, t.pr] })]);
+
+// The one target of an organisation and what was measured when it was set (routes/targets.ts).
+export const targets = sqliteTable("targets", {
+  orgId: text("org_id").primaryKey().notNull(),
+  speed: text("speed").notNull(),
+  goalMs: integer("goal_ms").notNull(),
+  baseMs: integer("base_ms"),
+  baseN: integer("base_n").notNull().default(0),
+  baseBack: integer("base_back").notNull().default(0),
+  baseSettled: integer("base_settled").notNull().default(0),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+});
