@@ -3,7 +3,7 @@
 // the same pinned origin, token scoping, timeouts and URL checks. The pr stage keeps calling those helpers directly inside util/outbox.ts runOnce,
 // byte for byte as before; this adapter is the interface later lanes (campaigns, delivery) call. An origin on another code host goes through that host's adapter in the stage.
 import { spawn } from "node:child_process";
-import type { AdapterResult, HostAsk, HostCall, HostCan, Listed, SourceControlAdapter, PipelineAdapter } from "./adapter.ts";
+import type { AdapterResult, ClosedRow, HostAsk, HostCall, HostCan, Listed, SourceControlAdapter, PipelineAdapter } from "./adapter.ts";
 import { HOST_CALLS, originRefusal, signedBy } from "./adapter.ts";
 import { DEFAULT_PUSH_SH, runPrReady, runPushPr, runReceiptStatus } from "../engine10/stages/pr.ts";
 import { ghHost, loginCommand, slugOnHost } from "../util/code_host.ts";
@@ -34,6 +34,11 @@ const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
 const NO_GH = "gh is not signed in on this machine, so GitHub cannot be reached. Sign it in with: gh auth login";
 const OWNER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const SIGNED_OUT = /gh auth login|not logged in|authentication|HTTP 401|bad credentials|requires? authentication/i;
+interface ThreadComment { body?: unknown; viewerDidAuthor?: unknown }
+interface Thread { id?: unknown; isResolved?: unknown; comments?: { nodes?: ThreadComment[]; pageInfo?: { hasNextPage?: unknown } } }
+const THREADS = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved comments(first:100){pageInfo{hasNextPage} nodes{body viewerDidAuthor}}}}}}}";
+const REPLY = "mutation($thread:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}){clientMutationId}}";
+const RESOLVE = "mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){clientMutationId}}";
 const text = (v: unknown, n: number): string => (typeof v === "string" ? v.slice(0, n) : "");
 
 /** scriptPath: the push script (tests inject a stub). gh: the one gh runner (tests inject a stub). Failures are final for the call (the script's own exit
@@ -59,6 +64,35 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     if (r.code === KILLED || CUT.test(r.stderr)) return { ok: false, reason: `${what} was cut off, so it is not known whether it took effect`, retryable: true, unsure: true };
     const limited = /rate limit|HTTP 429|secondary rate/i.test(r.stderr);
     return fail(`${what} failed (${limited ? "GitHub rate limit" : `gh exit ${r.code}`})`, limited || r.code !== 1);
+  };
+  /** The review threads of a pull request, then one reply and a resolve for each closed finding's own thread. Whatever cannot be read or sent is left as it is, with why. */
+  const settle = async (slug: string, number: number, closed: readonly ClosedRow[], env: NodeJS.ProcessEnv, settled: string[], skipped: { id: string; why: string }[]): Promise<void> => {
+    const [owner, name] = slug.split("/") as [string, string];
+    const threads: Thread[] = [];
+    for (let after: string | null = null; ;) {
+      const r = await run(["api", "graphql", "-f", `query=${THREADS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`, ...(after ? ["-f", `after=${after}`] : [])], env, "reading the threads");
+      const page = r.ok ? (r.json as { data?: { repository?: { pullRequest?: { reviewThreads?: { nodes?: unknown; pageInfo?: { hasNextPage?: unknown; endCursor?: unknown } } } } } }).data?.repository?.pullRequest?.reviewThreads : null;
+      if (!page || !Array.isArray(page.nodes)) { for (const c of closed) skipped.push({ id: c.id, why: "the threads of this pull request could not be read" }); return; }
+      threads.push(...(page.nodes as Thread[]));
+      const next = page.pageInfo?.hasNextPage === true && typeof page.pageInfo.endCursor === "string" ? page.pageInfo.endCursor : null;
+      if (!next || next === after) break;
+      after = next;
+    }
+    const ours = (c: ThreadComment | undefined, mark: string): boolean => c?.viewerDidAuthor === true && typeof c.body === "string" && c.body.startsWith(mark);
+    for (const c of closed) {
+      if (!MARKER.test(`finding-${c.id}`)) continue;
+      const reply = `<!-- loki-closed:${c.id} -->`;
+      for (const th of threads) {
+        const said = th?.comments?.nodes ?? [];
+        // A reply of ours already there means this thread was answered once; one a person opened again stays theirs.
+        if (typeof th?.id !== "string" || th.isResolved !== false || !ours(said[0], `<!-- loki-finding:${c.id} -->`) || said.some((x) => ours(x, reply))) continue;
+        const sent = await act(["api", "graphql", "-f", `query=${REPLY}`, "-f", `thread=${th.id}`, "-f", `body=${reply}\n${c.text}`], env, "the reply");
+        if (!sent.ok) { skipped.push({ id: c.id, why: sent.reason }); continue; }
+        if (th.comments?.pageInfo?.hasNextPage === true || said.some((x) => !ours(x, "<!-- loki"))) continue; // somebody else wrote here: it stays open
+        const done = await act(["api", "graphql", "-f", `query=${RESOLVE}`, "-f", `thread=${th.id}`], env, "resolving the thread");
+        if (done.ok) settled.push(c.id); else skipped.push({ id: c.id, why: done.reason });
+      }
+    }
   };
   return {
     system: "github",
@@ -101,7 +135,7 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       const t = target(a); if ("err" in t) return fail(t.err);
       if (!CHANGE.test(a.change) || !COMMIT.test(a.head)) return fail("the change number or the head is not in a form Loki will send");
       const comments = `repos/${t.slug}/pulls/${a.change}/comments`;
-      const seen = await gh(["api", "--paginate", comments, "--jq", ".[].body"], t.env);
+      const seen = a.rows.length ? await gh(["api", "--paginate", comments, "--jq", ".[].body"], t.env) : { code: 0, stdout: "", stderr: "" };
       if (seen.code !== 0) return { ok: false, reason: `the comments of this pull request could not be read (gh exit ${seen.code}), so no finding was placed`, retryable: true, unsure: true };
       const placed: string[] = [], skipped: { id: string; why: string }[] = [];
       for (const row of a.rows) {
@@ -111,7 +145,9 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
         const r = await gh(["api", "-X", "POST", comments, "-f", `body=${tag}\n${row.text}`, "-f", `commit_id=${a.head}`, "-f", `path=${row.path}`, "-F", `line=${Math.trunc(row.line)}`, "-f", "side=RIGHT"], t.env);
         if (r.code === 0) placed.push(row.id); else skipped.push({ id: row.id, why: /HTTP 422/.test(r.stderr) ? "the code host refused this line" : `gh exit ${r.code}` });
       }
-      return { ok: true, value: { placed, skipped } };
+      const settled: string[] = [];
+      if (a.closed?.length) await settle(t.slug, Number(a.change), a.closed, t.env, settled, skipped);
+      return { ok: true, value: { placed, settled, skipped } };
     },
     async setStatus(a): Promise<AdapterResult> {
       if (a.context !== undefined) {

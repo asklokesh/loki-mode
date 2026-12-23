@@ -215,6 +215,23 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   const first = await place(), again = await place();
   listed = 1;
   const blind = await place();
+  const sent: string[] = [];
+  let resolved = false, answered = false;
+  const thread = (id: string, mine: boolean, more: { body: string; viewerDidAuthor: boolean }[] = []) => ({ id: `T_${id}`, isResolved: false, comments: { pageInfo: { hasNextPage: false }, nodes: [{ body: `<!-- loki-finding:${id} -->\nx`, viewerDidAuthor: mine }, ...more] } });
+  const closer = githubAdapter({ gh: async (argv) => {
+    const q = argv.join(" ");
+    if (q.includes("reviewThreads")) return { code: 0, stderr: "", stdout: JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [
+      { ...thread("c1", true, answered ? [{ body: "<!-- loki-closed:c1 -->", viewerDidAuthor: true }] : []), isResolved: resolved }, thread("c2", true, [{ body: "I disagree", viewerDidAuthor: false }]), thread("c3", false)] } } } } }) };
+    sent.push(`${q.includes("resolveReviewThread") ? "resolve" : "reply"} ${argv.find((x) => x.startsWith("thread="))}`);
+    if (q.includes("thread=T_c1")) { answered = true; if (q.includes("resolveReviewThread")) resolved = true; }
+    return { code: 0, stdout: "{}", stderr: "" };
+  } });
+  const settle = (ids: string[]) => closer.placeFindings!({ ...ask, change: "7", head: "a".repeat(40), rows: [], closed: ids.map((id) => ({ id, text: "Closed" })) });
+  const one = await settle(["c1"]), two = await settle(["c1"]);
+  say(one.ok && one.value.settled.join() === "c1" && two.ok && two.value.settled.length === 0 && sent.join() === "reply thread=T_c1,resolve thread=T_c1", "github: a closed finding gets one reply and is resolved, and a second call changes nothing");
+  sent.length = 0;
+  const kept = await settle(["c2", "c3"]);
+  say(kept.ok && kept.value.settled.length === 0 && sent.join() === "reply thread=T_c2", "github: a thread a person answered stays open, and a thread Loki did not start is never touched");
   say(first.ok && again.ok && again.value.placed.join() === "d1" && again.value.skipped.map((x) => x.id).join() === "d2" && !blind.ok && posted.length === 1 && posted[0]!.startsWith("body=<!-- loki-finding:d1 -->"), "github: an open finding is placed once under Loki's own mark, a refused line is skipped, and unread comments place nothing");
 }
 // GitHub's merge calls: the exact argument lists, and no call ever passes --admin or a force flag

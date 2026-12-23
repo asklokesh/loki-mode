@@ -62,6 +62,9 @@ export async function codeHostConformance(rig: Rig): Promise<Row[]> {
     const ask = { ...base, change, head: rig.sha, rows: [{ id: "conf1", path: "body.md", line: 1, text: "a finding" }] };
     const f1 = await a.placeFindings(ask), f2 = await a.placeFindings(ask); keep([f1, f2]);
     row("place a finding twice and find one", f1.ok && f2.ok && f1.value.placed.join() === "conf1" && f2.value.placed.join() === "conf1", "the finding was not placed once");
+    const done = { ...ask, rows: [], closed: [{ id: "conf1", text: "closed" }] };
+    const s1 = await a.placeFindings(done), s2 = await a.placeFindings(done); keep([s1, s2]);
+    row("close a finding twice and settle it once", s1.ok && s2.ok && s1.value.settled.join() === "conf1" && s2.value.settled.length === 0, "the thread of a closed finding was not settled once");
   }
 
   const st = await a.setStatus({ repoDir: rig.repoDir, sha: rig.sha, state: "success", description: "ok", pinnedOrigin: rig.pinnedOrigin, env }); keep(st); note("setStatus", st);
