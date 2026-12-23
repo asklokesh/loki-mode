@@ -140,8 +140,8 @@ export interface RestDialect {
   status(w: Wire, sha: string, state: "success" | "failure", description: string): Promise<AdapterResult>;
   checks(w: Wire, id: string): Promise<AdapterResult<{ state: "green" | "pending" | "red" | "none" }>>;
   reviews(w: Wire, id: string): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string }[]>>;
-  merge(w: Wire, id: string): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null }>>;
-  list(w: Wire, prefix: string | undefined): Promise<AdapterResult<{ change: string; title: string; head: string; draft: boolean }[]>>;
+  merge(w: Wire, id: string): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; base?: string | null }>>;
+  list(w: Wire, prefix: string | undefined): Promise<AdapterResult<{ change: string; title: string; head: string; draft: boolean; fork?: boolean }[]>>;
   issue(w: Wire, n: number): Promise<AdapterResult<{ title: string; body: string; state: string }>>;
   /** Whether the host's own proof of the sender holds. */
   proven(headers: Record<string, string>, body: string, secret: string): boolean;
@@ -314,11 +314,21 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
       const r = await d.reviews(t.w, id);
       return r.ok ? { ok: true, value: r.value.map((v) => ({ by: hostText(v.by, 100), state: v.state, body: hostText(v.body, 20_000) })) } : r;
     },
-    async mergeState(a) { const t = await keyed(a); if (!("w" in t)) return t; const id = changeId(a.change); return id ? d.merge(t.w, id) : bad("the change number"); },
+    async mergeState(a) {
+      const t = await keyed(a);
+      if (!("w" in t)) return t;
+      const id = changeId(a.change);
+      if (!id) return bad("the change number");
+      const r = await d.merge(t.w, id);
+      if (!r.ok) return r;
+      // these are the server's own words: a commit, a name or a branch of the wrong shape reads as not given
+      const { state, head, merge_commit: made, merged_by: by, base } = r.value;
+      return { ok: true, value: { state, head, merge_commit: typeof made === "string" && /^[0-9a-f]{40}$/.test(made) ? made : null, merged_by: hostText(by, 100) || null, base: typeof base === "string" && BRANCH.test(base) ? base : null } };
+    },
     async listChanges(a) {
       const t = await keyed(a); if (!("w" in t)) return t;
       const r = await d.list(t.w, a.branchPrefix); if (!r.ok) return r;
-      return { ok: true, value: r.value.filter((x) => !a.branchPrefix || x.head.startsWith(a.branchPrefix)).map((x) => ({ change: x.change, url: d.changeUrl(t.w.base, t.w.slug, x.change), title: hostText(x.title, 500), head: x.head, draft: x.draft })) };
+      return { ok: true, value: r.value.filter((x) => !a.branchPrefix || x.head.startsWith(a.branchPrefix)).map((x) => ({ change: x.change, url: d.changeUrl(t.w.base, t.w.slug, x.change), title: hostText(x.title, 500), head: x.head, draft: x.draft, ...(x.fork ? { fork: true } : {}) })) };
     },
     async event(a) {
       const h = lowered(a.headers);

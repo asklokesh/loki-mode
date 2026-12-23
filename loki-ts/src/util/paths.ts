@@ -28,6 +28,15 @@ function findRepoRoot(): string {
 
 export const REPO_ROOT = findRepoRoot();
 
+/** Left in a kept copy of the package that a run works from (util/engine_copy.ts). */
+export const KEPT_COPY_MARK = ".loki-kept-copy";
+/** The installed package: REPO_ROOT, except in a run that works from a kept copy, where what belongs to the install (the Hub it starts, the
+ *  update command it names) still means the folder the person installed. */
+export function installRoot(): string {
+  const from = process.env["LOKI_INSTALL_ROOT"];
+  return from && existsSync(resolve(REPO_ROOT, KEPT_COPY_MARK)) ? from : REPO_ROOT;
+}
+
 // Public marker-walk helper for callers that need to start from a specific
 // HERE (e.g., version.ts handles its own import.meta.url for deferred lookup).
 export function findRepoRootForVersion(here: string): string {

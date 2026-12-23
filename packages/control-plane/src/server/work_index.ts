@@ -9,6 +9,7 @@
 import { and, asc, desc, eq, inArray, notInArray, sql, type SQL } from "drizzle-orm";
 import { within, type View } from "../db/company.ts";
 import { hasTable, type Db } from "../db/migrate.ts";
+import { ownerOrg } from "../db/tenancy.ts";
 import { damagedWork } from "../db/unreadable.ts";
 import { events, runs, workIndex, workRuns } from "../db/schema.ts";
 import { actorStore } from "./actor.ts";
@@ -20,7 +21,7 @@ import { goalOfChange } from "./routes/programs.ts";
 import { folderSources } from "./routes/workspace.ts";
 import { derive, eventsOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
 
-export const INDEX_VERSION = "4"; // 4: a changed record reads Failed on every page, so stored rows are made again
+export const INDEX_VERSION = "5"; // 5: a queue item id is never the person who asked, so stored rows are made again
 export const STATES = ["queued", "running", "waiting", "ready", "merged", "closed"] as const;
 export type WorkState = (typeof STATES)[number];
 export const CLOSED_BECAUSE = ["stopped", "done", "given_up", "pr_closed", "seen"] as const;
@@ -86,6 +87,22 @@ export function stateOf(it: Pick<Item, "bucket" | "waiting" | "ack" | "doing" | 
 /** What a piece waits for, without the numbers, ids and quoted names in the sentence, so that the same cause in the same repository reads as one. */
 export const causeOf = (why: string): string => why.toLowerCase().replace(/`[^`]*`|"[^"]*"/g, "").replace(/\b[0-9a-f]{7,}\b/g, "").replace(/\d+/g, "#").replace(/\s+/g, " ").trim().slice(0, 160);
 
+/** The queue item behind a run started by "queue:<item>": how it came and who it names. Null for any other run, an item the queue has dropped, or one of another organisation. */
+export function fromQueue(db: Db, r: Pick<Row, "startedBy" | "orgId">): { via: string; by: string | null } | null {
+  if (!r.startedBy?.startsWith("queue:")) return null;
+  const item = db.$client.query("select org_id o, case when json_valid(request) then json_extract(request, '$.via') end via, case when json_valid(request) then json_extract(request, '$.by') end by from queue_items where id = ?").get(r.startedBy.slice(6)) as { o: string | null; via: unknown; by: unknown } | null | undefined;
+  const owner = item ? ownerOrg(db) : null;
+  if (!item || (item.o || owner) !== (r.orgId || owner)) return null;
+  return { via: text(item.via) ?? "", by: text(item.by) };
+}
+/** Who asked for a run: its actor, else who started it. A job and a queue item are not people; for a queue item the person it names, unless that is only "owner". */
+const askedOf = (db: Db, r: Row): string | null => {
+  const actor = text(r.actor);
+  if (actor || !r.startedBy || r.startedBy.startsWith("job:")) return actor;
+  if (!r.startedBy.startsWith("queue:")) return text(r.startedBy);
+  const by = fromQueue(db, r)?.by ?? null;
+  return by === "owner" ? null : by;
+};
 /** Untitled work is named by where and when it was started (PLAN 5.1): never a run id. */
 const untitled = (repo: string | null, at: string | null): string => `Untitled start in ${repo ?? "this Hub"}, ${(at ?? FLOOR).slice(0, 16).replace("T", " ")}`;
 
@@ -110,7 +127,7 @@ function build(db: Db, rows: Row[], isRun?: IsRun): { put: Put[]; members: Map<s
     const tier = open && l.endedAt ? riskOf(db, l.sourceId, l.runId, prUrl ?? null, null)?.tier ?? null : null;
     const lines = open && l.endedAt ? resultLines(db, l.sourceId, l.runId, pr ?? null) : null;
     const harm = it.odd?.kind === "edited" ? "record" : it.odd?.kind === "refused" ? "refused" : lines && lines.who === "you" && /\bsecret\b/i.test(lines.next) && /\b(take|took|remove)\b/i.test(lines.next) ? "secret" : null;
-    const costs = it.list.map((r) => r.costUsd), asked = text(l.actor) ?? (l.startedBy && !l.startedBy.startsWith("job:") ? text(l.startedBy) : null);
+    const costs = it.list.map((r) => r.costUsd), asked = askedOf(db, l);
     const since = state === "queued" || state === "running" ? l.startedAt : it.queue?.since ?? l.endedAt ?? l.lastEventAt ?? l.startedAt;
     return {
       id: it.id, orgId: l.orgId, originRepo: repo, state, closedBecause: because, bucket: it.bucket, waitingOn: it.waiting?.on ?? null,

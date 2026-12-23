@@ -520,7 +520,7 @@ export function fixNote(o: { can: boolean; whyNot: string | null; prUrl: string 
 /** "queued": the work queue took the start (the server answers state "queued"); a runner picks it up, so nothing on this screen waits for it. */
 export type StartPhase = "starting" | "running" | "refused" | "exited" | "queued";
 export const QUEUED_TEXT = "Queued. A runner will pick this up.";
-export function startView(a: { state?: string; run_id?: string | null; source_id?: string | null; reason?: string | null; tail?: string[]; queued?: boolean; tries_note?: string } | null, error: string | null = null): { phase: StartPhase; text: string; run: { source_id: string; run_id: string } | null } {
+export function startView(a: { state?: string; run_id?: string | null; source_id?: string | null; reason?: string | null; tail?: string[]; queued?: boolean; tries_note?: string; here?: boolean; say?: string } | null, error: string | null = null): { phase: StartPhase; text: string; run: { source_id: string; run_id: string } | null } {
   const last = (a?.tail ?? []).filter((l) => l.trim()).slice(-1)[0] ?? null;
   const note = a?.tries_note ? ` ${a.tries_note}` : "";
   if (error) return { phase: "refused", text: error, run: null };
@@ -528,6 +528,7 @@ export function startView(a: { state?: string; run_id?: string | null; source_id
   if (a?.state === "refused") return { phase: "refused", text: a.reason ?? last ?? "Loki refused to start this.", run: null };
   if (a?.state === "exited" && !a.run_id) { const why = a.reason ?? last; return { phase: "exited", text: `The start ended before a run began${why ? `: ${why}` : "."}`, run: null }; }
   if ((a?.state === "running" || a?.state === "exited") && a.run_id && a.source_id) return { phase: "running", text: "The new attempt is running.", run: { source_id: a.source_id, run_id: a.run_id } };
+  if (a?.here === true && a.say) return { phase: "running", text: a.say, run: null };
   return { phase: "starting", text: `Starting. Waiting for Loki to begin the run.${note}`, run: null };
 }
 

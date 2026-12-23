@@ -20,12 +20,12 @@ export const labelText = (label: string | null | undefined): string => (/^VERIFI
 export const usd = (n: number): string => moneyText(n);
 
 /** The first-run steps' state from what the server knows. null: the server could not say (the step shows no tick and no claim). */
-export interface StepFacts { doctor: { fail: number; warn: number; pass: number } | null; reporters: number | null; runs: number | null; finished: number | null }
-export interface StepState { machine: boolean | null; connected: boolean | null; handedIn: boolean | null; decided: boolean | null }
-export function stepStates(f: StepFacts): StepState {
+export interface StepFacts { doctor: { fail: number; warn: number; pass: number } | null; runs: number | null; finished: number | null }
+export interface StepState { machine: boolean | null; repo: boolean | null; handedIn: boolean | null; decided: boolean | null }
+export function stepStates(f: StepFacts, firstRepo: string | null = null): StepState {
   return {
     machine: f.doctor ? f.doctor.fail === 0 : null,
-    connected: f.reporters !== null ? f.reporters > 0 : f.runs !== null ? f.runs > 0 : null,
+    repo: firstRepo !== null ? true : null,
     handedIn: f.runs !== null ? f.runs > 0 : null,
     decided: f.finished !== null ? f.finished > 0 : null,
   };

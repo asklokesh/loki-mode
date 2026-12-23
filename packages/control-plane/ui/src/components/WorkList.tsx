@@ -123,7 +123,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
     { key: "title", label: "Title", cell: (r) => {
       if (r.goal) { const g = r.goal; return <span className="lk-line"><a className="lk-name lk-cut lk-long" href={href.goal(g.program_id)}>{goalTitle(g.goal)}</a><Tag>Long goal</Tag></span>; }
       const i = r.item!, t = titleOf(i), why = i.closed_because ? CLOSED_WORD[i.closed_because] : "", n = issueNo(i);
-      return <span className="lk-line"><a className="lk-name lk-cut lk-long" href={workHref(i)}>{t}</a>{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{n ? <span className="lk-f3">{n}</span> : null}{why ? <span className="lk-f3 lk-cut">{why}</span> : null}</span>;
+      return <span className="lk-line"><a className="lk-name lk-cut lk-long" href={workHref(i)}>{t}</a>{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{i.latest.started?.self ? <Tag>Started by Loki</Tag> : null}{n ? <span className="lk-f3">{n}</span> : null}{why ? <span className="lk-f3 lk-cut">{why}</span> : null}</span>;
     } },
     ...(show("repo") ? [{ key: "repo", label: "Repository", w: 148, from: from(1280), cell: (r: Row) => <RepoName repo={r.goal ? r.goal.origin ?? r.goal.repo : r.item!.origin_repo} /> }] : []),
     ...(show("proof") ? [{ key: "proof", label: "Proof", w: rows.some((r) => sigUnchecked(r.item?.proof) || r.item?.proof?.missing !== undefined) ? 336 : 200, from: from(1280), cell: (r: Row) => (r.item ? proofOf(r.item, ["merged", "closed"].includes(workState(r.item))) : null) }] : []),
@@ -242,7 +242,8 @@ function WorkPanel({ i, onClose }: { i: WorkItem; onClose: () => void }) {
   return (
     <SidePanel held title={<StateMark state={piece(s)} />} full={workHref(i)} onClose={onClose}
       foot={<><Button href={workHref(i)}>Open the full page</Button>{pr ? <Button icon="ext" href={pr} target="_blank" rel="noopener noreferrer">Open the pull request</Button> : null}</>}>
-      <div><h3 className="lk-say lk-long">{titleOf(i)}</h3><p className="lk-facts">{proofOf(i, over)}{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{i.risk === "high" ? <Tag icon="alert" tone="bad">High risk</Tag> : null}</p></div>
+      <div><h3 className="lk-say lk-long">{titleOf(i)}</h3><p className="lk-facts">{proofOf(i, over)}{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{i.latest.started?.self ? <Tag>Started by Loki</Tag> : null}{i.risk === "high" ? <Tag icon="alert" tone="bad">High risk</Tag> : null}</p></div>
+      {i.latest.started ? <p className="lk-long">{i.latest.started.say}</p> : null}
       {result ? <section className="lk-field"><h3 className="lk-label">Result</h3><p>{result}</p></section> : null}
       {todo ? <section className="lk-field"><h3 className="lk-label">What to do now</h3><p>{todo}</p></section> : null}
       {l && l.left_items.length > 0 ? <section className="lk-field"><h3 className="lk-label">Promises</h3><PromiseList items={l.left_items.map((p) => ({ text: p.what, state: "not" as const }))} /></section> : null}

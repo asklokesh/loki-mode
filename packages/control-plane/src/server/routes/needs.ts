@@ -5,6 +5,7 @@
 // Nothing is answered here. A question is answered, and an item approved, on the routes team chat and the tracker use (POST .../answer, POST .../decisions,
 // loki-ts features/runner_entry.ts), so an answer reaches the run the same way from every place.
 import { canStart } from "./start.ts";
+import { actsFromAway } from "./control.ts";
 import { statSync } from "node:fs";
 import { DISPLAY_READY } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { QuestionCard } from "../../../../../loki-ts/src/engine10/events.ts";
@@ -475,7 +476,7 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
     const goals = goalsSeenBy(ctx, c).filter((g) => g.bucket === "needs" && (!f.repo || goalInRepo(g, f.repo)));
     const cards: { n: Need; due: string | null }[] = [
       ...goals.flatMap((g) => needsOfGoal(g, card).map((n) => ({ n, due: n.id.endsWith(":plan") ? text((g as { plan_until?: unknown }).plan_until) : null }))),
-      ...deploys.map((n) => ({ n, due: null })), ...deliveryNeeds(ctx).map((n) => ({ n, due: null })), ...jobs.map((n) => ({ n, due: null })), ...wideNeeds(ctx, actor).map((n) => ({ n, due: null })), ...needsOfWatch(ctx, actor, canAct).map((n) => ({ n, due: null })),
+      ...deploys.map((n) => ({ n, due: null })), ...deliveryNeeds(ctx).map((n) => ({ n, due: null })), ...jobs.map((n) => ({ n, due: null })), ...wideNeeds(ctx, actor).map((n) => ({ n, due: null })), ...needsOfWatch(ctx, actor, canAct || actsFromAway(ctx)).map((n) => ({ n, due: null })),
       ...(ctx.sqlite ? holeCards(ctx.sqlite, view, now) : []).map((n) => ({ n, due: null })),
     ];
     for (const { n, due } of cards) {
@@ -550,14 +551,14 @@ export const markable = (r: IndexRow, now = Date.now()): boolean => (r.state ===
 
 /** The card of one piece of work that waits on a person, from its row of the list. What the sentence says, what state it is in and the first button are one decision: a change that holds a
  *  secret opens the change and offers nothing else (and says when it is not known whether it was pushed), and "review and merge" is said only when every promise is proven. */
-function needOfPiece(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][number] | undefined, row: IndexRow, o: { canAct: boolean; canDistrust: boolean }): Need | null {
+function needOfPiece(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][number] | undefined, row: IndexRow, o: { canAct: boolean; /** stop, retry and resume: canAct, or the owner's phone (control.ts actsFromAway) */ canRun: boolean; canDistrust: boolean }): Need | null {
   if (!x) return null;
   const { db } = ctx, run = { source_id: x.latest.source_id, run_id: x.latest.run_id }, signIn = x.lines?.command === SIGN_IN_COMMAND;
   const base = { id: x.id, title: row.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.") : [], app: x.app, risk: null };
   const seen = { work: x.id, run_id: run.run_id };
-  const asked: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct: o.canAct, link: base.link });
+  const asked: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct: o.canRun, link: base.link });
   const open: NeedAction[] = [...asked, seenAction(seen.work, seen.run_id)];
-  const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: x.lines, odd: x.odd, prUrl: x.pr?.url ?? null, canAct: o.canAct, canDistrust: o.canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx) });
+  const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: x.lines, odd: x.odd, prUrl: x.pr?.url ?? null, canAct: o.canRun, canDistrust: o.canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx) });
   // the button follows the proof: a change that is not proven is reviewed, and only one that is, is reviewed to be merged
   const worded = (as: NeedAction[]): NeedAction[] => as.map((a) => (a.id === "open_pr" ? { ...a, label: row.state === "ready" ? "Review and merge" : "Review the change" } : a));
   let n: Need;
@@ -735,7 +736,7 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/needs", async (c) => {
     const actor = currentActor();
     const start = mayStart(ctx, c), answer = !actor || actor.kind === "owner" || actor.scopes.includes("runs:write");
-    const canAct = ownerHere(ctx, c), canDistrust = mayDistrust();
+    const canAct = ownerHere(ctx, c), canRun = canAct || actsFromAway(ctx), canDistrust = mayDistrust();
     const q = c.req.query();
     if ((q.repo ?? "").length > 200 || (q.person ?? "").length > 200) return c.json({ error: "repo and person are at most 200 characters" }, 400);
     await readDeliveries(ctx);
@@ -748,7 +749,7 @@ export function mount(ctx: RouteCtx): void {
     const read = new Map(listWork(db, { include_hidden: true, only: page.flatMap((s) => (s.row ? [s.row.id] : [])), limit: Math.max(page.length, 1) }).work.map((w) => [w.id, w]));
     const out: Need[] = [];
     for (const s of page) {
-      const n = s.row ? needOfPiece(ctx, read.get(s.row.id), s.row, { canAct, canDistrust }) : s.need;
+      const n = s.row ? needOfPiece(ctx, read.get(s.row.id), s.row, { canAct, canRun, canDistrust }) : s.need;
       if (!n) continue;
       // its button stays, as a plain one: the press is not needed
       if (s.self) Object.assign(n, { by_itself: s.self, actions: n.actions.map((a) => (a.id === "start_again" ? { ...a, primary: false } : a)) });
@@ -835,7 +836,7 @@ export function mount(ctx: RouteCtx): void {
       const title = b.shown[i]!, skip = (why: string): void => { left.push({ id, title, why }); };
       const row = db.select().from(workIndex).where(and(eq(workIndex.id, id), view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined)).get();
       if (!row) { skip("No work with this id waits here."); continue; }
-      const n = needOfPiece(ctx, listWork(db, { include_hidden: true, only: [row.id] }).work[0], row, { canAct: ownerHere(ctx, c), canDistrust: mayDistrust() });
+      const n = needOfPiece(ctx, listWork(db, { include_hidden: true, only: [row.id] }).work[0], row, { canAct: ownerHere(ctx, c), canRun: ownerHere(ctx, c) || actsFromAway(ctx), canDistrust: mayDistrust() });
       if (!n || n.kind !== "approval" || !n.items.length || !n.run) { skip("It no longer waits for this yes."); continue; }
       if (n.title !== title) { skip("It changed since it was shown."); continue; }
       if (heldOf(ctx, org, n)) { skip("It is held now."); continue; }

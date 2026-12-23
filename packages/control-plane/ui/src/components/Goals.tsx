@@ -26,6 +26,7 @@ import { dollarText } from "../lib/issues";
 export interface GoalPart {
   id: string; wave: number; title: string; state: "done" | "running" | "held" | "lost" | "superseded" | "not started"; run_id: string | null; receipt: string | null; note: string | null;
   /** the verdict the part's receipt holds */ label?: string | null;
+  /** the repository the part changes, in a goal of several; "." is the goal's own folder */ repo?: string;
   /** the Hub's own row for the part's run, when it has one */ run?: { source_id: string; run_id: string; label: string | null } | null;
 }
 export interface GoalLine { id: string; text: string; state: "open" | "proven" | "dropped"; proven_by: { part: string; receipt: string } | null; reason: string | null }
@@ -36,6 +37,8 @@ export interface LedgerLine {
 }
 export interface Ledger { lines: LedgerLine[]; shown: number; open: number; dropped: number; asks: { total: number; open: { id: string; kind: string; text: string }[] }; days: number | null }
 export interface Goal {
+  /** present only for a goal that changes several repositories */ repos?: { name: string; parts_done: number; parts: number; pull_request: string | null; draft: boolean | null }[]; merge_order?: string[];
+  /** the folders the Hub knows for the repository a held goal asks about */ repo_folders?: { name: string; folders: string[] } | null;
   /** absent from an older Loki, which keeps no ledger: the page then draws the promised lines */ ledger?: Ledger | null;
   program_id: string; goal: string; repo: string; change_id?: string; record: string; wave: number; state: "running" | "waiting" | "stopped" | "finished" | "unknown";
   waiting_for: { reason: string; resets_at: string | null } | null; parts: GoalPart[];
@@ -55,6 +58,13 @@ const pick = (gs: readonly Goal[], id: string | null, repo: string | null): Goal
 export interface Read<T> { data: T | null; error: string | null; status: number; loading: boolean; at: number }
 
 // ---- what a goal is called and what it says, in words ----
+const severalRepos = (g: Goal): boolean => (g.repos?.length ?? 0) > 1;
+/** A repository's name in words: "." is the goal's own folder, and `<name>~contract` is the second step of one repository (knowledge/change_order.ts). */
+const repoWords = (g: Goal, name: string): string => {
+  const step = name.endsWith("~contract"), own = step ? name.slice(0, -"~contract".length) : name;
+  return `${own === "." || own === "home" ? `${g.repo} (this folder)` : own}${step ? ", the contract step" : ""}`;
+};
+const partRepo = (g: Goal, p: GoalPart): string => (p.repo && p.repo !== "." ? repoWords(g, p.repo) : g.repo);
 const s = (n: number): string => (n === 1 ? "" : "s");
 /** The record's own reason in plain words: without the command it may end with. */
 function stoppedLine(why: string | null | undefined): string {
@@ -108,6 +118,7 @@ export function sentenceOf(g: Goal): string {
 /** What to do now, with no command in it: `loki status` words its own next step for a terminal, and that text is under Details. */
 export function nextOf(g: Goal): string {
   if (g.state === "finished") return countOf(g).changed ? "Nothing more will run. Look at the lines marked Check this before you rely on the result."
+    : severalRepos(g) && g.repos!.some((r) => r.pull_request) ? "Nothing more will run. Review the pull requests when you are ready."
     : g.pull_request ? "Nothing more will run. Review the pull request when you are ready." : "Nothing more will run. Each finished part below carries its own proof.";
   const wait = goalWait(g); if (wait) return wait.how;
   if (stopping(g)) return `No new part starts. When ${running(g).length === 0 ? "that step ends" : running(g).length === 1 ? "that part ends" : "those parts end"}, you can continue the goal.`;
@@ -268,15 +279,41 @@ function Parts({ g }: { g: Goal }) {
   const mark = (p: GoalPart): { icon: IconId; tone: Tone } => { const x = GROUPS.find((q) => q.has.includes(p.state))!; return { icon: x.icon, tone: x.tone === "ac" && isStopped(g) ? "f3" : x.tone }; };
   const columns: Column<GoalPart>[] = [
     { key: "title", label: "Part", cell: (p) => <span className="lk-line"><Icon id={mark(p).icon} tone={mark(p).tone} spin={mark(p).icon === "running" && !isStopped(g)} /><span className="lk-cut"><PartName p={p} /></span></span> },
+    ...(severalRepos(g) ? [{ key: "repo", label: "Repository", w: 160, cell: (p: GoalPart) => <span className="lk-f2 lk-cut">{partRepo(g, p)}</span> }] : []),
     { key: "result", label: "Result", w: 150, cell: (p) => { const l = resultOf(p); return l ? <ResultMark label={l} /> : null; } },
     { key: "note", label: "Why", from: 1280, cell: (p) => <span className="lk-f2 lk-cut">{noteOf(g, p)}</span> },
   ];
   return (
     <Sect title="Parts" id="goal-parts" count={live.length ? `${done} of ${live.length} done` : undefined}>
       <DataTable label="Parts of the goal" columns={columns} rows={live} rowId={partId} groups={groups.length ? groups : undefined} wrap
-        summary={(p) => ({ ...mark(p), spin: mark(p).icon === "running" && !isStopped(g), title: p.title, facts: `${noteOf(g, p) ?? (resultOf(p) ? labelText(resultOf(p)) : sentenceCase(p.state))} · ${g.repo}`, href: p.run ? href.run(p.run.source_id, p.run.run_id) : undefined })}
+        summary={(p) => ({ ...mark(p), spin: mark(p).icon === "running" && !isStopped(g), title: p.title, facts: `${noteOf(g, p) ?? (resultOf(p) ? labelText(resultOf(p)) : sentenceCase(p.state))} · ${partRepo(g, p)}`, href: p.run ? href.run(p.run.source_id, p.run.run_id) : undefined })}
         empty={<p className="lk-f2">{g.state === "finished" ? "No part was recorded." : "Loki is still planning. Each part shows here as soon as it is planned."}</p>} />
       {again ? <p className="lk-f3 lk-sm">{again} earlier part{s(again)} {again === 1 ? "was" : "were"} planned again and {again === 1 ? "is" : "are"} not listed.</p> : null}
+    </Sect>
+  );
+}
+
+/** Every repository of a goal of several, with its parts and its pull request, and the order to merge them in. */
+function Repositories({ g }: { g: Goal }) {
+  if (!severalRepos(g)) return null;
+  type Row = NonNullable<Goal["repos"]>[number];
+  const done = (r: Row): string => `${r.parts_done} of ${r.parts} part${s(r.parts)} done`;
+  const pr = (r: Row): ReactNode => {
+    if (!r.pull_request) return "Not opened yet";
+    const to = safeHttpsHref(r.pull_request), word = r.draft === false ? "Open" : "Draft"; // not recorded as ready: a draft, as loki status reads it
+    return to ? <a href={to} target="_blank" rel="noreferrer">{word}</a> : word;
+  };
+  const columns: Column<Row>[] = [
+    { key: "name", label: "Repository", cell: (r) => <span className="lk-cut">{repoWords(g, r.name)}</span> },
+    { key: "parts", label: "Parts", w: 150, cell: done },
+    { key: "pr", label: "Pull request", w: 150, cell: pr },
+  ];
+  const order = g.merge_order ?? [];
+  return (
+    <Sect title="Repositories of this goal" id="goal-repos">
+      <DataTable label="Repositories of this goal" columns={columns} rows={g.repos!} rowId={(r) => r.name} wrap
+        summary={(r) => ({ icon: r.parts_done === r.parts ? "check" : "dash", tone: r.parts_done === r.parts ? "ok" : "f3", title: repoWords(g, r.name), facts: done(r), right: pr(r) })} />
+      {order.length > 1 ? <p>Merge in this order: {order.map((n) => repoWords(g, n)).join(", then ")}. No merge across repositories happens at once, so merge and deploy each pull request after the ones before it.</p> : null}
     </Sect>
   );
 }
@@ -302,14 +339,25 @@ function Waiting({ g, lead, onActed, onAnswered }: { g: Goal; lead: Lead } & Pic
   const write = (d: Partial<{ text: string; own: boolean }>): void => { if (on) setDrafts((all) => ({ ...all, [on]: { ...(all[on] ?? { text: "", own: false }), ...d } })); };
   const [busy, setBusy] = useState(false), [msg, setMsg] = useState<{ t: string; bad: boolean; on: string } | null>(null), said = useRef<HTMLDivElement>(null);
   useEffect(() => { if (msg) said.current?.focus(); }, [msg]);
+  const [used, setUsed] = useState<string | null>(null);
+  const takeFolder = async (name: string, dir: string): Promise<void> => {
+    setBusy(true); setMsg(null);
+    try { await post(g, "answer", { folder: { name, dir } }); setUsed(g.held ?? name); setMsg({ t: `Loki uses ${dir} for ${name} when the goal goes on. Continue the goal below.`, bad: false, on: "" }); onActed?.(); }
+    catch (e) { setMsg({ t: (e as Error).message, bad: true, on: "" }); } finally { setBusy(false); }
+  };
   if (!msg && !q && wait?.kind !== "folder") return null; // a sign-in, credit or the limit: the card above says what to do, and the one below does it
-  const note = msg && (!msg.bad || msg.on === on) ? <Told hold={said} bad={msg.bad} t={on && msg.on !== on ? "Your answer to the question before this one was sent." : msg.t} /> : null;
+  const note = msg && (!msg.bad || !q || msg.on === on) ? <Told hold={said} bad={msg.bad} t={on && msg.on !== on ? "Your answer to the question before this one was sent." : msg.t} /> : null;
   if (!q) {
     const [what, how] = (g.held ?? "").split(/ Tell Loki where its checkout is: /), cmd = how?.replace(/, then run loki start$/, ""), up = (x: string): string => x.charAt(0).toUpperCase() + x.slice(1);
+    const known = g.held && g.repo_folders?.folders.length ? g.repo_folders : null;
     return (
       <Sect title="Waiting on you" id="goal-waiting">
         {!wait ? <p className="lk-f2">Nothing more now.</p> : <p>{up(g.held ? what! : wait.say)}{g.held ? "" : "."}</p>}
-        {cmd ? <><p>Tell Loki where that repository is. Run this in the goal's folder, with the other folder's path filled in:</p><pre className="lk-code">{cmd}</pre></> : null}
+        {known && used !== g.held ? <>
+          <p>A part names the repository {known.name}. The Hub knows these folders for it on this machine.</p>
+          <div className="lk-line" role="group" aria-label={`Folders for ${known.name}`}>{known.folders.map((dir) => <Button key={dir} disabled={busy} onClick={() => void takeFolder(known.name, dir)}>Use {dir}</Button>)}</div>
+        </> : null}
+        {cmd && !known ? <><p>Tell Loki where that repository is. Run this in the goal's folder, with the other folder's path filled in:</p><pre className="lk-code">{cmd}</pre></> : null}
         {note}
       </Sect>
     );
@@ -459,8 +507,9 @@ function Detail({ g, prs, going, back, notes, codeOnly, ...acts }: { g: Goal; pr
         {still ? <Continue g={g} going={going} lead={lead} {...acts} /> : null}
         {g.ledger ? <LedgerLines g={g} ledger={g.ledger} /> : <Promises g={g} />}
         <Parts g={g} />
+        <Repositories g={g} />
         <Grants g={g} />
-        {g.pull_request ? <GitHubCard merge={null} prUrl={g.pull_request.url} prDraft={g.pull_request.draft} prState={prs?.states[g.pull_request.url] ?? null} checking={prs?.checking ?? false} /> : null}
+        {g.pull_request && !severalRepos(g) ? <GitHubCard merge={null} prUrl={g.pull_request.url} prDraft={g.pull_request.draft} prState={prs?.states[g.pull_request.url] ?? null} checking={prs?.checking ?? false} /> : null}
         {still || ending || g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host) ? null : <StepIn g={g} {...acts} onStop={(t) => { const then: Goal = { ...g, wanted: "stopped" }; did.current = "stop"; setEffect({ t, ending: stopping(then) }); acts.onStopped?.(g); }} />}
         <section className="lk-sect" aria-label="Details" data-testid="goal-details">
           <Fold label="Details" open={more} onToggle={() => setMore(!more)} />
@@ -469,7 +518,7 @@ function Detail({ g, prs, going, back, notes, codeOnly, ...acts }: { g: Goal; pr
       </div>
       <aside className="lk-rail" aria-label="About the goal" data-testid="goal-rail">
         <FactList rail items={[
-          ["Repository", g.repo], ["Pull request", g.pull_request && pr ? <a href={pr} target="_blank" rel="noreferrer">{g.pull_request.draft ? "Draft" : "Open"}</a> : ""],
+          ["Repository", g.repo], ["Pull request", g.pull_request && pr && !severalRepos(g) ? <a href={pr} target="_blank" rel="noreferrer">{g.pull_request.draft ? "Draft" : "Open"}</a> : ""],
           ["Cost", costOf(g)], ["Time", g.elapsed_s === null ? "" : duration(g.elapsed_s)], ["Rounds", g.wave ? String(g.wave) : ""],
           ["Started by", `${o.this_host ? "this computer" : o.host}`],
           ["Runs", g.change_id && g.parts.some((p) => p.run) ? <a href={href.work(g.change_id)}>All of its runs</a> : ""],

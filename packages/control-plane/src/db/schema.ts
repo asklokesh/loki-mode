@@ -1485,6 +1485,7 @@ export const pushSubs = sqliteTable("push_subs", {
   at: text("at").notNull(),
   lastOkAt: text("last_ok_at"),
   lastError: text("last_error"),
+  ends: integer("ends").notNull().default(0), // 1: also told when work this person started ends
 }, (t) => [index("push_subs_person").on(t.orgId, t.person)]);
 export const pushSent = sqliteTable("push_sent", {
   orgId: text("org_id").notNull(),

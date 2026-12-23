@@ -30,14 +30,13 @@ function MergeRow({ m }: { m: MergeState }) {
   return <Fact tone="info" aside="not measured">Loki could not tell whether this merges into {m.target}.{behind}</Fact>;
 }
 
-/** The Hub reads and updates pull requests on github.com only; on any other host it shows the link the run kept and says so. */
-export const NOT_READ_HERE = "Loki cannot read or update a pull request on this host yet.";
+/** The Hub updates a pull request on github.com only. Its state is read on other hosts too, and each sentence names the host from the link. */
 const onGitHub = (url: string): boolean => hostOf(safeHttpsHref(url) ?? "") === "github.com";
 function PrRow({ url, draft, state, checking }: { url: string; draft: boolean | null; state: PrStateEntry | null; checking: boolean }) {
   const safe = safeHttpsHref(url), num = prNumber(url), name = `${draft ? "draft " : ""}pull request${num ? ` #${num}` : ""}`;
   const link = safe ? <a href={safe} target="_blank" rel="noopener noreferrer">{name} on {hostOf(safe)}</a> : <span>{name}</span>;
-  if (!state && safe && !onGitHub(url)) return <Fact tone="info" aside={link}>{NOT_READ_HERE}</Fact>;
-  if (!state) return <Fact tone="info" aside={link}>{checking ? "Reading this pull request's state from GitHub." : "Loki has not read this pull request's state from GitHub yet."}</Fact>;
+  const at = safe && !onGitHub(url) ? hostOf(safe) : null;
+  if (!state) return <Fact tone="info" aside={link}>{checking ? `Reading this pull request's state from ${at ?? "GitHub"}.` : at ? `Loki has not read this pull request on ${at}. It is read when this Hub's machine has a checkout of the repository and a key for that host.` : "Loki has not read this pull request's state from GitHub yet."}</Fact>;
   if (state.state === "merged") return <Fact tone="ok" aside={link}><b>Merged</b>{state.merged_at ? ` ${ago(state.merged_at)}` : ""}.</Fact>;
   if (state.state === "closed") return <Fact tone="bad" aside={link}><b>Closed without merging.</b></Fact>;
   return <Fact tone="info" aside={link}><b>Open{draft ? ", as a draft" : ""}.</b> Waiting for a person to review and merge it.</Fact>;
@@ -51,7 +50,7 @@ export function GitHubCard({ merge, prUrl, prDraft, prState, checking }: { merge
       <h2>The branch</h2>
       {merge ? <MergeRow m={merge} /> : null}
       {prUrl ? <PrRow url={prUrl} draft={prDraft} state={prState} checking={checking} /> : null}
-      {prState ? <p className="lk-f3 lk-xs">GitHub state read {ago(prState.checked_at)}.</p> : null}
+      {prState ? <p className="lk-f3 lk-xs">{prUrl && safeHttpsHref(prUrl) && !onGitHub(prUrl) ? `State read from ${hostOf(safeHttpsHref(prUrl)!)}` : "GitHub state read"} {ago(prState.checked_at)}.</p> : null}
     </section>
   );
 }

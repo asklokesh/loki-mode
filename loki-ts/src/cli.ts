@@ -516,6 +516,10 @@ async function dispatch(argv: readonly string[]): Promise<number> {
 // Crash Reporting Phase 0: register uncaughtException / unhandledRejection
 // handlers before dispatch so a fatal error captures a scrubbed local report
 // (then preserves normal crash semantics: log + exit 1). Local-only, no egress.
+{ // ONE VERSION PER RUN: a command that does a run goes on from a kept copy of this package, so an install over it changes nothing under it
+  const { handOverToKeptCopy } = await import("./util/engine_copy.ts"), kept = await handOverToKeptCopy(Bun.argv.slice(2));
+  if (kept) await import(kept); // the whole command runs from the copy and exits there
+}
 installCrashHandlers();
 
 // SIGINT handler -- propagate Ctrl-C to a clean exit so child processes

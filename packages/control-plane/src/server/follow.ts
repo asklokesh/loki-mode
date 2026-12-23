@@ -146,6 +146,15 @@ function repairRightLost(db: Db, org: string, person: string | null, repo: strin
 const REPAIR_ALREADY = "A repair for this change was already started.";
 const REPAIR_BEGUN = "Loki began to start a repair for this change. Whether it started is not known. Look at the work of this repository.";
 const REPAIR_STOPPED = "Everything is stopped, so no repair starts.";
+export const REPAIR_WAITS = "A repair waits until other work of this repository has ended. Loki starts it then.";
+const NOT_STARTABLE = "the queue of this Hub is off";
+
+/** Who turned the switch for repairs on, or null. */
+const repairPerson = (db: Db, org: string): string | null =>
+  (db.$client.query("select detail from actions where kind = 'switch.repair_by' and org_id = ? order by id desc limit 1").get(org) as { detail: string | null } | null)?.detail?.replace(/, away$/, "") ?? null;
+/** The run that made this change is marked not trusted. */
+const notTrusted = (db: Db, org: string, run: string | null): boolean =>
+  !!run && !!db.$client.query("select 1 x from run_trust where run_id = ? and state = 'not_trusted' and org_id = ?").get(run, org);
 
 /** Why no repair of this change may be started now, whoever asks, or null. The newest try counts: a start that failed may be pressed again. */
 export function repairHeld(db: Db, org: string, repo: string, change: string, run: string | null): string | null {
@@ -199,7 +208,7 @@ function repairTakenBack(db: Db, r: Delivering, s: DeliverStep & { change: strin
   const acts = rec?.steps.filter((x) => x.act === "take_back" || x.act === "revert") ?? [];
   if (!rec || !acts.some((x) => x.by === null && x.ok) || acts.some((x) => !x.ok)) return;
   if (stoppedFor(sqlite, { org, run: rec.run_id ?? undefined })) return;
-  if (rec.run_id && sqlite.query("select 1 x from run_trust where run_id = ? and state = 'not_trusted' and org_id = ?").get(rec.run_id, org)) return;
+  if (notTrusted(db, org, rec.run_id)) return;
   const target = `${r.repo}#${s.change}`, via = `repair:${target}`;
   if (sqlite.query("select 1 x from actions where kind = 'delivery.repair' and target = ? and org_id = ?").get(target, org)) return;
   if (sqlite.query("select 1 x from queue_items where json_extract(case when json_valid(request) then request end, '$.via') = ?").get(via)) return;
@@ -217,10 +226,55 @@ function repairTakenBack(db: Db, r: Delivering, s: DeliverStep & { change: strin
   // a run this Hub never read cannot be told from a repair's, so one repair started here before is enough to wait
   const known = !!rec.run_id && !!sqlite.query("select 1 x from runs where run_id = ?").get(rec.run_id);
   if (!known && sqlite.query("select 1 x from actions where kind = 'delivery.repair' and result = 'ok' and lower(substr(target, 1, ?)) = lower(?) and org_id = ?").get(r.repo.length + 1, `${r.repo}#`, org)) return row("refused", REPAIR_NOT_KNOWN);
-  const person = (sqlite.query("select detail from actions where kind = 'switch.repair_by' and org_id = ? order by id desc limit 1").get(org) as { detail: string | null } | null)?.detail?.replace(/, away$/, "") ?? null;
-  const lost = queue === false && !startsHere(sqlite) ? "the queue of this Hub is off" : repairRightLost(db, org, person, r.repo) ?? (heldHere(sqlite, queue !== false, r.repo) ? "other work of this repository is running, so press Start a repair when it has ended" : null);
+  const person = repairPerson(db, org);
+  const lost = queue === false && !startsHere(sqlite) ? NOT_STARTABLE : repairRightLost(db, org, person, r.repo);
   if (lost) return row("failed", `The repair could not start: ${lost}.`);
+  if (heldHere(sqlite, queue !== false, r.repo)) return row("waiting", REPAIR_WAITS);
   startRepair(db, { dir: r.dir, org, repo: r.repo, change: s.change, say: s.say, by: null, person, env, queue });
+}
+
+/** The repairs that wait for their repository. Each gets one try when it is free, with every question of the first try asked again; whatever its end, a row newer than the waiting one is written,
+ *  and nothing writes "waiting" for a change that has a row, so a change waits once. A person's press in between writes its own row first. */
+function startWaitingRepairs(db: Db, env: NodeJS.ProcessEnv, queue?: boolean): void {
+  const sqlite = db.$client;
+  const newest = sqlite.query("select id, target, org_id org, result from actions where id in (select max(id) from actions where kind = 'delivery.repair' group by lower(target), org_id)").all() as { id: number; target: string; org: string; result: string }[];
+  const waiting = newest.filter((w) => w.result === "waiting");
+  if (!waiting.length) return;
+  const dirs = new Map<string, string>();
+  for (const r of listedRepos(db, env)) {
+    try {
+      const repo = repoId(r.realpath).key.split("/").slice(1).join("/").toLowerCase();
+      if (!dirs.has(repo)) dirs.set(repo, r.realpath);
+    } catch (e) {
+      process.stderr.write(`loki-control: the repository ${r.name} not read: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
+  }
+  for (const w of waiting) {
+    try {
+      const cut = w.target.lastIndexOf("#"), repo = w.target.slice(0, cut), change = w.target.slice(cut + 1), { org } = w;
+      if (heldHere(sqlite, queue !== false, repo)) continue;
+      const last = (): number => (sqlite.query("select max(id) id from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ?").get(w.target, org) as { id: number }).id;
+      // the look and the row are one step: a second Hub that started the repair meanwhile is not written over with a no
+      const fail = (why: string): void => sqlite.transaction((): void => {
+        if (last() !== w.id) return;
+        recordAction(sqlite, { actor: BY, kind: "delivery.repair", target: w.target, result: "failed", org, detail: JSON.stringify({ say: `The repair could not start: ${why.replace(/\.$/, "")}.`, item: null }) });
+      }).immediate();
+      const dir = dirs.get(repo.toLowerCase());
+      if (!dir) { fail("the folder of this repository is not on this computer"); continue; }
+      const run = readRecords(shipRecordDir(dir, env)).find((x) => x.change === change)?.run_id ?? null;
+      const person = repairPerson(db, org);
+      const no = !switchOn(sqlite, org, "repair") ? "the switch for repairs is off"
+        : stoppedFor(sqlite, { org, run: run ?? undefined }) ? "everything is stopped"
+          : notTrusted(db, org, run) ? "the work that made this change is marked not trusted"
+            : queue === false && !startsHere(sqlite) ? NOT_STARTABLE : repairRightLost(db, org, person, repo);
+      if (no) { fail(no); continue; }
+      const got = startRepair(db, { dir, org, repo, change, by: null, person, env, queue });
+      // an answer that wrote no row (the change is no longer taken back) still ends the wait
+      if (!got.ok) fail(got.say);
+    } catch (e) {
+      process.stderr.write(`loki-control: no repair for ${w.target}: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
+  }
 }
 
 /** One step of the delivery of each repository that is on and that no open stop covers, and of each that is off with a merge still armed. The caller holds one pass at a time.
@@ -247,6 +301,12 @@ export async function deliveryPass(db: Db, o: { env?: NodeJS.ProcessEnv; run?: t
         process.stderr.write(`loki-control: the notice for ${r.repo}#${s.change} could not be sent: ${e instanceof Error ? e.message : String(e)}\n`);
       });
     }
+  }
+  // outside the loop: a repository whose delivery is paused is not listed there
+  try {
+    startWaitingRepairs(db, o.env ?? process.env, o.queue);
+  } catch (e) {
+    process.stderr.write(`loki-control: the waiting repairs not read: ${e instanceof Error ? e.message : String(e)}\n`);
   }
   if (out.steps) forgetFacts(db);
   return out;

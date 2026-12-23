@@ -8,22 +8,26 @@
 import { createHash, randomBytes } from "node:crypto";
 import { request } from "node:https";
 import { isIP } from "node:net";
+import { join } from "node:path";
 import type { Context } from "hono";
 import { CARD_PATH, cardOf, RPC, safePushAddress, type Message, type StreamResponse, type Task, type TaskState } from "../../../../../loki-ts/src/integrations/a2a.ts";
 import { MEASURES } from "../../../../../loki-ts/src/measures/defs.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
+import { stopRunNow } from "../../../../../loki-ts/src/util/run_control.ts";
 import { dbOf } from "../../db/migrate.ts";
 import { readSecret } from "../../db/people.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
+import { runFolderOf } from "../repos.ts";
 import { factsOf } from "../montrics_facts.ts";
 import { mayAct } from "./decisions.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
-import { briefTextOk, cancel, enqueueHubBrief, normRepo } from "./queue.ts";
+import { briefTextOk, cancel, normRepo, stopOf, type QueueResult } from "./queue.ts";
+import { canStart, startBrief } from "./start.ts";
 import { switchOn } from "./switches.ts";
 import { keyRef } from "./tools.ts";
 
@@ -33,6 +37,8 @@ const YES = /^yes[.!]?$/i;
 const ENDED: readonly TaskState[] = ["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"];
 const SERVES = { streaming: true, pushNotifications: true };
 const ALL_TIME = { from: "1970-01-01T00:00:00.000Z", to: "9999-12-31T23:59:59.999Z" };
+const NO_START_HERE = "This Hub starts no work on its own computer, so nothing was started.";
+const NOT_BEGUN = "This work runs on the computer of the Hub and has not begun yet. Ask again in a moment.";
 const PUSH_METHOD = /^(Create|Get|List|Delete)TaskPushNotificationConfigs?$/;
 
 interface Caller { caller: string; limit_usd: string; removed_at: string | null }
@@ -81,6 +87,8 @@ export function mount(ctx: RouteCtx): void {
       say = line ?? (state === "TASK_STATE_SUBMITTED" ? "Waiting for a runner." : state === "TASK_STATE_WORKING" ? "Loki is working on it." : "Cancelled.");
       if (state !== r.state) set(r.id, state, line);
     } else if (state === "TASK_STATE_CANCELED") say = "Cancelled.";
+    else if (state === "TASK_STATE_SUBMITTED" && !r.item_id) say = "The start of this work was cut off. Cancel this task and send it again.";
+    else if (state === "TASK_STATE_INPUT_REQUIRED" && line) say = `${line}\n${say}`; // why the last yes started nothing
     const message: Message = { messageId: `${r.id}-${state}`, contextId: r.context_id ?? undefined, taskId: r.id, role: "ROLE_AGENT", parts: [{ text: say }] };
     const artifacts = line && ENDED.includes(state) ? [{ artifactId: `${r.id}-result`, name: "result", parts: [{ text: line }, ...(pr ? [{ url: pr }] : [])] }] : undefined;
     return { id: r.id, contextId: r.context_id ?? undefined, status: { state, message, timestamp: r.updated_at }, ...(artifacts ? { artifacts } : {}) };
@@ -306,6 +314,14 @@ export function mount(ctx: RouteCtx): void {
         // the queue answers two equal starts with one item: work somebody else started is not stopped from here
         const from = sqlite.query("select json_extract(request, '$.via') as via from queue_items where id = ?").get(r.item_id) as { via: string | null } | null;
         if (from && from.via !== `a2a:${r.id}`) return fail(RPC.notCancelable, "the same work was already started by somebody else; stop it on its own page");
+        // work started on the computer of this Hub has no runner to hear the cancel, so its run is stopped here first
+        if (sqlite.query("select 1 x from queue_items where id = ? and state = 'leased' and lease_owner = 'this-computer'").get(r.item_id)) {
+          const run = sqlite.query("select source_id s, run_id r from runs where started_by = ? order by started_at desc limit 1").get(`queue:${r.item_id}`) as { s: string; r: string } | null;
+          const folder = run ? runFolderOf(db, run.s, run.r) : null;
+          if (!run || !folder) return fail(RPC.notCancelable, NOT_BEGUN);
+          const stopped = stopRunNow(join(folder, ".loki", "runs", run.r), run.r, stopOf(null));
+          if (!stopped.ok) return fail(RPC.notCancelable, stopped.reason);
+        }
         const got = cancel(sqlite, r.item_id);
         if (got.status !== 200) return fail(RPC.notCancelable, String(got.body["error"] ?? "the work could not be stopped"));
       }
@@ -326,24 +342,42 @@ export function mount(ctx: RouteCtx): void {
       const named = agent() ? liveCaller(r.org_id) : null;
       if (agent() && !named) return personOnly();
       if (r.caller !== actorLabel()) return fail(RPC.unsupported, "only the caller of this task can say yes to it");
-      if (!ctx.queue) return fail(RPC.unsupported, "the queue of this Hub is off, so work cannot start from here");
+      if (!canStart(sqlite, !!ctx.queue)) return fail(RPC.unsupported, NO_START_HERE);
       const limit: Record<string, string> = named ? { caller: named.caller, limit_usd: named.limit_usd } : {};
       if (named) factsOf(db, undefined); // read before the write lock is taken
-      // one yes wins, on this Hub or a second one: the limit, the claim, the work and its trace are one write, so a stop halfway leaves the task waiting
-      const refused = sqlite.transaction((): string | null => {
+      let budget: string | undefined, begun: Promise<string | null> | undefined;
+      // one yes wins, on this Hub or a second one: the limit and the claim are one write
+      const claim = (): string | null => {
         const fits = named ? room(r, named.limit_usd) : null;
         if (fits && "no" in fits) return fits.no;
-        if (sqlite.query("update a2a_tasks set state = 'TASK_STATE_SUBMITTED' where id = ? and state = 'TASK_STATE_INPUT_REQUIRED'").run(r.id).changes === 0) return null;
-        const got = enqueueHubBrief(sqlite, { brief: maskForModel(r.text), repo: r.repo!, via: `a2a:${r.id}`, ...(fits ? { opts: { budget: fits.budget } } : {}) });
+        budget = fits?.budget;
+        return sqlite.query("update a2a_tasks set state = 'TASK_STATE_SUBMITTED', result = null where id = ? and state = 'TASK_STATE_INPUT_REQUIRED'").run(r.id).changes === 0 ? "" : null;
+      };
+      const start = (): string | null => {
+        const got: QueueResult & { begun?: Promise<string | null> } = startBrief(sqlite, !!ctx.queue, { brief: maskForModel(r.text), repo: r.repo!, via: `a2a:${r.id}`, ...(budget !== undefined ? { opts: { budget } } : {}) });
+        begun = got.begun;
         const item = (got.body["item"] as { id?: string } | undefined)?.id;
         if (!item) {
           set(r.id, "TASK_STATE_INPUT_REQUIRED");
           return String(got.body["error"] ?? "the work was not queued");
         }
         sqlite.query("update a2a_tasks set item_id = ?, trace_id = coalesce((select trace_id from queue_items where id = ?), trace_id), updated_at = ? where id = ?").run(item, item, new Date().toISOString(), r.id);
-        note("a2a.start", rowOf(r.id)!, "queued", limit);
+        note("a2a.start", rowOf(r.id)!, ctx.queue ? "queued" : "started", limit);
         return null;
-      }).immediate();
+      };
+      // Queue on: the claim, the item and its trace are one write. Queue off: startBrief starts the run before it returns, so it runs after the claim is
+      // written; a stop between the two leaves a submitted task with no item, which starts nothing again and can be cancelled.
+      let refused = sqlite.transaction((): string | null => claim() ?? (ctx.queue ? start() : null)).immediate();
+      if (refused === null && !ctx.queue) refused = start();
+      if (refused === "") return done({ task: taskOf(rowOf(r.id)!) }); // another yes claimed it first
+      if (refused === null && begun) {
+        const why = await begun;
+        if (why !== null) {
+          // the item of a start that never began is gone, so the task waits for a yes again and says why
+          sqlite.query("update a2a_tasks set state = 'TASK_STATE_INPUT_REQUIRED', item_id = null, result = ?, updated_at = ? where id = ? and state <> 'TASK_STATE_CANCELED'").run(why, new Date().toISOString(), r.id);
+          refused = why;
+        }
+      }
       if (refused !== null) {
         note("a2a.start", r, "refused", limit);
         return fail(RPC.unsupported, refused);

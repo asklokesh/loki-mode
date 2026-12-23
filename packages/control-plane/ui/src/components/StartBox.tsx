@@ -164,7 +164,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   );
   const acts = (
         <div className="lk-acts">
-          {goal || wide || several ? null : <Button disabled={!idle} busy={checking} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</Button>}
+          {goal || wide || several || caps?.act === false /* the promise is read on the computer of the Hub only */ ? null : <Button disabled={!idle} busy={checking} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</Button>}
           <Button kind="main" type={inFoot ? "button" : "submit"} onClick={inFoot ? () => void submit() : undefined} busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : wide ? "Find the repositories" : goal ? "Start the goal" : "Start"}</Button>
         </div>
   );

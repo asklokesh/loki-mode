@@ -12,7 +12,7 @@
 // GET  /v1/programs/:id/plan       { program_id, text, lines, shown, waiting, how }: the plan a goal waits to build, and the words that change a line or say go (LOKI_PLAN_WAIT).
 // POST /v1/programs/:id/plan       { repo?, change?, go? }: those words, written to the goal's record as `loki answer --text` writes them; 400 when they change nothing,
 //                                  409 once the build has started.
-// POST /v1/programs/:id/answer     { run_id, text } or { run_id, decide: true }: a part's question, answered in the goal's record as `loki answer <run>` does. The
+// POST /v1/programs/:id/answer     { folder: { name, dir } } for a goal held on a repository's folder (one of the goal's repo_folders); or { run_id, text } or { run_id, decide: true }: a part's question, answered in the goal's record as `loki answer <run>` does. The
 //                                  run's own answer route cannot do it: it leaves a file only `loki answer` in a single run's folder reads, and no part is resumed by hand.
 // POST /v1/programs/:id/stop       { repo? }: marks the goal stopped in its record, as `loki stop` does. No process is signalled: the driver reads it before the next part.
 // Starting and continuing a goal is POST /v1/start with program: true (routes/start.ts).
@@ -39,7 +39,7 @@ import type { Db } from "../../db/migrate.ts";
 import { localRepos, runs } from "../../db/schema.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
-import { managedWorktree } from "../repos.ts";
+import { managedWorktree, ownCheckout } from "../repos.ts";
 import { displayFor, parseRun } from "../runs.ts";
 import { childEnv, registryRepos } from "../spawn.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -92,14 +92,31 @@ export const goalOfChange = (changeId: string | null | undefined): string | null
 
 /** Every folder on this machine that may hold a goal. */
 export const goalCheckouts = (db: Db, repoDir: string): Checkout[] => checkoutsWith(db, repoDir, "milestones");
-/** Every folder on this machine whose .loki folder has this part: the ones this Hub discovered, the registered projects, and every folder a `loki start` ran in
- *  (so a new clone is found before the Hub is restarted). Existing folders only, each once; Loki's own worktrees hold parts of work, never the whole. */
-export function checkoutsWith(db: Db, repoDir: string, part: "milestones" | "transform"): Checkout[] {
+/** Every folder this Hub knows on this machine, by its real path, each once. */
+function knownFolders(db: Db, repoDir: string): { dir: string; own: string }[] {
   const out = new Map<string, { dir: string; own: string }>();
   const add = (p: string, name?: string): void => { try { const dir = realpathSync(p); if (!out.has(dir) && statSync(dir).isDirectory()) out.set(dir, { dir, own: name ?? basename(dir) }); } catch { /* moved or deleted */ } };
   for (const r of db.select({ p: localRepos.realpath, n: localRepos.name }).from(localRepos).all()) add(r.p, r.n);
   for (const p of [repoDir, ...registryRepos(), ...registeredCheckouts()]) add(p);
-  const all = [...out.values()].filter((c) => existsSync(join(c.dir, ".loki", part)) && !managedWorktree(c.dir)), tail = (dir: string, n: number): string => dir.split("/").slice(-n).join("/");
+  return [...out.values()];
+}
+/** The known folders a goal may be given for the repository it asks about: the folder's own name, its origin's owner/name or name is the asked one.
+ *  Never the goal's own folder (`own`), a worktree or a folder that is no checkout: the goal would refuse it and ask again. */
+export function foldersNamed(db: Db, repoDir: string, name: string, own: string): string[] {
+  const want = name.toLowerCase();
+  let home = own; try { home = realpathSync(own); } catch { /* the goal's folder moved */ }
+  return knownFolders(db, repoDir).map((c) => c.dir).filter((dir) => {
+    if (dir === home || managedWorktree(dir) || !ownCheckout(dir) || dir.includes("\n")) return false;
+    const slug = originSlug(dir)?.toLowerCase() ?? "";
+    return [basename(dir).toLowerCase(), slug, slug.slice(slug.indexOf("/") + 1)].includes(want);
+  }).sort();
+}
+/** The repository a held goal asks about, from the words `loki status` sets; null when they name none. */
+const askedRepo = (held: unknown): string | null => (typeof held === "string" ? / names the repository "([^"\s]+)"/.exec(held)?.[1] ?? null : null);
+/** Every folder on this machine whose .loki folder has this part: the ones this Hub discovered, the registered projects, and every folder a `loki start` ran in
+ *  (so a new clone is found before the Hub is restarted). Existing folders only, each once; Loki's own worktrees hold parts of work, never the whole. */
+export function checkoutsWith(db: Db, repoDir: string, part: "milestones" | "transform"): Checkout[] {
+  const all = knownFolders(db, repoDir).filter((c) => existsSync(join(c.dir, ".loki", part)) && !managedWorktree(c.dir)), tail = (dir: string, n: number): string => dir.split("/").slice(-n).join("/");
   const named = all.map((c) => { // two folders called good are shown as x/good and y/good, with as many folders above as it takes to tell them apart
     const same = all.filter((o) => o.own === c.own); let n = 2;
     while (same.length > 1 && n < 64 && new Set(same.map((o) => tail(o.dir, n))).size < same.length) n++;
@@ -302,7 +319,8 @@ export function registerPrograms(ctx: RouteCtx): void {
   const goalOf = (c: Checkout, p: Rec): GoalView => {
     let rec: Rec = {}; try { rec = JSON.parse(readFileSync(join(c.dir, ".loki", "milestones", `${String(p.program_id)}.json`), "utf8")) as Rec; } catch { /* only the status is known */ }
     const g = { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, plan_waits: planWaits(rec as unknown as ProgramRecord), plan_until: (rec as unknown as ProgramRecord).plan?.shown?.until ?? null, asked_at: askedAt(rec as unknown as ProgramRecord), ...p };
-    return { ...g, program_id: String(p.program_id), goal: String(p.goal), bucket: goalBucket(g), repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` };
+    const asked = askedRepo(p.held), repo_folders = asked ? { name: asked, folders: foldersNamed(db, repoDir, asked, c.dir) } : null;
+    return { ...g, repo_folders, program_id: String(p.program_id), goal: String(p.goal), bucket: goalBucket(g), repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` };
   };
 
   act.get("/v1/programs", async (c) => {
@@ -396,6 +414,17 @@ export function registerPrograms(ctx: RouteCtx): void {
 
   action("answer", async ({ id, f, body, done }) => {
     const no = unheard(f, id, "answer"); if (no) return done(409, "refused", no);
+    if (body.folder !== undefined) { // the folder of a repository the goal is held on: only one this Hub offers now, for the name the goal asks about now
+      const { name, dir } = (body.folder ?? {}) as { name?: unknown; dir?: unknown };
+      const asked = f.rec.wanted === "held" ? askedRepo(f.rec.stop_reason) : null;
+      if (!asked || name !== asked || typeof dir !== "string" || !foldersNamed(db, repoDir, asked, f.dir).includes(dir)) return done(400, "refused", { error: "That folder is not one the Hub offers for this goal now. Reload the page to see the folders.", code: "folder_not_offered" });
+      const text = `repo ${asked}: ${dir}`, source = inHub(), answers = (f.rec as unknown as ProgramRecord).answers;
+      const same = Array.isArray(answers) && answers.at(-1)?.source === source && answers.at(-1)?.text === text;
+      const r = same ? null : await recordProgramAnswer(f.dir, text, source);
+      if (typeof r === "string") return done(500, "error", { error: "The folder could not be written in the goal's record, so nothing was sent. Send it again.", code: "write_failed" }, r);
+      status.forget(f.dir);
+      return done(200, same ? "deduped" : "ok", { ok: true, ...(same ? { deduped: true } : {}) }, JSON.stringify({ repository: asked, folder: redactSecrets(dir).slice(0, 200) }));
+    }
     const run = typeof body.run_id === "string" ? body.run_id : "", rec = f.rec as unknown as ProgramRecord;
     const part = programRunIds(rec).has(run) ? rec.waves.flatMap((w) => Object.values(w.parts)).findLast((p) => p.run_id === run) : undefined;
     if (!part) return done(404, "refused", { error: "That question does not belong to this goal any more. Reload the page to see what is open.", code: "part_not_found" });

@@ -2238,7 +2238,8 @@ const ingestNow = async (t: App, source: string, run: string, events: ReturnType
   const r = await send(t, "POST", "/v1/ingest", { source, run_id: run, events: events.map((e, seq) => ({ ...e, seq, ts: at })) });
   eq(r.status, 200, `ingest ${run} ${r.text}`);
 };
-// Plant: tell in routes/chat.ts without taking the try in the store first (both Hubs then post the end).
+// Plants: tell in routes/chat.ts without taking the try in the store first (both Hubs then post the end); sayEnds without endedBefore (the later start hears the end of the run before it);
+// tellAsk without its key (the question is said on every pass).
 await leg("work asked for in chat that went through the queue says its end once, after two passes of two Hubs on one store", async () => {
   const env = process.env, kept = [env.LOKI_CHAT_ADAPTER, env.LOKI_CHAT_SLACK_SIGNING_SECRET, env.LOKI_CHAT_STAND_IN_URL];
   const { startStandInChat } = await import(join(ROOT, "loki-ts/src/integrations/chat_stand_in.ts"));
@@ -2250,10 +2251,16 @@ await leg("work asked for in chat that went through the queue says its end once,
     eq((await send(t, "PUT", "/v1/switches/chat", { on: true })).status, 200, "chat on");
     await ingestNow(t, "srcChat", "chat-run", runEvents("chat-run", { repo: "acme/api", verdict: "VERIFIED", task: "fix the page", started: { change_id: "chg-chat-end" } }));
     const sql = t.db.$client, org = ten.ownerOrg(t.db) ?? "";
-    sql.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_queued', ?, 'stand-in', 'C0PUBLIC', '1.1', 'U1', 'owner', 'start', 'start acme/api fix the page', 'chg-chat-end', 'qi-1', 't', ?)").run(org, new Date().toISOString());
+    sql.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_queued', ?, 'stand-in', 'C0PUBLIC', '1.1', 'U1', 'owner', 'start', 'start acme/api fix the page', 'chg-chat-end', 'qi-1', 't', ?)").run(org, new Date(Date.now() - 60_000).toISOString());
+    // the same issue started again after that run ended, and work that stopped on a question
+    sql.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_again', ?, 'stand-in', 'C0PUBLIC', '2.2', 'U1', 'owner', 'start', 'start acme/api#7', 'chg-chat-end', 'qi-2', 't', ?)").run(org, new Date(Date.now() + 1000).toISOString());
+    await ingestNow(t, "srcChat", "chat-asks", runEvents("chat-asks", { repo: "acme/api", verdict: "SPEC_CONFLICT", task: "fix the form", started: { change_id: "chg-chat-asks" } }));
+    sql.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_asks', ?, 'stand-in', 'C0PUBLIC', '3.3', 'U1', 'owner', 'start', 'start acme/api fix the form', 'chg-chat-asks', 'qi-3', 't', ?)").run(org, new Date(Date.now() - 60_000).toISOString());
     await Bun.sleep(11_000);
     eq((sql.query("select count(*) n from chat_lines where id = 'chl_queued:end:say'").get() as { n: number }).n, 1, "one end line");
-    eq(chat.posts.length, 1, "one post");
+    eq((sql.query("select count(*) n from chat_lines where id in ('chl_again:end:say', 'chl_asks:end:say')").get() as { n: number }).n, 0, "a new start does not hear the old end, and a question is no end");
+    const asked = chat.posts.filter((p: { text: string }) => /^Loki has a question before it can go on: /.test(p.text)).length;
+    eq([chat.posts.length, asked], [2, 1], "one end and one question");
   } finally {
     chat.stop(); second.close(); t.close();
     [env.LOKI_CHAT_ADAPTER, env.LOKI_CHAT_SLACK_SIGNING_SECRET, env.LOKI_CHAT_STAND_IN_URL] = kept;
@@ -2411,6 +2418,62 @@ await leg("arming from a terminal refuses a run not VERIFIED or sealed at anothe
   const none = await arm("none", null);
   eq([none.ok, none.armed], [true, true], none.say);
   ok(none.say.includes("Loki did not build or check this pull request."), none.say);
+});
+
+// Plants, not yet planted: work_index.ts askedOf without the queue test (an item id is a person); fromQueue without the organisation test; push.ts newsOf without the time.
+await leg("work Loki started says why, and a queue item is never the person who asked", async () => {
+  const t = mk(), sql = t.db.$client;
+  const { enqueueHubBrief } = await import(join(ROOT, "packages/control-plane/src/server/routes/queue.ts"));
+  const run = async (n: number, via: string, by?: string, before?: (id: string) => void) => {
+    const id = (enqueueHubBrief(sql, { brief: `piece ${n}`, repo: "acme/api", via, by }).body.item as { id: string }).id;
+    before?.(id);
+    await put(t, "srcWhy", `why-${n}`, { repo: "acme/api", issue: `acme/api#${n}`, title: `Piece ${n}`, started: { started_by: `queue:${id}` } });
+    const w = (await call(t, "/v1/work")).json.work.find((x: any) => x.issue_ref === `acme/api#${n}`);
+    return [w.latest.started, w.asked_by ?? null];
+  };
+  eq(await run(81, "take:acme/api#7", "owner"), [{ self: true, say: "Loki took this issue under a standing take." }, null], "the owner's take");
+  eq(await run(82, "take:acme/api#8", "ann@x"), [{ self: true, say: "Loki took this issue under the standing take of ann@x." }, "ann@x"], "a person's take");
+  eq(await run(83, "take:acme/api#9", "ann@x", (id) => { sql.query("delete from queue_items where id = ?").run(id); }), [null, null], "the item is gone");
+  eq(await run(84, "take:acme/api#10", "ann@x", (id) => { sql.query("update queue_items set org_id = 'elsewhere' where id = ?").run(id); }), [null, null], "an item of another organisation");
+  eq(await run(85, "holes"), [{ self: false, say: "A fix of known holes, started from the Hub." }, null], "a fix a person pressed");
+  ok(!(await call(t, "/v1/work?format=csv")).text.includes("queue:"), "no item id in the export");
+  t.close();
+});
+await leg("told when work ends: a device from before says no, and the news is the person's own and goes away after two minutes", async () => {
+  const t = mk({ token: OWNER, tenancy: true }), sql = t.db.$client;
+  const org = (sql.query("select id from orgs where owner = 1").get() as { id: string }).id;
+  await put(t, "srcEnd", "end-1", { repo: "acme/api", issue: "acme/api#91", title: "Paging", started: { change_id: "chg-end-1" } }, OWNER);
+  const w = (await call(t, "/v1/work", OWNER)).json.work[0];
+  sql.query("insert into push_subs (id, org_id, person, endpoint, label, at) values ('old', ?, 'owner', 'https://push.example/old', 'Old phone', ?)").run(org, ts());
+  const told = (person: string, ago: number) => { sql.query("delete from push_sent").run(); sql.query("insert into push_sent (org_id, person, need_id, at) values (?, ?, ?, ?)").run(org, person, `end:${w.id}:end-1`, new Date(Date.now() - ago).toISOString()); };
+  const news = async () => (await call(t, "/v1/push", OWNER)).json;
+  told("owner", 0);
+  const now = await news();
+  eq([now.subs.map((s: any) => s.ends), now.news?.title, now.news?.open, now.news?.also], [[false], "Work ended", "#work/chg-end-1", false], "just told");
+  told("owner", 180_000);
+  eq((await news()).news, null, "three minutes later");
+  told("ann", 0);
+  eq((await news()).news, null, "another person's news");
+  t.close();
+});
+await leg("told when work ends: the owner's is what ran on this computer under the name its git or gh gives, never a member's nor another machine's", async () => {
+  const t = mk({ token: OWNER, tenancy: true }), sql = t.db.$client, { endedOf } = await import(join(ROOT, "packages/control-plane/src/server/routes/push.ts"));
+  const org = (sql.query("select id from orgs where owner = 1").get() as { id: string }).id, folder = join(T, "ends-here");
+  mkdirSync(folder, { recursive: true });
+  t.db.insert(schema.localRepos).values({ sourceId: "srcHere", realpath: folder, name: "ends-here", discoveredAt: ts() }).run();
+  sql.query("insert into users (id, email, created_at) values ('ann', 'ann@x', ?)").run(ts());
+  sql.query("insert into memberships (org_id, user_id, role, created_at) values (?, 'ann', 'operator', ?)").run(org, ts());
+  for (const [n, source, actor] of [[1, "srcHere", "octo"], [2, "srcHere", "ann"], [3, "srcFar", "bob"]] as const) {
+    const pr = `https://github.com/acme/api/pull/${n}`;
+    await put(t, source, `ends-${n}`, { repo: "acme/api", issue: `acme/api#${n}`, title: `Piece ${n}`, pr, started: { actor } }, OWNER);
+    setPr(t, pr, "merged");
+  }
+  await call(t, "/v1/work", OWNER);
+  const told = (person: string, since = "2026-01-01T00:00:00.000Z") => endedOf(t.db, { org_id: org, person }, since).map((x: string) => x.slice(x.lastIndexOf(":") + 1));
+  eq([told("owner"), told("ann"), told("owner", "2099-01-01T00:00:00.000Z")], [["ends-1"], ["ends-2"], []], "each their own, and nothing from before the device");
+  sql.query("delete from memberships where user_id = 'ann'").run();
+  eq(told("ann"), [], "a person who left is told nothing");
+  t.close();
 });
 
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }

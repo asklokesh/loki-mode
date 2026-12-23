@@ -18,7 +18,7 @@ import { exportLines, isFormat } from "../../../packages/control-plane/src/serve
 import { copyStore } from "../../../packages/control-plane/src/db/pg.ts";
 import { parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
 import { ensureOwnerTenant, runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
-import { REPO_ROOT } from "../util/paths.ts";
+import { installRoot } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 import { registeredCheckouts, repoRecord } from "../util/repo_record.ts";
 import { folderLockPath, processStartTime, runLockOn } from "../util/run_pid.ts";
@@ -29,6 +29,7 @@ import { hubHeaders, namedHub, hubRecord, hubRecordFile, hubShareFile, hubToken,
 import { hubOwner } from "../util/run_identity.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
+const REPO_ROOT = installRoot(); // the Hub belongs to the install, never to the kept copy a run works from (util/engine_copy.ts)
 
 const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "holes", "chat", "playbooks", "tools", "signals", "book", "a2a", "env", "train", "backlog", "preview", "estate", "teams", "numbers", "events", "share", "service", "link", "connect", "backup", "restore", "setup", "help"] as const;
 

@@ -100,7 +100,7 @@ const gitlab: RestDialect = {
   },
   async reviews(w, id) {
     const ap = await w.get(`/merge_requests/${id}/approvals`); if (!ap.ok) return ap;
-    const notes = await pages(w, `/merge_requests/${id}/notes`); if (!notes.ok) return notes;
+    const notes = await pages(w, `/merge_requests/${id}/notes?sort=asc&order_by=created_at`); if (!notes.ok) return notes;
     const approved = arr(obj(ap.json)["approved_by"]).map((x) => ({ by: hostText(obj(x["user"])["username"], 100), state: "approved" as const, body: "" }));
     const said = notes.value.filter((n) => n["system"] !== true).map((n) => ({ by: hostText(obj(n["author"])["username"], 100), state: "comment" as const, body: hostText(n["body"], 20_000) }));
     return { ok: true, value: [...approved, ...said] };
@@ -109,11 +109,18 @@ const gitlab: RestDialect = {
     const r = await w.get(`/merge_requests/${id}`); if (!r.ok) return r;
     const j = obj(r.json), s = j["state"];
     if (s !== "opened" && s !== "merged" && s !== "closed" && s !== "locked") return { ok: false, reason: "GitLab gave a state Loki does not know", retryable: false, unsure: true };
-    return { ok: true, value: { state: s === "merged" ? "merged" : s === "closed" ? "closed" : "open", head: typeof j["sha"] === "string" && /^[0-9a-f]{40}$/.test(j["sha"]) ? j["sha"] : null } };
+    const merged = s === "merged";
+    return { ok: true, value: {
+      state: merged ? "merged" : s === "closed" ? "closed" : "open",
+      head: typeof j["sha"] === "string" && /^[0-9a-f]{40}$/.test(j["sha"]) ? j["sha"] : null,
+      merge_commit: merged ? hostText(j["merge_commit_sha"], 100) || hostText(j["squash_commit_sha"], 100) || null : null,
+      merged_by: merged ? hostText(obj(j["merge_user"])["username"], 100) || hostText(obj(j["merged_by"])["username"], 100) || null : null,
+      base: hostText(j["target_branch"], 201) || null,
+    } };
   },
   async list(w) {
     const r = await pages(w, "/merge_requests?state=opened"); if (!r.ok) return r;
-    return { ok: true, value: r.value.filter((x) => iid(x) !== null && typeof x["source_branch"] === "string").map((x) => ({ change: iid(x)!, title: hostText(x["title"], 500), head: String(x["source_branch"]), draft: x["draft"] === true || DRAFT.test(hostText(x["title"], 500)) })) };
+    return { ok: true, value: r.value.filter((x) => iid(x) !== null && typeof x["source_branch"] === "string").map((x) => ({ change: iid(x)!, title: hostText(x["title"], 500), head: String(x["source_branch"]), draft: x["draft"] === true || DRAFT.test(hostText(x["title"], 500)), fork: x["source_project_id"] !== x["target_project_id"] })) };
   },
   async issue(w, n) {
     const r = await w.get(`/issues/${n}`); if (!r.ok) return r;

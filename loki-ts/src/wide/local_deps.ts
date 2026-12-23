@@ -9,6 +9,8 @@ import { judgeModel, judgeOff } from "../features/opus_consult.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { CODE_HOSTS, codeHost } from "../integrations/code_hosts.ts";
 import { githubRepoFromUrl, readOriginUrl } from "../util/engine_origin.ts";
+import { changeAt } from "../integrations/host_names.ts";
+import { otherHostFor } from "../integrations/other_hosts.ts";
 import { openLayer } from "../knowledge/knowledge.ts";
 import { LOCAL } from "../knowledge/store.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
@@ -161,20 +163,53 @@ export async function findRun(folder: string, changeId: string, since: string, e
 type PrRead = Pick<Followed, "pr_state" | "pr_draft" | "owner_said">;
 const prCache = new Map<string, { read: PrRead; at: number }>();
 const PR_URL = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+$/;
-/** The state of a pull request on GitHub as gh says it, whether it is a draft, and an owner's last words on one that was closed; a state of null when it is not
- *  on GitHub, gh is not there, or it does not answer. A merged or closed one is not asked again. */
-async function prOf(url: string | null, before: PrState | null, env: NodeJS.ProcessEnv): Promise<PrRead> {
+/** The adapter of a code host beyond GitHub for this checkout, and the call that names this change there; null when the address is not one of its repository. */
+function elsewhere(url: string, folder: string, env: NodeJS.ProcessEnv) {
+  const origin = readOriginUrl(folder);
+  if (!origin) return null;
+  const host = otherHostFor(origin, env), change = changeAt(origin, url);
+  return host && change ? { host, ask: { repoDir: folder, pinnedOrigin: origin, env, change } } : null;
+}
+/** The state of that change as its adapter says it; a state of null when a read fails. */
+async function readElsewhere({ host, ask }: NonNullable<ReturnType<typeof elsewhere>>): Promise<PrRead> {
+  const m = await host.mergeState(ask);
+  if (!m.ok) return { pr_state: null };
+  if (m.value.state === "merged") return { pr_state: "merged" };
+  if (m.value.state === "open") {
+    const open = await host.listChanges(ask);
+    if (!open.ok) return { pr_state: null };
+    const draft = open.value.find((c) => c.change === ask.change)?.draft;
+    return draft === undefined ? { pr_state: "open" } : { pr_state: "open", pr_draft: draft };
+  }
+  const said = await host.reviews(ask);
+  // the adapter gives no times, so a row's place in its list stands for one
+  return said.ok ? { pr_state: "closed", owner_said: lastWords(said.value.map((r, i) => ({ body: r.body, at: String(i).padStart(9, "0") }))) } : { pr_state: null };
+}
+/** The state of a pull request as its code host says it (gh for github.com, the adapter of the checkout's origin elsewhere), whether it is a draft, and an
+ *  owner's last words on one that was closed; a state of null when the host cannot be asked or does not answer. A merged or closed one is not asked again. */
+export async function prOf(url: string | null, before: PrState | null, env: NodeJS.ProcessEnv, folder: string | null): Promise<PrRead> {
   if (before === "merged" || before === "closed") return { pr_state: before };
-  if (!url || !PR_URL.test(url)) return { pr_state: null };
+  if (!url) return { pr_state: null };
+  const other = !PR_URL.test(url) && folder ? elsewhere(url, folder, env) : null;
+  if (!other && !PR_URL.test(url)) return { pr_state: null };
   const hit = prCache.get(url);
   if (hit && Date.now() - hit.at < 60_000) return hit.read;
-  const v = await seenPr(url, env);
-  const read: PrRead = v?.state === "open" ? { pr_state: v.state, pr_draft: v.draft } : v?.state === "merged" ? { pr_state: v.state } : v?.state === "closed" ? { pr_state: v.state, owner_said: lastWords(v.words) } : { pr_state: null };
+  let read: PrRead;
+  if (other) read = await readElsewhere(other);
+  else {
+    const v = await seenPr(url, env);
+    read = v?.state === "open" ? { pr_state: v.state, pr_draft: v.draft } : v?.state === "merged" ? { pr_state: v.state } : v?.state === "closed" ? { pr_state: v.state, owner_said: lastWords(v.words) } : { pr_state: null };
+  }
   prCache.set(url, { read, at: Date.now() });
   return read;
 }
-/** The last thing a person wrote on a pull request on GitHub, redacted and cut, for one its owner closed. Loki's own comments carry a mark and are passed over. */
-export async function closedWords(url: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+/** The last thing a person wrote on a pull request, redacted and cut, for one its owner closed. Loki's own comments carry a mark and are passed over. folder: the
+ *  checkout, needed for a code host other than GitHub. */
+export async function closedWords(url: string, env: NodeJS.ProcessEnv = process.env, folder: string | null = null): Promise<string | null> {
+  if (!PR_URL.test(url)) {
+    const other = folder ? elsewhere(url, folder, env) : null;
+    return other ? (await readElsewhere(other)).owner_said ?? null : null;
+  }
   return lastWords((await seenPr(url, env))?.words ?? []);
 }
 function lastWords(rows: readonly { body: string; at: string }[]): string | null {
@@ -240,11 +275,13 @@ async function seenPr(url: string, env: NodeJS.ProcessEnv) {
 /** Says one thing to the owners on the pull request of a repository, once, through the code host of its checkout. */
 export async function tellOwners(item: { repo: string; folder: string | null }, prUrl: string | null, body: string, env: NodeJS.ProcessEnv = process.env): Promise<{ told: boolean; said: string | null }> {
   const no = (said: string): { told: false; said: string } => ({ told: false, said });
-  const n = /\/pull\/(\d+)$/.exec(prUrl ?? "")?.[1];
-  if (!n || !prUrl) return no("There is no pull request to write on.");
+  if (!prUrl) return no("There is no pull request to write on.");
   if (!item.folder) return no(`${item.repo} has no checkout on this machine to post from.`);
   const origin = readOriginUrl(item.folder);
   if (!origin) return no(`${item.repo} has no origin, so nothing could be posted.`);
+  const other = otherHostFor(origin, env) !== null;
+  const n = other ? changeAt(origin, prUrl) : /\/pull\/(\d+)$/.exec(prUrl)?.[1];
+  if (!n) return no(other ? `The pull request is not in the repository ${item.repo} is connected to, so nothing was posted.` : "There is no pull request to write on.");
   const slug = githubRepoFromUrl(origin), prSlug = /^https:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\//.exec(prUrl)?.[1];
   if (slug && prSlug && slug.toLowerCase() !== prSlug.toLowerCase()) return no(`The pull request is not in the repository ${item.repo} is connected to, so nothing was posted.`);
   const host = codeHost(origin, env), can = await host.can(origin, env);
@@ -256,8 +293,11 @@ export async function tellOwners(item: { repo: string; folder: string | null }, 
  *  worked in, the policy allows it, and its head is the commit the receipt sealed. receipt: the one a Hub recorded as current; null: the run's own file. */
 export async function markReady(folder: string, runId: string, url: string, receipt: string | null, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; said: string | null }> {
   const no = (said: string): { ok: false; said: string } => ({ ok: false, said });
-  if (!PR_URL.test(url)) return no("This pull request is not on GitHub, so it cannot be marked ready from here.");
   const origin = readOriginUrl(folder);
+  if (!PR_URL.test(url)) {
+    const host = origin ? otherHostFor(origin, env) : null;
+    return no(`Loki cannot mark a draft ready on ${host?.title ?? host?.system ?? "this code host"} yet. Mark it ready there.`);
+  }
   if (!origin || githubRepoFromUrl(origin)?.toLowerCase() !== url.slice("https://github.com/".length).split("/pull/")[0]!.toLowerCase()) return no("The pull request is not in the repository this run worked in.");
   const { policyGate } = await import("../util/run_outputs.ts"), gate = policyGate(folder, "pr", env, undefined, undefined, runId);
   if (gate.decision !== "allow") return no(`${gate.decision === "deny" ? "The policy denies it" : "The policy asks for an approval first"}: ${tidy(gate.reason)}`);
@@ -388,7 +428,7 @@ export function localDeps(envIn: NodeJS.ProcessEnv = process.env): WideDeps {
         const r = ro.resultOfRun(hit.dir, hit.id);
         const pr = r?.pr_url ?? s.pr_url;
         const hl = await import("../engine10/hold_labels.ts"), first = r?.left[0], why = first && !isGoodLabel(r.label) ? redactSecrets(hl.leftLine(first)) : null;
-        return { ended: true, ...found, label: r?.label ?? null, pr_url: pr, ...await prOf(pr, t.pr_state, env), cost_usd: r?.cost_usd ?? s.cost_usd, waits: null, why };
+        return { ended: true, ...found, label: r?.label ?? null, pr_url: pr, ...await prOf(pr, t.pr_state, env, item.folder), cost_usd: r?.cost_usd ?? s.cost_usd, waits: null, why };
       }
       const last = events.at(-1);
       if (last?.type === "session.waiting" && last.data["reason"] === "usage_limit") return { ...none, ...found, waits: "Your AI provider's usage limit is holding this run. It goes on by itself when the limit resets." };

@@ -256,6 +256,7 @@ await leg("a proposal starts only with the text the person was shown", async () 
   eq((await api(q, "POST", at, p, { act: "accept", repo: "acme/api", yes: true, seen: shown.seen })).json.code, "changed", "text that came in later");
   const again = (await api(q, "POST", at, p, { act: "accept", repo: "acme/api" })).json;
   eq((await api(q, "POST", at, p, { act: "accept", repo: "acme/api", yes: true, seen: again.seen })).json.proposals[0].state, "accepted", "accepted");
+  eq((await api(q, "GET", "/v1/proposals", p)).json.proposals[0].end, null, "work that has not ended says no end");
 });
 await leg("imported findings follow a repository that moves to another organisation", async () => {
   const sarif = { version: "2.1.0", runs: [{ tool: { driver: { name: "lint" } }, results: [{ ruleId: "r1", message: { text: "a finding" }, locations: [{ physicalLocation: { artifactLocation: { uri: "a.js" }, region: { startLine: 1 } } }] }] }] };
@@ -358,6 +359,15 @@ await leg("with the queue off a yes in chat or in Talk starts the work on this m
     begun[1]!.exit(1); await Bun.sleep(50);
     const read = async () => (await api(l, "GET", `/v1/talk?thread=${plan.thread}`, OWNER)).json.lines.filter((x: { text: string }) => /^No run began/.test(x.text)).length;
     eq([await read(), await read()], [1, 1], "Talk hears the end once");
+    // 13.41.0: a start without the repository asks which when there are several, and an issue named with no words waits as the issue. Plant: planUnnamed taking repos[0]
+    ten.addProjectRepos(l.db, { orgId: org, repos: ["main/site", "main/other"] });
+    const which = (await api(l, "POST", "/v1/talk", OWNER, { text: "start paint it red" })).json;
+    eq([which.lines.some((x: { waits: unknown }) => x.waits), which.pick?.goal, which.pick?.repos.includes("main/site"), which.pick?.repos.includes("main/other")], [false, "paint it red", true, true], "both are offered and nothing waits");
+    eq((await api(l, "POST", "/v1/talk", OWNER, { thread: which.thread, yes: true, shown: "x" })).json.code, "nothing_waits", "a yes starts nothing");
+    eq((await api(l, "POST", "/v1/talk", OWNER, { text: "start main/site#4" })).json.lines.find((x: { waits: unknown }) => x.waits)?.waits.issue, "main/site#4", "the issue itself waits");
+    const { startLine } = await import(join(CP, "server/routes/chat.ts"));
+    eq(["#4", "#4 and the footer", "#4th try", "paint"].map((w) => startLine("a/b", w)), ["start a/b#4", "start a/b#4 and the footer", "start a/b #4th try", "start a/b paint"], "an issue number with no repository is the issue of the one that is used");
+    await chat.mention(l.url, { user: "U1", text: "start paint it red", thread: "7.7" }); await said(/^Which repository\? .*main\/other, main\/site/);
     // a yes is for the newest line only: a refused merge leaves nothing to say yes to, and a yes written before a line says nothing about it
     await chat.mention(l.url, { user: "U1", text: "start main/site older plan", thread: "5.5" }); await said(/^Plan: start work on main\/site: older plan/); await Bun.sleep(1100);
     await chat.mention(l.url, { user: "U1", text: "merge main/site#7", thread: "5.5" }); await said(/^The Hub knows no pull request of this change/);
@@ -482,6 +492,39 @@ await leg("Decide the same takes an earlier decision over, under the presser's n
     ok(rowsNow[0]!.by.includes("d-second"), `under the presser's name: ${rowsNow[0]!.by}`);
     ok(!(await rows(second)).find((r: any) => r.repo === "acme/web").actions.some((a: any) => a.id === "decide_same"), "gone once decided");
   } finally { d.stop(); }
+});
+// Plants, not yet planted: a2a.ts without the way back to waiting after a start that never began; the claim without "state = 'TASK_STATE_INPUT_REQUIRED'" (two yeses, two starts).
+await leg("with the queue off a yes to another agent's task starts it on this machine once, and a start that never began leaves the task waiting for a yes", async () => {
+  const dir = join(T, "a2a-here"), repo = join(dir, "repo");
+  mkdirSync(repo, { recursive: true });
+  for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/main/shop.git"]]) Bun.spawnSync(["git", "-C", repo, ...a]);
+  let refuse = true, begun = 0;
+  const app = createApp({ dbPath: join(dir, "control.db"), repoDir: repo, answerDir: join(dir, "a"), loopbackOnly: true, token: OWNER, tenancy: true, queue: false, owner: "owner",
+    spawnImpl: (async () => { if (refuse) return { error: "could not start loki" }; begun++; return { pid: 4_000_000 + begun }; }) as never });
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.app.fetch }), l = { ...app, url: `http://127.0.0.1:${s.port}`, stop: () => { s.stop(true); app.close(); } };
+  const sql = l.db.$client, org = (sql.query("select id from orgs where owner = 1").get() as { id: string }).id;
+  try {
+    eq((await api(l, "PUT", "/v1/switches/a2a", OWNER, { on: true })).status, 200, "on");
+    const ann = person(l, org, "ann", "admin");
+    const rpc = async (method: string, params: unknown) => (await api(l, "POST", "/v1/a2a", ann, { jsonrpc: "2.0", id: 1, method, params })).json;
+    const msg = (id: string, text: string, more = {}) => ({ message: { messageId: id, role: "ROLE_USER", parts: [{ text }], ...more }, metadata: { repo: "main/shop" } });
+    const task = (await rpc("SendMessage", msg("m1", "add a page about shipping"))).result.task;
+    const state = async (): Promise<string> => (await rpc("GetTask", { id: task.id })).result.status.state;
+    const items = () => sql.query("select state, lease_owner o from queue_items").all();
+    await rpc("SendMessage", msg("m2", "yes", { taskId: task.id }));
+    eq([await state(), items(), begun], ["TASK_STATE_INPUT_REQUIRED", [], 0], "a start that never began");
+    refuse = false;
+    await rpc("SendMessage", msg("m3", "yes", { taskId: task.id }));
+    await rpc("SendMessage", msg("m4", "yes", { taskId: task.id }));
+    eq([items(), begun], [[{ state: "leased", o: "this-computer" }], 1], "two yeses, one start on this computer");
+    ok((await rpc("CancelTask", { id: task.id })).error, "a cancel before the run is known says so");
+    eq(items().length, 1, "and ends nothing");
+    const cut = (await rpc("SendMessage", msg("m5", "add a page about returns"))).result.task;
+    sql.query("update a2a_tasks set state = 'TASK_STATE_SUBMITTED' where id = ?").run(cut.id);
+    const said = (await rpc("SendMessage", msg("m6", "yes", { taskId: cut.id }))).result.task;
+    ok(said.status.message.parts[0].text.startsWith("The start of this work was cut off."), "a claim a crash left behind does not ask for a yes");
+    eq([items().length, begun, (await rpc("CancelTask", { id: cut.id })).result.status.state], [1, 1, "TASK_STATE_CANCELED"], "it starts nothing and can be cancelled");
+  } finally { l.stop(); }
 });
 q.stop();
 console.log(out.join("\n"));
