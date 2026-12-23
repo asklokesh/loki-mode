@@ -11,6 +11,7 @@
 import { readCell } from "../../db/unreadable.ts";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Database } from "bun:sqlite";
+import type { Context } from "hono";
 import { changeIdFor } from "../../../../../loki-ts/src/engine10/events.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { actorLabel, currentActor } from "../actor.ts";
@@ -22,7 +23,7 @@ import { isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
 import { actRefusal } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
-import { originOk } from "./start.ts";
+import { canStart, originOk, startBrief } from "./start.ts";
 import { sameOrigin } from "./session_control.ts";
 import { checkMany, runFlags, type RunOpts } from "../spawn.ts";
 import { resolveRepo } from "../repos.ts";
@@ -808,9 +809,51 @@ export function queueGuard(ctx: RouteCtx, what: string) {
   return { app, guard, send };
 }
 
+/** A Hub with no queue, on the app other machines reach (a person's phone): POST /v1/start runs the work on the computer of the Hub. A signed-in person
+ *  only, never a service or an agent; startBrief asks the organisation, the stops, the caps and the folder again. */
+function mountStartsHere(ctx: RouteCtx, sqlite: Database): void {
+  const no = (error: string, code: string, status: 400 | 403 | 409) => ({ body: { ok: false, error, code }, status });
+  const refused = (c: Context): ReturnType<typeof no> | null => {
+    if (!sameOrigin(c)) return no("origin not allowed", "refused", 403);
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return no("content-type must be application/json", "refused", 403);
+    const a = currentActor();
+    if (!a || (a.kind !== "owner" && (a.kind !== "user" || !a.scopes.includes("work:start")))) return no("only a person can start work here", "person_only", 403);
+    return null;
+  };
+  const start = async (c: Context) => {
+    const stop = refused(c);
+    if (stop) return c.json(stop.body, stop.status);
+    const text = await c.req.text();
+    let b: (RunOpts & { target?: unknown; repo?: unknown; program?: unknown; new_app?: unknown }) | null = null;
+    try { b = text.length > MAX_BODY ? null : JSON.parse(text); } catch { /* refused below */ }
+    const send = (r: ReturnType<typeof no>) => c.json(r.body, r.status);
+    if (!b || typeof b !== "object" || Array.isArray(b)) return send(no("body must be a JSON object", "bad_body", 400));
+    if (b.program === true || (b.new_app !== undefined && b.new_app !== false && b.new_app !== null)) return send(no("A long goal or a new app starts at the computer that runs this Hub.", "not_here", 409));
+    if (!canStart(sqlite, false)) return send(no("This Hub starts no work on its own computer, so nothing was started.", "not_here", 409));
+    const target = typeof b.target === "string" ? b.target.trim() : "", m = HUB_ISSUE.exec(target);
+    if (!briefTextOk(target)) return send(no("Say what to do in 1 to 8000 characters that do not start with a dash, or give an issue as owner/name#N.", "bad_brief", 400));
+    const named = m ? m[1]! : typeof b.repo === "string" ? b.repo.trim() : "";
+    const repo = resolveRepo(ctx.db, named)?.ownerName ?? (REPO_RE.test(named) && !named.startsWith("/") && !named.startsWith(".") ? named : null);
+    if (!repo) return send(no("Choose the repository this work is for, then start it again.", "no_repo", 400));
+    const r = startBrief(sqlite, false, { brief: target, repo, via: "start", opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles, tries: b.tries, split: b.split } });
+    if (r.status !== 200 && r.status !== 201) return c.json({ ok: false, ...r.body }, r.status as 400 | 409);
+    const why = r.begun ? await r.begun : null;
+    if (why !== null) return send(no(why, "not_started", 409));
+    const work = (r.body.item as { change_id?: string | null }).change_id ?? null;
+    return c.json({ ok: true, queued: false, here: true, work, say: r.body.deduped === true ? "This work is already running on the computer that runs this Hub." : "Started. The work runs on the computer that runs this Hub." }, 200);
+  };
+  ctx.app.post("/v1/start", start);
+  ctx.app.post("/v1/runs", start);
+  ctx.app.post("/v1/repos/start-issues", (c) => {
+    const stop = refused(c) ?? no("Several issues at once start at the computer that runs this Hub. Start one issue from here.", "not_here", 409);
+    return c.json(stop.body, stop.status);
+  });
+}
+
 /** Mounted only when the server was started with LOKI_QUEUE=control (ctx.queue). A store whose queue table cannot be read answers 503 with one
  *  stderr line; the rest of the server is untouched (rule 2). */
 export function mount(ctx: RouteCtx): void {
+  if (!ctx.queue && ctx.far && ctx.sqlite) mountStartsHere(ctx, ctx.sqlite);
   const g = queueGuard(ctx, "work queue");
   if (!g) return;
   const { app, guard, send } = g, sqlite = ctx.sqlite!;
