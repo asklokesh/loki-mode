@@ -64,7 +64,7 @@ export async function scanRepo(repoDir: string, env: NodeJS.ProcessEnv, o: { rul
   const priv = await privateNames(repoDir, env, o.rule ? { private_prefixes: o.rule.private_prefixes, send_unknown: o.rule.send_unknown } : null);
   const { packages, reads } = readDeps(files, priv);
   const unread = reads.filter((r) => r.state !== "read" || r.withheld > 0).map((r) => `${r.path}: ${r.why}`);
-  const scanner = o.scanner ?? holeScanner(undefined);
+  const scanner = o.scanner ?? holeScanner(env["LOKI_HOLE_SCANNER"]);
   const head = { files, packages, reads };
   let versions: readonly PkgRef[] = [], answer: ScanAnswer | null = null;
   const known: ScanAnswer["versions"] = {};
