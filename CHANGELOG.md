@@ -5,6 +5,42 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.31.0 - Where the dollars go, and a finished change that comes to you
+
+### New
+- **Dollars beside time:** the table "Where does the time go?" on Montrics now shows what each part of Loki's work cost, from what the runs themselves recorded. A part that was not measured says so.
+- **Building, opened:** the building row opens into its parts: the first build, writing the proof, going back after the proof or the review, and fix rounds, each with dollars, minutes and sessions.
+- **What delivered nothing:** one sentence says how many dollars went to runs of work that is not merged, how many runs a delivered piece took, and what first builds that started their own agents cost beside the others.
+- **The same on the command line:** `loki stats stages` prints the dollars and the parts of building. No Hub is needed.
+- **Every run names its longest part:** the last lines of a run say which part took longest and what it cost.
+- **A finished change comes to you:** the notice that a pull request was opened now says the label, how many lines of the request are shown, what is not proven and the longest part, and links to the change in your Hub.
+- **"Merge it when the rules pass":** on a change that is VERIFIED with every line shown, Needs you offers this beside "Review and merge". The code host merges when the rules of your branch pass. A branch with no rules merges at once. You can take it back until it merges. Your yes is for the commit Loki checked: when the pull request has later commits, Loki refuses and says so. `loki deliver arm` and `loki deliver disarm` do the same from a terminal.
+- **A kind that has earned it is offered:** when the changes of one kind have been kept often enough to merge without you, an administrator sees the offer on Needs you, with the record behind it. Nothing merges alone until you press it.
+- **Read in this order:** a pull request of four files or more lists its files in the order to read them, each with a short reason.
+
+### Changed: please read
+- The notice of an opened pull request is longer by up to three lines and carries a link to your Hub.
+- Loki still never merges by itself. "Merge it when the rules pass" asks the code host for one change, on your press.
+- "Stop everything" and `loki deliver off` also take back every merge a person asked for this way.
+- `loki deliver arm` and `loki deliver disarm` take the number of the pull request.
+
+### Removed or replaced
+- The Ask routes of the Hub (`/v1/ask` and the four under it) and the setting `LOKI_CP_ASK` are gone. No page used them. Questions are asked on Talk and in team chat, as before.
+- The time-only table is replaced by time and dollars.
+- An earned kind that waited to be found under Learning is replaced by an offer where you already look.
+
+### Not in this version
+- When delivery is off, a commit pushed after your yes is checked by the rules of your branch, not by Loki. The answer to your press says so.
+- The offer to let a kind of change merge alone stays on Needs you until you use it or its record falls.
+- Building is not faster or cheaper in this version; it now says where its dollars go.
+- Dollars are shown as a sum for the period, not per piece, and not on the target or in the csv.
+- One press merges one change, not several.
+- Merge and the earned kind are not offered in chat.
+- The reading order is in the pull request, not yet on the card in the Hub.
+- A change that turns ready after your yes sends no second notice.
+- Loki cannot yet run today's reviewer over past changes that were taken back.
+- A signal is not looked into before you say yes.
+
 ## v13.30.0 - Where the time goes, a target you set, and calls that lead somewhere
 
 ### New

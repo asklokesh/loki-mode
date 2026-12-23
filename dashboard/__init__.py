@@ -12,6 +12,6 @@ Modules:
     audit: verify_log_integrity for audit logs written by older installs
 """
 
-__version__ = "13.30.0"
+__version__ = "13.31.0"
 
 __all__ = ["__version__"]
