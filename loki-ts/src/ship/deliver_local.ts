@@ -567,7 +567,7 @@ export const WILL: readonly string[] = [
   "Answer review comments and failed checks on the pull requests Loki opened, and keep their branches up to date.",
   "Report on each commit whether it may merge without a reviewer, and ask the code host to merge it when your rules allow that.",
   "Put a merged and VERIFIED build in preview and then staging, and run its journeys on the live app every 10 minutes once it is there.",
-  "Tell you when a confirmed journey fails on what is live. It takes nothing back by itself: you take a change back with one press.",
+  "Stop and ask you when a confirmed journey fails on the live app: it takes nothing back by itself, and a person takes the change back with one press.",
 ];
 export const STILL_YOURS: readonly string[] = [
   "Saying yes to every production deploy.",
@@ -647,7 +647,7 @@ export function deliveryAsks(repoDir: string, env: NodeJS.ProcessEnv = process.e
     changes: records.map((r) => ({ change: r.change, pr_url: r.pr_url, title: r.title, state: r.state, say: stateSay(r), waits: r.waits, run_id: r.run_id, trace_id: r.trace_id, steps: r.steps.map((s) => ({ ...s, can_undo: !s.undone && undoOf(r, s.n) !== null })) })),
     batches,
     taken_back: records.filter((r) => r.state === "taken_back").map((r) => ({ change: r.change, pr_url: r.pr_url, at: r.ended_at ?? r.opened_at, say: stateSay(r), revert_url: revertUrl(r.change), answered: !!r.steps.at(-1)?.by /* a person took it back themselves */ || answered(r.change, r.ended_at ?? r.opened_at) })),
-    failing: records.filter((r) => liveFails(r)).sort((a, b) => (b.merged_at ?? "").localeCompare(a.merged_at ?? "")).slice(0, 1).map((r) => ({ change: r.change, pr_url: r.pr_url, at: r.live_at ?? r.opened_at, say: stateSay(r), step: liveFails(r)!.step })),
+    failing: records.flatMap((r) => { const f = liveFails(r); return f ? [{ change: r.change, pr_url: r.pr_url, ...f, merged_at: r.merged_at ?? "" }] : []; }).sort((a, b) => b.merged_at.localeCompare(a.merged_at)).slice(0, 1).map(({ merged_at: _, ...f }) => f),
     can: state.on ? ["off"] : ["on"],
   };
 }

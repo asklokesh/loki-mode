@@ -15,7 +15,7 @@ export type DeliverUndo = "disarm" | "revert" | "take_back_preview" | "take_back
 /** by null: Loki. */
 export interface DeliverStep { n: number; at: string; state: DeliverStateName; act: DeliverAct | null; by: string | null; say: string; ok: boolean; undo: DeliverUndo | null; undone: boolean; ids: ActIds; trace_id: string | null }
 export interface DeliverIntent { key: string; act: DeliverAct; at: string }
-export interface DeliveryRecord { v: 1; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; done: string[]; spent_usd: number; answers: number; steps: DeliverStep[] }
+export interface DeliveryRecord { v: 1; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; done: string[]; spent_usd: number; answers: number; steps: DeliverStep[] }
 type R<T = undefined> = AdapterResult<T>;
 export interface DeliverDeps {
   now(): Date;
@@ -140,8 +140,10 @@ const TAKING_BACK = "A journey fails on what is live, so Loki takes this change 
 export const LIVE_FAILS = "Something people do with the app fails on what is live.";
 /** What a person can press to take this change out of production, or null. */
 const pressable = (r: DeliveryRecord): number | null => r.steps.findLast((s) => undoOf(r, s.n) === "take_back_production")?.n ?? null;
-/** The change that fails on what is live, for the person who decides: null when none does. */
-export const liveFails = (r: DeliveryRecord): { step: number | null } | null => (r.state === "watching" && r.waits?.startsWith(LIVE_FAILS) ? { step: pressable(r) } : null);
+const PRESS = " To take this change back: ";
+/** What a person is asked while a journey fails on what is live: since when, what fails on which build, and the step whose undo takes this change back. Null when nothing fails. */
+export const liveFails = (r: DeliveryRecord): { at: string; say: string; step: number | null } | null =>
+  r.state === "watching" && r.fails_since && r.waits?.startsWith(LIVE_FAILS) ? { at: r.fails_since, say: r.waits.split(PRESS)[0]!, step: pressable(r) } : null;
 
 /** Keeps the record; the sentence goes to the pull request only when it changed and delivery still reads as on. */
 async function keep(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
@@ -530,8 +532,10 @@ async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): P
   if (!now.value.may) {
     // a failure on what is live does not say which change made it: another change, or a build a person put there, may have. So nothing is taken back here.
     const n = pressable(r);
-    return say([LIVE_FAILS, ...now.value.reasons, "Loki cannot tell which change broke it, so it took nothing back. A person decides.", ...(n === null ? [] : [`To take this change back: loki deliver undo ${r.change} ${n} --by NAME`])].join(" "));
+    if (deps.newest(r)) r.fails_since ??= deps.now().toISOString();
+    return say([LIVE_FAILS, ...now.value.reasons, "Loki cannot tell which change broke it, so it took nothing back. A person decides."].join(" ") + (n === null ? "" : `${PRESS}loki deliver undo ${r.change} ${n} --by NAME`));
   }
+  delete r.fails_since;
   if (r.watch_until !== null && deps.now().getTime() > Date.parse(r.watch_until)) return move(r, deps, before, "stayed");
   return hold(r, deps, before, null);
 }

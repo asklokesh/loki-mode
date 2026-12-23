@@ -335,6 +335,7 @@ for (const [what, change] of [["a remark", { open_remarks: 1 }], ["a red check",
   row("a journey that breaks on what is live takes nothing back", [[], "watching", "watching"], [w.acts, r.state, older.state]);
   row("it is said once, with the build, the journey and one press", [1, true, true], [w.told.length, w.told[0]?.includes("build ccc is live, this fails: A visitor is greeted"), w.told[0]?.includes(`loki deliver undo 1 ${line.liveFails(r)?.step} --by NAME`)]);
   row("the press it names takes production back", "take_back_production", line.undoOf(r, line.liveFails(r)?.step ?? 0));
+  row("only the change that went live last asks", [true, null], [line.liveFails(r)?.at !== undefined, line.liveFails(older)]);
   w.live = true;
   r = await line.step(r, w.deps);
   row("and it goes away when the journey passes again", ["watching", null], [r.state, r.waits]);
