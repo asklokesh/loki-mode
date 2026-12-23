@@ -5,6 +5,19 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.23.4 - Fewer wrong changes read VERIFIED, secrets stay out of kept files, and a Hub that asks less of many projects
+
+### Changed: please read
+- **Three more kinds of wrong change no longer read VERIFIED:** one that works only behind a switch nobody asked for, one that works only with an extra argument nobody asked for, and one that edits a neighbouring function the task does not speak of. If you want such an extra edit, name it in the task.
+
+### Fixed
+- A provider key or private key typed into a task is masked in the proof script Loki keeps, and session files Loki keeps are masked too. A check that needs a real key reads it from the environment.
+- `loki receipt list` and `loki report cost` show a run that has no receipt, with its cost when the run recorded one and "cost not recorded" when it did not.
+- The Hub asks a project folder about its goals again only when something there changed. With many projects, a page no longer waits for goals that have ended.
+- In the Hub, the name column of a table keeps a readable width on a narrow window and with the side panel open. On Deploys the app name used to disappear under about 1,200 px.
+- On Linux without `shasum`, `loki quickstart` no longer says a PRD changed.
+- On a Postgres Hub, refused requests are counted, and one damaged date no longer stops the clean-up of old records.
+
 ## v13.23.3 - Loki stays up when things go wrong, take-back by itself when it is sure, and a Hub that works on a phone
 
 ### Changed: please read

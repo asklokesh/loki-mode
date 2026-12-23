@@ -3,7 +3,7 @@ name: autonomi
 description: Autonomi Loki Mode - Multi-agent autonomous development system
 type: application
 version: 0.2.0
-appVersion: "13.23.3"
+appVersion: "13.23.4"
 keywords:
   - ai
   - agents
