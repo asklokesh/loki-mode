@@ -1,6 +1,12 @@
 // Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and its words. No fetches, no React.
 import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type RunStatement, type WhoAmI, type WorkCaps, type WorkItem, type WorkPr } from "../api";
 
+/** Which files to read first and why, from the run's reading.order event (GET /v1/runs/:source/:run); null when the run recorded none. */
+export interface ReadingOrder { rows: { path: string; added: number; deleted: number; why: string }[]; more: number }
+declare module "../api" {
+  interface RunDetail { reading_order?: ReadingOrder | null }
+}
+
 export type ListView = "needs" | "running" | "delivered" | "history" | "all";
 export type View = ListView | "setup" | "org";
 export const VIEWS: Record<ListView, [string, string]> = {

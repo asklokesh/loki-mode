@@ -483,9 +483,17 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       {!running && app ? <p className="lk-f2">This is {app.name}, an app that lives {app.folder ? "in a folder on the machine that runs this Hub" : "on the machine that runs this Hub"}. Its proof is in Record.</p> : null}
     </>
   );
+  // Paths come from the change, so they are shown as text only.
+  const order = !running && !takenBack && (state === "waiting" || state === "ready") ? d?.reading_order ?? null : null;
   const sections = (
     <>
       <Section title={running ? "What it is doing now" : "Result"}>{resultBody}{!running && sentenceCount ? <p className="lk-f2 lk-sm">{sentenceCount}</p> : null}{!running && lines?.left_raw && bareText(lines.left_raw) !== bareText(lines.left) ? <Folded label="Details"><Raw>{lines.left_raw}</Raw></Folded> : null}</Section>
+      {order && order.rows.length > 0 ? (
+        <Section title="Read in this order">
+          <ol>{order.rows.map((f) => <li key={f.path} style={{ overflowWrap: "anywhere" }}><span className="lk-mono">{f.path}</span> <span className="lk-f2 lk-sm">{f.added.toLocaleString("en-US")} added, {f.deleted.toLocaleString("en-US")} deleted. {f.why}</span></li>)}</ol>
+          {order.more > 0 ? <p className="lk-f2 lk-sm">and {order.more.toLocaleString("en-US")} more</p> : null}
+        </Section>
+      ) : null}
       <Section title="What to do now">{todo}</Section>
       {shipped}
     </>
