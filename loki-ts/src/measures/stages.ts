@@ -23,9 +23,9 @@ export interface BuildPart { key: BuildPartKey; name: string; usd: number | null
 /** The tokens of one part of building as a sentence; null when none were measured, or when an older Hub does not send them. */
 export const tokensSay = (p: BuildPart): string | null => {
   if (!p.tokens) return null;
-  const n = (v: number): string => v.toLocaleString("en-US");
-  let say = `${p.name}: ${n(p.tokens.out)} tokens written by the model, ${n(p.tokens.read)} read back from the cache, ${n(p.tokens.written)} written to the cache, ${n(p.tokens.fresh)} new.`;
-  if (p.called_back > 0 && p.written_again !== null) say += ` ${n(p.called_back)} called-back ${p.called_back === 1 ? "session" : "sessions"} wrote ${n(p.written_again)} of them again after a wait.`;
+  const n = (v: number): string => (v >= 1e6 ? `${(v / 1e6).toFixed(1)} million` : v >= 1e3 ? `${Math.round(v / 1e3)} thousand` : String(v));
+  let say = `${p.name}: the model wrote ${n(p.tokens.out)} tokens and read ${n(p.tokens.read)} from its cache; ${n(p.tokens.written)} were put in the cache and ${n(p.tokens.fresh)} were read without it.`;
+  if (p.called_back > 0 && p.written_again !== null) say += ` ${p.called_back} called-back ${p.called_back === 1 ? "session" : "sessions"} put ${n(p.written_again)} in again after a wait.`;
   return say;
 };
 const PARTS: readonly [BuildPartKey, string][] = [
