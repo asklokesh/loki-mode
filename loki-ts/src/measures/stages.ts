@@ -1,4 +1,4 @@
-// Where the time of delivered work went, stage by stage. Pure: no database, no fetch, no clock. compute.ts counts pieces; this splits their time.
+// Where the time and the dollars of delivered work went, stage by stage. Pure: no database, no fetch, no clock. compute.ts counts pieces; this splits their time and their cost.
 export type StageKey = "asked_to_start" | "plan" | "build" | "check" | "review" | "seal" | "finished_to_merged" | "merged_to_live";
 /** A stage event's name to the row it is counted in. A name that is not here is counted under "build" and named in that row's note. */
 export const STAGE_OF: Readonly<Record<string, StageKey>> = { intake: "plan", plan: "plan", wall: "plan", blind: "plan", implement: "build", fix: "build", verify: "check", prove: "check", deep: "check", xreview: "review", commit: "seal", seal: "seal", pr: "seal" };
@@ -6,8 +6,29 @@ export const STAGE_OF: Readonly<Record<string, StageKey>> = { intake: "plan", pl
 export interface StageSpan { run: string; stage: string; seconds: number }
 /** runs: "<source_id>/<run_id>" of every try. */
 export interface PieceTimes { id: string; asked_at: string | null; started_at: string | null; ended_at: string | null; merged_at: string | null; live_at: string | null; runs: string[] }
-export interface StageRow { key: StageKey; name: string; whose: "Loki" | "people"; median_ms: number | null; slow_ms: number | null; n: number; share_pct: number | null; text: string; longest: boolean; do: { say: string; href: string } | null; note: string | null }
-export interface StagesAnswer { rows: StageRow[]; say: string; pieces: number; full_suite_ms: number | null }
+export interface StageRow { key: StageKey; name: string; whose: "Loki" | "people"; median_ms: number | null; slow_ms: number | null; n: number; share_pct: number | null; text: string; longest: boolean; do: { say: string; href: string } | null; note: string | null; usd: number | null; usd_share_pct: number | null; parts: BuildPart[] | null }
+export interface StagesAnswer { rows: StageRow[]; say: string; pieces: number; full_suite_ms: number | null; usd_total: number | null; usd_not_delivered: number | null; tries: number | null; own_agents: { sessions: number; usd: number; other_sessions: number; other_usd: number } | null; money_say: string }
+/** One cost event. usd is null when data.usd is not a number. own_agents: the session.started event of the same session_id has data.ultracode set. */
+export interface StageCost { run: string; stage: string; session: string; usd: number | null; seconds: number | null; own_agents: boolean }
+export type BuildPartKey = "first_build" | "proof" | "hand_back" | "fix" | "other";
+export interface BuildPart { key: BuildPartKey; name: string; usd: number | null; minutes: number | null; sessions: number; share_pct: number | null }
+const PARTS: readonly [BuildPartKey, string][] = [
+  ["first_build", "First build"],
+  ["proof", "Writing the proof"],
+  ["hand_back", "Going back after the proof or the review"],
+  ["fix", "Fix rounds"],
+  ["other", "Other"],
+];
+/** Which part of building a session is; null: not a part of building. The id suffixes are the ones phaseOfIteration lists (engine10/stages/implement.ts line 935). */
+export const partOfSession = (stage: string, session: string): BuildPartKey | null => {
+  if (stage === "prove") return "proof";
+  if (stage === "fix") return "fix";
+  if (stage !== "implement") return null;
+  if (session.endsWith("-impl")) return "first_build";
+  return session.includes("-impl-pf") || session.endsWith("-rv") ? "hand_back" : "other";
+};
+/** The row a cost event's dollars are counted in. A proof session runs inside the implement stage, so its dollars are building. */
+export const COST_KEY = (stage: string): StageKey => (stage === "prove" || !Object.hasOwn(STAGE_OF, stage) ? "build" : STAGE_OF[stage]!);
 
 const ROWS: readonly [StageKey, string, "Loki" | "people"][] = [
   ["asked_to_start", "Asked to started", "people"],
@@ -44,6 +65,13 @@ const words = (ms: number | null): string => {
   if (min < 48 * 60) return min % 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min / 60} h`;
   return `${Math.round(min / (24 * 60))} days`;
 };
+/** The sum of the numbers that were measured; null when none was. */
+const totalOf = (a: readonly (number | null)[]): number | null => {
+  const known = a.filter((v): v is number => v !== null);
+  return known.length === 0 ? null : known.reduce((n, v) => n + v, 0);
+};
+const cents = (v: number | null): number | null => (v === null ? null : Math.round(v * 100) / 100);
+const percent = (part: number | null, whole: number | null): number | null => (part === null || !whole ? null : Math.round((part / whole) * 100));
 /** The time between two marks; null when one is missing or they are out of order. */
 const between = (from: string | null, to: string | null): number | null => {
   if (from === null || to === null) return null;
@@ -51,7 +79,7 @@ const between = (from: string | null, to: string | null): number | null => {
   return Number.isFinite(ms) && ms >= 0 ? ms : null;
 };
 
-export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSpan[], fullSuite: readonly { run: string; seconds: number }[]): StagesAnswer {
+export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSpan[], fullSuite: readonly { run: string; seconds: number }[], costs: readonly StageCost[] = [], notDelivered: readonly { run: string; usd: number | null }[] = []): StagesAnswer {
   const byRun = new Map<string, StageSpan[]>();
   for (const s of spans) {
     const have = byRun.get(s.run);
@@ -95,7 +123,7 @@ export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSp
   const rows: StageRow[] = ROWS.map(([key, name, whose]) => {
     const all = times.get(key)!;
     const median_ms = median(all);
-    return { key, name, whose, median_ms, slow_ms: slow(all), n: all.length, share_pct: null, text: words(median_ms), longest: false, do: null, note: key === "build" && notes ? notes : null };
+    return { key, name, whose, median_ms, slow_ms: slow(all), n: all.length, share_pct: null, text: words(median_ms), longest: false, do: null, note: key === "build" && notes ? notes : null, usd: null, usd_share_pct: null, parts: null };
   });
   const total = rows.reduce((n, r) => n + (r.median_ms ?? 0), 0);
   for (const r of rows) r.share_pct = r.median_ms === null || total === 0 ? null : Math.round((r.median_ms / total) * 100);
@@ -110,5 +138,45 @@ export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSp
     : pieces.length === 0
       ? "No piece of work was delivered in this period, so there is nothing to split."
       : "The time of the delivered work was not measured, so there is nothing to split.";
-  return { rows, say, pieces: pieces.length, full_suite_ms };
+  return { rows, say, pieces: pieces.length, full_suite_ms, ...money(rows, pieces, costs, notDelivered) };
+}
+
+/** Fills the dollar fields of the rows, summed over the runs of the delivered pieces only, and answers the dollar fields of the whole. */
+function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly StageCost[], notDelivered: readonly { run: string; usd: number | null }[]): Pick<StagesAnswer, "usd_total" | "usd_not_delivered" | "tries" | "own_agents" | "money_say"> {
+  const delivered = new Set(pieces.flatMap((p) => p.runs));
+  const own = costs.filter((c) => delivered.has(c.run));
+  const sum = totalOf(own.map((c) => c.usd));
+  const usd_total = cents(sum);
+  for (const r of rows) {
+    const raw = totalOf(own.filter((c) => COST_KEY(c.stage) === r.key).map((c) => c.usd));
+    r.usd = cents(raw);
+    r.usd_share_pct = percent(raw, sum);
+    if (r.key !== "build") continue;
+    const parts: BuildPart[] = [];
+    for (const [key, name] of PARTS) {
+      const mine = own.filter((c) => partOfSession(c.stage, c.session) === key);
+      if (mine.length === 0) continue;
+      const usd = totalOf(mine.map((c) => c.usd));
+      const seconds = totalOf(mine.map((c) => c.seconds));
+      parts.push({ key, name, usd: cents(usd), minutes: seconds === null ? null : Math.round(seconds / 6) / 10, sessions: new Set(mine.map((c) => `${c.run} ${c.session}`)).size, share_pct: percent(usd, raw) });
+    }
+    r.parts = parts.length ? parts : null;
+  }
+  const usd_not_delivered = cents(totalOf(notDelivered.map((c) => c.usd)));
+  const read = costs.length > 0 || notDelivered.length > 0;
+  const tries = read && pieces.length ? Math.round((pieces.reduce((n, p) => n + p.runs.length, 0) / pieces.length) * 10) / 10 : null;
+  const firsts = own.filter((c) => c.usd !== null && partOfSession(c.stage, c.session) === "first_build");
+  const count = (a: readonly StageCost[]): number => new Set(a.map((c) => `${c.run} ${c.session}`)).size;
+  const withAgents = firsts.filter((c) => c.own_agents);
+  const without = firsts.filter((c) => !c.own_agents);
+  const own_agents = withAgents.length === 0 ? null : { sessions: count(withAgents), usd: cents(totalOf(withAgents.map((c) => c.usd)))!, other_sessions: count(without), other_usd: cents(totalOf(without.map((c) => c.usd))) ?? 0 };
+  const top = rows.reduce<StageRow | null>((best, r) => (r.usd !== null && (best === null || r.usd > best.usd!) ? r : best), null);
+  let money_say = "Dollars were not measured for these runs.";
+  if (usd_total !== null && top) {
+    money_say = `${usd_total.toFixed(2)} dollars went to work that was delivered, ${top.usd_share_pct ?? 0} percent of it to ${top.name}.`;
+    if (usd_not_delivered !== null && usd_not_delivered > 0) money_say += ` ${usd_not_delivered.toFixed(2)} dollars more went to runs of work that is not merged.`;
+    if (tries !== null && tries > 1.5) money_say += ` A delivered piece took ${tries} runs.`;
+    if (own_agents) money_say += ` ${own_agents.sessions} first ${own_agents.sessions === 1 ? "build started its" : "builds started their"} own agents and cost ${own_agents.usd.toFixed(2)}; the other ${own_agents.other_sessions} cost ${own_agents.other_usd.toFixed(2)}.`;
+  }
+  return { usd_total, usd_not_delivered, tries, own_agents, money_say };
 }
