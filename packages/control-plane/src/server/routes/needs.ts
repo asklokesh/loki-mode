@@ -44,7 +44,7 @@ import { within } from "../../db/company.ts";
 import { prOutcomes, workAcks, workIndex } from "../../db/schema.ts";
 import { audit } from "../audit.ts";
 import { actorLabel } from "../actor.ts";
-import { refreshRuns, syncWork, waitingRows, type IndexRow } from "../work_index.ts";
+import { proofSaid, refreshRuns, sigOf, syncWork, waitingRows, type IndexRow, type SigState } from "../work_index.ts";
 import { goalInRepo } from "./programs.ts";
 import { holeNeeds } from "./holes.ts";
 import { actRefusal, mayAct } from "./decisions.ts";
@@ -54,6 +54,8 @@ import { probeAllowed } from "./index.ts";
 export type NeedKind = "question" | "approval" | "hold";
 export interface NeedItem { id: string; plain: string; file: string | null }
 export interface Need {
+  /** The proof of the newest attempt as the list of work shows it, from the work index. */
+  proof?: { label: string; proven: number; total: number; sig: "checked" | "not_checked" };
   id: string;
   kind: NeedKind;
   title: string;
@@ -336,9 +338,7 @@ export const noQueue = (ctx: Pick<RouteCtx, "queue">): string | null => {
 
 const PAGE = 50, OLD_MS = 14 * 86_400_000;
 const TIER_RANK = { high: 0, medium: 1, low: 2 } as const;
-const PROOF_WORDS: Readonly<Record<string, string>> = { verified: "Verified", tested: "Tested", not_proven: "Not proven", failed: "Failed", not_checked: "Not checked yet" };
 const TIER_WORDS: Readonly<Record<string, string>> = { high: "High risk", medium: "Medium risk", low: "Low risk" };
-const proofSaid = (r: Pick<IndexRow, "proofLabel" | "proofProven" | "proofTotal">): string => `${PROOF_WORDS[r.proofLabel] ?? r.proofLabel}${r.proofTotal > 0 ? ` ${r.proofProven} of ${r.proofTotal}` : ""}`;
 /** A reason in a few words: the whole first sentence when it has at most eight, else up to the last end of a clause inside eight words (a full stop, a comma, a semicolon or before "then"), and the whole sentence when there is none. It never stops in the middle of one. */
 export function shortText(s: string): string {
   const first = s.trim().split(/(?<=[.!?])\s+(?=[A-Z])/)[0] ?? "";
@@ -371,14 +371,18 @@ export function groupOfNeed(n: Need): NeedGroup {
   return "yes";
 }
 /** Why a piece waits, in a few words, from what the index holds. */
-function shortOfRow(r: IndexRow): string {
+function shortOfRow(r: IndexRow, sig: SigState): string {
   if (r.harm === "record") return "record changed after it was signed";
   if (r.harm === "refused") return "asked for places it may not reach";
   if (r.harm === "secret") return "secret in the change";
   switch (r.waitingOn) {
     case "answer": return "work is paused until you answer";
     case "decide": return "items need your yes";
-    case "review": case "look": return shortText([proofSaid(r), r.risk ? TIER_WORDS[r.risk] : null].filter(Boolean).join(" · "));
+    case "review": case "look": {
+      const said = [proofSaid(r.proofLabel, r.proofProven, r.proofTotal, sig), r.risk ? TIER_WORDS[r.risk] : null].filter(Boolean).join(" · ");
+      // shortText cuts at a comma, which would drop that the signature was not checked
+      return r.proofLabel === "verified" && sig === "not_checked" ? said : shortText(said);
+    }
     case "start_again": return "stopped, Loki can go on";
     case "next_step": return "ended with a next step";
     case "held": return "held for a person";
@@ -667,10 +671,12 @@ export function mount(ctx: RouteCtx): void {
     for (const s of page) {
       const n = s.row ? needOfPiece(ctx, read.get(s.row.id), s.row, { canAct, canDistrust }) : s.need;
       if (!n) continue;
-      const row = s.row, ask = row?.askedBy ?? null;
+      const row = s.row, ask = row?.askedBy ?? null, sig: SigState = row ? sigOf(db, row.latestSource, row.latestRun) : "not_checked";
       out.push({
-        ...n, group: s.group, cause_key: s.cause ? `${(s.repo ?? "").toLowerCase()}|${s.cause}` : null, repeats: s.repeats, ...(s.repeats > 1 ? { members: s.members, title: `${s.repeats} starts stopped`, short: shortText(shortOfRow(row!)) } : {}),
-        asked_by: ask, owner: ask, stale: s.group === "old", due_at: s.due, ...(row ? { short: s.repeats > 1 ? shortText(shortOfRow(row)) : n.short ?? shortOfRow(row), promises: row.waitingOn === "review" || row.waitingOn === "decide" || row.state === "ready" ? { proven: row.proofProven, total: row.proofTotal } : null } : {}),
+        ...n, group: s.group, cause_key: s.cause ? `${(s.repo ?? "").toLowerCase()}|${s.cause}` : null, repeats: s.repeats, ...(s.repeats > 1 ? { members: s.members, title: `${s.repeats} starts stopped`, short: shortText(shortOfRow(row!, sig)) } : {}),
+        asked_by: ask, owner: ask, stale: s.group === "old", due_at: s.due, ...(row ? { short: s.repeats > 1 ? shortText(shortOfRow(row, sig)) : n.short ?? shortOfRow(row, sig),
+          // the proof the list of work shows; a card without the run's lines carries none
+          ...(n.lines && s.repeats < 2 ? { proof: { label: row.proofLabel, proven: row.proofProven, total: row.proofTotal, sig } } : {}), promises: row.waitingOn === "review" || row.waitingOn === "decide" || row.state === "ready" ? { proven: row.proofProven, total: row.proofTotal } : null } : {}),
       });
     }
     out.splice(0, out.length, ...withWritten(ctx, gated(ctx, out), canAct));

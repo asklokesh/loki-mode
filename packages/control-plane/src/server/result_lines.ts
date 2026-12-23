@@ -12,6 +12,7 @@ import { loadEvents, loweredFacts } from "./runs.ts";
 export type Who = "you" | "loki" | "nobody";
 export interface ResultLines {
   label: string;
+  /** whether this Hub checked the signature of the run's record */ sig: "checked" | "not_checked";
   done: string; left: string; /** the engine's own line when left was put in plain words, else null */ left_raw: string | null; who: Who; next: string;
   command: string | null;
   left_items: { id: string; what: string; question: string | null; raw: string }[];
@@ -49,14 +50,14 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
     const only = r.left.length === 1 && HOLD_LABELS.some((h) => h.kinds.includes(r.left[0]!.kind)) ? r.left[0]! : null;
     const engineLeft = four.get("Left") ?? "", plainLeft = only ? plainHold(only.raw, { verdict: r.label, heldByKinds: [] }).plain : null;
     lines = {
-      label: labelOf(r.label).words, done: four.get("Done") ?? "", left: plainLeft ?? engineLeft, left_raw: plainLeft ? engineLeft : null, who: r.who, next: r.next.say, command,
+      label: labelOf(r.label).words, sig: checked ? "checked" : "not_checked", done: four.get("Done") ?? "", left: plainLeft ?? engineLeft, left_raw: plainLeft ? engineLeft : null, who: r.who, next: r.next.say, command,
       left_items: r.left.slice(0, 5).map((i) => ({ id: i.id, what: leftLine(i), question: i.question ?? null, raw: i.raw })), left_count: r.left.length,
       can_rerun: !tampered && ((r.who === "loki" && r.next.say !== NO_RERUN_NEXT) || goesOn), ended: r.ended,
     };
   } catch { return null; }
   if (tampered) lines = { ...lines, label: "TAMPERED", who: "you" };
   else if (verdict === "UNVERIFIED") lines = { ...lines, label: "UNVERIFIED", done: "the run says it is done, but its record is not signed", left: "a signed record of the run", left_raw: null, who: "you", next: "Do not merge it on this record alone: check the change yourself, or start the work again", command: null, can_rerun: false };
-  else if (/^(VERIFIED|ALREADY_SATISFIED) \(/.test(verdict)) lines = { ...lines, label: verdict.replace(/_/g, " "), done: `${lines.done}; this Hub holds no key to check the signature` };
+  else if (/^(VERIFIED|ALREADY_SATISFIED) \(/.test(verdict)) lines = { ...lines, done: `${lines.done}; this Hub holds no key to check the signature` };
   if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string);
   cache.set(key, lines);
   return shown(lines);

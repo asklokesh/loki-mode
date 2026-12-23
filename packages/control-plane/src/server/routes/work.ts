@@ -31,7 +31,7 @@ import { resultLines, whoOf, type ResultLines } from "../result_lines.ts";
 import { actionsOf, deliveryNeeds, deliveryRepos, heldDeployNeeds, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
 import { wideNeeds } from "./wide.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
-import { everyRow, INDEX_PAGE_MAX, indexFacets, PROOFS, queryIndex, refreshRuns, runsOfPieces, SORTS, STATES, syncWork, waitingRows, type IndexQuery, type IndexRow } from "../work_index.ts";
+import { proofSaid, sigOf, type SigState, everyRow, INDEX_PAGE_MAX, indexFacets, PROOFS, queryIndex, refreshRuns, runsOfPieces, SORTS, STATES, syncWork, waitingRows, type IndexQuery, type IndexRow } from "../work_index.ts";
 import { actRefusal } from "./decisions.ts";
 import { damagedRuns } from "../../db/unreadable.ts";
 
@@ -600,15 +600,14 @@ export function pieceFor(db: Db, id: string, view: View | undefined): ReturnType
   return found ? listWork(db, { include_hidden: true, only: [found.id] }).work[0] : undefined;
 }
 const cell = (v: unknown): string => { const t = v === null || v === undefined ? "" : String(v); return `"${(/^[=+\-@\t\r]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`; };
-const PROOF_WORDS: Readonly<Record<string, string>> = { verified: "Verified", tested: "Tested", not_proven: "Not proven", failed: "Failed", not_checked: "Not checked yet" };
 /** The filtered list as CSV: one line a piece of work, in the order asked, every piece the filters keep. */
-export const workCsv = (rows: readonly IndexRow[]): string => [
+export const workCsv = (rows: readonly IndexRow[], sig: (r: IndexRow) => SigState): string => [
   ["State", "Closed because", "Title", "Repository", "Proof", "Asked by", "Started", "Updated", "Cost (USD)", "Attempts", "Risk", "Work id"].map(cell).join(","),
-  ...rows.map((r) => [r.state, r.closedBecause, r.title, r.originRepo, r.proofTotal > 0 ? `${PROOF_WORDS[r.proofLabel] ?? r.proofLabel} ${r.proofProven} of ${r.proofTotal}` : PROOF_WORDS[r.proofLabel] ?? r.proofLabel, r.askedBy, r.startedAt, r.updatedAt, r.costUsd, r.attempts, r.risk, r.id].map(cell).join(",")),
+  ...rows.map((r) => [r.state, r.closedBecause, r.title, r.originRepo, proofSaid(r.proofLabel, r.proofProven, r.proofTotal, sig(r)), r.askedBy, r.startedAt, r.updatedAt, r.costUsd, r.attempts, r.risk, r.id].map(cell).join(",")),
 ].join("\n") + "\n";
 /** What a piece of work has beside what the list of runs says of it: the six states and the proof with its count, from the index. */
-const indexed = (r: IndexRow) => ({
-  state: r.state, closed_because: r.closedBecause, proof: { label: r.proofLabel, proven: r.proofProven, total: r.proofTotal }, asked_by: r.askedBy, started_at: r.startedAt, updated_at: r.updatedAt, state_since: r.stateSince,
+const indexed = (r: IndexRow, sig: SigState) => ({
+  state: r.state, closed_because: r.closedBecause, proof: { label: r.proofLabel, proven: r.proofProven, total: r.proofTotal, sig }, asked_by: r.askedBy, started_at: r.startedAt, updated_at: r.updatedAt, state_since: r.stateSince,
   risk: r.risk, harm: r.harm, due_at: r.dueAt, goal_id: r.goalId, hidden: r.hidden === 1,
 });
 
@@ -641,10 +640,10 @@ export function mount(ctx: RouteCtx): void {
     // the page draws a goal's own row only under these filters (WorkList.tsx goalsFor), so only then does that row stand for its parts
     const needle = (q.q ?? "").trim().toLowerCase(), r = q.repo;
     if (!asked.view && !person && !q.proof && !q.since && q.include_hidden !== "1") ask.folded = goalPieces(goalsSeenBy(ctx, c).filter((g) => (!r || goalInRepo(g, r)) && (!needle || `${g.goal} ${g.repo} ${g.origin ?? ""}`.toLowerCase().includes(needle))));
-    if (q.format === "csv") return c.text(workCsv(everyRow(db, ask)), 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="work.csv"' });
+    if (q.format === "csv") return c.text(workCsv(everyRow(db, ask), (r) => sigOf(db, r.latestSource, r.latestRun)), 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="work.csv"' });
     const a = queryIndex(db, { ...ask, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined });
     const page = new Map(listWork(db, { include_hidden: true, only: a.rows.map((r) => r.id), limit: Math.max(a.rows.length, 1) }).work.map((w) => [w.id, w]));
-    const work = a.rows.flatMap((r) => { const w = page.get(r.id); return w ? [{ ...w, title: r.title, ...indexed(r) }] : []; });
+    const work = a.rows.flatMap((r) => { const w = page.get(r.id); return w ? [{ ...w, title: r.title, ...indexed(r, sigOf(db, r.latestSource, r.latestRun)) }] : []; });
     const first = !q.cursor, checking = first && readPrs(c);
     return c.json({ checking, states: a.states, total: a.total, next_cursor: a.next_cursor, hidden: { count: a.hidden }, work, ...(first ? { facets: indexFacets(db, asked.view) } : {}), caps: capsOf(c, null) });
   };
@@ -714,7 +713,7 @@ export function mount(ctx: RouteCtx): void {
     const w = pieceFor(db, id, asked.view);
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
     const row = db.select().from(workIndex).where(eq(workIndex.id, w.id)).get(); // the page shows the state and the proof the lists show
-    return c.json({ work: row ? { ...w, ...indexed(row) } : w, checking: readPrs(c), caps: capsOf(c, w.latest) });
+    return c.json({ work: row ? { ...w, ...indexed(row, sigOf(db, row.latestSource, row.latestRun)) } : w, checking: readPrs(c), caps: capsOf(c, w.latest) });
   });
   // The four lines of a finished run as the engine words them, whose turn it is, anything odd about it, and the buttons this viewer may press for it.
   app.get("/v1/runs/:source/:run/result", (c) => {

@@ -37,10 +37,20 @@ const FLOOR = "1970-01-01T00:00:00.000Z";
 const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);
 
 // ---- what a piece is ----
+/** The words of the proof labels, the one server copy: Needs you and the export take them from here. */
+export const PROOF_WORDS: Readonly<Record<string, string>> = { verified: "Verified", tested: "Tested", not_proven: "Not proven", failed: "Failed", not_checked: "Not checked yet" };
+export function proofLabel(verdict: string, ended: boolean): ProofLabel {
+  const v = verdict.toUpperCase();
+  return !ended ? "not_checked" : /^(VERIFIED|ALREADY_SATISFIED)/.test(v) ? "verified" : v.startsWith("TESTED") ? "tested" : v.startsWith("FAILED") ? "failed" : /^(NOT_PROVEN|SPEC_CONFLICT|UNVERIFIED|TAMPERED)/.test(v) ? "not_proven" : "not_checked";
+}
+/** Whether this Hub checked the signature of a run's record. */
+export type SigState = "checked" | "not_checked";
+export const sigOf = (db: Db, source: string, run: string): SigState => (db.select({ s: runs.sigChecked }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.s === 1 ? "checked" : "not_checked");
+/** The proof as a sentence: the word, the count, and that the signature was not checked where the word is Verified and this Hub could not check it. */
+export const proofSaid = (label: string, proven: number, total: number, sig: SigState): string => `${PROOF_WORDS[label] ?? label}${total > 0 ? ` ${proven} of ${total}` : ""}${label === "verified" && sig === "not_checked" ? ", signature not checked here" : ""}`;
 /** The proof of the newest attempt in the four honest words, with how many promises are met of how many: the seal's final table, else the last proof run, else the lines intake read. */
 export function proofOf(verdict: string, ended: boolean, evs: readonly { type: string; stage: string | null; data: unknown }[]): { label: ProofLabel; proven: number; total: number } {
-  const v = verdict.toUpperCase();
-  const label: ProofLabel = !ended ? "not_checked" : /^(VERIFIED|ALREADY_SATISFIED)/.test(v) ? "verified" : v.startsWith("TESTED") ? "tested" : v.startsWith("FAILED") ? "failed" : /^(NOT_PROVEN|SPEC_CONFLICT|UNVERIFIED|TAMPERED)/.test(v) ? "not_proven" : "not_checked";
+  const label = proofLabel(verdict, ended);
   const data = (e: { data: unknown } | undefined): Record<string, unknown> | undefined => e?.data as Record<string, unknown> | undefined;
   const seal = data(evs.findLast((e) => e.type === "stage.completed" && e.stage === "seal")), again = data(evs.findLast((e) => e.type === "proof.rerun")), intake = data(evs.find((e) => e.type === "stage.completed" && e.stage === "intake"));
   const table: unknown[] = Array.isArray(seal?.["issue_acceptance"]) ? (seal!["issue_acceptance"] as unknown[]) : Array.isArray(again?.["statuses"]) ? (again!["statuses"] as unknown[]) : Array.isArray(intake?.["issue_acceptance"]) ? (intake!["issue_acceptance"] as unknown[]).map(() => ({ status: "waiting" })) : [];
