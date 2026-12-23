@@ -6,6 +6,8 @@ import type { Deploy, Facts, Figure, MeasureId, Period, Piece, Row, Scope, Whose
 
 /** The key a split uses for work that has no value for the dimension (no repository, no team, no model). */
 export const NONE = "(none)";
+/** What a row without that thing is called: NONE is its key in an address, never a word a person reads. */
+const NONE_NAME = { repo: "No repository", org: "No organisation", team: "No team", model: "Model not recorded", person: "Person not recorded" } as const;
 type Address = (id: MeasureId, more?: Record<string, string>) => string;
 
 const same = (v: string | null | undefined, want: string | undefined): boolean => want === undefined || want === "" || (want === NONE ? v == null || v === "" : (v ?? "").toLowerCase() === want.toLowerCase());
@@ -244,7 +246,7 @@ export function split(f: Facts, s: Scope, p: Period, by: "repo" | "team" | "mode
   const out = [...keys].map((key) => {
     const sc: Scope = { ...s, [by]: key }, fig = (id: MeasureId): Figure => figure(id, f, sc, p, (i, more) => address(i, { ...more, [by]: key }));
     const time = fig("time_to_delivered");
-    return { key, name: (by === "team" ? f.names?.teams[key] : by === "org" ? f.names?.orgs[key] : undefined) ?? key, delivered: fig("delivered"), kept: fig("kept"), not_delivered: fig("not_delivered"), waiting: fig("waiting"), spent: fig("spent"), per_delivered: costPerDelivered(f, sc, p), time: time.text };
+    return { key, name: key === NONE ? NONE_NAME[by] : (by === "team" ? f.names?.teams[key] : by === "org" ? f.names?.orgs[key] : undefined) ?? key, delivered: fig("delivered"), kept: fig("kept"), not_delivered: fig("not_delivered"), waiting: fig("waiting"), spent: fig("spent"), per_delivered: costPerDelivered(f, sc, p), time: time.text };
   });
   return out.sort((a, b) => b.not_delivered.n + b.waiting.n - (a.not_delivered.n + a.waiting.n) || a.key.localeCompare(b.key));
 }

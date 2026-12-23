@@ -196,7 +196,7 @@ export function Audit({ page, loading, filter, onFilter, onMore, onExport, onOpe
     { key: "did", label: "Did what", cell: ({ r }) => r.action },
     { key: "to", label: "To what", from: 1280, cell: ({ r }) => <code className="lk-cut">{clip(r.target)}</code> },
     { key: "from", label: "From where", from: 1400, w: 150, cell: ({ r }) => r.runner ?? r.login_kind ?? "" },
-    { key: "result", label: "Result", from: 1400, w: 100, cell: ({ r }) => r.result },
+    { key: "result", label: "Result", from: 1400, w: 160, cell: ({ r }) => <span className="lk-cut" title={r.result ?? ""}>{r.result}</span> },
   ];
   return (
     <>
