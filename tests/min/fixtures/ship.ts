@@ -1647,6 +1647,41 @@ await leg("J9 taking a kind back reaches a merge that is armed already: the comm
   eq([after.state, after.armed_head, after.steps.map((s: any) => [s.act, s.by]), after.done], ["waiting_for_merge", null, [["disarm", "Lee"]], []], "the disarm and the no are kept");
 });
 
+await leg("J91 a yes covers the commit of the run's own sealed tests on top of the commit it checked, and no other commit", async () => { // plant: armByPerson compares the head with the sealed commit alone
+  const { armByPerson } = await import(src("ship/deliver_local.ts"));
+  const { mergeHeadOf } = await import(src("util/sealed_head.ts"));
+  const R = await import(src("util/repo_record.ts"));
+  const dir = mkRepo({}), id = "e10-20261220T000000Z-wall", at = new Date().toISOString(), pr = join(HOME, "gh.pr"), merge = join(HOME, "gh.merge"), test = "loki_wall.test.js", bytes = "// sealed\n";
+  git(dir, "remote", "add", "origin", "https://github.com/acme/wall.git");
+  const sealed = head(dir), run = join(dir, ".loki", "runs", id);
+  const receipt: Record<string, unknown> = { run_id: id, head_sha: sealed, wall: { files: [{ path: join(dir, test), sha256: createHash("sha256").update(bytes).digest("hex") }] } };
+  receipt["receipt_sha256"] = computeReceiptHash(receipt);
+  mkdirSync(run, { recursive: true });
+  writeFileSync(join(run, "receipt.json"), JSON.stringify(receipt));
+  const record = R.repoRecord(dir).dir;
+  R.appendRun(record, { ev: "start", run_id: id, host_id: "h", source_id: "s", path: dir, kind: "user", issue: null, branch: `loki/${id}`, started_at: at });
+  R.appendRun(record, { ev: "end", run_id: id, host_id: "h", ended_at: at, verdict: "VERIFIED", pr_url: "https://github.com/acme/wall/pull/9", pushed: true, worktree: "none", kept_reason: null, copy: null });
+  const commit = (file: string, text: string, ...message: string[]): string => {
+    writeFileSync(join(dir, file), text);
+    git(dir, "add", "--", file);
+    git(dir, "commit", "-q", ...message.flatMap((m) => ["-m", m]), "--", file);
+    return head(dir);
+  };
+  const press = async (sha: string): Promise<boolean> => {
+    writeFileSync(pr, JSON.stringify({ state: "OPEN", headRefOid: sha, baseRefName: "main", mergeCommit: null, mergedBy: null, autoMergeRequest: null }));
+    return (await armByPerson(dir, "9", sha, "Dana")).ok;
+  };
+  try {
+    writeFileSync(merge, "0");
+    const child = commit(test, bytes, "test: loki acceptance checks (Wall)", `Loki-Wall-Publish: ${id}`);
+    eq([await mergeHeadOf(dir, id, "HEAD"), await press(child)], [child, true], "the run's own tests");
+    const later = commit("later.txt", "x\n", "later");
+    eq([await mergeHeadOf(dir, id, "HEAD"), await press(later)], [sealed, false], "a later commit");
+  } finally {
+    for (const f of [pr, merge]) rmSync(f, { force: true });
+  }
+});
+
 await leg("J90 a person's yes to one merge is written before the host is asked, is for one commit, and turning delivery off takes it back", async () => { // plant: write the line after the host answered; leave disarmAllByPerson out of off
   const { armByPerson, disarmByPerson, personArms } = await import(src("ship/deliver_local.ts"));
   const { runDeliverCli } = await import(src("ship/cli.ts"));

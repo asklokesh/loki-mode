@@ -400,6 +400,7 @@ export function mount(ctx: RouteCtx): void {
     if (l instanceof Response) return l;
     const canDecide = mayDecide(), canWork = mayWork(), queue = !!ctx.queue;
     const ordered = [...l.shown].sort((x, y) => (x.f.gone_at === null ? 0 : 1) - (y.f.gone_at === null ? 0 : 1) || y.f.back - x.f.back || (x.f.due_at ?? "9").localeCompare(y.f.due_at ?? "9") || x.f.key.localeCompare(y.f.key));
+    const decided = l.rows.filter((r) => r.decisions.length > 0); // few of many: every row is held against these alone
     const repos = [...l.scans.tried].map(([k, t]) => {
       const a = l.scans.answered.get(k);
       return { repo: t.repo, org: t.orgId, scanned_at: a?.scan.at ?? null, last_try_at: t.at, failure_kind: t.failureKind, scanner: a?.scan.scanner ?? null, scanner_version: a?.scan.scannerVersion ?? null, commit: a?.scan.commitSha ?? null,
@@ -409,7 +410,7 @@ export function mount(ctx: RouteCtx): void {
       at: l.at, counts: holeCounts(l.shown.map((r) => ({ f: r.f, state: r.state })), l.at), repos, can: { decide: canDecide, fix: canWork && queue, scan: canWork },
       holes: ordered.map((r) => ({ key: r.f.key, repo: r.f.repo, file: r.f.file, ecosystem: r.f.ecosystem, name: r.f.name, versions: r.f.versions, group: r.f.group, ids: r.f.ids, severity: r.f.severity, score: r.f.score, fixed: r.f.fixed,
         reach: r.f.reach, reach_at: r.f.reach_at, direct: r.f.direct, dev: r.f.dev, via: r.f.via, exploited: r.f.exploited, first_seen: r.f.first_seen, last_seen: r.f.last_seen, due_at: r.f.due_at, gone_at: r.f.gone_at, came_back: r.f.back,
-        state: r.state, say: r.say, note: r.note, fix_group: r.group?.key ?? null, step: r.j.step, decision: r.j.decision, decided_before: decidedBefore(l.rows, r, l.at), pr_url: r.j.change?.pr_url ?? null, ...actionsOf(r, canDecide, canWork, queue) })),
+        state: r.state, say: r.say, note: r.note, fix_group: r.group?.key ?? null, step: r.j.step, decision: r.j.decision, decided_before: decidedBefore(decided, r, l.at), pr_url: r.j.change?.pr_url ?? null, ...actionsOf(r, canDecide, canWork, queue) })),
     });
   });
   app.get("/v1/holes/groups", (c) => {

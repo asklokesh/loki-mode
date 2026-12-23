@@ -768,7 +768,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Tokens by kind for each part of building, and how many later runs went on or started over", "loki stats stages; Montrics in the Hub", codeOnly("not run")),
   feat("A ready run ends with the command that merges it, and that command refuses a pull request whose last Loki run is not VERIFIED at that commit", "loki start; loki deliver arm", codeOnly("not run; no real code host")),
   feat("A known hole shows the decision a person made on the same hole in another repository", "Holes in the Hub; GET /v1/holes", codeOnly("not run")),
-  feat("Review and judging calls are a part of building of their own", "Montrics in the Hub; GET /v1/montrics/stages", codeOnly("not run")),
+  feat("Review and judging calls are a part of building of their own", "Montrics in the Hub; GET /v1/montrics/stages; loki stats stages", codeOnly("not run")),
   feat("The pull request says in which order to read its files", "loki start owner/repo#N", codeOnly("not run")),
   feat("After a person says a change was read too low, the exact line that makes Loki always look at that folder", "Needs you in the Hub", codeOnly("not run")),
   feat("A merged change that was reverted or rolled back leaves one proposed note, read by no run until a person approves it", "the Knowledge tab of a repository", codeOnly("not run")),

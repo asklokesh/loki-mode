@@ -18,7 +18,7 @@ import { cleanQuoted, redactSecrets } from "../util/redact.ts";
 import { rawHostId } from "../util/outbox.ts";
 import { deliveredHeadOf, outcomeRows, prRefOf } from "../util/receipt_record.ts";
 import { createExclusive, ensureSub, holderLive, listRuns, recordDir, repoId, withGate } from "../util/repo_record.ts";
-import { processStartTime } from "../util/run_pid.ts";
+import { processStartTime, runOwnerAlive } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { liveUrl } from "./after_deploy.ts";
 import { actAt, goesBackTo, linesFor, moveTo, placeOf, rollBack, verifiedReceipt, yesLine, type Place } from "./environments.ts";
@@ -272,6 +272,14 @@ export function personArms(record: string): Map<string, string> {
   return out;
 }
 
+/** Whether `head` is the commit of the run's own sealed tests on top of the commit it sealed (LOKI_COMMIT_WALL): the rule the Hub's yes to merge uses. */
+async function sealedChild(run: { path: string; run_id: string }, sealed: string, head: string): Promise<boolean> {
+  if (!run.path) return false;
+  const { headCovered, sealedHeadOf } = await import("../util/sealed_head.ts");
+  const own = sealedHeadOf(run.path, run.run_id, null);
+  return !("error" in own) && own.head === sealed && headCovered(run.path, run.run_id, own, head);
+}
+
 /** What Loki's own record says of this pull request: why nothing is armed, or whether Loki checked this very commit. It reads a verdict and writes none. */
 async function checkedByLoki(repoDir: string, change: string, head: string, env: NodeJS.ProcessEnv): Promise<{ refuse: string } | { checked: boolean }> {
   const unreadable = (why: string) => ({ refuse: `Loki's record of this repository could not be read (${why}), so nothing was armed.` });
@@ -283,21 +291,23 @@ async function checkedByLoki(repoDir: string, change: string, head: string, env:
     // outcomeRows and listRuns both swallow a read error, which must not pass for "Loki never ran here"
     if (existsSync(join(dir, "runs.jsonl"))) readFileSync(join(dir, "runs.jsonl"));
     if (!rec) return existsSync(join(dir, "record.json")) ? unreadable("a file in it is damaged or closed to you") : { checked: false };
-    const all = listRuns(rec.dir); // file order, oldest first: the last match is the newest run
-    const onThis = (url: string | null | undefined): boolean => {
-      const ref = url ? prRefOf(url) : null;
-      return ref !== null && ref.number === Number(change) && ref.host === rec.host && ref.repo.toLowerCase() === rec.repo;
-    };
+    // oldest first by the time in the run id: a run read in from another machine is written down later than it ran
+    const when = (p: { start: { run_id: string; started_at: string } }): string => /^e10-(\d{8}T\d{6})Z/.exec(p.start.run_id)?.[1] ?? p.start.started_at.replace(/[-:]/g, "").slice(0, 15);
+    const all = listRuns(rec.dir).sort((a, b) => when(a).localeCompare(when(b)));
+    // the number alone: this is the record of one repository, and one that was renamed has its older address in it
+    const onThis = (url: string | null | undefined): boolean => (url ? prRefOf(url)?.number === Number(change) : false);
     const mine = all.filter((p) => onThis(p.end?.pr_url));
     // a run still going has no address yet: it is this pull request's by its branch or its issue
     const same = (p: (typeof all)[number]): boolean => mine.some((m) => m.start.branch === p.start.branch || (m.start.issue !== null && m.start.issue === p.start.issue));
-    const run = [...all].reverse().find((p) => onThis(p.end?.pr_url) || (!p.end && same(p)));
+    // a run that died wrote no end and pushes nothing more: the run before it speaks, and only for the commit it sealed
+    const going = (p: (typeof all)[number]): boolean => !p.end && (p.start.host_id !== rawHostId() || runOwnerAlive(join(p.start.path, ".loki", "runs", p.start.run_id)));
+    const run = [...all].reverse().find((p) => onThis(p.end?.pr_url) || (going(p) && same(p)));
     if (!run) return { checked: false };
     if (!run.end) return { refuse: "Loki is still working on this pull request, so nothing was armed." };
     if (run.end.verdict !== "VERIFIED") return { refuse: `Loki's last run on this pull request ended ${run.end.verdict ?? "with no verdict"}, not VERIFIED, so nothing was armed. Merge it on the code host yourself if you have checked it.` };
     const sealed = deliveredHeadOf(rec.dir, run);
     if (sealed === null) return { refuse: "The commit Loki checked could not be read on this machine, so nothing was armed." };
-    if (sealed !== head) return { refuse: `Loki checked commit ${sealed.slice(0, 7)}; the pull request is now at ${head.slice(0, 7)}. Run it again, or merge it on the code host yourself.` };
+    if (sealed !== head && !(await sealedChild(run.start, sealed, head))) return { refuse: `Loki checked commit ${sealed.slice(0, 7)}; the pull request is now at ${head.slice(0, 7)}. Run it again, or merge it on the code host yourself.` };
     return { checked: true };
   } catch (e) {
     return unreadable(said(e));

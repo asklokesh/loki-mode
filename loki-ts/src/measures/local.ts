@@ -61,10 +61,14 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
   return { now: iso, pieces: [...groups.values()], deploys, ship_records: lines.length > 0 ? 1 : 0, read_at: { runs: iso, prs: [...outcomes.values()].map((o) => o.read_at).sort().pop() ?? null }, late: [], removed_runs: 0 };
 }
 
-/** The dollars and tokens of one run, one entry per cost event. A session that asked for its own agents says so on its session.started. */
+/** The dollars and tokens of one run, one entry per cost event and per judge call that cost something, as the Hub counts them (routes/montrics.ts). A session that asked for its own agents says so on its session.started. */
 function costsOf(run: string, events: ReturnType<typeof readEvents>): StageCost[] {
   const own = new Set(events.filter((e) => e.type === "session.started" && !!e.data["ultracode"]).map((e) => e.data["session_id"]));
-  return events.filter((e) => e.type === "cost").map((e) => {
+  const judged = events.filter((e) => e.type === "judge").flatMap((e): StageCost[] => {
+    const { key, usd } = e.data;
+    return typeof usd === "number" && usd > 0 ? [{ run, stage: e.stage ?? "", session: `judge:${String(key ?? "")}`, usd, seconds: null, own_agents: false, tokens: null }] : [];
+  });
+  const sessions = events.filter((e) => e.type === "cost").map((e) => {
     const { session_id, usd, duration_ms, source, input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens } = e.data;
     // one of the four missing means the split was not measured
     const tokens = typeof input_tokens === "number" && typeof cache_read_tokens === "number" && typeof cache_creation_tokens === "number" && typeof output_tokens === "number"
@@ -74,6 +78,7 @@ function costsOf(run: string, events: ReturnType<typeof readEvents>): StageCost[
     const measured = typeof usd === "number" && !(source === "cli-invoker-unmetered" && usd === 0);
     return { run, stage: e.stage ?? "", session: typeof session_id === "string" ? session_id : "", usd: measured ? usd : null, seconds: typeof duration_ms === "number" ? duration_ms / 1000 : null, own_agents: own.has(session_id), tokens };
   });
+  return [...sessions, ...judged];
 }
 
 /** How each run began, one entry per work.step event of its log. */
