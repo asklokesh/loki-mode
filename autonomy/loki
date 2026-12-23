@@ -11019,7 +11019,7 @@ main() {
                 git diff "$@" HEAD
             fi
             ;;
-        init|template|ship|import|issue|assets|try|remote|rc|code|context|ctx|voice|secure|council|compound|cluster|optimize|ultracode|monitor|watch|watchdog|cleanup|reset|dogfood|worktree|wt|trust-metrics|open)
+        init|template|ship|import|issue|assets|try|remote|rc|code|context|ctx|voice|secure|council|compound|cluster|optimize|ultracode|monitor|watch|watchdog|cleanup|reset|dogfood|worktree|wt|trust-metrics|open|trust|legacy|bench|syslog)
             # Removed commands. bin/loki refuses them first, one line each with the replacement (_loki_removed_suffix); this covers a direct call.
             echo "loki: 'loki $command' was removed. Run 'loki help' for the commands that replace it." >&2
             exit 2
@@ -11286,10 +11286,6 @@ main() {
             ;;
         estimate)
             cmd_estimate "$@"
-            ;;
-        trust)
-            echo "loki trust is gone: loki merge policy shows the record of each kind of change" >&2
-            return 2
             ;;
         telemetry|otel)
             # CLI consolidation (Phase A): 'otel' is a deprecated alias of 'telemetry'.

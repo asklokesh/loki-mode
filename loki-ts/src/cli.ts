@@ -129,10 +129,6 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return 2;
     }
 
-    case "trust":
-      process.stderr.write("loki trust is gone: loki merge policy shows the record of each kind of change\n");
-      return 2;
-
     case "rollback": {
       // v7.5.2: wire the checkpoint rollback API (was dead code per H4).
       const { runRollback } = await import("./commands/rollback.ts");

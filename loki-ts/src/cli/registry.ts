@@ -499,6 +499,10 @@ export const REGISTRY: readonly CmdSpec[] = [
   // ---- deprecated aliases ----
   cmd("run", "FOLD", "bash", "Deprecated alias of start", "Alias; use start", { migrate: "loki start" }),
   cmd("trust-metrics", "REMOVED", "bash", "Trust-layer metrics from the removed legacy loop's event log", "Nothing writes its sources since the legacy loop was removed", { migrate: "Use: loki status --json" }),
+  cmd("trust", "REMOVED", "bash", "The record of each kind of change, now in merge policy", "One policy decides what may merge without a reviewer", { migrate: "Use: loki merge policy, which shows the record of each kind of change" }),
+  cmd("legacy", "REMOVED", "bash", "Run the engine before Loki 10", "There is one engine since 11.0.0", { migrate: "There is one engine now; use: loki start \"<goal>\"" }),
+  cmd("bench", "REMOVED", "bash", "Benchmarks", "It ended in a refusal", { migrate: "Use: loki report scorecard" }),
+  cmd("syslog", "REMOVED", "bash", "System log forwarding", "It printed success without sending", { migrate: "Use: loki audit stream add NAME --to syslog+tls://HOST:PORT" }),
   cmd("serve", "FOLD", "bash", "Deprecated alias of api start", "Alias; use api start", { migrate: "loki control serve" }),
   cmd("open", "REMOVED", "bash", "Deprecated alias of dashboard open", "Alias; use dashboard open", { migrate: "Use: loki control serve" }),
 ];

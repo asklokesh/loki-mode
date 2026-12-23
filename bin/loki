@@ -633,6 +633,10 @@ _loki_removed_suffix() {
         why) printf '%s' 'Use: loki status' ;;
         next) printf '%s' 'Use: loki status' ;;
         test) printf '%s' 'It wrote test stubs for the removed legacy loop; use: loki start "add tests for <path>"' ;;
+        trust) printf '%s' 'Use: loki merge policy, which shows the record of each kind of change' ;;
+        legacy) printf '%s' 'There is one engine now; use: loki start "<goal>"' ;;
+        bench) printf '%s' 'Use: loki report scorecard' ;;
+        syslog) printf '%s' 'Use: loki audit stream add NAME --to syslog+tls://HOST:PORT' ;;
         failover) printf '%s' 'It configured the removed legacy loop; use: loki start "<goal>"' ;;
         *) return 1 ;;
     esac
@@ -642,14 +646,6 @@ if _loki_rm_suffix="$(_loki_removed_suffix "${1:-}")"; then
     exit 2
 fi
 unset _loki_rm_suffix
-
-# `loki legacy` was removed in 11.0.0 (LEGACY-ZERO W1-01): there is one engine.
-case "${1:-}" in
-    legacy)
-        echo "loki: 'loki legacy' was removed in Loki Mode 11.0.0. The previous engine and its engine-selection variable no longer exist; use the Loki 10 engine: loki \"<task>\", loki owner/repo#N, loki quick \"<task>\"." >&2
-        exit 2
-        ;;
-esac
 
 _loki_start_needs_bash() {
     # $@ = the start args (already know $1 = start). Return 0 (divert to bash) if
@@ -1029,10 +1025,10 @@ fi
 
 # Commands ported in Phase 2 -- route to Bun. Everything else goes to bash.
 # Two-token routes (provider show/list) match on the first token only. memory,
-# rollback, crash and trust have no bash twin: with no bun they say so and exit 1.
+# rollback and crash have no bash twin: with no bun they say so and exit 1.
 # The Bun dispatcher handles subcommand routing internally.
 case "${1:-}" in
-    version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|improve|completion|__complete|onboard|deploy|workspace|wide|mcp|acp)
+    version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|improve|completion|__complete|onboard|deploy|workspace|wide|mcp|acp)
         # v7.5.2: rollback added (wires loki-ts/src/commands/rollback.ts).
         # v7.5.3: internal added (hidden runtime hooks for Loki's own bash commands).
         # crash added (Crash Reporting Phase 0: inspect/manually submit local
