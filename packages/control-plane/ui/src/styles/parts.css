@@ -76,7 +76,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .skip{position:fixed;left:var(--s-4);top:-60px;z-index:30;padding:var(--s-2) var(--s-4);border-radius:var(--r-2);background:var(--ac);color:var(--on-ac);font-weight:var(--w-name)}
 .skip:focus{top:var(--s-2)}
 .lk-view{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
-.lk-scroll{flex:1;overflow:auto;min-height:0}
+.lk-scroll{position:relative;flex:1;overflow:auto;min-height:0}
 .lk-set{flex:1;display:flex;min-height:0}
 .lk-set>.lk-nav{flex:none;width:200px;border-right:1px solid var(--line);padding:var(--s-2) var(--s-2) var(--s-5)}
 .lk-pad.lk-nobot{padding-bottom:0}
@@ -240,7 +240,7 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 /* panel, menu, dialog, toast */
 .lk-panel{position:absolute;right:0;top:0;bottom:0;width:var(--panel);max-width:100%;background:var(--bg-raised);border-left:1px solid var(--line);display:flex;flex-direction:column;z-index:3;animation:lk-come var(--slow) var(--ease)}
 .lk-panel header{display:flex;align-items:center;gap:var(--s-1);min-height:var(--top);padding:0 var(--s-3) 0 var(--s-5);border-bottom:1px solid var(--line);flex:none}
-.lk-panel .lk-pbody{flex:1;overflow:auto;padding:var(--s-5);display:grid;gap:var(--s-5);align-content:start}
+.lk-panel .lk-pbody{position:relative;flex:1;overflow:auto;padding:var(--s-5);display:grid;gap:var(--s-5);align-content:start}
 .lk-panel footer{display:flex;gap:var(--s-2);padding:var(--s-3) var(--s-5);border-top:1px solid var(--line);flex:none}
 .lk-pbody:focus-visible{outline-offset:-2px}
 .lk-panel h2,.lk-dhead h2,.lk-empty h2,.lk-say{font-size:var(--t-lg);line-height:var(--l-lg);font-weight:var(--w-head)}
@@ -273,14 +273,14 @@ pre.lk-code{white-space:pre-wrap;overflow-wrap:anywhere}
 .lk-sect>.lk-sect{border:0;padding:0} .lk-sect>.lk-btn{justify-self:start} .lk-sect>.lk-each{padding:var(--s-2) 0;gap:var(--s-1)}
 .lk-read.lk-sect,.lk-scroll>:first-child>.lk-sect:first-child{border:0}
 .lk-sect>.lk-sect>h2{display:none}
-.lk-door-act{display:flex;gap:var(--s-2);flex-wrap:wrap} .lk-blocks,.lk-block{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-2);min-width:0} .lk-blocks.lk-blocks{gap:var(--s-4);margin:0;padding:0} .lk-blocks>.lk-btn,.lk-block>.lk-btn{justify-self:start} .lk-rows>.lk-block{padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.lk-door-act{display:flex;gap:var(--s-2);flex-wrap:wrap} .lk-blocks,.lk-block{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-2);min-width:0} .lk-blocks.lk-blocks{gap:var(--s-4);margin:0;padding:0} .lk-blocks>.lk-btn,.lk-block>:is(.lk-btn,.lk-tag){justify-self:start} .lk-rows>.lk-block{padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .lk-menu .lk-in{margin-bottom:var(--s-1);width:calc(100% - var(--s-1))}
 dialog.lk-dialog{position:fixed;inset:12dvh 0 auto 0;margin:0 auto;width:640px;max-width:calc(100% - 24px);max-height:76dvh;display:none;flex-direction:column;background:var(--bg-raised);color:var(--fg);border:0;padding:0;border-radius:var(--r-3);box-shadow:var(--shadow);animation:lk-come var(--slow) var(--ease)}
 dialog.lk-dialog[open]{display:flex}
 dialog.lk-dialog.lk-slim{width:480px}
 dialog::backdrop{background:var(--scrim)}
 .lk-dhead{display:flex;align-items:center;justify-content:space-between;padding:var(--s-4) var(--s-4) 0 var(--s-5)}
-dialog.lk-dialog .lk-dbody{padding:var(--s-4) var(--s-5) var(--s-5);display:grid;gap:var(--s-4);overflow:auto}
+dialog.lk-dialog .lk-dbody{position:relative;padding:var(--s-4) var(--s-5) var(--s-5);display:grid;gap:var(--s-4);overflow:auto}
 dialog.lk-dialog footer{display:flex;justify-content:flex-end;gap:var(--s-2);padding:var(--s-3) var(--s-5);border-top:1px solid var(--line)}
 .lk-toasts{position:fixed;left:var(--s-4);bottom:var(--s-4);z-index:10;display:grid;gap:var(--s-2);justify-items:start}
 .lk-toast{display:flex;align-items:center;gap:var(--s-3);max-width:360px;padding:var(--s-2) var(--s-2) var(--s-2) var(--s-4);background:var(--bg-raised);border-radius:var(--r-3);box-shadow:var(--shadow);animation:lk-come var(--slow) var(--ease)}

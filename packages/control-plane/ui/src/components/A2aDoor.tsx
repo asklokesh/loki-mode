@@ -5,6 +5,7 @@ import { cancelA2aTask, getA2aTasks, putA2aCaller, removeA2aCaller, type A2aAnsw
 import { Button, TextField } from "./Controls";
 import { Empty, Loading, Time, Unread } from "./Status";
 import { DataTable, type Column } from "./Table";
+import { byName } from "../lib/wide";
 
 const WORD: Record<string, string> = {
   TASK_STATE_INPUT_REQUIRED: "Waiting for a yes", TASK_STATE_SUBMITTED: "Queued", TASK_STATE_WORKING: "Running",
@@ -43,7 +44,7 @@ export function A2aDoor() {
     cancelA2aTask(id).then(load, (e: unknown) => setError({ off: false, message: (e as Error).message })).finally(() => setBusy(false));
   };
   const cols: Column<Row>[] = [
-    { key: "caller", label: "Who called", w: 180, cell: (r) => <span className="lk-cut">{r.caller}</span> },
+    { key: "caller", label: "Who called", w: 180, cell: (r) => <span className="lk-cut" title={r.caller}>{byName(r.caller)}</span> },
     { key: "text", label: "Task", cell: (r) => <span className="lk-cut">{r.text}</span> },
     { key: "state", label: "State", w: 160, cell: (r) => WORD[r.state] ?? r.state },
     { key: "at", label: "Sent", w: 110, cell: (r) => <Time at={r.at} /> },

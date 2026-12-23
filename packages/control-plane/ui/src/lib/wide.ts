@@ -79,7 +79,7 @@ export const PLACE_WORD: Record<ItemPlace, string> = { in: "Needs the change", u
 export const PLACE_ORDER: ItemPlace[] = ["in", "unsure", "out", "unread"];
 
 /** A person's name or Loki, from a Who. */
-export const whoName = (w: { kind: string; id: string } | null | undefined): string => (!w ? "" : w.kind === "loki" ? "Loki" : w.id.startsWith("user:") ? w.id.slice(5).replace(/@[^@]*$/, "") : w.id.replace(/^[a-z]+:/i, ""));
+export const whoName = (w: { kind: string; id: string } | null | undefined): string => (!w ? "" : w.kind === "loki" ? "Loki" : /^(user|service):/.test(w.id) ? w.id.replace(/^[a-z]+:|@[^@]*$/g, "") : w.id.replace(/^[a-z]+:/i, ""));
 /** The same name from a recorded actor label such as user:tomas@main. */
 export const byName = (label: string): string => whoName({ kind: "person", id: label });
 

@@ -49,7 +49,7 @@ export function OrgReady({ org }: { org?: string }) {
       <p className="lk-f2">{data.say}</p>
       {failed ? <Note tone="bad">{failed}</Note> : null}
       {data.can.scan ? (
-        <form onSubmit={scan}>
+        <form className="lk-block" onSubmit={scan}>
           <TextField kind="code" label="Organisation or owner" value={owner} placeholder={data.owner ?? ""} onChange={(e) => setOwner(e.target.value)} />
           <Button type="submit" busy={busy}>Scan</Button>
         </form>
