@@ -29,22 +29,7 @@ export const DEFAULT_TIMEOUT_MS = 600_000;
 export const DEFAULT_MAX_USD = 1;
 const KILL_GRACE_MS = 2_000;
 
-interface Live { pgid: number; terminate: (why: "cancelled" | "timeout") => void }
-const live = new Map<string, Live>();
-
 const defaultKill = (pgid: number, sig: NodeJS.Signals): void => { process.kill(-pgid, sig); };
-
-/** Cancel a running job. The target is the pgid recorded on the row, and it must match the live job this process spawned. */
-export function cancelJob(db: Db, messageId: string): boolean {
-  const m = getMessage(db, messageId);
-  const j = live.get(messageId);
-  if (!m || m.status !== "running" || !j || m.pgid === null || m.pgid <= 1 || m.pgid !== j.pgid) return false;
-  j.terminate("cancelled");
-  return true;
-}
-
-/** The ids of jobs this process is currently running (shutdown, tests). */
-export const liveJobs = (): string[] => [...live.keys()];
 
 export async function runAskJob(db: Db, messageId: string, o: WorkerOpts): Promise<AskStatus> {
   const msg = getMessage(db, messageId);
@@ -78,26 +63,26 @@ export async function runAskJob(db: Db, messageId: string, o: WorkerOpts): Promi
         child = spawn(cmd!, args, { cwd: jobDir, detached: true, shell: false, stdio: ["pipe", "pipe", "pipe"], env: { ...childEnv(), ...mcpEnv } });
       } catch (e) { resolve(fail(`could not start ${cmd}: ${(e as Error).message}`)); return; }
       const state = newState();
-      let buf = "", errTail = "", ended: "timeout" | "cancelled" | undefined, settled = false;
+      let buf = "", errTail = "", ended: "timeout" | undefined, settled = false;
       const kill = o.kill ?? defaultKill;
 
       child.once("error", (e) => { if (settled) return; settled = true; clearTimers(); resolve(fail(`could not start ${cmd}: ${e.message}`)); });
       child.once("spawn", () => {
         const pid = child.pid ?? 0;
-        if (pid > 1) { setRunning(db, messageId, pid, pid); live.set(messageId, { pgid: pid, terminate }); } // detached: pgid === pid
+        if (pid > 1) { setRunning(db, messageId, pid, pid); } // detached: pgid === pid
       });
 
       let timer: ReturnType<typeof setTimeout> | undefined, escalate: ReturnType<typeof setTimeout> | undefined;
-      const clearTimers = () => { clearTimeout(timer); clearTimeout(escalate); live.delete(messageId); };
-      function terminate(why: "timeout" | "cancelled"): void {
+      const clearTimers = () => { clearTimeout(timer); clearTimeout(escalate); };
+      function terminate(): void {
         if (ended) return;
-        ended = why;
+        ended = "timeout";
         const pgid = getMessage(db, messageId)?.pgid ?? 0; // the recorded group only
         if (pgid <= 1) return;
         try { kill(pgid, "SIGTERM"); } catch { /* already gone */ }
         escalate = setTimeout(() => { try { kill(pgid, "SIGKILL"); } catch { /* already gone */ } }, KILL_GRACE_MS);
       }
-      timer = setTimeout(() => terminate("timeout"), o.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+      timer = setTimeout(() => terminate(), o.timeoutMs ?? DEFAULT_TIMEOUT_MS);
 
       const take = (line: string) => { for (const ev of parseLine(provider, line, state)) appendEvent(db, messageId, ev.kind, ev.payload); };
       child.stdout!.on("data", (d: Buffer) => {
@@ -120,7 +105,6 @@ export async function runAskJob(db: Db, messageId: string, o: WorkerOpts): Promi
         let status: AskStatus;
         let error: string | null = null;
         if (ended === "timeout") { status = "timeout"; error = `timed out after ${Math.round((o.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 1000)}s`; }
-        else if (ended === "cancelled") { status = "interrupted"; error = "cancelled"; }
         else if ((out.costUsd ?? 0) > maxUsd || (out.status === "failed" && /budget/i.test(out.error ?? ""))) { status = "over_budget"; error = `over the $${maxUsd.toFixed(2)} budget`; }
         else if (out.status === "failed") { status = "failed"; error = [out.error, code ? `exit ${code}` : "", errTail.trim().slice(-500)].filter(Boolean).join("; "); }
         else status = "done";
