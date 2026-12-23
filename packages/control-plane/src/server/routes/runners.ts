@@ -20,7 +20,7 @@ import { sameOrigin } from "./session_control.ts";
 import { readRunnerBaseId, runnerName } from "../../../../../loki-ts/src/e10ext/runner_report.ts";
 import { kidOf } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 
-/** live: heard within 3 report intervals (the CLI and the worker report every 60 s). quiet: heard within a day. gone: older; only gone can be forgotten. */
+/** live: heard within 3 report intervals (the CLI and the worker report every 60 s). quiet: heard within a day. gone: older; only gone can be forgotten (forget, and forgetGone by itself). */
 export const LIVE_MS = 3 * 60_000;
 export const GONE_MS = 24 * 60 * 60_000;
 export const MAX_BODY = 8_000;
@@ -80,10 +80,15 @@ export function report(sqlite: Database, db: RouteCtx["db"], b: Record<string, u
   const hasRun = b.source !== undefined || b.run_id !== undefined;
   if (hasRun && (typeof b.source !== "string" || !SOURCE_RE.test(b.source) || typeof b.run_id !== "string" || !RUN_RE.test(b.run_id))) return bad("source must be 16 hex and run_id a run id (both or neither)");
   const now = (o.now ?? new Date()).toISOString(), org = o.orgId ?? "";
-  let first = false, changed: string | null = null, refused = false;
+  let first = false, changed: string | null = null, full = 0;
   sqlite.transaction(() => {
     const prev = sqlite.query("select name, kind, version, where_kind, pool from runners where org_id = ? and id = ?").get(org, r.id as string) as { name: string; kind: string; version: string | null; where_kind: string | null; pool: string | null } | null;
-    if (!prev && (sqlite.query("select count(*) n from runners where org_id = ?").get(org) as { n: number }).n >= MAX_RUNNERS) { refused = true; return; }
+    const held = (): number => (sqlite.query("select count(*) n from runners where org_id = ?").get(org) as { n: number }).n;
+    if (!prev && held() >= MAX_RUNNERS) {
+      forgetGone(sqlite, db, o.now ?? new Date(), org); // a full store first drops what it would forget anyway, then counts again
+      const n = held();
+      if (n >= MAX_RUNNERS) { full = n; return; }
+    }
     if (!prev) {
       first = true;
       sqlite.query("insert into runners (org_id, id, name, kind, version, capacity, holding, where_kind, pool, first_seen, last_heard_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -107,8 +112,8 @@ export function report(sqlite: Database, db: RouteCtx["db"], b: Record<string, u
     }
     if (hasRun) sqlite.query("insert or ignore into runner_runs (org_id, source_id, run_id, runner_id, linked_at) values (?, ?, ?, ?, ?)").run(org, b.source as string, b.run_id as string, r.id as string, now);
   }).immediate();
-  if (refused) return { status: 429, body: { error: `this store already holds ${MAX_RUNNERS} runners; forget gone ones first`, code: "runner_limit" } };
-  pruneClaims(sqlite, o.now ?? new Date());
+  if (full) return { status: 429, body: { error: `this store already holds ${full} runners that are live, quiet or machines; forget gone machines first`, code: "runner_limit" } };
+  pruneClaims(sqlite, db, o.now ?? new Date(), org);
   return { status: 200, body: { ok: true, id: r.id, first_seen: first } };
 }
 
@@ -144,13 +149,29 @@ export function setRunnerKey(sqlite: Database, db: RouteCtx["db"], id: string, b
   return out;
 }
 
+/** Forgets by itself the gone rows that are replaced rather than return: a pod, a container, a CI runner. A gone machine stays for the owner, and a row
+ *  whose key the owner trusted or revoked stays, so the mark is never lost. Run claims stay, as in forget; a later report brings a runner back. */
+export function forgetGone(sqlite: Database, db: RouteCtx["db"], now: Date, orgId = ""): number {
+  const where = "from runners where org_id = ? and last_heard_at <= ? and where_kind in ('pod', 'container', 'ci') and (key_state is null or key_state = 'claimed')";
+  const cut = new Date(now.getTime() - GONE_MS).toISOString();
+  let n = 0;
+  sqlite.transaction(() => {
+    n = (sqlite.query(`select count(*) n ${where}`).get(orgId, cut) as { n: number }).n;
+    if (!n) return;
+    audit(db, { kind: "runner.forget", target: "gone", result: "ok", detail: `by itself: ${n} gone pod, container or CI runners` });
+    sqlite.query(`delete ${where}`).run(orgId, cut);
+  }).immediate();
+  return n;
+}
+
 let lastPrune = 0;
-/** A claim whose run never reached the store within a day is dropped (at most once every 10 minutes). */
-function pruneClaims(sqlite: Database, now: Date): void {
+/** At most once every 10 minutes: a claim whose run never reached the store within a day is dropped, and gone pods are forgotten (forgetGone). */
+function pruneClaims(sqlite: Database, db: RouteCtx["db"], now: Date, orgId: string): void {
   if (now.getTime() - lastPrune < 10 * 60_000) return;
   lastPrune = now.getTime();
   try {
     sqlite.query("delete from runner_runs where linked_at < ? and not exists (select 1 from runs r where r.source_id = runner_runs.source_id and r.run_id = runner_runs.run_id)").run(new Date(now.getTime() - GONE_MS).toISOString());
+    forgetGone(sqlite, db, now, orgId);
   } catch { /* best effort */ }
 }
 

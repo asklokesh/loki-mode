@@ -433,5 +433,30 @@ await leg("RN-S8 the list says how many runners are live, quiet and gone whateve
   a.close();
 });
 
+// Last on purpose: the far-future clock moves the module's ten-minute prune mark.
+await leg("RN27 gone pods are forgotten by themselves: not a machine, a quiet pod or a gone pod with a trusted or revoked key; a full store of gone pods takes a new runner, a full store of live ones answers 429", async () => {
+  const a = mk(), rid = (c: string) => `rn_${c.repeat(22)}`, ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+  const gone = ago(R.GONE_MS + 1000), quiet = ago(3_600_000);
+  const add = (id: string, where: string, heard: string, key: string | null = null) => sq(a).query("insert into runners (org_id, id, name, kind, where_kind, key_state, first_seen, last_heard_at) values ('', ?, 'p', 'cli', ?, ?, ?, ?)").run(id, where, key, heard, heard);
+  await ingest(a, SRC, "p-1", { done: true });
+  add(rid("P"), "pod", gone); add(rid("M"), "machine", gone); add(rid("Q"), "pod", quiet); add(rid("T"), "pod", gone, "trusted"); add(rid("V"), "container", gone, "revoked"); add(rid("C"), "ci", gone, "claimed");
+  sq(a).query("insert into runner_runs (org_id, source_id, run_id, runner_id, linked_at) values ('', ?, 'p-1', ?, ?)").run(SRC, rid("P"), gone);
+  eq(R.forgetGone(sq(a), a.db, new Date()), 2, "the gone pod and the gone CI runner");
+  eq((await list(a)).map((r) => r.id).sort(), [rid("M"), rid("Q"), rid("T"), rid("V")], "kept; p-1 does not come back as unnamed");
+  eq((sq(a).query("select target, result from actions where kind = 'runner.forget'").all() as unknown[]), [{ target: "gone", result: "ok" }], "one audit row for the pass");
+  eq(R.forgetGone(sq(a), a.db, new Date()), 0, "nothing left");
+  eq((sq(a).query("select count(*) n from actions where kind = 'runner.forget'").get() as { n: number }).n, 1, "no row when none is deleted");
+  add(rid("D"), "pod", gone);
+  eq(R.report(sq(a), a.db, { runner: ident() }, { now: new Date(Date.now() + 11 * 60_000) }).status, 200, "a report runs the pass");
+  eq(sq(a).query("select 1 x from runners where id = ?").get(rid("D")), null, "forgotten on a report");
+  const fill = (where: string, heard: string) => sq(a).query("with recursive s(i) as (select 1 union all select i + 1 from s where i < ?) insert into runners (org_id, id, name, kind, where_kind, first_seen, last_heard_at) select '', 'f' || i, 'f', 'cli', ?, ?, ? from s").run(R.MAX_RUNNERS, where, heard, heard);
+  fill("pod", gone);
+  eq(R.report(sq(a), a.db, { runner: ident({ id: rid("N") }) }).status, 200, "a full store of gone pods takes a new runner");
+  fill("pod", new Date().toISOString());
+  const no = R.report(sq(a), a.db, { runner: ident({ id: rid("Z") }) });
+  eq([no.status, no.body.code], [429, "runner_limit"], "a full store of live runners");
+  a.close();
+});
+
 process.stdout.write(out.join("\n") + "\n");
 process.exit(0);
