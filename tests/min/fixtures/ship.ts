@@ -1097,6 +1097,52 @@ await leg("G1 only a VERIFIED change of a kind the team allows, with no open hol
   seal(dir);
   has((await ask()).reasons, "dependencies changes need a reviewer", "a kind not allowed");
 });
+await leg("G5 a commit of somebody else under a sealed one needs a person: the receipts must reach down to the base without a gap", async () => { // plant: ask only for the receipt of the head
+  const dir = mkRepo({ approvers, merge_without_review: ["docs"] });
+  earned(dir, (i) => `docs/earned-${i}.md`);
+  await allow(dir, "docs");
+  await greeted(dir);
+  const base = head(dir);
+  let k = 0;
+  const loki = (o: Record<string, unknown> = {}): string => { const sha = put(dir, { [`docs/loki-${++k}.md`]: "x\n" }); seal(dir, o); return sha; };
+  const stranger = (): string => {
+    mkdirSync(join(dir, "docs"), { recursive: true });
+    writeFileSync(join(dir, `docs/other-${++k}.md`), "y\n");
+    git(dir, "add", `docs/other-${k}.md`);
+    git(dir, "-c", "user.name=Mallory", "commit", "-qm", "mine");
+    return head(dir);
+  };
+  const ask = async () => { await greets(dir); return merge.mergeAnswer(place(dir), base, head(dir)); };
+  const from = (): void => void git(dir, "reset", "-q", "--hard", base);
+  loki(); loki();
+  eq((await ask()).reasons, [], "two commits of Loki's, each measured from the one below");
+  from(); loki();
+  const s = stranger(); loki();
+  const over = await ask();
+  eq([over.may, over.reasons], [false, [`commit ${s.slice(0, 12)} by Mallory is in this change, and no VERIFIED run of Loki covers it`]], "a stranger's commit between two of Loki's");
+  from();
+  const low = stranger(); loki(); loki();
+  has((await ask()).reasons, `commit ${low.slice(0, 12)} by Mallory`, "a stranger's commit below both");
+  from(); loki();
+  const bad = loki({ badsig: true }); loki();
+  has((await ask()).reasons, `commit ${bad.slice(0, 12)} by t `, "a link whose signature does not hold");
+  // the base moved and was merged into the branch: the merge itself is nobody's work when it is exactly what git makes of the two
+  from(); const first = loki();
+  git(dir, "checkout", "-q", "--detach", base);
+  const moved = put(dir, { "docs/base.md": "b\n" });
+  const merged = (extra: boolean): void => {
+    git(dir, "checkout", "-q", "--detach", first);
+    git(dir, "merge", "-q", "--no-ff", "-m", "update", moved);
+    if (extra) { writeFileSync(join(dir, "docs/slipped.md"), "z\n"); git(dir, "add", "docs/slipped.md"); git(dir, "commit", "-q", "--amend", "--no-edit"); }
+    seal(dir, { verdict: "NOT_PROVEN", base: first, more: { proof: undefined, held_by: [{ kind: "no agent-independent proof" }], checks: [{ name: "unit", result: "pass" }] } });
+    loki();
+  };
+  const now = async () => { await greets(dir); return (await merge.mergeAnswer(place(dir), moved, head(dir))).reasons; };
+  merged(false);
+  eq(await now(), [], "a plain merge of the base");
+  merged(true);
+  has(await now(), "no VERIFIED run of Loki covers it", "a merge that carries something of its own");
+});
 await leg("G3 a kind is what a file is: code in a folder named docs and a list of pinned packages are not documents", () => {
   const of = (...paths: string[]) => change.categoryOf(paths);
   eq([of("docs/server.js"), of("src/doc/parser.ts"), of("requirements-dev.txt"), of("CMakeLists.txt")], ["code", "code", "dependencies", "code"], "not documents");

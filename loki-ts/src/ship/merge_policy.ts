@@ -8,6 +8,7 @@
 //   the signed allow line: keep. The earn bar: keep. Never alone for data: keep.
 //   guarded paths: keep; it already matches every file under .loki/, so the journey files need no row of their own
 //   a VERIFIED receipt and the holds: keep
+//   no commit of anybody else under it (13.23.1): the receipts reach down to the base without a gap
 //   a confirmed journey passes on this commit (13.23.0): a check that runs, not a case a reader judges
 // The delivery switch lives here too: off unless the newest signed deliver line of a person says on. Anything that cannot be read is off.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -18,7 +19,7 @@ import { isSettled, keptAsDelivered, settledOf, takenBack } from "../measures/ke
 import type { CardRow } from "../metrics/scorecard.ts";
 import { actIds, appendShip, newShipId, personOf, readShip, sessionProblem, shipFile, shipRecordDir, type ActIds, type ReadLine } from "./ledger.ts";
 import { CATEGORIES, categoryOf, changeOf, type Category } from "./change.ts";
-import { verifiedReceipt, type Place } from "./environments.ts";
+import { uncovered, verifiedReceipt, type Place } from "./environments.ts";
 import { judgeDir } from "./after_deploy.ts";
 import { holdsOf, holdStates, moreHolds, waitingFor } from "./holds.ts";
 import { POLICY_FILE, productionPolicy } from "./targets.ts";
@@ -221,6 +222,10 @@ export async function mergeAnswer(p: Place, base: string, head: string): Promise
   if (guarded) reasons.push(guarded);
   const receipt = await verifiedReceipt(p.repoDir, p.recordDir, head);
   if ("why" in receipt) reasons.push(`only a VERIFIED change may merge without a reviewer: ${receipt.why}`);
+  else {
+    const gap = await uncovered(p.repoDir, p.recordDir, base, head);
+    if (gap) reasons.push(gap);
+  }
   const asked = "why" in receipt ? "" : receipt.asked;
   const found = holdsOf(change, asked);
   // the same reading a production deploy gets, asked only when nothing else already needs a reviewer
