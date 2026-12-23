@@ -124,7 +124,7 @@ export type RetentionKind = (typeof RETENTION_KINDS)[number];
 export type Retention = Record<RetentionKind, number | null>;
 const DAY_MS = 86_400_000;
 /** Rows that are settings or marks kept as audit rows, and the record of the retention itself: never pruned. */
-const KEPT_ACTIONS = "kind != 'hub.queue_settings' and kind not like 'retention.%'", KEPT_AUDIT = "action not like 'fixture.cleanup%'";
+const KEPT_ACTIONS = "kind not in ('hub.queue_settings', 'switch.repair_by') and kind not like 'retention.%'", KEPT_AUDIT = "action not like 'fixture.cleanup%'";
 
 export function getRetention(sqlite: Database, org: string): Retention {
   const rows = sqlite.query("select kind, days from retention where org_id = ?").all(org) as { kind: RetentionKind; days: number }[];

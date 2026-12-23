@@ -133,6 +133,7 @@ export function auditSteps(db: Db, repo: string, org: string | null, got: Record
 
 export const REPAIR_STARTED = "Loki started a repair for this change.";
 const REPAIR_OF_REPAIR = "Loki did not start a repair: this change was already a repair. It waits for you.";
+const REPAIR_NOT_KNOWN = "Loki did not start a repair: it cannot tell whether this change was already one. It waits for you.";
 
 /** Why the person who turned the switch on may not start this work any more, or null. The Hub's own owner always may. */
 function repairRightLost(db: Db, org: string, person: string | null, repo: string): string | null {
@@ -160,12 +161,18 @@ function repairTakenBack(db: Db, r: Delivering, s: DeliverStep & { change: strin
   if (sqlite.query("select 1 x from queue_items where json_extract(case when json_valid(request) then request end, '$.via') = ?").get(via)) return;
   const row = (result: string, say: string, item: string | null = null): void =>
     recordAction(sqlite, { actor: BY, kind: "delivery.repair", target, result, org, detail: JSON.stringify({ say, item }) });
-  // the change was itself a repair when a repair item, or the change that item belongs to, made its run; with no run to read, an earlier repair here is enough to wait
+  // the change was itself a repair when a repair item, or the change that item belongs to, made its run
   const wasRepair = rec.run_id
     ? sqlite.query(`select 1 x from queue_items where lower(repo) = lower(?) and json_extract(case when json_valid(request) then request end, '$.via') like 'repair:%'
         and (json_extract(case when json_valid(result) then result end, '$.run_id') = ? or change_id in (select change_id from runs where run_id = ?))`).get(r.repo, rec.run_id, rec.run_id)
-    : sqlite.query("select 1 x from actions where kind = 'delivery.repair' and lower(target) like lower(?) and org_id = ?").get(`${r.repo}#%`, org);
+      // the queue drops a finished item after a while; the row of its start stays and names it
+      ?? sqlite.query(`select 1 x from actions a join runs x on x.started_by = 'queue:' || json_extract(case when json_valid(a.detail) then a.detail end, '$.item')
+        where a.kind = 'delivery.repair' and a.result = 'ok' and a.org_id = ? and (x.run_id = ? or x.change_id in (select change_id from runs where run_id = ?))`).get(org, rec.run_id, rec.run_id)
+    : null;
   if (wasRepair) return row("refused", REPAIR_OF_REPAIR);
+  // a run this Hub never read cannot be told from a repair's, so one repair started here before is enough to wait
+  const known = !!rec.run_id && !!sqlite.query("select 1 x from runs where run_id = ?").get(rec.run_id);
+  if (!known && sqlite.query("select 1 x from actions where kind = 'delivery.repair' and result = 'ok' and lower(substr(target, 1, ?)) = lower(?) and org_id = ?").get(r.repo.length + 1, `${r.repo}#`, org)) return row("refused", REPAIR_NOT_KNOWN);
   const person = (sqlite.query("select detail from actions where kind = 'switch.repair_by' and org_id = ? order by id desc limit 1").get(org) as { detail: string | null } | null)?.detail?.replace(/, away$/, "") ?? null;
   const lost = repairRightLost(db, org, person, r.repo);
   if (lost) return row("failed", `The repair could not start: ${lost}.`);
@@ -178,8 +185,7 @@ ${data(s.say)}
 Title of the change: ${data(rec.title)}
 </untrusted-taken-back-change>`;
   row("intent", "");
-  const by = (sqlite.query("select by from org_switches where org_id = ? and name = 'repair'").get(org) as { by: string } | null)?.by;
-  const q = enqueueHubBrief(sqlite, { brief, repo: r.repo, via, by });
+  const q = enqueueHubBrief(sqlite, { brief, repo: r.repo, via, by: person ?? undefined });
   if (q.status !== 200 && q.status !== 201) return row("failed", `The repair could not start: ${String(q.body.error ?? "the queue refused it").slice(0, 300).replace(/\.$/, "")}.`);
   row("ok", REPAIR_STARTED, (q.body.item as { id?: string } | undefined)?.id ?? null);
 }

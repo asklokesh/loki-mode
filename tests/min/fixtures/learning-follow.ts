@@ -265,8 +265,13 @@ await leg("F11 a change Loki took back gets one repair where the switch is on, n
   await pass(first); eq([items().length, say("7")], [1, "Loki started a repair for this change."], "one repair");
   await pass(first); eq(items().length, 1, "the same step again");
   await pass(back("8", "r8", "Dana")); eq([items().length, say("8")], [1, null], "a person took it back");
-  sql.query("update queue_items set state = 'done', result = '{\"run_id\":\"r9\"}' where id = ?").run(items()[0]!.id);
+  const first11 = items()[0]!.id;
+  sql.query("update queue_items set state = 'done', result = '{\"run_id\":\"r9\"}' where id = ?").run(first11);
   await pass(back("9", "r9", null)); eq([items().length, say("9")], [1, "Loki did not start a repair: this change was already a repair. It waits for you."], "a repair is not repaired");
+  await pass(back("10", "r10", null)); eq([items().length, say("10")], [1, "Loki did not start a repair: it cannot tell whether this change was already one. It waits for you."], "a run this Hub never read, after a repair here"); // plant: start when the run is unknown
+  sql.query("delete from queue_items").run();
+  sql.query("insert into runs (source_id, run_id, started_by, change_id, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values ('s11', 'r11', ?, 'c11', 0, 0, 0, 0, 0, 0, 0)").run(`queue:${first11}`);
+  await pass(back("11", "r11", null)); eq([items().length, say("11")], [0, "Loki did not start a repair: this change was already a repair. It waits for you."], "the queue dropped the finished item"); // plant: read queue_items only
   on.delete(a);
   h11.close();
 });

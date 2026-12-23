@@ -142,6 +142,14 @@ await leg("the rule starts safe fixes by itself: none without the number, the nu
   done(); holesTick(f.db.$client, day(2)); eq(items(), 3, "nothing is started twice");
   const rows = (await api(f, "GET", "/v1/holes", tok)).json.holes as { name: string; say: string }[];
   eq(rows.filter((r) => r.say.startsWith("Waits for you: the fix Loki started did not clear it.")).length, 3, "the waiting sentence");
+  // a refused start keeps what the rule tried before, and a repository that left the organisation is not started
+  const { setQueueSettings } = await import(join(CP, "server/routes/queue.ts")), sql = f.db.$client;
+  await api(f, "PUT", "/v1/holes/scans", tok, scan("acme/api", "ffff115", { holes: [hole(1, "1.0.1"), hole(5, "1.0.1")] }));
+  setQueueSettings(sql, { max_open: 0 }); holesTick(sql, day(3)); setQueueSettings(sql, { max_open: null });
+  eq([items(), (sql.query("select count(*) n from hole_findings where group_key like '{%'").get() as { n: number }).n], [3, 3], "refused by the queue"); // plant: clear every claim on a refusal
+  const own = (org: string) => sql.query("update project_repos set org_id = ? where repo = 'acme/api'").run(org);
+  own("beta"); holesTick(sql, day(4)); eq(items(), 3, "another organisation's repository now"); // plant: no check of the organisation
+  own("acme"); holesTick(sql, day(4)); eq(items(), 4, "the new hole is tried once it may be");
   f.stop();
 });
 await leg("a scan on request is a queue item of kind scan that the default lease does not take; a second click finds the open one", async () => {

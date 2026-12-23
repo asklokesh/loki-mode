@@ -14,7 +14,7 @@ import { httpSource, movedLine, addressRefusal } from "../../../../../loki-ts/sr
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
 import { readSecret } from "../../db/people.ts";
-import { ownerOrg } from "../../db/tenancy.ts";
+import { ownerOrg, tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
@@ -134,7 +134,7 @@ export function mount(ctx: RouteCtx): void {
     const waits = (w: Watched): string => {
       const at = readsAt(w);
       if (at) return `Loki reads ${w.query} by itself at ${at}, one window after the change went live.`;
-      if (!w.live_at && reads) return `Loki reads ${w.query} when the change goes live through delivery. You can also say when it went live.`;
+      if (!w.live_at && reads && (tenantOf(db, w.repo) ?? "") === org) return `Loki reads ${w.query} when the change goes live through delivery. You can also say when it went live.`;
       return `${w.query} has not been read yet`;
     };
     const watched = rows.map((w) => ({

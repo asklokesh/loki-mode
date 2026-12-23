@@ -257,9 +257,13 @@ export function startFixes(ctx: RouteCtx, a: { by: string; groups: string[]; aut
     }
     const q = enqueueHubBrief(sqlite, { brief: maskForModel(b.brief), repo: g.repo, via: "holes", ...(auto ? { by: auto.person } : {}) });
     if (q.status !== 200 && q.status !== 201) {
-      // nothing was started, so the claim goes; the day's count keeps the try
-      if (auto) for (const r of mine) mark(r, { groupKey: null });
-      refused.push({ key, why: clean(String(q.body.error ?? "The queue refused it."), 300) });
+      const why = clean(String(q.body.error ?? "The queue refused it."), 300);
+      if (auto) {
+        // nothing was started, so this claim goes and an earlier one stays: what the rule tried before is not tried again. The day's count keeps the try
+        for (const r of mine) mark(r, { groupKey: r.claim ? JSON.stringify(r.claim) : null });
+        audit(db, { kind: "holes.fix", target: g.repo, result: "failed", detail: `${a.by} could not start ${key}: ${why}`, org: org || undefined });
+      }
+      refused.push({ key, why });
       continue;
     }
     const item = (q.body.item as { id?: string } | undefined)?.id ?? null;
@@ -302,7 +306,9 @@ function holesFixPass(ctx: RouteCtx, now: Date): void {
       const { rows } = holeRows(db, sqlite, { orgs: [org], repos: null }, at);
       const next = rows.find((r) => {
         const g = r.group;
-        if (!g || g.kind !== "safe" || tried.has(g.key) || g.steps.some((s) => s.comes.length > 0) || lostRight(db, sqlite, org, by, g.repo) || distrusted(sqlite, g.repo)) return false;
+        // a repository that moved to another organisation since its scan is not this rule's any more
+        if (!g || (tenantOf(db, g.repo) ?? "") !== org || g.repo.startsWith("checkout.local/")) return false;
+        if (g.kind !== "safe" || tried.has(g.key) || g.steps.some((s) => s.comes.length > 0) || lostRight(db, sqlite, org, by, g.repo) || distrusted(sqlite, g.repo)) return false;
         const mine = rows.filter((x) => x.group?.key === g.key);
         // a group holds every safe step of its repository: it starts only when it holds a hole the rule never tried, so the same failure is not tried twice
         return mine.some((x) => x.claim === null) && mine.every((x) => x.f.gone_at === null && x.f.judged && (x.state === "open" || x.state === "came back"));
