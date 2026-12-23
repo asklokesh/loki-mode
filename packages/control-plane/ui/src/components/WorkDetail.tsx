@@ -582,7 +582,7 @@ export const UNDO_SAYS: Record<DeliverUndo, string> = {
 };
 
 /** What Loki did with one pull request, one line a step, pure in its props. Undo shows only where the server says can_undo. */
-export function DeliveryStepsView({ change, busy = false, said = null, onRetry, onUndo }: { change: DeliveryChangeView; busy?: boolean; said?: { t: string; bad: boolean } | null; onRetry: () => void; onUndo: (step: number) => void }) {
+export function DeliveryStepsView({ change, repo, busy = false, said = null, onRetry, onUndo }: { change: DeliveryChangeView; repo?: string; busy?: boolean; said?: { t: string; bad: boolean } | null; onRetry: () => void; onUndo: (step: number) => void }) {
   const [asked, setAsked] = useState<number | null>(null);
   const cur = change.steps.find((s) => s.n === asked && s.can_undo && s.undo) ?? null;
   return (
@@ -592,10 +592,11 @@ export function DeliveryStepsView({ change, busy = false, said = null, onRetry, 
         <li key={s.n}>
           <Icon id={s.ok ? "check" : "half"} tone={s.ok ? "ok" : "warn"} />
           <span><span className="lk-f3 lk-sm"><Time at={s.at} /> </span>{s.say} <span className="lk-f3 lk-sm">{s.by ?? "Loki"}{s.undone ? ", undone" : ""}</span></span>
-          {s.can_undo && s.undo ? <Button small busy={busy} onClick={() => setAsked(s.n)}>Undo</Button> : <span />}
+          {s.can_undo && s.undo ? <Button small busy={busy} aria-label={`Undo: ${s.say}`} onClick={() => setAsked(s.n)}>Undo</Button> : <span />}
         </li>
       ))}</ul> : <Empty title="No step yet" action={<Button onClick={onRetry}>Read again</Button>} />}
-      <Say said={said} />
+      <Say said={said && !said.bad && said.t.trim() === change.steps.at(-1)?.say.trim() ? null : said} />
+      {repo ? <p className="lk-sm"><a className="lk-link" href={href.repo(repo, "delivery")}>What delivery does here, what it spent and how to turn it off</a></p> : null}
       {cur ? <ConfirmDialog title="Undo this step?" say={UNDO_SAYS[cur.undo!]} verb="Undo" busy={busy} onClose={() => setAsked(null)} onConfirm={() => { setAsked(null); onUndo(cur.n); }} /> : null}
     </Section>
   );
@@ -607,11 +608,12 @@ function DeliverySteps({ repo, prUrl, tick }: { repo: string; prUrl: string; tic
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
   const [again, setAgain] = useState(0);
   const retry = (): void => setAgain((n) => n + 1);
+  const of = `${repo} ${prUrl}`, shown = useRef(of), turn = useRef(0), drawn = useRef(0);
+  shown.current = of;
   useEffect(() => {
-    let live = true;
+    const my = ++turn.current; // a slow answer is still drawn when a newer tick asked again, or it would never show
     if (!repo.includes("/")) return;
-    getDelivery(repo).then((v) => { if (live) { setGot({ change: v.changes.find((c) => c.pr_url === prUrl) ?? null }); setErr(null); } }, (e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
-    return () => { live = false; };
+    getDelivery(repo).then((v) => { if (shown.current === of && my > drawn.current) { drawn.current = my; setGot({ change: v.changes.find((c) => c.pr_url === prUrl) ?? null }); setErr(null); } }, (e: unknown) => { if (shown.current === of && my === turn.current) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
   }, [repo, prUrl, tick, again]);
   const { busy, said, act } = useAct(retry);
   if (!repo.includes("/") || err?.status === 404) return null;
@@ -619,7 +621,7 @@ function DeliverySteps({ repo, prUrl, tick }: { repo: string; prUrl: string; tic
   if (err && !got) return <Section title="Delivery"><ErrorNote title="Delivery could not be read" what={err.message} action={<Button onClick={retry}>Try again</Button>} /></Section>;
   if (!got) return <Section title="Delivery"><Loading what="Reading what Loki did with this pull request" rows={2} /></Section>;
   const c = got.change;
-  return c ? <DeliveryStepsView change={c} busy={busy} said={said} onRetry={retry} onUndo={(n) => { if (!busy) void act(() => deliveryUndo(repo, c.change, n)); }} /> : null;
+  return c ? <DeliveryStepsView change={c} repo={repo} busy={busy} said={said} onRetry={retry} onUndo={(n) => { if (!busy) void act(() => deliveryUndo(repo, c.change, n)); }} /> : null;
 }
 
 const bareText = (t: string): string => t.toLowerCase().replace(/[.\s]+/g, " ").trim();

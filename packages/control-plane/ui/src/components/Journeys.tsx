@@ -4,11 +4,16 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { getJourneys, HttpError, journeysCheck, journeysConfirm, journeysPropose, journeysRemove, type JourneyResult, type JourneysState, type JourneyView } from "../api";
 import { useAct, type Said as SaidLine } from "../lib/data";
 import { Button, ConfirmDialog } from "./Controls";
+import { Icon } from "./Icon";
 import { Said } from "./Shell";
 import { Empty, ErrorNote, Loading, NotAllowed, Note, Time } from "./Status";
 
 export type JourneyAct = "propose" | "confirm" | "remove" | "check";
 export const NONE_CONFIRMED = "None are confirmed. Until one is, a person merges every change.";
+
+const WHAT = "A journey is one thing a user of the app must always be able to do, with a check that tries it. Loki merges by itself only while the confirmed ones pass.";
+
+const BY_HAND = "Loki does not propose them yet. A person writes each one in .loki/journeys.json, with its check in .loki/journeys, and then confirms it here.";
 
 /** The three facts in plain words. ok null or no result: nobody can tell yet, and that is said, never shown as a pass. */
 export function factsOfJourney(j: Pick<JourneyView, "shown_to_fail" | "head" | "live">): string[] {
@@ -27,10 +32,10 @@ function JourneyRow({ j, busy, onAct }: { j: JourneyView; busy: boolean; onAct: 
     <div className="lk-sect lk-each" data-testid="journey">
       <p className="lk-name">{j.words}</p>
       <p>Expected: {j.expected}</p>
-      {j.wrong.length ? <><p className="lk-f2 lk-sm">Ways it can go wrong:</p><ul>{j.wrong.map((w, i) => <li key={i} className="lk-sm">{w}</li>)}</ul></> : null}
+      {j.wrong.length ? <><p className="lk-f2 lk-sm">Ways it can go wrong:</p><ul className="lk-left">{j.wrong.map((w, i) => <li key={i} className="lk-sm"><Icon id="dash" tone="f3" /><span>{w}</span><span /></li>)}</ul></> : null}
       {j.state === "changed" ? <Note>Its words or its check changed since {j.by ?? "somebody"} confirmed it, so it is not confirmed now.</Note> : null}
-      <p className="lk-f2 lk-sm">{factsOfJourney(j).join(". ")}.{j.flaky ? " Its result changes from run to run." : ""}</p>
-      <p>{j.say}</p>
+      <p className="lk-f2 lk-sm">{factsOfJourney(j).filter((f) => !(j.shown_to_fail && /feature is taken away/.test(f) && /feature is taken away/.test(j.say))).join(". ")}.{j.flaky ? " Its result changes from run to run." : ""}</p>
+      {j.state === "changed" && /changed since/.test(j.say) ? null : <p>{j.say}</p>}
       {j.can.length ? <p className="lk-line">
         {j.can.includes("confirm") ? <Button small busy={busy} onClick={() => onAct("confirm", j.id)}>{j.state === "changed" ? "Confirm again" : "Confirm"}</Button> : null}
         {j.can.includes("check") ? <Button small busy={busy} onClick={() => onAct("check", j.id)}>Check again</Button> : null}
@@ -47,16 +52,18 @@ function JourneyRow({ j, busy, onAct }: { j: JourneyView; busy: boolean; onAct: 
 
 /** The part, pure in its props. */
 export function JourneysView({ data, err, busy, said, onRetry, onAct }: { data: JourneysState | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: JourneyAct, id: string) => void }) {
-  const wrap = (body: ReactNode): ReactNode => <section className="lk-pad" data-testid="journeys" aria-label="Journeys this repository must not break"><h2>Journeys this repository must not break</h2>{body}</section>;
+  const wrap = (body: ReactNode): ReactNode => <section className="lk-pad lk-nobot"><section className="lk-sect" data-testid="journeys" aria-label="Journeys this repository must not break"><h2>Journeys this repository must not break</h2><p className="lk-f2 lk-sm">{WHAT}</p>{body}</section></section>;
   if (err?.status === 403) return wrap(<NotAllowed>You are not allowed to read the journeys of this repository. Ask an admin of this Hub.</NotAllowed>);
   if (err && !data) return wrap(<ErrorNote title="The journeys could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} />);
   if (!data) return wrap(<Loading what="Reading the journeys" rows={3} />);
+  const more = data.confirmed === 0 && !/^No journey is confirmed/.test(data.say) ? data.say : ""; // that sentence is the title's own
   const propose = data.can.includes("propose") ? <Button busy={busy} onClick={() => onAct("propose", "")}>Propose them</Button> : null;
   return wrap(
     <>
       <Said said={said} />
       {err ? <ErrorNote title="Could not refresh" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} /> : null}
-      {data.confirmed === 0 ? <Empty title={NONE_CONFIRMED} action={propose ?? <Button onClick={onRetry}>Read again</Button>}>{data.say}</Empty> : <><p>{data.say}</p>{propose ? <p className="lk-line">{propose}</p> : null}</>}
+      {!data.journeys.length ? <Empty icon="list" title={NONE_CONFIRMED} action={propose ?? <Button onClick={onRetry}>Read again</Button>}>{more || (propose ? null : BY_HAND)}</Empty>
+        : <><p>{data.confirmed === 0 ? NONE_CONFIRMED : data.say}</p>{data.confirmed === 0 && more ? <p>{more}</p> : null}{propose ? <p className="lk-line">{propose}</p> : null}</>}
       {data.journeys.map((j) => <JourneyRow key={j.id} j={j} busy={busy} onAct={onAct} />)}
     </>,
   );

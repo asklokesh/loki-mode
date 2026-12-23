@@ -281,17 +281,19 @@ export function rowLine(i: Pick<WorkItem, "label" | "bucket" | "odd" | "lines" |
   return i.lines?.next ?? "";
 }
 
-/** The Needs you page's reading of GET /v1/needs: loaded again when tick changes or retry is called, a page more on request. A late answer to an older request is dropped. */
+/** The Needs you page's reading of GET /v1/needs: loaded again when tick changes or retry is called, a page more on request. An answer is kept unless a newer one is already
+ *  drawn or the filter changed: the ticks come faster than a slow answer, and dropping every overtaken one left the page on its loading bars. */
 export function useNeeds(tick: unknown, f: { repo?: string | null; person?: string | null } = {}): { a: NeedsAnswer | null; error: string | null; loading: boolean; retry: () => void; more: () => void } {
   const [a, setA] = useState<NeedsAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [again, setAgain] = useState(0);
-  const turn = useRef(0);
+  const turn = useRef(0), drawn = useRef(0), of = `${f.repo ?? ""} ${f.person ?? ""}`, asked = useRef(of);
+  asked.current = of;
   useEffect(() => {
     const my = ++turn.current;
     setLoading(true);
-    getNeeds(null, f).then((x) => { if (my === turn.current) { setA(x); setError(null); } }).catch((e: Error) => { if (my === turn.current) setError(e.message); }).finally(() => { if (my === turn.current) setLoading(false); });
+    getNeeds(null, f).then((x) => { if (asked.current === of && my > drawn.current) { drawn.current = my; setA(x); setError(null); } }).catch((e: Error) => { if (my === turn.current) setError(e.message); }).finally(() => { if (my === turn.current) setLoading(false); });
   }, [tick, again, f.repo, f.person]); // eslint-disable-line react-hooks/exhaustive-deps -- f is read by its two values
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   const more = (): void => {

@@ -4,13 +4,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { getKnowledge, getRunners, HttpError, type RepoKnowledge, type Runner, type WorkItem } from "../api";
 import { href, withQuery } from "../lib/router";
-import { workHref, workTitle } from "../lib/model";
+import { plainScope, workHref, workTitle } from "../lib/model";
 import { Button, MenuButton, PageHead, Tabs } from "./Controls";
 import { Tile, Tiles } from "./Chart";
 import { Checks } from "./Checks";
 import { Icon } from "./Icon";
 import { Knowledge } from "./Knowledge";
-import { Learning } from "./Learning";
+import { Delivery, Learning } from "./Learning";
 import { Moves } from "./Moves";
 import { Journeys } from "./Journeys";
 import { IssuesCard } from "./RepoIssues";
@@ -22,8 +22,8 @@ import { VerifySetup } from "./VerifySetup";
 import { Holes } from "./Holes";
 import { WideForRepo } from "./Wide";
 
-export type RepoTab = "work" | "issues" | "checks" | "knowledge" | "moves" | "holes";
-export const REPO_TABS: readonly [RepoTab, string][] = [["work", "Work"], ["issues", "Issues"], ["checks", "Checks"], ["knowledge", "Knowledge"], ["moves", "Moves"], ["holes", "Known holes"]];
+export type RepoTab = "work" | "issues" | "checks" | "delivery" | "knowledge" | "moves" | "holes";
+export const REPO_TABS: readonly [RepoTab, string][] = [["work", "Work"], ["issues", "Issues"], ["checks", "Checks"], ["delivery", "Delivery"], ["knowledge", "Knowledge"], ["moves", "Moves"], ["holes", "Known holes"]];
 const KB = (n: number): string => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} kB`);
 
 /** work: this repository's pieces of work, newest first, all of them; null while they load. */
@@ -38,7 +38,7 @@ function knowledgeCard(d: RepoData): ReactNode {
   return (
     <section className="lk-sect" aria-label="What Loki knows about this repository">
       <h2>What Loki knows about this repository</h2>
-      {d.knowErr ? <p className="lk-text lk-f2">{d.knowErr}</p> : !d.know ? <p className="lk-f3">Reading its files</p> : (
+      {d.knowErr ? <p className="lk-text lk-f2">{plainScope(d.knowErr)}</p> : !d.know ? <p className="lk-f3">Reading its files</p> : (
         <>
           {d.know.instructions.length === 0 && d.know.notes.length === 0 ? <p className="lk-text lk-f2">No instructions file and no notes were found in its checkout on this machine.</p> : null}
           {d.know.instructions.map((i) => (
@@ -67,7 +67,7 @@ const columns: Column<WorkItem>[] = [
 const inLast30 = (w: WorkItem, now: number): boolean => { const t = Date.parse(w.updated_at ?? w.latest.started_at ?? ""); return Number.isFinite(t) && now - t <= DAY30; };
 
 /** The repository page, pure in its props, so a test can draw it from fixed data. issues is the Issues tab (IssuesCard, or IssuesView in a test). */
-export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", checks, knowledge, moves, wide, onRetry }: { name: string; d: RepoData; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; issues?: ReactNode; tab?: RepoTab; checks?: ReactNode; knowledge?: ReactNode; moves?: ReactNode; /** wide changes that include this repository (WideForRepo) */ wide?: ReactNode; onRetry?: () => void }) {
+export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", checks, knowledge, moves, delivery, wide, onRetry }: { name: string; d: RepoData; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; issues?: ReactNode; tab?: RepoTab; checks?: ReactNode; knowledge?: ReactNode; moves?: ReactNode; delivery?: ReactNode; /** wide changes that include this repository (WideForRepo) */ wide?: ReactNode; onRetry?: () => void }) {
   useFrame({ repo: name, ownMain: !!onHandIn });
   const work = d.work, now = Date.now();
   const waiting = work?.filter((w) => w.state === "waiting").length, running = work?.filter((w) => w.state === "running").length;
@@ -97,9 +97,10 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", 
         <Tile label="Spent in 30 days" state={work ? (priced.length ? "value" : "missing") : d.workErr ? "error" : "loading"} value={<Money usd={spent} tile />} sample={work && priced.length ? `${priced.length} priced` : undefined} />
       </Tiles>
       <Tabs label="Repository" current={tab} tabs={REPO_TABS.map(([k, label]) => ({ id: k, label, href: href.repo(name, k) }))} />
-      {tab === "issues" ? issues ?? null
-        : tab === "checks" ? <>{name ? <VerifySetup key={name} repo={name} /> : null}{checks ?? null}</>
-        : tab === "knowledge" ? <><div className="lk-pad lk-nobot">{knowledgeCard(d)}</div>{knowledge ?? null}</>
+      {tab === "issues" ? <div className="lk-scroll">{issues ?? null}</div>
+        : tab === "checks" ? <div className="lk-scroll" tabIndex={0} aria-label="Checks of this repository">{name ? <div className="lk-pad lk-nobot"><VerifySetup key={name} repo={name} /></div> : null}{checks ?? null}</div>
+        : tab === "knowledge" ? <div className="lk-scroll" tabIndex={0} aria-label="What Loki knows here"><div className="lk-pad lk-nobot">{knowledgeCard(d)}</div>{knowledge ?? null}</div>
+        : tab === "delivery" ? <div className="lk-scroll" tabIndex={0} aria-label="Delivery of this repository">{delivery ?? null}</div>
         : tab === "moves" ? moves ?? null
         : tab === "holes" ? <Holes repo={name} />
         : (
@@ -138,6 +139,6 @@ export function Repo({ name, folder = false, onShowWork, onHandIn, tick = 0, tab
   }, [name]);
   useEffect(() => { if (!name) return; let alive = true; getRunners({ repo: name, include_gone: "1" }).then((r) => { if (alive) setD((o) => ({ ...o, runners: r.runners })); }).catch(() => { if (alive) setD((o) => ({ ...o, runners: null })); }); return () => { alive = false; }; }, [name, tick]);
   return <RepoView name={name} d={d} onShowWork={onShowWork} onHandIn={onHandIn} tab={tab} onRetry={() => setAgain((n) => n + 1)}
-    checks={tab === "checks" && !folder ? <><Journeys key={name} repo={name} /><Checks tick={tick} repo={name} /></> : null} knowledge={tab === "knowledge" ? <><Learning key={name} repo={name} /><Knowledge repo={name} /></> : null} moves={tab === "moves" ? <Moves repo={name} /> : null} wide={tab === "work" && !folder ? <WideForRepo repo={name} /> : null}
+    checks={tab === "checks" && !folder ? <><Journeys key={name} repo={name} /><Checks tick={tick} repo={name} /></> : null} knowledge={tab === "knowledge" ? <><Learning key={name} repo={name} /><Knowledge repo={name} /></> : null} delivery={tab !== "delivery" ? null : name.includes("/") && !folder ? <Delivery key={name} repo={name} /> : <Empty icon="ship" title="Nothing to deliver from here">Loki recorded no code host for this folder, so it has no pull requests to take to live.</Empty>} moves={tab === "moves" ? <Moves repo={name} /> : null} wide={tab === "work" && !folder ? <WideForRepo repo={name} /> : null}
     issues={folder ? <Empty icon="list" title="No issues to list">Loki recorded no GitHub repository for this folder, so it has no issues to list.</Empty> : issuesCard(name)} />;
 }

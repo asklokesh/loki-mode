@@ -5,7 +5,7 @@
 // The address holds the state: #checks?repo=owner/name&show=tested&pr=owner/name#12.
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getWork, HttpError } from "../api";
-import { ago } from "../lib/model";
+import { ago, plainScope } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { Button, SidePanel, TextField, toast } from "./Controls";
@@ -286,7 +286,7 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
   const noRow = (key: string): ReactNode => {
     const repo = repoOf(key), g = repo ? reads[repo] : undefined;
     if (g?.status === 403 && /loopback/.test(g.error ?? "")) return <NotAllowed>{NOT_HERE}</NotAllowed>;
-    if (g?.error) return <ErrorNote what={`Could not read ${repo}. ${g.error}${signIn(g.error)}`} action={<Button onClick={onRefresh} busy={g.loading}>Try again</Button>} />;
+    if (g?.error) return <ErrorNote what={`Could not read ${repo}. ${plainScope(g.error)}${signIn(g.error)}`} action={<Button onClick={onRefresh} busy={g.loading}>Try again</Button>} />;
     if (repo && !g?.answer) return <Loading what="Reading GitHub" />;
     if (g?.answer?.truncated) return <Empty icon="pr" title="Not among those read">{`${key} is not among the ${g.answer.prs.length} open pull requests that changed last, the ones read here. Open it on GitHub.`}</Empty>;
     return <Empty icon="pr" title="Not among those read">{`${key} is not among the open pull requests read here. It may be merged or closed.`}</Empty>;
@@ -307,7 +307,7 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
           right={<Button icon="running" busy={busy} onClick={onRefresh}>Refresh</Button>} />
       )}
       <div className="lk-pad lk-nobot lk-notes">
-      {notHere ? null : [...failed].map(([e, rs]) => <Note key={e} tone="warn">Could not read {rs.join(", ")}. {e}{signIn(e)}</Note>)}
+      {notHere ? null : [...failed].map(([e, rs]) => <Note key={e} tone="warn">Could not read {rs.join(", ")}. {plainScope(e)}{signIn(e)}</Note>)}
       {knownError && known !== null && !picked ? <Note tone="warn">Could not list every repository Loki has worked in. {knownError} <Button small onClick={onRefresh}>Try again</Button></Note> : null}
       {!some && settled && all.length > 0 ? <Note tone="warn">None of these pull requests has a Loki verify check. <a href={href.repo(all[0]!.repo, "checks")}>Set it up on a repository's page.</a></Note> : null}
       </div>

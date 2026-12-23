@@ -1,13 +1,15 @@
 // New file: no existing part owns a repository's notes and allowances (Knowledge.tsx is the facts read from sources; nothing draws GET /v1/learning).
-// Drawn on the Knowledge tab of one repository. The sentences, counts and buttons are the server's: a button shows only when `can` offers it and can_act is true.
+// Drawn on the Knowledge tab of one repository, and Delivery on its Delivery tab. The sentences, counts and buttons are the server's: a button shows only when `can` offers it and can_act is true.
 // Text that came from outside (note words, reasons, names) is drawn as text nodes, a link only when it is https.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { allowAlone, deliveryOff, deliveryOn, getDelivery, getLearning, HttpError, takeBackAlone, takeBackLesson, tryLesson, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally } from "../api";
+import { allowAlone, deliveryOff, deliveryOn, getDelivery, getLearning, HttpError, takeBackAlone, takeBackLesson, tryLesson, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally } from "../api";
 import { useAct, type Said as SaidLine } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
+import { href } from "../lib/router";
 import { Button, Switch, TextField } from "./Controls";
+import { Icon } from "./Icon";
 import { Said } from "./Shell";
-import { Empty, ErrorNote, Loading, NotAllowed, Note } from "./Status";
+import { Empty, ErrorNote, Loading, Money, NotAllowed, Note } from "./Status";
 
 /** What a person allows, said before the Allow button. */
 export const ALLOW_MEANS = "If you allow a kind, Loki answers yes on such a change by itself and your branch rule merges it; the first revert, rollback or incident takes it back.";
@@ -47,44 +49,79 @@ function KindRow({ k, log, act, busy, onAct }: { k: AloneKind; log: AloneLine[];
   );
 }
 
-const list = (title: string, items: string[]): ReactNode => (items.length ? <><p className="lk-f2 lk-sm">{title}</p><ul>{items.map((x, i) => <li key={i} className="lk-sm">{x}</li>)}</ul></> : null);
-/** What the fields of the switch ask for; an empty field asks for nothing, and a limit that is not a number above zero is left out. */
+const list = (title: string, items: string[]): ReactNode => (items.length ? <><p className="lk-f2 lk-sm">{title}</p><ul className="lk-left">{items.map((x, i) => <li key={i} className="lk-sm"><Icon id="dash" tone="f3" /><span>{x}</span><span /></li>)}</ul></> : null);
+/** What the fields of the switch ask for; an empty field asks for nothing, and a limit that is not a number above zero is left out (the view says so and holds the switch). */
 export function onAsk(limit: string, until: string, targets: string): DeliveryOnAsk {
   const t = targets.split(",").map((x) => x.trim()).filter(Boolean), n = Number(limit);
   return { ...(t.length ? { targets: t } : {}), ...(until ? { until } : {}), ...(limit.trim() && Number.isFinite(n) && n > 0 ? { limit_usd: n } : {}) };
 }
+const over = (c: DeliveryChangeView): boolean => c.state === "stayed" || c.state === "stopped";
+const waitsOnPerson = (c: DeliveryChangeView): boolean => !!c.waits || c.state === "waiting_for_yes" || c.state === "waiting_for_merge" || c.state === "taken_back";
 
-/** The switch for delivering this repository's changes, pure in its props: drawn only when `can` offers the press, and the sentences are the server's. */
+function ChangeLines({ rows, reverts }: { rows: readonly DeliveryChangeView[]; reverts: ReadonlyMap<string, string | null> }) {
+  return <ul className="lk-left">{rows.map((c) => {
+    const pr = safeHttpsHref(c.pr_url), back = safeHttpsHref(reverts.get(c.change) ?? undefined);
+    return (
+      <li key={c.change}><Icon id={waitsOnPerson(c) ? "half" : over(c) ? "check" : "running"} tone={waitsOnPerson(c) ? "warn" : over(c) ? "ok" : "ac"} />
+        <span>{pr ? <a className="lk-link" href={pr} target="_blank" rel="noopener noreferrer">{c.title}</a> : c.title}<br /><span className="lk-f2 lk-sm">{c.say}{back ? <> <a className="lk-link" href={back} target="_blank" rel="noopener noreferrer">The pull request that reverts it</a></> : null}</span></span><span /></li>
+    );
+  })}</ul>;
+}
+
+/** Delivery of one repository (its Delivery tab), pure in its props: what it is doing now, what it spent and the switch come first while it is on; what the press will mean comes first while it is
+ *  off. The switch is drawn only when `can` offers the press, and the sentences are the server's. */
 export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff }: { data: DeliveryView | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onOn: (ask: DeliveryOnAsk) => void; onOff: () => void }) {
-  const [limit, setLimit] = useState(""), [until, setUntil] = useState(""), [targets, setTargets] = useState("");
-  const wrap = (body: ReactNode): ReactNode => <div className="lk-sect" data-testid="delivery">{body}</div>;
-  if (err?.status === 403) return wrap(<NotAllowed>You are not allowed to read whether changes are delivered here. Ask an admin of this Hub.</NotAllowed>);
+  const [limit, setLimit] = useState(""), [badLimit, setBadLimit] = useState(false), [until, setUntil] = useState(""), [targets, setTargets] = useState("");
+  const wrap = (body: ReactNode): ReactNode => <section className="lk-pad"><section className="lk-sect" data-testid="delivery" aria-label="Delivery"><h2>Delivery</h2>{body}</section></section>;
+  if (err?.status === 403 || err?.status === 404) return wrap(<NotAllowed>You are not allowed to read whether changes are delivered here. Ask an admin of this Hub.</NotAllowed>);
   if (err && !data) return wrap(<ErrorNote title="Delivery could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} />);
   if (!data) return wrap(<Loading what="Reading whether changes are delivered here" rows={2} />);
   const on = data.state.on, press = data.can.includes(on ? "off" : "on");
+  // a limit that would be left out is never a yes to spending without one
+  const wrongLimit = badLimit || (limit.trim() !== "" && onAsk(limit, "", "").limit_usd === undefined);
+  const flip = press ? <p className="lk-line"><Switch label="Deliver the changes of this repository" checked={on} disabled={busy || (!on && wrongLimit)} onChange={(v) => (v ? onOn(onAsk(limit, until, targets)) : onOff())} /><span>Deliver the changes of this repository{on ? <span className="lk-f2 lk-sm"> (switch it off to stop)</span> : null}</span></p>
+    : /An administrator can do this/.test(data.say) ? null : <NotAllowed>You can read this. An administrator turns delivery on; a person who may start work can turn it off.</NotAllowed>;
+  const means = <>{list("Loki will:", data.will)}{list("Still yours:", data.still_yours)}</>;
+  const facts = (
+    <>
+      <p className="lk-f2 lk-sm">Money limit: {data.limit_say}.{on && data.state.limit_usd === null ? <> Spent since it was turned on: <Money usd={data.state.spent_usd} />.</> : null}</p>
+      <p className="lk-f2 lk-sm">{data.price.say}</p>
+      {on ? <p className="lk-f2 lk-sm">{data.state.targets.length ? `Deploys to: ${data.state.targets.join(", ")}.` : "No deploy target is set, so Loki stops at the merge."}</p> : null}
+      <p className="lk-f2 lk-sm">Journeys: {data.journeys.say} <a className="lk-link" href={href.repo(data.repo.replace(/^github\.com\//, ""), "checks")}>See the journeys</a></p>
+      <p className="lk-f2 lk-sm">{data.host.say}</p>
+    </>
+  );
+  const reverts = new Map(data.taken_back.map((t) => [t.change, t.revert_url]));
+  const now = data.changes.filter((c) => !over(c)), past = data.changes.filter(over);
+  const work = (
+    <>
+      {data.batches.map((b) => <Note key={`${b.target} ${b.commit}`}>{b.say}{data.can.length ? <>{" "}<a className="lk-link" href={`#needs?open=${encodeURIComponent(`delivery:${data.repo.replace(/^github\.com\//, "")}:${b.target}:${b.commit}`)}`}>Say yes or look first</a></> : null}</Note>)}
+      {now.length ? <><h3 className="lk-h2">Changes</h3><ChangeLines rows={now} reverts={reverts} /></> : on ? <Empty title="No change is being delivered now" action={<Button onClick={onRetry}>Read again</Button>}>The next pull request Loki opens here shows up in this place.</Empty> : null}
+      {past.length ? <details><summary>Finished ({past.length})</summary><ChangeLines rows={past} reverts={reverts} /></details> : null}
+    </>
+  );
   return wrap(
     <>
-      <Said said={said} />
+      <Said said={said && !said.bad && said.t.trim() === data.say.trim() ? null : said} />
       {err ? <ErrorNote title="Could not refresh" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} /> : null}
-      <p>{data.say}</p>
-      {list("Loki will:", data.will)}
-      {list("Still yours:", data.still_yours)}
-      <p className="lk-f2 lk-sm">{data.price.say}</p>
-      <p className="lk-f2 lk-sm">Money limit: {data.limit_say}</p>
-      <p className="lk-f2 lk-sm">{data.journeys.say} {data.host.say}</p>
-      {!on && press ? <>
-        <TextField label="Money limit in dollars (optional)" type="number" min="0" value={limit} onChange={(e) => setLimit(e.target.value)} />
-        <TextField label="End date (optional)" type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
-        <TextField label="Targets, separated by commas (optional)" value={targets} onChange={(e) => setTargets(e.target.value)} autoComplete="off" />
-      </> : null}
-      {press ? <p className="lk-line"><Switch label="Deliver the changes of this repository" checked={on} disabled={busy} onChange={(v) => (v ? onOn(onAsk(limit, until, targets)) : onOff())} /><span>Deliver the changes of this repository</span></p> : null}
-      {data.changes.length ? <>{data.changes.map((c) => <p key={c.change} className="lk-sm">{link(c.pr_url) ? <>{c.title} ({link(c.pr_url)})</> : c.title}: {c.say}</p>)}</>
-        : on ? <Empty title="No change is being delivered yet" action={<Button onClick={onRetry}>Read again</Button>} /> : null}
+      <p role="status">{data.say}</p>
+      {on ? <>{flip}{facts}</> : <>
+        {work}{means}{facts}
+        {press ? <>
+          <TextField label="Money limit in dollars (optional)" help="Empty means no limit. At the limit Loki starts no new run here." error={wrongLimit ? "Write a number above zero, or leave it empty for no limit." : undefined} type="number" min="0" step="any" value={limit} onChange={(e) => { setLimit(e.target.value); setBadLimit(e.target.validity?.badInput === true); }} />
+          <TextField label="End date (optional)" help="Empty means it stays on until somebody turns it off." type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
+          <TextField label="Where to deploy (optional)" help="Names of deploy targets, separated by commas. Empty means every target of this repository." value={targets} onChange={(e) => setTargets(e.target.value)} autoComplete="off" />
+        </> : null}
+        {flip}
+      </>}
+      {on ? work : null}
+      {on ? <details><summary>What Loki does and what stays yours</summary>{means}</details> : null}
     </>,
   );
 }
 
-function DeliverSwitch({ repo }: { repo: string }) {
+/** The Delivery tab of one repository. */
+export function Delivery({ repo }: { repo: string }) {
   const [data, setData] = useState<DeliveryView | null>(null);
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
   const [again, setAgain] = useState(0);
@@ -99,7 +136,7 @@ function DeliverSwitch({ repo }: { repo: string }) {
 }
 
 /** The three sections, pure in their props. */
-export function LearningView({ data, err, busy, said, onRetry, onAct, delivery = null }: { data: Answer | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: LearningAct, id: string) => void; /** the delivery switch (DeliverSwitchView) */ delivery?: ReactNode }) {
+export function LearningView({ data, err, busy, said, onRetry, onAct, delivery = null }: { data: Answer | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: LearningAct, id: string) => void; /** the way to the Delivery tab */ delivery?: ReactNode }) {
   const wrap = (body: ReactNode): ReactNode => <section className="lk-pad" data-testid="learning">{body}</section>;
   if (err?.status === 403 || err?.status === 404) return wrap(<NotAllowed>You are not allowed to read what Loki learned here. Ask an admin of this Hub.</NotAllowed>);
   if (err && !data) return wrap(<ErrorNote title="What Loki learned could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} />);
@@ -152,5 +189,5 @@ export function Learning({ repo }: { repo: string }) {
   }, [repo, again]);
   // useAct shows the server's sentence, calls pulse() and, on success, reads again
   const { busy, said, act } = useAct(retry);
-  return <LearningView delivery={<DeliverSwitch repo={repo} />} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => (await CALL[a](repo, id)).say); }} />;
+  return <LearningView delivery={<p className="lk-f2 lk-sm">Loki can also take a change to live by itself. <a className="lk-link" href={href.repo(repo, "delivery")}>Open Delivery</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => (await CALL[a](repo, id)).say); }} />;
 }

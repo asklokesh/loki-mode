@@ -4,7 +4,7 @@
 // nothing: the person adds the file on GitHub.
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { HttpError, notServed } from "../api";
-import { releaseLine } from "../lib/model";
+import { plainScope, releaseLine } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, withQuery } from "../lib/router";
 import { Button, Checkbox, SidePanel, TextField, toast } from "./Controls";
@@ -34,7 +34,7 @@ export function setupError(e: unknown, host: string): ReactNode {
   if ((e instanceof HttpError && e.status === 403 && !e.code) || (notServed(e) && !here)) return NOT_HERE;
   if (notServed(e)) return <>This control service does not set up the check yet. Update Loki and restart it with <code className="lk-mono">loki dashboard</code>.</>;
   const text = (e as Error).message || "GitHub could not be read.";
-  if (!(e instanceof HttpError && e.status === 502)) return text;
+  if (!(e instanceof HttpError && e.status === 502)) return plainScope(text);
   // 502 is what gh said. Signing in again is the advice only when the sign-in is the problem: not for a missing permission, a network that is down or a slow GitHub.
   if (/gh auth/.test(text)) return `${text} Do that on the machine that serves this page.`;
   if (/not signed in|sign-in has expired/i.test(text)) return <>{text} Sign in with <code className="lk-mono">gh auth login</code> on the machine that serves this page.</>;
