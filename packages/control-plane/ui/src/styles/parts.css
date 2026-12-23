@@ -1,7 +1,6 @@
-/* The shared parts of the Hub (components/Controls, Table, Status, Run, Chart). Token values only: no colour, size, corner or shadow is written here.
-   Every class starts with lk- so these rules never meet the old ones. One rule a line. States are aria attributes where there is one, else is-* classes.
-   The page itself first (html, body), then the parts. Frame: lk-app lk-side lk-nav lk-top lk-crumb lk-page lk-head. Controls: lk-btn lk-menu lk-field lk-in lk-pick lk-box lk-switch lk-seg lk-tabs lk-dialog lk-panel lk-toast.
-   Table: lk-bar lk-token lk-table lk-rows lk-row. Status: lk-mark lk-count lk-tag lk-empty lk-skel lk-note. Run: lk-steps lk-code lk-diff. Numbers: lk-tiles lk-chart. */
+/* The Hub's parts (components/Controls, Table, Status, Run, Chart). Token values only.
+   Every class starts with lk- so these never meet the old ones. One rule a line. States: aria attributes, else is-* classes.
+   The page (html, body), then the parts. */
 html,body,#root{height:100%}
 body{margin:0;background:var(--bg);overflow:hidden}
 @keyframes lk-spin{to{transform:rotate(360deg)}}
@@ -17,7 +16,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 :where(.lk-base) button{background:none;border:0;padding:0;cursor:pointer;text-align:left}
 :where(.lk-base) :focus{outline:none}
 .lk-panel:focus-visible{outline:none}
-:where(.lk-base) :focus-visible,.lk-focus:focus-visible{outline:2px solid var(--ac);outline-offset:2px;border-radius:var(--r-1)}
+:where(.lk-base) :focus-visible{outline:2px solid var(--ac);outline-offset:2px;border-radius:var(--r-1)}
 .lk-i{width:var(--icon);height:var(--icon);flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;display:block}
 .lk-f2{color:var(--fg-2)} .lk-f3{color:var(--fg-3)} .lk-fg{color:var(--fg)}
 .lk-ok{color:var(--ok)} .lk-warn{color:var(--warn)} .lk-bad{color:var(--bad)} .lk-ac{color:var(--ac)}
@@ -266,7 +265,8 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-sect,.lk-part{grid-template-columns:minmax(0,1fr)}
 /* a section drawn inside a step that already says its name: no second heading, no second line */
 .lk-sect>.lk-sect{border:0;padding:0} .lk-sect>.lk-each{padding:var(--s-2) 0;gap:var(--s-1)}
-.lk-read.lk-sect{border:0}
+.lk-read.lk-sect,.lk-scroll>:first-child>.lk-sect:first-child{border:0}
+.lk-table.lk-wrap td:first-child{overflow-wrap:anywhere}
 .lk-sect>.lk-sect>h2{display:none}
 .lk-door-act{display:flex;gap:var(--s-2);flex-wrap:wrap}
 .lk-menu .lk-in{margin-bottom:var(--s-1);width:calc(100% - var(--s-1))}
@@ -324,8 +324,8 @@ div.lk-spacer{height:var(--h)}
 /* numbers: tiles and chart */
 .lk-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 .lk-tiles>*{padding:var(--s-4) var(--s-5);border-left:1px solid var(--line);color:inherit;text-decoration:none;display:grid;gap:var(--s-1);align-content:start}
-.lk-tiles>:first-child{border-left:0} .lk-tiles>:nth-child(5){border-left:0;border-top:1px solid var(--line)}
-@media (min-width:1024px){.lk-tiles:has(>:nth-child(5)){grid-template-columns:repeat(6,minmax(0,1fr))}.lk-tiles:has(>:nth-child(5))>*{grid-column:span 2}.lk-tiles:has(>:nth-child(5))>:nth-child(n+4){grid-column:span 3;border-top:1px solid var(--line)}.lk-tiles:has(>:nth-child(5))>:nth-child(4){border-left:0}.lk-tiles:has(>:nth-child(5))>:nth-child(5){border-left:1px solid var(--line)}}
+.lk-tiles>:first-child,.lk-tiles>:nth-child(5){border-left:0}
+@media (min-width:1024px){.lk-five{grid-template-columns:repeat(6,1fr)}.lk-five>*{grid-column:span 2}.lk-five>:nth-child(n+4){grid-column:span 3;border-top:1px solid var(--line)}.lk-five>:nth-child(4){border-left:0}.lk-five>:nth-child(5){border-left:1px solid var(--line)}}
 .lk-tiles a:hover{background:var(--bg-hover);text-decoration:none}
 .lk-tiles b{font-size:var(--t-2xl);line-height:var(--l-2xl);font-weight:var(--w-head);font-variant-numeric:tabular-nums}
 .lk-tiles .lk-few{font-size:var(--t-lg);line-height:var(--l-lg);font-weight:var(--w-head);color:var(--fg-2)}

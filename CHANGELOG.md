@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **One run, one label.** A run that was sealed VERIFIED while a reviewer's finding was still open, or without a record of a check that proves the change, said NOT PROVEN on its result lines and Verified in the lists of the Hub. It now says NOT PROVEN everywhere: Work, Needs you, the runs list and its filters, the counts, Montrics, changes, the audit export and `loki stats --outcomes`. Runs the Hub already holds are put right the first time this version starts. A label is only ever lowered, and the run's own log and receipt stay as they were.
 - A run sent from another machine keeps the label it was sent with, because its receipt is not on the Hub's machine.
 
+### Better
+- The result of a finished run says what was done, and lists what is left only when something is.
+- A change that delivery took back says so at the top of its page, with the pull request that reverts it, and offers no button that would put it out again.
+- An app with several deploy targets is shown as one block on a piece of work, with the targets named.
+- The delivery steps name each thing Loki did when it takes a change back, and lines that read the same are shown once.
+- A change on the Delivery tab opens the piece of work in the Hub, with its pull request as a second link.
+- Montrics shows repository names whole, and GitHub is named as GitHub.
+- A repository with no facts yet says what is missing and how to add it.
+- The first section of a repository tab no longer has a line above it.
+
 ## v13.23.0 - Loki delivers: from pull request to live
 
 ### New

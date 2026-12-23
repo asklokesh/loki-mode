@@ -63,6 +63,19 @@ const CAP = (s: string): string => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
 const BYS: readonly [string, string][] = [["repo", "Repository"], ["team", "Team"], ["model", "Model"]];
 const TOP = 20;
 
+/** The owner every repository name with one shares, or null. */
+export const oneOwner = (names: readonly string[]): string | null => {
+  const owners = new Set(names.filter((n) => n.includes("/")).map((n) => n.slice(0, n.lastIndexOf("/"))));
+  return owners.size === 1 ? [...owners][0]! : null;
+};
+/** A repository name in a narrow column, never cut: without the shared owner, else the owner over the name. */
+export const splitName = (name: string, owner: string | null): React.ReactNode => {
+  const at = name.lastIndexOf("/");
+  if (at < 0) return name;
+  const short = name.slice(at + 1);
+  return <span title={name}>{owner === name.slice(0, at) ? short : <>{name.slice(0, at + 1)}<br />{short}</>}</span>;
+};
+
 function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<string, string>; by: string; here: Record<string, string>; people: boolean; open: (rows: string) => void }) {
   const [got, setGot] = useState<{ by: string; rows: SplitRow[]; note: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -80,7 +93,7 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
   // under 10 settled changes the server answers a sentence: the cell keeps its count, the title and the label the whole sentence
   const short = (t: string): string => (/^Not enough yet/.test(t) ? /\d+ of \d+/.exec(t)?.[0] ?? "None yet" : t);
   const cols: Column<SplitRow>[] = [
-    { key: "name", label: head, cell: (r) => r.name ?? r.key },
+    { key: "name", label: head, cell: (r) => splitName(r.name ?? r.key, by === "repo" ? owner : null) },
     { key: "delivered", label: "Delivered", num: true, cell: (r) => link(r.delivered) },
     { key: "kept", label: "Merged as delivered and stood", num: true, cell: (r) => link(r.kept, short(r.kept.text)) },
     { key: "per", label: "Per delivered piece", num: true, from: 1280, cell: (r) => r.per_delivered },
@@ -90,6 +103,7 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
     { key: "spent", label: "Spent", num: true, from: 1400, cell: (r) => link(r.spent) },
   ];
   const rows = got ? (all ? got.rows : got.rows.slice(0, TOP)) : [];
+  const owner = oneOwner((got?.rows ?? []).map((r) => r.name ?? r.key));
   return (
     <section className="lk-sect" data-testid="montrics-split">
       <h2>Where does it go well, and where not?</h2>

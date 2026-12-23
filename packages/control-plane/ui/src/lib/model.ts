@@ -540,6 +540,13 @@ function continuesFrom(cf: unknown): Continues | null {
 export const continuesLine = (c: Continues): string =>
   `Continues attempt ${c.run_id}: ${c.findings} finding${c.findings === 1 ? "" : "s"} to fix; ${c.lines_met} of ${c.lines_total} line${c.lines_total === 1 ? " was" : "s were"} met there and ${c.lines_total === 1 ? "is" : "are"} checked again at the end.`;
 
+/** A finished run's Result: what is done, then what is left only when something is. */
+export function resultSay(l: { done: string; left: string }): string {
+  const up = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1), done = up(l.done.trim()), left = l.left.trim();
+  if (!left || left.toLowerCase() === "nothing") return done;
+  return done ? `${done.replace(/\.$/, "")}. Left: ${left}` : `Left: ${left}`;
+}
+
 /** The address of a piece of work: its work page when the server gave a change id, else its latest run's page. */
 export const workHref = (w: { change_id?: string; latest: { source_id: string; run_id: string } }): string =>
   w.change_id ? `#work/${encodeURIComponent(w.change_id)}` : `#run/${encodeURIComponent(w.latest.source_id)}/${encodeURIComponent(w.latest.run_id)}`;

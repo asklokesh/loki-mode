@@ -6,7 +6,7 @@
 //        Series are listed bottom first; the first is --ac, the second --fg-3, and hatch "dots" draws "not delivered" as a hatch. Under 5 columns with data there is no chart: the same numbers show as a table.
 //        A column with partial is the week still running: an outline. Every segment is a button that opens its rows (onOpen(rows)); hover and focus on a column show its values. "The same as a table" stays under the chart.
 // Bars {items, onOpen, aria}   a list of bars, longest first as given; the server sorts and cuts. Each bar is a button; the count at the right is the number of rows it opens.
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Children, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DataTable, type Column } from "./Table";
 import { Loading } from "./Status";
 import { vars } from "./Controls";
@@ -24,7 +24,7 @@ export function Tile({ label, value, state = "value", href, change, sample }: {
   );
   return href && state !== "loading" ? <a href={href} data-testid="tile">{body}</a> : <div data-testid="tile">{body}</div>;
 }
-export const Tiles = ({ children, flat }: { children: ReactNode; flat?: boolean }) => <div className={`lk-tiles${flat ? " lk-flat" : ""}`} data-testid="tiles">{children}</div>;
+export const Tiles = ({ children, flat }: { children: ReactNode; flat?: boolean }) => <div className={`lk-tiles${Children.toArray(children).length === 5 ? " lk-five" : ""}${flat ? " lk-flat" : ""}`} data-testid="tiles">{children}</div>;
 
 export type Hatch = "solid" | "dots";
 export interface ColumnSeries { name: string; hatch: Hatch }

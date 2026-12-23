@@ -61,6 +61,7 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
   };
   return {
     system: "github",
+    title: "GitHub",
     standIn: false,
     owns: (remote) => slugOnHost(remote, process.env) !== null,
     async can(remote, env = process.env): Promise<HostCan> {
