@@ -3,7 +3,7 @@
 // Usage: HOME=<tmp>/home bun ship.ts <repo root> <tmp dir>
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, sign } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [ROOT, T] = process.argv.slice(2) as [string, string];
@@ -45,6 +45,8 @@ printf '%s | token=%s config=%s other=%s\\n' "$*" "\${GH_TOKEN:-none}" "$(ls -A 
 case "$1 $2" in
   "workflow run") printf '%s\\n' "$*" | sed 's/.*loki_id=//' > "$HOME/gh.id"; exit "$(cat "$HOME/gh.start" 2>/dev/null || echo 0)" ;;
   "run list") printf '[{"databaseId":7,"status":"completed","conclusion":"%s","displayTitle":"deploy %s","url":"https://example.com/run/7"}]' "$(cat "$HOME/gh.end" 2>/dev/null || echo success)" "$(cat "$HOME/gh.title" 2>/dev/null || cat "$HOME/gh.id")" ;;
+  "pr view") cat "$HOME/gh.pr" 2>/dev/null || true ;;
+  "pr merge") exit "$(cat "$HOME/gh.merge" 2>/dev/null || echo 0)" ;;
 esac
 `);
 chmodSync(join(STUB, "gh"), 0o755);
@@ -1643,6 +1645,37 @@ await leg("J9 taking a kind back reaches a merge that is armed already: the comm
   localDeps(dir).save(held); // the pass writes its older copy: what a person did stays, and the merge is not taken for one disarmed on the host
   const after = readRecords(record)[0];
   eq([after.state, after.armed_head, after.steps.map((s: any) => [s.act, s.by]), after.done], ["waiting_for_merge", null, [["disarm", "Lee"]], []], "the disarm and the no are kept");
+});
+
+await leg("J90 a person's yes to one merge is written before the host is asked, is for one commit, and turning delivery off takes it back", async () => { // plant: write the line after the host answered; leave disarmAllByPerson out of off
+  const { armByPerson, disarmByPerson, personArms } = await import(src("ship/deliver_local.ts"));
+  const { runDeliverCli } = await import(src("ship/cli.ts"));
+  const dir = mkRepo({});
+  git(dir, "remote", "add", "origin", "https://github.com/acme/shop.git");
+  const record = place(dir).recordDir, sha = head(dir), log = join(HOME, "gh.log"), pr = join(HOME, "gh.pr"), merge = join(HOME, "gh.merge");
+  const shows = (state: string, at = sha): void => writeFileSync(pr, JSON.stringify({ state, headRefOid: at, baseRefName: "main", mergeCommit: null, mergedBy: null, autoMergeRequest: null }));
+  const armed = (): [string, string][] => [...personArms(record)] as [string, string][];
+  try {
+    writeFileSync(log, "");
+    shows("OPEN", "b".repeat(40));
+    eq([(await armByPerson(dir, "7", sha, "Dana")).ok, armed(), readFileSync(log, "utf8").includes("pr merge")], [false, [], false], "another commit");
+    shows("OPEN");
+    writeFileSync(merge, "1");
+    eq([(await armByPerson(dir, "7", sha, "Dana")).ok, armed()], [false, []], "the host refused");
+    writeFileSync(merge, "0");
+    eq([(await armByPerson(dir, "7", sha, "Dana")).ok, armed()], [true, [["7", sha]]], "armed");
+    eq([(await disarmByPerson(dir, "7", "Dana")).ok, armed()], [true, []], "taken back");
+    await armByPerson(dir, "7", sha, "Dana");
+    writeFileSync(log, "");
+    eq([(await said(() => runDeliverCli(["off", "--by", "Lee", "--json", "--dir", dir]))).code, armed(), readFileSync(log, "utf8").includes("--disable-auto")], [0, [], true], "off reaches it");
+    await armByPerson(dir, "7", sha, "Dana");
+    shows("MERGED");
+    writeFileSync(merge, "1");
+    const late = await disarmByPerson(dir, "7", "Dana");
+    eq([late.ok, late.say.includes("merged already"), armed()], [false, true, []], "too late");
+  } finally {
+    for (const f of [pr, merge]) rmSync(f, { force: true });
+  }
 });
 
 await leg("J13 a change is blamed for a failing live journey only on two separate looks at its own build, after a pass on the build before; every other case says why not", async () => { // plant: sure on the first look; sure for any live build

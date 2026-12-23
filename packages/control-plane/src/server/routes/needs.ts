@@ -4,11 +4,12 @@
 //
 // Nothing is answered here. A question is answered, and an item approved, on the routes team chat and the tracker use (POST .../answer, POST .../decisions,
 // loki-ts features/runner_entry.ts), so an answer reaches the run the same way from every place.
+import { statSync } from "node:fs";
 import { DISPLAY_READY } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { QuestionCard } from "../../../../../loki-ts/src/engine10/events.ts";
-import { readShip, standings, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { readShip, shipFile, standings, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { readRecords } from "../../../../../loki-ts/src/ship/deliver.ts";
-import { deliveryAsks, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
+import { deliveryAsks, personArms, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { recordDir } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { blockedCard } from "../answer.ts";
@@ -110,7 +111,7 @@ export const GROUP_WORDS: Readonly<Record<NeedGroup, string>> = { harm: "Could c
 export interface NeedJob { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "allow_alone";
+  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone";
   label: string; primary: boolean; method: "POST" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
@@ -238,9 +239,9 @@ const mayAllowAlone = (): boolean => { const a = currentActor(); return !a || a.
 /** The kinds that have earned merging alone and that nobody has allowed or taken back: one card each. Nothing is allowed without the press. */
 export function needsOfAlone(repo: string, kinds: readonly AloneKind[]): Need[] {
   return kinds.filter((k) => k.record.meets && !k.allowed && !k.taken_back && !NEVER_ALONE.includes(k.category)).map((k): Need => ({
-    id: `alone:${repo}:${k.category}`, kind: "approval", title: `Changes of kind ${k.category} have earned merging without you`, repo, why: k.record.say, at: null, link: `#learning?repo=${encodeURIComponent(repo)}`,
+    id: `alone:${repo}:${k.category}`, kind: "approval", title: `Changes of kind ${k.category} have earned merging without you`, repo, why: k.record.say, at: null, link: `#repo/${encodeURIComponent(repo)}/knowledge`,
     run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null, steps: [], app: null, risk: null,
-    actions: [{ id: "allow_alone", label: "Let these merge alone", primary: false, method: "POST", path: "/v1/learning/alone/allow", body: { repo, kind: k.category }, ask: [], confirm: "From now on Loki asks the code host to merge changes of this kind when the rules pass. You can take it back on Learning.", instead: null }],
+    actions: [{ id: "allow_alone", label: "Let these merge alone", primary: false, method: "POST", path: "/v1/learning/alone/allow", body: { repo, kind: k.category }, ask: [], confirm: "From now on Loki asks the code host to merge changes of this kind when the rules pass. You can take it back on the Knowledge tab of this repository.", instead: null }],
   }));
 }
 const alones = new WeakMap<RouteCtx["db"], { repo: string; kinds: AloneKind[] }[]>();
@@ -249,12 +250,26 @@ function aloneNeeds(ctx: RouteCtx): Need[] {
   if (!mayAllowAlone()) return [];
   return (alones.get(ctx.db) ?? []).filter((x) => !a || a.kind === "owner" || tenantOf(ctx.db, x.repo) === a.orgId).flatMap((x) => needsOfAlone(x.repo, x.kinds));
 }
+/** The record of what may merge alone reads every run of a repository and its git log, so it is read again only when a person or Loki wrote about it, or after this long. */
+const ALONE_MS = 10 * 60_000;
+const aloneRead = new Map<string, { stamp: string; at: number; kinds: AloneKind[] }>();
+async function aloneKinds(key: string, dir: string): Promise<AloneKind[]> {
+  const at = statSync(shipFile(recordDir(key)), { throwIfNoEntry: false }), stamp = at ? `${at.mtimeMs} ${at.size}` : "none", had = aloneRead.get(dir);
+  if (had && had.stamp === stamp && Date.now() - had.at < ALONE_MS) return had.kinds;
+  // the state learningIo reads is the whole AloneState of ship/merge_policy.ts
+  const kinds = (await learningIo.aloneState(dir)).kinds as AloneKind[];
+  aloneRead.set(dir, { stamp, at: Date.now(), kinds });
+  return kinds;
+}
+/** The merges a person armed and nobody took back, as `owner/name#number`, last read with the delivery views. */
+const armedByPerson = new WeakMap<RouteCtx["db"], Set<string>>();
 /** The delivery views last read. The queue is made without waiting, so GET /v1/needs reads them just before it. */
 const deliveries = new WeakMap<RouteCtx["db"], { repo: string; view: DeliveryAsks }[]>();
 async function readDeliveries(ctx: RouteCtx): Promise<void> {
-  const out: { repo: string; view: DeliveryAsks }[] = [];
+  const out: { repo: string; view: DeliveryAsks }[] = [], armed = new Set<string>();
   for (const { key, dir } of repositories(ctx.repoDir, null)) {
     try {
+      for (const change of personArms(recordDir(key)).keys()) armed.add(`${key.split("/").slice(1).join("/")}#${change}`.toLowerCase());
       // a repository that delivery never touched has no record, and no card
       if (readRecords(recordDir(key)).length) out.push({ repo: key.split("/").slice(1).join("/"), view: deliveryAsks(dir) });
     } catch (e) {
@@ -262,12 +277,12 @@ async function readDeliveries(ctx: RouteCtx): Promise<void> {
     }
   }
   deliveries.set(ctx.db, out);
+  armedByPerson.set(ctx.db, armed);
   if (!mayAllowAlone()) return;
   const kinds: { repo: string; kinds: AloneKind[] }[] = [];
   for (const { key, dir } of repositories(ctx.repoDir, null)) {
     try {
-      // the state learningIo reads is the whole AloneState of ship/merge_policy.ts
-      kinds.push({ repo: key.split("/").slice(1).join("/"), kinds: (await learningIo.aloneState(dir)).kinds as AloneKind[] });
+      kinds.push({ repo: key.split("/").slice(1).join("/"), kinds: await aloneKinds(key, dir) });
     } catch (e) {
       process.stderr.write(`loki-control: what may merge alone in ${key} not read: ${e instanceof Error ? e.message : String(e)}\n`);
     }
@@ -460,22 +475,25 @@ function needOfPiece(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][numbe
   if (row.harm === "secret") {
     const known = /nothing has left this machine/i.test(x.lines?.next ?? "");
     const go: NeedAction = { id: "open", label: "Open the change", primary: true, method: "LINK", path: base.link, body: null, ask: [], confirm: null, instead: null };
-    n.actions = [go, ...n.actions.filter((a) => a.id === "seen")];
+    n.actions = [go, ...n.actions.filter((a) => a.id === "seen" || a.id === "unmerge_one")];
     return { ...n, short: known ? "take the secret out before you push" : "not known whether it was pushed" };
   }
   return n;
 }
 
-/** "Merge it when the rules pass": only for a ready change with a pull request, only for a person, and for one commit, the one Loki finished for this run. No such commit: no button. */
+/** "Merge it when the rules pass": only for a ready change with a pull request, only for a person, and for one commit, the one Loki finished for this run. No such commit: no button.
+ *  A merge that is armed already offers the way back instead, for as long as it is armed, whatever the change reads now. */
 function mergeOne(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][number], row: IndexRow): NeedAction | null {
   const a = currentActor();
-  if (row.state !== "ready" || row.harm || x.trust === "not_trusted" || !x.pr?.url || !x.origin_repo || !row.changeId || (a && (isAgentActor(a) || a.kind === "service"))) return null;
+  if (!x.pr?.url || !x.origin_repo || !row.changeId || (a && (isAgentActor(a) || a.kind === "service"))) return null;
+  const repo = x.origin_repo.split("/").slice(-2).join("/"), number = /\/(\d{1,9})$/.exec(x.pr.url)?.[1];
+  if (number && armedByPerson.get(ctx.db)?.has(`${repo}#${number}`.toLowerCase())) return { id: "unmerge_one", label: "Take back the merge", primary: false, method: "POST", path: "/v1/ship/delivery/unmerge", body: { repo, change: row.changeId }, ask: [], confirm: null, instead: null };
+  if (row.state !== "ready" || row.harm || x.trust === "not_trusted") return null;
   const sqlite = ctx.sqlite ?? ctx.db.$client, range = rangeOfRun(sqlite, x.latest.source_id, x.latest.run_id);
   const head = range?.head ?? "";
   if (range && tipOf(sqlite, orgNow(ctx), row.changeId, range).head !== head) return null; // the branch was updated after the run, so its proof is of another commit
   const read = ctx.db.select({ head: prOutcomes.headSha }).from(prOutcomes).where(eq(prOutcomes.prUrl, x.pr.url)).get()?.head;
   if (!/^[0-9a-f]{40}$/.test(head) || (read && read !== head)) return null;
-  const parts = x.origin_repo.split("/"), repo = parts.slice(-2).join("/");
   return { id: "merge_one", label: "Merge it when the rules pass", primary: false, method: "POST", path: "/v1/ship/delivery/merge", body: { repo, change: row.changeId, head }, ask: [], confirm: "The code host merges this pull request as soon as the rules of the branch pass. You can take this back until it merges.", instead: null };
 }
 

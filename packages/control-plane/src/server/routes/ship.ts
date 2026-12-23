@@ -22,6 +22,9 @@ import { stoppedFor } from "../stopper.ts";
 import { queueSettings } from "./queue.ts";
 import { headCovered, sealedHeadOf } from "../../../../../loki-ts/src/util/sealed_head.ts";
 import { runCollect, spawnStart, StartRequests, type StartRequest } from "../spawn.ts";
+import { runView } from "./decisions.ts";
+import { runFolderOf } from "../repos.ts";
+import { syncWork } from "../work_index.ts";
 import { sameOrigin } from "./session_control.ts";
 import { originOk } from "./start.ts";
 import { repoDirsOf } from "./workspace.ts";
@@ -323,7 +326,7 @@ function mountDelivery(ctx: RouteCtx): void {
 
   /** commands: the loki commands to run one after another for this body, or the sentence that says what is wrong with it.
    *  gate: a reason this body may not be acted on now; with a gate the act leaves an intent row before it and an ok or failed row after it. */
-  const post = (path: string, kind: string, need: Need3, commands: (b: Body, by: string, org: string | null) => string[][] | string, gate?: (b: Body, repo: string, org: string | null, dir: string) => Promise<{ code: string; say: string } | null>): void => {
+  const post = (path: string, kind: string, need: Need3, commands: (b: Body, by: string, org: string | null) => string[][] | string, gate?: (b: Body, repo: string, org: string | null) => Promise<{ code: string; say: string } | null>): void => {
     ctx.app.post(path, async (c) => {
       let b: Body = {};
       try {
@@ -354,7 +357,7 @@ function mountDelivery(ctx: RouteCtx): void {
       const list = commands(b, by, org);
       if (typeof list === "string") return no(400, "bad_request", list, org);
       if (gate) {
-        const held = await gate(b, repo, org, dir);
+        const held = await gate(b, repo, org);
         if (held) return no(409, held.code, held.say, org);
         row("intent", "", org);
       }
@@ -406,14 +409,18 @@ function mountDelivery(ctx: RouteCtx): void {
   const NO_PULL = "The Hub knows no pull request of this change in this repository.";
   /** A yes to merge is for one commit: the change is ready, nothing is stopped, and the commit is the one its run sealed (or that run's Wall child of it) and
    *  the last one the Hub read for the pull request. A push the Hub has not read yet is refused by `loki deliver arm`, which asks the code host first. */
-  const mayMerge = async (b: Body, repo: string, org: string | null, dir: string): Promise<{ code: string; say: string } | null> => {
+  const mayMerge = async (b: Body, repo: string, org: string | null): Promise<{ code: string; say: string } | null> => {
     const sqlite = ctx.sqlite ?? (ctx.db as unknown as { $client: Database }).$client;
+    syncWork(ctx.db);
     const piece = pieceOf(text(b, "change"), repo, org);
-    if (piece?.state !== "ready") return { code: "not_ready", say: "This change is not ready to merge: its label is not VERIFIED with every line shown." };
+    if (piece?.state !== "ready" || piece.harm) return { code: "not_ready", say: "This change is not ready to merge: its label is not VERIFIED with every line shown." };
     if (queueSettings(sqlite).halted || stoppedFor(sqlite, { org, run: piece.latestRun })) return { code: "stopped", say: "Everything is stopped, so nothing is merged. A person lifts the stop first." };
-    const sealed = sealedHeadOf(dir, piece.latestRun, null);
+    // the run's own folder, and the receipt this Hub recorded for it: a receipt written over later names no commit here
+    const folder = runFolderOf(ctx.db, piece.latestSource, piece.latestRun), receipt = runView(ctx.db, piece.latestSource, piece.latestRun)?.receipt ?? null;
+    const sealed = folder && receipt ? sealedHeadOf(folder, piece.latestRun, receipt) : null;
+    if (!folder || !sealed || "error" in sealed) return { code: "receipt_unverifiable", say: "The commit Loki checked cannot be confirmed on this machine, so nothing is merged. Review the pull request and merge it there." };
     const read = ctx.db.select({ head: prOutcomes.headSha }).from(prOutcomes).where(eq(prOutcomes.prUrl, pullOf(text(b, "change")) ?? "")).get()?.head;
-    if ((read && read !== text(b, "head")) || "error" in sealed || !(await headCovered(dir, piece.latestRun, sealed, text(b, "head")))) return { code: "head_moved", say: "This pull request has commits that Loki did not check, so it is not merged by this press. Look at them, or let Loki run on it again." };
+    if ((read && read !== text(b, "head")) || !(await headCovered(folder, piece.latestRun, sealed, text(b, "head")))) return { code: "head_moved", say: "This pull request has commits that Loki did not check, so it is not merged by this press. Look at them, or let Loki run on it again." };
     return null;
   };
   post("/v1/ship/delivery/merge", "delivery.merge_one", "act", (b, by, org) => {

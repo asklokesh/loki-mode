@@ -198,6 +198,11 @@ await leg("F9 the delivery pass steps only a repository whose delivery is on, an
   eq(await deliveryPass(h9.db, { run }), { repos: 1, steps: 0 }, "off but armed, under a stop");
   writeRecord(shipRecordDir(a), left);
   eq(await deliveryPass(h9.db, { run }), { repos: 0, steps: 0 }, "off and not armed");
+  // a merge a person armed is no delivery of Loki's: no pass steps it, and Stop everything reaches it. plant: stop only the repositories that deliver
+  const { deliverLine } = await import(src("ship/merge_policy.ts"));
+  const { reposToStop } = await import(cp("server/follow.ts"));
+  deliverLine(a, "Dana", { act: "arm", change: "1", head: "a".repeat(40), about: "by_person" });
+  eq([await deliveryPass(h9.db, { run }), reposToStop(h9.db).map((r: { repo: string }) => r.repo)], [{ repos: 0, steps: 0 }, ["acme/delivers"]], "a person's arm");
   h9.close();
 });
 

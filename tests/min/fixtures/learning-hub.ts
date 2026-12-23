@@ -163,9 +163,23 @@ await row("H12 a person who may start work is refused delivery on, journey confi
 await row("H13 an agent credential gets 403 on every delivery and journey act", async () => {
   const agent = mintAgentToken(SHA, { v: 1, run: "r1", session: "it1", for: "ada", exp: Math.floor(Date.now() / 1000) + 600, role: "builder" });
   const before = ran.length;
-  for (const path of ["delivery/on", "delivery/off", "delivery/undo", "delivery/yes", "delivery/wrong-call", "journeys/propose", "journeys/confirm", "journeys/remove", "journeys/check"])
+  for (const path of ["delivery/on", "delivery/off", "delivery/undo", "delivery/merge", "delivery/unmerge", "delivery/yes", "delivery/wrong-call", "journeys/propose", "journeys/confirm", "journeys/remove", "journeys/check"])
     eq((await api("POST", `/v1/ship/${path}`, agent, { repo: "acme/api" })).status, 403, path);
   eq(ran.length, before, "no command ran");
+});
+await row("H17 a merge of a change this Hub does not know, or of another organisation's repository, runs no command", async () => { // plant: pass the change on without looking it up
+  const before = ran.length, jo = person("acme", "jo", "operator"), body = { change: "7", head: "a".repeat(40) };
+  for (const path of ["merge", "unmerge"]) {
+    eq((await api("POST", `/v1/ship/delivery/${path}`, jo, { ...body, repo: "acme/api" })).status, 400, `${path} unknown`);
+    eq((await api("POST", `/v1/ship/delivery/${path}`, jo, { ...body, repo: "beta/app" })).status, 404, `${path} other organisation`);
+  }
+  eq(ran.length, before, "no command ran");
+});
+await row("H18 a kind is offered to merge alone only when it earned it and nobody allowed it or took it back, and the card opens the tab where it is taken back", async () => { // plant: a link to a page that does not exist; drop the taken_back test
+  const { needsOfAlone } = await import(join(CP, "server/routes/needs.ts"));
+  const kind = (category: string, more: Record<string, unknown> = {}) => ({ category, allowed: false, taken_back: null, record: { meets: true, say: "earned" }, ...more });
+  const cards = needsOfAlone("acme/api", [kind("docs"), kind("tests", { allowed: true }), kind("code", { taken_back: { at: "", why: "" } }), kind("schema"), kind("user-interface", { record: { meets: false, say: "" } })]);
+  eq(cards.map((n: any) => [n.id, n.link]), [["alone:acme/api:docs", "#repo/acme%2Fapi/knowledge"]], "cards");
 });
 await row("H14 a viewer's GET of delivery and of journeys carries no act", async () => { // plant: answer the view as read
   const wi = person("acme", "wi", "viewer");

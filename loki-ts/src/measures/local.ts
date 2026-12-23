@@ -103,8 +103,8 @@ export function localStages(repoDir: string, days = 30, now: number = Date.now()
       }
     }
   }
-  // the money of the period's runs whose piece was not delivered; a run with an unpriced session has no full figure, so it sums what was priced
-  const notDelivered = facts.pieces.filter((x) => !delivered.has(x.id)).flatMap((p) => p.tries)
+  // the money of the period's runs whose piece is not merged; a run with an unpriced session has no full figure, so it sums what was priced
+  const notDelivered = facts.pieces.filter((x) => !delivered.has(x.id) && !x.pr?.merged_at).flatMap((p) => p.tries)
     .filter((t) => t.started_at !== null && t.started_at >= period.from && t.started_at < period.to)
     .map((t) => {
       const run = `${t.source_id}/${t.run_id}`, dir = dirs.get(t.run_id);

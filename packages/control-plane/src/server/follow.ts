@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cardParts, hubParts, type CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
 import { mayBeArmed, readRecords, type DeliverStep } from "../../../../loki-ts/src/ship/deliver.ts";
+import { personArms } from "../../../../loki-ts/src/ship/deliver_local.ts";
 import { shipRecordDir } from "../../../../loki-ts/src/ship/ledger.ts";
 import { deliverState } from "../../../../loki-ts/src/ship/merge_policy.ts";
 import { outcomeRows, outcomesOn, refreshOutcomes, type OutcomeChange } from "../../../../loki-ts/src/util/receipt_record.ts";
@@ -86,13 +87,15 @@ async function teach(repoDir: string, repo: string, c: OutcomeChange, env: NodeJ
 interface Delivering { dir: string; repo: string; org: string | null; on: boolean }
 /** The listed repositories whose delivery is on, one folder for each. */
 export const deliveringRepos = (db: Db, env: NodeJS.ProcessEnv = process.env): Delivering[] => reposToStep(db, env).filter((r) => r.on);
-/** Those, and the ones that are off while the code host may still merge a change by itself: a step while off only disarms. */
-function reposToStep(db: Db, env: NodeJS.ProcessEnv): Delivering[] {
+/** What a stop has to reach: those, and every repository where the code host may still merge a change by itself, whoever armed it. */
+export const reposToStop = (db: Db, env: NodeJS.ProcessEnv = process.env): Delivering[] => reposToStep(db, env, (record) => readRecords(record).some(mayBeArmed) || personArms(record).size > 0);
+/** Those whose delivery is on, and the ones that are off while the code host may still merge a change by itself: a step while off only disarms. */
+function reposToStep(db: Db, env: NodeJS.ProcessEnv, armed = (record: string): boolean => readRecords(record).some(mayBeArmed)): Delivering[] {
   const out = new Map<string, Delivering>();
   for (const r of listedRepos(db, env)) {
     try {
       const on = deliverState(r.realpath, env).on;
-      if (!on && !readRecords(shipRecordDir(r.realpath, env)).some(mayBeArmed)) continue;
+      if (!on && !armed(shipRecordDir(r.realpath, env))) continue;
       const repo = repoId(r.realpath).key.split("/").slice(1).join("/");
       if (!out.has(repo)) out.set(repo, { dir: r.realpath, repo, org: tenantOf(db, repo), on });
     } catch (e) {

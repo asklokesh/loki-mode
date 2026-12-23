@@ -6,7 +6,7 @@ import type { Context } from "hono";
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
-import { cliAnswer, deliveringRepos } from "../follow.ts";
+import { cliAnswer, reposToStop } from "../follow.ts";
 import { runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { endUpdates } from "./changes.ts";
@@ -32,13 +32,13 @@ async function driverNow(): Promise<StopDriver | null> {
 /** A test stands in for the command. */
 export const stopIo = { run: runCollect };
 
-/** Stop everything also turns delivery off, which disarms every armed merge. It stays off after the stop is lifted. A run or a goal stop reaches no repository. */
+/** Stop everything also turns delivery off, which disarms every armed merge, a person's own too. It stays off after the stop is lifted. A run or a goal stop reaches no repository. */
 async function deliveryOff(ctx: RouteCtx, stop: { kind: StopKind; target: string }): Promise<{ off: string[]; not_reached: string[] }> {
   const out: { off: string[]; not_reached: string[] } = { off: [], not_reached: [] };
   if (stop.kind !== "all" && stop.kind !== "org") return out;
   const a = currentActor(), name = a?.kind === "user" && a.userId ? a.userId : actorLabel(), by = personOf(name).startsWith("error:") ? userInfo().username : name;
   try {
-    for (const r of deliveringRepos(ctx.db)) {
+    for (const r of reposToStop(ctx.db)) {
       if (stop.kind === "org" && r.org !== stop.target) continue;
       const got = cliAnswer(await stopIo.run([ctx.startBin ?? "loki", "deliver", "off", "--by", by, "--why", "Stop everything", "--json"], r.dir, 0));
       if (got.ok) out.off.push(r.repo);

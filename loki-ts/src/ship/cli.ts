@@ -10,7 +10,7 @@ import { openBrowser } from "../commands/control.ts";
 import { judgeModel, judgeOff } from "../features/opus_consult.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
 import { liveUrl, type AfterDeploy } from "./after_deploy.ts";
-import { deliveryOf, localDeps, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmByPerson } from "./deliver_local.ts";
+import { deliveryOf, localDeps, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmAllByPerson, disarmByPerson } from "./deliver_local.ts";
 import { ended, mayBeArmed, readRecords, step } from "./deliver.ts";
 import { checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
@@ -581,7 +581,7 @@ const JOURNEYS_HELP = `loki journeys: what a person says this app must do, check
 const DELIVER_HELP = `loki deliver: take the pull requests Loki opened to merged, deployed and watched
 
   loki deliver on --by NAME [--target T]... [--until DATE] [--limit-usd N]
-  loki deliver off --by NAME [--why TEXT]             Turns it off and disarms every merge delivery armed
+  loki deliver off --by NAME [--why TEXT]             Turns it off and disarms every armed merge
   loki deliver status [--json]
   loki deliver step [--json]                          One pass: at most one act per change
   loki deliver arm CHANGE --head SHA --by NAME        Merge this change at that commit when the branch's rules pass
@@ -683,7 +683,8 @@ async function deliverOnCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Promi
 }
 
 async function deliverOffCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
-  const off = deliverOff(dir, { by: person(a, env), why: redactSecrets(a.get("--why") ?? "turned off by a person").slice(0, 300), act: "off" }, env);
+  const by = person(a, env);
+  const off = deliverOff(dir, { by, why: redactSecrets(a.get("--why") ?? "turned off by a person").slice(0, 300), act: "off" }, env);
   if (!off.ok) return answerWith(a, false, off.say);
   const deps = localDeps(dir, env);
   const failed: string[] = [];
@@ -695,6 +696,7 @@ async function deliverOffCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Prom
       failed.push(`${r.pr_url} could not be disarmed: ${(e as Error).message}`);
     }
   }
+  failed.push(...(await disarmAllByPerson(dir, by, env)));
   return answerWith(a, failed.length === 0, [off.say, ...failed].join(" "));
 }
 

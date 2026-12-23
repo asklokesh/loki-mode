@@ -129,7 +129,7 @@ export function ActionButtons({ actions, onDone, main = false }: { actions: read
         </form>
       ) : null}
       <Said said={merge.said} />
-      {armed ? <div className="lk-line"><Button kind="quiet" busy={merge.busy} onClick={() => takeBack(armed)}>Take it back</Button></div> : null}
+      {armed && !actions.some((a) => a.id === "unmerge_one") ? <div className="lk-line"><Button kind="quiet" busy={merge.busy} onClick={() => takeBack(armed)}>Take it back</Button></div> : null}
       {wait ? <Note>{BUSY_SAY}</Note> : gaveUp ? <Note tone="bad">Another run is still working in this repository. Press Start it again to try once more.</Note> : <Said said={msg} />}
     </div>
   );
