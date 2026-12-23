@@ -34,7 +34,7 @@ import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubBrief, queueSettings } from "./queue.ts";
 import { deliveryRole, mergeDoor, signsAs } from "./ship.ts";
-import { hereRefusal, hereWork, NO_ROAD, startsHere } from "./start.ts";
+import { hereRefusal, hereWork, NO_ROAD, startsHere, workEndSay } from "./start.ts";
 import { switchOn } from "./switches.ts";
 import { syncWork } from "../work_index.ts";
 import { doorKey, hubOwner, keepKey, keyGate, keyKept, keyRef, keyValue } from "./tools.ts";
@@ -251,8 +251,12 @@ export function mount(ctx: RouteCtx): void {
     const r = await mergeDoor(ctx).arm({ change, head: kept[3]!, shown: "" }, repo, org(), by);
     if (!r.ok) { await refuseMerge(a, m, id, r.code ?? "refused", r.say); return; }
     act("merge", waiting.id, "armed", waiting.trace_id, change);
-    await say(a, m, id, r.say);
+    await say(a, m, id, `${r.say}${askedOn(waiting, m)}`);
   };
+  /** A yes that acts on a line of an earlier day says when it was asked. */
+  const askedOn = (waiting: Line, m: ChatMention): string => (waiting.at.slice(0, 10) < m.at.slice(0, 10) ? ` You asked for this on ${waiting.at.slice(0, 10)}.` : "");
+  /** What a yes started, in the person's own words. */
+  const startedOn = (match: RegExpExecArray): string => `Started: ${goalOf(match).replace(/\s+/g, " ").slice(0, 120).replace(/[.\s]+$/, "")}.`;
   const startPlanned = async (a: ChatAdapter, m: ChatMention, id: string): Promise<void> => {
     // only the newest line: a later yes must not start or merge one it replaced
     const waiting = newestOf(a, m);
@@ -273,7 +277,7 @@ export function mount(ctx: RouteCtx): void {
     }
     const work = item.change_id ?? item.id;
     act("start", waiting.id, "queued", waiting.trace_id, work);
-    await say(a, m, id, "Started. The work is queued in the Hub.");
+    await say(a, m, id, `${startedOn(match)} The work is queued in the Hub.${askedOn(waiting, m)}`);
     tie(a, m, waiting.id, work, item.id);
   };
   /** The lines of the thread belong to the work they led to. */
@@ -295,25 +299,58 @@ export function mount(ctx: RouteCtx): void {
       return;
     }
     act("start", waiting.id, "started", waiting.trace_id, work);
-    await say(a, m, id, `Started on the computer that runs this Hub: ${pageOf(work)}`);
+    await say(a, m, id, `${startedOn(match)}${askedOn(waiting, m)} It runs on the computer that runs this Hub: ${pageOf(work)}`);
     tie(a, m, waiting.id, work, work);
   };
-  /** Work started here says in its thread how it ended, once. A post that fails is tried again after a growing pause, five times in all. */
+  /** Work started from a thread, here or through the queue, says there how it ended, once, and once that it was merged. A post that fails is tried again after a growing pause, five times in all. */
   const tries = new Map<string, { n: number; next: number }>();
   let ending = false;
+  /** An older end is old news: a queued line or a merge of it gets no post. */
+  const NEWS_MS = 7 * 86_400_000;
+  const isNews = (ended: string | null): boolean => ended !== null && Date.now() - Date.parse(ended) <= NEWS_MS;
+  const due = (key: string): boolean => {
+    const t = tries.get(key);
+    return !t || (t.n < 5 && Date.now() >= t.next);
+  };
+  const tell = async (a: ChatAdapter, l: Line, key: string, text: string): Promise<void> => {
+    if (await say(a, l, key, text)) {
+      tries.delete(key);
+      tie(a, l, l.id, l.work!, l.item_id!);
+      return;
+    }
+    const n = tries.get(key)?.n ?? 0;
+    tries.set(key, { n: n + 1, next: Date.now() + 30_000 * 2 ** n });
+  };
   const sayEnds = async (): Promise<void> => {
     const a = configured(), road = startsHere(sql());
-    if (ending || !a || !road || !on()) return;
+    if (ending || !a || !on()) return;
     ending = true;
     try {
-      const open = sql().query("select * from chat_lines l where l.org_id = ? and l.adapter = ? and l.kind = 'start' and l.item_id like 'here-%' and not exists (select 1 from chat_lines e where e.org_id = l.org_id and e.id = l.id || ':end:say')").all(org(), a.name) as Line[];
+      const open = sql().query("select * from chat_lines l where l.org_id = ? and l.adapter = ? and l.kind = 'start' and l.work is not null and l.item_id is not null and l.item_id != 'starting' and not exists (select 1 from chat_lines e where e.org_id = l.org_id and e.id = l.id || ':end:say')").all(org(), a.name) as Line[];
+      // an end that was itself the merge is not told a second time; an end said long ago has no merge left to tell
+      const unmerged = sql().query("select l.* from chat_lines l join chat_lines e on e.org_id = l.org_id and e.id = l.id || ':end:say' where l.org_id = ? and l.adapter = ? and l.kind = 'start' and l.work is not null and l.item_id is not null and e.at >= ? and e.text not like 'The work ended: merged.%' and not exists (select 1 from chat_lines g where g.org_id = l.org_id and g.id = l.id || ':merged:say')")
+        .all(org(), a.name, new Date(Date.now() - NEWS_MS).toISOString()) as Line[];
+      if (unmerged.length || open.some((l) => !l.item_id!.startsWith("here-"))) syncWork(db);
       for (const l of open) {
-        const t = tries.get(l.id) ?? { n: 0, next: 0 }, match = START.exec(l.text);
-        if (!match || t.n >= 5 || Date.now() < t.next) continue;
-        const how = await road.ended({ work: l.item_id!, repo: match[1]!, at: l.at });
-        if (how === null) continue;
-        if (await say(a, l, `${l.id}:end`, `${how} ${pageOf(l.item_id!)}`)) { tries.delete(l.id); tie(a, l, l.id, l.item_id!, l.item_id!); }
-        else tries.set(l.id, { n: t.n + 1, next: Date.now() + 30_000 * 2 ** t.n });
+        const key = `${l.id}:end`;
+        if (!due(key)) continue;
+        let how: string | null = null;
+        if (l.item_id!.startsWith("here-")) {
+          const match = START.exec(l.text);
+          if (road && match) how = await road.ended({ work: l.item_id!, repo: match[1]!, at: l.at });
+        } else {
+          const end = workEndSay(sql(), org(), l.work!);
+          if (end && isNews(end.ended)) how = end.say;
+        }
+        if (how !== null) await tell(a, l, key, `${how} ${pageOf(l.work!)}`);
+      }
+      for (const l of unmerged) {
+        const key = `${l.id}:merged`;
+        if (!due(key)) continue;
+        const end = workEndSay(sql(), org(), l.work!);
+        if (!end?.merged || !isNews(end.ended)) continue;
+        const pr = /Pull request: (\S+)/.exec(end.say)?.[1];
+        await tell(a, l, key, `Merged.${pr ? ` Pull request: ${pr}` : ""} ${pageOf(l.work!)}`);
       }
     } finally { ending = false; }
   };
