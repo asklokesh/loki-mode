@@ -1036,9 +1036,8 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
  *  the overall line. Never one label for all: a repository's VERIFIED says nothing about the others, and no cross-repository merge is atomic. */
 function repoAccount(repoDir: string, rec: R.ProgramRecord, overall: string, paths = true): { lines: string[]; order: string[]; labels: Record<string, string> } {
   const parts = rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing), repoOf = (x: { repo?: string }): string => (x.repo && x.repo !== "." ? x.repo : ".");
-  const names = [".", ...Object.keys(rec.repos ?? {})], after = new Map<string, Set<string>>(names.map((n) => [n, new Set<string>()]));
-  for (const x of parts) for (const dd of x.depends_on) { const y = parts.find((z) => z.id === dd); if (y && repoOf(y) !== repoOf(x)) after.get(repoOf(x))?.add(repoOf(y)); }
-  const order = co.stepOrder(names, rec.calls ?? [], after), labels: Record<string, string> = {};
+  const names = [".", ...Object.keys(rec.repos ?? {})];
+  const order = co.mergeOrder(names, parts, rec.calls ?? []), labels: Record<string, string> = {};
   const label = (n: string, onTip: boolean): string => {
     const ids = [...new Set(parts.filter((x) => repoOf(x) === n && !x.superseded_by).flatMap((x) => x.lines ?? []))], ls = rec.acceptance.filter((l) => ids.includes(l.id) && l.state !== "dropped"), proven = ls.filter(lineProven);
     return !ls.length ? "no goal line of its own" : proven.length === ls.length && !onTip ? `NOT PROVEN (its lines were proven, but not on its current tip: ${rec.label_on || rec.repos?.[n]?.label_on ? "its branch moved after the label" : "no closing check ran"})` : proven.length === ls.length ? `VERIFIED (${ls.length} of its goal lines proven on its final tree)` : proven.length ? `NOT PROVEN (${proven.length} of ${ls.length} of its goal lines proven; open: ${ls.filter((l) => l.state !== "proven").map((l) => l.id).join(", ")})` : `FAILED (none of its ${ls.length} goal lines proven)`;
