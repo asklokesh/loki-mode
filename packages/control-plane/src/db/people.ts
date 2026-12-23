@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { and, eq, inArray, isNotNull, isNull, like, lt, ne, or } from "drizzle-orm";
 import { secretShapedName } from "../../../../loki-ts/src/util/credential_env.ts";
 import type { Db } from "./migrate.ts";
-import { apiTokens, identities, memberships, orgs, ssoProviders, teamMembers, teams, users } from "./schema.ts";
+import { apiTokens, identities, memberships, orgs, ssoProviders, teamMembers, teams, users, orgInvites } from "./schema.ts";
 import { createToken, removeMembership, setMembership, TenancyError, USER_ID, type CreatedToken } from "./tenancy.ts";
 
 export const SESSION_MS = 12 * 3_600_000;
@@ -206,7 +206,7 @@ export function settleRole(db: Db, orgId: string, userId: string, groups: readon
   const p = getProvider(db, orgId), now = roleNow(db, orgId, userId);
   if (now === "owner" || (now && (!p || Object.keys(p.groupRoles).length === 0))) return now;
   const role = p ? roleFor(p, groups) : "viewer";
-  if (role) setMembership(db, { orgId, userId, role });
+  if (role) { setMembership(db, { orgId, userId, role }); takeBackInvites(db, orgId, userId); }
   else if (now) endMembership(db, orgId, userId, new Date());
   return role;
 }
@@ -214,6 +214,7 @@ export function settleRole(db: Db, orgId: string, userId: string, groups: readon
 function endMembership(db: Db, orgId: string, userId: string, at: Date): void {
   const kept = db.select().from(teamMembers).where(and(eq(teamMembers.orgId, orgId), eq(teamMembers.userId, userId))).all();
   removeMembership(db, { orgId, userId, at });
+  takeBackInvites(db, orgId, userId, at);
   for (const k of kept) db.insert(teamMembers).values(k).onConflictDoNothing().run();
 }
 /** True once the organisation has given its provider a token to keep people with: then only people the provider added may sign in. */
@@ -234,13 +235,29 @@ export function giveRole(db: Db, o: { orgId: string; userId: string; role: strin
     knowUser(db, o.userId, o.at ?? new Date());
   }
   setMembership(db, o);
+  takeBackInvites(db, o.orgId, o.userId, o.at);
   db.update(identities).set({ active: 1 }).where(and(eq(identities.orgId, o.orgId), eq(identities.userId, o.userId))).run();
+}
+const GIVES: Record<string, number> = { viewer: 1, member: 2, operator: 3, admin: 4, owner: 5 };
+/** The highest role this person may invite someone to now: their own when they are an admin or owner, else none. */
+const mayGive = (db: Db, orgId: string, userId: string): number => { const r = roleNow(db, orgId, userId); return r === "admin" || r === "owner" ? GIVES[r]! : 0; };
+/** False when the person who made this invite or link (invited_by) was removed or lowered below what it gives. Asked when it is used, so every way a role changes is covered. */
+export function inviterStill(db: Db, orgId: string, invitedBy: string, role: string): boolean {
+  const tail = `@${orgId}`;
+  return !invitedBy.startsWith("user:") || !invitedBy.endsWith(tail) || (GIVES[role] ?? 9) <= mayGive(db, orgId, invitedBy.slice(5, -tail.length));
+}
+/** Takes back the open invites a person may no longer give, and the sign-in links for them once they are no member, so access given back later revives none. */
+function takeBackInvites(db: Db, orgId: string, userId: string, at = new Date()): void {
+  const open = db.select().from(orgInvites).where(and(eq(orgInvites.orgId, orgId), isNull(orgInvites.usedAt), isNull(orgInvites.revokedAt))).all();
+  const gone = roleNow(db, orgId, userId) === null, by = `user:${userId}@${orgId}`;
+  for (const r of open) if ((gone && r.forUser === userId) || (r.invitedBy === by && !inviterStill(db, orgId, by, r.role))) db.update(orgInvites).set({ revokedAt: at.toISOString() }).where(eq(orgInvites.id, r.id)).run();
 }
 /** Removes a member and keeps them out: signing in again gives no access until somebody gives a role, or the provider adds them again. */
 export function dropMember(db: Db, o: { orgId: string; userId: string; at?: Date }): boolean {
   return db.transaction((t) => {
     const tx = t as unknown as Db, stamp = (o.at ?? new Date()).toISOString();
     if (!removeMembership(tx, o)) return false;
+    takeBackInvites(tx, o.orgId, o.userId, o.at);
     const out = { orgId: o.orgId, userId: o.userId, active: 0, updatedAt: stamp };
     tx.insert(identities).values({ ...out, subject: null, externalId: null, createdAt: stamp }).onConflictDoUpdate({ target: [identities.orgId, identities.userId], set: out }).run();
     return true;

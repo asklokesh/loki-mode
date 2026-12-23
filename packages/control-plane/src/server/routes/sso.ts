@@ -11,8 +11,8 @@ import { getCookie, setCookie } from "hono/cookie";
 import { SAML, ValidateInResponseTo } from "@node-saml/node-saml";
 import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
-import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, isProvisioned, isRequired, lastTest, mayTakeIn, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, turnOn, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
-import { apiTokens, memberships, orgInvites, orgs, ssoRequests, users } from "../../db/schema.ts";
+import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, inviterStill, isProvisioned, isRequired, lastTest, mayTakeIn, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, turnOn, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
+import { apiTokens, identities, memberships, orgInvites, orgs, ssoRequests, users } from "../../db/schema.ts";
 import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, USER_ID } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
@@ -392,11 +392,11 @@ function mountPages(app: Hono, db: Db): void {
   app.get("/auth/invite/:token", (c) => {
     const inv = inviteOf(db, c.req.param("token")), no = inv ? inviteRefusal(db, inv.orgId) : null;
     if (!inv) return c.json({ state: "ended", org: null, org_name: null, role: null, ends_at: null, by: null }, 200, { "cache-control": "no-store" });
-    return c.json({ state: no ? "ended" : inviteState(inv, Date.now()), org: inv.orgId, org_name: orgName(db, inv.orgId), role: inv.role, ends_at: inv.expiresAt, by: inv.invitedBy, ...(no ? { error: no } : {}) }, 200, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    return c.json({ state: no || !inviterStill(db, inv.orgId, inv.invitedBy, inv.role) ? "ended" : inviteState(inv, Date.now()), org: inv.orgId, org_name: orgName(db, inv.orgId), role: inv.role, ends_at: inv.expiresAt, by: inv.invitedBy, ...(no ? { error: no } : {}) }, 200, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
   });
   app.post("/invite/:token", async (c) => {
     const inv = inviteOf(db, c.req.param("token")), now = new Date(), no400 = (error: string, code: string): Response => c.json({ error, code }, 400, { "cache-control": "no-store" });
-    if (!inv || inviteState(inv, now.getTime()) !== "open") return no400("This invite was already used, taken back, or is too old. Ask the person who invited you for a new one.", "invite_used");
+    if (!inv || inviteState(inv, now.getTime()) !== "open" || !inviterStill(db, inv.orgId, inv.invitedBy, inv.role)) return no400("This invite was already used, taken back, or is too old. Ask the person who invited you for a new one.", "invite_used");
     const no = inviteRefusal(db, inv.orgId);
     if (no) return no400(no, "not_allowed");
     const b = await readJson(c), email = (typeof b?.email === "string" ? b.email : "").trim().toLowerCase(), name = (typeof b?.name === "string" ? b.name : "").trim().slice(0, 120);
@@ -407,6 +407,8 @@ function mountPages(app: Hono, db: Db): void {
         if (tx.select({ u: memberships.userId }).from(memberships).where(and(eq(memberships.orgId, inv.orgId), eq(memberships.userId, email))).get()) throw new TenancyError(`${email} already has access to ${inv.orgId}`);
         // the address is typed by whoever holds the link, so it takes in no other organisation's person
         if (!mayTakeIn(tx, inv.orgId, email)) throw new TenancyError(`this invite cannot add ${email}. Ask an admin of ${inv.orgId}`);
+        if (tx.select({ a: identities.active }).from(identities).where(and(eq(identities.orgId, inv.orgId), eq(identities.userId, email))).get()?.a === 0)
+          throw new TenancyError(`this invite cannot add ${email}. Ask an admin of ${inv.orgId}`); // removed here: an admin gives that access back, a link never does
         // the one update that wins: a second use, or one after a take-back, changes no row
         const won = tx.update(orgInvites).set({ usedAt: now.toISOString(), usedBy: email }).where(and(eq(orgInvites.id, inv.id), isNull(orgInvites.usedAt), isNull(orgInvites.revokedAt), gt(orgInvites.expiresAt, now.toISOString()))).returning().all();
         if (won.length === 0) throw new TenancyError("this invite was already used, taken back, or is too old");

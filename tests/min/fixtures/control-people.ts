@@ -413,6 +413,20 @@ await leg("an invite takes in nobody of another organisation by the address type
   const mine = await take(h, inv.json.path, "Al", "al@acme.example"); eq([mine.status, /already has access/.test(mine.json.error)], [400, true], "already in");
   eq((await take(h, inv.json.path, "Cy", "cy@acme.example")).status, 200, "the invite still works for a new person"); h.stop();
 });
+await leg("a removed or lowered admin's open invites end with them, and an invite never gives a removed person their access back", async () => {
+  const h = hub(); ORG(h); person(h, "acme", "ed@acme.example", "admin"); person(h, "acme", "lou@acme.example", "admin"); person(h, "acme", "rex@acme.example", "member");
+  const tk = (u: string) => ten.createToken(h.db, { orgId: "acme", name: "t-" + u.split("@")[0], userId: u }).token as string;
+  const byEd = await api(h, "POST", "/v1/org/invites", tk("ed@acme.example"), { role: "admin" }), byLou = await api(h, "POST", "/v1/org/invites", tk("lou@acme.example"), { role: "admin" });
+  const open = await api(h, "POST", "/v1/org/invites?org=acme", OWNER, { role: "viewer" });
+  eq((await api(h, "DELETE", "/v1/org/members/ed@acme.example?org=acme", OWNER)).status, 200, "removed");
+  eq([(await take(h, byEd.json.path, "Ed", "ed2@acme.example")).status, (await take(h, open.json.path, "Ed", "ed@acme.example")).status], [400, 400], "neither their invite nor another brings them back");
+  eq((await api(h, "PUT", "/v1/org/members/lou@acme.example?org=acme", OWNER, { role: "member" })).status, 200, "lowered");
+  eq((await take(h, byLou.json.path, "Lou", "lou2@acme.example")).status, 400, "a lowered admin's invite is taken back");
+  ten.setMembership(h.db, { orgId: "acme", userId: "rex@acme.example", role: "admin" }); const byRex = await api(h, "POST", "/v1/org/invites", tk("rex@acme.example"), { role: "admin" });
+  ten.removeMembership(h.db, { orgId: "acme", userId: "rex@acme.example" }); // removed by a way that does not take invites back itself
+  eq((await take(h, byRex.json.path, "Rex", "rex2@acme.example")).status, 400, "the maker is asked about again when the invite is used");
+  h.stop();
+});
 idpServer.stop(true);
 for (const l of out) console.log(l);
 process.exit(0);
