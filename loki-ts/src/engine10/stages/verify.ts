@@ -1366,7 +1366,9 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
       if (sec.some((c) => c.result === "pass" || c.result === "fail")) { ranDeeper.push(SECURITY_SCAN); risk = markExecuted(risk, ranDeeper); recordRisk(ctx.repoDir, risk); }
     }
     vs?.lap("security scan");
-    const covered = (f: string): boolean => [...ctx.tests.impacted(map, [f]), ...(tests === tests0 ? [] : [...mochaTargets(ctx.repoDir, [f]), ...avaTargets(ctx.repoDir, [f])])].some((t) => checks.some((c) => c.name === testCheckName(t) && hasExecutedProof([c])));
+    // A round runs only what the fix reaches: a file unchanged since the last verify, none of whose tests ran again, keeps that reading. A complete verify (the full pass) reads its own checks only.
+    const lastRead = (f: string): boolean => !whole && Array.isArray(prevV?.uncovered_changed) && !prevV.uncovered_changed.includes(f) && hashes[f] !== undefined && (prevV.file_hashes as Record<string, string> | undefined)?.[f] === hashes[f];
+    const covered = (f: string): boolean => { const ran = [...ctx.tests.impacted(map, [f]), ...(tests === tests0 ? [] : [...mochaTargets(ctx.repoDir, [f]), ...avaTargets(ctx.repoDir, [f])])].flatMap((t) => checks.filter((c) => c.name === testCheckName(t))); return ran.length ? ran.some((c) => hasExecutedProof([c])) : lastRead(f); };
     const uncoveredChanged = changed.filter((f) => CODE_EXT.test(f) && !isTestFile(f) && !wallPaths.has(f) && !cfgChanged.includes(f) && !covered(f)); // FC-21b: changed code no passing impacted check ran; seal denies VERIFIED after a limit
     const flaky = checks.filter((c) => c.result === "flaky").map((c) => (isHold(c) ? "holdout" : c.name)).concat(headRerun.map((h) => `${h.check}: ${h.count} test(s) failed once on the change and passed when the same command was run again (first: ${h.passed_on_rerun[0]}); not counted against the change`)); // HEAD-RERUN: disclosed with the flaky checks
     // ponytail: real clustering is failures.ts, which depends on this stage; a naive 1:1 placeholder keeps the section-4 output key populated until that slice lands.
