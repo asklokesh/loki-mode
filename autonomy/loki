@@ -7102,7 +7102,7 @@ cmd_demo() {
         else
             local v_out v_verdict t_dir t_out t_verdict t_content
             v_out=$( ( _loki_bun_delegate engine10 verify --pubkey "$rcpt_key" "$rcpt" ) 2>&1 || true )
-            v_verdict=$(printf '%s\n' "$v_out" | sed -n 's/^verdict: \([A-Z]*\).*/\1/p' | head -n 1)
+            v_verdict=$(printf '%s\n' "$v_out" | sed -n 's/^verdict: //p' | head -n 1)
             if [ -z "$v_verdict" ]; then
                 echo "No verdict (the Bun runtime that runs the verifier is not available)."
                 echo "  Install Bun (https://bun.sh), then run:"
@@ -7122,7 +7122,7 @@ cmd_demo() {
                             rm -f "$t_dir/receipt.json"
                         fi
                         t_out=$( ( _loki_bun_delegate engine10 verify --pubkey "$rcpt_key" "$t_dir/receipt.json" ) 2>&1 || true )
-                        t_verdict=$(printf '%s\n' "$t_out" | sed -n 's/^verdict: \([A-Z]*\).*/\1/p' | head -n 1)
+                        t_verdict=$(printf '%s\n' "$t_out" | sed -n 's/^verdict: //p' | head -n 1)
                         echo ""
                         echo "Now the same receipt with one byte changed (a copy; the bundled file is untouched):"
                         echo "  Result: ${t_verdict:-no verdict}"
