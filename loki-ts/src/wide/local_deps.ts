@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { takesBack } from "../commands/undo_apply.ts";
 import { judgeModel, judgeOff } from "../features/opus_consult.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
+import { CODE_HOSTS, codeHost } from "../integrations/code_hosts.ts";
+import { githubRepoFromUrl, readOriginUrl } from "../util/engine_origin.ts";
 import { openLayer } from "../knowledge/knowledge.ts";
 import { LOCAL } from "../knowledge/store.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
@@ -164,18 +166,17 @@ async function prOf(url: string | null, before: PrState | null, env: NodeJS.Proc
   if (!url || !PR_URL.test(url)) return { pr_state: null };
   const hit = prCache.get(url);
   if (hit && Date.now() - hit.at < 60_000) return hit.read;
-  const j = await ghPr(url, "state,isDraft", env), s = String(j?.["state"] ?? "").toLowerCase();
-  const read: PrRead = s === "open" ? { pr_state: s, pr_draft: j?.["isDraft"] === true } : s === "merged" ? { pr_state: s } : s === "closed" ? { pr_state: s, owner_said: await closedWords(url, env) } : { pr_state: null };
+  const v = await seenPr(url, env);
+  const read: PrRead = v?.state === "open" ? { pr_state: v.state, pr_draft: v.draft } : v?.state === "merged" ? { pr_state: v.state } : v?.state === "closed" ? { pr_state: v.state, owner_said: lastWords(v.words) } : { pr_state: null };
   prCache.set(url, { read, at: Date.now() });
   return read;
 }
 /** The last thing a person wrote on a pull request on GitHub, redacted and cut, for one its owner closed. Loki's own comments carry a mark and are passed over. */
 export async function closedWords(url: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  const v = await ghPr(url, "comments,reviews", env);
-  if (!v) return null;
-  const rows = [...(Array.isArray(v["comments"]) ? v["comments"] : []), ...(Array.isArray(v["reviews"]) ? v["reviews"] : [])] as { body?: unknown; createdAt?: unknown; submittedAt?: unknown }[];
-  const last = rows.map((r) => ({ body: typeof r.body === "string" ? r.body.trim() : "", at: String(r.createdAt ?? r.submittedAt ?? "") }))
-    .filter((r) => r.body !== "" && !r.body.includes("<!-- loki")).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
+  return lastWords((await seenPr(url, env))?.words ?? []);
+}
+function lastWords(rows: readonly { body: string; at: string }[]): string | null {
+  const last = rows.map((r) => ({ body: r.body.trim(), at: r.at })).filter((r) => r.body !== "" && !r.body.includes("<!-- loki")).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
   return last ? redactSecrets(last.body).replace(/\s+/g, " ").slice(0, 500) : null;
 }
 
@@ -226,39 +227,48 @@ export function removedNames(diff: string): string[] {
   return [...gone].filter(([n]) => !put.has(n) && (/[._]/.test(n) || /[A-Z]/.test(n.slice(1)))).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 20).map(([n]) => redactSecrets(n));
 }
 
-/** gh's JSON answer for a pull request on GitHub; null when it is not there, gh is missing, or it does not answer. */
-function ghPr(url: string, fields: string, env: NodeJS.ProcessEnv): Promise<Record<string, unknown> | null> {
-  if (!PR_URL.test(url)) return Promise.resolve(null);
-  return new Promise((done) => {
-    try {
-      execFile("gh", ["pr", "view", url, "--json", fields], { env, timeout: 20_000, maxBuffer: 4 << 20 }, (e, out) => {
-        if (e) return done(null);
-        try { done(JSON.parse(out) as Record<string, unknown>); } catch { done(null); }
-      });
-    } catch { done(null); }
-  });
+/** A web address on github.com is GitHub's, whatever server GH_HOST names. */
+const gitHub = CODE_HOSTS.find((h) => h.system === "github")!;
+/** The pull request on GitHub as its code host gives it; null when it is not there, gh is missing, or it does not answer. */
+async function seenPr(url: string, env: NodeJS.ProcessEnv) {
+  if (!PR_URL.test(url)) return null;
+  const r = await gitHub.viewChange?.({ url, env });
+  return r?.ok ? r.value : null;
 }
-const gh = (args: string[], env: NodeJS.ProcessEnv): Promise<{ ok: boolean; err: string }> => new Promise((done) => {
-  try { execFile("gh", args, { env, timeout: 30_000, maxBuffer: 1 << 20 }, (e, _o, err) => done({ ok: !e, err: String(err || e?.message || "") })); } catch (e) { done({ ok: false, err: (e as Error).message }); }
-});
+/** Says one thing to the owners on the pull request of a repository, once, through the code host of its checkout. */
+export async function tellOwners(item: { repo: string; folder: string | null }, prUrl: string | null, body: string, env: NodeJS.ProcessEnv = process.env): Promise<{ told: boolean; said: string | null }> {
+  const no = (said: string): { told: false; said: string } => ({ told: false, said });
+  const n = /\/pull\/(\d+)$/.exec(prUrl ?? "")?.[1];
+  if (!n || !prUrl) return no("There is no pull request to write on.");
+  if (!item.folder) return no(`${item.repo} has no checkout on this machine to post from.`);
+  const origin = readOriginUrl(item.folder);
+  if (!origin) return no(`${item.repo} has no origin, so nothing could be posted.`);
+  const slug = githubRepoFromUrl(origin), prSlug = /^https:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\//.exec(prUrl)?.[1];
+  if (slug && prSlug && slug.toLowerCase() !== prSlug.toLowerCase()) return no(`The pull request is not in the repository ${item.repo} is connected to, so nothing was posted.`);
+  const host = codeHost(origin, env), can = await host.can(origin, env);
+  if (can.comment !== true) return no(`The code host of ${item.repo} cannot take a comment, so the owners were not told. ${String(can.comment)}`.trim());
+  const r = await host.comment({ repoDir: item.folder, pinnedOrigin: origin, env, change: n, marker: "loki-wide", body: redactSecrets(body) });
+  return r.ok ? { told: true, said: null } : { told: false, said: r.reason };
+}
 /** Marks one verified draft ready for review, as gh does, held to what the Hub's own ready act holds to: the pull request is the one of the repository the run
  *  worked in, the policy allows it, and its head is the commit the receipt sealed. receipt: the one a Hub recorded as current; null: the run's own file. */
 export async function markReady(folder: string, runId: string, url: string, receipt: string | null, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; said: string | null }> {
   const no = (said: string): { ok: false; said: string } => ({ ok: false, said });
   if (!PR_URL.test(url)) return no("This pull request is not on GitHub, so it cannot be marked ready from here.");
-  const { githubRepoFromUrl, readOriginUrl } = await import("../util/engine_origin.ts"), origin = readOriginUrl(folder);
+  const origin = readOriginUrl(folder);
   if (!origin || githubRepoFromUrl(origin)?.toLowerCase() !== url.slice("https://github.com/".length).split("/pull/")[0]!.toLowerCase()) return no("The pull request is not in the repository this run worked in.");
   const { policyGate } = await import("../util/run_outputs.ts"), gate = policyGate(folder, "pr", env, undefined, undefined, runId);
   if (gate.decision !== "allow") return no(`${gate.decision === "deny" ? "The policy denies it" : "The policy asks for an approval first"}: ${tidy(gate.reason)}`);
   const { headCovered, sealedHeadOf } = await import("../util/sealed_head.ts"), sealed = sealedHeadOf(folder, runId, receipt);
   if ("error" in sealed) return no(`The commit that was checked cannot be confirmed: ${sealed.error}.`);
-  const pr = await ghPr(url, "state,isDraft,headRefOid", env);
+  const pr = await seenPr(url, env);
   if (!pr) return no("GitHub did not answer, so nothing was marked.");
-  if (String(pr["state"]).toUpperCase() !== "OPEN") return no("The pull request is not open.");
-  if (pr["isDraft"] !== true) return no("It is not a draft any more.");
-  if (!(await headCovered(folder, runId, sealed, String(pr["headRefOid"])))) return no("Something was pushed to the pull request after the run, and the run's proof does not cover it.");
-  const r = await gh(["pr", "ready", url], env);
-  return r.ok ? { ok: true, said: null } : no(tidy(r.err) || "gh did not mark it ready.");
+  if (pr.state !== "open") return no("The pull request is not open.");
+  if (!pr.draft) return no("It is not a draft any more.");
+  if (!(await headCovered(folder, runId, sealed, pr.head))) return no("Something was pushed to the pull request after the run, and the run's proof does not cover it.");
+  const r = await gitHub.readyChange?.({ url, env });
+  if (!r) return no("The code host of this repository cannot mark a pull request ready.");
+  return r.ok ? { ok: true, said: null } : no(tidy(r.reason));
 }
 
 /** Cost and minutes of the runs that ended on this machine in other wide changes, newest first, at most 20. */
@@ -458,17 +468,7 @@ export function localDeps(envIn: NodeJS.ProcessEnv = process.env): WideDeps {
 
     past: (rec) => pastRuns(rec),
 
-    tell: seldom(async (rec, item, t) => {
-      if (!t.pr_url) return { told: false, said: "There is no pull request to tell the owners on." };
-      if (!PR_URL.test(t.pr_url)) return { told: false, said: "This pull request is not on GitHub, and from this machine only GitHub can be written to." };
-      const marker = `<!-- loki-wide:${changeIdOf(rec.id, item.repo)} -->`;
-      const have = await ghPr(t.pr_url, "comments", env);
-      if (!have) return { told: false, said: "gh did not answer, so nothing was posted." };
-      const comments = Array.isArray(have["comments"]) ? (have["comments"] as { body?: unknown }[]) : [];
-      if (comments.some((c) => typeof c.body === "string" && c.body.includes(marker))) return { told: true, said: null };
-      const r = await gh(["pr", "comment", t.pr_url, "--body", `${marker}\n${redactSecrets(ownerText(rec, item, t))}`], env);
-      return r.ok ? { told: true, said: null } : { told: false, said: tidy(r.err) || "gh did not post the comment." };
-    }),
+    tell: seldom((rec, item, t) => tellOwners(item, t.pr_url, ownerText(rec, item, t), env)),
 
     ask: (role, prompt) => askModel(role, prompt, env),
   };

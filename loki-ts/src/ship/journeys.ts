@@ -213,6 +213,11 @@ export function passedIn(repoDir: string, id: string, inBuild: (commit: string) 
   return [...(s?.lived ?? []), ...passed].some(inBuild);
 }
 
+/** The builds this journey was seen to pass on while they were live. */
+export function livedOn(repoDir: string, id: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  return storedOf(readResults(repoDir, env), id, checkSha(repoDir, id))?.lived ?? [];
+}
+
 const NOBODY = "the app did not answer";
 /** Runs the check of each confirmed journey against `url` and keeps what was seen. An agent session stores nothing: it could name any address. */
 export async function checkJourneys(repoDir: string, a: { at: string; url: string; target?: string; /** with at live: the build that is there */ build?: string | null; prove?: boolean }, env: NodeJS.ProcessEnv = process.env): Promise<JourneysAnswer> {

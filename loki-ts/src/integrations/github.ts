@@ -9,15 +9,15 @@ import { DEFAULT_PUSH_SH, runPrReady, runPushPr, runReceiptStatus } from "../eng
 import { ghHost, loginCommand, slugOnHost } from "../util/code_host.ts";
 
 /** One gh call: fixed argv, no shell. Everything gh returns is data. */
-export type GhExec = (argv: string[], env?: NodeJS.ProcessEnv) => Promise<{ code: number; stdout: string; stderr: string }>;
+export type GhExec = (argv: string[], env?: NodeJS.ProcessEnv, timeoutMs?: number) => Promise<{ code: number; stdout: string; stderr: string }>;
 /** The real gh: spawned with an argv list, never through a shell. */
 /** The exit code given for a gh that a signal ended. */
 const KILLED = 137;
-export const realGh: GhExec = (argv, env) => new Promise((res) => {
+export const realGh: GhExec = (argv, env, timeoutMs) => new Promise((res) => {
   let stdout = "", stderr = "", done = false;
   const fin = (code: number): void => { if (!done) { done = true; res({ code, stdout, stderr }); } };
   let child: ReturnType<typeof spawn>;
-  try { child = spawn("gh", argv, { env: { ...(env ?? process.env), GH_PROMPT_DISABLED: "1" }, stdio: ["ignore", "pipe", "pipe"] }); } catch { fin(127); return; }
+  try { child = spawn("gh", argv, { env: { ...(env ?? process.env), GH_PROMPT_DISABLED: "1" }, stdio: ["ignore", "pipe", "pipe"], ...(timeoutMs ? { timeout: timeoutMs } : {}) }); } catch { fin(127); return; }
   child.stdout?.on("data", (d) => { stdout += String(d); }); child.stderr?.on("data", (d) => { stderr += String(d); });
   child.on("error", () => fin(127)); child.on("close", (c) => fin(c ?? KILLED));
 });
@@ -26,6 +26,7 @@ const CHANGE = /^\d{1,9}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 const BRANCH = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const CONTEXT = /^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$/;
+const PR_ADDRESS = /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+$/;
 /** The call may or may not have reached GitHub. */
 const CUT = /\bEOF\b|connection reset|broken pipe|timeout|timed out|HTTP 5\d\d/i;
 const MARKER = /^[A-Za-z0-9_.:-]{1,100}$/;
@@ -46,14 +47,14 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     if (refused) return { err: refused };
     return slug && SLUG.test(slug) ? { slug, env } : { err: "the pinned origin is not a GitHub repository on the server gh is set to" };
   };
-  const run = async (argv: string[], env: NodeJS.ProcessEnv, what: string): Promise<{ ok: true; json: unknown } | { ok: false; reason: string; retryable: boolean; unsure?: true }> => {
-    const r = await gh(argv, env);
+  const run = async (argv: string[], env: NodeJS.ProcessEnv, what: string, timeoutMs?: number): Promise<{ ok: true; json: unknown } | { ok: false; reason: string; retryable: boolean; unsure?: true }> => {
+    const r = await gh(argv, env, timeoutMs);
     if (r.code !== 0) { const limited = /rate limit|HTTP 429|secondary rate/i.test(r.stderr); return fail(`${what} failed (${limited ? "GitHub rate limit" : `gh exit ${r.code}`})`, limited || r.code !== 1); }
     try { return { ok: true, json: JSON.parse(r.stdout.slice(0, 2_000_000)) }; } catch { return { ok: false, reason: `${what} returned unreadable output`, retryable: true, unsure: true }; }
   };
   /** A gh call that changes something: exit 0 is done, a cut connection is unsure. */
-  const act = async (argv: string[], env: NodeJS.ProcessEnv, what: string): Promise<{ ok: true; value: undefined } | { ok: false; reason: string; retryable: boolean; unsure?: true }> => {
-    const r = await gh(argv, env);
+  const act = async (argv: string[], env: NodeJS.ProcessEnv, what: string, timeoutMs?: number): Promise<{ ok: true; value: undefined } | { ok: false; reason: string; retryable: boolean; unsure?: true }> => {
+    const r = await gh(argv, env, timeoutMs);
     if (r.code === 0) return { ok: true, value: undefined };
     if (r.code === KILLED || CUT.test(r.stderr)) return { ok: false, reason: `${what} was cut off, so it is not known whether it took effect`, retryable: true, unsure: true };
     const limited = /rate limit|HTTP 429|secondary rate/i.test(r.stderr);
@@ -211,6 +212,19 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
           size_kb: typeof x.diskUsage === "number" && Number.isFinite(x.diskUsage) && x.diskUsage >= 0 ? Math.round(x.diskUsage) : null });
       }
       return { ok: true, value: listed };
+    },
+    async viewChange(a) {
+      if (!PR_ADDRESS.test(a.url)) return fail("this is not the web address of a pull request");
+      const r = await run(["pr", "view", a.url, "--json", "state,isDraft,headRefOid,comments,reviews"], a.env ?? process.env, "gh pr view", 20_000);
+      if (!r.ok) return r;
+      const j = r.json as { state?: unknown; isDraft?: unknown; headRefOid?: unknown; comments?: unknown; reviews?: unknown }, st = String(j.state ?? "").toLowerCase();
+      if (st !== "open" && st !== "merged" && st !== "closed") return { ok: false, reason: "gh pr view gave a state Loki does not know", retryable: false, unsure: true };
+      const rows = [j.comments, j.reviews].flatMap((v) => (Array.isArray(v) ? v : [])) as { body?: unknown; createdAt?: unknown; submittedAt?: unknown }[];
+      return { ok: true, value: { state: st, draft: j.isDraft === true, head: text(j.headRefOid, 64), words: rows.map((x) => ({ body: text(x.body, 20_000), at: String(x.createdAt ?? x.submittedAt ?? "") })) } };
+    },
+    async readyChange(a) {
+      if (!PR_ADDRESS.test(a.url)) return fail("this is not the web address of a pull request");
+      return act(["pr", "ready", a.url], a.env ?? process.env, "gh pr ready", 30_000);
     },
     async event(a) {
       if (!signedBy(a.headers, a.body, a.secret)) return { ok: true, value: null };

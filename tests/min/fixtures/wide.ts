@@ -405,5 +405,10 @@ const lostTry = (agoS: number) => local.localDeps().follow(lost, lostItem, { n: 
 const young = await lostTry(10), old = await lostTry(120);
 say("M7 a start that left no trace is still on its way after ten seconds", young.ended === false && young.waits === null, young);
 say("M7 and after two minutes it is ended and says to start it again", old.ended === true && old.waits === "Loki's start in svc-01 left no trace of a process. Start it again.", old);
+// the Hub follows its own starts with a line of its own (server/wide_deps.ts), which must end the same start the same way
+const { hubDeps } = await import(`${cp}/server/wide_deps.ts`);
+const hubTry = (agoS: number) => hubDeps({ db: hub.db } as any).follow(lost, { ...lostItem, tries: [] }, { n: 1, request_id: "req-lost", started_at: new Date(Date.now() - agoS * 1000).toISOString() } as any);
+const hubYoung = await hubTry(10), hubOld = await hubTry(120);
+say("M7 the Hub keeps a start that left no trace as on its way, then ends it with the same sentence", hubYoung.ended === false && hubOld.ended === true && hubOld.waits === old.waits, [hubYoung, hubOld]);
 
 process.exit(0);

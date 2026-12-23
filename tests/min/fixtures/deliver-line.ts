@@ -392,3 +392,20 @@ for (const open of [null, "https://example.test/pr/2"]) {
   row("a take-back an older Loki was about to start by itself is asked of a person", [[], "watching", true], [w.acts, r.state, line.liveFails(r) !== null]);
 }
 row("an answered change says only what Loki read: a review that only comments is not counted", "No check fails and no review asks for changes.", line.stateSay({ state: "answered", waits: null }));
+{
+  const w = world();
+  w.deps.takeBack = async () => ok({ say: "This change is not in production of web any more, so nothing was moved.", moved: false });
+  const r = await walk(w, await begun(w), "taken_back");
+  const said: string[] = r.steps.map((x: any) => x.say);
+  row("a take-back that moved nothing does not say it took the build back", [false, true], [said.some((x) => x.includes("took the build back")), said.includes("A journey fails on what is live. This change is not in production of web any more, so nothing was moved.")]);
+}
+{
+  const w = world();
+  let r = await armed(w);
+  const real = w.deps.mergeAnswer;
+  w.deps.mergeAnswer = async () => { throw new Error("no answer"); };
+  r = await line.step(r, w.deps);
+  w.deps.mergeAnswer = real;
+  r = await walk(w, r, "armed");
+  row("one merge answer that cannot be read disarms only until the next look reads a yes", ["armed", true], [r.state, w.look.armed]);
+}

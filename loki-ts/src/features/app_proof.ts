@@ -75,7 +75,9 @@ export function parseScripts(text: string | null, lines: readonly string[]): Lin
 }
 
 // ---- running one script ----
-const NO_CONNECTION = /\b(ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|UND_ERR_(CONNECT|HEADERS|BODY)_TIMEOUT|UND_ERR_SOCKET|ERR_(CONNECTION|NAME_NOT_RESOLVED|TIMED_OUT|ADDRESS_UNREACHABLE)\w*)\b/;
+// A connection that was made and then closed (ECONNRESET, UND_ERR_SOCKET) is not here: an app that answers and drops one route failed by itself. Whether it
+// answers at all is asked apart (appAnswers).
+const NO_CONNECTION = /\b(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|UND_ERR_(CONNECT|HEADERS|BODY)_TIMEOUT|ERR_(CONNECTION_(REFUSED|TIMED_OUT)|NAME_NOT_RESOLVED|TIMED_OUT|ADDRESS_UNREACHABLE)\w*)\b/;
 /** Whether anything answers at the app's address. No connection, no answer in ten seconds and 502, 503 or 504 (a door with nothing behind it) are no; any other answer, an error page too, is the app's own. */
 export async function appAnswers(url: string, timeoutMs = 10_000): Promise<boolean> {
   try {

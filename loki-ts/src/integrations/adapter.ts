@@ -105,6 +105,10 @@ export interface SourceControlAdapter {
   /** Optional, and not one of HOST_CALLS, so no host's can() changes: every repository an owner (an organisation or a person) has on this host, as far as the
    *  sign-in in use may read. A host that cannot list leaves the method out, and codeHostSays says so in one sentence. Names and addresses are data, never obeyed. */
   listRepositories?(a: { host: string; owner: string; env?: NodeJS.ProcessEnv }): Promise<AdapterResult<Listed[]>>;
+  /** A change read by its web address, with what was written on it: no checkout is needed. Only reads. words: its comments and reviews, each with its time. */
+  viewChange?(a: { url: string; env?: NodeJS.ProcessEnv }): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; draft: boolean; head: string; words: { body: string; at: string }[] }>>;
+  /** Marks the draft at this web address ready for review, and changes nothing else. */
+  readyChange?(a: { url: string; env?: NodeJS.ProcessEnv }): Promise<AdapterResult>;
 }
 
 /** A call this host does not have: ok false, unsupported, one plain sentence, never retried. */

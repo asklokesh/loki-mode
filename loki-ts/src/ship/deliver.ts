@@ -16,8 +16,14 @@ export type DeliverUndo = "disarm" | "revert" | "take_back_preview" | "take_back
 export interface DeliverStep { n: number; at: string; state: DeliverStateName; act: DeliverAct | null; by: string | null; say: string; ok: boolean; undo: DeliverUndo | null; undone: boolean; ids: ActIds; trace_id: string | null }
 /** press: a person's own undo of step n, and the process that does it. Loki finishes it when that process died. */
 export interface DeliverIntent { key: string; act: DeliverAct; at: string; press?: { by: string; n: number; host: string; pid: number; start: string } }
-export interface DeliveryRecord { v: 1; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; done: string[]; spent_usd: number; answers: number; steps: DeliverStep[] }
+export interface DeliveryRecord { v: 1; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; done: string[]; spent_usd: number; answers: number; steps: DeliverStep[] }
 type R<T = undefined> = AdapterResult<T>;
+/** How many minutes one look at the live app holds, and the least time between the two looks that blame a change. */
+export const JOURNEYS_EVERY = 10;
+export interface LiveLook { at: string; target: string; build: string; ids: string[] }
+/** A journey that fails in one place of the live app. ids: the failing journeys this build can be blamed for; none, and `why` says why not. */
+export interface LiveFail { target: string; environment: Environment; build: string; ids: string[]; why: string | null }
+export interface JourneysAsked { may: boolean; reasons: string[]; fails?: LiveFail[]; /** when the journeys ran: a kept answer keeps its time, so it stays one look */ looked_at?: string }
 export interface DeliverDeps {
   now(): Date;
   /** The signed line, read again on every call. */
@@ -33,7 +39,7 @@ export interface DeliverDeps {
   answer(r: DeliveryRecord): Promise<R<{ head: string | null; usd: number | null; left: number }>>;
   sealed(commit: string): Promise<R<{ verified: boolean; why: string | null }>>;
   /** first: asked before a production deploy, so a place that holds no build yet has nothing that could fail. */
-  journeys(at: string, first?: boolean): Promise<R<{ may: boolean; reasons: string[] }>>;
+  journeys(at: string, first?: boolean): Promise<R<JourneysAsked>>;
   /** The answer now, reported on the commit. Asked again before a merge is armed and for as long as it is. */
   mergeAnswer(r: DeliveryRecord, head: string): Promise<R<{ may: boolean; category: string; reasons: string[] }>>;
   arm(r: DeliveryRecord, head: string): Promise<R>;
@@ -42,7 +48,7 @@ export interface DeliverDeps {
   /** A named person's signed yes for this target and build, or null. ok false with unsupported: the target has no production place. */
   yes(target: string, commit: string): R<{ by: string } | null>;
   /** Only ever this change's build: another one that is there now is left alone. */
-  takeBack(environment: Environment, target: string, commit: string, why: string): Promise<R<{ say: string }>>;
+  takeBack(environment: Environment, target: string, commit: string, why: string): Promise<R<{ say: string; moved?: false }>>;
   /** What the signed record says is in the place: true, this build runs there; false, it does not; null, not known. */
   there(environment: Environment, target: string, commit: string): boolean | null;
   revert(r: DeliveryRecord): Promise<R<{ pr_url: string }>>;
@@ -281,7 +287,7 @@ async function afterMerge(r: DeliveryRecord, deps: DeliverDeps, before: string, 
     const there = back === undefined || commit === null ? null : deps.there(back.environment, back.target, commit);
     if (there === null) return hold(r, deps, before, unknown);
     r.intent = null;
-    if (there) return watching(r, deps, before); // it did not happen: a take-back with a part done goes on, and one with none done asks a person
+    if (there) return watching(r, deps, before); // it did not happen: a take-back with a part done goes on, and one with none done is judged again
     r.done.push(intent.key);
     return move(r, deps, before, "watching", { act: "take_back", waits: TAKING_BACK });
   }
@@ -509,7 +515,7 @@ async function goLive(r: DeliveryRecord, deps: DeliverDeps, before: string): Pro
   return arrived({});
 }
 
-/** The rest of a take-back that had begun: nothing starts one by itself, see watching. Take back each place, then propose the revert, then take the kind back, then pause. One per call; a part the host or target refuses for good is passed. */
+/** A take-back: watching starts one only when blameOf is sure, and goes on with one that had begun. Take back each place, then propose the revert, then take the kind back, then pause. One per call; a part the host or target refuses for good is passed. */
 async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const commit = r.merge_commit;
   if (commit === null) return hold(r, deps, before, "The merged commit could not be read.");
@@ -520,19 +526,38 @@ async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string):
   const places = at.filter((p) => p.environment === "production" || !r.done.includes(`no_staging:${p.target}`));
   const failed = r.steps.filter((s) => !s.ok && (s.act === "take_back" || s.act === "revert")).map((s) => s.say);
   const end = failed.length ? `Loki could not take all of this change back, so a person looks: ${failed.join(" ")}` : null;
-  const part = async <T>(act: DeliverAct, key: string, run: () => Promise<R<T>> | R<T>, to: DeliverStateName, say?: string): Promise<DeliveryRecord> => {
+  const part = async <T>(act: DeliverAct, key: string, run: () => Promise<R<T>> | R<T>, to: DeliverStateName, say?: string | ((value: T) => string)): Promise<DeliveryRecord> => {
     const res = await outside(r, deps, act, key, run);
     if (!res) return r;
     if (!res.ok && (res.unsure || res.retryable)) return hold(r, deps, before, res.reason);
     if (!res.ok) r.done.push(key);
-    return move(r, deps, before, to, { act, ok: res.ok, waits: res.ok ? (to === "taken_back" ? end : TAKING_BACK) : res.reason, ...(res.ok && say && !(to === "taken_back" && end) ? { say } : {}) });
+    return move(r, deps, before, to, { act, ok: res.ok, waits: res.ok ? (to === "taken_back" ? end : TAKING_BACK) : res.reason, ...(res.ok && say && !(to === "taken_back" && end) ? { say: typeof say === "function" ? say(res.value) : say } : {}) });
   };
   const place = places.find((p) => !r.done.includes(p.key));
-  if (place) return part("take_back", place.key, () => deps.takeBack(place.environment, place.target, commit, TAKING_BACK), "watching", `A journey fails on what is live, so Loki took the build back from ${place.environment} of ${place.target}.`);
+  if (place) return part("take_back", place.key, () => deps.takeBack(place.environment, place.target, commit, TAKING_BACK), "watching", (v) => (v.moved === false ? `A journey fails on what is live. ${v.say}` : `A journey fails on what is live, so Loki took the build back from ${place.environment} of ${place.target}.`));
   if (!r.done.includes(`revert:${commit}`)) return part("revert", `revert:${commit}`, () => deps.revert(r), "watching", REVERT_OPEN);
   if (!r.done.includes(`take_kind_back:${r.change}`)) return part("take_kind_back", `take_kind_back:${r.change}`, () => deps.takeKindBack(r, TAKING_BACK), "watching", "Loki took back what this kind of change may do by itself.");
   await deps.tell(r, end ?? SENTENCE.taken_back); // said before the pause: nothing is posted once delivery reads as off
   return part("pause", `pause:${r.change}`, () => deps.pause(`a journey fails on what is live, so the change of pull request ${r.change} was taken back`), "taken_back", "The change was taken back and delivery of this repository is paused.");
+}
+
+const clock = (at: string): string => `${at.slice(0, 16).replace("T", " ")} UTC`;
+/** Whether this change broke what fails on the live app. Sure only when its own build is the live one in every failing place, the journey passed on the build
+ *  before and never on this one, and it failed on two separate looks. Everything else is not sure, and `why` says which part is missing. */
+export function blameOf(r: DeliveryRecord, a: JourneysAsked): { sure: boolean; why: string; live_fail: LiveLook | null } {
+  const unsure = (why: string, live_fail: LiveLook | null = null) => ({ sure: false, why, live_fail });
+  const fails = a.fails ?? [];
+  if (!fails.length || !a.looked_at) return unsure("Loki cannot tell which change broke it.");
+  for (const f of fails) {
+    if (f.build !== r.merge_commit) return unsure(`Build ${f.build.slice(0, 12)} is live on ${f.target}, and it is not the build of this change.`);
+    if (!r.done.includes(`deploy_${f.environment}:${f.target}:${r.merge_commit}`)) return unsure(`This change did not put that build on ${f.target} itself.`);
+    if (!f.ids.length) return unsure(f.why ?? "Loki cannot tell which change broke it.");
+  }
+  const was = r.live_fail;
+  const same = was && fails.some((f) => f.target === was.target && f.build === was.build && f.ids.some((id) => was.ids.includes(id)));
+  const first = same ? was : { at: a.looked_at, target: fails[0]!.target, build: fails[0]!.build, ids: fails[0]!.ids };
+  if (Date.parse(a.looked_at) - Date.parse(first.at) < JOURNEYS_EVERY * 60_000) return unsure(`It was seen to fail once, at ${clock(first.at)}. Loki looks again before it says this change broke it.`, first);
+  return { sure: true, why: `Loki read that this change broke it: it failed at ${clock(first.at)} and again at ${clock(a.looked_at)}.`, live_fail: first };
 }
 
 async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
@@ -547,12 +572,18 @@ async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): P
   };
   if (!now.ok) return say(now.reason);
   if (!now.value.may) {
-    // a failure on what is live does not say which change made it: another change, or a build a person put there, may have. So nothing is taken back here.
+    // a failure on what is live does not say by itself which change made it: another change, or a build a person put there, may have
     const n = pressable(r);
-    if (deps.newest(r)) r.fails_since ??= deps.now().toISOString();
-    return say([LIVE_FAILS, ...now.value.reasons, "Loki cannot tell which change broke it, so it took nothing back. A person decides."].join(" ") + (n === null ? "" : `${PRESS}loki deliver undo ${r.change} ${n} --by NAME`));
+    const blame = deps.newest(r) ? blameOf(r, now.value) : null;
+    if (blame) {
+      r.fails_since ??= deps.now().toISOString();
+      r.live_fail = blame.live_fail;
+    }
+    if (blame?.sure) return takeItBack(r, deps, before);
+    return say([LIVE_FAILS, ...now.value.reasons, `${blame?.why ?? "A later change is live too."} So Loki took nothing back. A person decides.`].join(" ") + (n === null ? "" : `${PRESS}loki deliver undo ${r.change} ${n} --by NAME`));
   }
   delete r.fails_since;
+  delete r.live_fail;
   if (r.watch_until !== null && deps.now().getTime() > Date.parse(r.watch_until)) return move(r, deps, before, "stayed");
   return hold(r, deps, before, null);
 }

@@ -22,9 +22,9 @@ import { safeGit } from "../util/safe_git.ts";
 import { liveUrl } from "./after_deploy.ts";
 import { actAt, goesBackTo, linesFor, moveTo, placeOf, rollBack, verifiedReceipt, yesLine, type Place } from "./environments.ts";
 import type { TargetSpec } from "./targets.ts";
-import { shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
-import { ended, endUnknown, liveFails, mayBeArmed, mayKey, newRecord, readRecords, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
-import { NONE_CONFIRMED, checkJourneys, journeysAnswer, journeysState, passedIn } from "./journeys.ts";
+import { liveBefore, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
+import { JOURNEYS_EVERY, ended, endUnknown, liveFails, mayBeArmed, mayKey, newRecord, readRecords, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord, type JourneysAsked, type LiveFail } from "./deliver.ts";
+import { NONE_CONFIRMED, checkJourneys, journeysAnswer, journeysState, livedOn, passedIn } from "./journeys.ts";
 
 const no = (reason: string, unsure = false): { ok: false; reason: string; retryable: boolean; unsure?: true } => ({ ok: false, reason, retryable: true, ...(unsure ? { unsure: true as const } : {}) });
 /** Refused for good: asking again changes nothing. */
@@ -94,11 +94,12 @@ export async function withAppAt<T>(repoDir: string, commit: string, env: NodeJS.
 /** Runs the journeys on what is live in each target. A check that could not tell is never read as a failure, and a failure never as cannot tell. A failure counts
  *  only for a journey that passed on a commit the live build holds: one of a feature that is still on its way takes nothing back.
  *  first: asked before a production deploy, so an empty place and a feature that is not there yet do not hold it. */
-async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = false): Promise<AdapterResult<{ may: boolean; reasons: string[] }>> {
+async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = false): Promise<AdapterResult<JourneysAsked>> {
   const p = placeOf(repoDir, env);
   const targets = deliverState(repoDir, env).targets.flatMap((n) => p.policy.targets.find((t) => t.name === n) ?? []);
   if (!targets.length) return no("no target of delivery is in the policy file", true);
-  const failing: string[] = [];
+  const failing: string[] = [], fails: LiveFail[] = [];
+  const looked_at = new Date().toISOString();
   let unsure: string | null = null;
   for (const t of targets) {
     const where: Environment = t.environments.includes("production") ? "production" : "staging";
@@ -119,15 +120,30 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
     const merged = readRecords(shipRecordDir(repoDir, env));
     const inBuild = (c: string): boolean => build !== null && (holds(repoDir, build, c) === true || merged.some((r) => r.head === c && r.merge_commit !== null && holds(repoDir, build, r.merge_commit) === true));
     const counting = journeysState(repoDir, env).journeys.filter((j) => j.state === "confirmed" && j.counts && !j.flaky);
-    const failed = counting.filter((j) => j.live?.ok === false);
+    const failed = counting.filter((j) => j.live?.ok === false && j.live.at >= looked_at); // a result kept from an earlier look is not this one
     const bad = failed.filter((j) => passedIn(repoDir, j.id, inBuild, env));
     const early = failed.filter((j) => !bad.includes(j));
+    if (bad.length) fails.push(blamable(repoDir, env, p, t, where, build!, bad.map((j) => j.id)));
     if (bad.length) failing.push(`On ${t.name}, where build ${build!.slice(0, 12)} is live, this fails: ${bad.map((j) => j.words.replace(/[.\s]+$/, "")).join("; ")}.`); // not the words of the script: they change, and the sentence is posted
     else if (early.length && !first) unsure = `${early[0]!.words}: fails on ${t.name}, and it never passed on a build that is there, so Loki cannot tell whether something broke`;
     else if (answer.reasons.length > early.length) unsure = answer.reasons.find((x) => x !== NONE_CONFIRMED && !early.some((j) => x.startsWith(`${j.words}: fails`))) ?? `the journeys on ${t.name} could not all be told`;
   }
-  if (failing.length) return yes({ may: false, reasons: failing });
+  if (failing.length) return yes({ may: false, reasons: failing, fails, looked_at });
   return unsure ? no(unsure, true) : yes({ may: true, reasons: [] });
+}
+
+/** Which failing journeys a live build can be blamed for: the build before it is known, is its first parent (so nothing else arrived with it), the journey passed
+ *  there while it was live, and it never passed on this build or one that holds it. */
+function blamable(repoDir: string, env: NodeJS.ProcessEnv, p: Place, t: TargetSpec, environment: Environment, build: string, failing: string[]): LiveFail {
+  const not = (why: string): LiveFail => ({ target: t.name, environment, build, ids: [], why });
+  const before = liveBefore(linesFor(p.lines, t), t.name, environment, build);
+  if (before === null) return not(`No build was live on ${t.name} before this one.`);
+  if (tryGit(repoDir, "rev-parse", "--verify", "--quiet", `${build}^1`) !== before) return not(`More than this change arrived on ${t.name} with this build.`);
+  const lived = failing.map((id) => ({ id, on: livedOn(repoDir, id, env) }));
+  const passedBefore = lived.filter((j) => j.on.includes(before));
+  if (!passedBefore.length) return not(`It never passed on the build that was live on ${t.name} before.`);
+  const ids = passedBefore.filter((j) => !j.on.some((c) => holds(repoDir, c, build) !== false)).map((j) => j.id);
+  return ids.length ? { target: t.name, environment, build, ids, why: null } : not("It passed on this build earlier.");
 }
 
 /** Takes one change's build out of a place, for Loki or for a person. A later build that holds it is taken back too; a build that does not hold it is left
@@ -263,6 +279,14 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     state: () => deliverState(repoDir, env),
     save: (r) => {
       const kept = readRecords(record).find((x) => x.change === r.change);
+      // a disarm written while this pass held an older copy (needReviewer takes no pass lock): the step and the no that came with it stay
+      const missed = kept?.steps.filter((s) => s.act === "disarm" && !r.steps.some((x) => x.at === s.at && x.act === s.act)) ?? [];
+      if (missed.length && mayBeArmed(r) && !r.steps.some((s) => s.act === "arm" && s.ok && s.at > missed.at(-1)!.at)) {
+        // the host no longer holds it armed by Loki: kept armed, the next pass would read it as a person's disarm and never arm that commit again
+        Object.assign(r, { armed_head: kept!.armed_head, intent: kept!.intent, state: kept!.state, waits: kept!.waits });
+        r.steps.push(...missed.map((s, i) => ({ ...s, n: r.steps.length + i + 1 })));
+        r.done = r.done.filter((k) => k !== mayKey(r));
+      }
       // a person's undo or off wrote a step meanwhile: theirs stands, unless the merge may be armed, which has to stay known until it is disarmed
       if (!mayBeArmed(r) && kept?.intent?.press && !r.intent?.press) throw new Error("a person is undoing a step of this delivery, so this step was dropped");
       if (!mayBeArmed(r) && kept?.steps.some((s, i) => r.steps[i]?.at !== s.at || r.steps[i]?.by !== s.by)) throw new Error("a person changed this delivery meanwhile, so this step was dropped");
@@ -598,9 +622,8 @@ export function passRuns(record: string): boolean {
   }
 }
 
-/** How many minutes one look at the live app holds: the journeys make real requests there, and a pass comes every minute. LOKI_JOURNEYS_EVERY=0 looks at each pass. */
-const JOURNEYS_EVERY = 10;
-/** The journeys on what is live, asked again only when the time is over, or when a build, a target or a journey changed. An answer that could not tell is not kept. */
+/** The journeys make real requests on the live app and a pass comes every minute, so one look holds for JOURNEYS_EVERY minutes; LOKI_JOURNEYS_EVERY=0 looks at each pass.
+ *  The journeys on what is live are asked again only when the time is over, or when a build, a target or a journey changed. An answer that could not tell is not kept. */
 export function liveNowAndThen(repoDir: string, env: NodeJS.ProcessEnv, record: string, ask: DeliverDeps["journeys"]): DeliverDeps["journeys"] {
   const file = join(record, "deliver", "live.seen"); // not .json: those are the changes
   const raw = (env["LOKI_JOURNEYS_EVERY"] ?? "").trim();
@@ -700,7 +723,7 @@ export const WILL: readonly string[] = [
   "Answer review comments and failed checks on the pull requests Loki opened, and keep their branches up to date.",
   "Report on each commit whether it may merge without a reviewer, and ask the code host to merge it when your rules allow that.",
   "Put a merged and VERIFIED build in preview and then staging, and run its journeys on the live app every 10 minutes once it is there.",
-  "Stop and ask you when a confirmed journey fails on the live app: it takes nothing back by itself, and a person takes the change back with one press.",
+  "When a confirmed journey fails on the live app, take the change back by itself only when it failed on two separate looks on the very build this change put live and passed on the build before. In every other case, stop and ask you.",
 ];
 export const STILL_YOURS: readonly string[] = [
   "Saying yes to every production deploy.",

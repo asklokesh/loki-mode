@@ -137,6 +137,18 @@ export const nowOf = (l: ReadLine): Now | null => {
 /** A line that says what is in an environment. An acceptance is one: the same build is there, and it is not held any more. */
 export const isMove = (l: ReadLine): boolean => l.trusted && (l.kind === "deploy" || l.kind === "rollback" || l.kind === "accept") && l.target !== null && l.environment !== null;
 
+/** The build that was live in a place just before the first move that put `commit` there, or null when the record shows none. */
+export function liveBefore(lines: readonly ReadLine[], target: string, environment: Environment, commit: string): string | null {
+  let was: string | null = null;
+  for (const l of lines) {
+    if (!isMove(l) || l.target !== target || l.environment !== environment) continue;
+    const n = nowOf(l);
+    if (n?.commit === commit) return was;
+    if (n?.state === "live") was = n.commit;
+  }
+  return null;
+}
+
 /** What is in each environment of each target now: the newest signed move of each. */
 export function standings(lines: readonly ReadLine[]): Standing[] {
   const out = new Map<string, Standing>();
