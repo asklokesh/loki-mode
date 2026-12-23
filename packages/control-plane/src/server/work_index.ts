@@ -59,13 +59,9 @@ export function proofMissing(db: Db, r: Pick<IndexRow, "proofLabel" | "proofProv
   const said = named.slice(0, MISSING_MAX).replace(/[.\s]+$/, "");
   return said ? `${said}${lines.label === "TAMPERED" ? "" : more}` : null;
 }
-function metSaid(label: string, total: number, missing: string | null): string {
-  const met = total === 1 ? "the 1 promise is met" : `all ${total} promises are met`;
-  const gap = label === "failed" ? "what failed" : "still missing";
-  const unsaid = label === "failed" ? "what failed" : "what is missing";
-  return `${PROOF_WORDS[label] ?? label}: ${met}, ${missing ? `${gap}: ${missing}.` : `but the run does not say ${unsaid}. Open it to read the record.`}`;
-}
-/** The proof as a sentence: the word, the count, and that the signature was not checked where the word is Verified and this Hub could not check it. With `missing` (null: the run names nothing), a row whose promises are all met says what is still missing instead. */
+const metSaid = (label: string, total: number, missing: string | null): string =>
+  `${PROOF_WORDS[label] ?? label}: ${total} of ${total} met, but ${missing ?? "the run does not say why. Open it to read the record"}.`;
+/** The proof as a sentence: the word, the count, and that the signature was not checked where the word is Verified and this Hub could not check it. With `missing` (null: the run names nothing), a row whose promises are all met says what holds it back. */
 export const proofSaid = (label: string, proven: number, total: number, sig: SigState, missing?: string | null): string => (missing !== undefined && heldAllMet(label, proven, total) ? metSaid(label, total, missing)
   : `${PROOF_WORDS[label] ?? label}${total > 0 ? ` ${proven} of ${total}` : ""}${label === "verified" && sig === "not_checked" ? ", signature not checked here" : ""}`);
 /** The proof of the newest attempt in the four honest words, with how many promises are met of how many: the seal's final table, else the last proof run, else the lines intake read. */

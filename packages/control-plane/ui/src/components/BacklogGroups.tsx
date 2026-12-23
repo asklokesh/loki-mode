@@ -38,8 +38,8 @@ function StandingTake({ a, onDone }: { a: BacklogAnswer; onDone: (next: BacklogA
       <p><strong>Standing take</strong>: {a.take ? `up to ${a.take.per_day} a day, ${a.take.taken_today} taken today. ${a.take.last_say ?? ""}` : "off"}</p>
       <TextField kind="code" label="Issues a day" value={per} onChange={(e) => setPer(e.target.value)} />
       <span className="lk-line">{TAKE_GROUPS.map(([grp, name]) => <label key={grp} className="lk-tap"><input type="checkbox" checked={groups.includes(grp)} onChange={(e) => setGroups((g) => (e.target.checked ? [...g, grp] : g.filter((x) => x !== grp)))} /> {name}</label>)}</span>
-      <label className="lk-tap"><input type="checkbox" data-testid="take-comments" checked={comments} onChange={(e) => setComments(e.target.checked)} /> Also go on when people write on Loki's pull requests, inside the same number a day.</label>
-      <label className="lk-tap"><input type="checkbox" data-testid="take-itself" checked={itself} onChange={(e) => setItself(e.target.checked)} /> Also go on when the repository's checks fail on Loki's pull request, or when the next step is Loki's own, inside the same number a day.</label>
+      <div><label className="lk-tap"><input type="checkbox" data-testid="take-comments" checked={comments} onChange={(e) => setComments(e.target.checked)} /> Also go on when people write on Loki's pull requests, inside the same number a day.</label></div>
+      <div><label className="lk-tap"><input type="checkbox" data-testid="take-itself" checked={itself} onChange={(e) => setItself(e.target.checked)} /> Also go on when the repository's checks fail on Loki's pull request, or when the next step is Loki's own, inside the same number a day.</label></div>
       {offer ? <p className="lk-f2">{offer.sentence}</p> : null}
       <span className="lk-line">
         <Button small className="lk-tap" disabled={!offer || groups.length === 0} onClick={() => act(putTake(a.repo, n, groups, offer!.shown, comments, itself))}>Agree and start taking</Button>

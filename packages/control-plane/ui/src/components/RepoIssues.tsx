@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getRepoIssues, getWorkCaps, startIssues, type IssueAnswer, type IssuesResponse, type WorkCaps } from "../api";
 import { ago, canDo, startQueueLine } from "../lib/model";
-import { Button, Radio, Select, TextField, Tip } from "./Controls";
+import { Field, Button, Radio, Select, TextField, Tip } from "./Controls";
 import { BacklogGroups } from "./BacklogGroups";
 import { Empty, ErrorNote, Note, Tag, Time } from "./Status";
 import { BulkBar, DataTable, FilterBar, usePhone, type Column } from "./Table";
@@ -68,21 +68,21 @@ export function IssuesView(p: IssuesViewProps) {
             onChange: (ids) => { if (ids.size > ISSUES_AT_ONCE && ids.size > chosen.size) { p.onAll(); return; } for (const n of new Set([...chosen, ...ids])) if (chosen.has(n) !== ids.has(n)) p.onToggle(Number(n)); } }} />
       </div>
       {form.selected.length > 0 && d && !st.err ? (
-        <section className="lk-sect" aria-label="Start the selected issues">
+        <div className="lk-pad"><section className="lk-sect" aria-label="Start the selected issues">
           <h2>How to start them</h2>
           <Radio name="iss-where" label="In Loki's own copy of the repository on this machine" checked={form.where === "managed"} onChange={() => p.onForm({ where: "managed" })} />
           {checkouts.length === 0 ? <p className="lk-f3 lk-xs">No folder on this machine has run Loki on this repository yet.</p> : (
             <>
               <Radio name="iss-where" label="From a folder on this machine" checked={form.where === "checkout"} onChange={() => p.onForm({ where: "checkout", checkout: form.checkout ?? checkouts[0]?.id ?? null })} />
-              {form.where === "checkout" ? <><Select label="Folder to start from" value={form.checkout} options={where} onChange={(v) => p.onForm({ checkout: v || null })} /><p className="lk-f3 lk-xs">Each run works in its own copy of it. Changes you have not committed are not included, and the folder is not changed.</p></> : null}
+              {form.where === "checkout" ? <><Field label="Folder to start from">{(f) => <Select id={f.id} label="Folder to start from" value={form.checkout} options={where} onChange={(v) => p.onForm({ checkout: v || null })} />}</Field><p className="lk-f3 lk-xs">Each run works in its own copy of it. Changes you have not committed are not included, and the folder is not changed.</p></> : null}
             </>
           )}
           <TextField label="Cost cap per run in USD (optional)" help="Leave empty and each run continues until it is done." inputMode="decimal" placeholder="No cap" value={form.cap} onChange={(e) => p.onForm({ cap: e.target.value })} error={form.cap.trim() !== "" && bar.cap === null ? "Write a number, such as 5 or 2.50." : undefined} />
-          {bar.count > 1 ? <Select label="How many at once" value={String(bar.parallel)} options={Array.from({ length: Math.min(bar.count, PARALLEL_MAX) }, (_, k) => ({ value: String(k + 1), label: String(k + 1) }))} onChange={(v) => p.onForm({ parallel: Number(v) })} /> : null}
-          <Select label="Tries" value={String(form.tries ?? 1)} options={["1", "2", "3", "4", "5", "6"].map((n) => ({ value: n, label: n }))} onChange={(v) => p.onForm({ tries: Number(v) })} />
+          {bar.count > 1 ? <Field label="How many at once">{(f) => <Select id={f.id} label="How many at once" value={String(bar.parallel)} options={Array.from({ length: Math.min(bar.count, PARALLEL_MAX) }, (_, k) => ({ value: String(k + 1), label: String(k + 1) }))} onChange={(v) => p.onForm({ parallel: Number(v) })} />}</Field> : null}
+          <Field label="Tries" help="More than one: if the first try of an issue does not pass every check, Loki makes the others and keeps the one the checks favour.">{(f) => <Select id={f.id} label="Tries" value={String(form.tries ?? 1)} options={["1", "2", "3", "4", "5", "6"].map((n) => ({ value: n, label: n }))} onChange={(v) => p.onForm({ tries: Number(v) })} />}</Field>
           {(form.tries ?? 1) > 1 ? <p className="lk-text lk-f2">Up to {form.tries} tries for each issue, so up to {form.tries} times the cost of each. {bar.cap === null ? "No cost limit is set." : "The cost you set holds for all tries of one issue together."}</p> : null}
           <p className="lk-text lk-f2">{costLine(bar, usd)}</p>
-        </section>
+        </section></div>
       ) : null}
       {p.outcome ? (
         <section className="lk-sect" aria-label="Result of the start">

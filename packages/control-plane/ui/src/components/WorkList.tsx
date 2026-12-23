@@ -48,7 +48,7 @@ export const goalsOn = (programs: readonly GoalRow[], state: PieceState | "all",
 /** A goal as a phone's row says it. */
 export const goalSummary = (g: GoalRow) => ({ ...stateIcon(piece(GOAL_STATE[g.bucket])), title: goalTitle(g.goal), facts: `Long goal · ${shortRepo(g.origin ?? g.repo)} · ${goalLine(g)}`, href: href.goal(g.program_id) });
 const proofOf = (i: WorkItem, over: boolean) => (i.proof && (i.proof.total > 0 || i.proof.label !== "not_checked")
-  ? <Proof label={proofWord(i.proof.label)!} n={i.proof.proven} total={i.proof.total} over={over} unchecked={sigUnchecked(i.proof)} missing={i.proof.missing} /> : <Proof label="Not checked yet" compact />);
+  ? <Proof label={proofWord(i.proof.label)!} n={i.proof.proven} total={i.proof.total} over={over} unchecked={sigUnchecked(i.proof)} missing={i.proof.missing} row /> : <Proof label="Not checked yet" compact />);
 
 async function saveCsv(q: WorkIndexQuery): Promise<void> {
   const url = URL.createObjectURL(new Blob([await getWorkCsv(q)], { type: "text/csv" }));
@@ -188,7 +188,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
     if (r.goal) return goalSummary(r.goal);
     const i = r.item!, s = workState(i);
     const word = proofWord(i.proof?.label), said = metWords(word, i.proof?.proven ?? 0, i.proof?.total ?? 0, i.proof?.missing);
-    return { ...stateIcon(piece(s)), title: titleOf(i), facts: [STATE_WORD[s], sigUnchecked(i.proof) ? "Verified, signature not checked here" : "", said ? `${word}: ${said}` : "", shortRepo(i.origin_repo), i.updated_at ? ageText(i.updated_at, Date.now(), false) : ""].filter(Boolean).join(" · "), href: workHref(i) };
+    return { ...stateIcon(piece(s)), title: titleOf(i), facts: [STATE_WORD[s], sigUnchecked(i.proof) ? "Verified, signature not checked here" : "", said ? `${word}: ${said.length > 90 ? `${said.slice(0, 90).replace(/\s+\S*$/, "")}...` : said.replace(/\.$/, "")}` : "", shortRepo(i.origin_repo), i.updated_at ? ageText(i.updated_at, Date.now(), false) : ""].filter(Boolean).join(" · "), href: workHref(i) };
   };
   return (
     <>

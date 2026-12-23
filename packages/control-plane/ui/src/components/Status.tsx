@@ -20,7 +20,7 @@
 // Pure helpers for tests and tables: ageText, exactText, durText, moneyText, countText.
 import { Button, CopyButton } from "./Controls";
 import { useLive, useOnline } from "../lib/touch";
-import { Component, Fragment, useState, type ReactNode } from "react";
+import { Component, Fragment, useState, type CSSProperties, type ReactNode } from "react";
 import { get } from "../api";
 import { Icon, type IconId, type Tone } from "./Icon";
 
@@ -54,15 +54,15 @@ const PROOF: Record<ProofLabel, { icon: IconId; tone: Tone; why: string }> = {
 /** The sentence after the word, when every promise is met and the word is still not a pass; "" otherwise. The server's export words it the same (work_index.ts). */
 export function metWords(label: ProofLabel | undefined, n: number, total: number, missing: string | null | undefined): string {
   if (missing === undefined || (label !== "Not proven" && label !== "Failed") || total <= 0 || n < total) return "";
-  const met = total === 1 ? "the 1 promise is met" : `all ${total} promises are met`;
-  if (missing) return `${met}, ${label === "Failed" ? "what failed" : "still missing"}: ${missing}.`;
-  return `${met}, but the run does not say ${label === "Failed" ? "what failed" : "what is missing"}. Open it to read the record.`;
+  return `${total} of ${total} met, but ${missing ?? "the run does not say why. Open it to read the record"}.`;
 }
-export function Proof({ label, n = 0, total = 0, over = false, compact = false, unchecked = false, missing }: { label: ProofLabel; n?: number; total?: number; over?: boolean; compact?: boolean; /** this Hub could not check the signature */ unchecked?: boolean; missing?: string | null }) {
+/** In a row at most two lines; the page and the panel show all of it. */
+const TWO_LINES: CSSProperties = { whiteSpace: "normal", overflowWrap: "anywhere", display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden" };
+export function Proof({ label, n = 0, total = 0, over = false, compact = false, unchecked = false, missing, row = false }: { label: ProofLabel; n?: number; total?: number; over?: boolean; compact?: boolean; /** this Hub could not check the signature */ unchecked?: boolean; missing?: string | null; /** drawn in a table row */ row?: boolean }) {
   const p = PROOF[label], note = unchecked && label === "Verified" ? ", signature not checked here" : "", said = metWords(label, n, total, missing);
   if (compact && !total && label === "Not checked yet") return <span className="lk-mark lk-f3" data-testid="proof" title={p.why}><Icon id="dash" /><span className="lk-sr">{label}</span></span>;
   return (
-    <span className="lk-mark" data-testid="proof" data-proof={label} title={note ? "This Hub holds no key to check the signature. Run loki verify where the key is." : said ? undefined : p.why}><Icon id={p.icon} tone={over ? "f3" : p.tone} /><span className={total ? undefined : "lk-f3"}>{label}{said ? ":" : ""}</span>{said ? <span className="lk-f3 lk-long" style={{ whiteSpace: "normal" }}>{said}</span> : total ? <span className="lk-f3">{n} of {total}{note}</span> : note ? <span className="lk-f3">{note.slice(2)}</span> : null}</span>
+    <span className="lk-mark" data-testid="proof" data-proof={label} title={note ? "This Hub holds no key to check the signature. Run loki verify where the key is." : said ? undefined : p.why}><Icon id={p.icon} tone={over ? "f3" : p.tone} /><span className={total ? undefined : "lk-f3"} style={said ? { whiteSpace: "nowrap" } : undefined}>{label}{said ? ":" : ""}</span>{said ? <span className="lk-f3 lk-long" style={row ? TWO_LINES : { whiteSpace: "normal" }}>{said}</span> : total ? <span className="lk-f3">{n} of {total}{note}</span> : note ? <span className="lk-f3">{note.slice(2)}</span> : null}</span>
   );
 }
 
