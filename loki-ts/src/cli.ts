@@ -57,8 +57,9 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runModernStatus(rest);
     }
 
-    case "onboard": { // ADR-0007: bin/loki routes only `loki onboard pr` here; plain `loki onboard` was the bash codebase tour
-      if (rest[0] !== "pr") { process.stderr.write("loki onboard: the codebase tour was removed; the onboarding pull request is: loki onboard pr\n"); return 2; }
+    case "onboard": { // ADR-0007: plain `loki onboard` was the bash codebase tour
+      if (rest[0] === "org") return (await import("./commands/onboard.ts")).runOnboardOrg(rest.slice(1));
+      if (rest[0] !== "pr") { process.stderr.write("loki onboard: the codebase tour was removed; use loki onboard org <owner> or loki onboard pr\n"); return 2; }
       const { runOnboardPr } = await import("./commands/onboard.ts");
       return runOnboardPr(rest.slice(1));
     }
