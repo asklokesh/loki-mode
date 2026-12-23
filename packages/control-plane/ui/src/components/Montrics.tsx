@@ -168,6 +168,16 @@ const PART_COLUMNS: Column<BuildPart>[] = [
   { key: "share", label: "Share", num: true, cell: (p) => measured(p.share_pct, (n) => `${n}%`) },
 ];
 
+const count = (n: number): string => n.toLocaleString("en-US");
+/** The tokens of one part of building as a sentence; null when none were recorded. */
+const tokensSay = (p: BuildPart): string | null => {
+  if (!p.tokens) return null;
+  const t = p.tokens;
+  const first = `${p.name}: ${count(t.out)} tokens written by the model, ${count(t.read)} read back from the cache, ${count(t.written)} written to the cache, ${count(t.fresh)} new.`;
+  if (!p.called_back || p.written_again === null || p.written_again === undefined) return first;
+  return `${first} ${count(p.called_back)} called-back sessions wrote ${count(p.written_again)} of them again after a wait.`;
+};
+
 /** Where the time and the dollars of a delivered piece go: one bar per part of the road, as the Hub counted it. */
 function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
   const [got, setGot] = useState<StagesAnswer | null>(null);
@@ -180,7 +190,7 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
     getStages(q).then((x) => { if (live) { setGot(x); setErr(null); } }, (e: Error) => { if (live) setErr(e.message); });
     return () => { live = false; };
   }, [key, readAt]); // eslint-disable-line react-hooks/exhaustive-deps
-  const parts = got?.rows.find((r) => r.parts?.length)?.parts;
+  const parts: BuildPart[] | null | undefined = got?.rows.find((r) => r.parts?.length)?.parts;
   return (
     <section className="lk-sect" data-testid="montrics-stages">
       <h2>Where does the time go?</h2>
@@ -199,7 +209,15 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
         <p>{got.money_say}</p>
         {parts?.length ? <>
           <Fold label="Parts of building" open={open} onToggle={() => setOpen(!open)} count={parts.length} />
-          {open ? <DataTable label="Parts of building" columns={PART_COLUMNS} rows={parts} rowId={(p) => p.key} figures flush wrap /> : null}
+          {open ? <>
+            <DataTable label="Parts of building" columns={PART_COLUMNS} rows={parts} rowId={(p) => p.key} figures flush wrap />
+            <ul className="lk-sm lk-f2">
+              {parts.map((p) => {
+                const say = tokensSay(p);
+                return say ? <li key={p.key}>{say}</li> : null;
+              })}
+            </ul>
+          </> : null}
         </> : null}
       </>}
     </section>
