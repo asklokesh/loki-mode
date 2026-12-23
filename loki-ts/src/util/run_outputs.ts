@@ -845,7 +845,14 @@ export function noticeOf(repoDir: string, runDir: string, result: RunResult): im
 export function resultOfRun(runDir: string, runId: string): RunResult | null {
   const events = readEvents(join(runDir, "events.jsonl")); if (!events.length) return null;
   const kept = readRunResult(runDir, runId), end = events.findLast((e) => e.type === "run.completed" || e.type === "run.resumed");
-  return kept && end?.type === "run.completed" && kept.at === end.ts ? kept : resultFrom(runDir, runId, events);
+  const r = kept && end?.type === "run.completed" && kept.at === end.ts ? kept : resultFrom(runDir, runId, events);
+  return readReceiptJson(join(runDir, "receipt.json")) ? r : withoutReceipt(r);
+}
+/** A label that says the work is proven stands on the receipt: with receipt.json gone or unreadable the run reads UNCHECKED, as `loki verify` says. */
+function withoutReceipt(r: RunResult): RunResult {
+  if (!["VERIFIED", "TESTED", "ALREADY_SATISFIED"].includes(r.label)) return r;
+  const what = "the receipt of this run is missing or cannot be read";
+  return { ...r, label: "UNCHECKED", verdict: "UNCHECKED", done: "nothing is shown as proven without the receipt", left: [{ id: "no-receipt", kind: "no receipt", what, cause: null, raw: what }], who: "you", next: { command: null, say: "Put receipt.json back, or run the task again" } };
 }
 /** Writes result.json when nothing can change the result any more, and returns the result. Called at the end of a run and at the end of its last check. */
 export function settleResult(runDir: string, runId: string): RunResult | null {

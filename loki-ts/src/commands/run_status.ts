@@ -103,7 +103,7 @@ export function summarize(runId: string, events: EventEnvelope[], root: string, 
     pr_url: typeof pr === "string" && pr ? pr : null,
     last_event_ago_s: events.length && Number.isFinite(lastTs(events)) ? Math.max(0, Math.round((nowMs - lastTs(events)) / 1000)) : null,
     last_event_seq: events.length ? events[events.length - 1]!.seq : null,
-    receipt_path: typeof sealed === "string" && sealed ? sealed : existsSync(receipt) ? receipt : null,
+    receipt_path: typeof sealed === "string" && sealed && existsSync(sealed) ? sealed : existsSync(receipt) ? receipt : null,
   };
 }
 
@@ -127,7 +127,7 @@ export function render(s: ModernStatus, r: RunResult | null = null, toProve: rea
     r ? `Loki 10 run ${s.run_id}: ${labelOf(r.label).words}` : `Loki 10 run ${s.run_id}: ${s.outcome === STOPPED_UNEXPECTEDLY ? s.outcome : s.state}${s.outcome !== null && s.outcome !== s.state && /^[A-Z_]+$/.test(s.outcome) ? ` (${s.outcome})` : ""}${s.stage ? `, ${s.stage}` : ""}`,
     ...(r ? fourLines(r).map(([name, text]) => `  ${name}: ${text}`) : []),
     `  ${s.ref ?? "text task"}, ${formatDuration(s.elapsed_s ?? 0)} elapsed, ${cost}`,
-    `  PR: ${s.pr_url ?? "none"}, receipt: ${s.receipt_path ?? "not sealed yet"}`,
+    `  PR: ${s.pr_url ?? "none"}, receipt: ${s.receipt_path ?? (r?.label === "UNCHECKED" ? "missing" : "not sealed yet")}`,
   ];
   if (!r && s.last_event_seq !== null && s.last_event_ago_s !== null) lines.push(`  last event ${s.last_event_ago_s}s ago (seq ${s.last_event_seq})`);
   if (!r && s.blockers.length) lines.push(`  Blockers: ${s.blockers.join("; ")}`);
@@ -256,6 +256,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
   }
   const s: ModernStatus = { ...summarize(hit.id, hit.events, root, now), control_plane_url: cp, control_plane_run_url: controlRunLink(cp, repoDir, hit.id) };
   const result = hit.events.some((e) => e.type === "run.completed") && !runOwnerAlive(join(root, hit.id)) ? resultOfRun(join(root, hit.id), hit.id) : null; // how it ended, as every surface says it
+  if (result?.label === "UNCHECKED") s.outcome = "UNCHECKED"; // the receipt is gone: the events' own verdict is not repeated
   const next = json || result ? null : statusNextStep(repoDir, root, hit.id, hit.events); // SB-12: says what the next `loki start` will do with an interrupted or cancelled run
   // C2: the run's Change's deploys from .loki/delivery/events.jsonl, read only when the delivery settings file is present and valid
   const deploys = await (async () => {
@@ -269,7 +270,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
   })();
   const withDeploys = deploys.length === 0 ? null : json ? { ...s, deploys: deploys.map((l) => l.trim()) } : `\n  Deploys:\n${deploys.map((l) => `  ${l}`).join("\n")}`;
   const ck = json ? null : await (await import("./status.ts")).checkpointStatusLine(join(root, hit.id), env); // the run's newest checkpoint, when it has one
-  process.stdout.write(json ? `${JSON.stringify(withProg({ ...((withDeploys ?? s) as object), ...(result ? { result } : {}) }))}\n` : `${progText}${render(s, result, toProveOf(hit.events), decisionsOf(hit.events))}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${ck ? `  ${ck}\n` : ""}${await otherFolders(repoDir)}`);
+  process.stdout.write(json ? `${JSON.stringify(withProg({ ...((withDeploys ?? s) as object), ...(result ? { result } : {}) }))}\n` : `${progText}${render(s, result, result?.label === "UNCHECKED" ? [] : toProveOf(hit.events), decisionsOf(hit.events))}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${ck ? `  ${ck}\n` : ""}${await otherFolders(repoDir)}`);
   return 0;
 }
 

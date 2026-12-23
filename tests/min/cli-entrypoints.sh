@@ -1315,6 +1315,12 @@ cf_bad="$(cat "$CF"/out/*)"
 $cf_bad"
 # ---- CRASH-FUZZ end ----
 
+# A VERIFIED label stands on the receipt: with receipt.json gone, status says UNCHECKED. Plant: util/run_outputs.ts resultOfRun returns r unchanged.
+cp -R "$CF/base" "$CF/norec" && rm -f -- "$CF/norec/.loki/runs/$CF_RUN/receipt.json"
+nr="$(cd "$CF/norec" && HOME="$CF/home" cf_env "$ROOT/bin/loki" status 2>&1; cd "$CF/norec" && HOME="$CF/home" cf_env "$ROOT/bin/loki" status --json 2>/dev/null)"
+grep -q "^Loki 10 run $CF_RUN: UNCHECKED" <<< "$nr" && grep -q '"outcome":"UNCHECKED"' <<< "$nr" && ! grep -qE ': VERIFIED|"(label|outcome|verdict)":"VERIFIED"|^ +proven ' <<< "$nr" \
+    && ok "status with no receipt shows no VERIFIED label" || bad "status with no receipt: $(head -c 400 <<< "$nr")"
+
 # A learnings file that cannot be read is said, never counted as 0: a damaged one with no line left that parses, and one that is a folder. A file that is
 # not there still counts 0. Plant: commands/memory.ts learned() drops the damaged-file rule (Patterns reads 0).
 ML="$T/memlist"; mkdir -p "$ML/home/.loki/learnings/successes.jsonl" "$ML/work"
