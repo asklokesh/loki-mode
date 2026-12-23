@@ -170,5 +170,8 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   const split = said({ "test/a.test.js": "multiply(-2, 1);\n", "test/b.test.js": "multiply(3, -6);\n" }, "npm", "test");
   const under = said({ ...asking, "other/a.test.js": "add(1, 1);\n" }, "pytest", "other/");
   expect("EX10 the example is not put together out of two files, and a test run of one folder does not read another's", split === "unmet" && under === "unmet", [split, under]);
+  // The command a step recorded is masked as what a run printed is: a key cut at the end of a line too. Plant: maskForModel in ranCommands.
+  const cut = ["sh", "-c", "curl -H x ghp_AbCd1234"], kept = JSON.stringify(pr.tallyProof(`LOKI-PROOF t RAN 1: 0 ${b64(r.dir)} ${b64(cut.map((a) => `${a}\0`).join(""))} \nLOKI-PROOF t PROVED 1: m | exit 0 | cmd: m| `, "t", r.dir)["1"].cmds);
+  expect("EX11 a cut key in a recorded command is masked", kept.includes("REDACTED") && !kept.includes("AbCd1234"), kept);
 }
 console.log("RULES-DONE");

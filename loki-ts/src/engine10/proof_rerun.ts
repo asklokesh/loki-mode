@@ -422,7 +422,7 @@ function ranCommands(out: string, token: string, repoDir?: string): ({ cmd: stri
   const un = (x: string): string => Buffer.from(x, "base64").toString("utf8"), real = (p: string): string => { try { return realpathSync(p); } catch { return p; } };
   for (const l of out.split("\n")) {
     const r = /^LOKI-PROOF (\S+) RAN (\d{1,3}): \d+ (\S+) (\S+)/.exec(l.trim());
-    if (r && r[1] === token) { const at = repoDir ? relative(real(repoDir), real(un(r[3]!).trim())) : ""; last = { n: r[2]!, cmd: maskForModel(un(r[4]!).split("\0").slice(0, -1).join(" ")), cd: at && !at.startsWith("..") && !isAbsolute(at) ? `cd ${at} && ` : "" }; continue; }
+    if (r && r[1] === token) { const at = repoDir ? relative(real(repoDir), real(un(r[3]!).trim())) : ""; last = { n: r[2]!, cmd: maskCaptured(un(r[4]!).split("\0").slice(0, -1).join(" ")), cd: at && !at.startsWith("..") && !isAbsolute(at) ? `cd ${at} && ` : "" }; continue; }
     const m = /^LOKI-PROOF (\S+) (PROVED|FAILED|NOTRUN) (\d{1,3}): /.exec(l.trim()); if (!m || m[1] !== token) continue;
     if (m[2] !== "NOTRUN") found.push(last && last.n === m[3] ? last : undefined);
     last = null;
