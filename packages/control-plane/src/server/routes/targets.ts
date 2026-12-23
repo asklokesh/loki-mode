@@ -6,7 +6,7 @@ import { lastDays, type Period, type Scope } from "../../../../../loki-ts/src/me
 import type { View } from "../../db/company.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
-import { currentActor, viewOf } from "../auth.ts";
+import { currentActor, tenancyOn, viewOf } from "../auth.ts";
 import { factsOf } from "../montrics_facts.ts";
 import type { RouteCtx } from "./index.ts";
 import { shipRecords } from "./ship.ts";
@@ -71,12 +71,13 @@ export function mount(ctx: RouteCtx): void {
   };
   const rowOf = (org: string): Row | null => sqlite.query('select speed, goal_ms, base_ms, base_n, base_back, base_settled, "by", at from targets where org_id = ?').get(org) as Row | null;
 
-  /** The three numbers over one period, from the same facts and the same figure() as the Montrics page, held to the caller's organisation. */
-  const measure = (c: Context, speed: Speed, p: Period): Measured => {
+  /** The three numbers over one period, from the same facts and the same figure() as the Montrics page. They are of the organisation the row belongs to,
+   *  for the owner too: a baseline of one organisation is never compared with the work of several. With organisations off there is one store. */
+  const measure = (c: Context, org: string, speed: Speed, p: Period): Measured => {
     const a = currentActor();
     const held = !!a && a.kind !== "owner";
     const view: View | undefined = held ? (viewOf(a) ?? { orgs: [], repos: null }) : undefined;
-    const scope: Scope = held ? { org: a.orgId } : {};
+    const scope: Scope = held || tenancyOn(process.env) ? { org } : {};
     const f = factsOf(db, view, undefined, goalsSeenBy(ctx, c), shipRecords);
     const fig = (id: Speed | "taken_back" | "standing_known") => figure(id, f, scope, p, () => "");
     const time = fig(speed);
@@ -91,7 +92,7 @@ export function mount(ctx: RouteCtx): void {
     const since = Date.parse(r.at);
     const day = Math.max(0, Math.floor((to - since) / DAY_MS));
     const base = textOf({ ms: r.base_ms, n: r.base_n, back: r.base_back, settled: r.base_settled });
-    const now = textOf(measure(c, r.speed, { from: new Date(Math.max(since, to - DAYS * DAY_MS)).toISOString(), to: new Date(to).toISOString() }));
+    const now = textOf(measure(c, org, r.speed, { from: new Date(Math.max(since, to - DAYS * DAY_MS)).toISOString(), to: new Date(to).toISOString() }));
     const verdict = verdictOf(day, r.goal_ms, base, now);
     const say = verdict === "too_early" ? sayTooEarly(day, now.text, base.text) : SAYS[verdict];
     return { set: true, speed: r.speed, goal_ms: r.goal_ms, goal_text: durText(r.goal_ms), base, now, day, days: DAYS, verdict, say, by: r.by, at: r.at, can };
@@ -114,7 +115,7 @@ export function mount(ctx: RouteCtx): void {
     const detail = `${speed} ${goal}`;
     record("target.set", org, "intent", detail);
     try {
-      const base = measure(c, speed, lastDays(DAYS, Date.now()));
+      const base = measure(c, org, speed, lastDays(DAYS, Date.now()));
       sqlite.query('insert into targets (org_id, speed, goal_ms, base_ms, base_n, base_back, base_settled, "by", at) values (?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (org_id) do update set speed = excluded.speed, goal_ms = excluded.goal_ms, base_ms = excluded.base_ms, base_n = excluded.base_n, base_back = excluded.base_back, base_settled = excluded.base_settled, "by" = excluded."by", at = excluded.at')
         .run(org, speed, goal, base.ms, base.n, base.back, base.settled, actorLabel(), new Date().toISOString());
     } catch (e) {

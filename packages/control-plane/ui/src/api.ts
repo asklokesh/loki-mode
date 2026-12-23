@@ -906,7 +906,7 @@ export const GROUP_WORDS: Readonly<Record<NeedGroup, string>> = { harm: "Could c
 export interface RiskView {
   tier: "high" | "medium" | "low"; reading: "look" | "routine"; reasons: string[]; look: { path: string; line: number | null; why: string; href: string | null }[]; not_checked: string[]; kind: string;
   record: { kind: string; calls: number; wrong: number }; mine: "too_high" | "too_low" | null; wrong_call: NeedAction;
-  /** after the viewer's own "too low": a folder to always look at; absent on an older server */ protect?: { glob: string; text: string; shown: string } | null;
+  /** after the viewer's own "too low": how to always look at that folder; absent on an older server */ protect?: { glob: string; text: string } | null;
 }
 export interface NeedsAnswer { /** the page of the queue in the server's order over the whole queue, repeats folded, each with its group; absent on an older server */ queue?: Need[]; /** every item of each group (a folded row counts its repeats); they add up to count */ groups?: Record<NeedGroup, number>; /** the one number named Needs you: the badge, the groups and the tile of Montrics */ count?: number; /** the finished changes that have a reading, in the server's order; sent whole on the first page only */ changes?: Need[]; items: Need[]; total: number; next_cursor: string | null; can: { answer: boolean; /** may start work from this page; absent on an older server */ start?: boolean }; others: number; odd?: Need[] }
 /** Where a question's address leads (GET /v1/notices/question): waiting, or the sentence that says who answered or that nothing waits. */

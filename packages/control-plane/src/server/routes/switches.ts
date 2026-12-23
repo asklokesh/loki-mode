@@ -123,7 +123,7 @@ export function mount(ctx: RouteCtx): void {
           on: on(name),
           by: r?.by ?? null,
           at: r?.at ?? null,
-          say: SAY[name],
+          say: name === "ask" && process.env.LOKI_CP_ASK === "1" ? `${SAY.ask} LOKI_CP_ASK=1 keeps it on here, whatever this switch says.` : SAY[name],
           group: SWITCH_GROUPS.find((g) => g.names.includes(name))!.key,
           kind: CONNECT.has(name) ? "connect" as const : "switch" as const,
           spends: SPENDS[name] ?? null,

@@ -761,7 +761,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Show knowledge, turn it on or off", "loki knowledge show, on, off; LOKI_KNOWLEDGE=off", NO_EVIDENCE),
   feat("Where the time of delivered work goes, part by part, with the longest part named", "loki stats stages; Montrics in the Hub; GET /v1/montrics/stages", codeOnly("not run")),
   feat("One time target for an organisation, and a plain verdict on it after 30 days against what was measured when it was set", "Montrics in the Hub; /v1/montrics/target", codeOnly("not run")),
-  feat("After a person says a change was read too low, an offer to always look at that folder, opened as a small change", "Needs you in the Hub; POST /v1/needs/protect", codeOnly("not run")),
+  feat("After a person says a change was read too low, the exact line that makes Loki always look at that folder", "Needs you in the Hub", codeOnly("not run")),
   feat("A merged change that was reverted or rolled back leaves one proposed note, read by no run until a person approves it", "the Knowledge tab of a repository", codeOnly("not run")),
   feat("A medium-risk run with a red check runs the full test command on the final candidate only", "LOKI_E10_FULL_SUITE_FINAL_ONLY_MEDIUM=0 turns it off", codeOnly("not run")),
   feat("Compare recorded runs with and without shared knowledge or the earlier-outcomes block; pair two runs of one issue", "loki runs --compare knowledge|outcomes; LOKI_COMPARE_ID", NO_EVIDENCE),

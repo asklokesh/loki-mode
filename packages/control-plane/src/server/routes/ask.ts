@@ -17,6 +17,7 @@ import { audit } from "../audit.ts";
 import type { RouteCtx } from "./index.ts";
 import { REMOVED_PROVIDERS, removedProviderMessage, VALID_PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
 import { createSse } from "./stream.ts";
+import { stoppedFor } from "../stopper.ts";
 import { switchOn } from "./switches.ts";
 import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
 import { endpointRefusal, setPolicy } from "../../../../../loki-ts/src/util/company_endpoints.ts";
@@ -67,6 +68,7 @@ export function mount(ctx: RouteCtx): void {
   app.post("/v1/ask", async (c) => {
     const g = guard(c);
     if (g) return g;
+    if (stoppedFor(db.$client, { org: ownerOrg(db) })) return c.json({ error: "Everything is stopped, so nothing is asked until a person lifts the stop.", code: "stopped" }, 409);
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 415);
     if (!sameOrigin(c)) return c.json({ error: "origin not allowed" }, 403);
     const text = await c.req.text();

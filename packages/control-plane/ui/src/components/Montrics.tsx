@@ -196,10 +196,11 @@ export function oneWait(say: string, need: number | undefined, filtered: boolean
 }
 export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, said, share, csv, target, targetChanged }: {
   page: MontricsPage; needs: NeedsAnswer | null | undefined; asked: Asked; q: Record<string, string>; here: Record<string, string>; onOpen: (rows: string) => void; onFilter: (k: string, v: string) => void;
-  said: { t: string; bad: boolean } | null; share: () => void; csv: () => void; target?: TargetView | null; targetChanged?: () => void;
+  said: { t: string; bad: boolean } | null; share: () => void; csv: () => void; target?: TargetView | "reading" | "failed" | null; targetChanged?: () => void;
 }) {
-  // the target and its baseline are of the whole organisation: a filtered figure is not compared with them
-  const baseline = (id: Speed): string | undefined => (target?.set && target.speed === id && target.base.ms !== null && !q["org"] && !q["team"] && !q["repo"] && !q["goal"] ? `Against ${target.base.text} before the target` : undefined);
+  // the target and its baseline are of the whole organisation: a filtered figure, and one of several organisations, is not compared with them
+  const known = typeof target === "object" ? target : null;
+  const baseline = (id: Speed): string | undefined => (known?.set && known.speed === id && known.base.ms !== null && page.filters.orgs.length < 2 && !q["org"] && !q["team"] && !q["repo"] && !q["goal"] ? `Against ${known.base.text} before the target` : undefined);
   const six = (id: MeasureId): Figure | undefined => page.six.find((f) => f.id === id);
   const [delivered, kept, , notDelivered, time, spent] = (["delivered", "kept", "waiting", "not_delivered", "time_to_delivered", "spent"] as const).map(six);
   const waiting = six("waiting");
@@ -262,7 +263,7 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
             <p className="lk-f2 lk-sm">Pieces of work by the week they were merged or given up, the last 13 weeks, UTC weeks from Monday. The filters apply; the period does not.</p>
             <Columns id="weeks" aria="Delivered and not delivered by week." series={[{ name: "Delivered", hatch: "solid" }, { name: "Not delivered", hatch: "dots" }]} besideName="Merged as delivered and stood" items={weekItems} onOpen={onOpen} />
           </section>
-          {target ? <Target target={target} changed={targetChanged ?? (() => undefined)} /> : null}
+          {target === "reading" ? <Loading what="Reading the target" rows={1} /> : target === "failed" ? <p className="lk-f2 lk-sm">The target could not be read.</p> : known ? <Target target={known} changed={targetChanged ?? (() => undefined)} /> : null}
           <Stages q={q} readAt={page.read_at.runs} />
           <Split q={q} by={asked.by} here={here} people={page.people_names} orgs={page.filters.orgs.length > 0} open={onOpen} />
         </>}
@@ -305,8 +306,9 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
   const [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);
   const [needs, setNeeds] = useState<NeedsAnswer | null | undefined>(undefined);
-  const [target, setTargetView] = useState<TargetView | null>(null);
-  const readTarget = (): Promise<void> => getTarget().then(setTargetView, () => setTargetView(null));
+  const [target, setTargetView] = useState<TargetView | "reading" | "failed" | null>("reading");
+  // a person held to some repositories, and an older Hub, have no target to read
+  const readTarget = (): Promise<void> => getTarget().then(setTargetView, (e: unknown) => setTargetView(e instanceof HttpError && (e.status === 403 || e.status === 404) ? null : "failed"));
   // one read for the page and the badge's count; an answer to an older question is dropped
   const seq = useRef(0), mounted = useRef(false), touch = useTouch();
   const read = async (): Promise<void> => {

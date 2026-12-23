@@ -595,6 +595,10 @@ const rd = join(R, ".loki", "runs", "r3"); fs.mkdirSync(rd, { recursive: true })
 out.record = JSON.parse(fs.readFileSync(join(rd, "lessons-injected.json"), "utf8")).held_unapproved ?? 0;
 process.env.LOKI_PR_LESSONS_APPROVAL = "0"; await L.learnFromPr(R, "o/r#8", gh);
 out.off = { stored_plain: by(1, 8)?.approval === undefined, reads_proposed: got(base0).includes(by(3).id) }; delete process.env.LOKI_PR_LESSONS_APPROVAL;
+const tb = (n) => L.proposeFromTakenBack(R, { run_id: "r1", pr: `o/r#${n}`, pr_url: `https://github.com/o/r/pull/${n}`, how: "reverted", title: "Guard divide", files: ["calc.ts"] }).added, one = tb(9), two = tb(9), note = lessons().find((l) => l.id.startsWith("tb-"));
+process.env.LOKI_PR_LESSONS_APPROVAL = "0"; const plain = tb(10); delete process.env.LOKI_PR_LESSONS_APPROVAL;
+const listed = L.formatLessonList([note]);
+out.back = { once: one && !two, held: !got(base0).includes(note.id), state: note.approval.state, off_adds: plain, says: listed.includes("TAKEN BACK") && !listed.includes("closed without merge") };
 out.ids = { cli_approve: by(3).id };
 console.log(JSON.stringify(out));' 2>&1)"
 aj() { printf '%s' "$AR" | tail -n 1 | python3 -I -c 'import json,sys
@@ -615,6 +619,8 @@ print(json.dumps(d,sort_keys=True))' "$1" 2>/dev/null; }
     && ok "approval-checklist: the applied item keeps the checklist valid, approves once merged, and an invalid checklist is refused, not overwritten" || bad "approval-checklist: $(aj check)"
 [ "$(aj record)" -ge 1 ] 2>/dev/null && ok "approval-record: lessons-injected.json counts the held lessons ($(aj record))" || bad "approval-record: held_unapproved was $(aj record)"
 [ "$(aj off)" = '{"reads_proposed": true, "stored_plain": true}' ] && ok "approval-off: LOKI_PR_LESSONS_APPROVAL=0 stores no approval and reads proposed lessons (today's behaviour)" || bad "approval-off: $(aj off)"
+# plants: pr_lessons.ts proposeFromTakenBack without its approvalOn() line -> off_adds; without the id test -> once; formatLessonList without the tb- case -> says
+[ "$(aj back)" = '{"held": true, "off_adds": false, "once": true, "says": true, "state": "proposed"}' ] && ok "taken-back: a reverted change leaves one proposed note that no run reads, none with approval off, and the list says it was merged and taken back" || bad "taken-back: $(aj back)"
 CID="$(aj ids.cli_approve | tr -d '"')"
 c_out="$(cd "$AP" && LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" lessons 2>&1)"
 case "$c_out" in *"proposed: later runs do not read it"*"approve: loki lessons approve"*) ok "approval-cli: loki lessons lists a proposed lesson with how to approve it" ;; *) bad "approval-cli: list was: ${c_out:0:400}" ;; esac

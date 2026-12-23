@@ -148,6 +148,19 @@ for (const [who, token] of askers) {
   say("M2 asking for another organisation by name is a 404, and the owner's session rows are the three organisations' together", other.status === 404 && new Set(ownerAll.body.rows.map((r: any) => r.org)).size === 3, [other.status, ownerAll.body.total]);
 }
 
+// ---- M2: the target is of one organisation, for the owner too. Plant: targets.ts measure() with an empty scope for the owner ----
+{
+  const own = tn.ownerOrg(a.db) as string;
+  const put = async (token: string) => call(a, "PUT", "/v1/montrics/target", token, { speed: "time_to_delivered", goal_ms: 3_600_000 });
+  const member = await put(tokens.bob!), ann = await put(tokens.ann!), cat = await call(a, "GET", "/v1/montrics/target", tokens.cat!), mine = await put("owner-token");
+  const kept = a.db.$client.query("select org_id o, base_n n from targets order by org_id").all() as { o: string; n: number }[];
+  say("M2 a target belongs to one organisation: a member cannot set it, another does not see it, and the owner's baseline counts the owner's organisation only",
+    member.status === 403 && ann.body.set === true && ann.body.base.n > 0 && cat.body.set === false && mine.status === 200 && kept.find((x) => x.o === own)?.n === 0 && kept.length === 2, [member.status, ann.body, cat.body, kept]);
+  const gone = await call(a, "DELETE", "/v1/montrics/target", tokens.ann!, {});
+  say("M2 removing a target removes that organisation's only", gone.body.set === false && (await call(a, "GET", "/v1/montrics/target", "owner-token")).body.set === true, gone.body);
+  await call(a, "DELETE", "/v1/montrics/target", "owner-token", {});
+}
+
 // ---- M3: names ----
 {
   const asked = async (token: string) => call(a, "GET", "/v1/montrics/split?by=person", token);
