@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **One run, one label.** A run that was sealed VERIFIED while a reviewer's finding was still open, or without a record of a check that proves the change, said NOT PROVEN on its result lines and Verified in the lists of the Hub. It now says NOT PROVEN everywhere: Work, Needs you, the runs list and its filters, the counts, Montrics, changes, the audit export and `loki stats --outcomes`. Runs the Hub already holds are put right the first time this version starts. A label is only ever lowered, and the run's own log and receipt stay as they were.
 - A run sent from another machine keeps the label it was sent with, because its receipt is not on the Hub's machine.
 - A test that was already failing before the change, and that the change does not touch, no longer counts against a run after a fix round puts a file back. Such a run used to stop after three rounds.
+- The last full check of a run keeps what the run had found out: that no stronger model is allowed, that a fix round changed nothing, and which failures were there before the change. The result and its next step are right again.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.

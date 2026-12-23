@@ -11,9 +11,9 @@ import { QUICK_ONLY_NOTE } from "../e10ext/select.ts"; import { safeGit, treeDif
 import { assumptionOf, consultAvailable, judge, neverStopActive, readConsults, type NeverStopRecord } from "../features/opus_consult.ts";
 import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait } from "../runner/retry_class.ts"; import { INTERRUPTED_BRIEF, interruptedSession } from "../runner/session_resume.ts";
 import { LOKI_ASKS } from "./hold_labels.ts"; import { issueAcceptanceOf } from "../util/intent_card.ts"; import { REGISTRY } from "./registry.ts"; import { cachedRerun } from "./proof_rerun.ts"; import { environmentShaped } from "./failures.ts";
-import { readRunControl, runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { declinedLines, linesNamed } from "./stages/xreview.ts"; import { attemptDeps, QUESTION_HOLD_LEAD, questionSentence, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { buildModelNow, type Escalation, escalateBuild, nextBuildModel, policyInForce } from "../runner/router/policy.ts"; import { blindChecks, eventForLog, builderWords, decideNext, isBlind, type NextDecision, nextEvent, type NextState, type NextStep, noStrongerLine } from "./fix_in_run.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase } from "./stages/wall.ts";
+import { readRunControl, runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { declinedLines, linesNamed } from "./stages/xreview.ts"; import { attemptDeps, QUESTION_HOLD_LEAD, questionSentence, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { buildModelNow, type Escalation, escalateBuild, nextBuildModel, policyInForce } from "../runner/router/policy.ts"; import { blindChecks, eventForLog, builderWords, decideNext, isBlind, type NextDecision, nextEvent, type NextState, type NextStep, noStrongerLine, NO_STRONGER_LEAD } from "./fix_in_run.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase } from "./stages/wall.ts";
 import { backstopS, clockHold, defaultBudgetsOn, DEEP_IMPLEMENT_LIMIT_S, DEFAULT_CAP_S, hangSilenceS, MAX_FIX_ROUNDS, noProgressRounds, STAGE_BUDGETS, VERIFY_STOPPED_NOTE, type EventType, type Obj, type RunContext, type Stage, type StageName, type StageResult } from "./types.ts";
-import { changedFiles, newFailingIds, stallSame, stallSignature, SUITE_FIX_SKIP_NOTE, suiteSkipHolds } from "../util/check_result.ts"; import { noopFixHolds, repeatedNoopFix } from "../util/anti_loop.ts"; import { deliverOverWallConflict, wallOnlyAfterFix, wallSignature } from "../util/conflict_resume.ts";
+import { changedFiles, newFailingIds, stallSame, stallSignature, SUITE_FIX_SKIP_NOTE, suiteSkipHolds } from "../util/check_result.ts"; import { NOOP_FIX_LINE, noopFixHolds, repeatedNoopFix } from "../util/anti_loop.ts"; import { deliverOverWallConflict, wallOnlyAfterFix, wallSignature } from "../util/conflict_resume.ts";
 import { PROVE_MIN_S, proveApplies, proveBudgetS, proveReserveOfS, proveNotRun, proveScope, recheckProve, type ProveRecord } from "./stages/prove.ts"; import { capCeilingS } from "../util/run_cap.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
 
 /** WC-01b: optional split halves a wall stage may carry (see wall.ts `stage.split`). */
@@ -82,6 +82,19 @@ export const onlyBaseRed = (d: Obj | undefined): boolean => {
 /** The words a fix round uses when it stops because the failures were already there before the change (FireLater#24: "exist identically on clean HEAD"). */
 export const PRE_EXISTING_CLAIM = /\bpre-?exist|\balready (?:fail|red|broken)|\bidentical(?:ly)?\b|\bon (?:the )?(?:clean |unmodified |original )?(?:base|HEAD|main|master)\b|\bbefore (?:this|the|my|any) change|\bnot caused by\b|\bunrelated to (?:this|the) (?:change|task)/i;
 export const BASE_RED_CONFLICT = "a fix round stopped saying the remaining failures pre-exist on base; every failing id is red on base and no failure names a changed file or symbol, so they are excused as pre-existing (error text not compared, not proven unrelated to this change)";
+/** What the run itself recorded on the verify `last` that the full pass `now` replaces, put on `now`: that the work stalled and no stronger model is allowed, and
+ *  what a fix round changed nothing for (both only while a check still fails), the skipped fix round, and the excuse of a fix round's base-red stop. The excuse is
+ *  judged again on `now`: it stands only when every failure the full pass itself did not excuse is red on base by its own reading (onlyBaseRed) and was excused
+ *  before, or is a full suite, which a round does not run. Every line is a hold, so nothing here lifts a label. Pure. */
+export function carriedToFullPass(last: Obj | undefined, now: Obj): Obj {
+  const strs = (x: unknown): string[] => (Array.isArray(x) ? x.map(String) : []), had = strs(last?.not_proven), have = strs(now.not_proven), checks = Array.isArray(now.checks) ? (now.checks as Obj[]) : [], red = checks.some((c) => c?.result === "fail");
+  const lines = had.filter((n) => !have.includes(n) && ((red && (n.startsWith(NO_STRONGER_LEAD) || NOOP_FIX_LINE.test(n))) || (n === SUITE_FIX_SKIP_NOTE && suiteSkipHolds(now))));
+  const out: Obj = lines.length ? { ...now, not_proven: [...have, ...lines] } : now;
+  if (!had.some((n) => n.startsWith(BASE_RED_CONFLICT)) || !onlyBaseRed(now)) return out;
+  const pre = strs(now.pre_red_checks), excused = new Set(strs(last?.pre_red_checks)), names = checks.filter((c) => c?.result === "fail" && !pre.includes(String(c.name))).map((c) => String(c.name));
+  if (!names.every((n) => excused.has(n) || n.startsWith("full suite"))) return out;
+  return { ...out, pre_red_checks: [...pre, ...names], failures_grouped: [], blocking_checks: [], not_proven: [...strs(out.not_proven), `${BASE_RED_CONFLICT}: ${names.join(", ")}`] };
+}
 /** Cost step b: every blocking group is a full-suite failure or a startup failure: a second fix round rarely fixes a suite the change did not touch or a runner that never started (failures.ts environmentShaped), so one round is the cap there. */
 /** G5: the fix loop's full-suite-only stop. From round 2 on, when only full suites are red, the loop stops only if the full suite's NEW failing ids did not shrink
  *  since the round before (suiteNow >= suitePrev); a suite whose new ids are still falling gets its next round. Round 1 is never stopped here (suiteSkip owns it). */
@@ -431,8 +444,8 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   };
   /** THE FULL PASS: the label reads only a complete verify, and the prover's whole run, on the tree of the final commit. Rounds (a fix round, a commit hook round, a closure round)
    *  measure only what they changed (stages/verify.ts verify_scope "round"), so on every road that reaches the seal stage (first seal, after a closure round, resume) this runs the
-   *  complete verify and the prover's run once when the last verify is not complete on the files of the commit as they stand. outputs.fix is taken away for that call, as the extra attempts do,
-   *  so the verify sees no fix round. A kept reading (sealKept) is read again on the new measurement; one that cannot be is dropped, so the seal stage reads what was measured.
+   *  complete verify and the prover's run once when the last verify is not complete on the files of the commit as they stand. outputs.fix is taken away for that call, all but the number
+   *  of fix rounds that ran, so the verify is complete and still knows a round had its turn; what the run recorded on the verify it replaces is carried over (carriedToFullPass). A kept reading (sealKept) is read again on the new measurement; one that cannot be is dropped, so the seal stage reads what was measured.
    *  The test is on the record (verify_scope and tree), never on who calls: no flag, env or road skips it. When the run is stopped or at its cap the pass does not run and
    *  seal reads the gap (closure.ts fullPassGap). */
   const fullPass = async (): Promise<void> => {
@@ -440,8 +453,9 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const v = outputs.verify, { editedBetween } = await import("./stages/xreview.ts"), delivered = ((): string[] | null => { try { return safeGit(ctx.repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", ctx.baseSha, "HEAD", "--", ".", ":(exclude).loki"]).split("\0").filter(Boolean); } catch { return null; } })();
     if (v?.verify_scope === "complete" && v.stopped_at === undefined && typeof v.tree === "string" && delivered !== null && editedBetween(ctx.repoDir, v.tree, "HEAD", delivered, null)?.length === 0) return; // the files of the change, byte for byte: a file the commit left out is no part of what is delivered
     if (fatal || capHit || capReached()) { sealKept = null; return; }
-    const kept: Obj | undefined = outputs.fix; delete outputs.fix;
+    const kept: Obj | undefined = outputs.fix, last = outputs.verify; if (typeof kept?.round === "number") outputs.fix = { full_pass_after: kept.round }; else delete outputs.fix; // the count only, never `round`: roundScope then reads no round and the verify stays complete
     const ok = await remeasure(); if (kept) outputs.fix = kept;
+    if (outputs.verify && outputs.verify !== last) outputs.verify = carriedToFullPass(last, outputs.verify);
     const k = sealKept; sealKept = null;
     if (ok && k) { const { evaluateSeal } = await import("./stages/seal.ts"), again = await evaluateSeal(sctx, capCtl.signal, k.review); if (!("failed" in again)) sealKept = again; }
   };

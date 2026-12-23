@@ -10,7 +10,7 @@ import { type Cause, NO_MERGE_NOTE } from "./hold_labels.ts";
 import type { ProofRerun } from "./proof_rerun.ts";
 
 /** The lead of the line that says the work stalled and the person allowed no stronger model (noStrongerLine). */
-const NO_STRONGER_LEAD = "no stronger model is allowed: ";
+export const NO_STRONGER_LEAD = "no stronger model is allowed: ";
 export type ItemOutcome = "fix" | "not_this_change" | "cannot";
 /** `measured`: the cause is on record and it is not the change (the machine, Loki itself, or a person's choice), so no session is spent on it. */
 export interface OpenItemIn { n: number; kind: string; detail: string; measured: boolean; cause: Cause }

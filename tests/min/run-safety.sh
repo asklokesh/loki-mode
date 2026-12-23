@@ -1772,7 +1772,7 @@ ENVOUT="$(env ROOT="$ROOT" E="$ENVR" ${VENVWANT:+VENV="$VENVR"} bun --no-env-fil
 #   fixdel:  every default; the change breaks api.get and deletes a package; the fix round repairs api.get; the suite failure stands (verify 2 is complete).
 #   fixstuck: as fixdel, but the fix round changes nothing: fixing ends after that one round (11.221.0), and the complete verify's suite failure stands.
 #   fixdel0: the same as fixdel with LOKI_E10_COLLATERAL_RERUN=0: base-red p1 keeps verify 2 quick; it reruns api.test and p2 to p4 to a pass (cleared) and carries the suite;
-#            round 2 changes nothing, so fixing ends there with no re-verify (11.221.0) and the carried suite failure is the last word on the suite.
+#            round 2 changes nothing, so fixing ends there (11.221.0) and the one full pass runs the suite again: its failure is the last word.
 #   p8 only: p8 reaches lib/api only through a dynamic import, so only the full suite runs it; it is red on base with an AssertionError and the change makes
 #            it a TypeError. Ids alone would excuse the full suite (and seal VERIFIED); its errors differ, so it blocks.
 rv_fixture() { # rv_fixture <dir> <0: p1 and p2 red | 1: only p8 red | 2: only p1 red> <vitest dir> [dep: p9 imports an installed package | side: p10 reaches lib/side only by dynamic import]
@@ -1822,7 +1822,6 @@ print("suite_excused %s" % ("full suite: mono-web" in v.get("pre_red_checks", []
 print("suite_ran %s" % any(c.get("name") == "full suite: mono-web" and c.get("result") in ("pass", "fail") for c in v.get("checks", [])))
 print("verdict %s" % done.get("verdict"))
 print("suite_last %s" % next((c.get("result", "") + (" carried" if c.get("carried") else "") for c in v.get("checks", []) if c.get("name") == "full suite: mono-web"), "absent"))
-print("suite_np %s" % any(n.startswith("full suite: mono-web: failed in an earlier verify and not rerun since (carried from the complete verify)") for n in done.get("not_proven", [])))
 print("scope %s" % v.get("verify_scope"))
 q = next((x for x in reversed(vs) if x.get("verify_scope") == "round"), {})
 print("q_cleared %s" % ",".join(sorted(n.split("/")[-3] if "/app/" in n else n.split("/")[-1] for n in (c.get("name", "") for c in q.get("checks", []) if c.get("result") == "pass" and not c.get("carried")) if n.startswith("vitest:frontend/"))))
@@ -1910,9 +1909,9 @@ unit_rv() { # unit_rv <version> <case>
     LOKI_E10_COLLATERAL_RERUN=0 E2E_STUB_FIX=replace E2E_STUB_FIX_FILE=frontend/src/lib/api.ts E2E_STUB_FIX_FROM='`PUT ${p}`' E2E_STUB_FIX_TO='`GET ${p}`' RVRM=frontend/node_modules/dep-x \
         rv_run "$T/rv-$ver-fixdel0" '  get: (p: string): string => `GET ${p}`,' $'  get: (p: string): string => `PUT ${p}`,\n  del: (p: string): string => `DELETE ${p}`,'
     printf '%s\n' "$RVS" | sed "s/^/    real vitest $ver fixdel0: /"
-    grep -qx 'q_cleared api.test.ts,p2,p3,p4' <<< "$RVS" && grep -qx 'q_suite fail carried' <<< "$RVS" && ! grep -qE '^verdict (NOT_PROVEN|VERIFIED)$' <<< "$RVS" && grep -qx 'suite_last fail carried' <<< "$RVS" \
-        && grep -qx 'suite_np True' <<< "$RVS" && grep -qx 'noop_held fix round 2' <<< "$RVS" \
-        && ok "real vitest $ver fixdel0: the quick re-verify after the fix round reran api.test and p2 to p4 to a pass and cleared them, and carried the suite failure it did not rerun; round 2 changed nothing, so fixing ended with no re-verify (11.221.0) and the carried suite failure is named in the receipt; not delivered" \
+    grep -qx 'q_cleared api.test.ts,p2,p3,p4' <<< "$RVS" && grep -qx 'q_suite fail carried' <<< "$RVS" && ! grep -qE '^verdict (NOT_PROVEN|VERIFIED)$' <<< "$RVS" && grep -qx 'suite_last fail' <<< "$RVS" \
+        && grep -qx 'noop_held fix round 2' <<< "$RVS" \
+        && ok "real vitest $ver fixdel0: the quick re-verify after the fix round reran api.test and p2 to p4 to a pass and cleared them, and carried the suite failure it did not rerun; round 2 changed nothing, which the receipt says, and the one full pass ran the suite again and found it; not delivered" \
         || { bad "real vitest $ver fixdel0: $(printf '%s\n' "$RVS" | tr '\n' ' ') (rc $RVRC)"; printf '%s\n' "$RVOUT" | tail -6 | sed 's/^/    | /'; }
     ;;
     fixstuck)
@@ -1936,8 +1935,8 @@ unit_rv() { # unit_rv <version> <case>
     delpkg0)
     rv_fixture "$T/rv-$ver-delpkg0" 0 "$RVROOT/$ver" dep; LOKI_E10_COLLATERAL_RERUN=0 RVRM=frontend/node_modules/dep-x rv_run "$T/rv-$ver-delpkg0" "" 'export const del = (p: string): string => `DELETE ${p}`;'
     printf '%s\n' "$RVS" | sed "s/^/    real vitest $ver delpkg0: /"
-    grep -qx 'fix_rounds 1' <<< "$RVS" && grep -qx 'scope quick' <<< "$RVS" && grep -qx 'verdict FAILED' <<< "$RVS" && grep -qx 'suite_last fail carried' <<< "$RVS" && grep -qx 'suite_np True' <<< "$RVS" && grep -qx 'q_indep True' <<< "$RVS" \
-        && ok "real vitest $ver delpkg0: with LOKI_E10_COLLATERAL_RERUN=0 the base-red pages draw a fix round and the quick re-verify after it excuses them; the suite failure the complete verify saw is carried into its result (still an independent red) and the receipt, FAILED" \
+    grep -qx 'fix_rounds 1' <<< "$RVS" && grep -qx 'pre_red p1,p2' <<< "$RVS" && grep -qx 'scope complete' <<< "$RVS" && grep -qx 'verdict FAILED' <<< "$RVS" && grep -qx 'q_suite fail carried' <<< "$RVS" && grep -qx 'suite_last fail' <<< "$RVS" && grep -qx 'q_indep True' <<< "$RVS" \
+        && ok "real vitest $ver delpkg0: with LOKI_E10_COLLATERAL_RERUN=0 the base-red pages draw a fix round and are excused after it; the suite failure the first verify saw is carried into the round's result (still an independent red), and the one full pass runs the suite again and finds it, FAILED" \
         || { bad "real vitest $ver delpkg0: $(printf '%s\n' "$RVS" | tr '\n' ' ') (rc $RVRC)"; printf '%s\n' "$RVOUT" | tail -6 | sed 's/^/    | /'; }
     ;;
     esac
