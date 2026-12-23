@@ -1069,6 +1069,10 @@ await leg("HUBQ remote: a non-loopback Hub queues start and start-issues for the
   t.db.$client.query("update queue_items set state = 'done' where ref = 'zeta/svc#9'").run();
   eq((await take()).json.item, null, "and nothing when only the start with several tries is left");
   eq((await take(["tries"])).json.item?.request.tries, 3, "one that says so gets it, with its number");
+  const parts = await postR(t, "/v1/start", { body: { target: "zeta/svc#13", split: true }, tok: QTOK });
+  eq([parts.json.item.request.split, parts.json.waits], [true, "Waits for a runner that can build in parts."], "a start in parts is queued as one");
+  eq((await take(["tries"])).json.item, null, "a runner that cannot build in parts never takes it");
+  eq((await take(["tries", "split"])).json.item?.request.split, true, "one that can does");
   t.db.$client.query("update queue_items set state = 'done', result = '{\"run_id\":\"e10-three\"}' where ref = 'zeta/svc#12'").run();
   await put(t, "pod-src", "e10-three", { repo: "zeta/svc", issue: "zeta/svc#12", verdict: "FAILED", started: { change_id: tries.json.item.change_id, started_by: `queue:${tries.json.item_id}` } }, QTOK);
   const again = (await postR(t, "/v1/runs/pod-src/e10-three/retry", { body: { by: "mia" }, tok: QTOK })).json;
@@ -1865,6 +1869,7 @@ await leg("standing take: the sentence a person agrees to names the groups, and 
   const offer = async (groups: string, more = "") => (await call(t, `/v1/backlog?repo=acme%2Fapi&per_day=2&groups=${groups}${more}`)).json.take_offer;
   const ready = await offer("ready"), more = await offer("ready,split");
   ok(ready?.sentence.includes("2 ready issues of acme/api") && more?.sentence.includes("Too big for one run"), `${JSON.stringify(ready)} ${JSON.stringify(more)}`);
+  eq([ready, more].map((x) => x.sentence.includes("; an issue too big for one run is built in parts")), [false, true], "parts are named only where that group is ticked");
   const wrong = await send(t, "PUT", "/v1/backlog/take", { repo: "acme/api", per_day: 2, groups: ["ready", "split"], yes: true, shown: ready.shown });
   eq([wrong.status, wrong.json.code], [409, "text_changed"], "the yes was for ready issues only");
   const each = await Promise.all(["", "&comments=1", "&itself=1", "&comments=1&itself=1"].map(async (more) => (await offer("ready", more)).shown));
@@ -2098,6 +2103,33 @@ await leg("standing rules: a second press while the change of the rule is going 
   const r = await post(t, `/v1/estate/rules/${rule.id}/start`, { body: { yes: true, shown: rule.shown } });
   eq([r.status, r.json.code, r.json.wide_id], [409, "already_started", id], "the second press");
   rmSync(at, { recursive: true, force: true });
+  t.close();
+});
+await leg("versions by themselves: a checkout never read is read, one read an hour ago is not, and a repository below a rule since its start is named and starts nothing", async () => {
+  const { estateTick } = await import(join(CP, "server/routes/estate.ts"));
+  const t = mk(), sql = t.db.$client, dir = join(T, "estate-own"), hour = 3_600_000, now = Date.now(), was = process.env.LOKI_CONTROL_ALLOW_TMP;
+  mkdirSync(dir, { recursive: true });
+  execFileSync("git", ["init", "-q", dir]);
+  execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/acme/versions.git"]);
+  writeFileSync(join(dir, ".nvmrc"), "18\n");
+  sql.query("delete from local_repos").run();
+  sql.query("insert into local_repos (source_id, realpath, name, discovered_at) values ('src-estate', ?, 'versions', ?)").run(realpathSync(dir), ts());
+  const node = async () => (await call(t, "/v1/estate")).json.rows.find((r: { repo: string }) => r.repo === "acme/versions")?.facts.find((f: { key: string }) => f.key === "runtime:node")?.value;
+  try {
+    process.env.LOKI_CONTROL_ALLOW_TMP = "1";
+    estateTick(sql, new Date(now)); eq(await node(), "18", "read with no command");
+    writeFileSync(join(dir, ".nvmrc"), "16\n");
+    estateTick(sql, new Date(now + hour)); eq(await node(), "18", "an hour later nothing is read");
+    estateTick(sql, new Date(now + 7 * hour)); eq(await node(), "16", "seven hours later it is");
+    const rule = (await send(t, "PUT", "/v1/estate/rules", { key: "runtime:node", version: "20" })).json.rules[0];
+    eq(rule.fell, [], "a rule never started names none");
+    sql.query("insert into estate_starts (id, org_id, rule_id, wide_id, repos, by, at, state) values ('es-fell', ?, ?, 'wc-1', '[\"acme/api\"]', 'owner', ?, 'started')").run(ten.ownerOrg(t.db) ?? "", rule.id, ts());
+    eq((await call(t, "/v1/estate")).json.rules[0].fell, ["acme/versions"], "the one that was not in the start");
+    estateTick(sql, new Date(now + 14 * hour));
+    eq((sql.query("select count(*) n from estate_starts").get() as { n: number }).n, 1, "nothing starts by itself");
+  } finally {
+    if (was === undefined) delete process.env.LOKI_CONTROL_ALLOW_TMP; else process.env.LOKI_CONTROL_ALLOW_TMP = was;
+  }
   t.close();
 });
 await leg("away address: the program that carries the Hub gets no key of a model, the code host or the Hub", async () => {

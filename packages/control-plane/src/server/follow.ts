@@ -21,6 +21,7 @@ import { audit, recordAction } from "./audit.ts";
 import { forgetFacts } from "./montrics_facts.ts";
 import { listedRepos } from "./repos.ts";
 import { storeParts } from "./routes/company.ts";
+import { noteLive } from "./routes/numbers.ts";
 import { enqueueHubBrief } from "./routes/queue.ts";
 import { switchOn } from "./routes/switches.ts";
 import { runCollect } from "./spawn.ts";
@@ -120,11 +121,12 @@ export function cliAnswer(r: { exit: number | null; stdout: string; stderr: stri
   return { ok: false, say: (r.stderr.trim() || r.stdout.trim() || "The command did not answer.").slice(0, 400) };
 }
 
-/** One audit row for each step a `loki deliver step --json` answer names. Returns those steps. */
+/** One audit row for each step a `loki deliver step --json` answer names, and the time a change went live for the numbers that wait for it, whether the pass or a person's yes took the step. Returns those steps. */
 export function auditSteps(db: Db, repo: string, org: string | null, got: Record<string, unknown>): (DeliverStep & { change: string })[] {
   const steps = (Array.isArray(got["steps"]) ? got["steps"] : []) as (DeliverStep & { change: string })[];
   for (const s of steps) {
     audit(db, { kind: "delivery.step", target: `${repo}#${s.change}`, result: s.ok ? "ok" : "refused", org: org ?? undefined, detail: JSON.stringify({ trace_id: s.trace_id ?? null, run: s.ids?.run ?? null, goal: s.ids?.goal ?? null, work: s.ids?.work ?? null, session: s.ids?.session ?? null, say: s.say }) });
+    if (s.state === "live" && s.ok) noteLive(db.$client, tenantOf(db, repo) ?? "", repo, s.at);
   }
   return steps;
 }

@@ -238,4 +238,37 @@ await leg("F10 a closed pull request of Loki's is read with no setting and its n
   h10.close();
 });
 
+await leg("F11 a change Loki took back gets one repair where the switch is on, never one a person took back and never a repair of a repair", async () => { // plant: start without the claim row
+  const { deliveryPass } = await import(cp("server/follow.ts"));
+  const { recordAction } = await import(cp("server/audit.ts"));
+  const { tenantOf } = await import(cp("db/tenancy.ts"));
+  const { newRecord, writeRecord } = await import(src("ship/deliver.ts"));
+  const { shipRecordDir } = await import(src("ship/ledger.ts"));
+  const a = checkout("repairs").dir, h11 = hub([a]), sql = h11.db.$client, org = tenantOf(h11.db, "acme/repairs") ?? "", at = new Date(NOW).toISOString();
+  on.add(a);
+  const ids = { goal: null, work: null, run: null, session: null };
+  const back = (change: string, run_id: string, by: string | null) => {
+    const step = { n: 1, at, state: "watching", act: "take_back", by, say: "It was taken back.", ok: true, undo: null, undone: false, ids, trace_id: null };
+    const rec = newRecord({ repo: "acme/repairs", change, pr_url: `https://github.com/acme/repairs/pull/${change}`, branch: "loki/x", base: "main", title: "Paging", head: "aaa", run_id, ids, trace_id: null, targets: [], now: new Date(NOW) });
+    writeRecord(shipRecordDir(a), { ...rec, state: "taken_back", steps: [step] });
+    return { ...step, n: 2, state: "taken_back", act: "pause", by: null, change };
+  };
+  const pass = (step: object) => deliveryPass(h11.db, { run: async () => ({ exit: 0, stdout: `${JSON.stringify({ ok: true, say: "done", steps: [step] })}\n`, stderr: "" }) });
+  const items = () => sql.query("select id from queue_items where request like '%\"repair:%' order by rowid").all() as { id: string }[];
+  const say = (change: string) => { const r = sql.query("select detail from actions where kind = 'delivery.repair' and target = ? order by id desc limit 1").get(`acme/repairs#${change}`) as { detail: string } | null; return r ? JSON.parse(r.detail).say : null; };
+  const first = back("7", "r7", null);
+  await pass(first); eq(items().length, 0, "the switch is off");
+  sql.query("insert into org_switches (org_id, name, state, by, at) values (?, 'repair', 'on', 'owner', ?)").run(org, at);
+  recordAction(sql, { actor: "owner", kind: "switch.repair_by", target: "repair", result: "ok", org, detail: "gone" });
+  await pass(back("6", "r6", null)); eq([items().length, say("6")], [0, "The repair could not start: the person who turned it on is no longer in this organisation."], "a person who left");
+  recordAction(sql, { actor: "owner", kind: "switch.repair_by", target: "repair", result: "ok", org, detail: "owner" });
+  await pass(first); eq([items().length, say("7")], [1, "Loki started a repair for this change."], "one repair");
+  await pass(first); eq(items().length, 1, "the same step again");
+  await pass(back("8", "r8", "Dana")); eq([items().length, say("8")], [1, null], "a person took it back");
+  sql.query("update queue_items set state = 'done', result = '{\"run_id\":\"r9\"}' where id = ?").run(items()[0]!.id);
+  await pass(back("9", "r9", null)); eq([items().length, say("9")], [1, "Loki did not start a repair: this change was already a repair. It waits for you."], "a repair is not repaired");
+  on.delete(a);
+  h11.close();
+});
+
 process.exit(bad ? 1 : 0);

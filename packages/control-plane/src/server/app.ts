@@ -27,8 +27,10 @@ import { START_WATCH_MS, type runCheck, type spawnStart } from "./spawn.ts";
 import { reconcileDeadRuns } from "./reconcile.ts";
 import { followLocal } from "./follow.ts";
 import { accuracyState, accuracyTick, defaultGh, runFolderOf, syncLocalRepos, type AccuracyPass, type GhRunner } from "./repos.ts";
+import { estateTick } from "./routes/estate.ts";
 import { holesTick } from "./routes/holes.ts";
 import { registerRoutes, type ServiceCtl } from "./routes/index.ts";
+import { numbersTick } from "./routes/numbers.ts";
 import { awayDoor, awayKeeps, awaySecure, cameAway, farHosts, type DoorSeams } from "./routes/door.ts";
 import { continueHere } from "./routes/control.ts";
 import { hubAnswerItem, hubWorkQueue, stopOf } from "./routes/queue.ts";
@@ -85,6 +87,8 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     try { reconcileDeadRuns(db); } catch (err) { background("reconciling dead runs", err); }
     void accTick().catch((err: unknown) => background("reading pull request outcomes", err));
     try { holesTick(sqlite); } catch (err) { background("checking known holes", err); }
+    try { estateTick(sqlite); } catch (err) { background("reading versions", err); }
+    void numbersTick(sqlite).catch((err: unknown) => background("reading watched numbers", err));
   }, 60_000);
   reconciler.unref();
   if (far) clearInterval(reconciler); // the first app of the process runs the timers

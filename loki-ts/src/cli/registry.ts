@@ -846,6 +846,12 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("A look into a repository that only a runner has, sent through the work queue", "Look into this first on the Hub; queue items of kind look", codeOnly("new; written against a stand-in reader, no runner on a second machine has read one")),
   feat("Comments on a waiting pull request, in Needs you: how many people with write access wrote since Loki last answered, the newest words, and one press that sends Loki on with them (GitHub, for runs that came from an issue)", "Act on the comments, on the card in Needs you", codeOnly("new; written against a stand-in GitHub, no real pull request has been read")),
   feat("Go on when people write on Loki's pull requests, where the standing take is told to, inside the same number a day", "Standing take in the Hub; PUT /v1/backlog/take comments", codeOnly("stand-in only; no real code host was called")),
+  feat("One repair after Loki took a change back from a live place, off until a person turns it on, and never a repair of a repair", "Repair after a take-back in Settings; Delivery in the Hub", codeOnly("new; no real take-back has started one")),
+  feat("Safe fixes of known holes started by the rule, up to the number a day a person wrote in it", "Safe fixes Loki starts by itself each day, in the rule on Known holes; PUT /v1/holes/rule fix_safe_a_day", codeOnly("new; written against made-up scans, no real fix has been started by a rule")),
+  feat("A watched number that reads itself one window after its change went live, with the time taken from delivery", "Watched numbers in the Hub; the switch numbers", codeOnly("new; no real source has been read by itself")),
+  feat("Versions of the repositories on the Hub's machine read again every six hours, and the repositories that stopped meeting a rule named", "Versions in the Hub; GET /v1/estate fell", codeOnly("new; written against made-up checkouts")),
+  feat("Review words on a pull request of Loki's that was closed without merging, kept as a note that waits for a yes", "loki memory learn; Learning in the Hub", codeOnly("new; written against a stand-in GitHub, no real closed pull request has been read")),
+  feat("An issue sorted as too big for one run started in parts by the standing take, after a yes to the sentence that names parts", "Standing take in the Hub; queue items with split", codeOnly("new; no runner has built one in parts from the queue")),
 ];
 
 /** The settings a person is supported in setting. Every other LOKI_ name in the code is internal and may change without notice. The page

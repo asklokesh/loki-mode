@@ -350,6 +350,28 @@ await leg("a number is not read for a change that is not live yet", async () => 
   const id = (await api(q, "PUT", "/v1/numbers", OWNER, { source, repo: "main/site", query: "up", window_min: 5, live_at: "2999-01-01T00:00:00Z" })).json.watched[0].id;
   eq((await api(q, "POST", `/v1/numbers/${id}/read`, OWNER, {})).json.code, "not_live", "refused");
 });
+await leg("a watched number reads itself once, a window after delivery put its change live, and never with the switch off", async () => {
+  const { numbersTick, noteLive } = await import(join(CP, "server/routes/numbers.ts")), sql = q.db.$client;
+  let asked = 0, up = true;
+  const src = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => (asked++, up ? Response.json({ status: "success", data: { resultType: "scalar", result: [0, "4"] } }) : new Response("no", { status: 500 })) });
+  try {
+    await door(OWNER, "numbers");
+    const source = (await api(q, "PUT", "/v1/numbers/sources", OWNER, { name: "own", address: `http://127.0.0.1:${src.port}/` })).json.sources.find((s: { name: string }) => s.name === "own").id;
+    const watch = async (query: string): Promise<string> => { await api(q, "PUT", "/v1/numbers", OWNER, { source, repo: "main/itself", query, window_min: 5 }); return (sql.query("select id from watched_numbers where query = ?").get(query) as { id: string }).id; };
+    const row = (id: string) => sql.query("select state, live_at from watched_numbers where id = ?").get(id) as { state: string; live_at: string | null };
+    const one = await watch("first"), ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    await numbersTick(sql); eq([asked, row(one).state], [0, "watching"], "not live yet");
+    noteLive(sql, mainOrg(), "main/other", ago(9)); eq(row(one).live_at, null, "another repository");
+    const live = ago(6); noteLive(sql, mainOrg(), "main/itself", live); noteLive(sql, mainOrg(), "main/itself", ago(1)); eq(row(one).live_at, live, "the first time stands");
+    const set = (state: string) => sql.query("update org_switches set state = ? where org_id = ? and name = 'numbers'").run(state, mainOrg());
+    set("off"); await numbersTick(sql); eq(asked, 0, "the switch is off");
+    set("on"); await numbersTick(sql); eq([asked, row(one).state], [2, "read"], "before and after");
+    await numbersTick(sql); eq(asked, 2, "once");
+    up = false; const two = await watch("second"); noteLive(sql, mainOrg(), "main/itself", ago(6));
+    await numbersTick(sql); const after = asked; eq(row(two).state, "failed", "a source that fails");
+    await numbersTick(sql); eq(asked, after, "a failed read is a person's");
+  } finally { src.stop(true); }
+});
 await leg("what happened while events out was off is not sent when it comes on", async () => {
   const got: { type: string; subject: string }[] = [], to = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (r) => { got.push(await r.json() as never); return new Response(null, { status: 204 }); } });
   const { recordAction } = await import(join(CP, "server/audit.ts")), act = (target: string) => recordAction(q.db.$client, { actor: "suite", kind: "suite.act", target, result: "ok", org: mainOrg() });

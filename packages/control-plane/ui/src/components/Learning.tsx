@@ -64,8 +64,7 @@ export function onAsk(limit: string, until: string, targets: string): DeliveryOn
   return { ...(t.length ? { targets: t } : {}), ...(until ? { until } : {}), ...(limit.trim() && Number.isFinite(n) && n > 0 ? { limit_usd: n } : {}) };
 }
 const over = (c: DeliveryChangeView): boolean => c.state === "stayed" || c.state === "stopped";
-type Repair = { say: string; work: string | null };
-type TakenBack = DeliveryView["taken_back"][number] & { repair?: Repair | null };
+type Repair = NonNullable<DeliveryView["taken_back"][number]["repair"]>;
 /** A change with a repair started waits on no one. */
 const waitsOnPerson = (c: DeliveryChangeView, repair?: Repair): boolean => !!c.waits || c.state === "waiting_for_yes" || c.state === "waiting_for_merge" || (c.state === "taken_back" && repair?.say !== "Loki started a repair for this change.");
 
@@ -103,7 +102,7 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff 
     </>
   );
   const reverts = new Map(data.taken_back.map((t) => [t.change, t.revert_url]));
-  const repairs = new Map((data.taken_back as TakenBack[]).flatMap((t) => (t.repair ? [[t.change, t.repair] as const] : [])));
+  const repairs = new Map(data.taken_back.flatMap((t) => (t.repair ? [[t.change, t.repair] as const] : [])));
   const now = data.changes.filter((c) => !over(c)), past = data.changes.filter(over);
   const work = (
     <>
