@@ -40,7 +40,7 @@ export function Moved({ repo }: { repo?: string }) {
           <span>{w.line}</span>
           {repo ? null : <span className="lk-f3">{w.repo}</span>}
           <span className="lk-f3"><Time at={w.at} /></span>
-          {data.on ? <Button small busy={busy} onClick={() => void run(() => readNumber(w.id, repo), true)}>Read again</Button> : null}
+          {data.on && data.can.watch ? <Button small busy={busy} onClick={() => void run(() => readNumber(w.id, repo), true)}>Read again</Button> : null}
         </div>
       ))}
       {data.on && repo && source && data.can.watch ? (

@@ -13,7 +13,7 @@ import { currentActor } from "../auth.ts";
 import { stoppedFor } from "../stopper.ts";
 import type { RouteCtx } from "./index.ts";
 import { switchOn } from "./switches.ts";
-import { keyRef } from "./tools.ts";
+import { hubOwner, keyRef } from "./tools.ts";
 
 const SWITCH = "events_out";
 const EVERY_MS = 5_000, BATCH = 50;
@@ -46,8 +46,11 @@ async function pump(ctx: RouteCtx, sqlite: Database): Promise<void> {
   const may = (): Out | null => (switchOn(sqlite, org, SWITCH) && !stoppedFor(sqlite, { org }) ? outOf(sqlite, org) : null);
   const first = may();
   if (!first) return;
+  // what happened while the switch was off is not sent when it comes on
+  const on = (sqlite.query("select at from org_switches where org_id = ? and name = ?").get(org, SWITCH) as { at: string } | null)?.at ?? "";
+  const since = on > first.cursor_at ? on : first.cursor_at;
   const acts = sqlite.query("select id, ts, kind, target, result, detail from actions where org_id = ? and ts >= ? and result <> 'intent' and not exists (select 1 from events_sent s where s.id = 'audit-' || actions.id) order by ts, id limit ?")
-    .all(org, first.cursor_at, BATCH) as Act[];
+    .all(org, since, BATCH) as Act[];
   for (const a of acts) {
     const out = may();
     if (!out || out.address !== first.address) return;
@@ -69,6 +72,7 @@ export function mount(ctx: RouteCtx): void {
   };
   const person = (): boolean => currentActor()?.kind !== "service";
   const owners = (org: string): boolean => org === (ownerOrg(db) ?? "");
+  const maySet = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("org:admin")); };
   const bad = (c: Context, error: string, code = "bad_body", status: 400 | 403 | 404 | 409 | 503 = 400) => c.json({ error, code }, status);
   const noStore = (c: Context) => bad(c, "This Hub cannot keep an events address.", "no_store", 503);
   const personOnly = (c: Context) => bad(c, "A person sets where events go; an agent cannot.", "person_only", 403);
@@ -77,7 +81,7 @@ export function mount(ctx: RouteCtx): void {
     const org = orgOfCaller(sqlite), out = outOf(sqlite, org), on = switchOn(sqlite, org, SWITCH);
     const sent = sqlite.query("select id, type, subject, state, note, at from events_sent where org_id = ? order by at desc, id desc limit ?").all(org, BATCH);
     const say = !out ? "No events address is set." : !on ? "Events out is off, so nothing is sent." : stoppedFor(sqlite, { org }) ? "Work is stopped, so no events are sent." : `Events are sent to ${out.address}.`;
-    return { out: out ? { address: out.address, secret_ref: out.secret_ref, last_test: out.last_test } : null, sent, on, say, can: { set: person() && owners(org) } };
+    return { out: out ? { address: out.address, secret_ref: out.secret_ref, last_test: out.last_test } : null, sent, on, say, can: { set: maySet() && owners(org) } };
   };
   /** Writes the act down before it happens; the returned call writes how it ended. Null when it could not be written, so the act does not happen. */
   const intent = (kind: string, target: string, org: string): ((ok: boolean) => void) | null => {
@@ -102,7 +106,8 @@ export function mount(ctx: RouteCtx): void {
     const no = await addressRefusal(address);
     if (no) return bad(c, `That address is refused: ${no}.`, "bad_address");
     const k = keyRef(b["secret_ref"]);
-    if ("no" in k) return bad(c, k.no, "bad_secret_ref");
+    if ("no" in k) return bad(c, k.no.replace("a tool server", "an events address"), "bad_secret_ref");
+    if ((k.ref || ["localhost", "127.0.0.1", "[::1]"].includes(new URL(address).hostname)) && !hubOwner(sqlite)) return bad(c, "Only the owner of this Hub names one of its secrets or an address on this machine.", "owner_only", 403);
     const at = new Date().toISOString(), done = intent("events.set", address, org);
     if (!done) return notWritten(c);
     sqlite.query("insert into events_out (org_id, address, secret_ref, by, at, last_test, cursor_at) values (?, ?, ?, ?, ?, null, ?) on conflict (org_id) do update set address = excluded.address, secret_ref = excluded.secret_ref, by = excluded.by, at = excluded.at, last_test = null, cursor_at = excluded.cursor_at")
@@ -143,11 +148,16 @@ export function mount(ctx: RouteCtx): void {
 
   const sqlite = ctx.sqlite;
   if (!sqlite || ctx.far) return;
-  let busy = false;
+  let busy = false, begun = false;
   const timer = setInterval(() => {
     if (busy) return;
     busy = true;
-    void pump(ctx, sqlite)
+    void (async () => {
+      // an event that was being sent when the Hub stopped has no answer: it is not sent twice, and it does not say Sending for ever
+      if (!begun) sqlite.query("update events_sent set state = 'failed', note = 'the Hub stopped before the address answered' where state = 'pending'").run();
+      begun = true;
+      await pump(ctx, sqlite);
+    })()
       .catch((e) => {
         // The server closed its store: the pump ends with it. Anything else is tried again on the next pass.
         if (/closed database|database is closed/i.test(String(e))) clearInterval(timer);

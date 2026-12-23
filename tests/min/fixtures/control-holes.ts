@@ -1,5 +1,5 @@
 // Driver for tests/min/workspace.sh (its last block): the Hub's known holes (packages/control-plane/src/server/routes/holes.ts). Prints "PASS <leg>" or "FAIL <leg>: <why>".
-// Its last legs hold the doors of 13.24.0 (tools, signals, other agents, chat) on the same two organisations. New file: no fixture drove the holes routes. Two made-up organisations (acme: acme/api, acme/web; beta: beta/app), scans made up here, no outside call.
+// Its last legs hold the doors of 13.24.0 (tools, signals, other agents, chat) and the preview, numbers and events of 13.26.0 on the same two organisations. New file: no fixture drove the holes routes. Two made-up organisations (acme: acme/api, acme/web; beta: beta/app), scans made up here, no outside call.
 // Usage: bun control-holes.ts <repo root> <temp dir>
 //
 // Plants (each alone, its leg red, then restored): holes.ts listing without the view (the other organisation's rows appear); the scan route without orgFor (a token sends a scan
@@ -235,6 +235,48 @@ await leg("chat answers and starts only for a matched person with the right to, 
     await chat.mention(q.url, { user: "U1", text: "start some/repo fix the page", thread: "2.2" }); ok(/may not start/.test(await said(2)), "a member may not start work");
     eq((await chat.mention(q.url, { user: "U1", text: "yes", wrongSignature: true })).status, 401, "a wrong signature");
   } finally { chat.stop(); }
+});
+// The parts of 13.26.0 (routes/preview.ts, numbers.ts, events.ts). Plants: preview.ts without the text check, and WAITS without its second half; numbers.ts and events.ts
+// without hubOwner; numbers.ts without the not live check; events.ts reading from cursor_at alone.
+const mainOrg = () => (q.db.$client.query("select id from orgs where owner = 1").get() as { id: string }).id;
+await leg("a change pointed at in a preview starts once, for a person, with the text and the repository shown", async () => {
+  await door(OWNER, "preview");
+  const S = svc(q, mainOrg(), "m-agent"), work = "w-point", sql = q.db.$client;
+  const id = (await api(q, "PUT", "/v1/preview", S, { state: "up", repo: "main/site", address: "http://127.0.0.1:4100", work })).json.id;
+  const pt = (await api(q, "PUT", "/v1/preview/points", S, { preview_id: id, route: "/", element: "h1", text: "make it shorter" })).json.id, at = `/v1/preview/points/${pt}/decide`;
+  const point = async () => (await api(q, "GET", `/v1/preview?work=${work}`, OWNER)).json.points[0];
+  const p = await point();
+  eq([p.repo, p.state], ["main/site", "said"], "the repository is shown");
+  eq((await api(q, "POST", at, S, { yes: true, shown: p.seen })).json.code, "person_only", "an agent says no yes");
+  eq((await api(q, "POST", at, OWNER, { yes: true, shown: "0".repeat(64) })).json.code, "text_changed", "another text");
+  sql.query("update preview_points set state = 'started' where id = ?").run(pt);
+  eq((await point()).state, "said", "a yes the Hub stopped on still waits");
+  const item = (await api(q, "POST", at, OWNER, { yes: true, shown: p.seen })).json.item_id;
+  ok(item, "started");
+  eq((await api(q, "POST", at, OWNER, { yes: true, shown: p.seen })).json.code, "decided", "once");
+});
+await leg("an admin who does not own the Hub sends none of its secrets to a number source or an events address", async () => {
+  const p = person(q, mainOrg(), "adm", "admin");
+  for (const near of [{ address: "https://192.0.2.1/", key_ref: "HUB_MODEL_API_KEY" }, { address: "http://127.0.0.1:9/" }])
+    eq((await api(q, "PUT", "/v1/numbers/sources", p, { name: "m", ...near })).json.code, "owner_only", `a source: ${near.address}`);
+  eq((await api(q, "PUT", "/v1/events/out", p, { address: "http://127.0.0.1:9/" })).json.code, "owner_only", "events to this machine");
+  eq((await api(q, "PUT", "/v1/events/out", p, { address: "http://127.0.0.1:9/", secret_ref: "HUB_MODEL_API_KEY" })).json.code, "owner_only", "a secret for events");
+});
+await leg("a number is not read for a change that is not live yet", async () => {
+  await door(OWNER, "numbers");
+  const source = (await api(q, "PUT", "/v1/numbers/sources", OWNER, { name: "near", address: "http://127.0.0.1:9/" })).json.sources[0].id;
+  const id = (await api(q, "PUT", "/v1/numbers", OWNER, { source, repo: "main/site", query: "up", window_min: 5, live_at: "2999-01-01T00:00:00Z" })).json.watched[0].id;
+  eq((await api(q, "POST", `/v1/numbers/${id}/read`, OWNER, {})).json.code, "not_live", "refused");
+});
+await leg("what happened while events out was off is not sent when it comes on", async () => {
+  const got: { type: string; subject: string }[] = [], to = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (r) => { got.push(await r.json() as never); return new Response(null, { status: 204 }); } });
+  const { recordAction } = await import(join(CP, "server/audit.ts")), act = (target: string) => recordAction(q.db.$client, { actor: "suite", kind: "suite.act", target, result: "ok", org: mainOrg() });
+  try {
+    eq((await api(q, "PUT", "/v1/events/out", OWNER, { address: `http://127.0.0.1:${to.port}/` })).status, 200, "set");
+    act("while-off"); await Bun.sleep(20); await door(OWNER, "events_out"); await Bun.sleep(20); act("while-on");
+    for (let i = 0; i < 150 && !got.some((e) => e.subject === "while-on"); i++) await Bun.sleep(100);
+    eq([got.some((e) => e.subject === "while-on"), got.some((e) => e.subject === "while-off")], [true, false], "only what came after");
+  } finally { to.stop(true); }
 });
 q.stop();
 console.log(out.join("\n"));

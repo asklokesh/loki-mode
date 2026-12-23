@@ -21,7 +21,7 @@ import { stoppedFor } from "../stopper.ts";
 import type { RouteCtx } from "./index.ts";
 import { normRepo } from "./queue.ts";
 import { switchOn } from "./switches.ts";
-import { keyRef } from "./tools.ts";
+import { hubOwner, keyRef } from "./tools.ts";
 
 interface Source { id: string; org_id: string; name: string; address: string; key_ref: string | null; removed_at: string | null; last_test: string | null }
 interface Watched { id: string; org_id: string; source_id: string; repo: string | null; work: string | null; query: string; window_min: number; live_at: string | null; before_value: string | null; after_value: string | null; state: string; note: string | null; trace_id: string; at: string }
@@ -42,6 +42,7 @@ export function mount(ctx: RouteCtx): void {
     return (sql().query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
   };
   const person = (): boolean => currentActor()?.kind !== "service";
+  const may = (scope: "org:admin" | "runs:write"): boolean => { const a = currentActor(); return !a || a.kind === "owner" || a.scopes.includes(scope); };
   const owns = (org: string): boolean => org === (ownerOrg(db) ?? "");
   const no = (c: Context, error: string, code: string, status: 400 | 403 | 404 | 409) => c.json({ error, code, say: error }, status);
   const off = (c: Context): Response | null => (switchOn(sql(), orgNow(), "numbers") ? null : no(c, "Reading numbers is turned off; an administrator can turn it on in Settings.", "off", 404));
@@ -71,7 +72,7 @@ export function mount(ctx: RouteCtx): void {
     const rows = held === null ? found : found.filter((w) => w.repo !== null && held.includes(w.repo));
     const watched = rows.map((w) => ({
       id: w.id, repo: w.repo, work: w.work, query: w.query, state: w.state, before: num(w.before_value), after: num(w.after_value), at: w.at,
-      line: w.state === "read" ? movedLine(w.query, num(w.before_value), num(w.after_value)) : w.state === "failed" ? `${w.query} could not be read: ${w.note ?? "no reason was given"}` : `${w.query} has not been read yet`,
+      line: w.state === "read" ? `${movedLine(w.query, num(w.before_value), num(w.after_value))}${w.note ? `, ${w.note}` : ""}` : w.state === "failed" ? `${w.query} could not be read: ${w.note ?? "no reason was given"}` : `${w.query} has not been read yet`,
     }));
     const marks = sources.map((s) => testOf(s.last_test)?.mark);
     const on = switchOn(sql(), org, "numbers");
@@ -79,7 +80,7 @@ export function mount(ctx: RouteCtx): void {
       sources: (held === null ? sources : []).map((s) => ({ id: s.id, name: s.name, address: s.address, key_ref: s.key_ref, last_test: testOf(s.last_test)?.say ?? null })),
       watched, on,
       say: say ?? (!on ? "Reading numbers is turned off." : watched.length ? `${watched.length} number${watched.length === 1 ? "" : "s"} watched.` : "No number is watched."),
-      can: { source: held === null && person() && owns(org), watch: held === null && sources.length > 0 },
+      can: { source: held === null && person() && may("org:admin") && owns(org), watch: held === null && may("runs:write") && sources.length > 0 },
       mark: marks.includes("real") ? "real" : marks.includes("stand-in") ? "stand-in" : "not run",
     });
   };
@@ -96,6 +97,7 @@ export function mount(ctx: RouteCtx): void {
     const k = keyRef(b["key_ref"]);
     if ("no" in k) return no(c, k.no.replace("a tool server", "a number source"), "bad_key_ref", 400);
     const url = new URL(address);
+    if ((k.ref || loopback(url.hostname)) && !hubOwner(sql())) return no(c, "Only the owner of this Hub names one of its secrets or a source on this machine.", "owner_only", 403);
     if (k.ref && url.protocol === "http:" && !loopback(url.hostname)) return no(c, "a key is sent over https only, except to this machine", "bad_address", 400);
     const org = orgNow(), at = new Date().toISOString(), trace = traceOfAct(b["trace_id"], `number.source:${org}:${name}:${at}`);
     record("number.source", name, "intent", org, trace);
@@ -155,6 +157,7 @@ export function mount(ctx: RouteCtx): void {
     if (given !== null && !Number.isFinite(given)) return no(c, "live_at is a date and time", "bad_body", 400);
     const liveAt = given === null ? w.live_at : new Date(given).toISOString();
     if (!liveAt) return no(c, "Say when the change went live, then read again.", "not_live", 409);
+    if (Date.parse(liveAt) > Date.now()) return no(c, "The change is not live yet, so there is no number after it.", "not_live", 409);
     const k = keyOf(s);
     if ("no" in k) return no(c, k.no, "no_secret", 409);
     record("number.read", w.id, "intent", org, w.trace_id, w.work);
@@ -162,11 +165,11 @@ export function mount(ctx: RouteCtx): void {
     const before = await src.read(s.address, k.key, w.query, liveAt, w.window_min);
     const after = await src.read(s.address, k.key, w.query, new Date().toISOString(), w.window_min);
     const bad = !before.ok ? before.reason : !after.ok ? after.reason : null;
+    const early = Date.now() - Date.parse(liveAt) < w.window_min * 60_000 ? "read before a whole window had passed since it went live" : null;
     const b0 = before.ok ? before.value.value : null, a0 = after.ok ? after.value.value : null;
     sql().query("update watched_numbers set live_at = ?, before_value = ?, after_value = ?, state = ?, note = ? where org_id = ? and id = ?")
-      .run(liveAt, b0 === null ? null : String(b0), a0 === null ? null : String(a0), bad ? "failed" : "read", bad ? hidden(bad, k.key) : null, org, w.id);
+      .run(liveAt, b0 === null ? null : String(b0), a0 === null ? null : String(a0), bad ? "failed" : "read", bad ? hidden(bad, k.key) : early, org, w.id);
     record("number.read", w.id, bad ? "failed" : "ok", org, w.trace_id, w.work);
-    const early = Date.now() - Date.parse(liveAt) < w.window_min * 60_000;
-    return answer(c, bad ? `The read failed: ${hidden(bad, k.key)}` : `${movedLine(w.query, b0, a0)}.${early ? " The window since the change went live is not over yet." : ""}`);
+    return answer(c, bad ? `The read failed: ${hidden(bad, k.key)}` : `${movedLine(w.query, b0, a0)}.${early ? ` It was ${early}.` : ""}`);
   });
 }

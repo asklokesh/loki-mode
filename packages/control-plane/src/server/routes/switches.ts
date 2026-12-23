@@ -21,7 +21,7 @@ const SAY: Record<SwitchName, string> = {
   signals: "Other systems may send signals that become proposals.",
   a2a: "Other agents may ask this Hub for work.",
   saved_env: "A set-up environment may be saved for a repository and started again.",
-  footprint: "Work that touches the same files as running work may wait for it.",
+  footprint: "Work that touches the same files as running work waits for it, and work that touches none of them may run beside it.",
   backlog: "Loki may read a repository's open issues and sort them.",
   preview: "A running preview of an app may be shown, and what people point at in it kept.",
   numbers: "A named number may be read from a connected source before and after a change.",

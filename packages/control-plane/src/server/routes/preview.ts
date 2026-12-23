@@ -21,6 +21,9 @@ const ADDRESS = /^http:\/\/(127\.0\.0\.1|localhost):\d{2,5}$/;
 type Preview = { id: string; org_id: string; work: string | null; repo: string; address: string; state: string; by: string; at: string };
 type PointRow = { id: string; org_id: string; preview_id: string; route: string; element: string; text: string; area: string | null; by: string; state: string; item_id: string | null; trace_id: string; at: string; repo: string; work: string | null };
 
+/** Waiting for a person: said, or claimed by a yes that a stopped Hub never queued. A second yes to that one meets the same open queue item. */
+const WAITS = "(state = 'said' or (state = 'started' and item_id is null))";
+const waits = (p: PointRow): boolean => p.state === "said" || (p.state === "started" && p.item_id === null);
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
 
 export function mount(ctx: RouteCtx): void {
@@ -36,7 +39,7 @@ export function mount(ctx: RouteCtx): void {
   };
   const mayDecide = (): boolean => {
     const a = currentActor();
-    return !a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("work:start") && mayAct(a, "retry").ok);
+    return !a || a.kind === "owner" || (a.kind !== "service" && a.repos === null && a.scopes.includes("work:start") && mayAct(a, "retry").ok);
   };
   const bad = (c: Context, error: string, code = "bad_body", status: 400 | 403 | 404 | 409 | 503 = 400) => c.json({ error, code }, status);
   const json = async (c: Context): Promise<Record<string, unknown> | null> => {
@@ -63,7 +66,7 @@ export function mount(ctx: RouteCtx): void {
     const rows = sqlite.query("select p.*, v.repo as repo, v.work as work from preview_points p join previews v on v.id = p.preview_id and v.org_id = p.org_id where p.org_id = ? order by p.at desc").all(org) as PointRow[];
     const points = rows.filter((p) => sees(p.repo) && (!work || p.work === work)).map((p) => {
       const shown = pointBrief(p);
-      return { id: p.id, route: p.route, element: p.element, text: p.text, by: p.by, state: p.state, work: p.work, shown, expected: p.state === "said" ? expectedFor(db, org, p.repo, shown) : null, at: p.at };
+      return { id: p.id, route: p.route, element: p.element, text: p.text, by: p.by, state: waits(p) ? "said" : p.state, work: p.work, repo: p.repo, shown, seen: sha(shown), expected: waits(p) ? expectedFor(db, org, p.repo, shown) : null, at: p.at };
     });
     const waiting = points.filter((p) => p.state === "said").length;
     const say = !switchOn(sqlite, org, "preview") ? "Preview is off for your organisation."
@@ -130,12 +133,12 @@ export function mount(ctx: RouteCtx): void {
     if (!p || !sees(p.repo)) return bad(c, "No such change.", "no_point", 404);
     const drop = b?.["drop"] === true;
     if (!drop && b?.["yes"] !== true) return bad(c, "Say yes to make the change, or drop it.");
-    if (p.state !== "said") return bad(c, "That change was already decided.", "decided", 409);
+    if (!waits(p)) return bad(c, "That change was already decided.", "decided", 409);
     if (!mayDecide()) return bad(c, "Your role does not start work.", "forbidden", 403);
     const trace = p.trace_id;
     if (drop) {
       note("preview.drop", p.repo, org, p.work, trace, "intent");
-      sqlite.query("update preview_points set state = 'dropped' where id = ? and org_id = ? and state = 'said'").run(id, org);
+      sqlite.query(`update preview_points set state = 'dropped' where id = ? and org_id = ? and ${WAITS}`).run(id, org);
       note("preview.drop", p.repo, org, p.work, trace, "ok");
       return c.json({ say: "The change is dropped." });
     }
@@ -143,7 +146,7 @@ export function mount(ctx: RouteCtx): void {
     if (b?.["shown"] !== sha(brief)) return bad(c, "The text changed since it was shown. Read it again.", "text_changed", 409);
     if (stoppedFor(sqlite, { org })) return bad(c, "Everything is stopped, so nothing starts.", "stopped", 409);
     // Claimed before the start, so two yeses start it once.
-    if (sqlite.query("update preview_points set state = 'started' where id = ? and org_id = ? and state = 'said'").run(id, org).changes !== 1) return bad(c, "That change was already decided.", "decided", 409);
+    if (sqlite.query(`update preview_points set state = 'started' where id = ? and org_id = ? and ${WAITS}`).run(id, org).changes !== 1) return bad(c, "That change was already decided.", "decided", 409);
     note("preview.decide", p.repo, org, p.work, trace, "intent");
     const r = enqueueHubBrief(sqlite, { brief: maskForModel(brief), repo: p.repo, via: `point:${id}` });
     if (r.status !== 200 && r.status !== 201) {

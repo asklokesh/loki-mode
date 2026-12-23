@@ -14,7 +14,7 @@ export function Estate() {
   const load = useCallback(() => { setErr(null); getEstate().then(setData, (e) => setErr(why(e))); }, []);
   useEffect(load, [load]);
   const change = (p: Promise<EstateAnswer>) => void p.then((a) => { setData(a); setSaid({ ok: true, text: a.say }); }, (e) => setSaid({ ok: false, text: why(e) }));
-  const copy = (ask: string) => void navigator.clipboard.writeText(ask).then(() => setSaid({ ok: true, text: "The ask is copied." }), () => setSaid({ ok: false, text: `Copy it by hand: ${ask}` }));
+  const copy = (ask: string) => void (async () => navigator.clipboard.writeText(ask))().then(() => setSaid({ ok: true, text: "The ask is copied." }), () => setSaid({ ok: false, text: `Copy it by hand: ${ask}` }));
   if (err) return <ErrorNote what="The versions could not be read." details={err} action={<Button onClick={load}>Try again</Button>} />;
   if (!data) return <Loading what="Reading the versions" />;
   const rules: Column<EstateRule>[] = [

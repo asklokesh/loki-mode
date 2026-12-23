@@ -37,11 +37,11 @@ export function PreviewPoint({ workId }: { workId: string }) {
       ))}
       {data.points.map((p) => (
         <div key={p.id}>
-          <p>{STATE[p.state] ?? p.state}. Said by {p.by}, <Time at={p.at} /></p>
+          <p>{STATE[p.state] ?? p.state}. Said by {p.by}, <Time at={p.at} />{p.repo ? `, for ${p.repo}` : ""}</p>
           <pre>{p.shown}</pre>
           {p.expected ? <p className="lk-f3 lk-sm">{p.expected.text}</p> : null}
           {p.state === "said" && data.can.decide
-            ? <span><Button small kind="main" busy={busy} onClick={() => decide(makeChange(p.id, p.shown))}>Make this change</Button> <Button small disabled={busy} onClick={() => decide(dropChange(p.id))}>Drop</Button></span>
+            ? <span><Button small kind="main" busy={busy} onClick={() => decide(makeChange(p.id, p.seen))}>Make this change</Button> <Button small disabled={busy} onClick={() => decide(dropChange(p.id))}>Drop</Button></span>
             : null}
         </div>
       ))}

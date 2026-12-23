@@ -46,8 +46,8 @@ async function save(dir: string, repo: string, env: NodeJS.ProcessEnv, url: stri
     const made = await driver.create({ key: `env-${tag}`, image: recipe.image, size: { cpu: 2, memory_mb: 4096 }, cpu_kind: flags.cpu_kinds[0] ?? "x86_64", labels: { install: installId(env), org: "local", run: `env-${tag}`, attempt: "0", role: "box" }, end_time: later(), env: boxEnv, network: { gate: network } });
     box = made.id;
     await driver.put(box, new Uint8Array(archive.stdout), BOX_WORK);
-    // The index lets a later run's checkout remove files deleted since; the objects go, so no file content is kept in git. What the install made is excluded from the run's changes.
-    const script = `cd ${BOX_WORK} && git init -q && git add -A -f && { ${recipe.install}\n} && git ls-files --others --exclude-standard --directory >> .git/info/exclude && find .git/objects -type f -delete`;
+    // The index lets a later run's checkout remove files deleted since; the objects go, so no file content is kept in git. What the install made is excluded from the run's changes, each by its path from the root: a bare name would hide a run's own new file of that name anywhere.
+    const script = `cd ${BOX_WORK} && git init -q && git add -A -f && { ${recipe.install}\n} && git ls-files --others --exclude-standard --directory | sed 's|^|/|' >> .git/info/exclude && find .git/objects -type f -delete`;
     const job = await driver.run(box, ["sh", "-c", script], true);
     let at = 0, said = "";
     for (;;) {
