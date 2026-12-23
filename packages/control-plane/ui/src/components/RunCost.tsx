@@ -1,10 +1,11 @@
 // What a run costs: the quote before it starts (PriceQuote, from the contract's estimate) and the money while it goes and after (RunCost, GET /v1/cost/run). New file: the Cost
 // expression in StartBox.tsx held a dead end, and no component owns what a finished run bought. Every number is the server's from stored records; a part with no number says its
 // sentence, never a zero.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { HttpError, type ContractView } from "../api";
 import { getRunCost, type RunCostAnswer } from "../lib/calls";
 import { usd } from "../lib/pages";
+import { useLive } from "../lib/touch";
 import { Button } from "./Controls";
 import { ErrorNote, FactList, Loading } from "./Status";
 
@@ -42,16 +43,13 @@ export function RunCostView({ a, error, onRetry }: RunCostViewProps) {
   );
 }
 
-/** Reads once at the start and, while the run goes, again every 15 seconds. */
+/** Reads once at the start and, while the run goes, again every 15 seconds and when the page comes back. */
 export function RunCost({ source, run }: { source: string; run: string }) {
-  const [a, setA] = useState<RunCostAnswer | null>(null), [error, setError] = useState<RunCostViewProps["error"]>(null), [n, setN] = useState(0);
-  const retry = (): void => setN((x) => x + 1);
-  useEffect(() => {
-    let live = true, going = true; // the cost of a run that ended does not move, so it is read once
-    const read = (): void => { getRunCost(source, run).then((x) => { if (live) { going = x.running; setA(x); setError(null); } }, (e: unknown) => { if (live) setError({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); }); };
-    read();
-    const t = setInterval(() => { if (!document.hidden && live && going) read(); }, 15_000);
-    return () => { live = false; clearInterval(t); };
-  }, [source, run, n]);
-  return <RunCostView a={a} error={error} onRetry={retry} />;
+  return <LiveCost key={`${source}/${run}`} source={source} run={run} />;
+}
+function LiveCost({ source, run }: { source: string; run: string }) {
+  const [a, setA] = useState<RunCostAnswer | null>(null), [error, setError] = useState<RunCostViewProps["error"]>(null);
+  const read = (): Promise<void> => getRunCost(source, run).then((x) => { setA(x); setError(null); }, (e: unknown) => setError({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }));
+  useLive(read, 15_000, !a || a.running); // the cost of a run that ended does not move, so it is read once
+  return <RunCostView a={a} error={error} onRetry={() => void read()} />;
 }

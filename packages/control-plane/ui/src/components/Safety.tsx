@@ -50,7 +50,7 @@ function Trust({ source, run, x, onDone }: { source: string; run: string; x: Run
       <p className="lk-text">Nothing has marked this run as not trusted.</p>
       {asking ? (
         <>
-          <TextArea label="Why is it not trusted?" value={why} onChange={(e) => setWhy(e.target.value)} maxLength={500} />
+          <TextArea kind="text" label="Why is it not trusted?" value={why} onChange={(e) => setWhy(e.target.value)} maxLength={500} />
           <div className="lk-line"><Button kind="harm" busy={busy} disabled={why.trim() === ""} reason="Say why first" onClick={go}>Mark as not trusted</Button><Button disabled={busy} onClick={() => setAsking(false)}>Cancel</Button></div>
         </>
       ) : <div className="lk-line"><Button kind="harm" onClick={() => setAsking(true)}>Mark as not trusted</Button></div>}
@@ -78,7 +78,7 @@ export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps
     <div className="lk-sect">
       <p className="lk-text" role="status">{safetySentence(x)}{x.trust.state === "not_trusted" ? " Marked as not trusted." : ""}</p>
       <details>
-        <summary>What it reached, who acted and what was watched</summary>
+        <summary className="lk-tap">What it reached, who acted and what was watched</summary>
         <div className="lk-sect"><h2 className="lk-h2">Agents</h2>
           {x.agents.length === 0 ? <p className="lk-f3 lk-sm">No session was recorded.</p> : (
             <ul className="lk-text">{x.agents.map((a) => <li key={a.agent_id}>{a.role} acts for {a.acts_for}{a.stage ? `, in ${a.stage}` : ""}, started {ago(a.started)}</li>)}</ul>

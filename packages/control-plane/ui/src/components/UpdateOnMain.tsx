@@ -5,6 +5,7 @@ import { HttpError } from "../api";
 import { getChangeUpdate, startUpdate, type ChangeUpdate } from "../lib/calls";
 import { useAct } from "../lib/data";
 import { ago } from "../lib/model";
+import { useLive } from "../lib/touch";
 import { Button } from "./Controls";
 import { ErrorNote, Loading, Note } from "./Status";
 
@@ -33,7 +34,7 @@ export function UpdateOnMain({ changeId }: { changeId: string }) {
   const load = useCallback((): void => { getChangeUpdate(changeId).then((x) => { setU(x); setError(null); }, (e: unknown) => setError({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message })); }, [changeId]);
   useEffect(() => { load(); }, [load]);
   const running = u?.last?.state === "running";
-  useEffect(() => { if (!running) return; const t = setInterval(() => { if (!document.hidden) load(); }, EVERY_MS); return () => clearInterval(t); }, [running, load]);
+  useLive(load, EVERY_MS, running);
   const [before, setBefore] = useState<string | null>(null), { busy, said, act } = useAct(load);
   return <UpdateView u={u} error={error} onRetry={load} busy={busy} said={said} before={before} onPress={() => { setBefore(u?.last?.at ?? null); void act(async () => (await startUpdate(changeId)).say); }} />;
 }

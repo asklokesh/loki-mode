@@ -6,6 +6,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "
 import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, get, getDecisions, getDelivery, type DeliveryChangeView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, tabOf, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, modelsLine, isRunning, labelOf, labelWord, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, type RunTab, resultSay } from "../lib/model";
 import { href, withQuery } from "../lib/router";
+import { copyText } from "../lib/touch";
 import { applyUndo, planUndo } from "../lib/ship";
 import { BEAT, clock, downloadReceipt, extrasOf, feedLine, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, skippedSay, stageCosts, storyOf, STEP_WORDS, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
@@ -20,7 +21,7 @@ import { PausedPlaces } from "./PausedPlaces";
 import { RunCost } from "./RunCost";
 import { RepoDoor } from "./AppDoor";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
-import { Button, ConfirmDialog, Fold, MenuButton, PageHead, TextArea, Tabs, vars, type MenuItem, type TabItem } from "./Controls";
+import { Button, ConfirmDialog, Fold, CopyButton, MenuButton, PageHead, TextArea, Tabs, Tip, vars, type MenuItem, type TabItem } from "./Controls";
 import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Proof, Time, durText, type ProofLabel as ProofWord, type WorkState, Tag, proofWord } from "./Status";
 import { ListRow, ListRows, DataTable, type Column } from "./Table";
 import { ChangeView, LogView, StageLine, TraceTimeline, type ChangeFile, type DiffLine, type LogGroup, type Step, type StepState } from "./Run";
@@ -202,7 +203,6 @@ function fileOfRaw(raw: string, plain: string): string | null {
   return f && /[/.]/.test(f) && !plain.includes(f) ? f : null;
 }
 
-const copyText = (t: string): void => { try { void navigator.clipboard?.writeText(t); } catch { /* the page has nothing to say about a refused clipboard */ } };
 /** What came of an action: a short note in place, bad when it failed. */
 const Say = ({ said }: { said: { t: string; bad: boolean } | null }) => (said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null);
 
@@ -383,9 +383,9 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const delC = canDo("delete", caps), stopC = canDo("stop", caps);
   const stoppable = running && !paused && !halted;
   const menu: MenuItem[] = [
-    { label: "Copy link", icon: "copy", onSelect: () => copyText(location.href) },
+    { label: "Copy link", icon: "copy", onSelect: () => void copyText(location.href) },
     ...(prSafe ? [{ label: "Open the pull request", icon: "ext" as IconId, onSelect: () => { window.open(prSafe, "_blank", "noopener,noreferrer"); } }] : []),
-    ...(app?.folder ? [{ label: "Copy the app folder", icon: "copy" as IconId, onSelect: () => copyText(app.folder) }] : []),
+    ...(app?.folder ? [{ label: "Copy the app folder", icon: "copy" as IconId, onSelect: () => void copyText(app.folder) }] : []),
     ...(stoppable || (!edited && ask === null) ? ["line" as const] : []),
     ...(stoppable ? [{ label: "Stop", icon: "stop" as IconId, harm: true, disabled: !stopC.ok, onSelect: () => setAsk("stop") }] : []),
     ...(!edited ? [{ label: "Delete run", icon: "x" as IconId, harm: true, disabled: !delC.ok, onSelect: () => setAsk("delete") }] : []),
@@ -411,7 +411,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const facts = (
     <>
       {r.issue_ref ? <span>{r.issue_ref}</span> : null}
-      {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<span title={unpricedWhy(r) ?? undefined}>{spend?.now.replace(/ so far\.$/, " spent").replace(/\.$/, "") ?? spentPhrase(r)}</span></> : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}
+      {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<Priced why={unpricedWhy(r)}>{spend?.now.replace(/ so far\.$/, " spent").replace(/\.$/, "") ?? spentPhrase(r)}</Priced></> : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}
       {goalIdOf(r.change_id ?? d?.change_id) ? <PartOfGoal changeId={r.change_id ?? d?.change_id} /> : null}
     </>
   );
@@ -420,7 +420,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const ro = ranOn(r);
   const rail: [string, ReactNode][] = [
     ["Repository", repoName(r) ? <a className="lk-link" href={href.repo(repoName(r))}>{repoName(r)}</a> : null],
-    ["Branch", d?.delivery?.branch ? <span className="lk-mono" title={d.delivery.branch}>{d.delivery.branch}</span> : null],
+    ["Branch", d?.delivery?.branch ? <span className="lk-line"><span className="lk-mono lk-long">{d.delivery.branch}</span><CopyButton text={d.delivery.branch} label="Copy the branch" small iconOnly /></span> : null],
     ["Issue", r.issue_ref],
     ["Pull request", prSafe ? <a className="lk-link" href={prSafe} target="_blank" rel="noopener noreferrer">{prNum ? `#${prNum}` : "Open"}{r.pr_state?.state ? ` ${r.pr_state.state}` : r.pr_draft ? " draft" : ""}</a> : null],
     ["App", app ? <a className="lk-link" href={withQuery("#deploys", { q: app.name })}>{app.name}</a> : null],
@@ -428,7 +428,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     ["Started", r.started_at ? <Time at={r.started_at} /> : null],
     ["Updated", work?.updated_at ? <Time at={work.updated_at} /> : r.last_event_at ? <Time at={r.last_event_at} /> : null],
     ["Took", (running ? duration(r.elapsed_s) : duration(r.wall_s ?? r.elapsed_s)) || null],
-    ["Cost", <span title={unpricedWhy(r) ?? undefined}><Money usd={work && workPage && typeof work.cost_usd_total === "number" ? work.cost_usd_total : r.cost_usd} /></span>],
+    ["Cost", <Priced why={unpricedWhy(r)}><Money usd={work && workPage && typeof work.cost_usd_total === "number" ? work.cost_usd_total : r.cost_usd} /></Priced>],
     ["Attempts", work ? String(work.attempts) : null],
     ["Model", r.model],
     ["Runner", ro ? (ro.href ? <a className="lk-link" href={ro.href}>{ro.name}</a> : ro.name) : null],
@@ -627,7 +627,7 @@ export function DeliveryStepsView({ change, repo, busy = false, said = null, onR
           <li key={s.n}>
             <Icon {...stepMark(s)} />
             <span><span className="lk-f3 lk-sm"><Time at={s.at} /> </span>{s.say} <span className="lk-f3 lk-sm">{s.by ?? "Loki"}{s.undone ? ", undone" : ""}</span>
-              {g.length > 1 ? <details><summary className="lk-f3 lk-sm">{g.length - 1} more {g.length === 2 ? "time" : "times"}</summary>{g.slice(1).map((x) => <span key={x.n} className="lk-f3 lk-sm"><Time at={x.at} /> </span>)}</details> : null}</span>
+              {g.length > 1 ? <details><summary className="lk-tap lk-f3 lk-sm">{g.length - 1} more {g.length === 2 ? "time" : "times"}</summary>{g.slice(1).map((x) => <span key={x.n} className="lk-f3 lk-sm"><Time at={x.at} /> </span>)}</details> : null}</span>
             {undo ? <Button small busy={busy} aria-label={`Undo: ${s.say}`} onClick={() => setAsked(undo.n)}>Undo</Button> : <span />}
           </li>
         );
@@ -725,7 +725,7 @@ export function Group({ g, open }: { g: HoldGroup; open: boolean }) {
       <p className="lk-f2 lk-sm">{g.note}</p>
       {shown ? (
         <>
-          {g.items.length > GROUP_PAGE ? <input className="lk-in" type="search" placeholder={`Filter these ${g.items.length}`} value={q} onChange={(e) => setQ(e.target.value)} aria-label={`Filter ${g.title}`} /> : null}
+          {g.items.length > GROUP_PAGE ? <input className="lk-in" type="search" enterKeyHint="search" placeholder={`Filter these ${g.items.length}`} value={q} onChange={(e) => setQ(e.target.value)} aria-label={`Filter ${g.title}`} /> : null}
           <div>
             {rows.map((x, i) => <HoldLine key={i} h={{ ...x.h, plain: x.text }} bare />)}
             {hit.length === 0 ? <p className="lk-f2">Nothing matches.</p> : null}
@@ -830,10 +830,13 @@ function ReceiptSection({ r, d }: { r: RunRow; d: RunDetail | null }) {
   );
 }
 
+/** A figure with the reason it is not priced, when there is one: the hint opens on a tap. */
+const Priced = ({ why, children }: { why: string | null | undefined; children: ReactNode }) => (why ? <Tip text={why}><span>{children}</span></Tip> : <span>{children}</span>);
+
 /** Every id of the run with a Copy button, the raw reasons, and what built it. */
 function RecordIds({ r, d, work, lines, app, why }: { r: RunRow; d: RunDetail | null; work: WorkItem | null; lines: ResultLines | null; app: { name: string; folder: string } | null; why: { k: string; t: string }[] }) {
   const ro = ranOn(r), sha = d?.receipt?.sha256 ?? null, models = modelsLine(null);
-  const id = (t: string | null | undefined, what: string): ReactNode => (t ? <span className="lk-line"><span className="lk-mono lk-cut" title={t}>{t}</span><Button kind="plain" small icon="copy" onClick={() => copyText(t)} aria-label={`Copy the ${what}`}>Copy</Button></span> : null);
+  const id = (t: string | null | undefined, what: string): ReactNode => (t ? <span className="lk-line"><span className="lk-mono lk-long lk-cut">{t}</span><Button kind="plain" small icon="copy" onClick={() => void copyText(t)} aria-label={`Copy the ${what}`}>Copy</Button></span> : null);
   void models;
   return (
     <>
@@ -917,7 +920,7 @@ export function Seen({ work, newer = false, onChange }: { work: WorkItem; /** th
     <div className="lk-sect" data-testid="seen">
       {newer ? <Note icon="alert">A newer attempt arrived while you were reading, so nothing was marked. It is the one shown now.</Note> : null}
       {work.ack ? <p>Marked as seen by {work.ack.by} {ago(work.ack.at)}. A new attempt brings it back to Needs you. <Button kind="plain" small disabled={busy} onClick={() => void act(() => unackWork(work.id))}>Put it back</Button></p>
-        : work.bucket !== "needs" ? (later ? <p>{later}</p> : null) : <div className="lk-line"><p>{work.waiting?.why && /^Loki\b|Loki'?s turn/i.test(work.waiting.why) ? null : <b>Needs you. </b>}{work.waiting?.why}</p><Button busy={busy} title="Takes it out of Needs you for everyone, until a new attempt arrives" onClick={() => void act(() => ackWork(work.id, work.latest.run_id))}>Mark as seen</Button></div>}
+        : work.bucket !== "needs" ? (later ? <p>{later}</p> : null) : <div className="lk-line"><p>{work.waiting?.why && /^Loki\b|Loki'?s turn/i.test(work.waiting.why) ? null : <b>Needs you. </b>}{work.waiting?.why}</p><Button busy={busy} onClick={() => void act(() => ackWork(work.id, work.latest.run_id))}>Mark as seen</Button><Tip text="Takes it out of Needs you for everyone, until a new attempt arrives">What this does</Tip></div>}
       {bad ? <Note tone="bad">{bad}</Note> : null}
     </div>
   );

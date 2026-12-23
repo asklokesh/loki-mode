@@ -4,13 +4,12 @@ import { useState } from "react";
 import type { Delivery, MergeState, Preview, PrStateEntry } from "../api";
 import { ago, hostOf, notOpenedPlain, PUSH_FAILED, safeHttpsHref } from "../lib/model";
 import { prNumber, shortSha } from "../lib/detail";
-import { Button, toast } from "./Controls";
+import { Button, CopyButton } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { Note } from "./Status";
 import { UpdateOnMain } from "./UpdateOnMain";
 
-const copy = (text: string): void => { try { void navigator.clipboard.writeText(text).then(() => toast({ text: "Copied." }), () => toast({ text: "Your browser did not allow copying. Select the text and copy it.", error: true })); } catch { toast({ text: "Your browser did not allow copying. Select the text and copy it.", error: true }); } };
-const Command = ({ cmd }: { cmd: string }) => <div><pre className="lk-code">{cmd}</pre><Button small icon="copy" onClick={() => copy(cmd)}>Copy the command</Button></div>;
+const Command = ({ cmd }: { cmd: string }) => <div><pre className="lk-code">{cmd}</pre><CopyButton text={cmd} label="Copy the command" small /></div>;
 
 const MARK: Record<"ok" | "bad" | "info", [IconId, Tone]> = { ok: ["check", "ok"], bad: ["x", "bad"], info: ["dash", "f3"] };
 /** One fact about the branch: a mark, the sentence, and what is quiet beside it. */
@@ -76,11 +75,11 @@ export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, head
       <h2>Pull request</h2>
       <Fact tone="bad"><b>No pull request was opened.</b> {why ? plain : "The run did not say why."}</Fact>
       <p className="lk-text lk-f2">{delivery?.branch ? <>Branch <span className="lk-mono">{delivery.branch}</span>{head ? <> at commit <span className="lk-mono">{shortSha(head)}</span></> : null}, in this machine's checkout.</> : "The run did not record its branch."}</p>
-      {why ? <details open={generic || open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}><summary>What the run recorded</summary><pre className="lk-code">{why}</pre></details> : null}
+      {why ? <details open={generic || open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}><summary className="lk-tap">What the run recorded</summary><pre className="lk-code">{why}</pre></details> : null}
       <div><Button kind={primary ? "main" : "quiet"} disabled={!publish.can} busy={publish.busy} reason={publish.whyNot ?? undefined} onClick={publish.onPublish}>{publish.busy ? "Opening the pull request" : "Open the pull request"}</Button></div>
       {!publish.can && publish.whyNot ? <p className="lk-f3 lk-xs">{publish.whyNot}</p> : null}
       {said}
-      {delivery?.publish_command ? <details><summary>Or from a terminal in the repository</summary><Command cmd={delivery.publish_command} /></details> : null}
+      {delivery?.publish_command ? <details><summary className="lk-tap">Or from a terminal in the repository</summary><Command cmd={delivery.publish_command} /></details> : null}
     </section>
   );
 }
@@ -101,7 +100,7 @@ export function PreviewCard({ previews }: { previews: readonly Preview[] }) {
               {live ? `On ${p.host}, a preview and not production.` : p.state === "removed" ? `Removed ${p.removed_at ? ago(p.removed_at) : ""}.` : `State: ${p.state}.`}
             </Fact>
             <p className="lk-f3 lk-xs">Commit <span className="lk-mono">{shortSha(p.commit)}</span>, made {ago(p.created_at)}. Address: {p.health.status}{p.health.code ? ` (HTTP ${p.health.code})` : ""}. {p.database ? "It has its own database, deleted with it." : "It has no database."}</p>
-            {p.state !== "removed" ? <details><summary>Take it down</summary><Command cmd={`loki deploy down ${p.id}`} /></details> : null}
+            {p.state !== "removed" ? <details><summary className="lk-tap">Take it down</summary><Command cmd={`loki deploy down ${p.id}`} /></details> : null}
           </div>
         );
       })}

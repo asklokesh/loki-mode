@@ -3,7 +3,7 @@
 // added and removed. Loki never judges whether an edit is fair here; that is the person's call. On a TESTED run the person records that call
 // per item (GET and POST /v1/runs/:source/:run/decisions), marks the pull request ready once every item is fair (POST .../ready), or sends the work
 // back through the retry request the decisions route returns. Every button calls one of those routes; a refusal is shown in the server's words.
-import { Button } from "./Controls";
+import { Button, CopyButton } from "./Controls";
 import { Note, Tag } from "./Status";
 import { useEffect, useState } from "react";
 import { getDecisions, markReady, postDecision, sendBack, type CheckItem, type Decision, type DecisionItem, type DecisionRecord, type RetryRequest, type RunDecisions } from "../api";
@@ -57,17 +57,11 @@ function Diff({ it }: { it: CheckItem }) {
 
 /** A command to run in a terminal, with a copy button. The command is shown whole; copying never changes it. */
 export function CopyCommand({ cmd, cwd = null, label = "Copy the command" }: { cmd: string; cwd?: string | null; label?: string }) {
-  const [said, setSaid] = useState<string | null>(null);
   const text = cwd ? `cd ${/^[A-Za-z0-9._/-]+$/.test(cwd) ? cwd : `'${cwd.replace(/'/g, "'\\''")}'`} && ${cmd}` : cmd;
-  const copy = (): void => {
-    const done = (ok: boolean): void => setSaid(ok ? "Copied." : "Your browser did not allow copying. Select the command and copy it.");
-    try { void navigator.clipboard.writeText(text).then(() => done(true), () => done(false)); } catch { done(false); }
-  };
   return (
     <div>
       <div className="lk-code lk-pad lk-mono" aria-label="Command">{text}</div>
-      <div className="lk-line"><Button onClick={copy}>{label}</Button></div>
-      {said ? <p className="lk-f2 lk-sm" role="status">{said}</p> : null}
+      <div className="lk-line"><CopyButton text={text} label={label} /></div>
     </div>
   );
 }
@@ -84,7 +78,7 @@ export function ItemReading({ it, full }: { it: CheckItem; full: boolean }) {
         <p className="lk-text">{nextStep(it)}</p>
         <NoRun it={it} />
         {f.more || f.cut ? (
-          <details><summary>Read the whole finding</summary>
+          <details><summary className="lk-tap">Read the whole finding</summary>
             <div className="lk-code lk-pad lk-mono">{f.text}</div>
             {f.cut ? <p className="lk-f3 lk-sm">The run recorded only this much of the finding; it ends here in the run's own record.</p> : null}
           </details>
@@ -183,7 +177,7 @@ export function ItemSections({ items, full, fix = null, decideOff = null, primar
         </div>
       ) : null}
       {g.notes.length > 0 ? (
-        <details className="lk-sect"><summary>Notes: {g.notes.length}</summary><HoldList items={g.notes} full={full} /></details>
+        <details className="lk-sect"><summary className="lk-tap">Notes: {g.notes.length}</summary><HoldList items={g.notes} full={full} /></details>
       ) : null}
     </>
   );
@@ -270,7 +264,7 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
             </div>
           ) : null}
           {it.decision === "not_fair" ? <p className="lk-f3 lk-sm">{dec.no_send_back ?? "Send back starts this work again from its issue or task, and the note on this decision goes to the new run as a direction it reads before its next plan or build step."}</p> : null}
-          <details><summary>Details</summary><div className="lk-code lk-pad lk-mono">{`kind: ${it.kind}\nfile: ${it.file ?? "none named"}\nitem id: ${it.id}\nline as the receipt has it: ${it.raw}`}</div></details>
+          <details><summary className="lk-tap">Details</summary><div className="lk-code lk-pad lk-mono">{`kind: ${it.kind}\nfile: ${it.file ?? "none named"}\nitem id: ${it.id}\nline as the receipt has it: ${it.raw}`}</div></details>
         </div>
       </div>
     );
@@ -294,7 +288,7 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
       ) : null}
       {g.notes.length > 0 ? (
         <details className="lk-sect" open={openNotes > 0}>
-          <summary>Notes: {g.notes.length}{openNotes > 0 ? `, ${openNotes} not decided yet` : ""}</summary>
+          <summary className="lk-tap">Notes: {g.notes.length}{openNotes > 0 ? `, ${openNotes} not decided yet` : ""}</summary>
           {g.notes.map(one)}
         </details>
       ) : null}

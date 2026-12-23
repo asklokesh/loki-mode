@@ -2,7 +2,7 @@
 // Built from the shared parts only (Status, Table, Controls). Buttons follow the server's `can`.
 import { useCallback, useEffect, useState } from "react";
 import { expectedCost, getPlaybooks, removePlaybook, restorePlaybook, runPlaybook, savePlaybook, writePlaybook, type PlaybookRow, type PlaybooksAnswer } from "../lib/playbooks";
-import { Button, Dialog, TextArea, TextField } from "./Controls";
+import { Button, Dialog, TextArea, TextField, Tip } from "./Controls";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 import { DataTable, type Column } from "./Table";
 
@@ -17,7 +17,7 @@ export function Playbooks({ repo }: { repo?: string }) {
   if (err) return <ErrorNote what="The playbooks could not be read." details={err} action={<Button onClick={load}>Try again</Button>} />;
   if (!data) return <Loading what="Reading the playbooks" />;
   const columns: Column<PlaybookRow>[] = [
-    { key: "name", label: "Name", cell: (r) => <span title={r.body}>{r.removed ? `${r.name} (removed)` : r.name}</span> },
+    { key: "name", label: "Name", cell: (r) => <Tip text={r.body}><span className="lk-long">{r.removed ? `${r.name} (removed)` : r.name}</span></Tip> },
     { key: "by", label: "Written by", cell: (r) => <span>{r.by}, <Time at={r.at} /></span> },
     { key: "runs", label: "Times run", cell: (r) => r.runs },
     { key: "act", label: "", cell: (r) => r.removed

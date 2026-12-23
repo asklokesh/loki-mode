@@ -32,7 +32,7 @@ export function SteerView({ st, text, busy, msg, onText, onSend, onStopAfterStep
       <p className="lk-text">Say it in a sentence. Loki reads it once, before the run's next plan or build session, and the feed below says whether it was applied.</p>
       {st.can_steer ? (
         <>
-          <TextArea label="Tell the run something" value={text} onChange={(e) => onText(e.target.value)} placeholder="For example: keep the public API as it is" />
+          <TextArea kind="text" label="Tell the run something" value={text} onChange={(e) => onText(e.target.value)} placeholder="For example: keep the public API as it is" />
           <div className="lk-line">
             <span className={over ? "lk-sm" : "lk-f3 lk-sm"}>{n} of {STEER_MAX} characters{over ? ": shorten it to send" : ""}</span>
             <Button kind="main" busy={busy} disabled={over || text.trim() === ""} reason="Write something short first" onClick={onSend}>Send</Button>
