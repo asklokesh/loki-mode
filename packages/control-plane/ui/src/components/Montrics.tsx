@@ -7,10 +7,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { downloadMontricsCsv, getMontrics, getMontricsSplit, getNeeds, GROUP_WORDS, HttpError, NEED_GROUPS, type Figure, type MeasureId, type MontricsPage, type NeedsAnswer, type SplitRow, type WhoAmI } from "../api";
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
+import { getStages, getTarget, removeTarget, setTarget, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
 import { setQuery, useRoute, withQuery } from "../lib/router";
 import { copyText, useLive, useTouch } from "../lib/touch";
 import { Bars, Columns, Tile, Tiles } from "./Chart";
-import { Button, MenuButton, Tabs, TextField } from "./Controls";
+import { Button, Fold, MenuButton, Segmented, Tabs, TextField, vars } from "./Controls";
 import { DriftLine } from "./DriftLine";
 import { MontricsRows } from "./MontricsRows";
 import { DataTable, FilterBar, type Column } from "./Table";
@@ -119,16 +120,86 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
   );
 }
 
+const SPEEDS: { value: Speed; label: string }[] = [{ value: "time_to_delivered", label: "Time to delivered" }, { value: "opened_to_live", label: "Opened to live" }];
+const UNITS = [{ value: "hours", label: "Hours" }, { value: "days", label: "Days" }];
+
+/** The one target: its verdict as the Hub wrote it, and for a person who may, setting and removing it. */
+function Target({ target, changed }: { target: TargetView; changed: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [speed, setSpeed] = useState<Speed>(target.speed);
+  const [n, setN] = useState("");
+  const [unit, setUnit] = useState("hours");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const goal = Number(n) * (unit === "days" ? DAY : DAY / 24);
+  const act = (p: Promise<unknown>): void => {
+    setBusy(true); setErr(null);
+    p.then(() => { setOpen(false); changed(); }, (e: Error) => setErr(e.message)).finally(() => setBusy(false));
+  };
+  return (
+    <div data-testid="montrics-target">
+      <p className="lk-say">{target.say}</p>
+      {target.set ? <p className="lk-f2 lk-sm">Target: {SPEEDS.find((x) => x.value === target.speed)?.label}, {target.goal_text}.</p> : null}
+      {target.can.set ? <>
+        <Fold label="Set a target" open={open} onToggle={() => setOpen(!open)} />
+        {open ? (
+          <form onSubmit={(e) => { e.preventDefault(); if (goal > 0) act(setTarget(speed, Math.round(goal))); }}>
+            <Segmented label="Figure" value={speed} options={SPEEDS} onChange={(v) => setSpeed(v as Speed)} />
+            <TextField label="At most" type="number" inputMode="decimal" min="0" step="any" width="s" value={n} onChange={(e) => setN(e.target.value)} />
+            <Segmented label="Unit" value={unit} options={UNITS} onChange={setUnit} />
+            <p><Button type="submit" kind="main" busy={busy} disabled={!(goal > 0)}>Set target</Button></p>
+          </form>
+        ) : null}
+        {target.set ? <p><Button busy={busy} onClick={() => act(removeTarget())}>Remove the target</Button></p> : null}
+      </> : null}
+      {err ? <p className="lk-sm lk-bad" role="status">{err}</p> : null}
+    </div>
+  );
+}
+
+/** Where the time of a delivered piece goes: one bar per part of the road, as the Hub counted it. */
+function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
+  const [got, setGot] = useState<StagesAnswer | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const key = JSON.stringify(q);
+  useEffect(() => { setGot(null); }, [key]);
+  useEffect(() => {
+    let live = true;
+    getStages(q).then((x) => { if (live) { setGot(x); setErr(null); } }, (e: Error) => { if (live) setErr(e.message); });
+    return () => { live = false; };
+  }, [key, readAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <section className="lk-sect" data-testid="montrics-stages">
+      <h2>Where does the time go?</h2>
+      {err && !got ? <p className="lk-f2 lk-sm">This could not be read: {err}</p> : !got ? <Loading what="Reading where the time goes" rows={3} /> : <>
+        <p>{got.say}</p>
+        <div className="lk-hbars">
+          {got.rows.map((r) => (
+            <div key={r.key}>
+              <p className="lk-sm"><span className="lk-name">{r.name}</span> <span className="lk-f2">{r.n === 0 ? "not measured" : `${r.text}${r.share_pct === null ? "" : `, ${r.share_pct} percent`}`}</span>{r.longest ? <b> (longest)</b> : null}</p>
+              <span className="lk-track" aria-hidden="true"><span className="lk-fill" style={vars({ "--w": r.n === 0 ? 0 : r.share_pct ?? 0 })} /></span>
+              {r.note ? <p className="lk-f3 lk-sm">{r.note}</p> : null}
+              {r.longest && r.do ? <p className="lk-sm">{r.do.href ? <a className="lk-tap" href={r.do.href}>{r.do.say}</a> : r.do.say}</p> : null}
+            </div>
+          ))}
+        </div>
+      </>}
+    </section>
+  );
+}
+
 /** The page. Everything it shows is the Hub's answer; loading, empty, error and not allowed are drawn with the shared parts. */
 /** The page says one number of what waits on people: the Needs you count its tile and the badge show. Under a filter the sentence's own number is of that choice, and says so. */
 export function oneWait(say: string, need: number | undefined, filtered: boolean): string {
   if (need === undefined) return say;
   return say.replace(/(?:\d+ waits? on people|Nothing waits on people)/, (all) => filtered ? `${all} in this choice` : need === 0 ? "Nothing waits on people" : `${need} ${need === 1 ? "waits" : "wait"} on people`);
 }
-export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, said, share, csv }: {
+export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, said, share, csv, target, targetChanged }: {
   page: MontricsPage; needs: NeedsAnswer | null | undefined; asked: Asked; q: Record<string, string>; here: Record<string, string>; onOpen: (rows: string) => void; onFilter: (k: string, v: string) => void;
-  said: { t: string; bad: boolean } | null; share: () => void; csv: () => void;
+  said: { t: string; bad: boolean } | null; share: () => void; csv: () => void; target?: TargetView | null; targetChanged?: () => void;
 }) {
+  // the target and its baseline are of the whole organisation: a filtered figure is not compared with them
+  const baseline = (id: Speed): string | undefined => (target?.set && target.speed === id && target.base.ms !== null && !q["org"] && !q["team"] && !q["repo"] && !q["goal"] ? `Against ${target.base.text} before the target` : undefined);
   const six = (id: MeasureId): Figure | undefined => page.six.find((f) => f.id === id);
   const [delivered, kept, , notDelivered, time, spent] = (["delivered", "kept", "waiting", "not_delivered", "time_to_delivered", "spent"] as const).map(six);
   const waiting = six("waiting");
@@ -183,7 +254,7 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
             {delivered ? <Tile label="Delivered" value={delivered.text} href={rowsHref(delivered.rows)} change={delivered.change ?? undefined} sample={`n = ${delivered.n}`} /> : null}
             {kept ? <Tile label={kept.name} state="said" value={kept.text} href={rowsHref(kept.rows)} change={kept.change ?? undefined} sample={[kept.note, `Cost per such change: ${page.cost_per_kept}`].filter(Boolean).join(" · ")} /> : null}
             {needs === undefined ? <Tile label="Needs you" state="loading" /> : needs === null || needCount === undefined ? <Tile label="Needs you" state="error" /> : <Tile label={q["org"] || q["team"] || q["repo"] ? "Needs you, whole Hub" : "Needs you"} value={needCount} href="#needs" sample={groups && groups.harm > 0 ? `${groups.harm} could cause harm` : undefined} />}
-            {time ? <Tile label="Time to delivered" value={time.text} state={few(time) ? "few" : time.value === null ? "missing" : "value"} href={rowsHref(time.rows)} sample={`n = ${time.n}`} /> : null}
+            {time ? <Tile label="Time to delivered" value={time.text} state={few(time) ? "few" : time.value === null ? "missing" : "value"} href={rowsHref(time.rows)} change={baseline("time_to_delivered") ?? time.change ?? undefined} sample={`n = ${time.n}`} /> : null}
             {spent && delivered ? <Tile label="Cost per delivered piece" value={page.cost_per_delivered} state={few(delivered) ? "few" : spent.value === null ? "missing" : "value"} href={rowsHref(spent.rows)} sample={spent.note || `n = ${delivered.n}`} /> : null}
           </Tiles>
           <section className="lk-sect">
@@ -191,6 +262,8 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
             <p className="lk-f2 lk-sm">Pieces of work by the week they were merged or given up, the last 13 weeks, UTC weeks from Monday. The filters apply; the period does not.</p>
             <Columns id="weeks" aria="Delivered and not delivered by week." series={[{ name: "Delivered", hatch: "solid" }, { name: "Not delivered", hatch: "dots" }]} besideName="Merged as delivered and stood" items={weekItems} onOpen={onOpen} />
           </section>
+          {target ? <Target target={target} changed={targetChanged ?? (() => undefined)} /> : null}
+          <Stages q={q} readAt={page.read_at.runs} />
           <Split q={q} by={asked.by} here={here} people={page.people_names} orgs={page.filters.orgs.length > 0} open={onOpen} />
         </>}
         <DriftLine check={page.check} />
@@ -214,7 +287,7 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
           <details className="lk-sect">
             <summary className="lk-tap">Deploys, time and activity</summary>
             <p className="lk-f2 lk-sm">{d.made.n ? <>{d.made.text} in the period, {d.taken_back.text} taken back{d.held.n ? `, ${d.held.text} held` : ""}.</> : "No real deploy was recorded in the period."}</p>
-            {page.delivery ? <div data-testid="delivery-figures">{[page.delivery.person_acts, page.delivery.opened_to_live].map((f) => <p key={f.id} className="lk-f2 lk-sm">{f.name}: <button type="button" className="lk-link lk-tap" aria-label={`${f.name}: ${f.value === null ? "not measured" : f.text}. Show the rows`} onClick={() => onOpen(f.rows)}>{f.value === null ? "not measured" : f.text}</button></p>)}</div> : null}
+            {page.delivery ? <div data-testid="delivery-figures">{[page.delivery.person_acts, page.delivery.opened_to_live].map((f) => <p key={f.id} className="lk-f2 lk-sm">{f.name}: <button type="button" className="lk-link lk-tap" aria-label={`${f.name}: ${f.value === null ? "not measured" : f.text}. Show the rows`} onClick={() => onOpen(f.rows)}>{f.value === null ? "not measured" : f.text}</button>{f.id === "opened_to_live" && baseline("opened_to_live") ? ` ${baseline("opened_to_live")}.` : null}</p>)}</div> : null}
             <p className="lk-f2 lk-sm">{page.time_buckets.some((b) => b.n > 0) ? `${page.time_buckets.map((b) => `${b.label}: ${b.n}`).join("; ")}.` : "Nothing was delivered in the period."}</p>
             <p className="lk-f2 lk-sm">{a.sessions.text} started on {a.pieces} {a.pieces === 1 ? "piece" : "pieces"} of work in {a.repositories} {a.repositories === 1 ? "repository" : "repositories"}, asked for by {a.people} {a.people === 1 ? "person" : "people"}. {a.running.n ? `${a.running.text} running now.` : "Nothing is running."}</p>
             <p className="lk-f2 lk-sm">Every number is counted from the same stored events that the command line, the API and the CSV read.</p>
@@ -232,12 +305,15 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
   const [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);
   const [needs, setNeeds] = useState<NeedsAnswer | null | undefined>(undefined);
+  const [target, setTargetView] = useState<TargetView | null>(null);
+  const readTarget = (): Promise<void> => getTarget().then(setTargetView, () => setTargetView(null));
   // one read for the page and the badge's count; an answer to an older question is dropped
   const seq = useRef(0), mounted = useRef(false), touch = useTouch();
   const read = async (): Promise<void> => {
     const n = ++seq.current;
     await Promise.all([
       getMontrics(q).then((p) => { if (n === seq.current) { setPage(p); setErr(null); } }, (e: unknown) => { if (n === seq.current) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); throw e; }),
+      readTarget(),
       getNeeds().then((x) => { if (n === seq.current) setNeeds(x); }, () => { if (n === seq.current) setNeeds(null); }),
     ]);
   };
@@ -269,7 +345,7 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   const open = asked.open ? withScope(asked.open, q) : "";
   return (
     <>
-      <div className="lk-scroll" tabIndex={0} aria-label="Montrics"><MontricsView page={page} needs={needs} asked={asked} q={q} here={here} onOpen={(rows) => set({ open: rows })} onFilter={onFilter} said={said} share={share} csv={csv} /></div>
+      <div className="lk-scroll" tabIndex={0} aria-label="Montrics"><MontricsView page={page} needs={needs} asked={asked} q={q} here={here} onOpen={(rows) => set({ open: rows })} onFilter={onFilter} said={said} share={share} csv={csv} target={target} targetChanged={() => void readTarget()} /></div>
       {open ? <MontricsRows address={open} onClose={() => set({ open: null })} /> : null}
     </>
   );
