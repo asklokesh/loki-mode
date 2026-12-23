@@ -62,7 +62,7 @@ function sideText(root: string): (f: string) => string | null {
     if (!st || st.isDirectory()) return null;
     try {
       return st.isSymbolicLink() ? `symlink to ${readlinkSync(join(root, f))}` : readFileSync(join(root, f), "latin1");
-    } catch { return ""; }
+    } catch { return `unreadable: ${join(root, f)}`; } // never equal to the other side
   };
 }
 /** Files the PR added, changed, renamed or deleted that configure or preload the test runner: each REPORT_RUNNERS entry's config file, and any ini, cfg or toml file with a section header naming a test runner (`[...test...]`). Both the base and the head version are judged, so a runner section or key removed from a file that stays (a shared ini, cfg or json config) counts like a deleted file. A config file named for its runner is always config; the `key` check applies only to a shared manifest such as the project manifest. A read failure or a path missing at both sides counts as config (fail closed). The PR's own code could end the run early or redirect which tests run, so the check cannot be trusted. */
@@ -748,7 +748,7 @@ const PM_SETTINGS: ReadonlySet<string> = new Set([".npmrc", ".yarnrc", "bunfig.t
 const WORKSPACE_DEPS: ReadonlySet<string> = new Set(["packages", "catalog", "catalogs", "overrides", "patchedDependencies", "packageExtensions", "peerDependencyRules", "allowedDeprecatedVersions", "allowBuilds", "onlyBuiltDependencies", "ignoredBuiltDependencies", "neverBuiltDependencies", "minimumReleaseAge", "minimumReleaseAgeExclude", "autoInstallPeers", "strictPeerDependencies", "linkWorkspacePackages", "publicHoistPattern", "hoistPattern", "shamefullyHoist", "nodeLinker"]);
 /** The logical lines of a requirements file as pip reads them: split where Python splits lines, a comment never continues, a trailing backslash does. A file pip could read in another encoding gives one line that is always refused. */
 export function requirementLines(path: string): string[] {
-  let b: Buffer; try { b = readFileSync(path); } catch { return []; }
+  let b: Buffer; try { b = readFileSync(path); } catch (e) { return (e as NodeJS.ErrnoException).code === "ENOENT" ? [] : [`-- ${basename(path)} could not be read`]; }
   const text = b.toString("utf8"), out: string[] = [], lines = text.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/);
   if (b.includes(0) || text.includes("\ufffd") || text.startsWith("\ufeff") || lines.slice(0, 2).some((l) => /^\s*#.*coding[:=]/.test(l))) return [`-- ${basename(path)} states an encoding of its own`];
   let part = "";

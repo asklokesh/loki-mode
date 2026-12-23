@@ -116,6 +116,11 @@ export function neededServices(repoDir: string): ServiceName[] {
   const all = texts.join("\n");
   return (Object.keys(SERVICE_NEED) as ServiceName[]).filter((s) => SERVICE_NEED[s].test(all));
 }
+export const UNREAD_SERVICE = "a service (the files that would name it could not be read)";
+/** For the label's side: files that cannot be read are a need Loki could not rule out, never "needs nothing". */
+export function neededOrUnread(repoDir: string): string[] {
+  try { return neededServices(repoDir); } catch { return [UNREAD_SERVICE]; }
+}
 /** The one detection function (exported for the prove stage too): where the server binaries of each needed service live on this machine. PATH first; then, off
  *  PATH, Homebrew kegs <root>/opt/<keg>/bin for roots /opt/homebrew and /usr/local whose keg name starts with the service's name, /usr/lib/postgresql/<v>/bin and
  *  /Applications/Postgres.app/Contents/Versions/<v>/bin. The highest version wins. `roots` replaces those off-PATH locations (tests: LOKI_E10_ENV_CARD_ROOTS). */
