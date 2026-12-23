@@ -86,6 +86,7 @@ export const personKey = (a: Actor | null): string => (!a || a.kind === "owner" 
 export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, scope: Scope]> = [
   // one run, checked against the token's organisation (runOfPath)
   ["GET", "/v1/runs", "runs:read"],
+  ["GET", "/v1/unreadable", "runs:read"], // the count of records the lists leave out, for the runs the caller may see
   // the one stop (routes/stop.ts): a person with fleet:stop stops; any reader of runs sees the stops; lifting one is an administrator's
   ["POST", "/v1/stop", "fleet:stop"], ["GET", "/v1/stop", "runs:read"], ["POST", "/v1/stop/:id/lift", "org:admin"],
   ["GET", "/v1/runs/:id", "runs:read"],
