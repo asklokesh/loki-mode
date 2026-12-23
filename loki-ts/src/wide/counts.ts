@@ -1,6 +1,7 @@
 // The numbers of a wide change, defined once: the page, the command and the card on Needs you all print from here. New file: measures/ counts pieces of
 // work over a period; this counts the repositories of one change.
 import type { ItemTry, WideCounts, WideEvent, WideForecast, WideItem, WideRecord, WideSummary } from "./types.ts";
+import { escapeRegex } from "../util/regex_escape.ts";
 
 const GOOD = new Set(["VERIFIED", "ALREADY_SATISFIED", "ALREADY DONE"]);
 
@@ -61,7 +62,7 @@ const lower = (repos: readonly string[]): Set<string> => new Set(repos.map((r) =
 
 /** Takes the names a reader may not see out of a sentence that was written for everybody: a link that holds one, then the bare name. */
 function masker(hidden: readonly string[]): (s: string) => string {
-  const names = [...new Set(hidden)].filter(Boolean).sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const names = [...new Set(hidden)].filter(Boolean).sort((a, b) => b.length - a.length).map(escapeRegex);
   if (names.length === 0) return (s) => s;
   const one = `(?<![\\w-])(?:${names.join("|")})(?![\\w-])`, word = new RegExp(one, "gi"), link = new RegExp(`https?://[^\\s,;)]*${one}[^\\s,;)]*`, "gi");
   return (s) => s.replace(link, "a link").replace(word, "another repository").replace(/another repository(?:, another repository)+/g, "other repositories");

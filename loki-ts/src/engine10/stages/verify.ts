@@ -3,7 +3,7 @@
 import { checkCommand } from "../../runner/container_check.ts";
 import { escapeRegex } from "../../util/regex_escape.ts";
 import { installHint } from "../../util/stack_tools.ts";
-import { atomicWriteText } from "../../util/atomic.ts"; import { redactSecrets } from "../../util/redact.ts";
+import { atomicWriteText } from "../../util/atomic.ts"; import { maskOutbound, redactSecrets } from "../../util/redact.ts";
 import { type DepsBlock, depsBlockLine, depsBlockOf, declinedInstallLine, depsCheckReason, depsFresh, DEPS_NOT_INSTALLED, installOwned, projectDeclaresRuff, unusedInstallNotes, withGuideNotes } from "../../project_model/install.ts"; import { nrdGroupsFor, settleNrd } from "../../features/no_regression.ts";
 import { scopedOutOf } from "../../project_model/scope.ts";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs"; import { createHash, randomUUID } from "node:crypto";
@@ -155,7 +155,7 @@ const headErrors = new WeakMap<object, Map<string, string[]>>(); // each failing
 export { WALL_FAILURE_TAIL_FILE } from "../../util/check_result.ts"; import { WALL_FAILURE_TAIL_FILE } from "../../util/check_result.ts";
 export const WALL_FAILURE_TAIL_CAP = 16384;
 /** Redact the whole output first, then keep the tail: a secret straddling the cut would lose its prefix and escape redaction. */
-export const wallTailOf = (out: string, repoDir: string): string => redactSecrets(stripAnsi(out).replace(/\r/g, "").split(repoDir.replace(/\/+$/, "") + "/").join("")).slice(-WALL_FAILURE_TAIL_CAP);
+export const wallTailOf = (out: string, repoDir: string): string => maskOutbound(stripAnsi(out).replace(/\r/g, "").split(repoDir.replace(/\/+$/, "") + "/").join("")).slice(-WALL_FAILURE_TAIL_CAP);
 /** The last Wall run's failing output, kept among the run's withheld files so a Wall that stays red can be diagnosed. Overwritten each run; a green run removes it. Held-out checks never get a tail. Returns the file name when written. */
 export function writeWallFailureTail(runDir: string, failed: { name: string; out: string }[]): string | undefined {
   try {
@@ -1190,7 +1190,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     const cfgChanged = [...new Set([...testConfigChanged(ctx.repoDir, ctx.baseSha, changed), ...hiddenConfigChanged(ctx.repoDir, ctx.outputs().intake?.hidden_cfg)])]; // FC-21b: also feeds uncovered_changed; SEAL-CONFTEST-01: ignored configs added or changed since intake count too
     // FireLater#21: a relevant test that is not the task's own (collateral: it only imports or mocks a named file) gets the base comparison any untouched test gets (known red, same error).
     const collateral = new Set((ownByPathOn() ? relevant.filter((t) => !own.includes(t)) : collateralTests(relevant, named)).map(testCheckName)), ownRel = new Set([...relevant.map(testCheckName)].filter((n) => !collateral.has(n)));
-    const symbols = checks.some((c) => c.result === "fail") ? diffSymbols(ctx, changed) : []; // fl24: a failure naming one of these is never excused on differing text
+    const symbols = diffSymbols(ctx, changed); // fl24: a failure naming one of these is never excused on differing text. Read whether or not a check failed yet: the full suite below may be the first that does
     const preRed = await subtractBase(ctx, api, checks, tests, changed, new Set(wallTests.map(testCheckName)), new Set(relevant.map(testCheckName)), signal, cfgChanged.length === 0, zeroGate((ctx.outputs().intake as { zero_baseline?: unknown } | undefined)?.zero_baseline), depNames, ownRel, symbols);
     vs?.lap("base comparison of failing tests");
     // QUICK-PRE-RED-REUSE: what this verify's base rerun measured (untouched, red on base by every failing id, the same errors, not by noise alone), for a later verify of this run; a reused check carries its earlier count

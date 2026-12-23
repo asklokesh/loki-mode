@@ -8,6 +8,7 @@ import { computeReceiptHash, verifyReceipt } from "../engine10/verify_cmd.ts";
 import { kidOf, loadSigningKey } from "./receipt_signer.ts";
 import { safeGitSpawn, tokenFreeEnv } from "./safe_git.ts";
 import { ATTEST_AI_BOM, ATTEST_FILE, buildAttestation, isEnvelope, outcomeOf, runIdGuard, signEnvelope, signStatement, verifyAttestation } from "../features/receipt_dsse.ts";
+import { readVerdict } from "./label_gate.ts";
 import { getVersion } from "../version.ts";
 
 export type BundleResult = { ok: true; outDir: string; kid: string } | { ok: false; error: string };
@@ -35,7 +36,7 @@ export async function buildPassport(runDir: string, env: NodeJS.ProcessEnv = pro
     const text = readFileSync(receiptPath, "utf8");
     const parsed = JSON.parse(text) as Record<string, unknown>;
     const outcome = outcomeOf(parsed);
-    if (isEnvelope(parsed) || (!opts.anyVerdict && outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED")) return { missing: `not issued: run outcome ${outcome}; only VERIFIED receipts get a passport` };
+    if (isEnvelope(parsed) || (!opts.anyVerdict && outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED")) { const why = readVerdict(parsed).why; return { missing: `not issued: run outcome ${outcome}${why ? ` (${why})` : ""}; only VERIFIED receipts get a passport` }; }
     const priv = loadSigningKey(false);
     if (!priv) return { missing: "no receipt signing key on this machine; passport not issued" };
     const pub = createPublicKey(priv), kid = kidOf(pub);

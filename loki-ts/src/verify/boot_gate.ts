@@ -133,8 +133,15 @@ function hasMark(pid: number, mark: string): boolean {
   return ps(["-E", "-ww", "-o", "command=", "-p", String(pid)]).split(" ").includes(want);
 }
 
-/** Ends the app: its process group, then whatever of it still listens on its ports. A listener this run did not start is left alone. */
-async function stopApp(pid: number, ports: string[], mark: string): Promise<void> {
+/** Every process that carries this run's mark, listening or not yet: a daemon the app started in a session of its own is in no group of ours. */
+function marked(mark: string): number[] {
+  if (existsSync("/proc/self/environ")) return readdirSync("/proc").map(Number).filter((n) => n > 1 && n !== process.pid && hasMark(n, mark));
+  const want = `LOKI_VERIFY_RUN_TOKEN=${mark}`;
+  return ps(["-E", "-ww", "-ax", "-o", "pid=,command="]).split("\n").filter((l) => l.split(" ").includes(want)).map((l) => Number.parseInt(l, 10)).filter((n) => n > 1 && n !== process.pid);
+}
+
+/** Ends the app: its process group, then every other process that carries the mark. A program this run did not start is left alone. */
+async function stopApp(pid: number, mark: string): Promise<void> {
   killGroup(pid, "SIGTERM");
   for (let i = 0; i < 30; i++) {
     try {
@@ -146,18 +153,12 @@ async function stopApp(pid: number, ports: string[], mark: string): Promise<void
     await sleep(100);
   }
   killGroup(pid, "SIGKILL");
-  if (!onPath("lsof")) return;
-  for (const port of new Set(ports.filter((p) => /^\d+$/.test(p)))) {
-    const holders = spawnSync("lsof", ["-ti", `tcp:${port}`, "-sTCP:LISTEN"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).stdout ?? "";
-    for (const holder of holders.split("\n").map(Number).filter((n) => n > 1)) {
-      const [ppid, pgid] = ps(["-o", "ppid=,pgid=", "-p", String(holder)]).split(/\s+/).map(Number);
-      if (ppid !== pid && pgid !== pid && !hasMark(holder, mark)) continue;
-      try {
-        process.kill(holder, "SIGKILL");
-      }
-      catch {
-        // gone
-      }
+  for (const left of marked(mark)) {
+    try {
+      process.kill(left, "SIGKILL");
+    }
+    catch {
+      // gone
     }
   }
 }
@@ -245,14 +246,15 @@ export async function bootGate(tree: string, outDir: string, f: Findings): Promi
     if (status) picture = await screenshot(tree, url, join(dir, `boot-${new Date().toISOString().replace(/[-:]|\.\d+/g, "")}.png`));
   }
   finally {
-    if (child.pid) await stopApp(child.pid, [app.port, port], mark);
+    if (child.pid) await stopApp(child.pid, mark);
     process.removeListener("exit", stopWithLoki);
   }
   if (!status && held && port === app.port)
     return f.gate("runtime", "inconclusive", "boot", `port ${port} is in use by another program, so '${app.command}' could not be checked; stop that program or set LOKI_APP_PORT`);
   if (!status) {
-    f.gate("runtime", "fail", "boot", `app detected ('${app.command}') but did not answer ${url} within ${limitS}s (see ${logFile})`);
-    f.finding("High", "runtime", "deterministic:runtime-boot", "", `Runtime boot smoke failed: '${app.command}' did not serve ${url} within ${limitS}s. ${lastLines(text(logFile))}`);
+    const waited = ended ? "before its start command ended" : `within ${limitS}s`;
+    f.gate("runtime", "fail", "boot", `app detected ('${app.command}') but did not answer ${url} ${waited} (see ${logFile})`);
+    f.finding("High", "runtime", "deterministic:runtime-boot", "", `Runtime boot smoke failed: '${app.command}' did not serve ${url} ${waited}. ${lastLines(text(logFile))}`);
     return;
   }
   const said = `booted; GET ${healthPath} -> HTTP ${status}${picture ? `; screenshot ${picture}` : ""}`;

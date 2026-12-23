@@ -122,6 +122,18 @@ export const maskForModel = (s: string): string => {
   }
   return cur;
 };
+/** What a run's own commands printed, masked where it is first read (engine10/proof_rerun.ts runProofScript), so no stored copy of it holds a token: each
+ *  token known by its shape and every cut shape, to a fixpoint (the proof helper cuts with tail -c and cut -c before Loki reads). maskForModel leaves the cut key
+ *  shapes and maskOutbound adds the name rules, which in test output match the code. A marker is never empty, so "printed something" reads as before. */
+export const maskCaptured = (s: string): string => {
+  let cur = s;
+  for (let i = 0; i < MAX_PASSES; i++) {
+    const next = [...SHAPE_RULES, ...CUT_RULES].reduce((a, [re, to]) => a.replace(re, to as string), cur);
+    if (next === cur) return cur;
+    cur = next;
+  }
+  return cur;
+};
 /** Redacts every string value and object key (arrays and objects recursed); non-strings pass through. Idempotent (redactSecrets is a fixpoint), so redacting at source and again at ship or ingest is a no-op. */
 export const redactDeep = (x: unknown): unknown =>
   typeof x === "string" ? redactSecrets(x)

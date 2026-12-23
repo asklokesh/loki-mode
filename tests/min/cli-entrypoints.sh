@@ -332,6 +332,11 @@ if command -v lsof >/dev/null 2>&1; then
     LOKI_APP_PORT="$vc_port" VC_BOOT=1 vcv main --no-llm >/dev/null
     [ "$(vcf 'g["runtime"]["status"]')" = pass ] && [ -z "$(lsof -ti "tcp:$vc_port" -sTCP:LISTEN)" ] && grep -q '"S_KEY"' "$VC/.loki/setup-recipe.json" && ! grep -q abc "$VC/.loki/setup-recipe.json" \
         && ok "VC7 an app that hides behind a daemon is booted, answered and stopped; the recipe holds the names of its settings and no value" || bad "VC7 runtime: $(vcf 'g.get("runtime")') port holder: $(lsof -ti "tcp:$vc_port" -sTCP:LISTEN)"
+    # A daemon that is not listening yet when the start command ends is stopped too. Plant: stopApp only ending what listens on the port: the process stays.
+    printf 'require("fs").writeFileSync("late.pid", String(process.pid));\nsetTimeout(() => require("http").createServer((q, r) => r.end("ok")).listen(process.env.PORT), 8000);\n' > "$VC/s.js"; vcc late
+    LOKI_APP_PORT="$vc_port" VC_BOOT=1 vcv main --no-llm >/dev/null; vc_late="$(cat "$VC/late.pid" 2>/dev/null)"; sleep 0.5
+    if [ -n "$vc_late" ] && ! kill -0 "$vc_late" 2>/dev/null; then ok "VC7b an app daemon that is not listening yet when its start command ends is stopped too"; else bad "VC7b the late daemon was left running or never started: pid '$vc_late'"; [ -n "$vc_late" ] && kill "$vc_late" 2>/dev/null; fi
+    rm -f -- "$VC/late.pid"
 fi
 # Ways a check could pass without having looked.
 vc_find() { vcf 'sorted((f["severity"], f["file"]) for f in d["findings"])'; }

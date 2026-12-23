@@ -569,7 +569,7 @@ const thereStop = (o: Partial<Record<StageName, Obj>>): { kind?: unknown; pr?: u
 export function claimOpen(asks: readonly string[], run: Parameters<typeof alreadyDoneNotShownNote>[0] & { lines?: Record<string, { real?: number; http?: number }> } | null, read?: NamesRead): string[] | null {
   if (!run) return null;
   const open = alreadyRealLines(ruleStatus([...asks], run as never, null, read), run as never).filter((x) => x.status !== "met" && !(x as { optional?: true }).optional).map((x) => x.line);
-  return open.length ? open : run.refused || run.exit !== 0 || run.failed > 0 || run.proved < 1 ? ["the checks that came with it did not pass"] : [];
+  return open.length ? open : run.refused || run.exit !== 0 || run.failed > 0 || (run as { not_run_hung?: number }).not_run_hung || run.proved < 1 ? ["the checks that came with it did not pass"] : [];
 }
 const unshown = (o: Partial<Record<StageName, Obj>>): boolean => thereStop(o)?.shown === false;
 export const thereNotes = (o: Partial<Record<StageName, Obj>>, checks: readonly { result?: unknown }[]): string[] => { const s = thereStop(o); return s && s.shown !== false && !checks.some((c) => c.result === "pass") ? [`no test ran on this code: that the work is there rests on ${s.kind === "merged_pr" && Number.isInteger(s.pr) ? `merged pull request #${s.pr as number}, which is on this base` : "reading the code"} (disclosed, does not cap)`] : []; };

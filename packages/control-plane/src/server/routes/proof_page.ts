@@ -25,6 +25,7 @@ import { runDirFor } from "../diffstat.ts";
 import { runDetail } from "../runs.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
+import { escapeRegex } from "../../../../../loki-ts/src/util/regex_escape.ts";
 
 const PAGE_ID = /^[0-9a-f]{32}$/;
 const VIDEO = /^line-\d{1,4}-(?:here|live)\.webm$/;
@@ -41,12 +42,11 @@ const LOCAL_ADDRESS = /\b(?:https?|wss?):\/\/(?:localhost|127\.\d+\.\d+\.\d+|0\.
 /** The same with no scheme, as a failed connection prints it ("ECONNREFUSED 127.0.0.1:5432"). 10.x and 172.x need a port: without one they read as a version. */
 const BARE_LOCAL = /(?<![\w.-])(?:localhost:\d+|(?:127\.\d+|192\.168)\.\d+\.\d+(?::\d+)?|0\.0\.0\.0(?::\d+)?|\[?::1\]?:\d+|(?:10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+:\d+)/gi;
 const LOGIN_IN_ADDRESS = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi;
-const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Text as a stranger may read it: no secret or token, no path of this machine, no address that only answers here. `folders`: this run's own folders. */
 export function publicText(s: string, folders: readonly string[] = []): string {
   let out = maskOutbound(stripInvisible(s));
   for (const f of folders.filter((x) => x.length > 3).sort((a, b) => b.length - a.length)) {
-    out = out.replace(new RegExp(`${escaped(f)}[^\\s"'\`<>()[\\]{},;]*`, "g"), "[path removed]");
+    out = out.replace(new RegExp(`${escapeRegex(f)}[^\\s"'\`<>()[\\]{},;]*`, "g"), "[path removed]");
   }
   return out.replace(LOGIN_IN_ADDRESS, "$1").replace(LOCAL_ADDRESS, "[local address]").replace(BARE_LOCAL, "[local address]").replace(MACHINE_PATH, "[path removed]").replace(WINDOWS_PATH, "[path removed]");
 }

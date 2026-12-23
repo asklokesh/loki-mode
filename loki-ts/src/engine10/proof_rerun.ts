@@ -16,7 +16,7 @@ import { noteHarnessRestored, resultTree, safeGit, withTrackedRestored } from ".
 import { CONNECTION_ENV } from "./session.ts";
 import { acceptanceLines, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, type NamesRead, optionalAsk, type ProductRead, readPromise } from "../util/intent_card.ts";
 import { cardPathEnv, neededServices } from "../util/stack_tools.ts";
-import { maskForModel, maskOutbound, redactSecrets } from "../util/redact.ts";
+import { maskCaptured, maskForModel, maskOutbound, redactSecrets } from "../util/redact.ts";
 import { issueRunBrief } from "./types.ts";
 import { declaredPackages, isDependencyManifest, LOCKFILE_RE, repositoryPackages } from "../util/lock_ecosystems.ts";
 import { changedSymbols, checkKey as checkRecordKey, type CheckRecord, classifyCheck, CODE_FILE_EXT, DOC_FILE, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
@@ -255,6 +255,8 @@ loki_watch() {
   of="$(mktemp "\${TMPDIR:-/tmp}/lpw.XXXXXX")" || { "$@"; return $?; }
   _lrun "$of" "$@"
   cat "$of" 2>/dev/null; rm -f "$of"
+  # Inside a loki_cmd step the stop is told to that step, which then could not run; its 125 would otherwise read as a failed check.
+  if [ -n "$_LR_HUNG" ] && [ -n "\${_LR_MARK:-}" ]; then printf '%s\\n%s\\n' "$_LR_HUNG" "$_LR_WAIT" > "$_LR_MARK" 2>/dev/null; fi
   if [ -n "$_LR_HUNG" ]; then echo "loki_watch: could not run: it stopped working (no output, no processor time and no child process at work for $_LR_HUNG s); it was waiting on \${_LR_WAIT:-nothing Loki could see}" >&2; return 125; fi
   return "$_LR_RC"
 }
@@ -270,7 +272,10 @@ loki_cmd() {
   t0="$(date +%s)"; _lstep "start $n $t0 $(printf '%s' "$what" | tr '\\n' ' ')"
   # LOKI_STEP_MAX_S (a positive number of seconds) limits this one command: its own process group is stopped when the time is up. Unset: no limit.
   if of="$(mktemp "\${TMPDIR:-/tmp}/lpo.XXXXXX")"; then
-    _lrun "$of" "$@"; rc="$_LR_RC"; out="$(cat "$of" 2>/dev/null)"; rm -f "$of"
+    export _LR_MARK="$of.hung"; _lrun "$of" "$@"; rc="$_LR_RC"; out="$(cat "$of" 2>/dev/null)"; rm -f "$of"
+    # A loki_watch inside the command stopped a part that had stopped working, and the command did not pass: the step could not run, as when this watch stops it.
+    if [ -z "$_LR_HUNG" ] && [ "$rc" != 0 ] && [ -f "$_LR_MARK" ]; then { read -r _LR_HUNG; read -r _LR_WAIT; } < "$_LR_MARK"; fi
+    rm -f "$_LR_MARK"; unset _LR_MARK
   else
     _LR_LATE=""; _LR_HUNG=""; out="$("$@" 2>&1)"; rc=$?
   fi
@@ -662,6 +667,10 @@ export function keepRunFiles(from: string, to: string): string[] {
   return kept;
 }
 export interface ProofRerun { /** The reviewer's hostile rows this run was given (#689). */ rows?: string; facts?:{ repo: string; base: string }; refused?: string; exit: number | null; seconds: number; proved: number; failed: number; tail: string; script_chars: number; stopped: number; left: number; lines: Record<string, ItemTally>; checks?: ProofCheck[]; restored?: string[]; dropped?: string[]; reused?: true; measured_at?: string; /** RUN-SPEED: checks of this run that could not run on this machine (notRunNames) or that the hang watch stopped (NOTRUN lines); counted here and never in `failed`; absent when none */ not_run?: number; not_run_names?: string[]; /** how many of not_run are steps the hang watch stopped */ not_run_hung?: number }
+/** The masked form of what a proof run printed or logged: the only form that exists after this. Cut at the helper's own `LOKI-PROOF <token> ` prefix, so the run
+ *  token never reads as a secret and a key block cut short cannot swallow the next result line. A RAN line is numbers and base64, left as written: each of its
+ *  fields is masked where it is decoded (proofTestRuns). */
+export const maskKept = (s: string, token: string): string => s.split(new RegExp(`(LOKI-PROOF ${token} (?:RAN [^\\n]*)?)`)).map((part, i) => { if (i % 2) return part; const end = /\n*$/.exec(part)![0]; return maskCaptured(part.slice(0, part.length - end.length)) + end; }).join("");
 /** One run of a proof script by Loki: a new scratch directory, the helper with a token that exists only in this run, an empty directory as the argument,
  *  the user's own database settings blanked, and the ownership cleanup afterwards. `plan` gets the scratch directory and names the script and where it runs
  *  (null: nothing is run). Null when no scratch directory could be made. Never throws. */
@@ -685,7 +694,7 @@ async function runProofScript(env: NodeJS.ProcessEnv, signal: AbortSignal | unde
   if (ran && keepFiles) try { keepRunFiles(join(scratch.dir, "run"), withheldPath(runDir, PROOF_RUN_FILES)); } catch { /* the logs are evidence only */ } // RUN-FILES (#739): before the scratch is removed
   try { after?.(); } catch { /* what the plan could not undo is left to the scratch cleanup */ }
   const clean = cleanupSessionScratch(scratch);
-  const text = out.replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " ");
+  const text = maskKept(out.replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " "), token); logged = maskKept(logged, token);
   return { ran, exit, timedOut, seconds, text, results: proofLines(logged, token).length || notRunLines(logged, token).length ? logged : text, token, stopped: clean.stopped.length, left: clean.left.length };
 }
 /** Runs a copy of the kept script once, from the repository root, in a new scratch directory that the same ownership cleanup stops and removes afterwards. The copy
@@ -706,6 +715,8 @@ export async function rerunProof(repoDir: string, runDir: string, signal?: Abort
   return out;
 }
 const RERUN_CACHE = "proof-rerun.json";
+/** The form of a kept proof record (RERUN_CACHE and BASE_CACHE): 2 is masked at capture. An older record is not taken: the script runs again. */
+const KEPT_V = 2;
 /** The bytes of the script alone: a later attempt reuses the script only when they still hash to this (reusePriorProof, issues_run.ts priorProof). */
 const scriptSha = (runDir: string): string => createHash("sha256").update(readFileSync(withheldFile(runDir, PROOF_SCRIPT))).digest("hex");
 /** The hostile rows a reviewer asked for so far (#689), "" when there are none: a result measured without them does not stand, on the change or on the base. */
@@ -714,15 +725,15 @@ const rowsText = (runDir: string): string => { try { return readFileSync(withhel
 export function saveRerun(repoDir: string, runDir: string, r: ProofRerun, tests: readonly ProofTestRun[] = []): void {
   try {
     const tree = resultTree(repoDir), at = new Date().toISOString(); if (!tree || r.exit === null || r.refused) return;
-    writeFileSync(withheldPath(runDir, RERUN_CACHE), JSON.stringify({ tree, script: scriptSha(runDir), rows: r.rows ?? "", at, result: r, vars: Object.fromEntries(tests.map((t) => [t.path, t.vars])) }), { mode: 0o600 });
+    writeFileSync(withheldPath(runDir, RERUN_CACHE), JSON.stringify({ v: KEPT_V, tree, script: scriptSha(runDir), rows: r.rows ?? "", at, result: r, vars: Object.fromEntries(tests.map((t) => [t.path, t.vars])) }), { mode: 0o600 });
     for (const t of tests) if (t.n > 0) saveCheck(runDir, { v: 1, ...testKey(tree, t.command, t.cwd), name: t.path, by: "proof", result: "pass", n: t.n, seconds: null, at });
   } catch { /* no record: the next caller runs the script */ }
 }
 /** THE proof result of this tree, green or red, when the script did not change either; null: nobody ran it here yet. */
 export function cachedRerun(repoDir: string, runDir: string): ProofRerun | null {
   try {
-    const c = JSON.parse(readFileSync(withheldFile(runDir, RERUN_CACHE), "utf8")) as { tree?: string; script?: string; rows?: string; at?: string; result?: ProofRerun };
-    return c.tree && c.result && c.tree === resultTree(repoDir) && c.script === scriptSha(runDir) && (c.rows ?? "") === rowsText(runDir) ? { ...c.result, reused: true, ...(c.at ? { measured_at: c.at } : {}) } : null;
+    const c = JSON.parse(readFileSync(withheldFile(runDir, RERUN_CACHE), "utf8")) as { v?: number; tree?: string; script?: string; rows?: string; at?: string; result?: ProofRerun };
+    return c.v === KEPT_V && c.tree && c.result && c.tree === resultTree(repoDir) && c.script === scriptSha(runDir) && (c.rows ?? "") === rowsText(runDir) ? { ...c.result, reused: true, ...(c.at ? { measured_at: c.at } : {}) } : null;
   } catch { return null; }
 }
 /** The variables a step of this tree's proof set for a test file. */
@@ -749,7 +760,7 @@ export function shellSegments(cmd: string): string[] {
 /** The test files Loki's own run of the proof ran: a step whose command names exactly one test file of the repository. It is the file's result only when the
  *  step ran the whole file, exited 0, and its test runner printed at least one test run, none failed and none left out. */
 export function proofTestRuns(results: string, token: string, repoDir: string): ProofTestRun[] {
-  const un = (x: string): string => Buffer.from(x, "base64").toString("utf8"), bare = (w: string): string => w.replace(/^["']+|["']+$/g, "");
+  const un = (x: string): string => maskCaptured(Buffer.from(x, "base64").toString("utf8")), bare = (w: string): string => w.replace(/^["']+|["']+$/g, "");
   let root: string; try { root = realpathSync(repoDir); } catch { return []; }
   return results.split("\n").flatMap((l) => {
     const m = /^LOKI-PROOF (\S+) RAN \d{1,3}: (\d+) (\S+) (\S+) ?(\S*)/.exec(l.trim()); if (!m || m[1] !== token) return [];
@@ -903,8 +914,8 @@ export async function proofOnBase(repoDir: string, runDir: string, baseSha: stri
   let text = ""; try { text = readFileSync(withheldFile(runDir, PROOF_SCRIPT), "utf8"); } catch { return null; }
   const key = createHash("sha256").update(`${baseSha}\0${text}${rowsText(runDir)}`).digest("hex"), cacheFile = withheldFile(runDir, BASE_CACHE);
   const unavailable = (why: string, seconds = 0): ProofBase => ({ available: false, why, seconds, base_checks: 0, base_proved: 0, head_proved: head.checks!.filter((c) => c.ok).length, same_total: 0, same: {} });
-  const keep = (rec: Record<string, unknown>): void => { try { writeFileSync(withheldPath(runDir, BASE_CACHE), JSON.stringify({ key, base_sha: baseSha, ...rec }) + "\n", { mode: 0o600 }); } catch { /* the seal then runs it again */ } };
-  try { const c = JSON.parse(readFileSync(cacheFile, "utf8")) as { key?: string; seconds?: number; checks?: ProofCheck[]; why?: string }; if (c.key === key && typeof c.why === "string") return { ...unavailable(c.why, c.seconds ?? 0), cached: true }; if (c.key === key && Array.isArray(c.checks)) return { ...compareWithBase(head.checks, c.checks), seconds: c.seconds ?? 0, cached: true }; } catch { /* no usable record: run it */ }
+  const keep = (rec: Record<string, unknown>): void => { try { writeFileSync(withheldPath(runDir, BASE_CACHE), JSON.stringify({ v: KEPT_V, key, base_sha: baseSha, ...rec }) + "\n", { mode: 0o600 }); } catch { /* the seal then runs it again */ } };
+  try { const c = JSON.parse(readFileSync(cacheFile, "utf8")) as { v?: number; key?: string; seconds?: number; checks?: ProofCheck[]; why?: string }; if (c.v !== KEPT_V) c.key = ""; if (c.key === key && typeof c.why === "string") return { ...unavailable(c.why, c.seconds ?? 0), cached: true }; if (c.key === key && Array.isArray(c.checks)) return { ...compareWithBase(head.checks, c.checks), seconds: c.seconds ?? 0, cached: true }; } catch { /* no usable record: run it */ }
   let prepWhy = "", wt = "";
   const r = await runProofScript(env, signal, runDir, async (scratchDir) => {
     wt = join(scratchDir, "base");
@@ -1077,7 +1088,7 @@ export function ownProofOf(head: ProofCheck[], control: ProofCheck[], without: P
  *  counts, one more run on the change without what it made up beside itself (withoutMadeUp). `builds`: the build commands of the packages that own those files, tried only when
  *  no step fails without them. Null when it is off or there is nothing to run. Never throws, never touches the working tree. */
 export async function proofWithoutChange(repoDir: string, runDir: string, baseSha: string | undefined, head: ProofRerun | null, revert: readonly { path: string; added: boolean }[], builds: readonly { cmd: string; cwd: string }[], signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env, opts: { readersCount?: boolean; judge?: StepJudge; stubs?: readonly { path: string; text: string }[]; madeUp?: readonly { path: string; text: string }[] } = {}): Promise<OwnProof | null> {
-  if (!ownProofOn(env) || !proofRerunOn(env) || !baseSha || !head || head.refused || head.exit !== 0 || head.failed > 0 || !head.checks?.some((c) => c.ok && c.real) || revert.length === 0 || (!opts.judge && !revert.some((f) => !f.added))) return null;
+  if (!ownProofOn(env) || !proofRerunOn(env) || !baseSha || !head || head.refused || head.exit !== 0 || head.failed > 0 || head.not_run_hung || !head.checks?.some((c) => c.ok && c.real) || revert.length === 0 || (!opts.judge && !revert.some((f) => !f.added))) return null;
   let text = ""; try { text = readFileSync(withheldFile(runDir, PROOF_SCRIPT), "utf8"); } catch { return null; }
   const no = (why: string, seconds = 0): OwnProof => ({ ok: false, steps: [], cmds: [], why, seconds, checks_without: 0, checks_control: 0 });
   let total = 0;

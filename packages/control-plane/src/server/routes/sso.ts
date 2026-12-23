@@ -431,6 +431,9 @@ function mountPages(app: Hono, db: Db): void {
   const linkOf = (token: string): { inv: Invite; user: string } | { why: "invite_used" | "not_allowed"; detail: string } => {
     const inv = inviteOf(db, token, true), user = inv ? forUser(db, inv.id) : null;
     if (!inv || !user || inviteState(inv, Date.now()) !== "open") return { why: "invite_used", detail: "" };
+    // the link signs in with the role the person has now, so the maker is asked about that one
+    const has = db.select({ r: memberships.role }).from(memberships).where(and(eq(memberships.orgId, inv.orgId), eq(memberships.userId, user))).get()?.r;
+    if (has && !inviterStill(db, inv.orgId, inv.invitedBy, has)) return { why: "invite_used", detail: "" };
     return isRequired(db, inv.orgId) ? { why: "not_allowed", detail: "Company sign-in is required here, so there are no sign-in links." } : { inv, user };
   };
   app.get("/link/:token", (c) => {

@@ -556,10 +556,12 @@ export function readOn(ledger: readonly Defect[], fr: CrossReview | null, at: { 
   if (!modelReviewRan(fr)) return;
   const by = `${fr.provider}${fr.reviewer_model ? ` ${fr.reviewer_model}` : ""}`;
   for (const d of ledger) {
-    if (fr.kept_ids?.includes(d.id)) { d.closed = null; d.tree = at.tree; }
+    if (fr.kept_ids?.includes(d.id)) { d.closed = null; d.tree = at.tree; delete d.spaces; }
     if (!fr.dropped_ids?.includes(d.id)) continue;
     const edited = placeEdits(at.repoDir, d, at.tree, at.change), check = edited.length ? null : at.check?.(d) ?? null;
     if (edited.length || check) d.closed = { how: check ? "disproved" : "fixed", tree: at.tree, by, edited, check };
+    const raw = d.closed ? null : editedBetween(at.repoDir, d.tree, at.tree, d.place ? [d.place.path] : at.change?.length ? at.change : undefined, null);
+    if (raw?.length) d.spaces = true; else delete d.spaces;
   }
 }
 /** The run's ledger, kept as each reading leaves it, so no road loses a finding: a reading that is thrown away, a review that did not run, a resume. The file is for the next process of the same run. New name in the run folder, no new module: the review owns the ledger. */

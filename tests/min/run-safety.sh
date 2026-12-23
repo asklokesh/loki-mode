@@ -1193,8 +1193,26 @@ r.push(rp.changedForLines(g, base, ["src/gateway.py", "tests/test_new.py", "test
 r.push(cr.loadErrorModule("error: Cannot find module \x27/private/var/T/loki-run.A/work/packages/core/src/x.ts\x27 from \x27/a\x27") + "|" + cr.loadErrorModule("error: Cannot find package \x27effect\x27 from \x27/b\x27"));
 console.log(r.join(" | "));' 2>&1)"
 XSIL='true:2 | true:2 | false:0 | false:0 | false:0 | false:0 | true:1 | false:0 | false:0 | false:0 | false:false | false:0/false:0/null | false:0/false:0/true:2/true:2 | false:0 | test/a.test.tsx::renders+test/a.test.tsx::other | 3 | 10001000000 | src/gateway.py+tests/test_old.py | src/x.ts|effect'
-RPS="$ROOT/loki-ts/src/runner/repo_profile.ts"; VFS="$ROOT/loki-ts/src/engine10/stages/verify.ts"
-[ "$ASIL" = "$XSIL" ] && grep -q 'baseSideFacts(repoDir, b, changedForLines(repoDir, baseSha, changed), symbols)) : { same: false, silent: 0 }; },' "$RPS" && grep -q 'if (sf.same) { out.sameError.push(c.name); if (sf.silent) out.silent\[c.name\] = sf.silent; }' "$VFS" && grep -q 'await runFullSuite(ctx, signal, { ...(reuseOn ? { reuse } : {}), changed, symbols, ' "$VFS" && [ "$(grep -c 'symbols, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES)' "$VFS")" = 1 ] && [ "$(grep -o 'symbols, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES)' "$VFS" | wc -l | tr -d ' ')" = 2 ] \
+VFS="$ROOT/loki-ts/src/engine10/stages/verify.ts"
+# The full suite through the real verify stage: red on base and on head with one id and no error line. On head it also prints a line that names the changed
+# file (SAY=file) or the changed function (SAY=name), or nothing about the change (SAY=none). Only the last is excused.
+cat > "$T/silent-verify.ts" <<'TS'
+const { writeFileSync, mkdirSync } = await import("node:fs"), { execFileSync } = await import("node:child_process"), ROOT = process.env.ROOT!, G = process.env.G!;
+const v = await import(ROOT + "/loki-ts/src/engine10/stages/verify.ts"), tm = await import(ROOT + "/loki-ts/src/engine10/testmap.ts"), rp = await import(ROOT + "/loki-ts/src/runner/repo_profile.ts");
+const git = (...a: string[]): string => execFileSync("git", ["-C", G, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim(), code = (n: number): string => "function routeAll() {\n  return " + n + ";\n}\nmodule.exports = { routeAll };\n";
+mkdirSync(G + "/src", { recursive: true }); writeFileSync(G + "/src/gateway.js", code(1)); writeFileSync(G + "/.gitignore", ".loki\n");
+writeFileSync(G + "/run.js", "const two = require('./src/gateway.js').routeAll() === 2, say = process.env.SAY; console.log('bun test v1.3\\n\\ntest/a.test.js:\\n(fail) old one [1.00ms]'); if (two && say !== 'none') console.log(say === 'name' ? 'warn: routeAll gave up' : 'warn: gave up in src/gateway.js'); console.log('\\n 0 pass\\n 1 fail\\nRan 1 tests across 1 files. [1.00s]'); process.exit(1);\n");
+writeFileSync(G + "/package.json", JSON.stringify({ name: "s", version: "1.0.0", scripts: { test: "node run.js" } }) + "\n");
+git("init", "-q"); git("add", "-A"); git("commit", "-qm", "base"); const base = git("rev-parse", "HEAD");
+mkdirSync(G + "/.loki/state", { recursive: true }); writeFileSync(G + "/.loki/state/repo-profile.json", JSON.stringify({ version: 1, revision: base, manifest_hash: "h", created_at: "t", commands: [], baseline: rp.runBaseline(G, [{ kind: "test", cmd: "npm test --silent" }]) }));
+writeFileSync(G + "/src/gateway.js", code(2)); const runDir = G + "/.loki/runs/r1"; mkdirSync(runDir, { recursive: true });
+const ctx = { runId: "r1", repoDir: G, runDir, baseSha: base, branch: "x", provider: "claude", model: "m", deep: false, capS: 0, emit() {}, sessions: {}, tests: new tm.RealTestMapProvider(), cost: {}, clock: { now: () => Date.now() }, outputs: () => ({}) };
+const d = (await v.stage.run(ctx as never, new AbortController().signal)).data as { pre_red_checks?: string[] };
+console.log((d.pre_red_checks ?? []).includes("full suite: npm") ? "excused" : "blocks");
+TS
+VSIL="$(for say in file name none; do mkdir -p "$T/silent-v-$say"; G="$T/silent-v-$say" ROOT="$ROOT" SAY="$say" bun --no-env-file --config=/dev/null "$T/silent-verify.ts" 2>&1 | tail -1; done | tr '\n' ' ')"
+[ "$VSIL" = "blocks blocks excused " ] && ok "silent ids in verify: a full suite red on both sides is excused only when the change's run prints nothing new about the changed file or function, also when no other check failed first" || bad "silent ids in verify gave: $VSIL"
+[ "$ASIL" = "$XSIL" ] && grep -q 'if (sf.same) { out.sameError.push(c.name); if (sf.silent) out.silent\[c.name\] = sf.silent; }' "$VFS" && [ "$(grep -c 'symbols, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES)' "$VFS")" = 1 ] && [ "$(grep -o 'symbols, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES)' "$VFS" | wc -l | tr -d ' ')" = 2 ] \
     && ok "silent ids: ids red on both sides with no error line on either side are the same failure only when head prints nothing about the change that base did not print and no higher failed count; a new line naming a changed symbol or file, a frame of the changed file in another function, an error line on one side only, a different message, an output that may have been cut on either side and LOKI_E10_SILENT_IDS=0 are refused; a repeated bun name keeps its ids; a head-only id is dropped by the rerun only when the rerun shows it ran and passed, never when the rerun bailed, was cut or lost a line; an added test file is not read as the change; a load-error key is relative" \
     || bad "silent ids gave: $ASIL (want: $XSIL)"
 # EXOGENOUS-RED (closed-set-2, 11.158.0 to 11.164.0: hm155462, oc63960 and pw43305 seeds pass the hidden test and were sealed FAILED on suites and test files the

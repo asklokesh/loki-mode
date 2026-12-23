@@ -91,5 +91,6 @@ held a change that is right (`wrong_holds`).
 | holdout not executed | The held-out test needs a tool this machine does not have. |
 | review did not run | The review tool was down. |
 | Loki could not finish checking; harness-owned failure; verify not proven | The fault is Loki's own. |
+| harness-owned failure, when the dependencies the change names could not be installed | Its checks are not run on older packages. The registry was away for a moment, or the lockfile installs on another machine, and the change is right. |
 | fails the same way on base (environment); test command does not run; no runner or no test command; system interpreter | The project or this machine is the reason, not the change. |
 | other | A line no rule knows is kept word for word and asked about. |

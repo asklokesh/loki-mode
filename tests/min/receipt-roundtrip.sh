@@ -233,6 +233,8 @@ r="$(verdict --pubkey "$PP/good/pubkey.jwk" "$PP/good/flip.dsse.json")"
 [ "$r" = "1 TAMPERED" ] && ok "passport: one changed payload character is TAMPERED" || bad "flipped passport gave: $r"
 r="$(pp "$PP/bad" "$PP/k.pem")"
 case "$r" in MISSING*"not issued"*) ok "passport: a NOT PROVEN run gets none ($r)" ;; *) bad "NOT_PROVEN passport leg gave: $r" ;; esac
+r="$(cd "$ROOT/loki-ts" && env RUN="$T/old-passport/.loki/runs/e10-old" bun -e 'const fs = await import("node:fs"), b = await import("./src/util/receipt_bundle.ts"); fs.mkdirSync(process.env.RUN, { recursive: true }); fs.copyFileSync("../tests/min/fixtures/receipt-without-proof/receipt.json", process.env.RUN + "/receipt.json"); const p = await b.buildPassport(process.env.RUN, process.env); console.log(p.missing ?? "issued");' 2>&1 | tail -1)"
+case "$r" in "not issued: run outcome NOT_PROVEN (its receipt holds no record of a check that fails without the change"*) ok "passport: a run sealed VERIFIED with no proof record is told why it gets none" ;; *) bad "passport reason for an older VERIFIED run: $r" ;; esac
 r="$(pp "$PP/leak" "$PP/k.pem")"
 case "$r" in MISSING*"local paths"*) ok "passport: a receipt holding \$HOME is not published" ;; *) bad "leaked-path passport leg gave: $r" ;; esac
 r="$(pp "$PP/good" "$PP/k.pem" LOKI_PR_PASSPORT=0)"
@@ -1314,7 +1316,7 @@ want='{"words":"NOT_PROVEN,TESTED,NOT_PROVEN (2 of 3),PARTIALLY,VERIFIED,NOT PRO
 [ "$r" = "$want" ] && ok "label version 1: composite, group and refusal receipts name it; a record sealed under a retired word still checks and is read in today's word" || bad "label version 1 gave: $r"
 
 # LABEL RULES (issue 770): every hold on a receipt names the rule, and the check that did not hold or the question for a person, never both and never neither;
-# and docs/dev/label-rules.md lists every rule the code has. Planted faults (each seen red, then restored): a row taken out of the list; basisOfItem giving {}.
+# and docs/dev/label-rules.md lists every rule the code has, with a row of its own for the hold on a dependency install. Planted faults (each seen red, then restored): a row taken out of the list; basisOfItem giving {}.
 r="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" HBW="$HBW" bun -e '
 const { readFileSync } = await import("node:fs"), root = process.env.ROOT!, read = (p: string): string => readFileSync(`${root}/${p}`, "utf8");
 const h = await import("./src/engine10/hold_labels.ts"), closure = read("loki-ts/src/engine10/closure.ts"), seal = read("loki-ts/src/engine10/stages/seal.ts");
@@ -1323,10 +1325,12 @@ const sealed = [...seal.matchAll(/rz\("([^"]+)"/g), ...seal.matchAll(/kind: "([^
 const all = [...new Set([...rules, ...kinds, ...sealed, "review block", "review question", "branch does not merge", "pull request scope", "spec conflict", "implement stopped at its limit", "other"])];
 const listed = new Set(read("docs/dev/label-rules.md").split("\n").filter((l) => /^\| [^|]+ \| [^|]+ \|$/.test(l)).flatMap((l) => l.split("|")[1]!.split(";").map((x) => x.trim())));
 const one = (b: Record<string, unknown>): boolean => typeof b.rule === "string" && (typeof b.check === "string") !== (typeof b.question === "string") && String(b.check ?? b.question).trim() !== "";
+const i = await import("./src/project_model/install.ts"), c = await import("./src/engine10/closure.ts"), dep = c.ruleOf(i.depsBlockLine({ root: ".", cwd: ".", eco: "node", why: "npm ci exited 1" }));
+const depRow = read("docs/dev/label-rules.md").split("\n").some((l) => l.startsWith(`| ${dep}, when the dependencies the change names could not be installed |`));
 const line = { line: "a page lists the invoices", status: "unmet", reason: "a check failed in Loki\u0027s own run: 1 PROVED" };
 const w = JSON.parse(readFileSync(process.env.HBW!, "utf8")) as { held_by: Record<string, unknown>[] };
-console.log(JSON.stringify({ rules: all.length > 50, missing: all.filter((k) => !listed.has(k)), noBasis: all.filter((k) => !one(h.holdBasis(k, "x"))), run: w.held_by.length > 0 && w.held_by.every(one), failed: h.holdBasis("open note", `not addressed: ${line.line}`, [line]).check ?? null, unchecked: h.holdBasis("open note", `not addressed: ${line.line}`, [{ ...line, reason: "there is no proof script for Loki to run" }]).question ?? null }));' 2>&1 | tail -1)"
-want='{"rules":true,"missing":[],"noBasis":[],"run":true,"failed":"the checks of this line, run by Loki on the change","unchecked":"Is this done?"}'
+console.log(JSON.stringify({ deps: depRow, rules: all.length > 50, missing: all.filter((k) => !listed.has(k)), noBasis: all.filter((k) => !one(h.holdBasis(k, "x"))), run: w.held_by.length > 0 && w.held_by.every(one), failed: h.holdBasis("open note", `not addressed: ${line.line}`, [line]).check ?? null, unchecked: h.holdBasis("open note", `not addressed: ${line.line}`, [{ ...line, reason: "there is no proof script for Loki to run" }]).question ?? null }));' 2>&1 | tail -1)"
+want='{"deps":true,"rules":true,"missing":[],"noBasis":[],"run":true,"failed":"the checks of this line, run by Loki on the change","unchecked":"Is this done?"}'
 [ "$r" = "$want" ] && ok "label rules: every rule is in docs/dev/label-rules.md, and every hold of a real receipt names its rule and one check or one question" || bad "label rules gave: $r"
 
 # THE loki-seal PLUGIN'S LABELS (issue 893): one Stop per state, through the shipped hook with a throwaway repository. The hook runs in the session that writes
