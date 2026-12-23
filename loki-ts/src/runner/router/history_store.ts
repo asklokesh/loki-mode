@@ -7,6 +7,7 @@ import { currentLabel } from "../../engine10/types.ts";
 import { withFileLockSync } from "../../util/atomic.ts";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../../util/receipt_signer.ts";
+import { readVerdict } from "../../util/label_gate.ts";
 
 // H4 (R1-16): per-repo, per-shape outcome history, appended at seal. Local runs only; the
 // router reads it as an evidence floor. A missing or corrupt file is a cold read; a write
@@ -128,7 +129,7 @@ export function sealedOutcomesByTier(receipts: readonly ShapedReceipt[]): Sealed
     const c = (byTier[tier] ??= { verified: 0, partial: 0, failed: 0, other: 0, unsealed: 0, total: 0 });
     c.total++;
     if (!receiptSealIntact(receipt)) { c.unsealed++; continue; }
-    const v = currentLabel(String(receipt["verdict"] ?? ""));
+    const v = currentLabel(readVerdict(receipt).verdict); // the label rule of today, never the raw stored word
     if (v === "VERIFIED") c.verified++;
     else if (v === "NOT_PROVEN") c.partial++;
     else if (v === "FAILED") c.failed++;

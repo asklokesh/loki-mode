@@ -20,7 +20,7 @@ import { run } from "../util/shell.ts";
 import { BOLD, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
 import { main as verifyRunMain, verifyReceipt } from "../engine10/verify_cmd.ts";
 import { currentLabel } from "../engine10/types.ts";
-import { runIdGuard } from "../features/receipt_dsse.ts";
+import { outcomeOf, runIdGuard } from "../features/receipt_dsse.ts";
 import { buildAuditBundle, buildPassport, buildReceiptBundle, commitsInRange, receiptsInRange } from "../util/receipt_bundle.ts";
 import { runSecureScan } from "../util/secure_scan.ts";
 import { buildProofFolder } from "../util/receipt_surface.ts";
@@ -121,7 +121,7 @@ function receiptRows(): ReceiptRow[] {
     let sealed: string | null = null;
     try { sealed = statSync(rp).mtime.toISOString(); } catch { /* none */ }
     const usd = obj(d["cost"])["usd"];
-    rows.push({ id, verdict: typeof d["verdict"] === "string" ? currentLabel(d["verdict"]) : null, sealed, cost_usd: typeof usd === "number" ? usd : null });
+    rows.push({ id, verdict: typeof d["verdict"] === "string" ? currentLabel(outcomeOf(d)) : null, sealed, cost_usd: typeof usd === "number" ? usd : null });
   }
   return rows.sort((x, y) => ((x.sealed ?? "") === (y.sealed ?? "") ? (x.id < y.id ? 1 : -1) : (x.sealed ?? "") < (y.sealed ?? "") ? 1 : -1));
 }
@@ -253,7 +253,7 @@ async function mdProof(id: string | undefined): Promise<number> {
   const notProven = Array.isArray(r["not_proven"]) ? (r["not_proven"] as unknown[]).filter((x): x is string => typeof x === "string") : [];
   const usd = obj(r["cost"])["usd"];
   const out: string[] = [];
-  out.push(`**Loki receipt \`${runId}\`: ${s("verdict") || "verdict unknown"}** (signature ${v.verdict})`, "");
+  out.push(`**Loki receipt \`${runId}\`: ${s("verdict") ? currentLabel(outcomeOf(r)) : "verdict unknown"}** (signature ${v.verdict})`, "");
   if (s("base_sha") && s("head_sha")) out.push(`- Commits: \`${s("base_sha").slice(0, 12)}..${s("head_sha").slice(0, 12)}\``);
   if (checks.length) out.push(`- Checks: ${count("pass")} passed, ${count("fail")} failed, ${count("not_run")} not run`);
   if (notProven.length) out.push(`- Not proven: ${notProven.join("; ")}`);
@@ -280,15 +280,15 @@ function runReceiptPath(id: string): string | null {
   return existsSync(p) ? p : null;
 }
 
-// Badge text for a run receipt. Green needs BOTH the signature check (verifyReceipt) and the
-// receipt's own verdict to say VERIFIED; nothing else earns a badge.
+// Badge text for a run receipt. Green needs BOTH the signature check (verifyReceipt) and the word the
+// label rule reads in the receipt today (outcomeOf, as the Hub and loki verify read it); nothing else earns a badge.
 async function runBadgeMd(receiptPath: string, linkUrl?: string): Promise<{ md: string | null; why: string }> {
   const bound = runIdGuard(receiptPath, basename(dirname(receiptPath))); // same run-id binding as loki verify: a copied receipt earns no badge
   if (bound) return { md: null, why: `TAMPERED (${bound})` };
   const v = await verifyReceipt(receiptPath);
   let verdict = "";
   try {
-    verdict = String((JSON.parse(readFileSync(receiptPath, "utf8")) as Record<string, unknown>)["verdict"] ?? "");
+    verdict = outcomeOf(JSON.parse(readFileSync(receiptPath, "utf8")) as Record<string, unknown>);
   } catch {
     /* unreadable receipt: verifyReceipt already reports it */
   }
@@ -297,7 +297,7 @@ async function runBadgeMd(receiptPath: string, linkUrl?: string): Promise<{ md: 
     : v.verdict === "VERIFIED" && verdict === "ALREADY_SATISFIED" ? "ALREADY SATISFIED"
     : "";
   const md = headline ? renderProofBadge(headline, linkUrl) : null;
-  return { md, why: `signature check ${v.verdict}${v.reasons.length ? ` (${v.reasons.join("; ")})` : ""}, receipt verdict ${verdict || "unknown"}` };
+  return { md, why: `signature check ${v.verdict}${v.reasons.length ? ` (${v.reasons.join("; ")})` : ""}, receipt reads ${verdict || "unknown"}` };
 }
 
 async function printRunBadge(receiptPath: string): Promise<number> {
