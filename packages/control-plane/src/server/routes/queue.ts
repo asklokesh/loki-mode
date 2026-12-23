@@ -514,6 +514,7 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
       ...(hasTable(sqlite, "stops") ? ["not exists (select 1 from stops s where s.lifted_at is null and (s.kind = 'all' or (s.kind = 'org' and s.target = queue_items.org_id) or (s.kind = 'goal' and substr(queue_items.ref, 1, length(s.target) + 6) = 'part:' || s.target || ':' and (s.org_id is null or s.org_id = queue_items.org_id)) or (s.kind = 'run' and queue_items.ref = 'run:' || s.target and (s.org_id is null or s.org_id = queue_items.org_id))))"] : []), // a stopped scope hands out nothing, also what is queued after the stop
       ...(hasEndings(sqlite) ? ["held_reason is null"] : []), // a held item waits for a person and is never leased
       ...(Array.isArray(b.can) && b.can.includes("tries") ? [] : [`(request is null or request not like '%"tries":%')`]), // an older runner would run it once
+      ...(Array.isArray(b.can) && b.can.includes("split") ? [] : [`(request is null or request not like '%"split":%')`]), // an older runner would build it as one run
       DEFERRED_UNTIL]; // F5 (#828): an item handed back for a provider wait is not leased before its not_before
     const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && (!hasRepo || files.free.length) ? [...full, ...files.free] : []), ...files.skip, ...capped, ...wide, ...(o.org !== undefined ? [o.org] : []), now];
     const pick = sqlite.query(`select * from queue_items where ${where.join(" and ")} order by priority desc, created_at, rowid limit 1`).get(...args) as Row | null;
@@ -907,13 +908,15 @@ const askingOrg = (): string | null => { const a = currentActor(); return a && a
 
 /** Said of an item that asks for several tries: only a runner that names "tries" in its lease takes it, so an older one never runs it once without a word. */
 const TRIES_WAITS = "Waits for a runner that can make several tries.";
+/** The same for work asked for in parts: only a runner that names "split" takes it. */
+const PARTS_WAITS = "Waits for a runner that can build in parts.";
 /** One start item from a Hub click. Only the options the user set are carried, each checked as the start route checks it (runFlags); a cost cap
  *  the user did not set is never added. A retry passes the change id of the run it retries, so the new run joins the same change. */
 export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOpts; via: string; from_run?: string; changeId?: string | null; /** what the person wants the new run to do differently; it becomes a direction once the run exists */ note?: string | null; /** the person the Hub itself starts this for */ by?: string | null }): QueueResult {
   const m = HUB_ISSUE.exec(s.ref.trim());
   if (!m) return { status: 400, body: { error: "A run on another machine starts from a GitHub issue (owner/repo#N); start this task on the machine that has the folder, or open an issue for it.", code: "not_queueable" } };
   const o = s.opts ?? {};
-  const fl = runFlags({ provider: o.provider, model: o.model, budget: o.budget, roles: o.roles, tries: o.tries });
+  const fl = runFlags({ provider: o.provider, model: o.model, budget: o.budget, roles: o.roles, tries: o.tries, split: o.split });
   if (!fl.ok) return bad(fl.error, "bad_options");
   const request: Record<string, unknown> = { via: s.via };
   if (fl.provider) request.provider = fl.provider;
@@ -921,6 +924,7 @@ export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOp
   if (fl.budget) request.budget = fl.budget;
   if (fl.roleArgs.length) request.roles = Object.fromEntries(Object.entries(o.roles as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== ""));
   if (fl.env.LOKI_E10_ATTEMPTS !== undefined) request.tries = Number(fl.env.LOKI_E10_ATTEMPTS);
+  if (o.split === true) request.split = true;
   if (s.from_run) request.from_run = s.from_run;
   if (s.by) request.by = s.by;
   const repo = normRepo(m[1]!);
@@ -933,7 +937,7 @@ export function enqueueHubBrief(sqlite: Database, s: { brief: string; repo: stri
   if (!briefTextOk(brief)) return bad("a brief for a run on another machine is 1 to 8000 characters, does not start with a dash and has no control characters", "bad_brief");
   if (!REPO_RE.test(s.repo) || s.repo.startsWith("checkout.local/")) return bad("a brief for a run on another machine needs the GitHub repository it runs in (owner/name)", "not_queueable");
   const o = s.opts ?? {};
-  const fl = runFlags({ provider: o.provider, model: o.model, budget: o.budget, roles: o.roles, tries: o.tries });
+  const fl = runFlags({ provider: o.provider, model: o.model, budget: o.budget, roles: o.roles, tries: o.tries, split: o.split });
   if (!fl.ok) return bad(fl.error, "bad_options");
   const request: Record<string, unknown> = { via: s.via, brief };
   if (s.by) request.by = s.by;
@@ -942,6 +946,7 @@ export function enqueueHubBrief(sqlite: Database, s: { brief: string; repo: stri
   if (fl.budget) request.budget = fl.budget;
   if (fl.roleArgs.length) request.roles = Object.fromEntries(Object.entries(o.roles as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== ""));
   if (fl.env.LOKI_E10_ATTEMPTS !== undefined) request.tries = Number(fl.env.LOKI_E10_ATTEMPTS);
+  if (o.split === true) request.split = true;
   const repo = normRepo(s.repo);
   const r = enqueue(sqlite, { kind: "start", ref: briefRef(repo, brief), repo, request }, { org: askingOrg() });
   if (r.status === 200 || r.status === 201) keepFootprint(sqlite, (r.body.item as QueueItemOut).id, repo, brief);
@@ -952,7 +957,7 @@ export function enqueueHubBrief(sqlite: Database, s: { brief: string; repo: stri
 export function hubQueuedAnswer(sqlite: Database, r: QueueResult, extra: Record<string, unknown> = {}): QueueResult {
   if (r.status !== 200 && r.status !== 201) return { status: r.status, body: { ok: false, ...r.body, ...extra } };
   const item = r.body.item as QueueItemOut, row = sqlite.query("select * from queue_items where id = ?").get(item.id) as Row;
-  return { status: 200, body: { ok: true, state: "queued", queued: true, item_id: item.id, run_id: null, source_id: null, runs: [], poll: `/v1/queue/items/${item.id}`, item: itemView(sqlite, row), deduped: r.body.deduped === true, ...(item.state === "queued" && (item.request as { tries?: unknown } | null)?.tries !== undefined ? { waits: TRIES_WAITS } : {}), ...extra } };
+  return { status: 200, body: { ok: true, state: "queued", queued: true, item_id: item.id, run_id: null, source_id: null, runs: [], poll: `/v1/queue/items/${item.id}`, item: itemView(sqlite, row), deduped: r.body.deduped === true, ...(item.state === "queued" && (item.request as { tries?: unknown } | null)?.tries !== undefined ? { waits: TRIES_WAITS } : {}), ...(item.state === "queued" && (item.request as { split?: unknown } | null)?.split === true ? { waits: PARTS_WAITS } : {}), ...extra } };
 }
 
 /** POST /v1/start (and /v1/runs) as an enqueue, or null when this start is not for the queue (the caller spawns it as before). remote: the
@@ -969,10 +974,10 @@ export function hubStart(ctx: RouteCtx, body: unknown, loopback = true): QueueRe
   if (!m && target !== "") {
     const named = typeof b.repo === "string" ? b.repo.trim() : "";
     const gh = REPO_RE.test(named) && !named.startsWith("/") && !named.startsWith(".") ? named : named !== "" ? resolveRepo(ctx.db, named)?.ownerName ?? null : null;
-    if (gh) return hubQueuedAnswer(ctx.sqlite, enqueueHubBrief(ctx.sqlite, { brief: target, repo: gh, opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles, tries: b.tries }, via: "start" }));
+    if (gh) return hubQueuedAnswer(ctx.sqlite, enqueueHubBrief(ctx.sqlite, { brief: target, repo: gh, opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles, tries: b.tries, split: b.split }, via: "start" }));
   }
   if (!m && loopback) return null;
-  return hubQueuedAnswer(ctx.sqlite, enqueueHubStart(ctx.sqlite, { ref: target, opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles, tries: b.tries }, via: "start" }));
+  return hubQueuedAnswer(ctx.sqlite, enqueueHubStart(ctx.sqlite, { ref: target, opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles, tries: b.tries, split: b.split }, via: "start" }));
 }
 
 /** POST /v1/repos/start-issues as enqueues, one item per issue, or null when it is not for the queue. Each issue answers queued with its item id,

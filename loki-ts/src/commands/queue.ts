@@ -670,14 +670,14 @@ async function lookItem(request: Record<string, unknown> | null, dir: string, ba
   return { ...said, commit: commitOf(dir, "HEAD") };
 }
 
-/** HUB-QUEUE: the `loki start` flags and env a Hub start item carries (provider, model, budget, roles, tries), checked by the Hub's own runFlags. Only
+/** HUB-QUEUE: the `loki start` flags and env a Hub start item carries (provider, model, budget, roles, tries, split), checked by the Hub's own runFlags. Only
  *  what the user set is in the item, so a cap is passed only when the user gave one. A value runFlags refuses fails the item (never dropped). */
 export async function itemStartFlags(request: Record<string, unknown> | null): Promise<{ flags: string[]; env: Record<string, string> } | { error: string }> {
   const r = request ?? {}, by: Record<string, string> = typeof r.by === "string" && /^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$/.test(r.by) ? { LOKI_ACTOR: r.by } : {}; // #862: who asked, as the Hub says
-  if (r.provider === undefined && r.model === undefined && r.budget === undefined && r.roles === undefined && r.tries === undefined) return { flags: [], env: by };
+  if (r.provider === undefined && r.model === undefined && r.budget === undefined && r.roles === undefined && r.tries === undefined && r.split === undefined) return { flags: [], env: by };
   try {
     const { runFlags } = await import("../../../packages/control-plane/src/server/spawn.ts");
-    const fl = runFlags({ provider: r.provider, model: r.model, budget: r.budget, roles: r.roles, tries: r.tries });
+    const fl = runFlags({ provider: r.provider, model: r.model, budget: r.budget, roles: r.roles, tries: r.tries, split: r.split });
     return fl.ok ? { flags: fl.flags, env: { ...fl.env, ...by } } : { error: `the item's options were refused: ${fl.error}` };
   } catch (e) { return { error: `could not read the item's options: ${e instanceof Error ? e.message : String(e)}` }; }
 }
@@ -1184,8 +1184,8 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       let lr: { status: number; body: Record<string, unknown> };
       if (again) lr = { status: 200, body: { item: again.item, lease_token: again.lease_token, ...(again.lease_epoch === undefined ? {} : { lease_epoch: again.lease_epoch }) } };
       else try {
-        lr = await cp.call("POST", "/v1/queue/lease", o.task ? { owner, kinds: ["task"], lease_seconds: leaseSec } : { owner, kinds: leaseKinds, can: ["tries"], ...(anyRepo ? {} : { repo }), lease_seconds: leaseSec });
-        while (!o.task && lr.status === 400 && leaseKinds.length > 1) { leaseKinds = leaseKinds.includes("look") ? leaseKinds.filter((k) => k !== "look") : leaseKinds.includes("scan") ? leaseKinds.filter((k) => k !== "scan") : leaseKinds.length > 2 ? leaseKinds.slice(0, -1) : ["start"]; lr = await cp.call("POST", "/v1/queue/lease", { owner, kinds: leaseKinds, can: ["tries"], ...(anyRepo ? {} : { repo }), lease_seconds: leaseSec }); }
+        lr = await cp.call("POST", "/v1/queue/lease", o.task ? { owner, kinds: ["task"], lease_seconds: leaseSec } : { owner, kinds: leaseKinds, can: ["tries", "split"], ...(anyRepo ? {} : { repo }), lease_seconds: leaseSec });
+        while (!o.task && lr.status === 400 && leaseKinds.length > 1) { leaseKinds = leaseKinds.includes("look") ? leaseKinds.filter((k) => k !== "look") : leaseKinds.includes("scan") ? leaseKinds.filter((k) => k !== "scan") : leaseKinds.length > 2 ? leaseKinds.slice(0, -1) : ["start"]; lr = await cp.call("POST", "/v1/queue/lease", { owner, kinds: leaseKinds, can: ["tries", "split"], ...(anyRepo ? {} : { repo }), lease_seconds: leaseSec }); }
       }
       catch (e) { lr = { status: 0, body: { error: e instanceof Error ? e.message : String(e) } }; }
       if (lr.status !== 200 || !(lr.body.item && lr.body.lease_token)) dropCheckoutLock(d.lokiDir, lockId);
