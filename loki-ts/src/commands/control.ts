@@ -2044,6 +2044,8 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     return stopOneGoal(env, id, reason);
   }
   if (sub === "stop" && rest[0] === "--all") return rest.length === 1 ? await killSwitch(env) : (process.stderr.write(`loki control stop --all: unexpected argument '${rest[1]}'\nUsage: loki control stop [--all | --goal ID [--reason TEXT]]\n`), 2);
+  // help and a wrong flag of share and link are answered with the Hub off too: neither reaches a Hub
+  if ((sub === "share" || sub === "link") && rest.some((a) => a === "-h" || (a.startsWith("--") && !["--port", "--name", "--cert", "--key", "--setup"].includes(a)))) return (sub === "share" ? shareCmd : linkCmd)(rest, env);
   if (env.LOKI_CONTROL === "0") { process.stdout.write(`${OFF_LINE}\n`); return 0; }
   switch (sub) {
     case "serve": return serve(rest, env);
