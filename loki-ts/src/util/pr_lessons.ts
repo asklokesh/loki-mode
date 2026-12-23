@@ -1503,6 +1503,8 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
       const scan = await scanBeforePush({ repoDir, base: proofHead, ref: `refs/heads/${headRef}`, branch: headRef }); // PUSH-SCAN: what this push adds to the pull request; a branch that is already public cannot go back to a draft, so an unfinished scan prints its line
       if (scan.refusal) throw new GhError((await import("../engine10/stages/seal.ts")).secretPushLine(scan.refusal));
       if (scan.note) process.stderr.write(pushScanNoteLine(scan.note, headRef));
+      const go = process.env["LOKI_UPDATE_GO"]; // the Hub that started this takes the file away on a stop
+      if (go && !existsSync(go)) throw new GhError("work was stopped, so nothing was pushed");
       push(headRef, origin!);
       pushed = true;
       if (result) { // the result on the pull request is of the head before this push

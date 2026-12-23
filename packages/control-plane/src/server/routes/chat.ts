@@ -307,13 +307,18 @@ export function mount(ctx: RouteCtx): void {
   };
   const person = (c: Context): Response | null => (currentActor()?.kind === "service" ? c.json({ error: "A person does this. An agent or a service cannot.", code: "person_only" }, 403) : null);
 
-  /** The lines of the Hub's own Talk threads that led to this work, held to the caller's organisation. They need no chat door. */
+  /** The Talk lines that led to this work, held to the caller's organisation: what the person asked, the plan they said yes to, that it started and how it ended.
+   *  Whoever may see the work sees these; the rest of the thread is the person's own. They need no chat door. */
   const talkLines = (work: string) => {
     if (!ctx.sqlite || !work) return [];
     const a = currentActor(), mine = a && a.kind !== "owner" ? a.orgId : org();
-    const rows = sql().query(`select l.id id, l.by by_, l.text text, l.at at, t.person person from talk_lines l join talk_threads t on t.id = l.thread_id and t.org_id = l.org_id
-      where l.org_id = ? and l.thread_id in (select id from talk_threads where org_id = ? and (work = ? or work in (select change_id from work_index where id = ?)) union select thread_id from talk_lines where org_id = ? and item_id = ?) order by l.at, l.id`)
-      .all(mine, mine, work, work, mine, work) as { id: string; by_: string; text: string; at: string; person: string }[];
+    type Said = { id: string; by_: string; text: string; at: string; person: string; thread: string };
+    const lines = "select l.id id, l.by by_, l.text text, l.at at, t.person person, l.thread_id thread from talk_lines l join talk_threads t on t.id = l.thread_id and t.org_id = l.org_id where l.org_id = ?";
+    const plans = sql().query(`${lines} and l.waits is not null and l.item_id in (select id from queue_items where id = ? or change_id = ? or change_id in (select change_id from work_index where id = ?)) order by l.at, l.id`).all(mine, work, work, work) as Said[];
+    const rows = plans.flatMap((p) => {
+      const near = (where: string, order: "asc" | "desc"): Said[] => sql().query(`${lines} and l.thread_id = ? and ${where} order by l.at ${order}, l.id ${order} limit 1`).all(mine, p.thread, p.at) as Said[];
+      return [...near("l.by = 'person' and l.at <= ?", "desc"), p, ...near("l.by = 'loki' and l.text like 'Started. %' and l.at >= ?", "asc"), ...(sql().query(`${lines} and l.id = ?`).all(mine, `tl_end_${p.id}`) as Said[])];
+    });
     return rows.map((l) => ({ id: l.id, who: l.by_ === "loki" ? "Loki" : l.person, person: l.by_ === "loki" ? null : l.person, kind: l.by_ === "loki" ? "say" : "ask", text: l.text, at: l.at }));
   };
   app.get("/v1/chat/thread", (c) => {

@@ -993,8 +993,8 @@ await leg("a phone signs in as the owner through the network app: one link, once
   const row = (await hit(t, "GET", "/v1/sessions", { tok: OWNER })).json.sessions.find((x: { how: string }) => x.how === "phone");
   eq([(await hit(t, "DELETE", `/v1/sessions/${row?.id}`, { tok: OWNER })).status, (await at(f, "GET", "/v1/whoami", { tok: lkb })).status], [200, 401], "it is in the list, and ending it there ends it");
   eq((t.db.$client.query("select kind from actions where kind like 'open.phone%'").all() as { kind: string }[]).map((x) => x.kind), ["open.phone"], "its use is in the audit log");
-  const g = far(true); for (let i = 0; i < 10; i++) await at(g, "GET", "/open/aaaa-aaaa");
-  eq([(await at(g, "GET", mk())).status, (await at(g, "GET", mk(), { peer: "10.1.2.4" })).status], [429, 200], "ten wrong links stop that device, and no other");
+  const g = far(true), from = Date.now(), wrong = [1, 2].map(async () => [(await at(g, "GET", "/open/aaaa-aaaa")).status, Date.now() - from]), right = await at(g, "GET", mk()), took = Date.now() - from, late = await Promise.all(wrong);
+  eq([right.status, took < 900, late.map((x) => x[0]), late.map((x) => x[1]! >= 990).every(Boolean), Math.max(...late.map((x) => x[1]!)) >= 1990], [200, true, [403, 403], true, true], "wrong links wait their turn, one a second for all callers together; a right one is never held up");
 });
 await leg("the certificate this computer makes: a key only its owner reads, every address and name, made again when one is new; one the person gave is left alone", async () => {
   const d = await import(join(ROOT, "packages/control-plane/src/server/routes/door.ts")), dir = join(T, `cert-${++n}`), file = join(dir, "share.json"); mkdirSync(dir, { recursive: true });

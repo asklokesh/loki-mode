@@ -301,12 +301,13 @@ export function credentialStorePaths(env: NodeJS.ProcessEnv = process.env, cwd?:
   return [...out];
 }
 
+const nameRules = secretPaths.rules as { kind: string; glob?: string; name?: string }[];
+/** The names of the shared list that mark a file, or everything in a folder, as a secret anywhere, a checkout included. */
+export const SECRET_FILE_GLOBS = nameRules.flatMap((r) => (r.kind === "file" && r.glob ? [r.glob] : [])), SECRET_DIRS = nameRules.flatMap((r) => (r.kind === "dir" && r.name ? [r.name] : []));
 /** The secret-named files of a checkout that git does not track (.env*, *.pem, anything in .aws/ or .ssh/: the file and dir rules of the same list), as absolute
  *  paths. A tracked one is the project's own text and is in every clone; an untracked one is a person's, so a confined session never reads it. */
 export function untrackedSecretFiles(cwd: string): string[] {
-  const rules = secretPaths.rules as { kind: string; glob?: string; name?: string }[];
-  const file = rules.flatMap((r) => (r.kind === "file" && r.glob ? [new RegExp(`^${r.glob.split("*").map(escapeRegex).join("[^/]*")}$`)] : []));
-  const dirs = new Set(rules.flatMap((r) => (r.kind === "dir" && r.name ? [r.name] : [])));
+  const file = SECRET_FILE_GLOBS.map((g) => new RegExp(`^${g.split("*").map(escapeRegex).join("[^/]*")}$`)), dirs = new Set(SECRET_DIRS);
   const r = spawnSync("git", ["-C", cwd, "-c", "core.fsmonitor=false", "ls-files", "-z", "--others", "--", ":(exclude,glob)**/node_modules/**"], { encoding: "utf8", timeout: 30_000, maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
   if (r.status !== 0) return [];
   return r.stdout.split("\0").filter((p) => {

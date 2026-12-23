@@ -530,7 +530,7 @@ export const REGISTRY: readonly CmdSpec[] = [
 ];
 
 /** Hub parts and documented features with their evidence (#777). The Hub page "What is real today" reads this list (hub rows in
- *  ui/src/lib/pages.ts); state is the release state: live (released and on), prev (released, off until the switch in `behind` is
+ *  ui/src/lib/real.ts); state is the release state: live (released and on), prev (released, off until the switch in `behind` is
  *  set), none (not built). A suite basis names the tree its log ran on. Preview switch names are the ones the code reads
  *  (queue.ts queueOn, tenancy.ts tenancyOn, serve.ts LOKI_CP_ACCURACY, ask.ts askEnabled, outbox.ts outboxOn). */
 export type FeatureState = "live" | "prev" | "none";

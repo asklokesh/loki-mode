@@ -9,6 +9,8 @@ export type Actor = { kind: "owner"; label: string; /** the id of the browser si
 export const actorStore = new AsyncLocalStorage<Actor>();
 /** The actor of the request being handled. Every /v1 request has one (auth.ts apiGuard); null outside a request. */
 export const currentActor = (): Actor | null => actorStore.getStore() ?? null;
+/** Set while a request that came through the away address is handled (routes/door.ts cameAway), so its audit rows say so. */
+export const awayStore = new AsyncLocalStorage<true>();
 /** What the Hub itself is called when it acts outside a request (a timer, a start). */
 export const HUB_SERVICE = "service:loki-hub";
 /** The name recorded for the current request: the signed-in person or the named service whose token it carries; outside a request, the Hub itself.

@@ -18,7 +18,7 @@ CREATE TABLE `estate_starts` (`id` text PRIMARY KEY NOT NULL, `org_id` text NOT 
 --> statement-breakpoint
 CREATE INDEX `estate_starts_rule` ON `estate_starts` (`org_id`,`rule_id`);
 --> statement-breakpoint
-CREATE TABLE `change_updates` (`org_id` text NOT NULL, `change_id` text NOT NULL, `base` text NOT NULL, `at` text NOT NULL, `result` text NOT NULL, `note` text, PRIMARY KEY(`org_id`, `change_id`, `base`));
+CREATE TABLE `change_updates` (`org_id` text NOT NULL, `change_id` text NOT NULL, `base` text NOT NULL, `at` text NOT NULL, `result` text NOT NULL, `note` text, `head` text, `was` text, PRIMARY KEY(`org_id`, `change_id`, `base`));
 --> statement-breakpoint
 CREATE TABLE `stations` (`id` text PRIMARY KEY NOT NULL, `org_id` text NOT NULL, `name` text NOT NULL, `address` text NOT NULL, `secret_ref` text, `state` text NOT NULL, `by` text NOT NULL, `at` text NOT NULL, `last_test` text, `last_test_ok` integer);
 --> statement-breakpoint

@@ -1,8 +1,8 @@
 // What is real today (Settings): which parts of the Hub and which documented features are released, what shows each one works (a real run, a test suite, or code
-// only), and which are not built. The rows come from the CLI's evidence registry (lib/pages.ts REAL and REAL_FEATURES, read from loki-ts/src/cli/registry.ts FEATURES, #777).
+// only), and which are not built. The rows come from the CLI's evidence registry (lib/real.ts REAL and REAL_FEATURES, read from loki-ts/src/cli/registry.ts FEATURES, #777).
 // One table: part, state and what shows it. The basis and how the part is reached are in the row's panel. Static.
 import { useState } from "react";
-import { EVIDENCE_WORD, REAL, REAL_FEATURES, type RealRow } from "../lib/pages";
+import { EVIDENCE_WORD, REAL, REAL_FEATURES, type RealRow } from "../lib/real";
 import { setQuery, useRoute } from "../lib/router";
 import { PageHead, SidePanel, Fold } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";

@@ -20,12 +20,12 @@ import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { readRunnerBaseId } from "../../../../../loki-ts/src/e10ext/runner_report.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import type { Database } from "bun:sqlite";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mergeFor } from "../diffstat.ts";
 import { defaultGh } from "../repos.ts";
 import { stoppedFor } from "../stopper.ts";
-import { headMoved } from "./stations.ts";
+import { askAgain, headMoved } from "./stations.ts";
 import { switchOn } from "./switches.ts";
 
 type ChangeRow = typeof changes.$inferSelect;
@@ -133,13 +133,39 @@ const waitingRowsOf = (sqlite: Database, org: string) => sqlite.query("select w.
 export function waitingChanges(sqlite: Database, org: string): WaitingChange[] {
   return waitingRowsOf(sqlite, org).flatMap((w) => {
     const range = rangeOfRun(sqlite, w.source, w.run);
-    return range ? [{ id: w.id, repo: w.repo ?? "", pr_url: w.pr_url, ...range }] : [];
+    return range ? [{ id: w.id, repo: w.repo ?? "", pr_url: w.pr_url, ...tipOf(sqlite, org, w.id, range) }] : [];
   });
+}
+/** The base and head of a change now: those of Loki's newest update of the branch its latest run delivered, else the run's own. */
+export function tipOf(sqlite: Database, org: string, change: string, run: { base: string; head: string }): { base: string; head: string } {
+  return (sqlite.query("select base, head from change_updates where org_id = ? and change_id = ? and was = ? and head is not null order by at desc limit 1").get(org, change, run.head) as { base: string; head: string } | null) ?? run;
 }
 const KEEP_MS = 60_000;
 
+// The updates this Hub runs now, one per change; the app other machines reach shares the store, so it ends them too. go: a file the update looks for right before
+// it pushes (util/pr_lessons.ts), so one whose signal did not arrive, or that an earlier process of this Hub started, pushes nothing after a stop.
+interface Going { org: string; go: string | null; pid: number; stopped: boolean }
+const going = new WeakMap<Database, Map<string, Going>>();
+const goingOf = (sqlite: Database): Map<string, Going> => { let m = going.get(sqlite); if (!m) going.set(sqlite, (m = new Map())); return m; };
+/** Ends one update with what it started (it leads a process group); returns why it could not be reached. */
+function endUpdate(g: Going): string | null {
+  g.stopped = true;
+  if (g.go) rmSync(g.go, { force: true });
+  if (g.pid <= 1) return null;
+  try { process.kill(-g.pid, "SIGTERM"); return null; } catch (e) { return (e as NodeJS.ErrnoException).code === "ESRCH" ? null : (e as Error).message; }
+}
+/** Stop everything ends the updates too; org null is every organisation. Returns what could not be reached. */
+export function endUpdates(sqlite: Database, dir: string | null, org: string | null): string[] {
+  const missed: string[] = [], own = goingOf(sqlite);
+  for (const [id, g] of own) if (org === null || g.org === org) { const why = endUpdate(g); if (why) missed.push(`the update of ${id}: ${why}`); }
+  try {
+    for (const f of dir ? readdirSync(dir) : []) if (f.endsWith(".go") && (org === null || readFileSync(join(dir!, f), "utf8") === org)) rmSync(join(dir!, f), { force: true });
+  } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") missed.push(`updates of an earlier process: ${(e as Error).message}`); }
+  return missed;
+}
+
 export function mount(ctx: RouteCtx): void {
-  const sqlite = ctx.sqlite ?? ctx.db.$client, requests = ctx.requests ?? new StartRequests(null), updating = new Set<string>();
+  const sqlite = ctx.sqlite ?? ctx.db.$client, requests = ctx.requests ?? new StartRequests(null), updating = goingOf(sqlite);
   /** The pull request of a change as owner/repo#N, only when it is still open on this Hub's reading (a merged or closed one cannot be updated). */
   const prOf = (r: ChangeRow): { ref: string; repo: string } | { why: string } => {
     const m = r.prUrl ? PR_URL.exec(r.prUrl) : null;
@@ -185,31 +211,55 @@ export function mount(ctx: RouteCtx): void {
   });
 
   /** The one update of one change: the button and the keep-up pass both come here. */
-  async function startOn(row: ChangeRow, may: { ref: string; dir: string }, url: string | undefined, then?: (say: string) => void): Promise<{ request: string } | { error: string }> {
+  async function startOn(row: ChangeRow, may: { ref: string; dir: string }, url: string | undefined, then?: (say: string, stopped: boolean) => void): Promise<{ request: string } | { error: string }> {
     const last = row.lastRunId && row.lastSourceId ? traceOfRun(ctx.db, row.lastSourceId, row.lastRunId) : null;
     const ids = (say: string) => JSON.stringify({ trace_id: last ?? traceOfAct(null, `change:${row.changeId}`), source: row.lastSourceId, run: row.lastRunId, goal: null, work: row.changeId, session: null, say: clipSay(say) });
     const argv = [ctx.startBin ?? "loki", "address", may.ref, "--watch", "--once", "--update", "--post"];
     const who = actorLabel(), r = requests.open({ kind: "change.update", target: may.ref, cwd: may.dir });
     r.command = argv.slice(1).join(" ");
-    updating.add(row.changeId);
+    const org = row.orgId ?? ownerOrgId(), own: Going = { org, go: requests.dir && r.log ? join(requests.dir, `${r.id}.go`) : null, pid: 0, stopped: false };
+    if (own.go) try { writeFileSync(own.go, org, { mode: 0o600 }); } catch (e) { return { error: `the update could not be written down: ${(e as Error).message}` }; }
+    updating.set(row.changeId, own);
+    // a stop pressed on another Hub of this store is only in the store
+    const watch = setInterval(() => { try { if (!own.stopped && stoppedFor(sqlite, { org })) endUpdate(own); } catch { clearInterval(watch); } }, 1000);
+    watch.unref?.();
     const ended = (code?: number | null, signal?: NodeJS.Signals | null): void => {
+      clearInterval(watch);
+      if (own.go) rmSync(own.go, { force: true });
       requests.exited(r, code, signal);
       updating.delete(row.changeId);
-      const say = sayOfLog(logTail(r.log, 40)) ?? `Not updated: loki stopped${code ? ` with code ${code}` : signal ? ` on ${signal}` : ""} and said nothing. Look at the pull request.`;
+      const said = sayOfLog(logTail(r.log, 40)), say = own.stopped && !(said && stateOfSay(said) === "updated") ? "Not updated: work was stopped. Look at the pull request." : said ?? `Not updated: loki stopped${code ? ` with code ${code}` : signal ? ` on ${signal}` : ""} and said nothing. Look at the pull request.`;
       audit(ctx.db, { actor: who, kind: UPDATE_KINDS[1], target: row.changeId, result: stateOfSay(say) === "not_updated" ? "refused" : "ok", org: row.orgId, detail: ids(say) });
-      if (stateOfSay(say) === "updated") headMoved(sqlite, row.orgId ?? ownerOrgId(), row.changeId);
-      then?.(say);
+      then?.(say, own.stopped);
+      if (stateOfSay(say) !== "updated") return;
+      headMoved(sqlite, org, row.changeId); // until the new head is known, no older answer counts for it
+      void newTip(row, may.ref.split("#")[0]!, say).then((tip) => { if (tip) askAgain(sqlite, org, row.changeId, tip, clipSay(say)); }).catch(() => undefined);
     };
-    const ran = await (ctx.spawnImpl ?? spawnStart)(argv, may.dir, ended, { LOKI_CONTROL: "0", ...hubEnv(url) }, r.log ? { logFile: r.log } : {});
+    const ran = await (ctx.spawnImpl ?? spawnStart)(argv, may.dir, ended, { LOKI_CONTROL: "0", ...hubEnv(url), ...(own.go ? { LOKI_UPDATE_GO: own.go } : {}) }, r.log ? { logFile: r.log } : {});
     if ("error" in ran) {
+      clearInterval(watch);
+      if (own.go) rmSync(own.go, { force: true });
       updating.delete(row.changeId);
       audit(ctx.db, { actor: who, kind: UPDATE_KINDS[0], target: row.changeId, result: "refused", org: row.orgId, detail: ids(ran.error) });
-      then?.(`Not updated: ${ran.error}`);
+      then?.(`Not updated: ${ran.error}`, own.stopped);
       return { error: ran.error };
     }
     r.pid = ran.pid;
+    if (!ctx.spawnImpl) own.pid = ran.pid; // a stand-in's number is nobody's process
+    if (own.stopped) endUpdate(own); // stopped while it was starting
     audit(ctx.db, { actor: who, kind: UPDATE_KINDS[0], target: row.changeId, result: "ok", org: row.orgId, detail: ids(`Update of ${may.ref} started by ${who}.`) });
     return { request: r.id };
+  }
+
+  /** The two commits an update names by their first letters, in full, and the head it was made from; null when the code host does not say. */
+  async function newTip(row: ChangeRow, repo: string, say: string): Promise<{ base: string; head: string; was: string } | null> {
+    const m = /^Updated on .+? at ([0-9a-f]{12})\. .*? for head ([0-9a-f]{12})/.exec(say);
+    const w = sqlite.query("select latest_source source, latest_run run from work_index where change_id = ? limit 1").get(row.changeId) as { source: string; run: string } | null;
+    const was = w ? rangeOfRun(sqlite, w.source, w.run)?.head : undefined;
+    if (!m || !was) return null;
+    const full = async (short: string): Promise<string | null> => { const r = await (ctx.ghImpl ?? defaultGh)(["api", `repos/${repo}/commits/${short}`, "--jq", ".sha"]), sha = r.stdout.trim(); return r.code === 0 && /^[0-9a-f]{40}$/.test(sha) && sha.startsWith(short) ? sha : null; };
+    const base = await full(m[1]!), head = await full(m[2]!);
+    return base && head ? { base, head, was } : null;
   }
 
   // KEEP UP: with the switch keep_up on, a change that waits for a person is brought up to date once for each new tip of its target; a conflict is written and not tried again for that tip.
@@ -236,7 +286,9 @@ export function mount(ctx: RouteCtx): void {
       // the row is the claim: a second Hub on this store finds it and leaves the change alone
       const claim = sqlite.query("insert into change_updates (org_id, change_id, base, at, result, note) values (?, ?, ?, ?, 'failed', ?) on conflict do nothing").run(org, row.changeId, tip, new Date().toISOString(), "Not known whether it finished.");
       if (claim.changes === 0) continue;
-      await startOn(row, { ref: pr.ref, dir }, undefined, (say) => {
+      await startOn(row, { ref: pr.ref, dir }, undefined, (say, stopped) => {
+        // a stop is no answer about this tip: it is tried again once work goes on
+        if (stopped && stateOfSay(say) === "not_updated") return void sqlite.query("delete from change_updates where org_id = ? and change_id = ? and base = ?").run(org, row.changeId, tip);
         const result = stateOfSay(say) !== "not_updated" ? "ok" : /conflict/i.test(say) ? "conflict" : "failed";
         sqlite.query("update change_updates set at = ?, result = ?, note = ? where org_id = ? and change_id = ? and base = ?").run(new Date().toISOString(), result, clipSay(say), org, row.changeId, tip);
       });

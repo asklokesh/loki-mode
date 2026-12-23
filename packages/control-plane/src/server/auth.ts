@@ -23,7 +23,7 @@ export function isLoopbackHost(host: string | undefined | null): boolean {
 }
 
 /** True when the real socket peer (not the spoofable Host header) is loopback. An unknown peer fails closed. */
-const peerIp = (c: Context): string | undefined => (c.env as { requestIP?: (r: Request) => { address?: string } | null } | undefined)?.requestIP?.(c.req.raw)?.address;
+export const peerIp = (c: Context): string | undefined => (c.env as { requestIP?: (r: Request) => { address?: string } | null } | undefined)?.requestIP?.(c.req.raw)?.address;
 export function peerIsLoopback(c: Context): boolean {
   const ip = peerIp(c);
   return typeof ip === "string" && /^(127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/.test(ip);
@@ -56,10 +56,10 @@ export function hostName(host: string | undefined | null): string | null {
 
 /** Host allowlist guard (apply on "*"; /health and /ready still need the Host check on loopback). With no argument only the loopback names pass; given a
  *  function, the Host must be one of the names it returns (lower case, no port), asked on each request so an address that changes is followed. */
-export function hostGuard(allowed?: () => ReadonlySet<string>): MiddlewareHandler {
+export function hostGuard(allowed?: (c: Context) => ReadonlySet<string>): MiddlewareHandler {
   return async (c, next) => {
     const host = c.req.header("host"), name = allowed ? hostName(host) : null;
-    if (allowed ? name === null || !allowed().has(name) : !isLoopbackHost(host)) return c.json({ error: "host not allowed" }, 403);
+    if (allowed ? name === null || !allowed(c).has(name) : !isLoopbackHost(host)) return c.json({ error: "host not allowed" }, 403);
     return next();
   };
 }
@@ -382,7 +382,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/expected", "runs:read"], ["POST", "/v1/choose", "runs:ingest"], ["GET", "/v1/choose/of", "runs:read"],
   ["GET", "/v1/chat/door", "org:read"], ["PUT", "/v1/chat/door", "org:admin"], ["PUT", "/v1/chat/door/key/:key", "org:admin"], ["DELETE", "/v1/chat/door/key/:key", "org:admin"], ["GET", "/v1/tools/allowed", "runs:ingest"], ["POST", "/v1/org/ready/stop", "org:admin"],
   ["GET", "/v1/signals/sources", "org:read"], ["PUT", "/v1/signals/sources", "org:admin"], ["DELETE", "/v1/signals/sources/:id", "org:admin"], ["POST", "/v1/signals/sources/:id/test", "org:admin"],
-  ["GET", "/v1/envs", "org:read"], ["GET", "/v1/envs/of", "org:read"], ["PUT", "/v1/envs", "runs:write"], ["PUT", "/v1/envs/used", "runs:write"], ["DELETE", "/v1/envs", "org:admin"], ["GET", "/v1/footprints", "runs:read"],
+  ["GET", "/v1/envs", "org:read"], ["GET", "/v1/envs/keep", "runs:ingest"], ["GET", "/v1/envs/of", "org:read"], ["PUT", "/v1/envs", "runs:write"], ["PUT", "/v1/envs/used", "runs:write"], ["DELETE", "/v1/envs", "org:admin"], ["GET", "/v1/footprints", "runs:read"],
   ["GET", "/v1/backlog", "runs:read"], ["POST", "/v1/backlog/sort", "org:admin"],
   ["GET", "/v1/preview", "runs:read"], ["PUT", "/v1/preview", "runs:write"], ["PUT", "/v1/preview/points", "runs:write"], ["POST", "/v1/preview/points/:id/decide", "work:start"],
   ["GET", "/v1/estate", "org:read"], ["PUT", "/v1/estate", "runs:write"], ["PUT", "/v1/estate/rules", "org:admin"], ["DELETE", "/v1/estate/rules/:id", "org:admin"],
@@ -496,7 +496,8 @@ const STATION_CALL = /^\/v1\/stations\/answer\/[^/]+\/?$/;
  *  bound to no port (a test) is made that way; serve.ts always gives one. */
 export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: boolean; /** other machines reach this Hub: REMOTE_SCOPES hold */ remote?: boolean;
   /** the owner token and the lkb_ of a browser of this machine are never accepted (the app other machines reach); run tokens and agent credentials still check against the owner's hash */ ownerOff?: boolean;
-  /** with ownerOff: whether a request came over https, the only way a phone's lkb_ (phoneRoute) is taken there */ secure?: (c: Context) => boolean; now?: () => Date }): MiddlewareHandler {
+  /** with ownerOff: whether a request came over https, the only way a phone's lkb_ (phoneRoute) is taken there */ secure?: (c: Context) => boolean;
+  /** whether a request came through the away address: there only a station's signed answer passes without a sign-in, and a wrong sign-in waits its turn */ away?: (c: Context) => boolean; now?: () => Date }): MiddlewareHandler {
   const ownerSha = ownerTokenSha256(o.token), owner: Actor = { kind: "owner", label: o.owner };
   const actorOf = (header: string | undefined, c: Context): Actor | null => {
     if (!o.token && !o.tenancy) return currentActor() ?? owner;
@@ -509,14 +510,16 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     const actor = actorOf(c.req.header("authorization"), c);
     // a run's login ends with its item: a run token whose queue item is no longer leased (cancelled by a stop, finished, expired) is refused
     if (actor && actor.kind !== "owner" && "item" in actor && typeof actor.item === "string" && actor.label.startsWith("run:") && !o.db.select({ id: queueItems.id }).from(queueItems).where(and(eq(queueItems.id, actor.item), eq(queueItems.state, "leased"))).get()) return c.json({ error: "this run's login has ended: its work item is no longer leased", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
+    const away = !!o.away?.(c);
     // an alert sender has one header to prove itself with, and it carries the job's own secret: routes/lines.ts checks that before anything starts, and refuses every other job's call without a sign-in
-    if (!actor && c.req.method === "POST" && JOB_CALL.test(c.req.path)) return next();
+    if (!actor && !away && c.req.method === "POST" && JOB_CALL.test(c.req.path)) return next();
     // a chat system carries no token but signs its body: routes/chat.ts answers 404 while the switch is off and refuses a wrong or missing signature before it reads the body as data
-    if (!actor && c.req.method === "POST" && CHAT_CALL.test(c.req.path)) return next();
+    if (!actor && !away && c.req.method === "POST" && CHAT_CALL.test(c.req.path)) return next();
     // a signal source proves itself the same way, with its own signature or shared secret (routes/signals.ts)
-    if (!actor && c.req.method === "POST" && SIGNAL_CALL.test(c.req.path)) return next();
+    if (!actor && !away && c.req.method === "POST" && SIGNAL_CALL.test(c.req.path)) return next();
     // a station signs its answer with the shared secret (routes/stations.ts checks it before the body is read as data)
     if (!actor && c.req.method === "POST" && STATION_CALL.test(c.req.path)) return next();
+    if (!actor && away && c.req.header("authorization") && !(await wrongTurn())) return c.json({ error: "too many wrong sign-ins just now; try again in a moment", code: "slow_down" }, 429, { "retry-after": "30" });
     if (!actor) return c.json({ error: "this Loki Hub needs you to sign in", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     if (actor.kind !== "owner") {
       const no = scopeRefusal(c, actor, !!o.remote); if (no) return no;
@@ -529,6 +532,18 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
 }
 
 export const OPEN_LINK_MS = 600_000;
+/** True when a link that ends then was made before this store was brought back from a copy: the copy does not know whether it was used. */
+const beforeRestore = (db: Db, ends: number): boolean => {
+  const at = (db.$client.query("select max(stopped_at) m from stops where stopped_by = ?").get(RESTORED_BY) as { m: string | null } | null)?.m;
+  return !!at && ends - OPEN_LINK_MS < Date.parse(at);
+};
+/** Who the stop of a restored copy is by (commands/backup.ts stopCopy). */
+export const RESTORED_BY = "loki control restore";
+/** Ends every sign-in a restored copy holds: some were ended after the copy was made, and the copy does not know which. The Hub's own token is no row of the store. */
+export function endSignIns(sqlite: Db["$client"], at = new Date().toISOString()): void {
+  for (const t of ["hub_browsers", "api_tokens", "org_invites"]) sqlite.query(`update ${t} set revoked_at = ? where revoked_at is null`).run(at);
+  sqlite.query("delete from sso_requests").run();
+}
 const openMac = (token: string, body: string): string => createHmac("sha256", token).update(`loki-open:${body}`).digest("hex");
 /** A link that signs one browser in, once, within ten minutes. Whoever opens it first gets a sign-in of that browser (never the owner token), so it may be printed in the person's own terminal and
  *  never stands in a process's argument list, which every user of the machine can read (openPage). `to` is the page to show (a hash route). */
@@ -587,7 +602,7 @@ export function openRoute(token: string, db: Db, owner: string, local = true): (
   return (c) => {
     const m = /^((\d{1,15})\.[0-9a-f]{24})\.([0-9a-f]{64})$/.exec(c.req.param("ticket") ?? ""), now = Date.now(), to = c.req.query("to") ?? "";
     const id = sha256hex(m?.[1] ?? "").slice(0, 12), used = (): boolean => !!db.select({ id: hubBrowsers.id }).from(hubBrowsers).where(eq(hubBrowsers.id, id)).get(); // the sign-in it made carries its id, so a restart does not make a link new again
-    if (!m || Number(m[2]) < now || !timingSafeEqual(Buffer.from(m[3]!), Buffer.from(openMac(token, m[1]!))) || used()) return c.redirect(`/#signin?why=link_used${to ? `&to=${encodeURIComponent(to.replace(/^#/, ""))}` : ""}`, 302);
+    if (!m || Number(m[2]) < now || beforeRestore(db, Number(m[2])) || !timingSafeEqual(Buffer.from(m[3]!), Buffer.from(openMac(token, m[1]!))) || used()) return c.redirect(`/#signin?why=link_used${to ? `&to=${encodeURIComponent(to.replace(/^#/, ""))}` : ""}`, 302);
     rmSync(openPage(m[1]!), { force: true });
     const b = mintBrowser(db, { label: browserLabel(c.req.header("user-agent")), how: "link", local, id });
     audit(db, { actor: owner, kind: "open.link", target: b.id, result: "ok", detail: browserLabel(c.req.header("user-agent")) });
@@ -610,25 +625,30 @@ export function phoneLink(base: string, token: string, now = Date.now()): string
   const ends = Math.floor((now + OPEN_LINK_MS) / 1000) - LINK_ZERO, body = `${Array.from({ length: 6 }, (_, i) => CODE_LETTERS[Math.floor(ends / 32 ** (5 - i)) % 32]).join("")}${letters(randomBytes(6))}`;
   return `${base.replace(/\/+$/, "")}/open/${`${body}${phoneMac(token, body)}`.match(/.{4}/g)!.join("-")}`;
 }
-const LINK_TRIES = 10;
+/** The turn of a wrong sign-in or link from outside: one a second for all callers together, since behind a carrier they all come from this computer. False: too many
+ *  wait already. A right one never comes here, so nobody can keep the owner out. */
+const WRONG_EVERY_MS = 1000, WRONG_WAITING = 30;
+let wrongNext = 0, wrongWaiting = 0;
+async function wrongTurn(): Promise<boolean> {
+  if (wrongWaiting >= WRONG_WAITING) return false;
+  const now = Date.now(), at = (wrongNext = Math.max(now, wrongNext) + WRONG_EVERY_MS);
+  wrongWaiting++;
+  try { await new Promise((r) => setTimeout(r, at - now)); } finally { wrongWaiting--; }
+  return true;
+}
 /** GET /open/:code on the network listener. It takes a phoneLink only, over https only, and gives a browser sign-in of the owner that ends in Settings, never the owner token. */
-export function phoneRoute(token: string, db: Db, owner: string, secure: (c: Context) => boolean): (c: Context) => Response {
-  const wrong = new Map<string, { n: number; until: number }>();
+export function phoneRoute(token: string, db: Db, owner: string, secure: (c: Context) => boolean): (c: Context) => Promise<Response> {
   const say = (c: Context, status: 403 | 429, text: string): Response => c.html(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><title>Loki Hub</title><p style="font:18px/1.5 system-ui;max-width:32em;margin:3em auto;padding:0 1em">${text}</p></html>`, status, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
-  return (c) => {
+  return async (c) => {
     if (!secure(c)) return say(c, 403, "This link works over https only. On the computer that runs this Hub, run: loki dashboard share --phone");
     // a look ahead (a preview, a prefetch) does not use the link up
     if (c.req.method !== "GET" || /prefetch|preview/i.test(`${c.req.header("sec-purpose") ?? ""} ${c.req.header("purpose") ?? ""}`)) return say(c, 403, "Open this link in the browser of the phone.");
-    const now = Date.now(), from = peerIp(c) ?? "", had = wrong.get(from), tries = had && had.until > now ? had.n : 0;
-    if (tries >= LINK_TRIES) return say(c, 429, "Too many links that do not work were opened from this device. Wait ten minutes, then make a new one.");
+    const now = Date.now(), from = peerIp(c) ?? "";
     const code = (c.req.param("code") ?? "").toLowerCase().replace(/-/g, ""), body = code.slice(0, -16), mac = code.slice(-16);
     const ends = ([...body.slice(0, 6)].reduce((n, x) => n * 32 + CODE_LETTERS.indexOf(x), 0) + LINK_ZERO) * 1000, id = sha256hex(`phone:${body}`).slice(0, 12);
     const real = digestEqual(sha256hex(mac), sha256hex(phoneMac(token, body)));
-    if (!real || ends < now || db.select({ id: hubBrowsers.id }).from(hubBrowsers).where(eq(hubBrowsers.id, id)).get()) {
-      if (!real) {
-        if (wrong.size > 1000) for (const [k, v] of wrong) if (v.until <= now) wrong.delete(k);
-        wrong.set(from, { n: tries + 1, until: had && had.until > now ? had.until : now + OPEN_LINK_MS });
-      }
+    if (!real || ends < now || beforeRestore(db, ends) || db.select({ id: hubBrowsers.id }).from(hubBrowsers).where(eq(hubBrowsers.id, id)).get()) {
+      if (!real && !(await wrongTurn())) return say(c, 429, "Too many links that do not work were opened just now. Try again in a moment.");
       return say(c, 403, "This link does not work: it was already used, it is older than ten minutes, or a part of it is missing. On the computer that runs this Hub, make a new one: loki dashboard link --phone");
     }
     const label = browserLabel(c.req.header("user-agent")), b = mintBrowser(db, { label, how: "phone", local: false, id });

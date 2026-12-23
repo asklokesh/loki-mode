@@ -15,7 +15,7 @@ import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { liveInfo, loadEvents } from "../runs.ts";
 import { stoppedFor } from "../stopper.ts";
-import { rangeOfRun, waitingChanges } from "./changes.ts";
+import { rangeOfRun, tipOf, waitingChanges } from "./changes.ts";
 import { actRefusal, mayAct } from "./decisions.ts";
 import { hubAddress, networkAddresses, readShare } from "./door.ts";
 import type { RouteCtx } from "./index.ts";
@@ -43,13 +43,25 @@ export function runHold(db: Db, source: string, run: string): string | null {
   const w = db.$client.query("select change_id, org_id from work_index where latest_source = ? and latest_run = ?").get(source, run) as { change_id: string | null; org_id: string | null } | null;
   const org = w?.org_id ?? ownerOrg(db);
   if (!w?.change_id || !org || !switchOn(db.$client, org, SWITCH)) return null;
-  const head = rangeOfRun(db.$client, source, run)?.head; // the same reading the ask was made from
+  const range = rangeOfRun(db.$client, source, run), head = range ? tipOf(db.$client, org, w.change_id, range).head : null; // the same reading the ask was made from
   const hold = head ? stationHold(db.$client, org, w.change_id, head) : null;
   return hold ? `This change waits for ${hold.station}${hold.note ? `: ${hold.note}` : ""}. A person can pass it anyway on Needs you.` : null;
 }
-/** Loki pushed a newer head to this change: an answer about the head before does not count for it, so a person decides. */
+/** Loki pushed a newer head to this change: an answer about the head before does not count for it. The hold stands until askAgain knows the new head. */
 export function headMoved(sqlite: Database, org: string, changeId: string): void {
   sqlite.query("update station_asks set note = case when state = 'hold' then ? || '. Before that it said: ' || coalesce(note, 'hold') else ? end, state = 'hold', answered_at = ? where org_id = ? and change_id = ? and (state in ('asked', 'pass') or (state = 'hold' and coalesce(note, '') not like ?))").run(MOVED, MOVED, new Date().toISOString(), org, changeId, `${MOVED}%`);
+}
+/** Every station that is on is asked about the new head, before the change is read at that head, so there is no moment without a hold. The pass below sends the asks. */
+export function askAgain(sqlite: Database, org: string, changeId: string, tip: { base: string; head: string; was: string }, note: string): void {
+  const at = new Date().toISOString();
+  if (switchOn(sqlite, org, SWITCH)) for (const s of stationsOf(sqlite, org).filter((x) => x.state === "on")) {
+    const id = askId(org, s.id, changeId, tip.head);
+    sqlite.query("insert into station_asks (id, org_id, station_id, change_id, head, state, note, asked_at, answered_at, lifted_by, trace_id) values (?, ?, ?, ?, ?, 'asked', ?, ?, null, null, ?) on conflict do nothing")
+      .run(id, org, s.id, changeId, tip.head, `${NOT_SENT}it is being sent`, at, traceOfAct(null, `station:${org}:${id}`));
+  }
+  sqlite.query("insert into change_updates (org_id, change_id, base, at, result, note, head, was) values (?, ?, ?, ?, 'ok', ?, ?, ?) on conflict (org_id, change_id, base) do update set at = excluded.at, result = 'ok', note = excluded.note, head = excluded.head, was = excluded.was")
+    .run(org, changeId, tip.base, at, note, tip.head, tip.was);
+  sqlite.query("update station_asks set state = 'lifted', note = ? where org_id = ? and change_id = ? and head <> ? and state <> 'lifted'").run("The branch was brought up to date, so this station was asked again about the new head.", org, changeId, tip.head);
 }
 
 const secretOf = (ref: string | null): string | null => {
@@ -233,7 +245,7 @@ export function mount(ctx: RouteCtx): void {
     return done.changes ? c.json({ ok: true }) : bad(c, "This ask is closed.", "closed", 409);
   });
 
-  act.post("/v1/stations/asks/:id/lift", (c) => {
+  app.post("/v1/stations/asks/:id/lift", (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return noStore(c);
     const org = orgOfCaller(sqlite);

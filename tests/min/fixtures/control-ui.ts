@@ -1839,7 +1839,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const rows = FEATURES.filter((f: { part: string }) => /^(Goals:|Start a long goal)/.test(f.part));
     eq(rows.map((f: { evidence: { cls: string }; surface: string; state: string }) => [f.surface, f.state, f.evidence.cls]), [["hub", "live", "code-only"], ["hub", "live", "code-only"]], "the two rows");
     ok(rows.every((f: { evidence: { basis: string } }) => /no long goal/i.test(f.evidence.basis) && !/program|stand-in/i.test(f.evidence.basis)), "the basis says what was not shown");
-    const g = pages.realGroups(pages.REAL), mine = (x: { part: string }[]) => x.filter((r) => /^(Goals:|Start a long goal)/.test(r.part)).length;
+    const real = await import(join(ui, "lib/real.ts")), g = real.realGroups(real.REAL), mine = (x: { part: string }[]) => x.filter((r) => /^(Goals:|Start a long goal)/.test(r.part)).length;
     eq([mine(g.experimental), mine(g.proven), mine(g.notBuilt)], [2, 0, 0], "grouped");
   });
   await leg("goals H7: goals are read at most once a minute, one read at a time, never waited on; an older server, another machine and a failed read are told apart and keep the last answer", async () => {

@@ -12,7 +12,7 @@ import { currentActor, personKey } from "../auth.ts";
 import { background } from "../error_words.ts";
 import { endpointRefusal, sendPush, vapidKeys, type VapidKeys } from "../push.ts";
 import { stoppedFor } from "../stopper.ts";
-import { madeHere, readShare } from "./door.ts";
+import { awaySecure, madeHere, readShare } from "./door.ts";
 import type { RouteCtx } from "./index.ts";
 import { needsFor } from "./needs.ts";
 
@@ -23,7 +23,7 @@ const NO_TRUST = "Notices need the Hub on an address with a trusted certificate:
 type Sub = { id: string; org_id: string; person: string; endpoint: string; label: string; at: string; last_ok_at: string | null; last_error: string | null };
 
 export function mount(ctx: RouteCtx): void {
-  const { app, act, db } = ctx;
+  const { app, db } = ctx;
   let made: Promise<VapidKeys> | null = null;
   const keys = (): Promise<VapidKeys> => (made ??= vapidKeys(dirname(ctx.shareFile ?? hubTokenFile(process.env))).catch((e) => {
     made = null;
@@ -43,6 +43,7 @@ export function mount(ctx: RouteCtx): void {
   const whyNot = (c: Context): string | null => {
     const host = new URL(c.req.url).hostname;
     if (ctx.peerIsLoopback(c) && ["localhost", "127.0.0.1", "[::1]"].includes(host)) return null;
+    if (ctx.far && awaySecure(c)) return null; // the carrier's address has a certificate browsers trust
     const url = new URL(ctx.publicUrl ?? c.req.url);
     if (ctx.publicUrl) return url.protocol === "https:" ? null : NO_TRUST;
     const own = madeHere(ctx.shareFile ?? null, readShare(ctx.shareFile));
@@ -71,7 +72,7 @@ export function mount(ctx: RouteCtx): void {
   };
 
   app.get("/v1/push", async (c) => c.json(await answer(c, ctx.sqlite!)));
-  act.put("/v1/push/subs", async (c) => {
+  app.put("/v1/push/subs", async (c) => {
     const refused = notPerson(c);
     if (refused) return refused;
     const b = (await c.req.json().catch(() => null)) as { endpoint?: unknown; label?: unknown } | null;
@@ -87,7 +88,7 @@ export function mount(ctx: RouteCtx): void {
     note("push.subscribe", label, "ok", org, id);
     return c.json(await answer(c, sqlite));
   });
-  act.delete("/v1/push/subs/:id", async (c) => {
+  app.delete("/v1/push/subs/:id", async (c) => {
     const refused = notPerson(c);
     if (refused) return refused;
     const sqlite = ctx.sqlite!, org = orgOfCaller(), id = c.req.param("id") ?? "";
@@ -98,7 +99,7 @@ export function mount(ctx: RouteCtx): void {
     note("push.remove", row.label, "ok", org, id);
     return c.json(await answer(c, sqlite));
   });
-  act.post("/v1/push/test", async (c) => {
+  app.post("/v1/push/test", async (c) => {
     const refused = notPerson(c);
     if (refused) return refused;
     const sqlite = ctx.sqlite!, org = orgOfCaller(), person = me(), id = randomBytes(9).toString("hex");
@@ -119,18 +120,19 @@ export function mount(ctx: RouteCtx): void {
       if (stoppedFor(sqlite, { org: p.org_id }) || (pause && Date.now() < pause.at)) continue;
       const needs = await needsFor(ctx, { id: p.person, org: p.org_id });
       const sent = new Set((sqlite.query("select need_id from push_sent where org_id = ? and person = ?").all(p.org_id, p.person) as { need_id: string }[]).map((r) => r.need_id));
-      const fresh = needs.filter((n) => !sent.has(n.id));
+      // the rows are the claim: a second Hub on this store finds them and sends nothing for the same needs
+      const at = new Date().toISOString(), fresh = needs.filter((n) => !sent.has(n.id) && sqlite.query("insert into push_sent (org_id, person, need_id, at) values (?, ?, ?, ?) on conflict do nothing").run(p.org_id, p.person, n.id, at).changes === 1);
       if (fresh.length === 0) continue;
+      const giveBack = (): void => { for (const n of fresh) sqlite.query("delete from push_sent where org_id = ? and person = ? and need_id = ? and at = ?").run(p.org_id, p.person, n.id, at); };
       // one notice for what is new: it carries no text, so several would read the same
-      const took = await sendTo(sqlite, mine(sqlite, p.org_id, p.person));
+      const took = await sendTo(sqlite, mine(sqlite, p.org_id, p.person)).catch((e: unknown) => { giveBack(); throw e; });
       if (!took.some((d) => d.ok)) { // nobody was told, so it is not written down as told: tried again with a growing pause
+        giveBack();
         const tries = (pause?.tries ?? 0) + 1;
         pauses.set(who, { tries, at: Date.now() + Math.min(FIRST_PAUSE_MS * 2 ** (tries - 1), LONGEST_PAUSE_MS) });
         continue;
       }
       pauses.delete(who);
-      const at = new Date().toISOString();
-      for (const n of fresh) sqlite.query("insert into push_sent (org_id, person, need_id, at) values (?, ?, ?, ?) on conflict do nothing").run(p.org_id, p.person, n.id, at);
     }
   };
   if (ctx.sqlite && !ctx.far) {

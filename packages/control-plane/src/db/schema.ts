@@ -1504,6 +1504,8 @@ export const changeUpdates = sqliteTable("change_updates", {
   at: text("at").notNull(),
   result: text("result").notNull(),
   note: text("note"),
+  head: text("head"), // the head Loki pushed, and the head it was made from
+  was: text("was"),
 }, (t) => [primaryKey({ columns: [t.orgId, t.changeId, t.base] })]);
 export const stations = sqliteTable("stations", {
   id: text("id").primaryKey(),

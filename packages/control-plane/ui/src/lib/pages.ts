@@ -1,9 +1,8 @@
-// Pure helpers for the Hub pages (Repo, Runners, Spend, Get started, What is real today): label colours, totals from GET /v1/work, the first-run
-// step states and the release's live, preview and not built list (read from the CLI's evidence registry, the one import from loki-ts). New file: model.ts owns one run's words; these read the Hub contract's shapes.
+// Pure helpers for the Hub pages (Repo, Runners, Spend, Get started): label colours, totals from GET /v1/work and the first-run
+// step states. New file: model.ts owns one run's words; these read the Hub contract's shapes.
 // Only hubGet fetches; everything else is pure, so each page's numbers can be checked from fixed inputs.
 import { authToken, failIfNotOk, refuseOwnerOnly, type WorkItem, type WorkResponse, type WorkResults } from "../api";
 import { labelWord } from "./model";
-import { EVIDENCE_WORD, EXPERIMENTAL_HEADING, FEATURES, type EvidenceClass, type FeatureSpec, type FeatureState } from "../../../../../loki-ts/src/cli/registry";
 
 /** GET a route api.ts has no function for (doctor, fleet summary), with the same token header and the same error sentences api.ts uses. */
 export async function hubGet<T>(path: string): Promise<T> {
@@ -46,24 +45,3 @@ export function stepStates(f: StepFacts): StepState {
     decided: f.finished !== null ? f.finished > 0 : null,
   };
 }
-
-
-export type RealState = FeatureState;
-export interface RealRow { part: string; state: RealState; behind: string; evidence: EvidenceClass; basis: string }
-const realRow = (f: FeatureSpec): RealRow => ({ part: f.part, state: f.state, behind: f.behind, evidence: f.evidence.cls, basis: f.evidence.basis });
-/** The release as it is, read from the one evidence registry (loki-ts/src/cli/registry.ts FEATURES, #777): the Hub parts, then the
- *  documented features. Nothing here is hand-kept, so this page and `loki --help` cannot disagree about what is proven. */
-export const REAL: RealRow[] = FEATURES.filter((f) => f.surface === "hub").map(realRow);
-export const REAL_FEATURES: RealRow[] = FEATURES.filter((f) => f.surface === "feature").map(realRow);
-export interface RealGroups { proven: RealRow[]; experimental: RealRow[]; notBuilt: RealRow[] }
-/** Released rows with evidence beyond code, released rows with code only (shown under the Experimental heading), and not built. */
-export function realGroups(rows: readonly RealRow[]): RealGroups {
-  const released = rows.filter((r) => r.state !== "none");
-  return {
-    proven: released.filter((r) => r.evidence !== "code-only"),
-    experimental: released.filter((r) => r.evidence === "code-only"),
-    notBuilt: rows.filter((r) => r.state === "none"),
-  };
-}
-export { EVIDENCE_WORD, EXPERIMENTAL_HEADING };
-export const REAL_WORD: Record<RealState, string> = { live: "live", prev: "preview", none: "not built" };

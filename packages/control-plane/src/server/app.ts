@@ -29,7 +29,7 @@ import { followLocal } from "./follow.ts";
 import { accuracyState, accuracyTick, defaultGh, runFolderOf, syncLocalRepos, type AccuracyPass, type GhRunner } from "./repos.ts";
 import { holesTick } from "./routes/holes.ts";
 import { registerRoutes, type ServiceCtl } from "./routes/index.ts";
-import { cameAway, farHosts, type DoorSeams } from "./routes/door.ts";
+import { awayDoor, awayKeeps, awaySecure, cameAway, farHosts, type DoorSeams } from "./routes/door.ts";
 import { hubAnswerItem, hubWorkQueue, stopOf } from "./routes/queue.ts";
 
 const MAX_BODY = 1_000_000;
@@ -125,10 +125,12 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     app.use("*", hostGuard()); // a non-loopback Host is refused (DNS rebinding)
   } else if (far) app.use("*", hostGuard(farHosts({ names: opts.far!.names, public_url: opts.far!.public_url }))); // another machine: a Host that names this machine, its share names or its public address
   const cameNamed = opts.far ? cameSecure(opts.far) : undefined;
-  const secure = cameNamed ? (c: Context): boolean => cameNamed(c) || cameAway(c) : undefined;
-  const guard = apiGuard({ db, token: opts.token, owner: opts.owner ?? "owner", tenancy: opts.tenancy, remote: !opts.loopbackOnly, ownerOff: far, secure });
+  const secure = cameNamed ? (c: Context): boolean => cameNamed(c) || awaySecure(c) : undefined;
+  const guard = apiGuard({ db, token: opts.token, owner: opts.owner ?? "owner", tenancy: opts.tenancy, remote: !opts.loopbackOnly, ownerOff: far, secure, ...(far ? { away: cameAway } : {}) });
+  if (far) app.use("*", awayDoor(guard));
   app.use("/v1/*", guard);
   app.use("/scim/v2/*", guard); // #860: an identity provider's token (routes/scim.ts)
+  if (far) app.use("*", awayKeeps);
   // Every write route takes an object: a body that is JSON but not one (null, a list, a number) is answered here, once, for all of them. A body that is no
   // JSON at all is left to the route, which says so; /v1/knowledge/mcp speaks JSON-RPC, where a list is a request.
   // A job's fire address is left alone: it names its caller before it reads a byte of the body (routes/lines.ts).

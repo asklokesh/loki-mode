@@ -2,6 +2,7 @@
 // New file: no route owns saved environments.
 //
 //   GET    /v1/envs          the rows of the caller's organisation
+//   GET    /v1/envs/keep     whether a run keeps its environment here: all a run token may read
 //   PUT    /v1/envs          what `loki control env save` or a run kept (switch saved_env or env_keep, the owner organisation)
 //   PUT    /v1/envs/used     { repo, ms, fell_back, run }: a run's last start
 //   GET    /v1/envs/of?run=  one sentence on where that run started from, or null
@@ -50,6 +51,14 @@ export function mount(ctx: RouteCtx): void {
   };
 
   app.get("/v1/envs", (c) => (ctx.sqlite ? c.json(answer(ctx.sqlite)) : bad(c, "This Hub cannot keep saved environments.", "no_store", 503)));
+
+  app.get("/v1/envs/keep", (c) => {
+    const sqlite = ctx.sqlite, a = currentActor();
+    if (!sqlite) return bad(c, "This Hub cannot keep saved environments.", "no_store", 503);
+    // a run token names no organisation: its work item does
+    const of = a && a.kind !== "owner" && "item" in a && typeof a.item === "string" ? (sqlite.query("select org_id from queue_items where id = ?").get(a.item) as { org_id: string | null } | null)?.org_id ?? ownerOrg(db) ?? "" : orgOfCaller(sqlite);
+    return c.json({ keep: keepOn(sqlite, of) });
+  });
 
   app.get("/v1/envs/of", (c) => {
     const sqlite = ctx.sqlite;

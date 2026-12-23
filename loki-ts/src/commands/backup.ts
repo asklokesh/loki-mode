@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isPgUrl, openDb, storeLabel } from "../../../packages/control-plane/src/db/migrate.ts";
+import { endSignIns, RESTORED_BY } from "../../../packages/control-plane/src/server/auth.ts";
 import { setQueueSettings } from "../../../packages/control-plane/src/server/routes/queue.ts";
 import { secretStore } from "../ship/secret_stores.ts";
 import { agentSeated } from "../util/agent_identity.ts";
@@ -71,12 +72,14 @@ function refusalOf(file: string): string | null {
   } catch (e) { return `this is not a copy of a Hub that can be read (${(e as Error).message})`; }
 }
 
-/** The copy is of an earlier moment: its queue, its standing takes and its switches would start work a second time. So it comes back stopped, and a person lifts the stop. */
+/** The copy is of an earlier moment: its queue, its standing takes and its switches would start work a second time, and it still has sign-ins that were ended since.
+ *  So it comes back stopped, with nobody signed in, and a person lifts the stop. */
 export function stopCopy(file: string): string {
   const { sqlite } = openDb(file), id = randomUUID(), why = "This Hub was restored from a copy. Look at what is queued and what starts by itself, then lift this stop.";
   try {
-    sqlite.query("insert into stops (id, kind, target, org_id, reason, stopped_by, stopped_at, reached, lifted_at, lifted_by) values (?, 'all', '*', null, ?, 'loki control restore', ?, ?, null, null)")
-      .run(id, why, new Date().toISOString(), JSON.stringify({ gates: 0, boxes: 0, items: 0, not_reached: [], still_alive: [], halt_set: true }));
+    endSignIns(sqlite);
+    sqlite.query("insert into stops (id, kind, target, org_id, reason, stopped_by, stopped_at, reached, lifted_at, lifted_by) values (?, 'all', '*', null, ?, ?, ?, ?, null, null)")
+      .run(id, why, RESTORED_BY, new Date().toISOString(), JSON.stringify({ gates: 0, boxes: 0, items: 0, not_reached: [], still_alive: [], halt_set: true }));
     const r = setQueueSettings(sqlite, { halt: true, reason: why });
     if (r.status !== 200) throw new Error(String(r.body.error ?? r.status));
     sqlite.exec("PRAGMA journal_mode = DELETE");
@@ -129,6 +132,7 @@ export async function restoreCmd(rest: readonly string[], env: NodeJS.ProcessEnv
   } catch (e) {
     out(`The keys could not be brought back (${e instanceof SyntaxError ? "a file of keys cannot be read" : redactSecrets((e as Error).message).slice(0, 200)}); paste them again in Settings.`);
   }
+  out("Every sign-in, sign-in link and token of the copy is ended: people sign in again, and tokens of workers and other computers are made anew. This computer's own token still works.");
   out("Start it with: loki dashboard");
   out(`Nothing starts by itself until you lift the stop in the Hub, or with: loki control stop --fleet --lift ${stop}`);
   return 0;

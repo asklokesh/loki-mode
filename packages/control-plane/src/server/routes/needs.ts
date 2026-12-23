@@ -25,7 +25,7 @@ import { actorStore, type Actor } from "../actor.ts";
 import { allowedKinds } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { categoryOf, type Category } from "../../../../../loki-ts/src/ship/change.ts";
 import { diffStatFor } from "../diffstat.ts";
-import { rangeOfRun } from "./changes.ts";
+import { rangeOfRun, tipOf } from "./changes.ts";
 import { ROLE_SCOPES, standingNow } from "../../db/tenancy.ts";
 import { stationHold } from "./stations.ts";
 import { switchOn } from "./switches.ts";
@@ -453,7 +453,7 @@ function heldOf(ctx: RouteCtx, org: string, n: Need): Need | null {
   const change = n.run ? changeOfWork(ctx, n.id) : null;
   if (!n.run || !change) return null;
   const sqlite = ctx.sqlite ?? ctx.db.$client;
-  const range = rangeOfRun(sqlite, n.run.source_id, n.run.run_id), head = range?.head ?? "";
+  const range = rangeOfRun(sqlite, n.run.source_id, n.run.run_id), head = range ? tipOf(sqlite, org, change, range).head : "";
   const hold = head ? stationHold(sqlite, org, change, head) : null;
   if (hold) {
     const may = mayAct(currentActor(), "approve");

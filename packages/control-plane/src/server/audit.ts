@@ -1,7 +1,7 @@
 // The one writer of the actions table: one row per thing a person or a service did through the Hub. Never stores secrets.
 import type { Database } from "bun:sqlite";
 import type { Db } from "../db/migrate.ts";
-import { actorLabel, currentActor } from "./actor.ts";
+import { actorLabel, awayStore, currentActor } from "./actor.ts";
 
 export type AuditEntry = { actor?: string; kind: string; target?: string; result: string; detail?: string; /** the tenant the row belongs to, when the caller knows it (a run already removed) */ org?: string | null };
 
@@ -21,11 +21,14 @@ function orgOf(sqlite: Database, target: string | null): string | null {
   return (sqlite.query("select id o from orgs where owner = 1").get() as { o: string } | null)?.o ?? null;
 }
 
+/** The detail of an act done through the away address says "away". */
+const whence = (d: string | undefined): string | undefined => (!awayStore.getStore() ? d : d?.startsWith("{") ? `{"from":"away"${d === "{}" ? "" : ","}${d.slice(1)}` : `${d ? `${d}, ` : ""}away`);
+
 /** Writes one actions row through the open handle, inside the caller's transaction when it has one. Throws when it cannot. */
 export function recordAction(sqlite: Database, e: AuditEntry & { ts?: string }): void {
   const target = clip(e.target, 500);
   sqlite.query("insert into actions (ts, actor, kind, target, result, detail, org_id) values (?, ?, ?, ?, ?, ?, ?)")
-    .run(e.ts ?? new Date().toISOString(), e.actor ?? actorLabel(), e.kind, target, e.result, clip(e.detail, 2000), e.org ?? orgOf(sqlite, target));
+    .run(e.ts ?? new Date().toISOString(), e.actor ?? actorLabel(), e.kind, target, e.result, clip(whence(e.detail), 2000), e.org ?? orgOf(sqlite, target));
 }
 
 /** Records an action. Returns true when the row was written, and never throws: an audit failure must not break the action. */

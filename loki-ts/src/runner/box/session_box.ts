@@ -11,7 +11,7 @@ import { saveCheckpoint } from "../ckpt/save.ts";
 import { openCheckpointStore } from "../ckpt/open.ts";
 import type { CheckpointStore } from "../ckpt/types.ts";
 import { harnessOutputs } from "../../util/config_fence.ts";
-import { hubHeaders, namedHub } from "../../util/credential_env.ts";
+import { hubHeaders, namedHub, SECRET_DIRS, SECRET_FILE_GLOBS } from "../../util/credential_env.ts";
 import { githubRepoOf } from "../../util/receipt_record.ts";
 import { envStoreDir, envStoreOf, folderStore, stale, type EnvStore } from "./env_store.ts";
 import { commitBox, spawnExec, type BoxLimits } from "./container.ts";
@@ -184,13 +184,19 @@ async function hubKeeps(): Promise<boolean> {
   const url = namedHub(process.env);
   if (!url) return false;
   try {
-    const res = await fetch(`${url}/v1/envs`, { headers: hubHeaders(process.env, url), signal: AbortSignal.timeout(3000) });
+    const ask = (path: string): Promise<Response> => fetch(`${url}${path}`, { headers: hubHeaders(process.env, url), signal: AbortSignal.timeout(3000) });
+    let res = await ask("/v1/envs/keep"); // what a run token may read; a person's or a service's token reads the list instead
+    if (res.status === 403 || res.status === 404) res = await ask("/v1/envs");
     return res.ok && ((await res.json()) as { keep?: boolean }).keep === true;
   } catch { return false; }
 }
 
 // Before the box is kept: the checkout goes back to the run's base, what the session made and git does not ignore is removed, and nothing it could have planted in git stays. Installed packages (ignored files) and the index stay.
-export const TIDY = `cd ${BOX_WORK} && rm -rf .git/hooks .git/config .git/info/attributes .git/info/exclude && git init -q && git checkout -q -f --detach "$1" && git clean -ffdq && rm -rf .loki && find .git/objects -type f -delete`;
+// An ignored file that looks like a secret does not: the names of the shared list and the usual names of keys and logins, wherever they are, unless git tracks the file. A .pem is
+// removed only when it holds a private key, as packages carry public certificates under that name.
+const KEY_NAMES = [...SECRET_FILE_GLOBS, "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.ppk", "id_rsa*", "id_ecdsa*", "id_ed25519*", "id_dsa*", "*.env", ".envrc", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".dockercfg", "kubeconfig", "credentials", "credentials.json", "credentials.toml", "credentials.y*ml", "secrets.json", "secrets.toml", "secrets.y*ml", "service-account*.json", "service_account*.json", "*.tfvars"];
+const NO_KEYS = `find . -path ./.git -prune -o -type f '(' ${[...KEY_NAMES.map((n) => `-name '${n}'`), ...SECRET_DIRS.map((n) => `-path '*/${n}/*'`)].join(" -o ")} ')' -exec sh -c 'for f do git --literal-pathspecs ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && continue; case "$f" in *.pem) grep -q "PRIVATE KEY" "$f" || continue ;; esac; rm -f -- "$f" || exit 1; done' _ {} +`;
+export const TIDY = `cd ${BOX_WORK} && rm -rf .git/hooks .git/config .git/info/attributes .git/info/exclude && git init -q && git checkout -q -f --detach "$1" && git clean -ffdq && rm -rf .loki && ${NO_KEYS} && find .git/objects -type f -delete`;
 
 /** The Hub's list gets what a run kept; a Hub that does not take it changes nothing. */
 async function tellKept(ref: unknown): Promise<void> {

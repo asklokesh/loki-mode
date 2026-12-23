@@ -10,15 +10,15 @@ import { isIP, isIPv4 } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import { and, desc, eq, isNull, like, or } from "drizzle-orm";
-import type { Context } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 import { apiTokens, hubBrowsers } from "../../db/schema.ts";
 import { createToken, ROLE_SCOPES, type Scope } from "../../db/tenancy.ts";
 import { companies, domainsSet } from "../../db/people.ts";
 import { nearIp } from "../../../../../loki-ts/src/integrations/a2a.ts";
 import { audit } from "../audit.ts";
 import { carrierArgv, commandCarrier, type Carrier } from "../carrier.ts";
-import { browserIdOf, browserLabel, hostName, mintBrowser, OPEN_LINK_MS, phoneLink, tokenMatches } from "../auth.ts";
-import { currentActor } from "../actor.ts";
+import { browserIdOf, browserLabel, hostName, mintBrowser, OPEN_LINK_MS, peerIp, peerIsLoopback, phoneLink, requiredScope, tokenMatches } from "../auth.ts";
+import { awayStore, currentActor } from "../actor.ts";
 import { peerOf, screenPossible, askOnScreen, type PeerResult } from "../peer.ts";
 import type { RouteCtx } from "./index.ts";
 
@@ -52,13 +52,31 @@ const machineAddresses = (): string[] => {
 };
 const shortName = (): string => hostname().split(".")[0]!.toLowerCase();
 // ---- away from home: the one carrier of this process. Both apps of the process read its host from here ----
-let carried: { run: Carrier; pid: number | null; port: number; host: string | null } | null = null, exitHooked = false;
+// carries: a carrier was started here and none was turned off since; a program that ended may have left one of its own behind
+let carried: { run: Carrier; pid: number | null; port: number; host: string | null } | null = null, exitHooked = false, carries = false;
 const hostOf = (url: string): string | null => { try { return hostName(new URL(url).host); } catch { return null; } };
-/** True when a request came through the carrier's address over https (the carrier ends TLS there). */
-export function cameAway(c: Context): boolean {
-  const host = (c.req.header("host") ?? "").toLowerCase();
-  return !!carried?.host && hostName(host) === carried.host && (c.req.header("x-forwarded-proto") ?? "https") === "https";
-}
+/** True when a request to the network listener is taken as one from outside: this Hub started a carrier and the connection is from this computer, where the carrier runs. No header takes part. */
+export const cameAway = (c: Context): boolean => carries && fromHere(c);
+const fromHere = (c: Context): boolean => peerIsLoopback(c) || Object.values(networkInterfaces()).some((l) => l?.some((a) => a.address.replace(/%.*$/, "") === (peerIp(c) ?? "").replace(/^::ffff:|%.*$/g, "")));
+/** Whether that request came over https: the carrier's address is an https one, which the Hub read from the carrier it started or its owner gave. A forwarded header can only say no. */
+export const awaySecure = (c: Context): boolean => cameAway(c) && !!carried?.host && hostName(c.req.header("host")) === carried.host && (c.req.header("x-forwarded-proto") ?? "https") === "https";
+/** The page, its files, the sign-in page's one read and the one-time link: all that is answered through the away address without a sign-in, with a station's signed answer (auth.ts STATION_CALL). */
+const AWAY_OPEN = /^\/(?:index\.html|manifest\.webmanifest|sw\.js|assets\/[^/]+|icons\/[^/]+|auth\/door|open\/[^/]+)?$/;
+/** Settings with no administrator's scope of their own; the administrator's writes are all settings but the few that steer work. */
+const HOME_ROUTES = /^\/v1\/(share|backup|config|keys|workspace|orgs|setup|service|import|edge|events\/out|audit\/streams|queue\/settings|runners|open\/asks|knowledge\/connect|org\/sign-in|repos\/add|repo\/instructions|connections|providers)(\/|$)/;
+const AWAY_WORK = /^\/v1\/(stop\/[^/]+\/lift|stations\/asks\/[^/]+\/lift|backlog\/(sort|take)|org\/ready(\/(scan|stop))?|ship\/journeys\/(confirm|remove))\/?$/;
+/** The door of the away address, before every other route of the network app: signed in, or one of the few things above. `guard` is the app's own sign-in check. */
+export const awayDoor = (guard: MiddlewareHandler): MiddlewareHandler => async (c, next) => {
+  if (!cameAway(c)) return next();
+  const p = c.req.path, read = c.req.method === "GET" || c.req.method === "HEAD";
+  return awayStore.run(true, () => (/^\/v1\//.test(p) || (read && AWAY_OPEN.test(p)) ? next() : guard(c, next)));
+};
+/** After the sign-in: what only the owner changes at this computer stays there. */
+export const awayKeeps: MiddlewareHandler = async (c, next) => {
+  const p = c.req.path, read = c.req.method === "GET" || c.req.method === "HEAD";
+  const home = /^\/(scim|v1\/(share|config|keys|service))(\/|$)/.test(p) || (!read && !AWAY_WORK.test(p) && (HOME_ROUTES.test(p) || requiredScope(c.req.method, p) === "org:admin"));
+  return home && cameAway(c) ? c.json({ error: "This is changed on the computer that runs this Hub, not through its away address.", code: "home_only" }, 403) : next();
+};
 function endCarried(): void {
   const was = carried;
   carried = null;
@@ -74,6 +92,7 @@ const awayState = (s: ShareFile): "unset" | "on" | "waiting" | "stopped" => (!s.
 /** Ends the carrier that runs and starts the one share.json names, when the listener it carries is up in this process. Never waits for the address. */
 function carry(file: string, listening: number | null, note: (result: "intent" | "ok" | "failed", detail: string) => void): void {
   endCarried();
+  carries = false;
   const write = (change: Partial<ShareFile>): void => { try { writeShare(file, { ...readShare(file), ...change }); } catch { /* the folder is gone */ } };
   const s = readShare(file);
   if (s.away_url || s.away_pid) write({ away_url: null, away_pid: null });
@@ -91,6 +110,7 @@ function carry(file: string, listening: number | null, note: (result: "intent" |
     },
   });
   carried = mine;
+  carries = true;
   if (!exitHooked) {
     exitHooked = true;
     process.on("exit", endCarried);
@@ -110,13 +130,12 @@ function carry(file: string, listening: number | null, note: (result: "intent" |
   });
 }
 /** The names the second listener answers to: this machine's addresses, its host name, host name.local, the names the owner added and the public address. A function, so a changed address is followed. */
-export const farHosts = (share: Pick<ShareFile, "names" | "public_url">): (() => ReadonlySet<string>) => () => {
-  // while a carrier runs, its connections come from this computer: a loopback name is then refused, so none of them passes for this computer
-  const set = new Set<string>([...(carried ? [] : ["127.0.0.1", "localhost", "::1"]), hostname().toLowerCase(), shortName(), `${shortName()}.local`, ...share.names.map((n) => n.toLowerCase())]);
+export const farHosts = (share: Pick<ShareFile, "names" | "public_url">): ((c: Context) => ReadonlySet<string>) => (c) => {
+  const set = new Set<string>(["127.0.0.1", "localhost", "::1", hostname().toLowerCase(), shortName(), `${shortName()}.local`, ...share.names.map((n) => n.toLowerCase())]);
   for (const list of Object.values(networkInterfaces())) for (const a of list ?? []) set.add(a.address.replace(/%.*$/, "").toLowerCase());
   const pub = share.public_url ? hostName(new URL(share.public_url).host) : null;
   if (pub) set.add(pub);
-  if (carried?.host) set.add(carried.host);
+  if (carried?.host && cameAway(c)) set.add(carried.host); // named by another machine, or with no carrier running, the away address is refused
   return set;
 };
 
@@ -234,6 +253,7 @@ export function mount(ctx: RouteCtx): void {
 
   // ---- what the sign-in page may offer ----
   app.get("/auth/door", async (c) => {
+    if (ctx.far && cameAway(c)) return c.json({ here: false, ways: [], setup: false, shared: true, company: [], discover: false, hub: null }, 200, { "cache-control": "no-store" }); // no name to a stranger
     const here = loopback && ctx.peerIsLoopback(c);
     const ways: ("tab" | "screen")[] = [];
     if (here) { if (liveBrowser()) ways.push("tab"); if (await screenOk()) ways.push("screen"); }
