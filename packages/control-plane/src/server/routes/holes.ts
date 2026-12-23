@@ -10,6 +10,7 @@
 //   POST /v1/holes/:key/decide   one decision by a person; an agent's credential is refused
 //   GET, PUT /v1/holes/rule      the organisation's rule
 //   GET  /v1/holes/report        one row per hole, as JSON or CSV, with its own sha256
+import { readCell } from "../../db/unreadable.ts";
 import { createHash, randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { and, desc, eq, inArray } from "drizzle-orm";
@@ -48,7 +49,7 @@ type FRow = typeof holeFindings.$inferSelect;
 const toFinding = (r: FRow): Finding => ({
   key: r.key, repo: r.repo, file: r.file, ecosystem: r.ecosystem as Finding["ecosystem"], name: r.name, versions: list(r.versions), group: r.holeGroup, ids: list(r.ids),
   severity: r.severity as Severity, first_severity: r.firstSeverity as Severity, score: r.score, fixed: list(r.fixed), reach: r.reach as Finding["reach"], reach_at: list(r.reachAt),
-  direct: flag(r.direct), dev: flag(r.dev), via: list(r.via), exploited: r.exploited ? (JSON.parse(r.exploited) as Finding["exploited"]) : null, first_seen: r.firstSeen, last_seen: r.lastSeen,
+  direct: flag(r.direct), dev: flag(r.dev), via: list(r.via), exploited: r.exploited ? ((readCell(r.exploited, false) ?? null) as Finding["exploited"]) : null, first_seen: r.firstSeen, last_seen: r.lastSeen,
   judged: r.judged === 1, gone_at: r.goneAt, gone_commit: r.goneCommit, back: r.back, due_at: r.dueAt, rule_sha: r.ruleSha,
 });
 const fromFinding = (f: Finding, org: string, keep: { groupKey: string | null; itemId: string | null; changeId: string | null; lastScanId: string | null }): FRow => ({

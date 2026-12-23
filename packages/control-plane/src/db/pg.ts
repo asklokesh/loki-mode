@@ -45,8 +45,9 @@ export function toPg(sql: string): string {
   const hit = cache.get(sql);
   if (hit !== undefined) return hit;
   let ignore = false, n = 0;
-  let out = sql.replace(/\bcast\(round\(([^()]+)\)\s+as\s+integer\)/gi, "cast(round(($1)::numeric) as bigint)") // half away from zero, as SQLite rounds
-    .replace(/json_extract\(\s*([^,()]+?)\s*,\s*'\$\.([a-z_]+(?:\.[a-z_]+)*)'\s*\)/gi, (_, col: string, path: string) => (path.includes(".") ? `((${col})::json#>>'{${path.split(".").join(",")}}')` : `((${col})::json->>'${path}')`));
+  let out = sql.replace(/\bcase when json_valid\(([^()\s]+)\) then \1 end\b/gi, "$1") // SQLite's guard against a damaged cell: loki_json is that guard here
+    .replace(/\bcast\(round\(([^()]+)\)\s+as\s+integer\)/gi, "cast(round(($1)::numeric) as bigint)") // half away from zero, as SQLite rounds
+    .replace(/json_extract\(\s*([^,()]+?)\s*,\s*'\$\.([a-z_]+(?:\.[a-z_]+)*)'\s*\)/gi, (_, col: string, path: string) => (path.includes(".") ? `(loki_json(${col})#>>'{${path.split(".").join(",")}}')` : `(loki_json(${col})->>'${path}')`));
   out = searchToPg(out).replace(/\bselect\s+value\s+from\s+json_each\(\s*\?\s*\)/gi, "select value from json_array_elements_text((?)::json) as value");
   out = out.replace(/\bon conflict \(([^)]*)\)/gi, (_, cols: string) => `on conflict (${cols.replace(/"[a-z_]+"\."/g, '"')})`); // the table is not named there
   out = outsideQuotes(out, (code) => code
@@ -101,6 +102,8 @@ const PG_SETUP = (): string[] => [
   "set client_min_messages = warning",
 ];
 const PG_FUNCTIONS = "create or replace function to_timestamptz_loki(t text) returns timestamptz language sql stable as $$ select t::timestamptz $$";
+/** A text cell as JSON, null when it is damaged: a damaged cell never ends a query. Made at every start, so a store of an older version has it too. */
+const PG_JSON = "create or replace function loki_json(t text) returns json language plpgsql immutable as $$ begin return t::json; exception when others then return null; end $$";
 
 const workerFile = (): string => {
   const at = [
@@ -192,6 +195,7 @@ export class PgDatabase {
       this.raw('create table if not exists __drizzle_migrations (id bigserial primary key, hash text not null, created_at bigint)', []);
       const last = Number((this.raw("select max(created_at) from __drizzle_migrations", []).rows[0]?.[0] as number | null) ?? 0);
       if (last === 0) this.raw(PG_FUNCTIONS, []);
+      this.raw(PG_JSON, []);
       for (const e of entries.filter((x) => x.when > last)) {
         for (const s of e.sql.split("--> statement-breakpoint")) if (s.replace(/--[^\n]*/g, "").trim()) this.raw(ddlToPg(s), []);
         this.raw("insert into __drizzle_migrations (hash, created_at) values ($1, $2)", [createHash("sha256").update(e.sql).digest("hex"), e.when]);

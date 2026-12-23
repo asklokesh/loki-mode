@@ -256,10 +256,10 @@ export const DELIVERY_PER_PASS = 10, DELIVERY_RETRY_MS = 60_000, OBSERVED_SOURCE
  *  workflow re-run that succeeds after a recorded failure is still read. */
 export function deliveryWhere(repoNames: string[], recheckFailedHours = 24, now: number = Date.now()): SQL | undefined {
   const cutoff = recheckFailedHours === 0 ? "9999-12-31T23:59:59Z" : new Date(now - recheckFailedHours * 3_600_000).toISOString().replace(/\.\d+Z$/, "Z");
-  const st = sql`json_extract(${events.data}, '$.status')`;
-  const terminal = sql`(select json_extract(${events.data}, '$.change_id') from ${events} where ${events.type} = 'deploy.recorded' and ${events.sourceId} = ${OBSERVED_SOURCE_ID}
-    group by json_extract(${events.data}, '$.change_id') having sum(case when ${st} = 'succeeded' then 1 else 0 end) > 0
-    or (sum(case when ${st} = 'failed' then 1 else 0 end) > 0 and max(json_extract(${events.data}, '$.observed_at')) < ${cutoff}))`;
+  const st = sql`json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.status')`;
+  const terminal = sql`(select json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.change_id') from ${events} where ${events.type} = 'deploy.recorded' and ${events.sourceId} = ${OBSERVED_SOURCE_ID}
+    group by json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.change_id') having sum(case when ${st} = 'succeeded' then 1 else 0 end) > 0
+    or (sum(case when ${st} = 'failed' then 1 else 0 end) > 0 and max(json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.observed_at')) < ${cutoff}))`;
   const repos = sql.join(repoNames.map((r) => sql`lower(${changes.prUrl}) like ${`https://github.com/${r}/pull/%`}`), sql` or `);
   // an observation made under a run's old change id counts for the Change that run was joined to
   const joined = sql`(select change_id from runs where run_id in ${terminal} and change_id != run_id)`;
@@ -298,7 +298,7 @@ export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEn
     const run = obs.value?.run;
     if (!obs.value || !run) continue;
     const same = db.select({ n: sql<number>`count(*)` }).from(events).where(and(eq(events.sourceId, OBSERVED_SOURCE_ID), eq(events.type, "deploy.recorded"),
-      sql`json_extract(${events.data}, '$.change_id') = ${r.id} and json_extract(${events.data}, '$.pipeline_run_id') = ${run.id} and json_extract(${events.data}, '$.status') = ${run.status}`)).get()?.n ?? 0;
+      sql`json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.change_id') = ${r.id} and json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.pipeline_run_id') = ${run.id} and json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.status') = ${run.status}`)).get()?.n ?? 0;
     if (same > 0) continue;
     const seq = (db.select({ m: sql<number | null>`max(${events.seq})` }).from(events).where(and(eq(events.sourceId, OBSERVED_SOURCE_ID), eq(events.runId, OBSERVED_RUN))).get()?.m ?? -1) + 1;
     const ts = new Date().toISOString().replace(/\.\d+Z$/, "Z");

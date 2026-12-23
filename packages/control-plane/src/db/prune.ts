@@ -63,7 +63,7 @@ const dropRunSide = (sqlite: Database, k: Key): void => {
 
 /** A1: the Changes of these runs and every Change their change events name (review S1), read before they are deleted. */
 const changeIdsOf = (sqlite: Database, keys: Key[]): Set<string> => {
-  const ids = new Set<string>(), q = `select json_extract(data, '$.change_id') c from events where source_id = ? and run_id = ? and type in (${CHANGE_TYPES.map(() => "?").join(", ")})`;
+  const ids = new Set<string>(), q = `select json_extract(case when json_valid(data) then data end, '$.change_id') c from events where source_id = ? and run_id = ? and type in (${CHANGE_TYPES.map(() => "?").join(", ")})`;
   for (const k of keys) {
     ids.add((sqlite.query("select change_id c from runs where source_id = ? and run_id = ?").get(k.source_id, k.run_id) as { c: string | null } | null)?.c ?? k.run_id);
     for (const r of sqlite.query(q).all(k.source_id, k.run_id, ...CHANGE_TYPES) as { c: unknown }[]) if (typeof r.c === "string" && r.c !== "") ids.add(r.c);

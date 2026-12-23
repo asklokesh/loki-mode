@@ -14,9 +14,12 @@
 // ErrorNote {what, who?, action?, details?, title?}   once per page or region: what failed in plain words, who can fix it, the one button, Details with the raw text and Copy.
 // FactList {items: [label, value][], rail?}    quiet facts as a label and a value ("Repository", "Asked by", "Updated"); rail is the 104 px label column of a detail page.
 // NotAllowed {children}                       in place of the buttons a person may not press: a lock and who can ("Only the owner of this Hub can start work here. Ask Maren.").
-// ErrorBoundary {at?, children}               a whole page that breaks: the error note with Reload and Copy details. It draws again when at (the address) changes.
+// ErrorBoundary {at?, whole?, children}       a whole page that breaks: the error note with Reload and Copy details. It draws again when at (the address) changes.
+//                                             whole: around the app itself, where nothing else is left to work.
+// UnreadableNote                              the Hub's own sentence when it holds records it cannot read; nothing when all read.
 // Pure helpers for tests and tables: ageText, exactText, durText, moneyText, countText.
-import { Component, Fragment, type ReactNode } from "react";
+import { Component, Fragment, useEffect, useState, type ReactNode } from "react";
+import { get } from "../api";
 import { Icon, type IconId, type Tone } from "./Icon";
 
 export type WorkState = "queued" | "running" | "waiting" | "ready" | "merged" | "closed";
@@ -146,7 +149,7 @@ export function NotAllowed({ children }: { children: ReactNode }) {
 }
 
 /** The page that breaks does not take the frame with it. React error boundaries are class components. */
-export class ErrorBoundary extends Component<{ at?: string; children: ReactNode }, { error: Error | null }> {
+export class ErrorBoundary extends Component<{ at?: string; whole?: boolean; children: ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null };
   static getDerivedStateFromError(error: Error): { error: Error } { return { error }; }
   componentDidUpdate(prev: { at?: string }): void { if (prev.at !== this.props.at && this.state.error) this.setState({ error: null }); }
@@ -154,6 +157,21 @@ export class ErrorBoundary extends Component<{ at?: string; children: ReactNode 
     const e = this.state.error;
     if (!e) return this.props.children;
     const text = `${e.name}: ${e.message}\n${e.stack ?? ""}`;
-    return <ErrorNote title="This page could not be drawn" what="The rest of the Hub still works." details={text} action={<button type="button" className="lk-btn lk-main" onClick={() => location.reload()}>Reload</button>} />;
+    const whole = this.props.whole;
+    const note = <ErrorNote title={whole ? "The Hub page could not be drawn" : "This page could not be drawn"} what={whole ? "Nothing you saved was lost. Press Reload." : "The rest of the Hub still works."} details={text} action={<button type="button" className="lk-btn lk-main" onClick={() => location.reload()}>Reload</button>} />;
+    return whole ? <div className="lk-base">{note}</div> : note;
   }
+}
+
+/** What the lists leave out is never silent: the Hub counts the records it cannot read, and the count is shown over every page until it is none. */
+export function UnreadableNote() {
+  const [say, setSay] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    // an older Hub, a page before sign-in or a Hub that is not answering says nothing here; the page itself says what is wrong then
+    const read = (): void => { get<{ sentence?: unknown }>("/v1/unreadable").then((r) => { if (live) setSay(typeof r?.sentence === "string" ? r.sentence : null); }, () => undefined); };
+    read(); const t = setInterval(read, 60_000);
+    return () => { live = false; clearInterval(t); };
+  }, []);
+  return say ? <div className="lk-base lk-toasts" data-testid="unreadable"><Note tone="bad" icon="alert">{say}</Note></div> : null; // where the toasts are; a toast lies over it until dismissed
 }

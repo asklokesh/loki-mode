@@ -16,7 +16,9 @@ import { actorLabel, anyToken, apiGuard, askedView, currentActor, hostGuard, tok
 import { providerOrgs } from "../db/people.ts";
 import { ensureOwnerTenant, tenantMoveLine } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
-import { errorBody } from "./error_words.ts";
+import { background, errorBody, failureOf } from "./error_words.ts";
+import { damagedAudit, damagedRuns, damagedWork, runKeyOf, unreadableSentence } from "../db/unreadable.ts";
+import { within } from "../db/company.ts";
 import { streamTick } from "./audit_stream.ts";
 import { readReceiptsAgain, syncWork } from "./work_index.ts";
 import { backfill } from "../shipper/backfill.ts";
@@ -45,9 +47,9 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (moved) process.stdout.write(`loki-control: ${moved}\n`);
   }
   if (!far) { cleanupLeakedFixtures(sqlite); recomputeLegacy(db); }
-  if (!far) try { syncChanges(db, fillRun); } catch (err) { process.stderr.write(`loki-control: change projection not rebuilt: ${err instanceof Error ? err.message : String(err)}\n`); } // A1: never blocks the server
-  if (!far) try { reconcileDeadRuns(db); } catch (err) { process.stderr.write(`loki-control: dead runs not reconciled at start: ${err instanceof Error ? err.message : String(err)}\n`); } // review M1: the server always starts
-  if (!far) try { syncWork(db); } catch (err) { process.stderr.write(`loki-control: work index not filled at start: ${err instanceof Error ? err.message : String(err)}\n`); } // a store of an older version is filled here, not on the first page a person opens
+  if (!far) try { syncChanges(db, fillRun); } catch (err) { background("rebuilding the change list", err); } // A1: never blocks the server
+  if (!far) try { reconcileDeadRuns(db); } catch (err) { background("reconciling dead runs at start", err); } // review M1: the server always starts
+  if (!far) try { syncWork(db); } catch (err) { background("filling the work index at start", err); } // a store of an older version is filled here, not on the first page a person opens
   // D3 accuracy ledger (LOKI_CP_ACCURACY=1, serve.ts): one bounded GitHub refresh pass on the same 60 s timer, on a loopback-bound server only (gh
   // runs on this machine, as /v1/pr-state does). Off: no pass, no gh call, nothing written to pr_outcomes.
   const accState = opts.accuracy && opts.loopbackOnly ? accuracyState() : null;
@@ -57,14 +59,14 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const keep = (): void => {
     if (!opts.tenancy || Date.now() - keptAt < 3_600_000) return;
     keptAt = Date.now();
-    try { for (const p of applyRetention(sqlite)) process.stdout.write(`loki-control: retention removed ${Object.entries(p.removed).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(", ")} of ${p.org} from before ${p.before}\n`); } catch (err) { process.stderr.write(`loki-control: retention not applied: ${err instanceof Error ? err.message : String(err)}\n`); }
+    try { for (const p of applyRetention(sqlite)) process.stdout.write(`loki-control: retention removed ${Object.entries(p.removed).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(", ")} of ${p.org} from before ${p.before}\n`); } catch (err) { background("applying retention", err); }
   };
   if (!far) keep();
   let following = false; // one pass at a time: a slow forge never holds the timer
   const follow = (): void => {
     if (far || following) return;
     following = true;
-    void followLocal(db, { bin: opts.startBin }).catch((err: unknown) => { process.stderr.write(`loki-control: pull requests not followed: ${err instanceof Error ? err.message : String(err)}\n`); }).finally(() => { following = false; });
+    void followLocal(db, { bin: opts.startBin }).catch((err: unknown) => background("following pull requests", err)).finally(() => { following = false; });
   };
   // the receipts of runs an older Hub stored are read at the start, and again only when this machine has another folder than at the last look
   let folders: string | null = null;
@@ -72,15 +74,16 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (far) return;
     const now = JSON.stringify(sqlite.query("select source_id, realpath from local_repos order by source_id").all());
     if (now === folders) return;
-    try { if (readReceiptsAgain(db) > 0) forgetFacts(db); folders = now; } catch (err) { process.stderr.write(`loki-control: stored receipts not read: ${err instanceof Error ? err.message : String(err)}\n`); }
+    try { if (readReceiptsAgain(db) > 0) forgetFacts(db); folders = now; } catch (err) { background("reading stored receipts", err); }
   };
   const reconciler = setInterval(() => {
     keep();
-    receipts();
+    try { receipts(); } catch (err) { background("reading stored receipts", err); }
     follow();
-    try { reconcileDeadRuns(db); } catch { /* best effort */ }
-    void accTick();
-    try { holesTick(sqlite); } catch { /* best effort */ }
+    try { damagedRuns(sqlite); } catch (err) { background("looking for damaged records", err); }
+    try { reconcileDeadRuns(db); } catch (err) { background("reconciling dead runs", err); }
+    void accTick().catch((err: unknown) => background("reading pull request outcomes", err));
+    try { holesTick(sqlite); } catch (err) { background("checking known holes", err); }
   }, 60_000);
   reconciler.unref();
   if (far) clearInterval(reconciler); // the first app of the process runs the timers
@@ -89,7 +92,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const streams = setInterval(() => {
     if (far || !opts.tenancy || streaming) return;
     streaming = true;
-    void streamTick(sqlite).catch((err: unknown) => { process.stderr.write(`loki-control: audit streams not sent: ${err instanceof Error ? err.message : String(err)}\n`); }).finally(() => { streaming = false; });
+    void streamTick(sqlite).catch((err: unknown) => background("sending the audit stream", err)).finally(() => { streaming = false; });
   }, 5_000);
   streams.unref();
   const answerDir = opts.answerDir ?? defaultAnswerDir();
@@ -106,8 +109,8 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     c.res = new Response(JSON.stringify(out), { status: r.status, headers });
   });
   app.onError((err, c) => {
-    console.error(err);
-    return c.json({ error: currentActor()?.kind === "owner" ? (err.message.split("\n")[0] ?? "internal error") : "internal error", code: "internal" }, 500);
+    background(`answering ${c.req.method} ${c.req.routePath}`, err);
+    return c.json({ error: currentActor()?.kind === "owner" ? (err.message.split("\n")[0] ?? "internal error") : "internal error", code: failureOf(err) ?? "internal" }, 500);
   });
   // No other page may draw the Hub inside itself: a page served from another port of this machine (what an agent builds, say) counts as the same site, so a
   // frame of the Hub there would be signed in, and a click meant for that page could land on Allow.
@@ -124,6 +127,33 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const guard = apiGuard({ db, token: opts.token, owner: opts.owner ?? "owner", tenancy: opts.tenancy, remote: !opts.loopbackOnly, ownerOff: far });
   app.use("/v1/*", guard);
   app.use("/scim/v2/*", guard); // #860: an identity provider's token (routes/scim.ts)
+  // Every write route takes an object: a body that is JSON but not one (null, a list, a number) is answered here, once, for all of them. A body that is no
+  // JSON at all is left to the route, which says so; /v1/knowledge/mcp speaks JSON-RPC, where a list is a request.
+  // A job's fire address is left alone: it names its caller before it reads a byte of the body (routes/lines.ts).
+  app.use("*", async (c, next) => {
+    const m = c.req.method;
+    if (m === "GET" || m === "HEAD" || m === "OPTIONS" || c.req.path === "/v1/knowledge/mcp" || /^\/v1\/jobs\/[^/]+\/fire$/.test(c.req.path) || !(c.req.header("content-type") ?? "").toLowerCase().includes("json")) return next();
+    let body: unknown;
+    try { body = JSON.parse(await c.req.text()); } catch { return next(); }
+    return body !== null && typeof body === "object" && !Array.isArray(body) ? next() : c.json({ error: "the request body must be a JSON object", code: "bad_body" }, 400);
+  });
+  // A page about one run, piece of work or change that holds a damaged record says so instead of drawing from half a record. The route runs first, so who
+  // may see it is decided as always.
+  app.use("/v1/*", async (c, next) => {
+    await next();
+    const who = currentActor();
+    if (c.req.method !== "GET" || !(c.res.ok || (c.res.status === 404 && (!who || who.kind === "owner")))) return; // the owner also hears why a piece left out of the lists is not found
+    const at = /^\/v1\/(runs|work|changes)\/([^/]+)(?:\/([^/]+))?/.exec(c.req.path), damaged = at ? damagedRuns(sqlite) : null;
+    if (!at || !damaged?.size) return;
+    let kind = at[1], a = at[2]!, b = at[3];
+    try { a = decodeURIComponent(a); b = b === undefined ? b : decodeURIComponent(b); } catch { return; }
+    if (kind === "runs" && a.includes(":")) { b = a.slice(a.indexOf(":") + 1); a = a.slice(0, a.indexOf(":")); }
+    const hit = kind === "runs" && b !== undefined ? damaged.has(runKeyOf(a, b)) : [...damaged].some((k) => {
+      const s = k.slice(0, k.indexOf("/")), r = k.slice(s.length + 1);
+      return r === a || !!sqlite.query("select 1 x from runs where source_id = ? and run_id = ? and change_id = ?").get(s, r, a) || !!sqlite.query("select 1 x from work_runs where source_id = ? and run_id = ? and work_id = ?").get(s, r, a);
+    });
+    if (hit) c.res = c.json({ error: "A record of this work could not be read. Nothing was deleted. Restore the Hub's database from a copy to see it again.", code: "record_unreadable" }, 422) as Response;
+  });
   app.use("*", async (c, next) => { await next(); if (c.req.method !== "GET" && c.req.method !== "HEAD") forgetFacts(db); }); // what was just written shows in Montrics as soon as in Needs you
   if (opts.token && !far) app.get("/open/:ticket", openRoute(opts.token, db, opts.owner ?? "owner", !!opts.loopbackOnly)); // a link signs a browser of this machine in; the second app has none
   // Malformed percent-encoding is a client error on every route, not a 500 (or a misleading 404).
@@ -161,6 +191,16 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     return c.json(r.body, r.status);
   });
 
+  // what the lists leave out, so it is never silent: the count and the sentence, for the runs this caller may see
+  app.get("/v1/unreadable", (c) => {
+    const asked = askedView(c, db);
+    if (asked instanceof Response) return asked;
+    let work = 0;
+    if (asked.view) for (const k of damagedRuns(sqlite)) { const s = k.slice(0, k.indexOf("/")); if (db.select({ r: runs.runId }).from(runs).where(and(eq(runs.sourceId, s), eq(runs.runId, k.slice(s.length + 1)), within(asked.view, runs.orgId, runs.originRepo))).get()) work++; }
+    else work = damagedWork(sqlite).size;
+    const audits = currentActor()?.kind === "service" || asked.view ? 0 : damagedAudit(sqlite);
+    return c.json({ work, audit: audits, sentence: unreadableSentence(work, audits) });
+  });
   app.get("/v1/runs", (c) => {
     const q = c.req.query(), asked = askedView(c, db); // tenancy: a scoped token sees only its organisation's repositories, or those it is held to
     if (asked instanceof Response) return asked;
