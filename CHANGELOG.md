@@ -5,6 +5,44 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.42.0 - One person, one computer, one phone
+
+### New
+- **Answer on your phone and the work goes on:** on a Hub on one computer, an answer you give from your phone lets the run go on at once. Before, the phone showed a command to type at the computer.
+- **Start it again, Send back and Stop it from your phone:** the owner's signed-in phone can press them on a Hub on one computer. Undo, deploy decisions and adding a repository stay at the computer.
+- **Start work from your phone:** the Start box works there too. The work runs on the computer of the Hub.
+- **Work from another agent runs here:** a task another agent hands over, and that a person agreed to, runs on the computer of the Hub. It needs no work queue.
+- **A repair waits and then starts:** when Loki took a change back while other work of that repository was running, the repair now waits and starts when the repository is free. The switch for repairs must still be on then.
+- **Told when your work ends:** a device you add for notices is also told when work you started ends, with what ended. Each device has a check box, "Also tell this device when work I started ends".
+- **Work Loki started says so:** the list shows "Started by Loki" and one sentence why, for a standing take or a rule.
+- **Start here, in the order you take it:** this computer, a repository, the first work, read and merge, what to turn on.
+
+### Changed: please read
+- A device you added before this version is not told when work ends until you tick its check box. A device you add from now on is, and you can untick it.
+- Start it again from a phone spends a run, as it does at the computer. Only the owner, signed in, can press it there, and a stop of everything holds it back.
+- "Asked by" never shows an internal id any more.
+- An answer a person gives in the Hub to a run in a folder of the Hub's own computer also lets that run go on when the work queue is on. An answer sent with a service key is only stored.
+- "See what it promises and costs first" is shown only at the Hub's own computer, where it works.
+- The step "Point it at the Hub" is no longer one of the five steps. Adding a runner is one line under them.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge or deploy more by itself.
+
+### Fixed
+- An answer given on a phone was saved and the run did not go on.
+- A repair that found its repository busy never started by itself.
+- Work handed over by another agent was refused on a Hub on one computer.
+
+### Removed or replaced
+- The sentence that the queue of this Hub is off, for work from another agent.
+- "The person who runs this Hub does this from their own machine." on the owner's own phone, for start again, send back and stop.
+- The command shown after an answer on a phone.
+- The step about runners in the count of the first steps.
+
+### Not in this version
+- An answer typed into a chat thread itself. The thread says where to answer.
+- Several issues at once, a long goal and a new app from a phone.
+- A notice to chat or mail when work ends.
+- Recurring jobs of another organisation still need the work queue.
+
 ## v13.41.0 - Say it in plain words, and hear back where you asked
 
 ### New
