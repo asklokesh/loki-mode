@@ -3,11 +3,12 @@
 // arithmetic of its own. Every number is a button that sets ?open to the address of the rows it counted; the list opens beside the page (MontricsRows.tsx).
 // The four filters live in the address (#montrics?period=30&org=&team=&repo=&by=&open=), so a view can be linked; Share writes the dates out in full.
 // Time is UTC and the page says so. Charts are in Chart.tsx. The Needs you tile and its bars are the answer of GET /v1/needs (count and groups), the same the badge and the Needs you page read.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { downloadMontricsCsv, getMontrics, getMontricsSplit, getNeeds, GROUP_WORDS, HttpError, NEED_GROUPS, type Figure, type MeasureId, type MontricsPage, type NeedsAnswer, type SplitRow, type WhoAmI } from "../api";
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
 import { setQuery, useRoute, withQuery } from "../lib/router";
+import { copyText, useLive, useTouch } from "../lib/touch";
 import { Bars, Columns, Tile, Tiles } from "./Chart";
 import { Button, MenuButton, Tabs, TextField } from "./Controls";
 import { DriftLine } from "./DriftLine";
@@ -89,7 +90,7 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
   const offered: (readonly [string, string])[] = [...BYS.slice(0, 1), ...(orgs || by === "org" ? [["org", "Organisation"] as const] : []), ...BYS.slice(1), ...(people ? [["person", "People"] as const] : [])];
   const tabs = offered.map(([id, label]) => ({ id, label, href: withQuery("#montrics", { ...here, by: id === "repo" ? null : id }) }));
   const head = tabs.find((t) => t.id === by)?.label ?? "Repository";
-  const link = (f: Figure, text = f.text): React.ReactNode => <button type="button" className="lk-link" title={text === f.text ? undefined : f.text} aria-label={`${f.name}: ${f.text}. Show the rows`} onClick={() => open(f.rows)}>{text}</button>;
+  const link = (f: Figure, text = f.text): React.ReactNode => <button type="button" className="lk-link lk-tap" title={text === f.text ? undefined : f.text} aria-label={`${f.name}: ${f.text}. Show the rows`} onClick={() => open(f.rows)}>{text}</button>;
   // under 10 settled changes the server answers a sentence: the cell keeps its count, the title and the label the whole sentence
   const short = (t: string): string => (/^Not enough yet/.test(t) ? /\d+ of \d+/.exec(t)?.[0] ?? "None yet" : t);
   const cols: Column<SplitRow>[] = [
@@ -109,11 +110,9 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
       <h2>Where does it go well, and where not?</h2>
       <Tabs label="Split by" tabs={tabs} current={by} inPage />
       <p className="lk-f2 lk-sm">Most not delivered and waiting first.{by === "model" ? " Models did different work, so this is not a ranking of models." : ""}</p>
-      {/* eight columns do not fit a narrow page: they scroll inside this box, so none is dropped and the page never scrolls sideways */}
-      <div className="lk-xscroll" tabIndex={0} role="group" aria-label="Split of the numbers, scrolls sideways">
-        <DataTable label="Split of the numbers" flush wrap columns={cols} rows={rows} rowId={(r) => r.key} loading={!got && !err} error={err ?? undefined}
-          empty={<Empty title="Nothing to split in this period." />} />
-      </div>
+      {/* eight columns do not fit a narrow page: figures scrolls them inside the table's own box, the name pinned, so none is dropped and the page never scrolls sideways */}
+      <DataTable label="Split of the numbers" figures flush wrap columns={cols} rows={rows} rowId={(r) => r.key} loading={!got && !err} error={err ?? undefined}
+        empty={<Empty title="Nothing to split in this period." />} />
       {got && got.rows.length > TOP ? <p><Button small onClick={() => setAll(!all)}>{all ? `Show the top ${TOP}` : `Show all ${got.rows.length}`}</Button></p> : null}
       {got?.note ? <p className="lk-f3 lk-sm">{got.note}</p> : null}
     </section>
@@ -213,9 +212,9 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
             <Columns id="cost" aria="Spend by week." series={[{ name: "Spent", hatch: "solid" }]} items={costItems} onOpen={onOpen} size="panel" />
           </section>
           <details className="lk-sect">
-            <summary>Deploys, time and activity</summary>
+            <summary className="lk-tap">Deploys, time and activity</summary>
             <p className="lk-f2 lk-sm">{d.made.n ? <>{d.made.text} in the period, {d.taken_back.text} taken back{d.held.n ? `, ${d.held.text} held` : ""}.</> : "No real deploy was recorded in the period."}</p>
-            {page.delivery ? <div data-testid="delivery-figures">{[page.delivery.person_acts, page.delivery.opened_to_live].map((f) => <p key={f.id} className="lk-f2 lk-sm">{f.name}: <button type="button" className="lk-link" aria-label={`${f.name}: ${f.value === null ? "not measured" : f.text}. Show the rows`} onClick={() => onOpen(f.rows)}>{f.value === null ? "not measured" : f.text}</button></p>)}</div> : null}
+            {page.delivery ? <div data-testid="delivery-figures">{[page.delivery.person_acts, page.delivery.opened_to_live].map((f) => <p key={f.id} className="lk-f2 lk-sm">{f.name}: <button type="button" className="lk-link lk-tap" aria-label={`${f.name}: ${f.value === null ? "not measured" : f.text}. Show the rows`} onClick={() => onOpen(f.rows)}>{f.value === null ? "not measured" : f.text}</button></p>)}</div> : null}
             <p className="lk-f2 lk-sm">{page.time_buckets.some((b) => b.n > 0) ? `${page.time_buckets.map((b) => `${b.label}: ${b.n}`).join("; ")}.` : "Nothing was delivered in the period."}</p>
             <p className="lk-f2 lk-sm">{a.sessions.text} started on {a.pieces} {a.pieces === 1 ? "piece" : "pieces"} of work in {a.repositories} {a.repositories === 1 ? "repository" : "repositories"}, asked for by {a.people} {a.people === 1 ? "person" : "people"}. {a.running.n ? `${a.running.text} running now.` : "Nothing is running."}</p>
             <p className="lk-f2 lk-sm">Every number is counted from the same stored events that the command line, the API and the CSV read.</p>
@@ -233,18 +232,19 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
   const [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);
   const [needs, setNeeds] = useState<NeedsAnswer | null | undefined>(undefined);
-  const [again, setAgain] = useState(0);
-  useEffect(() => {
-    let live = true;
-    getMontrics(q).then((p) => { if (live) { setPage(p); setErr(null); } }, (e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
-    return () => { live = false; };
-  }, [key, again]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    let live = true;
-    getNeeds().then((n) => { if (live) setNeeds(n); }, () => { if (live) setNeeds(null); });
-    return () => { live = false; };
-  }, [again]);
-  useEffect(() => { const t = setInterval(() => setAgain((n) => n + 1), 60_000); return () => clearInterval(t); }, []);
+  // one read for the page and the badge's count; an answer to an older question is dropped
+  const seq = useRef(0), mounted = useRef(false), touch = useTouch();
+  const read = async (): Promise<void> => {
+    const n = ++seq.current;
+    await Promise.all([
+      getMontrics(q).then((p) => { if (n === seq.current) { setPage(p); setErr(null); } }, (e: unknown) => { if (n === seq.current) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); throw e; }),
+      getNeeds().then((x) => { if (n === seq.current) setNeeds(x); }, () => { if (n === seq.current) setNeeds(null); }),
+    ]);
+  };
+  const reread = (): void => { read().catch(() => undefined); };
+  useLive(read, 60_000);
+  // useLive reads on arrival; this one reads when the filters change
+  useEffect(() => { if (mounted.current) reread(); mounted.current = true; }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   const here = route.query ?? {};
   const set = useCallback((patch: Record<string, string | null>): void => setQuery({ ...here, ...patch }), [JSON.stringify(here)]); // eslint-disable-line react-hooks/exhaustive-deps
   const onFilter = (k: string, v: string): void => {
@@ -254,14 +254,16 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   const share = (): void => {
     // fixed dates, so the same link shows the same numbers tomorrow
     const p = periodOf(asked), link = `${location.origin}${location.pathname}${withQuery("#montrics", { period: "dates", from: p.from.slice(0, 10), to: day(Date.parse(p.to) - 1), org: asked.org, team: asked.team, repo: asked.repo, goal: asked.goal, by: asked.by === "repo" ? "" : asked.by })}`;
-    (navigator.clipboard?.writeText(link) ?? Promise.reject(new Error("no clipboard"))).then(() => setSaid({ t: "Link copied. It holds the dates in full.", bad: false }), () => setSaid({ t: link, bad: false }));
+    // a phone offers its own share sheet; a sheet the person closes is no failure
+    if (touch && typeof navigator.share === "function") { navigator.share({ title: "Montrics", url: link }).catch(() => undefined); return; }
+    void copyText(link).then((ok) => setSaid({ t: ok ? "Link copied. It holds the dates in full." : link, bad: false }));
   };
   const csv = (): void => { downloadMontricsCsv(`/v1/montrics.csv?${new URLSearchParams(Object.entries(q).filter(([, v]) => v))}`).catch((e: Error) => setSaid({ t: e.message, bad: true })); };
   void who;
   if (err && !page) {
     return err.status === 401 || err.status === 403
       ? <section className="lk-pad"><NotAllowed>You are not allowed to read these numbers. Ask an admin of this Hub for read access to runs.</NotAllowed></section>
-      : <section className="lk-pad"><ErrorNote what={err.message} action={<Button onClick={() => setAgain((n) => n + 1)}>Try again</Button>} /></section>;
+      : <section className="lk-pad"><ErrorNote what={err.message} action={<Button onClick={reread}>Try again</Button>} /></section>;
   }
   if (!page) return <section className="lk-pad"><Loading what="Reading the numbers" rows={4} shape="tiles" /></section>;
   const open = asked.open ? withScope(asked.open, q) : "";

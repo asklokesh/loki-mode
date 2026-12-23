@@ -2,7 +2,8 @@
 // A row opens its run page and unfolds the run's trace in place. Reads getMontricsRows(address); every figure comes from the server.
 import { useEffect, useState } from "react";
 import { downloadMontricsCsv, getMontricsRows, type MontricsRows as MontricsRowsAnswer } from "../api";
-import { Button, Dialog } from "./Controls";
+import { Button, Dialog, useMedia } from "./Controls";
+import { MEDIA } from "../lib/touch";
 import { ErrorNote, Loading, Money } from "./Status";
 import { DataTable, type Column } from "./Table";
 import { TraceTimeline } from "./Run";
@@ -18,6 +19,7 @@ export const csvAddress = (address: string): string => address.replace("/v1/mont
 export function MontricsRows({ address, onClose }: { address: string; onClose: () => void }) {
   const [page, setPage] = useState<MontricsRowsAnswer | null>(null), [rows, setRows] = useState<RowView[]>([]), [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null), [more, setMore] = useState(false);
+  const short = useMedia(MEDIA.short);
   useEffect(() => {
     let live = true;
     setPage(null); setRows([]); setError(null); setOpen(null);
@@ -40,13 +42,14 @@ export function MontricsRows({ address, onClose }: { address: string; onClose: (
     { key: "at", label: "When (UTC)", from: 1280, cell: (r) => whenText(r.at) },
   ];
   return (
-    <Dialog title={page ? `${page.name}: ${page.total}` : "Reading the rows"} onClose={onClose}
+    <Dialog title={page ? `${page.name}: ${page.total}` : "Reading the rows"} full={short} onClose={onClose}
       foot={page ? <><Button kind="plain" onClick={() => void downloadMontricsCsv(csvAddress(address), "montrics-rows.csv").catch((e: Error) => setError(e.message))}>CSV of these rows</Button>{page.next_cursor ? <Button busy={more} onClick={() => void next()}>More rows</Button> : null}</> : undefined}>
       {page ? <p className="lk-f2">{page.say}</p> : null}
       {error ? <ErrorNote what={error} /> : null}
       {!page && !error ? <Loading what="Reading the rows" rows={3} /> : null}
       {page && rows.length === 0 ? <p className="lk-f2">This number counts nothing here.</p> : null}
-      {page && rows.length > 0 ? <DataTable label="The rows behind the number" flush wrap columns={cols} rows={rows} rowId={key} openId={open} onOpen={(r) => setOpen(key(r) === open ? null : key(r))} /> : null}
+      {page && rows.length > 0 ? <DataTable label="The rows behind the number" flush wrap columns={cols} rows={rows} rowId={key} openId={open} onOpen={(r) => setOpen(key(r) === open ? null : key(r))}
+        summary={(r) => ({ icon: "list", title: r.title, facts: [r.repo ?? "not known", r.result, costText(r), whenText(r.at)].join(" · ") })} /> : null}
       {shown ? (
         <section className="lk-sect" data-testid="montrics-row-open">
           <h2>{shown.title}</h2>

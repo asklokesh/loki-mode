@@ -31,9 +31,9 @@ export function DriftLine({ check, canCheck }: { check: MontricsPage["check"]; c
   const again = (): void => void act(async () => { const r = await runMontricsCheck(); setReport(r); return `Checked just now: ${r.differences.length === 0 ? "everything agrees" : diffWord(r.differences.length)}.`; });
   const list = report && report.differences.length > 0 ? report.differences : null;
   const cols: Column<DriftReport["differences"][number]>[] = [
-    { key: "what", label: "What", cell: (d) => d.what },
-    { key: "a", label: "One place", cell: (d) => `${d.a.where}: ${d.a.value}` },
-    { key: "b", label: "Another place", cell: (d) => `${d.b.where}: ${d.b.value}` },
+    { key: "what", label: "What", cell: (d) => <span className="lk-long">{d.what}</span> },
+    { key: "a", label: "One place", cell: (d) => <span className="lk-long">{d.a.where}: {d.a.value}</span> },
+    { key: "b", label: "Another place", cell: (d) => <span className="lk-long">{d.b.where}: {d.b.value}</span> },
     { key: "mend", label: "Mended", cell: (d) => (d.mended ? `Mended: ${d.mend}.` : d.mend === "none" ? "Not mended; there is nothing to work out again." : `Not mended yet; it can be mended by: ${d.mend}.`) },
   ];
   return (
@@ -42,7 +42,8 @@ export function DriftLine({ check, canCheck }: { check: MontricsPage["check"]; c
       {(canCheck ?? allowed) ? <p><Button small busy={busy} onClick={again}>Check now</Button></p> : null}
       <Said said={said} />
       {problem ? <Note tone="bad">{problem}</Note> : null}
-      {list ? <DataTable label={`${diffWord(list.length)} found`} flush columns={cols} rows={list} rowId={(d) => d.what} /> : null}
+      {list ? <DataTable label={`${diffWord(list.length)} found`} flush columns={cols} rows={list} rowId={(d) => d.what}
+        summary={(d) => ({ icon: "needs", title: d.what, facts: `${d.a.where}: ${d.a.value} · ${d.b.where}: ${d.b.value}` })} /> : null}
     </section>
   );
 }

@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { askMove, HttpError, moveProgram, type ProgramAnswer, type ProgramMove, type ProgramRow, type ShipEnvironment, type ShipProgram } from "../api";
 import { ago, dot, goalTitle } from "../lib/model";
+import { useLive } from "../lib/touch";
 import { Button, Select, TextField } from "./Controls";
 import { type IconId, type Tone } from "./Icon";
 import { Note, Tag } from "./Status";
@@ -208,11 +209,8 @@ export function ChangeView({ repo, c, canDecide, onDone }: { repo: string; c: Ch
   const [open, setOpen] = useState<"live" | "back" | null>(null), opener = useRef<HTMLDivElement>(null);
   const p = c.latest, d = p.data, steps = stepsOf(p), stopped = stoppedAt(p), { lead, other, label } = changeLabels(c), earlier = c.lines.slice(0, -1).reverse();
   const moving = standingOf(p) === "moving";
-  useEffect(() => { // somebody's move, or this page's own after a reload: read the record again while it goes on
-    if (!moving) return;
-    const t = setInterval(onDone, READ_MS);
-    return () => clearInterval(t);
-  }, [moving, onDone]);
+  // somebody's move, or this page's own after a reload: read the record again while it goes on
+  useLive(onDone, READ_MS, moving);
   const toggle = (k: "live" | "back"): void => setOpen(open === k ? null : k);
   const close = (): void => { setOpen(null); opener.current?.querySelector("button")?.focus(); };
   const kind = (k: "live" | "back"): "main" | "harm" | "quiet" => (k === "back" ? "harm" : k === lead ? "main" : "quiet");
