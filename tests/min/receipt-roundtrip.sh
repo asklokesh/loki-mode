@@ -1540,8 +1540,14 @@ say("outcomeLesser", outcomeOf(lesser));
 const l = read(lesser);
 say("lesserLabel", l.dl.label);
 say("lesserResult", l.res.label);
+// both as signed runs in a folder, for the commands a person types
+const { mkdirSync, writeFileSync } = await import("node:fs"), { createHash } = await import("node:crypto"), { computeReceiptHash } = await import(`${src}/engine10/verify_cmd.ts`), { signReceipt } = await import(`${src}/util/receipt_signer.ts`);
+for (const [id, r] of [["e10-d1open", withDefect], ["e10-d1less", lesser]] as const) {
+  const x: Record<string, unknown> = { ...r, run_id: id, head_sha: "a".repeat(40), base_sha: "b".repeat(40), time: { stages: {} }, events_sha256: createHash("sha256").digest("hex") }; x["receipt_sha256"] = computeReceiptHash(x); x["verification"] = { jwt: signReceipt(id, x["receipt_sha256"] as string).jwt };
+  const at = `${process.env.D1_DIR}/.loki/runs/${id}`; mkdirSync(at, { recursive: true }); writeFileSync(`${at}/receipt.json`, JSON.stringify(x));
+}
 TS
-d1o="$(cd "$ROOT/loki-ts" && RT_ROOT="$ROOT" bun "$T/defect-read.ts" 2>&1)"
+d1o="$(cd "$ROOT/loki-ts" && RT_ROOT="$ROOT" D1_DIR="$T/d1r" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/d1.pem" bun "$T/defect-read.ts" 2>&1)"
 d1v() { printf '%s\n' "$d1o" | sed -n "s/^$1=//p"; }
 [ "$(d1v outcomeDefect)" = "NOT_PROVEN" ] && [ "$(d1v whyDefect)" = true ] && ok "D1 an old shape receipt that says VERIFIED with a first-time DEFECT line open reads NOT PROVEN through outcomeOf, and the reason is the open finding" || bad "D1 outcome: $d1o"
 [ "$(d1v hubLabel)" = "NOT_PROVEN" ] && [ "$(d1v resultLabel)" = "NOT_PROVEN" ] && case "$(d1v hubReason)" in "sealed VERIFIED by Loki 13.12.2; reads NOT PROVEN under today's rule") true ;; *) false ;; esac && ok "D1 the result the Hub reads says NOT PROVEN and that the record was sealed VERIFIED by an older Loki" || bad "D1 hub: $d1o"
@@ -1549,5 +1555,10 @@ case "$(d1v hubItem)" in "review defect | a reviewer found a fault and it is sti
 [ "$(d1v noWordDefect)" = true ] && ok "D1 no line a person reads holds the word DEFECT" || bad "D1 the word DEFECT is shown: $d1o"
 [ "$(d1v outcomeLesser)" = "VERIFIED" ] && [ "$(d1v lesserLabel)" = "VERIFIED" ] && [ "$(d1v lesserResult)" = "VERIFIED" ] && ok "D1 the same receipt with only LIMIT and INFO lines still reads VERIFIED" || bad "D1 lesser: $d1o"
 case "$(d1v hubItem)" in *LIMIT*|*INFO*) bad "D1 a lesser note leaked into the defect item" ;; esac
+d1c() { (cd "$T/d1r" && LOKI_DIR="$T/d1r/.loki" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/d1.pem" bun "$ROOT/loki-ts/src/cli.ts" receipt "$@" 2>&1); }
+d1b="$(d1c badge e10-d1open)"; d1m="$(d1c md e10-d1open)"; d1g="$(d1c badge e10-d1less)"; d1n="$(d1c md e10-d1less)"; d1l="$(d1c list)"
+case "$d1b$d1m" in *img.shields.io*) bad "D1 a receipt with a finding open gets the VERIFIED badge: $d1b / $d1m" ;; *) case "$d1m" in "**Loki receipt \`e10-d1open\`: NOT_PROVEN**"*) ok "D1 loki receipt badge and md: a receipt sealed VERIFIED with a finding open gets no badge and its headline says NOT PROVEN" ;; *) bad "D1 md of the open one: $d1m" ;; esac ;; esac
+case "$d1g" in *img.shields.io*VERIFIED*) case "$d1n" in "**Loki receipt \`e10-d1less\`: VERIFIED**"*img.shields.io*) ok "D1 loki receipt badge and md: a sound receipt keeps its badge and its headline" ;; *) bad "D1 md of the sound one: $d1n" ;; esac ;; *) bad "D1 badge of the sound one: $d1g" ;; esac
+grep 'e10-d1open' <<< "$d1l" | grep -q 'NOT_PROVEN' && grep 'e10-d1less' <<< "$d1l" | grep -q 'VERIFIED' && ok "D1 loki receipt list shows the same words" || bad "D1 list: $d1l"
 
 finish

@@ -1598,7 +1598,7 @@ await leg("S4 change: the files of a piece of work and the patch of one file com
 
 // Plants for the leg below: underReceipt returns the row as it is (every word of the flagged run); readReceiptsAgain not called by app.ts (the older row); displayFactsFor always from the
 // events (the label of the work list); refreshRuns left out of readReceiptsAgain (the index and the phone line).
-await leg("one run has one word: a receipt sealed VERIFIED with a finding open reads not proven in the work list, its index, the runs list and its filter, Needs you, Montrics and the audit export; a sound one stays VERIFIED; a row an older Hub stored is put right at the start, once", async () => {
+await leg("one run has one word: a receipt sealed VERIFIED with a finding open reads not proven in the work list, its index, the runs list and its filter, Needs you, Montrics and the audit export, also when the receipt is over one megabyte or cannot be read; a sound one stays VERIFIED; a row an older Hub stored is put right at the start, once", async () => {
   const keep = { k: process.env.LOKI_RECEIPT_SIGNING_KEY, a: process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES }, signer = generateKeyPairSync("ed25519").privateKey;
   process.env.LOKI_RECEIPT_SIGNING_KEY = String(signer.export({ type: "pkcs8", format: "pem" })); process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1";
   const { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts")), { factsOf } = await import(join(CP, "server/montrics_facts.ts")), { exportLines } = await import(join(CP, "server/audit_export.ts")), { resultLines } = await import(join(CP, "server/result_lines.ts"));
@@ -1618,7 +1618,7 @@ await leg("one run has one word: a receipt sealed VERIFIED with a finding open r
   const write = (run: string, receipt: object) => { const d = join(base, "code", ".loki", "runs", run); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "receipt.json"), JSON.stringify(receipt)); };
   const words = async (t: App, source: string, run: string) => {
     const w = (await call(t, "/v1/work?limit=100")).json.work.find((x: any) => x.latest.run_id === run), r = (await call(t, "/v1/runs?limit=100")).json.runs.find((x: any) => x.run_id === run), listed = async (v: string) => (await call(t, `/v1/runs?limit=100&verdict=${v}`)).json.runs.some((x: any) => x.run_id === run);
-    const row = t.db.$client.query("select proof_label p from work_index where latest_run = ?").get(run) as { p: string }, needs = (await call(t, "/v1/needs")).text;
+    const needs = (await call(t, "/v1/needs")).text, row = t.db.$client.query("select proof_label p from work_index where latest_run = ?").get(run) as { p: string }; // Needs you brings the index up to date, so it is asked first
     const cards: string[] = []; (function walk(x: any): void { if (!x || typeof x !== "object") return; if (typeof x.short === "string" && JSON.stringify(x).includes(run)) cards.push(x.short); Object.values(x).forEach(walk); })(JSON.parse(needs));
     const piece = factsOf(t.db, undefined, Date.now()).pieces.find((p: any) => p.tries.some((x: any) => x.run_id === run)), said = [...exportLines(t.db.$client, {}, "ndjson")].join("").split("\n").filter(Boolean).map((l: string) => JSON.parse(l)).find((a: any) => a.action === "run.end" && a.id === `${source}/${run}`);
     return [resultLines(t.db, source, run)?.label, w.label, row.p, r.effective_verdict, r.display_label, await listed("VERIFIED"), await listed("NOT_PROVEN"), cards.length > 0 && cards.every((c) => c.startsWith("Verified")), piece.tries.at(-1).label, said.result];
@@ -1632,6 +1632,10 @@ await leg("one run has one word: a receipt sealed VERIFIED with a finding open r
     await send(t, "ow", "ow-open", 71, [FLAG]); await send(t, "ow", "ow-good", 72, []); await send(t, "ow-far", "ow-away", 73, [FLAG]);
     eq(await words(t, "ow", "ow-open"), NOT, "a finding open"); eq(await words(t, "ow", "ow-good"), YES, "a sound run"); eq(await words(t, "ow-far", "ow-away"), YES, "a run whose receipt is on another machine keeps its word");
     eq(checkHub(t.db).differences.filter((d: any) => d.what.endsWith(": label")), [], "the lowered row is not called a difference");
+    // a receipt longer than one megabyte is read like any other; one that is there and cannot be read is no receipt that says VERIFIED
+    const long = "a long run lists a lot ".repeat(60000); write("ow-long", { ...open, note: long }); write("ow-fine", { ...good, note: long }); write("ow-cut", good); writeFileSync(join(base, "code", ".loki", "runs", "ow-cut", "receipt.json"), '{"verdict":"VERIFIED",');
+    await send(t, "ow", "ow-long", 74, [FLAG]); await send(t, "ow", "ow-fine", 75, []); await send(t, "ow", "ow-cut", 76, []);
+    eq(await words(t, "ow", "ow-long"), NOT, "a finding open in a receipt over one megabyte"); eq(await words(t, "ow", "ow-fine"), YES, "a sound receipt over one megabyte"); eq(await words(t, "ow", "ow-cut"), NOT, "a receipt that is there and cannot be read");
     // the store as an older Hub left it: the word of the log in the row and in what was derived from it, and no reading
     const old = () => { const q = t.db.$client; q.query("update runs set verdict = 'VERIFIED', reread = null").run(); q.query("update work_index set proof_label = 'verified', state = 'ready'").run(); q.query("update changes set verdict = 'VERIFIED'").run(); q.query("delete from work_meta where k = 'receipts_read_by'").run(); };
     old(); t.close(); t = start();

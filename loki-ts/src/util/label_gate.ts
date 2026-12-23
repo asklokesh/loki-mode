@@ -154,11 +154,11 @@ function runsPlace(c: Candidate, place: Defect["place"]): boolean {
   if (place === null) return ran.length > 0 || kept.length > 0;
   return ran.some((l) => l.startsWith(`${place.path}:`)) || (!!place.symbol && kept.some((n) => n === place.symbol || lastName(n) === place.symbol));
 }
-/** THE ONE FUNCTION for an open reviewer finding. Open unless `closed` is set and: it was closed on the final tree (or `same` says the files of the change are the same between the two); "fixed" names the place edited; "disproved" has a check in `candidates` with the id in its name that stands by the last rule and runs the place. The read that gave the drop is the caller's record: nothing here takes a word. Pure. */
-export function openDefects(defects: readonly Defect[], tree: string, candidates: readonly Candidate[], same: (a: string, b: string) => boolean = () => false): Defect[] {
+/** THE ONE FUNCTION for an open reviewer finding. Open unless `closed` is set and: it was closed on the final tree (or `same` says the files of the change and of the finding are the same between the two); "fixed" names the place edited; "disproved" has a check in `candidates` with the id in its name that stands by the last rule and runs the place. The read that gave the drop is the caller's record: nothing here takes a word. Pure. */
+export function openDefects(defects: readonly Defect[], tree: string, candidates: readonly Candidate[], same: (a: string, b: string, d: Defect) => boolean = () => false): Defect[] {
   return defects.filter((d) => {
     const c = d.closed;
-    if (!c || tree === "" || !(c.tree === tree || same(c.tree, tree))) return true;
+    if (!c || tree === "" || !(c.tree === tree || same(c.tree, tree, d))) return true;
     if (c.how === "fixed") return !(c.edited.length > 0 && (d.place === null || c.edited.includes(d.place.path)));
     if (c.how === "disproved") return !candidates.some((k) => k.id.includes(d.id) && whyNot(k) === "" && runsPlace(k, d.place));
     return true;
@@ -170,6 +170,13 @@ const defectWhy = (d: Defect): string => `${DEFECT_OPEN_LEAD}${d.id}${placeText(
 const openIn = (p: ProofBlock): Defect[] => [...openDefects(p.defects ?? [], p.tree ?? "", p.children ? p.children.flatMap((c) => c?.candidates ?? []) : p.candidates), ...(p.children ?? []).flatMap((c) => (c ? openIn(c) : []))];
 /** Every reviewer finding a stored receipt leaves open, whatever its word is. Pure. */
 export function openFindings(receipt: unknown): Defect[] { const p = readProof(receipt); return p ? openIn(p) : openDefects(defectsIn(receipt), treeOf(receipt), []); }
+/** Every reviewer finding a stored receipt names as closed, and does not leave open. A receipt that says nothing of a finding closes nothing. Pure. */
+export function closedFindings(receipt: unknown): Defect[] {
+  const all = (p: ProofBlock): Defect[] => [...(p.defects ?? []), ...(p.children ?? []).flatMap((c) => (c ? all(c) : []))], p = readProof(receipt);
+  if (!p) return [];
+  const open = openIn(p);
+  return all(p).filter((d) => d.closed !== null && !open.some((o) => o.id === d.id || findingKey(o.text) === findingKey(d.text)));
+}
 /** The findings a stored receipt leaves open, as the next run on the same change starts from them: only an edit made after that receipt's own tree can count as a fix. Pure. */
 export const carriedFindings = (receipt: unknown): Defect[] => openFindings(receipt).map((d) => ({ ...d, tree: treeOf(receipt) || d.tree, closed: null }));
 /** What a stored receipt reads as now: its own word, except VERIFIED, which is given only when no reviewer finding is open and notCounted is null. `why` names an open finding before any other reason. */

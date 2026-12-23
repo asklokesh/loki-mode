@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A command removed from Loki, typed with its flags inside one pair of quotes (`loki "trust --help"`), says it was removed and what to use. It used to start a run.
 - A step of a proof that hung and was stopped counts as a check that could not run, so Loki no longer pays for a second session to write one.
 - The result of an older run that now reads NOT PROVEN, because its receipt holds no record of a check that fails without the change, says so where it used to say that nothing is left.
+- **The checks run on the packages the lockfile names.** When a dependency file changes more than once in a run, or goes back to what it was, Loki installs again each time. When the install fails or is switched off, the tests of that package are not run on the older packages, the run says NOT PROVEN and names the install, and the next round tries it again. Where Loki never installs, for example into a Python environment you made, the tests run and the result still says so.
+- **A reviewer's finding on a pull request stays open until Loki shows it is fixed.** `loki verify-pr` counts every finding Loki's receipts on the pull request leave open, and clears one only when a later signed receipt names it as closed. When the key of the machine that signed it is not known, the answer says which key to add.
+- A finding whose fix was later taken back is open again.
+- `loki receipt badge`, `loki receipt md` and `loki receipt list` show the label a receipt has under today's rule, so a run with a reviewer's finding still open no longer gets the VERIFIED badge.
+- The Hub reads a receipt longer than one megabyte like any other, and a receipt that cannot be read no longer leaves a run marked Verified.
+- When a round of fixes is undone, what the reviewer found in that round stays on the receipt.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.

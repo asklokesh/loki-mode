@@ -7,12 +7,11 @@ import { lokiDir } from "../util/paths.ts";
 import { repoRuns } from "../util/repo_record.ts";
 import { BOLD, NC } from "../util/colors.ts";
 import { readEvents } from "../engine10/events.ts";
-import { readReceiptJson } from "../engine10/hold_labels.ts";
 import { labelVersionOf, labelVersionWords } from "../engine10/types.ts";
 import { contextRecallMedian } from "../util/context_pack.ts";
 import { sizingAgreement } from "../engine10/sizing.ts";
 import { quoteAccuracy } from "../runner/router/cost_preview.ts";
-import { projectRun } from "../../../packages/control-plane/src/server/runs.ts";
+import { projectRun } from "../../../packages/control-plane/src/server/runs.ts"; import { runJsonState } from "../../../packages/control-plane/src/server/diffstat.ts";
 import { cacheReadShare, computeOutcomes, outcomesReport } from "../../../packages/control-plane/src/server/routes/stats.ts";
 import { effectiveVerdict } from "../../../packages/control-plane/src/server/integrity.ts";
 
@@ -35,7 +34,7 @@ function localRuns(found: readonly { id: string; dir: string }[], since: string 
   for (const { id, dir } of found) {
     const evs = readEvents(join(dir, "events.jsonl"));
     if (evs.length === 0) continue;
-    const row = projectRun(evs, "local", id, () => readReceiptJson(join(dir, "receipt.json")));
+    const row = projectRun(evs, "local", id, () => runJsonState(dir, "receipt.json"));
     if (since === null || (row.startedAt !== null && row.startedAt >= since)) out.push({ ...row, labelVersion: labelVersionOf(evs.find((e) => e.type === "run.started")?.data) });
   }
   return out;

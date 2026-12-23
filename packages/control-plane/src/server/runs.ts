@@ -6,7 +6,7 @@ import type { Db } from "../db/migrate.ts";
 import { events, localRepos, prState, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
 import { adviceFromEvents, displayFactsOf, displayLabel, holdItemId, plainHold, textOnlyPlain, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
-import { diffStatFor, mergeFor, readRunJson, runDirFor } from "./diffstat.ts";
+import { diffStatFor, mergeFor, readRunJson, runDirFor, runJsonState } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
 import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts";
@@ -30,12 +30,14 @@ const sizeOf = (evs: EventEnvelope[]): string | null =>
 export const ESCALATION_EVENTS: ReadonlySet<string> = new Set(["escalated", "route.escalated"]);
 
 type Sealed = Pick<typeof runs.$inferSelect, "verdict" | "tampered" | "attested">;
-type Receipt = Record<string, unknown>;
+type Receipt = Record<string, unknown>; type ReceiptRead = Receipt | "unreadable" | null;
 /** Only a VERIFIED that would be shown as one is read again: a changed log reads TAMPERED and an unsigned one UNVERIFIED whatever its receipt says. */
 const saysVerified = (r: Sealed): boolean => r.verdict === "VERIFIED" && r.tampered === 0 && r.attested === 1;
 /** What the receipt of a run sealed VERIFIED reads as under today's rule, by the engine's own reader (hold_labels.ts displayFactsOf): "" when it stands, else why
- *  not. Null for no receipt, or one that names no verdict: nothing is known then and nothing is guessed. */
-function rereadOf(receipt: Receipt | null): string | null {
+ *  not. A receipt that is there and cannot be read holds nothing up, so the label does not stand on it. Null for no receipt, or one that names no verdict:
+ *  nothing is known then and nothing is guessed. */
+function rereadOf(receipt: ReceiptRead): string | null {
+  if (receipt === "unreadable") return "sealed VERIFIED; its receipt is there and could not be read";
   if (!receipt || typeof receipt["verdict"] !== "string" || receipt["verdict"] === "") return null;
   const f = displayFactsOf([], receipt, "NOT_PROVEN");
   return f.verdict === "VERIFIED" ? "" : f.reread ?? `sealed VERIFIED; its receipt says ${f.verdict}`;
@@ -47,7 +49,7 @@ export const underReceipt = <T extends Sealed>(row: T, reread: string | null): T
 
 /** The runs-projection row for one run's events, without the ingest-owned conflict flag. The one event-to-row mapping: rebuildRun stores it and `loki stats --outcomes` reads local runs through it.
  *  receiptOf: the run's receipt.json where the caller can reach it; asked only for a run sealed VERIFIED. */
-export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string, receiptOf: () => Receipt | null = () => null) {
+export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string, receiptOf: () => ReceiptRead = () => null) {
   const sealed = sealedPrefix(evs); // the verdict comes from the authenticated prefix; lines after the sealing line are unauthenticated
   const f = fold(sealed);
   const keys = pubkeysFromEnv();
@@ -86,7 +88,7 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
   return underReceipt(row, saysVerified(row) ? rereadOf(receiptOf()) : null);
 }
 /** A run's receipt.json from its own folder on this machine (diffstat.ts runDirFor), never by a path an event names. */
-const receiptHere = (db: Db, sourceId: string, runId: string): Receipt | null => { const at = runDirFor(db, sourceId, runId); return at ? readRunJson(at.runDir, "receipt.json") : null; };
+const receiptHere = (db: Db, sourceId: string, runId: string): ReceiptRead => { const at = runDirFor(db, sourceId, runId); return at ? runJsonState(at.runDir, "receipt.json") : null; };
 /** RELEASE C: the runner columns of a run from its run.started data (e10ext/runner_report.ts recordedRunner); every field checked and capped, null when
  *  absent or malformed, so an older Loki's run reads all null and a hand-edited log cannot put an invalid id in the column. */
 const RUNNER_ID_RE = /^rn_[A-Za-z0-9_-]{16,40}(\.(queue|ci))?$/, WHERE_KINDS = new Set(["machine", "container", "pod", "ci"]);
@@ -226,7 +228,7 @@ export function displayFactsFor(db: Db, sourceId: string, runId: string, evs: re
   if (f.verdict !== "VERIFIED") return f;
   const why = db.select({ reread: runs.reread }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get()?.reread;
   if (!why) return f;
-  const receipt = receiptHere(db, sourceId, runId), read = receipt ? displayFacts(evs, receipt) : f;
+  const receipt = receiptHere(db, sourceId, runId), read = receipt && receipt !== "unreadable" ? displayFacts(evs, receipt) : f;
   return read.verdict === "VERIFIED" ? { ...f, ...loweredFacts(why) } : read;
 }
 /** The facts of a lowered run whose receipt can no longer be read. */

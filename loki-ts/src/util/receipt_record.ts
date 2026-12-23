@@ -16,7 +16,7 @@ import { passportsIn, runIdOfComment } from "./receipt_surface.ts";
 import { lokiYamlTexts, yamlKey, yamlList } from "./yaml_key.ts";
 import { stripInvisible } from "./redact.ts";
 import { filesAtRef, readRef } from "../e10ext/knowledge_facts.ts";
-import { type Defect, openFindings } from "./label_gate.ts";
+import { closedFindings, type Defect, findingKey, openFindings } from "./label_gate.ts";
 
 
 const boolOf = (v: string | null): boolean | null => (v === null ? null : /^(true|yes|on)$/i.test(v) ? true : /^(false|no|off)$/i.test(v) ? false : null);
@@ -72,10 +72,12 @@ export const trustedKeys = (repoDir: string): { keys: Map<string, KeyObject>; ba
 
 export type ReceiptTrust = "verified" | "unchecked" | "unverified";
 export interface ReceiptClass { trust: ReceiptTrust; runId: string | null; verdict: string | null; head: string | null; reason: string }
+/** Where a public key is looked up by its id: a list (receipts.trusted_keys), or a list and this machine's own key. */
+export interface KeyLookup { get(kid: string): KeyObject | undefined }
 /** Pure: classify one receipt comment body. verified: the envelope's signature and receipt check against a key in trusted_keys. unchecked: a
  *  well-formed envelope signed by a key that is not listed. unverified: no envelope, an unreadable one, or one that fails against a listed key.
  *  The run marker must agree with the envelope's run id, so a receipt copied from another run is unverified. */
-export function classifyReceiptComment(body: string, keys: ReadonlyMap<string, KeyObject>): ReceiptClass {
+export function classifyReceiptComment(body: string, keys: KeyLookup): ReceiptClass {
   const runId = runIdOfComment(body), p = passportsIn(body)[0];
   if (!p) return { trust: "unverified", runId, verdict: null, head: null, reason: "no signed receipt in the comment" };
   let env: DsseEnvelope;
@@ -93,7 +95,7 @@ export function classifyReceiptComment(body: string, keys: ReadonlyMap<string, K
 
 /** CONTINUE-ANYWHERE: the receipt a comment carries, for a continue on a machine with no copy of the run: the envelope's predicate (the receipt body)
  *  when the comment classifies verified or unchecked; null for an unverified one, which is never trusted for holds. */
-export function receiptOfComment(body: string, keys: ReadonlyMap<string, KeyObject>): { cls: ReceiptClass; receipt: Record<string, unknown> | null } {
+export function receiptOfComment(body: string, keys: KeyLookup): { cls: ReceiptClass; receipt: Record<string, unknown> | null } {
   const cls = classifyReceiptComment(body, keys);
   if (cls.trust === "unverified") return { cls, receipt: null };
   try {
@@ -102,19 +104,32 @@ export function receiptOfComment(body: string, keys: ReadonlyMap<string, KeyObje
   } catch { return { cls, receipt: null }; }
 }
 
-/** Pure: the reviewer findings Loki's newest receipt on a pull request leaves open, whatever commit it was made on: only a run of Loki that reads the change again closes one. A comment
- *  counts when the pull request's author, or an owner, member or collaborator of the repository, wrote it, so a stranger can hold nothing. A comment with no signed receipt is read by its lines. */
-export function openOnPullRequest(comments: readonly { login: string; association: string; body: string }[], author: string | null): { runId: string; open: Defect[] } | null {
+/** A finding still open on a pull request: the run whose comment says so, and whether a later receipt says it is closed under a signature that could not be checked here. */
+export type OpenOnPr = Defect & { runId: string; unchecked: boolean };
+/** Pure: the reviewer findings that Loki's receipts on a pull request leave open, whatever commit they were made on. A comment can only ADD one, and counts for that when the pull
+ *  request's author, or an owner, member or collaborator of the repository, wrote it, so a stranger can hold nothing; one with no signed receipt is read by its lines. A finding is
+ *  closed only by a later receipt whose signature holds under one of `keys` and whose own ledger names it as closed: a run id is typed text and anybody can type a receipt with
+ *  nothing in it, so being newer, or silent about a finding, closes nothing. */
+export function openOnPullRequest(comments: readonly { login: string; association: string; body: string }[], author: string | null, keys: KeyLookup): { runId: string; open: OpenOnPr[] } | null {
   const who = (login: string): string => login.toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, ""), by = who(author ?? ""); // an app is "app/name" in one GitHub API and "name[bot]" in the other
-  let last: { runId: string; body: string } | null = null;
+  const said: { runId: string; open: OpenOnPr[]; closed: Defect[]; trusted: boolean }[] = [];
   for (const c of comments) {
-    const runId = runIdOfComment(c.body);
-    if (runId === null || !((by !== "" && who(c.login) === by) || ["OWNER", "MEMBER", "COLLABORATOR"].includes(c.association))) continue;
-    if (last === null || runId >= last.runId) last = { runId, body: c.body }; // run ids sort by their start time
+    const runId = runIdOfComment(c.body), counts = (by !== "" && who(c.login) === by) || ["OWNER", "MEMBER", "COLLABORATOR"].includes(c.association);
+    if (runId === null) continue;
+    const { cls, receipt } = receiptOfComment(c.body, keys), trusted = cls.trust === "verified";
+    if (!counts && !trusted) continue;
+    const read = receipt ?? { not_proven: c.body.split(/\r?\n/).filter((l) => /^\s*- /.test(l)).map((l) => l.replace(/^\s*- /, "")) };
+    said.push({ runId, trusted, closed: receipt ? closedFindings(receipt) : [], open: !counts ? [] : openFindings(read).map((d) => ({ ...d, runId, unchecked: false })) });
   }
-  if (last === null) return null;
-  const receipt = receiptOfComment(last.body, new Map()).receipt ?? { not_proven: last.body.split(/\r?\n/).filter((l) => /^\s*- /.test(l)).map((l) => l.replace(/^\s*- /, "")) };
-  return { runId: last.runId, open: openFindings(receipt) };
+  if (said.length === 0) return null;
+  said.sort((a, b) => (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0)); // run ids sort by their start time; the order of the comments decides between two of one run
+  const open: OpenOnPr[] = [], same = (a: Defect, b: Defect): boolean => a.id === b.id || findingKey(a.text) === findingKey(b.text);
+  for (const [i, s] of said.entries()) for (const d of s.open) {
+    const later = said.slice(i + 1), closes = later.filter((x) => x.closed.some((c) => same(c, d)));
+    if (closes.some((x) => x.trusted) || later.some((x) => x.open.some((o) => same(o, d)))) continue; // a later comment that has it open speaks for it
+    open.push({ ...d, unchecked: closes.length > 0 });
+  }
+  return { runId: said.at(-1)!.runId, open };
 }
 
 /** One remote Loki run: a pull request whose head branch starts with loki/, and its receipt comment when there is one. */

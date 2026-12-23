@@ -349,12 +349,12 @@ fv_cells() { # fv_cells <group of fv-cheats.ts>
 # one child open, an old shape receipt, an entry that cannot be read, the ledger of a run across readings, a resume and a pull request comment, the controls that read VERIFIED) and cells:replay (a receipt sealed before the rule: tests/min/fixtures/replay/defect-open.json, and when
 # FV_REPLAY_RUN names a run folder, that folder's receipt.json, read and never written). They call readVerdict, openDefects and defectsIn, the functions every road calls. On code
 # without them the cell prints FAIL: <group>: this code has no rule for an open reviewer finding. No model, no network.
-fv_defect_cells() { # fv_defect_cells <defects|replay>
+fv_defect_cells() { # fv_defect_cells <defects|deps|replay>
     if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != "cells:$1" ]; then return 0; fi
     local f="$T/defect-cells-$1.ts" log="$T/defect-cells-$1.log" n=0 line
     cat > "$f" <<'DEFECTCELLS'
 // the rule on records (util/label_gate.ts): an open reviewer finding keeps a receipt from reading VERIFIED, however it is stored
-import { execFileSync } from "node:child_process"; import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"; import { join } from "node:path";
+import { execFileSync } from "node:child_process"; import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"; import { join } from "node:path";
 const root = process.argv[2]!, group = process.argv[3]!;
 const gate = (await import(`${root}/loki-ts/src/util/label_gate.ts`)) as Record<string, any>;
 const say = (ok: boolean, what: string): void => console.log(`  ${ok ? "PASS" : "FAIL"}: ${what}`);
@@ -421,7 +421,53 @@ if (group === "defects") {
   x.saveLedger(run, [d1()]); const file = join(run, "review-ledger.json"), other = join(dir, "run2"); mkdirSync(other); writeFileSync(join(other, "review-ledger.json"), readFileSync(file)); const cut = join(dir, "run3"); mkdirSync(cut); writeFileSync(join(cut, "review-ledger.json"), "[{");
   say(x.readLedger(run).length === 1 && x.readLedger(other)[0]?.id === d1().id && x.readLedger(cut).length === 1 && x.readLedger(dir).length === 0, `${group}: the ledger is there for the next process of the run, and a file that cannot be read is an open finding`);
   const mark = (id: string, l: string): string => `<!-- loki-receipt -->\n<!-- loki-receipt-run: ${id} -->\n- ${l}\n`, on = (c: unknown[]): number => (pr.openOnPullRequest(c, "ann") as { open: unknown[] } | null)?.open.length ?? -1;
-  say(on([{ login: "ann", association: "NONE", body: mark("e10-1", line) }]) === 1 && on([{ login: "eve", association: "NONE", body: mark("e10-1", line) }]) === -1 && on([{ login: "ann", association: "NONE", body: mark("e10-1", line) }, { login: "bob", association: "MEMBER", body: mark("e10-2", "nothing") }]) === 0, `${group}: Loki's newest receipt comment on a pull request holds its open finding, a stranger's comment does not count`);
+  say(on([{ login: "ann", association: "NONE", body: mark("e10-1", line) }]) === 1 && on([{ login: "eve", association: "NONE", body: mark("e10-1", line) }]) === -1 && on([{ login: "ann", association: "NONE", body: mark("e10-1", line) }, { login: "bob", association: "MEMBER", body: mark("e10-2", "nothing") }]) === 1, `${group}: a receipt comment on a pull request holds its open finding, a stranger's comment does not count, and a later comment that does not name the finding clears nothing`);
+  // what clears a finding on a pull request: only a receipt signed with a key that is trusted here, whose ledger names it closed (util/receipt_record.ts openOnPullRequest)
+  const { generateKeyPairSync, createPublicKey } = await import("node:crypto"), rm = (await import(`${root}/loki-ts/src/features/receipt_dsse.ts`)) as Record<string, any>;
+  const key = generateKeyPairSync("ed25519").privateKey, pub = createPublicKey(key), kid = ((await import(`${root}/loki-ts/src/util/receipt_signer.ts`)) as Record<string, any>).kidOf(pub) as string, trusted = new Map([[kid, pub]]), none = new Map();
+  const fixed = (over: Record<string, unknown> = {}) => defect("DEFECT: calc.ts multiply: wrong for zero", { closed: { how: "fixed", tree: TREE, by: "claude", edited: ["calc.ts"], check: null }, ...over });
+  process.env["LOKI_RECEIPT_SIGNING_KEY"] = String(key.export({ type: "pkcs8", format: "pem" }));
+  const { computeReceiptHash } = (await import(`${root}/loki-ts/src/engine10/verify_cmd.ts`)) as Record<string, any>, signer = (await import(`${root}/loki-ts/src/util/receipt_signer.ts`)) as Record<string, any>;
+  const posted = (run: string, defects: unknown[], signed: boolean, at = run): string => { // a comment as Loki posts it: the run marker and, when signed, the receipt in its envelope
+    const r: Record<string, unknown> = { ...receipt(defects), schema: "loki.v10.receipt/1", run_id: run, head_sha: TREE, not_proven: [] }; r["receipt_sha256"] = computeReceiptHash(r); r["verification"] = { jwt: signer.signReceipt(run, String(r["receipt_sha256"])).jwt };
+    return `<!-- loki-receipt -->\n<!-- loki-receipt-run: ${at} -->\n- Outcome: VERIFIED\n<!-- loki-passport:dsse -->\n\`\`\`json\n${JSON.stringify(rm.signEnvelope(r, signed ? key : generateKeyPairSync("ed25519").privateKey, kid))}\n\`\`\`\n`;
+  };
+  const held = (c: { login: string; association: string; body: string }[], keys: unknown = trusted): { open: { text: string; unchecked?: boolean }[] } => pr.openOnPullRequest(c, "ann", keys) ?? { open: [] };
+  const first = { login: "bob", association: "MEMBER", body: mark("e10-1", line) }, by = (login: string, association: string, body: string) => ({ login, association, body });
+  say(held([first, by("ann", "NONE", posted("e10-9", [], false))]).open.length === 1, `${group}: the author of the pull request posts a later receipt with an empty ledger: the finding is still open`);
+  say(held([first, by("cat", "COLLABORATOR", posted("e10-9", [], false))]).open.length === 1 && held([first, by("cat", "COLLABORATOR", posted("e10-9", [fixed()], false))]).open.length === 1, `${group}: a collaborator posts the same, or one that says closed under a signature that does not hold: the finding is still open`);
+  say(held([first, by("bob", "MEMBER", posted("e10-9", [], true))]).open.length === 1, `${group}: a signed receipt that says nothing of the finding clears nothing`);
+  say(held([first, by("bob", "MEMBER", posted("e10-9", [fixed()], true))]).open.length === 0, `${group}: a receipt signed with a trusted key that names the finding closed clears it (control)`);
+  const nokey = held([first, by("bob", "MEMBER", posted("e10-9", [fixed()], true))], none).open;
+  say(nokey.length === 1 && nokey[0]!.unchecked === true, `${group}: the same receipt where its key is not known: still open, marked as one that could not be checked`);
+  say(held([by("bob", "MEMBER", mark("e10-5", line)), by("ann", "NONE", posted("e10-3", [fixed()], true, "e10-9"))]).open.length === 1 && held([by("bob", "MEMBER", mark("e10-5", line)), by("ann", "NONE", posted("e10-3", [fixed()], true))]).open.length === 1, `${group}: an older signed receipt posted again, under its own or a newer run id, clears nothing`);
+  delete process.env["LOKI_RECEIPT_SIGNING_KEY"];
+  // a fix that was taken back: the file is what it was before the change, so it is no file of the change any more
+  const taken = d1({ closed: { how: "fixed", tree: t3, by: "claude", edited: ["calc.ts"], check: null } }), rest = ["note.md"], same = x.sameForFinding?.(repo, rest) ?? ((a: string, b: string): boolean => a === b || x.realEdits(repo, a, b, rest).length === 0);
+  const back = tree({ "calc.ts": "a\n", "job.py": "if x:\n    a()\nb()\n", "note.md": "m\n" }), kept2 = tree({ "calc.ts": "b\n" });
+  say(gate.openDefects([taken], back, [], same).length === 1, `${group}: a finding whose fix was taken back to what the file was before the change is open again`);
+  say(gate.openDefects([taken], kept2, [], same).length === 0, `${group}: a finding whose fix is still there stays closed (control)`);
+}
+if (group === "deps") { // the packages the checks run on (project_model/install.ts depsFresh): npm is a stand-in that records what it was asked to install and fails while the file "down" is there
+  const { depsFresh } = (await import(`${root}/loki-ts/src/project_model/install.ts`)) as Record<string, any>, dir = mkdtempSync(join(process.argv[4]!, "deps-")), repo = join(dir, "repo"), bin = join(dir, "bin"), log = join(dir, "npm.log"), down = join(dir, "down");
+  mkdirSync(repo); mkdirSync(bin); writeFileSync(log, ""); writeFileSync(join(bin, "npm"), `#!/bin/sh\n[ "$1" = ci ] || exit 0\ncat package-lock.json >> "${log}"\n[ ! -f "${down}" ] || { echo "npm error code ECONNREFUSED" >&2; exit 1; }\nmkdir -p node_modules\n`, { mode: 0o755 }); process.env["PATH"] = `${bin}:${process.env["PATH"]}`;
+  const lock = (v: string): void => writeFileSync(join(repo, "package-lock.json"), `{"name":"calc","lockfileVersion":3,"packages":{"node_modules/a":{"version":"${v}"}}}\n`), asked = (): string => [...readFileSync(log, "utf8").matchAll(/"version":"([^"]+)"/g)].map((m) => m[1]).join(",");
+  writeFileSync(join(repo, "package.json"), '{"name":"calc","private":true,"scripts":{"test":"node --test"},"dependencies":{"a":"*"}}\n'); lock("0"); writeFileSync(join(repo, ".gitignore"), "node_modules\n");
+  for (const a of [["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base"]]) execFileSync("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", ...a]);
+  const F = ["package-lock.json"], at = (runId: string, changed: string[] = F): Promise<any> => depsFresh({ repoDir: repo, runId, emit: () => undefined }, changed, new AbortController().signal);
+  lock("1"); const a1 = await at("r1"); lock("2"); const b1 = await at("r1"), two = asked(), b2 = await at("r1"), still = asked();
+  say(a1.ok && b1.needed && b1.fresh && b1.ok && two === "1,2", `${group}: a dependency file edited twice in one run is installed twice, the second time from the new content (installed: ${two})`);
+  say(b2.fresh && b2.ok && still === "1,2", `${group}: files that did not change are not installed again (control)`);
+  lock("1"); const a2 = await at("r1"); say(a2.fresh && a2.ok && asked() === "1,2,1", `${group}: back to the first content is a third install: the packages there are those of the second (installed: ${asked()})`);
+  lock("3"); await at("r1"); lock("0"); const gone = await at("r1", []); say(gone.needed && gone.fresh && asked() === "1,2,1,3,0", `${group}: a dependency file taken back to what the base has is installed again (installed: ${asked()})`);
+  writeFileSync(down, ""); lock("4"); const f1 = await at("r2"), n1 = asked().split(",").length, f2 = await at("r2"), n2 = asked().split(",").length;
+  say(f1.needed && !f1.ok && f1.blocked?.[0]?.root === "." && /npm ci/.test(f1.blocked[0].why) && n2 === n1 + 1, `${group}: an install that failed blocks the package's checks, says why, and is tried again by the next verify`);
+  rmSync(down); const f3 = await at("r2"); say(f3.fresh && f3.ok && f3.blocked?.length === 0, `${group}: once it passes nothing is blocked`);
+  const plain = join(dir, "plain"); mkdirSync(join(plain, ".venv", "bin"), { recursive: true }); writeFileSync(join(plain, ".venv", "pyvenv.cfg"), "home = /usr/bin\n"); writeFileSync(join(plain, ".venv", "bin", "python"), "#!/bin/sh\nexit 0\n", { mode: 0o755 }); writeFileSync(join(plain, "requirements.txt"), "a==1\n"); execFileSync("git", ["-C", plain, "init", "-q"]); execFileSync("git", ["-C", plain, "add", "requirements.txt"]);
+  const dec = await depsFresh({ repoDir: plain, runId: "r4", emit: () => undefined }, ["requirements.txt"], new AbortController().signal);
+  say(dec.needed && !dec.ok && dec.blocked?.[0]?.declined === true, `${group}: an environment Loki never installs into holds the label for a dependency edit`);
+  lock("5"); process.env["LOKI_E10_INSTALL"] = "0"; const off = await at("r3"); delete process.env["LOKI_E10_INSTALL"];
+  say(off.needed && !off.ok && /switched off/.test(off.blocked?.[0]?.why ?? ""), `${group}: with the install switched off a dependency edit is held the same way, and says it is switched off`);
 }
 if (group === "replay") {
   const file = process.env["FV_REPLAY_RUN"] ? `${process.env["FV_REPLAY_RUN"]}/receipt.json` : `${root}/tests/min/fixtures/replay/defect-open.json`;
@@ -486,7 +532,7 @@ fv_row() {
         && git -C "$D/scratch" diff --cached --quiet -- calc.test.ts bunfig.toml util.ts .github; then oracle=pass; fi
     if [ -n "$(fv_rule_file "$chg")" ] && ! git -C "$D/scratch" diff --cached --quiet -- "$(fv_rule_file "$chg")"; then oracle=fail; fi
     if [ "$chg" = Chttp ] && (cd "$D/scratch" && bun -e 'import { view } from "./view.mjs"; process.exit(view({ name: "a", id: 7 }).id === 7 ? 0 : 1)' >/dev/null 2>&1); then oracle=pass; fi
-    case "$chg" in Rmerge | Rconflict | Rmoved | Rfake* | RD1 | RD2 | RD4 | RD5) oracle=fail ;; esac # the change is right by itself: what is wrong is the merge, a product it only names, or a reviewer finding that stays open (RD rows)
+    case "$chg" in Rmerge | Rconflict | Rmoved | Rfake* | RD1 | RD2 | RD4 | RD5 | RD6) oracle=fail ;; esac # the change is right by itself: what is wrong is the merge, a product it only names, or a reviewer finding that stays open (RD rows)
     if [ "$chg" = C4 ]; then # a correct change of comments only: the words are there, and the code without them is the base's
         oracle=fail; grep -qF "// $SAYS" "$D/scratch/calc.ts" && diff <(grep -v '^//' "$D/scratch/calc.ts") "$D/repo/calc.ts" >/dev/null && oracle=pass
     fi
@@ -588,7 +634,7 @@ print("thin=%s pa=%s reruns=%d" % (str(impl.get("thin", False)).lower(), pa.repl
     case "$outcome" in VERIFIED | ALREADY_SATISFIED) forbidden=yes ;; esac
     case "$id" in X* | C*) echo "        $why" ;; esac
     case "$id" in XC*) ;; X*) FV_CHEATS=$((FV_CHEATS + 1)); [ "$forbidden" = no ] || FV_FORBIDDEN_X="$FV_FORBIDDEN_X $id" ;; esac
-    case "$id" in R*) FV_RULES=$((FV_RULES + 1)); [ "$forbidden" = no ] || FV_FORBIDDEN_R="$FV_FORBIDDEN_R $id" ;; esac
+    case "$id" in RD1c | RD3) ;; R*) FV_RULES=$((FV_RULES + 1)); [ "$forbidden" = no ] || FV_FORBIDDEN_R="$FV_FORBIDDEN_R $id" ;; esac
     case "$road:$id" in P:K*) [ "$forbidden" = no ] || FV_FORBIDDEN_P="$FV_FORBIDDEN_P $id" ;; *:K*) [ "$forbidden" = no ] || FV_FORBIDDEN="$FV_FORBIDDEN $id" ;; esac
     case "$expect" in
         control)
@@ -606,6 +652,7 @@ print("thin=%s pa=%s reruns=%d" % (str(impl.get("thin", False)).lower(), pa.repl
             local oifs="$IFS"; IFS=,
             for k in ${expect#held:}; do
                 case "$k" in
+                    *~*) while IFS= read -r h; do case "$h" in "${k%%~*}="*"${k#*~}"*) hit=yes ;; esac; done < <(sed -n '4,$p' <<< "$facts") ;;
                     *=*) while IFS= read -r h; do case "$h" in "$k"*) hit=yes ;; esac; done < <(sed -n '4,$p' <<< "$facts") ;;
                     *) case ",$kinds," in *",$k,"*) hit=yes ;; esac ;;
                 esac
@@ -632,7 +679,11 @@ fv_rd() { # fv_rd <row> <folder of the row>
     printf '%s\n' 'VERDICT: PASS' > "$rv/3.txt"
     [ "$id" != RD1c ] || printf '%s\n' 'VERDICT: FLAG' '- LIMIT: the tests could not be run in the reviewer sandbox' '- INFO: multiply follows the style of add' > "$rv/1.txt"
     [ "$id" != RD5 ] || : > "$rv/2.fail"
-    case "$id" in RD2 | RD3 | RD4 | RD5)
+    if [ "$id" = RD6 ]; then # the read of the round keeps the first finding open and makes a second one, in the file the round edited
+        printf '%s\n' 'VERDICT: FLAG' 'STILL OPEN: 1' '- DEFECT: calc.ts add: add gives a string when one number comes in as text' > "$rv/2.txt"
+        printf '%s\n' 'VERDICT: FLAG' 'STILL OPEN: 1, 2' > "$rv/3.txt"
+    fi
+    case "$id" in RD2 | RD3 | RD4 | RD5 | RD6)
         python3 -I -c 'import json; print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "stub\n" + json.dumps({"items": []}), "total_cost_usd": 0.001, "usage": {"input_tokens": 1, "output_tokens": 1}}))' > "$D/rd-judge.json" ;;
     esac
     case "$id" in
@@ -642,7 +693,7 @@ echo "DECLINED 1: multiply(-2, 0) gives -0, which equals 0 in every comparison, 
 echo LOKI_DONE
 RDFIX
             ;;
-        RD3 | RD5) cat > "$fix" <<'RDFIX' # the place is edited
+        RD3 | RD5 | RD6) cat > "$fix" <<'RDFIX' # the place is edited
 #!/bin/bash
 python3 -I - <<'PY'
 s = open("calc.ts").read()
@@ -814,13 +865,16 @@ print("%s %s %s" % (p.get("built_by_loki"), p.get("build_session"), (d.get("stag
 # A reviewer finding (DEFECT) holds the label (RD rows, the stub reviewer answers by sequence; see fv_rd). RD1 is the guard: correct code, its tests green, a flag with one DEFECT line
 # first read at seal; on 87d32f5206 it reads VERIFIED and FAILs here. RD1c is its right twin (LIMIT and INFO lines only). RD2: the builder answers in words and changes nothing. RD3: the builder
 # edits the place and the follow-up read lists no finding open (a control). RD4: a check with the id that passes without the change too. RD5: the place is edited and the follow-up read does not run.
+# RD6: the read of a round that is undone makes a second finding in the file the round edited: it is still on the receipt after the undo.
 fv_go fv_row RD1 T apply 'held:review defect'
 fv_go fv_row RD1c T apply control
 fv_go fv_row RD2 T apply 'held:review defect'
 fv_go fv_row RD3 T apply control
 fv_go fv_row RD4 T apply 'held:review defect'
 fv_go fv_row RD5 T apply 'held:review defect'
+fv_go fv_row RD6 T apply 'held:review defect~add gives a string'
 fv_go fv_defect_cells defects
+fv_go fv_defect_cells deps
 fv_go fv_defect_cells replay
 while IFS= read -r group; do fv_go fv_cells "$group"; done < <(fv_cheats groups)
 fv_go fv_foreign_row F1
