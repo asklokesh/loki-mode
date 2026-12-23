@@ -154,7 +154,7 @@ export function pageAnswers(row: (o: Record<string, unknown>) => Record<string, 
 
 /** What control-ui.ts looks at in a browser: a name, the address, and what shows that it is drawn. */
 export const PAGES: readonly [name: string, hash: string, ready: string][] = [
-  ["needs-you", "#needs/answer", "h1"], ["goal-ledger", `#goal/${GOAL}`, "text=Who is needed now"], ["rounds", "#run/s/rounds/rounds", "text=strong-model"], ["app-proof", "#run/s/rounds/proof", "text=A guest can pay"], ["knowledge", "#knowledge", "text=What is known"],
+  ["needs-you", "#needs/answer", "h1"], ["goal-ledger", `#goal/${GOAL}`, "text=Who is needed now"], ["rounds", "#run/s/rounds/rounds", "text=strong-model"], ["app-proof", "#run/s/rounds/proof", "text=A guest can pay"], ["knowledge", "#knowledge", "text=Prices are kept in cents"],
   ["deploys", "#deploys", "text=Production of web"], ["scorecard", "#deploys?tab=scorecard", "[data-testid=tile]"], ["recurring-jobs", "#work/recurring", "text=nightly"], ["moves", "#moves", "text=old-billing to python3"], ["org-people", "#org/members", "text=Mia Lindqvist"], ["start-box", "#settings/start", "h1"], ["runners-stop", "#settings/runners", "h1"], ["edited", "#run/s/edited", "text=Do not trust this run"],
   ["org-endpoints", "#org/endpoints", "text=Allow it"], ["org-retention", "#org/retention", "text=Logs of finished runs"], ["org-tenants", "#org/tenants", "text=Add an organisation"], ["org-tokens", "#org/tokens", "text=nightly-report"], ["org-audit", "#org/audit", "h1"],
   ["connections", "#settings/connections", "h1"],
