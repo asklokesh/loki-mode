@@ -2123,8 +2123,13 @@ await leg("standing rules by themselves: a repository that falls below a started
     await set(true); eq((await post(t, "/v1/stop", { body: { scope: "all" } })).status, 200, "a stop");
     estateTick(sql); eq(own(), [], "a stop is open");
     sql.query("update stops set lifted_at = ?").run(ts());
+    sql.query("insert into project_repos (org_id, project_id, repo) values ('red', 'p', 'red/moved')").run();
+    await old("red/moved");
+    eq(sql.query("select org_id from estate_rows where repo = 'red/moved'").all(), [{ org_id: "red" }], "the versions of a repository stand in its own organisation");
+    sql.query("update estate_rows set org_id = ? where repo = 'red/moved'").run(org); // as it stood before the repository moved
     estateTick(sql); const first = own(); made.push(...first.flatMap((r) => r.wide_id ?? []));
-    eq(first.map((r) => [r.state, r.repos]), [["started", '["acme/web"]']], "one change, for the one that fell");
+    eq(first.map((r) => [r.state, r.repos]), [["started", '["acme/web"]']], "one change, for the one that fell, and none for a repository that left the organisation");
+    sql.query("delete from estate_rows where repo = 'red/moved'").run();
     estateTick(sql); eq(own().length, 1, "a second tick opens none");
     const at = join(wideRoot(null), made[0]!, "record.json");
     writeFileSync(at, JSON.stringify({ ...JSON.parse(readFileSync(at, "utf8")), stage: "stopped" }));
@@ -2133,6 +2138,9 @@ await leg("standing rules by themselves: a repository that falls below a started
     recordAction(sql, { actor: "suite", kind: "switch.estate_by", target: "estate", result: "ok", detail: "u-gone", org });
     estateTick(sql); eq(own().map((r) => r.state), ["started", "refused"], "the person who turned it on left");
     eq((await call(t, "/v1/estate")).json.rules[0].alone, "Loki did not open a change: the person who turned this on may no longer start work here. It waits for you.", "the row says so");
+    sql.query("update estate_starts set state = 'claimed' where state = 'refused'").run();
+    eq((await call(t, "/v1/estate")).json.rules[0].alone, "Loki began to open a change and broke off. Look in Needs you; when no change stands there, start it here.", "a claim a crash left is said");
+    sql.query("update estate_starts set state = 'refused' where state = 'claimed'").run();
     const shown = (await call(t, "/v1/estate")).json.rules[0].shown;
     const r = await post(t, `/v1/estate/rules/${rule.id}/start`, { body: { yes: true, shown } });
     eq(r.status, 200, `a person's Start: ${r.text}`);

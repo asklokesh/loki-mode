@@ -1121,6 +1121,7 @@ async function shipPost(path: string, body: unknown): Promise<string> {
 }
 export const getDelivery = (repo: string): Promise<DeliveryView> => get<DeliveryView>(`/v1/ship/delivery?repo=${encodeURIComponent(repo)}`);
 export const deliveryOn = (repo: string, ask: DeliveryOnAsk = {}): Promise<string> => shipPost("/v1/ship/delivery/on", { repo, ...ask });
+export const startRepair = (repo: string, change: string): Promise<string> => shipPost("/v1/ship/delivery/repair", { repo, change });
 export const deliveryOff = (repo: string): Promise<string> => shipPost("/v1/ship/delivery/off", { repo });
 export const deliveryUndo = (repo: string, change: string, step: number): Promise<string> => shipPost("/v1/ship/delivery/undo", { repo, change, step });
 export const deliveryYes = (repo: string, target: string, commit: string, confirm: string): Promise<string> => shipPost("/v1/ship/delivery/yes", { repo, target, commit, confirm });

@@ -69,7 +69,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const follow = (): void => {
     if (far || following) return;
     following = true;
-    void followLocal(db, { bin: opts.startBin }).catch((err: unknown) => background("following pull requests", err)).finally(() => { following = false; });
+    void followLocal(db, { bin: opts.startBin, queue: !!opts.queue }).catch((err: unknown) => background("following pull requests", err)).finally(() => { following = false; });
   };
   // the receipts of runs an older Hub stored are read at the start, and again only when this machine has another folder than at the last look
   let folders: string | null = null;

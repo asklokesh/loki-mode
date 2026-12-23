@@ -124,10 +124,16 @@ function recordStart(ctx: RouteCtx, org: string, rule: Rule, result: "intent" | 
 type Opening = { org: string; rule: Rule; s: { words: string; repos: string[] }; by: string; person: string; asker: { org: string; userId: string | null } | null };
 /** The claim row is written before the change is opened, so a crash can lose a start and never makes two. */
 function openChange(ctx: RouteCtx, sqlite: Database, o: Opening): { wide: string } | { going: string } | { long: string } {
-  const going = goingOf(sqlite, o.org, o.rule.id);
-  if (going) return { going };
-  if (o.s.words.length > TASK_MAX) return { long: `The words name too many repositories for one change: more than ${TASK_MAX} characters.` };
-  const row = keepStart(sqlite, o.org, o.rule.id, o.s.repos, o.by, "claimed", null);
+  // the look and the claim are one step, so a second Hub on this store finds the row
+  const claim = sqlite.transaction((): { row: string } | { going: string } | { long: string } => {
+    const going = goingOf(sqlite, o.org, o.rule.id);
+    if (going) return { going };
+    if (o.by.startsWith(BY_RULE) && fellOf(sqlite, o.org, o.rule.id, o.s.repos).length < o.s.repos.length) return { going: o.rule.id };
+    if (o.s.words.length > TASK_MAX) return { long: `The words name too many repositories for one change: more than ${TASK_MAX} characters.` };
+    return { row: keepStart(sqlite, o.org, o.rule.id, o.s.repos, o.by, "claimed", null) };
+  }).immediate();
+  if (!("row" in claim)) return claim;
+  const row = claim.row;
   recordStart(ctx, o.org, o.rule, "intent");
   let wide: string;
   try {
@@ -166,7 +172,7 @@ function openByRule(ctx: RouteCtx, sqlite: Database): void {
       // the first start of a rule is a person's
       if (!sqlite.query("select 1 x from estate_starts where org_id = ? and rule_id = ? and state = 'started' and substr(by, 1, ?) <> ? limit 1").get(org, rule.id, BY_RULE.length, BY_RULE)) continue;
       const facts = sqlite.query("select repo, value from estate_rows where org_id = ? and key = ? order by repo").all(org, rule.key) as { repo: string; value: string }[];
-      const fell = fellOf(sqlite, org, rule.id, facts.filter((f) => complies(f.value, rule.version) === "no").map((f) => f.repo)).filter((repo) => !distrusted(repo));
+      const fell = fellOf(sqlite, org, rule.id, facts.filter((f) => complies(f.value, rule.version) === "no").map((f) => f.repo)).filter((repo) => (tenantOf(ctx.db, repo) ?? "") === org && !distrusted(repo));
       if (fell.length === 0 || goingOf(sqlite, org, rule.id)) continue;
       const set = sqlite.query("select by from org_switches where org_id = ? and name = 'estate'").get(org) as { by: string };
       const person = (sqlite.query("select detail from actions where kind = 'switch.estate_by' and org_id = ? order by id desc limit 1").get(org) as { detail: string | null } | null)?.detail?.replace(/, away$/, "") ?? null;
@@ -216,6 +222,7 @@ export function mount(ctx: RouteCtx): void {
   const aloneOf = (org: string, row: { wide_id: string | null; state: string; by: string; note: string | null; repos: string }): string | null => {
     if (!row.by.startsWith(BY_RULE)) return null;
     if (row.state === "refused") return row.note;
+    if (row.state === "claimed") return "Loki began to open a change and broke off. Look in Needs you; when no change stands there, start it here.";
     if (row.state === "failed") return `The change could not be opened: ${(row.note ?? "").replace(/\.$/, "")}.`;
     const n = (JSON.parse(row.repos) as string[]).filter(sees).length;
     if (row.state !== "started" || n === 0) return null;
@@ -270,7 +277,9 @@ export function mount(ctx: RouteCtx): void {
     const facts = b?.["facts"];
     if (!repo || !Array.isArray(facts)) return bad(c, "Name the repository and its facts.");
     if (!sees(repo)) return bad(c, "That repository is not one you can write.", "not_found", 404);
-    const kept = store(sqlite, orgOfCaller(sqlite), repo, facts, new Date().toISOString());
+    // the owner's own runner scans repositories of other organisations too: their versions stand where their holes stand
+    const a = currentActor(), org = !a || a.kind === "owner" ? tenantOf(db, repo) ?? orgOfCaller(sqlite) : orgOfCaller(sqlite);
+    const kept = store(sqlite, org, repo, facts, new Date().toISOString());
     return c.json({ ...answer(sqlite), say: kept === 0 ? `Nothing about versions was read in ${repo}.` : `${kept} facts kept for ${repo}.` });
   });
 

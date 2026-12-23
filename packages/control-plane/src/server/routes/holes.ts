@@ -384,7 +384,7 @@ export function holesPass(ctx: RouteCtx, now: Date): { queued: string[]; ran: st
       // the claim stands before the start: a crash can lose a first scan and never asks for two
       recordAction(sqlite, { kind: "holes.scan", target: repo, result: "intent", detail: `the rule of ${set.by}`, org, ts: now.toISOString() });
       known.add(repo);
-      const r = enqueue(sqlite, { kind: "scan", ref: `scan:${repo}`, repo, request: { via: "rule" }, dedupe_key: `scan:${repo}:${now.getTime()}` }, { org: org || null });
+      const r = enqueue(sqlite, { kind: "scan", ref: `scan:${repo}`, repo, request: { via: "rule" }, dedupe_key: `scan:first:${org}:${repo}` /* one item, also when two Hubs on this store ask at once */ }, { org: org || null });
       if (r.status === 201 || r.status === 200) queued.push(repo);
     }
   }

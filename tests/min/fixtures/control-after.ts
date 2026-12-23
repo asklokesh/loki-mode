@@ -73,11 +73,12 @@ await leg("C1: the quote says its source and runs; the server's sentence stands 
 });
 await leg("R1: under a taken back change the repair's sentence is text, its work is linked, and only a started repair stops the change waiting on a person", async () => {
   const ln = await import(join(ui, "src/components/Learning.tsx"));
-  const view = (repair: unknown) => renderToStaticMarkup(createElement(ln.DeliverSwitchView as never, { data: { repo: "github.com/acme/api", state: { on: false, targets: [], limit_usd: null, spent_usd: 0 }, say: "Delivery is paused.", will: [], still_yours: [], price: { say: "" }, limit_say: "none", journeys: { say: "" }, host: { say: "" }, batches: [], failing: [], can: [], changes: [{ change: "9", title: "add totals", pr_url: "https://github.com/acme/api/pull/9", run_id: null, state: "taken_back", say: "The change was taken back.", waits: null, steps: [] }], taken_back: [{ change: "9", revert_url: null, repair }] }, err: null, busy: false, said: null, onRetry: noop, onOn: noop, onOff: noop } as never));
+  const view = (repair: unknown, can_repair = false) => renderToStaticMarkup(createElement(ln.DeliverSwitchView as never, { data: { repo: "github.com/acme/api", state: { on: false, targets: [], limit_usd: null, spent_usd: 0 }, say: "Delivery is paused.", will: [], still_yours: [], price: { say: "" }, limit_say: "none", journeys: { say: "" }, host: { say: "" }, batches: [], failing: [], can: [], changes: [{ change: "9", title: "add totals", pr_url: "https://github.com/acme/api/pull/9", run_id: null, state: "taken_back", say: "The change was taken back.", waits: null, steps: [] }], taken_back: [{ change: "9", revert_url: null, repair, can_repair }] }, err: null, busy: false, said: null, onRetry: noop, onOn: noop, onOff: noop, onRepair: noop } as never));
   const started = view({ say: "Loki started a repair for this change.", work: "r2" }), refused = view({ say: "Loki did not start a repair: this change was already a repair. It waits for you.", work: null }), none = view(null);
   ok(plain(started).includes("Loki started a repair for this change.") && started.includes('href="#work/r2"'), plain(started));
   ok(plain(refused).includes("It waits for you.") && !refused.includes("Open the repair"), plain(refused));
   ok(started !== none && /half/.test(refused) && /half/.test(none) && !/half/.test(started), "a started repair waits on no one");
+  ok(view(null, true).includes("Start a repair") && !none.includes("Start a repair"), "the press stands here only when it would be taken");
 });
 await leg("S1: stand-ins show the order and who takes over; the yes button only when can_say_yes, its undo when said; the work page can say who took over", async () => {
   const a = (can: boolean, yes: string) => ({ from: "From the policy file of acme/api.", when_stops: "When a model stops, the next one takes over.", can_say_yes: can, error: null, roles: [{ role: "dev", name: "Development", order: [{ model: "m-one", endpoint: null, yes: "not needed" }, { model: "m-two", endpoint: "https://models.example.com/v1", yes }] }] });
@@ -125,8 +126,13 @@ await leg("P1: a person's press starts one repair with the switch off, also for 
   recordAction(sql, { actor: "loki-control", kind: "delivery.repair", target: `${repo}#8`, result: "refused", org, detail: JSON.stringify({ say: "It waits for you.", item: null }) });
   ok(press("8").ok && items() === 2, "after a refusal of the pass a person may start one");
   ok(press("9").say === "This change is not taken back, so there is nothing to repair.", "not taken back");
-  const view = withRepairs(h.db, { repo, state: {}, say: "", changes: [], batches: [], failing: [], can: [], taken_back: [{ change: "8" }, { change: "10" }] } as never, repo);
+  const view = withRepairs(h.db, { repo, state: {}, say: "", changes: [], batches: [], failing: [], can: [], taken_back: [{ change: "8" }, { change: "10" }] } as never, repo, true);
   ok(view.taken_back.every((t: { can_repair: boolean }) => t.can_repair === false), "no press is offered without a person, or once one was started");
+  const { actorStore } = await import(cp("server/actor.ts")), offered = (queue: boolean) => actorStore.run({ kind: "owner", label: "owner" } as never, () => withRepairs(h.db, { ...view, taken_back: [{ change: "10" }] } as never, repo, queue).taken_back[0]!.can_repair);
+  ok(offered(true) === true && offered(false) === false, "no press where the queue of this Hub is off");
+  back("11", null);
+  recordAction(sql, { actor: "loki-control", kind: "delivery.repair", target: `${repo}#11`, result: "intent", org, detail: JSON.stringify({ say: "", item: null }) });
+  ok(press("11").say === "A repair for this change was already started." && items() === 2, "a claim left by a crash or held by another Hub starts no second one");
 });
 
 console.log(out.join("\n"));
