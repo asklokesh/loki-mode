@@ -20,6 +20,13 @@ import { resultLines, type ResultLines } from "../result_lines.ts";
 import { loadEvents } from "../runs.ts";
 import { itemState, runView } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
+import type { Database } from "bun:sqlite";
+import { actorStore, type Actor } from "../actor.ts";
+import { allowedKinds } from "../../../../../loki-ts/src/ship/merge_policy.ts";
+import { categoryOf, type Category } from "../../../../../loki-ts/src/ship/change.ts";
+import { diffStatFor } from "../diffstat.ts";
+import { ROLE_SCOPES, standingNow } from "../../db/tenancy.ts";
+import { stationHold } from "./stations.ts";
 import type { GoalView } from "./programs.ts";
 import type { QueueEnd } from "./queue.ts";
 import { deliveryFor, deliveryRole, repositories, signsAs } from "./ship.ts";
@@ -74,6 +81,8 @@ export interface Need {
   risk: RiskView | null;
   /** The group of the queue it stands in (needsQueue): the one order every page reads. */
   group?: NeedGroup;
+  /** Alike changes that wait for a yes: one owner and one kind of change, only a kind the merge policy allows by rule for that repository. */
+  alike?: { key: string; label: string; size: number };
   /** The same cause in the same repository: the key under which they are one row, and how many pieces of work it stands for. */
   cause_key?: string | null;
   repeats?: number;
@@ -98,7 +107,7 @@ export const GROUP_WORDS: Readonly<Record<NeedGroup, string>> = { harm: "Could c
 export interface NeedJob { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out";
+  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway";
   label: string; primary: boolean; method: "POST" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
@@ -424,6 +433,69 @@ function needOfPiece(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][numbe
   return n;
 }
 
+const KIND_WORDS: Readonly<Record<Category, string>> = { docs: "documentation", tests: "test", dependencies: "dependency", schema: "data", "user-interface": "interface", code: "code" };
+/** The owner and kind a change may be accepted together under; null when the merge policy of its repository does not allow that kind by rule, or its files cannot be read here. */
+function alikeOf(ctx: RouteCtx, repo: string | null, run: { source_id: string; run_id: string }): { key: string; owner: string; category: Category } | null {
+  const files = diffStatFor(ctx.db, run.source_id, run.run_id)?.files;
+  if (!repo || !files?.length) return null;
+  const at = repositories(ctx.repoDir, null).find((x) => sameRepo(x.key, repo) || sameRepo(repo, x.key));
+  if (!at) return null;
+  const category = categoryOf(files.map((f) => f.path));
+  if (!allowedKinds(at.dir).includes(category)) return null;
+  const owner = repo.split("/").at(-2) ?? repo;
+  return { key: `${owner.toLowerCase()}|${category}`, owner, category };
+}
+const changeOfWork = (ctx: RouteCtx, work: string): string | null => ctx.db.select({ c: workIndex.changeId }).from(workIndex).where(eq(workIndex.id, work)).get()?.c ?? null;
+/** The station a change still waits for, or the update that met a conflict: either turns its card into a hold. */
+function heldOf(ctx: RouteCtx, org: string, n: Need): Need | null {
+  const change = n.run ? changeOfWork(ctx, n.id) : null;
+  if (!n.run || !change) return null;
+  const sqlite = ctx.sqlite ?? ctx.db.$client;
+  const head = diffStatFor(ctx.db, n.run.source_id, n.run.run_id)?.head ?? "";
+  const hold = head ? stationHold(sqlite, org, change, head) : null;
+  if (hold) {
+    const may = mayAct(currentActor(), "approve");
+    const ask = sqlite.query("select id from station_asks where org_id = ? and change_id = ? and head = ? order by asked_at desc limit 1").get(org, change, head) as { id: string } | null;
+    const pass: NeedAction[] = ask ? [{ id: "pass_anyway", label: "Pass anyway", primary: false, method: "POST", path: `/v1/stations/asks/${encodeURIComponent(ask.id)}/lift`, body: {}, ask: [], confirm: "This change goes on without the answer of the station.", instead: may.ok ? null : may.why }] : [];
+    return { ...n, kind: "hold", why: sentence(`Waiting for ${hold.station}${hold.note ? `: ${hold.note}` : ""}`), items: [], actions: [...pass, ...n.actions.filter((a) => a.id === "open" || a.id === "seen")] };
+  }
+  const up = sqlite.query("select result, note from change_updates where org_id = ? and change_id = ? order by at desc limit 1").get(org, change) as { result: string; note: string | null } | null;
+  return up?.result === "conflict" ? { ...n, kind: "hold", why: sentence(`Could not be brought up to date: ${(up.note ?? "the files conflict").replace(/^Not updated: /, "")}`), items: [] } : null;
+}
+const ownerOrgOf = (sqlite: Database): string => (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
+const orgNow = (ctx: RouteCtx): string => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : ownerOrgOf(ctx.sqlite ?? ctx.db.$client); };
+/** Holds and the groups of alike yeses, put on the cards of one page. */
+function gated(ctx: RouteCtx, cards: Need[]): Need[] {
+  const org = orgNow(ctx);
+  const out = cards.map((n) => heldOf(ctx, org, n) ?? n);
+  const found = new Map(out.flatMap((n) => { const a = n.kind === "approval" && n.items.length && n.run ? alikeOf(ctx, n.repo, n.run) : null; return a ? [[n.id, a] as const] : []; }));
+  return out.map((n) => {
+    const a = found.get(n.id);
+    if (!a) return n;
+    const size = [...found.values()].filter((x) => x.key === a.key).length;
+    return size < 2 ? n : { ...n, alike: { key: a.key, label: `${size} ${KIND_WORDS[a.category]} changes in ${a.owner}`, size } };
+  });
+}
+
+/** The ids and titles GET /v1/needs would give one person, for a notice that leaves the page. A person who may answer nothing gets none. */
+export async function needsFor(ctx: RouteCtx, person: { id: string; org: string }): Promise<{ id: string; title: string }[]> {
+  const sqlite = ctx.sqlite ?? ctx.db.$client;
+  const known = sqlite.query("select email, name from users where id = ?").get(person.id) as { email: string | null; name: string | null } | null;
+  const member = sqlite.query("select role from memberships where org_id = ? and user_id = ?").get(person.org, person.id) as { role: keyof typeof ROLE_SCOPES } | null;
+  const owner = !known && person.org === ownerOrgOf(sqlite);
+  if (!owner && !member) return [];
+  const actor: Actor = member ? { kind: "user", label: known?.email ?? known?.name ?? person.id, orgId: person.org, tokenId: "", userId: person.id, role: member.role, scopes: [...ROLE_SCOPES[member.role]], ...standingNow(ctx.db, person.org, person.id) } : { kind: "owner", label: "owner" };
+  if (actor.kind !== "owner" && !actor.scopes.includes("runs:write")) return [];
+  // there is no request behind this read: the owner reads as at their own machine, anybody else as from another one
+  const none = { req: { query: () => undefined, header: () => undefined, url: "http://127.0.0.1/" }, env: {} } as unknown as Parameters<RouteCtx["peerIsLoopback"]>[0];
+  const jobs = ctx.jobs;
+  const as: RouteCtx = { ...ctx, peerIsLoopback: () => owner, ...(jobs ? { jobs: { needs: (c) => { try { return jobs.needs(c); } catch { return []; } } } } : {}) };
+  return actorStore.run(actor, () => {
+    readDeliveries(as);
+    return needsQueue(as, none).slots.map((s) => ({ id: s.id, title: s.repeats > 1 ? `${s.repeats} starts stopped` : (s.row?.title ?? s.need?.title ?? "") }));
+  });
+}
+
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   app.get("/v1/needs", async (c) => {
@@ -450,6 +522,7 @@ export function mount(ctx: RouteCtx): void {
         asked_by: ask, owner: ask, stale: s.group === "old", due_at: s.due, ...(row ? { short: s.repeats > 1 ? eight(shortOfRow(row)) : n.short ?? shortOfRow(row), promises: row.waitingOn === "review" || row.waitingOn === "decide" || row.state === "ready" ? { proven: row.proofProven, total: row.proofTotal } : null } : {}),
       });
     }
+    out.splice(0, out.length, ...gated(ctx, out));
     // a need with a finished run and a stored reading is a change to look at: the reading is read, never decided here
     const rank = (n: Need): number => (n.risk ? TIER_RANK[n.risk.tier] * 2 + (n.risk.reading === "look" ? 0 : 1) : 99);
     for (const n of out) if (n.run && n.lines !== null) n.risk = riskOf(db, n.run.source_id, n.run.run_id, n.pr_url, actor);
@@ -503,6 +576,47 @@ export function mount(ctx: RouteCtx): void {
     }
     if (back.length) { audit(db, { kind: "work.unack", target: `${back.length} pieces of work`, result: "ok" }); refreshRuns(db, runs); }
     return c.json({ ok: true, back });
+  });
+
+  // One yes for a group of alike changes. Each is decided by the single decision's own route, asked in this process as the same caller, so its guards and mayAct run for every item.
+  app.post("/v1/needs/accept-group", async (c) => {
+    const a = currentActor();
+    if (a && (isAgentActor(a) || a.kind === "service")) return c.json({ error: "A person does this. An agent or a service cannot.", code: "person_only" }, 403);
+    const no = actRefusal(db, "approve", "needs");
+    if (no) return c.json(no.body, no.status);
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
+    const b = (await c.req.json().catch(() => null)) as { ids?: unknown; yes?: unknown; shown?: unknown } | null;
+    const words = (x: unknown): x is string[] => Array.isArray(x) && x.length > 0 && x.every((v) => typeof v === "string" && v.length > 0 && v.length <= 4000);
+    if (!b || b.yes !== true || !words(b.ids) || !words(b.shown) || b.ids.length !== b.shown.length) return c.json({ error: "Send ids, the titles that were shown, and yes.", code: "bad_group" }, 400);
+    const org = orgNow(ctx), view = ownView(), accepted: string[] = [], left: { id: string; title: string; why: string }[] = [];
+    const headers = new Headers(c.req.raw.headers);
+    headers.delete("content-length");
+    syncWork(db);
+    let group: string | null = null;
+    for (const [i, id] of b.ids.entries()) {
+      const title = b.shown[i]!, skip = (why: string): void => { left.push({ id, title, why }); };
+      const row = db.select().from(workIndex).where(and(eq(workIndex.id, id), view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined)).get();
+      if (!row) { skip("No work with this id waits here."); continue; }
+      const n = needOfPiece(ctx, listWork(db, { include_hidden: true, only: [row.id] }).work[0], row, { canAct: ownerHere(ctx, c), canDistrust: mayDistrust() });
+      if (!n || n.kind !== "approval" || !n.items.length || !n.run) { skip("It no longer waits for this yes."); continue; }
+      if (n.title !== title) { skip("It changed since it was shown."); continue; }
+      if (heldOf(ctx, org, n)) { skip("It is held now."); continue; }
+      const alike = alikeOf(ctx, n.repo, n.run);
+      if (!alike || (group !== null && alike.key !== group)) { skip("It is not one of this group."); continue; }
+      group = alike.key;
+      const path = `${runPath(n.run)}/decisions`, detail = JSON.stringify({ work: id, run: n.run.run_id, trace_id: null });
+      audit(db, { kind: "needs.accept_group", target: id, result: "intent", detail, org });
+      let why: string | null = null;
+      for (const item of n.items) {
+        const res = await app.request(new URL(path, c.req.url).toString(), { method: "POST", headers, body: JSON.stringify({ item: item.id, decision: "fair" }) }, c.env);
+        if (!res.ok) { why = ((await res.json().catch(() => null)) as { error?: string } | null)?.error ?? `The decision was refused (${res.status}).`; break; }
+      }
+      audit(db, { kind: "needs.accept_group", target: id, result: why ? "failed" : "ok", detail, org });
+      if (why) skip(why);
+      else accepted.push(id);
+    }
+    const say = `Accepted ${accepted.length} of ${b.ids.length}.${left.length ? ` Left out: ${left.map((x) => `${x.title.replace(/[.\s]+$/, "")} (${x.why.replace(/[.\s]+$/, "")})`).join("; ")}.` : ""}`;
+    return c.json({ ok: left.length === 0, accepted, left, say, can: {} });
   });
 
   // A person says Loki read a change wrongly. Only the saying is kept (risk_reading.ts sayWrong): no tier, label, approval or run changes.
