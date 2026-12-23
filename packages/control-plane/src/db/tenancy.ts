@@ -102,6 +102,8 @@ export function createUser(db: Db, o: { id: string; email?: string; name?: strin
 export function setMembership(db: Db, o: { orgId: string; userId: string; role: string; at?: Date }): void {
   needOrg(db, o.orgId); needUser(db, o.userId);
   if (!isRole(o.role)) fail(`role must be one of ${ROLES.join(", ")}`);
+  // "owner" is the key of the Hub's own owner (personKey, startRight): nobody else gets it, or they would keep the owner's right after they left
+  if (o.userId === "owner" && !db.select({ u: memberships.userId }).from(memberships).where(and(eq(memberships.orgId, o.orgId), eq(memberships.userId, "owner"))).get()) fail("owner is the name of this Hub's own owner; use another user name");
   db.insert(memberships).values({ orgId: o.orgId, userId: o.userId, role: o.role, createdAt: now(o.at) })
     .onConflictDoUpdate({ target: [memberships.orgId, memberships.userId], set: { role: o.role } }).run();
 }

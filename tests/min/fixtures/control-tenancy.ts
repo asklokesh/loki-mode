@@ -1028,6 +1028,10 @@ await leg("startRight: role, narrowing, a removed member, the owner and a strict
   eq([may("alice", "ACME/api"), may("alice", "acme/x")], ["ok", "no_right"], "held");
   ten.removeMembership(db, { orgId: "acme", userId: "alice" });
   eq(may("alice"), "gone", "removed");
+  if (!db.select().from(schema.users).all().some((u: { id: string }) => u.id === "owner")) ten.createUser(db, { id: "owner" });
+  let said = "";
+  try { ten.setMembership(db, { orgId: "acme", userId: "owner", role: "member" }); } catch (e) { said = (e as Error).message; }
+  eq(said, "owner is the name of this Hub's own owner; use another user name", "nobody takes the owner's name");
 });
 
 t.close();

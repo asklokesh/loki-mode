@@ -138,7 +138,7 @@ for e in entries:
     with open(e, encoding="utf-8", errors="replace") as fh:
         if named.search(fh.read()):
             callers.append(e)
-res("the old verifiers are gone: not in the checkout, not packed, and no shipped file names one", not packed and not callers and not any(os.path.exists(f) for f in old_verifiers),  " ".join(packed + callers))
+res("the old verifiers are gone: not in the checkout, not packed, and no shipped file names one", not packed and not callers and not any(os.path.exists(f) for f in old_verifiers), " ".join(packed + callers))
 
 # One workspace runner: the first one and what only it used are neither packed nor named by anything that ships.
 old_runner = ["autonomy/lib/%s.py" % n for n in ("workspace", "workspace_comment", "outcome_contract")]
