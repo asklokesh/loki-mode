@@ -55,3 +55,11 @@ TypeScript lines deleted 1,835 (`state/manager.ts`, `state/index.ts`), bash line
 | Folder or file | Lines | Action | Reason |
 |---|---|---|---|
 | `loki-ts/src/workspace/` | see `wc -l loki-ts/src/workspace/*.ts` | kept | `loki-ts/src/workspace/run.ts:1` to `5` runs one issue as a separate engine run in each repository of a `loki.yaml` workspace, with one integration command and its own signed composite. It is reached from `loki workspace` (`loki-ts/src/cli.ts:419`) and from `loki start --workspace` (`loki-ts/src/ship/front.ts:147`), and it has its own suite, `tests/min/workspace.sh`. `plan/` delivers one goal in change order and already reads the same repository list (`workspaceOf`, `loki-ts/src/plan/orders.ts:215`). It goes when a workspace start is planned as work orders by `plan/` and `tests/min/workspace.sh` passes on that path; the two signed composites then become one. |
+
+## 13.43
+
+| File | Lines | Action | Reason |
+|---|---|---|---|
+| `autonomy/lib/workspace.py` | 1,029 | deleted | `git grep -nE "workspace\.py\|workspace_comment\|outcome_contract"` finds no line that runs or imports it. |
+| `autonomy/lib/workspace_comment.py` | 120 | deleted | Only `workspace.py` imported it. |
+| `autonomy/lib/outcome_contract.py` | 128 | deleted | Its last importer, `tools/proof-passport.py`, is gone. |
