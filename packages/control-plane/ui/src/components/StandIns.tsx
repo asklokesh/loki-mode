@@ -6,7 +6,7 @@ import { getStandIns, sayStandInYes, takeStandInYesBack, type StandInsAnswer } f
 import { useDo } from "./Admin";
 import { Button } from "./Controls";
 import { DataTable, type Column } from "./Table";
-import { Empty, ErrorNote, Loading, NotAllowed } from "./Status";
+import { ErrorNote, Loading, NotAllowed } from "./Status";
 
 export const STAND_INS_NOT_ALLOWED = "Your sign-in may not read who steps in. Ask the person who runs this Hub.";
 export const STAND_INS_EMPTY = "No order of models is set. To choose who steps in, name the models in order in the repository's loki.yaml, under model_policy, then the agent (claude or opencode), then build.";
@@ -24,7 +24,7 @@ export function StandInsView({ a, error, onRetry, onYes, onBack, busy = false }:
     <section className="lk-sect" aria-label="Who steps in">
       <h2>Who steps in</h2>
       <p className="lk-f2">{a.when_stops}</p>
-      {a.roles.length === 0 ? <Empty icon="list" title="No order of models is set">{STAND_INS_EMPTY}</Empty> : a.roles.map((r) => {
+      {a.roles.length === 0 ? <p className="lk-f2" role="status" data-testid="empty">{STAND_INS_EMPTY}</p> : a.roles.map((r) => {
         const rows: Line[] = r.order.map((m, i) => ({ key: `${r.role}-${m.model}-${i}`, i, model: m.model, host: m.endpoint ? hostOf(m.endpoint) : null, yes: m.yes }));
         const cols: Column<Line>[] = [
           { key: "order", label: "Order", w: 280, cell: (l) => ORDER[Math.min(l.i, 2)] },

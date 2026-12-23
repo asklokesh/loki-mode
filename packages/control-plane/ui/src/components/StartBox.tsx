@@ -68,10 +68,11 @@ export function ContractCard({ c, busy, onStart, onChange, startOff = null, queu
   );
 }
 
-export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore, onFollow, ids = "sb", frame }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void; /** the person followed the line to the run (a dialog closes) */ onFollow?: () => void; /** starts the ids in the box: the dialog opens over a page that may hold the same box */ ids?: string; /** the dialog around the box; on a phone the start buttons go to its footer */ frame?: (body: ReactNode, foot?: ReactNode) => ReactNode }) {
+export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore, onFollow, ids = "sb", fill, frame }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void; /** the person followed the line to the run (a dialog closes) */ onFollow?: () => void; /** starts the ids in the box: the dialog opens over a page that may hold the same box */ ids?: string; /** words handed over from Talk; nothing starts */ fill?: { text: string } | null; /** the dialog around the box; on a phone the start buttons go to its footer */ frame?: (body: ReactNode, foot?: ReactNode) => ReactNode }) {
   const touch = useTouch(), phone = usePhone(), inFoot = !!frame && phone;
   const framed = (body: ReactNode) => (frame ? <>{frame(body)}</> : <>{body}</>);
   const [text, setText] = useState("");
+  useEffect(() => { if (fill) setText(fill.text); }, [fill]);
   const [choices, setChoices] = useState<RepoChoice[] | null>(null);
   const [pick, setPick] = useState(""); // the repository the person chose (a folder name); "" is none: words then start a new app
   const [app, setApp] = useState<string | null>(null); // the new folder's name, once the person edited it; emptied it stays empty while they type another
@@ -214,9 +215,10 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
 /** New work: the start box, or a thread with Loki, in one dialog. */
 export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { open: boolean; onClose: () => void; origins: string[]; defaultRepo: string | null; onStarted: () => void }) {
   const [tab, setTab] = useState("start");
-  const talk = useTalk(open && tab === "talk", onClose);
-  if (!open) return null;
+  const [fill, setFill] = useState<{ text: string } | null>(null);
+  const talk = useTalk(open && tab === "talk", onClose, (text) => { setFill({ text }); setTab("start"); });
+  if (!open) { if (fill) setFill(null); return null; }
   const tabs = <Segmented label="How to ask" value={tab} options={[{ value: "start", label: "Start" }, { value: "talk", label: "Talk" }]} onChange={setTab} />;
   // one dialog for both tabs, so the start box keeps what was typed
-  return <StartBox defaultRepo={defaultRepo} origins={origins} onStarted={onStarted} onFollow={onClose} autoFocus ids="nw" frame={(body, foot) => <Dialog title="New work" onClose={onClose} foot={tab === "talk" ? talk.foot : foot}>{tabs}{tab === "talk" ? talk.body : <>{body}</>}</Dialog>} />;
+  return <StartBox defaultRepo={defaultRepo} origins={origins} onStarted={onStarted} onFollow={onClose} autoFocus ids="nw" fill={fill} frame={(body, foot) => <Dialog title="New work" onClose={onClose} foot={tab === "talk" ? talk.foot : foot}>{tabs}{tab === "talk" ? talk.body : <>{body}</>}</Dialog>} />;
 }

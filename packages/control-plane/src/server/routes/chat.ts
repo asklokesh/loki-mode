@@ -72,8 +72,8 @@ export interface MentionHub {
   unanswered: (why: string | null) => void;
   /** how the door is named to a person who may not ask through it */
   from: string;
-  /** said after "that got no answer": where the reason is read */
-  readAt: string;
+  /** said after "that got no answer": where the reason is read, or the reason itself and what to do */
+  readAt: string | ((said: string, why: string) => string);
 }
 type Reply = (text: string, kind?: "say" | "answer" | "refused") => Promise<unknown>;
 
@@ -100,7 +100,8 @@ const askLoki = async (hub: MentionHub, m: { id: string; trace: string; text: st
   const why = redactSecrets(done?.error ?? "the model gave no text").replace(/\s+/g, " ").slice(0, 300);
   hub.unanswered(why);
   hub.act("ask", id, "failed", trace);
-  await say(`${whyNot(done?.status ?? "", why)}${hub.readAt}`, "answer");
+  const said = whyNot(done?.status ?? "", why);
+  await say(`${said}${typeof hub.readAt === "string" ? hub.readAt : hub.readAt(said, why)}`, "answer");
 };
 
 /** One mention of a matched person, from any door: a yes, a start or a question. From here on every check, cap and audit row is that person's.

@@ -62,7 +62,7 @@ export function JourneysView({ data, err, busy, said, onRetry, onAct }: { data: 
     <>
       <Said said={said} />
       {err ? <ErrorNote title="Could not refresh" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} /> : null}
-      {!data.journeys.length ? <Empty icon="list" title={NONE_CONFIRMED} action={propose ?? <Button onClick={onRetry}>Read again</Button>}>{more || (propose ? null : BY_HAND)}</Empty>
+      {!data.journeys.length ? <Empty small icon="list" title={NONE_CONFIRMED} action={propose ?? <Button onClick={onRetry}>Read again</Button>}>{more || (propose ? null : BY_HAND)}</Empty>
         : <><p>{data.confirmed === 0 ? NONE_CONFIRMED : data.say}</p>{data.confirmed === 0 && more ? <p>{more}</p> : null}{propose ? <p className="lk-line">{propose}</p> : null}</>}
       {data.journeys.map((j) => <JourneyRow key={j.id} j={j} busy={busy} onAct={onAct} />)}
     </>,

@@ -43,7 +43,7 @@ export function Book({ repo }: { repo: string }) {
       {err ? <Note tone="bad">{err}</Note> : null}
       <p className="lk-f2" role="status">{said ?? book.say}</p>
       {book.can.make ? <Button busy={busy} onClick={() => void run(async () => took(await makeBook(repo)))}>{book.sections.length ? "Make again" : "Make the book"}</Button> : null}
-      {book.sections.length === 0 ? <Empty title="No book yet">The book is made from the wiki, the confirmed journeys and the knowledge facts of this repository.</Empty> : null}
+      {book.sections.length === 0 ? <Empty small title="No book yet">The book is made from the wiki, the confirmed journeys and the knowledge facts of this repository.</Empty> : null}
       {book.sections.map((s, i) => (
         <article key={s.id}>
           {book.sections[i - 1]?.title === s.title ? null : <h3>{s.title}</h3>}

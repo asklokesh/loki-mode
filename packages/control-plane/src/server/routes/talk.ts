@@ -155,10 +155,15 @@ export function mount(ctx: RouteCtx): void {
       else keep(o, thread, "loki", "Name the repository: start owner/name and then the goal.");
       return c.json(answer(o, t));
     }
-    const hub: MentionHub = { db, sqlite: sql(), act: (kind, target, result, traceId) => act(kind, target, result, traceId, o), unanswered: () => {}, from: "Talk", readAt: " The Ask page shows the reason." };
+    const hub: MentionHub = { db, sqlite: sql(), act: (kind, target, result, traceId) => act(kind, target, result, traceId, o), unanswered: () => {}, from: "Talk",
+      // a sentence that already names the next step stands as it is
+      readAt: (said, why) => (said === "I could not answer that." ? ` The reason: ${why.replace(/[.\s]+$/, "")}. Fix that on the computer that runs this Hub and send your line again.` : "") };
     // answered at once; the answer is stored when Ask has it, and the thread is read again until then
     void takeMention(hub, { id: lineId, trace, text }, currentActor()!, async (said) => keep(o, thread, "loki", redactSecrets(said).slice(0, CLIP)))
-      .catch((e: unknown) => { keep(o, thread, "loki", "I could not answer that."); background("a talk question", e); });
+      .catch((e: unknown) => {
+        keep(o, thread, "loki", redactSecrets(`I could not answer that. The reason: ${e instanceof Error ? e.message : String(e)}. Send your line again.`).slice(0, CLIP));
+        background("a talk question", e);
+      });
     return c.json(answer(o, t));
   });
 }

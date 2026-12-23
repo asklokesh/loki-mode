@@ -24,7 +24,7 @@ import { ToolDoor } from "./ToolDoor";
 import { SignalDoor } from "./Proposals";
 import { A2aDoor } from "./A2aDoor";
 import { NumberDoor } from "./Moved";
-import { EventsOut } from "./EventsOut";
+import { EventsOut, OwnSteps } from "./EventsOut";
 import { Notices } from "./Notices";
 import { Backup } from "./Backup";
 
@@ -45,8 +45,8 @@ export function ServiceFacts({ info }: { info: ServiceInfo }) {
   );
 }
 
-/** The state of a provider, in the plan's three words. The server sees only a key in its own environment, so it says only that no key was seen. */
-export const providerState = (p: ProviderRow): { word: string; icon: "check" | "dash" | "x" } => (!p.installed && !p.in_image ? { word: "Not installed", icon: "x" } : p.auth_present || p.in_image ? { word: "Ready", icon: "check" } : { word: "No key seen", icon: "dash" });
+/** The state of a provider in a few words; one that only builds inside a container says that. The server sees only a key in its own environment, so it says only that no key was seen. */
+export const providerState = (p: ProviderRow): { word: string; icon: "check" | "dash" | "x" } => (!p.installed && !p.in_image ? { word: "Not installed", icon: "x" } : p.in_image ? { word: "In a container", icon: "check" } : p.auth_present ? { word: "Ready", icon: "check" } : { word: "No key seen", icon: "dash" });
 
 /** The providers on this machine, pure; null rows: still being read (asking each command its version takes seconds). */
 export function ProvidersTable({ rows, open = null, onPeek = () => {} }: { rows: ProviderRow[] | null; open?: string | null; onPeek?: (r: ProviderRow) => void }) {
@@ -58,7 +58,7 @@ export function ProvidersTable({ rows, open = null, onPeek = () => {} }: { rows:
   const list = (rows ?? []).filter((p) => p.id !== "loki");
   return <DataTable label="AI providers" columns={cols} rows={list} rowId={(p) => p.id} loading={rows === null} openId={open} onPeek={onPeek} flush
     summary={(p) => ({ icon: providerState(p).icon, title: p.id, facts: `${providerState(p).word} · ${p.version ?? "no version"}`, right: <Icon id="right" /> })}
-    empty={<Empty icon="server" title="No provider was found">Install a model command on the machine that runs this Hub.</Empty>} />;
+    empty={<Empty small title="No provider was found">Install a model command on the machine that runs this Hub.</Empty>} />;
 }
 
 /** The service block. Restart: the service exits and its wrapper starts a new one on the same port; this page polls /health every 500 ms for up
@@ -254,7 +254,7 @@ export function SessionsView({ mine = false, rows, busy, confirm, onOut, onAll, 
     <section className="lk-sect" aria-label="Browsers signed in"><h2>Browsers and computers signed in</h2>
       <DataTable label="Browsers signed in" columns={cols} rows={rows ?? []} rowId={(s) => s.id} loading={rows === null} flush
         summary={(s) => ({ icon: "user", title: `${s.label}${s.current ? " (this browser)" : ""}`, facts: howText(s.how), right: <Button small disabled={busy} aria-label={`Sign out ${s.label}`} onClick={() => onOut(s)}>Sign out</Button> })}
-        empty={<Empty icon="lock" title="No browser is signed in">A browser shows up here once it signs in.</Empty>} />
+        empty={<Empty small title="No browser is signed in">A browser shows up here once it signs in.</Empty>} />
       {rows && rows.length ? <div><Button kind="harm" disabled={busy} onClick={() => onConfirm(true)}>Sign out everywhere</Button></div> : null}
       {confirm ? <ConfirmDialog title="Sign out everywhere?" say={mine ? "Every browser and computer signed in as you stops working now, this one too. To come back, sign in through your company, or ask an admin of this Hub for a sign-in link." : "Every browser and computer signed in to this Hub stops working now, this one too. To come back, run loki dashboard."} verb="Sign out everywhere" busy={busy} onClose={() => onConfirm(false)} onConfirm={onAll} /> : null}
     </section>
@@ -328,7 +328,12 @@ const DOORS: readonly [string, string, () => ReactNode][] = [
   ["preview", "Preview pointing", () => null],
   ["numbers", "Numbers after release", () => <NumberDoor />],
   ["events_out", "Events out", () => <EventsOut />],
+  ["keep_up", "Changes kept up to date", () => <p className="lk-f2">Each open pull request says when it was last brought up to date.</p>],
+  ["stations", "Your own steps", () => <OwnSteps />],
+  ["take", "Standing take", () => <p className="lk-f2">Set the number of issues a day on the Issues tab of a repository.</p>],
 ];
+/** The parts that show only their switch while they are off. */
+const ONLY_SWITCH = new Set(["chat", "keep_up", "stations", "take"]);
 
 /** The doors and features under an organisation switch, one section each. A viewer who may not set one reads a single line about it. */
 function Doors() {
@@ -348,7 +353,7 @@ function Doors() {
               <Switch label={label} checked={on} disabled={busy} onChange={(v) => void run(async () => { const a = await setSwitch(name, v); read.set(a); return a.switches.find((x) => x.name === name)?.say ?? "Saved."; })} />
               <span>{on ? "On" : "Off"}{sw?.by ? <span className="lk-f3">{`, set by ${byName(sw.by)}`}{sw.at ? <> <Time at={sw.at} /></> : null}</span> : null}</span>
             </p>
-            {name === "chat" && !on ? <p className="lk-f2">Turn the switch on to set it up.</p> : <Fragment key={on ? "on" : "off"}>{part()}</Fragment>}
+            {!on && ONLY_SWITCH.has(name) ? null : <Fragment key={on ? "on" : "off"}>{part()}</Fragment>}
           </section>
         );
       })}

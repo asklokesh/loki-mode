@@ -31,7 +31,7 @@ export function PreviewPoint({ workId }: { workId: string }) {
       <p>{data.say}</p>
       {said ? <Note tone="ok">{said}</Note> : null}
       {data.previews.length === 0 && data.points.length === 0
-        ? <Empty title="No preview of this work">To start one on the Hub's machine, run: loki control preview up &lt;dir&gt; --work {workId}</Empty>
+        ? <Empty small title="No preview of this work">To start one on the Hub's machine, run: loki control preview up &lt;dir&gt; --work {workId}</Empty>
         : null}
       {data.previews.filter((p) => p.state === "up").map((p) => (
         <p key={p.id} className="lk-long"><a href={p.address} target="_blank" rel="noreferrer">{p.address}</a>, started by {byName(p.by)}, <Time at={p.at} /> <CopyButton text={p.address} label="Copy the address" small iconOnly /></p>

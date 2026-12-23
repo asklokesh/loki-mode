@@ -56,7 +56,7 @@ export function Estate() {
         </div>
       ) : null}
       {data.rows.length === 0
-        ? <Empty title="No repository read yet">Run loki control estate scan with the folders of your checkouts.</Empty>
+        ? <Empty small title="No repository read yet">Run loki control estate scan with the folders of your checkouts.</Empty>
         : (
           <>
             <TextField kind="search" label="Show only" value={filter} onChange={(e) => setFilter(e.target.value)} />

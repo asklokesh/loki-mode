@@ -409,7 +409,7 @@ dialog.lk-dialog.lk-slim footer .lk-btn{flex:1}
 .lk-code>header .lk-local{order:9;flex:1 0 100%;width:auto}
 .lk-log{grid-template-columns:32px minmax(0,1fr)}
 .lk-log>:nth-child(2){display:none}
-.lk-toasts{bottom:calc(72px + var(--safe-b));left:var(--s-3);right:var(--s-3)}
+.lk-toasts{left:var(--s-3);right:var(--s-3)}
 }
 @media (prefers-reduced-motion:reduce){.lk-base *,[class^="lk-"],[class*=" lk-"],dialog.lk-dialog{animation:none!important;transition:none!important}}
 
@@ -446,7 +446,7 @@ h1,h2,h3{text-wrap:balance}
 .lk-cards.lk-cards{display:block;min-width:0} .lk-cards thead{display:none} .lk-cards :is(tbody,tr){display:block}
 .lk-cards tr{padding:var(--s-2) 0;border-bottom:1px solid var(--line)}
 .lk-cards.lk-cards td{display:flex;justify-content:space-between;gap:var(--s-3);height:auto;padding:var(--s-1) var(--s-3);border:0;white-space:normal;overflow-wrap:anywhere;text-align:right}
-.lk-cards td[data-label]::before{content:attr(data-label);color:var(--fg-3);text-align:left}
+.lk-cards td[data-label]::before{content:attr(data-label);color:var(--fg-3);text-align:left} .lk-toasts{bottom:calc(72px + var(--safe-b))} .lk-toast:not(:last-child){display:none}
 }
 @media (pointer:coarse) and (max-width:1023px){
 input,select,textarea,.lk-in,.lk-pick{font-size:var(--t-in)}

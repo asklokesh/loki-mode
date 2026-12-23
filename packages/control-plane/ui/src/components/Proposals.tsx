@@ -69,7 +69,7 @@ export function Proposals() {
             {p.state === "accepted" || p.state === "rejected" ? <Button onClick={() => decide(p.id, "withdraw")}>Take back</Button> : null}
           </div> : null}
         </li>
-      ))}</ol> : <Empty title="No proposal yet">Send signals to the address shown in Settings.</Empty>}
+      ))}</ol> : <Empty small title="No proposal yet">Send signals to the address shown in Settings.</Empty>}
       {accepting ? <Accept p={accepting} repos={data.repos} onClose={() => setAccepting(null)} onDone={(d) => { setData(d); setAccepting(null); }} /> : null}
     </section></div>
   );
@@ -129,7 +129,7 @@ export function SignalDoor() {
         <p>Any other sender: send a JSON array or CSV with id, source, customer, text, count and at to <code className="lk-long">{data.address}</code> with an intake token.</p>
         {data.recent.length ? <ul>{data.recent.map((s) => (
           <li key={s.id}><Tag>{s.mark === "stand-in" ? "stand-in, not run" : "real"}</Tag> {s.source}{s.customer ? `, ${s.customer}` : ""}: {s.text} <Time at={s.at} /></li>
-        ))}</ul> : <Empty title="Nothing received yet">The last signals will be listed here.</Empty>}
+        ))}</ul> : <Empty small title="Nothing received yet">The last signals will be listed here.</Empty>}
       </>}
     </section>
   );

@@ -49,7 +49,7 @@ export function ModelLevels() {
           <p>{data.say}</p>
           <DataTable label="Models" columns={columns(open, toggle)} rows={rows} onPeek={toggle} rowId={(r) => `${r.model}|${r.kind}`} flush
             summary={(r) => ({ icon: "user", title: r.kind === ALL ? r.model : `${r.model}, ${kindName(r.kind)}`, facts: r.enough ? `${r.kept_text}, ${r.cost_per_kept} per kept change` : r.kept_text })}
-            empty={<Empty title="No work by any model in this period" />} />
+            empty={<Empty small title="No work by any model in this period" />} />
           <p className="lk-f3">{data.note}</p>
           <p className="lk-f3">When on, Loki picks the builder's model as work starts here or on a machine joined to this Hub. A model that a person or the project names always wins, and the checker's models are never chosen.</p>
         </>

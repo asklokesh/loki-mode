@@ -137,7 +137,7 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
     setMsg({ t: "Reading the sources again. A large repository can take some minutes.", bad: false });
     syncKnowledge(id).then(() => setMsg({ t: "Read again.", bad: false }), (e: Error) => setMsg({ t: e.message, bad: true })).finally(() => { setBusy(null); retry(); });
   };
-  if (repo && mine && mine.length === 0 && !loading) return <Empty icon="book" title="No facts have been read from its sources yet" action={<Button href="#settings/connections">Open Connections</Button>}>Connect its folder in Settings, Connections, and Loki reads its facts from there.</Empty>;
+  if (repo && mine && mine.length === 0 && !loading) return <Empty small icon="book" title="No facts have been read from its sources yet" action={<Button href="#settings/connections">Open Connections</Button>}>Connect its folder in Settings, Connections, and Loki reads its facts from there.</Empty>;
   return <KnowledgeView embedded={!!repo} sources={mine ?? sources} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0}
     bar={<FilterBar filters={filtersOf(specs, route.query, setQuery)} search={{ value: values["q"] ?? "", onChange: (v) => setQuery({ q: v || null }), placeholder: "Search facts" }} />} />;
 }

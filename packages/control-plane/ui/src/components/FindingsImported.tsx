@@ -44,7 +44,7 @@ export function FindingsImported({ repo }: { repo?: string }) {
       <DataTable<ImportedRow> label="Imported findings" columns={cols} rows={a.rows} rowId={(r) => r.key} flush wrap
         select={a.can.fix ? { ids, onChange: setIds, canSelect: (r) => r.state === "open", column: true } : undefined}
         summary={(r) => ({ icon: "alert", title: r.rule, facts: `${r.state} · ${r.file}` })}
-        empty={<Empty icon="list" title="Nothing imported">Run loki control holes import with a SARIF file to list another scanner's findings here.</Empty>} />
+        empty={<Empty small icon="list" title="Nothing imported">Run loki control holes import with a SARIF file to list another scanner's findings here.</Empty>} />
       {cost ? <Dialog title="Start a fix" slim onClose={() => setCost(null)} foot={<><Button onClick={() => setCost(null)}>Cancel</Button><Button kind="main" busy={busy} onClick={() => act(fixImported(chosen.map((r) => r.key)))}>Start</Button></>}>
         <p>Expected cost, before anything starts:</p>
         {cost.map((c) => <p key={c}>{c}</p>)}

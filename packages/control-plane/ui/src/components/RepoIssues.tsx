@@ -61,7 +61,7 @@ export function IssuesView(p: IssuesViewProps) {
         <DataTable label="Open issues" columns={phone ? cols.filter((c) => c.key === "issue") : cols} rows={d?.issues ?? []} rowId={(i) => String(i.number)} flush wrap={phone}
           loading={!d && !st.err}
           error={st.err ? <ErrorNote title="The issues did not load" what={st.err} action={<Button onClick={p.onRefresh}>Try again</Button>} /> : undefined}
-          empty={<Empty icon="list" title="No open issues">{p.repo} has no open issues on GitHub.</Empty>}
+          empty={<Empty small icon="list" title="No open issues">{p.repo} has no open issues on GitHub.</Empty>}
           select={{ ids: chosen, column: true, canSelect: (i) => issueBlock(i) === null && d?.can_start !== false,
             onChange: (ids) => { if (ids.size > ISSUES_AT_ONCE && ids.size > chosen.size) { p.onAll(); return; } for (const n of new Set([...chosen, ...ids])) if (chosen.has(n) !== ids.has(n)) p.onToggle(Number(n)); } }} />
       </div>

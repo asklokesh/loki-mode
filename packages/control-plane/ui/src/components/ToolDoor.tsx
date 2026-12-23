@@ -36,7 +36,7 @@ export function ToolDoor() {
     <section className="lk-blocks" data-testid="tool-door">
       <p className="lk-f2">{data.say}</p>
       {error ? <Note tone="bad">{error}</Note> : null}
-      {data.servers.length === 0 ? <Empty title="No tool server">Add one below. Its key stays with the Hub.</Empty> : null}
+      {data.servers.length === 0 ? <Empty small title="No tool server">Add one below. Its key stays with the Hub.</Empty> : null}
       {data.servers.map((s) => (
         <div key={s.id} className="lk-block" data-testid="tool-server">
           <h3>{s.name}</h3>

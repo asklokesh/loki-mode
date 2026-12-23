@@ -25,7 +25,7 @@ export function Assessment({ repo }: { repo: string }) {
   if (!a) return <Loading what="Reading the assessment" />;
   const s = a.assessment;
   const make = a.can.make ? <Button kind="main" busy={busy} onClick={() => run(makeAssessment)}>{s ? "Make again" : "Assess"}</Button> : null;
-  if (!s) return <>{err ? <Note tone="bad">{err}</Note> : null}<Empty title="Assessment" action={make}>{a.say}</Empty></>;
+  if (!s) return <>{err ? <Note tone="bad">{err}</Note> : null}<Empty small title="Assessment" action={make}>{a.say}</Empty></>;
   return (
     <section>
       <h2>Assessment</h2>

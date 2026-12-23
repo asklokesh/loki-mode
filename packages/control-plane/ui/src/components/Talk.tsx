@@ -1,6 +1,6 @@
 // The thread a signed-in person has with Loki. New file: no component owned a conversation with Loki inside the Hub.
 // It gives a dialog its two parts, so the field and the send button stay in the foot, above the keyboard of a phone.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { getTalk, getThreads, sayLine, sayYes, type TalkAnswer } from "../lib/talk";
 import { href } from "../lib/router";
 import { Button, TextField } from "./Controls";
@@ -10,7 +10,7 @@ const words = (e: unknown): string => (e instanceof Error ? e.message : String(e
 /** How often a thread with a question still open is read again, and how often one with work still open. */
 const ASKING_MS = 3000, WORKING_MS = 15_000;
 
-export function useTalk(active: boolean, onFollow: () => void): { body: ReactNode; foot: ReactNode } {
+export function useTalk(active: boolean, onFollow: () => void, onWork: (text: string) => void): { body: ReactNode; foot: ReactNode } {
   const [a, setA] = useState<TalkAnswer | null>(null);
   const [read, setRead] = useState(false);
   const [text, setText] = useState("");
@@ -35,25 +35,30 @@ export function useTalk(active: boolean, onFollow: () => void): { body: ReactNod
     return () => clearInterval(timer);
   }, [active, thread, asking, a?.work]);
   const plan = a?.lines.filter((l) => l.waits).at(-1);
+  // the newest line is the one in view
+  const end = useRef<HTMLDivElement>(null), count = a?.lines.length ?? 0;
+  useEffect(() => { if (active) end.current?.scrollIntoView({ block: "nearest" }); }, [active, count, asking]);
   const body = (
-    <div>
+    <div className="lk-blocks">
       {a && a.lines.length ? (
         <>
-          <ul>
+          <ul className="lk-blocks">
             {a.lines.map((l) => (
-              <li key={l.id}>
-                <strong>{l.by === "loki" ? "Loki" : "You"}</strong> <span className="lk-f3"><Time at={l.at} /></span>
-                <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{l.text}</div>
+              <li key={l.id} className="lk-block">
+                <p><strong>{l.by === "loki" ? "Loki" : "You"}</strong> <span className="lk-f3"><Time at={l.at} /></span></p>
+                <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{l.text}</p>
                 {l === plan && l.item_id === null && a.can.start && thread ? <Button kind="main" disabled={busy} onClick={() => run(() => sayYes(thread, l.waits!.shown))}>Yes, start this</Button> : null}
+                {l.by === "person" && !/^start\b/i.test(l.text) ? <Button small onClick={() => onWork(l.text)}>Make this work</Button> : null}
               </li>
             ))}
           </ul>
-          {asking ? <p className="lk-note" role="status">Loki is reading.</p> : null}
+          {asking ? <p className="lk-f2" role="status">Loki is reading.</p> : null}
           {a.work ? <p><a href={href.work(a.work)} onClick={onFollow}>Open the work</a></p> : null}
-          <Button disabled={busy} onClick={() => setA({ thread: null, title: "", lines: [], work: null, say: "", can: a.can })}>New thread</Button>
+          <div className="lk-block"><Button disabled={busy} onClick={() => setA({ thread: null, title: "", lines: [], work: null, say: "", can: a.can })}>New thread</Button></div>
         </>
-      ) : !read && !a ? <Loading what="Reading your talk with Loki" /> : <p className="lk-note">Ask a question, for example: what waits for me? Or start work: start owner/repo and then what to do.</p>}
+      ) : !read && !a ? <Loading what="Reading your talk with Loki" /> : <p className="lk-f2">Ask a question, for example: what waits for me? Or start work: start owner/repo and then what to do.</p>}
       {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
+      <div ref={end} />
     </div>
   );
   const foot = (

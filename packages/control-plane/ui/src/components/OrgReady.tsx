@@ -54,7 +54,7 @@ export function OrgReady({ org }: { org?: string }) {
           <Button type="submit" busy={busy}>Scan</Button>
         </form>
       ) : null}
-      <DataTable label="Repository readiness" columns={columns} rows={data.rows} rowId={(r) => r.repo} wrap empty={<Empty title="Nothing scanned yet">Scan an owner to see which repositories build and start their tests.</Empty>} />
+      <DataTable label="Repository readiness" columns={columns} rows={data.rows} rowId={(r) => r.repo} wrap empty={<Empty small title="Nothing scanned yet">Scan an owner to see which repositories build and start their tests.</Empty>} />
     </section>
   );
 }

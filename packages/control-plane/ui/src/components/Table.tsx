@@ -17,7 +17,7 @@
 // FilterBar {lead?, filters, search?, right?, compact?}: lead (the view menu) is not drawn on a phone; filters: {key, label, options: {value, label}[], value: string[], onChange(values), total?}[] (total above the options says "Showing 200 of 340"); search: {value, onChange, placeholder?}.
 // ViewMenu {label, views: {id, label, href, current?}[], onSave?, onCopy?}: the saved views menu. BulkBar {count, children, onClear, note?}: replaces the toolbar while rows are selected.
 // ColumnsMenu {columns: {key, label, on}[], onToggle(key)}. usePhone(): true under 620 px.
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, isValidElement, type ReactNode } from "react";
 import { Button, Dialog, MenuButton, Select, vars, type MenuItem, useMedia } from "./Controls";
 import { MEDIA } from "../lib/touch";
 import { Icon, type IconId, type Tone } from "./Icon";
@@ -123,6 +123,8 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
   });
 
   const act = onPeek ?? onOpen;
+  // inside a section an empty table is its one line, with no head above it
+  if (!loading && !error && rows.length === 0 && isValidElement<{ small?: boolean }>(empty) && empty.props.small) return empty;
   // a phone has no room for more than three columns: a table with no rows of its own is drawn as a title, a grey line and its buttons
   if (cards) {
     const block = (r: R): ReactNode => {

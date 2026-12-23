@@ -104,7 +104,7 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff 
   const work = (
     <>
       {data.batches.map((b) => <Note key={`${b.target} ${b.commit}`}>{b.say}{data.can.length ? <>{" "}<a className="lk-link" href={`#needs?open=${encodeURIComponent(`delivery:${data.repo.replace(/^github\.com\//, "")}:${b.target}:${b.commit}`)}`}>Say yes or look first</a></> : null}</Note>)}
-      {now.length ? <><h3 className="lk-h2">Changes</h3><ChangeLines rows={now} reverts={reverts} /></> : on ? <Empty title="No change is being delivered now" action={<Button onClick={onRetry}>Read again</Button>}>The next pull request Loki opens here shows up in this place.</Empty> : null}
+      {now.length ? <><h3 className="lk-h2">Changes</h3><ChangeLines rows={now} reverts={reverts} /></> : on ? <Empty small title="No change is being delivered now" action={<Button onClick={onRetry}>Read again</Button>}>The next pull request Loki opens here shows up in this place.</Empty> : null}
       {past.length ? <details><summary className="lk-tap">Finished ({past.length})</summary><ChangeLines rows={past} reverts={reverts} /></details> : null}
     </>
   );
@@ -162,7 +162,7 @@ export function LearningView({ data, err, busy, said, onRetry, onAct, delivery =
         <h2>What Loki learned here</h2>
         {loop ? <>
           <p>{loop.say}</p>
-          {loop.candidates.length ? loop.candidates.map((c) => <NoteRow key={c.id} c={c} act={act} busy={busy} onAct={onAct} />) : <Empty icon="book" title="No note yet" action={again}>{loop.mode_say}</Empty>}
+          {loop.candidates.length ? loop.candidates.map((c) => <NoteRow key={c.id} c={c} act={act} busy={busy} onAct={onAct} />) : <Empty small icon="book" title="No note yet" action={again}>{loop.mode_say}</Empty>}
           {loop.note && loop.candidates.length ? <p className="lk-f3 lk-xs">{loop.note}</p> : null}
         </> : unread(data.loop_say ?? "")}
       </section>
@@ -171,13 +171,13 @@ export function LearningView({ data, err, busy, said, onRetry, onAct, delivery =
         {alone ? <>
           <p>{alone.say}</p>
           {act && alone.kinds.some((k) => k.can.includes("allow")) ? <Note>{ALLOW_MEANS}</Note> : null}
-          {alone.kinds.length ? <>{alone.kinds.filter((k) => !isNew(k, alone.log)).map((k) => <KindRow key={k.category} k={k} log={alone.log.filter((l) => l.category === k.category)} act={act} busy={busy} onAct={onAct} />)}{(() => { const fresh = alone.kinds.filter((k) => isNew(k, alone.log)).map((k) => k.category); return fresh.length ? <p data-testid="alone-new" className="lk-f2">{fresh.length === 1 ? "This kind has no settled change yet and needs a reviewer" : "These kinds have no settled change yet and need a reviewer"}: {fresh.join(", ")}.</p> : null; })()}</> : <Empty title="No kind of change yet" action={again}>Loki merges nothing by itself here.</Empty>}
+          {alone.kinds.length ? <>{alone.kinds.filter((k) => !isNew(k, alone.log)).map((k) => <KindRow key={k.category} k={k} log={alone.log.filter((l) => l.category === k.category)} act={act} busy={busy} onAct={onAct} />)}{(() => { const fresh = alone.kinds.filter((k) => isNew(k, alone.log)).map((k) => k.category); return fresh.length ? <p data-testid="alone-new" className="lk-f2">{fresh.length === 1 ? "This kind has no settled change yet and needs a reviewer" : "These kinds have no settled change yet and need a reviewer"}: {fresh.join(", ")}.</p> : null; })()}</> : <Empty small title="No kind of change yet" action={again}>Loki merges nothing by itself here.</Empty>}
         </> : unread(data.alone_say ?? "")}
         {delivery}
       </section>
       <section className="lk-sect" aria-label="What people's own changes show">
         <h2>What people&apos;s own changes show</h2>
-        {people ? <p><span className="lk-f3">People, not Loki: </span>{people.say}</p> : data.people_say ? unread(data.people_say) : <Empty title="No record of people's changes yet" action={again}>Nothing has been read from this repository's history.</Empty>}
+        {people ? <p><span className="lk-f3">People, not Loki: </span>{people.say}</p> : data.people_say ? unread(data.people_say) : <Empty small title="No record of people's changes yet" action={again}>Nothing has been read from this repository's history.</Empty>}
       </section>
     </>,
   );

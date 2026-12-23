@@ -9,7 +9,7 @@
 // Money {usd, missing?, tile?}                $0.62 in a table, $12.4k in a tile above $10,000 (exact on hover); null writes missing (default "No price", never $0.00).
 // Person {name, id?}                          a round letter and the first name.
 // Note {tone?: "warn"|"bad"|"ok", icon?, children}    the one tinted note or banner of a page.
-// Empty {icon?, title, children?, action?, center?}   nothing here: icon, title, one sentence, one button. Never a command line.
+// Empty {icon?, title, children?, action?, center?, small?}   nothing here: icon, title, one sentence, one button. small inside a section: one grey line. Never a command line.
 // Loading {what, rows?, shape?: "rows"|"tiles"}       a skeleton shown after 200 ms; what is read out to a screen reader. SlowBar is the 2 px bar under the top bar for waits over 3 s.
 // ErrorNote {what, who?, action?, details?, title?}   once per page or region: what failed in plain words, who can fix it, the one button, Details with the raw text and Copy.
 // FactList {items: [label, value][], rail?}    quiet facts as a label and a value ("Repository", "Asked by", "Updated"); rail is the 104 px label column of a detail page.
@@ -127,7 +127,8 @@ export function Note({ tone = "warn", icon, children }: { tone?: "warn" | "bad" 
   return <div className={`lk-note${tone === "warn" ? "" : ` lk-${tone}`}`} data-testid="note" role={tone === "bad" ? "alert" : "status"}>{icon ? <Icon id={icon} tone={tone} /> : null}<span>{children}</span></div>;
 }
 
-export function Empty({ icon = "inbox", title, children, action, center = false }: { icon?: IconId; title: string; children?: ReactNode; action?: ReactNode; center?: boolean }) {
+export function Empty({ icon = "inbox", title, children, action, center = false, small = false }: { icon?: IconId; title: string; children?: ReactNode; action?: ReactNode; center?: boolean; /** inside a section: one grey line, and a table draws no head above it */ small?: boolean }) {
+  if (small) return <div className="lk-block" role="status" data-testid="empty"><p className="lk-f2">{title.replace(/\.$/, "")}.{children ? <> {children}</> : null}</p>{action}</div>;
   return <div className={`lk-empty${center ? " lk-center" : ""}`} role="status" data-testid="empty"><Icon id={icon} /><h2>{title}</h2>{children ? <p className="lk-f2">{children}</p> : null}{action}</div>;
 }
 

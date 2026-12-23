@@ -31,7 +31,7 @@ export function Playbooks({ repo }: { repo?: string }) {
       {data.can.write ? <Button onClick={() => setWriting(true)}>Write</Button> : null}
       {said ? <Note tone="ok">{said}</Note> : null}
       {data.playbooks.length === 0
-        ? <Empty title="No playbooks yet">Write how your organisation does a kind of work, then start work with it.</Empty>
+        ? <Empty small title="No playbooks yet">Write how your organisation does a kind of work, then start work with it.</Empty>
         : <DataTable label="Playbooks" columns={columns} rows={data.playbooks} rowId={(r) => r.id} wrap />}
       {writing ? <Write onClose={() => setWriting(false)} onSaved={(a) => { setData(a); setSaid(a.say); setWriting(false); }} /> : null}
       {running ? <Start playbook={running} repo={repo} onClose={() => setRunning(null)} onStarted={(s) => { setSaid(s); setRunning(null); load(); }} /> : null}

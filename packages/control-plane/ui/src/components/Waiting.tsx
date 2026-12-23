@@ -16,7 +16,7 @@ export function Waiting({ repo }: { repo?: string }) {
     <div className="lk-pad"><section className="lk-sect" aria-label="Waiting on the same files">
       <h2>Waiting on the same files</h2>
       <p>{a.say}</p>
-      {held.length === 0 ? <Empty icon="list" title="Nothing is waiting">Work that plans to touch the same files as running work is listed here.</Empty> : (
+      {held.length === 0 ? <Empty small icon="list" title="Nothing is waiting">Work that plans to touch the same files as running work is listed here.</Empty> : (
         <ul>{held.map((r) => (
           <li className="lk-sect" key={r.item}>
             <strong className="lk-long">{r.title}</strong>

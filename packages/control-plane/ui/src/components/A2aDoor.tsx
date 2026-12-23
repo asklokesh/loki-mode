@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { HttpError } from "../api";
 import { cancelA2aTask, getA2aTasks, putA2aCaller, removeA2aCaller, type A2aAnswer } from "../lib/a2a";
 import { Button, TextField } from "./Controls";
-import { Empty, Loading, Time, Unread } from "./Status";
+import { Loading, Time, Unread } from "./Status";
 import { DataTable, type Column } from "./Table";
 import { byName } from "../lib/wide";
 
@@ -67,7 +67,7 @@ export function A2aDoor() {
             </div>
             {undo ? <div className="lk-line"><span className="lk-f2">{undo.say}</span><Button small disabled={busy} onClick={() => act(undo.back(), () => setUndo(null))}>Undo</Button></div> : null}
           </> : null}
-          {a.tasks.length === 0 ? <Empty icon="list" title="No task yet">{a.say}</Empty> : <DataTable label="Tasks from other agents" columns={cols} rows={a.tasks} rowId={(r) => r.id} flush wrap />}
+          {a.tasks.length === 0 ? <p className="lk-f2" role="status" data-testid="empty">{a.say}</p> : <DataTable label="Tasks from other agents" columns={cols} rows={a.tasks} rowId={(r) => r.id} flush wrap />}
         </>}
     </section>
   );

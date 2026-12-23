@@ -36,10 +36,10 @@ export function SavedEnvs({ org }: { org?: string }) {
     <section className="lk-sect" aria-label="Saved environments">
       <h2>Saved environments</h2>
       <p className="lk-f2">{data.say}</p>
-      <Switch label="Keep environments by itself" checked={data.keep ?? false} disabled={busy || !data.can.keep} onChange={keep} />
+      <p className="lk-line"><Switch label="Keep environments by itself" checked={data.keep ?? false} disabled={busy || !data.can.keep} onChange={keep} /><span>Keep environments by itself</span></p>
       <p className="lk-f2 lk-sm">Each repository keeps one image, and the total size now is {sizeText(Math.round((data.total_bytes ?? 0) / 1024))}.</p>
       {failed ? <Note tone="bad">{failed}</Note> : null}
-      <DataTable label="Saved environments" columns={columns} rows={data.rows} rowId={(r) => r.repo} wrap empty={<Empty title="Nothing saved">{data.keep ? "The next run that installs dependencies in a box keeps its environment." : "Turn on the switch above, or save one from a checkout with loki control env save."}</Empty>} />
+      <DataTable label="Saved environments" columns={columns} rows={data.rows} rowId={(r) => r.repo} wrap empty={<Empty small title="Nothing saved">{data.keep ? "The next run that installs dependencies in a box keeps its environment." : "Turn on the switch above, or save one from a checkout with loki control env save."}</Empty>} />
     </section>
   );
 }

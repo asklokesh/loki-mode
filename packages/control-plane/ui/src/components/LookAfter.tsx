@@ -68,7 +68,7 @@ export function LookAfterView({ a, error, onRetry, onSwitch, busy = false, said 
       {!a.can.switch ? <NotAllowed>Only a person who may change this app can turn this on or off.</NotAllowed> : null}
       <p className="lk-f3 lk-sm">{MARK[a.mark]}</p>
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
-      {a.problems.length > 0 ? <div role="list">{a.problems.map((p) => <Problem key={p.id} p={p} />)}</div> : a.on ? <Empty icon="check" title={LOOK_AFTER_EMPTY} /> : null}
+      {a.problems.length > 0 ? <div role="list">{a.problems.map((p) => <Problem key={p.id} p={p} />)}</div> : a.on ? <Empty small icon="check" title={LOOK_AFTER_EMPTY} /> : null}
       {a.address || a.sender_at ? <details><summary>Details</summary><FactList items={[["Alerts go to", a.address ? <Long text={a.address} /> : null], ["The secret it presents is in", a.sender_at ? <Long text={a.sender_at} /> : null], ["How to send it", a.sender_at ? "As a bearer token: the header Authorization: Bearer, then the secret." : null], ["Job", a.job ? <span className="lk-mono">{a.job}</span> : null]]} /></details> : null}
     </div>
   );

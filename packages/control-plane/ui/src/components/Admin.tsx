@@ -66,7 +66,7 @@ export function Endpoints({ endpoints, onSet }: { endpoints: readonly AllowedEnd
     <section className="lk-sect" aria-label="Places Loki may reach">
       <h2>Places Loki may reach</h2>
       <p className="lk-f2">{endpoints.length ? "A run starts only when its model is behind one of these. Any other is stopped before it sends any code." : "No list is set, so a run may send code to whichever model it was given. Add an address, and only listed ones are used from then on."}</p>
-      <DataTable label="Allowed endpoints" columns={cols} rows={[...endpoints]} rowId={(e) => e.host} flush summary={(e) => ({ icon: "lock", title: e.host, facts: "", right: cols.length > 1 ? cols[cols.length - 1]!.cell(e, { selected: false, slot: (i) => i }) : undefined })} empty={<Empty icon="lock" title="No list is set">Code may go to any model address until you add one.</Empty>} />
+      <DataTable label="Allowed endpoints" columns={cols} rows={[...endpoints]} rowId={(e) => e.host} flush summary={(e) => ({ icon: "lock", title: e.host, facts: "", right: cols.length > 1 ? cols[cols.length - 1]!.cell(e, { selected: false, slot: (i) => i }) : undefined })} empty={<Empty small icon="lock" title="No list is set">Code may go to any model address until you add one.</Empty>} />
       <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (host.trim() && !busy) void run(async () => { await onSet(hostText(host), true); setHost(""); return "Saved. Runs that start from now on are held to this list."; }); }}>
         <TextField kind="code" label="Address" value={host} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setHost(e.target.value)} placeholder="api.example.com" help="The host only, with no https and no path. A star stands for every host under a name: *.example.com." width="m" />
         <Button type="submit" disabled={busy || !host.trim()}>Allow it</Button>
@@ -163,7 +163,7 @@ export function Tokens({ tokens }: { tokens: readonly TokenRow[] }) {
     <section className="lk-sect" aria-label="Keys for programs">
       <h2>Keys for programs</h2>
       <p className="lk-f2">A key is shown once, when it is made. This Hub keeps only a hash of it. To make one, run <code>{ORG_CLI.tokens}</code> on the Hub's machine. To end one, run <code>loki control tenancy token revoke &lt;id|name&gt;</code> there. A Create button and a Revoke button join when the Hub has a route for them.</p>
-      <DataTable label="Keys for programs" columns={cols} rows={[...tokens]} rowId={(t) => t.id} flush summary={(t) => ({ icon: "key", title: t.name, facts: `${TOKEN_WORD[tokenState(t)]}, last used ${t.last_used_at ? ago(t.last_used_at) : "never"}` })} empty={<Empty icon="key" title="No key yet">No program has a key to this organisation.</Empty>} />
+      <DataTable label="Keys for programs" columns={cols} rows={[...tokens]} rowId={(t) => t.id} flush summary={(t) => ({ icon: "key", title: t.name, facts: `${TOKEN_WORD[tokenState(t)]}, last used ${t.last_used_at ? ago(t.last_used_at) : "never"}` })} empty={<Empty small icon="key" title="No key yet">No program has a key to this organisation.</Empty>} />
     </section>
   );
 }

@@ -36,7 +36,7 @@ export function Moved({ repo }: { repo?: string }) {
       {!data.on ? <Note>{data.say}</Note> : null}
       {error ? <Note tone="bad">{error}</Note> : null}
       {said ? <Note>{said}</Note> : null}
-      {data.watched.length === 0 ? <Empty title="No number is watched">{source ? "Name one number for a shipped change." : "Add a metrics source in Settings first."}</Empty> : null}
+      {data.watched.length === 0 ? <Empty small title="No number is watched">{source ? "Name one number for a shipped change." : "Add a metrics source in Settings first."}</Empty> : null}
       {data.watched.map((w) => (
         <div key={w.id} className="lk-line" data-testid="watched-number">
           {phone && w.before !== null && w.after !== null ? <Tiles flat><Tile label="Before" value={w.before} /><Tile label="After" value={w.after} /></Tiles> : null}
@@ -70,7 +70,7 @@ export function NumberDoor() {
       {!data.on ? <Note>{data.say}</Note> : null}
       {error ? <Note tone="bad">{error}</Note> : null}
       {said ? <Note>{said}</Note> : null}
-      {data.sources.length === 0 ? <Empty title="No metrics source">Loki only reads from it.</Empty> : null}
+      {data.sources.length === 0 ? <Empty small title="No metrics source">Loki only reads from it.</Empty> : null}
       {data.sources.map((s) => (
         <div key={s.id} className="lk-block" data-testid="number-source">
           <h3>{s.name}</h3>

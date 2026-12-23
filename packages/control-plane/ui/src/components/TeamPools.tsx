@@ -30,9 +30,9 @@ export function TeamPools() {
   return (
     <section className="lk-sect" aria-label="Team budgets">
       <h2>Team budgets</h2>
-      <p className="lk-f2">{data.say}</p>
+      {data.teams.length ? <p className="lk-f2">{data.say}</p> : null}
       {data.teams.length === 0
-        ? <Empty title="No teams yet">A team with repositories can share one monthly budget.</Empty>
+        ? <Empty small title="No teams yet">A team with repositories can share one monthly budget.</Empty>
         : <DataTable label="Team budgets" columns={columns} rows={data.teams} rowId={(r) => r.team} openId={open ?? undefined} onPeek={(r) => setOpen(r.team)} wrap />}
       {row ? <PoolPanel key={row.team} row={row} can={data.can.set} onClose={() => setOpen(null)} onSaved={setData} /> : null}
     </section>

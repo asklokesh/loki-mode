@@ -28,12 +28,13 @@ export function Notices() {
   if (!data) return <Loading what="Reading the notices" />;
   const on = data.subs.some((s) => s.endpoint === here);
   const whyNot = data.why_not ?? (supported() ? null : "This browser takes no notices from the Hub.");
+  const dead = !on && (!!whyNot || !data.can.subscribe); // no switch that cannot be pressed: the line says why
   return (
-    <section className="lk-blocks" aria-label="Notices on this device">
+    <section className="lk-sect" aria-label="Notices on this device">
       <h2>Notices on this device</h2>
-      <p>{data.say}</p>
-      {whyNot && whyNot !== data.say ? <Note tone="bad">{whyNot}</Note> : null}
-      <Switch label="Tell me when Loki needs me" checked={on} disabled={busy || (!on && (!!whyNot || !data.can.subscribe))} onChange={(v) => change(v ? enable(data.key) : disable(data.subs))} />
+      <p className="lk-f2">{dead ? whyNot ?? data.say : data.say}</p>
+      {!dead && whyNot && whyNot !== data.say ? <Note tone="bad">{whyNot}</Note> : null}
+      {dead ? null : <p className="lk-line"><Switch label="Tell me when Loki needs me" checked={on} disabled={busy} onChange={(v) => change(v ? enable(data.key) : disable(data.subs))} /><span>Tell me when Loki needs me</span></p>}
       {data.subs.length > 0 ? (
         <ListRows label="Your devices">
           {data.subs.map((s) => (

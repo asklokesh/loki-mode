@@ -14,7 +14,7 @@ const columns: Column<SentRow>[] = [
   { key: "at", label: "When", cell: (r) => <Time at={r.at} /> },
 ];
 
-function OwnSteps() {
+export function OwnSteps() {
   const [data, setData] = useState<StationsAnswer | null>(null), [err, setErr] = useState<string | null>(null), [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const [name, setName] = useState(""), [address, setAddress] = useState(""), [secret, setSecret] = useState(""), [busy, setBusy] = useState(false);
   const load = useCallback(() => { setErr(null); getStations().then(setData, (e) => setErr(why(e))); }, []);
@@ -28,7 +28,6 @@ function OwnSteps() {
   const open = data.asks.filter((a) => a.state === "asked" || a.state === "hold");
   return (
     <section className="lk-blocks" aria-label="Your own steps">
-      <h3>Your own steps</h3>
       <p>{data.say}</p>
       {data.stations.map((s) => (
         <p key={s.id}>
@@ -95,9 +94,8 @@ export function EventsOut() {
       ) : null}
       {said ? <Note tone={said.ok ? "ok" : "bad"}>{said.text}</Note> : null}
       {data.sent.length === 0
-        ? <Empty title="No events sent yet">What happens in the Hub is listed here once it is sent.</Empty>
+        ? <Empty small title="No events sent yet">What happens in the Hub is listed here once it is sent.</Empty>
         : <DataTable label="Events sent" columns={data.can.set && data.on ? [...columns, resend] : columns} rows={data.sent} rowId={(r) => r.id} wrap />}
-      <OwnSteps />
     </section>
   );
 }

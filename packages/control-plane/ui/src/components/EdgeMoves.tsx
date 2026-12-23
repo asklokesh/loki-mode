@@ -17,7 +17,7 @@ export function EdgeMoves({ repo }: { repo: string }) {
 
   if (err) return <Unread what="The replays could not be read." details={err} retry={load} />;
   if (!a) return <Loading what="Reading the replays" />;
-  if (a.moves.length === 0) return <Empty title="Old and new compared">{a.say} Record the old service with: loki modernize edge record --old &lt;address&gt; --port N</Empty>;
+  if (a.moves.length === 0) return <Empty small title="Old and new compared">{a.say} Record the old service with: loki modernize edge record --old &lt;address&gt; --port N</Empty>;
   return (
     <section className="lk-sect">
       <h2>Old and new compared</h2>
