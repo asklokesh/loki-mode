@@ -279,6 +279,12 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     state: () => deliverState(repoDir, env),
     save: (r) => {
       const kept = readRecords(record).find((x) => x.change === r.change);
+      // a disarm written while this pass held an older copy (needReviewer takes no pass lock): the step and the no that came with it stay
+      const missed = kept?.steps.filter((s) => s.act === "disarm" && !r.steps.some((x) => x.at === s.at && x.act === s.act)) ?? [];
+      if (missed.length && mayBeArmed(r)) {
+        r.steps.push(...missed.map((s, i) => ({ ...s, n: r.steps.length + i + 1 })));
+        r.done = r.done.filter((k) => k !== mayKey(r));
+      }
       // a person's undo or off wrote a step meanwhile: theirs stands, unless the merge may be armed, which has to stay known until it is disarmed
       if (!mayBeArmed(r) && kept?.intent?.press && !r.intent?.press) throw new Error("a person is undoing a step of this delivery, so this step was dropped");
       if (!mayBeArmed(r) && kept?.steps.some((s, i) => r.steps[i]?.at !== s.at || r.steps[i]?.by !== s.by)) throw new Error("a person changed this delivery meanwhile, so this step was dropped");

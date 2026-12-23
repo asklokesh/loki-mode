@@ -1577,6 +1577,17 @@ await leg("J10 an app that does not answer is never read as a journey that fails
     eq([door, gone, await ask(), journeys.journeysState(dir).journeys[0].flaky], ["A visitor is greeted: Loki cannot tell: the app did not answer", "A visitor is greeted: Loki cannot tell: the app did not answer", true, false], "no answer");
     how = "wrong";
     eq(await ask(), false, "a wrong answer");
+    live.stop(true);
+    // the app answers, and one route of it closes the connection: that is the app's own failure
+    const { createServer } = await import("node:http");
+    const drops = createServer((q, a) => (q.url === "/hello" ? q.socket.destroy() : a.end("ok")));
+    await new Promise<void>((r) => drops.listen(port, "127.0.0.1", () => r()));
+    try {
+      eq(await ask(), false, "a route that drops the connection");
+    } finally {
+      drops.closeAllConnections();
+      drops.close();
+    }
   } finally {
     live.stop(true);
   }
@@ -1595,6 +1606,7 @@ await leg("J9 taking a kind back reaches a merge that is armed already: the comm
   await allow(dir, "docs");
   const sha = put(dir, { "docs/guide.md": "x\n" });
   const record = await delivery(dir, { state: "armed", category: "docs", armed_head: sha, done: [`may:main:${sha}`] });
+  const held = readRecords(record)[0]; // what a pass that is running now read before the take-back
   writeFileSync(join(HOME, "gh.log"), "");
   const r = await merge.takeBackAlone(dir, "docs", { by: "Lee", why: "taken back by a person" });
   const calls = readFileSync(join(HOME, "gh.log"), "utf8").split("\n");
@@ -1602,6 +1614,10 @@ await leg("J9 taking a kind back reaches a merge that is armed already: the comm
   eq([r.ok, no >= 0, off > no], [true, true, true], `${r.say} ${calls.join(" / ")}`);
   const now = readRecords(record)[0];
   eq([now.state, now.armed_head, now.done], ["waiting_for_merge", null, []], "the record");
+  const { localDeps } = await import(src("ship/deliver_local.ts"));
+  localDeps(dir).save(held); // the pass writes its older copy: the merge stays known as maybe armed, and what a person did stays
+  const after = readRecords(record)[0];
+  eq([after.steps.map((s: any) => [s.act, s.by]), after.done], [[["disarm", "Lee"]], []], "the disarm and the no are kept");
 });
 
 await leg("J13 a change is blamed for a failing live journey only on two separate looks at its own build, after a pass on the build before; every other case says why not", async () => { // plant: sure on the first look; sure for any live build

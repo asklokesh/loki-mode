@@ -399,3 +399,13 @@ row("an answered change says only what Loki read: a review that only comments is
   const said: string[] = r.steps.map((x: any) => x.say);
   row("a take-back that moved nothing does not say it took the build back", [false, true], [said.some((x) => x.includes("took the build back")), said.includes("A journey fails on what is live. This change is not in production of web any more, so nothing was moved.")]);
 }
+{
+  const w = world();
+  let r = await armed(w);
+  const real = w.deps.mergeAnswer;
+  w.deps.mergeAnswer = async () => { throw new Error("no answer"); };
+  r = await line.step(r, w.deps);
+  w.deps.mergeAnswer = real;
+  r = await walk(w, r, "armed");
+  row("one merge answer that cannot be read disarms only until the next look reads a yes", ["armed", true], [r.state, w.look.armed]);
+}
