@@ -1,6 +1,6 @@
 // The night rows of the Hub's learning routes (13.22.0, packages/control-plane routes/improve.ts: GET /v1/learning and the four acts). A Hub on a store of
-// its own, with stub functions behind the route's one seam (learningIo), so no loop, policy or record of a real repository is read. Prints "ok <row>" or
-// "bad <row>: why". New file: no fixture drove these routes.
+// its own, with stub functions behind the route's one seam (learningIo), so no loop, policy or record of a real repository is read. Prints "PASS <row>" or
+// "FAIL <row>: why". Run by tests/min/control-ui.sh. New file: no fixture drove these routes.
 // Usage: bun --no-env-file learning-hub.ts <repo root> <workdir>
 //
 // Plants (each alone, its row red, then restored): H1 answer local true with no checkout; H2 drop the person check in act(), so a service token allows a kind;
@@ -19,7 +19,7 @@ const { mintAgentToken } = await import(join(ROOT, "loki-ts/src/util/agent_ident
 
 let bad = 0;
 const row = async (name: string, f: () => Promise<void>): Promise<void> => {
-  try { await f(); console.log(`ok ${name}`); } catch (e) { bad++; console.log(`bad ${name}: ${(e as Error).message}`); }
+  try { await f(); console.log(`PASS ${name}`); } catch (e) { bad++; console.log(`FAIL ${name}: ${(e as Error).message}`); }
 };
 const eq = (a: unknown, b: unknown, w: string): void => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 
