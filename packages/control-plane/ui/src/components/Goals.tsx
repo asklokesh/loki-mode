@@ -46,7 +46,7 @@ export interface Goal {
   elapsed_s: number | null; opened_by: { host: string; pid: number; this_host: boolean; alive: boolean | null }; next: string; pull_request?: { url: string; draft: boolean | null } | null;
   held?: string | null; /** what the record says it should be doing (stopped: a person or Loki stopped it, and only a person continues it), and why it stopped or is held */ wanted?: GoalRow["wanted"]; stop_reason?: string | null; /** its plan is shown and waits for a person's go */ plan_waits?: boolean; /** the list the goal is on, as the server decides it for every page */ bucket?: GoalRow["bucket"];
 }
-export interface GoalsAnswer { read_at: string; programs: Goal[]; skipped: { repo: string; why: string }[] }
+export interface GoalsAnswer { read_at: string; /** false: answered from an earlier read, and the Hub is reading again */ fresh?: boolean; programs: Goal[]; skipped: { repo: string; why: string }[] }
 /** One goal in one folder: the same goal text in two folders is two goals with one id. */
 const keyOf = (g: { program_id: string; repo: string }): string => `${g.program_id} ${g.repo}`;
 const twice = (g: Goal, all: readonly Goal[]): boolean => all.some((x) => x.program_id === g.program_id && x.repo !== g.repo);
@@ -555,7 +555,11 @@ export function GoalsView({ list, id, repo = null, one = null, prs = null, codeO
   const gone = <Button href={back.href}>{back.label}</Button>;
   if ((away(list) && !list.data) || (away(one) && !open)) return <div className="lk-pad" data-testid="goal-page"><Empty icon="lock" title="Goals are not shown here" action={gone} center>{NOT_HERE}</Empty></div>;
   if (open) {
-    const notes = one?.error ? <Note icon="alert">Could not read this goal again. {one.error}</Note> : null;
+    const kept = !one?.data && list.data?.fresh === false ? Math.max(0, Math.round((Date.now() - Date.parse(list.data.read_at)) / 1000)) : null;
+    const notes = <>
+      {kept === null ? null : <p className="lk-f3 lk-sm" role="status">Read {kept} s ago, reading again</p>}
+      {one?.error ? <Note icon="alert">Could not read this goal again. {one.error}</Note> : null}
+    </>;
     return <Detail key={keyOf(open)} g={open} prs={prs} going={going} back={back} notes={notes} codeOnly={codeOnly} {...acts} />;
   }
   return (
@@ -569,7 +573,7 @@ export function GoalsView({ list, id, repo = null, one = null, prs = null, codeO
 
 // ---- loading: each read asks the folders through the command line, so the list is read once a minute at most and an open goal every 20 s; what was read
 // is kept while the Hub is open, so coming back to the page is instant ----
-const LIST = "/v1/programs", LIST_MS = 60_000, ONE_MS = 20_000, NEVER: Read<never> = { data: null, error: null, status: 0, loading: false, at: 0 };
+const LIST = "/v1/programs", LIST_MS = 60_000, ONE_MS = 20_000, AGAIN_MS = 2_500, NEVER: Read<never> = { data: null, error: null, status: 0, loading: false, at: 0 };
 const pathOf = (id: string, repo: string | null): string => `${LIST}/${encodeURIComponent(id)}${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`;
 let reads: Readonly<Record<string, Read<unknown>>> = {}, answered: Readonly<Record<string, string>> = {}, due: Due | null = null;
 let version = 0;
@@ -614,6 +618,13 @@ export function Goals({ tick, id, back }: { tick: number; id: string; back: Back
   const got = (reads[shown] ?? null) as Read<Goal> | null, one = got?.data ? { ...got, data: withAnswers(got.data) } : got, coming = due && (!arrived(due, raw) || (one?.data && isDue(due, one.data) && isStopped(one.data))) ? due : null; // both reads have to say so, or the open goal would look stopped again for a moment
   const look = useCallback((force = false): void => { read(LIST, LIST_MS, force); read(shown, ONE_MS, force); }, [shown]);
   useEffect(() => { look(); }, [tick, look]); // a run's event may mean a part changed; the waits above keep that to a read now and then
+  const askedAgain = useRef(false); // an answer from before gets one more read after a moment, not a chain of them
+  useEffect(() => {
+    if (raw.data?.fresh !== false) { askedAgain.current = false; return; }
+    if (askedAgain.current) return;
+    const t = setTimeout(() => { askedAgain.current = true; read(LIST, 0, true); }, AGAIN_MS);
+    return () => clearTimeout(t);
+  }, [raw.data]);
   useLive(() => { setNow(Date.now()); look(); }, 30_000); // a planner at work sends no run event
   useLive(() => { if (due && Date.now() - due.at > DUE_FOR) { due = null; told(); } else look(true); }, DUE_EVERY, !!coming);
   useEffect(() => { if (due && !coming) { due = null; look(true); } }, [coming, look]); // it is there: the goal's own read follows
