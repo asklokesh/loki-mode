@@ -11,6 +11,7 @@ import { declaredBy, type Declared } from "./edges.ts";
 import { parseSymbol, readScip } from "./scip.ts";
 import { INDEX_FILE } from "./store.ts";
 import { builtInSearch, zoektSearch, SEARCH_INDEX, type Hit, type TextSearch } from "./text_search.ts";
+import { escapeRegex } from "../util/regex_escape.ts";
 
 export type { Hit };
 export { SEARCH_INDEX };
@@ -304,7 +305,7 @@ export class CodeIndex {
         }
       }
     }
-    const word = new RegExp(`(^|[^\\w])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\w])`);
+    const word = new RegExp(`(^|[^\\w])${escapeRegex(name)}($|[^\\w])`);
     const out: Hit[] = [];
     for (const h of this.search.search([...pkgs.keys()], name, MAX_NAME_HITS) ?? []) {
       if (!files.get(h.source_id)?.has(h.path) || !word.test(h.snippet ?? "")) continue;

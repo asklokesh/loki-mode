@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { Pkg } from "./lock_read.ts";
 import type { Hole } from "./scanner.ts";
+import { escapeRegex } from "../util/regex_escape.ts";
 
 /** "cannot tell" sorts as reached. */
 export type Reach = "called" | "imported" | "not imported" | "tests only" | "cannot tell";
@@ -17,7 +18,6 @@ const GENERATED = /\.(?:min|bundle)\.[cm]?js$/;
 const TEST_DIR = /(?:^|\/)(?:tests?|__tests__|__mocks__|specs?|e2e|testdata|fixtures)\//;
 const TEST_FILE = /(?:\.(?:test|spec)\.[a-z]+$|_test\.(?:go|py)$|(?:^|\/)test_[^/]*\.py$|(?:^|\/)conftest\.py$)/;
 const isTest = (rel: string): boolean => TEST_DIR.test(rel) || TEST_FILE.test(rel);
-const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\\/-]/g, "\\$&");
 const skipLine = (lang: Lang, line: string): boolean => { const t = line.trimStart(); return lang === "py" ? t.startsWith("#") : t.startsWith("//") || t.startsWith("*") || t.startsWith("/*"); };
 
 interface Walk { files: { abs: string; rel: string; lang: Lang }[]; complete: boolean }
@@ -49,7 +49,7 @@ function importsOf(lang: Lang, text: string, name: string): Imp[] {
   const lines = text.split("\n");
   const out: Imp[] = [];
   if (lang === "js") {
-    const re = new RegExp(`(?:\\bfrom|\\brequire\\s*\\(|\\bimport\\s*\\(|\\bimport)\\s*(["'])${esc(name)}(?:\\/[^"']*)?\\1`);
+    const re = new RegExp(`(?:\\bfrom|\\brequire\\s*\\(|\\bimport\\s*\\(|\\bimport)\\s*(["'])${escapeRegex(name)}(?:\\/[^"']*)?\\1`);
     lines.forEach((l, i) => { if (!skipLine(lang, l) && re.test(l)) out.push({ line: i + 1, path: name, alias: null }); });
   } else if (lang === "py") {
     const want = pyNorm(name);
@@ -85,11 +85,11 @@ function callLine(lang: Lang, text: string, imps: readonly Imp[], symbols: Hole[
         const imp = imps.find((i) => i.path === s.path);
         if (!imp) continue;
         const dot = n.lastIndexOf(".");
-        if (dot >= 0) re = new RegExp(`\\.${esc(n.slice(dot + 1))}\\s*\\(`);
-        else if (imp.alias === ".") re = new RegExp(`(?<![\\w.])${esc(n)}\\s*\\(`);
+        if (dot >= 0) re = new RegExp(`\\.${escapeRegex(n.slice(dot + 1))}\\s*\\(`);
+        else if (imp.alias === ".") re = new RegExp(`(?<![\\w.])${escapeRegex(n)}\\s*\\(`);
         else if (imp.alias === "_") continue;
-        else re = new RegExp(`(?<![\\w$])${esc(imp.alias ?? goAlias(imp.path))}\\.${esc(n)}\\b`);
-      } else re = new RegExp(`(?<![\\w$])(?:[\\w$]+\\.)?${esc(n.slice(n.lastIndexOf(".") + 1))}\\s*\\(`);
+        else re = new RegExp(`(?<![\\w$])${escapeRegex(imp.alias ?? goAlias(imp.path))}\\.${escapeRegex(n)}\\b`);
+      } else re = new RegExp(`(?<![\\w$])(?:[\\w$]+\\.)?${escapeRegex(n.slice(n.lastIndexOf(".") + 1))}\\s*\\(`);
       const at = lines.findIndex((l) => !skipLine(lang, l) && re.test(l));
       if (at >= 0) return at + 1;
     }

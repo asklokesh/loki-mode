@@ -12,6 +12,7 @@ import { agentActorOf, isAgentActor } from "./agent_actor.ts";
 import { companyOrgs, covers, type View } from "../db/company.ts";
 import { apiTokens, hubBrowsers, identities, queueItems, runs, users } from "../db/schema.ts";
 import { digestEqual, ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
+import { escapeRegex } from "../../../../loki-ts/src/util/regex_escape.ts";
 export { tenancyOn };
 
 const LOOPBACK_BINDS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -370,7 +371,7 @@ const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, sc
   ["GET", "/v1/knowledge/connect", "org:admin"], ["GET", "/v1/knowledge/connect/:id", "org:admin"], ["POST", "/v1/knowledge/connect", "org:admin"],
   ["GET", "/v1/knowledge", "org:read"], ["GET", "/v1/knowledge/find", "org:read"], ["GET", "/v1/knowledge/facts", "org:read"], ["GET", "/v1/knowledge/report", "org:read"], ["GET", "/v1/knowledge/drift", "org:read"], ["POST", "/v1/knowledge/mcp", "org:read"]];
 const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "queue:enqueue": 3, "org:provision": 3, "runs:write": 4, "work:start": 4, "fleet:stop": 4, "org:admin": 5, machine: 6 };
-const toRe = (p: string): RegExp => new RegExp(`^${p.split("/").map((seg) => (seg === "*" ? ".*" : seg.startsWith(":") ? "[^/]+" : seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("/")}/?$`);
+const toRe = (p: string): RegExp => new RegExp(`^${p.split("/").map((seg) => (seg === "*" ? ".*" : seg.startsWith(":") ? "[^/]+" : escapeRegex(seg))).join("/")}/?$`);
 const compile = (list: typeof ROUTE_SCOPES) => list.map(([m, p, s]) => ({ m, re: toRe(p), s }));
 const COMPILED = compile(ROUTE_SCOPES), REMOTE = compile(REMOTE_SCOPES);
 /** The scope a request needs, or null when no route declares it. Where several declarations match, the strictest wins. HEAD is GET. */

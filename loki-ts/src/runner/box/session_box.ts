@@ -16,6 +16,7 @@ import { boxIdFor, installId } from "./labels.ts";
 import { boxEndMinutes, isolationRefusal, openDriver, requiredIsolation } from "./open.ts";
 import { probesLine, wallProbes } from "./probes.ts";
 import type { BoxDriver, CpuKind, Job } from "./types.ts";
+import { escapeRegex } from "../../util/regex_escape.ts";
 
 /** The checkout in the box: a folder of its own under the disk, so its name can be told apart in a text and changed back. */
 export const BOX_WORK = "/work/checkout";
@@ -117,9 +118,8 @@ function withLimit<T>(p: Promise<T>, ms: number): Promise<T> {
   let t: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([p, new Promise<T>((_, no) => { t = setTimeout(() => no(new Error(`took longer than ${Math.round(ms / 1000)} seconds`)), ms); })]).finally(() => clearTimeout(t));
 }
-const esc = (t: string): string => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Changes whole paths in a text: "/a/repo" and "/a/repo/x", never "/a/repo-2" or "/b/a/repo". */
-const swapPaths = (text: string, pairs: readonly (readonly [string, string])[]): string => pairs.reduce((t, [from, to]) => t.replace(new RegExp(`(?<![\\w.-])${esc(from)}(?![\\w-]|\\.\\w)`, "g"), () => to), text);
+const swapPaths = (text: string, pairs: readonly (readonly [string, string])[]): string => pairs.reduce((t, [from, to]) => t.replace(new RegExp(`(?<![\\w.-])${escapeRegex(from)}(?![\\w-]|\\.\\w)`, "g"), () => to), text);
 const isText = (b: Uint8Array): boolean => b.length <= 4 * 1024 * 1024 && !b.includes(0);
 /** Writes a file a box sent under root. A name that leaves root or runs through a link is not written. */
 function putUnder(root: string, rel: string, data: Uint8Array, mode = 0o600): boolean {

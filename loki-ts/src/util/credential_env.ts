@@ -15,6 +15,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { protocolKeyName } from "../runner/types.ts";
+import { escapeRegex } from "./regex_escape.ts";
 import secretPaths from "../../../autonomy/lib/secret-paths.json" with { type: "json" };
 
 export const GITHUB_TOKEN_VARS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] as const;
@@ -304,7 +305,7 @@ export function credentialStorePaths(env: NodeJS.ProcessEnv = process.env, cwd?:
  *  paths. A tracked one is the project's own text and is in every clone; an untracked one is a person's, so a confined session never reads it. */
 export function untrackedSecretFiles(cwd: string): string[] {
   const rules = secretPaths.rules as { kind: string; glob?: string; name?: string }[];
-  const file = rules.flatMap((r) => (r.kind === "file" && r.glob ? [new RegExp(`^${r.glob.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}$`)] : []));
+  const file = rules.flatMap((r) => (r.kind === "file" && r.glob ? [new RegExp(`^${r.glob.split("*").map(escapeRegex).join("[^/]*")}$`)] : []));
   const dirs = new Set(rules.flatMap((r) => (r.kind === "dir" && r.name ? [r.name] : [])));
   const r = spawnSync("git", ["-C", cwd, "-c", "core.fsmonitor=false", "ls-files", "-z", "--others", "--", ":(exclude,glob)**/node_modules/**"], { encoding: "utf8", timeout: 30_000, maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
   if (r.status !== 0) return [];
