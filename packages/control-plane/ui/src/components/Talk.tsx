@@ -50,6 +50,11 @@ export function useTalk(active: boolean, onFollow: () => void, onWork: (text: st
                 <p><strong>{l.by === "loki" ? "Loki" : "You"}</strong> <span className="lk-f3"><Time at={l.at} /></span></p>
                 <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{l.text}</p>
                 {l === plan && l.item_id === null && a.can.start && thread ? <Button kind="main" disabled={busy} onClick={() => run(() => sayYes(thread, l.waits!.shown))}>Yes, start this</Button> : null}
+                {a.pick && a.can.start && thread && l.by === "loki" && l.text === "Which repository?" && a.lines.indexOf(l) >= a.lines.length - 2 ? (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                    {a.pick.repos.map((r) => <Button key={r} small disabled={busy} onClick={() => run(() => sayLine(thread, `start ${r}${a.pick!.goal.startsWith("#") ? "" : " "}${a.pick!.goal}`))}>{r}</Button>)}
+                  </div>
+                ) : null}
                 {l.by === "person" && !/^start\b/i.test(l.text) ? <Button small onClick={() => onWork(l.text)}>Make this work</Button> : null}
               </li>
             ))}
@@ -58,7 +63,7 @@ export function useTalk(active: boolean, onFollow: () => void, onWork: (text: st
           {a.work ? <p><a href={href.work(a.work)} onClick={onFollow}>Open the work</a></p> : null}
           <div className="lk-block"><Button disabled={busy} onClick={() => setA({ thread: null, title: "", lines: [], work: null, say: "", can: a.can })}>New thread</Button></div>
         </>
-      ) : !read && !a ? <Loading what="Reading your talk with Loki" /> : <p className="lk-f2">Ask a question, for example: what waits for me? Or start work: start owner/repo and then what to do.</p>}
+      ) : !read && !a ? <Loading what="Reading your talk with Loki" /> : <p className="lk-f2">Ask a question, or say start and then what to do.</p>}
       {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
       <div ref={end} />
     </div>
