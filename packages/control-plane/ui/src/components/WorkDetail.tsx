@@ -372,6 +372,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   // The one main button of the head: the server's first action, when it asks for nothing. One that needs a reason or a yes is drawn in What to do now.
   const headMain = actions.find((a) => a.primary && !a.instead && a.id !== "stop" && a.ask.length === 0 && !a.confirm) ?? null;
   const hereActions = actions.filter((a) => a !== headMain);
+  const spend = liveSpend(events);
   const ownMain = !!headMain || actions.some((a) => a.primary && !a.instead && a.id !== "stop") || (publish.can && prFirst) || (!running && holding > 0);
   useFrame({ title, repo: repoName(r), ownMain });
   const delC = canDo("delete", caps), stopC = canDo("stop", caps);
@@ -405,7 +406,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const facts = (
     <>
       {r.issue_ref ? <span>{r.issue_ref}</span> : null}
-      {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<span title={unpricedWhy(r) ?? undefined}>{liveSpend(events)?.now.replace(/ so far\.$/, " spent").replace(/\.$/, "") ?? spentPhrase(r)}</span></> : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}
+      {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<span title={unpricedWhy(r) ?? undefined}>{spend?.now.replace(/ so far\.$/, " spent").replace(/\.$/, "") ?? spentPhrase(r)}</span></> : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}
       {goalIdOf(r.change_id ?? d?.change_id) ? <PartOfGoal changeId={r.change_id ?? d?.change_id} /> : null}
     </>
   );
@@ -462,6 +463,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const todo = (
     <>
       {running && !halted && !paused ? <p className="lk-f2">Nothing to do. Loki is working on it.</p> : null}
+      {running && !halted && !paused && spend?.quote ? <Note tone="warn">{spend.now} {spend.quote}</Note> : null}
       {halted ? <p>{work?.queue?.why ?? work?.waiting?.why ?? "No process works on it now."}</p> : null}
       {paused ? <><p>{odd?.say}</p><PausedPlaces source={r.source_id} run={r.run_id} places={odd?.places} /></> : null}
       {!running && !q && lines && !distrusted && !(deliveryPending && r.pr_state?.state === "merged") ? <p>{takenBack ? (takenBack.revert ? "Read the pull request that reverts it and merge it. Then start the work again when the fault is understood." : "The change is not live any more. Start the work again when the fault is understood.") : delivering ? <>{delivering} <a className="lk-link" href="#needs">See Needs you</a></> : lines.next}</p> : null}
@@ -500,12 +502,12 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       {!running && labelOf(r) === "TESTED" && !decAbsent ? (
         <Section title={`${holding} thing${holding === 1 ? "" : "s"} to check`}>
           <p>Read each edit and say whether it is fair. When every item is fair you can mark the pull request ready; the signed receipt does not change.</p>
-          <Decisions source={r.source_id} run={r.run_id} checks={checks?.items ?? []} initial={decisions} onAbsent={() => setDecAbsent(true)} fix={fix} primaryFix={next === "fix"} start={sw.view} />
+          <Decisions source={r.source_id} run={r.run_id} checks={checks?.items ?? []} initial={decisions} onAbsent={() => setDecAbsent(true)} fix={fix} primaryFix={next === "fix" && !headMain} start={sw.view} />
         </Section>
       ) : items.length > 0 ? (
         <Section title={onlyAdds(items) ? "Every edit only adds. Nothing was taken out." : `${holding} thing${holding === 1 ? "" : "s"} to check`}>
           <p>{holdingLine(hg)}</p>
-          <ItemSections items={items} full fix={fix} decideOff={decideOff} primaryFix={next === "fix"} start={sw.view} />
+          <ItemSections items={items} full fix={fix} decideOff={decideOff} primaryFix={next === "fix" && !headMain} start={sw.view} />
           {cut ? <p className="lk-f2 lk-sm">{cut} more {cut === 1 ? "item holds" : "items hold"} the label and {cut === 1 ? "is" : "are"} not listed here.</p> : null}
         </Section>
       ) : null}
