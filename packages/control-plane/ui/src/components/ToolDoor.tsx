@@ -1,7 +1,7 @@
 // Company tools in the Hub: the servers, an allow or refuse choice for each tool, where the key lives, and the calls of one run. New file: no
 // part shows a customer's tool server. Buttons come from the server's `can`.
 import { useCallback, useEffect, useState } from "react";
-import { getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, testTool, type ToolCallsAnswer, type ToolsAnswer } from "../lib/tools";
+import { forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, testTool, type ToolCallsAnswer, type ToolsAnswer } from "../lib/tools";
 import { Button, ConfirmDialog, Segmented, TextField } from "./Controls";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 import { DataTable } from "./Table";
@@ -15,7 +15,7 @@ export function ToolDoor() {
   const [data, setData] = useState<ToolsAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [name, setName] = useState(""), [address, setAddress] = useState(""), [keyRef, setKeyRef] = useState("");
+  const [name, setName] = useState(""), [address, setAddress] = useState(""), [key, setKey] = useState(""), [keyRef, setKeyRef] = useState("");
   const [ask, setAsk] = useState<string | null>(null);
   const run = useCallback(async (f: () => Promise<ToolsAnswer>): Promise<boolean> => {
     setBusy(true);
@@ -27,7 +27,7 @@ export function ToolDoor() {
     const host = otherHost(address);
     if (host && !yes) { setAsk(host); return; }
     setAsk(null);
-    if (await run(() => saveTool({ name, address, key_ref: keyRef || null, ...(yes ? { yes } : {}) }))) { setName(""); setAddress(""); setKeyRef(""); }
+    if (await run(() => saveTool({ name, address, key_ref: keyRef || null, ...(key ? { key } : {}), ...(yes ? { yes } : {}) }))) { setName(""); setAddress(""); setKey(""); setKeyRef(""); }
   };
 
   if (!data) return error ? <ErrorNote what={error} title="Company tools" /> : <Loading what="Loading company tools" />;
@@ -42,7 +42,7 @@ export function ToolDoor() {
         <div key={s.id} data-testid="tool-server">
           <h3>{s.name}</h3>
           <p className="lk-f3 lk-sm" data-testid="tool-mark">{s.mark}</p>
-          <p className="lk-f2 lk-sm">{s.address}. {s.key_ref ? `Key on the Hub at ${s.key_ref}.` : "No key."} {s.calls_7d} calls in 7 days.{s.last_test ? ` ${s.last_test}` : ""}</p>
+          <p className="lk-f2 lk-sm">{s.address}. {s.key_kept ? "Its key is kept on the Hub." : s.key_ref ? `Key from the environment variable ${s.key_ref.replace(/^env:/, "")}.` : "No key."} {s.calls_7d} calls in 7 days.{s.last_test ? ` ${s.last_test}` : ""}</p>
           {s.removed ? (change ? <Button small busy={busy} onClick={() => void run(() => restoreTool(s.id))}>Restore</Button> : <p className="lk-f3">Removed</p>) : (
             <>
               {s.tools.map((t) => (
@@ -53,7 +53,7 @@ export function ToolDoor() {
                     : <span className="lk-f3">{t.rule === "allow" ? "Allowed" : "Refused"}</span>}
                 </div>
               ))}
-              {change ? <div className="lk-line"><Button small busy={busy} onClick={() => void run(() => testTool(s.id))}>Test</Button><Button small kind="harm" busy={busy} onClick={() => void run(() => removeTool(s.id))}>Remove</Button></div> : null}
+              {change ? <div className="lk-line"><Button small busy={busy} onClick={() => void run(() => testTool(s.id))}>Test</Button>{s.key_kept ? <Button small busy={busy} onClick={() => void run(() => forgetToolKey(s.id))}>Forget the key</Button> : null}<Button small kind="harm" busy={busy} onClick={() => void run(() => removeTool(s.id))}>Remove</Button></div> : null}
             </>
           )}
         </div>
@@ -62,7 +62,10 @@ export function ToolDoor() {
         <form onSubmit={(e) => { e.preventDefault(); void save(false); }}>
           <TextField label="Name" value={name} onChange={(e) => setName(e.target.value)} />
           <TextField label="Address" value={address} onChange={(e) => setAddress(e.target.value)} help="The server's address. A server on another host is named before it is saved." />
-          <TextField label="Secret name" value={keyRef} onChange={(e) => setKeyRef(e.target.value)} help="The name of a secret the Hub already has, never the key itself." />
+          <TextField label="Key" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} help="Leave it empty when the server needs none. It is kept on this Hub and never shown again." />
+          <details><summary>Read the key from an environment variable instead</summary>
+            <TextField label="Environment variable" value={keyRef} disabled={!!key} onChange={(e) => setKeyRef(e.target.value)} help="Its name, never the key itself." />
+          </details>
           <Button type="submit" kind="main" busy={busy} disabled={!name || !address}>Add server</Button>
         </form>
       ) : null}

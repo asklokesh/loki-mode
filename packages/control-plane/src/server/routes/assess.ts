@@ -22,10 +22,10 @@ const REPO = /^[\w.-]+(\/[\w.-]+)?$/;
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const sqlite = ctx.sqlite ?? db.$client;
-  /** The folder on this machine that is this repository: by its origin, else by its name. */
+  /** The folder on this machine that is this repository: by its origin, else, for one with no origin, by its name. */
   const checkout = (repo: string): string | null => {
     const all = db.select({ p: localRepos.realpath, n: localRepos.name }).from(localRepos).all().filter((r) => existsSync(r.p));
-    return (all.find((r) => originSlug(r.p)?.toLowerCase() === repo.toLowerCase()) ?? all.find((r) => r.n.toLowerCase() === repo.toLowerCase()))?.p ?? null;
+    return (all.find((r) => originSlug(r.p)?.toLowerCase() === repo.toLowerCase()) ?? all.find((r) => r.n.toLowerCase() === repo.toLowerCase() && !originSlug(r.p)))?.p ?? null;
   };
   /** The repository and its organisation for this caller, or the answer that refuses. */
   const held = (c: Context, named: unknown): { repo: string; org: string } | Response => {

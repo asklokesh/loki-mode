@@ -6,8 +6,17 @@ import type { CheckResult } from "../runner/box/conformance.ts";
 
 export interface ChatMention { adapter: string; channel: string; thread: string; chatUser: string; text: string; isPublic: boolean; at: string }
 export interface ChatThreadRef { channel: string; thread: string }
+/** One key the adapter reads by its environment name. starts is how a real one begins, so a key pasted in the wrong field is told at once. */
+export interface ChatKey { env: string; label: string; help: string; starts?: string; /** needed in this mode only */ mode?: "socket" | "signed" }
 export interface ChatAdapter {
   name: string;
+  /** What the setup page shows, in the chat system's own words: the keys, the address where an app is made, and the seven steps (copy the description, make
+   *  the app, make the second key, paste, test, match a person, invite). */
+  keys?: readonly ChatKey[];
+  setupUrl?: string;
+  steps?(mode: "socket" | "signed"): string[];
+  /** Why this cannot be a chat user's id, or null. */
+  badUser?(id: string): string | null;
   /** True only for a request the chat system signed just now. No setting means false. */
   verify(headers: Headers, rawBody: string, env: NodeJS.ProcessEnv): boolean;
   /** A mention (or a plain yes in a thread), the address handshake, or null for anything else. */
@@ -23,7 +32,7 @@ export interface ChatAdapter {
   /** Opens an outgoing connection that brings events in, for a Hub with no public address. An event is acknowledged once onEvent returns; one it
    *  refuses (throws) is left to be sent again. Rejects when the first connection cannot be opened. */
   listen?(env: NodeJS.ProcessEnv, onEvent: (rawBody: string, eventId: string) => Promise<void>): Promise<{ stop(): void }>;
-  /** The app description to paste into the chat system. hubAddress is the Hub's public address, null when it has none. */
+  /** The app description to paste into the chat system. hubAddress is the Hub's public address, null when it has none; "" when none can be made. */
   manifest?(hubAddress: string | null, mode: "socket" | "signed"): string;
 }
 

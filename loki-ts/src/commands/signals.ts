@@ -7,12 +7,12 @@ import { hubHeaders } from "../util/credential_env.ts";
 export const SIGNALS_USAGE = `Usage: loki control signals <command>
   send FILE.json|FILE.csv           Send signals to the Hub (a token of the intake role)
   list [--json]                     The proposals, most signals first
-  accept ID --repo OWNER/NAME --yes Start the work (a person only). Without --yes the expected cost is shown and nothing starts
+  accept ID --repo OWNER/NAME --yes Start the work (a person only). Without --yes the text and the expected cost are shown and nothing starts
   reject ID                         Nothing is started
   withdraw ID                       Take back an accept that has not started, or reopen a rejected proposal
   sources [--json]                  The senders, the address to paste into each, and whether a real delivery came
   source-add KIND NAME --secret ENV_NAME [--repo OWNER/NAME --label LABEL]
-                                    Add or change a sender; --repo and --label are for github
+                                    Add or change a sender (or paste its secret in the Hub: Settings, Connections, Signals); --repo and --label are for github
   source-test ID                    The Hub posts its own sample (a stand-in pass, no real delivery)
   source-remove ID                  Its address refuses every post
 `;
@@ -66,18 +66,20 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
   if (!arg) return fail(SIGNALS_USAGE, 2);
   if (agentSeated(env)) return fail("Only a person can decide a proposal. This is an agent's session.");
   const at = rest.indexOf("--repo"), repo = at >= 0 ? rest[at + 1] : undefined, yes = rest.includes("--yes");
+  let seen = "";
   if (act === "accept") {
     if (!repo) return fail("accept needs --repo OWNER/NAME", 2);
+    // the text a start hands to a model is printed first; the Hub refuses a yes to any other text
+    const shown = await hub.call("POST", `/v1/proposals/${encodeURIComponent(arg)}/decide`, { act, repo });
+    if (shown.status !== 200) return fail(said(shown.body, shown.status));
+    seen = String(shown.body["seen"] ?? "");
+    out(String(shown.body["brief"] ?? ""));
     if (!yes) {
-      const list = await hub.call("GET", "/v1/proposals");
-      const p = ((list.body["proposals"] ?? []) as Row[]).find((x) => x.id === arg);
-      if (!p) return fail(list.status === 200 ? "No such proposal." : said(list.body, list.status));
-      const c = await hub.call("GET", `/v1/expected?repo=${encodeURIComponent(repo)}&text=${encodeURIComponent(p.title)}`);
-      out(c.status === 200 ? String(c.body["say"]) : said(c.body, c.status));
+      out(String(shown.body["expected"] ?? ""));
       return fail("Nothing was started. Add --yes to start it.");
     }
   }
-  const r = await hub.call("POST", `/v1/proposals/${encodeURIComponent(arg)}/decide`, { act, ...(act === "accept" ? { repo, yes } : {}) });
+  const r = await hub.call("POST", `/v1/proposals/${encodeURIComponent(arg)}/decide`, { act, ...(act === "accept" ? { repo, yes, seen } : {}) });
   if (r.status !== 200) return fail(said(r.body, r.status));
   out(said(r.body, r.status));
   return 0;

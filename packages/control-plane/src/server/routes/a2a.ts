@@ -60,6 +60,7 @@ export function mount(ctx: RouteCtx): void {
   if (!sqlite) return;
   const db = dbOf(sqlite), app = ctx.app;
   const mine = (): { org: string | null; repos: string[] | null } => { const a = currentActor(); return a && a.kind !== "owner" ? { org: a.orgId, repos: a.repos } : { org: null, repos: null }; };
+  const mayStop = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("work:start")); };
   const agent = (): boolean => currentActor()?.kind === "service";
   const off = (c: Context): Response | null => (switchOn(sqlite, mine().org, "a2a") ? null : c.json({ error: "A2A is off. An administrator turns it on.", code: "off" }, 404));
   const visible = (r: Row): boolean => { const m = mine(); return (m.org === null || r.org_id === m.org) && (m.repos === null || (r.repo !== null && m.repos.includes(r.repo))); };
@@ -250,7 +251,7 @@ export function mount(ctx: RouteCtx): void {
     const tasks = rows.map((r) => ({ id: r.id, caller: r.caller, text: r.text, state: taskOf(r).status.state as string, work: r.item_id, at: r.at }));
     const org = orgOf(c), change = maySet() && org !== null;
     // no test against another platform exists, so the address carries no real mark
-    return c.json({ card_address: `${baseOf(c)}${CARD_PATH}`, card_mark: "not connected yet", tasks, callers: change ? callersOf(org) : [], say: tasks.length ? `${tasks.length} task(s) from other agents.` : "No other agent has sent a task.", can: { cancel: !agent(), change } });
+    return c.json({ card_address: `${baseOf(c)}${CARD_PATH}`, card_mark: "not connected yet", tasks, callers: change ? callersOf(org) : [], say: tasks.length ? `${tasks.length} task(s) from other agents.` : "No other agent has sent a task.", can: { cancel: mayStop(), change } });
   });
 
   app.post("/v1/a2a", async (c) => {
@@ -325,6 +326,7 @@ export function mount(ctx: RouteCtx): void {
       const named = agent() ? liveCaller(r.org_id) : null;
       if (agent() && !named) return personOnly();
       if (r.caller !== actorLabel()) return fail(RPC.unsupported, "only the caller of this task can say yes to it");
+      if (!ctx.queue) return fail(RPC.unsupported, "the queue of this Hub is off, so work cannot start from here");
       const limit: Record<string, string> = named ? { caller: named.caller, limit_usd: named.limit_usd } : {};
       if (named) factsOf(db, undefined); // read before the write lock is taken
       // one yes wins, on this Hub or a second one: the limit, the claim, the work and its trace are one write, so a stop halfway leaves the task waiting

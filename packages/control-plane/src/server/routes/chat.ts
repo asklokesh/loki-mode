@@ -3,7 +3,8 @@
 // signature before its body is read as data. Chat text is data: stored clipped, shown as text, never run as a command.
 //
 //   POST /v1/chat/in/:adapter         one mention: a question goes to Ask, a start waits for the same person's yes
-//   GET, PUT /v1/chat/door            socket or signed mode, and the names of the secrets (never their values)
+//   GET, PUT /v1/chat/door            the steps of the setup, socket or signed mode, and where each key comes from (never its value)
+//   PUT, DELETE /v1/chat/door/key/:key  keep or forget one key, for the Hub's owner only; the value is never answered, logged or audited
 //   GET  /v1/chat/thread?work=        the lines of the threads that led to this work
 //   GET, PUT, DELETE /v1/chat/people  which chat user is which person here
 //   POST /v1/chat/test                asks the chat system who the bot is; only that marks the door real
@@ -11,7 +12,7 @@ import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import type { ChatAdapter, ChatMention } from "../../../../../loki-ts/src/integrations/chat.ts";
-import { APP_TOKEN_ENV, SECRET_ENV, slackChat, TOKEN_ENV } from "../../../../../loki-ts/src/integrations/chat_slack.ts";
+import { CHAT_APP_TOKEN_ENV, CHAT_SECRET_ENV, CHAT_TOKEN_ENV, slackChat } from "../../../../../loki-ts/src/contrib/slack_inbound.ts";
 import { standInChat } from "../../../../../loki-ts/src/integrations/chat_stand_in.ts";
 import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
@@ -20,31 +21,41 @@ import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/red
 import { activeCount, addTurn, createThread, getMessage } from "../../ask/store.ts";
 import { runAskJob } from "../../ask/worker.ts";
 import { policyFor } from "../../db/endpoints.ts";
-import { readSecret } from "../../db/people.ts";
-import { ownerOrg, tenantOf } from "../../db/tenancy.ts";
-import { actorLabel } from "../actor.ts";
+import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf, type ScopedActor } from "../../db/tenancy.ts";
+import { actorLabel, actorStore } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { background } from "../error_words.ts";
-import { askEnabled } from "./ask.ts";
 import { mayAct } from "./decisions.ts";
 import { hubAddress } from "./door.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
-import { enqueueHubBrief } from "./queue.ts";
+import { enqueueHubBrief, queueSettings } from "./queue.ts";
 import { switchOn } from "./switches.ts";
-import { keyRef } from "./tools.ts";
+import { doorKey, hubOwner, keepKey, keyGate, keyKept, keyRef, keyValue } from "./tools.ts";
 
 const ADAPTERS: readonly ChatAdapter[] = [slackChat, standInChat];
 const configured = (): ChatAdapter | null => ADAPTERS.find((a) => a.name === ((process.env.LOKI_CHAT_ADAPTER ?? "").trim() || "slack")) ?? null;
 /** The three secrets of a door: the column that names one, and the environment name the adapter reads, which is also the default place. */
-const SECRETS = [["signing_ref", SECRET_ENV], ["token_ref", TOKEN_ENV], ["app_token_ref", APP_TOKEN_ENV]] as const;
+const SECRETS = [["signing_ref", CHAT_SECRET_ENV], ["token_ref", CHAT_TOKEN_ENV], ["app_token_ref", CHAT_APP_TOKEN_ENV]] as const;
 /** How often the listening connection is matched to the switch and the door row; and how long after a failed opening before the next. */
 const SYNC_MS = 5000, RETRY_MS = 60_000;
 interface Door { adapter: string; mode: "socket" | "signed"; signing_ref: string | null; token_ref: string | null; app_token_ref: string | null; bot_name: string | null; bot_id: string | null; last_test: string | null; real_at: string | null; by: string; at: string }
-const RULE = "Loki answers only in public channels, and starts work only for a matched person who then replies yes in the thread.";
+const RULE = "Loki answers only in public channels and only a matched person, and starts work only when that person may start work here and then replies yes in the thread.";
 const CLIP = 4000;
 const START = /^start\s+([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(#\d+)?(?:\s+([\s\S]+))?$/i;
+/** The goal a start names: the words, the issue, or the issue and then the words. */
+const goalOf = (m: RegExpExecArray): string => {
+  const words = (m[3] ?? "").trim(), issue = m[2] ? `Fix issue ${m[1]!}${m[2]}` : "";
+  return [issue, words].filter(Boolean).join(": ");
+};
+/** Why a question got no answer, as something the reader can do. */
+const whyNot = (status: string, error: string): string =>
+  status === "timeout" ? "That took too long, so I stopped. Ask something smaller."
+    : status === "over_budget" ? "That would cost more than one question may, so I stopped. Ask something smaller."
+      : /could not start/i.test(error) ? "I could not answer, because the claude command was not found on the computer that runs this Hub. Install it there and ask again."
+        : /log ?in|logged|sign ?in|authenticat|api key|unauthorized|401/i.test(error) ? "I could not answer, because the claude command is not signed in on the computer that runs this Hub. Run claude there once, sign in and ask again."
+          : "I could not answer that.";
 const num = (v: string | undefined, d: number): number => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
 
 interface Line { id: string; org_id: string; adapter: string; channel: string; thread: string; chat_user: string; person: string | null; kind: string; text: string; work: string | null; item_id: string | null; trace_id: string; at: string }
@@ -53,6 +64,8 @@ export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const sql = (): Database => ctx.sqlite!;
   const org = (): string => ownerOrg(db) ?? "";
+  /** Why the last question got no answer; null once one did. */
+  let noAnswer: string | null = null;
   const on = (): boolean => !!ctx.sqlite && switchOn(ctx.sqlite, ownerOrg(db), "chat");
   const off = (c: Context) => c.json({ error: "The chat door is off. An administrator turns it on in the Hub.", code: "off" }, 404);
   const doorOf = (adapter: string): Door | null => sql().query("select * from chat_doors where org_id = ? and adapter = ?").get(org(), adapter) as Door | null;
@@ -60,13 +73,17 @@ export function mount(ctx: RouteCtx): void {
   const doorEnv = (a: ChatAdapter): NodeJS.ProcessEnv => {
     const d = doorOf(a.name), env: NodeJS.ProcessEnv = { ...process.env };
     for (const [column, name] of SECRETS) {
-      let value: string | undefined;
-      try { value = readSecret(d?.[column] ?? `env:${name}`); } catch { value = undefined; }
+      const value = doorKey(d?.[column] ?? `env:${name}`, name);
       if (value === undefined) delete env[name];
       else env[name] = value;
     }
     return env;
   };
+  /** Where each key the adapter needs comes from: kept on this Hub, the environment, or nowhere. Never the value. */
+  const keysOf = (a: ChatAdapter, d: Door | null, mode: Door["mode"]) => (a.keys ?? []).filter((k) => !k.mode || k.mode === mode).map((k) => {
+    const column = SECRETS.find(([, name]) => name === k.env)![0];
+    return { key: column, label: k.label, help: k.help, from: keyKept(k.env) ? "kept here" : doorKey(d?.[column] ?? `env:${k.env}`) !== undefined ? "from the environment" : "missing" };
+  });
   const markOf = (a: ChatAdapter | null): "stand-in" | "real" | "not run" => (!a ? "not run" : a === standInChat ? "stand-in" : doorOf(a.name)?.real_at ? "real" : "not run");
   const act = (kind: string, target: string, result: string, traceId: string, work: string | null = null): void => {
     audit(db, { kind: `chat.${kind}`, target, result, detail: JSON.stringify({ goal: null, work, run: null, session: null, trace_id: traceId }), org: org() });
@@ -84,8 +101,24 @@ export function mount(ctx: RouteCtx): void {
     return true;
   };
 
+  /** What a matched person is on this Hub right now, so what they ask for in chat has their role, their repositories and their name; null once they left. */
+  const actorOf = (userId: string): ScopedActor | null => {
+    const role = (sql().query("select role from memberships where org_id = ? and user_id = ?").get(org(), userId) as { role: string } | null)?.role;
+    return isRole(role) ? { ...standingNow(db, org(), userId), kind: "user", label: `user:${userId}@${org()}`, orgId: org(), tokenId: "", userId, role, scopes: [...ROLE_SCOPES[role]] } : null;
+  };
+  /** The one member of the owner organisation with this id, email or name; null when there is none or more than one. */
+  const memberNamed = (name: string): string | null => {
+    const rows = sql().query("select u.id id from memberships m join users u on u.id = m.user_id where m.org_id = ? and (u.id = ? or lower(coalesce(u.email, '')) = ? or lower(coalesce(u.name, '')) = ?)").all(org(), name, name.toLowerCase(), name.toLowerCase()) as { id: string }[];
+    return rows.length === 1 ? rows[0]!.id : null;
+  };
+  const mayStart = (): boolean => { const a = currentActor(); return !!a && a.kind === "user" && a.scopes.includes("work:start") && mayAct(a, "retry").ok; };
+  /** Ask reads the whole Hub (its own routes are the owner's), so with more than one organisation here, or for a person held to some repositories, only the owner asks. */
+  const mayAsk = (): boolean => { const a = currentActor(); return !!a && a.kind === "user" && (a.role === "owner" || (a.repos === null && (sql().query("select id from orgs limit 2").all() as unknown[]).length === 1)); };
+
   const askLoki = async (a: ChatAdapter, m: ChatMention, id: string, trace: string): Promise<void> => {
-    if (!askEnabled() || !(db.$client instanceof Database)) { await say(a, m, id, "Ask is off on this Hub, so I cannot answer questions here."); return; }
+    // the switch of the chat door is the leave to ask here; LOKI_CP_ASK is the setting of the Ask page alone
+    if (!(db.$client instanceof Database)) { await say(a, m, id, "This Hub keeps its record on a shared database, and questions are answered only on a Hub with a local one."); return; }
+    if (queueSettings(sql()).halted) { await say(a, m, id, "Everything on this Hub is stopped, so I do not answer until a person lifts the stop.", "refused"); return; }
     const held = { ...process.env };
     setPolicy(held, policyFor(db, ownerOrg(db)));
     const refused = endpointRefusal(modelEndpoint("claude", held), held);
@@ -99,29 +132,34 @@ export function mount(ctx: RouteCtx): void {
       timeoutMs: num(process.env.LOKI_ASK_TIMEOUT_S, 600) * 1000, maxUsd: num(process.env.LOKI_ASK_MAX_USD, 1),
     });
     const done = getMessage(db, assistantId);
-    await say(a, m, id, done?.status === "done" && done.text ? done.text : "I could not answer that. The Hub has the reason under Ask.", "answer");
+    if (done?.status === "done" && done.text?.trim()) { noAnswer = null; await say(a, m, id, done.text, "answer"); return; }
+    // the channel gets a plain sentence; the reason is read on the Hub
+    noAnswer = redactSecrets(done?.error ?? "the model gave no text").replace(/\s+/g, " ").slice(0, 300);
+    act("ask", id, "failed", trace);
+    await say(a, m, id, `${whyNot(done?.status ?? "", noAnswer)} The Hub shows the reason in Settings, Connections, Chat.`, "answer");
   };
 
   /** The repository a start names, when it is one of the owner organisation's; else null. */
-  const ownRepo = (repo: string): boolean => tenantOf(db, repo) === ownerOrg(db);
+  const ownRepo = (repo: string): boolean => { const a = currentActor(); return tenantOf(db, repo) === ownerOrg(db) && !(a && a.kind !== "owner" && a.repos !== null && !a.repos.includes(repo.toLowerCase())); };
   /** The expected cost and time of this start (routes/expected.ts). */
   const checkLine = async (repo: string, goal: string): Promise<string> => expectedFor(db, ownerOrg(db), repo, goal).text;
   const planFor = async (a: ChatAdapter, m: ChatMention, id: string, match: RegExpExecArray): Promise<void> => {
-    const repo = match[1]!, goal = (match[3] ?? (match[2] ? `Fix issue ${repo}${match[2]}` : "")).trim();
+    const repo = match[1]!, goal = goalOf(match);
     if (!goal) { await say(a, m, id, "Say what to do: start owner/name and then the goal."); return; }
-    if (!ownRepo(repo)) { act("refused", id, "repo_not_in_org", traceOfAct(null, id)); await say(a, m, id, "That repository belongs to another organisation, so nothing was started.", "refused"); return; }
+    if (!ownRepo(repo)) { act("refused", id, "repo_not_in_org", traceOfAct(null, id)); await say(a, m, id, "That repository is not one you may start work in, so nothing was started.", "refused"); return; }
     const posted = await say(a, m, id, `Plan: start work on ${repo}: ${goal.slice(0, 500)}\n${await checkLine(repo, goal)}\nReply yes in this thread to start. Only you can say yes.`);
     // only a start whose plan the person could read waits for a yes
     if (posted) sql().query("update chat_lines set kind = 'start' where id = ? and org_id = ?").run(id, org());
   };
   const startPlanned = async (a: ChatAdapter, m: ChatMention, id: string): Promise<void> => {
-    const waiting = sql().query("select * from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and chat_user = ? and kind = 'start' and item_id is null order by at desc limit 1")
+    const waiting = sql().query("select * from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and chat_user = ? and kind = 'start' order by at desc, id desc limit 1")
       .get(org(), a.name, m.channel, m.thread, m.chatUser) as Line | null;
-    const match = waiting ? START.exec(waiting.text) : null;
+    // only the newest plan: a later yes must not start one it replaced
+    const match = waiting && waiting.item_id === null ? START.exec(waiting.text) : null;
     if (!waiting || !match) { await say(a, m, id, "Nothing of yours waits for a yes in this thread."); return; }
     if (!ctx.queue) { await say(a, m, id, "The queue of this Hub is off, so work cannot start from chat."); return; }
     if (sql().query("update chat_lines set item_id = 'starting' where id = ? and item_id is null").run(waiting.id).changes === 0) return;
-    const repo = match[1]!, goal = (match[3] ?? `Fix issue ${repo}${match[2] ?? ""}`).trim();
+    const repo = match[1]!, goal = goalOf(match);
     const r = enqueueHubBrief(sql(), { brief: maskForModel(goal), repo, via: `chat:${waiting.id}` });
     const item = r.body.item as { id: string; change_id?: string | null } | undefined;
     if (!item) {
@@ -133,12 +171,17 @@ export function mount(ctx: RouteCtx): void {
     const work = item.change_id ?? item.id;
     act("start", waiting.id, "queued", waiting.trace_id, work);
     await say(a, m, id, "Started. The work is queued in the Hub.");
-    sql().query("update chat_lines set work = ?, item_id = ? where org_id = ? and adapter = ? and channel = ? and thread = ?").run(work, item.id, org(), a.name, m.channel, m.thread);
+    sql().query("update chat_lines set work = ?, item_id = ? where org_id = ? and adapter = ? and channel = ? and thread = ? and (id = ? or (item_id is null and kind != 'start'))").run(work, item.id, org(), a.name, m.channel, m.thread, waiting.id);
   };
 
   const handle = async (a: ChatAdapter, m: ChatMention): Promise<void> => {
+    // the bot's own words never come back in as a question
+    if (doorOf(a.name)?.bot_id === m.chatUser) return;
     const id = `chl_${createHash("sha256").update(JSON.stringify([a.name, m.channel, m.thread, m.chatUser, m.at, m.text])).digest("hex").slice(0, 24)}`;
     const trace = traceOfAct(null, id);
+    const match = START.exec(m.text), yes = /^yes[.!]?$/i.test(m.text), starting = !!match || yes || /^start\b/i.test(m.text);
+    // a yes people say to each other, in a thread Loki has no line in, is not for Loki and is not kept
+    if (yes && !sql().query("select id from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? limit 1").get(org(), a.name, m.channel, m.thread)) return;
     const isPublic = m.isPublic || (await a.publicChannel?.(m.channel, doorEnv(a))) === true;
     if (!isPublic) {
       // nothing said outside a public channel is kept
@@ -147,11 +190,20 @@ export function mount(ctx: RouteCtx): void {
       return;
     }
     const person = (sql().query("select person from chat_people where org_id = ? and adapter = ? and chat_user = ?").get(org(), a.name, m.chatUser) as { person: string } | null)?.person ?? null;
-    const match = START.exec(m.text), yes = /^yes[.!]?$/i.test(m.text), starting = !!match || yes || /^start\b/i.test(m.text);
+    const who = person ? actorOf(person) : null;
     if (!keep({ id, adapter: a.name, channel: m.channel, thread: m.thread, chat_user: m.chatUser, person, kind: starting ? "say" : "ask", text: m.text, trace_id: trace, at: m.at })) return;
-    if (!person) {
+    if (!who) {
       act("refused", id, "unmatched", trace);
-      await say(a, m, id, "I can only answer people who are matched to this Hub. An administrator can match you under Settings.", "refused");
+      await say(a, m, id, "You are not matched to a person on this Hub, so nothing was asked or started. An administrator can match you under Settings, with your chat user id " + m.chatUser + ".", "refused");
+      return;
+    }
+    // from here on every check, cap and audit row is that person's
+    await actorStore.run(who, () => serve(a, m, id, trace, { match, yes, starting }));
+  };
+  const serve = async (a: ChatAdapter, m: ChatMention, id: string, trace: string, { match, yes, starting }: { match: RegExpExecArray | null; yes: boolean; starting: boolean }): Promise<void> => {
+    if (starting ? !mayStart() : !mayAsk()) {
+      act("refused", id, "role_cannot", trace);
+      await say(a, m, id, starting ? "You may not start work on this Hub, so nothing was started." : "Only the owner of this Hub may ask it questions from chat.", "refused");
       return;
     }
     if (yes) await startPlanned(a, m, id);
@@ -169,9 +221,9 @@ export function mount(ctx: RouteCtx): void {
   };
   /** One event of either road: recorded, read, and worked on behind the answer. */
   const take = (a: ChatAdapter, raw: string, eventId: string): void => {
-    if (!fresh(a.name, eventId)) return;
     const m = a.read(raw);
-    if (!m || "challenge" in m) return;
+    // the other messages of a channel are not for Loki, and nothing of them is kept
+    if (!m || "challenge" in m || !fresh(a.name, eventId)) return;
     void handle(a, m).catch((e: unknown) => background("a chat mention", e));
   };
 
@@ -190,24 +242,25 @@ export function mount(ctx: RouteCtx): void {
   });
 
   // The listening connection lives while the switch is on and a socket door is stored; saving the door opens it again. The switch is another route's, so it is looked at again on a timer.
-  let listening: { key: string; stop(): void } | null = null, failed: { key: string; at: number; why: string } | null = null, syncing = false;
-  const sync = async (): Promise<void> => {
-    if (syncing || ctx.far) return; // one connection for one store: the second app of a process shares it
-    syncing = true;
+  let listening: { key: string; stop(): void } | null = null, failed: { key: string; at: number; why: string } | null = null, syncing: Promise<void> | null = null;
+  // one connection for one store: the second app of a process shares it
+  const sync = (): Promise<void> => (ctx.far ? Promise.resolve() : (syncing ??= syncOnce().finally(() => { syncing = null; })));
+  const whyShut = (): string => failed?.why ?? "";
+  const syncOnce = async (): Promise<void> => {
+    const a = configured(), d = a ? doorOf(a.name) : null;
+    const key = a?.listen && d?.mode === "socket" && on() ? JSON.stringify([a.name, d.signing_ref, d.token_ref, d.app_token_ref, d.at]) : null;
+    if (listening && listening.key !== key) { listening.stop(); listening = null; }
+    if (!key || !a?.listen || listening || (failed?.key === key && Date.now() - failed.at < RETRY_MS)) return;
+    const lacks = keysOf(a, d, "socket").filter((k) => k.from === "missing");
+    if (lacks.length) { failed = { key, at: Date.now(), why: "" }; return; } // the page names what is missing
     try {
-      const a = configured(), d = a ? doorOf(a.name) : null;
-      const key = a?.listen && d?.mode === "socket" && on() ? JSON.stringify([a.name, d.signing_ref, d.token_ref, d.app_token_ref, d.at]) : null;
-      if (listening && listening.key !== key) { listening.stop(); listening = null; }
-      if (!key || !a?.listen || listening || (failed?.key === key && Date.now() - failed.at < RETRY_MS)) return;
-      try {
-        const l = await a.listen(doorEnv(a), async (raw, eventId) => { if (on()) take(a, raw, eventId); });
-        listening = { key, stop: () => l.stop() };
-        failed = null;
-      } catch (e) {
-        failed = { key, at: Date.now(), why: redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 300) };
-        background("the chat listening connection", e);
-      }
-    } finally { syncing = false; }
+      const l = await a.listen(doorEnv(a), async (raw, eventId) => { if (on()) take(a, raw, eventId); });
+      listening = { key, stop: () => l.stop() };
+      failed = null;
+    } catch (e) {
+      failed = { key, at: Date.now(), why: redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 300) };
+      background("the chat listening connection", e);
+    }
   };
   if (ctx.sqlite && !ctx.far) {
     const timer = setInterval(() => {
@@ -243,7 +296,9 @@ export function mount(ctx: RouteCtx): void {
   const peopleAnswer = (c: Context) => {
     const a = configured();
     const people = sql().query("select adapter, chat_user, person, by, at from chat_people where org_id = ? order by adapter, chat_user").all(org());
-    return c.json({ people, adapter: a?.name ?? null, say: `The chat door is on with ${a ? `the ${a.name} adapter` : "no adapter configured"}; ${people.length} chat users are matched. ${RULE}`, mark: markOf(a), can: { change: mayAct(currentActor(), "publish").ok } });
+    const change = mayAct(currentActor(), "publish").ok;
+    const members = change ? (sql().query("select u.id id, u.name name, u.email email from memberships m join users u on u.id = m.user_id where m.org_id = ? order by case when m.role = 'owner' then 0 else 1 end, u.id").all(org()) as { id: string; name: string | null; email: string | null }[]).map((u) => ({ id: u.id, label: u.name ?? u.email ?? u.id })) : [];
+    return c.json({ people, members, adapter: a?.name ?? null, say: `${people.length} chat user${people.length === 1 ? " is" : "s are"} matched. ${RULE}`, mark: markOf(a), can: { change } });
   };
   app.get("/v1/chat/people", (c) => gate(c) ?? peopleAnswer(c));
   for (const method of ["put", "delete"] as const) {
@@ -254,8 +309,11 @@ export function mount(ctx: RouteCtx): void {
       const b = (await c.req.json().catch(() => null)) as { chat_user?: unknown; person?: unknown; adapter?: unknown } | null;
       const user = typeof b?.chat_user === "string" ? b.chat_user.trim().slice(0, 200) : "";
       const adapter = typeof b?.adapter === "string" && b.adapter ? b.adapter : configured()?.name ?? "";
-      const name = typeof b?.person === "string" ? b.person.trim().slice(0, 200) : "";
-      if (!user || !ADAPTERS.some((a) => a.name === adapter) || (method === "put" && !name)) return c.json({ error: "name the chat user, the person and a configured adapter" }, 400);
+      const said = typeof b?.person === "string" ? b.person.trim().slice(0, 200) : "", name = said ? memberNamed(said) : null;
+      if (!user || !ADAPTERS.some((a) => a.name === adapter) || (method === "put" && !said)) return c.json({ error: "name the chat user, the person and a configured adapter" }, 400);
+      const badUser = method === "put" ? ADAPTERS.find((a) => a.name === adapter)?.badUser?.(user) : null;
+      if (badUser) return c.json({ error: badUser, code: "bad_chat_user" }, 400);
+      if (method === "put" && name === null) return c.json({ error: "No one person of this organisation has that id, email or name.", code: "no_person" }, 400);
       if (method === "put") sql().query("insert into chat_people(org_id, adapter, chat_user, person, by, at) values(?,?,?,?,?,?) on conflict(org_id, adapter, chat_user) do update set person = excluded.person, by = excluded.by, at = excluded.at").run(org(), adapter, user, name, actorLabel(), new Date().toISOString());
       else sql().query("delete from chat_people where org_id = ? and adapter = ? and chat_user = ?").run(org(), adapter, user);
       act(method === "put" ? "match" : "unmatch", user, "ok", traceOfAct(null, `chat-people:${adapter}:${user}`));
@@ -265,15 +323,24 @@ export function mount(ctx: RouteCtx): void {
 
   const doorAnswer = (c: Context) => {
     const a = configured(), d = a ? doorOf(a.name) : null;
-    const mode = d?.mode ?? "socket", at = hubAddress(ctx, c), address = at.here ? null : `${at.url.replace(/\/+$/, "")}/v1/chat/in/${a?.name ?? "slack"}`;
+    // the chat system sends to an https address only
+    const mode = d?.mode ?? "socket", at = hubAddress(ctx, c), open = !at.here && at.url.startsWith("https://") ? at.url.replace(/\/+$/, "") : null;
     const refs = Object.fromEntries(SECRETS.map(([column, name]) => [column, d?.[column] ?? `env:${name}`])) as Record<(typeof SECRETS)[number][0], string>;
     const mark = a === standInChat && d?.last_test ? "stand-in" : d?.real_at ? `real, tested ${d.real_at.slice(0, 10)}` : "not connected yet";
-    const trouble = failed ? ` The listening connection could not be opened: ${failed.why}.` : "";
+    const keys = a ? keysOf(a, d, mode) : [], missing = keys.filter((k) => k.from === "missing").map((k) => k.label);
+    const matched = a ? (sql().query("select count(*) n from chat_people where org_id = ? and adapter = ?").get(org(), a.name) as { n: number }).n : 0;
+    const next = !a ? "LOKI_CHAT_ADAPTER names no chat adapter of this Hub."
+      : mode === "signed" && !open ? "This Hub has no public https address, so nothing can reach it in signed mode. Choose Socket."
+        : missing.length ? `Next: follow steps 1 to 4. Missing: ${missing.join(", ")}.`
+          : failed?.why ? `The keys are here, but the listening connection could not be opened: ${failed.why}. Look at steps 3 and 4 again.`
+            : !d?.bot_name ? "The keys are here. Next: step 5, press Test."
+              : matched === 0 ? `Connected as ${d.bot_name}. Next: step 6, match your chat user.`
+                : `Connected as ${d.bot_name}. Invite the bot to a public channel (step 7) and ask it something.`;
     return c.json({
-      adapter: a?.name ?? "", mode, ...refs, bot_name: d?.bot_name ?? null, address: mode === "signed" ? address : null,
-      manifest: a?.manifest?.(at.here ? null : at.url, mode) ?? "", last_test: d?.last_test ?? null, mark,
-      say: `The chat door is in ${mode} mode${d ? "" : " and nothing is saved yet"}; ${mark}. Put each secret in the environment variable of the Hub that its name gives. Loki keeps the names only.${trouble}`,
-      can: { change: mayAct(currentActor(), "publish").ok },
+      adapter: a?.name ?? "", mode, ...refs, keys, bot_name: d?.bot_name ?? null, address: mode === "signed" && open ? `${open}/v1/chat/in/${a?.name ?? "slack"}` : null,
+      manifest: a?.manifest?.(open, mode) ?? "", setup_url: a?.setupUrl ?? null, steps: a?.steps?.(mode) ?? [], last_test: d?.last_test ?? null, mark,
+      say: `${next}${noAnswer ? ` The last question got no answer: ${noAnswer}.` : ""}`,
+      can: { change: mayAct(currentActor(), "publish").ok, keys: hubOwner(sql()) },
     });
   };
   app.get("/v1/chat/door", (c) => gate(c) ?? doorAnswer(c));
@@ -295,6 +362,7 @@ export function mount(ctx: RouteCtx): void {
       if ("no" in k) return c.json({ error: k.no, code: "bad_key_ref" }, 400);
       refs.push(k.ref);
     }
+    if (!hubOwner(sql()) && SECRETS.some(([column], i) => refs[i] !== (have?.[column] ?? null))) return c.json({ error: "Only the owner of this Hub names one of its secrets.", code: "owner_only" }, 403);
     sql().query(`insert into chat_doors(org_id, adapter, mode, signing_ref, token_ref, app_token_ref, bot_name, bot_id, last_test, real_at, by, at) values(?,?,?,?,?,?,null,null,null,null,?,?)
       on conflict(org_id, adapter) do update set mode = excluded.mode, signing_ref = excluded.signing_ref, token_ref = excluded.token_ref, app_token_ref = excluded.app_token_ref, bot_name = null, bot_id = null, last_test = null, real_at = null, by = excluded.by, at = excluded.at`)
       .run(org(), a.name, mode, refs[0]!, refs[1]!, refs[2]!, actorLabel(), new Date().toISOString());
@@ -303,6 +371,31 @@ export function mount(ctx: RouteCtx): void {
     await sync();
     return doorAnswer(c);
   });
+
+  for (const method of ["put", "delete"] as const) {
+    app[method]("/v1/chat/door/key/:key", async (c) => {
+      const g = gate(c) ?? person(c) ?? keyGate(ctx, c);
+      if (g) return g;
+      const a = configured(), slot = SECRETS.find(([column]) => column === c.req.param("key")), k = a?.keys?.find((x) => x.env === slot?.[1]);
+      if (!a || !slot || !k) return c.json({ error: "the chat door has no such key" }, 404);
+      let value: string | null = null;
+      if (method === "put") {
+        const got = keyValue(((await c.req.json().catch(() => null)) as { value?: unknown } | null)?.value);
+        if ("no" in got) return c.json({ error: got.no, code: "bad_key" }, 400);
+        if (k.starts && !got.value.startsWith(k.starts)) return c.json({ error: `That is not the ${k.label}. ${k.help} Nothing was kept.`, code: "wrong_key" }, 400);
+        value = got.value;
+      }
+      const no = keepKey(slot[1], value);
+      if (no) return c.json({ error: no, code: "not_kept" }, 409);
+      // the time is part of what the listening connection is opened for, so a new key opens it again; what an earlier key proved is gone
+      const at = new Date().toISOString();
+      sql().query("insert into chat_doors(org_id, adapter, mode, by, at) values(?,?,'socket',?,?) on conflict(org_id, adapter) do update set bot_name = null, bot_id = null, last_test = null, real_at = null, by = excluded.by, at = excluded.at").run(org(), a.name, actorLabel(), at);
+      failed = null;
+      act(value === null ? "key.forget" : "key.keep", slot[0], "ok", traceOfAct(null, `chat-key:${slot[0]}:${at}`));
+      await sync();
+      return doorAnswer(c);
+    });
+  }
 
   app.post("/v1/chat/test", async (c) => {
     const g = gate(c) ?? person(c);
@@ -317,10 +410,18 @@ export function mount(ctx: RouteCtx): void {
     sql().query("update chat_doors set bot_name = ?, bot_id = ?, last_test = ?, real_at = ? where org_id = ? and adapter = ?")
       .run(name, who.ok ? who.value.id : null, who.ok ? `${at} passed as ${name}` : `${at} failed: ${why}`, who.ok && !standIn ? at : null, org(), a.name);
     failed = null;
+    const checks = [{ id: 1, name: "the chat system says who the bot is", result: who.ok ? "pass" : "fail", why }];
+    // the bot token alone answers nobody: in socket mode the app level token must open the listening connection too
+    const mode = doorOf(a.name)?.mode ?? "socket", lacks = keysOf(a, doorOf(a.name), mode).filter((k) => k.from === "missing").map((k) => k.label).join(", ");
+    if (a.listen && !ctx.far && mode === "socket") {
+      await sync();
+      checks.push({ id: 2, name: "the listening connection opens", result: listening ? "pass" : "fail", why: listening ? "" : whyShut() || (lacks ? `missing: ${lacks}` : "it did not open") });
+    } else if (lacks) checks.push({ id: 2, name: "both keys are here", result: "fail", why: `missing: ${lacks}` });
+    const wrong = checks.filter((x) => x.result === "fail").map((x) => x.why).join("; ");
     act("test", a.name, who.ok ? "ok" : "failed", traceOfAct(null, `chat-test:${a.name}`));
     return c.json({
-      checks: [{ id: 1, name: "the chat system says who the bot is", result: who.ok ? "pass" : "fail", why }],
-      say: who.ok ? `${standIn ? "A stand-in" : "The chat system"} answered: the bot is ${name}.` : `The test did not pass: ${why}.`,
+      checks,
+      say: wrong ? `The test did not pass: ${wrong}.` : `${standIn ? "A stand-in" : "The chat system"} answered: the bot is ${name}${listening ? ", and the listening connection is open" : ""}.`,
       mark: markOf(a), can: {},
     });
   });

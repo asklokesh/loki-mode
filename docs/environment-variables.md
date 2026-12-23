@@ -101,9 +101,9 @@ These 87 are the settings Loki supports. The code reads 1285 `LOKI_` names in al
 | `LOKI_LINEAR_LABEL` | - | loki | The ticket label that starts work. |
 | `LOKI_TRACE_LINK` | - | no link is shown | A https address with {trace_id} in it, where the Hub links a run's trace. |
 | `LOKI_CHAT_ADAPTER` | - | slack, once it is connected in Settings | Which chat adapter the Hub answers through. One of: slack, stand-in. |
-| `LOKI_CHAT_SLACK_SIGNING_SECRET` | - | no inbound chat message is accepted | The secret that proves an inbound chat message. |
-| `LOKI_CHAT_SLACK_TOKEN` | - | no answer is posted | The token the Hub posts answers with. |
-| `LOKI_CHAT_SLACK_APP_TOKEN` | - | no listening connection is opened | The app token for a Hub with no public address: the Hub opens the connection and listens on it. |
+| `LOKI_CHAT_SLACK_SIGNING_SECRET` | - | no inbound chat message is accepted | The secret that proves an inbound chat message. A key pasted in the Hub (Settings, Connections, Chat) is used first. |
+| `LOKI_CHAT_SLACK_TOKEN` | - | no answer is posted | The token the Hub posts answers with. A key pasted in the Hub (Settings, Connections, Chat) is used first. |
+| `LOKI_CHAT_SLACK_APP_TOKEN` | - | no listening connection is opened | The app token for a Hub with no public address: the Hub opens the connection and listens on it. A key pasted in the Hub (Settings, Connections, Chat) is used first. |
 | `LOKI_TOOL_DOOR_URL` | - | set by Loki for a run that may call company tools | The address on this machine where a building session finds the company tools. |
 | `LOKI_CHAT_STAND_IN_URL` | - | none | The address the stand-in chat adapter posts to. |
 

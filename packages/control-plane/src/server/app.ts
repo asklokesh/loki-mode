@@ -131,7 +131,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   // JSON at all is left to the route, which says so; /v1/knowledge/mcp speaks JSON-RPC, where a list is a request.
   // A job's fire address is left alone: it names its caller before it reads a byte of the body (routes/lines.ts).
   // A chat adapter's inbound address too: it checks the adapter's signature before it reads the body as data (routes/chat.ts).
-  // A signal source's address the same way, and /v1/signals takes a list of signals (routes/signals.ts).
+  // A signal source's address the same way, and /v1/signals takes a list by its contract (routes/signals.ts) and refuses anything else itself.
   app.use("*", async (c, next) => {
     const m = c.req.method;
     if (m === "GET" || m === "HEAD" || m === "OPTIONS" || c.req.path === "/v1/knowledge/mcp" || /^\/v1\/jobs\/[^/]+\/fire$/.test(c.req.path) || /^\/v1\/chat\/in\/[^/]+$/.test(c.req.path) || /^\/v1\/signals\/in\/[^/]+\/[^/]+$/.test(c.req.path) || c.req.path === "/v1/signals" || !(c.req.header("content-type") ?? "").toLowerCase().includes("json")) return next();

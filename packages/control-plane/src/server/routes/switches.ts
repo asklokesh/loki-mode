@@ -15,7 +15,7 @@ import type { RouteCtx } from "./index.ts";
 export type SwitchName = "chat" | "choose_model" | "tools" | "signals" | "a2a";
 const NAMES: readonly SwitchName[] = ["chat", "choose_model", "tools", "signals", "a2a"];
 const SAY: Record<SwitchName, string> = {
-  chat: "People may ask for work from chat.",
+  chat: "Matched people may ask questions and ask for work from chat.",
   choose_model: "Loki may choose the model for a piece of work.",
   tools: "Runs may call the company's tools.",
   signals: "Other systems may send signals that become proposals.",

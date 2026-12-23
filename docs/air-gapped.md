@@ -160,7 +160,7 @@ install or start, and what the profile does about each:
 | loki update check (npm registry) | any `loki` command | already off in a pod (no terminal); `config.airgap` sets `LOKI_NO_UPDATE_CHECK=1` |
 | Claude Code CLI auto-update, telemetry, error reporting | when the `claude` CLI runs | `config.airgap` sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1` (Claude Code's own switches, code.claude.com/docs/en/env-vars) |
 | `bun --install=fallback` package fetch | Control Plane start, only when the server bundle is missing | the image ships the bundle; `loki doctor --airgap` checks it is present |
-| Ask (`LOKI_CP_ASK=1`) runs the `claude` CLI from the Control Plane | on request | off unless set; the profile's egress policy would block its model call; the doctor check reports it |
+| Ask (`LOKI_CP_ASK=1`), and a question asked in team chat while the Chat switch is on, runs the `claude` CLI from the Control Plane | on request | off unless set or switched on; the profile's egress policy would block its model call; the doctor check reports it |
 | A run started from the dashboard in the Control Plane pod | on request | needs a model endpoint like any build; the profile's egress policy blocks it. Start runs where Loki runs and ship them here |
 | Dashboard fonts, scripts, styles | page load | none: the UI loads nothing from another host (a leg in `tests/min/docker-and-zip-sources.sh` keeps it so) |
 | OTEL (`config.otelEndpoint`) | only when configured | the render refuses a host not in `airgap.allowedHosts` (exception: `profile.allow.unlistedHosts`) |

@@ -5,6 +5,32 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.24.0 - Bring a whole organization to Loki, ask from team chat, share playbooks, and seven more first parts
+
+### New: each part is on a page you already have
+- **A whole organization:** `loki onboard org <owner>` lists the repositories, tries to build each one and start its tests in a box with no secrets, and says ready or not yet with the first error in plain words. It writes the environment recipe to a file, and the rows show on the organization page in the Hub.
+- **Team chat:** ask and start work in one public thread. Every line has its author, and the thread shows on the page of that work. Only a chat user matched to a person in the Hub can ask or start, with that person's own rights.
+- **Models compared on your own work:** `loki metrics --by model` and Settings show, per model and kind of change, how many merged and stayed and the cost per kept change, or "not enough yet" under 10. Choose for me names the model Loki would pick; it does not change which model a run uses yet.
+- **Playbooks:** write one by hand or save one from a good run, share it with the organization, and choose it when you start work.
+- **Security findings:** import SARIF from any scanner into one list per organization and start a fix for the ones you choose.
+- **Company tools:** an administrator adds an MCP tool server once, with allow or refuse per tool. Keys stay with the Hub, and each call is recorded with its run.
+- **Business signals:** a support ticket or usage signal posted to one intake address becomes a ranked proposal. Nothing starts until a person accepts it.
+- **An estimate before modernizing:** `loki modernize <repo> --assess` lists languages, size, parts, what stands in the way and a rough order of work, for Java, PHP, COBOL and C too. Nothing is converted.
+- **Product book:** what the product does in plain words, tied to the code. Edit a paragraph and the edit becomes a proposed piece of work.
+- **Other platforms:** an A2A agent card and an endpoint that takes a task through the normal line and returns its state and result.
+
+### Changed: please read
+- The Hub adds new tables the first time it starts on this version, on SQLite and on Postgres.
+- Chat, company tools, the signal intake, A2A and Choose for me are off until an administrator turns each one on in Settings.
+- Anything new that starts work shows its expected cost, when it can be read, and waits for a yes.
+- A modernize plan shows Java, PHP, COBOL and C by language and part in the assessment, no longer unit by unit.
+
+### Not in this version
+- Saved environments, fix pull requests for a whole organization, and a replay of past issues.
+- The assessment gives no cost or time, and Java, PHP, COBOL and C are still not moved.
+- The product book does not update by itself after a merge.
+- Choose for me does not change a run's model, and a session inside a run cannot call the company tools yet.
+
 ## v13.23.4 - Fewer wrong changes read VERIFIED, secrets stay out of kept files, and a Hub that asks less of many projects
 
 ### Changed: please read

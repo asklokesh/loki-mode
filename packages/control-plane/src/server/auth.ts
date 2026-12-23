@@ -379,7 +379,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/a2a/card", "runs:read"], ["POST", "/v1/a2a", "work:start"], ["GET", "/v1/a2a/tasks", "org:read"],
   ["GET", "/v1/a2a/callers", "org:admin"], ["PUT", "/v1/a2a/callers", "org:admin"], ["DELETE", "/v1/a2a/callers/:caller", "org:admin"],
   ["GET", "/v1/expected", "runs:read"], ["POST", "/v1/choose", "runs:ingest"], ["GET", "/v1/choose/of", "runs:read"],
-  ["GET", "/v1/chat/door", "org:read"], ["PUT", "/v1/chat/door", "org:admin"], ["GET", "/v1/tools/allowed", "runs:ingest"], ["POST", "/v1/org/ready/stop", "org:admin"],
+  ["GET", "/v1/chat/door", "org:read"], ["PUT", "/v1/chat/door", "org:admin"], ["PUT", "/v1/chat/door/key/:key", "org:admin"], ["DELETE", "/v1/chat/door/key/:key", "org:admin"], ["GET", "/v1/tools/allowed", "runs:ingest"], ["POST", "/v1/org/ready/stop", "org:admin"],
   ["GET", "/v1/signals/sources", "org:read"], ["PUT", "/v1/signals/sources", "org:admin"], ["DELETE", "/v1/signals/sources/:id", "org:admin"], ["POST", "/v1/signals/sources/:id/test", "org:admin"],
 ];
 /** #860: on a Hub other machines reach, a start is work handed to runners (routes/queue.ts), not a process of this machine, so an operator may ask for one

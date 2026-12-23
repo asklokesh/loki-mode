@@ -1,8 +1,7 @@
 // Work proposed from business signals, and the address that receives them. New file: no screen showed a signal.
-// Proposals self-reads GET /v1/proposals. Accept shows the expected cost first (GET /v1/expected), then sends yes. SignalDoor shows the sources, their addresses and the last signals.
+// Proposals self-reads GET /v1/proposals. Accept shows the text and the expected cost first, then sends yes to that text. SignalDoor shows the sources, their addresses and the last signals.
 import { useCallback, useEffect, useState } from "react";
-import { getExpected } from "../lib/expected";
-import { decideProposal, getProposals, getSources, putSource, removeSource, testSource, type Proposal, type ProposalsAnswer, type SignalSourceRow, type SourcesAnswer } from "../lib/signals";
+import { decideProposal, forgetSourceSecret, getProposals, getSources, putSource, removeSource, testSource, type Proposal, type ProposalsAnswer, type SignalSourceRow, type SourcesAnswer } from "../lib/signals";
 import { Button, Dialog, Select, TextField, toast } from "./Controls";
 import { Empty, ErrorNote, Loading, Note, Tag, Time } from "./Status";
 
@@ -21,23 +20,27 @@ function useProposals() {
 function Accept({ p, repos, onClose, onDone }: { p: Proposal; repos: string[]; onClose: () => void; onDone: (d: ProposalsAnswer) => void }) {
   const [repo, setRepo] = useState(p.repo ?? repos[0] ?? "");
   const [cost, setCost] = useState<string | null>(null);
+  const [shown, setShown] = useState<{ brief: string; seen: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const pick = (v: string): void => { setRepo(v); setCost(null); };
   const check = async (): Promise<void> => {
     setBusy(true); setErr(null);
     try {
-      setCost((await getExpected(repo, p.title)).say);
+      const d = await decideProposal(p.id, { act: "accept", repo });
+      setShown({ brief: d.brief ?? "", seen: d.seen ?? "" });
+      setCost(d.expected ?? "The expected cost is not known.");
     } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   };
   const start = async (): Promise<void> => {
     setBusy(true); setErr(null);
-    try { onDone(await decideProposal(p.id, { act: "accept", repo, yes: true })); } catch (e) { setErr(msg(e)); setBusy(false); }
+    try { onDone(await decideProposal(p.id, { act: "accept", repo, yes: true, seen: shown?.seen })); } catch (e) { setErr(msg(e)); setCost(null); setBusy(false); }
   };
   return (
     <Dialog title="Accept this proposal" onClose={onClose} foot={cost ? <Button kind="main" busy={busy} onClick={() => void start()}>Yes, start it</Button> : <Button kind="main" busy={busy} disabled={!repo} onClick={() => void check()}>See the expected cost</Button>}>
       <p>{p.title}</p>
       {repos.length ? <Select label="Repository" value={repo} onChange={pick} options={repos.map((r) => ({ value: r, label: r }))} /> : <TextField label="Repository (owner/name)" value={repo} onChange={(e) => pick(e.target.value)} />}
+      {cost && shown ? <pre style={{ whiteSpace: "pre-wrap" }}>{shown.brief}</pre> : null}
       {cost ? <Note tone="ok">{cost}</Note> : null}
       {err ? <Note tone="bad">{err}</Note> : null}
     </Dialog>
@@ -76,6 +79,7 @@ function Sources({ repos }: { repos: string[] }) {
   const [kind, setKind] = useState("");
   const [name, setName] = useState("");
   const [secret, setSecret] = useState("");
+  const [ref, setRef] = useState("");
   const [repo, setRepo] = useState(repos[0] ?? "");
   const [label, setLabel] = useState("");
   const load = useCallback(() => { getSources().then((d) => { setData(d); setErr(null); }).catch((e: unknown) => setErr(msg(e))); }, []);
@@ -83,7 +87,7 @@ function Sources({ repos }: { repos: string[] }) {
   const run = (p: Promise<SourcesAnswer>, then?: () => void): void => { p.then((d) => { setData(d); setErr(null); then?.(); }).catch((e: unknown) => setErr(msg(e))); };
   if (!data) return err ? <ErrorNote what={err} action={<Button onClick={load}>Try again</Button>} /> : <Loading what="signal sources" />;
   const remove = (s: SignalSourceRow): void => run(removeSource(s.id), () => toast({ text: `Removed ${s.name}.`, undo: () => run(putSource({ kind: s.kind, name: s.name, secret_ref: s.secret_ref ?? "", ...(s.repo ? { repo: s.repo } : {}), ...(s.label ? { label: s.label } : {}) })) }));
-  const add = (): void => run(putSource({ kind, name, secret_ref: secret, ...(kind === "github" ? { repo, label } : {}) }), () => { setName(""); setSecret(""); setLabel(""); });
+  const add = (): void => run(putSource({ kind, name, ...(secret ? { secret } : { secret_ref: ref }), ...(kind === "github" ? { repo, label } : {}) }), () => { setName(""); setSecret(""); setRef(""); setLabel(""); });
   return (
     <>
       <p>{data.say}</p>
@@ -92,20 +96,23 @@ function Sources({ repos }: { repos: string[] }) {
         <li key={s.id}>
           <strong>{s.name}</strong> <Tag>{s.kind}</Tag> <Tag>{s.mark}</Tag>
           <div>Paste this address into the sender: <code>{s.address}</code></div>
-          <div>Secret {s.secret_ref}, {s.check}.{s.repo ? ` Issues of ${s.repo} labelled ${s.label}.` : ""}</div>
+          <div>Secret: {s.secret_from}{s.secret_from === "from the environment" ? ` (${(s.secret_ref ?? "").replace(/^env:/, "")})` : ""}. Check: {s.check}.{s.repo ? ` Issues of ${s.repo} labelled ${s.label}.` : ""}</div>
           {s.last_test ? <div>{s.last_test}</div> : null}
-          {data.can.change ? <div><Button onClick={() => run(testSource(s.id))}>Test</Button> <Button onClick={() => remove(s)}>Remove</Button></div> : null}
+          {data.can.change ? <div><Button onClick={() => run(testSource(s.id))}>Test</Button> {data.can.add && s.secret_from === "kept here" ? <Button onClick={() => run(forgetSourceSecret(s.id))}>Forget the secret</Button> : null} <Button onClick={() => remove(s)}>Remove</Button></div> : null}
         </li>
       ))}</ul>
-      {data.can.change ? <div>
+      {data.can.add ? <div>
         <Select label="Sender" value={kind || null} onChange={setKind} options={data.kinds.map((k) => ({ value: k, label: k }))} />
         <TextField label="Name" value={name} onChange={(e) => setName(e.target.value)} />
-        <TextField label="Secret name (an environment variable on the Hub)" value={secret} onChange={(e) => setSecret(e.target.value)} />
+        <TextField label="Secret" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} help="The secret the sender signs or sends with. It is kept on this Hub and never shown again." />
+        <details><summary>Read the secret from an environment variable instead</summary>
+          <TextField label="Environment variable" value={ref} disabled={!!secret} onChange={(e) => setRef(e.target.value)} help="Its name, never the secret itself." />
+        </details>
         {kind === "github" ? <>
           <Select label="Repository" value={repo || null} onChange={setRepo} options={repos.map((r) => ({ value: r, label: r }))} />
           <TextField label="Label" value={label} onChange={(e) => setLabel(e.target.value)} />
         </> : null}
-        <Button kind="main" disabled={!kind || !name || !secret || (kind === "github" && (!repo || !label))} onClick={add}>Add source</Button>
+        <Button kind="main" disabled={!kind || !name || (!secret && !ref) || (kind === "github" && (!repo || !label))} onClick={add}>Add source</Button>
       </div> : null}
     </>
   );

@@ -1,15 +1,15 @@
 // A small local chat server that behaves like the real one, wrong signatures and slow answers included. New file: the stand-in of the chat.ts contract.
 // Stand-in, not run. It signs as the real one does, with the same secret setting, so an unset secret accepts nothing.
 import type { ChatAdapter } from "./chat.ts";
-import { readEvent, sendWithWait, signedHeaders, socketListen, verifySigned } from "./chat_slack.ts";
+import { chatSignedHeaders, chatVerify, readChatEvent, sendWithWait, socketListen } from "../contrib/slack_inbound.ts";
 
 export const STAND_IN_URL_ENV = "LOKI_CHAT_STAND_IN_URL";
 
 export const standInChat: ChatAdapter = {
   name: "stand-in",
-  verify: verifySigned,
-  signed: signedHeaders,
-  read: (rawBody) => readEvent("stand-in", rawBody),
+  verify: chatVerify,
+  signed: chatSignedHeaders,
+  read: (rawBody) => readChatEvent("stand-in", rawBody),
   async post(thread, text, env) {
     const url = env[STAND_IN_URL_ENV] ?? "";
     if (!url) return { ok: false, reason: `${STAND_IN_URL_ENV} is not set`, retryable: false };
@@ -84,8 +84,8 @@ export function startStandInChat(env: NodeJS.ProcessEnv, o: { delayMs?: number; 
     acked,
     mention(hubUrl, m) {
       const { body } = event(m);
-      const headers = signedHeaders(body, env);
-      if (m.wrongSignature) headers.set("x-slack-signature", "v0=wrong");
+      // a wrong signature is one made for another body
+      const headers = chatSignedHeaders(m.wrongSignature ? `${body} ` : body, env);
       return fetch(`${hubUrl}/v1/chat/in/stand-in`, { method: "POST", headers, body });
     },
     emit(m, times = 1) {

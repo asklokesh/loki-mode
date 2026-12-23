@@ -12,12 +12,13 @@ import { hostname } from "node:os";
 import type { Context } from "hono";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { covers, type View } from "../../db/company.ts";
-import { tenantOf } from "../../db/tenancy.ts";
+import { ownerOrg, tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { askedView, currentActor } from "../auth.ts";
 import { spawnStart } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
+import { queueSettings } from "./queue.ts";
 
 const OWNER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const REPO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
@@ -55,6 +56,8 @@ export function stopScans(sqlite: Database, org: string | null): string[] {
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const sqlite = () => ctx.sqlite!;
+  /** A scan runs on this machine with its code host sign-in, so it is for the organisation that owns this Hub, not for another one's admin. */
+  const mayScan = (): boolean => { const a = currentActor(); return mayAdmin() && (!a || a.kind === "owner" || a.orgId === ownerOrg(db)); };
   const bad = (c: Context, error: string, code = "bad_body", status: 400 | 403 | 404 | 409 | 503 = 400) => c.json({ error, code }, status);
   const json = async (c: Context): Promise<Record<string, unknown> | null> => {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
@@ -101,7 +104,7 @@ export function mount(ctx: RouteCtx): void {
     const counts = { ready: rows.filter((r) => r.state === "ready").length, not_yet: rows.filter((r) => r.state === "not_yet").length, not_read: rows.filter((r) => r.state === "not_read").length };
     const busy = mineNow.some((s) => s.state === "running");
     const say = busy ? `Scanning the repositories of ${owner}.` : rows.length === 0 ? "No repository has been scanned yet." : `${counts.ready} ready, ${counts.not_yet} not yet, ${counts.not_read} not read, of ${rows.length}.`;
-    return { owner, rows, counts, scanning: busy, say, can: { scan: mayAdmin() && !busy, forget: mayAdmin() } };
+    return { owner, rows, counts, scanning: busy, say, can: { scan: mayScan() && !busy, forget: mayAdmin() } };
   };
 
   app.get("/v1/org/ready", (c) => {
@@ -152,12 +155,13 @@ export function mount(ctx: RouteCtx): void {
 
   app.post("/v1/org/ready/scan", async (c) => {
     if (currentActor()?.kind === "service") return bad(c, "A person starts a scan, not a token.", "person_only", 403);
-    if (!mayAdmin()) return bad(c, "An admin of the organisation starts a scan.", "role_cannot", 403);
+    if (!mayScan()) return bad(c, "An admin of the organisation that owns this Hub starts a scan.", "role_cannot", 403);
     const b = await json(c), owner = typeof b?.owner === "string" && OWNER.test(b.owner) ? b.owner : "";
     if (!owner) return bad(c, "owner is the name of an organisation or a person", "bad_owner");
     if (!ctx.local(c)) return bad(c, `Run loki onboard org ${owner} on a machine that can clone its repositories.`, "not_local", 409);
     const v = askedView(c, db);
     if (v instanceof Response) return v;
+    if (queueSettings(sqlite()).halted) return bad(c, "Everything on this Hub is stopped. Lift the stop first.", "stopped", 409);
     if (scansOf(owner).some((s) => s.state === "running" && (s.pid === null || alive(s.pid)))) return c.json(answer(v.view, owner));
     const org = v.view?.orgs[0] ?? "";
     record(org, owner, "", null, null);

@@ -61,7 +61,7 @@ export function mount(ctx: RouteCtx): void {
     audit(db, { kind, target: id, result, detail: JSON.stringify({ goal, work, run: null, session: null, trace_id: traceOfAct(undefined, id) }), org: org || undefined });
   };
   const answer = (org: string, repo: string, say?: string) => {
-    const sections = (sqlite().query("select id, title, text, sources, made_at from book_sections where org_id = ? and repo = ? order by rowid").all(org, repo) as SectionRow[]).map((s) => ({ ...s, sources: sourcesOf(s.sources) }));
+    const sections = (sqlite().query("select id, title, text, sources, made_at from book_sections where org_id = ? and repo = ?").all(org, repo) as SectionRow[]).sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id, "en", { numeric: true })).map((s) => ({ ...s, sources: sourcesOf(s.sources) }));
     const edits = (sqlite().query("select * from book_edits where org_id = ? and repo = ? order by at desc, id desc").all(org, repo) as EditRow[]).map((e) => ({ id: e.id, section: e.section, text: e.text, state: e.state, by: e.by, at: e.at, work: e.item_id }));
     return {
       repo, sections, edits,
@@ -116,9 +116,8 @@ export function mount(ctx: RouteCtx): void {
 
   app.post("/v1/book/edits/:id/decide", async (c) => {
     if (isAgent()) return bad(c, "A person starts or drops an edit. An agent cannot.", "person_only", 403);
-    const e = editOf(c, c.req.param("id"));
+    const b = await json(c), e = editOf(c, c.req.param("id")); // the edit is read after the body, so two answers at once see each other
     if (e instanceof Response) return e;
-    const b = await json(c);
     if (b.act !== "start" && b.act !== "drop") return bad(c, "act is start or drop", "bad_body");
     if (b.act === "start" ? !mayStart() : !mayWrite()) return bad(c, "A person who may start work on this Hub decides this.", "role_cannot", 403);
     if (e.state !== "proposed") return bad(c, `This edit is already ${e.state}.`, "not_proposed", 409);

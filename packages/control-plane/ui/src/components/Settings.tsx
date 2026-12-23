@@ -2,7 +2,7 @@
 // This Hub (version, Restart and Stop in a menu, on the network, browsers signed in, connect a computer, the providers on this machine, who steps in, sign out), People and limits, Connections, Runners, Access, the Audit log,
 // What is real today and Start here (the screen App passes in). Every old address keeps opening its page (#settings/access still opens Access; the audit list moved to
 // #settings/audit). Each repository's project knowledge is on its own page (Repo.tsx, Knowledge tab).
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { dropToken, get, getHealth, getProviders, getService, restartService, sendJson, signOut, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
 import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
@@ -306,7 +306,7 @@ function Doors() {
               <Switch label={label} checked={on} disabled={busy} onChange={(v) => void run(async () => { const a = await setSwitch(name, v); read.set(a); return a.switches.find((x) => x.name === name)?.say ?? "Saved."; })} />
               <span>{on ? "On" : "Off"}{sw?.by ? <span className="lk-f3">{`, set by ${sw.by}`}{sw.at ? <> <Time at={sw.at} /></> : null}</span> : null}</span>
             </p>
-            {part()}
+            {name === "chat" && !on ? <p className="lk-f2">Turn the switch on to set it up.</p> : <Fragment key={on ? "on" : "off"}>{part()}</Fragment>}
           </section>
         );
       })}

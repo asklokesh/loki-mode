@@ -9,6 +9,7 @@ import { execFile, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ChatAdapter, ChatMention } from "../integrations/chat.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { conflictReasonOf, readEvents } from "../engine10/events.ts";
 import { actCtxOf, replyAct } from "../engine10/acts.ts";
@@ -310,3 +311,192 @@ export async function runSlackCli(args: string[], env: NodeJS.ProcessEnv = proce
   await new Promise<void>(() => {});
   return 0;
 }
+
+// ---- The Hub's chat door: the adapter that fills the contract of integrations/chat.ts with the signature, mention reading and posting above.
+// Every method, field, header and scope name below is from these pages:
+//   app manifests        https://docs.slack.dev/reference/app-manifest
+//   Socket Mode          https://docs.slack.dev/apis/events-api/using-socket-mode
+//                        https://docs.slack.dev/reference/methods/apps.connections.open (scope connections:write)
+//   Events API, retries  https://docs.slack.dev/apis/events-api (x-slack-retry-num, x-slack-retry-reason; a repeat carries the same event_id)
+//   verifying requests   https://docs.slack.dev/authentication/verifying-requests-from-slack
+//   rate limits          https://docs.slack.dev/apis/web-api/rate-limits (429 with Retry-After in seconds)
+//   posting in a thread  https://docs.slack.dev/reference/methods/chat.postMessage
+//   who the bot is       https://docs.slack.dev/reference/methods/auth.test
+//   events and scopes    https://docs.slack.dev/reference/events/app_mention, https://docs.slack.dev/reference/events/message.channels,
+//                        https://docs.slack.dev/reference/methods/conversations.info
+export const CHAT_SECRET_ENV = "LOKI_CHAT_SLACK_SIGNING_SECRET";
+export const CHAT_TOKEN_ENV = "LOKI_CHAT_SLACK_TOKEN";
+export const CHAT_APP_TOKEN_ENV = "LOKI_CHAT_SLACK_APP_TOKEN";
+const API = "https://slack.com/api";
+/** The pause before a dropped listening connection is opened again, and how often an open one is looked at. */
+const REOPEN_MS = 5000, WATCH_MS = 15_000;
+const asRec = (v: unknown): Record<string, unknown> => (isRec(v) ? v : {});
+
+export function chatVerify(headers: Headers, rawBody: string, env: NodeJS.ProcessEnv): boolean {
+  return verifySlackSignature(env[CHAT_SECRET_ENV] ?? "", headers.get("x-slack-request-timestamp") ?? "", rawBody, headers.get("x-slack-signature") ?? "");
+}
+export function chatSignedHeaders(rawBody: string, env: NodeJS.ProcessEnv, atSeconds: number = Math.floor(Date.now() / 1000)): Headers {
+  return new Headers({ "content-type": "application/json", "x-slack-request-timestamp": String(atSeconds), "x-slack-signature": signSlackBody(env[CHAT_SECRET_ENV] ?? "", String(atSeconds), rawBody) });
+}
+export function readChatEvent(adapter: string, rawBody: string): ChatMention | { challenge: string } | null {
+  let p: Record<string, unknown>;
+  try { p = asRec(JSON.parse(rawBody)); } catch { return null; }
+  if (p.type === "url_verification") return { challenge: str(p.challenge) };
+  if (p.type !== "event_callback") return null;
+  const e = asRec(p.event), text = parseMention(str(e.text));
+  if (!text || e.bot_id || !str(e.user) || !str(e.channel) || !str(e.ts)) return null;
+  // a reply without a mention counts only when it is the plain yes a plan waits for; a message that names somebody is theirs, or comes as an app_mention too
+  if (e.type !== "app_mention" && !(e.type === "message" && !e.subtype && str(e.thread_ts) && /^yes[.!]?$/i.test(str(e.text).trim()))) return null;
+  return { adapter, channel: str(e.channel), thread: str(e.thread_ts) || str(e.ts), chatUser: str(e.user), text, isPublic: e.channel_type === "channel", at: new Date(Number(str(e.ts)) * 1000 || 0).toISOString() };
+}
+
+/** One call. On a 429 it waits as long as Retry-After says, then sends once more. */
+export async function sendWithWait(send: () => Promise<Response>): Promise<Response> {
+  const first = await send();
+  const wait = Number(first.headers.get("retry-after") ?? "");
+  if (first.status !== 429 || !Number.isFinite(wait) || wait < 0) return first;
+  await Bun.sleep(wait * 1000);
+  return send();
+}
+
+type Opener = () => Promise<string>;
+/** The listening loop: open an address, take envelopes, acknowledge each by its envelope_id, open again when the connection ends or the computer slept. */
+export async function socketListen(open: Opener, onEvent: (rawBody: string, eventId: string) => Promise<void>): Promise<{ stop(): void }> {
+  let stopped = false, current: (() => void) | null = null;
+  const again = (ms: number): void => { if (!stopped) setTimeout(() => { if (!stopped) connect().catch(() => again(REOPEN_MS)); }, ms); };
+  const connect = async (): Promise<void> => {
+    const url = await open();
+    if (stopped) return;
+    const ws = new WebSocket(url);
+    let over = false, tick = Date.now();
+    /** Ends this connection once, however it ended, and opens the next one. */
+    const end = (ms: number): void => { if (over) return; over = true; clearInterval(watch); try { ws.close(); } catch { /* already gone */ } again(ms); };
+    // a computer that slept keeps a connection the other side has dropped, and nothing says so: a jump of the clock does. The ping makes a dead line end.
+    const watch = setInterval(() => {
+      const gap = Date.now() - tick;
+      tick = Date.now();
+      if (gap > WATCH_MS * 3) end(0);
+      else if (ws.readyState === WebSocket.OPEN) { try { (ws as WebSocket & { ping?(): void }).ping?.(); } catch { end(0); } }
+    }, WATCH_MS);
+    watch.unref?.();
+    current = () => end(0);
+    ws.onmessage = (ev: MessageEvent) => {
+      let m: Record<string, unknown>;
+      try { m = asRec(JSON.parse(String(ev.data))); } catch { return; }
+      if (m.type === "disconnect") {
+        if (m.reason === "link_disabled") stopped = true;
+        if (m.reason !== "warning") end(1000);
+        return;
+      }
+      const envelope = str(m.envelope_id), payload = asRec(m.payload);
+      if (!envelope) return;
+      const took = payload.type === "event_callback" ? onEvent(JSON.stringify(payload), str(payload.event_id) || envelope) : Promise.resolve();
+      took.then(() => ws.send(JSON.stringify({ envelope_id: envelope }))).catch(() => { /* not acknowledged, so it is sent again */ });
+    };
+    ws.onclose = () => end(REOPEN_MS);
+  };
+  await connect();
+  return { stop: () => { stopped = true; current?.(); } };
+}
+
+const api = async (method: string, token: string, init: { type: string; body?: string }): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; reason: string; retryable: boolean }> => {
+  try {
+    const r = await sendWithWait(() => fetch(`${API}/${method}`, { method: "POST", headers: { "content-type": init.type, authorization: `Bearer ${token}` }, body: init.body }));
+    const j = asRec(await r.json().catch(() => null));
+    if (r.ok && j.ok === true) return { ok: true, value: j };
+    return { ok: false, reason: `${method} was refused: ${str(j.error) || `HTTP ${r.status}`}`, retryable: r.status === 429 || r.status >= 500 };
+  } catch { return { ok: false, reason: `${method} did not answer`, retryable: true }; }
+};
+
+/** The app description to paste, or "" when signed mode has no https address to name: such an app would be refused. */
+function manifestText(hubAddress: string | null, mode: "socket" | "signed"): string {
+  if (mode === "signed" && !hubAddress) return "";
+  return [
+    "display_information:",
+    "  name: Loki",
+    "features:",
+    "  bot_user:",
+    "    display_name: Loki",
+    "    always_online: true",
+    "oauth_config:",
+    "  scopes:",
+    "    bot:",
+    "      - app_mentions:read",
+    "      - channels:history",
+    "      - channels:read",
+    "      - chat:write",
+    "settings:",
+    "  event_subscriptions:",
+    ...(mode === "signed" ? [`    request_url: ${hubAddress!.replace(/\/+$/, "")}/v1/chat/in/slack`] : []),
+    "    bot_events:",
+    "      - app_mention",
+    "      - message.channels",
+    "  org_deploy_enabled: false",
+    `  socket_mode_enabled: ${mode === "socket"}`,
+    "  token_rotation_enabled: false",
+    "",
+  ].join("\n");
+}
+
+/** The seven steps of the setup, in the chat system's own words. The Hub's page shows them in this order, each beside what it needs. */
+const setupSteps = (mode: "socket" | "signed"): string[] => [
+  "Copy the app description.",
+  "Open api.slack.com/apps, press Create New App and choose From a manifest. Pick your workspace, choose YAML, paste the description over what is there, press Next and then Create. Then open Install App in the menu on the left, press Install to Workspace and press Allow.",
+  mode === "socket"
+    ? "Make the app level token: open Basic Information, find App-Level Tokens, press Generate Token and Scopes, give it any name, add the scope connections:write and press Generate. Copy the token. It starts with xapp-."
+    : "Find the signing secret: open Basic Information, find App Credentials, press Show beside Signing Secret and copy it.",
+  mode === "socket"
+    ? "Paste the two keys. The bot token is in the app's settings under OAuth & Permissions, named Bot User OAuth Token. It starts with xoxb-. The app level token is the one from step 3."
+    : "Paste the two keys. The bot token is in the app's settings under OAuth & Permissions, named Bot User OAuth Token. It starts with xoxb-. The signing secret is the one from step 3.",
+  mode === "socket" ? "Press Test." : "Press Test. Then open App Manifest in the app's settings and verify the request URL there, so that Slack sends messages to this Hub.",
+  "Match your chat user to your name on this Hub. In Slack, click your picture, choose Profile, open the menu with the three dots and choose Copy member ID. It starts with U.",
+  "In Slack, open a public channel, write /invite @Loki and send it. Then write @Loki and your question.",
+];
+
+export const slackChat: ChatAdapter = {
+  name: "slack",
+  setupUrl: "https://api.slack.com/apps?new_app=1",
+  steps: setupSteps,
+  keys: [
+    { env: CHAT_TOKEN_ENV, label: "Bot token (Bot User OAuth Token)", help: "It starts with xoxb-.", starts: "xoxb-" },
+    { env: CHAT_APP_TOKEN_ENV, label: "App level token", help: "It starts with xapp-.", starts: "xapp-", mode: "socket" },
+    { env: CHAT_SECRET_ENV, label: "Signing secret", help: "From App Credentials under Basic Information.", mode: "signed" },
+  ],
+  badUser: (id) => (/^[UW][A-Z0-9]{5,}$/.test(id) ? null : "That is not a member ID. In Slack, click your picture, choose Profile, open the menu with the three dots and choose Copy member ID. It starts with U."),
+  verify: chatVerify,
+  signed: chatSignedHeaders,
+  read: (rawBody) => readChatEvent("slack", rawBody),
+  async post(thread, text, env) {
+    const token = env[CHAT_TOKEN_ENV] ?? "";
+    if (!token) return { ok: false, reason: `${CHAT_TOKEN_ENV} is not set`, retryable: false };
+    // two stars mark bold in what a model writes and one star does here
+    const safe = text.replace(/\*\*([^*\n]+)\*\*/g, "*$1*").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const r = await api("chat.postMessage", token, { type: "application/json; charset=utf-8", body: JSON.stringify({ channel: thread.channel, thread_ts: thread.thread, text: safe }) });
+    return r.ok ? { ok: true, value: undefined } : r;
+  },
+  async whoAmI(env) {
+    const token = env[CHAT_TOKEN_ENV] ?? "";
+    if (!token) return { ok: false, reason: `${CHAT_TOKEN_ENV} is not set`, retryable: false };
+    const r = await api("auth.test", token, { type: "application/x-www-form-urlencoded" });
+    return r.ok ? { ok: true, value: { id: str(r.value.user_id), name: str(r.value.user), standIn: false } } : r;
+  },
+  async listen(env, onEvent) {
+    const token = env[CHAT_APP_TOKEN_ENV] ?? "";
+    if (!token) throw new Error(`${CHAT_APP_TOKEN_ENV} is not set`);
+    return socketListen(async () => {
+      const r = await api("apps.connections.open", token, { type: "application/x-www-form-urlencoded" });
+      if (!r.ok) throw new Error(r.reason);
+      return str(r.value.url);
+    }, onEvent);
+  },
+  manifest: manifestText,
+  async publicChannel(channel, env) {
+    const token = env[CHAT_TOKEN_ENV] ?? "";
+    if (!token) return false;
+    try {
+      const r = await fetch(`${API}/conversations.info?channel=${encodeURIComponent(channel)}`, { headers: { authorization: `Bearer ${token}` } });
+      const j = asRec(await r.json()), c = asRec(j.channel);
+      return j.ok === true && c.is_channel === true && c.is_private === false;
+    } catch { return false; }
+  },
+};
