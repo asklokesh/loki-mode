@@ -17,10 +17,11 @@ export function draftReason(verdict: Verdict, capHit: boolean): string | null {
 }
 // The PR body carries no model-tier line: the product reports Loki's own cost only, never a comparison with another model (the receipt keeps the model).
 export interface PrBodySection { name: string; text: string }
-/** "Read in this order", for a change of four files or more: what is not proven, what the repository protects, the other files largest first, then tests,
- *  then generated and lock files. Text in the pull request only; the receipt never holds it. */
-export function readingOrder(files: readonly { path: string; added: number; deleted: number }[], facts: { not_proven: readonly string[]; protected: readonly string[]; tests: readonly string[]; generated: readonly string[] }): PrBodySection | null {
-  if (files.length < 4) return null;
+export interface ReadRow { path: string; added: number; deleted: number; why: string }
+/** The reading order of a change of four files or more: what is not proven, what the repository protects, the other files largest first, then tests,
+ *  then generated and lock files. Every file with its reason; empty under four files. */
+export function readingRows(files: readonly { path: string; added: number; deleted: number }[], facts: { not_proven: readonly string[]; protected: readonly string[]; tests: readonly string[]; generated: readonly string[] }): ReadRow[] {
+  if (files.length < 4) return [];
   const named = (path: string): boolean => {
     const whole = new RegExp(`(^|[^\\w./-])${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w/-]|\\.\\w)`);
     return facts.not_proven.some((l) => whole.test(l));
@@ -34,8 +35,14 @@ export function readingOrder(files: readonly { path: string; added: number; dele
   };
   const all = files.map((f) => ({ ...f, rank: rank(f.path) }));
   all.sort((a, b) => a.rank - b.rank || b.added + b.deleted - (a.added + a.deleted) || a.path.localeCompare(b.path));
-  const lines = all.slice(0, 12).map((f, n) => `${n + 1}. ${quoteSafe(f.path)} (+${f.added} -${f.deleted}): ${why[f.rank]}`);
-  if (all.length > 12) lines.push(`and ${all.length - 12} more`);
+  return all.map((f) => ({ path: f.path, added: f.added, deleted: f.deleted, why: why[f.rank]! }));
+}
+/** "Read in this order": the first 12 rows as text in the pull request; the receipt never holds it. */
+export function readingOrder(files: readonly { path: string; added: number; deleted: number }[], facts: { not_proven: readonly string[]; protected: readonly string[]; tests: readonly string[]; generated: readonly string[] }): PrBodySection | null {
+  const rows = readingRows(files, facts);
+  if (!rows.length) return null;
+  const lines = rows.slice(0, 12).map((f, n) => `${n + 1}. ${quoteSafe(f.path)} (+${f.added} -${f.deleted}): ${f.why}`);
+  if (rows.length > 12) lines.push(`and ${rows.length - 12} more`);
   return { name: "Read in this order", text: lines.join("\n") };
 }
 /** What holds nothing, for a person: a reviewer's note in its own words, the files outside the request as one line, a known kind in its plain sentence. A
