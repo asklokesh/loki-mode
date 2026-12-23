@@ -97,8 +97,9 @@ export interface SourceControlAdapter {
   comment(a: HostAsk & { change: string; marker: string; body: string }): Promise<AdapterResult<{ posted: boolean }>>;
   /** Optional, and not one of HOST_CALLS: each row becomes a comment at its line of the change, read at head. A row carries its id as a hidden mark, and one
    *  whose mark is already on the change is not posted again (it counts as placed). A line the host refuses is skipped, with why. closed: each thread that
-   *  starts with Loki's own mark, posted by the account Loki posts with, gets one reply and is resolved; a thread somebody else wrote in gets the reply and stays open. */
-  placeFindings?(a: HostAsk & { change: string; head: string; rows: readonly FindingRow[]; closed?: readonly ClosedRow[] }): Promise<AdapterResult<PlacedFindings>>;
+   *  starts with Loki's own mark, posted by the account Loki posts with, gets one reply and is resolved; a thread somebody else wrote in gets the reply and stays open.
+   *  leave: findings whose threads are not touched: one still open, or one Loki resolved before, so a thread that is open again was opened by a person. */
+  placeFindings?(a: HostAsk & { change: string; head: string; rows: readonly FindingRow[]; closed?: readonly ClosedRow[]; leave?: readonly string[] }): Promise<AdapterResult<PlacedFindings>>;
   /** A commit status on a head sha: the loki/receipt status, or the one named by context. */
   setStatus(a: { repoDir: string; sha: string; state: "success" | "failure"; description: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv; context?: string }): Promise<AdapterResult>;
   /** ignore: the name of a status that is Loki's own answer, which is not a check of the change. */

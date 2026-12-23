@@ -149,7 +149,7 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
         if (r.code === 0) placed.push(row.id); else skipped.push({ id: row.id, why: /HTTP 422/.test(r.stderr) ? "the code host refused this line" : `gh exit ${r.code}` });
       }
       const settled: string[] = [];
-      if (a.closed) await settle(t.slug, Number(a.change), a.closed, new Set(a.rows.map((r) => r.id)), t.env, settled, skipped);
+      if (a.closed) await settle(t.slug, Number(a.change), a.closed, new Set([...a.rows.map((r) => r.id), ...(a.leave ?? [])]), t.env, settled, skipped);
       return { ok: true, value: { placed, settled, skipped } };
     },
     async setStatus(a): Promise<AdapterResult> {

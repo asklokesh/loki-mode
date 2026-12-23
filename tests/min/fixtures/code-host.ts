@@ -159,6 +159,8 @@ for (const kind of ["gitlab", "forgejo"] as const) for (const r of (await runHos
     const one = await ask(), two = await ask();
     say(one.ok && one.value.settled.join() === "t3" && two.ok && two.value.settled.length === 0 && s.threads.map((d) => d.notes.length).join() === "1,3,2" && s.threads.map((d) => d.notes[0]!.resolved).join() === "false,false,true", "gitlab: another account's thread is never touched, a person's thread gets one reply and stays open, a lost resolve is finished with no second reply");
     s.threads[2]!.notes[0]!.resolved = false;
+    const kept = await gitlabAdapter().placeFindings!({ repoDir: r, pinnedOrigin: at, env: { ...process.env, LOKI_GITLAB_TOKEN: "k" }, change: "1", head: "a".repeat(40), rows: [], closed: [], leave: ["t3"] });
+    say(kept.ok && kept.value.settled.length === 0 && !s.threads[2]!.notes[0]!.resolved, "gitlab: a thread Loki resolved before and a person opened again stays open");
     const bare = await gitlabAdapter().placeFindings!({ repoDir: r, pinnedOrigin: at, env: { ...process.env, LOKI_GITLAB_TOKEN: "k" }, change: "1", head: "a".repeat(40), rows: [], closed: [] });
     say(bare.ok && bare.value.settled.join() === "t3" && s.threads.map((d) => d.notes.length).join() === "1,3,2", "gitlab: a lost resolve is finished on a later run that names no closed finding, and nothing else is touched");
     say(forgejoAdapter().placeFindings === undefined, "forgejo: it is asked to place and resolve nothing");

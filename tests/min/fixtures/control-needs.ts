@@ -88,6 +88,9 @@ try {
   const on = await card();
   if (on?.by_itself !== "Loki goes on with this by itself today, inside the 3 a day set for this repository.") throw new Error(`sentence: ${on?.by_itself}`);
   if (on.actions.some((a: { id: string; primary: boolean }) => a.id === "start_again" && a.primary)) throw new Error("the button is still primary");
+  db.$client.query("insert into comment_acts (org_id, pr_url, words_sha, at) values (?, 'https://github.com/o/r/pull/7', 'held', '2026-12-21T10:00:00.000Z')").run(org);
+  if ((await card())?.by_itself) throw new Error("a card whose checks hold the take back still says Loki goes on");
+  db.$client.query("delete from comment_acts").run();
   db.$client.query("update backlog_take set answer_comments = 1").run();
   const off = await card();
   if (off?.by_itself || !off?.actions.some((a: { id: string; primary: boolean }) => a.id === "start_again" && a.primary)) throw new Error(`words only: ${JSON.stringify(off)}`);

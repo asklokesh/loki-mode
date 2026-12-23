@@ -245,8 +245,19 @@ export function mount(ctx: RouteCtx): void {
   const tell = (org: string, repo: string, num: string, say: string): void => {
     const was = takeOf(org, repo)?.last_say ?? "";
     if (was === say || (was.startsWith("Went on with ") && !new RegExp(`pull request ${num}\\b`).test(was))) return;
-    const day = today();
-    sqlite.query("update backlog_take set taken_today = case when last_day = ? then taken_today else 0 end, last_day = ?, last_say = ? where org_id = ? and repo = ?").run(day, day, say, org, repo);
+    // the day is left alone: writing it here would skip today's sort after one that could not be read
+    sqlite.query("update backlog_take set last_say = ? where org_id = ? and repo = ?").run(say, org, repo);
+  };
+  /** Loki may go on by itself after this run: not one a person or a limit stopped, nor one a person marked as not trusted. */
+  const mayFollow = (org: string, w: Ran): boolean => {
+    const lines = resultLines(db, w.source, w.run, "open");
+    if (!lines || lines.ended === "stopped" || stoppedFor(sqlite, { org, run: w.run })) return false;
+    return !sqlite.query("select 1 x from run_trust where source_id = ? and run_id = ? and state = 'not_trusted'").get(w.source, w.run);
+  };
+  /** Keeps whether the checks of a pull request hold Loki back, for Needs you (needs.ts byItself), which promises nothing while they do. */
+  const markHeld = (org: string, pr: string, held: boolean): void => {
+    if (held) sqlite.query("insert or replace into comment_acts (org_id, pr_url, words_sha, at) values (?, ?, 'held', ?)").run(org, pr, new Date().toISOString());
+    else sqlite.query("delete from comment_acts where org_id = ? and pr_url = ? and words_sha = 'held'").run(org, pr);
   };
   /** True while a start of this issue is still queued or with a runner: nothing is said about a try that has not ended. */
   const onItsWay = (repo: string, issue: string): boolean =>
@@ -274,12 +285,13 @@ export function mount(ctx: RouteCtx): void {
     if (pr.state !== "open") return "hold";
     if (!pr.head || !pr.base) return "unread";
     // gh exits non-zero while checks are pending or failed and still prints the list
-    const c = await gh(["pr", "checks", num, "--repo", name, "--json", "name,bucket"]);
-    let rows: { name?: unknown; bucket?: unknown }[];
+    const c = await gh(["pr", "checks", num, "--repo", name, "--json", "name,bucket,state"]);
+    let rows: { name?: unknown; bucket?: unknown; state?: unknown }[];
     try { rows = JSON.parse(c.stdout) as typeof rows; if (!Array.isArray(rows)) return "unread"; } catch { return /no checks reported/i.test(c.stderr) ? null : "unread"; }
     const theirs = rows.filter((x) => !String(x.name ?? "").startsWith("loki/"));
     if (theirs.some((x) => x.bucket === "pending")) return "hold";
-    const failed = [...new Set(theirs.filter((x) => x.bucket === "fail").map((x) => String(x.name ?? "")))].sort();
+    // gh counts a check that asks a person to act as failed; no start of Loki can answer it
+    const failed = [...new Set(theirs.filter((x) => x.bucket === "fail" && x.state !== "ACTION_REQUIRED").map((x) => String(x.name ?? "")))].sort();
     if (failed.length === 0) return null;
     const base = await failedOn(name, pr.base);
     if (!base) return "unread";
@@ -341,8 +353,9 @@ export function mount(ctx: RouteCtx): void {
           else if (!onItsWay(repo, w.issue)) tell(org, repo, m[2]!, `Did not go on with pull request ${m[2]}: these words were answered once already. Write what is different.`);
         }
       }
-      if (!cause && bits & ON_ITSELF) {
+      if (!cause && bits & ON_ITSELF && mayFollow(org, w)) {
         const red = await redChecks(org, repo, w, m[1]!, m[2]!);
+        markHeld(org, w.pr, red === "hold" || red === "unread");
         if (red === "unread") { wait(key, UNREAD); continue; }
         if (red === "hold") continue;
         cause = red ?? ownTurn(org, repo, w, m[2]!);

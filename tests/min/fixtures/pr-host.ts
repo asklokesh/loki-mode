@@ -88,6 +88,8 @@ check(calls.filter((c) => c.what === "status").length === 1, "P6 the receipt sta
   const ask = { repoDir: G, pinnedOrigin: "https://github.com/acme/calc.git", change: "7", head: "a".repeat(40), rows: [] };
   const one = await githubAdapter({ gh }).placeFindings!({ ...ask, closed: [] });
   check(one.ok && one.value.settled.join() === "a1" && sent.length === 1 && sent[0]!.includes("resolveReviewThread") && sent[0]!.includes("T-a1"), "P8 a replied thread is resolved with no second reply, and one a person wrote in stays open", JSON.stringify([one, sent]));
+  const theirs = await githubAdapter({ gh }).placeFindings!({ ...ask, closed: [], leave: ["a1"] });
+  check(theirs.ok && theirs.value.settled.length === 0 && sent.length === 1, "P8b a thread Loki resolved before and a person opened again stays open", JSON.stringify([theirs, sent]));
   readable = false; const two = await githubAdapter({ gh }).placeFindings!({ ...ask, closed: [{ id: "a1", text: "Closed." }] });
   check(two.ok && two.value.skipped.length === 1 && /could not be read/.test(two.value.skipped[0]!.why), "P9 an unreadable thread list is returned with its reason", JSON.stringify(two));
 }

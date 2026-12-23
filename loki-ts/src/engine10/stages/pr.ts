@@ -591,8 +591,10 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const rows = findingRows(sealedReceipt), closed = closedFindingRows(sealedReceipt), change = /\/(\d+)\/?$/.exec(url)?.[1];
   // A continued change: what the earlier run could not close goes with this run's closed findings, and the host is asked again even when there is nothing new.
   const before = cont?.continues?.run_id, stillOpenIds = new Set(openFindings(sealedReceipt).map((d) => d.id));
+  const resolved = new Set<string>(); // threads an earlier run of this change resolved: one that is open again was opened by a person and stays theirs
   if (before && /^[A-Za-z0-9_-]+$/.test(before)) {
     const d = readEvents(join(dirname(ctx.runDir), before, "events.jsonl")).findLast((e) => e.type === "pr.findings")?.data;
+    for (const key of ["settled", "settled_before"]) for (const id of Array.isArray(d?.[key]) ? (d[key] as unknown[]) : []) if (typeof id === "string") resolved.add(id);
     for (const x of ((d?.["unsettled"] ?? d?.["skipped"]) as { id?: unknown }[] | undefined) ?? []) {
       const id = x?.id;
       if (typeof id === "string" && !stillOpenIds.has(id) && !closed.some((c) => c.id === id)) closed.push({ id, text: "Closed: a later check of this change no longer finds it." });
@@ -600,8 +602,8 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   }
   if ((rows.length || closed.length || cont) && change && !localOk && (verdict !== "FAILED" || sealedReceipt?.["head_sha"] === pushedSha) && stillHeld()) {
     const host = statusHost ?? (await import("../../integrations/github.ts")).githubAdapter(); // a host without the call changes nothing
-    const at = await host.placeFindings?.({ repoDir: ctx.repoDir, pinnedOrigin, env: statusHost ? hostEnv(statusHost, env) : env, change, head: pushedSha, rows: rows.map((r) => ({ ...r, text: noLocalPaths(r.text, ctx.repoDir) })), ...(closed.length || cont ? { closed } : {}) });
-    if (at?.ok) ctx.emit("pr.findings", "pr", { placed: at.value.placed, settled: at.value.settled, skipped: at.value.skipped, unsettled: at.value.skipped.filter((x) => !rows.some((r) => r.id === x.id)) });
+    const at = await host.placeFindings?.({ repoDir: ctx.repoDir, pinnedOrigin, env: statusHost ? hostEnv(statusHost, env) : env, change, head: pushedSha, rows: rows.map((r) => ({ ...r, text: noLocalPaths(r.text, ctx.repoDir) })), ...(closed.length || cont ? { closed, leave: [...new Set([...stillOpenIds, ...resolved])] } : {}) });
+    if (at?.ok) ctx.emit("pr.findings", "pr", { placed: at.value.placed, settled: at.value.settled, ...(resolved.size ? { settled_before: [...resolved] } : {}), skipped: at.value.skipped, unsettled: at.value.skipped.filter((x) => !rows.some((r) => r.id === x.id)) });
     const unplaced = at?.ok ? at.value.skipped.filter((x) => rows.some((r) => r.id === x.id)).length : 0, unsettled = at?.ok ? at.value.skipped.length - unplaced : 0;
     const miss = !at ? null : !at.ok ? at.reason : [unplaced ? `${unplaced} of ${rows.length} findings were not placed at a line and stay in the pull request text` : "", unsettled ? `${unsettled} threads of closed findings were left as they were` : ""].filter(Boolean).join("; ") || null;
     if (miss) process.stderr.write(`loki: ${miss}\n`);

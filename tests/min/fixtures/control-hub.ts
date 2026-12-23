@@ -1975,7 +1975,7 @@ await leg("words on Loki's pull request: off unless asked, once for the same wor
 });
 // Plants, each alone: the bits not read apart; the pending checks not read; the failed names or the head not kept in comment_acts; the base branch not read; closedNothing always false.
 await leg("a take that goes on by itself: once for a red head, never on a pending check, on the same failure, on a failure of the main branch, or after a try that closed nothing", async () => {
-  let head = "a".repeat(40), checks = [{ name: "build", bucket: "pending" }], base: string[] = [];
+  let head = "a".repeat(40), checks: { name: string; bucket: string; state?: string }[] = [{ name: "build", bucket: "pending" }], base: string[] = [];
   const gh = async (args: string[]) => {
     const p = args[1] ?? "", said = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
     if (args[0] === "pr" && p === "checks") return said(checks);
@@ -2025,6 +2025,18 @@ await leg("a take that goes on by itself: once for a red head, never on a pendin
     await put(t, "s1", "w-three", { ...R, notProven: ["the full test run passes"] });
     await tick();
     eq([items(), String(say()).startsWith("Went on with pull request 41: the next step was Loki's own, ")], [2, true], "a try that left fewer open is followed by one more");
+    over();
+    checks = [{ name: "sign-off", bucket: "fail", state: "ACTION_REQUIRED" }];
+    await tick();
+    eq(items(), 2, "a check that asks a person to act starts none");
+    checks = [{ name: "types", bucket: "fail", state: "FAILURE" }];
+    head = "c".repeat(40);
+    sql.query("insert into run_trust (source_id, run_id, org_id, state, why, marked_by, marked_at) values ('s1', 'w-three', ?, 'not_trusted', 'odd', 'owner', ?)").run(org, ts());
+    await tick();
+    eq(items(), 2, "a run a person marked as not trusted is not followed by itself");
+    sql.query("delete from run_trust").run();
+    await tick();
+    eq(items(), 3, "with the mark gone it goes on");
   } finally {
     end();
   }

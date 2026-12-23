@@ -1272,10 +1272,14 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       if (!o.task && item.kind === "look") {
         // a look of another repository is read in a clone of its own (the brief argument only makes itemPlace clone), removed once the reader has answered
         const copy = anyRepo && item.repo && item.repo !== repo && !isLocalRepo(item.repo) ? itemPlace(d.lokiDir, item, "look", o.ci.env ?? process.env) : null;
+        if (copy) await beat(); // no beat went out while git copied: a stop or a lost lease is heard before the paid read
         const said = copy && "fail" in copy
           ? { answer: null, why: `The look could not get a copy of this repository: ${copy.fail.replace(/\.$/, "")}.`, usd: null, commit: null }
+          : copy && lost ? { answer: null, why: "It was stopped before it was finished.", usd: null, commit: null }
           : await lookItem(item.request, copy ? copy.cwd : join(d.lokiDir, ".."), o.ci.env ?? process.env, runAbort.signal).catch((e: unknown) => ({ answer: null, why: `The reader could not be started: ${e instanceof Error ? e.message : String(e)}`, usd: null, commit: null }));
-        if (copy && "cwd" in copy) rmSync(copy.cwd, { recursive: true, force: true });
+        if (copy && "cwd" in copy) {
+          try { rmSync(copy.cwd, { recursive: true, force: true }); } catch { /* a paid answer is sent all the same */ }
+        }
         // also when this runner is being stopped: the item ends here with its cost, so no other runner pays for the same look
         if (!lost) { try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/complete`, leased(token, epoch, { result: said })); } catch { /* the lease expires */ } }
         d.err(`loki queue ${name}: ${item.id}: look ${said.why === null ? "done" : `gave no answer: ${said.why}`}\n`);

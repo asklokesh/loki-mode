@@ -168,7 +168,7 @@ const fail = (reason: string, retryable = false): { ok: false; reason: string; r
 /** Open findings at their lines, then the threads of the closed ones. A mark already on the change is not posted again. A reply or a resolve goes only to a thread
  *  whose first note carries Loki's mark and was posted by the account of the key; one somebody else wrote in gets one reply and stays open. A reply already there with
  *  the thread still open and nobody else in it gets the resolve alone. */
-async function restFindings(t: RestThreads, w: Wire, change: string, head: string, rows: readonly FindingRow[], closed: readonly ClosedRow[] | undefined): Promise<AdapterResult<PlacedFindings>> {
+async function restFindings(t: RestThreads, w: Wire, change: string, head: string, rows: readonly FindingRow[], closed: readonly ClosedRow[] | undefined, leave: readonly string[] = []): Promise<AdapterResult<PlacedFindings>> {
   const placed: string[] = [], settled: string[] = [], skipped: { id: string; why: string }[] = [];
   if (!rows.length && !closed) return { ok: true, value: { placed, settled, skipped } };
   const seen = await t.list(w, change);
@@ -187,7 +187,7 @@ async function restFindings(t: RestThreads, w: Wire, change: string, head: strin
     if (r.ok) placed.push(row.id); else skipped.push({ id: row.id, why: r.reason });
   }
   // open threads of a finding that is not open now, and that has a closing text to post or already holds one
-  const open = new Set(rows.map((r) => r.id)), left = !closed ? [] : seen.value.flatMap((th) => {
+  const open = new Set([...rows.map((r) => r.id), ...leave]), left = !closed ? [] : seen.value.flatMap((th) => {
     const id = /^<!-- loki-finding:([A-Za-z0-9_.:-]{1,100}) -->/.exec(th.notes[0]?.body ?? "")?.[1];
     if (th.resolved || !id || open.has(id)) return [];
     const c = closed.find((x) => x.id === id);
@@ -300,7 +300,7 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
       const t = await keyed(a); if (!("w" in t)) return t;
       const id = changeId(a.change);
       if (!id || !/^[0-9a-f]{40}$/.test(a.head)) return bad("the change number or the head");
-      return restFindings(d.threads!, t.w, id, a.head, a.rows, a.closed);
+      return restFindings(d.threads!, t.w, id, a.head, a.rows, a.closed, a.leave);
     } } : {}),
     async setStatus(a) {
       if (!/^[0-9a-f]{40}$/.test(a.sha)) return fail("the head is not a full commit id");
