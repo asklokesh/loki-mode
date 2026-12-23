@@ -4,6 +4,7 @@
 import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createApp } from "./app.ts";
+import { storeLabel } from "../db/migrate.ts";
 import { background, failureOf } from "./error_words.ts";
 import { queueOn } from "./routes/queue.ts";
 import { readShare } from "./routes/door.ts";
@@ -20,11 +21,13 @@ if (refusal) {
 }
 const bindHost = process.env.LOKI_CONTROL_HOST || "127.0.0.1";
 // An error nobody was waiting for never ends the Hub without a word: it is one line in the log and the Hub goes on. It ends only when it can no longer work.
+const storeName = storeLabel(process.env.LOKI_CONTROL_DB ?? "control.db");
 let hubDb: { query: (q: string) => { get: () => unknown } } | null = null;
-const cannotWork = (why: string): never => { console.error(`loki control: the Hub stopped: ${why}. What was saved before is kept. Start it again with: loki control serve. To see the details, set LOKI_DEBUG=1.`); process.exit(1); };
+// exit 2: the wrapper does not start it again, so a removed database is never quietly replaced by an empty one
+const cannotWork = (why: string, err?: unknown): never => { console.error(`loki control: the Hub stopped: ${why}. Nothing was deleted by the Hub. Check the database file and its disk, then start it again with: loki control serve. ${process.env.LOKI_DEBUG === "1" ? String((err as Error | undefined)?.stack ?? "") : "To see the details, start it with LOKI_DEBUG=1."}`); process.exit(2); };
 const unexpected = (where: string) => (err: unknown): void => {
-  if (!hubDb) cannotWork(`it could not start (${String((err as Error | null)?.message ?? err).split("\n")[0]})`);
-  try { hubDb!.query("select 1 from sources limit 1").get(); } catch (e) { if (failureOf(e) !== null) cannotWork(`its database cannot be read (${(e as Error).message.split("\n")[0]})`); }
+  if (!hubDb) cannotWork(`it could not start (${String((err as Error | null)?.message ?? err).split("\n")[0]}; database ${storeName})`, err);
+  try { hubDb!.query("select 1 from sources limit 1").get(); } catch (e) { if (failureOf(e) !== null) cannotWork(`its database cannot be read (${(e as Error).message.split("\n")[0]})`, e); }
   background(where, err);
 };
 process.on("uncaughtException", unexpected("background work"));
