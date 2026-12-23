@@ -12,14 +12,20 @@ import { currentActor, viewOf } from "../auth.ts";
 import { mayAct } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 
-export type SwitchName = "chat" | "choose_model" | "tools" | "signals" | "a2a";
-const NAMES: readonly SwitchName[] = ["chat", "choose_model", "tools", "signals", "a2a"];
+export type SwitchName = "chat" | "choose_model" | "tools" | "signals" | "a2a" | "saved_env" | "footprint" | "backlog" | "preview" | "numbers" | "events_out";
+const NAMES: readonly SwitchName[] = ["chat", "choose_model", "tools", "signals", "a2a", "saved_env", "footprint", "backlog", "preview", "numbers", "events_out"];
 const SAY: Record<SwitchName, string> = {
   chat: "People may ask for work from chat.",
   choose_model: "Loki may choose the model for a piece of work.",
   tools: "Runs may call the company's tools.",
   signals: "Other systems may send signals that become proposals.",
   a2a: "Other agents may ask this Hub for work.",
+  saved_env: "A set-up environment may be saved for a repository and started again.",
+  footprint: "Work that touches the same files as running work may wait for it.",
+  backlog: "Loki may read a repository's open issues and sort them.",
+  preview: "A running preview of an app may be shown, and what people point at in it kept.",
+  numbers: "A named number may be read from a connected source before and after a change.",
+  events_out: "This Hub may send events to the address you set.",
 };
 
 const ownerId = (sqlite: Database): string => (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
