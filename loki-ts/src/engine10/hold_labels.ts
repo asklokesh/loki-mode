@@ -12,7 +12,7 @@ import { currentAttempt, outcomeOf, prFailureOf, pushByHand, reasonOf, usageLimi
 import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
 import type { BlameLayer } from "../metrics/blame.ts";
 import { atomicWriteJson } from "../util/atomic.ts";
-import { maskOutbound } from "../util/redact.ts"; import { sessionWords } from "../util/withheld.ts";
+import { UNSAFE_TERMINAL_CHARS_RE, maskOutbound } from "../util/redact.ts"; import { sessionWords } from "../util/withheld.ts";
 import { clipWords, collapseNotProven, firstSentence } from "../util/term_width.ts";
 import { defectsIn, DEFECT_OPEN_LEAD, openFindings, readVerdict, type Defect } from "../util/label_gate.ts"; import { faultDid, faultOf } from "./receipt_story.ts";
 
@@ -678,7 +678,7 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   const given = dl.label === "VERIFIED" || dl.label === "ALREADY_SATISFIED", good = given && !tampered && !short, say = short ? undefined : dl.next;
   const why = good || say ? null : endItem({ events: ev, ended, started, outcome, tampered, sealed: o.receipt !== null || o.events.some((e) => e.type === "receipt.sealed"), cutOff: cutOff ? np.find((n) => /^worker (killed|stopped) by /.test(n)) ?? "" : null });
   const failing = facts.verdict === "FAILED" && !dl.items.some((i) => i.kind === "a check fails") ? (facts.failingChecks ?? []).map((n): DisplayItem => ({ kind: "a check fails", class: "work", what: "a check failed", file: n, todo: "", raw: n })) : [];
-  const pr = s(end["pr_url"]) ?? s(o.events.findLast((e) => e.type === "pr.opened")?.data["url"]), clean = (t: string): string => noLocalPaths(t, o.repoDir);
+  const pr = s(end["pr_url"]) ?? s(o.events.findLast((e) => e.type === "pr.opened")?.data["url"]), clean = (t: string): string => noLocalPaths(t, o.repoDir).replace(UNSAFE_TERMINAL_CHARS_RE, " ").replace(/\uFFFD+/g, "?"); // a provider can end its session with any bytes: only printable characters reach a person
   const unopened = pr || facts.prExists ? null : prFailureOf(np, o.runId), notOpen: DisplayItem[] = unopened ? [{ ...UNOPENED[unopened.kind], ...(unopened.kind === "failed" && unopened.class ? { what: `${UNOPENED.failed.what} (${unopened.class})`, cause: unopened.class === "policy" ? "person" as const : unopened.class === "no-diff" ? "change" as const : "environment" as const } : {}), file: unopenedAt(unopened), todo: "", raw: unopened.why }] : [];
   const items = [...notOpen, ...(given || tampered ? [] : askedFirst([...failing, ...dl.items]).filter((i) => unopened?.kind !== "secret" || (i.kind !== "secret match" && i.file !== "security scan")))], dead = good || say || ended === "stopped" || why?.kind === "provider" ? null : deadSessionItem(ev), all = [...(dead ? [dead] : []), ...(why ? [why] : []), ...items]; // the failed scan and the seal's hold are the same match: one item
   const left = all.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: clean(plainWords(`${i.what}${i.file ? `: ${i.file}` : ""}`)), cause: i.cause !== undefined ? i.cause : causeOfKind(i.kind), raw: clean(i.raw), ...(i === why || i === dead ? {} : cleanBasis(basisOfItem(i), clean)) })); // `why` is how the run ended, not a hold
