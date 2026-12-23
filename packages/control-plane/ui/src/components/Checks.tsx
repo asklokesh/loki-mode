@@ -8,7 +8,7 @@ import { getWork, HttpError } from "../api";
 import { ago, plainScope } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
-import { Button, SidePanel, TextField, toast } from "./Controls";
+import { Button, SidePanel, TextField, CopyButton, Tip } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { filtersOf, repoTabs } from "./Repos";
 import { Empty, ErrorNote, FactList, Loading, Note, NotAllowed, Time } from "./Status";
@@ -135,12 +135,11 @@ export function blocksOf(lines: readonly string[]): Block[] {
 const Text = ({ s }: { s: string }): ReactNode => s.split(/(`[^`]+`)/).map((x, i) => (i % 2 ? <code key={i} className="lk-mono">{x.slice(1, -1)}</code> : x));
 /** The check's line when Loki knows no command to suggest: a person has to fill it in, so it is not offered to copy. */
 const PLACEHOLDER = /^Check: `<the test command/m;
-const copyText = (text: string): void => { try { void navigator.clipboard.writeText(text).then(() => toast({ text: "Copied." }), () => toast({ text: "Your browser did not allow copying. Select the text and copy it.", error: true })); } catch { toast({ text: "Your browser did not allow copying. Select the text and copy it.", error: true }); } };
 const Blocks = ({ lines, copy }: { lines: readonly string[]; copy?: string }): ReactNode => blocksOf(lines).map((b, i) =>
   b.t === "p" ? <p key={i} className="lk-text"><Text s={b.text} /></p>
     : b.t === "list" ? <div key={i}>{b.items.map((x, j) => <p key={j} className="lk-text"><Text s={x} /></p>)}</div>
-    : copy && !b.cut && !PLACEHOLDER.test(b.text) ? <div key={i}><pre className="lk-code">{b.text}</pre><Button small icon="copy" onClick={() => copyText(b.text)}>{copy}</Button></div>
-    : <div key={i}><pre className="lk-code">{b.text}</pre>{b.cut ? <p className="lk-text lk-f2">This text is too long to show whole. Open the pull request on GitHub to copy all of it.</p> : copy ? <p className="lk-text lk-f2">Replace the part in angle brackets with your test command first.</p> : null}</div>);
+    : copy && !b.cut && !PLACEHOLDER.test(b.text) ? <div key={i}><pre className="lk-code lk-long">{b.text}</pre><CopyButton small text={b.text} label={copy} /></div>
+    : <div key={i}><pre className="lk-code lk-long">{b.text}</pre>{b.cut ? <p className="lk-text lk-f2">This text is too long to show whole. Open the pull request on GitHub to copy all of it.</p> : copy ? <p className="lk-text lk-f2">Replace the part in angle brackets with your test command first.</p> : null}</div>);
 
 // ---- one pull request ----
 const web = (u: string | null | undefined): string | null => (u && /^https:\/\//.test(u) ? u : null);
@@ -189,8 +188,8 @@ function Detail({ r, checked, now, onClose }: { r: CheckRow; checked: boolean; n
         <section className="lk-field">
           <h3 className="lk-label">The first error</h3>
           <p className="lk-text"><Text s={t.errorSays[0] ?? ""} /></p>
-          <pre className="lk-code">{t.firstError}</pre>
-          <div><Button small icon="copy" onClick={() => copyText(t.firstError!)}>Copy the error</Button></div>
+          <pre className="lk-code lk-long">{t.firstError}</pre>
+          <div><CopyButton small text={t.firstError} label="Copy the error" /></div>
           {t.errorSays[1] ? <p className="lk-text"><Text s={t.errorSays[1]} /></p> : null}
         </section>
       ) : null}
@@ -198,12 +197,12 @@ function Detail({ r, checked, now, onClose }: { r: CheckRow; checked: boolean; n
         <section className="lk-field">
           <h3 className="lk-label">What to do next</h3>
           {line ? <p className="lk-text">{line}</p> : null}
-          {!t.next.length ? null : aside ? <details><summary>How to have the change proven too</summary><Blocks lines={t.next} copy="Copy" /></details> : <Blocks lines={t.next} copy="Copy" />}
+          {!t.next.length ? null : aside ? <details><summary className="lk-tap">How to have the change proven too</summary><Blocks lines={t.next} copy="Copy" /></details> : <Blocks lines={t.next} copy="Copy" />}
         </section>
       ) : null}
       {t.parts.length || t.commits ? (
         <details>
-          <summary>Details</summary>
+          <summary className="lk-tap">Details</summary>
           {t.parts.map((p, i) => <section key={i} className="lk-field"><h3 className="lk-label">{p.name}</h3>{p.from ? <p className="lk-text lk-f2">From {p.from}.</p> : null}<Blocks lines={p.lines} /></section>)}
           {t.commits ? <section className="lk-field"><h3 className="lk-label">Where it ran</h3><p className="lk-text"><Text s={t.commits} /></p></section> : null}
         </details>
@@ -244,20 +243,20 @@ function AddRepo({ added, onAdd, onRemove }: { added: readonly string[]; onAdd?:
   const [v, setV] = useState(""), [bad, setBad] = useState(false);
   return (
     <form onSubmit={(e) => { e.preventDefault(); const r = ownerName(v); if (!r) { setBad(true); return; } setBad(false); setV(""); onAdd?.(r); }}>
-      <TextField label="Repository on GitHub" value={v} onChange={(e) => { setV(e.target.value); setBad(false); }} placeholder="owner/name" autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-invalid={bad}
+      <TextField label="Repository on GitHub" value={v} onChange={(e) => { setV(e.target.value); setBad(false); }} placeholder="owner/name" kind="code" aria-invalid={bad}
         error={bad ? "Write it as owner/name, the way it reads in its GitHub address." : undefined} />
-      <div><Button type="submit">Add it to this page</Button></div>
-      {added.map((r) => <p key={r} className="lk-line">{r} <Button kind="plain" small onClick={() => onRemove?.(r)} aria-label={`Remove ${r} from this page`}>Remove</Button></p>)}
+      <div><Button type="submit" className="lk-tap">Add it to this page</Button></div>
+      {added.map((r) => <p key={r} className="lk-line">{r} <Button kind="plain" small className="lk-tap" onClick={() => onRemove?.(r)} aria-label={`Remove ${r} from this page`}>Remove</Button></p>)}
     </form>
   );
 }
 
 const columns = (now: number, at: string, query: Readonly<Record<string, string>>): Column<CheckRow>[] => [
-  { key: "pr", label: "Pull request", cell: (r) => <><a className="lk-name lk-cut" href={withQuery(at, { ...query, pr: r.key })} title={r.pr.title}>{r.pr.title}</a><span className="lk-f3 lk-xs lk-line">#{r.pr.number}{r.pr.author ? ` by ${r.pr.author}` : ""}</span></> },
+  { key: "pr", label: "Pull request", cell: (r) => <><a className="lk-name lk-cut" href={withQuery(at, { ...query, pr: r.key })}>{r.pr.title}</a><span className="lk-f3 lk-xs lk-line">#{r.pr.number}{r.pr.author ? ` by ${r.pr.author}` : ""}</span></> },
   { key: "repo", label: "Repository", w: 200, from: 1280, cell: (r) => r.repo },
   { key: "result", label: "Result", w: 188, cell: (r) => <Result state={r.state} /> },
-  { key: "why", label: "Why", w: 360, from: 1400, cell: (r) => <span className="lk-cut" title={sentenceOf(r.pr.check)}>{sentenceOf(r.pr.check)}</span> },
-  { key: "updated", label: "Updated", w: 112, cell: (r) => (when(r.pr) ? <Time at={when(r.pr)} now={now} /> : <span className="lk-f3" title="Not known">-</span>) },
+  { key: "why", label: "Why", w: 360, from: 1400, cell: (r) => <span className="lk-cut">{sentenceOf(r.pr.check)}</span> },
+  { key: "updated", label: "Updated", w: 112, cell: (r) => (when(r.pr) ? <Time at={when(r.pr)} now={now} /> : <Tip text="Not known"><span className="lk-f3">-</span></Tip>) },
 ];
 
 export function ChecksView({ known, knownError = null, listing = false, added = [], reads, query = {}, now = Date.now(), onFilter, onRefresh, onAdd, onRemove, at = href.hub("checks") }: ChecksViewProps) {
@@ -308,7 +307,7 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
       )}
       <div className="lk-pad lk-nobot lk-notes">
       {notHere ? null : [...failed].map(([e, rs]) => <Note key={e} tone="warn">Could not read {rs.join(", ")}. {plainScope(e)}{signIn(e)}</Note>)}
-      {knownError && known !== null && !picked ? <Note tone="warn">Could not list every repository Loki has worked in. {knownError} <Button small onClick={onRefresh}>Try again</Button></Note> : null}
+      {knownError && known !== null && !picked ? <Note tone="warn">Could not list every repository Loki has worked in. {knownError} <Button small className="lk-tap" onClick={onRefresh}>Try again</Button></Note> : null}
       {!some && settled && all.length > 0 ? <Note tone="warn">None of these pull requests has a Loki verify check. <a href={href.repo(all[0]!.repo, "checks")}>Set it up on a repository's page.</a></Note> : null}
       </div>
       <div className="lk-scroll" tabIndex={0} aria-label="Pull requests" aria-busy={busy}>
@@ -322,11 +321,11 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
       </div>
       {notHere || asked.length === 0 ? null : (
         <div className="lk-pad">
-          <details><summary>How to read this</summary>
+          <details><summary className="lk-tap">How to read this</summary>
             {ORDER.filter((s) => !RARE.includes(s) || all.some((r) => r.state === s)).map((s) => <section key={s} className="lk-field"><Result state={s} /><p className="lk-text lk-f2">{STATES[s].means}</p></section>)}
             <p className="lk-text">Verified and Tested show that tests went from failing to passing. They do not show that the change is complete.</p>
           </details>
-          <details><summary>Add a repository</summary><AddRepo added={added} onAdd={onAdd} onRemove={onRemove} /></details>
+          <details><summary className="lk-tap">Add a repository</summary><AddRepo added={added} onAdd={onAdd} onRemove={onRemove} /></details>
         </div>
       )}
       {open ? <Detail key={open.key} r={open} checked={all.some((x) => x.repo === open.repo && x.pr.check)} now={now} onClose={close} />

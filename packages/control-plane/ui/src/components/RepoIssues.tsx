@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getRepoIssues, getWorkCaps, startIssues, type IssueAnswer, type IssuesResponse, type WorkCaps } from "../api";
 import { ago, canDo, startQueueLine } from "../lib/model";
-import { Button, Radio, Select, TextField } from "./Controls";
+import { Button, Radio, Select, TextField, Tip } from "./Controls";
 import { BacklogGroups } from "./BacklogGroups";
 import { Empty, ErrorNote, Note, Tag, Time } from "./Status";
 import { BulkBar, DataTable, FilterBar, usePhone, type Column } from "./Table";
@@ -38,9 +38,9 @@ export function IssuesView(p: IssuesViewProps) {
   const checkouts = d?.checkouts ?? [];
   const phone = usePhone(); // no two-line rows on a phone: they have no checkbox, and ticking issues is how they are started
   const cols: Column<IssuesResponse["issues"][number]>[] = [
-    { key: "issue", label: "Issue", cell: (i) => <><a className={phone ? "lk-name" : "lk-name lk-cut"} href={i.url} target="_blank" rel="noreferrer" title={i.title}>#{i.number} {i.title}</a>{phone && issueBlock(i) ? <span className="lk-f3 lk-xs lk-line">{issueBlock(i)}</span> : null}{i.last_run ? <span className="lk-f3 lk-xs lk-line">Loki has run on it before</span> : null}</> },
-    { key: "labels", label: "Labels", w: 200, from: 1280, cell: (i) => (i.labels.length ? <span className="lk-line">{i.labels.slice(0, 3).map((l) => <Tag key={l}>{l}</Tag>)}</span> : <span className="lk-f3" title="No labels">-</span>) },
-    { key: "changed", label: "Changed", w: 112, cell: (i) => (i.updated_at ? <Time at={i.updated_at} now={now} /> : <span className="lk-f3" title="Unknown">-</span>) },
+    { key: "issue", label: "Issue", cell: (i) => <><a className={phone ? "lk-name lk-long" : "lk-name lk-cut"} href={i.url} target="_blank" rel="noreferrer">#{i.number} {i.title}</a>{phone && issueBlock(i) ? <span className="lk-f3 lk-xs lk-line">{issueBlock(i)}</span> : null}{i.last_run ? <span className="lk-f3 lk-xs lk-line">Loki has run on it before</span> : null}</> },
+    { key: "labels", label: "Labels", w: 200, from: 1280, cell: (i) => (i.labels.length ? <span className="lk-line">{i.labels.slice(0, 3).map((l) => <Tag key={l}>{l}</Tag>)}</span> : <Tip text="No labels"><span className="lk-f3">-</span></Tip>) },
+    { key: "changed", label: "Changed", w: 112, cell: (i) => (i.updated_at ? <Time at={i.updated_at} now={now} /> : <Tip text="Unknown"><span className="lk-f3">-</span></Tip>) },
     { key: "can", label: "Can start", w: 240, from: 1400, cell: (i) => issueBlock(i) ?? "Yes" },
   ];
   const where: { value: string; label: string }[] = checkouts.map((c) => ({ value: c.id, label: `${c.name}${c.last_seen ? `, Loki last ran there ${ago(c.last_seen, now)}` : ""}` }));

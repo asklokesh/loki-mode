@@ -32,7 +32,7 @@ function NoteRow({ c, act, busy, onAct }: { c: CandidateView; act: boolean; busy
         {c.can.includes("try") ? <Button small busy={busy} onClick={() => onAct("try", c.id)}>Try it</Button> : null}
         {c.can.includes("take_back") ? <Button small busy={busy} onClick={() => onAct("take_back", c.id)}>Take back</Button> : null}
       </p> : null}
-      <details><summary>Details</summary><p className="lk-f3 lk-xs">{counts("Watched", c.observe)}</p>{c.trial.n ? <p className="lk-f3 lk-xs">{counts("Tried", c.trial)}</p> : null}{c.why ? <p className="lk-f3 lk-xs">{c.why}</p> : null}</details>
+      <details><summary className="lk-tap">Details</summary><p className="lk-f3 lk-xs">{counts("Watched", c.observe)}</p>{c.trial.n ? <p className="lk-f3 lk-xs">{counts("Tried", c.trial)}</p> : null}{c.why ? <p className="lk-f3 lk-xs">{c.why}</p> : null}</details>
     </div>
   );
 }
@@ -52,7 +52,7 @@ function KindRow({ k, log, act, busy, onAct }: { k: AloneKind; log: AloneLine[];
         {k.can.includes("take_back") ? <Button small busy={busy} onClick={() => onAct("take_back_alone", k.category)}>Take back</Button> : null}
       </p> : null}
       {asked ? <ConfirmDialog title={`Allow ${k.category} changes to merge without a reviewer?`} say={allowSay(k.category)} verb="Allow" busy={busy} onClose={() => setAsked(false)} onConfirm={() => { setAsked(false); onAct("allow", k.category); }} /> : null}
-      {log.length ? <details><summary>Details</summary>{log.map((l, i) => <p key={i} className="lk-f3 lk-xs">{day(l.at)}: {l.act === "allow" ? "allowed" : "taken back"}{l.by ? ` by ${l.by}` : ""}{l.why ? `, ${l.why}` : ""}{l.record ? `. ${l.record.say}` : ""} {link(l.pr_url)}</p>)}</details> : null}
+      {log.length ? <details><summary className="lk-tap">Details</summary>{log.map((l, i) => <p key={i} className="lk-f3 lk-xs">{day(l.at)}: {l.act === "allow" ? "allowed" : "taken back"}{l.by ? ` by ${l.by}` : ""}{l.why ? `, ${l.why}` : ""}{l.record ? `. ${l.record.say}` : ""} {link(l.pr_url)}</p>)}</details> : null}
     </div>
   );
 }
@@ -105,7 +105,7 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff 
     <>
       {data.batches.map((b) => <Note key={`${b.target} ${b.commit}`}>{b.say}{data.can.length ? <>{" "}<a className="lk-link" href={`#needs?open=${encodeURIComponent(`delivery:${data.repo.replace(/^github\.com\//, "")}:${b.target}:${b.commit}`)}`}>Say yes or look first</a></> : null}</Note>)}
       {now.length ? <><h3 className="lk-h2">Changes</h3><ChangeLines rows={now} reverts={reverts} /></> : on ? <Empty title="No change is being delivered now" action={<Button onClick={onRetry}>Read again</Button>}>The next pull request Loki opens here shows up in this place.</Empty> : null}
-      {past.length ? <details><summary>Finished ({past.length})</summary><ChangeLines rows={past} reverts={reverts} /></details> : null}
+      {past.length ? <details><summary className="lk-tap">Finished ({past.length})</summary><ChangeLines rows={past} reverts={reverts} /></details> : null}
     </>
   );
   return wrap(
@@ -118,12 +118,12 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff 
         {press ? <>
           <TextField label="Money limit in dollars (optional)" help="Empty means no limit. At the limit Loki starts no new run here." error={wrongLimit ? "Write a number above zero, or leave it empty for no limit." : undefined} type="number" min="0" step="any" value={limit} onChange={(e) => { setLimit(e.target.value); setBadLimit(e.target.validity?.badInput === true); }} />
           <TextField label="End date (optional)" help="Empty means it stays on until somebody turns it off." type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
-          <TextField label="Where to deploy (optional)" help="Names of deploy targets, separated by commas. Empty means every target of this repository." value={targets} onChange={(e) => setTargets(e.target.value)} autoComplete="off" />
+          <TextField label="Where to deploy (optional)" help="Names of deploy targets, separated by commas. Empty means every target of this repository." kind="code" value={targets} onChange={(e) => setTargets(e.target.value)} autoComplete="off" />
         </> : null}
         {flip}
       </>}
       {on ? work : null}
-      {on ? <details><summary>What Loki does and what stays yours</summary>{means}</details> : null}
+      {on ? <details><summary className="lk-tap">What Loki does and what stays yours</summary>{means}</details> : null}
     </>,
   );
 }

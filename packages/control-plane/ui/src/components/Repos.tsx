@@ -57,7 +57,7 @@ function AddDialog({ caps, onClose, onAdded }: { caps: WorkCaps | null; onClose:
     <Dialog title="Add a repository" slim onClose={onClose} foot={can ? <><Button onClick={onClose}>Close</Button><Button kind="main" busy={busy} disabled={!name} onClick={go}>Add it</Button></> : <Button onClick={onClose}>Close</Button>}>
       {can ? (
         <form onSubmit={(e) => { e.preventDefault(); go(); }}>
-          <TextField autoFocus label="Repository on GitHub" help="Loki copies it onto this machine with the GitHub login this machine already has." value={v} onChange={(e) => setV(e.target.value)} placeholder="owner/name" autoCapitalize="none" autoComplete="off" spellCheck={false}
+          <TextField autoFocus label="Repository on GitHub" help="Loki copies it onto this machine with the GitHub login this machine already has." value={v} onChange={(e) => setV(e.target.value)} placeholder="owner/name" kind="code" autoComplete="off"
             error={v.trim() && !name ? "Write it as owner/name, the way it reads in its GitHub address." : undefined} aria-invalid={v.trim() !== "" && !name} />
           {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
         </form>
@@ -107,7 +107,7 @@ export function Repos({ repos, tick, onHandIn, folders, loading = false, error =
   }, [work, folders, repos, added, known, q, sort]);
   const onSort = (key: string): void => setSort((s) => ({ key: key as SortKey, dir: s?.key === key && s.dir === "desc" ? "asc" : "desc" }));
   const cols: Column<RepoCount>[] = [
-    { key: "repo", label: "Repository", sortable: true, cell: (r) => <a className="lk-name lk-cut" href={href.repo(r.repo)} title={r.repo}>{r.repo}</a> },
+    { key: "repo", label: "Repository", sortable: true, cell: (r) => <a className="lk-name lk-cut" href={href.repo(r.repo)}>{r.repo}</a> },
     { key: "waiting", label: "Waiting", w: 96, num: true, sortable: true, cell: (r) => r.waiting },
     { key: "running", label: "Running", w: 96, num: true, sortable: true, from: 1280, cell: (r) => r.running },
     { key: "merged30", label: "Merged (30 d)", w: 128, num: true, sortable: true, from: 1280, cell: (r) => r.merged30 },

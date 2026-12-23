@@ -32,14 +32,14 @@ export function Assessment({ repo }: { repo: string }) {
         {a.can.forget ? <Button busy={busy} onClick={() => run(forgetAssessment)}>Forget</Button> : null}
       </div>
       <h3>Languages</h3>
-      <DataTable label="Languages" rows={s.languages} rowId={(r) => r.name} columns={[
+      <DataTable figures label="Languages" rows={s.languages} rowId={(r) => r.name} columns={[
         { key: "name", label: "Language", cell: (r) => r.name },
         { key: "files", label: "Files", num: true, cell: (r) => r.files },
         { key: "lines", label: "Lines", num: true, cell: (r) => r.lines },
         { key: "movable", label: "Can be moved", cell: (r) => (r.movable ? "Yes" : "Not yet") },
       ]} />
       <h3>Parts</h3>
-      <DataTable label="Parts" rows={s.parts} rowId={(r) => r.name} columns={[
+      <DataTable figures label="Parts" rows={s.parts} rowId={(r) => r.name} columns={[
         { key: "name", label: "Part", cell: (r) => r.name },
         { key: "language", label: "Language", cell: (r) => r.language },
         { key: "files", label: "Files", num: true, cell: (r) => r.files },
@@ -48,12 +48,12 @@ export function Assessment({ repo }: { repo: string }) {
       ]} />
       {s.total ? <p>In total: {s.total.text}</p> : null}
       <h3>What stands in the way</h3>
-      {s.in_the_way.length === 0 ? <p>Nothing was found.</p> : <ul>{s.in_the_way.map((x) => <li key={x}>{x}</li>)}</ul>}
+      {s.in_the_way.length === 0 ? <p>Nothing was found.</p> : <ul className="lk-long">{s.in_the_way.map((x) => <li key={x}>{x}</li>)}</ul>}
       <h3>Rough order</h3>
       <p className="lk-f2">This order is rough: it only counts how many other parts each part uses.</p>
-      <ol>{s.order.map((o) => <li key={o.part}>{o.part}: {o.why}</li>)}</ol>
+      <ol className="lk-long">{s.order.map((o) => <li key={o.part}>{o.part}: {o.why}</li>)}</ol>
       <h3>Not read</h3>
-      {s.not_read.length === 0 ? <p>Nothing was left unread.</p> : <ul>{s.not_read.map((x) => <li key={x}>{x}</li>)}</ul>}
+      {s.not_read.length === 0 ? <p>Nothing was left unread.</p> : <ul className="lk-long">{s.not_read.map((x) => <li key={x}>{x}</li>)}</ul>}
     </section>
   );
 }

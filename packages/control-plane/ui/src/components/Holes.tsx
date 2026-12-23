@@ -131,7 +131,7 @@ export function Holes({ repo }: { repo?: string }) {
     { key: "what", label: "Step", cell: (g) => <><strong>{g.steps.slice(0, 2).map((x) => `${x.name} ${x.from} to ${x.to ?? "no fix"}`).join(", ")}{g.steps.length > 2 ? ` and ${g.steps.length - 2} more` : ""}</strong>{repo ? null : <div className="lk-f3">{g.repo}</div>}</> },
     { key: "kind", label: "Kind", w: 130, cell: (g) => <Tag>{KIND[g.kind]}</Tag> },
     { key: "eff", label: "What it does", cell: (g) => g.say ?? stepSay(g) },
-    { key: "go", label: "Fix", w: 90, cell: (g) => !(g.actions ?? []).length ? null : <Button small kind="main" busy={busy === g.key} onClick={() => fix([g.key], g.key)}>Fix</Button> },
+    { key: "go", label: "Fix", w: 90, cell: (g) => !(g.actions ?? []).length ? null : <Button small kind="main" className="lk-tap" busy={busy === g.key} onClick={() => fix([g.key], g.key)}>Fix</Button> },
   ];
   const read = all.length > 0 || a.repos.some((r) => !!r.scanned_at); // with no scan yet, "no known hole" would be a claim nobody checked
   return (

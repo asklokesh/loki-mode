@@ -56,10 +56,10 @@ export function Book({ repo }: { repo: string }) {
             <p>{s.text}</p>
           )}
           <details>
-            <summary>From {s.sources.length} {s.sources.length === 1 ? "source" : "sources"}, <Time at={s.made_at} /></summary>
-            <ul>{s.sources.map((x) => <li key={`${x.path}:${x.symbol}`}>{x.path} ({x.symbol})</li>)}</ul>
+            <summary className="lk-tap">From {s.sources.length} {s.sources.length === 1 ? "source" : "sources"}, <Time at={s.made_at} /></summary>
+            <ul>{s.sources.map((x) => <li key={`${x.path}:${x.symbol}`} className="lk-long">{x.path} ({x.symbol})</li>)}</ul>
           </details>
-          {book.can.edit && editing?.id !== s.id ? <Button small onClick={() => setEditing({ id: s.id, text: s.text })}>Edit</Button> : null}
+          {book.can.edit && editing?.id !== s.id ? <Button small className="lk-tap" onClick={() => setEditing({ id: s.id, text: s.text })}>Edit</Button> : null}
         </article>
       ))}
       {book.edits.length ? <h3>Proposed edits</h3> : null}
@@ -75,8 +75,8 @@ export function Book({ repo }: { repo: string }) {
             </>
           ) : (
             <>
-              {book.can.start ? <Button small busy={busy} onClick={() => void ask(e.id)}>Start</Button> : null}
-              {book.can.edit ? <Button small busy={busy} onClick={() => void run(async () => took(await decideEdit(e.id, "drop")))}>Drop</Button> : null}
+              {book.can.start ? <Button small className="lk-tap" busy={busy} onClick={() => void ask(e.id)}>Start</Button> : null}
+              {book.can.edit ? <Button small className="lk-tap" busy={busy} onClick={() => void run(async () => took(await decideEdit(e.id, "drop")))}>Drop</Button> : null}
             </>
           )}
         </article>
