@@ -4248,11 +4248,11 @@ _export_json() {
     local json_output
     json_output=$(LOKI_DIR="$LOKI_DIR" LOKI_VERSION="$(get_version)" _loki_py << 'EXPORT_JSON'
 import json, os, glob
-from datetime import datetime
+from datetime import datetime, timezone
 
 loki_dir = os.environ.get("LOKI_DIR", ".loki")
 export = {
-    "exported_at": datetime.utcnow().isoformat() + "Z",
+    "exported_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
     "version": os.environ.get("LOKI_VERSION", "0.0.0"),
     "session": {},
     "queue": {},
@@ -14427,6 +14427,7 @@ if last_n > 0:
 budget_limit = None
 budget_used_recorded = None
 budget_file = os.path.join(loki_dir, "metrics", "budget.json")
+budget_bad = False # a damaged file is "cannot be read", never "No cap set"
 if os.path.isfile(budget_file):
     try:
         bd = json.load(open(budget_file))
@@ -14445,6 +14446,7 @@ if os.path.isfile(budget_file):
     except Exception:
         budget_limit = None
         budget_used_recorded = None
+        budget_bad = True
 if budget_limit is None and budget_limit_env:
     try:
         budget_limit = float(budget_limit_env)
@@ -14469,7 +14471,7 @@ elif isinstance(current_cost, (int, float)):
     budget_used = current_cost
 else:
     budget_used = None
-status = "none"
+status = "unknown" if budget_bad and budget_limit is None else "none"
 percent_used = None
 remaining = None
 if budget_limit is not None and budget_limit > 0 and budget_used is None:
@@ -14571,7 +14573,9 @@ if by_model:
 
 print()
 print(CYAN + "Budget" + NC)
-if budget_limit is None:
+if budget_limit is None and budget_bad:
+    print("  Cannot be read: " + budget_file + " is damaged, so its cap and spend are unknown.")
+elif budget_limit is None:
     print("  No cap set. Set LOKI_BUDGET_LIMIT (USD) to cap spend.")
     print(DIM + "  When set, Loki warns at 80% and hard-stops at 100%." + NC)
 else:
