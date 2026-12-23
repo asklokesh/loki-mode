@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { safeGitRun } from "./safe_git.ts";
 
 export const NOT_A_REPO = (dir: string): string => `not a git repository: ${dir} is not inside a git work tree; run loki from inside a git checkout`;
+export const GIT_MISSING = "git is not installed or not on PATH, so nothing was run or changed. Install git (https://git-scm.com/downloads), then run this again.";
 const NON_EMPTY_FIX = (dir: string): string => `${NOT_A_REPO(dir)}. This folder is not empty, so loki will not initialise it; run git init, then git add the files you want in the first commit (check for .env files and keys first), then git commit -m init`;
 
 // OS metadata files Finder/Explorer drop into a folder the user considers empty.
@@ -16,6 +17,7 @@ const firstRunFiles = (env: Record<string, string | undefined>): Set<string> =>
 
 /** Returns the one-line notice when the folder was initialised, or a fatal message when it was left alone. */
 export async function initEmptyRepo(dir: string, env: Record<string, string | undefined>): Promise<{ notice?: string; fatal?: string }> {
+  if (!Bun.which("git", { PATH: env["PATH"] ?? process.env["PATH"] ?? "" })) return { fatal: GIT_MISSING }; // probe the tool first: a missing git says nothing about the folder
   if (env["LOKI_AUTO_GIT_INIT"] === "0") return { fatal: NOT_A_REPO(dir) };
   const ours = firstRunFiles(env);
   let empty = false, written: string[] = [];
