@@ -29,6 +29,10 @@ export const HOLES_USAGE = `Usage: loki control holes <command>
                                     Your decision on one hole, kept with your name (a person only; an agent's session is refused)
   rule [--set FILE]                 Show the organisation's rule (fix-by days, private name prefixes), or set it from a JSON file (an admin)
   report [--csv] [--json]           One row per hole with every decision, the fix and the time open
+  import FILE.sarif --repo OWNER/NAME
+                                    Put another scanner's findings on the Hub
+  imported [--json]                 The imported findings, most dangerous and oldest first
+  fix-imported KEY... [--yes]       Show the expected cost; with --yes, start one fix per repository (a person only)
 What leaves this machine with the default scanner: the ecosystem, the name and the version of each public package. Never code, a path or a repository name.
 `;
 
@@ -155,9 +159,9 @@ export async function holesCmd(rest: string[], env: NodeJS.ProcessEnv, d: HolesD
   const flags: Record<string, string> = {}, pos: string[] = [];
   let bad: string | null = null;
   for (let i = 0; i < more.length; i++) {
-    const a = more[i]!, m = /^--(group|reason|until|set)(?:=(.*))?$/s.exec(a);
+    const a = more[i]!, m = /^--(group|reason|until|set|repo)(?:=(.*))?$/s.exec(a);
     if (m) { const v = m[2] ?? more[++i]; if (v === undefined || flags[m[1]!] !== undefined) bad = a; else flags[m[1]!] = v; }
-    else if (a === "--json" || a === "--csv") flags[a.slice(2)] = "1"; else if (a.startsWith("--")) bad = a; else pos.push(a);
+    else if (a === "--json" || a === "--csv" || a === "--yes") flags[a.slice(2)] = "1"; else if (a.startsWith("--")) bad = a; else pos.push(a);
   }
   const json = flags["json"] === "1";
   const usage = (): Code => { err(`${bad ? `loki control holes ${act}: unexpected ${bad}\n` : ""}${HOLES_USAGE}`); return 2; };
@@ -205,6 +209,7 @@ export async function holesCmd(rest: string[], env: NodeJS.ProcessEnv, d: HolesD
   }
 
   if (!hub) { err(`loki control holes ${act}: this needs a Hub, and none is set\n`); return 1; }
+  if (act === "import" || act === "imported" || act === "fix-imported") return importedCmd(act, { hub, pos, flags, bad: bad !== null, env, cwd, out, err, usage });
   if (act === "report") {
     if (bad || pos.length) return usage();
     const r = await hub.call("GET", `/v1/holes/report${flags["csv"] === "1" ? "?format=csv" : ""}`);
@@ -248,6 +253,45 @@ export async function holesCmd(rest: string[], env: NodeJS.ProcessEnv, d: HolesD
     out(r.body["rule"] ? `${JSON.stringify(r.body["rule"], null, 2)}\n` : "No fix-by rule is set.\n"); return 0;
   }
   return usage();
+}
+
+interface ImportedRun { hub: HolesHub; pos: string[]; flags: Record<string, string>; bad: boolean; env: NodeJS.ProcessEnv; cwd: string; out: (s: string) => void; err: (s: string) => void; usage: () => Code }
+/** Findings from other scanners. Every sentence is the Hub's; a finding's words are shown and never read as anything else. */
+async function importedCmd(act: "import" | "imported" | "fix-imported", a: ImportedRun): Promise<Code> {
+  const { hub, pos, flags, env, out, err } = a;
+  const fail = (why: string): Code => { err(`loki control holes ${act}: ${why}\n`); return 1; };
+  if (a.bad) return a.usage();
+  if (act === "import") {
+    if (pos.length !== 1 || !flags["repo"]) return a.usage();
+    let sarif: unknown;
+    try { sarif = JSON.parse(readFileSync(resolve(a.cwd, pos[0]!), "utf8")); } catch { return fail(`${pos[0]} could not be read as JSON`); }
+    const r = await hub.call("PUT", "/v1/holes/imports", { repo: flags["repo"], sarif });
+    if (r.status !== 200) return fail(said(hub, r));
+    out(`${text(r.body["say"])}\n`);
+    for (const n of (r.body["not_read"] as string[] | undefined) ?? []) out(`Not read: ${n}\n`);
+    return 0;
+  }
+  const list = await hub.call("GET", "/v1/holes/imported");
+  if (list.status !== 200) return fail(said(hub, list));
+  const rows = (list.body["rows"] as { key: string; repo: string; rule: string; file: string; line: number | null; severity: string; text: string; state: string }[] | undefined) ?? [];
+  if (act === "imported") {
+    if (pos.length) return a.usage();
+    if (flags["json"] === "1") { out(`${JSON.stringify(list.body)}\n`); return 0; }
+    out(`${text(list.body["say"])}\n`);
+    for (const r of rows) out(`${r.state.padEnd(8)} ${r.severity.padEnd(8)} ${r.key}  ${r.repo} ${r.file}${r.line === null ? "" : `:${r.line}`}  ${r.rule}  ${r.text}\n`);
+    return 0;
+  }
+  if (!pos.length) return a.usage();
+  if (agentSeated(env)) return fail("a person starts these, not an agent's session");
+  for (const repo of new Set(rows.filter((r) => pos.includes(r.key)).map((r) => r.repo))) {
+    const c = await hub.call("POST", "/v1/start/check", { target: `Fix ${rows.filter((r) => r.repo === repo && pos.includes(r.key)).length} scanner findings`, repo });
+    out(`${repo}: ${c.status === 200 && typeof c.body["output"] === "string" ? String(c.body["output"]).trim() : `no expected cost could be shown (${said(hub, c)})`}\n`);
+  }
+  if (flags["yes"] !== "1") { out("Nothing was started. Run it again with --yes to start.\n"); return 2; }
+  const r = await hub.call("POST", "/v1/holes/imported/fix", { keys: pos, yes: true });
+  if (r.status !== 200) return fail(said(hub, r));
+  out(`${text(r.body["say"])}\n`);
+  return r.body["ok"] === true ? 0 : 1;
 }
 
 function printReport(rows: Record<string, string | number | null>[], csv: boolean, out: (s: string) => void): Code {
