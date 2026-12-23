@@ -402,6 +402,17 @@ await leg("the first administrator: the owner makes a person an admin of the Hub
   const me = await api(h, "GET", "/v1/me", r.json.token); eq([me.json.name, me.json.role, me.json.org], ["Ana Root", "admin", org], "an admin of the owner's organisation");
   eq((await api(h, "POST", "/v1/setup/admin", r.json.token, { name: "Eve", email: "eve@corp.example" })).status >= 400, true, "not for a signed-in admin"); eq(audits(h, "setup.admin").map((x) => x.result), ["refused", "ok"], "audited"); h.stop();
 });
+// ---- access (13.23.1): who an invite may bring in, what a removal or a required company sign-in ends, and what a link needs ----
+const take = async (h: Hub, path: string, name: string, email: string) => { const r = await fetch(`${h.url}/invite/${path.split("/invite/")[1]}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, email }) }); return { status: r.status, json: await r.json() as any }; };
+const person = (h: Hub, org: string, id: string, role: string) => { ten.createUser(h.db, { id }); ten.setMembership(h.db, { orgId: org, userId: id, role }); };
+await leg("an invite takes in nobody of another organisation by the address typed; a person of its own organisation is told they already have access", async () => {
+  const h = hub(); ORG(h); person(h, "beta", "bo@beta.example", "admin"); person(h, "acme", "al@acme.example", "member");
+  const inv = await api(h, "POST", "/v1/org/invites?org=acme", OWNER, { role: "admin" });
+  const other = await take(h, inv.json.path, "Bo", "Bo@beta.example"); eq([other.status, other.json.token], [400, undefined], "refused");
+  eq((h.db.$client.query("select org_id from memberships where user_id = 'bo@beta.example'").all() as { org_id: string }[]).map((r) => r.org_id), ["beta"], "no role given");
+  const mine = await take(h, inv.json.path, "Al", "al@acme.example"); eq([mine.status, /already has access/.test(mine.json.error)], [400, true], "already in");
+  eq((await take(h, inv.json.path, "Cy", "cy@acme.example")).status, 200, "the invite still works for a new person"); h.stop();
+});
 idpServer.stop(true);
 for (const l of out) console.log(l);
 process.exit(0);

@@ -405,6 +405,8 @@ function mountPages(app: Hono, db: Db): void {
       const made = db.transaction((t) => {
         const tx = t as unknown as Db;
         if (tx.select({ u: memberships.userId }).from(memberships).where(and(eq(memberships.orgId, inv.orgId), eq(memberships.userId, email))).get()) throw new TenancyError(`${email} already has access to ${inv.orgId}`);
+        // the address is typed by whoever holds the link, so it takes in no other organisation's person
+        if (!mayTakeIn(tx, inv.orgId, email)) throw new TenancyError(`this invite cannot add ${email}. Ask an admin of ${inv.orgId}`);
         // the one update that wins: a second use, or one after a take-back, changes no row
         const won = tx.update(orgInvites).set({ usedAt: now.toISOString(), usedBy: email }).where(and(eq(orgInvites.id, inv.id), isNull(orgInvites.usedAt), isNull(orgInvites.revokedAt), gt(orgInvites.expiresAt, now.toISOString()))).returning().all();
         if (won.length === 0) throw new TenancyError("this invite was already used, taken back, or is too old");
