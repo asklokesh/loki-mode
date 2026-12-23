@@ -21,7 +21,7 @@ export function Waiting({ repo }: { repo?: string }) {
           <li className="lk-sect" key={r.item}>
             <strong className="lk-long">{r.title}</strong>
             {repo ? null : <div className="lk-f3 lk-long">{r.repo}</div>}
-            <div>It waits behind <span className="lk-long">{r.behind}</span> because both change these files: <span className="lk-long">{r.shared.join(", ")}</span>.</div>
+            <div>It waits behind <span className="lk-long">{r.behind_title ?? r.behind}</span> because both change these files: <span className="lk-long">{r.shared.join(", ")}</span>.</div>
           </li>
         ))}</ul>
       )}

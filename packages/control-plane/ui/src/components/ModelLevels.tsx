@@ -46,11 +46,11 @@ export function ModelLevels() {
       {error ? <Unread what="The model levels could not be read." details={error} retry={load} /> : null}
       {!data ? (error ? null : <Loading what="Reading what each model did" rows={3} />) : (
         <>
-          <p>{data.say}</p>
+          {rows.length ? <p>{data.say}</p> : null}
           <DataTable label="Models" columns={columns(open, toggle)} rows={rows} onPeek={toggle} rowId={(r) => `${r.model}|${r.kind}`} flush
             summary={(r) => ({ icon: "user", title: r.kind === ALL ? r.model : `${r.model}, ${kindName(r.kind)}`, facts: r.enough ? `${r.kept_text}, ${r.cost_per_kept} per kept change` : r.kept_text })}
             empty={<Empty small title="No work by any model in this period" />} />
-          <p className="lk-f3">{data.note}</p>
+          {rows.length ? <p className="lk-f3">{data.note}</p> : null}
           <p className="lk-f3">When on, Loki picks the builder's model as work starts here or on a machine joined to this Hub. A model that a person or the project names always wins, and the checker's models are never chosen.</p>
         </>
       )}

@@ -9,7 +9,7 @@ import { getConnections, getNoticeChoice, HttpError, putNoticeChoice, removeConn
 import { dot, plainScope } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
 import { useDo } from "./Admin";
-import { Button, ConfirmDialog, Fold, PageHead, ReorderList, SidePanel } from "./Controls";
+import { Button, ConfirmDialog, Fold, ReorderList, SidePanel } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { DataTable, FilterBar, type Column } from "./Table";
 import { Empty, FactList, Loading, Note, Tag, Time, Unread } from "./Status";
@@ -212,7 +212,7 @@ export function Connect() {
     : <ConnectionTable data={data} open={open} busy={busy} find={find} kind={kind} state={state} on={{ test: on.test, peek: (r) => setQuery({ open: r.id }) }} />;
   return (
     <>
-      <PageHead title="Connections" facts={data ? <span>{data.rows.length} outside parts, {tests} you can test</span> : undefined} actions={tests > 0 ? <Button busy={busy} onClick={on.all}>Test all</Button> : undefined} />
+      <div className="lk-line lk-outside"><div className="lk-grow"><h2 className="lk-h2">Outside systems</h2>{data ? <p className="lk-f2">{data.rows.length} outside parts, {tests} you can test</p> : null}</div>{tests > 0 ? <Button busy={busy} onClick={on.all}>Test all</Button> : null}</div>
       <FilterBar search={{ value: find, onChange: setFind, placeholder: "Search in list" }}
         filters={[{ key: "kind", label: "Kind", options: kinds, value: kind, onChange: setKind }, { key: "state", label: "State", options: STATES.map((s) => ({ value: s, label: s })), value: state, onChange: setState }]} />
       {body}

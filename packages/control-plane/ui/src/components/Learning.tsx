@@ -2,7 +2,7 @@
 // Drawn on the Knowledge tab of one repository, and Delivery on its Delivery tab. The sentences, counts and buttons are the server's: a button shows only when `can` offers it and can_act is true.
 // Text that came from outside (note words, reasons, names) is drawn as text nodes, a link only when it is https.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { allowAlone, deliveryOff, deliveryOn, getDelivery, getLearning, HttpError, takeBackAlone, takeBackLesson, tryLesson, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally } from "../api";
+import { allowAlone, deliveryOff, deliveryOn, getDelivery, getLearning, HttpError, takeBackAlone, takeBackLesson, tryLesson, approveReviewNote, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally } from "../api";
 import { useAct, type Said as SaidLine } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
 import { href } from "../lib/router";
@@ -144,28 +144,28 @@ export function Delivery({ repo }: { repo: string }) {
 }
 
 /** What GET /v1/learning adds about the reviews it read by itself. */
-type Reviews = { read?: { say: string }; review_notes?: { id: string; text: string; pr_url: string; number: number }[] };
+type Reviews = { read?: { say: string }; review_notes?: { id: string; text: string; pr_url: string; number: number; shown?: string }[] };
 
-function ReviewNoteRow({ n }: { n: NonNullable<Reviews["review_notes"]>[number] }) {
+function ReviewNoteRow({ n, busy, onApprove }: { n: NonNullable<Reviews["review_notes"]>[number]; busy: boolean; onApprove?: ((id: string, shown: string) => void) | undefined }) {
   const h = safeHttpsHref(n.pr_url);
   return (
     <div className="lk-sect lk-each" data-testid="review-note">
       <p>&ldquo;{n.text}&rdquo;</p>
       <p className="lk-f2 lk-sm">{h ? <a className="lk-link lk-tap" href={h} target="_blank" rel="noopener noreferrer">From the review of #{n.number}</a> : <>From the review of #{n.number}</>} · Proposed: no run reads it until a person approves it.</p>
-      <details><summary className="lk-tap">Details</summary><p className="lk-f3 lk-xs">To approve it, in the checkout: <code>loki lessons approve {n.id}</code></p></details>
+      {onApprove && n.shown ? <p className="lk-line"><Button small busy={busy} onClick={() => onApprove(n.id, n.shown!)}>Approve this note</Button></p> : null}
     </div>
   );
 }
 
 /** The three sections, pure in their props. */
-export function LearningView({ data, err, busy, said, onRetry, onAct, delivery = null }: { data: (Answer & Reviews) | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: LearningAct, id: string) => void; /** the way to the Delivery tab */ delivery?: ReactNode }) {
+export function LearningView({ data, err, busy, said, onRetry, onAct, onApprove, delivery = null }: { data: (Answer & Reviews) | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: LearningAct, id: string) => void; onApprove?: (id: string, shown: string) => void; /** the way to the Delivery tab */ delivery?: ReactNode }) {
   const wrap = (body: ReactNode): ReactNode => <section className="lk-pad" data-testid="learning">{body}</section>;
   if (err?.status === 403 || err?.status === 404) return wrap(<NotAllowed>You are not allowed to read what Loki learned here. Ask an admin of this Hub.</NotAllowed>);
   if (err && !data) return wrap(<ErrorNote title="What Loki learned could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} />);
   if (!data) return wrap(<Loading what="Reading what Loki learned here" rows={3} />);
   const readSay = data.read ? <p role="status">{data.read.say}</p> : null;
   const notes = data.review_notes ?? [];
-  const reviewRows = notes.map((n) => <ReviewNoteRow key={n.id} n={n} />);
+  const reviewRows = notes.map((n) => <ReviewNoteRow key={n.id} n={n} busy={busy} onApprove={data.local && data.can_act ? onApprove : undefined} />);
   if (!data.local) return wrap(<>{readSay}<p className="lk-f2">{data.say}</p></>);
   const { loop, alone, people, can_act: act } = data;
   const again = <Button onClick={onRetry}>Read again</Button>;
@@ -216,5 +216,5 @@ export function Learning({ repo }: { repo: string }) {
   }, [repo, again]);
   // useAct shows the server's sentence, calls pulse() and, on success, reads again
   const { busy, said, act } = useAct(retry);
-  return <LearningView delivery={<p className="lk-f2 lk-sm">Loki can also take a change to live by itself. <a className="lk-link" href={href.repo(repo, "delivery")}>Open Delivery</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => (await CALL[a](repo, id)).say); }} />;
+  return <LearningView delivery={<p className="lk-f2 lk-sm">Loki can also take a change to live by itself. <a className="lk-link" href={href.repo(repo, "delivery")}>Open Delivery</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => (await CALL[a](repo, id)).say); }} onApprove={(id, shown) => { if (!busy) void act(async () => (await approveReviewNote(repo, id, shown)).say); }} />;
 }
