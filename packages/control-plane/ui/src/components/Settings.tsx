@@ -28,8 +28,8 @@ export function ServiceFacts({ info }: { info: ServiceInfo }) {
         ["Running since", info.started_at ? <Time key="t" at={info.started_at} /> : "Not known"],
         ["Address", typeof location === "undefined" ? "" : location.origin],
         ["Restarts", line],
-        ["Process", `pid ${info.pid}${info.keeper_pid ? `, kept up by pid ${info.keeper_pid}` : ""}`],
       ]} />
+      <details><summary>Details</summary><FactList rail items={[["Process", `pid ${info.pid}${info.keeper_pid ? `, kept up by pid ${info.keeper_pid}` : ""}`]]} /></details>
     </>
   );
 }
