@@ -2685,6 +2685,20 @@ wait
 WATCHIN
 PBI="$(cd "$PBRUN" && LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 LOKI_PROOF_TOKEN=tok TMPDIR="$T" bash ./watch-in.sh 2>&1 | grep '^LOKI-PROOF' | cut -d' ' -f3,4 | tr '\n' ' ')"
 [ "$PBI" = "FAILED 1: PROVED 2: PROVED 3: " ] && ok "watched step: a here-document and a pipe reach it, and one that waits on a lock held outside it is left alone" || bad "watched step input gave: $PBI"
+# A stop inside a step counts only when the step ends with it, and only a function of the script sees where it is noted. Plants: the mark exported (rows 2 and 3 read NOTRUN); the mark taken on any failing exit (row 1 reads NOTRUN).
+cat > "$PBRUN/watch-mark.sh" <<'WATCHMARK'
+. ./watch-check.sh
+tolerated() { loki_watch sh -c 'exec bun -e "setInterval(() => {}, 1000)"' || true; test -f no-such-file; }
+loki_cmd 1 "a real failure after a stop the command allowed" tolerated
+loki_cmd 2 "a program writes the note itself" sh -c '[ -n "${_LR_MARK:-}" ] && printf "9\nx\n" > "$_LR_MARK"; exit 125'
+set -a
+loki_cmd 3 "the same with every variable exported" sh -c '[ -n "${_LR_MARK:-}" ] && printf "9\nx\n" > "$_LR_MARK"; exit 125'
+set +a
+stopped() { loki_watch sh -c 'exec bun -e "setInterval(() => {}, 1000)"'; }
+loki_cmd 4 "the stop is what the step ends with" stopped
+WATCHMARK
+PBM="$(cd "$PBRUN" && LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 LOKI_PROOF_TOKEN=tok TMPDIR="$T" bash ./watch-mark.sh 2>&1 | grep -E '^LOKI-PROOF tok (PROVED|FAILED|NOTRUN) ' | cut -d' ' -f3,4 | tr '\n' ' ')"
+[ "$PBM" = "FAILED 1: FAILED 2: FAILED 3: NOTRUN 4: " ] && ok "watched step: a failure after a stop the command allowed is a failed check, no program can note a stop of its own, and a step that ends with the stop could not run" || bad "watched step mark gave: $PBM"
 PBK="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const p = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), k = p.checkKey;
 const c = (item, what, ok) => ({ item, what: k(what), ok });
