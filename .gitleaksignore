@@ -283,3 +283,5 @@ af1db07a98150eaba267bd268d4e581f3013b586:skills/fixtures/demo-receipt/receipt.js
 af1db07a98150eaba267bd268d4e581f3013b586:skills/fixtures/demo-receipt/events.jsonl:generic-api-key:27
 af1db07a98150eaba267bd268d4e581f3013b586:tests/min/fixtures/receipt-without-proof/receipt.json:jwt:114
 af1db07a98150eaba267bd268d4e581f3013b586:tests/min/fixtures/receipt-without-proof/events.jsonl:generic-api-key:6
+2e08e36092c32be6e7826c9f36553ddf616a8626:loki-ts/src/integrations/signal.ts:generic-api-key:120
+e75315a2f71dde72122da62250230bb9f9522e0b:loki-ts/src/integrations/signal.ts:generic-api-key:120
