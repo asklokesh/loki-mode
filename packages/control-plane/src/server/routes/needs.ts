@@ -99,7 +99,7 @@ export interface Need {
   stale?: boolean;
   /** When it goes on by itself; null when it waits for a person. */
   due_at?: string | null;
-  /** Why it waits, in at most eight words. */
+  /** Why it waits, in a few words. */
   short?: string;
   /** The promises of the change that are proven, of how many; null for what is not a change. */
   promises?: { proven: number; total: number } | null;
@@ -334,7 +334,23 @@ const TIER_RANK = { high: 0, medium: 1, low: 2 } as const;
 const PROOF_WORDS: Readonly<Record<string, string>> = { verified: "Verified", tested: "Tested", not_proven: "Not proven", failed: "Failed", not_checked: "Not checked yet" };
 const TIER_WORDS: Readonly<Record<string, string>> = { high: "High risk", medium: "Medium risk", low: "Low risk" };
 const proofSaid = (r: Pick<IndexRow, "proofLabel" | "proofProven" | "proofTotal">): string => `${PROOF_WORDS[r.proofLabel] ?? r.proofLabel}${r.proofTotal > 0 ? ` ${r.proofProven} of ${r.proofTotal}` : ""}`;
-const eight = (s: string): string => s.trim().replace(/[.\s]+$/, "").split(/\s+/).slice(0, 8).join(" ");
+/** A reason in a few words: the whole first sentence when it has at most eight, else up to the last end of a clause inside eight words (a full stop, a comma, a semicolon or before "then"), and the whole sentence when there is none. It never stops in the middle of one. */
+export function shortText(s: string): string {
+  const first = s.trim().split(/(?<=[.!?])\s+(?=[A-Z])/)[0] ?? "";
+  const words = first.split(/\s+/);
+  let n = words.length;
+  if (n > 8) {
+    for (let i = 8; i > 0; i--) {
+      if (/[.,;]$/.test(words[i - 1]!) || words[i] === "then") {
+        n = i;
+        break;
+      }
+    }
+  }
+  const cut = words.slice(0, n);
+  while (cut.length > 1 && /^(then|and|but|or|so)?[.,;]*$/i.test(cut[cut.length - 1]!)) cut.pop();
+  return cut.join(" ").replace(/[.,;\s]+$/, "");
+}
 const inTime = (ms: number): string => (ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60_000))}m` : ms < 86_400_000 ? `${Math.round(ms / 3_600_000)}h` : `${Math.round(ms / 86_400_000)}d`);
 
 /** The group a piece of work that waits on a person stands in. A harm comes first whatever else it waits for; a question, a yes and a change to review follow what it waits for; the rest was stopped. */
@@ -349,7 +365,7 @@ export function groupOfNeed(n: Need): NeedGroup {
   if (n.id.startsWith("goal:")) return n.kind === "hold" && !n.id.endsWith(":plan") ? "stopped" : "yes";
   return "yes";
 }
-/** Why a piece waits, in at most eight words, from what the index holds. */
+/** Why a piece waits, in a few words, from what the index holds. */
 function shortOfRow(r: IndexRow): string {
   if (r.harm === "record") return "record changed after it was signed";
   if (r.harm === "refused") return "asked for places it may not reach";
@@ -357,7 +373,7 @@ function shortOfRow(r: IndexRow): string {
   switch (r.waitingOn) {
     case "answer": return "work is paused until you answer";
     case "decide": return "items need your yes";
-    case "review": case "look": return eight([proofSaid(r), r.risk ? TIER_WORDS[r.risk] : null].filter(Boolean).join(" · "));
+    case "review": case "look": return shortText([proofSaid(r), r.risk ? TIER_WORDS[r.risk] : null].filter(Boolean).join(" · "));
     case "start_again": return "stopped, Loki can go on";
     case "next_step": return "ended with a next step";
     case "held": return "held for a person";
@@ -365,7 +381,7 @@ function shortOfRow(r: IndexRow): string {
     default: return "do not merge it";
   }
 }
-/** Why a card that is not a piece of work waits, in at most eight words. */
+/** Why a card that is not a piece of work waits, in a few words. */
 function shortOfNeed(n: Need, now: number, due: string | null): string {
   if (n.id.startsWith("deploy:")) return "build waits for your yes";
   if (n.id.startsWith("delivery:")) return n.kind === "hold" ? "a change was taken back" : "changes wait to go live";
@@ -376,7 +392,7 @@ function shortOfNeed(n: Need, now: number, due: string | null): string {
   if (n.id.endsWith(":plan")) return due ? `builds by itself in ${inTime(Math.max(0, Date.parse(due) - now))}` : "plan waits for your go";
   if (n.kind === "question") return n.goal?.run_id ? "other parts of the goal go on" : "the goal asks you";
   if (n.kind === "approval") return "Loki proposes to leave a line out";
-  return eight(n.why);
+  return shortText(n.why);
 }
 
 /** One row of the queue before it is drawn: the group it stands in, the keys it is ordered by, and, for a piece of work, its index row. Repeats are already folded. */
@@ -583,8 +599,8 @@ export function mount(ctx: RouteCtx): void {
       if (!n) continue;
       const row = s.row, ask = row?.askedBy ?? null;
       out.push({
-        ...n, group: s.group, cause_key: s.cause ? `${(s.repo ?? "").toLowerCase()}|${s.cause}` : null, repeats: s.repeats, ...(s.repeats > 1 ? { members: s.members, title: `${s.repeats} starts stopped`, short: eight(shortOfRow(row!)) } : {}),
-        asked_by: ask, owner: ask, stale: s.group === "old", due_at: s.due, ...(row ? { short: s.repeats > 1 ? eight(shortOfRow(row)) : n.short ?? shortOfRow(row), promises: row.waitingOn === "review" || row.waitingOn === "decide" || row.state === "ready" ? { proven: row.proofProven, total: row.proofTotal } : null } : {}),
+        ...n, group: s.group, cause_key: s.cause ? `${(s.repo ?? "").toLowerCase()}|${s.cause}` : null, repeats: s.repeats, ...(s.repeats > 1 ? { members: s.members, title: `${s.repeats} starts stopped`, short: shortText(shortOfRow(row!)) } : {}),
+        asked_by: ask, owner: ask, stale: s.group === "old", due_at: s.due, ...(row ? { short: s.repeats > 1 ? shortText(shortOfRow(row)) : n.short ?? shortOfRow(row), promises: row.waitingOn === "review" || row.waitingOn === "decide" || row.state === "ready" ? { proven: row.proofProven, total: row.proofTotal } : null } : {}),
       });
     }
     out.splice(0, out.length, ...gated(ctx, out));
