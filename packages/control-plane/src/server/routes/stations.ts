@@ -56,7 +56,7 @@ async function tick(ctx: RouteCtx, sqlite: Database, hub: string, pauses: Map<st
       const id = have?.id ?? randomUUID(), pause = pauses.get(id);
       if (pause && Date.now() < pause.at) continue;
       const detail = JSON.stringify({ work: change.id, run: null, trace_id: traceOfAct(null, `station:${org}:${id}`) });
-      if (!audit(db(ctx), { kind: "station.ask", target: s.name, result: "intent", detail, org })) continue;
+      if (!audit(ctx.db, { kind: "station.ask", target: s.name, result: "intent", detail, org })) continue;
       if (!have) {
         sqlite.query("insert into station_asks (id, org_id, station_id, change_id, head, state, note, asked_at, answered_at, lifted_by, trace_id) values (?, ?, ?, ?, ?, 'asked', ?, ?, null, null, ?)")
           .run(id, org, s.id, change.id, change.head, `${NOT_SENT}it is being sent`, new Date().toISOString(), (JSON.parse(detail) as { trace_id: string }).trace_id);
@@ -74,11 +74,10 @@ async function tick(ctx: RouteCtx, sqlite: Database, hub: string, pauses: Map<st
         const tries = (pause?.tries ?? 0) + 1;
         pauses.set(id, { tries, at: Date.now() + Math.min(FIRST_PAUSE_MS * 2 ** (tries - 1), LONGEST_PAUSE_MS) });
       }
-      audit(db(ctx), { kind: "station.ask", target: s.name, result: r.ok ? "ok" : "failed", detail, org });
+      audit(ctx.db, { kind: "station.ask", target: s.name, result: r.ok ? "ok" : "failed", detail, org });
     }
   }
 }
-const db = (ctx: RouteCtx): RouteCtx["db"] => ctx.db;
 
 export function mount(ctx: RouteCtx): void {
   const { app, act } = ctx;
