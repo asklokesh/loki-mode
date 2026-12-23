@@ -296,7 +296,7 @@ export function AuditLog({ who }: { who: WhoAmI | null }) {
 // ---- Company sign-in ----
 export interface LastTest { at: string; by: string; ok: boolean; email?: string | null; name?: string | null; groups?: string[] | null; role?: string | null; error?: string | null }
 export interface ProviderShown { kind: "oidc" | "saml"; issuer?: string | null; client_id?: string | null; client_secret?: string | null; sso_url?: string | null; base_url?: string | null; default_role?: string | null; group_claim?: string | null; group_roles?: Record<string, string> | string | null; sign_in_url?: string; redirect_uri?: string; metadata_url?: string; acs_url?: string }
-export interface SignInRead { org: string; /** the address people reach this Hub at, or null when only this computer does */ hub_address?: string | null; provider: ProviderShown | null; domains?: string[]; required?: boolean; draft?: Record<string, unknown> | null; last_test?: LastTest | null; enabled?: boolean }
+export interface SignInRead { org: string; /** the address people reach this Hub at, or null when only this computer does */ hub_address?: string | null; provider: ProviderShown | null; domains?: string[]; required?: boolean; draft?: Record<string, unknown> | null; last_test?: LastTest | null; enabled?: boolean; /** what of the stored settings cannot be read, in a sentence */ unreadable?: string | null }
 export interface SignInForm { kind: "oidc" | "saml"; issuer: string; client_id: string; client_secret: string; sso_url: string; idp_cert: string; base_url: string; default_role: string; group_claim: string; groups: { group: string; role: string }[]; domains: string }
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const rolesOf = (v: unknown): Record<string, string> => { try { const o = typeof v === "string" ? JSON.parse(v || "{}") : v; return o && typeof o === "object" && !Array.isArray(o) ? (o as Record<string, string>) : {}; } catch { return {}; } };
@@ -352,6 +352,7 @@ export function CompanyView({ read, form, dirty, busy, saved = false, confirm, o
   return (
     <section className="lk-sect" aria-label="Company sign-in"><h2>Company sign-in</h2>
       <p className="lk-f2">{on ? "People sign in through the company sign-in." : "Let people come in with their company account. Set it up, test it with your own account, then switch it on."}</p>
+      {read.unreadable ? <Note tone="warn" icon="alert">{read.unreadable}</Note> : null}
       <Segmented label="Kind of sign-in" value={form.kind} options={[{ value: "oidc", label: "OIDC" }, { value: "saml", label: "SAML" }]} onChange={(v) => set({ kind: v === "saml" ? "saml" : "oidc" })} />
       {form.kind === "oidc" ? (
         <>
@@ -380,7 +381,7 @@ export function CompanyView({ read, form, dirty, busy, saved = false, confirm, o
       ))}
       <div><Button small icon="plus" onClick={() => set({ groups: [...form.groups, { group: "", role: "member" }] })}>Add a group</Button></div>
       <div className="lk-acts">
-        <Button disabled={busy || !dirty} onClick={onSave}>Save</Button>
+        <Button disabled={busy || (!dirty && !read.unreadable)} onClick={onSave}>Save</Button>
         <Button kind={good ? "quiet" : "main"} busy={busy} onClick={onTest}>Test sign-in</Button>
         {on && !waiting ? null : <Button kind={good ? "main" : "quiet"} disabled={busy || !good} reason="Test the sign-in first." onClick={onOn}>{on ? "Use the new settings" : "Switch on"}</Button>}
         {on ? <span className="lk-mark"><Icon id="check" tone="ok" />On</span> : null}
@@ -415,7 +416,7 @@ export function CompanySignIn({ org, mayChange = true }: { org: string | undefin
   const start = formOf(r.data), dirty = JSON.stringify(bodyOf(form)) !== JSON.stringify(bodyOf(start)) || form.client_secret !== start.client_secret || form.idp_cert !== start.idp_cert;
   const save = async (): Promise<void> => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { ...bodyOf(form), wait: true }); setSaved(true); r.again(); };
   return <CompanyView read={r.data} form={form} dirty={dirty} busy={busy} saved={saved} confirm={confirm} onForm={setForm} onConfirm={setConfirm}
-    onSave={() => void run(async () => { await save(); return "Saved. Test it, then switch it on."; })}
+    onSave={() => void run(async () => { await save(); return r.data?.unreadable ? "Saved." : "Saved. Test it, then switch it on."; })}
     onTest={() => void run(async () => { if (dirty) await save(); const t = await sendJson<{ url: string }>("POST", `/v1/org/sign-in/test${qs}`, {}); location.assign(t.url); return "Opening the provider. Sign in with your own account."; })}
     onOn={() => void run(async () => { await sendJson("POST", `/v1/org/sign-in/on${qs}`, {}); r.again(); return "Company sign-in is on."; })}
     onDomains={() => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { domains: domainsOf(form.domains) }); r.again(); return "Domains saved."; })}

@@ -11,7 +11,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import { SAML, ValidateInResponseTo } from "@node-saml/node-saml";
 import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
-import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, inviterStill, isProvisioned, isRequired, lastTest, mayTakeIn, newToHub, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, turnOn, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
+import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, inviterStill, isProvisioned, isRequired, lastTest, mayTakeIn, newToHub, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, SETTINGS_UNREADABLE, turnOn, unreadableSettings, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
 import { apiTokens, memberships, orgInvites, orgs, ssoRequests, users } from "../../db/schema.ts";
 import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, USER_ID } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
@@ -33,12 +33,20 @@ function save(db: Db, id: string, orgId: string, data: Started): void {
   db.delete(ssoRequests).where(lt(ssoRequests.expiresAt, new Date(now).toISOString())).run();
   db.insert(ssoRequests).values({ id, orgId, data: JSON.stringify(data), expiresAt: new Date(now + REQUEST_MS).toISOString() }).run();
 }
+/** A sign-in as it was stored, or null when the stored row is not one any more: it is then ended, like one that is too old. */
+function startedOf(raw: string): Started | null {
+  try {
+    const d = JSON.parse(raw) as Started | null, t = d?.test;
+    return d && typeof d === "object" && typeof d.to === "string" && (t === undefined || (!!t && typeof t.by === "string" && typeof t.sha === "string" && typeof t.back === "string")) ? d : null;
+  } catch { return null; }
+}
 /** The sign-in this browser started and the provider answers for, taken so it can never be used again; null when it is not one. */
 function take(c: Context, db: Db, state: string | undefined): { orgId: string; data: Started } | null {
   const mine = getCookie(c, COOKIE);
   if (!state || !mine || hash(mine) !== state) return null;
   const row = db.delete(ssoRequests).where(and(eq(ssoRequests.id, state), gt(ssoRequests.expiresAt, new Date().toISOString()))).returning().get();
-  return row ? { orgId: row.orgId, data: JSON.parse(row.data) as Started } : null;
+  const data = row ? startedOf(row.data) : null;
+  return row && data ? { orgId: row.orgId, data } : null;
 }
 
 const textOf = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : Array.isArray(v) ? textOf(v[0]) : null);
@@ -162,8 +170,9 @@ export function mount(ctx: RouteCtx): void {
   /** the address people reach this Hub at, when it has one beyond this computer: what a provider should send them back to */
   const reach = (c: Context): string | null => { const at = hubAddress(ctx, c); return at.here ? null : at.url; };
   const shown = (c: Context, org: string) => {
-    const p = getProvider(db, org);
+    const p = getProvider(db, org), lost = unreadableSettings(db, org);
     return {
+      unreadable: lost.length ? `These sign-in settings could not be read: ${lost.join(", ")}. Nobody gets more access because of it. Fill them in and save them again.` : null,
       org, org_name: orgName(db, org), hub_address: reach(c), enabled: !!p, domains: domainsOf(db, org), required: isRequired(db, org), draft: draftOf(db, org), last_test: lastTest(db, org),
       provider: p ? { kind: p.kind, issuer: p.issuer, client_id: p.clientId, client_secret: p.secretRef, sso_url: p.ssoUrl, base_url: p.baseUrl, default_role: p.defaultRole, group_claim: p.groupClaim, group_roles: p.groupRoles, sign_in_url: `${p.baseUrl}/auth/login?org=${p.orgId}`, ...(p.kind === "oidc" ? { redirect_uri: oidcCallback(p) } : { metadata_url: samlEntity(p), acs_url: `${p.baseUrl}/auth/saml/${p.orgId}/acs` }) } : null,
     };
@@ -179,7 +188,9 @@ export function mount(ctx: RouteCtx): void {
     if (required !== undefined && typeof required !== "boolean") return c.json({ error: "required is true or false", code: "refused" }, 400);
     return change(c, only ? "sign_in.required" : "sign_in.set", org, org, () => {
       if (required === true && required !== isRequired(db, org)) { const no = requireRefusal(db, org); if (no) throw new TenancyError(no); }
-      if (hasSettings) { if (wait === true || getProvider(db, org)) saveDraft(db, org, settings as ProviderIn); else setProvider(db, org, settings as ProviderIn); }
+      // live settings that cannot be read let nobody new in, so there is nothing to keep live while the new ones wait: saving mends them at once
+      const live = getProvider(db, org);
+      if (hasSettings) { if (!live?.unreadable && (wait === true || live)) saveDraft(db, org, settings as ProviderIn); else setProvider(db, org, settings as ProviderIn); }
       if (domains !== undefined) setDomains(db, org, domains);
       if (required !== undefined && required !== isRequired(db, org)) {
         const ended = setRequired(db, org, required);
@@ -477,7 +488,7 @@ function mountPages(app: Hono, db: Db): void {
   // A test sign-in is started by the page that was handed its one-time address (POST /v1/org/sign-in/test).
   app.get("/auth/test/:ticket", async (c) => {
     const row = db.delete(ssoRequests).where(and(eq(ssoRequests.id, `test-${hash(c.req.param("ticket"))}`), gt(ssoRequests.expiresAt, new Date().toISOString()))).returning().get();
-    const test = row ? (JSON.parse(row.data) as Started).test : undefined;
+    const test = row ? startedOf(row.data)?.test : undefined;
     const p = row && test ? [draftProvider(db, row.orgId), getProvider(db, row.orgId)].find((x) => x && printOf(x) === test.sha) : undefined;
     if (!row || !test) return back(c, "sso_old");
     if (!p) return back(c, "sso_failed", "the settings changed after the test was asked for; start it again");
@@ -499,7 +510,7 @@ function mountPages(app: Hono, db: Db): void {
     if (test) {
       const groups = who.groups, role = roleFor(p, groups), email = who.email.trim().toLowerCase();
       const wants = Object.keys(p.groupRoles).length > 0;
-      const error = !USER_ID.test(email) || !email.includes("@") ? "the answer names no e-mail address" : wants && groups.length === 0 ? "the answer names no groups" : !role ? "the answer gives this person no role: their groups match none of the group roles and there is no default role" : null;
+      const error = !USER_ID.test(email) || !email.includes("@") ? "the answer names no e-mail address" : wants && groups.length === 0 ? "the answer names no groups" : p.unreadable ? SETTINGS_UNREADABLE : !role ? "the answer gives this person no role: their groups match none of the group roles and there is no default role" : null;
       keepTest(p, test, { ok: !error, email: email || null, name: who.name, groups, role, error, detail: error ? `groups claim '${p.groupClaim}'` : null });
       return c.redirect(`${test.back}/#settings/access`, 302);
     }
