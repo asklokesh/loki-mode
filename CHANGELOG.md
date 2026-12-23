@@ -5,6 +5,25 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.39.1 - Work Loki starts by itself also runs on a Hub on one computer
+
+### Fixed
+- **Standing takes, repairs, safe fixes and scans on one computer:** a Hub on one computer has no work queue, and work that Loki starts by itself went into one all the same. The Hub said "Took 1 of 1 today" and nothing ran. Such work now runs on the computer of the Hub, with nothing to set up. The same holds for the presses under Signals, the book, playbooks, previews, known holes and "Start a repair".
+- The Hub no longer says that it took an issue when nothing could run it.
+
+### Changed: please read
+- On one computer, work that Loki starts by itself runs one at a time in each repository, because two runs in one folder would disturb each other. The next issue waits and is not counted for the day.
+- A repair that finds other work running in its repository does not start by itself later. The change says so, and "Start a repair" starts it.
+- Work an older version put in the queue of such a Hub, and that never ran, is cancelled when the Hub starts. A standing take that is on may then take the same issue again. A queue that runners have used is left as it is.
+- The repair and the first scan under the rule no longer need a queue. A Hub that other machines reach still needs `LOKI_QUEUE=control` and a runner, and says so.
+- Labels are given by the same rules as before.
+
+### Removed or replaced
+- Eight separate refusals that said the queue of this Hub is off. One road starts work, through the queue or on the computer of the Hub.
+
+### Not in this version
+- Work handed over by another agent, "Send back" and jobs of another organisation still need the queue.
+
 ## v13.39.0 - You are told, you answer in one place, and rules keep watch over every repository
 
 ### New
