@@ -90,7 +90,7 @@ export function ActionButtons({ actions, onDone, main = false }: { actions: read
   // Start it again while another run works in the same repository: the Hub says so with start_busy; the panel tries again by itself while it is on screen
   const [wait, setWait] = useState<{ a: NeedAction; since: number; n: number } | null>(null);
   const [gaveUp, setGaveUp] = useState(false);
-  const merges = (a: NeedAction): boolean => (a.id as string) === "merge_one";
+  const merges = (a: NeedAction): boolean => a.id === "merge_one";
   const takeBack = (a: NeedAction): void => void merge.act(() => doAction({ ...a, path: "/v1/ship/delivery/unmerge", body: { repo: a.body?.repo, change: a.body?.change } }, {})).then((ok) => { if (ok) setArmed(null); });
   const go = (a: NeedAction): void => merges(a) ? void merge.act(() => doAction(a, asked)).then((ok) => { if (ok) { setArmed(a); setOpen(null); } }) : void act(async () => {
     try { const r = await doAction(a, asked); setWait(null); return r; } catch (e) {

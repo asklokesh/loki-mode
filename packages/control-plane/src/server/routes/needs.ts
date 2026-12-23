@@ -471,7 +471,8 @@ function mergeOne(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][number],
   const a = currentActor();
   if (row.state !== "ready" || row.harm || x.trust === "not_trusted" || !x.pr?.url || !x.origin_repo || !row.changeId || (a && (isAgentActor(a) || a.kind === "service"))) return null;
   const sqlite = ctx.sqlite ?? ctx.db.$client, range = rangeOfRun(sqlite, x.latest.source_id, x.latest.run_id);
-  const head = range ? tipOf(sqlite, orgNow(ctx), row.changeId, range).head : "";
+  const head = range?.head ?? "";
+  if (range && tipOf(sqlite, orgNow(ctx), row.changeId, range).head !== head) return null; // the branch was updated after the run, so its proof is of another commit
   const read = ctx.db.select({ head: prOutcomes.headSha }).from(prOutcomes).where(eq(prOutcomes.prUrl, x.pr.url)).get()?.head;
   if (!/^[0-9a-f]{40}$/.test(head) || (read && read !== head)) return null;
   const parts = x.origin_repo.split("/"), repo = parts.slice(-2).join("/");

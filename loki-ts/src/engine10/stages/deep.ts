@@ -481,7 +481,7 @@ export async function endLastCheck(a: { repoDir: string; runDir: string; runId: 
   const env = { ...a.env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: a.origin, ...(claim ? { _LOKI_CLAIM_FENCE: `${claim.branch} ${claim.tip}` } : {}) };
   const last = ro.lastCheckOf(a.runDir, a.runId), add = last === "running" ? null : last;
   const out = a.origin ? await publishResult({ r, notes: lastCheckNotes(add), repoDir: a.repoDir, runDir: a.runDir, headSha: SHA_RE.test(head) ? head : "", pinnedOrigin: a.origin, env, ...(a.scriptPath ? { scriptPath: a.scriptPath } : {}) }) : ["no pinned origin: nothing was posted"];
-  await (await import("../../util/slack_events.ts")).notifyEvent(a.env, "finished", ro.noticeOf(a.repoDir, a.runDir, r));
+  await (await import("../../util/slack_events.ts")).notifyEvent(a.env, "finished", { ...ro.noticeOf(a.repoDir, a.runDir, r), events: (await import("../events.ts")).readEvents(join(a.runDir, "events.jsonl")) });
   return out;
 }
 

@@ -5522,8 +5522,6 @@ _loki_airgap_profile_checks() {
     printf 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC set\t%s\tthe Claude Code CLI makes no auto-update, telemetry or error-report call\n' "$v"
     { [ -n "${DISABLE_AUTOUPDATER:-}" ] || [ -n "${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-}" ]; } && v="ok" || v="no"
     printf 'Claude Code auto-update off\t%s\tDISABLE_AUTOUPDATER=1 or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\n' "$v"
-    [ "${LOKI_CP_ASK:-}" = "1" ] && v="no" || v="ok"
-    printf 'Control Plane Ask off\t%s\tLOKI_CP_ASK=1 lets the Control Plane run the claude CLI, which needs a model endpoint\n' "$v"
     local host="${LOKI_CONTROL_HOST:-127.0.0.1}"
     case "$host" in
         127.0.0.1|localhost|::1|\[::1\]) v="ok"; printf 'Control Plane token\t%s\tbinds loopback (%s); it keeps its own token in ~/.loki/control/token\n' "$v" "$(_loki_airgap_clean "$host")" ;;

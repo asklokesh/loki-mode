@@ -39,7 +39,7 @@ loki control serve
 - With Helm: `--set database.existingSecret=<secret with LOKI_CONTROL_DB> --set replicas=2`. No pod then mounts the volume claim; add
   `--set persistence.enabled=false` on a new install, and on an older one only once the file is copied, since Helm then deletes the claim and the file in it.
 - What stays with one Hub: a checkout belongs to the machine it is on, so stop, retry and steer of a run work on the Hub of that machine or through the work
-  queue. Ask Loki reads the file store only and answers 501 on Postgres.
+  queue.
 - Back it up as you do your other databases.
 
 The image is not published by the release workflow today: build it yourself

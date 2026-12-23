@@ -345,7 +345,7 @@ export function mount(ctx: RouteCtx): void {
       link = cleanLink(questionLink(await hubPage(), ids.source_id, ids.run_id));
     } else if ((kind === "pr_opened" || kind === "finished") && have.found && have.change) {
       // a finished change links to its own card, so the person can decide from there
-      link = cleanLink(`${(await hubPage()).replace(/#.*$/, "")}#work/${encodeURIComponent(have.change)}`);
+      link = cleanLink(`${(await hubPage()).replace(/#.*$/, "")}#work/${have.change}`);
     }
     const extra = obj(n.extra);
     const notice: Notice = { id, kind: kind as Notice["kind"], title: redactSecrets(title), lines, link, ...(extra && obj(extra.webhook) ? { extra: { webhook: webhookBody(obj(extra.webhook)!, have.repo) } } : {}) };

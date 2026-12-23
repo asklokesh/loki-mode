@@ -82,7 +82,7 @@ type Reply = (text: string, kind?: "say" | "answer" | "refused") => Promise<unkn
 
 const askLoki = async (hub: MentionHub, m: { id: string; trace: string; text: string }, say: Reply): Promise<void> => {
   const { db, sqlite } = hub, { id, trace } = m;
-  // the switch of the chat door is the leave to ask here; LOKI_CP_ASK is the setting of the Ask page alone
+  // the switch of the chat door is the leave to ask here
   const store = askStore(db);
   if (!store && !(db.$client instanceof Database)) { await say(NO_STORE_ADDRESS); return; }
   if (queueSettings(sqlite).halted) { await say("Everything on this Hub is stopped, so I do not answer until a person lifts the stop.", "refused"); return; }

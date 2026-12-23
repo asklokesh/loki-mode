@@ -581,7 +581,7 @@ const JOURNEYS_HELP = `loki journeys: what a person says this app must do, check
 const DELIVER_HELP = `loki deliver: take the pull requests Loki opened to merged, deployed and watched
 
   loki deliver on --by NAME [--target T]... [--until DATE] [--limit-usd N]
-  loki deliver off --by NAME [--why TEXT]             Turns it off and disarms every armed merge
+  loki deliver off --by NAME [--why TEXT]             Turns it off and disarms every merge delivery armed
   loki deliver status [--json]
   loki deliver step [--json]                          One pass: at most one act per change
   loki deliver arm CHANGE --head SHA --by NAME        Merge this change at that commit when the branch's rules pass

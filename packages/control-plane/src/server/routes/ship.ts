@@ -17,7 +17,7 @@ import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { audit } from "../audit.ts";
-import { workIndex } from "../../db/schema.ts";
+import { changes, prOutcomes, workIndex } from "../../db/schema.ts";
 import { stoppedFor } from "../stopper.ts";
 import { queueSettings } from "./queue.ts";
 import { headCovered, sealedHeadOf } from "../../../../../loki-ts/src/util/sealed_head.ts";
@@ -262,6 +262,8 @@ export const deliveryIo = { run: runCollect, deliveryOf, journeysState };
 const ADMIN_SAY = "Only an administrator can do this.";
 const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
 const CHANGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+/** The id of a piece of work; it may hold a colon. It is looked up, never passed to a command. */
+const WORK_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const JOURNEY_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 /** What this caller may do: act (a person who may start work), admin, and write (a person who may write runs). */
@@ -321,7 +323,7 @@ function mountDelivery(ctx: RouteCtx): void {
 
   /** commands: the loki commands to run one after another for this body, or the sentence that says what is wrong with it.
    *  gate: a reason this body may not be acted on now; with a gate the act leaves an intent row before it and an ok or failed row after it. */
-  const post = (path: string, kind: string, need: Need3, commands: (b: Body, by: string) => string[][] | string, gate?: (b: Body, repo: string, org: string | null, dir: string) => Promise<{ code: string; say: string } | null>): void => {
+  const post = (path: string, kind: string, need: Need3, commands: (b: Body, by: string, org: string | null) => string[][] | string, gate?: (b: Body, repo: string, org: string | null, dir: string) => Promise<{ code: string; say: string } | null>): void => {
     ctx.app.post(path, async (c) => {
       let b: Body = {};
       try {
@@ -349,7 +351,7 @@ function mountDelivery(ctx: RouteCtx): void {
       if (!dir) return no(409, "repo_not_local", "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", org);
       const by = signsAs();
       if (by === null) return no(409, "name_unusable", "Your sign-in name cannot be written in the signed record, so nothing was done. Ask an administrator for a name of letters, digits, spaces and . _ @ + -", org);
-      const list = commands(b, by);
+      const list = commands(b, by, org);
       if (typeof list === "string") return no(400, "bad_request", list, org);
       if (gate) {
         const held = await gate(b, repo, org, dir);
@@ -390,23 +392,39 @@ function mountDelivery(ctx: RouteCtx): void {
     const change = text(b, "change"), step = b["step"];
     return CHANGE.test(change) && Number.isInteger(step) && (step as number) >= 0 ? [signed("deliver", by, "undo", change, String(step))] : "Name the change and the step.";
   });
-  /** A yes to merge is for one commit: the change is ready, nothing is stopped, and the commit is the one its run sealed (or that run's Wall child of it).
-   *  The Hub keeps no head of the pull request, so a later push is refused by `loki deliver arm`, which asks the code host first. */
+  /** The newest piece of work of this change in this repository, of the caller's organisation. */
+  const pieceOf = (change: string, repo: string, org: string | null) => ctx.db.select().from(workIndex).where(and(eq(workIndex.changeId, change), eq(workIndex.originRepo, repo), org ? or(eq(workIndex.orgId, org), isNull(workIndex.orgId)) : isNull(workIndex.orgId))).orderBy(desc(workIndex.updatedAt)).limit(1).get();
+  const pullOf = (change: string): string | null => ctx.db.select({ url: changes.prUrl }).from(changes).where(eq(changes.changeId, change)).get()?.url ?? null;
+  /** The code host knows a change by the number of its pull request, the Hub by the id of the piece of work: the number at the end of the address the run
+   *  recorded, and only when that address is of this repository. */
+  const numberOf = (b: Body, org: string | null): string | null => {
+    const change = text(b, "change"), repo = text(b, "repo");
+    if (!WORK_ID.test(change) || !pieceOf(change, repo, org)) return null;
+    const url = pullOf(change) ?? "";
+    return url.toLowerCase().includes(`/${repo.toLowerCase()}/`) ? (/\/(\d{1,9})$/.exec(url)?.[1] ?? null) : null;
+  };
+  const NO_PULL = "The Hub knows no pull request of this change in this repository.";
+  /** A yes to merge is for one commit: the change is ready, nothing is stopped, and the commit is the one its run sealed (or that run's Wall child of it) and
+   *  the last one the Hub read for the pull request. A push the Hub has not read yet is refused by `loki deliver arm`, which asks the code host first. */
   const mayMerge = async (b: Body, repo: string, org: string | null, dir: string): Promise<{ code: string; say: string } | null> => {
     const sqlite = ctx.sqlite ?? (ctx.db as unknown as { $client: Database }).$client;
-    const piece = ctx.db.select().from(workIndex).where(and(eq(workIndex.changeId, text(b, "change")), eq(workIndex.originRepo, repo), org ? or(eq(workIndex.orgId, org), isNull(workIndex.orgId)) : isNull(workIndex.orgId))).orderBy(desc(workIndex.updatedAt)).limit(1).get();
+    const piece = pieceOf(text(b, "change"), repo, org);
     if (piece?.state !== "ready") return { code: "not_ready", say: "This change is not ready to merge: its label is not VERIFIED with every line shown." };
     if (queueSettings(sqlite).halted || stoppedFor(sqlite, { org, run: piece.latestRun })) return { code: "stopped", say: "Everything is stopped, so nothing is merged. A person lifts the stop first." };
     const sealed = sealedHeadOf(dir, piece.latestRun, null);
-    if ("error" in sealed || !(await headCovered(dir, piece.latestRun, sealed, text(b, "head")))) return { code: "head_moved", say: "This pull request has commits that Loki did not check, so it is not merged by this press. Look at them, or let Loki run on it again." };
+    const read = ctx.db.select({ head: prOutcomes.headSha }).from(prOutcomes).where(eq(prOutcomes.prUrl, pullOf(text(b, "change")) ?? "")).get()?.head;
+    if ((read && read !== text(b, "head")) || "error" in sealed || !(await headCovered(dir, piece.latestRun, sealed, text(b, "head")))) return { code: "head_moved", say: "This pull request has commits that Loki did not check, so it is not merged by this press. Look at them, or let Loki run on it again." };
     return null;
   };
-  post("/v1/ship/delivery/merge", "delivery.merge_one", "act", (b, by) => {
-    const change = text(b, "change"), head = text(b, "head");
-    if (!CHANGE.test(change)) return "Name the change.";
+  post("/v1/ship/delivery/merge", "delivery.merge_one", "act", (b, by, org) => {
+    const change = numberOf(b, org), head = text(b, "head");
+    if (change === null) return NO_PULL;
     return /^[0-9a-f]{40}$/.test(head) ? [signed("deliver", by, "arm", change, "--head", head)] : "Name the commit the yes is for, as 40 hex characters.";
   }, mayMerge);
-  post("/v1/ship/delivery/unmerge", "delivery.unmerge_one", "act", (b, by) => (CHANGE.test(text(b, "change")) ? [signed("deliver", by, "disarm", text(b, "change"))] : "Name the change."));
+  post("/v1/ship/delivery/unmerge", "delivery.unmerge_one", "act", (b, by, org) => {
+    const change = numberOf(b, org);
+    return change === null ? NO_PULL : [signed("deliver", by, "disarm", change)];
+  }, async () => null);
   post("/v1/ship/delivery/yes", "delivery.yes", "write", (b, by) => {
     const target = text(b, "target"), commit = text(b, "commit");
     if (b["confirm"] !== "production") return "Type production to put it live.";

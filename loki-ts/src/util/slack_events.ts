@@ -32,7 +32,7 @@ function decisionLines(event: SlackEvent, f: SlackFields): [string, string][] {
   return lines.map(([name, text]) => [name, cut(text)]);
 }
 export function slackPayload(event: SlackEvent, f: SlackFields): { text: string; attachments: unknown[] } {
-  if (f.result) { const text = `${[notifyText(f.result, f.issue), ...decisionLines(event, f).map(([name, line]) => `${name}: ${line}`)].join("\n")}${f.needs ? `\nEverything waiting for you: ${f.needs}` : ""}`, state = labelOf(f.result.label).state; return { text, attachments: [{ color: state === "success" ? COLORS.finished : COLORS.blocked, text, footer: "Loki Mode", ts: Math.floor(Date.now() / 1000) }] }; }
+  if (f.result) { const text = `${[notifyText(f.result, f.issue), ...decisionLines(event, f).map(([name, line]) => `${name}: ${line}`)].join("\n")}${f.needs ? `\n${f.needs.includes("#work/") ? "Open it on the Hub" : "Everything waiting for you"}: ${f.needs}` : ""}`, state = labelOf(f.result.label).state; return { text, attachments: [{ color: state === "success" ? COLORS.finished : COLORS.blocked, text, footer: "Loki Mode", ts: Math.floor(Date.now() / 1000) }] }; }
   const title = event === "budget" ? "Budget" : "Run silent", fields: [string, string][] = [["Event", event], ...(event === "budget" ? [["Spent", f.cost ?? "not measured"], ["Cap", f.cap ?? ""]] as [string, string][] : [["Stage", f.stage ?? "unknown"], ["Last event", f.lastEventAt ?? ""], ["Suggested action", f.action ?? ""]] as [string, string][])];
   const text = f.summary ?? `${title}: no event since ${f.lastEventAt} (last stage ${f.stage}). ${f.action}`;
   return { text, attachments: [{ color: COLORS[event], title: `Loki Mode: ${title}`, text, fields: fields.map(([title, value]) => ({ title, value, short: true })), footer: "Loki Mode", ts: Math.floor(Date.now() / 1000) }] };
@@ -57,11 +57,17 @@ export function noticeFor(event: SlackEvent, f: SlackFields, now = Date.now()): 
   return { id: `${event}_${now}`, kind: "alarm", title, lines: budget ? [["Spent", f.cost ?? "not measured"], ["Cap", f.cap ?? ""]] : [["Stage", f.stage ?? "unknown"], ["Last event", f.lastEventAt ?? ""], ["Suggested action", f.action ?? ""]], link: null, extra: body };
 }
 
+/** An opened or finished change opens its own card on the Hub, by the id its run recorded; anything else, or a run without one, the page of all that waits. */
+function cardOf(page: string, event: SlackEvent, f: SlackFields): string | null {
+  const id = f.events?.find((e) => e.type === "run.started" && typeof e.data["change_id"] === "string")?.data["change_id"];
+  return id && (event === "pr_opened" || event === "finished") ? cleanLink(`${page.replace(/#.*$/, "")}#work/${String(id)}`) : page;
+}
 /** Never throws; no channel set means no call. A failure prints one plain sentence with no address in it. */
 export async function notifyEvent(env: NodeJS.ProcessEnv, event: SlackEvent, f: SlackFields): Promise<void> {
   const send = async () => {
     if (!anyChannelSet(env) && event !== "blocked") return; // a question may still be sent by the Hub, which holds the people's own choices
-    const needs = needsPerson(event, f) ? cleanLink(await (await import("../../../packages/control-plane/src/shipper/discover.ts")).needsYouLink(env).catch(() => null)) : null;
+    const page = needsPerson(event, f) ? cleanLink(await (await import("../../../packages/control-plane/src/shipper/discover.ts")).needsYouLink(env).catch(() => null)) : null;
+    const needs = page && cardOf(page, event, f);
     const notice = noticeFor(event, needs ? { ...f, needs } : f);
     const r0 = f.result?.run_id || null, e = (k: string): string | null => env[k] || null;
     const source = r0 ? await (await import("../../../packages/control-plane/src/shipper/ship.ts")).sourceId(process.cwd()) : null;
