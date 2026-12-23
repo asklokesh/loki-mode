@@ -689,4 +689,7 @@ if [ "$stage" = "implement" ]; then
   fi
 fi
 if [ "$stage" = "implement" ] && [ -n "${E2E_STUB_SLEEP:-}" ]; then sleep "$E2E_STUB_SLEEP"; fi
+# E2E_STUB_HANG=<s>: the implement session stops working after its edit. Not `sleep`, which Loki knows to be waiting on purpose: a process with no output, no
+# processor time and nothing under it, which the hang judge ends; it goes by itself after <s> seconds, so a leg that expects it to be stopped fails if it was not.
+if [ "$stage" = "implement" ] && [ -n "${E2E_STUB_HANG:-}" ]; then bun -e "setTimeout(() => {}, ${E2E_STUB_HANG} * 1000)"; fi
 exit 0

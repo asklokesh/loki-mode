@@ -6967,9 +6967,12 @@ const fu = await import(root + "/loki-ts/src/features/speed/fix_units.ts");
 res("L4 install: no time limit by default, 300 s with budgets on", ins.installCapMs({}) === Infinity && ins.installCapMs(B) === 300_000);
 const env = { PATH: process.env.PATH ?? "" }, sig = new AbortController().signal;
 const talky = await ins.runDetached("for i in 1 2 3 4 5 6 7 8; do echo step $i; sleep 0.1; done", work, env, sig, Infinity, 400);
-const quiet = await ins.runDetached("sleep 3; echo late", work, env, sig, Infinity, 300);
+// The hung command is an idle process, not `sleep` (which the hang judge knows to be waiting on purpose). Left running it ends by itself after 20 s with exit 0.
+process.env.LOKI_E10_HANG_WATCH_S = "2"; const quietFrom = Date.now();
+const quiet = await ins.runDetached("bun -e 'setTimeout(() => {}, 20000)'; echo late", work, env, sig, Infinity, 300), quietMs = Date.now() - quietFrom;
+delete process.env.LOKI_E10_HANG_WATCH_S;
 res("L4 install: with no limit an install that keeps printing for longer than the silence window finishes (exit 0)", talky.code === 0 && talky.cut === null);
-res("L4 install: with no limit a silent install stops on the silence window (cut silent), never at once", quiet.cut === "silent");
+res("L4 install: with no limit a silent install stops on the silence window (cut silent), never at once", quiet.cut === "silent" && quietMs >= 1000 && quietMs < 15000);
 res("L4 Wall: a user LOKI_E10_WALL_LIMIT_S of 900 is honoured, garbage falls back to the size default", sz.wallLimitS("normal", { LOKI_E10_WALL_LIMIT_S: "900" }) === 900 && sz.wallLimitS("small", { LOKI_E10_WALL_LIMIT_S: "x" }) === 90);
 res("L4 Wall: the base run has no per-file limit by default (silence guard), 60 s with budgets on", wl.baseRunTimeoutMs({}) === Infinity && wl.baseRunTimeoutMs(B) === 60_000);
 res("L4 Wall: the stage limit and the retry rung are sized from a user's larger Wall limit", wl.wallRungS({ LOKI_E10_WALL_LIMIT_S: "900" }) === 1140 && wl.wallStageLimitS({ LOKI_E10_WALL_LIMIT_S: "900" }) === 2280 && wl.wallRungS({}) === 540);

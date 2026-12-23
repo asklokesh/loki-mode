@@ -2650,9 +2650,12 @@ out.push(h(null), h({ tool: "Bash", elapsed_s: 95, what: "npm test" }), h({ tool
 console.log(out.join("|"));' 2>&1)"
 RM5S="$(cd "$ROOT/loki-ts" && RD="$T/rm5s" bun -e '
 import { createSessionRunner } from "./src/engine10/session.ts";
-import { mkdirSync } from "node:fs"; import { execSync } from "node:child_process"; import { join } from "node:path";
-const frames = `mkdir -p .loki/sessions; for i in $(seq 1 50); do printf "{\\"running\\":{\\"tool\\":\\"Bash\\",\\"elapsed_s\\":30,\\"what\\":\\"npm test\\",\\"at\\":%s000},\\"commands\\":[{\\"tool\\":\\"Bash\\",\\"seconds\\":120,\\"what\\":\\"npm test\\"}]}" $(date +%s) > .loki/sessions/e10-running-$LOKI_ITERATION.json; sleep 0.1; done`;
-const quiet = "sleep 5";
+import { mkdirSync, writeFileSync } from "node:fs"; import { execSync } from "node:child_process"; import { join } from "node:path";
+const framesJs = `${process.env.RD}-frames.js`; writeFileSync(framesJs, `const f = require("fs"), w = () => f.writeFileSync(".loki/sessions/e10-running-" + process.env.LOKI_ITERATION + ".json", JSON.stringify({ running: { tool: "Bash", elapsed_s: 30, what: "npm test", at: Math.floor(Date.now() / 1000) * 1000 }, commands: [{ tool: "Bash", seconds: 120, what: "npm test" }] })); w(); setInterval(w, 100); setTimeout(() => process.exit(0), 5000);`);
+const frames = `mkdir -p .loki/sessions; exec bun ${framesJs}`;
+// The hung session is one idle process, not `sleep` (which the hang judge knows to be waiting on purpose); the frames are written by the same idle process.
+const idle = (ms: number) => `exec bun -e "setTimeout(() => {}, ${ms})"`;
+const quiet = idle(5000);
 const one = async (name: string, script: string, env: Record<string, string | undefined>) => {
   const d = `${process.env.RD}-${name}`; mkdirSync(join(d, ".loki"), { recursive: true }); execSync("git init -q", { cwd: d });
   for (const [k, v] of Object.entries(env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -2661,11 +2664,11 @@ const one = async (name: string, script: string, env: Record<string, string | un
   const res = await rn.run({ stage: "implement", brief: "b", tier: "development", iterationId: "it" + name, limitS: 30, signal: new AbortController().signal, cwd: d });
   return { ev, res };
 };
-const base = { LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2" };
+const base = { LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_E10_HANG_WATCH_S: "1", LOKI_E10_HANG_SAMPLE_S: "0.25" };
 const hb = (r: Awaited<ReturnType<typeof one>>) => r.ev.filter((e) => e.type === "heartbeat").map((e) => e.data);
 const stall = (r: Awaited<ReturnType<typeof one>>) => r.ev.filter((e) => e.type === "session.stalled").map((e) => Math.floor(Number(e.data["idle_s"])));
 const out: string[] = [];
-const q = await one("q", quiet, base), f = await one("f", frames + "; sleep 5", base);
+const q = await one("q", quiet, base), f = await one("f", frames, base);
 const strip = (d: Record<string, unknown>) => { const { elapsed_s: _e, ...rest } = d; return JSON.stringify(rest); };
 out.push(`quiet:${hb(q).every((d) => !("running" in d))}:${strip(hb(q)[0]!)}`);
 out.push(`frames:${hb(f).some((d) => (d["running"] as { tool?: string; what?: string } | undefined)?.tool === "Bash" && (d["running"] as { what?: string }).what === "npm test")}`);
@@ -2694,18 +2697,20 @@ IFS='|' read -r -a RM5A <<<"$RM5P"; IFS='|' read -r -a RM5B <<<"$RM5S"
 C3="$(cd "$ROOT/loki-ts" && RD="$T/c3" bun -e '
 import { createSessionRunner, loopKillFor } from "./src/engine10/session.ts";
 import { bareBashMaxMs } from "./src/runner/worker_proc.ts";
-import { mkdirSync } from "node:fs"; import { execSync } from "node:child_process"; import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs"; import { execSync } from "node:child_process"; import { join } from "node:path";
 const frame = (ago: number) => `mkdir -p .loki/sessions; printf "{\\"running\\":{\\"tool\\":\\"Bash\\",\\"elapsed_s\\":30,\\"what\\":\\"npm test\\",\\"at\\":%s000},\\"commands\\":[]}" $(( $(date +%s) - ${ago} )) > .loki/sessions/e10-running-$LOKI_ITERATION.json`;
-const fresh = `for i in $(seq 1 50); do ${frame(0)}; sleep 0.1; done`;
+const idle = (ms: number) => `exec bun -e "setTimeout(() => {}, ${ms})"`; // hung, as above: not `sleep`
+const freshJs = `${process.env.RD}-frames.js`; writeFileSync(freshJs, `const f = require("fs"), w = () => f.writeFileSync(".loki/sessions/e10-running-" + process.env.LOKI_ITERATION + ".json", JSON.stringify({ running: { tool: "Bash", elapsed_s: 30, what: "npm test", at: Math.floor(Date.now() / 1000) * 1000 }, commands: [] })); w(); setInterval(w, 100); setTimeout(() => process.exit(0), 5000);`);
+const fresh = `mkdir -p .loki/sessions; exec bun ${freshJs}`;
 const one = async (name: string, script: string, mode: string | undefined) => {
   const d = `${process.env.RD}-${name}`; mkdirSync(join(d, ".loki"), { recursive: true }); execSync("git init -q", { cwd: d });
-  for (const [k, v] of Object.entries({ LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_RETRY_WATCHDOG: "0", LOKI_E10_SESSION_MODE: mode })) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  for (const [k, v] of Object.entries({ LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_E10_HANG_WATCH_S: "1", LOKI_E10_HANG_SAMPLE_S: "0.25", LOKI_RETRY_WATCHDOG: "0", LOKI_E10_SESSION_MODE: mode })) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   const ev: { type: string; data: Record<string, unknown> }[] = [];
   const rn = createSessionRunner({ provider: "claude", lokiRoot: join(d, ".loki"), heartbeatMs: 200, emit: (type: string, _s: string | null, data: Record<string, unknown>) => ev.push({ type, data }), childCommand: ["bash", ["-c", script]] });
   const res = await rn.run({ stage: "implement", brief: "b", tier: "development", iterationId: "it" + name, limitS: 30, signal: new AbortController().signal, cwd: d, sessionEnv: { LOKI_SCRATCH: d } });
   return `${res.killed}:${ev.some((e) => e.type === "session.stalled")}:${res.durationS < 3.5}`;
 };
-const out = [await one("a", fresh, "bare"), await one("b", "sleep 5", "bare"), await one("c", `${frame(80)}; sleep 5`, "bare"), await one("d", fresh, undefined)];
+const out = [await one("a", fresh, "bare"), await one("b", idle(5000), "bare"), await one("c", `${frame(80)}; ${idle(5000)}`, "bare"), await one("d", fresh, undefined)];
 const noLimit = bareBashMaxMs(Infinity, {}) / 1000;
 out.push(`${loopKillFor(3600, true, Infinity, {}) === 3600 + noLimit}:${loopKillFor(3600, false, Infinity, {})}:${loopKillFor(40, true, Infinity, { LOKI_E10_LOOP_KILL_S: "40" })}:${loopKillFor(0, true, 900, {})}`);
 console.log(out.join("|"));' 2>&1)"

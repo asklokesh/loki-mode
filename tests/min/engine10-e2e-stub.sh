@@ -4123,7 +4123,7 @@ PY
 )"
 [ "$NBF" = "VERIFIED None 0 True" ] && ok "NO-DEFAULT-BUDGET a run with no limit set is VERIFIED with no cap: run.started cap_s null, no cap event, the session got no cap, no turn cap and no time note" || { bad "NO-DEFAULT-BUDGET default run facts: $NBF"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /'; }
 # A stuck session (silent after its edit) with no limit set still ends, and the run delivers a draft PR of what was done.
-TO=(LOKI_E10_STALL_KILL_S=20 E2E_STUB_SLEEP=900); command -v timeout >/dev/null 2>&1 && TO+=(timeout 400)
+TO=(LOKI_E10_STALL_KILL_S=20 LOKI_E10_HANG_WATCH_S=3 LOKI_E10_HANG_SAMPLE_S=0.5 E2E_STUB_HANG=900); command -v timeout >/dev/null 2>&1 && TO+=(timeout 400)
 NB0=$(date +%s); run_pr nb-stuck none LOKI_RISK_TIER=medium; NBW=$(( $(date +%s) - NB0 ))
 NBF="$(python3 -I - "$RUNDIR" <<'PY'
 import json, os, sys
