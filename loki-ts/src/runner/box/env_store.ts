@@ -10,11 +10,13 @@ import { spawnExec } from "./container.ts";
 import type { CheckResult } from "./conformance.ts";
 import type { Exec } from "./types.ts";
 
-export interface EnvRef { repo: string; commit: string; ref: string; store: string; size_bytes: number | null; at: string }
-export interface EnvStore { name: string; save(repo: string, commit: string, image: string): Promise<EnvRef>; restore(repo: string): Promise<{ image: string; ref: EnvRef } | null>; age(repo: string): EnvRef | null; forget(repo: string): Promise<void> }
+export interface EnvRef { repo: string; commit: string; ref: string; store: string; size_bytes: number | null; at: string; kept_by: "run" | "person" }
+export interface EnvStore { name: string; save(repo: string, commit: string, image: string, keptBy?: EnvRef["kept_by"]): Promise<EnvRef>; restore(repo: string): Promise<{ image: string; ref: EnvRef } | null>; age(repo: string): EnvRef | null; forget(repo: string): Promise<void> }
 
 export const ENV_REPO = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+$/;
 const dec = new TextDecoder();
+/** The kept environment was made at another commit than the one this run started from. */
+export function stale(ref: EnvRef, base: string): boolean { return ref.commit !== base; }
 const keyOf = (repo: string): string => {
   if (!ENV_REPO.test(repo) || repo.split("/").includes("..")) throw new Error(`not a repository name: ${repo.slice(0, 80)}`);
   return repo.replace("/", "__");
@@ -26,13 +28,14 @@ export function folderStore(dir: string, exec: Exec = spawnExec): EnvStore {
   const age = (repo: string): EnvRef | null => {
     try {
       const r = JSON.parse(readFileSync(join(folder(repo), "env.json"), "utf8")) as EnvRef;
-      return typeof r.ref === "string" && typeof r.commit === "string" ? r : null;
+      return typeof r.ref === "string" && typeof r.commit === "string" ? { ...r, kept_by: r.kept_by === "run" ? "run" : "person" } : null;
     } catch { return null; }
   };
   return {
     name: "folder",
     age,
-    async save(repo, commit, image) {
+    async save(repo, commit, image, keptBy = "person") {
+      const old = age(repo);
       const at = folder(repo), tar = join(at, "image.tar"), part = join(at, `image.tar.${process.pid}.part`);
       mkdirSync(at, { recursive: true, mode: 0o700 });
       const r = await exec(["docker", "save", "-o", part, image]);
@@ -44,8 +47,10 @@ export function folderStore(dir: string, exec: Exec = spawnExec): EnvStore {
       if (moved.code !== 0) throw new Error("the saved image could not be put in place");
       let size: number | null = null;
       try { size = statSync(tar).size; } catch { /* a stand-in writes no file */ }
-      const ref: EnvRef = { repo, commit, ref: image, store: dir, size_bytes: size, at: new Date().toISOString() };
+      const ref: EnvRef = { repo, commit, ref: image, store: dir, size_bytes: size, at: new Date().toISOString(), kept_by: keptBy };
       atomicWriteJson(join(at, "env.json"), ref);
+      // One image a repository: the one this replaces is dropped from the engine once the new one is written whole.
+      if (old && old.ref !== image) await exec(["docker", "rmi", old.ref]).catch(() => undefined);
       return ref;
     },
     async restore(repo) {

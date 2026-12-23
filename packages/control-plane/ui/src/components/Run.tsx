@@ -10,6 +10,7 @@
 // TraceTimeline {source, run, tick?}, TraceView {t, runId}: the bars of a run's spans on one scale (agent, model call, outside act).
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getRunTrace, type RunTrace } from "../api";
+import { getEnvOfRun } from "../lib/envs";
 import { safeHttpsHref } from "../lib/model";
 import { Button, CopyButton, Dialog, IconButton, MenuButton, Segmented, vars, type MenuItem } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
@@ -242,7 +243,14 @@ export function TraceTimeline({ source, run, tick }: { source: string; run: stri
     getRunTrace(source, run).then((r) => { if (live) { setT(r); setError(null); } }).catch((e: Error) => { if (live) setError(e.message); });
     return () => { live = false; };
   }, [source, run, tick]);
+  const [env, setEnv] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    setEnv(null);
+    getEnvOfRun(run).then((r) => { if (live) setEnv(r.say); }, () => undefined);
+    return () => { live = false; };
+  }, [run]);
   if (error) return <ErrorNote title="The trace could not be read" what={error} />;
   if (!t) return <Loading what="Reading the trace" rows={2} />;
-  return <TraceView t={t} runId={run} />;
+  return <>{env ? <p className="lk-sm lk-f2">{env}</p> : null}<TraceView t={t} runId={run} /></>;
 }

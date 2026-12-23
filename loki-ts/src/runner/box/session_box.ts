@@ -13,8 +13,8 @@ import type { CheckpointStore } from "../ckpt/types.ts";
 import { harnessOutputs } from "../../util/config_fence.ts";
 import { hubHeaders, namedHub } from "../../util/credential_env.ts";
 import { githubRepoOf } from "../../util/receipt_record.ts";
-import { envStoreOf } from "./env_store.ts";
-import type { BoxLimits } from "./container.ts";
+import { envStoreDir, envStoreOf, folderStore, stale, type EnvStore } from "./env_store.ts";
+import { commitBox, spawnExec, type BoxLimits } from "./container.ts";
 import { boxIdFor, installId } from "./labels.ts";
 import { boxEndMinutes, isolationRefusal, openDriver, requiredIsolation } from "./open.ts";
 import { probesLine, wallProbes } from "./probes.ts";
@@ -30,8 +30,10 @@ export interface BoxSessionPlan { run: string; attempt: string; org: string; ses
   /** Absolute paths the box must not get and may not write: the checkout's untracked secret files and the paths closed to this session. */
   hide?: string[];
   /** owner/name, for the saved environment; read from the checkout's origin when absent. */
-  repo?: string }
-export interface BoxRow { v: 1; type: "env.restored" | "env.fallback" | "box.created" | "box.probed" | "box.renewed" | "box.ended" | "checkpoint.saved" | "checkpoint.held"; run: string; session: string; at: string; data: Record<string, unknown> }
+  repo?: string;
+  /** Keep this run's environment (the Hub's switch env_keep); asked of the Hub when absent. */
+  keep?: boolean }
+export interface BoxRow { v: 1; type: "env.restored" | "env.fallback" | "env.kept" | "env.keep_failed" | "box.created" | "box.probed" | "box.renewed" | "box.ended" | "checkpoint.saved" | "checkpoint.held"; run: string; session: string; at: string; data: Record<string, unknown> }
 /** head: the commit whose files are now in the work folder (the last bundle's, else the last checkpoint's); null when none came back. */
 export interface BoxSessionResult { exit: number | null; state: "exited" | "lost" | "stopped" | "refused"; why: string | null; head: string | null; box: string }
 export const boxKey = (p: Pick<BoxSessionPlan, "run" | "attempt" | "sessionId">): string => `${p.run}/${p.attempt}/${p.sessionId}`;
@@ -166,13 +168,35 @@ export interface BoxIo { out: (chunk: string) => void; err: (line: string) => vo
   /** False when nobody waits for this session any more: its work is then kept as a checkpoint and not written into the folder. */
   mayApply?: () => boolean;
   /** Given the promise of the box being stopped and deleted, for a caller that is about to exit. */
-  ending?: (gone: Promise<void>) => void; now?: () => number; sleep?: (ms: number) => Promise<void> }
+  ending?: (gone: Promise<void>) => void;
+  /** Given the promise of the environment being written, for the same caller. */
+  keeping?: (saved: Promise<void>) => void; now?: () => number; sleep?: (ms: number) => Promise<void> }
 
 /** The Hub's row for a saved environment gets the last start; a Hub that does not answer changes nothing. */
-async function tellUsed(repo: string, ms: number, fellBack: boolean): Promise<void> {
+async function tellUsed(repo: string, ms: number, fellBack: boolean, run: string): Promise<void> {
   const url = namedHub(process.env);
   if (!url) return;
-  await fetch(`${url}/v1/envs/used`, { method: "PUT", headers: { ...hubHeaders(process.env, url), "content-type": "application/json" }, body: JSON.stringify({ repo, ms, fell_back: fellBack }), signal: AbortSignal.timeout(3000) }).catch(() => undefined);
+  await fetch(`${url}/v1/envs/used`, { method: "PUT", headers: { ...hubHeaders(process.env, url), "content-type": "application/json" }, body: JSON.stringify({ repo, ms, fell_back: fellBack, run }), signal: AbortSignal.timeout(3000) }).catch(() => undefined);
+}
+
+/** Whether the Hub says to keep environments; no Hub or no answer means no. */
+async function hubKeeps(): Promise<boolean> {
+  const url = namedHub(process.env);
+  if (!url) return false;
+  try {
+    const res = await fetch(`${url}/v1/envs`, { headers: hubHeaders(process.env, url), signal: AbortSignal.timeout(3000) });
+    return res.ok && ((await res.json()) as { keep?: boolean }).keep === true;
+  } catch { return false; }
+}
+
+// Before the box is kept: the checkout goes back to the run's base, what the session made and git does not ignore is removed, and nothing it could have planted in git stays. Installed packages (ignored files) and the index stay.
+const TIDY = `cd ${BOX_WORK} && rm -rf .git/hooks .git/config .git/info/attributes && git init -q && git checkout -q -f --detach "$1" && git clean -ffdq && rm -rf .loki && find .git/objects -type f -delete`;
+
+/** The Hub's list gets what a run kept; a Hub that does not take it changes nothing. */
+async function tellKept(ref: unknown): Promise<void> {
+  const url = namedHub(process.env);
+  if (!url) return;
+  await fetch(`${url}/v1/envs`, { method: "PUT", headers: { ...hubHeaders(process.env, url), "content-type": "application/json" }, body: JSON.stringify(ref), signal: AbortSignal.timeout(3000) }).catch(() => undefined);
 }
 
 export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Promise<BoxSessionResult> {
@@ -184,11 +208,37 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   const bareDir = p.runDir ? join(p.runDir, "box", `import-${id.slice(-20)}.git`) : mkdtempSync(join(tmpdir(), "loki-box-import-"));
   const hide = (p.hide ?? []).map((x) => resolve(x));
   let created = false;
+  let toKeep: { store: EnvStore; repo: string; commit: string } | null = null;
   const finish = async (r: BoxSessionResult): Promise<BoxSessionResult> => {
     if (created) {
       note("box.ended", { box: id, state: r.state, exit: r.exit });
-      const gone = d.stop(id).catch(() => undefined).then(() => d.delete(id)).catch(() => undefined); // not waited for: the end time and the sweep find what is left
+      // The image is taken while the box still exists; writing it to the store goes on after the box is gone. Neither fails the run.
+      const k = r.state === "exited" && r.exit === 0 && !r.why ? toKeep : null;
+      const from = now();
+      const failed = (e: unknown): null => { note("env.keep_failed", { repo: k?.repo, why: plain(e) }); io.err(`the environment of ${k?.repo} was not kept: ${plain(e)}`); return null; };
+      const taken: Promise<string | null> = k
+        ? (async () => {
+          await d.renew(id, iso(now() + Math.max(1, p.endMinutes) * 60_000));
+          const job = await d.run(id, ["sh", "-c", PRELUDE + TIDY, "loki-tidy", k.commit], true);
+          for (;;) {
+            const s = await d.status(job);
+            if (s.state === "exited" && s.exit_code === 0) break;
+            if (s.state !== "running") throw new Error("the checkout could not be cleared before keeping it");
+            await realSleep(200);
+          }
+          return commitBox(spawnExec, id, `loki-env/${k.repo.toLowerCase().replace("/", "__")}:${k.commit.slice(0, 12)}`);
+        })().catch(failed)
+        : Promise.resolve(null);
+      const gone = taken.then(() => d.stop(id)).catch(() => undefined).then(() => d.delete(id)).catch(() => undefined); // not waited for: the end time and the sweep find what is left
       io.ending?.(gone);
+      if (k) {
+        io.keeping?.(taken.then(async (image) => {
+          if (!image) return;
+          const ref = await k.store.save(k.repo, k.commit, image, "run");
+          note("env.kept", { repo: k.repo, size_bytes: ref.size_bytes, ms: now() - from });
+          await tellKept(ref);
+        }).catch((e) => { failed(e); }));
+      }
     }
     try { rmSync(bareDir, { recursive: true, force: true }); } catch { /* temp */ } // the bundles are kept in checkpoints/
     return r;
@@ -257,15 +307,16 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   if (dropped.length > 0) io.err(`these settings name a path outside the work folder and were not sent to the box: ${dropped.sort().join(", ")}`);
   // The saved environment of this repository, when this machine keeps one; anything that goes wrong starts the box today's way and says so.
   let image = p.image;
-  const envs = d.name === "container" ? envStoreOf(process.env) : null;
+  const keeps = d.name === "container" && (p.keep ?? await hubKeeps());
+  const envs = d.name === "container" ? (keeps ? folderStore(envStoreDir(process.env)) : envStoreOf(process.env)) : null;
   const repo = envs ? p.repo ?? githubRepoOf(workDir) : null;
   if (envs && repo) {
     const from = now();
-    let why: string | null = null, had = false;
+    let why: string | null = null, had = false, fresh = false;
     try {
       had = envs.age(repo) !== null;
       const got = had ? await envs.restore(repo) : null;
-      if (got) image = got.image;
+      if (got) { image = got.image; fresh = !stale(got.ref, base); }
       else if (had) why = "the saved environment could not be loaded";
     } catch (e) {
       had = true;
@@ -275,8 +326,9 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
       const ms = now() - from;
       note(why ? "env.fallback" : "env.restored", why ? { repo, why, ms } : { repo, ms });
       io.err(why ? `the saved environment of ${repo} was not used (${why}); this run starts the usual way` : `started from the saved environment of ${repo} in ${(ms / 1000).toFixed(1)} seconds`);
-      await tellUsed(repo, ms, why !== null);
+      await tellUsed(repo, ms, why !== null, p.run);
     }
+    if (keeps && !fresh) toKeep = { store: envs, repo, commit: base };
   }
   try {
     await d.create({ key, image, size: p.size ?? { cpu: 2, memory_mb: 4096 }, cpu_kind: cpu, labels: { install: installId(), org: p.org, run: p.run, attempt: p.attempt, role: "box" }, end_time: endTime, env, network: p.network });
@@ -473,14 +525,15 @@ export async function boxSessionMain(_args: string[]): Promise<number> {
   if (!d) { process.stderr.write("box session refused: no box driver\n"); return 1; }
   plan.endMinutes = plan.endMinutes >= 1 ? plan.endMinutes : boxEndMinutes();
   const ac = new AbortController(), parent = process.ppid;
-  let gone: Promise<void> | null = null;
+  let gone: Promise<void> | null = null, saved: Promise<void> | null = null;
   for (const s of ["SIGTERM", "SIGINT"] as const) process.on(s, () => ac.abort());
   const rows = plan.runDir ? boxRowsFile(plan.runDir) : null;
   if (rows) { mkdirSync(dirname(rows), { recursive: true }); if (!existsSync(rows)) writeFileSync(rows, "", { mode: 0o600 }); chmodSync(rows, 0o600); }
   const r = await runInBox(d, plan, {
-    out: (c) => { process.stdout.write(c); }, err: (l) => { process.stderr.write(`${l}\n`); }, signal: ac.signal, store: openCheckpointStore(), mayApply: () => process.ppid === parent, ending: (g) => { gone = g; },
+    out: (c) => { process.stdout.write(c); }, err: (l) => { process.stderr.write(`${l}\n`); }, signal: ac.signal, store: openCheckpointStore(), mayApply: () => process.ppid === parent, ending: (g) => { gone = g; }, keeping: (s) => { saved = s; },
     note: (row) => { if (rows) appendFileSync(rows, `${JSON.stringify(row)}\n`); },
   });
+  if (saved) await (saved as Promise<void>); // this process holds the write, so it ends only when the write has
   if (gone) await Promise.race([(gone as Promise<void>).then(() => realSleep(500)), realSleep(5000)]); // the box's end was asked for; give the client a moment to pass it on
   if (r.why) process.stderr.write(`box session ${r.state}: ${r.why}\n`);
   if (r.state === "stopped") return 143;
