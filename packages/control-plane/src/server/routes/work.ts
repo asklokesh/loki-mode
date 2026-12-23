@@ -26,6 +26,7 @@ import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loa
 import { goalInRepo, goalOfChange, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
 import { queueEnds, type QueueEnd } from "./queue.ts";
+import { canStart } from "./start.ts";
 import { folderSources } from "./workspace.ts";
 import { resultLines, whoOf, type ResultLines } from "../result_lines.ts";
 import { actionsOf, deliveryNeeds, deliveryRepos, heldDeployNeeds, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
@@ -595,11 +596,11 @@ export const ownerHere = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"
   const a = currentActor();
   return ctx.act === ctx.app && ctx.peerIsLoopback(c) && (!a || a.kind === "owner");
 };
-/** True for a person who may start work from this page: the owner on this machine, or, on a Hub other machines reach, one who may hand work to its queue. On a Hub only this
+/** True for a person who may start work from this page: the owner on this machine, or, on a Hub other machines reach, one who may hand work to its queue or to the computer of the Hub. On a Hub only this
  *  machine reaches, POST /v1/start is the owner's alone (auth.ts ROUTE_SCOPES and REMOTE_SCOPES), so nobody else is offered it there. */
 export const mayStart = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0]): boolean => {
   const who = currentActor();
-  return ownerHere(ctx, c) || (ctx.act !== ctx.app && !!ctx.queue && (!who || who.kind === "owner" || who.scopes.includes("work:start")));
+  return ownerHere(ctx, c) || (ctx.act !== ctx.app && !!ctx.sqlite && canStart(ctx.sqlite, !!ctx.queue) && (!who || who.kind === "owner" || who.scopes.includes("work:start")));
 };
 /** A goal and its parts are one thing: the piece that holds a goal's part runs (they share the change id program-<id>) is the goal's row and card. */
 export const goalPieces = (goals: readonly Pick<GoalView, "program_id">[]): string[] => goals.map((g) => `change:program-${g.program_id}`);

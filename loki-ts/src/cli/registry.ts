@@ -859,6 +859,12 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Versions of the repositories on the Hub's machine read again every six hours, and the repositories that stopped meeting a rule named", "Versions in the Hub; GET /v1/estate fell", codeOnly("new; written against made-up checkouts")),
   feat("Review words on a pull request of Loki's that was closed without merging, kept as a note that waits for a yes", "loki memory learn; Learning in the Hub", codeOnly("new; written against a stand-in GitHub, no real closed pull request has been read")),
   feat("An issue sorted as too big for one run started in parts by the standing take, after a yes to the sentence that names parts", "Standing take in the Hub; queue items with split", codeOnly("new; no runner has built one in parts from the queue")),
+  feat("The owner's phone acts on a Hub on one computer: stop it, start it again, let it go on, and an answer that lets the run go on", "the cards in Needs you on a phone; POST /v1/runs/:source/:run/stop, retry and resume", codeOnly("typecheck only; no phone, no second agent and no push service was called")),
+  feat("A yes from another agent and a start from the owner's phone run on the computer of a Hub with no queue", "POST /v1/a2a; POST /v1/start", codeOnly("typecheck only; no phone, no second agent and no push service was called")),
+  feat("A repair that found its repository busy waits and starts when the repository is free", "Repair after a take-back in Settings; Delivery in the Hub", codeOnly("typecheck only; no phone, no second agent and no push service was called")),
+  feat("The devices of the person who started work are told when it ends", "Also tell this device when work I started ends, in the Hub; PUT /v1/push/subs ends", codeOnly("typecheck only; no phone, no second agent and no push service was called")),
+  feat("Work Loki started by itself says so, with one sentence why", "Started by Loki, on Work in the Hub", codeOnly("typecheck only; no phone, no second agent and no push service was called")),
+  feat("The first hour on one computer in five steps: this computer, a repository, the first work, read and merge, what to turn on", "Get started in the Hub", codeOnly("typecheck only; no phone, no second agent and no push service was called")),
 ];
 
 /** The settings a person is supported in setting. Every other LOKI_ name in the code is internal and may change without notice. The page

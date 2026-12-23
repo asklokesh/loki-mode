@@ -64,12 +64,11 @@ const ASK_AGAIN_MS = 5000;
 /** What is sent and what is said once it is: a run's question goes to the run, and the run starts again (the route chat answers on too). */
 type Send = (answer: string | { decide: true }) => Promise<{ t: string; bad: boolean; stays?: boolean }>;
 const answerRun = async (source: string, run: string, answer: string | { decide: true } | { choose: number }): ReturnType<Send> => {
-  const taken: Awaited<ReturnType<typeof postAnswer>> & { resumed?: boolean; resume_error?: string } = await postAnswer(source, run, answer);
-  const { queued, resumed } = taken, decide = typeof answer !== "string" && "decide" in answer;
+  const { queued, resumed, resume_error } = await postAnswer(source, run, answer), decide = typeof answer !== "string" && "decide" in answer;
   if (queued === true) return { t: "Answer sent. The runner that has this work goes on with it.", bad: false };
   if (queued) throw new Error(`The answer was not taken: ${queued}`);
   if (resumed === true) return sentLine({ ok: true, status: 200 }, run, decide); // the Hub already let it go on
-  if (resumed === false) return { t: `Answer saved. The run did not go on: ${(taken.resume_error ?? "no reason was given").replace(/\.+$/, "")}. Open it at the computer that runs this Hub.`, bad: false, stays: true };
+  if (resumed === false) return { t: `Answer saved. The run did not go on: ${(resume_error ?? "no reason was given").replace(/\.+$/, "")}. Open it at the computer that runs this Hub.`, bad: false, stays: true };
   return sentLine(await resumeRun(source, run), run, decide); // the answer file is stored; a second send would leave a new one behind after the run read this one
 };
 /** sendTo: where the answer goes when the question is not a run's own (a goal's, NeedsYou.tsx). onSent: it was taken. */

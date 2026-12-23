@@ -2413,6 +2413,43 @@ await leg("arming from a terminal refuses a run not VERIFIED or sealed at anothe
   ok(none.say.includes("Loki did not build or check this pull request."), none.say);
 });
 
+// Plants, not yet planted: work_index.ts askedOf without the queue test (an item id is a person); fromQueue without the organisation test; push.ts newsOf without the time.
+await leg("work Loki started says why, and a queue item is never the person who asked", async () => {
+  const t = mk(), sql = t.db.$client;
+  const { enqueueHubBrief } = await import(join(ROOT, "packages/control-plane/src/server/routes/queue.ts"));
+  const run = async (n: number, via: string, by?: string, before?: (id: string) => void) => {
+    const id = (enqueueHubBrief(sql, { brief: `piece ${n}`, repo: "acme/api", via, by }).body.item as { id: string }).id;
+    before?.(id);
+    await put(t, "srcWhy", `why-${n}`, { repo: "acme/api", issue: `acme/api#${n}`, title: `Piece ${n}`, started: { started_by: `queue:${id}` } });
+    const w = (await call(t, "/v1/work")).json.work.find((x: any) => x.issue_ref === `acme/api#${n}`);
+    return [w.latest.started, w.asked_by ?? null];
+  };
+  eq(await run(81, "take:acme/api#7", "owner"), [{ self: true, say: "Loki took this issue under a standing take." }, null], "the owner's take");
+  eq(await run(82, "take:acme/api#8", "ann@x"), [{ self: true, say: "Loki took this issue under the standing take of ann@x." }, "ann@x"], "a person's take");
+  eq(await run(83, "take:acme/api#9", "ann@x", (id) => { sql.query("delete from queue_items where id = ?").run(id); }), [null, null], "the item is gone");
+  eq(await run(84, "take:acme/api#10", "ann@x", (id) => { sql.query("update queue_items set org_id = 'elsewhere' where id = ?").run(id); }), [null, null], "an item of another organisation");
+  eq(await run(85, "holes"), [{ self: false, say: "A fix of known holes, started from the Hub." }, null], "a fix a person pressed");
+  ok(!(await call(t, "/v1/work?format=csv")).text.includes("queue:"), "no item id in the export");
+  t.close();
+});
+await leg("told when work ends: a device from before says no, and the news is the person's own and goes away after two minutes", async () => {
+  const t = mk({ token: OWNER, tenancy: true }), sql = t.db.$client;
+  const org = (sql.query("select id from orgs where owner = 1").get() as { id: string }).id;
+  await put(t, "srcEnd", "end-1", { repo: "acme/api", issue: "acme/api#91", title: "Paging", started: { change_id: "chg-end-1" } }, OWNER);
+  const w = (await call(t, "/v1/work", OWNER)).json.work[0];
+  sql.query("insert into push_subs (id, org_id, person, endpoint, label, at) values ('old', ?, 'owner', 'https://push.example/old', 'Old phone', ?)").run(org, ts());
+  const told = (person: string, ago: number) => { sql.query("delete from push_sent").run(); sql.query("insert into push_sent (org_id, person, need_id, at) values (?, ?, ?, ?)").run(org, person, `end:${w.id}:end-1`, new Date(Date.now() - ago).toISOString()); };
+  const news = async () => (await call(t, "/v1/push", OWNER)).json;
+  told("owner", 0);
+  const now = await news();
+  eq([now.subs.map((s: any) => s.ends), now.news?.title, now.news?.open, now.news?.also], [[false], "Work ended", "#work/chg-end-1", false], "just told");
+  told("owner", 180_000);
+  eq((await news()).news, null, "three minutes later");
+  told("ann", 0);
+  eq((await news()).news, null, "another person's news");
+  t.close();
+});
+
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
 
 for (const l of out) process.stdout.write(`${l}\n`);

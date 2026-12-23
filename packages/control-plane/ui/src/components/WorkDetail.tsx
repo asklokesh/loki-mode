@@ -443,8 +443,10 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   ];
 
   // ---- notes above the result ----
+  const startedSay = work && !newer ? work.latest.started?.say : null; // why Loki or the Hub started the latest attempt
   const notes = (
     <>
+      {startedSay ? <p className="lk-long">{startedSay}</p> : null}
       {takenBack ? <TakenBackNote back={takenBack} /> : null}
       {err ? <ErrorNote what={err} who="The Hub admin can look at the run." /> : null}
       {newer ? <Note icon="alert">A newer attempt exists. This page shows an earlier attempt, pinned. <a className="lk-link" href={workHref(newer)}>Open the work and its latest attempt</a></Note> : null}
