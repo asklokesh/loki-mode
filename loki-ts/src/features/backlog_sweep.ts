@@ -30,3 +30,12 @@ export function sortBacklog(items: readonly SweepItem[], repo?: RepoSignals): So
   }
   return items.map((it) => out.get(it.issue)!);
 }
+
+/** What a standing take starts next: issues written by a member, in the groups named, oldest first, never one already taken. */
+export function pickForTake(sorted: readonly Sorted[], items: readonly SweepItem[], groups: readonly Group[], n: number, taken: ReadonlySet<string>): Sorted[] {
+  const member = new Set(items.filter((i) => i.by_member).map((i) => i.issue));
+  return sorted
+    .filter((s) => groups.includes(s.grp) && member.has(s.issue) && !taken.has(s.issue))
+    .sort((a, b) => Number(a.issue) - Number(b.issue))
+    .slice(0, Math.max(0, n));
+}

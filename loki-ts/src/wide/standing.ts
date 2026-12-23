@@ -25,3 +25,6 @@ export const askOf = (r: Rule, repos: readonly string[]): string => {
     ? `No repository read so far is below ${what} ${r.version}.`
     : `Move ${what} to ${r.version} or later in ${repos.join(", ")}, and keep each repository's tests passing.`;
 };
+
+/** What a Start of a rule opens: the words of the wide change and the repositories it is for. */
+export const startOf = (r: Rule, notComplying: readonly string[]): { words: string; repos: string[] } => ({ words: askOf(r, notComplying), repos: [...notComplying] });

@@ -1,21 +1,32 @@
-// The sorted backlog of a repository: one press reads every open issue, sorts it, and keeps the sort. It starts nothing and posts nothing.
+// The sorted backlog of a repository: one press reads every open issue, sorts it, and keeps the sort. The sort starts nothing and posts nothing.
+// A standing take, set by a person, starts up to their number of ready issues a day.
 // New file: no route owns the sorted backlog.
-import { randomBytes } from "node:crypto";
-import { sortBacklog, type Group, type SweepItem } from "../../../../../loki-ts/src/features/backlog_sweep.ts";
+import { createHash, randomBytes } from "node:crypto";
+import type { Context } from "hono";
+import { pickForTake, sortBacklog, type Group, type Sorted, type SweepItem } from "../../../../../loki-ts/src/features/backlog_sweep.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
+import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
 import { ownerOrg } from "../../db/tenancy.ts";
+import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { defaultGh, resolveRepo, type GhRunner } from "../repos.ts";
 import { stoppedFor } from "../stopper.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
-import { normRepo } from "./queue.ts";
+import { enqueueHubBrief, normRepo } from "./queue.ts";
 import { switchOn } from "./switches.ts";
 
 const GROUPS: readonly [Group, string][] = [["ready", "Ready"], ["ask", "Needs one answer"], ["split", "Too big for one run"], ["same", "Same as another"], ["not", "Not for an agent"]];
 const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const JQ = '{n: length, items: [.[] | select(.pull_request | not) | {number, title, body: ((.body // "")[0:20000]), labels: [.labels[].name], by: .author_association}]}';
+const OUTSIDE_PREFIX = "written by someone outside";
+const TICK_MS = 60_000;
+const ONE_JQ = '{title, body: ((.body // "")[0:4000]), state, by: .author_association}';
+type Take = { org_id: string; repo: string; per_day: number; groups: string; last_day: string | null; taken_today: number; last_say: string | null };
+const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
+const today = (at: Date = new Date()): string => at.toLocaleDateString("sv-SE");
+const groupsOf = (v: unknown): Group[] | null => (Array.isArray(v) && v.length > 0 && v.every((g) => GROUPS.some(([k]) => k === g)) ? (v as Group[]) : null);
 type Read = { n: number; items: { number: number; title: string; body: string; labels: string[]; by: string }[] };
 type Row = { issue: string; title: string; grp: string; reason: string; question: string | null; same_as: string | null; expected: string | null; at: string };
 
@@ -41,6 +52,18 @@ export function mount(ctx: RouteCtx): void {
     if (a && a.kind !== "owner") return a.orgId;
     return (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
   };
+  const mayDecide = (org: string): boolean => {
+    const a = currentActor();
+    return org === (ownerOrg(db) ?? "") && (!a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("org:admin")));
+  };
+  /** The sentence a person agrees to, and its hash. */
+  const offer = (org: string, repo: string, perDay: number): { sentence: string; shown: string } => {
+    const e = expectedFor(db, org, repo, "");
+    const range = e.usd ? `${e.usd[0].toFixed(2)} to ${e.usd[1].toFixed(2)} USD` : "an unknown cost";
+    const sentence = `Start up to ${perDay} ready issues of ${repo} a day, written by members, expected ${range} each`;
+    return { sentence, shown: sha(sentence) };
+  };
+  const takeOf = (org: string, repo: string): Take | null => sqlite.query("select org_id, repo, per_day, groups, last_day, taken_today, last_say from backlog_take where org_id = ? and repo = ? and on_now = 1").get(org, repo) as Take | null;
   const answer = (org: string, repo: string) => {
     const rows = sqlite.query("select issue, title, grp, reason, question, same_as, expected, at from backlog_sort where org_id = ? and repo = ?").all(org, repo) as Row[];
     rows.sort((a, b) => Number(a.issue) - Number(b.issue));
@@ -49,13 +72,145 @@ export function mount(ctx: RouteCtx): void {
       rows: rows.filter((r) => r.grp === grp).map((r) => ({ issue: r.issue, title: r.title, reason: r.reason, question: r.question, same_as: r.same_as, expected: r.expected ? JSON.parse(r.expected) as unknown : null })),
     })).filter((g) => g.rows.length > 0);
     const on = switchOn(sqlite, org, "backlog");
-    const a = currentActor();
-    const sort = on && org === (ownerOrg(db) ?? "") && (!a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("org:admin")));
+    const sort = on && mayDecide(org);
+    const t = takeOf(org, repo);
+    const take = t ? { per_day: t.per_day, groups: JSON.parse(t.groups) as Group[], taken_today: t.last_day === today() ? t.taken_today : 0, last_say: t.last_say } : null;
     const say = rows.length > 0 ? `${rows.length} open issue${rows.length === 1 ? "" : "s"} sorted: ${groups.map((g) => `${g.rows.length} ${g.name.toLowerCase()}`).join(", ")}.`
       : on ? "The open issues of this repository have not been sorted." : "Sorting the backlog is off. An administrator turns it on in Settings.";
-    return { repo, groups, sorted_at: rows[0]?.at ?? null, on, say, can: { sort } };
+    return { repo, groups, sorted_at: rows[0]?.at ?? null, on, take, say, can: { sort, take: switchOn(sqlite, org, "take") && mayDecide(org) } };
   };
   const nameOf = (given: string): string => normRepo(resolveRepo(db, given)?.ownerName ?? given);
+
+  /** Reads every open issue, sorts, and keeps the sort; null when the code host could not be read. */
+  const sortNow = async (org: string, ownerName: string): Promise<SweepItem[] | null> => {
+    const repo = normRepo(ownerName), sweep = randomBytes(8).toString("hex");
+    const detail = JSON.stringify({ work: null, run: null, trace_id: traceOfAct(null, `backlog.sort:${sweep}`) });
+    const record = (result: string): void => void audit(db, { kind: "backlog.sort", target: repo, result, detail, org: org || undefined });
+    record("intent");
+    const items = await openIssues(gh, ownerName);
+    if (!items) {
+      record("failed");
+      return null;
+    }
+    const at = new Date().toISOString();
+    const text = new Map(items.map((i) => [i.issue, `${i.title}\n\n${i.body}`]));
+    const rows = sortBacklog(items).map((s) => ({ ...s, expected: s.grp === "ready" ? JSON.stringify(expectedFor(db, org, ownerName, text.get(s.issue)!)) : null }));
+    sqlite.transaction(() => {
+      sqlite.query("delete from backlog_sort where org_id = ? and repo = ?").run(org, repo);
+      const put = sqlite.query("insert into backlog_sort (org_id, repo, issue, title, grp, reason, question, same_as, expected, sweep_id, at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      for (const r of rows) put.run(org, repo, r.issue, r.title, r.grp, r.reason, r.question, r.same_as, r.expected, sweep, at);
+    })();
+    record("ok");
+    return items;
+  };
+
+  /** The issues of this repository a take already queued. */
+  const takenOf = (repo: string): Set<string> => {
+    const prefix = `take:${repo}#`, out = new Set<string>();
+    for (const r of sqlite.query("select request from queue_items where repo = ?").all(repo) as { request: string }[]) {
+      try {
+        const via = (JSON.parse(r.request) as { via?: unknown }).via;
+        if (typeof via === "string" && via.startsWith(prefix)) out.add(via.slice(prefix.length));
+      } catch { /* not a request of a take */ }
+    }
+    return out;
+  };
+
+  const runTake = async (t: Take): Promise<void> => {
+    const { org_id: org, repo } = t;
+    if (!switchOn(sqlite, org, "take") || stoppedFor(sqlite, { org })) return;
+    const day = today();
+    let taken = t.last_day === day ? t.taken_today : 0;
+    const note = (say: string): void => void sqlite.query("update backlog_take set last_day = ?, taken_today = ?, last_say = ? where org_id = ? and repo = ?").run(day, taken, say, org, repo);
+    if (taken >= t.per_day) return;
+    const ownerName = resolveRepo(db, repo)?.ownerName;
+    if (!ownerName) return note("This repository is not known on the code host.");
+    const last = sqlite.query("select max(at) m from backlog_sort where org_id = ? and repo = ?").get(org, repo) as { m: string | null } | null;
+    if ((!last?.m || today(new Date(last.m)) !== day) && t.last_day !== day) {
+      if (!(await sortNow(org, ownerName))) {
+        sqlite.query("update backlog_take set last_say = ? where org_id = ? and repo = ?").run("The code host could not be read.", org, repo);
+        return;
+      }
+    }
+    const sorted = sqlite.query("select issue, title, grp, reason, question, same_as from backlog_sort where org_id = ? and repo = ?").all(org, repo) as Sorted[];
+    const known = sorted.map((s) => ({ issue: s.issue, title: s.title, body: "", labels: [], by_member: !s.reason.startsWith(OUTSIDE_PREFIX) }));
+    for (const p of pickForTake(sorted, known, JSON.parse(t.groups) as Group[], sorted.length, takenOf(repo))) {
+      if (taken >= t.per_day) break;
+      // Read again at the moment of the start: it may be closed or changed since the sort.
+      const r = await gh(["api", `repos/${ownerName}/issues/${p.issue}`, "--jq", ONE_JQ]);
+      if (r.code !== 0) break;
+      let issue: { title: string; body: string; state: string; by: string };
+      try { issue = JSON.parse(r.stdout) as typeof issue; } catch { break; }
+      if (issue.state !== "open" || !MEMBERS.has(issue.by)) continue;
+      if (stoppedFor(sqlite, { org }) || !takeOf(org, repo)) return;
+      const via = `take:${repo}#${p.issue}`;
+      const detail = JSON.stringify({ work: null, run: null, trace_id: traceOfAct(null, via) });
+      const record = (result: string): void => void audit(db, { kind: "backlog.take_start", target: `${repo}#${p.issue}`, result, detail, org: org || undefined });
+      record("intent");
+      const brief = maskForModel(`Resolve issue #${p.issue} of ${ownerName}: ${String(issue.title)}\n\n${String(issue.body)}`).replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " ").slice(0, 4000);
+      const q = enqueueHubBrief(sqlite, { brief, repo: ownerName, via });
+      const ok = q.status === 200 || q.status === 201;
+      record(ok ? "ok" : "failed");
+      if (ok) taken++;
+    }
+    note(taken === 0 ? "Nothing ready today." : `Took ${taken} of ${t.per_day} today.`);
+  };
+
+  if (ctx.sqlite && !ctx.far) {
+    let busy = false;
+    const tick = async (): Promise<void> => {
+      for (const t of sqlite.query("select org_id, repo, per_day, groups, last_day, taken_today, last_say from backlog_take where on_now = 1").all() as Take[]) await runTake(t);
+    };
+    const timer = setInterval(() => {
+      if (busy) return;
+      busy = true;
+      // a closed database ends the loop
+      void tick().catch(() => clearInterval(timer)).finally(() => { busy = false; });
+    }, TICK_MS);
+    timer.unref?.();
+  }
+
+  /** A person of the organisation that runs this Hub; else the refusal. */
+  const takeGate = (c: Context, org: string): Response | null => {
+    if (!switchOn(sqlite, org, "take")) return c.json({ error: "The standing take is off.", code: "off" }, 404);
+    if (org !== (ownerOrg(db) ?? "")) return c.json({ error: "Only the organisation that runs this Hub can set a standing take.", code: "owner_only" }, 403);
+    if (currentActor()?.kind === "service" || !mayDecide(org)) return c.json({ error: "A person does this.", code: "person_only" }, 403);
+    return null;
+  };
+  const takeRecord = (kind: string, repo: string, org: string, work: () => void): void => {
+    const detail = JSON.stringify({ work: null, run: null, trace_id: traceOfAct(null, `${kind}:${repo}:${Date.now()}`) });
+    const record = (result: string): void => void audit(db, { kind, target: repo, result, detail, org: org || undefined });
+    record("intent");
+    try { work(); } catch (e) { record("failed"); throw e; }
+    record("ok");
+  };
+
+  app.put("/v1/backlog/take", async (c) => {
+    const org = orgOfCaller(), no = takeGate(c, org);
+    if (no) return no;
+    const b = await c.req.json().catch(() => null) as { repo?: unknown; per_day?: unknown; groups?: unknown; yes?: unknown; shown?: unknown } | null;
+    const known = typeof b?.repo === "string" ? resolveRepo(db, b.repo) : null;
+    if (!known?.ownerName) return c.json({ error: "repo is owner/name of a repository Loki has run on, on the code host", code: "bad_repo" }, 400);
+    const per = b?.per_day, groups = groupsOf(b?.groups);
+    if (typeof per !== "number" || !Number.isInteger(per) || per < 1 || !groups) return c.json({ error: "Give per_day as a whole number and at least one group.", code: "bad_body" }, 400);
+    const repo = normRepo(known.ownerName);
+    if (b?.yes !== true || b.shown !== offer(org, repo, per).shown) return c.json({ error: "The text changed since it was shown. Read it again.", code: "text_changed" }, 409);
+    takeRecord("backlog.take_on", repo, org, () => {
+      sqlite.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at) values (?, ?, ?, ?, 1, ?, ?) on conflict (org_id, repo) do update set per_day = excluded.per_day, groups = excluded.groups, on_now = 1, by = excluded.by, at = excluded.at").run(org, repo, per, JSON.stringify(groups), actorLabel(), new Date().toISOString());
+    });
+    return c.json({ ...answer(org, repo), say: `The standing take is on: up to ${per} a day.` });
+  });
+
+  app.delete("/v1/backlog/take", (c) => {
+    const org = orgOfCaller(), no = takeGate(c, org);
+    if (no) return no;
+    const repo = nameOf(c.req.query("repo") ?? "");
+    if (!takeOf(org, repo)) return c.json({ error: "There is no standing take for this repository.", code: "not_found" }, 404);
+    takeRecord("backlog.take_off", repo, org, () => {
+      sqlite.query("update backlog_take set on_now = 0 where org_id = ? and repo = ?").run(org, repo);
+    });
+    return c.json({ ...answer(org, repo), say: "The standing take is stopped." });
+  });
 
   app.get("/v1/backlog", (c) => {
     const given = c.req.query("repo") ?? "";
@@ -63,7 +218,9 @@ export function mount(ctx: RouteCtx): void {
     const a = currentActor();
     const repo = nameOf(given);
     if (a && a.kind !== "owner" && a.repos !== null && !a.repos.includes(repo)) return c.json({ error: "There is no such repository.", code: "not_found" }, 404);
-    return c.json(answer(orgOfCaller(), repo));
+    const org = orgOfCaller(), per = Number(c.req.query("per_day") ?? "");
+    const made = answer(org, repo);
+    return c.json(made.can.take && Number.isInteger(per) && per > 0 ? { ...made, take_offer: offer(org, repo, per) } : made);
   });
 
   app.post("/v1/backlog/sort", async (c) => {
@@ -75,24 +232,9 @@ export function mount(ctx: RouteCtx): void {
     const body = await c.req.json().catch(() => null) as { repo?: unknown } | null;
     const known = typeof body?.repo === "string" ? resolveRepo(db, body.repo) : null;
     if (!known?.ownerName) return c.json({ error: "repo is owner/name of a repository Loki has run on, on the code host", code: "bad_repo" }, 400);
-    const repo = normRepo(known.ownerName), sweep = randomBytes(8).toString("hex");
-    const detail = JSON.stringify({ work: null, run: null, trace_id: traceOfAct(null, `backlog.sort:${sweep}`) });
-    const record = (result: string): void => void audit(db, { kind: "backlog.sort", target: repo, result, detail, org: org || undefined });
-    record("intent");
-    const items = await openIssues(gh, known.ownerName);
-    if (!items) {
-      record("failed");
-      return c.json({ error: "The code host could not be read, so the last sort is kept.", code: "host_unread" }, 502);
-    }
-    const at = new Date().toISOString();
-    const text = new Map(items.map((i) => [i.issue, `${i.title}\n\n${i.body}`]));
-    const rows = sortBacklog(items).map((s) => ({ ...s, expected: s.grp === "ready" ? JSON.stringify(expectedFor(db, org, known.ownerName, text.get(s.issue)!)) : null }));
-    sqlite.transaction(() => {
-      sqlite.query("delete from backlog_sort where org_id = ? and repo = ?").run(org, repo);
-      const put = sqlite.query("insert into backlog_sort (org_id, repo, issue, title, grp, reason, question, same_as, expected, sweep_id, at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-      for (const r of rows) put.run(org, repo, r.issue, r.title, r.grp, r.reason, r.question, r.same_as, r.expected, sweep, at);
-    })();
-    record("ok");
+    const repo = normRepo(known.ownerName);
+    const items = await sortNow(org, known.ownerName);
+    if (!items) return c.json({ error: "The code host could not be read, so the last sort is kept.", code: "host_unread" }, 502);
     const made = answer(org, repo);
     return c.json(items.length === 0 ? { ...made, say: "There are no open issues to sort." } : made);
   });

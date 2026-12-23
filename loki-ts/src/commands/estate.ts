@@ -11,11 +11,12 @@ export const ESTATE_USAGE = `Usage: loki control estate <command>
   show [--json]              The rules, who complies, and each repository's facts
   rule add <key> <version>   This at least that version, for example: rule add runtime:node 20
   rule remove <id>           Remove a rule
+  start <rule id>            Open the change in every repository below the rule
 `;
 
 interface Answer {
   say: string;
-  rules: { id: string; key: string; version: string; yes: number; no: number; not_read: number; ask: string }[];
+  rules: { repos?: string[]; shown?: string; can?: { start: boolean }; id: string; key: string; version: string; yes: number; no: number; not_read: number; ask: string }[];
   rows: { repo: string; facts: { key: string; value: string; evidence: string }[] }[];
 }
 
@@ -53,6 +54,18 @@ export async function estateCmd(rest: readonly string[], env: NodeJS.ProcessEnv,
     if (!((what === "add" && more.length === 3) || (what === "remove" && more.length === 2))) return usage();
     if (agentSeated(env)) { err("loki control estate rule: a person does this; an agent's session cannot\n"); return 1; }
     return what === "add" ? change("PUT", "/v1/estate/rules", { key: a, version: b }) : change("DELETE", `/v1/estate/rules/${encodeURIComponent(a!)}`, {});
+  }
+  if (act === "start") {
+    const [id] = more;
+    if (!id || more.length !== 1) return usage();
+    if (agentSeated(env)) { err("loki control estate start: a person does this; an agent's session cannot\n"); return 1; }
+    const got = await hub.call("GET", "/v1/estate");
+    if (got.status !== 200) return fail(got);
+    const rule = (got.body as unknown as Answer).rules.find((x) => x.id === id);
+    if (!rule) { err("loki control estate start: there is no such rule\n"); return 1; }
+    if (!rule.repos?.length) { err("loki control estate start: every repository read so far meets this rule\n"); return 1; }
+    out(`${rule.ask}\n`);
+    return change("POST", `/v1/estate/rules/${encodeURIComponent(id)}/start`, { yes: true, shown: rule.shown });
   }
   if (act !== "show" || more.some((a) => a !== "--json")) return usage();
   const r = await hub.call("GET", "/v1/estate");
