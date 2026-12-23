@@ -1,15 +1,16 @@
 // The Hub's one answer for every number (GET /v1/montrics and what hangs off it). Nothing here counts: the facts are read once (montrics_facts.ts) and every figure, row, list,
 // split and CSV below is the measures module's (loki-ts/src/measures), so the number on the page, the rows behind it, the CSV and the command line cannot disagree.
 // A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { Context } from "hono";
 import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
 import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
+import { stageRows, type PieceTimes, type StageSpan } from "../../../../../loki-ts/src/measures/stages.ts";
 import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import type { View } from "../../db/company.ts";
 import type { Db } from "../../db/migrate.ts";
-import { montricsSettings, orgs } from "../../db/schema.ts";
+import { events, montricsSettings, orgs } from "../../db/schema.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
@@ -131,6 +132,33 @@ function page(db: Db, a: Asked) {
   };
 }
 
+/** Where the time of the pieces delivered in the period went. Read only; the events read are those of the runs of pieces the caller's view already holds. */
+function stagesOf(db: Db, a: Asked) {
+  const pieces: PieceTimes[] = [...piecesOf(a, rowsOf("delivered", a.f, a.scope, a.p).map((r) => r.piece_id ?? "")).values()].map((x) => ({
+    id: x.id,
+    asked_at: x.asked_at,
+    started_at: x.tries[0]?.started_at ?? null,
+    ended_at: x.tries[x.tries.length - 1]?.ended_at ?? null,
+    merged_at: x.pr?.merged_at ?? null,
+    live_at: (a.f.delivered ?? []).filter((d) => d.piece_id === x.id && d.live_at !== null).map((d) => d.live_at!).sort()[0] ?? null,
+    runs: x.tries.map((t) => `${t.source_id}/${t.run_id}`),
+  }));
+  const want = new Set(pieces.flatMap((x) => x.runs));
+  const ids = [...new Set([...want].map((k) => k.slice(k.indexOf("/") + 1)))];
+  const spans: StageSpan[] = [], fullSuite: { run: string; seconds: number }[] = [];
+  for (let i = 0; i < ids.length; i += 500) {
+    const found = db.select({ s: events.sourceId, r: events.runId, stage: events.stage, d: events.data }).from(events).where(and(inArray(events.type, ["stage.completed", "stage.failed"]), inArray(events.runId, ids.slice(i, i + 500)))).all();
+    for (const e of found) {
+      const run = `${e.s}/${e.r}`, d = e.d as { duration_s?: unknown; checks?: unknown };
+      if (!want.has(run) || e.stage === null) continue;
+      if (typeof d.duration_s === "number") spans.push({ run, stage: e.stage, seconds: d.duration_s });
+      if ((e.stage !== "verify" && e.stage !== "deep") || !Array.isArray(d.checks)) continue;
+      for (const c of d.checks as { name?: unknown; duration_s?: unknown; reused?: unknown }[]) if (typeof c?.name === "string" && c.name.startsWith("full suite") && !c.reused && typeof c.duration_s === "number") fullSuite.push({ run, seconds: c.duration_s });
+    }
+  }
+  return { ...stageRows(pieces, spans, fullSuite), period: a.p, scope: a.scope, read_at: a.f.read_at };
+}
+
 /** One CSV cell: quoted when it needs it, and a leading = + - or @ defused so a spreadsheet never runs it as a formula. */
 const cell = (v: string | number | boolean | null): string => {
   let t = v === null ? "" : String(v);
@@ -151,6 +179,10 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/montrics", (c) => {
     const a = ask(ctx, c);
     return a instanceof Response ? a : c.json(page(db, a));
+  });
+  app.get("/v1/montrics/stages", (c) => {
+    const a = ask(ctx, c);
+    return a instanceof Response ? a : c.json(stagesOf(db, a));
   });
   app.get("/v1/montrics.csv", (c) => {
     const a = ask(ctx, c);
