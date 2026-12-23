@@ -36,7 +36,7 @@ const FIT = ["What the check can run in this repository (read from its files; no
 const file = initWorkflow("11.250.0"), file_no_action = initWorkflow("11.250.0", { runsOn: "ubuntu-latest" });
 const setup = (o: Record<string, unknown> = {}) => ({ repo: "acme/api", default_branch: "main", installed: null, file, file_no_action, link: newFileLink("github.com", "acme/api", "main", file), fit: FIT, ...o });
 const card = (o: Record<string, unknown> = {}, st: Record<string, unknown> = {}, p: Record<string, unknown> = {}): string =>
-  html(createElement(vs.VerifySetupView, { repo: "acme/api", st: { data: setup(o), err: null, loading: false, ...st }, noAction: false, onNoAction: noop, onRefresh: noop, ...p }));
+  html(createElement(vs.VerifySetupView, { repo: "acme/api", st: { data: setup(o), err: null, loading: false, ...st }, noAction: false, onNoAction: noop, onRefresh: noop, startOpen: true, ...p }));
 /** The file box's text, exactly. */
 const shown = (h: string): string => (/<pre[^>]*>([\s\S]*?)<\/pre>/.exec(h)?.[1] ?? "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&");
 const hrefs = (h: string): string[] => [...h.matchAll(/href="([^"]*)"/g)].map((m) => m[1]!.replace(/&#x27;/g, "'").replace(/&amp;/g, "&"));
@@ -62,8 +62,8 @@ await leg("U1 not set up: the sentence, what it can run, the three steps in orde
   // A repository with no test it can run: init's own line, once, before step 1.
   const no = fitLines(ROOT, ["README.md"]), line = no[1]!.trim(), nh = card({ fit: no });
   ok(/^No .* test was found/.test(line), `init's line is now: ${line}`); ok(words(nh).split(line).length === 2 && words(nh).indexOf(line) < words(nh).indexOf("Add this file"), "the line is not said once, before step 1"); hasNot(h, "test was found");
-  has(h, "Loki verify on pull requests", "This repository does not run the check yet.", "Add this file as .github/workflows/loki-verify.yml on main.", "When the file is on main, close and reopen an open pull request that has no merge conflict to see a result now.", "Read the result here under Pull request checks, or on the pull request.", "Open GitHub with the file filled in");
-  hasNot(h, "no cost"); ok((h.match(/<li><div>/g) ?? []).length === 3 && /<ol class="steps">/.test(h), "three steps in an ordered list");
+  has(h, "Loki verify on pull requests", "This repository does not run the check yet.", "Add this file as .github/workflows/loki-verify.yml on main.", "When the file is on main, close and reopen an open pull request that has no merge conflict.", "Under Pull request checks, or on the pull request.", "Open GitHub with the file filled in");
+  hasNot(h, "no cost"); ok((h.match(/<h3[^>]*>[1-3]\. /g) ?? []).length === 3 && words(h).indexOf("1. Add the file") < words(h).indexOf("2. See a result now") && words(h).indexOf("2. See a result now") < words(h).indexOf("3. Read the result"), "three numbered steps in order");
   ok(shown(h) === file, "the file differs from initWorkflow");
   ok(hrefs(h).includes(newFileLink("github.com", "acme/api", "main", file)), "the link is not the server's");
   ok(hrefs(h).includes("#checks?repo=acme%2Fapi"), `no link to this repository's checks: ${hrefs(h).filter((x) => x.startsWith("#"))}`);
@@ -72,14 +72,14 @@ await leg("U2 the switch shows the longer file that calls no action, names its r
   const h = card({}, {}, { noAction: true });
   has(h, "My organization allows only its own actions", "Not sure? On GitHub, open your organization's Settings, then Actions, then General.", "It runs on GitHub's own machines. If you use your own runners, replace ubuntu-latest with their label everywhere in the file.");
   has(card({ file_no_action: initWorkflow("11.250.0", { runsOn: "self-hosted" }) }, {}, { noAction: true }), "with the label self-hosted", "To use GitHub's own machines, replace that label with ubuntu-latest everywhere in the file.");
-  ok(/<label><input type="checkbox"[^>]*checked=""/.test(h), "the switch is a checked checkbox inside its label");
+  ok(/<label[^>]*><input type="checkbox"[^>]*checked=""/.test(h), "the switch is a checked checkbox inside its label");
   ok(shown(h) === file_no_action && file_no_action !== file, "the longer file is not the one shown");
   ok(!hrefs(h).some((x) => x.includes("&value=")) && hrefs(h).includes(newFileLink("github.com", "acme/api", "main")), "the link still fills in the short file");
   hasNot(h, "with the file filled in");
 });
 await leg("U3 the file is there: its branch and version, a newer file only when the Hub's is newer, what to do when no result comes, and never 'on' (GitHub may refuse to run it)", () => {
   const same = card({ installed: { version: "11.250.0" } }), old = card({ installed: { version: "11.9.0" } }), ahead = card({ installed: { version: "11.251.0" } }), odd = card({ installed: { version: null } });
-  has(same, "The file is on main. It uses loki-mode 11.250.0.", "See its results on Pull request checks", "open the repository's Actions tab on GitHub. If it says the workflow is not allowed, open Replace the file below and tick the box.");
+  has(same, "The file is on main. It uses loki-mode 11.250.0.", "See its results on Pull request checks", "open the repository's Actions tab on GitHub. If it says the workflow is not allowed, replace the file below and tick the box.");
   for (const x of [same, old, ahead, odd]) hasNot(x, "The check is on");
   hasNot(same, "A newer file is available.", "Add this file"); hasNot(ahead, "A newer file is available."); hasNot(odd, "A newer file is available.", "null");
   has(odd, "The file is on main. It does not say which version of loki-mode it uses.");
@@ -109,21 +109,21 @@ await leg("U4 each state has its own sentence: reading, not signed in, not on th
 const start = (firstRepo: string | null): string => html(createElement(gs.GetStartedView, { d: { facts: { doctor: null, reporters: null, runs: null, finished: null }, doctorErr: null, failing: [] }, onNew: noop, firstRepo }));
 await leg("U5 Get started offers the check under its four steps, links the Checks tab of the first repository, and asks for one when the Hub knows none on GitHub; the four steps stay", () => {
   const h = start("acme/api"), none = start(null), folder = start("control-plane");
-  has(h, "A check on your pull requests One file of about ten lines. It uses no AI model, so there is no model bill.", "uses your Actions minutes, which GitHub may charge for on private repositories.", "Set it up on acme/api", "Hand work to Loki", "Check this machine", "Read the result and decide");
-  hasNot(h, "no cost", "your own GitHub runners"); ok(words(h).indexOf("Hand work to Loki") < words(h).indexOf("A check on your pull requests"), "the start box comes first (13.6.0)"); ok(hrefs(h).includes("#repo/acme%2Fapi/checks"), "no link to the tab that holds the card");
+  has(h, "A check on your pull requests One file of about ten lines. It uses no AI model, so there is no model bill.", "uses your Actions minutes, which GitHub may charge for on private repositories.", "Set it up on acme/api", "Say what to build or fix", "Check this machine", "Read the result and decide");
+  hasNot(h, "no cost", "your own GitHub runners"); ok(words(h).indexOf("Say what to build or fix") < words(h).indexOf("A check on your pull requests"), "the start box comes first (13.6.0)"); ok(hrefs(h).includes("#repo/acme%2Fapi/checks"), "no link to the tab that holds the card");
   for (const x of [none, folder]) { has(x, "Repository on GitHub, as owner/name"); hasNot(x, "Set it up on"); }
 });
 await leg("U7 a repository's page draws the setup card on its Checks tab, above the checks, and only there", () => {
-  const draw = (tab: string): string => html(createElement(rp.RepoView, { name: "acme/api", tab, checks: createElement("div", {}, "CHECKS LIST"), d: { work: { work: [], counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 0, next_cursor: null, hidden: { count: 0, examples: [] } }, workErr: null, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));
+  const draw = (tab: string): string => html(createElement(rp.RepoView, { name: "acme/api", tab, checks: createElement("div", {}, "CHECKS LIST"), d: { work: [], workErr: null, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));
   const h = draw("checks"); has(h, "Loki verify on pull requests", "Reading GitHub", "CHECKS LIST"); ok(words(h).indexOf("Loki verify on pull requests") < words(h).indexOf("CHECKS LIST"), "the setup card is under the checks");
-  has(draw("work"), "ISSUES CARD"); for (const t of ["work", "issues"]) hasNot(draw(t), "Loki verify on pull requests");
+  has(draw("issues"), "ISSUES CARD"); for (const t of ["work", "issues"]) hasNot(draw(t), "Loki verify on pull requests");
 });
 await leg("N1 Connections ends with Details, which opens with what the check sends: every line, each with a file that exists; no Trackers or Chat box", () => {
-  const h = html(createElement(cn.ConnectDetails));
+  const h = html(createElement(cn.ConnectDetails, { startOpen: true }));
   const want = ["It runs on your GitHub runners. Your code is fetched there and stays there.", "It downloads loki-mode from the npm registry, Bun from GitHub or the npm registry, a container image from Docker Hub, and your own dependencies from the package registries your project uses. Packages your repository already lets run install scripts may download their own files.",
     "The pull request's code runs in containers with no network and no token.", "It writes one check on the pull request, through GitHub.", "It calls no model. It sends nothing to Loki's makers.", "This Hub reads the checks from GitHub with the login of the machine it runs on, and stores none of them."];
   has(h, "What the Loki verify check sends, and where", ...want, cn.NETWORK_NOTE); hasNot(h, "Trackers", "Chat", "Slack", "Jira");
-  ok(words(h).indexOf(want[0]!) < words(h).indexOf("On one machine"), "the card is not first");
+  ok(words(h).indexOf(want[0]!) < words(h).indexOf("One machine, listening"), "what the check sends is not first");
   // docs/verify-pr.md says the same lines under the same heading: a line changed or cut in one and not the other is red.
   const docs = readFileSync(join(ROOT, "docs/verify-pr.md"), "utf8").split("\n## What the Loki verify check sends, and where\n")[1];
   if (docs === undefined) throw new Error("docs/verify-pr.md has no section on what the check sends");

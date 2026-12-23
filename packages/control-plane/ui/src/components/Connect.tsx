@@ -29,8 +29,8 @@ export const NETWORK_LINES: readonly { line: string; file: string }[] = [
 export const NETWORK_NOTE = "The check's text can hold the first error of a run and a test the pull request adds. GitHub also keeps the result with the workflow run (the short file stores it as an artifact for 7 days). The readable result page and that same result are also in the run's `loki-proof` artifact for 30 days, and the check links the run. Anyone who can read the repository's workflow runs can open them.";
 
 /** The foot of the page, one fold: what the check sends and where, and the three ways to run the Hub. */
-export function ConnectDetails() {
-  const [open, setOpen] = useState(false);
+export function ConnectDetails({ startOpen = false }: { startOpen?: boolean }) {
+  const [open, setOpen] = useState(startOpen);
   return (
     <section className="lk-sect" id="net-details">
       <Fold label="What leaves this Hub, and how to run it" open={open} onToggle={() => setOpen(!open)} />

@@ -56,13 +56,13 @@ function Fit({ lines }: { lines: readonly string[] }) {
   );
 }
 
-export interface SetupViewProps { repo: string; st: SetupState; noAction: boolean; onNoAction: (on: boolean) => void; onRefresh: () => void; onOpen?: () => void }
+export interface SetupViewProps { repo: string; st: SetupState; noAction: boolean; onNoAction: (on: boolean) => void; onRefresh: () => void; onOpen?: () => void; /** draw it with the panel open */ startOpen?: boolean }
 
 /** The row, pure in its props: one line with the state (On, Off) and the act that opens the panel with the file. repo is what the page calls the repository; a name with no owner is said plainly
  *  and nothing is asked of GitHub. onOpen: the person went to GitHub with one of the panel's links. */
-export function VerifySetupView({ repo, st, noAction, onNoAction, onRefresh, onOpen }: SetupViewProps) {
+export function VerifySetupView({ repo, st, noAction, onNoAction, onRefresh, onOpen, startOpen = false }: SetupViewProps) {
   const d = st.data, on = d?.installed ?? null, slug = ownerName(repo);
-  const [panel, setPanel] = useState(false);
+  const [panel, setPanel] = useState(startOpen);
   const file = d ? (noAction ? d.file_no_action : d.file) : "";
   const pinned = d ? pinnedIn(d.file) : null;
   const runsOn = /^ {4}runs-on: (.+)$/m.exec(file)?.[1] ?? "the label in it";
@@ -136,7 +136,7 @@ export function VerifySetupView({ repo, st, noAction, onNoAction, onRefresh, onO
           {fit?.length !== 1 ? (
             <details open={!on}><summary>What the check can run here</summary>
               {fit ? <Fit lines={fit} />
-                : <p className="lk-text">Loki has no copy of this repository on this machine, so it cannot read its files here. Open the repository in a folder on this machine and look again.</p>}
+                : <p className="lk-text">Loki has no copy of this repository on this machine, so it cannot read its files here. To see this, run <code className="lk-mono">loki verify-pr init</code> inside a copy of the repository. It also writes the file there if it is missing.</p>}
             </details>
           ) : null}
         </SidePanel>

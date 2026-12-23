@@ -33,7 +33,7 @@ export function GetStartedView({ d, onNew, firstRepo = null, startBox = null }: 
       <section className="lk-sect" aria-labelledby="gs-h">
         <h2 id="gs-h">A check on your pull requests</h2>
         <p className="lk-f2">One file of about ten lines. It uses no AI model, so there is no model bill. It runs on GitHub Actions and uses your Actions minutes, which GitHub may charge for on private repositories.</p>
-        {first ? <div className="lk-acts"><Button kind="main" href={href.repo(first, "checks")}>Set it up on {first}</Button></div> : <PickRepo />}
+        {first ? <div className="lk-acts"><Button kind="main" className="lk-cut" title={`Set it up on ${first}`} href={href.repo(first, "checks")}><span className="lk-cut">Set it up on {first}</span></Button></div> : <PickRepo />}
         {first ? <><Fold label="Another repository" open={other} onToggle={() => setOther(!other)} />{other ? <PickRepo /> : null}</> : null}
       </section>
     </>
