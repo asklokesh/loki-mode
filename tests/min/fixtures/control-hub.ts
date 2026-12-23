@@ -315,7 +315,8 @@ await leg("tenancy: a scoped token sees only its organisation's work and runners
   const alice = ten.createToken(t.db, { orgId: "acme", name: "alice", userId: "alice" }).token;
   const w = await call(t, "/v1/work?include_hidden=1", alice);
   eq([w.status, w.json.work.map((x: any) => x.issue_ref), w.json.counts.all], [200, ["acme/api#1"], 1], "scoped work");
-  eq((await call(t, "/v1/work?repo=beta/web", alice)).json.work, [], "repo filter cannot widen the scope");
+  const other = await call(t, "/v1/work?repo=beta/web", alice);
+  eq([other.status, other.json.code, other.json.work], [404, "repo_unknown", undefined], "repo filter cannot widen the scope");
   const ru = await call(t, "/v1/runners?include_gone=1", alice);
   eq(ru.json.runners.map((x: any) => [x.id, x.name, x.identity]), [["source:sa", "no runner identity reported", "none"]], "scoped runners");
   eq((await call(t, "/v1/runs/sb/w-y1/checks", alice)).status, 404, "another organisation's checks");
@@ -1694,6 +1695,8 @@ await leg("crash: a damaged cell never takes a page down, its work is left out a
       eq(u.work, 2, `${only ?? "all"}: counted`);
       ok(String(u.sentence).startsWith("2 pieces of work could not be read"), `sentence: ${u.sentence}`);
       eq([(await call(t, "/v1/work")).json.work.length, (await call(t, "/v1/runs")).json.runs.length, (await call(t, "/v1/needs")).json.items.length], [0, 0, 0], "left out of the lists");
+      const by = (await call(t, "/v1/work?state=all")).json;
+      eq([by.work.length, by.total, Object.values(by.states).filter((n) => n !== 0).length, by.hidden.count, by.facets.repos.length], [0, 0, 0, 0, 0], "the list by state: its totals, state counts and filter values leave out what the list leaves out");
       const one = await call(t, "/v1/runs/s1/cut-1");
       eq([one.status, one.json.code], [422, "record_unreadable"], "the run's own page says so");
       eq((t.db as any).$client.query("select count(*) n from runs where verdict = 'VERIFIED'").get().n, 0, "no VERIFIED stands on a damaged record");

@@ -96,11 +96,11 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
     { key: "name", label: head, cell: (r) => splitName(r.name ?? r.key, by === "repo" ? owner : null) },
     { key: "delivered", label: "Delivered", num: true, cell: (r) => link(r.delivered) },
     { key: "kept", label: "Merged as delivered and stood", num: true, cell: (r) => link(r.kept, short(r.kept.text)) },
-    { key: "per", label: "Per delivered piece", num: true, from: 1280, cell: (r) => r.per_delivered },
-    { key: "time", label: "Time to delivered", num: true, from: 1280, cell: (r) => r.time },
+    { key: "per", label: "Per delivered piece", num: true, cell: (r) => r.per_delivered },
+    { key: "time", label: "Time to delivered", num: true, cell: (r) => r.time },
     { key: "waiting", label: "Waiting now", num: true, cell: (r) => link(r.waiting) },
-    { key: "not", label: "Not delivered", num: true, from: 1400, cell: (r) => link(r.not_delivered) },
-    { key: "spent", label: "Spent", num: true, from: 1400, cell: (r) => link(r.spent) },
+    { key: "not", label: "Not delivered", num: true, cell: (r) => link(r.not_delivered) },
+    { key: "spent", label: "Spent", num: true, cell: (r) => link(r.spent) },
   ];
   const rows = got ? (all ? got.rows : got.rows.slice(0, TOP)) : [];
   const owner = oneOwner((got?.rows ?? []).map((r) => r.name ?? r.key));
@@ -109,8 +109,11 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
       <h2>Where does it go well, and where not?</h2>
       <Tabs label="Split by" tabs={tabs} current={by} inPage />
       <p className="lk-f2 lk-sm">Most not delivered and waiting first.{by === "model" ? " Models did different work, so this is not a ranking of models." : ""}</p>
-      <DataTable label="Split of the numbers" flush wrap columns={cols} rows={rows} rowId={(r) => r.key} loading={!got && !err} error={err ?? undefined}
-        empty={<Empty title="Nothing to split in this period." />} />
+      {/* eight columns do not fit a narrow page: they scroll inside this box, so none is dropped and the page never scrolls sideways */}
+      <div className="lk-xscroll" tabIndex={0} role="group" aria-label="Split of the numbers, scrolls sideways">
+        <DataTable label="Split of the numbers" flush wrap columns={cols} rows={rows} rowId={(r) => r.key} loading={!got && !err} error={err ?? undefined}
+          empty={<Empty title="Nothing to split in this period." />} />
+      </div>
       {got && got.rows.length > TOP ? <p><Button small onClick={() => setAll(!all)}>{all ? `Show the top ${TOP}` : `Show all ${got.rows.length}`}</Button></p> : null}
       {got?.note ? <p className="lk-f3 lk-sm">{got.note}</p> : null}
     </section>

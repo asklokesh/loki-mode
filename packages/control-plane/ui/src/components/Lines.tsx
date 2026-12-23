@@ -29,6 +29,7 @@ export function useJobs(refresh?: unknown): JobsState {
 /** The last result of a job: the proof of its newest start, or what became of it in words. */
 function Last({ l }: { l: LineView }) {
   const r = l.runs[0];
+  if (l.waits) return <span className="lk-f2">{l.lamp_word}</span>;
   if (!r) return <span className="lk-f3">{l.lamp === "off" ? "Off" : "Never started"}</span>;
   if (r.state === "refused") return <Proof label="Did not start" />;
   if (r.state === "skipped_off") return <span className="lk-f3">Skipped, it was off</span>;
@@ -37,7 +38,9 @@ function Last({ l }: { l: LineView }) {
 }
 const nextOf = (l: LineView): string => (l.next_due ? ageText(l.next_due, Date.now(), false) : l.call ? "On a signed call" : "Not scheduled");
 const week = (l: LineView) => (l.pace_usd_week === null ? <span className="lk-f3">Not measured</span> : <span><Money usd={l.pace_usd_week} /> a week</span>);
-const toggle = (l: LineView): NeedAction | undefined => l.actions.find((a) => a.id === (l.off ? "on" : "off"));
+/** A job starts work only when it is not off and no yes is waited for: one that waits reads as off until a person turns it on. */
+const isOn = (l: LineView): boolean => !l.off && !l.waits;
+const toggle = (l: LineView): NeedAction | undefined => l.actions.find((a) => a.id === (isOn(l) ? "off" : "on"));
 
 /** Runs one button the server listed; a button that carries a question to ask or a sentence to confirm opens the job's panel instead. */
 function useJobAct(load: () => void): { go: (a: NeedAction) => void; asking: NeedAction | null; ask: (a: NeedAction | null) => void; busy: string | null } {
@@ -62,14 +65,14 @@ export function Jobs({ jobs, openId, onOpen, onClose, canAdd, adding, setAdding,
     { key: "last", label: "Last result", w: 200, cell: (l) => <Last l={l} /> },
     { key: "next", label: "Next start", w: 104, from: 1280, cell: (l) => nextOf(l) },
     { key: "cost", label: "Cost a week", w: 124, num: true, from: 1400, cell: (l) => week(l) },
-    { key: "on", label: "On", w: 76, num: true, cell: (l) => { const t = toggle(l); return <Switch label={`${l.name} is on`} checked={!l.off} disabled={!t || act.busy !== null} onChange={() => { if (t) act.go(t); }} />; } },
+    { key: "on", label: "On", w: 76, num: true, cell: (l) => { const t = toggle(l); return <Switch label={`${l.name} is on`} checked={isOn(l)} disabled={!t || act.busy !== null} onChange={() => { if (t) act.go(t); }} />; } },
   ];
   let body;
   if (error && (error.status === 403 || error.status === 404)) body = <NotAllowed>{JOBS_NOT_ALLOWED}</NotAllowed>;
   else if (!a && error) body = <ErrorNote what={`The recurring jobs could not be read. ${error.message}`} action={<Button onClick={load}>Try again</Button>} details={error.message} />;
   else body = (
     <DataTable<LineView> label="Recurring jobs" columns={columns} rows={a?.jobs ?? []} rowId={(l) => l.id} openId={openId} panel={!!openId && !phone} onPeek={(l) => onOpen(l.id)} loading={!a}
-      summary={(l) => ({ icon: l.off ? "pause" : "clock", tone: l.off ? "f3" : "ac", title: l.name, facts: `${l.repo.replace(/^github\.com\//, "")} · ${l.when}`, right: undefined })}
+      summary={(l) => ({ icon: isOn(l) ? "clock" : "pause", tone: isOn(l) ? "ac" : "f3", title: l.name, facts: `${l.repo.replace(/^github\.com\//, "")} · ${l.when}`, right: undefined })}
       empty={<Empty icon="clock" title="No recurring job yet" action={canAdd ? <Button icon="plus" onClick={() => setAdding(true)}>Add a recurring job</Button> : undefined}>Work that starts by itself, at its time or on a signed web call, shows up here.</Empty>} />
   );
   return (
@@ -155,6 +158,6 @@ export function Lines({ quiet = false }: { quiet?: boolean }) {
   const { a } = useJobs();
   if (!a || a.jobs.length === 0) return quiet ? null : <p className="lk-f2"><Icon id="clock" /> No recurring job yet.</p>;
   return (
-    <ListRows label="Recurring jobs">{a.jobs.map((l) => <ListRow key={l.id} href="#work/recurring" icon={l.off ? "pause" : "clock"} title={l.name} facts={`${l.repo.replace(/^github\.com\//, "")} · ${l.when}`} />)}</ListRows>
+    <ListRows label="Recurring jobs">{a.jobs.map((l) => <ListRow key={l.id} href="#work/recurring" icon={isOn(l) ? "clock" : "pause"} title={l.name} facts={`${l.repo.replace(/^github\.com\//, "")} · ${l.when}`} />)}</ListRows>
   );
 }

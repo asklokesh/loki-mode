@@ -4,7 +4,7 @@
 // Built from the shared parts only (Status, Table, Controls); no style of its own.
 import { useCallback, useEffect, useState } from "react";
 import { get, sendJson } from "../api";
-import { Button, Dialog, PageHead, Segmented, Select, Switch, TextField } from "./Controls";
+import { Button, Dialog, PageHead, Segmented, Select, Switch, TextArea, TextField } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { repoTabs } from "./Repos";
 import { DataTable, type Column } from "./Table";
@@ -72,6 +72,7 @@ function Decide({ row, kind, onClose, onDone }: { row: HoleRow; kind: HoleAction
 /** The organisation's rule: when each kind must be fixed, how often to look again, and what a new hole does. Written by an admin only; the server refuses anyone else. */
 function RuleForm({ rule, onSaved }: { rule: HoleRule; onSaved: (r: HoleRule) => void }) {
   const [v, setV] = useState(rule), [busy, setBusy] = useState(false), [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);
+  const [prefixes, setPrefixes] = useState(rule.private_prefixes.join(", ")); // the words as typed: rebuilt from the list, a comma or a new line would be gone as soon as it was typed
   const days = (k: string): string => (v.fix_by_days[k] === undefined ? "" : String(v.fix_by_days[k]));
   const setDays = (k: string, t: string): void => { const o = { ...v.fix_by_days }; if (t === "" || !(Number(t) > 0)) delete o[k]; else o[k] = Math.floor(Number(t)); setV({ ...v, fix_by_days: o }); };
   const save = (): void => {
@@ -86,7 +87,7 @@ function RuleForm({ rule, onSaved }: { rule: HoleRule; onSaved: (r: HoleRule) =>
       <Select label="A new hole at or above" value={v.hold_new_at ?? ""} placeholder="Never holds a label" onChange={(x) => setV({ ...v, hold_new_at: (x || null) as Sev | null })} options={[{ value: "", label: "Never holds a label" }, ...(["critical", "high", "moderate", "low"] as const).map((k) => ({ value: k, label: SEV[k][0] }))]} />
       <Switch label="Count days from the date the advisory was listed" checked={v.use_list_date} onChange={(b) => setV({ ...v, use_list_date: b })} />
       <Switch label="Ask the advisory source about packages it does not know by name" checked={v.send_unknown} onChange={(b) => setV({ ...v, send_unknown: b })} />
-      <TextField label="Private package prefixes, one per line or comma" help="Names that start with these are never sent out." value={v.private_prefixes.join(", ")} onChange={(e) => setV({ ...v, private_prefixes: e.target.value.split(/[\n,]/).map((t) => t.trim()).filter(Boolean) })} />
+      <TextArea label="Private package prefixes, one per line or comma" help="Names that start with these are never sent out." value={prefixes} onChange={(e) => { setPrefixes(e.target.value); setV({ ...v, private_prefixes: e.target.value.split(/[\n,]/).map((t) => t.trim()).filter(Boolean) }); }} />
       <div><Button kind="main" busy={busy} onClick={save}>Save the rule</Button></div>
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
     </section>

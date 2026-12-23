@@ -173,5 +173,5 @@ export function UnreadableNote() {
     read(); const t = setInterval(read, 60_000);
     return () => { live = false; clearInterval(t); };
   }, []);
-  return say ? <div className="lk-base lk-toasts" data-testid="unreadable"><Note tone="bad" icon="alert">{say}</Note></div> : null; // where the toasts are; a toast lies over it until dismissed
+  return say ? <div className="lk-base" data-testid="unreadable"><Note tone="bad" icon="alert">{say}</Note></div> : null; // first in the toast corner's stack (ToastHost), so no toast lies over it
 }

@@ -246,6 +246,27 @@ await leg("review 3 decision: no scoped token may ingest (refused at the scope c
   for (const sub of [["source", "list"], ["source", "release", "x"], ["source", "assign", "x", "acme"]]) eq(ten.runTenancyCommand(t.db, sub, { out: () => {}, err: () => {} }), 2, `loki control tenancy ${sub.join(" ")} no longer exists (usage, exit 2)`);
   for (const tb of ["source_orgs", "scoped_runs"]) eq(t.db.$client.query("select name from sqlite_master where type = 'table' and name = ?").get(tb), null, `table ${tb} is gone`);
 });
+await leg("threat: a repository outside a person's organisation answers as one that does not exist, so the page says not found and never draws zeros; their own answers, with or without work", async () => {
+  const own = mk({ token: OWNER, tenancy: true }); // its own store: a repository added here must not be seen by the legs after it
+  await seed(own, OWNER);
+  const tk = tenants(own.db);
+  ten.addProjectRepos(own.db, { orgId: "acme", repos: ["acme/quiet"] });
+  const ask = (repo: string, tok: string, more = "") => call(own, "GET", `/v1/work?repo=${encodeURIComponent(repo)}${more}`, { tok });
+  for (const more of ["", "&state=all"]) {
+    const none = await ask("nobody/nothing", tk.alice.token, more);
+    eq([none.status, none.json?.code], [404, "repo_unknown"], `no such repository${more}`);
+    for (const repo of ["beta/web", "web"]) { const r = await ask(repo, tk.alice.token, more); eq([r.status, r.text], [404, none.text], `another organisation's ${repo}${more}`); }
+    for (const repo of ["acme/api", "ACME/API", "api", "acme/quiet"]) eq((await ask(repo, tk.alice.token, more)).status, 200, `their own ${repo}${more}`);
+    eq((await ask("nobody/nothing", OWNER, more)).status, 200, `the owner is answered as before${more}`);
+  }
+  own.close();
+});
+await leg("the learned-facts pages answer on either store (the query times they carry once asked Postgres a parameter it could not type)", async () => {
+  for (const p of ["/v1/knowledge", "/v1/knowledge/facts?q=a", "/v1/knowledge/find?what=text&q=a", "/v1/knowledge/report", "/v1/knowledge/drift"]) {
+    const r = await call(t, "GET", p, { tok: OWNER });
+    eq(r.status, 200, `${p}: ${r.text.slice(0, 200)}`);
+  }
+});
 await leg("threat: a viewer token cannot call a write route; a member can; scopes narrow a token below its role", async () => {
   const w = await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.vic.token, body: { answer: "x" } });
   eq([w.status, w.json.code], [403, "scope_missing"], "viewer answer");

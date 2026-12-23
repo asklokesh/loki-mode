@@ -25,14 +25,13 @@ import type { QueueEnd } from "./queue.ts";
 import { deliveryFor, deliveryRole, repositories, signsAs } from "./ship.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { wideNeeds } from "./wide.ts";
-import { goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
+import { goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
 import { and, eq, inArray } from "drizzle-orm";
 import { within } from "../../db/company.ts";
 import { workAcks, workIndex } from "../../db/schema.ts";
 import { audit } from "../audit.ts";
 import { actorLabel } from "../actor.ts";
 import { refreshRuns, syncWork, waitingRows, type IndexRow } from "../work_index.ts";
-import { damagedWork } from "../../db/unreadable.ts";
 import { goalInRepo } from "./programs.ts";
 import { holeNeeds } from "./holes.ts";
 import { actRefusal, mayAct } from "./decisions.ts";
@@ -329,7 +328,8 @@ function shortOfNeed(n: Need, now: number, due: string | null): string {
 export interface NeedSlot { id: string; group: NeedGroup; at: string | null; due: string | null; risk: number; repo: string | null; by: string | null; cause: string | null; repeats: number; members: { id: string; title: string; at: string | null }[]; row: IndexRow | null; need: Need | null }
 export interface NeedsQueue { /** every row, in the one order of the queue */ slots: NeedSlot[]; /** each group counts every item, a folded row for as many as it stands for */ groups: Record<NeedGroup, number>; /** the one number named Needs you: the badge, the sum of the groups, the tile of Montrics */ count: number }
 export interface NeedsFilter { repo?: string; person?: string }
-const sameRepo = (have: string | null, want: string): boolean => { const h = (have ?? "").toLowerCase(), w = want.toLowerCase(); return w.includes("/") ? h === w : h === w || h.endsWith(`/${w}`); };
+// a card may hold the repository with its host (github.com/owner/name): one rule for both forms, as the counts of the Work list have (routes/work.ts)
+const sameRepo = (have: string | null, want: string): boolean => { const h = (have ?? "").toLowerCase(), w = want.toLowerCase(); return h === w || h.endsWith(`/${w}`); };
 
 /** What waits on this person, in the one order, over the whole queue: the server decides it, never a page. The badge, the six groups and the count that Montrics reads all come from here.
  *  Groups in order: harm, questions, waiting for a yes, ready to review, stopped, and what waited more than 14 days (folded shut). Inside a group: oldest first for the first two; for a yes, what
@@ -338,10 +338,10 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
   const { db } = ctx, actor = currentActor(), canAct = ownerHere(ctx, c), view = ownView();
   syncWork(db);
   const slots: NeedSlot[] = [];
-  const damaged = damagedWork(db.$client); // left out and counted by GET /v1/unreadable
   // the pieces of work, from the index; a paused run is the watch's own hold, below
   const one = new Map<string, NeedSlot>();
-  for (const r of waitingRows(db, { view, repo: f.repo, person: f.person }).filter((x) => x.waitingOn !== "paused" && !damaged.has(x.id)).sort((a, b) => b.stateSince.localeCompare(a.stateSince) || a.id.localeCompare(b.id))) {
+  const folded = f.person ? [] : goalPieces(goalsSeenBy(ctx, c)); // the goal's cards below stand for its parts
+  for (const r of waitingRows(db, { view, repo: f.repo, person: f.person, folded }).filter((x) => x.waitingOn !== "paused").sort((a, b) => b.stateSince.localeCompare(a.stateSince) || a.id.localeCompare(b.id))) {
     const old = now - Date.parse(r.stateSince) > OLD_MS, group: NeedGroup = old && !r.harm ? "old" : groupOfPiece(r);
     const slot: NeedSlot = { id: r.id, group, at: r.stateSince, due: r.dueAt, risk: r.riskRank, repo: r.originRepo, by: r.askedBy, cause: r.cause, repeats: 1, members: [{ id: r.id, title: r.title, at: r.stateSince }], row: r, need: null };
     const key = group === "stopped" && r.cause ? `${group}|${(r.originRepo ?? "").toLowerCase()}|${r.cause}` : null, held = key ? one.get(key) : undefined;

@@ -9,7 +9,7 @@ import { goalIdOf, SERVICE_DOWN } from "../lib/model";
 import type { Density, Said as SaidOf, Theme } from "../lib/data";
 import { Button, Frame, PhoneBar, SideBar, ToastHost, TopBar, useMedia, type MenuItem, type NavEntry } from "./Controls";
 import { Icon, Sprite } from "./Icon";
-import { Empty, ErrorBoundary, Note } from "./Status";
+import { Empty, ErrorBoundary, Note, UnreadableNote } from "./Status";
 
 export { Loading } from "./Status";
 
@@ -34,10 +34,11 @@ export const Say = ({ text }: { text: string }) => <>{text.split("`").map((s, i)
 
 /** The page of a name this Hub cannot match to a repository: plain words and the way to start, not an error. It never says Loki did not work there: work
  *  from a folder that is gone, or from before the Hub's database, can be missing here. children: what still works for it. */
-export function RepoUnknown({ onHandIn, children = null }: { onHandIn: () => void; children?: ReactNode }) {
+/** limited: a person of an organisation, who is told no more than that there is no such repository they can see. */
+export function RepoUnknown({ onHandIn, limited = false, children = null }: { onHandIn: () => void; limited?: boolean; children?: ReactNode }) {
   return (
     <div className="lk-scroll"><div className="lk-pad">
-      <Empty title="This Hub has no work under this repository name." action={<Button kind="main" onClick={onHandIn}>Hand in work</Button>} />
+      <Empty title={limited ? "There is no repository with this name that you can see." : "This Hub has no work under this repository name."} action={<Button kind="main" onClick={onHandIn}>Hand in work</Button>} />
       {children}
     </div></div>
   );
@@ -106,7 +107,7 @@ export function Shell({ menu, down = false, needs = 0, harm = false, canStart = 
       <Sprite />
       {down ? <p className="lk-note lk-bad lk-down" role="status"><Icon id="alert" tone="bad" /><span><Say text={SERVICE_DOWN} /></span></p> : null}
       <ErrorBoundary at={hash}><FrameTold value={setTold}>{children}</FrameTold></ErrorBoundary>
-      <ToastHost />
+      <ToastHost><UnreadableNote /></ToastHost>
     </Frame>
   );
 }

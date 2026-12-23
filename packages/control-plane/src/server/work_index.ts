@@ -6,9 +6,10 @@
 // What does not arrive as an event (a pull request merged, a mark of a person, an item back in the queue, an answer) is read as a signature of a few counts and newest times; when it
 // changed, every piece that is still open is derived again. A merged or a closed piece is final until one of its runs gets an event. A store that has no index yet (an upgrade) is
 // filled in full on the first read.
-import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, notInArray, sql, type SQL } from "drizzle-orm";
 import { within, type View } from "../db/company.ts";
 import { hasTable, type Db } from "../db/migrate.ts";
+import { damagedWork } from "../db/unreadable.ts";
 import { events, runs, workIndex, workRuns } from "../db/schema.ts";
 import { actorStore } from "./actor.ts";
 import { riskOf } from "./risk_reading.ts";
@@ -195,7 +196,7 @@ export function syncWork(db: Db): void {
 // ---- asking it ----
 export interface IndexQuery {
   state?: string; sort?: string; dir?: string; limit?: number; cursor?: string; repo?: string; person?: string; proof?: string; q?: string; since?: string; include_hidden?: boolean;
-  view?: View; /** only these pieces */ ids?: readonly string[]; /** only these waits */ waiting?: readonly string[];
+  view?: View; /** only these pieces */ ids?: readonly string[]; /** the pieces a long goal's own row stands for: left out unless one holds a harm */ folded?: readonly string[]; /** only these waits */ waiting?: readonly string[];
 }
 export const INDEX_PAGE = 100, INDEX_PAGE_MAX = 200;
 const like = (s: string): string => `%${s.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
@@ -205,7 +206,9 @@ function where(db: Db, q: IndexQuery, withState: boolean): SQL | undefined {
   // a name without a slash also means the folders of that name, for work that names no repository (routes/work.ts inRepo); the reader's scope above still holds
   const folders = repo && !repo.includes("/") ? folderSources(db, repo) : [];
   const inFolder = folders.length ? sql`(${workIndex.originRepo} is null and ${inArray(workIndex.latestSource, folders)})` : sql`1 = 0`;
+  const bad = [...damagedWork(db.$client)]; // left out of every list, so out of every total, state count and filter value too
   return and(
+    bad.length ? notInArray(workIndex.id, bad) : undefined,
     q.view ? within(q.view, workIndex.orgId, workIndex.originRepo) : undefined,
     withState && q.state && q.state !== "all" ? eq(workIndex.state, q.state) : undefined,
     q.include_hidden ? undefined : eq(workIndex.hidden, 0),
@@ -216,6 +219,7 @@ function where(db: Db, q: IndexQuery, withState: boolean): SQL | undefined {
     q.q?.trim() ? sql`${workIndex.search} like ${like(q.q.trim())} escape '\\'` : undefined,
     q.ids ? (q.ids.length ? inArray(workIndex.id, [...q.ids]) : sql`1 = 0`) : undefined,
     q.waiting ? inArray(workIndex.waitingOn, [...q.waiting]) : undefined,
+    q.folded?.length ? sql`not (${inArray(workIndex.id, [...q.folded])} and ${workIndex.harm} is null)` : undefined,
   );
 }
 /** The column a sort orders by, and whether the answer to "newest first" is the largest value of it. */
@@ -258,7 +262,7 @@ export function queryIndex(db: Db, q: IndexQuery): IndexAnswer {
 }
 
 /** Every piece that waits on a person (waiting or ready to merge), in the reader's scope, held to a repository and a person when asked: what Needs you orders over the whole queue. */
-export const waitingRows = (db: Db, q: Pick<IndexQuery, "view" | "repo" | "person">): IndexRow[] =>
+export const waitingRows = (db: Db, q: Pick<IndexQuery, "view" | "repo" | "person" | "folded">): IndexRow[] =>
   db.select().from(workIndex).where(and(inArray(workIndex.state, ["waiting", "ready"]), where(db, q, false))).all();
 
 /** Every row the same filters keep, in the order asked, without paging: what an export holds. */
@@ -274,7 +278,7 @@ export function everyRow(db: Db, q: IndexQuery): IndexRow[] {
 
 /** The repositories and people the index holds with how many pieces each has, so a filter box offers every value: the reader's scope applies, the filters do not. */
 export function indexFacets(db: Db, view: View | undefined) {
-  const scope = view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined, n = sql<number>`count(*)`;
+  const bad = [...damagedWork(db.$client)], scope = and(view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined, bad.length ? notInArray(workIndex.id, bad) : undefined), n = sql<number>`count(*)`;
   return {
     repos: db.select({ value: workIndex.originRepo, n }).from(workIndex).where(and(scope, sql`${workIndex.originRepo} is not null`)).groupBy(workIndex.originRepo).orderBy(desc(n), asc(workIndex.originRepo)).all(),
     people: db.select({ value: workIndex.askedBy, n }).from(workIndex).where(and(scope, sql`${workIndex.askedBy} is not null`)).groupBy(workIndex.askedBy).orderBy(desc(n), asc(workIndex.askedBy)).all(),

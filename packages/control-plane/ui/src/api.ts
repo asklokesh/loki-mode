@@ -205,6 +205,7 @@ export async function failIfNotOk(res: Response): Promise<void> {
 }
 
 export async function get<T>(path: string): Promise<T> {
+  await refuseOwnerOnly(path);
   const res = await fetch(`${base()}${path}`, { headers: authHeaders() });
   await failIfNotOk(res);
   return (await res.json()) as T;
@@ -427,6 +428,25 @@ export async function probeWhoami(): Promise<{ status: number; body: unknown }> 
     const res = await fetch(`${base()}/v1/whoami`, { headers: authHeaders() });
     return { status: res.status, body: await res.json().catch(() => null) };
   } catch { return { status: 0, body: null }; }
+}
+/** The reads only the Hub's owner may make (server/auth.ts "machine"). A person of an organisation is told so here, as the server would tell them, and nothing is sent. */
+const OWNER_ONLY = /^\/v1\/(doctor|programs|providers|repo\/knowledge|repos|repos\/issues|service|share|ship\/history|workspace)([/?]|$)/;
+let signedAs: { token: string; owner: Promise<boolean> } | null = null;
+/** Whether this sign-in is the Hub's owner's (or the Hub has no organisations), asked of /v1/whoami once per token; no clear answer counts as yes and is asked again. */
+export function ownsHub(): Promise<boolean> {
+  const token = authToken() ?? "";
+  if (signedAs?.token !== token) {
+    const mine = { token, owner: probeWhoami().then(({ status, body }) => {
+      if (status !== 200 && status !== 403 && status !== 404 && signedAs === mine) signedAs = null;
+      const b = (body ?? {}) as { kind?: string; code?: string };
+      return !(status === 200 && !!b.kind && b.kind !== "owner") && !(status === 403 && (b.code === "scope_missing" || b.code === "scope_undeclared"));
+    }) };
+    signedAs = mine;
+  }
+  return signedAs.owner;
+}
+export async function refuseOwnerOnly(path: string): Promise<void> {
+  if (OWNER_ONLY.test(path) && !(await ownsHub())) throw new HttpError(403, "this token lacks the machine scope", "scope_missing");
 }
 /** What GET /v1/whoami says to this very token; 0: no answer. */
 async function whoamiWith(token: string): Promise<number> {

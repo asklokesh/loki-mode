@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { toast } from "./components/Controls";
-import { ErrorBoundary, UnreadableNote } from "./components/Status";
+import { ErrorBoundary } from "./components/Status";
 import "./styles/tokens.css";
 import "./styles/parts.css";
 
@@ -16,4 +16,4 @@ window.addEventListener("error", tell);
 window.addEventListener("unhandledrejection", tell);
 
 // The outer boundary: the side bar, the dialogs and the pages before sign-in are outside the one around a page (Shell.tsx).
-createRoot(document.getElementById("root")!).render(<ErrorBoundary whole><UnreadableNote /><App /></ErrorBoundary>);
+createRoot(document.getElementById("root")!).render(<ErrorBoundary whole><App /></ErrorBoundary>);

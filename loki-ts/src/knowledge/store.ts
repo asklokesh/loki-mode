@@ -334,8 +334,8 @@ export class KnowledgeStore {
 /** How long the answered reads since a time took, from the "took N ms" each knowledge.read audit row carries: the one definition of query time. `what`: only
  *  reads of that kind ("text", "symbol", "references", "facts"). */
 export function queryTimes(store: KnowledgeStore, since: string, what?: string): { n: number; p50_ms: number | null; p95_ms: number | null } {
-  const rows = store.db.query("select detail from actions where kind = 'knowledge.read' and result = 'ok' and ts >= ? and org_id is ? and (? is null or target like ?)")
-    .all(since, store.tenant || null, what ?? null, `${what ?? ""}:%`) as { detail: string }[];
+  const rows = store.db.query("select detail from actions where kind = 'knowledge.read' and result = 'ok' and ts >= ? and org_id is ? and coalesce(target, '') like ?") // no "? is null": Postgres cannot type a parameter that stands alone
+    .all(since, store.tenant || null, what ? `${what}:%` : "%") as { detail: string }[];
   const ms = rows.flatMap((r) => {
     const m = /; took (\d+) ms$/.exec(r.detail);
     return m ? [Number(m[1])] : [];

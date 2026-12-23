@@ -78,8 +78,8 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const tab: Tab = route.state ?? "all", recurring = tab === "recurring" || query["view"] === "jobs";
   const phone = usePhone();
   const put = useCallback((patch: Record<string, string | null | undefined>, keepOpen = false): void => {
-    const { view: _v, ...rest } = queryRef.current; // a saved view is a name for the address, not a part of it
-    setQuery({ ...rest, ...(keepOpen ? {} : { open: null }), ...patch });
+    const { view, ...rest } = queryRef.current; // a saved view is a name for the address, not a part of it; view=jobs is what draws the jobs, so it stays
+    setQuery({ ...rest, ...(view === "jobs" ? { view } : {}), ...(keepOpen ? {} : { open: null }), ...patch });
   }, []);
   const [qText, setQText] = useState(query["q"] ?? ""), [sel, setSel] = useState<Set<string>>(new Set()), [saving, setSaving] = useState(false), [adding, setAdding] = useState(false);
   useEffect(() => { setQText(query["q"] ?? ""); }, [query["q"]]); // eslint-disable-line react-hooks/exhaustive-deps

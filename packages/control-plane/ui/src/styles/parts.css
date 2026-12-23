@@ -27,7 +27,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-line{display:flex;align-items:center;gap:var(--s-2);min-width:0}
 .lk-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .lk-spin{animation:lk-spin 1.2s linear infinite}
-/* frame: side bar, top bar, page */
+/* frame */
 .lk-app{display:grid;grid-template-columns:var(--side) minmax(0,1fr);height:100%}
 .lk-app.is-folded{grid-template-columns:var(--side-min) minmax(0,1fr)}
 .lk-side{display:flex;flex-direction:column;background:var(--bg-sub);border-right:1px solid var(--line);min-height:0}
@@ -102,7 +102,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-rail2 dt{color:var(--fg-3)}
 .lk-rail2 dd{min-width:0;overflow-wrap:anywhere}
 .lk-phone,.lk-phoneonly{display:none}
-/* buttons and marks */
+/* buttons */
 .lk-btn{vertical-align:middle;display:inline-flex;align-items:center;justify-content:center;gap:var(--s-1);height:var(--ctl);padding:0 var(--s-3);border:1px solid var(--line-strong);border-radius:var(--r-2);font-weight:var(--w-name);white-space:nowrap;background:var(--bg);color:var(--fg);transition:background var(--fast),border-color var(--fast);flex:none;text-decoration:none}
 .lk-btn:hover{background:var(--bg-hover);text-decoration:none}
 .lk-btn:active{background:var(--bg-selected)}
@@ -136,7 +136,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-tabs a[aria-current]{color:var(--fg);border-bottom-color:var(--ac)}
 .lk-tabs a:focus-visible{outline-offset:-2px}
 .lk-tabs.lk-in-page{padding:0;margin-top:var(--s-2)}
-/* toolbar, fields, selects */
+/* bar, fields, selects */
 .lk-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1);min-height:48px;padding:0 var(--s-5) 0 var(--s-3);flex:none}
 .lk-bar.lk-even{padding-left:var(--s-5)}
 .lk-in{height:var(--ctl);border:1px solid var(--line-strong);border-radius:var(--r-2);background:var(--bg);padding:0 var(--s-2);width:100%;color:var(--fg)}
@@ -182,7 +182,7 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-reorder li:last-child{border-bottom:0}
 .lk-reorder li.is-lifted{background:var(--bg-selected)}
 .lk-reorder .lk-btn{cursor:grab}
-/* data table and list rows */
+/* tables */
 .lk-table{border-collapse:separate;border-spacing:0;width:100%;table-layout:fixed;font-variant-numeric:tabular-nums}
 .lk-table th{position:sticky;top:0;z-index:1;background:var(--bg-sub);height:var(--th);font-size:var(--t-xs);line-height:var(--l-xs);font-weight:var(--w-name);color:var(--fg-2);text-align:left;padding:0 var(--s-3);border-top:1px solid var(--line);border-bottom:1px solid var(--line);white-space:nowrap}
 .lk-table th button{display:inline-flex;align-items:center;gap:var(--s-0);font-weight:var(--w-name);height:var(--th)}
@@ -224,6 +224,7 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-table.lk-flush tbody tr:hover{background:none}
 .lk-table:is(.lk-wrap,.lk-flush) td{white-space:normal;overflow-wrap:break-word;padding-top:var(--s-2);padding-bottom:var(--s-2)}
 .lk-table:is(.lk-wrap,.lk-flush) .lk-cut{white-space:normal}
+.lk-xscroll{overflow-x:auto;overflow-wrap:normal}.lk-xscroll table{min-width:640px}.lk-xscroll .lk-table{table-layout:auto}
 .lk-bulk{background:var(--bg-selected);padding-left:var(--s-5)}
 .lk-bulk b{white-space:nowrap;margin-right:var(--s-2)}
 .lk-two2{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
@@ -234,7 +235,7 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-rows .lk-pickrow{display:flex;align-items:stretch}
 .lk-pickrow label{display:flex;align-items:center;padding:0 var(--s-3);border-bottom:1px solid var(--line)}
 .lk-rows h2{font-size:var(--t-xs);line-height:var(--l-xs);font-weight:var(--w-head);color:var(--fg-2);background:var(--bg-sub);padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line)}
-/* side panel, menu, dialog, toast */
+/* panel, menu, dialog, toast */
 .lk-panel{position:absolute;right:0;top:0;bottom:0;width:var(--panel);max-width:100%;background:var(--bg-raised);border-left:1px solid var(--line);display:flex;flex-direction:column;z-index:3;animation:lk-come var(--slow) var(--ease)}
 .lk-panel header{display:flex;align-items:center;gap:var(--s-1);min-height:var(--top);padding:0 var(--s-3) 0 var(--s-5);border-bottom:1px solid var(--line);flex:none}
 .lk-panel .lk-pbody{flex:1;overflow:auto;padding:var(--s-5);display:grid;gap:var(--s-5);align-content:start}
@@ -266,7 +267,7 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-sect,.lk-part,.lk-pbody,.lk-field{grid-template-columns:minmax(0,1fr)}
 .lk-pbody,.lk-head,.lk-split>*{min-width:0;overflow-wrap:anywhere}
 pre.lk-code{white-space:pre-wrap;overflow-wrap:anywhere}
-/* a section drawn inside a step that already says its name: no second heading, no second line */
+/* a named step: no second heading */
 .lk-sect>.lk-sect{border:0;padding:0} .lk-sect>.lk-each{padding:var(--s-2) 0;gap:var(--s-1)}
 .lk-read.lk-sect,.lk-scroll>:first-child>.lk-sect:first-child{border:0}
 .lk-sect>.lk-sect>h2{display:none}
@@ -281,7 +282,7 @@ dialog.lk-dialog .lk-dbody{padding:var(--s-4) var(--s-5) var(--s-5);display:grid
 dialog.lk-dialog footer{display:flex;justify-content:flex-end;gap:var(--s-2);padding:var(--s-3) var(--s-5);border-top:1px solid var(--line)}
 .lk-toasts{position:fixed;left:var(--s-4);bottom:var(--s-4);z-index:10;display:grid;gap:var(--s-2);justify-items:start}
 .lk-toast{display:flex;align-items:center;gap:var(--s-3);max-width:360px;padding:var(--s-2) var(--s-2) var(--s-2) var(--s-4);background:var(--bg-raised);border-radius:var(--r-3);box-shadow:var(--shadow);animation:lk-come var(--slow) var(--ease)}
-/* the four states */
+/* states */
 .lk-empty{padding:var(--s-7) var(--s-5);display:grid;gap:var(--s-2);justify-items:start;max-width:560px}
 .lk-empty>.lk-i{width:24px;height:24px;color:var(--fg-3)}
 .lk-empty.lk-err>.lk-i{color:var(--bad)}
@@ -293,7 +294,7 @@ dialog.lk-dialog footer{display:flex;justify-content:flex-end;gap:var(--s-2);pad
 .lk-skel i{display:block;height:calc(var(--row) - var(--s-3));border-radius:var(--r-2);background:var(--bg-sub)}
 .lk-skel.lk-tilesk i{height:var(--l-2xl);max-width:160px}
 .lk-wait{height:2px;background:var(--ac);flex:none;animation:lk-show 0s linear 3s backwards}
-/* run: stage line, log, change */
+/* run */
 .lk-steps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--s-1)}
 .lk-steps button{display:grid;grid-template-columns:var(--icon) minmax(0,1fr);gap:0 var(--s-2);align-items:center;padding:var(--s-2) 0;border-top:4px solid var(--line);color:var(--fg-3);font-size:var(--t-sm);line-height:var(--l-sm)}
 .lk-steps .is-done{border-color:var(--fg-3);color:var(--fg)}
@@ -321,7 +322,7 @@ div.lk-spacer{height:var(--h)}
 .lk-dl>:first-child{color:var(--fg-3);text-align:right;padding-right:var(--s-2)}
 .lk-dl.is-add{background:var(--ok-bg)} .lk-dl.is-del{background:var(--bad-bg)}
 .lk-dl.is-add>:first-child,.lk-dl.is-del>:first-child{color:var(--fg-2)}
-/* numbers: tiles and chart */
+/* numbers */
 .lk-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 .lk-tiles>*{padding:var(--s-4) var(--s-5);border-left:1px solid var(--line);color:inherit;text-decoration:none;display:grid;gap:var(--s-1);align-content:start}
 .lk-tiles>:first-child,.lk-tiles>:nth-child(5){border-left:0} .lk-tiles>:nth-child(5){border-top:1px solid var(--line)} .lk-tiles>:nth-child(5):last-child{grid-column:1/-1}

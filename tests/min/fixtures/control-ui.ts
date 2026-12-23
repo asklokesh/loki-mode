@@ -1858,6 +1858,14 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const w = await ask("/v1/workspace"); eq([w.folders, JSON.stringify(w).includes(box)], [{ [folderSource]: "plain-folder" }, false], "folder name, never its path");
   });
 
+  await leg("needs: ?repo=owner/name keeps the cards stored as github.com/owner/name", async () => {
+    const t = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true, ghImpl: async () => ({ code: 1, stdout: "", stderr: "stub" }) });
+    const call = async (path: string, body?: unknown) => (await t.app.request(`http://127.0.0.1${path}`, { method: body ? "POST" : "GET", headers: { host: "127.0.0.1", "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }, peer)).json();
+    const ev = (seq: number, type: string, d: Record<string, unknown>) => ({ v: 1, seq, ts: new Date().toISOString(), run: "w1", type, stage: null, data: d });
+    await call("/v1/ingest", { source: "s1", run_id: "w1", events: [ev(0, "run.started", { provider: "claude", model: "haiku", task_source: "text", origin_repo: "github.com/acme/shop" }), ev(1, "watch.paused", { why: "it read a key" })] });
+    const cards = async (q: string) => ((await call(`/v1/needs${q}`)) as { items: { id: string }[] }).items.filter((i) => i.id.startsWith("watch:")).length;
+    eq([await cards(""), await cards("?repo=github.com%2Facme%2Fshop"), await cards("?repo=acme%2Fshop"), await cards("?repo=ACME%2FShop"), await cards("?repo=shop"), await cards("?repo=other%2Fshop")], [1, 1, 1, 1, 1, 0], "both forms of the repository's name");
+  });
   await leg("frame D12b: the repository filter of the work index finds work in a folder with no git remote by the folder's name, only for a reader who may see it", async () => {
     const total = async (repo: string): Promise<number> => { const a = await ask(`/v1/work?state=all&repo=${repo}`); if (typeof a.total !== "number") throw new Error(`no list: ${JSON.stringify(a).slice(0, 200)}`); return a.total; };
     eq([await total("plain-folder"), await total("PLAIN-FOLDER"), await total("no-such-folder")], [1, 1, 0], "by the folder's name, any case");
@@ -2054,6 +2062,69 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       await leg("frame D2b: the page of the folder the server was started in says this Hub has no work there, with no red text", async () => {
         const p = await open(`${E}#repo/${encodeURIComponent(ROOT.split("/").pop()!)}`, 1280, "light", "text=This Hub has no work under this repository name.");
         eq(await p.evaluate(() => document.querySelectorAll(".lk-note.lk-bad").length), 0, "red text"); await p.close();
+      });
+      await leg("frame D2d: a person of an organisation who opens a repository outside it is told there is none they can see, with no tile and no zero", async () => {
+        const ten = await import(join(ROOT, "packages/control-plane/src/db/tenancy.ts"));
+        const t = createApp({ dbPath: join(box, "tenant.db"), uiDir: dist, repoDir: ROOT, loopbackOnly: true, token: "d2d-owner", tenancy: true, ghImpl: async () => ({ code: 1, stdout: "", stderr: "stub" }) });
+        ten.createOrg(t.db, { id: "acme" }); ten.createOrg(t.db, { id: "beta" }); ten.addProjectRepos(t.db, { orgId: "acme", repos: ["acme/api"] }); ten.addProjectRepos(t.db, { orgId: "beta", repos: ["beta/web"] });
+        ten.createUser(t.db, { id: "alice" }); ten.setMembership(t.db, { orgId: "acme", userId: "alice", role: "member" });
+        const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: t.app.fetch });
+        try {
+          const at = `http://127.0.0.1:${srv.port}/`, p = await open(`${at}#token=${ten.createToken(t.db, { orgId: "acme", name: "alice", userId: "alice" }).token}`, 1280, "light", ".nav");
+          for (const repo of ["beta/web", "nobody/nothing"]) {
+            await p.goto(`${at}#repo/${encodeURIComponent(repo)}`); await p.waitForSelector("text=There is no repository with this name that you can see.");
+            eq(await p.evaluate(() => document.querySelectorAll("[data-testid=tile], .lk-note.lk-bad").length), 0, `${repo}: tiles or red text`);
+          }
+          await p.goto(`${at}#repo/${encodeURIComponent("acme/api")}`); await p.waitForSelector("[data-testid=tile]");
+          ten.createUser(t.db, { id: "opal" }); ten.setMembership(t.db, { orgId: "acme", userId: "opal", role: "operator" });
+          const asked: string[] = [], o = await b.newPage({ viewport: { width: 1280, height: 900 } });
+          o.on("response", (r: { status: () => number; url: () => string }) => { if (r.status() === 403) asked.push(new URL(r.url()).pathname); });
+          await o.goto(`${at}#token=${ten.createToken(t.db, { orgId: "acme", name: "opal", userId: "opal" }).token}`); await o.waitForSelector(".nav");
+          for (const page of ["needs", "work", "repos", "repo/acme%2Fapi", "repo/beta%2Fweb", "deploys", "montrics", "goals", "settings", "settings/runners", "settings/start", "settings/real"]) { await o.goto(`${at}#${page}`); await o.waitForTimeout(600); }
+          await o.getByRole("button", { name: /New work|Hand in work|New/ }).first().click().catch(() => {}); await o.waitForTimeout(600);
+          eq([...new Set(asked)].sort(), [], "an operator's pages asked routes their role cannot read");
+          await o.close(); await p.close();
+        } finally { srv.stop(true); t.close?.(); }
+      });
+      await leg("jobs: a row opened from #work?view=jobs opens that job, and one that waits for a yes reads as waiting with its switch off", async () => {
+        const p = await open(`${standIn.url}#work?view=jobs`, 1280, "light", "text=old-nightly");
+        const waits = p.locator('tr:has-text("old-nightly")');
+        eq([await waits.getByRole("switch").getAttribute("aria-checked"), (await waits.innerText()).includes("Waits for your yes")], ["false", true], "the job that waits");
+        eq(await p.getByRole("switch", { name: "nightly-tidy is on" }).getAttribute("aria-checked"), "true", "a job that is on");
+        await p.click("text=release-notes"); await p.waitForTimeout(400);
+        eq(await p.evaluate(() => [location.hash.includes("view=jobs"), location.hash.includes("open=release-notes"), [...document.querySelectorAll("aside")].some((a) => a.textContent!.includes("release-notes"))]), [true, true, true], "the job opens beside the list of jobs");
+        await p.close();
+      });
+      await leg("the note on unreadable records and an error toast can both be read, at 1280 and at 375 wide", async () => {
+        const p = await b.newPage({ viewport: { width: 1280, height: 900 } }); p.setDefaultTimeout(10_000);
+        const say = "3 records on this Hub cannot be read, so the lists leave them out. Restore the database from a backup, or see loki control status.";
+        await p.route("**/v1/unreadable", (r: { fulfill: (o: unknown) => Promise<void> }) => r.fulfill({ json: { sentence: say } }));
+        await p.route("**/v1/jobs/x/off", (r: { fulfill: (o: unknown) => Promise<void> }) => r.fulfill({ status: 500, json: { error: "The job could not be turned off." } }));
+        await p.goto(`${standIn.url}#work?view=jobs`); await p.waitForSelector("[data-testid=unreadable]");
+        await p.getByRole("switch", { name: "nightly-tidy is on" }).click(); await p.waitForSelector("[data-testid=toast]");
+        for (const width of [1280, 375]) {
+          await p.setViewportSize({ width, height: width < 620 ? 812 : 900 }); await p.waitForTimeout(400);
+          const at = await p.evaluate(() => {
+            const seen = (q: string) => { const el = document.querySelector(q)!, r = el.getBoundingClientRect(), top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { in: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, top: el.contains(top), r }; };
+            const n = seen("[data-testid=unreadable]"), t = seen("[data-testid=toast]");
+            return [n.in && n.top, t.in && t.top, n.r.bottom <= t.r.top || t.r.bottom <= n.r.top];
+          });
+          eq(at, [true, true, true], `${width}: note seen, toast seen, apart`);
+        }
+        await p.close();
+      });
+      await leg("montrics: every column of the split is reachable at 375, 1024 and 1300 wide, inside the table's own box and with no sideways page scroll", async () => {
+        const p = await open(`${F}#montrics`, 1300, "light", "[data-testid=montrics-split] td");
+        for (const width of [1300, 1024, 375]) {
+          await p.setViewportSize({ width, height: width < 620 ? 812 : 900 }); await p.waitForTimeout(400);
+          const got = await p.evaluate(() => {
+            const last = document.querySelector("[data-testid=montrics-split] thead th:last-child")!; last.scrollIntoView({ block: "center", inline: "nearest" });
+            const r = last.getBoundingClientRect();
+            return [document.querySelectorAll("[data-testid=montrics-split] thead th").length, last.textContent, r.right <= innerWidth + 1 && r.left >= 0, document.documentElement.scrollWidth <= innerWidth + 1];
+          });
+          eq(got, [8, "Spent", true, true], `${width} wide: columns, the last one in view, no page scroll`);
+        }
+        await p.close();
       });
       await leg("frame D2c: a folder with no remote is on the Repositories page, its own page holds its work, All work narrows to it, and nothing says Loki did not work there; a recorded repository with no run is listed too", async () => {
         const p = await open(`${W}#repo/plain-folder`, 1280, "light", "tr[data-row]");

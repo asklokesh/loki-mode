@@ -290,7 +290,7 @@ const legs = {
     const a = sup([0]), b = sup([2]);
     const [ca, cb] = [await cp.superviseChild(a.deps), await cp.superviseChild(b.deps)];
     if (ca !== 0 || a.spawns !== 1 || a.state.failed) return `exit 0: wrapper ${ca}, ${a.spawns} spawns`;
-    return cb === 2 && b.spawns === 1 && /refused its configuration/.test(b.state.failed?.reason ?? "") ? null : `exit 2: wrapper ${cb}, ${b.spawns} spawns, ${JSON.stringify(b.state.failed)}`;
+    return cb === 2 && b.spawns === 1 && /would not fix/.test(b.state.failed?.reason ?? "") && !/configuration/.test(b.state.failed.reason) ? null : `exit 2: wrapper ${cb}, ${b.spawns} spawns, ${JSON.stringify(b.state.failed)}`;
   },
   "a-requested-restart-is-not-a-crash": async () => {
     const r = sup([75, 75, 75, 75, 75, 75, 75, 0]);
