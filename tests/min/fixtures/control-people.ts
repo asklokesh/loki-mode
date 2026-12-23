@@ -69,6 +69,7 @@ const idpServer = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
     const now = Math.floor(Date.now() / 1000);
     return Response.json({ access_token: "at", token_type: "Bearer", id_token: jwt({ iss: idp.url, aud: "hub", iat: now, exp: now + 300, nonce: asked.get("nonce"), ...idp.claims }) });
   }
+  if (u.pathname === "/me") return Response.json({ sub: idp.claims.sub }); // a provider that has the user info and names no address there either
   return new Response("no", { status: 404 });
 } });
 idp.url = `http://127.0.0.1:${idpServer.port}`;
@@ -101,7 +102,7 @@ await leg("OIDC: a person signs in through their organisation's provider and is 
 await leg("OIDC: an answer is refused when it was used before, comes to another browser, belongs to another sign-in, is signed by another key, or has an unverified address", async () => {
   const h = hub(); ORG(h); await oidcOn(h, "acme"); const good = { sub: "u-1", email: "mia@acme.example" };
   const s = await oidcIn(h, good); ok(s.token, "signed in once");
-  eq([(await s.browser.go(s.back)).status], [400], "the same answer again");
+  const again = await s.browser.go(s.back); eq([again.status, tokenIn(await again.text()), (again.headers.get("location") ?? "").startsWith("/#signin?why=sso_old")], [302, "", true], "the same answer again");
   idp.claims = good;
   const b = new Browser(), at = await fetch((await b.go(`${h.url}/auth/login`)).headers.get("location")!, { redirect: "manual" }), back = at.headers.get("location")!, calls = idp.tokenCalls;
   eq([(await new Browser().go(back)).status, (await s.browser.go(back)).status, idp.tokenCalls], [302, 302, calls], "another browser, with no cookie and with its own: the provider is not even asked"); eq((await b.go(back)).status, 200, "the browser that started it");
@@ -313,7 +314,7 @@ await leg("every failure a browser meets is a redirect into the app: /#signin?wh
   const replay = await s.browser.go(s.back); eq([replay.status, why(replay.headers.get("location")!).get("why")], [302, "sso_old"], "an answer used before");
   const bad = await oidcIn(h, { sub: "u-2", email: "x@acme.example", nonce: "of-another-sign-in" }, { to: "#runs" }), q = why(bad.where);
   eq([bad.status, q.get("why"), q.get("to"), (q.get("detail") ?? "").length > 0], [302, "sso_failed", "#runs", true], `a provider answer that is not accepted: ${bad.where}`);
-  await api(h, "DELETE", "/v1/org/members/mia@acme.example", OWNER); const out = await oidcIn(h, { sub: "u-1", email: "mia@acme.example" });
+  eq((await api(h, "DELETE", "/v1/org/members/mia@acme.example?org=acme", OWNER)).status, 200, "removed"); const out = await oidcIn(h, { sub: "u-1", email: "mia@acme.example" });
   eq([out.status, why(out.where).get("why"), (why(out.where).get("detail") ?? "").includes("no longer has access")], [302, "not_allowed", true], "a person an admin removed");
   const bogus = await fetch(`${h.url}/link/aaaaaaaaaaaa.${"A".repeat(43)}`, { redirect: "manual" }); eq(why(bogus.headers.get("location")!).get("why"), "invite_used", "a link that opens nothing");
   ten.createUser(h.db, { id: "gus@acme.example" }); ten.setMembership(h.db, { orgId: "acme", userId: "gus@acme.example", role: "viewer" });
@@ -332,7 +333,7 @@ await leg("a draft does not change the live sign-in; turning it on is refused wi
   await oidcOn(h, "acme", { default_role: "operator" }); const stale = await api(h, "POST", "/v1/org/sign-in/on?org=acme", OWNER, {}); eq(stale.status, 400, "a change after the test: the test is not for this draft");
   const t2 = await testIn(h, { sub: "u-9", email: "tess@acme.example" }); ok(t2.kept.ok, "tested again");
   const on = await api(h, "POST", "/v1/org/sign-in/on?org=acme", OWNER, {}); eq([on.status, on.json.provider.default_role, on.json.draft], [200, "operator", null], "now live");
-  eq(audits(h, "sign_in.on").length, 1, "audited"); h.stop();
+  eq(audits(h, "sign_in.on").map((x) => x.result).sort(), ["ok", "refused", "refused"], "audited, the two refusals too"); h.stop();
 });
 await leg("the page saves a first provider aside too (wait): nothing is offered at the door until it was tested and turned on; a SAML certificate left empty stays the saved one; a link says who can open it", async () => {
   const h = hub(); ORG(h); const lib = await import(join(CP, "db/people.ts"));

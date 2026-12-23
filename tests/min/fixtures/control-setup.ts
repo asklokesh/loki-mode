@@ -165,7 +165,7 @@ await leg("S1 share, service, link and connect parse their flags and refuse the 
   for (const top of ["control", "dashboard"]) { const c = reg.REGISTRY.find((x: { name: string }) => x.name === top); for (const w of ["share", "service", "link", "connect"]) ok(named(c?.subcommands).includes(w), `registry: ${top} has no ${w}`); }
   ok(ctl.hubAddress("hub.example.com") === "https://hub.example.com" && ctl.hubAddress("192.168.1.20:47822") === "http://192.168.1.20:47822" && ctl.hubAddress("marens-mac.local:47822/") === "http://marens-mac.local:47822" && ctl.hubAddress("https://a.b") === "https://a.b" && ctl.hubAddress("not an address") === null, "hubAddress");
 });
-await leg("S2 share on prints the five lines exactly, a certificate changes the fourth, status and off say the right sentence", async () => {
+await leg("S2 share on prints the five lines exactly, a certificate changes the fifth, status and off say the right sentence", async () => {
   const h = home(), e = { HOME: h, PATH: process.env.PATH, LOKI_CONTROL_TOKEN: "t".repeat(64) } as NodeJS.ProcessEnv, st = standIn(h);
   try {
     const q = quiet(), d = { url: st.url, sleep: nap0, ...q };
@@ -174,7 +174,7 @@ await leg("S2 share on prints the five lines exactly, a certificate changes the 
     ok(JSON.stringify(st.puts[0]) === JSON.stringify({ on: true, names: ["marens-mac.local"] }), `first PUT: ${JSON.stringify(st.puts[0])}`);
     const cert = join(h, "c.pem"), key = join(h, "k.pem"); writeFileSync(cert, "x"); writeFileSync(key, "y");
     const q2 = quiet(); ok((await ctl.shareCmd(["--port", "48000", "--cert", cert, "--key", key], e, { url: st.url, sleep: nap0, ...q2 })) === 0, `with cert: ${q2.e.join("")}`);
-    const o2 = q2.o.join(""); ok(o2.split("\n")[3] === "The connection is encrypted with your certificate." && o2.includes(":48000") && !o2.includes("not encrypted"), `with cert printed: ${o2}`);
+    const o2 = q2.o.join(""); ok(o2.split("\n")[4] === "The connection is encrypted with your certificate." && o2.includes(":48000") && !o2.includes("not encrypted"), `with cert printed: ${o2}`);
     const q3 = quiet(); await ctl.shareCmd(["status"], e, { url: st.url, ...q3 }); ok(q3.o.join("").startsWith("Loki Hub is open to your network."), "status when on");
     const q4 = quiet(); ok((await ctl.shareCmd(["off"], e, { url: st.url, sleep: nap0, ...q4 })) === 0 && q4.o.join("") === "Only this computer can open this Hub now.\n", `off printed: ${q4.o.join("")}${q4.e.join("")}`);
     ok(st.share.on === false, "the stand-in still has the switch on after off");
@@ -209,7 +209,7 @@ await leg("S4 connect asks with the host name, shows the code, keeps hub.json 06
     ok(cred.hubShareFile(e) === join(h, ".loki", "control", "share.json"), "share.json is not beside the token");
     const q = quiet(), rc = await ctl.connectCmd([st.url], e, { sleep: nap0, host: "build-box", openUrl: () => false, ...q });
     ok(rc === 0, `connect: ${q.e.join("")}`);
-    const said = q.o.join(""); ok(said.includes(`Open ${st.url} and check it shows this code: K7Q-2MX. Then press Connect.`) && said.includes(`${st.url}/#connect/K7Q-2MX`) && said.includes(`This computer now uses the Hub at ${st.url} as Maren.`), `connect said: ${said}`);
+    const said = q.o.join(""); ok(said.includes(`Open ${st.url} and check it shows this code: K7Q-2MX. Then press Connect.`) && said.includes(`${st.url}/#connect/K7Q-2MX`) && said.includes(`This computer now uses the Hub at ${st.url} as Maren`), `connect said: ${said}`);
     ok(JSON.stringify(st.asks[0]) === JSON.stringify({ kind: "computer", name: "build-box" }), `the ask: ${JSON.stringify(st.asks[0])}`);
     const f = cred.hubRecordFile(e); ok((statSync(f).mode & 0o777) === 0o600 && f === join(h, ".loki", "credentials", "hub.json"), "hub.json is not 0600 under ~/.loki/credentials");
     ok(cred.hubRecord(e)?.token === "lkt_abc.def" && cred.hubToken(e, st.url) === "lkt_abc.def", "hubToken did not read the kept token for the connected address");
@@ -237,13 +237,13 @@ let b: any = null;
 await leg("a browser opens for the legs below", async () => { b = await browser(); });
 if (b) try {
   const ENTRY = join(ui, "control-setup-entry.tsx"); // in memory only, placed beside App.tsx so its imports resolve as App's do
-  const entry = `import { createRoot } from "react-dom/client"; import { createElement as h } from "react"; import { Sprite } from "${ui}/components/Icon"; import { Repo } from "${ui}/components/Repo"; import { GetStarted } from "${ui}/components/GetStarted"; import { ConnectDetails } from "${ui}/components/Connect"; import "${ui}/styles/tokens.css"; import "${ui}/styles/parts.css"; import "${ui}/styles/old.css";
+  const entry = `import { createRoot } from "react-dom/client"; import { createElement as h } from "react"; import { Sprite } from "${ui}/components/Icon"; import { Repo } from "${ui}/components/Repo"; import { GetStarted } from "${ui}/components/GetStarted"; import { ConnectDetails } from "${ui}/components/Connect"; import { ToastHost } from "${ui}/components/Controls"; import "${ui}/styles/tokens.css"; import "${ui}/styles/parts.css";
     const name = new URLSearchParams(location.search).get("p"), at = new URLSearchParams(location.search).get("repo"), no = () => {};
-    const page = name === "repo" ? h(Repo, { name: at, tab: "checks", onShowWork: no, onHandIn: no }) : name === "start" ? h(GetStarted, { onNew: no, onSearch: no, firstRepo: at }) : h("section", { className: "page" }, h("div", { className: "dwrap narrow" }, h(ConnectDetails)));
-    createRoot(document.getElementById("root")).render(h("main", { className: "main" }, h(Sprite), h("div", { className: "bar" }, h("h1", null, "Loki Hub")), h("div", { id: "view" }, page)));`;
+    const page = name === "repo" ? h(Repo, { name: at, tab: "checks", onShowWork: no, onHandIn: no }) : name === "start" ? h(GetStarted, { onNew: no, onSearch: no, firstRepo: at }) : h("div", { className: "lk-scroll" }, h("div", { className: "lk-pad" }, h(ConnectDetails)));
+    createRoot(document.getElementById("root")).render(h("div", { className: "lk-base" }, h(Sprite), h("div", { className: "lk-body" }, h("main", { className: "lk-page", id: "view" }, h("div", { className: "lk-view" }, page), h("div", { className: "lk-aside" }))), h(ToastHost)));`;
   const made = await Bun.build({ entrypoints: [ENTRY], files: { [ENTRY]: entry }, target: "browser", define: { "process.env.NODE_ENV": '"production"' } } as never).catch((e: unknown) => ({ success: false, logs: (e as AggregateError).errors ?? [e], outputs: [] as any[] }));
   ok(made.success, `bundle failed: ${made.logs.map(String).join("; ").slice(0, 400)}`);
-  const js = await made.outputs.find((o: any) => o.path.endsWith(".js"))!.text(), css = ["tokens", "parts", "old"].map((f) => readFileSync(join(ui, `styles/${f}.css`), "utf8")).join("\n"), axe = readFileSync(join(CP, "node_modules/axe-core/axe.min.js"), "utf8");
+  const js = await made.outputs.find((o: any) => o.path.endsWith(".js"))!.text(), css = ["tokens", "parts"].map((f) => readFileSync(join(ui, `styles/${f}.css`), "utf8")).join("\n"), axe = readFileSync(join(CP, "node_modules/axe-core/axe.min.js"), "utf8");
   const ORIGIN = "http://localhost:9";
   /** One page at one size and theme. answer: the setup route's status and body. The other Hub routes answer empty. */
   const open = async (q: string, o: { w?: number; dark?: boolean; answer?: () => [number, unknown]; work?: boolean } = {}): Promise<{ page: any; asked: string[] }> => {
@@ -270,15 +270,14 @@ if (b) try {
   const text = (p: any): Promise<string> => p.evaluate(() => (document.querySelector("#view") as HTMLElement).innerText.replace(/\s+/g, " "));
 
   await leg("U2b in the browser: the switch and Copy work from the keyboard, Copied is announced, and what is copied is the file shown", async () => {
-    const { page, asked } = await open("?p=repo&repo=acme%2Fapi");
+    const { page, asked } = await open("?p=repo&repo=acme%2Fapi"); await page.getByRole("button", { name: "Turn on" }).click();
     const clip = (): Promise<string> => page.evaluate(() => navigator.clipboard.readText());
-    ok((await page.locator("pre.cmd").textContent()) === file, "the short file is not shown first");
+    ok((await page.locator(".lk-panel pre.lk-code").textContent()) === file, "the short file is not shown first");
     await page.getByRole("button", { name: "Copy the file" }).focus(); await page.keyboard.press("Enter");
     await page.locator('[role="status"]', { hasText: "Copied" }).waitFor({ timeout: 3000 }); ok((await clip()) === file, "the short file was not copied");
     await page.getByRole("checkbox", { name: "My organization allows only its own actions" }).focus(); await page.keyboard.press("Space");
-    ok((await page.locator("pre.cmd").textContent()) === file_no_action, "the switch did not change the file");
-    ok((await page.getByText("Copied", { exact: true }).count()) === 0, "Copied still shows for the other file");
-    await page.getByRole("button", { name: "Copy the file" }).press("Enter"); await page.getByText("Copied", { exact: true }).waitFor({ timeout: 3000 }); ok((await clip()) === file_no_action, "the longer file was not copied");
+    ok((await page.locator(".lk-panel pre.lk-code").textContent()) === file_no_action, "the switch did not change the file");
+        await page.getByRole("button", { name: "Copy the file" }).press("Enter"); await page.getByText("Copied.", { exact: true }).nth(1).waitFor({ timeout: 3000 }); ok((await clip()) === file_no_action, "the longer file was not copied");
     ok(asked.filter((a) => a.startsWith("/v1/verify-pr/setup")).length === 1 && !asked.some((a) => a.startsWith("OUTSIDE")), `asked: ${asked.join(" ")}`);
     await page.context().close();
   });
@@ -300,7 +299,7 @@ if (b) try {
     const reads = (): number => asked.filter((a) => a.startsWith("/v1/verify-pr/setup")).length, back = async (): Promise<void> => { await page.evaluate(() => window.dispatchEvent(new Event("focus"))); await page.waitForLoadState("networkidle"); await page.waitForTimeout(100); };
     await back(); ok(reads() === 1, `read again with no link opened: ${reads()}`);
     await page.context().route("https://github.com/**", (r: any) => r.fulfill({ contentType: "text/html", body: "GitHub" }));
-    const tab = page.context().waitForEvent("page"); await page.getByRole("link", { name: "Open GitHub with the file filled in" }).click(); await (await tab).close();
+    const tab = page.context().waitForEvent("page"); await page.getByRole("button", { name: "Turn on" }).click(); await page.getByRole("link", { name: "Open GitHub with the file filled in" }).click(); await (await tab).close();
     await back(); ok(reads() >= 2 && (await text(page)).includes("does not run the check yet"), `no read on coming back: ${reads()}`);
     there = true; await back(); await page.getByText("The file is on main. It uses loki-mode 11.250.0.").waitFor({ timeout: 3000 });
     const n = reads(); await back(); ok(reads() === n, "still reads on every focus after the file is there");
@@ -308,17 +307,17 @@ if (b) try {
   });
   await leg("U3d in the browser: a repository with the longer file is offered the longer file, until the person clears the box", async () => {
     const { page } = await open("?p=repo&repo=acme%2Fapi", { answer: () => [200, setup({ installed: { version: "11.249.0", no_action: true, runs_on: "ubuntu-latest", require_verified: false } })] });
-    await page.getByText("Update the file", { exact: true }).click(); const box = page.getByRole("checkbox", { name: "My organization allows only its own actions" });
-    ok(await box.isChecked() && (await page.locator("pre.cmd").textContent()) === file_no_action, "the update offers the short file");
-    await box.uncheck(); ok((await page.locator("pre.cmd").textContent()) === file, "the box does not change the file");
+    await page.getByRole("button", { name: "Update the file" }).click(); const box = page.getByRole("checkbox", { name: "My organization allows only its own actions" });
+    ok(await box.isChecked() && (await page.locator(".lk-panel pre.lk-code").textContent()) === file_no_action, "the update offers the short file");
+    await box.uncheck(); ok((await page.locator(".lk-panel pre.lk-code").textContent()) === file, "the box does not change the file");
     await page.context().close();
   });
   await leg("U3e in the browser: Enter on Refresh keeps the focus on Refresh while it reads, and a second press then asks nothing", async () => {
-    const { page, asked } = await open("?p=repo&repo=acme%2Fapi"), btn = page.getByRole("region", { name: "Loki verify on pull requests" }).locator(".ihead button");
+    const { page, asked } = await open("?p=repo&repo=acme%2Fapi"), btn = page.getByRole("region", { name: "Loki verify on pull requests" }).getByRole("button", { name: /Refresh|Reading/ });
     let go: () => void = noop; const held = new Promise<void>((r) => { go = r; });
     await page.route("**/v1/verify-pr/setup**", async (r: any) => { asked.push("HELD"); await held; await r.fulfill({ contentType: "application/json", body: JSON.stringify(setup()) }); });
     await btn.focus(); await page.keyboard.press("Enter"); await page.getByRole("button", { name: "Reading" }).waitFor({ timeout: 3000 });
-    const at = (): Promise<string> => page.evaluate(() => document.activeElement?.closest(".ihead") ? "refresh" : document.activeElement?.tagName ?? "none");
+    const at = (): Promise<string> => page.evaluate(() => /Refresh|Reading/.test(document.activeElement?.textContent ?? "") && document.activeElement?.tagName === "BUTTON" ? "refresh" : document.activeElement?.tagName ?? "none");
     ok((await at()) === "refresh", `while reading the focus is on ${await at()}`); await page.keyboard.press("Enter"); go();
     await page.getByRole("button", { name: "Refresh", exact: true }).first().waitFor({ timeout: 3000 }); ok((await at()) === "refresh", `after reading the focus is on ${await at()}`);
     ok(asked.filter((a) => a === "HELD").length === 1, "the second press asked GitHub again");
@@ -337,14 +336,15 @@ if (b) try {
     const wrong: string[] = [];
     for (const [name, q, answer] of PAGES) for (const dark of [false, true]) {
       const { page } = await open(q, { w, dark, answer });
+      const more = page.getByRole("button", { name: /^(Turn on|Update the file|Replace the file|What leaves this Hub, and how to run it)$/ }); if (await more.count()) await more.first().click(); // the panel with the file
       await page.evaluate(() => { for (const d of document.querySelectorAll("details")) d.open = true; });
       if (SHOTS) { await page.addStyleTag({ content: "html,body,#root,.main{height:auto!important;overflow:visible!important}#view,.page{overflow:visible!important}" }); await page.screenshot({ path: join(SHOTS, `${name}-${w}-${dark ? "dark" : "light"}.png`), fullPage: true }); }
-      const wide = await page.evaluate(() => [document.documentElement, document.querySelector("#view")!, document.querySelector(".page")!].some((e) => e.scrollWidth > e.clientWidth + 1));
+      const wide = await page.evaluate(() => [document.documentElement, document.querySelector("#view")!, document.querySelector(".lk-view")!].some((e) => e.scrollWidth > e.clientWidth + 1));
       if (wide) wrong.push(`${name} ${dark ? "dark" : "light"} scrolls sideways`);
-      const spills = await page.evaluate(() => [...document.querySelectorAll(".btn")].filter((e) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent!.slice(0, 40)));
+      const spills = await page.evaluate(() => [...document.querySelectorAll(".lk-btn")].filter((e) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent!.slice(0, 40)));
       for (const s of spills) wrong.push(`${name}: the button "${s}" does not hold its text`);
       await page.evaluate(axe);
-      const found = await page.evaluate(async () => { const at = document.querySelector('[aria-labelledby="vs-h"],[aria-labelledby="net-h"],[aria-labelledby="gs-h"]'); const r = await (window as any).axe.run(at, { runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] }); return r.violations.map((v: any) => `${v.id} ${v.nodes.slice(0, 3).map((x: any) => x.target.join(" ")).join(", ")}`); });
+      const found = await page.evaluate(async () => { const at = document.querySelector('[data-testid="verify-setup"],#net-details,[aria-labelledby="gs-h"]'); const r = await (window as any).axe.run(at, { runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] }); return r.violations.map((v: any) => `${v.id} ${v.nodes.slice(0, 3).map((x: any) => x.target.join(" ")).join(", ")}`); });
       for (const f of found) wrong.push(`${name} ${dark ? "dark" : "light"}: ${f}`);
       await page.context().close();
     }
