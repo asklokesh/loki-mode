@@ -30,13 +30,18 @@ import { learningIo } from "./improve.ts";
 import { categoryOf, type Category } from "../../../../../loki-ts/src/ship/change.ts";
 import { diffStatFor } from "../diffstat.ts";
 import { rangeOfRun, tipOf } from "./changes.ts";
-import { ROLE_SCOPES, standingNow } from "../../db/tenancy.ts";
+import { isRole, ROLE_SCOPES, standingNow } from "../../db/tenancy.ts";
 import { stationHold } from "./stations.ts";
 import { switchOn } from "./switches.ts";
 import type { GoalView } from "./programs.ts";
 import type { QueueEnd } from "./queue.ts";
 import { deliveryFor, deliveryRole, repositories, signsAs } from "./ship.ts";
 import { tenantOf } from "../../db/tenancy.ts";
+import { createHash } from "node:crypto";
+import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
+import { endpointRefusal, setPolicy } from "../../../../../loki-ts/src/util/company_endpoints.ts";
+import { policyFor } from "../../db/endpoints.ts";
+import { stoppedFor } from "../stopper.ts";
 import { wideNeeds } from "./wide.ts";
 import { goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
 import { and, eq, inArray } from "drizzle-orm";
@@ -107,6 +112,8 @@ export interface Need {
   due_at?: string | null;
   /** Why it waits, in a few words. */
   short?: string;
+  /** Set when a standing take starts this again with no press: the sentence that says so. */
+  by_itself?: string | null;
   /** The promises of the change that are proven, of how many; null for what is not a change. */
   promises?: { proven: number; total: number } | null;
 }
@@ -405,7 +412,7 @@ function shortOfNeed(n: Need, now: number, due: string | null): string {
 }
 
 /** One row of the queue before it is drawn: the group it stands in, the keys it is ordered by, and, for a piece of work, its index row. Repeats are already folded. */
-export interface NeedSlot { id: string; group: NeedGroup; at: string | null; due: string | null; risk: number; repo: string | null; by: string | null; cause: string | null; repeats: number; members: { id: string; title: string; at: string | null }[]; row: IndexRow | null; need: Need | null }
+export interface NeedSlot { id: string; group: NeedGroup; at: string | null; due: string | null; risk: number; repo: string | null; by: string | null; cause: string | null; repeats: number; members: { id: string; title: string; at: string | null }[]; row: IndexRow | null; need: Need | null; /** the sentence of a card Loki takes itself */ self?: string }
 export interface NeedsQueue { /** every row, in the one order of the queue */ slots: NeedSlot[]; /** each group counts every item, a folded row for as many as it stands for */ groups: Record<NeedGroup, number>; /** the one number named Needs you: the badge, the sum of the groups, the tile of Montrics */ count: number }
 export interface NeedsFilter { repo?: string; person?: string }
 // a card may hold the repository with its host (github.com/owner/name): one rule for both forms, as the counts of the Work list have (routes/work.ts)
@@ -448,9 +455,11 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
       slots.push({ id: n.id, group: old ? "old" : groupOfNeed(n), at, due, risk: 3, repo: n.repo, by: null, cause: null, repeats: 1, members: [{ id: n.id, title: n.title, at }], row: null, need: { ...n, short: shortOfNeed(n, now, due) } });
     }
   }
+  for (const [id, say] of byItself(ctx, slots)) slots.find((s) => s.id === id)!.self = say;
   const rank = (g: NeedGroup): number => NEED_GROUPS.indexOf(g), when = (s: NeedSlot): number => (s.at ? Date.parse(s.at) || 0 : 0);
   slots.sort((a, b) => {
     if (a.group !== b.group) return rank(a.group) - rank(b.group);
+    if (!a.self !== !b.self) return a.self ? 1 : -1; // what waits for a person stands first
     switch (a.group) {
       case "harm": case "questions": return when(a) - when(b) || a.id.localeCompare(b.id);
       case "yes": return (a.due ? Date.parse(a.due) : Infinity) - (b.due ? Date.parse(b.due) : Infinity) || when(a) - when(b) || a.id.localeCompare(b.id);
@@ -461,6 +470,54 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
   const groups = Object.fromEntries(NEED_GROUPS.map((g) => [g, 0])) as Record<NeedGroup, number>;
   for (const s of slots) groups[s.group] += s.repeats;
   return { slots, groups, count: slots.reduce((n, s) => n + s.repeats, 0) };
+}
+
+/** The cards a standing take starts again with no press, with the sentence for each. It asks what the take asks before a start (routes/backlog.ts goOn, Loki's own turn), and where
+ *  that cannot be known it says nothing: a card that reads as a person's costs a press, a promise that is not kept costs the work. */
+function byItself(ctx: RouteCtx, slots: readonly NeedSlot[]): Map<string, string> {
+  const out = new Map<string, string>(), { db } = ctx, sqlite = db.$client;
+  type Take = { org_id: string; repo: string; per_day: number; by: string; last_day: string | null; taken_today: number; last_say: string | null };
+  const takes = new Map((sqlite.query("select org_id, repo, per_day, by, last_day, taken_today, last_say from backlog_take where on_now = 1 and answer_comments & 2").all() as Take[]).map((t) => [`${t.org_id}\0${t.repo}`, t]));
+  if (!takes.size) return out;
+  // a row that stands for several says nothing about any one of them
+  const rows = slots.flatMap((s) => (s.row && s.repeats === 1 && s.row.waitingOn === "start_again" && !s.row.harm && s.row.originRepo ? [s.row] : []));
+  const mine = rows.flatMap((row) => {
+    const repo = row.originRepo!.toLowerCase().replace(/^github\.com\//, ""), t = takes.get(`${row.orgId}\0${repo}`);
+    return t ? [{ row, repo, t }] : [];
+  });
+  if (!mine.length) return out;
+  const read = new Map(listWork(db, { include_hidden: true, only: mine.map((m) => m.row.id), limit: mine.length }).work.map((w) => [w.id, w]));
+  const lostRight = (org: string, person: string, repo: string): boolean => {
+    if (person === personKey(null)) return false;
+    const role = (sqlite.query("select role from memberships where org_id = ? and user_id = ?").get(org, person) as { role: string } | null)?.role;
+    if (!role || !isRole(role) || !ROLE_SCOPES[role].includes("work:start")) return true;
+    const held = standingNow(db, org, person).repos;
+    return held !== null && !held.includes(repo);
+  };
+  const today = new Date().toLocaleDateString("sv-SE");
+  for (const { row, repo, t } of mine) {
+    const x = read.get(row.id), org = t.org_id;
+    if (!x || x.queue || x.trust === "not_trusted" || !x.lines?.can_rerun || x.lines.who !== "loki") continue;
+    if (!switchOn(sqlite, org, "backlog") || stoppedFor(sqlite, { org }) || lostRight(org, t.by, repo) || tenantOf(db, repo) !== org) continue;
+    const run = sqlite.query("select issue_ref issue, pr_url pr, provider from runs where source_id = ? and run_id = ?").get(row.latestSource, row.latestRun) as { issue: string | null; pr: string | null; provider: string | null } | null;
+    const pr = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,9})$/.exec(run?.pr ?? "");
+    if (!pr || pr[1]!.toLowerCase() !== repo || run!.issue?.trim().replace(/#[1-9]\d*$/, "").toLowerCase() !== repo) continue;
+    // the take said this pull request is a person's again, or its last start was refused
+    if (t.last_say?.startsWith(`Pull request ${pr[2]} waits for you`) || t.last_say?.startsWith("Not started")) continue;
+    if (sqlite.query("select 1 from comment_acts where org_id = ? and pr_url = ? and words_sha = ?").get(org, run!.pr, createHash("sha256").update(`turn:${row.latestRun}`).digest("hex"))) continue;
+    // a try that closed nothing more than the one before it is not followed by another
+    const before = sqlite.query("select a.source_id s, a.run_id r from work_runs a join runs n on n.source_id = a.source_id and n.run_id = a.run_id where a.work_id = (select work_id from work_runs where source_id = ?1 and run_id = ?2) and not (a.source_id = ?1 and a.run_id = ?2) order by n.started_at desc limit 1").get(row.latestSource, row.latestRun) as { s: string; r: string } | null;
+    if (before) {
+      const was = resultLines(db, before.s, before.r, "open")?.left_count;
+      if (was === undefined || x.lines.left_count >= was) continue;
+    }
+    const held = { ...process.env };
+    setPolicy(held, policyFor(db, org));
+    if (endpointRefusal(modelEndpoint(run!.provider ?? "claude", held), held) !== null) continue;
+    const full = t.last_day === today && t.taken_today >= t.per_day;
+    out.set(row.id, full ? `Loki goes on with this by itself tomorrow: today's ${t.per_day} ${t.per_day === 1 ? "is" : "are"} used.` : `Loki goes on with this by itself today, inside the ${t.per_day} a day set for this repository.`);
+  }
+  return out;
 }
 
 /** The cards of known holes; a store that cannot be read for them leaves the page as it was. */
@@ -545,12 +602,12 @@ function heldOf(ctx: RouteCtx, org: string, n: Need): Need | null {
   if (hold) {
     const may = mayAct(currentActor(), "approve");
     const pass: NeedAction[] = [{ id: "pass_anyway", label: "Pass anyway", primary: false, method: "POST", path: `/v1/stations/asks/${encodeURIComponent(hold.ask)}/lift`, body: {}, ask: [], confirm: "This change goes on without the answer of the station.", instead: may.ok ? null : may.why }];
-    return { ...n, kind: "hold", why: sentence(`Waiting for ${hold.station}${hold.note ? `: ${hold.note}` : ""}`), items: [], actions: [...pass, ...n.actions.filter((a) => a.id === "open" || a.id === "seen")] };
+    return { ...n, by_itself: null, kind: "hold", why: sentence(`Waiting for ${hold.station}${hold.note ? `: ${hold.note}` : ""}`), items: [], actions: [...pass, ...n.actions.filter((a) => a.id === "open" || a.id === "seen")] };
   }
   if (!switchOn(sqlite, org, "keep_up")) return null;
   const up = sqlite.query("select base, result, note from change_updates where org_id = ? and change_id = ? order by at desc limit 1").get(org, change) as { base: string; result: string; note: string | null } | null;
   // a newer run made on that tip has settled it
-  return up?.result === "conflict" && up.base !== range?.base ? { ...n, kind: "hold", why: sentence(`Could not be brought up to date: ${(up.note ?? "the files conflict").replace(/^Not updated: /, "")}`), items: [] } : null;
+  return up?.result === "conflict" && up.base !== range?.base ? { ...n, by_itself: null, kind: "hold", why: sentence(`Could not be brought up to date: ${(up.note ?? "the files conflict").replace(/^Not updated: /, "")}`), items: [] } : null;
 }
 const ownerOrgOf = (sqlite: Database): string => (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
 const orgNow = (ctx: RouteCtx): string => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : ownerOrgOf(ctx.sqlite ?? ctx.db.$client); };
@@ -673,6 +730,8 @@ export function mount(ctx: RouteCtx): void {
     for (const s of page) {
       const n = s.row ? needOfPiece(ctx, read.get(s.row.id), s.row, { canAct, canDistrust }) : s.need;
       if (!n) continue;
+      // its button stays, as a plain one: the press is not needed
+      if (s.self) Object.assign(n, { by_itself: s.self, actions: n.actions.map((a) => (a.id === "start_again" ? { ...a, primary: false } : a)) });
       const row = s.row, ask = row?.askedBy ?? null, sig: SigState = row ? sigOf(db, row.latestSource, row.latestRun) : "not_checked";
       out.push({
         ...n, group: s.group, cause_key: s.cause ? `${(s.repo ?? "").toLowerCase()}|${s.cause}` : null, repeats: s.repeats, ...(s.repeats > 1 ? { members: s.members, title: `${s.repeats} starts stopped`, short: shortText(shortOfRow(row!, sig)) } : {}),

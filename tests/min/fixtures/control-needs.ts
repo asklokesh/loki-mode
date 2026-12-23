@@ -64,3 +64,38 @@ try {
 } catch (e) {
   console.log(`FAIL ${LABEL_LEG}: ${e instanceof Error ? e.message : String(e)}`);
 }
+
+// A standing take that goes on by itself: its card says so and its button is plain. With the take for words only it reads as before, and a question never says it.
+const SELF_LEG = "A card Loki takes by itself says so and its button is not the primary one";
+try {
+  const [root, dir] = [process.argv[2]!, process.argv[3]!], server = join(root, "packages/control-plane/src/server");
+  const { createApp } = await import(join(server, "app.ts"));
+  const { rebuildRun } = await import(join(server, "runs.ts"));
+  const { app, db, close } = createApp({ dbPath: join(dir, "self.db"), token: "owner-token-for-the-self-leg", owner: "owner", repoDir: dir });
+  const read = async (path: string) => (await app.request(path, { headers: { authorization: "Bearer owner-token-for-the-self-leg", host: "localhost" } })).json();
+  const run = (id: string, verdict: string): void => {
+    [["run.started", { issue_ref: "o/r#3" }], ["receipt.sealed", { verdict, not_proven: ["the full test run passes"] }], ["run.completed", { verdict, not_proven: ["the full test run passes"] }]].forEach(([type, data], i) =>
+      db.$client.query("insert into events (source_id, run_id, seq, ts, type, stage, data, line_sha256, received_at) values ('s', ?, ?, ?, ?, null, ?, ?, ?)")
+        .run(id, i + 1, `2026-12-21T10:00:0${i}.000Z`, type, JSON.stringify(data), `${id}${i}`, "2026-12-21T10:00:00.000Z"));
+    rebuildRun(db, "s", id);
+    db.$client.query("update runs set pr_url = 'https://github.com/o/r/pull/7', issue_ref = 'o/r#3', origin_repo = 'o/r' where source_id = 's' and run_id = ?").run(id);
+  };
+  run("self", "NOT_VERIFIED");
+  const org = (db.$client.query("select id from orgs where owner = 1").get() as { id: string }).id;
+  db.$client.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at, answer_comments) values (?, 'o/r', 3, '[\"ready\"]', 1, 'owner', '2026-12-21T10:00:00.000Z', 3)").run(org);
+  db.$client.query("insert or replace into org_switches (org_id, name, state, by, at) values (?, 'backlog', 'on', 'owner', '2026-12-21T10:00:00.000Z')").run(org);
+  const card = async () => (await read("/v1/needs")).queue.find((n: { run: { run_id: string } | null }) => n.run?.run_id === "self");
+  const on = await card();
+  if (on?.by_itself !== "Loki goes on with this by itself today, inside the 3 a day set for this repository.") throw new Error(`sentence: ${on?.by_itself}`);
+  if (on.actions.some((a: { id: string; primary: boolean }) => a.id === "start_again" && a.primary)) throw new Error("the button is still primary");
+  db.$client.query("update backlog_take set answer_comments = 1").run();
+  const off = await card();
+  if (off?.by_itself || !off?.actions.some((a: { id: string; primary: boolean }) => a.id === "start_again" && a.primary)) throw new Error(`words only: ${JSON.stringify(off)}`);
+  db.$client.query("update backlog_take set answer_comments = 3").run();
+  run("asks", "SPEC_CONFLICT");
+  if ((await read("/v1/needs")).queue.some((n: { kind: string; by_itself?: string }) => n.kind === "question" && n.by_itself)) throw new Error("a question says Loki goes on");
+  close();
+  console.log(`PASS ${SELF_LEG}`);
+} catch (e) {
+  console.log(`FAIL ${SELF_LEG}: ${e instanceof Error ? e.message : String(e)}`);
+}
