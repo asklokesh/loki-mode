@@ -315,7 +315,8 @@ await leg("tenancy: a scoped token sees only its organisation's work and runners
   const alice = ten.createToken(t.db, { orgId: "acme", name: "alice", userId: "alice" }).token;
   const w = await call(t, "/v1/work?include_hidden=1", alice);
   eq([w.status, w.json.work.map((x: any) => x.issue_ref), w.json.counts.all], [200, ["acme/api#1"], 1], "scoped work");
-  eq((await call(t, "/v1/work?repo=beta/web", alice)).json.work, [], "repo filter cannot widen the scope");
+  const other = await call(t, "/v1/work?repo=beta/web", alice);
+  eq([other.status, other.json.code, other.json.work], [404, "repo_unknown", undefined], "repo filter cannot widen the scope");
   const ru = await call(t, "/v1/runners?include_gone=1", alice);
   eq(ru.json.runners.map((x: any) => [x.id, x.name, x.identity]), [["source:sa", "no runner identity reported", "none"]], "scoped runners");
   eq((await call(t, "/v1/runs/sb/w-y1/checks", alice)).status, 404, "another organisation's checks");
