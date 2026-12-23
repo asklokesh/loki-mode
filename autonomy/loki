@@ -12991,7 +12991,9 @@ _merge_pr_gated() {
             [ "$(jq -r '.head_sha // empty' "$rf" 2>/dev/null)" = "$head" ] || continue
             [ "$(jq -r '.schema // empty' "$rf" 2>/dev/null)" = "loki.v10.receipt/1" ] || continue
             rid="$(basename "$(dirname "$rf")")"
-            vrc=0; "$_LOKI_SCRIPT_DIR/../bin/loki" verify "$rid" >/dev/null 2>&1 || vrc=$?
+            # The merge names a commit (this receipt's head_sha is the PR head, and gh is pinned to it), so where this
+            # checkout stands says nothing about it: the same rule as ship/gate.ts for a named commit.
+            vrc=0; LOKI_VERIFY_ALLOW_HEAD_DRIFT=1 "$_LOKI_SCRIPT_DIR/../bin/loki" verify "$rid" >/dev/null 2>&1 || vrc=$?
             if [ "$vrc" = "0" ]; then rhl="VERIFIED"; else rhl="NOT VERIFIED (loki verify rc $vrc)"; fi
             if [ -z "$headline" ]; then headline="$rhl"; elif [ "$headline" != "$rhl" ]; then disagree=true; fi
         done
