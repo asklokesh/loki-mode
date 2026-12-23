@@ -6,13 +6,16 @@ import { allowAlone, deliveryOff, deliveryOn, getDelivery, getLearning, HttpErro
 import { useAct, type Said as SaidLine } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
 import { href } from "../lib/router";
-import { Button, Switch, TextField } from "./Controls";
+import { Button, ConfirmDialog, Switch, TextField } from "./Controls";
 import { Icon } from "./Icon";
 import { Said } from "./Shell";
 import { Empty, ErrorNote, Loading, Money, NotAllowed, Note } from "./Status";
 
 /** What a person allows, said before the Allow button. */
-export const ALLOW_MEANS = "If you allow a kind, Loki answers yes on such a change by itself and your branch rule merges it; the first revert, rollback or incident takes it back.";
+export const ALLOW_MEANS = "If you allow a kind, Loki answers yes on such a change by itself and your branch rule merges it; the first revert, rollback or incident ends this permission.";
+
+/** The one question asked before a kind is allowed: what it allows and how to take it back. */
+export const allowSay = (kind: string): string => `From now on a ${kind} change that is VERIFIED and not held is merged without a reviewer. To take this back, press Take back on the ${kind} row here; the first revert, rollback or incident also ends it.`;
 
 export type LearningAct = "try" | "take_back" | "allow" | "take_back_alone";
 
@@ -38,15 +41,17 @@ function NoteRow({ c, act, busy, onAct }: { c: CandidateView; act: boolean; busy
 const isNew = (k: AloneKind, log: readonly AloneLine[]): boolean => !k.allowed && !k.can.length && !k.taken_back && k.record.settled === 0 && /settled/.test(k.say) && !log.some((l) => l.category === k.category);
 
 function KindRow({ k, log, act, busy, onAct }: { k: AloneKind; log: AloneLine[]; act: boolean; busy: boolean; onAct: (a: LearningAct, id: string) => void }) {
+  const [asked, setAsked] = useState(false);
   return (
     <div className="lk-sect lk-each" data-testid="alone-kind">
       <p className="lk-name">{k.category}</p>
       <p>{k.say}</p>
       {k.taken_back && link(k.taken_back.pr_url) ? <p className="lk-f2 lk-sm">It was taken back because of {link(k.taken_back.pr_url)}.</p> : null}
       {act && k.can.length ? <p className="lk-line">
-        {k.can.includes("allow") ? <Button small busy={busy} onClick={() => onAct("allow", k.category)}>Allow</Button> : null}
+        {k.can.includes("allow") ? <Button small busy={busy} onClick={() => setAsked(true)}>Allow</Button> : null}
         {k.can.includes("take_back") ? <Button small busy={busy} onClick={() => onAct("take_back_alone", k.category)}>Take back</Button> : null}
       </p> : null}
+      {asked ? <ConfirmDialog title={`Allow ${k.category} changes to merge without a reviewer?`} say={allowSay(k.category)} verb="Allow" busy={busy} onClose={() => setAsked(false)} onConfirm={() => { setAsked(false); onAct("allow", k.category); }} /> : null}
       {log.length ? <details><summary>Details</summary>{log.map((l, i) => <p key={i} className="lk-f3 lk-xs">{day(l.at)}: {l.act === "allow" ? "allowed" : "taken back"}{l.by ? ` by ${l.by}` : ""}{l.why ? `, ${l.why}` : ""}{l.record ? `. ${l.record.say}` : ""} {link(l.pr_url)}</p>)}</details> : null}
     </div>
   );
