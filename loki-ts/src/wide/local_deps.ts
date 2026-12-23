@@ -69,6 +69,14 @@ export function startOf(rec: Pick<WideRecord, "id" | "org">, requestId: string):
     return { alive: start !== "" && processStartTime(k.pid) === start, pid: k.pid };
   } catch { return null; }
 }
+const NO_TRACE_AFTER_MS = 60_000;
+/** A try that shows no run and whose request no process holds in memory: null while its start may still be on its way; else it is over. `why` is set when nothing
+ *  at all was kept of the start (power lost before the .pid was written), which reads as neither alive nor ended. */
+export function startOver(rec: Pick<WideRecord, "id" | "org">, repo: string, requestId: string, startedAt: string): { why: string | null } | null {
+  const p = startOf(rec, requestId);
+  if (p) return p.alive ? null : { why: null };
+  return Date.now() - Date.parse(startedAt) > NO_TRACE_AFTER_MS ? { why: `Loki's start in ${repo} left no trace of a process. Start it again.` } : null;
+}
 /** The start that was made for this try and never got onto the record, because a kill came first: its request, when its process is still alive or its run is
  *  there. It is taken up and never made a second time. Only a start named after the try was written down counts: an earlier one was another run. */
 export async function priorStart(rec: Pick<WideRecord, "id" | "org">, changeId: string, since: string | undefined, folder: string | null, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
@@ -347,13 +355,14 @@ export function localDeps(envIn: NodeJS.ProcessEnv = process.env): WideDeps {
       const changeId = changeIdOf(rec.id, item.repo);
       const hit = await findRun(item.folder, changeId, t.started_at, env);
       if (!hit) {
-        // A start whose process is over and that left no run ends here with what it said; one that is alive, or that nothing is kept about, is on its way.
+        // A start whose process is over and that left no run ends here with what it said; one that is alive, or only just made, is on its way.
         if (t.request_id === null) return none;
         const req = requests.get(t.request_id);
-        if (req ? req.code === null : startOf(rec, t.request_id)?.alive !== false) return none;
+        const over = req ? (req.code === null ? null : { why: null }) : startOver(rec, item.repo, t.request_id, t.started_at);
+        if (!over) return none;
         if (await findRun(item.folder, changeId, t.started_at, env)) return none; // it wrote its first line just now
         const said = logSaid(join(startsDir(rec), `${t.request_id}.log`));
-        return { ...none, ended: true, waits: `Loki ended before a run began in ${item.repo}.${said ? ` It said: ${said}` : ""}` };
+        return { ...none, ended: true, waits: `${over.why ?? `Loki ended before a run began in ${item.repo}.`}${said ? ` It said: ${said}` : ""}` };
       }
       const rs = await import("../commands/run_status.ts"), ev = await import("../engine10/events.ts"), ro = await import("../util/run_outputs.ts"), rp = await import("../util/run_pid.ts"), rc = await import("../util/run_control.ts");
       const events = ev.readEvents(join(hit.dir, "events.jsonl"));
