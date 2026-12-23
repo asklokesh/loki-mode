@@ -17,11 +17,11 @@ import { personKey } from "../auth.ts";
 import { background } from "../error_words.ts";
 import { stoppedFor } from "../stopper.ts";
 import { askGone } from "./ask.ts";
-import { askSay, goalOf, mayStart, START, startRepos, takeMention, type MentionHub } from "./chat.ts";
+import { askSay, goalOf, mayStart, START, startLine, startRepos, takeMention, type MentionHub } from "./chat.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubBrief, enqueueHubStart } from "./queue.ts";
-import { hereRefusal, hereWork, NO_ROAD, startsHere, workEndSay, type WorkEnd } from "./start.ts";
+import { hereRefusal, hereWork, NO_ROAD, startsHere, endedBefore, workEndSay, type WorkEnd } from "./start.ts";
 import { syncWork } from "../work_index.ts";
 
 export interface TalkLine { id: string; by: "person" | "loki"; text: string; at: string; waits: { shown: string; text: string; repo: string; expected: Expected | null; issue?: string } | null; item_id: string | null }
@@ -73,9 +73,9 @@ export function mount(ctx: RouteCtx): void {
       const q = sql().query("select state, change_id from queue_items where id = ? and org_id = ?").get(l.item_id!, o) as { state: string; change_id: string | null } | null;
       const work = q?.change_id ?? l.item_id!;
       const end = workEndSay(sql(), o, work);
-      if (end) sayEnd(o, thread, l.id, end, work);
-      // a queue item that failed or was cancelled before any piece of work existed has ended too
-      else if (q && (q.state === "failed" || q.state === "cancelled") && !sql().query("select 1 from work_index where org_id = ? and (change_id = ? or id = ?)").get(o, work, work)) sayEnd(o, thread, l.id, { say: `The work ended: ${q.state}.`, over: true, asks: null }, work);
+      if (end && !endedBefore(end, l.at)) sayEnd(o, thread, l.id, end, work);
+      // a queue item that failed or was cancelled before any run of its own existed has ended too
+      else if (q && (q.state === "failed" || q.state === "cancelled") && (end || !sql().query("select 1 from work_index where org_id = ? and (change_id = ? or id = ?)").get(o, work, work))) sayEnd(o, thread, l.id, { say: `The work ended: ${q.state}.`, over: true, asks: null }, work);
     }
   };
   /** A question whose answerer is gone (this Hub restarted) is said to be lost, so no thread waits for ever. On a database server another Hub may be
@@ -117,12 +117,13 @@ export function mount(ctx: RouteCtx): void {
     const text = redactSecrets(`${what}\n${expected.text}`).slice(0, CLIP);
     keep(o, thread, "loki", text, { shown: sha(text), text: goal, repo, expected, ...(issue ? { issue } : {}) });
   };
+  const planNamed = (o: string, thread: string, m: RegExpExecArray): void => plan(o, thread, m[1]!, goalOf(m), m[2] && !m[3]?.trim() ? `${m[1]!}${m[2]}` : undefined);
   /** A start line that names no repository: the only one there is, or the question which. No word of the line picks one. */
   const planUnnamed = (o: string, thread: string, goal: string): void => {
     const repos = startRepos(sql(), db, o);
     if (!repos.length) keep(o, thread, "loki", "No repository on this Hub is one you may start work in, so nothing was started.");
     else if (!goal) keep(o, thread, "loki", "Say what to do: start and then what to do.");
-    else if (repos.length === 1) plan(o, thread, repos[0]!, goal);
+    else if (repos.length === 1) planNamed(o, thread, START.exec(startLine(repos[0]!, goal))!);
     else keep(o, thread, "loki", WHICH);
   };
 
@@ -221,7 +222,7 @@ export function mount(ctx: RouteCtx): void {
     const match = START.exec(text);
     if (match || /^start\b/i.test(text)) {
       if (!mayStart()) { act("refused", lineId, "role_cannot", trace, o); keep(o, thread, "loki", "You may not start work on this Hub, so nothing was started."); }
-      else if (match) plan(o, thread, match[1]!, goalOf(match), match[2] && !match[3]?.trim() ? `${match[1]!}${match[2]}` : undefined);
+      else if (match) planNamed(o, thread, match);
       else planUnnamed(o, thread, text.replace(/^start\b\s*/i, ""));
       return c.json(answer(o, t));
     }

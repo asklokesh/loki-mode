@@ -327,6 +327,8 @@ await leg("with the queue off a yes in chat or in Talk starts the work on this m
     eq([which.lines.some((x: { waits: unknown }) => x.waits), which.pick?.goal, which.pick?.repos.includes("main/site"), which.pick?.repos.includes("main/other")], [false, "paint it red", true, true], "both are offered and nothing waits");
     eq((await api(l, "POST", "/v1/talk", OWNER, { thread: which.thread, yes: true, shown: "x" })).json.code, "nothing_waits", "a yes starts nothing");
     eq((await api(l, "POST", "/v1/talk", OWNER, { text: "start main/site#4" })).json.lines.find((x: { waits: unknown }) => x.waits)?.waits.issue, "main/site#4", "the issue itself waits");
+    const { startLine } = await import(join(CP, "server/routes/chat.ts"));
+    eq(["#4", "#4 and the footer", "#4th try", "paint"].map((w) => startLine("a/b", w)), ["start a/b#4", "start a/b#4 and the footer", "start a/b #4th try", "start a/b paint"], "an issue number with no repository is the issue of the one that is used");
     await chat.mention(l.url, { user: "U1", text: "start paint it red", thread: "7.7" }); await said(/^Which repository\? .*main\/other, main\/site/);
     // a yes is for the newest line only: a refused merge leaves nothing to say yes to, and a yes written before a line says nothing about it
     await chat.mention(l.url, { user: "U1", text: "start main/site older plan", thread: "5.5" }); await said(/^Plan: start work on main\/site: older plan/); await Bun.sleep(1100);

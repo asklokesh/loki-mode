@@ -94,6 +94,8 @@ function endOf(sqlite: Database, org: string, change: string): WorkEnd | null | 
   const say = `${asks ? "Loki has a question before it can go on." : over ? `The work ended: ${(row.because ?? row.state).replace(/_/g, " ")}.` : `The work ended and waits for a person. Its proof: ${row.proof.replace(/_/g, " ")}.`}${row.pr ? ` Pull request: ${row.pr}` : ""}`;
   return { say, ended: row.ended, merged: row.state === "merged", over, asks };
 }
+/** An end from before the line that asked is of an earlier run of the same piece (an issue keeps its change id each time it is started): it says nothing about this start. */
+export const endedBefore = (end: Pick<WorkEnd, "ended">, asked: string): boolean => end.ended !== null && Date.parse(end.ended) < Date.parse(asked);
 /** Null while the piece runs or is not in the index. It reads the index as it stands: the caller brings it up to date (syncWork). */
 export const workEndSay = (sqlite: Database, org: string, change: string): WorkEnd | null => endOf(sqlite, org, change) ?? null;
 

@@ -36,7 +36,7 @@ import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubBrief, enqueueHubStart, queueSettings } from "./queue.ts";
 import { deliveryRole, mergeDoor, signsAs } from "./ship.ts";
-import { hereRefusal, hereWork, NO_ROAD, startsHere, workEndSay, type WorkEnd } from "./start.ts";
+import { hereRefusal, hereWork, NO_ROAD, startsHere, endedBefore, workEndSay, type WorkEnd } from "./start.ts";
 import { switchOn } from "./switches.ts";
 import { syncWork } from "../work_index.ts";
 import { originSlug } from "./workspace.ts";
@@ -60,6 +60,8 @@ export const goalOf = (m: RegExpExecArray): string => {
   const words = (m[3] ?? "").trim(), issue = m[2] ? `Fix issue ${m[1]!}${m[2]}` : "";
   return [issue, words].filter(Boolean).join(": ");
 };
+/** The start line of a repository the person did not type. "#12" and nothing or words after it is that repository's issue, so it stands right behind the name. */
+export const startLine = (repo: string, words: string): string => `start ${repo}${/^#\d+(?=\s|$)/.test(words) ? "" : " "}${words}`;
 /** The first words of the plan of an issue's own start. A kept plan in these words, and no other, starts the issue itself. */
 const ISSUE_PLAN = "Plan: start work on issue ";
 /** The issue a start names with no words after it. */
@@ -243,7 +245,7 @@ export function mount(ctx: RouteCtx): void {
     if (!repos.length) { act("refused", id, "no_repo", traceOfAct(null, id)); await say(a, m, id, "No repository on this Hub is one you may start work in, so nothing was started.", "refused"); return; }
     if (repos.length > 1) { await say(a, m, id, `Which repository? Say it again with its name, like: start ${repos[0]!} and then the goal. You may start work in: ${repos.join(", ")}.`); return; }
     // the kept line is what a yes reads, so it names the repository from here on
-    const text = redactSecrets(`start ${repos[0]!} ${words}`).slice(0, CLIP).trim();
+    const text = redactSecrets(startLine(repos[0]!, words)).slice(0, CLIP).trim();
     sql().query("update chat_lines set text = ? where id = ? and org_id = ?").run(text, id, org());
     const match = START.exec(text);
     if (match) await planFor(a, m, id, match);
@@ -403,7 +405,7 @@ export function mount(ctx: RouteCtx): void {
           if (asks) { await tellAsk(a, l, asks); continue; }
         } else {
           const end = workEndSay(sql(), org(), l.work!);
-          if (end && isNews(end.ended)) {
+          if (end && isNews(end.ended) && !endedBefore(end, l.at)) {
             if (end.asks) { await tellAsk(a, l, end.asks); continue; }
             how = end.say;
           }

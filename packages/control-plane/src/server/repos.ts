@@ -31,7 +31,7 @@ import { actorLabel } from "./actor.ts";
 type RepoRow = { sourceId: string; realpath: string; name: string };
 /** The top folder of a git checkout of its own: a .git directory, or a .git file of a submodule or of a worktree whose main folder is gone. A linked worktree whose
  *  main folder is here is listed under that main repository, not on its own. */
-function ownCheckout(dir: string): boolean {
+export function ownCheckout(dir: string): boolean {
   try {
     const g = join(dir, ".git");
     if (statSync(g).isDirectory()) return true;

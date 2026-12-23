@@ -300,7 +300,7 @@ function Repositories({ g }: { g: Goal }) {
   const done = (r: Row): string => `${r.parts_done} of ${r.parts} part${s(r.parts)} done`;
   const pr = (r: Row): ReactNode => {
     if (!r.pull_request) return "Not opened yet";
-    const to = safeHttpsHref(r.pull_request), word = r.draft ? "Draft" : "Open";
+    const to = safeHttpsHref(r.pull_request), word = r.draft === false ? "Open" : "Draft"; // not recorded as ready: a draft, as loki status reads it
     return to ? <a href={to} target="_blank" rel="noreferrer">{word}</a> : word;
   };
   const columns: Column<Row>[] = [

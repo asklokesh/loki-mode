@@ -39,7 +39,7 @@ import type { Db } from "../../db/migrate.ts";
 import { localRepos, runs } from "../../db/schema.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
-import { managedWorktree } from "../repos.ts";
+import { managedWorktree, ownCheckout } from "../repos.ts";
 import { displayFor, parseRun } from "../runs.ts";
 import { childEnv, registryRepos } from "../spawn.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -101,12 +101,12 @@ function knownFolders(db: Db, repoDir: string): { dir: string; own: string }[] {
   return [...out.values()];
 }
 /** The known folders a goal may be given for the repository it asks about: the folder's own name, its origin's owner/name or name is the asked one.
- *  Never the goal's own folder (`own`) or a worktree of Loki's. */
+ *  Never the goal's own folder (`own`), a worktree or a folder that is no checkout: the goal would refuse it and ask again. */
 export function foldersNamed(db: Db, repoDir: string, name: string, own: string): string[] {
   const want = name.toLowerCase();
   let home = own; try { home = realpathSync(own); } catch { /* the goal's folder moved */ }
   return knownFolders(db, repoDir).map((c) => c.dir).filter((dir) => {
-    if (dir === home || managedWorktree(dir) || dir.includes("\n")) return false;
+    if (dir === home || managedWorktree(dir) || !ownCheckout(dir) || dir.includes("\n")) return false;
     const slug = originSlug(dir)?.toLowerCase() ?? "";
     return [basename(dir).toLowerCase(), slug, slug.slice(slug.indexOf("/") + 1)].includes(want);
   }).sort();

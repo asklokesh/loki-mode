@@ -52,7 +52,7 @@ export function useTalk(active: boolean, onFollow: () => void, onWork: (text: st
                 {l === plan && l.item_id === null && a.can.start && thread ? <Button kind="main" disabled={busy} onClick={() => run(() => sayYes(thread, l.waits!.shown))}>Yes, start this</Button> : null}
                 {a.pick && a.can.start && thread && l.by === "loki" && l.text === "Which repository?" && a.lines.indexOf(l) >= a.lines.length - 2 ? (
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                    {a.pick.repos.map((r) => <Button key={r} small disabled={busy} onClick={() => run(() => sayLine(thread, `start ${r}${a.pick!.goal.startsWith("#") ? "" : " "}${a.pick!.goal}`))}>{r}</Button>)}
+                    {a.pick.repos.map((r) => <Button key={r} small disabled={busy} onClick={() => run(() => sayLine(thread, `start ${r}${/^#\d+(?=\s|$)/.test(a.pick!.goal) ? "" : " "}${a.pick!.goal}`))}>{r}</Button>)}
                   </div>
                 ) : null}
                 {l.by === "person" && !/^start\b/i.test(l.text) ? <Button small onClick={() => onWork(l.text)}>Make this work</Button> : null}

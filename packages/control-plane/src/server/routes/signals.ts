@@ -71,7 +71,8 @@ export function mount(ctx: RouteCtx): void {
   const endOfProposal = (p: PRow, org: string): string | null => {
     const a = currentActor(), only = a && a.kind !== "owner" ? a.repos : null;
     if (only && !(p.repo && only.includes(p.repo.toLowerCase()))) return null;
-    const item = sqlite.query("select change_id from queue_items where id = ?").get(p.item_id) as { change_id: string | null } | null;
+    // a finished item is removed after a while; its run stays
+    const item = sqlite.query("select coalesce((select change_id from queue_items where id = ?), (select change_id from runs where started_by = ? order by started_at desc limit 1)) change_id").get(p.item_id, `queue:${p.item_id}`) as { change_id: string | null } | null;
     return workEndSay(sqlite, org, item?.change_id ?? p.item_id!)?.say ?? null;
   };
 

@@ -316,7 +316,7 @@ await leg("P14 two folders with one name and one goal: each has its own name in 
 });
 
 await leg("P16 a goal over several repositories answers every repository and each part's; one held on a folder offers only known folders of that name, and takes no other", async () => {
-  const d = folder("multi/home"), lib = folder("multi/lib"), other = folder("multi/other"), p = goalIn(d); register([d, lib, other]);
+  const d = folder("multi/home"), lib = folder("multi/lib"), other = folder("multi/other"), bare = join(T, "work", "bare/lib"), p = goalIn(d); mkdirSync(bare, { recursive: true }); register([d, lib, other, bare]);
   const repos = [{ name: ".", parts_done: 0, parts: 3, pull_request: null, draft: null }, { name: "lib", parts_done: 0, parts: 1, pull_request: null, draft: null }];
   says(d, p, { repos, merge_order: ["lib", "."] });
   const t = mk(), r = await call(t, "GET", `/v1/programs/${p.id}`);
@@ -324,7 +324,7 @@ await leg("P16 a goal over several repositories answers every repository and eac
   const why = 'a part names the repository "lib", which is not a checkout you named. Tell Loki where its checkout is: loki answer';
   edit(p, { wanted: "held", stop_reason: `held: ${why}` }); says(d, p, { held: why, parts: [{ id: "p1", repo: "lib" }] });
   const u = mk(), h = await call(u, "GET", `/v1/programs/${p.id}`);
-  eq([h.json.repo_folders, h.json.parts[0].repo], [{ name: "lib", folders: [lib] }, "lib"], "the one known folder of that name, never the goal's own");
+  eq([h.json.repo_folders, h.json.parts[0].repo], [{ name: "lib", folders: [lib] }, "lib"], "the one known checkout of that name, never a folder that is none and never the goal's own");
   eq(P.foldersNamed(u.db, d, "home", d), [], "the goal's own folder is never offered");
   const bad = await call(u, "POST", `/v1/programs/${p.id}/answer`, { body: { folder: { name: "lib", dir: other } } });
   eq([bad.status, onDisk(p).answers.length], [400, 0], "another folder writes nothing");
