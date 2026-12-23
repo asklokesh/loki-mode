@@ -7,11 +7,27 @@ export interface StageSpan { run: string; stage: string; seconds: number }
 /** runs: "<source_id>/<run_id>" of every try. */
 export interface PieceTimes { id: string; asked_at: string | null; started_at: string | null; ended_at: string | null; merged_at: string | null; live_at: string | null; runs: string[] }
 export interface StageRow { key: StageKey; name: string; whose: "Loki" | "people"; median_ms: number | null; slow_ms: number | null; n: number; share_pct: number | null; text: string; longest: boolean; do: { say: string; href: string } | null; note: string | null; usd: number | null; usd_share_pct: number | null; parts: BuildPart[] | null }
-export interface StagesAnswer { rows: StageRow[]; say: string; pieces: number; full_suite_ms: number | null; usd_total: number | null; usd_not_delivered: number | null; tries: number | null; own_agents: { sessions: number; usd: number; other_sessions: number; other_usd: number } | null; money_say: string }
+export interface StagesAnswer { rows: StageRow[]; say: string; pieces: number; full_suite_ms: number | null; usd_total: number | null; usd_not_delivered: number | null; tries: number | null; own_agents: { sessions: number; usd: number; other_sessions: number; other_usd: number } | null; later_runs: LaterRuns | null; money_say: string }
+/** The counts on a cost event: input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens. */
+export interface TokenSplit { fresh: number; read: number; written: number; out: number }
+/** One work.step event of a run; run is "<source_id>/<run_id>". */
+export interface RunStep { run: string; step: string }
+/** The runs of the delivered pieces after each piece's first run. */
+export interface LaterRuns { went_on: number; started_over: number; unknown: number }
+/** A session resumed after another ran: -impl-pf, -impl-rv, -prv-r, -prv-rn. */
+export const calledBack = (session: string): boolean => /-(impl|prv)-[a-z-]+$/.test(session);
 /** One cost event. usd is null when data.usd is not a number. own_agents: the session.started event of the same session_id has data.ultracode set. */
-export interface StageCost { run: string; stage: string; session: string; usd: number | null; seconds: number | null; own_agents: boolean }
+export interface StageCost { run: string; stage: string; session: string; usd: number | null; seconds: number | null; own_agents: boolean; tokens: TokenSplit | null }
 export type BuildPartKey = "first_build" | "proof" | "hand_back" | "fix" | "other";
-export interface BuildPart { key: BuildPartKey; name: string; usd: number | null; minutes: number | null; sessions: number; share_pct: number | null }
+export interface BuildPart { key: BuildPartKey; name: string; usd: number | null; minutes: number | null; sessions: number; share_pct: number | null; tokens: TokenSplit | null; called_back: number; written_again: number | null }
+/** The tokens of one part of building as a sentence; null when none were measured. */
+export const tokensSay = (p: BuildPart): string | null => {
+  if (p.tokens === null) return null;
+  const n = (v: number): string => v.toLocaleString("en-US");
+  let say = `${p.name}: ${n(p.tokens.out)} tokens written by the model, ${n(p.tokens.read)} read back from the cache, ${n(p.tokens.written)} written to the cache, ${n(p.tokens.fresh)} new.`;
+  if (p.called_back > 0 && p.written_again !== null) say += ` ${n(p.called_back)} called-back ${p.called_back === 1 ? "session" : "sessions"} wrote ${n(p.written_again)} of them again after a wait.`;
+  return say;
+};
 const PARTS: readonly [BuildPartKey, string][] = [
   ["first_build", "First build"],
   ["proof", "Writing the proof"],
@@ -79,7 +95,7 @@ const between = (from: string | null, to: string | null): number | null => {
   return Number.isFinite(ms) && ms >= 0 ? ms : null;
 };
 
-export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSpan[], fullSuite: readonly { run: string; seconds: number }[], costs: readonly StageCost[] = [], notDelivered: readonly { run: string; usd: number | null }[] = []): StagesAnswer {
+export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSpan[], fullSuite: readonly { run: string; seconds: number }[], costs: readonly StageCost[] = [], notDelivered: readonly { run: string; usd: number | null }[] = [], steps?: readonly RunStep[]): StagesAnswer {
   const byRun = new Map<string, StageSpan[]>();
   for (const s of spans) {
     const have = byRun.get(s.run);
@@ -138,11 +154,43 @@ export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSp
     : pieces.length === 0
       ? "No piece of work was delivered in this period, so there is nothing to split."
       : "The time of the delivered work was not measured, so there is nothing to split.";
-  return { rows, say, pieces: pieces.length, full_suite_ms, ...money(rows, pieces, costs, notDelivered) };
+  const later_runs = laterRuns(pieces, steps);
+  return { rows, say, pieces: pieces.length, full_suite_ms, later_runs, ...money(rows, pieces, costs, notDelivered, later_runs) };
 }
 
+/** How the later runs of the delivered pieces began; null when the steps were not read or no piece has a later run. */
+function laterRuns(pieces: readonly PieceTimes[], steps: readonly RunStep[] | undefined): LaterRuns | null {
+  const later = pieces.flatMap((p) => p.runs.slice(1));
+  if (steps === undefined || later.length === 0) return null;
+  const kind = new Map<string, "went_on" | "started_over">();
+  for (const s of steps) {
+    if (s.step === "continue_pr" || s.step === "continue_attempt") kind.set(s.run, "went_on");
+    else if (s.step === "start" && !kind.has(s.run)) kind.set(s.run, "started_over");
+  }
+  const found: LaterRuns = { went_on: 0, started_over: 0, unknown: 0 };
+  for (const run of later) found[kind.get(run) ?? "unknown"]++;
+  return found;
+}
+const laterSay = (l: LaterRuns): string => {
+  const n = l.went_on + l.started_over + l.unknown;
+  const parts = [
+    l.went_on ? `${l.went_on} went on from the run before` : "",
+    l.started_over ? `${l.started_over} started over` : "",
+    l.unknown ? `${l.unknown} ${l.unknown === 1 ? "does" : "do"} not say` : "",
+  ].filter(Boolean);
+  const last = parts.pop()!;
+  return ` Of the ${n} later ${n === 1 ? "run" : "runs"}, ${parts.length ? `${parts.join(", ")} and ${last}` : last}.`;
+};
+
+/** The sum of each kind over the events that carry tokens; null when none does. */
+const tokensOf = (a: readonly StageCost[]): TokenSplit | null => {
+  const known = a.flatMap((c) => (c.tokens ? [c.tokens] : []));
+  if (known.length === 0) return null;
+  return known.reduce((n, t) => ({ fresh: n.fresh + t.fresh, read: n.read + t.read, written: n.written + t.written, out: n.out + t.out }), { fresh: 0, read: 0, written: 0, out: 0 });
+};
+
 /** Fills the dollar fields of the rows, summed over the runs of the delivered pieces only, and answers the dollar fields of the whole. */
-function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly StageCost[], notDelivered: readonly { run: string; usd: number | null }[]): Pick<StagesAnswer, "usd_total" | "usd_not_delivered" | "tries" | "own_agents" | "money_say"> {
+function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly StageCost[], notDelivered: readonly { run: string; usd: number | null }[], later: LaterRuns | null): Pick<StagesAnswer, "usd_total" | "usd_not_delivered" | "tries" | "own_agents" | "money_say"> {
   const delivered = new Set(pieces.flatMap((p) => p.runs));
   const own = costs.filter((c) => delivered.has(c.run));
   const sum = totalOf(own.map((c) => c.usd));
@@ -158,7 +206,8 @@ function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly 
       if (mine.length === 0) continue;
       const usd = totalOf(mine.map((c) => c.usd));
       const seconds = totalOf(mine.map((c) => c.seconds));
-      parts.push({ key, name, usd: cents(usd), minutes: seconds === null ? null : Math.round(seconds / 6) / 10, sessions: new Set(mine.map((c) => `${c.run} ${c.session}`)).size, share_pct: percent(usd, raw) });
+      const again = mine.filter((c) => calledBack(c.session));
+      parts.push({ key, name, usd: cents(usd), minutes: seconds === null ? null : Math.round(seconds / 6) / 10, sessions: new Set(mine.map((c) => `${c.run} ${c.session}`)).size, share_pct: percent(usd, raw), tokens: tokensOf(mine), called_back: new Set(again.map((c) => `${c.run} ${c.session}`)).size, written_again: tokensOf(again)?.written ?? null });
     }
     r.parts = parts.length ? parts : null;
   }
@@ -176,6 +225,7 @@ function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly 
     money_say = `$${usd_total.toFixed(2)} went to work that was delivered, ${top.usd_share_pct ?? 0} percent of it to ${top.name}.`;
     if (usd_not_delivered !== null && usd_not_delivered > 0) money_say += ` $${usd_not_delivered.toFixed(2)} more went to runs of work that is not merged.`;
     if (tries !== null && tries > 1.5) money_say += ` A delivered piece took ${tries} runs.`;
+    if (later) money_say += laterSay(later);
     if (own_agents) money_say += ` ${own_agents.sessions} first ${own_agents.sessions === 1 ? "build started its" : "builds started their"} own agents and cost $${own_agents.usd.toFixed(2)}; the other ${own_agents.other_sessions} cost $${own_agents.other_usd.toFixed(2)}.`;
   }
   return { usd_total, usd_not_delivered, tries, own_agents, money_say };
