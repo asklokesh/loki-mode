@@ -60,7 +60,7 @@ const SENTENCE: Record<DeliverStateName, string> = {
   opened: "A pull request is open and Loki is looking after it.",
   answering: "Loki is answering the checks and remarks on the pull request.",
   up_to_date: "The change is up to date and is being checked.",
-  answered: "Every check and remark is answered.",
+  answered: "No check fails and no review asks for changes.",
   armed: "The change will merge by itself once the checks on the code host pass.",
   waiting_for_merge: "The change is ready and waits for a person to merge it.",
   merged: "The change is merged.",

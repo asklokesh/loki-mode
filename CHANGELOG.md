@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Somebody else's commit on a Loki branch now always needs a person.** When Loki added its own commit on top of one by somebody else, the whole branch could merge without a reviewer. Now each commit has to be covered by a VERIFIED run, and the pull request names the first one that is not, with its author.
 - **A take-back or a revert that was cut off is finished.** When the machine stopped in the middle of an undo you pressed, the build could stay live while the change read as handled. Loki now looks at what is there and finishes it, or says that it cannot tell.
 - **A build sealed by an older Loki is refused production with the true reason.** The message said that the run had ended NOT PROVEN. It now says that the run was sealed VERIFIED by an older version whose record cannot show the check that proves it, and what to do next.
+- **Loki no longer says that every remark is answered.** It reads reviews that ask for changes, and not reviews that only comment, so a change now reads "No check fails and no review asks for changes."
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.

@@ -391,3 +391,4 @@ for (const open of [null, "https://example.test/pr/2"]) {
   r = await line.step(r, w.deps);
   row("a take-back an older Loki was about to start by itself is asked of a person", [[], "watching", true], [w.acts, r.state, line.liveFails(r) !== null]);
 }
+row("an answered change says only what Loki read: a review that only comments is not counted", "No check fails and no review asks for changes.", line.stateSay({ state: "answered", waits: null }));
