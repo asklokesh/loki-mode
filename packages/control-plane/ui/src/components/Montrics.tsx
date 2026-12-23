@@ -5,7 +5,7 @@
 // Time is UTC and the page says so. Charts are in Chart.tsx. The Needs you tile and its bars are the answer of GET /v1/needs (count and groups), the same the badge and the Needs you page read.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { downloadMontricsCsv, getMontrics, getMontricsSplit, getNeeds, GROUP_WORDS, HttpError, NEED_GROUPS, type Figure, type MeasureId, type MontricsPage, type NeedsAnswer, type SplitRow, type WhoAmI } from "../api";
-import { tokensSay } from "../../../../../loki-ts/src/measures/stages";
+import { looksSay, tokensSay } from "../../../../../loki-ts/src/measures/stages";
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
 import { getStages, getTarget, removeTarget, setTarget, type BuildPart, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
@@ -210,6 +210,7 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
           ))}
         </div>
         <p>{got.money_say}</p>
+        {got.looks ? <p>{looksSay(got.looks)}</p> : null}
         {parts?.length ? <>
           <Fold label="Parts of building" open={open} onToggle={() => setOpen(!open)} count={parts.length} />
           {open ? <>

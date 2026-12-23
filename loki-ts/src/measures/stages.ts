@@ -7,7 +7,13 @@ export interface StageSpan { run: string; stage: string; seconds: number }
 /** runs: "<source_id>/<run_id>" of every try. */
 export interface PieceTimes { id: string; asked_at: string | null; started_at: string | null; ended_at: string | null; merged_at: string | null; live_at: string | null; runs: string[] }
 export interface StageRow { key: StageKey; name: string; whose: "Loki" | "people"; median_ms: number | null; slow_ms: number | null; n: number; share_pct: number | null; text: string; longest: boolean; do: { say: string; href: string } | null; note: string | null; usd: number | null; usd_share_pct: number | null; parts: BuildPart[] | null }
-export interface StagesAnswer { rows: StageRow[]; say: string; pieces: number; full_suite_ms: number | null; usd_total: number | null; usd_not_delivered: number | null; tries: number | null; own_agents: { sessions: number; usd: number; other_sessions: number; other_usd: number } | null; later_runs: LaterRuns | null; money_say: string }
+export interface StagesAnswer { rows: StageRow[]; say: string; pieces: number; full_suite_ms: number | null; usd_total: number | null; usd_not_delivered: number | null; tries: number | null; own_agents: { sessions: number; usd: number; other_sessions: number; other_usd: number } | null; later_runs: LaterRuns | null; money_say: string; /** Only the Hub sends it: the looks before a yes of the period. */ looks?: Looks }
+/** n: looks that ended. usd: the sum of those with a price, null when none has one. unpriced: those without. */
+export interface Looks { n: number; usd: number | null; unpriced: number }
+export const looksSay = (l: Looks): string => {
+  const cost = l.usd === null ? "cost not measured" : `$${l.usd.toFixed(2)}${l.unpriced ? ` for ${l.n - l.unpriced} of them, ${l.unpriced} not measured` : ""}`;
+  return `Looks before a yes: ${l.n}, ${cost}. They belong to no run.`;
+};
 /** The counts on a cost event: input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens. */
 export interface TokenSplit { fresh: number; read: number; written: number; out: number }
 /** One work.step event of a run; run is "<source_id>/<run_id>". */
@@ -18,7 +24,7 @@ export interface LaterRuns { went_on: number; started_over: number; unknown: num
 export const calledBack = (session: string): boolean => /-(impl|prv)-[a-z-]+$/.test(session);
 /** One cost event. usd is null when data.usd is not a number. own_agents: the session.started event of the same session_id has data.ultracode set. */
 export interface StageCost { run: string; stage: string; session: string; usd: number | null; seconds: number | null; own_agents: boolean; tokens: TokenSplit | null }
-export type BuildPartKey = "first_build" | "proof" | "hand_back" | "fix" | "judging" | "other";
+export type BuildPartKey = "first_build" | "proof" | "hand_back" | "fix" | "judging" | "reader" | "other";
 export interface BuildPart { key: BuildPartKey; name: string; usd: number | null; minutes: number | null; sessions: number; share_pct: number | null; tokens: TokenSplit | null; called_back: number; written_again: number | null }
 /** The tokens of one part of building as a sentence; null when none were measured, or when an older Hub does not send them. */
 export const tokensSay = (p: BuildPart): string | null => {
@@ -34,10 +40,12 @@ const PARTS: readonly [BuildPartKey, string][] = [
   ["hand_back", "Going back after the proof or the review"],
   ["fix", "Fix rounds"],
   ["judging", "Review and judging calls"],
+  ["reader", "The second reader's reads"],
   ["other", "Other"],
 ];
 /** Which part of building a session is; null: not a part of building. The id suffixes are the ones phaseOfIteration lists (engine10/stages/implement.ts line 935). */
 export const partOfSession = (stage: string, session: string): BuildPartKey | null => {
+  if (session.startsWith("reader:")) return "reader"; // one review.early event: a child call, so no cost event names it
   if (session.startsWith("judge:")) return stage === "implement" || stage === "fix" || stage === "prove" ? "judging" : null;
   if (stage === "prove") return "proof";
   if (stage === "fix") return "fix";
@@ -191,6 +199,25 @@ const tokensOf = (a: readonly StageCost[]): TokenSplit | null => {
   return known.reduce((n, t) => ({ fresh: n.fresh + t.fresh, read: n.read + t.read, written: n.written + t.written, out: n.out + t.out }), { fresh: 0, read: 0, written: 0, out: 0 });
 };
 
+/** Every cost counted in the building row is in exactly one part; a stage with no part of its own is "Other". */
+const inPart = (c: StageCost, key: BuildPartKey): boolean => COST_KEY(c.stage) === "build" && (partOfSession(c.stage, c.session) ?? "other") === key;
+
+/** Rounds the parts so their cents add up to the row's: the cents left over go to the largest remainders. A part with no price stays unpriced. */
+function toTheCent(parts: BuildPart[], row: number | null, rawOf: (key: BuildPartKey) => number | null): void {
+  if (row === null) return;
+  const priced = parts.flatMap((p) => {
+    const raw = rawOf(p.key);
+    return raw === null ? [] : [{ p, exact: raw * 100, cents: Math.floor(raw * 100 + 1e-6) }];
+  });
+  let left = Math.round(row * 100) - priced.reduce((n, x) => n + x.cents, 0);
+  for (const x of [...priced].sort((a, b) => b.exact - b.cents - (a.exact - a.cents))) {
+    if (left <= 0) break;
+    x.cents++;
+    left--;
+  }
+  for (const x of priced) x.p.usd = x.cents / 100;
+}
+
 /** Fills the dollar fields of the rows, summed over the runs of the delivered pieces only, and answers the dollar fields of the whole. */
 function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly StageCost[], notDelivered: readonly { run: string; usd: number | null }[], later: LaterRuns | null): Pick<StagesAnswer, "usd_total" | "usd_not_delivered" | "tries" | "own_agents" | "money_say"> {
   const delivered = new Set(pieces.flatMap((p) => p.runs));
@@ -204,13 +231,14 @@ function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly 
     if (r.key !== "build") continue;
     const parts: BuildPart[] = [];
     for (const [key, name] of PARTS) {
-      const mine = own.filter((c) => partOfSession(c.stage, c.session) === key);
+      const mine = own.filter((c) => inPart(c, key));
       if (mine.length === 0) continue;
       const usd = totalOf(mine.map((c) => c.usd));
       const seconds = totalOf(mine.map((c) => c.seconds));
       const again = mine.filter((c) => calledBack(c.session));
       parts.push({ key, name, usd: cents(usd), minutes: seconds === null ? null : Math.round(seconds / 6) / 10, sessions: new Set(mine.map((c) => `${c.run} ${c.session}`)).size, share_pct: percent(usd, raw), tokens: tokensOf(mine), called_back: new Set(again.map((c) => `${c.run} ${c.session}`)).size, written_again: tokensOf(again)?.written ?? null });
     }
+    toTheCent(parts, r.usd, (key) => totalOf(own.filter((c) => inPart(c, key)).map((c) => c.usd)));
     r.parts = parts.length ? parts : null;
   }
   const usd_not_delivered = cents(totalOf(notDelivered.map((c) => c.usd)));
