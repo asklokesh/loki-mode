@@ -6,9 +6,10 @@
 // What does not arrive as an event (a pull request merged, a mark of a person, an item back in the queue, an answer) is read as a signature of a few counts and newest times; when it
 // changed, every piece that is still open is derived again. A merged or a closed piece is final until one of its runs gets an event. A store that has no index yet (an upgrade) is
 // filled in full on the first read.
-import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, notInArray, sql, type SQL } from "drizzle-orm";
 import { within, type View } from "../db/company.ts";
 import { hasTable, type Db } from "../db/migrate.ts";
+import { damagedWork } from "../db/unreadable.ts";
 import { events, runs, workIndex, workRuns } from "../db/schema.ts";
 import { actorStore } from "./actor.ts";
 import { riskOf } from "./risk_reading.ts";
@@ -205,7 +206,9 @@ function where(db: Db, q: IndexQuery, withState: boolean): SQL | undefined {
   // a name without a slash also means the folders of that name, for work that names no repository (routes/work.ts inRepo); the reader's scope above still holds
   const folders = repo && !repo.includes("/") ? folderSources(db, repo) : [];
   const inFolder = folders.length ? sql`(${workIndex.originRepo} is null and ${inArray(workIndex.latestSource, folders)})` : sql`1 = 0`;
+  const bad = [...damagedWork(db.$client)]; // left out of every list, so out of every total, state count and filter value too
   return and(
+    bad.length ? notInArray(workIndex.id, bad) : undefined,
     q.view ? within(q.view, workIndex.orgId, workIndex.originRepo) : undefined,
     withState && q.state && q.state !== "all" ? eq(workIndex.state, q.state) : undefined,
     q.include_hidden ? undefined : eq(workIndex.hidden, 0),
@@ -275,7 +278,7 @@ export function everyRow(db: Db, q: IndexQuery): IndexRow[] {
 
 /** The repositories and people the index holds with how many pieces each has, so a filter box offers every value: the reader's scope applies, the filters do not. */
 export function indexFacets(db: Db, view: View | undefined) {
-  const scope = view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined, n = sql<number>`count(*)`;
+  const bad = [...damagedWork(db.$client)], scope = and(view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined, bad.length ? notInArray(workIndex.id, bad) : undefined), n = sql<number>`count(*)`;
   return {
     repos: db.select({ value: workIndex.originRepo, n }).from(workIndex).where(and(scope, sql`${workIndex.originRepo} is not null`)).groupBy(workIndex.originRepo).orderBy(desc(n), asc(workIndex.originRepo)).all(),
     people: db.select({ value: workIndex.askedBy, n }).from(workIndex).where(and(scope, sql`${workIndex.askedBy} is not null`)).groupBy(workIndex.askedBy).orderBy(desc(n), asc(workIndex.askedBy)).all(),

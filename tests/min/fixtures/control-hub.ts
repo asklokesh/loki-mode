@@ -1695,6 +1695,8 @@ await leg("crash: a damaged cell never takes a page down, its work is left out a
       eq(u.work, 2, `${only ?? "all"}: counted`);
       ok(String(u.sentence).startsWith("2 pieces of work could not be read"), `sentence: ${u.sentence}`);
       eq([(await call(t, "/v1/work")).json.work.length, (await call(t, "/v1/runs")).json.runs.length, (await call(t, "/v1/needs")).json.items.length], [0, 0, 0], "left out of the lists");
+      const by = (await call(t, "/v1/work?state=all")).json;
+      eq([by.work.length, by.total, Object.values(by.states).filter((n) => n !== 0).length, by.hidden.count, by.facets.repos.length], [0, 0, 0, 0, 0], "the list by state: its totals, state counts and filter values leave out what the list leaves out");
       const one = await call(t, "/v1/runs/s1/cut-1");
       eq([one.status, one.json.code], [422, "record_unreadable"], "the run's own page says so");
       eq((t.db as any).$client.query("select count(*) n from runs where verdict = 'VERIFIED'").get().n, 0, "no VERIFIED stands on a damaged record");

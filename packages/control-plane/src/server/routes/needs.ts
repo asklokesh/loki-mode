@@ -32,7 +32,6 @@ import { workAcks, workIndex } from "../../db/schema.ts";
 import { audit } from "../audit.ts";
 import { actorLabel } from "../actor.ts";
 import { refreshRuns, syncWork, waitingRows, type IndexRow } from "../work_index.ts";
-import { damagedWork } from "../../db/unreadable.ts";
 import { goalInRepo } from "./programs.ts";
 import { holeNeeds } from "./holes.ts";
 import { actRefusal, mayAct } from "./decisions.ts";
@@ -338,11 +337,10 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
   const { db } = ctx, actor = currentActor(), canAct = ownerHere(ctx, c), view = ownView();
   syncWork(db);
   const slots: NeedSlot[] = [];
-  const damaged = damagedWork(db.$client); // left out and counted by GET /v1/unreadable
   // the pieces of work, from the index; a paused run is the watch's own hold, below
   const one = new Map<string, NeedSlot>();
   const folded = f.person ? [] : goalPieces(goalsSeenBy(ctx, c)); // the goal's cards below stand for its parts
-  for (const r of waitingRows(db, { view, repo: f.repo, person: f.person, folded }).filter((x) => x.waitingOn !== "paused" && !damaged.has(x.id)).sort((a, b) => b.stateSince.localeCompare(a.stateSince) || a.id.localeCompare(b.id))) {
+  for (const r of waitingRows(db, { view, repo: f.repo, person: f.person, folded }).filter((x) => x.waitingOn !== "paused").sort((a, b) => b.stateSince.localeCompare(a.stateSince) || a.id.localeCompare(b.id))) {
     const old = now - Date.parse(r.stateSince) > OLD_MS, group: NeedGroup = old && !r.harm ? "old" : groupOfPiece(r);
     const slot: NeedSlot = { id: r.id, group, at: r.stateSince, due: r.dueAt, risk: r.riskRank, repo: r.originRepo, by: r.askedBy, cause: r.cause, repeats: 1, members: [{ id: r.id, title: r.title, at: r.stateSince }], row: r, need: null };
     const key = group === "stopped" && r.cause ? `${group}|${(r.originRepo ?? "").toLowerCase()}|${r.cause}` : null, held = key ? one.get(key) : undefined;

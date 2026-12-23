@@ -33,7 +33,7 @@ import { wideNeeds } from "./wide.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { everyRow, INDEX_PAGE_MAX, indexFacets, PROOFS, queryIndex, refreshRuns, runsOfPieces, SORTS, STATES, syncWork, waitingRows, type IndexQuery, type IndexRow } from "../work_index.ts";
 import { actRefusal } from "./decisions.ts";
-import { damagedRuns, damagedWork } from "../../db/unreadable.ts";
+import { damagedRuns } from "../../db/unreadable.ts";
 
 export const WORK_MAX_ATTEMPTS = 50, HIDDEN_EXAMPLES = 5;
 /** The checks route lists at most CHECKS_MAX_ITEMS items and reads a diff (one git spawn, at most 20 kB) for the first CHECKS_MAX_DIFFS named files only. */
@@ -635,7 +635,7 @@ export function mount(ctx: RouteCtx): void {
     // the page draws a goal's own row only under these filters (WorkList.tsx goalsFor), so only then does that row stand for its parts
     const needle = (q.q ?? "").trim().toLowerCase(), r = q.repo;
     if (!asked.view && !person && !q.proof && !q.since && q.include_hidden !== "1") ask.folded = goalPieces(goalsSeenBy(ctx, c).filter((g) => (!r || goalInRepo(g, r)) && (!needle || `${g.goal} ${g.repo} ${g.origin ?? ""}`.toLowerCase().includes(needle))));
-    if (q.format === "csv") { const out = damagedWork(db.$client); return c.text(workCsv(everyRow(db, ask).filter((r) => !out.has(r.id))), 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="work.csv"' }); }
+    if (q.format === "csv") return c.text(workCsv(everyRow(db, ask)), 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="work.csv"' });
     const a = queryIndex(db, { ...ask, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined });
     const page = new Map(listWork(db, { include_hidden: true, only: a.rows.map((r) => r.id), limit: Math.max(a.rows.length, 1) }).work.map((w) => [w.id, w]));
     const work = a.rows.flatMap((r) => { const w = page.get(r.id); return w ? [{ ...w, title: r.title, ...indexed(r) }] : []; });
