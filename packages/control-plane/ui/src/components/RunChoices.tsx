@@ -25,8 +25,7 @@ export function ModelField({ role, name, value, onChange }: Props & { role: keyo
 export function RunChoices({ value, onChange, roles = ROLES }: Props & { roles?: typeof ROLES }) {
   const [providers, setProviders] = useState<ProviderRow[]>([]);
   useEffect(() => { let alive = true; getProviders().then((p) => { if (alive) setProviders(p.providers.filter((x) => x.installed || (x.in_image && x.auth_present))); }).catch(() => undefined); return () => { alive = false; }; }, []);
-  // ProviderRow in api.ts does not list `cannot` yet
-  const cannot = (providers.find((p) => p.id === value.provider) as (ProviderRow & { cannot?: string[] }) | undefined)?.cannot ?? [];
+  const cannot = providers.find((p) => p.id === value.provider)?.cannot ?? [];
   return (
     <>
       <label className="lk-field"><span className="lk-label">Provider</span>

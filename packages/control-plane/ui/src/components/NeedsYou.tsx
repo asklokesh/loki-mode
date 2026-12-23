@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { actOnGoal, doAction, sendJson, getMe, getQuestionState, HttpError, markSeen, NEED_GROUPS, GROUP_WORDS, postDecision, undoSeen, type Need, type NeedAction, type NeedGroup, type NeedsAnswer, type QuestionState, type RiskView } from "../api";
 import { useAct, useNeeds } from "../lib/data";
 import { pulse } from "../lib/pulse";
-import { safeHttpsHref, resultSay, sigUnchecked, type SignedProof } from "../lib/model";
+import { safeHttpsHref, resultSay, sigUnchecked } from "../lib/model";
 import { labelText } from "../lib/pages";
 import { href, questionOf, setQuery, useRoute, withQuery } from "../lib/router";
 import { BulkBar, DataTable, FilterBar, type Column, type Group } from "./Table";
@@ -213,7 +213,7 @@ const firstLabel = (n: Need): string => n.actions?.find((a) => !a.instead)?.labe
 /** The proof mark of a card: the word, the count and the signature note the list of work shows (server proof). A record that was changed reads from the run's own lines. */
 function proofMark(n: Need) {
   if (!n.lines) return null;
-  const sent = (n as Need & { proof?: SignedProof }).proof, p = n.lines.label === "TAMPERED" ? undefined : sent;
+  const p = n.lines.label === "TAMPERED" ? undefined : n.proof;
   const label = proofWord(p ? p.label : labelText(n.lines.label)), count = p ?? n.promises;
   return label ? <Proof label={label} {...(count?.total ? { n: count.proven, total: count.total } : {})} unchecked={sigUnchecked(p)} /> : null;
 }

@@ -1,7 +1,6 @@
 // The open issues of a repository, sorted into groups, above the issue list. New file: no component shows the sorted backlog.
 import { useEffect, useState } from "react";
-import { sendJson } from "../api";
-import { getBacklog, offerTake, sortBacklog, stopTake, type BacklogAnswer, type BacklogRow } from "../lib/backlog";
+import { getBacklog, offerTake, putTake, sortBacklog, stopTake, type BacklogAnswer, type BacklogRow } from "../lib/backlog";
 import { Button, CopyButton, Fold, TextField } from "./Controls";
 import { ErrorNote, Loading, Unread } from "./Status";
 import { DataTable, usePhone, type Column } from "./Table";
@@ -21,7 +20,7 @@ const TAKE_GROUPS: readonly [string, string][] = [["ready", "Ready"], ["ask", "N
 function StandingTake({ a, onDone }: { a: BacklogAnswer; onDone: (next: BacklogAnswer) => void }) {
   const [per, setPer] = useState(a.take ? String(a.take.per_day) : ""), [groups, setGroups] = useState<string[]>(a.take?.groups ?? ["ready"]);
   const [offer, setOffer] = useState<{ sentence: string; shown: string } | null>(null), [error, setError] = useState<string | null>(null);
-  const [comments, setComments] = useState((a.take as { comments?: boolean } | null | undefined)?.comments === true);
+  const [comments, setComments] = useState(a.take?.comments === true);
   const n = Number(per), picked = groups.join(","), good = Number.isInteger(n) && n > 0 && picked !== "";
   useEffect(() => {
     let live = true;
@@ -42,7 +41,7 @@ function StandingTake({ a, onDone }: { a: BacklogAnswer; onDone: (next: BacklogA
       <label className="lk-tap"><input type="checkbox" data-testid="take-comments" checked={comments} onChange={(e) => setComments(e.target.checked)} /> Also go on when people write on Loki's pull requests, inside the same number a day.</label>
       {offer ? <p className="lk-f2">{offer.sentence}</p> : null}
       <span className="lk-line">
-        <Button small className="lk-tap" disabled={!offer || groups.length === 0} onClick={() => act(sendJson<BacklogAnswer>("PUT", "/v1/backlog/take", { repo: a.repo, per_day: n, groups, yes: true, shown: offer!.shown, comments }))}>Agree and start taking</Button>
+        <Button small className="lk-tap" disabled={!offer || groups.length === 0} onClick={() => act(putTake(a.repo, n, groups, offer!.shown, comments))}>Agree and start taking</Button>
         {a.take ? <Button small className="lk-tap" onClick={() => act(stopTake(a.repo))}>Stop taking</Button> : null}
       </span>
       {error ? <ErrorNote what={error} /> : null}

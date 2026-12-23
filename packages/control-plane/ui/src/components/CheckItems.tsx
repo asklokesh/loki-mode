@@ -330,7 +330,7 @@ export function Decisions({ source, run, checks, initial, onAbsent, fix = null, 
       let r = retry[id];
       if (!r) { const it = dec.items.find((x) => x.id === id); r = (await postDecision(source, run, id, "not_fair", it?.note ?? undefined)).retry as RetryRequest; }
       if (!r) throw new Error("The server did not return a retry request for this item, so nothing was sent.");
-      await sendBack(r);
-      return "Sent back: a new run started from the same issue or task.";
+      const sent = await sendBack(r);
+      return `Sent back: a new run started from the same issue or task.${sent.tries_note ? ` ${sent.tries_note}` : ""}`;
     })} />;
 }

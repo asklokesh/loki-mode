@@ -12,7 +12,10 @@ const out: string[] = [];
 const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 
-const row = (o: Record<string, unknown>) => ({ source_id: "s", run_id: "r", origin_repo: "o/r", issue_ref: null, title: null, task_source: null, provider: null, model: null, started_at: "2026-11-24T10:00:00Z", ended_at: null, verdict: null, pr_url: null, pr_draft: null, cost_usd: null, partial_usd: null, measured_sessions: 0, total_sessions: 0, input_tokens: null, output_tokens: null, wall_s: null, last_seq: 0, last_event_at: null, tampered: false, conflict: false, attested: true, sig_checked: true, ...o });
+// a row as the server sends it: its label is the server's own reading
+const { effectiveVerdict } = await import(join(ROOT, "packages/control-plane/src/server/integrity.ts"));
+const labelled = <T extends { verdict: string | null; tampered: boolean; attested: boolean; sig_checked: boolean }>(r: T) => ({ effective_verdict: effectiveVerdict(r), ...r });
+const row = (o: Record<string, unknown>) => labelled({ source_id: "s", run_id: "r", origin_repo: "o/r", issue_ref: null, title: null, task_source: null, provider: null, model: null, started_at: "2026-11-24T10:00:00Z", ended_at: null, verdict: null, pr_url: null, pr_draft: null, cost_usd: null, partial_usd: null, measured_sessions: 0, total_sessions: 0, input_tokens: null, output_tokens: null, wall_s: null, last_seq: 0, last_event_at: null, tampered: false, conflict: false, attested: true, sig_checked: true, ...o });
 const none = new Set<string>();
 const ok0 = (c: unknown, w: string): void => { if (!c) throw new Error(w); };
 const { readFileSync } = await import("node:fs");

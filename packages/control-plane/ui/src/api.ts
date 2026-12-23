@@ -1,18 +1,6 @@
 // The only file that talks to the control service. Shapes mirror packages/control-plane/src/server/runs.ts (parseRun, listRuns, runDetail).
 import type { GoalRow } from "./lib/model";
 
-/** FC-08: the one display verdict. Mirrors src/server/integrity.ts effectiveVerdict (parity-tested). Plain VERIFIED only for an attested, signature-checked run. */
-export const UNCHECKED_SIG = "VERIFIED (signature not checked)";
-const SUCCESS = new Set(["VERIFIED", "ALREADY_SATISFIED"]);
-export const effectiveVerdict = (r: { verdict: string | null; tampered: boolean; attested?: boolean; sig_checked?: boolean }): string | null => {
-  if (r.tampered) return "TAMPERED";
-  if (typeof r.verdict !== "string") return r.verdict;
-  const v = r.verdict.trim().toUpperCase();
-  if (r.attested === false) return SUCCESS.has(v) ? "UNVERIFIED" : `${r.verdict} (unattested)`;
-  if (SUCCESS.has(v)) return r.sig_checked === false ? `${v} (signature not checked)` : v;
-  return r.verdict;
-};
-
 export type Verdict = "VERIFIED" | "NOT_PROVEN" | "FAILED" | "SPEC_CONFLICT" | string;
 
 export interface RunRow {
@@ -347,7 +335,7 @@ export const allowAlone = (repo: string, kind: string): Promise<LearningDone> =>
 export const takeBackAlone = (repo: string, kind: string): Promise<LearningDone> => postJson<LearningDone>("/v1/learning/alone/take-back", { repo, kind });
 
 /** in_image: the agent is in Loki's sandbox image, not on this machine; it can be used once its API key is set. */
-export interface ProviderRow { id: string; installed: boolean; in_image?: boolean; version: string | null; auth_present: boolean; tiers: Record<string, string | null> }
+export interface ProviderRow { id: string; installed: boolean; in_image?: boolean; version: string | null; auth_present: boolean; tiers: Record<string, string | null>; /** what a run on it cannot do, as loki doctor says it */ cannot?: string[] }
 export const getProviders = (): Promise<{ providers: ProviderRow[]; catalog_updated: string | null }> => get("/v1/providers");
 
 
@@ -373,7 +361,7 @@ export const continueRun = (source: string, run: string): Promise<StartAck> => p
 
 /** What every Hub start click answers once the CLI has had a moment (HUB-ACTIONS): starting or running with the new run, or exited. A refusal is a
  *  409 (code cli_refused) and throws HttpError with the CLI's own sentence, so it never reads as started. poll: GET it for the state later. */
-export interface StartAck { ok?: boolean; request_id?: string; state?: "starting" | "running" | "exited" | "refused" | "queued"; run_id?: string | null; source_id?: string | null; pid?: number; command?: string; poll?: string; change_id?: string; queued?: boolean; item_id?: string; folder?: string; app?: string; code?: string; retry_after_s?: number }
+export interface StartAck { ok?: boolean; request_id?: string; state?: "starting" | "running" | "exited" | "refused" | "queued"; run_id?: string | null; source_id?: string | null; pid?: number; command?: string; poll?: string; change_id?: string; queued?: boolean; item_id?: string; folder?: string; app?: string; code?: string; retry_after_s?: number; /** which runner a queued start waits for */ waits?: string; /** a retry that makes fewer tries than the first start asked for says so */ tries_note?: string }
 /** GET /v1/start-requests/:id: one start's state now. reason: why it was refused or exited, in the CLI's words when it said one. */
 export interface StartRequestState { id: string; kind: string; state: "starting" | "running" | "refused" | "exited"; run_id: string | null; source_id: string | null; reason: string | null; exit: number | null; tail: string[] }
 /** Reads a start's state from the poll path the click answered with (only a /v1/start-requests/ path is read). */
@@ -647,7 +635,8 @@ export type PieceState = "queued" | "running" | "waiting" | "ready" | "merged" |
 export const PIECE_STATES: readonly PieceState[] = ["queued", "running", "waiting", "ready", "merged", "closed"];
 export type ClosedBecause = "stopped" | "done" | "given_up" | "pr_closed" | "seen";
 export type ProofLabel = "verified" | "tested" | "not_proven" | "failed" | "not_checked";
-export interface WorkProof { label: ProofLabel; proven: number; total: number }
+/** sig: whether this Hub checked the signature of the run. */
+export interface WorkProof { label: ProofLabel; proven: number; total: number; sig?: "checked" | "not_checked" }
 export type WorkCounts = Record<WorkBucket, number> & { held_deploys?: number; odd?: number };
 /** The pieces of work of a period and what they came to: the one count of what was verified. cost_per_verified_usd is what all finished, fully priced work cost over the pieces of it that were verified, cost_per_verified_n says how many. */
 export interface WorkResults { since: string | null; pieces: number; ended: number; running: number; verified: number; /** say VERIFIED, with a signature this Hub did not check: not counted as verified */ unchecked: number; spend_usd: number; unpriced: number; cost_per_verified_usd: number | null; cost_per_verified_n: number }
@@ -781,7 +770,7 @@ export interface ReadyResult { ok: true; existing: boolean; pr_url: string; was_
 export const markReady = (source: string, run: string): Promise<ReadyResult> => postJson(runPath(source, run, "ready"), {});
 const RETRY_PATH = /^\/v1\/runs\/[^/]+\/[^/]+\/retry$/;
 /** Send the work back: the exact request the decisions route returned (POST to the run's own retry route, empty body). Any other path is refused here. */
-export async function sendBack(retry: RetryRequest): Promise<{ ok?: boolean; command?: string }> {
+export async function sendBack(retry: RetryRequest): Promise<{ ok?: boolean; command?: string; tries_note?: string }> {
   if (retry.method !== "POST" || !RETRY_PATH.test(retry.path)) throw new HttpError(400, "The server did not return a retry request for this run, so nothing was sent.");
   return postJson(retry.path, retry.body ?? {});
 }
@@ -869,7 +858,7 @@ export const unshareAppProof = (source: string, run: string): Promise<AppProofAn
 // ---- The engine's four lines for a piece of work, and what the server says a person can do about it (13.5.0 contract, server S/result_lines.ts, routes/needs.ts). ----
 export type Who = "you" | "loki" | "nobody";
 export interface ResultLines {
-  label: string; done: string; left: string; who: Who; next: string; command: string | null;
+  label: string; sig?: "checked" | "not_checked"; done: string; left: string; who: Who; next: string; command: string | null;
   left_items: { id: string; what: string; question: string | null; raw: string }[]; left_raw: string | null; left_count: number; can_rerun: boolean;
   ended: "finished" | "stopped" | "not_started" | "unfinished";
 }
@@ -893,7 +882,7 @@ export type NeedKind = "question" | "approval" | "hold";
 export interface Need {
   id: string; kind: NeedKind; title: string; about?: string; repo: string | null; why: string; at: string | null; link: string; run: { source_id: string; run_id: string } | null;
   question: QuestionCard | null; items: { id: string; plain: string; file: string | null }[]; pr_url: string | null; goal: { program_id: string; repo: string; run_id: string | null; lines: string[] } | null;
-  lines?: ResultLines | null; actions?: NeedAction[]; odd?: Odd | null; steps: string[]; app: AppRef | null;
+  lines?: ResultLines | null; /** the proof its row in Work shows */ proof?: WorkProof; actions?: NeedAction[]; odd?: Odd | null; steps: string[]; app: AppRef | null;
   /** recurring jobs this card is about, each with its own buttons, and old schedules that became none */ jobs?: { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }[]; left_out?: { repo: string; name: string; why: string }[];
   /** the stored reading of a finished run (routes/needs.ts riskOf); null when the run has none: no reading is never "routine" */ risk?: RiskView | null;
   /** The group it stands in, the one order of the queue (server needsQueue); repeats of one cause in one repository are one row that stands for that many, with its members. */

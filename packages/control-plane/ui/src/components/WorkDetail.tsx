@@ -4,7 +4,7 @@
 // server does not serve leaves its part out.
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, get, getDecisions, getDelivery, type DeliveryChangeView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, tabOf, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, modelsLine, isRunning, labelOf, labelWord, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, type RunTab, resultSay } from "../lib/model";
+import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, tabOf, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, modelsLine, isRunning, labelOf, labelWord, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, type RunTab, resultSay, sigUnchecked } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { copyText } from "../lib/touch";
 import { applyUndo, planUndo } from "../lib/ship";
@@ -207,11 +207,12 @@ function fileOfRaw(raw: string, plain: string): string | null {
 const Say = ({ said }: { said: { t: string; bad: boolean } | null }) => (said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null);
 
 /** The proof mark of the head: the server's reading of the work, else the run's own label and its promise count. */
-function proofOf(r: RunRow, work: WorkItem | null, running: boolean, proven: number, total: number): { label: ProofWord; n: number; total: number } {
-  if (work?.proof) return { label: proofWord(work.proof.label) ?? "Not checked yet", n: work.proof.proven, total: work.proof.total };
+function proofOf(r: RunRow, work: WorkItem | null, running: boolean, proven: number, total: number): { label: ProofWord; n: number; total: number; unchecked?: boolean } {
+  if (work?.proof) return { label: proofWord(work.proof.label) ?? "Not checked yet", n: work.proof.proven, total: work.proof.total, unchecked: sigUnchecked(work.proof) };
   const w = String(labelOf(r) ?? "").toUpperCase().replace(/_/g, " ");
   if (running || !w) return { label: "Not checked yet", n: 0, total: 0 };
   if (w === "VERIFIED") return { label: "Verified", n: proven, total };
+  if (w === "VERIFIED (SIGNATURE NOT CHECKED)") return { label: "Verified", n: proven, total, unchecked: true };
   if (w === "TESTED") return { label: "Tested", n: proven, total };
   if (w === "NOT PROVEN") return { label: "Not proven", n: proven, total };
   if (/^(FAILED|TAMPERED|SPEC CONFLICT|BLOCKED)/.test(w)) return { label: "Failed", n: proven, total };
@@ -503,6 +504,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
               <ul>{rows.map((t, i) => <li key={i} style={{ overflowWrap: "anywhere" }}>{t}</li>)}</ul>
             </Fragment>
           ) : null)}
+          {since.settled ? <p className="lk-f2 lk-sm">{since.settled === 1 ? "1 thread on the pull request was closed." : `${since.settled} threads on the pull request were closed.`}</p> : null}
         </Section>
       ) : null}
       <Section title="What to do now">{todo}</Section>
@@ -594,7 +596,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
 
   return (
     <>
-      <DetailPage title={title} state={takenBack ? undefined : state} proof={<>{takenBack ? <Tag icon="alert" tone="bad">Taken back</Tag> : null}<Proof label={pf.label} n={pf.n} total={pf.total} over={!!takenBack || state === "merged" || state === "closed"} /></>} facts={facts} actions={head} notes={notes} sections={sections} rail={rail}
+      <DetailPage title={title} state={takenBack ? undefined : state} proof={<>{takenBack ? <Tag icon="alert" tone="bad">Taken back</Tag> : null}<Proof label={pf.label} n={pf.n} total={pf.total} unchecked={pf.unchecked} over={!!takenBack || state === "merged" || state === "closed"} /></>} facts={facts} actions={head} notes={notes} sections={sections} rail={rail}
         tabs={tabs} current={at.tab} tabsLabel="Sections of this work">
         {at.tab === "open" ? promisesTab : at.tab === "change" ? changeTab : at.tab === "activity" ? activityTab : recordTab}
         {sw.view && at.tab !== "open" ? <Note tone={sw.view.phase === "refused" || sw.view.phase === "exited" ? "bad" : "ok"}>{sw.view.text}</Note> : null}

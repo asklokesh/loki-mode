@@ -1,14 +1,12 @@
 // Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and its words. No fetches, no React.
-import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type RunStatement, type WhoAmI, type WorkCaps, type WorkItem, type WorkPr } from "../api";
+import type { ChangeDetail, ChangeFact, RunRow, RunStatement, WhoAmI, WorkCaps, WorkItem, WorkPr, WorkProof } from "../api";
 
 /** Which files to read first and why, from the run's reading.order event (GET /v1/runs/:source/:run); null when the run recorded none. */
 export interface ReadingOrder { rows: { path: string; added: number; deleted: number; why: string }[]; more: number }
-/** What moved since the last review, from the run's review.since event; null when no follow-up review ran. */
-/** A proof as the server sends it, with whether this Hub checked the signature. */
-export type SignedProof = { label: "verified" | "tested" | "not_proven" | "failed" | "not_checked"; proven: number; total: number; sig?: "checked" | "not_checked" };
 /** True where a page must say beside Verified that the signature was not checked here. */
-export const sigUnchecked = (p: SignedProof | null | undefined): boolean => p?.label === "verified" && p.sig === "not_checked";
-export interface ReviewSince { closed: string[]; open: string[]; new: string[] }
+export const sigUnchecked = (p: WorkProof | null | undefined): boolean => p?.label === "verified" && p.sig === "not_checked";
+/** What moved since the last review, from the run's review.since event; null when no follow-up review ran. settled: the threads closed on the pull request. */
+export interface ReviewSince { closed: string[]; open: string[]; new: string[]; settled?: number }
 declare module "../api" {
   interface RunDetail { reading_order?: ReadingOrder | null; review_since?: ReviewSince | null }
 }
@@ -51,7 +49,8 @@ export type Tone = "ok" | "warn" | "bad" | "run" | "idle";
 export const isRunning = (r: Pick<RunRow, "status" | "verdict">): boolean => r.status === "running" || r.verdict === null;
 /** #687: a finished issue run whose pull request is still a draft can be continued: `loki start <issue>` picks up the draft's open holds on its branch. */
 export const canContinue = (r: Pick<RunRow, "status" | "verdict" | "pr_url" | "pr_draft" | "issue_ref">): boolean => !isRunning(r) && !!r.pr_url && r.pr_draft === true && !!(r.issue_ref ?? "").trim();
-export const verdictOf = (r: RunRow): string | null => r.effective_verdict ?? effectiveVerdict(r);
+/** The label the server decided (server integrity.ts effectiveVerdict); this page never works one out. */
+export const verdictOf = (r: RunRow): string | null => r.effective_verdict ?? null;
 const up = (r: RunRow): string => String(verdictOf(r) ?? "").toUpperCase();
 
 /** The one display mapper (label definition version 1): the four labels, and the words for a run that ended without one (hold_labels.ts LABELS has the same). */
@@ -533,14 +532,15 @@ export function fixNote(o: { can: boolean; whyNot: string | null; prUrl: string 
 /** "queued": the work queue took the start (the server answers state "queued"); a runner picks it up, so nothing on this screen waits for it. */
 export type StartPhase = "starting" | "running" | "refused" | "exited" | "queued";
 export const QUEUED_TEXT = "Queued. A runner will pick this up.";
-export function startView(a: { state?: string; run_id?: string | null; source_id?: string | null; reason?: string | null; tail?: string[]; queued?: boolean } | null, error: string | null = null): { phase: StartPhase; text: string; run: { source_id: string; run_id: string } | null } {
+export function startView(a: { state?: string; run_id?: string | null; source_id?: string | null; reason?: string | null; tail?: string[]; queued?: boolean; tries_note?: string } | null, error: string | null = null): { phase: StartPhase; text: string; run: { source_id: string; run_id: string } | null } {
   const last = (a?.tail ?? []).filter((l) => l.trim()).slice(-1)[0] ?? null;
+  const note = a?.tries_note ? ` ${a.tries_note}` : "";
   if (error) return { phase: "refused", text: error, run: null };
-  if ((a?.state === "queued" || (a?.queued === true && a?.state !== "refused")) && !a?.run_id) return { phase: "queued", text: QUEUED_TEXT, run: null };
+  if ((a?.state === "queued" || (a?.queued === true && a?.state !== "refused")) && !a?.run_id) return { phase: "queued", text: `${QUEUED_TEXT}${note}`, run: null };
   if (a?.state === "refused") return { phase: "refused", text: a.reason ?? last ?? "Loki refused to start this.", run: null };
   if (a?.state === "exited" && !a.run_id) { const why = a.reason ?? last; return { phase: "exited", text: `The start ended before a run began${why ? `: ${why}` : "."}`, run: null }; }
   if ((a?.state === "running" || a?.state === "exited") && a.run_id && a.source_id) return { phase: "running", text: "The new attempt is running.", run: { source_id: a.source_id, run_id: a.run_id } };
-  return { phase: "starting", text: "Starting. Waiting for Loki to begin the run.", run: null };
+  return { phase: "starting", text: `Starting. Waiting for Loki to begin the run.${note}`, run: null };
 }
 
 /** What a continued attempt carries over (the intake event's continued_from.continues), when the run recorded it. */

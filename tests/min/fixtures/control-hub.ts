@@ -1063,7 +1063,17 @@ await leg("HUBQ remote: a non-loopback Hub queues start and start-issues for the
   const r = await postR(t, "/v1/start", { body: { target: "zeta/svc#9", model: "sonnet" }, tok: QTOK });
   eq([r.status, r.json.state], [200, "queued"], `start ${JSON.stringify(r.json)}`);
   const tries = await postR(t, "/v1/start", { body: { target: "zeta/svc#12", tries: 3 }, tok: QTOK });
-  eq([tries.status, tries.json.code], [400, "tries_not_queued"], "more than one try is refused, never run once without a word");
+  eq([tries.status, tries.json.item.request.tries, tries.json.waits], [200, 3, "Waits for a runner that can make several tries."], "several tries are queued, and say which runner they wait for");
+  const take = (can?: string[]) => postR(t, "/v1/queue/lease", { body: { owner: "pod-1", kinds: ["start"], repo: "zeta/svc", ...(can ? { can } : {}) }, tok: QTOK });
+  eq((await take()).json.item?.ref, "zeta/svc#9", "a runner that does not say it can make several tries gets the other item");
+  t.db.$client.query("update queue_items set state = 'done' where ref = 'zeta/svc#9'").run();
+  eq((await take()).json.item, null, "and nothing when only the start with several tries is left");
+  eq((await take(["tries"])).json.item?.request.tries, 3, "one that says so gets it, with its number");
+  t.db.$client.query("update queue_items set state = 'done', result = '{\"run_id\":\"e10-three\"}' where ref = 'zeta/svc#12'").run();
+  await put(t, "pod-src", "e10-three", { repo: "zeta/svc", issue: "zeta/svc#12", verdict: "FAILED", started: { change_id: tries.json.item.change_id, started_by: `queue:${tries.json.item_id}` } }, QTOK);
+  const again = (await postR(t, "/v1/runs/pod-src/e10-three/retry", { tok: QTOK })).json;
+  eq([again.tries, again.tries_before, again.tries_note], [1, 3, "This start makes one try. The first start asked for 3."], "a retry says how many tries it makes");
+  t.db.$client.query("update queue_items set state = 'done' where ref = 'zeta/svc#12'").run();
   const brief = await postR(t, "/v1/start", { body: { target: "write a readme" }, tok: QTOK });
   eq([brief.status, brief.json.code], [400, "not_queueable"], "a brief is not queueable");
   const many = await postR(t, "/v1/repos/start-issues", { body: { repo: "zeta/svc", numbers: [10, 11], per_run_usd: 3 }, tok: QTOK });
@@ -1886,6 +1896,54 @@ await leg("an answer on the issue: a member's own words only, made after the swi
   eq(asked.some((p) => p.includes("upstream/lib")), false, "the members of a repository not held here steer nothing");
   t.close();
 });
+// Plants, each alone: answer_comments not read in may(); the comment_acts row not written; UNMARKED gone; claimTake's answer not read.
+await leg("words on Loki's pull request: off unless asked, once for the same words, never Loki's own, never past the number a day", async () => {
+  let body = "please rename it";
+  const gh = async (args: string[]) => {
+    const p = args[1] ?? "", said = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
+    if (p === "repos/acme/api/pulls/41") return said({ state: "open", head: { sha: "a".repeat(40) }, created_at: "2026-01-01T00:00:00Z", body: "" });
+    if (p.startsWith("repos/acme/api/issues/41/comments")) return said([{ id: 1, body, user: { login: "mia", type: "User" }, created_at: "2026-12-02T00:00:00Z" }]);
+    if (p.includes("/collaborators/")) return said({ permission: "write" });
+    if (args.includes("graphql")) return said({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
+    if (args.includes("--paginate")) return said([]);
+    return { code: 1, stdout: "", stderr: "stub" };
+  };
+  const real = globalThis.setInterval, fns: (() => void)[] = [], dir = join(T, "words");
+  mkdirSync(join(dir, "repo"), { recursive: true });
+  globalThis.setInterval = ((f: () => void, ms?: number) => { if (ms === 60_000) fns.push(f); return real(f, ms); }) as typeof setInterval;
+  let t: App;
+  try { t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, queue: true, ghImpl: gh as never }); } finally { globalThis.setInterval = real; }
+  const clock = Date.now;
+  let ahead = 0;
+  Date.now = () => clock() + ahead; // each pull request is read at most every 2 minutes
+  try {
+    const sql = t.db.$client, tick = async () => { ahead += 180_000; for (const f of fns) f(); await Bun.sleep(300); };
+    const items = () => (sql.query("select count(*) n from queue_items").get() as { n: number }).n;
+    await put(t, "s1", "w-pr", { repo: "acme/api", issue: "acme/api#1", title: "Rename", verdict: "FAILED" });
+    sql.query("update runs set pr_url = ? where run_id = 'w-pr'").run(PRU(41));
+    const org = onSwitch(t, "backlog");
+    sql.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at) values (?, 'acme/api', 1, '[\"ready\"]', 1, 'owner', ?)").run(org, ts());
+    await tick();
+    eq(items(), 0, "switched off");
+    sql.query("update backlog_take set answer_comments = 1").run();
+    body = "<!-- loki-respond -->\ndone";
+    await tick();
+    body = "Loki workspace `w` run `r`";
+    await tick();
+    eq(items(), 0, "Loki's own words, marked or not");
+    body = "please rename it";
+    await tick();
+    sql.query("update queue_items set state = 'done'").run();
+    await tick();
+    eq(items(), 1, "one comment, one item, and a second tick starts none");
+    body = "and the test too";
+    await tick();
+    eq(items(), 1, "a full day starts none");
+  } finally {
+    Date.now = clock;
+    t.close();
+  }
+});
 // Plant: sweepAsk judging a database server's rows by this machine's process ids.
 await leg("ask on a database server: another Hub's running answer is left alone, and one older than any answer takes gives its place back", async () => {
   const store = await import(join(CP, "ask/store.ts")), { sweepAsk } = await import(join(CP, "server/routes/ask.ts"));
@@ -2050,6 +2108,7 @@ await leg("a start with tries 2 hands the engine two tries; one or none hands it
   const seven = await post(t, "/v1/start", { body: { target: "sort the imports", repo: "repo", tries: 7 } });
   eq([seven.status, spawned.length - s0], [400, 2], "refused, nothing started");
   t.close();
+});
 // The 13.34.0 join. Plants: decidedBefore skips the r.j.decision check or the org check; montrics keeps a judge event of usd 0; shortText cuts by
 // a count of words; mergeLine drops the draft or the done condition; armByPerson does not read the run record.
 await leg("a hole decided does_not_apply in one repository shows that decision on the same hole in another, until it has its own or the first is withdrawn", async () => {

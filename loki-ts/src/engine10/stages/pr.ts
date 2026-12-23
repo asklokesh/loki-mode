@@ -592,7 +592,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   if ((rows.length || closed.length) && change && !localOk && (verdict !== "FAILED" || sealedReceipt?.["head_sha"] === pushedSha) && stillHeld()) {
     const host = statusHost ?? (await import("../../integrations/github.ts")).githubAdapter(); // a host without the call changes nothing
     const at = await host.placeFindings?.({ repoDir: ctx.repoDir, pinnedOrigin, env: statusHost ? hostEnv(statusHost, env) : env, change, head: pushedSha, rows: rows.map((r) => ({ ...r, text: noLocalPaths(r.text, ctx.repoDir) })), closed });
-    if (at?.ok) ctx.emit("pr.findings" as EventType, "pr", { placed: at.value.placed, settled: at.value.settled, skipped: at.value.skipped });
+    if (at?.ok) ctx.emit("pr.findings", "pr", { placed: at.value.placed, settled: at.value.settled, skipped: at.value.skipped });
     const unplaced = at?.ok ? at.value.skipped.filter((x) => rows.some((r) => r.id === x.id)).length : 0, unsettled = at?.ok ? at.value.skipped.length - unplaced : 0;
     const miss = !at ? null : !at.ok ? at.reason : [unplaced ? `${unplaced} of ${rows.length} findings were not placed at a line and stay in the pull request text` : "", unsettled ? `${unsettled} threads of closed findings were left as they were` : ""].filter(Boolean).join("; ") || null;
     if (miss) process.stderr.write(`loki: ${miss}\n`);

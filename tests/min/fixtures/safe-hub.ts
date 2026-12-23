@@ -97,12 +97,12 @@ try {
   put("run.completed", { verdict: "VERIFIED", not_proven: [] });
   rebuildRun(db, SRC, RUN);
   const { resultLines } = await import(join(CP, "server/result_lines.ts"));
-  const read = (tampered: number, attested: number, signed: number): { label: string; can_rerun: boolean } | null => {
+  const read = (tampered: number, attested: number, signed: number): { label: string; sig: string; can_rerun: boolean } | null => {
     sqlite.query("update runs set tampered = ?, attested = ?, sig_checked = ? where source_id = ? and run_id = ?").run(tampered, attested, signed, SRC, RUN);
     return resultLines(db, SRC, RUN);
   };
   const said = [read(0, 1, 1), read(0, 1, 0), read(0, 0, 0), read(1, 0, 0)];
-  say(said[0]?.label === "VERIFIED" && said[1]?.label === "VERIFIED (signature not checked)" && said[2]?.label === "UNVERIFIED" && said[3]?.label === "TAMPERED" && said[2]?.can_rerun === false && said[3]?.can_rerun === false, "the four lines carry the label the record supports", JSON.stringify(said));
+  say(said[0]?.label === "VERIFIED" && said[1]?.label === "VERIFIED" && said[1]?.sig === "not_checked" && said[2]?.label === "UNVERIFIED" && said[3]?.label === "TAMPERED" && said[2]?.can_rerun === false && said[3]?.can_rerun === false, "the four lines carry the label the record supports", JSON.stringify(said));
   // What an independent check ran and printed (#931): the owner reads it on the run; no route an agent's credential may read gives it, by any name. Every GET
   // route of one run is walked, so a new one is held to it. Planted defect: runs.ts saidToPerson without its actor check.
   const repo = join(T, "withheld"), dir = join(repo, ".loki/runs", RUN), MARK = "wanted 2 but got 3"; mkdirSync(dir, { recursive: true });
