@@ -233,6 +233,8 @@ r="$(verdict --pubkey "$PP/good/pubkey.jwk" "$PP/good/flip.dsse.json")"
 [ "$r" = "1 TAMPERED" ] && ok "passport: one changed payload character is TAMPERED" || bad "flipped passport gave: $r"
 r="$(pp "$PP/bad" "$PP/k.pem")"
 case "$r" in MISSING*"not issued"*) ok "passport: a NOT PROVEN run gets none ($r)" ;; *) bad "NOT_PROVEN passport leg gave: $r" ;; esac
+r="$(cd "$ROOT/loki-ts" && env RUN="$T/old-passport/.loki/runs/e10-old" bun -e 'const fs = await import("node:fs"), b = await import("./src/util/receipt_bundle.ts"); fs.mkdirSync(process.env.RUN, { recursive: true }); fs.copyFileSync("../tests/min/fixtures/receipt-without-proof/receipt.json", process.env.RUN + "/receipt.json"); const p = await b.buildPassport(process.env.RUN, process.env); console.log(p.missing ?? "issued");' 2>&1 | tail -1)"
+case "$r" in "not issued: run outcome NOT_PROVEN (its receipt holds no record of a check that fails without the change"*) ok "passport: a run sealed VERIFIED with no proof record is told why it gets none" ;; *) bad "passport reason for an older VERIFIED run: $r" ;; esac
 r="$(pp "$PP/leak" "$PP/k.pem")"
 case "$r" in MISSING*"local paths"*) ok "passport: a receipt holding \$HOME is not published" ;; *) bad "leaked-path passport leg gave: $r" ;; esac
 r="$(pp "$PP/good" "$PP/k.pem" LOKI_PR_PASSPORT=0)"
