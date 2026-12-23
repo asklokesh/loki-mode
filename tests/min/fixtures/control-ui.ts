@@ -2113,6 +2113,19 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         }
         await p.close();
       });
+      await leg("montrics: every column of the split is reachable at 375, 1024 and 1300 wide, inside the table's own box and with no sideways page scroll", async () => {
+        const p = await open(`${F}#montrics`, 1300, "light", "[data-testid=montrics-split] td");
+        for (const width of [1300, 1024, 375]) {
+          await p.setViewportSize({ width, height: width < 620 ? 812 : 900 }); await p.waitForTimeout(400);
+          const got = await p.evaluate(() => {
+            const last = document.querySelector("[data-testid=montrics-split] thead th:last-child")!; last.scrollIntoView({ block: "center", inline: "nearest" });
+            const r = last.getBoundingClientRect();
+            return [document.querySelectorAll("[data-testid=montrics-split] thead th").length, last.textContent, r.right <= innerWidth + 1 && r.left >= 0, document.documentElement.scrollWidth <= innerWidth + 1];
+          });
+          eq(got, [8, "Spent", true, true], `${width} wide: columns, the last one in view, no page scroll`);
+        }
+        await p.close();
+      });
       await leg("frame D2c: a folder with no remote is on the Repositories page, its own page holds its work, All work narrows to it, and nothing says Loki did not work there; a recorded repository with no run is listed too", async () => {
         const p = await open(`${W}#repo/plain-folder`, 1280, "light", "tr[data-row]");
         const text = (): Promise<string> => p.evaluate(() => document.body.innerText);
