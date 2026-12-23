@@ -1602,6 +1602,13 @@ await leg("J10 an app that does not answer is never read as a journey that fails
     await new Promise<void>((r) => drops.listen(port, "127.0.0.1", () => r()));
     try {
       eq(await ask(), false, "a route that drops the connection");
+      eq(journeys.journeysState(dir).journeys[0].live.dropped, true, "kept as a dropped connection, not a wrong answer"); // plant: no dropped mark
+      // a script that catches the failure and says nothing of it is still seen, and so is a route a browser would read
+      const { routeDrops, runScript } = await import(src("features/app_proof.ts"));
+      const quiet = join(dir, "quiet.mjs");
+      writeFileSync(quiet, 'try { await fetch(process.env.APP_URL + "/hello"); } catch { process.exit(1); }');
+      const said = await runScript(quiet, `http://127.0.0.1:${port}`, "quiet", 1, { dir: join(dir, "quiet") });
+      eq([said.state, said.dropped, await routeDrops(`http://127.0.0.1:${port}`, ["GET /hello"]), await routeDrops(`http://127.0.0.1:${port}`, ["GET /other", "POST /hello"])], ["not_shown", true, true, false], "a quiet script, and the routes");
     } finally {
       drops.closeAllConnections();
       drops.close();
@@ -1641,9 +1648,15 @@ await leg("J9 taking a kind back reaches a merge that is armed already: the comm
 await leg("J13 a change is blamed for a failing live journey only on two separate looks at its own build, after a pass on the build before; every other case says why not", async () => { // plant: sure on the first look; sure for any live build
   const { localDeps, liveNowAndThen } = await import(src("ship/deliver_local.ts"));
   const { step, newRecord, writeRecord: keepRecord } = await import(src("ship/deliver.ts"));
-  let how: "up" | "down" | "wrong" = "up";
-  const live = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (q) => (how === "down" ? new Response("no", { status: 503 }) : how === "wrong" && !q.url.endsWith("/health") ? new Response("no", { status: 404 }) : new Response("page /hello")) });
-  const url = `http://127.0.0.1:${live.port}`;
+  let how: "up" | "down" | "wrong" | "drop" = "up";
+  const { createServer } = await import("node:http");
+  const live = createServer((q, a) => {
+    if (how === "drop" && q.url === "/hello") return void q.socket.destroy();
+    a.statusCode = how === "down" ? 503 : how === "wrong" && q.url !== "/health" ? 404 : 200;
+    a.end(a.statusCode === 200 ? "page /hello" : "no");
+  });
+  await new Promise<void>((done) => live.listen(0, "127.0.0.1", () => done()));
+  const url = `http://127.0.0.1:${(live.address() as { port: number }).port}`;
   try {
     /** Build A is live and was looked at, then build B of the change goes live. passed: what the app said while A was live. */
     const world = async (passed = true) => {
@@ -1730,8 +1743,22 @@ await leg("J13 a change is blamed for a failing live journey only on two separat
     r = await step(older(r), w.deps);
     eq([now(w.dir, "production").commit, r.done.filter((k: string) => k.startsWith("take_back:"))], [w.a, [`take_back:production:web:${w.b}`]], `taken back to the build before: ${r.waits} / ${r.steps.at(-1).say}`);
     yes(r.steps.at(-1).say.includes("took the build back from production of web"), r.steps.at(-1).say);
+    // a dropped connection starts no take-back, on either look; two wrong answers after it do. Plant: blameOf without the dropped rule
+    for (const [one, two] of [["drop", "drop"], ["wrong", "drop"], ["drop", "wrong"]] as const) {
+      w = await world();
+      how = one;
+      r = await step(w.r, w.deps);
+      how = two;
+      r = await step(older(r), w.deps);
+      nothing(w, r, "A connection was closed before the app answered", `${one} then ${two}`);
+      yes(String(r.waits).includes("So Loki took nothing back. A person decides.") && String(r.waits).includes("loki deliver undo 7 1 --by NAME"), r.waits);
+    }
+    how = "wrong";
+    r = await step(older(r), w.deps);
+    eq(r.done.filter((k: string) => k.startsWith("take_back:")), [`take_back:production:web:${w.b}`], `two wrong answers: ${r.waits}`);
   } finally {
-    live.stop(true);
+    live.closeAllConnections();
+    live.close();
   }
 });
 

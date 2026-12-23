@@ -26,7 +26,7 @@ export const NOT_DETECTED = "the script does not detect the missing behaviour";
 
 export type LineState = "shown" | "not_shown" | "not_runnable";
 export interface LineScript { n: number; line: string; kind: "http" | "browser"; routes: string[]; script: string | null }
-export interface Outcome { state: LineState; reason: string; recording: string | null; /** the script ended on a connection nobody answered, so its failure says nothing about the app */ unanswered?: true }
+export interface Outcome { state: LineState; reason: string; recording: string | null; /** the script ended on a connection nobody answered, so its failure says nothing about the app */ unanswered?: true; /** the script failed and a connection it made was closed before the answer: the app may have failed, or something between it and Loki */ dropped?: true }
 export interface StubOut { result: "fails" | "passes" | "not_run"; reason: string }
 export interface LineRecord { n: number; line: string; kind: "http" | "browser"; routes: string[]; script_file: string | null; /** Of the script as it was run: a kept script that no longer matches is not run again. */ script_sha256: string | null; local: Outcome; stub_out: StubOut; live: Outcome | null; state: LineState; reason: string }
 export interface AppProof {
@@ -78,6 +78,24 @@ export function parseScripts(text: string | null, lines: readonly string[]): Lin
 // A connection that was made and then closed (ECONNRESET, UND_ERR_SOCKET) is not here: an app that answers and drops one route failed by itself. Whether it
 // answers at all is asked apart (appAnswers).
 const NO_CONNECTION = /\b(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|UND_ERR_(CONNECT|HEADERS|BODY)_TIMEOUT|ERR_(CONNECTION_(REFUSED|TIMED_OUT)|NAME_NOT_RESOLVED|TIMED_OUT|ADDRESS_UNREACHABLE)\w*)\b/;
+/** A connection that was made and then closed. */
+const DROPPED = /\b(ECONNRESET|ECONNABORTED|EPIPE|UND_ERR_SOCKET|ERR_CONNECTION_(RESET|CLOSED|ABORTED)|ERR_EMPTY_RESPONSE)\b|\bsocket hang up\b|\bother side closed\b/;
+/** Loaded before a check script, so a fetch the script catches and says nothing of is still seen: it leaves a file in the script's own folder. */
+const WATCH_FETCH = `import { writeFileSync } from "node:fs"; const f = globalThis.fetch; globalThis.fetch = async (...a) => { try { return await f(...a); } catch (e) { if (${DROPPED}.test([e?.cause?.code, e?.cause?.message, e?.message].join(" "))) writeFileSync(process.env.RECORD_DIR + "/dropped", ""); throw e; } };`;
+/** Whether one of the routes that can be read without changing anything closes the connection now: a browser script does not always say so. */
+export async function routeDrops(url: string, routes: readonly string[], timeoutMs = 10_000): Promise<boolean> {
+  for (const r of routes) {
+    const path = /^(?:GET\s+)?(\/[^\s:]*)$/.exec(r.trim())?.[1];
+    if (path === undefined) continue;
+    try {
+      await (await fetch(new URL(url.replace(/\/+$/, "") + path), { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) })).arrayBuffer();
+    } catch (e) {
+      const c = e as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+      if (DROPPED.test([c.code, c.message, c.cause?.code, c.cause?.message].join(" ")) || /socket connection was closed/i.test(String(c.message))) return true;
+    }
+  }
+  return false;
+}
 /** Whether anything answers at the app's address. No connection, no answer in ten seconds and 502, 503 or 504 (a door with nothing behind it) are no; any other answer, an error page too, is the app's own. */
 export async function appAnswers(url: string, timeoutMs = 10_000): Promise<boolean> {
   try {
@@ -105,13 +123,14 @@ export function runScript(file: string, url: string, tag: string, n: number, o: 
       if (done) return;
       done = true; if (timer) clearTimeout(timer);
       writeFileSync(`${rec}.log`, maskOutbound(tail(out, 20_000)) + (out.endsWith("\n") || out === "" ? "" : "\n"));
+      const dropped = state === "not_shown" && (DROPPED.test(out) || readdirSync(recordDir).includes("dropped"));
       const video = readdirSync(recordDir).filter((f) => f.endsWith(".webm")).sort().pop();
       let recording = `${APP_PROOF_DIR}/line-${n}.${tag}.log`;
       if (video) { copyFileSync(join(recordDir, video), `${rec}.webm`); recording = `${APP_PROOF_DIR}/line-${n}.${tag}.webm`; }
-      resolve({ state, reason: maskOutbound(reason).slice(0, 300), recording, ...(unanswered ? { unanswered: true as const } : {}) });
+      resolve({ state, reason: maskOutbound(reason).slice(0, 300), recording, ...(unanswered ? { unanswered: true as const } : {}), ...(dropped ? { dropped: true as const } : {}) });
     };
     let child;
-    try { child = spawn("node", [file], { cwd: o.dir, env: { ...scriptEnv(), ...(o.env ?? {}), APP_URL: url, RECORD_DIR: recordDir }, stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { settle("not_runnable", `could not start node: ${(e as Error).message}`); return; }
+    try { child = spawn("node", ["--import", `data:text/javascript,${encodeURIComponent(WATCH_FETCH)}`, file], { cwd: o.dir, env: { ...scriptEnv(), ...(o.env ?? {}), APP_URL: url, RECORD_DIR: recordDir }, stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { settle("not_runnable", `could not start node: ${(e as Error).message}`); return; }
     child.stdout.on("data", (d: Buffer) => { out += d.toString("utf8"); });
     child.stderr.on("data", (d: Buffer) => { out += d.toString("utf8"); });
     child.on("error", (e) => settle("not_runnable", `could not start node: ${e.message}`));

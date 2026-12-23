@@ -20,9 +20,9 @@ export interface DeliveryRecord { v: 1; repo: string; change: string; pr_url: st
 type R<T = undefined> = AdapterResult<T>;
 /** How many minutes one look at the live app holds, and the least time between the two looks that blame a change. */
 export const JOURNEYS_EVERY = 10;
-export interface LiveLook { at: string; target: string; build: string; ids: string[] }
+export interface LiveLook { at: string; target: string; build: string; ids: string[]; dropped?: true }
 /** A journey that fails in one place of the live app. ids: the failing journeys this build can be blamed for; none, and `why` says why not. */
-export interface LiveFail { target: string; environment: Environment; build: string; ids: string[]; why: string | null }
+export interface LiveFail { target: string; environment: Environment; build: string; ids: string[]; why: string | null; /** every one of the ids failed on a closed connection, none on a wrong answer */ dropped?: true }
 export interface JourneysAsked { may: boolean; reasons: string[]; fails?: LiveFail[]; /** when the journeys ran: a kept answer keeps its time, so it stays one look */ looked_at?: string }
 export interface DeliverDeps {
   now(): Date;
@@ -543,7 +543,7 @@ async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string):
 
 const clock = (at: string): string => `${at.slice(0, 16).replace("T", " ")} UTC`;
 /** Whether this change broke what fails on the live app. Sure only when its own build is the live one in every failing place, the journey passed on the build
- *  before and never on this one, and it failed on two separate looks. Everything else is not sure, and `why` says which part is missing. */
+ *  before and never on this one, and it gave a wrong answer on two separate looks. Everything else is not sure, and `why` says which part is missing. */
 export function blameOf(r: DeliveryRecord, a: JourneysAsked): { sure: boolean; why: string; live_fail: LiveLook | null } {
   const unsure = (why: string, live_fail: LiveLook | null = null) => ({ sure: false, why, live_fail });
   const fails = a.fails ?? [];
@@ -555,7 +555,11 @@ export function blameOf(r: DeliveryRecord, a: JourneysAsked): { sure: boolean; w
   }
   const was = r.live_fail;
   const same = was && fails.some((f) => f.target === was.target && f.build === was.build && f.ids.some((id) => was.ids.includes(id)));
-  const first = same ? was : { at: a.looked_at, target: fails[0]!.target, build: fails[0]!.build, ids: fails[0]!.ids };
+  const now: LiveLook = { at: a.looked_at, target: fails[0]!.target, build: fails[0]!.build, ids: fails[0]!.ids };
+  const first = same ? was : now;
+  // a proxy or a network can drop one route of a good build, so a dropped connection never starts a take-back: both looks have to be wrong answers
+  const dropped = fails.some((f) => f.dropped);
+  if (dropped || first.dropped) return unsure("A connection was closed before the app answered, which something between Loki and the app can do too, so Loki does not say this change broke it.", dropped ? { ...now, dropped: true } : now);
   if (Date.parse(a.looked_at) - Date.parse(first.at) < JOURNEYS_EVERY * 60_000) return unsure(`It was seen to fail once, at ${clock(first.at)}. Loki looks again before it says this change broke it.`, first);
   return { sure: true, why: `Loki read that this change broke it: it failed at ${clock(first.at)} and again at ${clock(a.looked_at)}.`, live_fail: first };
 }
