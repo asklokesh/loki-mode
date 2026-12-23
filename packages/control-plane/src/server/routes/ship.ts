@@ -47,7 +47,8 @@ import { deliveryOf, type DeliveryAsks } from "../../../../../loki-ts/src/ship/d
 import { journeysState, type JourneysState } from "../../../../../loki-ts/src/ship/journeys.ts";
 import { deliverState } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
-import { auditSteps, cliAnswer } from "../follow.ts";
+import { auditSteps, cliAnswer, repairHeld, startRepair } from "../follow.ts";
+import { personKey } from "../auth.ts";
 import { getLine, lineId, runOfFiring, turnOff, turnOn, upsertLine } from "../../db/lines.ts";
 import { problemsOf, setClosing, type ProblemRow, type ProblemState } from "../../db/problems.ts";
 import { effectiveVerdict } from "../integrity.ts";
@@ -403,8 +404,8 @@ export function mergeDoor(ctx: RouteCtx): MergeDoor {
   };
 }
 
-/** Under each change that was taken back, what Loki did about a repair (the newest delivery.repair row of follow.ts that says something). */
-export function withRepairs<V extends DeliveryAsks>(db: Db, v: V, repo: string): V & { taken_back: (V["taken_back"][number] & { repair: { say: string; work: string | null } | null })[] } {
+/** Under each change that was taken back, what Loki did about a repair (the newest delivery.repair row of follow.ts that says something), and whether this caller may start one. */
+export function withRepairs<V extends DeliveryAsks>(db: Db, v: V, repo: string): V & { taken_back: (V["taken_back"][number] & { repair: { say: string; work: string | null } | null; can_repair: boolean })[] } {
   const sqlite = db.$client, org = tenantOf(db, repo) ?? tenantOf(db, null) ?? "";
   const repairOf = (change: string): { say: string; work: string | null } | null => {
     const rows = sqlite.query("select detail from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ? order by id desc").all(`${repo}#${change}`, org) as { detail: string }[];
@@ -416,7 +417,9 @@ export function withRepairs<V extends DeliveryAsks>(db: Db, v: V, repo: string):
     }
     return null;
   };
-  return { ...v, taken_back: v.taken_back.map((t) => ({ ...t, repair: repairOf(t.change) })) };
+  const may = deliveryRole().act;
+  const canRepair = (change: string): boolean => may && repairHeld(db, org, repo, change, v.changes.find((c) => c.change === change)?.run_id ?? null) === null;
+  return { ...v, taken_back: v.taken_back.map((t) => ({ ...t, repair: repairOf(t.change), can_repair: canRepair(t.change) })) };
 }
 
 /** The GET and POST routes of delivery and journeys. A POST is a person's: each runs the command the terminal runs, in the repository's folder, and leaves one audit row. */
@@ -533,6 +536,11 @@ function mountDelivery(ctx: RouteCtx): void {
     return [["deploy", "yes", "--target", target, "--environment", "production", "--commit", commit, "--by", by, "--via", "hub"], ["deliver", "step", "--json"]];
   });
   post("/v1/ship/delivery/wrong-call", "delivery.wrong_call", "act", (b, by) => (CHANGE.test(text(b, "change")) ? [signed("deliver", by, "wrong-call", text(b, "change"))] : "Name the change."));
+  // the person's press for the repair of a taken back change: it needs no switch, and one change gets one repair, whoever starts it
+  post("/v1/ship/delivery/repair", "delivery.repair_asked", "act", (b) => (CHANGE.test(text(b, "change")) ? [] : "Name the change."), undefined, async (b, repo, org, by) => {
+    const done = startRepair(ctx.db, { dir: repoDirsOf(ctx.db, repo)[0]!, org: org ?? tenantOf(ctx.db, null) ?? "", repo, change: text(b, "change"), by: { key: personKey(currentActor()), label: by }, env: process.env });
+    return { ...done, code: done.ok ? undefined : "no_repair" };
+  });
   post("/v1/ship/journeys/propose", "journey.propose", "act", (_b, by) => [signed("journeys", by, "propose")]);
   for (const verb of ["confirm", "remove"] as const) post(`/v1/ship/journeys/${verb}`, `journey.${verb}`, "admin", (b, by) => (JOURNEY_ID.test(text(b, "id")) ? [signed("journeys", by, verb, text(b, "id"))] : "Name the journey."));
   post("/v1/ship/journeys/check", "journey.check", "act", (_b, by) => [signed("journeys", by, "check")]);

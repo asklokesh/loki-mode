@@ -91,5 +91,43 @@ await leg("S1: stand-ins show the order and who takes over; the yes button only 
   ok(modelsLine?.([{ type: "receipt.sealed", data: { route_line: "The model changed during the run: a stopped answering, and b took over" } }])?.includes("b took over") && modelsLine([{ type: "receipt.sealed", data: {} }]) === null, "the work page has the line the pull request has");
   ok(draw(si.StandInsView, { a: null, error: { status: 403, message: "x" }, onRetry: noop, onYes: noop, onBack: noop }).includes(si.STAND_INS_NOT_ALLOWED), "not allowed");
 });
+await leg("P1: a person's press starts one repair with the switch off, also for a change a person took back; a second press and an open stop start none", async () => {
+  const T = process.argv[3]!, cp = (p: string): string => join(ROOT, "packages/control-plane/src", p), src = (p: string): string => join(ROOT, "loki-ts/src", p);
+  const { spawnSync } = await import("node:child_process"), { mkdirSync } = await import("node:fs");
+  const { createApp } = await import(cp("server/app.ts")), schema = await import(cp("db/schema.ts")), { deliveryPass, startRepair } = await import(cp("server/follow.ts"));
+  const { withRepairs } = await import(cp("server/routes/ship.ts")), { recordAction } = await import(cp("server/audit.ts")), { tenantOf } = await import(cp("db/tenancy.ts"));
+  const { newRecord, writeRecord } = await import(src("ship/deliver.ts")), { shipRecordDir } = await import(src("ship/ledger.ts"));
+  const dir = join(T, "pressed"), repo = "acme/pressed";
+  mkdirSync(dir, { recursive: true });
+  for (const a of [["init", "-q", "-b", "main"], ["remote", "add", "origin", `https://github.com/${repo}.git`]]) spawnSync("git", a, { cwd: dir });
+  const h = createApp({ dbPath: ":memory:", repoDir: join(T, "no-such-folder") }), sql = h.db.$client;
+  h.db.delete(schema.localRepos).run();
+  h.db.insert(schema.localRepos).values({ sourceId: "0000000000000001", realpath: dir, name: "pressed", discoveredAt: new Date().toISOString() }).run();
+  const org = tenantOf(h.db, repo) ?? tenantOf(h.db, null) ?? "", at = new Date().toISOString(), ids = { goal: null, work: null, run: null, session: null };
+  const back = (change: string, by: string | null): void => {
+    const step = { n: 1, at, state: "watching", act: "take_back", by, say: "It was taken back.", ok: true, undo: null, undone: false, ids, trace_id: null };
+    const rec = newRecord({ repo, change, pr_url: `https://github.com/${repo}/pull/${change}`, branch: "loki/x", base: "main", title: "Paging", head: "aaa", run_id: null, ids, trace_id: null, targets: [], now: new Date() });
+    writeRecord(shipRecordDir(dir), { ...rec, state: "taken_back", steps: [step] });
+  };
+  const items = (): number => (sql.query("select count(*) n from queue_items").get() as { n: number }).n;
+  const press = (change: string) => startRepair(h.db, { dir, org, repo, change, by: { key: "owner", label: "Asha" }, env: process.env });
+  back("7", "Dana");
+  const step = { n: 2, at, state: "taken_back", act: "pause", by: null, say: "It was taken back.", ok: true, change: "7" };
+  await deliveryPass(h.db, { run: async () => ({ exit: 0, stdout: `${JSON.stringify({ ok: true, say: "done", steps: [step] })}\n`, stderr: "" }) });
+  ok(items() === 0, "the pass starts none for a change a person took back");
+  const first = press("7");
+  ok(first.ok && first.say === "Loki started a repair for this change, asked by Asha." && items() === 1, first.say);
+  ok(press("7").say === "A repair for this change was already started." && items() === 1, "a second press starts none");
+  back("8", null);
+  sql.query("insert into stops (id, kind, target, stopped_by, stopped_at) values ('s1', 'all', '', 'owner', ?)").run(at);
+  ok(press("8").say === "Everything is stopped, so no repair starts." && items() === 1, "a stop refuses");
+  sql.query("delete from stops").run();
+  recordAction(sql, { actor: "loki-control", kind: "delivery.repair", target: `${repo}#8`, result: "refused", org, detail: JSON.stringify({ say: "It waits for you.", item: null }) });
+  ok(press("8").ok && items() === 2, "after a refusal of the pass a person may start one");
+  ok(press("9").say === "This change is not taken back, so there is nothing to repair.", "not taken back");
+  const view = withRepairs(h.db, { repo, state: {}, say: "", changes: [], batches: [], failing: [], can: [], taken_back: [{ change: "8" }, { change: "10" }] } as never, repo);
+  ok(view.taken_back.every((t: { can_repair: boolean }) => t.can_repair === false), "no press is offered without a person, or once one was started");
+});
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);
