@@ -12,6 +12,7 @@ import { inOwnFolder } from "../runner/providers.ts";
 import { instructionProblem } from "../util/redact.ts";
 import { mintRunToken } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { processStartTime } from "../util/run_pid.ts";
@@ -623,6 +624,52 @@ export interface ControlInject {
 }
 type CpItem = { id: string; kind: string; repo: string | null; ref: string; change_id: string | null; trace_id?: string | null; state: string; created_at: string; lease_expires_at: string | null; request: ({ pr?: boolean } & Record<string, unknown>) | null; attempts: number; held_reason?: string | null; not_before?: string | null; ending?: string | null };
 
+export type LookSaid = { answer: string | null; why: string | null; usd: number | null };
+/** The one read-only reader of a look, for the Hub (routes/looks.ts) and for a runner: it leads its own process group, so ending the group ends it. */
+export function readLook(argv: string[], dir: string, env: Record<string, string | undefined>): { pid: number; done: Promise<LookSaid> } {
+  const child = spawn(argv[0]!, argv.slice(1), { cwd: dir, env, shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const out: Buffer[] = [];
+  child.stdout.on("data", (b: Buffer) => out.push(b));
+  child.stderr.resume();
+  const done = new Promise<LookSaid>((end) => {
+    child.on("error", () => end({ answer: null, why: "The claude command line could not be started on this machine.", usd: null }));
+    child.on("close", (code) => {
+      type Said = { result?: unknown; total_cost_usd?: unknown; is_error?: unknown } | null;
+      let said = null as Said;
+      try { said = JSON.parse(Buffer.concat(out).toString("utf8")) as Said; } catch { /* no result */ }
+      const usd = typeof said?.total_cost_usd === "number" ? said.total_cost_usd : null;
+      if (code !== 0) return end({ answer: null, why: `The reader ended with an error (exit ${code ?? "by signal"}) and gave no answer.`, usd });
+      if (said?.is_error === true || typeof said?.result !== "string" || said.result.trim() === "") return end({ answer: null, why: "The reader ended without an answer.", usd });
+      end({ answer: said.result, why: null, usd });
+    });
+  });
+  return { pid: child.pid ?? 0, done };
+}
+
+/** A look a Hub with no checkout queued: the same reader, held to this runner's checkout. A look that could not be made is an answer too, so it is not paid for twice. */
+async function lookItem(request: Record<string, unknown> | null, dir: string, base: NodeJS.ProcessEnv, signal: AbortSignal): Promise<LookSaid & { commit: string | null }> {
+  const { modelEndpoint, reviewArgv } = await import("../runner/providers.ts");
+  const { endpointRefusal, setPolicy } = await import("../util/company_endpoints.ts");
+  const { commitOf, repoProblem } = await import("../transform/tree.ts");
+  const no = (why: string) => ({ answer: null, why, usd: null, commit: null });
+  if (typeof request?.text !== "string") return no("The item carries no text to look into.");
+  const problem = repoProblem(dir);
+  if (problem) return no(problem);
+  const env: NodeJS.ProcessEnv = { ...base };
+  setPolicy(env, (request.policy ?? null) as Parameters<typeof setPolicy>[1]);
+  const refused = endpointRefusal(modelEndpoint("claude", env), env);
+  if (refused !== null) return no(refused);
+  await (await import("../providers/claude_flags.ts")).ensureClaudeHelpCache();
+  Object.assign(env, await (await import("../util/credential_env.ts")).claudeCallOverlay()); // the reader gets no project secret
+  if (signal.aborted) return no("It was stopped before it was finished.");
+  const reader = readLook(reviewArgv(request.text, env, undefined, dir), dir, env);
+  const kill = (): void => { if (reader.pid > 1) { try { process.kill(-reader.pid, "SIGTERM"); } catch { /* already gone */ } } };
+  signal.addEventListener("abort", kill, { once: true });
+  const said = await reader.done;
+  signal.removeEventListener("abort", kill);
+  return { ...said, commit: commitOf(dir, "HEAD") };
+}
+
 /** HUB-QUEUE: the `loki start` flags and env a Hub start item carries (provider, model, budget, roles, tries), checked by the Hub's own runFlags. Only
  *  what the user set is in the item, so a cap is passed only when the user gave one. A value runFlags refuses fails the item (never dropped). */
 export async function itemStartFlags(request: Record<string, unknown> | null): Promise<{ flags: string[]; env: Record<string, string> } | { error: string }> {
@@ -1079,7 +1126,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   let spent = 0, last = 0, held: string | null = null, end: string | null = null, busy = 0;
   const lockId = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
   // HUB-QUEUE: a start worker leases start and answer items; a Hub older than answer items refuses that list (400), and the worker then leases start only
-  let leaseKinds: string[] = o.task ? ["task"] : ["start", "answer", "part", "scan"]; // fleet lane 5: part items too (one attempt of a program part whose driver runs elsewhere); known holes: scan items, which only a worker of this release asks for by name
+  let leaseKinds: string[] = o.task ? ["task"] : ["start", "answer", "part", "scan", ...(anyRepo ? [] : ["look"])]; // a look only where the checkout is this runner's own; fleet lane 5: part items too (one attempt of a program part whose driver runs elsewhere); known holes: scan items, which only a worker of this release asks for by name
   let lastHolder: string | null = null, taskLoki: string | null = null;
   // Runner registry: with LOKI_CONTROL_URL set, or a discovered Hub on a loopback address (RELEASE C), the worker reports itself (capacity 1, the item it holds) on its own timer, idle included; else nothing
   const discovered = runnerReportsOn(o.env) ? null : await import("../../../packages/control-plane/src/shipper/discover.ts").then((m) => m.discoverControlUrl(o.env)).catch(() => null);
@@ -1138,7 +1185,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       if (again) lr = { status: 200, body: { item: again.item, lease_token: again.lease_token, ...(again.lease_epoch === undefined ? {} : { lease_epoch: again.lease_epoch }) } };
       else try {
         lr = await cp.call("POST", "/v1/queue/lease", o.task ? { owner, kinds: ["task"], lease_seconds: leaseSec } : { owner, kinds: leaseKinds, can: ["tries"], ...(anyRepo ? {} : { repo }), lease_seconds: leaseSec });
-        if (!o.task && lr.status === 400 && leaseKinds.length > 1) { leaseKinds = leaseKinds.includes("scan") ? leaseKinds.filter((k) => k !== "scan") : leaseKinds.length > 2 ? leaseKinds.slice(0, -1) : ["start"]; lr = await cp.call("POST", "/v1/queue/lease", { owner, kinds: leaseKinds, can: ["tries"], ...(anyRepo ? {} : { repo }), lease_seconds: leaseSec }); }
+        while (!o.task && lr.status === 400 && leaseKinds.length > 1) { leaseKinds = leaseKinds.includes("look") ? leaseKinds.filter((k) => k !== "look") : leaseKinds.includes("scan") ? leaseKinds.filter((k) => k !== "scan") : leaseKinds.length > 2 ? leaseKinds.slice(0, -1) : ["start"]; lr = await cp.call("POST", "/v1/queue/lease", { owner, kinds: leaseKinds, can: ["tries"], ...(anyRepo ? {} : { repo }), lease_seconds: leaseSec }); }
       }
       catch (e) { lr = { status: 0, body: { error: e instanceof Error ? e.message : String(e) } }; }
       if (lr.status !== 200 || !(lr.body.item && lr.body.lease_token)) dropCheckoutLock(d.lokiDir, lockId);
@@ -1219,6 +1266,14 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         if (!lost) { try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/${end}`, leased(token, epoch, sc.ok ? { result: sc.result } : { error: sc.error, failure_kind: sc.kind })); } catch { /* the lease expires */ } }
         d.err(`loki queue ${name}: ${item.id}: scan ${sc.ok ? "done" : `failed (${sc.kind}): ${sc.error}`}\n`);
         free(); dropCheckoutLock(d.lokiDir, lockId); last = sc.ok ? 0 : 1;
+        if (once) break;
+        continue;
+      }
+      if (!o.task && item.kind === "look") {
+        const said = await lookItem(item.request, join(d.lokiDir, ".."), o.ci.env ?? process.env, runAbort.signal).catch((e: unknown) => ({ answer: null, why: `The reader could not be started: ${e instanceof Error ? e.message : String(e)}`, usd: null, commit: null }));
+        if (!lost && !stop.signal.aborted) { try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/complete`, leased(token, epoch, { result: said })); } catch { /* the lease expires */ } }
+        d.err(`loki queue ${name}: ${item.id}: look ${said.why === null ? "done" : `gave no answer: ${said.why}`}\n`);
+        free(); dropCheckoutLock(d.lokiDir, lockId); last = said.why === null ? 0 : 1;
         if (once) break;
         continue;
       }

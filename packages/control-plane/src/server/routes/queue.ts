@@ -37,7 +37,7 @@ export const queueOn = (env: Record<string, string | undefined>): boolean => (en
 
 // HUB-QUEUE: "answer" is a BLOCKED answer saved on the Hub for a run that ran elsewhere; the worker of its repository runs `loki answer <run>`.
 // F5 (#828): "part" is one attempt of one part of a program whose driver runs on another machine (loki-ts/src/plan/driver.ts startProgram, remote).
-export const KINDS = ["start", "trigger.job", "task", "answer", "part", "scan"] as const;
+export const KINDS = ["start", "trigger.job", "task", "answer", "part", "scan", "look"] as const;
 /** What a lease takes when it names no kinds: never a B2 campaign task, which only `loki queue campaign work` runs. */
 const DEFAULT_LEASE_KINDS = ["start", "trigger.job"] as const;
 /** B2: a campaign task item's ref, request and repository, as only the campaign pump writes them (enqueue with o.internal). */
@@ -225,7 +225,7 @@ const bad = (error: string, code = "bad_request"): QueueResult => ({ status: 400
  *  same key is a 409). Refused with 429 when the open items reach maxOpen. Finished items older than the retention are removed here, 100 at a time. */
 export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?: QueueLimits; internal?: { changeId: string }; /** a person's words for the run, from the Hub's own send back only */ note?: { text: string; by: string }; /** #860: the organisation of the token that asked; its repositories only */ org?: string | null } = {}): QueueResult {
   const lim = o.limits ?? queueLimits();
-  if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind) || (b.kind === "task" && !o.internal)) return bad(`kind must be one of ${DEFAULT_LEASE_KINDS.join(", ")}${b.kind === "task" ? " (a task item is queued only by its campaign)" : ""}`);
+  if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind) || ((b.kind === "task" || b.kind === "look") && !o.internal)) return bad(`kind must be one of ${DEFAULT_LEASE_KINDS.join(", ")}${b.kind === "task" ? " (a task item is queued only by its campaign)" : ""}`);
   if (typeof b.ref !== "string" || b.ref.trim() === "" || b.ref.length > 2000) return bad("ref must be a non-empty string of at most 2000 characters");
   const repo = b.repo === undefined || b.repo === null ? null : typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : undefined;
   if (o.org && (!repo || tenantOf(dbOf(sqlite), repo) !== o.org || !(heldRepos()?.includes(repo) ?? true))) return { status: 403, body: { error: `this token may start work only for organisation ${o.org}'s repositories`, code: "repo_not_in_org" } };
@@ -300,6 +300,9 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   }
   if (kind === "scan") { // a scan of one repository's dependency files (routes/holes.ts); only a worker that asks for kind scan by name takes it
     if (repo === null || repo.startsWith("checkout.local/") || ref !== `scan:${repo}`) return bad("a scan item needs ref scan:<owner/name> and that repository", "bad_scan");
+  }
+  if (kind === "look") { // one read-only look (routes/looks.ts, the only writer); only a runner that asks for kind look by name takes it
+    if (repo === null || repo.startsWith("checkout.local/") || !/^look:look-[0-9a-f]{16}$/.test(ref) || typeof (request as { text?: unknown }).text !== "string") return bad("a look item needs its look's ref, repository and text", "bad_look");
   }
   if (kind === "trigger.job") {
     const spec = (request as { spec?: unknown }).spec;
@@ -570,7 +573,8 @@ export function heartbeat(sqlite: Database, id: string, b: { lease_token?: unkno
 /** Finish a held item: done (complete) or failed (fail, terminal: a run that ran and failed is not retried by the queue). */
 export function finish(sqlite: Database, id: string, how: "complete" | "fail", b: { lease_token?: unknown; lease_epoch?: unknown; result?: unknown; error?: unknown }, o: { now?: Date } = {}): QueueResult {
   const resultText = b.result === undefined || b.result === null ? null : redactSecrets(JSON.stringify(b.result));
-  if (resultText !== null && resultText.length > 4000) return bad("result is over 4000 characters");
+  const look = (sqlite.query("select kind from queue_items where id = ?").get(id) as { kind: string } | null)?.kind === "look"; // its answer is what was asked for, kept whole
+  if (!look && resultText !== null && resultText.length > 4000) return bad("result is over 4000 characters");
   if (b.result !== undefined && b.result !== null && secretKey(b.result)) return bad("result carries a field that looks like a credential", "secret_refused");
   const err = how === "fail" ? (typeof b.error === "string" && b.error.trim() ? clip(redactSecrets(b.error.trim()), 500) : "failed") : null;
   const now = (o.now ?? new Date()).toISOString();
@@ -587,6 +591,12 @@ export function finish(sqlite: Database, id: string, how: "complete" | "fail", b
       .run(how === "complete" ? "done" : "failed", now, now, resultText, err, id);
     if (hasEndings(sqlite)) sqlite.query("update queue_items set not_now_since = null where id = ?").run(id);
     record(sqlite, now, how, id, how === "complete" ? "done" : "failed", { owner: r.lease_owner, ...(err ? { error: err } : {}) });
+    if (r.kind === "look") {
+      const said = (parseJson(resultText) ?? {}) as { answer?: unknown; why?: unknown; usd?: unknown; commit?: unknown };
+      const answer = typeof said.answer === "string" ? said.answer : null;
+      sqlite.query("update looks set state = ?, answer = ?, why = ?, usd = ?, commit_sha = ?, ended_at = ? where id = ? and state = 'running'")
+        .run(answer === null ? "failed" : "done", answer, answer !== null ? null : typeof said.why === "string" ? clip(said.why, 500) : err ?? "The runner gave no answer.", typeof said.usd === "number" ? said.usd : null, typeof said.commit === "string" ? said.commit : "", now, r.ref.slice("look:".length));
+    }
     // B2: a campaign's item records its end and its campaign is topped up (a savepoint of its own; a failure changes nothing here)
     campaignTick(sqlite, now, id);
     out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
