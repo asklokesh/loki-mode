@@ -203,9 +203,9 @@ header=true'
 # Planted defects (each fails this unit, run 2026-12-08): shortenNameList returns its input (names=); notProvenForDisplay puts every line in rest
 # (failed=, many=); ALSO_ITEMS 50 (also=); failedNoPrLine always appends the reason (stderr=).
 NP1="$(cd "$ROOT/loki-ts" && bun -e '
-const o = await import("./src/engine10/output.ts"), t = await import("./src/util/term_width.ts"), hl = await import("./src/engine10/hold_labels.ts");
+const o = await import("./src/engine10/output.ts"), t = await import("./src/util/term_width.ts"), hl = await import("./src/engine10/hold_labels.ts"), { PROOF } = await import("../tests/min/fixtures/proof.ts");
 const ev = (type, data) => ({ v: 1, seq: 0, ts: "2026-01-01T00:00:00Z", run: "r", type, stage: null, data });
-const mk = (np, verdict) => hl.runResultOf({ runId: "e10-x", events: [ev("run.started", {}), ev("run.completed", { verdict, not_proven: np })], receipt: { verdict, run_id: "e10-x", not_proven: np } });
+const mk = (np, verdict) => hl.runResultOf({ runId: "e10-x", events: [ev("run.started", {}), ev("run.completed", { verdict, not_proven: np })], receipt: { verdict, proof: PROOF, run_id: "e10-x", not_proven: np } });
 const rows = (r) => o.endOfRun(r), under = (r) => rows(r).filter((l) => /^ {12}\S/.test(l));
 const many = mk(Array.from({ length: 7 }, (_, i) => `weakened test: t${i}.test.ts`), "FAILED"), few = mk(["weakened test: a.test.ts"], "FAILED"), ok = mk(["full suite", "one reviewer"], "VERIFIED");
 const np = ["weakened test: a.test.ts"], kept = JSON.stringify(np);
