@@ -5405,6 +5405,7 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "JIRA_BASE_URL|Jira write-back (alias of LOKI_JIRA_URL)"
     "LOKI_LINEAR_URL|Linear write-back"
     "LOKI_SERVICENOW_URL|ServiceNow write-back"
+    "LOKI_CHAT_STAND_IN_URL|stand-in chat server of the Hub"
     "LOKI_MODEL_BASE_URL|model route base URL"
     "LOKI_OSV_URL|known-holes lookup (package names and versions)"
     "LOKI_EXPLOITED_URL|public list of holes in active use (fetched whole, sends nothing)"

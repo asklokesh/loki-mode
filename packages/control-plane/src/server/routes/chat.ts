@@ -11,7 +11,7 @@ import { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import type { ChatAdapter, ChatMention } from "../../../../../loki-ts/src/integrations/chat.ts";
 import { conformance } from "../../../../../loki-ts/src/integrations/chat.ts";
-import { slackChat } from "../../../../../loki-ts/src/integrations/chat_slack.ts";
+import { slackChat } from "../../../../../loki-ts/src/contrib/slack_inbound.ts";
 import { standInChat } from "../../../../../loki-ts/src/integrations/chat_stand_in.ts";
 import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
