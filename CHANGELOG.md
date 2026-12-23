@@ -5,6 +5,38 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.35.0 - Look before you say yes, and what moved since the last review
+
+### New
+- **Look into this first:** on a proposal and on a finding another scanner reported, one press has a model read the repository and tell you whether it is real, before you say yes. It only reads, sees that one repository and has no shell. The answer and its cost stay with the row.
+- **What people wrote on a pull request:** a waiting pull request in Needs you now says how many people wrote on it since Loki last answered, shows the newest words, and has one button, "Act on the comments", that sends Loki on with them. GitHub only, for work that came from an issue.
+- **Findings at their line:** the open findings of a change are placed on the lines they are about in its GitHub pull request.
+- **Since the last review:** the page of a change shows what the last review closed, what is still open and what is new.
+- **Send back with a note, through the queue too:** your note now reaches the new run also when the Hub's queue starts it on another machine.
+- **More than one try:** the start box can ask for up to 6 tries. The others are made only when the first does not pass every check, with the same choices, and checks choose which one to keep. The box says what that can cost before you press, and a cost limit holds for all tries together.
+- **The agents on this machine:** `loki doctor` lists every agent Loki can drive, whether it is installed, how to choose it and what it cannot do.
+- **Where settings come from:** Settings says for each key whether it comes from `loki.yaml`, the Hub's environment or the default, and which ones a pull request cannot set.
+
+### Changed: please read
+- The Loki skill is now a short file that asks your installed `loki` for its guide with `loki help skill`, so the guide always fits the program. Where `loki` is not installed, the skill says how to install it. The zip uploads of the skill hold only this short file.
+- Sending work back with a note that looks like it holds a secret is now refused. Before, the note was left out without a word.
+- An imported finding opens when you press its row, so its text and its buttons are also there on a phone.
+- On a card that shows people's comments, "Act on the comments" takes the place of "Start it again".
+- More than one try cannot be combined with a long goal, a split, many repositories or the work queue. A stop also stops the tries that have not started.
+- Labels are given by the same rules as before. Loki still never merges by itself.
+
+### Fixed
+- A comment Loki wrote itself through a code host adapter is no longer read as a request from a reviewer.
+
+### Removed or replaced
+- The sentence that a note is not carried to a run on another machine.
+- The version lines of the skill file and the release step that changed them.
+
+### Not in this version
+- Findings at their line on code hosts other than GitHub.
+- Starting by itself when somebody writes on a pull request.
+- The cost of a look is on its row and not yet in the totals of Montrics.
+
 ## v13.34.0 - The command that merges it, and costs that add up
 
 ### New
