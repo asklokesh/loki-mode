@@ -232,7 +232,9 @@ export function mount(ctx: RouteCtx): void {
     if (!change) { await refuseMerge(a, m, id, "no_pull", NO_PULL); return; }
     const offer = await mergeDoor(ctx).offer(change, repo, org());
     if ("code" in offer) { await refuseMerge(a, m, id, offer.code, offer.say); return; }
-    const posted = await say(a, m, id, `${offer.shown}\nReply yes in this thread to merge. Only you can say yes.`);
+    // the person wrote the pull request, not the Hub's id of the change
+    const shown = offer.shown.replace(change, `${repo}#${number}`);
+    const posted = await say(a, m, id, `${shown}\nReply yes in this thread to merge. Only you can say yes.`);
     // only a merge whose offer the person could read waits for a yes
     if (posted) sql().query("update chat_lines set kind = 'merge', text = ?, work = ? where id = ? and org_id = ?").run(`merge ${repo}#${number} @${offer.head}`, change, id, org());
   };

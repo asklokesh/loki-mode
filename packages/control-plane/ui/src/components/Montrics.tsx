@@ -5,6 +5,7 @@
 // Time is UTC and the page says so. Charts are in Chart.tsx. The Needs you tile and its bars are the answer of GET /v1/needs (count and groups), the same the badge and the Needs you page read.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { downloadMontricsCsv, getMontrics, getMontricsSplit, getNeeds, GROUP_WORDS, HttpError, NEED_GROUPS, type Figure, type MeasureId, type MontricsPage, type NeedsAnswer, type SplitRow, type WhoAmI } from "../api";
+import { tokensSay } from "../../../../../loki-ts/src/measures/stages";
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
 import { getStages, getTarget, removeTarget, setTarget, type BuildPart, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
@@ -168,16 +169,6 @@ const PART_COLUMNS: Column<BuildPart>[] = [
   { key: "share", label: "Share", num: true, cell: (p) => measured(p.share_pct, (n) => `${n}%`) },
 ];
 
-const count = (n: number): string => n.toLocaleString("en-US");
-/** The tokens of one part of building as a sentence; null when none were recorded. */
-const tokensSay = (p: BuildPart): string | null => {
-  if (!p.tokens) return null;
-  const t = p.tokens;
-  const first = `${p.name}: ${count(t.out)} tokens written by the model, ${count(t.read)} read back from the cache, ${count(t.written)} written to the cache, ${count(t.fresh)} new.`;
-  if (!p.called_back || p.written_again === null || p.written_again === undefined) return first;
-  return `${first} ${count(p.called_back)} called-back sessions wrote ${count(p.written_again)} of them again after a wait.`;
-};
-
 /** Where the time and the dollars of a delivered piece go: one bar per part of the road, as the Hub counted it. */
 function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
   const [got, setGot] = useState<StagesAnswer | null>(null);
@@ -190,7 +181,7 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
     getStages(q).then((x) => { if (live) { setGot(x); setErr(null); } }, (e: Error) => { if (live) setErr(e.message); });
     return () => { live = false; };
   }, [key, readAt]); // eslint-disable-line react-hooks/exhaustive-deps
-  const parts: BuildPart[] | null | undefined = got?.rows.find((r) => r.parts?.length)?.parts;
+  const parts = got?.rows.find((r) => r.parts?.length)?.parts;
   return (
     <section className="lk-sect" data-testid="montrics-stages">
       <h2>Where does the time go?</h2>
