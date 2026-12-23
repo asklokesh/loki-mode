@@ -21,7 +21,7 @@ export function SavedEnvs({ org }: { org?: string }) {
   };
   const keep = (on: boolean): void => {
     setBusy(true);
-    setSwitch("env_keep", on).then(() => load(), (e) => setFailed(why(e))).finally(() => setBusy(false));
+    setSwitch("saved_env", on).then(() => load(), (e) => setFailed(why(e))).finally(() => setBusy(false));
   };
   if (!data) return failed ? <Unread what="The saved environments could not be read." details={failed} retry={() => { void load(); }} /> : <Loading what="Loading saved environments" />;
   const columns: Column<EnvRow>[] = [
@@ -36,10 +36,10 @@ export function SavedEnvs({ org }: { org?: string }) {
     <section className="lk-sect" aria-label="Saved environments">
       <h2>Saved environments</h2>
       <p className="lk-f2">{data.say}</p>
-      <p className="lk-line"><Switch label="Keep environments by itself" checked={data.keep ?? false} disabled={busy || !data.can.keep} onChange={keep} /><span>Keep environments by itself</span></p>
-      <p className="lk-f2 lk-sm">Each repository keeps one image, and the total size now is {sizeText(Math.round((data.total_bytes ?? 0) / 1024))}.</p>
+      <p className="lk-line"><Switch label="Environments" checked={data.on} disabled={busy || !data.can.keep} onChange={keep} /><span>Environments</span><span className="lk-f2 lk-sm">{sizeText(Math.round((data.total_bytes ?? 0) / 1024))} in all</span><a href="#settings/connections?part=saved_env">Also in Settings, Connections</a></p>
+      <p className="lk-f2 lk-sm">Each repository keeps one image.</p>
       {failed ? <Note tone="bad">{failed}</Note> : null}
-      <DataTable label="Saved environments" columns={columns} rows={data.rows} rowId={(r) => r.repo} wrap empty={<Empty small title="Nothing saved">{data.keep ? "The next run that installs dependencies in a box keeps its environment." : "Turn on the switch above, or save one from a checkout with loki control env save."}</Empty>} />
+      <DataTable label="Saved environments" columns={columns} rows={data.rows} rowId={(r) => r.repo} wrap empty={<Empty small title="Nothing saved">{data.on ? "The next run that installs dependencies in a box keeps its environment." : "Turn on the switch above, or save one from a checkout with loki control env save."}</Empty>} />
     </section>
   );
 }

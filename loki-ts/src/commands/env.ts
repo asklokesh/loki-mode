@@ -110,10 +110,10 @@ export async function envCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o:
   if (verb === "keep" && (what === "on" || what === "off")) {
     if (agentSeated(env)) return fail("a person does this; an agent's session cannot");
     try {
-      const res = await fetch(`${o.url}/v1/switches/env_keep`, { method: "PUT", headers: { ...hubHeaders(env, o.url), "content-type": "application/json" }, body: JSON.stringify({ on: what === "on" }) });
+      const res = await fetch(`${o.url}/v1/switches/saved_env`, { method: "PUT", headers: { ...hubHeaders(env, o.url), "content-type": "application/json" }, body: JSON.stringify({ on: what === "on" }) });
       if (!res.ok) return fail(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${res.status}`);
     } catch { return fail("the Hub did not answer"); }
-    out(what === "on" ? "Keeping environments by itself is on." : "Keeping environments by itself is off.");
+    out(what === "on" ? "Environments is on: an environment may be saved, started from, and kept by a run." : "Environments is off: nothing is saved, started from or kept by a run.");
     return 0;
   }
   if (verb === "save" && what) {
