@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.23.0 - Loki delivers: from pull request to live
+
+### New
+- **Delivery for a repository.** An administrator turns it on in the Hub (Repository, Delivery), or a person does with `loki deliver on --by NAME`. From then on Loki looks after every pull request it opened there: it answers review comments and failed checks, keeps the branch up to date, puts a merged and VERIFIED build in preview and then staging, asks for a yes before production, and watches what is live. It is off until you turn it on.
+- **Journeys.** A journey is one thing a person does with your app that must never break, with a check for it. You write the check, and a named person confirms the journey: an administrator in the Hub, or anyone at the terminal with `loki journeys confirm ID --by NAME`. It counts only after Loki has seen its check fail with the feature taken away. They are on a repository's Checks tab and under `loki journeys`.
+- **Merging without a reviewer needs two things:** a kind of change that has earned it and that you allowed, and confirmed journeys that pass on that commit. Loki then asks GitHub to merge, and GitHub merges under your own branch rule.
+- **One yes for each build.** The changes that are on staging wait in one card in Needs you. Nothing goes to production without a yes from a person named under `production.approvers` in `.loki/policies.json`.
+- **Taking it back.** When a confirmed journey fails on what is live, Loki takes that build back, opens a pull request that reverts the change, takes back what that kind of change was allowed to do, and pauses delivery for the repository. One card says what happened, and you can say it was a wrong call.
+- **Every step in one place.** The page of a piece of work shows each step, when it happened and who did it, with an Undo where one is possible.
+- **Two numbers on Montrics:** acts by a person per delivered change, and the time from opened to live.
+
+### Better
+- Stop everything also turns delivery off and disarms every merge that was armed.
+- Long tabs of a repository and Montrics scroll again, and Needs you no longer stays on loading bars when an answer is slow.
+- A repository that has no owner in its name shows a plain sentence on its Knowledge tab, and kinds of change with no record yet are named in one line.
+- Montrics: shorter cells in the split table, five tiles in two full rows, and a color of its own for the changes that were merged and stood.
+
+### What changes on upgrade
+- A kind of change you already allowed to merge without a reviewer now also needs at least one confirmed journey, with delivery on or off. Until then it needs a reviewer.
+- Where delivery is on, `loki merge pr` merges only what the merge policy allows without a reviewer, `loki issues watch` leaves that repository's pull requests to delivery, and the yes card takes the place of "Put it in staging" and "Put it live".
+- A change to a journey or its check always needs a person.
+
+### Removed
+- `LOKI_EARNED_MERGE`. Delivery decides this now.
+- The step in the deployment guide that sent the merge status from your own CI job.
+
+### Known limits
+- You write the journeys and their checks yourself. `loki journeys propose` says that it is not built yet.
+- Journeys check an app that runs. Libraries and command line tools are not covered.
+- Only GitHub can be asked to merge, and only where a ruleset requires the status "Loki merge policy" and auto-merge is on. Classic branch protection is not read. Everywhere else a person merges.
+- Turn delivery on from one machine for each repository. Two machines would both act on the same pull requests.
+- Journeys run against your live app every 10 minutes while a change is watched, so give each one a user and data of its own. `LOKI_JOURNEYS_EVERY` sets the minutes; 0 looks at each pass.
+
 ## v13.22.0 - Loki follows what became of its changes, and counts by it
 
 ### New
