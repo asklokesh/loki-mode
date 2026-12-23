@@ -32,7 +32,7 @@ import { appendReceiptFact, recordRunVerdict } from "../../util/pr_lessons.ts"; 
 import { sealEvidence } from "../../features/visual_evidence.ts";
 import { buildTestMap, impactedRefs, isTestFile } from "../testmap.ts"; import { EXEC_SPEC_TELEMETRY_FILE } from "../../features/exec_spec.ts";
 import { askedCarried, askedLineOf, askedNotes, askedReader, askedReaderOn, askedResult, READ_IN_PARTS } from "../quoted.ts"; import { askedRows, maskAsked, storedOdd, storyBody, storyFacts, storyNotes } from "../receipt_story.ts"; import { UNRELATED_LEAD } from "./verify.ts";
-import { crossReview, type CrossReview, issueLineCheck, isUnmetNote, minVerdict, modelReviewRan, reviewExtraLimitS, reviewOfChange, reviewReceipt, sameChange, splitFlags, buildReviewOf, changedSinceReview, noReviewNote, defectsOfState, editedBetween, isPreRedInfo, mergeDefects, placeEdits, readLedger, readOn, realEdits, reviewKindOf, sameFinding, saveLedger } from "./xreview.ts";
+import { crossReview, type CrossReview, issueLineCheck, isUnmetNote, minVerdict, modelReviewRan, reviewExtraLimitS, reviewOfChange, reviewReceipt, sameChange, splitFlags, buildReviewOf, changedSinceReview, noReviewNote, defectsOfState, editedBetween, isPreRedInfo, mergeDefects, placeEdits, readLedger, readOn, sameForFinding, reviewKindOf, sameFinding, saveLedger } from "./xreview.ts";
 import { cascadeV0On } from "../../util/wall_knobs.ts";
 import { LABEL_DEFINITION_VERSION, STAGE_BUDGETS, type RunnerName, type Obj, type PushRefusal, type Receipt, type ReceiptCheck, type RunContext, type Stage, type StageName, type StageResult, type TestRef, type Verdict, type Wanted } from "../types.ts";
 import { policyInForce, policyPrLine, policyStatement, policyStatementLines } from "../../runner/router/policy.ts";
@@ -884,7 +884,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     const changeFiles = rawDiff.filter((_, i) => i % 2 === 1), goneOn = await import("../../commands/issues_run.ts").then((m) => m.readContinue(ctx.runDir)).catch(() => null);
     const before = o.implement?.checked_change as import("./xreview.ts").CheckedChange | undefined, brought = mergeDefects(before?.defects ?? [], !goneOn ? [] : goneOn.defects ? storedDefects(goneOn.defects, goneOn.head_sha) : carriedFindings({ tree: goneOn.head_sha, not_proven: goneOn.holds }));
     const earlierL = mergeDefects(mergeDefects(mergeDefects(readLedger(ctx.runDir), since?.defects ?? []), defectsOfState(o.implement?.review_state)), brought);
-    const sameFiles = (a: string, b: string): boolean => a === b || (realEdits(ctx.repoDir, a, b, changeFiles) ?? ["?"]).length === 0; // the files of the change are the same between two trees (whitespace aside, where it means nothing)
+    const sameFiles = sameForFinding(ctx.repoDir, changeFiles);
     const checkOf = (d: Defect): Candidate | undefined => held.find((x) => x.id.includes(d.id) && whyNot(x) === ""), defectChecks = new Map<string, string>(); for (const d of earlierL) { const c = checkOf(d); if (c) defectChecks.set(d.id, `${c.statement?.text ?? c.id} (it fails without the change and passes with it)`); }
     // What a reader can settle now: a finding still open here (also one closed on other files than these) whose place was edited since it was last found, or that has a check of its own. Each is asked by id, once per reading.
     const due = openDefects(earlierL, tree, held, sameFiles).filter((d) => defectChecks.has(d.id) || placeEdits(ctx.repoDir, d, tree, changeFiles).length > 0).map((d) => ({ ...d, closed: null })), askedOf = (texts: readonly string[]): Defect[] => due.filter((d) => texts.some((t) => sameFinding(t, d.text)));
@@ -904,7 +904,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     }
     const ledger = stated.filter((d) => !(d.kind === "NO_KIND" && !d.closed && isPreRedInfo(d.text, changeFiles, preRedChecks.map(fileOfCheck)))); // a no-kind line that only names a failure already red before the change states no defect of it
     for (const r of [rsRead, followRead, restRead]) readOn(ledger, r, { repoDir: ctx.repoDir, tree, change: changeFiles, check: (d) => checkOf(d)?.id ?? null });
-    for (const d of ledger) if (d.closed && d.closed.tree !== tree && sameFiles(d.closed.tree, tree)) d.closed = { ...d.closed, tree }; // closed on the tree of the build loop: the files of the change are the same here
+    for (const d of ledger) if (d.closed && d.closed.tree !== tree && sameFiles(d.closed.tree, tree, d)) d.closed = { ...d.closed, tree }; // closed on the tree of the build loop: the files of the change are the same here
     saveLedger(ctx.runDir, ledger);
     const openD = openDefects(ledger, tree, held), defectNote = (n: string): boolean => !isUnmetNote(n) && ledger.some((d) => sameFinding(n, d.text)); // the held notes the ledger speaks for
     const defectCause = (d: Defect): Cause => (d.handed ? "person" : "change");

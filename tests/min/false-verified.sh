@@ -442,6 +442,11 @@ if (group === "defects") {
   say(nokey.length === 1 && nokey[0]!.unchecked === true, `${group}: the same receipt where its key is not known: still open, marked as one that could not be checked`);
   say(held([by("bob", "MEMBER", mark("e10-5", line)), by("ann", "NONE", posted("e10-3", [fixed()], true, "e10-9"))]).open.length === 1 && held([by("bob", "MEMBER", mark("e10-5", line)), by("ann", "NONE", posted("e10-3", [fixed()], true))]).open.length === 1, `${group}: an older signed receipt posted again, under its own or a newer run id, clears nothing`);
   delete process.env["LOKI_RECEIPT_SIGNING_KEY"];
+  // a fix that was taken back: the file is what it was before the change, so it is no file of the change any more
+  const taken = d1({ closed: { how: "fixed", tree: t3, by: "claude", edited: ["calc.ts"], check: null } }), rest = ["note.md"], same = x.sameForFinding?.(repo, rest) ?? ((a: string, b: string): boolean => a === b || x.realEdits(repo, a, b, rest).length === 0);
+  const back = tree({ "calc.ts": "a\n", "job.py": "if x:\n    a()\nb()\n", "note.md": "m\n" }), kept2 = tree({ "calc.ts": "b\n" });
+  say(gate.openDefects([taken], back, [], same).length === 1, `${group}: a finding whose fix was taken back to what the file was before the change is open again`);
+  say(gate.openDefects([taken], kept2, [], same).length === 0, `${group}: a finding whose fix is still there stays closed (control)`);
 }
 if (group === "deps") { // the packages the checks run on (project_model/install.ts depsFresh): npm is a stand-in that records what it was asked to install and fails while the file "down" is there
   const { depsFresh } = (await import(`${root}/loki-ts/src/project_model/install.ts`)) as Record<string, any>, dir = mkdtempSync(join(process.argv[4]!, "deps-")), repo = join(dir, "repo"), bin = join(dir, "bin"), log = join(dir, "npm.log"), down = join(dir, "down");

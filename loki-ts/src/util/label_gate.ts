@@ -154,11 +154,11 @@ function runsPlace(c: Candidate, place: Defect["place"]): boolean {
   if (place === null) return ran.length > 0 || kept.length > 0;
   return ran.some((l) => l.startsWith(`${place.path}:`)) || (!!place.symbol && kept.some((n) => n === place.symbol || lastName(n) === place.symbol));
 }
-/** THE ONE FUNCTION for an open reviewer finding. Open unless `closed` is set and: it was closed on the final tree (or `same` says the files of the change are the same between the two); "fixed" names the place edited; "disproved" has a check in `candidates` with the id in its name that stands by the last rule and runs the place. The read that gave the drop is the caller's record: nothing here takes a word. Pure. */
-export function openDefects(defects: readonly Defect[], tree: string, candidates: readonly Candidate[], same: (a: string, b: string) => boolean = () => false): Defect[] {
+/** THE ONE FUNCTION for an open reviewer finding. Open unless `closed` is set and: it was closed on the final tree (or `same` says the files of the change and of the finding are the same between the two); "fixed" names the place edited; "disproved" has a check in `candidates` with the id in its name that stands by the last rule and runs the place. The read that gave the drop is the caller's record: nothing here takes a word. Pure. */
+export function openDefects(defects: readonly Defect[], tree: string, candidates: readonly Candidate[], same: (a: string, b: string, d: Defect) => boolean = () => false): Defect[] {
   return defects.filter((d) => {
     const c = d.closed;
-    if (!c || tree === "" || !(c.tree === tree || same(c.tree, tree))) return true;
+    if (!c || tree === "" || !(c.tree === tree || same(c.tree, tree, d))) return true;
     if (c.how === "fixed") return !(c.edited.length > 0 && (d.place === null || c.edited.includes(d.place.path)));
     if (c.how === "disproved") return !candidates.some((k) => k.id.includes(d.id) && whyNot(k) === "" && runsPlace(k, d.place));
     return true;

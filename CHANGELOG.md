@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A run sent from another machine keeps the label it was sent with, because its receipt is not on the Hub's machine.
 - **The checks run on the packages the lockfile names.** When a dependency file changes more than once in a run, or goes back to what it was, Loki installs again each time. When the install fails or is switched off, the tests of that package are not run on the older packages, the run says NOT PROVEN and names the install, and the next round tries it again. Where Loki never installs, for example into a Python environment you made, the tests run and the result still says so.
 - **A reviewer's finding on a pull request stays open until Loki shows it is fixed.** `loki verify-pr` counts every finding Loki's receipts on the pull request leave open, and clears one only when a later signed receipt names it as closed. When the key of the machine that signed it is not known, the answer says which key to add.
+- A finding whose fix was later taken back is open again.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.
