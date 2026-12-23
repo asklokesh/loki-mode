@@ -10,7 +10,7 @@ import {
 import { accessText, goalTitle, mayAdminister, ORG_CLI } from "../lib/model";
 import { setQuery, useRoute } from "../lib/router";
 import { Audit, auditKey, CopyRow, Endpoints, givenRole, RetentionForm, RolesTable, roleOptions, Tenants, Tokens, useDo } from "./Admin";
-import { Button, ConfirmDialog, Dialog, PageHead, Segmented, Select, SidePanel, Switch, TextArea, TextField, CopyButton } from "./Controls";
+import { Button, Checkbox, ConfirmDialog, Dialog, PageHead, Segmented, Select, SidePanel, Switch, TextArea, TextField, CopyButton } from "./Controls";
 import { Icon } from "./Icon";
 import { OrgReady } from "./OrgReady";
 import { Playbooks } from "./Playbooks";
@@ -84,7 +84,30 @@ export function SignInsPart({ user, name, company, qs = "", onLink }: { user: st
   );
 }
 
-export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs }: { m: Person; cap: CapRow | null; each: CapRow | null; leave: Grant[]; onClose: () => void; acts: PeopleActs; company: boolean | null; qs: string }) {
+interface Hold { teams: string[]; named: string[]; repos: string[]; waiting: string[] }
+interface TeamRow { id: string; name: string; provisioned: number }
+/** Which teams and repositories a person is held to. A provisioned team's line is read only; its hold is sent back as it was. */
+function HeldPart({ m, org, teams, onHold }: { m: Person & { held_to?: Hold | null }; org: string; teams: TeamRow[]; onHold: PeopleActs["onHold"] }) {
+  const held = m.held_to ?? null, name = nameOf(m);
+  const [on, setOn] = useState<string[]>(held?.teams ?? []), [repos, setRepos] = useState((held?.named ?? []).join("\n"));
+  const { busy, run } = useDo();
+  if (m.role === "owner") return <p className="lk-f2">{`${m.user_id} is an owner of ${org}; give another role first`}</p>;
+  const save = (): void => void run(async () => {
+    await onHold(m.user_id, on.filter((t) => teams.some((x) => x.id === t)), repos.split("\n").map((r) => r.trim()).filter(Boolean));
+    return "Saved.";
+  });
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); if (!busy) save(); }}>
+      {teams.filter((t) => !t.provisioned).map((t) => <p key={t.id}><Checkbox label={`Held to team ${t.name}`} checked={on.includes(t.id)} disabled={busy} onChange={(v) => setOn((was) => (v ? [...was, t.id] : was.filter((x) => x !== t.id)))} /></p>)}
+      {teams.filter((t) => t.provisioned).map((t) => <p key={t.id} className="lk-f2">{`${t.name}: kept by your identity provider. ${name} ${held?.teams.includes(t.id) && held.waiting.includes(t.id) ? "is not in it, so it gives no repository." : held?.teams.includes(t.id) ? "is in it." : "is not held to it."}`}</p>)}
+      <TextArea label="Repositories, one owner/name on each line" value={repos} onChange={(e) => setRepos(e.target.value)} />
+      <div><Button type="submit" kind="main" disabled={busy}>Save</Button></div>
+      <p className="lk-f2">No team and no repository: the whole organisation, as the role says.</p>
+    </form>
+  );
+}
+
+export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs, org = "", teams = [] }: { org?: string; teams?: TeamRow[]; m: Person; cap: CapRow | null; each: CapRow | null; leave: Grant[]; onClose: () => void; acts: PeopleActs; company: boolean | null; qs: string }) {
   const [usd, setUsd] = useState(cap ? String(cap.usd) : ""), [ask, setAsk] = useState(false);
   const { busy, run } = useDo();
   const value = Number(usd), okValue = usd.trim() !== "" && Number.isFinite(value) && value >= 0;
@@ -112,6 +135,9 @@ export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs }:
         })}
       </section>
       <SignInsPart user={m.user_id} name={nameOf(m)} company={company} qs={qs} />
+      <section className="lk-sect"><h2>Teams and repositories</h2>
+        <HeldPart m={m} org={org} teams={teams} onHold={acts.onHold} />
+      </section>
       <section className="lk-sect"><h2>Access</h2>
         {kept ? <p className="lk-f2">Kept on the command line.</p> : <div><Button kind="harm" onClick={() => setAsk(true)}>Remove {nameOf(m)}</Button></div>}
       </section>
@@ -120,7 +146,7 @@ export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs }:
   );
 }
 
-export interface PeopleActs { onRole: (user: string, role: string) => Promise<void>; onRemove: (user: string) => Promise<void>; onCap: (user: string, usd: number | null) => Promise<void>; onTakeBack: (id: string) => Promise<void> }
+export interface PeopleActs { onRole: (user: string, role: string) => Promise<void>; onRemove: (user: string) => Promise<void>; onCap: (user: string, usd: number | null) => Promise<void>; onTakeBack: (id: string) => Promise<void>; onHold: (user: string, teams: string[], repos: string[]) => Promise<void> }
 
 /** Invite: a role and, with a company sign-in, the name or email that comes in through it; without one, a link the server made and the person copies. */
 export function InviteDialog({ org, company, onClose, onDone }: { org: string | undefined; company: boolean | null; onClose: () => void; onDone: () => void }) {
@@ -169,7 +195,8 @@ function Invites({ org, invites, again }: { org: string | undefined; invites: In
 export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: number }) {
   const route = useRoute(), org = route.query?.["org"], open = route.query?.["open"] ?? null, qs = org ? `?org=${encodeURIComponent(org)}` : "";
   const may = mayAdminister(who);
-  const people = useRead(() => (may ? getPeople(org).then((r) => r.people) : Promise.resolve([] as Person[])), [may, org, tick]);
+  const [held, setHeld] = useState<{ org: string; teams: TeamRow[] }>({ org: "", teams: [] });
+  const people = useRead(() => (may ? getPeople(org).then((r) => { setHeld({ org: r.org, teams: (r as { teams?: TeamRow[] }).teams ?? [] }); return r.people; }) : Promise.resolve([] as Person[])), [may, org, tick]);
   const caps = useRead(() => (may ? get<{ caps: CapRow[] }>(`/v1/org/caps${qs}`).then((r) => r.caps).catch(() => [] as CapRow[]) : Promise.resolve([] as CapRow[])), [may, qs, tick]);
   const grants = useRead(() => (may ? listGrants().catch(() => [] as Grant[]) : Promise.resolve([] as Grant[])), [may, tick]);
   const invites = useRead(() => (may ? getInvites(org).then((r) => r.invites).catch(() => [] as InviteRow[]) : Promise.resolve([] as InviteRow[])), [may, org, tick]);
@@ -186,6 +213,7 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
     onRemove: async (u) => { await removeMember(org, u); reload(); },
     onCap: async (u, usd) => { await sendJson("PUT", `/v1/org/caps${qs}`, { scope: "person", subject: u, usd }); reload(); },
     onTakeBack: async (id) => { await takeBackGrant(id); reload(); },
+    onHold: async (u, teams, repos) => { await sendJson("PUT", `/v1/org/members/${encodeURIComponent(u)}/scope${qs}`, { teams, repos }); reload(); },
   };
   const cols: Column<Person>[] = [
     { key: "who", label: "Person", cell: (m) => <span className="lk-line"><span className="lk-face" aria-hidden="true">{nameOf(m).slice(0, 1).toUpperCase()}</span><b className="lk-name lk-cut">{nameOf(m)}</b>{m.email && m.email !== nameOf(m) ? <span className="lk-f3 lk-cut">{m.email}</span> : null}</span> },
@@ -214,7 +242,7 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
       <SavedEnvs org={org} />
       <Playbooks />
       {inviting ? <InviteDialog org={org} company={company.data} onClose={() => setInviting(false)} onDone={reload} /> : null}
-      {openRow ? <PersonPanel key={openRow.user_id} m={openRow} cap={capOf(openRow, caps.data ?? [])} each={each} leave={leaveOf(openRow, grants.data ?? [])} onClose={() => setQuery({ org, open: null })} acts={acts} company={company.data} qs={qs} /> : null}
+      {openRow ? <PersonPanel key={openRow.user_id} m={openRow} cap={capOf(openRow, caps.data ?? [])} each={each} leave={leaveOf(openRow, grants.data ?? [])} onClose={() => setQuery({ org, open: null })} acts={acts} company={company.data} qs={qs} org={held.org} teams={held.teams} /> : null}
     </>
   );
 }
