@@ -490,7 +490,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       <Section title={running ? "What it is doing now" : "Result"}>{resultBody}{!running && sentenceCount ? <p className="lk-f2 lk-sm">{sentenceCount}</p> : null}{!running && lines?.left_raw && bareText(lines.left_raw) !== bareText(lines.left) ? <Folded label="Details"><Raw>{lines.left_raw}</Raw></Folded> : null}</Section>
       {order && order.rows.length > 0 ? (
         <Section title="Read in this order">
-          <ol>{order.rows.map((f) => <li key={f.path} style={{ overflowWrap: "anywhere" }}><span className="lk-mono">{f.path}</span> <span className="lk-f2 lk-sm">{f.added.toLocaleString("en-US")} added, {f.deleted.toLocaleString("en-US")} deleted. {f.why}</span></li>)}</ol>
+          <ol>{order.rows.map((f) => <li key={f.path} style={{ overflowWrap: "anywhere" }}><span className="lk-mono">{f.path}</span> <span className="lk-f2 lk-sm">{f.added.toLocaleString("en-US")} added, {f.deleted.toLocaleString("en-US")} deleted: {f.why}</span></li>)}</ol>
           {order.more > 0 ? <p className="lk-f2 lk-sm">and {order.more.toLocaleString("en-US")} more</p> : null}
         </Section>
       ) : null}

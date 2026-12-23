@@ -288,12 +288,12 @@ function AcceptGroup({ rows, onDone }: { rows: Alike[]; onDone: () => void }) {
   );
 }
 
-type MergeCard = { key: string; title: string; repo: string; change: string; head: string; confirm: string | null };
+type MergeCard = { key: string; title: string; repo: string; change: string; head: string };
 const mergeCards = (rows: readonly Need[]): MergeCard[] => rows.flatMap((n) => {
   const a = n.actions?.find((x) => x.id === "merge_one" && !x.instead);
   if (!a) return [];
   const repo = String(a.body?.["repo"] ?? ""), change = String(a.body?.["change"] ?? ""), head = String(a.body?.["head"] ?? "");
-  return [{ key: `${repo} ${change}`, title: titleOf(n), repo, change, head, confirm: a.confirm }];
+  return [{ key: `${repo} ${change}`, title: titleOf(n), repo, change, head }];
 });
 type ManyAnswer = { say: string; merged: string[]; left: { change: string; code: string; say: string }[] };
 
@@ -328,7 +328,7 @@ function MergeGroup({ cards, onDone }: { cards: MergeCard[]; onDone: () => void 
       {cards.length > 1 ? <Button small={!touch} onClick={open}>Merge these {cards.length} when the rules pass</Button> : null}
       {list ? (
         <Dialog title={`Merge these ${list.length} when the rules pass`} onClose={() => { if (!busy) setList(null); }} foot={asked && !busy ? <Button onClick={() => setList(null)}>Close</Button> : <><Button disabled={busy} onClick={() => setList(null)}>Cancel</Button><Button kind="main" full busy={busy} disabled={busy} onClick={() => void yes()}>Merge these {list.length} when the rules pass</Button></>}>
-          {list[0]?.confirm ? <p className="lk-text">{list[0].confirm}</p> : null}
+          <p className="lk-text">The code host merges each of these as soon as the rules of its branch pass. You can take each one back until then.</p>
           <ul className="lk-left">
             {list.map((c) => (
               <li key={c.key}>
