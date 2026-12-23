@@ -223,7 +223,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
   const result = l ? resultSay(l) : n.why;
   const rec = n.odd?.record ? (n.odd.record === "edited" ? "Edited record" : "Not signed") : null;
   return (
-    <SidePanel title={<span className="lk-mark"><Icon id={icon} tone={tone} /><span>{GROUP_WORDS[g]}</span></span>} full={n.link} onClose={onClose}>
+    <SidePanel held title={<span className="lk-mark"><Icon id={icon} tone={tone} /><span>{GROUP_WORDS[g]}</span></span>} full={n.link} onClose={onClose}>
       <div>
         <h3 className="lk-say lk-long">{titleOf(n)}</h3>
         <p className="lk-facts">{label ? <Proof label={label} {...(n.promises?.total ? { n: n.promises.proven, total: n.promises.total } : {})} /> : null}{n.risk ? <Tag icon={n.risk.tier === "high" ? "alert" : undefined} tone={n.risk.tier === "high" ? "bad" : undefined}>{TIER_WORD[n.risk.tier]}</Tag> : null}{rec ? <Tag icon="alert" tone="warn">{rec}</Tag> : null}{n.repo ? <span>{repoName(n.repo)}</span> : null}{n.at ? <Time at={n.at} /> : null}</p>

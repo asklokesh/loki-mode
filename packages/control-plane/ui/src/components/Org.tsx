@@ -90,7 +90,7 @@ export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs }:
   const value = Number(usd), okValue = usd.trim() !== "" && Number.isFinite(value) && value >= 0;
   const kept = !givenRole(m.role);
   return (
-    <SidePanel title={nameOf(m)} onClose={onClose} label={`${nameOf(m)}, role and limit`}>
+    <SidePanel held title={nameOf(m)} onClose={onClose} label={`${nameOf(m)}, role and limit`}>
       <FactList items={[["Person", m.user_id], ["Email", m.email && m.email !== m.user_id ? m.email : ""], ["Last seen", m.last_seen ? <Time at={m.last_seen} /> : ""], ["Spent this month", <Money key="s" usd={m.spent_usd} />]]} />
       {m.unpriced_runs > 0 ? <p className="lk-f2 lk-sm">{m.unpriced_runs} run{m.unpriced_runs === 1 ? "" : "s"} this month had no price, so the sum may be low.</p> : null}
       <section className="lk-sect"><h2>Role</h2>
@@ -291,7 +291,7 @@ export function AuditLog({ who }: { who: WhoAmI | null }) {
             onOpen={(r) => setQuery({ ...(filter as Record<string, string>), org, open: auditKey(r, page.records.indexOf(r)) })}
             onExport={async (f) => { await run(async () => { await downloadAudit(f, filter, org); return "Saved to your downloads."; }); }} />}
       {openRec ? (
-        <SidePanel title={openRec.action ?? "A record"} onClose={() => setQuery({ ...(filter as Record<string, string>), org, open: null })} label="The open record">
+        <SidePanel held title={openRec.action ?? "A record"} onClose={() => setQuery({ ...(filter as Record<string, string>), org, open: null })} label="The open record">
           <FactList items={[["When", <Time key="t" at={openRec.ts} />], ["Who", openRec.actor ?? "Not recorded"], ["Did what", openRec.action ?? ""], ["To what", openRec.target ?? ""], ["Result", openRec.result ?? ""], ["Detail", openRec.detail ?? ""], ["Repository", openRec.repo ?? ""], ["Issue", openRec.issue ?? ""], ["Started from", openRec.started_by ?? ""], ["Session", openRec.session ?? ""], ["Set off by", openRec.trigger ?? ""], ["Signed in with", openRec.login_kind ?? ""], ["Runner", openRec.runner ?? ""], ["Provider", openRec.provider ?? ""], ["Model", openRec.model ?? ""], ["Loki", openRec.loki_version ?? ""], ["Pull request", openRec.pr_url ?? ""], ["Cost in dollars", openRec.cost_usd === null ? "" : String(openRec.cost_usd)]]} rail />
         </SidePanel>
       ) : null}

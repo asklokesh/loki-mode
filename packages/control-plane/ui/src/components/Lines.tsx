@@ -95,7 +95,7 @@ function JobPanel({ l, onClose, act }: { l: LineView; onClose: () => void; act: 
   const [more, setMore] = useState(false);
   const runs = l.runs.slice(0, 20);
   return (
-    <SidePanel title={<span className="lk-cut">{l.name}</span>} onClose={onClose} label="The open job"
+    <SidePanel held title={<span className="lk-cut">{l.name}</span>} onClose={onClose} label="The open job"
       foot={l.actions.map((a) => <Button key={a.id} kind={a.id === "off" || a.id === "put_back" ? "plain" : "quiet"} busy={act.busy === a.id} onClick={() => act.go(a)}>{a.label}</Button>)}>
       <div><h3 className="lk-say">{l.lamp_why}</h3></div>
       <FactList items={[["When", l.when], ["What", l.what], ["Where", l.where], ["It may", l.leave], ["Owner", l.owner], ["Stand-in", l.stand_in], ["Next", l.next_due ? <Time key="n" at={l.next_due} ago={false} /> : l.call ? "When a signed web call arrives." : "Nothing is set to start."],

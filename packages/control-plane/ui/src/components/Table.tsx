@@ -139,7 +139,7 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
   const beside = (panel ?? openId != null) && width >= 1280 && width < 1920;
   const cols = columns.filter((c) => !c.from || (width >= c.from && !beside)), pick = !!select?.column;
   const allIds = all.filter(can).map(rowId), nSel = allIds.filter((i) => chosen.has(i)).length;
-  const span = cols.length + (pick ? 1 : 0), tight = phone ? null : squeeze(cols, room, pick);
+  const span = cols.length + (pick ? 1 : 0), tight = phone || figures ? null : squeeze(cols, room, pick);
   const aria = (c: Column<R>): "ascending" | "descending" | undefined => (sort?.key === c.key ? (sort.dir === "asc" ? "ascending" : "descending") : undefined);
   const row = (r: R): ReactNode => {
     const id = rowId(r), on = chosen.has(id), canPick = !!select && can(r);
@@ -165,7 +165,7 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
         </Fragment>))
       : virtual ? <>{spacer(win.a * rowH.current)}{rows.slice(win.a, win.b).map(row)}{spacer((rows.length - Math.min(win.b, rows.length)) * rowH.current)}</> : rows.map(row);
   return (
-    <div ref={wrapRef} data-testid="data-table" {...(tight?.min ? { className: "lk-wider", tabIndex: 0, role: "group", "aria-label": `${label}, scrolls sideways` } : {})}>
+    <div ref={wrapRef} data-testid="data-table" {...(figures || tight?.min ? { className: figures ? "lk-xscroll lk-pin" : "lk-wider", tabIndex: 0, role: "group", "aria-label": `${label}, scrolls sideways` } : {})}>
       <table style={tight?.min ? vars({ "--min": `${tight.min}px` }) : undefined} className={`lk-table${tight ? " lk-tight" : ""}${flush ? " lk-flush" : ""}${wrap ? " lk-wrap" : ""}${chosen.size ? " is-picking" : ""}`} aria-label={label} aria-rowcount={all.length}>
         <colgroup>{pick ? <col width={PICK} /> : null}{cols.map((c, i) => <col key={c.key} width={phone ? undefined : tight ? tight.w[i] : c.w} />)}</colgroup>
         <thead className={groups ? "lk-sr" : undefined}><tr>

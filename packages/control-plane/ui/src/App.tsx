@@ -27,6 +27,7 @@ import { GetStarted } from "./components/GetStarted";
 import { StartedLine } from "./components/Started";
 import { authToken, getService, getWorkCaps, signOut } from "./api";
 import { useAsks, useData, useDoor, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useTenancy, useViewer } from "./lib/data";
+import { MEDIA, useLive } from "./lib/touch";
 import { goalTitle, mayAdminister, releaseLine, repoName, runKey, runTitle, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
 import { menuOf, viewLink } from "./lib/nav";
 import { usePulse } from "./lib/pulse";
@@ -39,15 +40,18 @@ export function App() {
   const route = useRoute();
   const { me, theme, setTheme, toggleTheme, density, setDensity } = useViewer();
   const tenancy = useTenancy();
-  // E3: the newer-release line in the sidebar; read once at load and hourly (the server answers from its update-check cache, never waiting on the registry)
-  const [release, setRelease] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true, retried = false, again: ReturnType<typeof setTimeout> | undefined;
-    // a server whose cache was cold answers null while its registry read runs: ask once more shortly after
-    const read = (): void => { getService().then((s) => { if (!live) return; setRelease(releaseLine(s)); if (!s.latest_version && !retried) { retried = true; again = setTimeout(read, 15_000); } }, () => undefined); };
-    read(); const t = setInterval(read, 3_600_000);
-    return () => { live = false; clearInterval(t); if (again) clearTimeout(again); };
-  }, []);
+  // E3: the newer-release line in the sidebar; read at load, when the page is looked at again and hourly (the server answers from its update-check cache, never waiting on the registry)
+  const [release, setRelease] = useState<string | null>(null), askedAgain = useRef(false);
+  const readRelease = (): void => {
+    getService().then((s) => {
+      setRelease(releaseLine(s));
+      // a server whose cache was cold answers null while its registry read runs: ask once more shortly after
+      if (s.latest_version || askedAgain.current) return;
+      askedAgain.current = true;
+      setTimeout(readRelease, 15_000);
+    }, () => undefined);
+  };
+  useLive(readRelease, 3_600_000);
   // may this viewer start work here? read once; an older server (or a failed read) says nothing, and Start is drawn as before
   const [canStart, setCanStart] = useState(true);
   const canStartRef = useRef(true); canStartRef.current = canStart;
@@ -92,7 +96,7 @@ export function App() {
   const fresh = !d.loading && !d.error && d.runs.length === 0 && !allGoals?.length && needs === 0; // nothing has ever run and nothing waits (a held deploy does): one sentence and one first step, not empty lists
 
   // under 1024 px a new page starts at the top, and going back to a page keeps where it was
-  const narrow = useMedia("(max-width:1023px)"), tops = useRef(new Map<string, number>()), path = typeof location === "undefined" ? "" : location.hash.split("?")[0]!;
+  const narrow = useMedia(MEDIA.narrow), tops = useRef(new Map<string, number>()), path = typeof location === "undefined" ? "" : location.hash.split("?")[0]!;
   useEffect(() => {
     if (!narrow) return;
     const on = (e: Event): void => { const t = e.target as HTMLElement; if (t.classList?.contains("lk-scroll")) tops.current.set(location.hash.split("?")[0]!, t.scrollTop); };

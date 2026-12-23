@@ -239,7 +239,7 @@ function WorkPanel({ i, onClose }: { i: WorkItem; onClose: () => void }) {
   const todo = i.waiting?.why ?? (l && s !== "merged" && s !== "closed" ? l.next : "");
   const pr = i.pr?.url;
   return (
-    <SidePanel title={<StateMark state={piece(s)} />} full={workHref(i)} onClose={onClose}
+    <SidePanel held title={<StateMark state={piece(s)} />} full={workHref(i)} onClose={onClose}
       foot={<><Button href={workHref(i)}>Open the full page</Button>{pr ? <Button icon="ext" href={pr} target="_blank" rel="noopener noreferrer">Open the pull request</Button> : null}</>}>
       <div><h3 className="lk-say lk-long">{titleOf(i)}</h3><p className="lk-facts">{proofOf(i, over)}{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{i.risk === "high" ? <Tag icon="alert" tone="bad">High risk</Tag> : null}</p></div>
       {result ? <section className="lk-field"><h3 className="lk-label">Result</h3><p>{result}</p></section> : null}

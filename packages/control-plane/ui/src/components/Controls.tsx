@@ -24,7 +24,7 @@ import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, u
 import { createPortal } from "react-dom";
 import { Icon, Logo, type IconId } from "./Icon";
 import { Count, Offline, StateMark, type WorkState } from "./Status";
-import { MEDIA, copyText, useBackClose, useKeyboard, useTouch } from "../lib/touch";
+import { MEDIA, copyText, useBackClose, useKeyboard, useSheetClose, useTouch } from "../lib/touch";
 
 export const vars = (v: Record<string, string | number>): CSSProperties => v as CSSProperties;
 const cx = (...c: (string | false | null | undefined)[]): string => c.filter(Boolean).join(" ");
@@ -292,18 +292,18 @@ export function Tabs({ label, tabs, current, inPage }: { label: string; tabs: Ta
 }
 
 /* ---------- dialog and side panel ---------- */
-export function Dialog({ title, onClose, slim, full, foot, children }: { title: string; onClose: () => void; slim?: boolean; full?: boolean; foot?: ReactNode; children: ReactNode }) {
+export function Dialog({ title, onClose, held = false, slim, full, foot, children }: { title: string; onClose: () => void; /** what is open is in the address (setQuery) */ held?: boolean; slim?: boolean; full?: boolean; foot?: ReactNode; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null), id = useId();
   const narrow = useMedia(MEDIA.narrow);
-  useBackClose(narrow, onClose);
+  const shut = useSheetClose(narrow, held, onClose);
   useLayoutEffect(() => {
     const d = ref.current, opener = document.activeElement as HTMLElement | null;
     if (d && !d.open) d.showModal();
     return () => { if (d?.open) d.close(); opener?.focus?.(); };
   }, []);
   return (
-    <dialog ref={ref} className={cx("lk-dialog lk-sheet lk-base", slim && "lk-slim", full && "lk-full")} aria-labelledby={id} data-testid="dialog" onCancel={(e) => { e.preventDefault(); onClose(); }}>
-      <div className="lk-dhead"><h2 id={id}>{title}</h2><IconButton label="Close" icon="x" onClick={onClose} /></div>
+    <dialog ref={ref} className={cx("lk-dialog lk-sheet lk-base", slim && "lk-slim", full && "lk-full")} aria-labelledby={id} data-testid="dialog" onCancel={(e) => { e.preventDefault(); shut(); }}>
+      <div className="lk-dhead"><h2 id={id}>{title}</h2><IconButton label="Close" icon="x" onClick={shut} /></div>
       <div className="lk-dbody">{children}</div>
       {foot ? <footer>{foot}</footer> : null}
     </dialog>
@@ -321,10 +321,10 @@ export function ConfirmDialog({ title, say, verb, onConfirm, onClose, typeName, 
 }
 /** Where the frame wants a side panel: beside the view, not inside it. Null outside the frame (the parts page), where the panel stands where it is drawn. */
 const PanelPlace = createContext<HTMLElement | null>(null);
-export function SidePanel({ title, onClose, full, foot, children, label = "The open row" }: { title: ReactNode; onClose: () => void; full?: string; foot?: ReactNode; children: ReactNode; label?: string }) {
+export function SidePanel({ title, onClose, held = false, full, foot, children, label = "The open row" }: { title: ReactNode; onClose: () => void; /** the open row is in the address (setQuery) */ held?: boolean; full?: string; foot?: ReactNode; children: ReactNode; label?: string }) {
   const ref = useRef<HTMLElement>(null), place = useContext(PanelPlace), id = useId();
   const narrow = useMedia(MEDIA.narrow), phone = useMedia(MEDIA.phone);
-  useBackClose(narrow, onClose);
+  const shut = useSheetClose(narrow, held, onClose);
   // on a phone the panel covers the page, so the focus stays in it
   const keep = (e: React.KeyboardEvent): void => {
     if (!phone || e.key !== "Tab") return;
@@ -336,15 +336,15 @@ export function SidePanel({ title, onClose, full, foot, children, label = "The o
   useEffect(() => {
     const was = document.activeElement as HTMLElement | null;
     ref.current?.focus();
-    const esc = (e: KeyboardEvent): void => { if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("dialog[open], .lk-menu")) onClose(); };
+    const esc = (e: KeyboardEvent): void => { if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("dialog[open], .lk-menu")) shut(); };
     document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("keydown", esc); was?.focus?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const node = (
     <aside ref={ref} className="lk-panel lk-sheet" aria-label={label} aria-labelledby={phone ? id : undefined} onKeyDown={keep} tabIndex={-1} data-testid="side-panel">
-      <header><span className="lk-phoneonly"><IconButton label="Back" icon="back" onClick={onClose} /></span><h2 id={id} className="lk-cut lk-grow">{title}</h2>
-        {full ? <IconButton label="Open full page" icon="ext" href={full} /> : null}<span className="lk-phonehide"><IconButton label="Close" icon="x" onClick={onClose} /></span></header>
+      <header><span className="lk-phoneonly"><IconButton label="Back" icon="back" onClick={shut} /></span><h2 id={id} className="lk-cut lk-grow">{title}</h2>
+        {full ? <IconButton label="Open full page" icon="ext" href={full} /> : null}<span className="lk-phonehide"><IconButton label="Close" icon="x" onClick={shut} /></span></header>
       <div className="lk-pbody" tabIndex={0}>{children}</div>
       {foot ? <footer>{foot}</footer> : null}
     </aside>

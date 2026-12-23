@@ -42,7 +42,7 @@ export function MontricsRows({ address, onClose }: { address: string; onClose: (
     { key: "at", label: "When (UTC)", from: 1280, cell: (r) => whenText(r.at) },
   ];
   return (
-    <Dialog title={page ? `${page.name}: ${page.total}` : "Reading the rows"} full={short} onClose={onClose}
+    <Dialog title={page ? `${page.name}: ${page.total}` : "Reading the rows"} full={short} held onClose={onClose}
       foot={page ? <><Button kind="plain" onClick={() => void downloadMontricsCsv(csvAddress(address), "montrics-rows.csv").catch((e: Error) => setError(e.message))}>CSV of these rows</Button>{page.next_cursor ? <Button busy={more} onClick={() => void next()}>More rows</Button> : null}</> : undefined}>
       {page ? <p className="lk-f2">{page.say}</p> : null}
       {error ? <ErrorNote what={error} /> : null}

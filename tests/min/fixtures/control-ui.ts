@@ -2328,6 +2328,20 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         }
         eq(wrong, [], "phone pages");
       });
+      await leg("frame D3d: at 390 px back and the panel's own button each close an opened row once, and it does not open again", async () => {
+        const p = await open(`${F}#settings/real`, 390, "light", "button[data-testid=list-row]");
+        const panel = p.locator("[data-testid=side-panel]");
+        const seen: unknown[] = [];
+        for (const shut of [() => p.goBack(), () => panel.getByRole("button", { name: "Back" }).click()]) {
+          await p.locator("button[data-testid=list-row]").first().click();
+          await panel.waitFor();
+          await shut();
+          await p.waitForTimeout(300);
+          seen.push([await panel.count(), await p.evaluate(() => location.hash)]);
+        }
+        await p.close();
+        eq(seen, [[0, "#settings/real"], [0, "#settings/real"]], "the panel and the address after each close");
+      });
       await leg("frame D8 (goals H6): axe-core finds nothing on the frame's pages, with goals in them, at desktop and 375 px, in light and dark", async () => {
         const bad: string[] = [], crooked: string[] = [];
         // Since 13.18.0 every page is drawn from the same parts: a page is drawn when it has its heading and no loading block is left. A page of the stand-in that asks for more than that says so in hub-pages.ts PAGES.

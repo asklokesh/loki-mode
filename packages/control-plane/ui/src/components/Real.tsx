@@ -40,7 +40,7 @@ export function Real() {
         empty={<Empty icon="search" title="No part matches">Try fewer letters, or clear the state filter.</Empty>} />
       {phone && !q && !state.length ? groups.map((g) => <span key={g.id} className="lk-tap"><Fold label={g.label} count={g.count} open={g.fold!.open} onToggle={g.fold!.onToggle} /></span>) : null}
       {one ? (
-        <SidePanel title={one.part} onClose={() => setQuery({ open: null })} label={`${one.part}, details`}>
+        <SidePanel held title={one.part} onClose={() => setQuery({ open: null })} label={`${one.part}, details`}>
           <FactList rail items={[["State", STATE_MARK[one.state][2]], ["Shown by", shownBy(one)], ["Basis", one.basis], ["How it is reached", one.behind ? <code key="b">{one.behind}</code> : ""], ["Part of", one.section]]} />
           <p className="lk-f2 lk-sm">Live means released and on. Preview means released, off until you set its switch. Not built means not in this release.</p>
         </SidePanel>

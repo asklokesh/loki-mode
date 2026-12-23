@@ -157,7 +157,7 @@ await leg("G7 loading, an error, a goal that is gone and the wrong machine each 
   const not = "Goals are read from the folders on the machine that serves the Hub, so open the Hub there."; has(t({ list: read(null, { error: "loopback only", status: 403 }), one: null }), not); hasNot(t({ list: read(null, { error: "loopback only", status: 403 }), one: null }), "loopback");
   has(t({ list: read(answer([G.working])), one: read(null, { status: 404, error: "x" }) }), "This goal is not shown on this machine now."); has(draw({ list: read(null), id: "zz", one: read(null, { status: 404, error: "x" }), back: { href: "#running", label: "Running" } }), 'href="#running"');
   const kept = draw({ list: read(answer([G.working]), { error: "The Hub did not answer.", status: 0 }), id: idOf0(G.working), one: read(G.working, { error: "The Hub did not answer.", status: 0 }) }); has(words(kept), "Working on part 3 of 8."); has(words(kept), "Could not read this goal again. The Hub did not answer.");
-  has(draw({ list: read(answer([G.working])), id: idOf0(G.working), one: read(G.working) }), 'class="lk-btn lk-plain" href="#needs"');
+  has(draw({ list: read(answer([G.working])), id: idOf0(G.working), one: read(G.working) }), 'class="lk-btn lk-plain lk-tap" href="#needs"');
 });
 
 await leg("G8 no percent, no sample text, no score and no estimate; a question is above everything else, and a finished goal has nothing to press", () => {

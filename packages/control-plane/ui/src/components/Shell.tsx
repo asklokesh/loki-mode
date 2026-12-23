@@ -73,7 +73,7 @@ export function Shell({ menu, down = false, needs = 0, harm = false, canStart = 
   density?: Density; onDensity?: (d: Density) => void; onKeys?: () => void; /** ends this browser's sign-in (a person's, or the owner's, the Hub's own token too) */ onSignOut?: () => void;
   children: ReactNode;
 }) {
-  const hash = useHash(), route = parse(hash), narrow = useMedia("(max-width:1023px)"), phone = useMedia(MEDIA.phone), touch = useTouch();
+  const hash = useHash(), route = parse(hash), narrow = useMedia(MEDIA.narrow), phone = useMedia(MEDIA.phone), touch = useTouch();
   const [folded, setFolded] = useState(false), [seen, setSeen] = useState<string[]>([]), [told, setTold] = useState<FrameSay>({});
   const here = route.hub === "repo" && known ? route.repo : undefined;
   useEffect(() => { if (here) setSeen((p) => [here, ...p.filter((x) => x !== here)].slice(0, 5)); }, [here]);

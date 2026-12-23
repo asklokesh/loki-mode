@@ -53,7 +53,7 @@ const settingsText = (origin: string | null): string => `export LOKI_CONTROL_URL
 
 function AddPanel({ origin, onClose }: { origin: string | null; onClose: () => void }) {
   return (
-    <SidePanel title="Add a runner" onClose={onClose} label="Add a runner">
+    <SidePanel held title="Add a runner" onClose={onClose} label="Add a runner">
       <p>Two settings make any Loki report here. Nothing else changes about how people use the CLI. A run on this Hub's own machine reports here with no settings.</p>
       <pre className="lk-code" tabIndex={0}>{settingsText(origin)}</pre>
       <div className="lk-acts"><CopyButton text={settingsText(origin)} label="Copy the settings" /></div>
@@ -68,7 +68,7 @@ function AddPanel({ origin, onClose }: { origin: string | null; onClose: () => v
 
 function RunnerPanel({ r, owner, busy, onForget, onClose, th }: { r: Runner; owner: boolean; busy: boolean; onForget: () => void; onClose: () => void; th: RunnersData["thresholds"] }) {
   return (
-    <SidePanel title={r.name} onClose={onClose} label={`${r.name}, details`}>
+    <SidePanel held title={r.name} onClose={onClose} label={`${r.name}, details`}>
       <p className="lk-line">{stateMark(r.state)}<span className="lk-f3">{seen(r)}</span></p>
       <FactList rail items={[["Kind", KIND_WORD[r.kind] ?? r.kind], ["Where", r.where ? WHERE_WORD[r.where] ?? r.where : "Not reported"], ["Pool", r.pool ?? ""], ["Version", r.version ? `${r.version}${r.version_behind ? ", behind the newest" : ""}` : "Not reported"], ["Repositories", (r.repos ?? []).join(", ")],
         ["Running now", r.capacity !== null ? `${r.running} run${r.running === 1 ? "" : "s"}, ${r.holding ?? 0} of ${r.capacity} slot${r.capacity === 1 ? "" : "s"} held` : r.running > 0 ? `${r.running} run${r.running === 1 ? "" : "s"}` : "Idle"], ["Runs", r.runs_total === undefined ? "" : String(r.runs_total)], ["Note", nameNote(r)], ["Id", <code key="i">{r.id}</code>]]} />

@@ -176,7 +176,7 @@ function Detail({ r, checked, now, onClose }: { r: CheckRow; checked: boolean; n
   const unchecked = state === "TESTED" ? reasonsOf(t).filter((x) => /^other tests were not checked/.test(x)) : [];
   const why = state === "FAILED" || state === "NOT_PROVEN" || state === "NO_PROOF" ? reasonsOf(t) : []; // Blocked says its reason under What to do next
   return (
-    <SidePanel label="The pull request" title={<span className="lk-cut">{pr.title}</span>} onClose={onClose} foot={github ? <Button icon="ext" href={github} target="_blank" rel="noreferrer">Open on GitHub</Button> : undefined}>
+    <SidePanel held label="The pull request" title={<span className="lk-cut">{pr.title}</span>} onClose={onClose} foot={github ? <Button icon="ext" href={github} target="_blank" rel="noreferrer">Open on GitHub</Button> : undefined}>
       <div>
         <h3 className="lk-say">{sentenceOf(pr.check)}</h3>
         <p className="lk-facts"><Result state={state} /></p>
@@ -329,7 +329,7 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
         </div>
       )}
       {open ? <Detail key={open.key} r={open} checked={all.some((x) => x.repo === open.repo && x.pr.check)} now={now} onClose={close} />
-        : query["pr"] ? <SidePanel label="The pull request" title="Pull request" onClose={close}>{noRow(query["pr"])}</SidePanel> : null}
+        : query["pr"] ? <SidePanel held label="The pull request" title="Pull request" onClose={close}>{noRow(query["pr"])}</SidePanel> : null}
     </>
   );
 }

@@ -140,7 +140,7 @@ export interface PartPanelProps { r: ConnectionRow; says: string | null; busy: b
 export function PartPanel({ r, says, busy, on }: PartPanelProps) {
   const [ask, setAsk] = useState(false), st = stateOf(r), can = r.actions, note = says ?? r.last_note;
   return (
-    <SidePanel title={r.title} onClose={on.close} label={`${r.title}, details`}>
+    <SidePanel held title={r.title} onClose={on.close} label={`${r.title}, details`}>
       <p className="lk-line"><span className="lk-mark"><Icon id={st.icon} tone={st.tone} />{st.word}</span>{r.last_answered_at ? <span className="lk-f3">tested <Time at={r.last_answered_at} /></span> : null}</p>
       {note ? <p className="lk-f2">{dot(note)}</p> : null}
       <p>{r.can[0] ?? "What it does is not described yet."}</p>

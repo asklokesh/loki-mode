@@ -224,7 +224,7 @@ function AppPanel({ a, at, canDecide, onDecided, onClose }: { a: App; at: ShipEn
   const order = at ? [at, ...ENVS.filter((e) => e !== at)] : [...ENVS].reverse();
   const elsewhere = a.repo.history.filter((l) => !l.target || !l.environment);
   return (
-    <SidePanel title={a.name} onClose={onClose} label={`${a.name}: what is live`}>
+    <SidePanel held title={a.name} onClose={onClose} label={`${a.name}: what is live`}>
       <div className="lk-pad">
         <p className="lk-f3 lk-sm">{repoName(a.repo.repo)}</p>
         {order.map((e, i) => <Place key={e} a={a} env={e} canDecide={canDecide} onDecided={onDecided} first={i === 0} />)}
@@ -310,7 +310,7 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
   const histSummary = (p: Past): { icon: IconId; tone: Tone; spin: boolean; title: string; facts: string } => ({ icon: p.mark ? MARK[p.mark][0] : "dash", tone: p.mark ? MARK[p.mark][1] : "f3", spin: !!(p.mark && MARK[p.mark][2]), title: `${p.app} to ${p.env}`, facts: `${p.word}${p.line.by ? `, ${p.line.by.split(" ")[0]}` : ""}, ${ago(p.line.at)}` });
 
   const panel = openApp ? <AppPanel key={openApp.id} a={openApp} at={(ENVS as readonly string[]).includes(at ?? "") ? (at as ShipEnvironment) : null} canDecide={canDecide} onDecided={onDecided} onClose={close} />
-    : openChange ? <SidePanel title={changeName(openChange.c.latest)} onClose={close} label="A change across repositories"><ChangeView repo={openChange.repo} c={openChange.c} canDecide={canDecide} onDone={onDecided} /></SidePanel> : null;
+    : openChange ? <SidePanel held title={changeName(openChange.c.latest)} onClose={close} label="A change across repositories"><ChangeView repo={openChange.repo} c={openChange.c} canDecide={canDecide} onDone={onDecided} /></SidePanel> : null;
 
   if (tab === "history") {
     return (

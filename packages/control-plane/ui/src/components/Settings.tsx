@@ -275,7 +275,7 @@ function Providers({ who }: { who: WhoAmI | null }) {
       </section>
       <StandIns who={who} />
       {one ? (
-        <SidePanel title={one.id} onClose={() => setQuery({ open: null })} label={`${one.id}, models`}>
+        <SidePanel held title={one.id} onClose={() => setQuery({ open: null })} label={`${one.id}, models`}>
           <FactList rail items={[["State", providerState(one).word], ["Version", one.version ?? "Not known"], ["Where", one.in_image ? "In the sandbox image" : one.installed ? "On this machine" : "Not installed"], ["Planning", one.tiers.planning ?? ""], ["Development", one.tiers.development ?? ""], ["Fast", one.tiers.fast ?? ""]]} />
           <p className="lk-f2 lk-sm">This page sees only a key set in this Hub's environment. A provider signed in through its own login needs no key here, and reads "No key seen" here.</p>
         </SidePanel>

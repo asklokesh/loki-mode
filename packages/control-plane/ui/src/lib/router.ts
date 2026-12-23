@@ -109,13 +109,17 @@ export const href = {
 };
 /** Rewrites the current hash's filters, keeping its path (a list's filter bar calls this). The page hears of it at once, not on the browser's later event:
  *  a box whose words are kept in the address would otherwise be set back to the old words between two keys, and lose what was typed. */
+const ROW_KEYS = ["open", "pr"] as const;
 export function setQuery(q: Readonly<Record<string, string | null | undefined>>): void {
   const next = withQuery(location.hash || "#", q);
   if (next === location.hash) return;
   // typed words replace the entry, so back does not walk through them; a tab, filter, sort or opened row is one step back
   const was = parseQuery(location.hash.split("?").slice(1).join("?")), now = parseQuery(next.split("?").slice(1).join("?"));
   const typed = [...new Set([...Object.keys(was), ...Object.keys(now)])].every((k) => k === "q" || was[k] === now[k]);
-  history[typed ? "replaceState" : "pushState"](history.state, "", next);
+  // A sheet's own entry (lkSheet, lib/touch) becomes the new address, so closing the sheet does not take the choice back. A row opened here marks its entry (lkRow): back, or closing the sheet, leaves it.
+  const { lkSheet, lkRow: _row, ...state } = (history.state ?? {}) as { lkSheet?: number; lkRow?: boolean };
+  const opened = ROW_KEYS.some((k) => !was[k] && now[k]);
+  history[typed || lkSheet !== undefined ? "replaceState" : "pushState"](opened && lkSheet === undefined ? { ...state, lkRow: true } : state, "", next);
   dispatchEvent(new HashChangeEvent("hashchange"));
 }
 export function useRoute(): Route {

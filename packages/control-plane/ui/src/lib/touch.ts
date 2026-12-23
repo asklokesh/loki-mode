@@ -127,8 +127,8 @@ export function useBackClose(open: boolean, onClose: () => void): void {
     const mine = (id.current ||= ++sheetSeq), top = marked();
     // an entry left by a sheet that is gone is taken over, so back is never pressed twice
     if (top !== mine) {
-      if (top !== undefined && !sheets.includes(top)) history.replaceState({ lkSheet: mine }, "");
-      else history.pushState({ lkSheet: mine }, "");
+      if (top !== undefined && !sheets.includes(top)) history.replaceState({ ...history.state, lkSheet: mine }, "");
+      else history.pushState({ ...history.state, lkSheet: mine }, "");
     }
     sheets.push(mine);
     const popped = (): void => { if (sheets[sheets.length - 1] === mine && marked() !== mine) close.current(); };
@@ -140,4 +140,13 @@ export function useBackClose(open: boolean, onClose: () => void): void {
       later.current = setTimeout(() => { if (marked() === mine) history.back(); }, 0);
     };
   }, [open]);
+}
+/** Closes a dialog or a side panel. held: its open row is in the address (router setQuery), so that entry is already the step back and closing by hand takes it back. */
+export function useSheetClose(narrow: boolean, held: boolean, onClose: () => void): () => void {
+  useBackClose(narrow && !held, onClose);
+  return () => {
+    const s = history.state as { lkRow?: boolean; lkSheet?: number } | null;
+    if (narrow && held && s?.lkRow && s.lkSheet === undefined) history.back();
+    else onClose();
+  };
 }
