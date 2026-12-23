@@ -164,9 +164,13 @@ r="$(PATH="$W/nogit:$PATH" verdict --pubkey "$W/pubkey.jwk" "$W/co/.loki/runs/r1
 [ "$r" = "2 UNCHECKED" ] && ok "git cannot run in a checkout: UNCHECKED rc 2 (never VERIFIED)" || bad "verify with a git that cannot run gave: $r"
 r="$(PATH="$W/nogit:$PATH" verdict --pubkey "$W/pubkey.jwk" "$W/alone/.loki/runs/r1/receipt.json")"
 [ "$r" = "0 VERIFIED" ] && ok "receipt handed over in no checkout: VERIFIED as before" || bad "a receipt in no checkout gave: $r"
-mkdir -p "$W/lost"; cp -R "$W/alone/.loki" "$W/lost/"; echo 'export const a = 1;' > "$W/lost/calc.ts"
+mkdir -p "$W/lost/packages/app/src"; cp -R "$W/alone/.loki" "$W/lost/"; echo 'export const a = 1;' > "$W/lost/packages/app/src/calc.ts"
 r="$(verdict --pubkey "$W/pubkey.jwk" "$W/lost/.loki/runs/r1/receipt.json")"
 [ "$r" = "2 UNCHECKED" ] && ok "a project folder that lost its .git: UNCHECKED rc 2 (never VERIFIED)" || bad "a project folder with no .git gave: $r"
+# a .loki that links to a store elsewhere: the head check still reads the checkout it is reached through
+mkdir -p "$W/linked"; cp -R "$W/alone/.loki" "$W/store"; ln -s ../store "$W/linked/.loki"; git -C "$W/linked" init -q; git -C "$W/linked" -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m x
+r="$(verdict --pubkey "$W/pubkey.jwk" "$W/linked/.loki/runs/r1/receipt.json")"
+[ "$r" = "2 UNCHECKED" ] && ok "a linked .loki in a checkout at another commit: UNCHECKED rc 2 (never VERIFIED)" || bad "a linked .loki gave: $r"
 
 # ---- FR08: proof passport, review queue, merge gate ----
 PP="$T/pp"
@@ -489,6 +493,10 @@ gate() { # gate <repoDir> <PR head sha> -> merge output
 out="$(gate "$PP/good" "$HEAD_SHA")"
 has "merge gate: a verified Loki 10 receipt for the PR head merges" "$out" "1: merged"
 grep -q "^pr merge 1 --squash --match-head-commit $HEAD_SHA$" "$GH_LOG" && ok "merge gate: gh pr merge is pinned to the PR head" || bad "merge gate log: $(cat "$GH_LOG")"
+# back on main after a run, the checkout does not hold the PR head: the merge names the commit, so it still merges, and only at that head
+mkdir -p "$PP/onmain"; cp -R "$PP/good/.loki" "$PP/onmain/"; git -C "$PP/onmain" init -q; git -C "$PP/onmain" -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m x
+out="$(gate "$PP/onmain" "$HEAD_SHA")"
+grep -q "^pr merge 1 --squash --match-head-commit $HEAD_SHA$" "$GH_LOG" && ok "merge gate: from a checkout on another commit it merges, pinned to the PR head" || bad "merge gate from another commit: $out"
 out="$(gate "$PP/good" "$OTHER_SHA")"
 has "merge gate: a PR head the receipt does not name is refused" "$out" "gate: head"
 grep -q "^pr merge" "$GH_LOG" && bad "merge gate: merged a PR head with no receipt" || ok "merge gate: no gh pr merge for a stale head"
