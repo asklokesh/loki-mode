@@ -323,6 +323,8 @@ export function measuredAcceptance(row: { status?: unknown; reason?: unknown } |
   if (/^a check failed in Loki's own run/.test(reason)) return { class: "work", what: printed ? `${LINE_CHECK_FAILED} (${printed})` : LINE_CHECK_FAILED, todo: "Fix what the failing check shows, or run loki start on this task again" };
   return { class: "work", what: `this requirement's checks did not count: ${firstSentence(reason, 200)}`, todo: "Read the reason in the pull request; if it does not apply to this change, decide the item fair" };
 }
+/** A receipt sealed VERIFIED that reads lower today because of what its proof record lacks (util/label_gate.ts readVerdict): the reason is the thing left. */
+const noProofItem = (why: string): DisplayItem => ({ kind: "no fail-then-pass test", class: "proof", what: clipWords(why, 200), file: null, todo: "Run loki start on this task again", raw: why });
 /** The reader's hold on a line the change takes away (quoted.ts askedNotes): the path, and the line with why it matters. */
 const READER_EDIT = new RegExp(`^unrelated edit: (.+?): ${READER_SAYS}the change takes away ([\\s\\S]+)$`);
 /** A reviewer finding of kind DEFECT that is still open (util/label_gate.ts DEFECT_OPEN_LEAD): the person reads "fault", never the reviewer's own kind word.
@@ -510,7 +512,7 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
     prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons, advice: adviceFromEvents(events), rerunHelps: !workRanOut(events),
     ...((receipt?.["text_only"] ?? sealed?.["text_only"]) === true ? { textOnly: true } : {}),
     ...(defects.length ? { defects } : {}), ...(lowered ? { reread: `sealed VERIFIED${sealedBy}; reads NOT PROVEN under today's rule${byDefect ? "" : `: ${clipWords(String(reread!.why ?? ""), 200)}`}` } : {}),
-    preflightStop: preflightStopOf(receipt, done("intake"), done("plan"), done("implement")), late: [...(byDefect ? openFindings(receipt).map((d) => defectItem(`${d.id}: ${d.text}`)) : []), ...pushScanItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
+    preflightStop: preflightStopOf(receipt, done("intake"), done("plan"), done("implement")), late: [...(byDefect ? openFindings(receipt).map((d) => defectItem(`${d.id}: ${d.text}`)) : lowered ? [noProofItem(String(reread!.why ?? ""))] : []), ...pushScanItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
   };
 }
 /** True when this attempt ended because no step was left that could move the work: a stop after rounds that moved nothing, a model that read the evidence and
