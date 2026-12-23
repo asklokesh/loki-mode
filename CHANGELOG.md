@@ -5,6 +5,36 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.33.0 - You hear when it is done, and merge what is ready in one press
+
+### New
+- **Told where you chose:** when a run ends, its notice, with the pull request, now goes through your Hub to the channels each person chose there. Before, it went only to channels set in the terminal that started the run, so a run from a plain terminal ended in silence.
+- **A notice on your own screen:** a run started in a terminal tells you on that computer when it ends or needs you. Nothing to set up. `LOKI_NOTIFY_DESKTOP=0` turns it off.
+- **The chat thread hears the end:** work you started from a chat thread says in that thread how it ended, with its proof and its pull request, also when the Hub's queue ran it. It also says when the change is merged.
+- **Several ready changes, one press:** when two or more changes are ready, Needs you offers "Merge these when the rules pass". It lists each change with the commit Loki checked. Your one yes asks the code host for each of them. A change that cannot be merged stays, with its reason.
+- **Read in this order, on the card:** a change of four files or more shows on its Hub page which files to read first and why, the same order its pull request gives.
+- **A yes says what it started:** the answer to your yes in chat names the work, and says the day you asked when that was an earlier day.
+
+### Changed: please read
+- With a Hub that has channels, the notice of a finished run comes once per person, on the first of their channels that delivers. Without a Hub it goes to every channel set in the terminal, as before.
+- A run in a terminal on a computer with a screen now shows a notice there by default. When your Hub already told you, it does not.
+- A change is called ready only when it is VERIFIED and at least one line of the request was counted and every counted line is shown. A VERIFIED change with no counted line now waits under review. Its label does not change.
+- Labels are given by the same rules as before. Nothing in this version makes VERIFIED easier to reach.
+- Loki still never merges by itself. One press merges only the changes it listed, each at the commit Loki checked, and you can take each one back until it merges.
+
+### Removed or replaced
+- `loki notify` (test, slack, discord, webhook, desktop, status): an older second way to send a notice that no run used. The notices of a run need no command. `loki control notify test` sends a test notice.
+- A run that opened a pull request sent two notices, one that it was opened and one that the run ended. It now sends one, which carries the pull request. A run whose last check is still going says that the pull request is open, and says the result when the check ends. If you read the signed webhook, expect the finished event where the opened event came before it.
+- The settings `LOKI_SLACK_WEBHOOK` and `LOKI_DISCORD_WEBHOOK` and the config keys `notify.slack` and `notify.discord`, which nothing read any more. The pages now name the setting that works: `LOKI_SLACK_WEBHOOK_URL`.
+- The "ready" state that the merge button then refused.
+- The answer "Started." that did not say what was started.
+
+### Not in this version
+- The last line of a run in a terminal still says "Review and merge the pull request" and gives no command for it.
+- The reading order shows on changes made from this version on; older runs did not record it.
+- Work the Hub starts on its own computer shows no notice on the screen; it uses the Hub's channels.
+- The channels of a Hub belong to its own organisation; another organisation on the same Hub is not told through them.
+
 ## v13.32.0 - Less done twice in a run, and a merge from chat
 
 ### New
