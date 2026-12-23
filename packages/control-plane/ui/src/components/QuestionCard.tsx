@@ -1,8 +1,9 @@
 // #746: a BLOCKED run's question in plain words: the summary, one button per offered answer, Let Loki decide, a typed answer, and the full text under
 // Details. Drawn with the shared parts (Button, TextArea, Tag). Own file so the dashboard lanes that edit api.ts, App.tsx and Shell.tsx do not touch it. Also the plain not-proven row (HoldLine).
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { getAnswers, postAnswer, resumeRun, type PlainHold, type QuestionCard as Card, type RunAnswer, type RunAnswers } from "../api";
 import { pulse } from "../lib/pulse";
+import { useLive, useTouch } from "../lib/touch";
 import { Button, TextArea } from "./Controls";
 import { Icon } from "./Icon";
 import { Tag } from "./Status";
@@ -37,6 +38,7 @@ export function sentLine(r: { ok: boolean; status: number }, runId: string, deci
 
 /** Who has answered already. Two different answers wait for a person to choose one; the run goes on with that one only. */
 export function Answers({ said, off, onChoose }: { said: RunAnswers; off: boolean; onChoose: (a: RunAnswer) => void }) {
+  const touch = useTouch();
   const shown = said.answers.filter((a) => said.conflict ? a.state !== "set_aside" : true);
   if (shown.length === 0) return null;
   const words = (a: RunAnswer): string => a.decide ? "Let Loki decide" : a.answer ?? "";
@@ -48,7 +50,7 @@ export function Answers({ said, off, onChoose }: { said: RunAnswers; off: boolea
           <li key={a.id}>
             <Icon id="user" tone="f3" />
             <span><b>{a.yours ? "You" : a.by}</b>: {words(a)}{a.state === "chosen" ? <> <Tag>Chosen by {a.decided_by}</Tag></> : null}{a.state === "set_aside" ? <> <Tag>Not used</Tag></> : null}</span>
-            {said.conflict ? <Button small disabled={off} onClick={() => onChoose(a)} aria-label={`Use ${a.yours ? "your answer" : `the answer of ${a.by}`}: ${words(a)}`}>Use this answer</Button> : <span />}
+            {said.conflict ? <Button small={!touch} disabled={off} onClick={() => onChoose(a)} aria-label={`Use ${a.yours ? "your answer" : `the answer of ${a.by}`}: ${words(a)}`}>Use this answer</Button> : <span />}
           </li>
         ))}
       </ul>
@@ -79,14 +81,11 @@ export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card
   // Another person's answer changes nothing in the run's own events, so it is asked for while the question is on screen.
   // A goal's own question has no run whose answers could be listed.
   const ofRun = sendTo === undefined;
-  useEffect(() => {
-    if (!ofRun) return;
-    let live = true;
-    const read = (): void => { getAnswers(source, run).then((x) => { if (live) setSaid(x); }, () => undefined); };
-    read();
-    const t = setInterval(read, ASK_AGAIN_MS);
-    return () => { live = false; clearInterval(t); };
-  }, [ofRun, source, run, asked]);
+  const shown = useRef("");
+  shown.current = `${source}/${run}`;
+  const readAnswers = useCallback((): Promise<void> => { const key = `${source}/${run}`; return getAnswers(source, run).then((x) => { if (shown.current === key) setSaid(x); }); }, [source, run]);
+  useLive(readAnswers, ASK_AGAIN_MS, ofRun);
+  useEffect(() => { if (ofRun && asked) void readAnswers().catch(() => undefined); }, [ofRun, readAnswers, asked]);
   useEffect(() => { setText(""); setOwn(card.choices.length === 0); setSent(false); setMsg(null); }, [source, run, card.choices.length]);
   useEffect(() => { if (msg) status.current?.focus(); }, [msg]);
   const send = async (answer: string | { decide: true } | { choose: number }): Promise<void> => {

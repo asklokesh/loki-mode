@@ -18,7 +18,7 @@ interface Props { value: RunChoice; onChange: (c: RunChoice) => void }
 /** The model of one role: a list of tiers, or a typed model id with any agent other than Claude Code: they have no tiers. */
 export function ModelField({ role, name, value, onChange }: Props & { role: keyof RoleModels; name: string }) {
   const set = (v: string): void => onChange({ ...value, roles: { ...value.roles, [role]: v } }), now = value.roles[role] ?? "";
-  return value.provider !== "" && value.provider !== "claude" ? <input className="lk-in" aria-label={name} value={now} onChange={(e) => set(e.target.value)} placeholder={value.provider === "loki" && role === "dev" ? "Model id, for example openrouter/vendor/model" : "Default"} />
+  return value.provider !== "" && value.provider !== "claude" ? <input className="lk-in" type="text" autoCapitalize="off" autoCorrect="off" spellCheck={false} enterKeyHint="done" aria-label={name} value={now} onChange={(e) => set(e.target.value)} placeholder={value.provider === "loki" && role === "dev" ? "Model id, for example openrouter/vendor/model" : "Default"} />
     : <select className="lk-in" aria-label={name} value={now} onChange={(e) => set(e.target.value)}><option value="">Default</option>{TIERS.map((t) => <option key={t} value={t}>{t}</option>)}</select>;
 }
 /** The provider and the model of each role asked for, as labels to put in a grid. */

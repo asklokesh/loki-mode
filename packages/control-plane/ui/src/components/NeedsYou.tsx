@@ -9,7 +9,8 @@ import { safeHttpsHref, resultSay } from "../lib/model";
 import { labelText } from "../lib/pages";
 import { href, questionOf, setQuery, useRoute, withQuery } from "../lib/router";
 import { BulkBar, DataTable, FilterBar, type Column, type Group } from "./Table";
-import { Button, MenuButton, SidePanel, Tabs, TextArea, TextField, toast, Select } from "./Controls";
+import { Button, MenuButton, SidePanel, Tabs, TextArea, TextField, toast, Select, Tip } from "./Controls";
+import { useTouch } from "../lib/touch";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { FactList, Empty, ErrorNote, Note, Person, Proof, RepoName, Tag, Time, proofWord } from "./Status";
 import { PromiseList } from "./Run";
@@ -30,7 +31,8 @@ const Said = ({ said }: { said: { t: string; bad: boolean } | null }) => (said ?
 function Items({ n, onDone }: { n: Need; onDone: () => void }) {
   const [given, setGiven] = useState<ReadonlySet<string>>(new Set());
   const { busy, said: msg, act } = useAct();
-  const left = n.items.filter((i) => !given.has(i.id));
+  const left = n.items.filter((i) => !given.has(i.id)), touch = useTouch();
+  const approve = (i: Need["items"][number]) => (given.has(i.id) ? <span className="lk-f3 lk-sm">Approved</span> : <Button small={!touch} disabled={busy} aria-label={`Approve: ${i.plain}`} onClick={() => yes([i])}>Approve</Button>);
   const yes = (items: Need["items"]): void => void act(async () => {
     for (const i of items) {
       await postDecision(n.run!.source_id, n.run!.run_id, i.id, "fair");
@@ -44,8 +46,8 @@ function Items({ n, onDone }: { n: Need; onDone: () => void }) {
         {n.items.map((i) => (
           <li key={i.id}>
             <Icon id={given.has(i.id) ? "check" : "half"} tone={given.has(i.id) ? "ok" : "warn"} />
-            <span>{i.plain}{i.file && !i.plain.includes(i.file) ? <span className="lk-f3 lk-sm"> {i.file}</span> : null}</span>
-            {given.has(i.id) ? <span className="lk-f3 lk-sm">Approved</span> : <Button small disabled={busy} aria-label={`Approve: ${i.plain}`} onClick={() => yes([i])}>Approve</Button>}
+            <div>{i.plain}{i.file && !i.plain.includes(i.file) ? <span className="lk-f3 lk-sm lk-long"> {i.file}</span> : null}{touch ? <div className="lk-line">{approve(i)}</div> : null}</div>
+            {touch ? <span /> : approve(i)}
           </li>
         ))}
       </ul>
@@ -117,7 +119,7 @@ export function ActionButtons({ actions, onDone, main = false }: { actions: read
       {cur ? (
         <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (ready(cur)) go(cur); }}>
           {cur.confirm ? <p className="lk-text">{cur.confirm}</p> : null}
-          {cur.ask.map((f) => <TextField key={f.name} label={f.label} type="text" value={asked[f.name] ?? ""} required={f.required} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} />)}
+          {cur.ask.map((f) => <TextField key={f.name} label={f.label} kind="text" type="text" value={asked[f.name] ?? ""} required={f.required} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} />)}
           <div className="lk-line"><Button kind="main" type="submit" disabled={busy || !ready(cur)}>{cur.label}</Button><Button kind="plain" onClick={() => setOpen(null)}>Cancel</Button></div>
         </form>
       ) : null}
@@ -162,7 +164,7 @@ function WrongCall({ a, mine, onDone }: { a: NeedAction; mine: RiskView["mine"];
       {open ? (
         <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (said) void act(() => doAction(a, { said, ...(note.trim() ? { note: note.trim() } : {}) })).then((ok) => { if (ok) setOpen(false); }); }}>
           <Select label="Too high or too low" value={said || null} placeholder="Choose one" options={[{ value: "too_high", label: "Too high" }, { value: "too_low", label: "Too low" }]} onChange={(v) => setSaid(v as "too_high" | "too_low")} />
-          <TextField label="Why (optional)" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} autoComplete="off" />
+          <TextField label="Why (optional)" kind="text" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} autoComplete="off" />
           <div className="lk-line"><Button kind="main" type="submit" disabled={busy || !said}>Send</Button><Button kind="plain" onClick={() => setOpen(false)}>Cancel</Button></div>
         </form>
       ) : null}
@@ -203,7 +205,8 @@ const firstLabel = (n: Need): string => n.actions?.find((a) => !a.instead)?.labe
 function Why({ n }: { n: Need }) {
   const label = n.lines ? proofWord(labelText(n.lines.label)) : undefined, p = n.promises;
   if (groupOf(n) === "review" && label) return <span className="lk-line">{p && p.total ? <Proof label={label} n={p.proven} total={p.total} /> : <Proof label={label} />}{n.risk?.tier === "high" ? <Tag icon="alert" tone="bad">High risk</Tag> : null}</span>;
-  return <span className="lk-cut" title={n.short ?? n.why}>{n.short ?? firstSentence(n.why, 90)}</span>;
+  const said = n.short ?? firstSentence(n.why, 90), line = <span className="lk-cut">{said}</span>;
+  return !n.short && said !== n.why ? <Tip text={n.why}>{line}</Tip> : line;
 }
 const factsOf = (n: Need): string => [repoName(n.repo), n.short ?? firstSentence(n.why, 60)].filter(Boolean).join(" \u00b7 ");
 
@@ -222,7 +225,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
   return (
     <SidePanel title={<span className="lk-mark"><Icon id={icon} tone={tone} /><span>{GROUP_WORDS[g]}</span></span>} full={n.link} onClose={onClose}>
       <div>
-        <h3 className="lk-say">{titleOf(n)}</h3>
+        <h3 className="lk-say lk-long">{titleOf(n)}</h3>
         <p className="lk-facts">{label ? <Proof label={label} {...(n.promises?.total ? { n: n.promises.proven, total: n.promises.total } : {})} /> : null}{n.risk ? <Tag icon={n.risk.tier === "high" ? "alert" : undefined} tone={n.risk.tier === "high" ? "bad" : undefined}>{TIER_WORD[n.risk.tier]}</Tag> : null}{rec ? <Tag icon="alert" tone="warn">{rec}</Tag> : null}{n.repo ? <span>{repoName(n.repo)}</span> : null}{n.at ? <Time at={n.at} /> : null}</p>
       </div>
       {asked ? <section className="lk-field"><h3 className="lk-label">The work is paused until you answer</h3><QuestionCard card={n.question!} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={finish} /></section> : (
@@ -259,6 +262,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
   const open = byKey.get(openKey ?? "") ?? named ?? null, openId = open ? keyOf(open) : null;
   useFrame({ ownMain: !!open });
   const shut = (): void => setQuery({ open: null });
+  const touch = useTouch();
   const look = (n: Need): void => setQuery({ open: keyOf(n) });
   const text = find.trim().toLowerCase();
   const shown = rows.filter((n) => (!kind || groupOf(n) === kind) && (!text || `${titleOf(n)} ${n.repo ?? ""} ${n.why}`.toLowerCase().includes(text)));
@@ -277,16 +281,16 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
     return {
       id: g, label: GROUP_WORDS[g], count, rows: g === "old" && !oldOpen ? [] : mine, note: g === "questions" ? "The work is paused until you answer" : undefined,
       ...(g === "old" ? { fold: { open: oldOpen, onToggle: () => setOldOpen(!oldOpen) } } : {}),
-      ...(clear.length > 1 && (g === "stopped" || oldOpen) ? { action: <Button small kind="plain" onClick={() => seen(clear.flatMap(seenIds))}>Mark all {clear.length} as seen</Button> } : {}),
+      ...(clear.length > 1 && (g === "stopped" || oldOpen) ? { action: <Button small={!touch} kind="plain" onClick={() => seen(clear.flatMap(seenIds))}>Mark all {clear.length} as seen</Button> } : {}),
     };
   }).filter((g) => g.count > 0 || g.rows.length > 0);
   const columns: Column<Need>[] = [
-    { key: "what", label: "What", cell: (n, ctx) => { const [i, t] = GROUP_MARK[groupOf(n)]; return <span className="lk-line">{ctx.slot(<Icon id={i} tone={t} />)}<a className="lk-name lk-cut" href={n.link} title={titleOf(n)}>{titleOf(n)}</a>{n.goal ? <Tag>Long goal</Tag> : null}{n.repeats && n.repeats > 1 ? <Tag>{n.repeats} times</Tag> : null}</span>; } },
+    { key: "what", label: "What", cell: (n, ctx) => { const [i, t] = GROUP_MARK[groupOf(n)]; return <span className="lk-line">{ctx.slot(<Icon id={i} tone={t} />)}<a className="lk-name lk-cut lk-long" href={n.link}>{titleOf(n)}</a>{n.goal ? <Tag>Long goal</Tag> : null}{n.repeats && n.repeats > 1 ? <Tag>{n.repeats} times</Tag> : null}</span>; } },
     { key: "why", label: "Why", w: 264, from: 1280, cell: (n) => <Why n={n} /> },
     { key: "repo", label: "Repository", w: 148, from: 1280, cell: (n) => <RepoName repo={n.repo} /> },
     { key: "by", label: "Asked by", w: 112, from: 1400, cell: (n) => (n.asked_by ? <Person name={n.asked_by} /> : "") },
     { key: "at", label: "Waiting", w: 80, num: true, cell: (n) => <Time at={n.at} ago={false} /> },
-    { key: "act", label: "", w: 204, num: true, cell: (n) => <Button small onClick={() => look(n)}>{firstLabel(n)}</Button> },
+    { key: "act", label: "", w: 204, num: true, cell: (n) => <Button small={!touch} onClick={() => look(n)}>{firstLabel(n)}</Button> },
   ];
   const repos = [...new Set(rows.map((n) => repoName(n.repo)).filter(Boolean))].sort();
   const total = a?.count ?? a?.total ?? 0;

@@ -39,7 +39,7 @@ function Accept({ p, repos, onClose, onDone }: { p: Proposal; repos: string[]; o
   return (
     <Dialog title="Accept this proposal" onClose={onClose} foot={cost ? <Button kind="main" busy={busy} onClick={() => void start()}>Yes, start it</Button> : <Button kind="main" busy={busy} disabled={!repo} onClick={() => void check()}>See the expected cost</Button>}>
       <p>{p.title}</p>
-      {repos.length ? <Select label="Repository" value={repo} onChange={pick} options={repos.map((r) => ({ value: r, label: r }))} /> : <TextField label="Repository (owner/name)" value={repo} onChange={(e) => pick(e.target.value)} />}
+      {repos.length ? <Select label="Repository" value={repo} onChange={pick} options={repos.map((r) => ({ value: r, label: r }))} /> : <TextField label="Repository (owner/name)" kind="code" value={repo} onChange={(e) => pick(e.target.value)} />}
       {cost && shown ? <pre style={{ whiteSpace: "pre-wrap" }}>{shown.brief}</pre> : null}
       {cost ? <Note tone="ok">{cost}</Note> : null}
       {err ? <Note tone="bad">{err}</Note> : null}
@@ -62,7 +62,7 @@ export function Proposals() {
         <li key={p.id}>
           <strong>{p.title}</strong> <Tag>{p.state}</Tag>
           <div>{p.why}. From {p.sources.join(", ")}. <Time at={p.at} />{p.repo ? ` ${p.repo}` : ""}</div>
-          {data.can.decide ? <div>
+          {data.can.decide ? <div className="lk-door">
             {p.state === "proposed" ? <><Button onClick={() => setAccepting(p)}>Accept</Button> <Button onClick={() => decide(p.id, "reject")}>Reject</Button></> : null}
             {p.state === "accepted" || p.state === "rejected" ? <Button onClick={() => decide(p.id, "withdraw")}>Take back</Button> : null}
           </div> : null}
@@ -95,22 +95,22 @@ function Sources({ repos }: { repos: string[] }) {
       <ul>{data.sources.filter((s) => !s.removed).map((s) => (
         <li key={s.id}>
           <strong>{s.name}</strong> <Tag>{s.kind}</Tag> <Tag>{s.mark}</Tag>
-          <div>Paste this address into the sender: <code>{s.address}</code></div>
+          <div>Paste this address into the sender: <code className="lk-long">{s.address}</code></div>
           <div>Secret: {s.secret_from}{s.secret_from === "from the environment" ? ` (${(s.secret_ref ?? "").replace(/^env:/, "")})` : ""}. Check: {s.check}.{s.repo ? ` Issues of ${s.repo} labelled ${s.label}.` : ""}</div>
           {s.last_test ? <div>{s.last_test}</div> : null}
-          {data.can.change ? <div><Button onClick={() => run(testSource(s.id))}>Test</Button> {data.can.add && s.secret_from === "kept here" ? <Button onClick={() => run(forgetSourceSecret(s.id))}>Forget the secret</Button> : null} <Button onClick={() => remove(s)}>Remove</Button></div> : null}
+          {data.can.change ? <div className="lk-door"><Button onClick={() => run(testSource(s.id))}>Test</Button> {data.can.add && s.secret_from === "kept here" ? <Button onClick={() => run(forgetSourceSecret(s.id))}>Forget the secret</Button> : null} <Button onClick={() => remove(s)}>Remove</Button></div> : null}
         </li>
       ))}</ul>
       {data.can.add ? <div>
         <Select label="Sender" value={kind || null} onChange={setKind} options={data.kinds.map((k) => ({ value: k, label: k }))} />
-        <TextField label="Name" value={name} onChange={(e) => setName(e.target.value)} />
-        <TextField label="Secret" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} help="The secret the sender signs or sends with. It is kept on this Hub and never shown again." />
+        <TextField label="Name" kind="name" value={name} onChange={(e) => setName(e.target.value)} />
+        <TextField label="Secret" kind="secret" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} help="The secret the sender signs or sends with. It is kept on this Hub and never shown again." />
         <details><summary>Read the secret from an environment variable instead</summary>
-          <TextField label="Environment variable" value={ref} disabled={!!secret} onChange={(e) => setRef(e.target.value)} help="Its name, never the secret itself." />
+          <TextField label="Environment variable" kind="code" value={ref} disabled={!!secret} onChange={(e) => setRef(e.target.value)} help="Its name, never the secret itself." />
         </details>
         {kind === "github" ? <>
           <Select label="Repository" value={repo || null} onChange={setRepo} options={repos.map((r) => ({ value: r, label: r }))} />
-          <TextField label="Label" value={label} onChange={(e) => setLabel(e.target.value)} />
+          <TextField label="Label" kind="code" value={label} onChange={(e) => setLabel(e.target.value)} />
         </> : null}
         <Button kind="main" disabled={!kind || !name || (!secret && !ref) || (kind === "github" && (!repo || !label))} onClick={add}>Add source</Button>
       </div> : null}
@@ -125,7 +125,7 @@ export function SignalDoor() {
       <h2>Business signals</h2>
       {err ? (isOff(err) ? <p>{err}</p> : <ErrorNote what={err} action={<Button onClick={load}>Try again</Button>} />) : !data ? <Loading what="signals" /> : <>
         <Sources repos={data.repos} />
-        <p>Any other sender: send a JSON array or CSV with id, source, customer, text, count and at to <code>{data.address}</code> with an intake token.</p>
+        <p>Any other sender: send a JSON array or CSV with id, source, customer, text, count and at to <code className="lk-long">{data.address}</code> with an intake token.</p>
         {data.recent.length ? <ul>{data.recent.map((s) => (
           <li key={s.id}><Tag>{s.mark === "stand-in" ? "stand-in, not run" : "real"}</Tag> {s.source}{s.customer ? `, ${s.customer}` : ""}: {s.text} <Time at={s.at} /></li>
         ))}</ul> : <Empty title="Nothing received yet">The last signals will be listed here.</Empty>}
