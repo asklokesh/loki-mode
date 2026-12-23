@@ -41,6 +41,21 @@ const card = (o: Record<string, unknown> = {}, st: Record<string, unknown> = {},
 const shown = (h: string): string => (/<pre[^>]*>([\s\S]*?)<\/pre>/.exec(h)?.[1] ?? "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&");
 const hrefs = (h: string): string[] => [...h.matchAll(/href="([^"]*)"/g)].map((m) => m[1]!.replace(/&#x27;/g, "'").replace(/&amp;/g, "&"));
 
+await leg("a #token= link signs a signed-out browser in; over a live kept sign-in it is only stripped; a kept token that answers 401 gives way to it", async () => {
+  const api = await import(join(ui, "api.ts")), g = globalThis as Record<string, unknown>, was = [g.localStorage, g.sessionStorage, g.location, g.history, g.fetch];
+  const store = () => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) }; };
+  let status = 200, reloads = 0; const asked: string[] = [];
+  const at = { hash: "", pathname: "/", search: "", reload: () => { reloads++; } };
+  [g.localStorage, g.sessionStorage, g.location, g.history] = [store(), store(), at, { replaceState: () => { at.hash = ""; } }];
+  g.fetch = async (url: string, init: { headers: Record<string, string> }) => { asked.push(`${url} ${init.headers["authorization"]}`); if (!status) throw new Error("no answer"); return { status }; };
+  const open = async (token: string): Promise<string | null> => { at.hash = `#token=${token}`; api.authToken(); ok(at.hash === "", "the token stays in the address bar"); await new Promise((r) => setTimeout(r, 0)); return api.authToken(); };
+  try {
+    ok((await open("first")) === "first" && !asked.length, "signed out, the link does not sign in");
+    for (const s of [200, 403, 503, 0]) { status = s; ok((await open("second")) === "first" && !reloads, `a kept sign-in gave way on ${s}`); }
+    ok(asked.every((a) => a === "/v1/whoami Bearer first"), `asked: ${asked.join(" | ")}`);
+    status = 401; ok((await open("second")) === "second" && reloads === 1, "a dead kept token blocks the link");
+  } finally { [g.localStorage, g.sessionStorage, g.location, g.history, g.fetch] = was; }
+});
 await leg("U1 not set up: the sentence, what it can run, the three steps in order, the file byte for byte, and GitHub's page with the file filled in", () => {
   const h = card();
   for (const x of [h, card({ fit: null })]) { has(x, 'It can run vitest, jest, pytest and bun tests. With other tests it says "No proof".', "which GitHub may charge for on private repositories"); ok(words(x).indexOf("It can run vitest") < words(x).indexOf("Add this file"), "what it can run comes after the steps"); }
@@ -237,10 +252,10 @@ let b: any = null;
 await leg("a browser opens for the legs below", async () => { b = await browser(); });
 if (b) try {
   const ENTRY = join(ui, "control-setup-entry.tsx"); // in memory only, placed beside App.tsx so its imports resolve as App's do
-  const entry = `import { createRoot } from "react-dom/client"; import { createElement as h } from "react"; import { Sprite } from "${ui}/components/Icon"; import { Repo } from "${ui}/components/Repo"; import { GetStarted } from "${ui}/components/GetStarted"; import { ConnectDetails } from "${ui}/components/Connect"; import { ToastHost } from "${ui}/components/Controls"; import "${ui}/styles/tokens.css"; import "${ui}/styles/parts.css";
+  const entry = `import { createRoot } from "react-dom/client"; import { createElement as h } from "react"; import { Sprite } from "${ui}/components/Icon"; import { Repo } from "${ui}/components/Repo"; import { GetStarted } from "${ui}/components/GetStarted"; import { ConnectDetails } from "${ui}/components/Connect"; import { ToastHost } from "${ui}/components/Controls"; import { App } from "${ui}/App"; import "${ui}/styles/tokens.css"; import "${ui}/styles/parts.css";
     const name = new URLSearchParams(location.search).get("p"), at = new URLSearchParams(location.search).get("repo"), no = () => {};
     const page = name === "repo" ? h(Repo, { name: at, tab: "checks", onShowWork: no, onHandIn: no }) : name === "start" ? h(GetStarted, { onNew: no, onSearch: no, firstRepo: at }) : h("div", { className: "lk-scroll" }, h("div", { className: "lk-pad" }, h(ConnectDetails)));
-    createRoot(document.getElementById("root")).render(h("div", { className: "lk-base" }, h(Sprite), h("div", { className: "lk-body" }, h("main", { className: "lk-page", id: "view" }, h("div", { className: "lk-view" }, page), h("div", { className: "lk-aside" }))), h(ToastHost)));`;
+    createRoot(document.getElementById("root")).render(name === "app" ? h(App) : h("div", { className: "lk-base" }, h(Sprite), h("div", { className: "lk-body" }, h("main", { className: "lk-page", id: "view" }, h("div", { className: "lk-view" }, page), h("div", { className: "lk-aside" }))), h(ToastHost)));`;
   const made = await Bun.build({ entrypoints: [ENTRY], files: { [ENTRY]: entry }, target: "browser", define: { "process.env.NODE_ENV": '"production"' } } as never).catch((e: unknown) => ({ success: false, logs: (e as AggregateError).errors ?? [e], outputs: [] as any[] }));
   ok(made.success, `bundle failed: ${made.logs.map(String).join("; ").slice(0, 400)}`);
   const js = await made.outputs.find((o: any) => o.path.endsWith(".js"))!.text(), css = ["tokens", "parts"].map((f) => readFileSync(join(ui, `styles/${f}.css`), "utf8")).join("\n"), axe = readFileSync(join(CP, "node_modules/axe-core/axe.min.js"), "utf8");
@@ -279,6 +294,12 @@ if (b) try {
     ok((await page.locator(".lk-panel pre.lk-code").textContent()) === file_no_action, "the switch did not change the file");
         await page.getByRole("button", { name: "Copy the file" }).press("Enter"); await page.getByText("Copied.", { exact: true }).nth(1).waitFor({ timeout: 3000 }); ok((await clip()) === file_no_action, "the longer file was not copied");
     ok(asked.filter((a) => a.startsWith("/v1/verify-pr/setup")).length === 1 && !asked.some((a) => a.startsWith("OUTSIDE")), `asked: ${asked.join(" ")}`);
+    await page.context().close();
+  });
+  await leg("in the browser: a kept owner token has Sign out in the person menu, and pressing it drops the token", async () => {
+    const { page } = await open("?p=app#token=" + "a".repeat(64));
+    await page.getByRole("button", { name: /Local owner/ }).click(); await page.getByRole("menuitem", { name: "Sign out" }).click();
+    await page.waitForFunction(() => localStorage.getItem("loki-control-token") === null, null, { timeout: 5000 });
     await page.context().close();
   });
   await leg("U3b in the browser: Refresh turns the card to on after the file is added, and a failed Refresh keeps the last answer and says so", async () => {

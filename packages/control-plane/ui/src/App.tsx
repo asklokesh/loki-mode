@@ -25,7 +25,7 @@ import { Holes } from "./components/Holes";
 import { Wide } from "./components/Wide";
 import { GetStarted } from "./components/GetStarted";
 import { StartedLine } from "./components/Started";
-import { getService, getWorkCaps, hasBrowserSignIn, signOut } from "./api";
+import { authToken, getService, getWorkCaps, signOut } from "./api";
 import { useAsks, useData, useDoor, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useTenancy, useViewer } from "./lib/data";
 import { goalTitle, mayAdminister, releaseLine, repoName, runKey, runTitle, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
 import { menuOf, viewLink } from "./lib/nav";
@@ -163,7 +163,7 @@ export function App() {
   return (
     <Shell menu={menu} title={page} place={place} onSearch={() => setPalOpen(true)} name={me?.name} role={me?.role} org={tenancy.on && me?.org ? { name: me.org_name ?? me.org } : null} known={repoKnown === true} release={release} down={d.down} needs={needs} harm={(queue?.groups?.harm ?? 0) > 0}
       runners={side.runners} views={side.views.map(viewLink)} canStart={canStart} open={(!!route.run || !!route.work || !!route.goal) && !hub} onStart={() => setNewOpen(true)}
-      theme={theme} onTheme={setTheme} density={density} onDensity={setDensity} onKeys={() => setKeysOpen(true)} onSignOut={me?.kind === "user" || hasBrowserSignIn() ? () => void signOut() : undefined}>
+      theme={theme} onTheme={setTheme} density={density} onDensity={setDensity} onKeys={() => setKeysOpen(true)} onSignOut={authToken() ? () => void signOut() : undefined}>
       {main}
       {browserAsk ? <AllowBrowser key={browserAsk.id} ask={browserAsk} onAnswer={asks.answer} /> : null}
       <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={actions} />
