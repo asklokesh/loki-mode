@@ -1,8 +1,10 @@
 // The fetches of "Where does the time go?" and the target on Montrics (server routes/montrics.ts and routes/targets.ts). The browser prints these as sent.
 import { get, sendJson } from "../api";
-import type { StagesAnswer } from "../../../../../loki-ts/src/measures/stages";
+import type { BuildPart as EnginePart, StagesAnswer } from "../../../../../loki-ts/src/measures/stages";
 
-export type { BuildPart, BuildPartKey, StageRow, StagesAnswer } from "../../../../../loki-ts/src/measures/stages";
+export type { BuildPartKey, StageRow, StagesAnswer } from "../../../../../loki-ts/src/measures/stages";
+export interface TokenSplit { fresh: number; read: number; written: number; out: number }
+export type BuildPart = EnginePart & { tokens?: TokenSplit | null; called_back?: number; written_again?: number | null };
 export type Speed = "time_to_delivered" | "opened_to_live";
 export interface TargetNumbers { ms: number | null; n: number; back: number; settled: number; text: string }
 export interface TargetView { set: boolean; speed: Speed; goal_ms: number | null; goal_text: string; base: TargetNumbers; now: TargetNumbers; day: number; days: 30; verdict: "none" | "too_early" | "met_held" | "met_worse" | "missed_held" | "missed_worse" | "not_measured"; say: string; by: string | null; at: string | null; can: { set: boolean } }
