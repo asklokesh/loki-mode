@@ -1,6 +1,6 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { answerAsk, authToken, followSignIn, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
+import { answerAsk, authToken, followSignIn, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, ownsHub, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
 import { stageWord } from "./detail";
 import { repoName, startView, tenancyFrom, type GoalRow } from "./model";
 import { hubGet } from "./pages";
@@ -376,7 +376,10 @@ export function useAsks(on: boolean, code: string | null = null): { asks: Pendin
   useEffect(() => {
     if (!on) return;
     let live = true, off = false;
-    const read = (): void => { if (off || document.visibilityState === "hidden") return; getAsks(code ?? undefined).then((r) => { if (live) { setAsks(r.asks); setReady(true); } }, (e: unknown) => { if (live) setReady(true); if (e instanceof HttpError && (e.status === 403 || e.status === 404)) off = true; if (live && e instanceof HttpError && e.status === 403) setDenied(true); }); };
+    // on the Hub's own computer the questions are its owner's; on a Hub people sign in to, each person answers their own
+    const may = ownsHub().then(async (owner) => owner || (await getDoor().then((d) => d === "restarting" || !d.here)));
+    const read = (): void => { void may.then((yes) => { if (!live) return; if (!yes) { setReady(true); setDenied(true); off = true; } else ask(); }); };
+    const ask = (): void => { if (off || document.visibilityState === "hidden") return; getAsks(code ?? undefined).then((r) => { if (live) { setAsks(r.asks); setReady(true); } }, (e: unknown) => { if (live) setReady(true); if (e instanceof HttpError && (e.status === 403 || e.status === 404)) off = true; if (live && e instanceof HttpError && e.status === 403) setDenied(true); }); };
     read();
     const t = setInterval(read, 3000);
     document.addEventListener("visibilitychange", read);

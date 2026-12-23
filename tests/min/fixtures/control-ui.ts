@@ -2068,7 +2068,14 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             eq(await p.evaluate(() => document.querySelectorAll("[data-testid=tile], .lk-note.lk-bad").length), 0, `${repo}: tiles or red text`);
           }
           await p.goto(`${at}#repo/${encodeURIComponent("acme/api")}`); await p.waitForSelector("[data-testid=tile]");
-          await p.close();
+          ten.createUser(t.db, { id: "opal" }); ten.setMembership(t.db, { orgId: "acme", userId: "opal", role: "operator" });
+          const asked: string[] = [], o = await b.newPage({ viewport: { width: 1280, height: 900 } });
+          o.on("response", (r: { status: () => number; url: () => string }) => { if (r.status() === 403) asked.push(new URL(r.url()).pathname); });
+          await o.goto(`${at}#token=${ten.createToken(t.db, { orgId: "acme", name: "opal", userId: "opal" }).token}`); await o.waitForSelector(".nav");
+          for (const page of ["needs", "work", "repos", "repo/acme%2Fapi", "repo/beta%2Fweb", "deploys", "montrics", "goals", "settings", "settings/runners", "settings/start", "settings/real"]) { await o.goto(`${at}#${page}`); await o.waitForTimeout(600); }
+          await o.getByRole("button", { name: /New work|Hand in work|New/ }).first().click().catch(() => {}); await o.waitForTimeout(600);
+          eq([...new Set(asked)].sort(), [], "an operator's pages asked routes their role cannot read");
+          await o.close(); await p.close();
         } finally { srv.stop(true); t.close?.(); }
       });
       await leg("frame D2c: a folder with no remote is on the Repositories page, its own page holds its work, All work narrows to it, and nothing says Loki did not work there; a recorded repository with no run is listed too", async () => {
