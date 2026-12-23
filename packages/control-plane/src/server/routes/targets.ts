@@ -44,7 +44,7 @@ const SAY_MISSED_WORSE = "The time target is not met and more changes were taken
 const SAY_NOT_MEASURED = "There is not enough delivered work to say.";
 const SAYS: Record<Exclude<Verdict, "none" | "too_early">, string> = { met_held: SAY_MET_HELD, met_worse: SAY_MET_WORSE, missed_held: SAY_MISSED_HELD, missed_worse: SAY_MISSED_WORSE, not_measured: SAY_NOT_MEASURED };
 
-const textOf = (m: Measured): Measured & { text: string } => ({ ...m, text: `${durText(m.ms)}, ${m.back} of ${m.settled} taken back` });
+const textOf = (m: Measured): Measured & { text: string } => ({ ...m, text: `${durText(m.ms)}${m.settled ? `, ${m.back} of ${m.settled} taken back` : ""}` });
 const EMPTY: Measured & { text: string } = { ms: null, n: 0, back: 0, settled: 0, text: "not measured" };
 
 function verdictOf(day: number, goal: number, base: Measured, now: Measured): Exclude<Verdict, "none"> {
