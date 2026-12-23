@@ -5415,6 +5415,7 @@ _LOKI_AIRGAP_EGRESS_ENV=(
 )
 # Names the guard skips because they never name an outbound host. NAME|reason.
 _LOKI_AIRGAP_EGRESS_NOT=(
+    "LOKI_CONTROL_DB_URL|set by the Hub for its own read tools; a person names the store in LOKI_CONTROL_DB"
     "LOKI_POSTHOG_HOST|audited as the telemetry row"
     "LOKI_TELEMETRY_ENDPOINT|audited as the telemetry row"
     "LOKI_SLACK_WEBHOOK_ENV|the name of another env var, not a host"
