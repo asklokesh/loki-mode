@@ -1,6 +1,5 @@
 // loki control book: the product book of one repository on the Hub. New file: no command owns the book.
 import { readFileSync } from "node:fs";
-import { basename } from "node:path";
 import { agentSeated } from "../util/agent_identity.ts";
 import { hubOf, repoNameOf } from "./holes.ts";
 
@@ -58,7 +57,7 @@ export async function bookCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o
   if (act === "drop" || yes) return said(await hub.call("POST", path, { act, ...(yes ? { yes: true } : {}) }));
   const r = await hub.call("POST", path, { act: "start" });
   if (r.status !== 200) return failed(r);
-  const check = await hub.call("POST", "/v1/start/check", { target: (r.body as Answer).brief ?? "", repo: basename(name) });
-  out(`${check.status === 200 ? String(check.body["output"] ?? "") : `The expected cost could not be read: ${String(check.body["error"] ?? `HTTP ${check.status}`)}`}\nNothing started. To start: loki control book start ${first} --yes\n`);
+  const check = await hub.call("GET", `/v1/expected?repo=${encodeURIComponent(name)}&text=${encodeURIComponent((r.body as Answer).brief ?? "")}`);
+  out(`${String((check.body as { say?: string; error?: string }).say ?? (check.body as { error?: string }).error ?? `HTTP ${check.status}`)}\nNothing started. To start: loki control book start ${first} --yes\n`);
   return 0;
 }

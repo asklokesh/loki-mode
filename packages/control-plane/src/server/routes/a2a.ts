@@ -13,6 +13,7 @@ import { tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
+import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { briefTextOk, cancel, enqueueHubBrief, normRepo } from "./queue.ts";
 import { switchOn } from "./switches.ts";
@@ -21,7 +22,6 @@ interface Row { id: string; org_id: string; context_id: string | null; caller: s
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const YES = /^yes[.!]?$/i;
 const ENDED: readonly TaskState[] = ["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"];
-const NO_COST = "The expected cost could not be checked on this Hub.";
 
 export function mount(ctx: RouteCtx): void {
   const sqlite = ctx.sqlite;
@@ -53,17 +53,8 @@ export function mount(ctx: RouteCtx): void {
     return { id: r.id, contextId: r.context_id ?? undefined, status: { state, message, timestamp: r.updated_at }, ...(artifacts ? { artifacts } : {}) };
   };
 
-  /** The existing check's own words about cost; this file computes none. */
-  const quoteOf = async (c: Context, brief: string, repo: string): Promise<string> => {
-    try {
-      const headers = new Headers(c.req.raw.headers);
-      headers.delete("content-length");
-      const res = await (ctx.act ?? ctx.app).request(new URL("/v1/start/check", c.req.url).toString(), { method: "POST", headers, body: JSON.stringify({ target: brief, repo }) }, c.env);
-      const got = (await res.json()) as { ok?: boolean; output?: string };
-      const lines = String(got.output ?? "").split("\n").filter((l) => /cost|cap|\$/i.test(l)).slice(0, 6).join("\n");
-      return got.ok && lines ? lines.slice(0, 1000) : NO_COST;
-    } catch { return NO_COST; }
-  };
+  /** The expected cost and time of this ask (routes/expected.ts). */
+  const quoteOf = async (_c: Context, brief: string, repo: string): Promise<string> => expectedFor(db, mine().org ?? tenantOf(db, repo) ?? "", repo, brief).text;
 
   app.get("/v1/a2a/card", (c) => {
     const no = off(c); if (no) return no;

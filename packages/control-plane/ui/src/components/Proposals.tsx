@@ -1,7 +1,7 @@
 // Work proposed from business signals, and the address that receives them. New file: no screen showed a signal.
-// Proposals self-reads GET /v1/proposals. Accept shows the expected cost first (POST /v1/contract), then sends yes. SignalDoor shows the address and the last signals.
+// Proposals self-reads GET /v1/proposals. Accept shows the expected cost first (GET /v1/expected), then sends yes. SignalDoor shows the address and the last signals.
 import { useCallback, useEffect, useState } from "react";
-import { previewContract } from "../api";
+import { getExpected } from "../lib/expected";
 import { decideProposal, getProposals, type Proposal, type ProposalsAnswer } from "../lib/signals";
 import { Button, Dialog, Select, TextField } from "./Controls";
 import { Empty, ErrorNote, Loading, Note, Tag, Time } from "./Status";
@@ -27,8 +27,7 @@ function Accept({ p, repos, onClose, onDone }: { p: Proposal; repos: string[]; o
   const check = async (): Promise<void> => {
     setBusy(true); setErr(null);
     try {
-      const e = (await previewContract(p.title, repo)).estimate;
-      setCost(e ? `Expected cost: ${e.usd_low.toFixed(2)} to ${e.usd_high.toFixed(2)} USD.` : "No expected cost is known for this repository yet.");
+      setCost((await getExpected(repo, p.title)).say);
     } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   };
   const start = async (): Promise<void> => {

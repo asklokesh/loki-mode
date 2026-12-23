@@ -284,8 +284,8 @@ async function importedCmd(act: "import" | "imported" | "fix-imported", a: Impor
   if (!pos.length) return a.usage();
   if (agentSeated(env)) return fail("a person starts these, not an agent's session");
   for (const repo of new Set(rows.filter((r) => pos.includes(r.key)).map((r) => r.repo))) {
-    const c = await hub.call("POST", "/v1/start/check", { target: `Fix ${rows.filter((r) => r.repo === repo && pos.includes(r.key)).length} scanner findings`, repo });
-    out(`${repo}: ${c.status === 200 && typeof c.body["output"] === "string" ? String(c.body["output"]).trim() : `no expected cost could be shown (${said(hub, c)})`}\n`);
+    const c = await hub.call("GET", `/v1/expected?repo=${encodeURIComponent(repo)}&text=${encodeURIComponent(`Fix ${rows.filter((r) => r.repo === repo && pos.includes(r.key)).length} scanner findings`)}`);
+    out(`${repo}: ${c.status === 200 ? String(c.body["say"]) : said(hub, c)}\n`);
   }
   if (flags["yes"] !== "1") { out("Nothing was started. Run it again with --yes to start.\n"); return 2; }
   const r = await hub.call("POST", "/v1/holes/imported/fix", { keys: pos, yes: true });
