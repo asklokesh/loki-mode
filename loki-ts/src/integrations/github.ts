@@ -11,13 +11,15 @@ import { ghHost, loginCommand, slugOnHost } from "../util/code_host.ts";
 /** One gh call: fixed argv, no shell. Everything gh returns is data. */
 export type GhExec = (argv: string[], env?: NodeJS.ProcessEnv) => Promise<{ code: number; stdout: string; stderr: string }>;
 /** The real gh: spawned with an argv list, never through a shell. */
+/** The exit code given for a gh that a signal ended. */
+const KILLED = 137;
 export const realGh: GhExec = (argv, env) => new Promise((res) => {
   let stdout = "", stderr = "", done = false;
   const fin = (code: number): void => { if (!done) { done = true; res({ code, stdout, stderr }); } };
   let child: ReturnType<typeof spawn>;
   try { child = spawn("gh", argv, { env: { ...(env ?? process.env), GH_PROMPT_DISABLED: "1" }, stdio: ["ignore", "pipe", "pipe"] }); } catch { fin(127); return; }
   child.stdout?.on("data", (d) => { stdout += String(d); }); child.stderr?.on("data", (d) => { stderr += String(d); });
-  child.on("error", () => fin(127)); child.on("close", (c) => fin(c ?? 1));
+  child.on("error", () => fin(127)); child.on("close", (c) => fin(c ?? KILLED));
 });
 
 const CHANGE = /^\d{1,9}$/;
@@ -25,7 +27,7 @@ const COMMIT = /^[0-9a-f]{40}$/;
 const BRANCH = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const CONTEXT = /^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$/;
 /** The call may or may not have reached GitHub. */
-const CUT = /\bEOF\b|connection reset|broken pipe|timeout|timed out/i;
+const CUT = /\bEOF\b|connection reset|broken pipe|timeout|timed out|HTTP 5\d\d/i;
 const MARKER = /^[A-Za-z0-9_.:-]{1,100}$/;
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
 const NO_GH = "gh is not signed in on this machine, so GitHub cannot be reached. Sign it in with: gh auth login";
@@ -53,7 +55,7 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
   const act = async (argv: string[], env: NodeJS.ProcessEnv, what: string): Promise<{ ok: true; value: undefined } | { ok: false; reason: string; retryable: boolean; unsure?: true }> => {
     const r = await gh(argv, env);
     if (r.code === 0) return { ok: true, value: undefined };
-    if (CUT.test(r.stderr)) return { ok: false, reason: `${what} was cut off, so it is not known whether it took effect`, retryable: true, unsure: true };
+    if (r.code === KILLED || CUT.test(r.stderr)) return { ok: false, reason: `${what} was cut off, so it is not known whether it took effect`, retryable: true, unsure: true };
     const limited = /rate limit|HTTP 429|secondary rate/i.test(r.stderr);
     return fail(`${what} failed (${limited ? "GitHub rate limit" : `gh exit ${r.code}`})`, limited || r.code !== 1);
   };
@@ -104,10 +106,10 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     async checks(a) {
       const t = target(a); if ("err" in t) return fail(t.err);
       if (!CHANGE.test(a.change)) return fail("the change number is not in a form Loki will send");
-      const r = await gh(["pr", "checks", a.change, "--repo", t.slug, "--json", "bucket"], t.env); // exits 8 while checks are pending and 1 when one failed; the list is still printed
+      const r = await gh(["pr", "checks", a.change, "--repo", t.slug, "--json", "name,bucket"], t.env); // exits 8 while checks are pending and 1 when one failed; the list is still printed
       let rows: unknown; try { rows = JSON.parse(r.stdout.slice(0, 500_000)); } catch { rows = null; }
       if (!Array.isArray(rows)) return /no checks reported/i.test(r.stderr) ? { ok: true, value: { state: "none" } } : { ok: false, reason: `gh pr checks gave no readable list (gh exit ${r.code})`, retryable: true, unsure: true };
-      const b = rows.map((x) => String((x as { bucket?: unknown }).bucket ?? "").toLowerCase());
+      const b = (rows as { name?: unknown; bucket?: unknown }[]).filter((x) => a.ignore === undefined || x.name !== a.ignore).map((x) => String(x.bucket ?? "").toLowerCase());
       return { ok: true, value: { state: b.length === 0 ? "none" : b.some((x) => x === "fail" || x === "cancel") ? "red" : b.some((x) => x === "pending") ? "pending" : "green" } };
     },
     async reviews(a) {
@@ -122,13 +124,13 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     async mergeState(a) {
       const t = target(a); if ("err" in t) return fail(t.err);
       if (!CHANGE.test(a.change)) return fail("the change number is not in a form Loki will send");
-      const r = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "state,headRefOid,mergeCommit,mergedBy,autoMergeRequest"], t.env, "gh pr view");
+      const r = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "state,headRefOid,baseRefName,mergeCommit,mergedBy,autoMergeRequest"], t.env, "gh pr view");
       if (!r.ok) return r;
-      const j = r.json as { state?: unknown; headRefOid?: unknown; mergeCommit?: { oid?: unknown } | null; mergedBy?: { login?: unknown } | null; autoMergeRequest?: unknown }, st = String(j.state ?? "").toUpperCase();
+      const j = r.json as { state?: unknown; headRefOid?: unknown; baseRefName?: unknown; mergeCommit?: { oid?: unknown } | null; mergedBy?: { login?: unknown } | null; autoMergeRequest?: unknown }, st = String(j.state ?? "").toUpperCase();
       if (st !== "OPEN" && st !== "MERGED" && st !== "CLOSED") return { ok: false, reason: "gh pr view gave a state Loki does not know", retryable: false, unsure: true };
       return { ok: true, value: { state: st === "OPEN" ? "open" : st === "MERGED" ? "merged" : "closed", head: typeof j.headRefOid === "string" && COMMIT.test(j.headRefOid) ? j.headRefOid : null,
         merge_commit: typeof j.mergeCommit?.oid === "string" && COMMIT.test(j.mergeCommit.oid) ? j.mergeCommit.oid : null,
-        merged_by: text(j.mergedBy?.login, 100) || null, armed: j.autoMergeRequest !== null && typeof j.autoMergeRequest === "object" } };
+        merged_by: text(j.mergedBy?.login, 100) || null, armed: j.autoMergeRequest !== null && typeof j.autoMergeRequest === "object", base: text(j.baseRefName, 200) || null } };
     },
     /** The rules GitHub applies to the branch, and whether the repository allows auto-merge. Anything that cannot be read is unsure, never "no rules". */
     async branchRules(a) {
@@ -175,12 +177,12 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     },
     async listChanges(a) {
       const t = target(a); if ("err" in t) return fail(t.err);
-      const r = await run(["pr", "list", "--repo", t.slug, "--state", "open", "--limit", "1000", "--json", "number,url,title,headRefName,isDraft"], t.env, "gh pr list");
+      const r = await run(["pr", "list", "--repo", t.slug, "--state", "open", "--limit", "1000", "--json", "number,url,title,headRefName,isDraft,isCrossRepository"], t.env, "gh pr list");
       if (!r.ok) return r;
       if (!Array.isArray(r.json)) return { ok: false, reason: "gh pr list returned no list", retryable: true, unsure: true };
-      const rows = (r.json as { number?: unknown; url?: unknown; title?: unknown; headRefName?: unknown; isDraft?: unknown }[])
+      const rows = (r.json as { number?: unknown; url?: unknown; title?: unknown; headRefName?: unknown; isDraft?: unknown; isCrossRepository?: unknown }[])
         .filter((x) => Number.isInteger(x.number) && typeof x.headRefName === "string" && (!a.branchPrefix || x.headRefName.startsWith(a.branchPrefix)))
-        .map((x) => ({ change: String(x.number), url: typeof x.url === "string" && /^https:\/\//.test(x.url) ? x.url : null, title: text(x.title, 500), head: String(x.headRefName), draft: x.isDraft === true }));
+        .map((x) => ({ change: String(x.number), url: typeof x.url === "string" && /^https:\/\//.test(x.url) ? x.url : null, title: text(x.title, 500), head: String(x.headRefName), draft: x.isDraft === true, ...(x.isCrossRepository === true ? { fork: true } : {}) }));
       return { ok: true, value: rows };
     },
     /** gh lists an organisation's repositories and a person's alike, paging itself; only what the sign-in may read comes back. The address of each is made here

@@ -3,7 +3,8 @@
 // The reader is the record follower (loki-ts util/receipt_record.ts refreshOutcomes); the rows go where Montrics already reads them (routes/company.ts).
 import { eq } from "drizzle-orm";
 import { cardParts, hubParts, type CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
-import type { DeliverStep } from "../../../../loki-ts/src/ship/deliver.ts";
+import { mayBeArmed, readRecords, type DeliverStep } from "../../../../loki-ts/src/ship/deliver.ts";
+import { shipRecordDir } from "../../../../loki-ts/src/ship/ledger.ts";
 import { deliverState } from "../../../../loki-ts/src/ship/merge_policy.ts";
 import { outcomesOn, refreshOutcomes, type OutcomeChange } from "../../../../loki-ts/src/util/receipt_record.ts";
 import { repoId } from "../../../../loki-ts/src/util/repo_record.ts";
@@ -43,14 +44,18 @@ function record(db: Db, repo: string, c: OutcomeChange): void {
   });
 }
 
+interface Delivering { dir: string; repo: string; org: string | null; on: boolean }
 /** The listed repositories whose delivery is on, one folder for each. */
-export function deliveringRepos(db: Db, env: NodeJS.ProcessEnv = process.env): { dir: string; repo: string; org: string | null }[] {
-  const out = new Map<string, { dir: string; repo: string; org: string | null }>();
+export const deliveringRepos = (db: Db, env: NodeJS.ProcessEnv = process.env): Delivering[] => reposToStep(db, env).filter((r) => r.on);
+/** Those, and the ones that are off while the code host may still merge a change by itself: a step while off only disarms. */
+function reposToStep(db: Db, env: NodeJS.ProcessEnv): Delivering[] {
+  const out = new Map<string, Delivering>();
   for (const r of listedRepos(db, env)) {
     try {
-      if (!deliverState(r.realpath, env).on) continue;
+      const on = deliverState(r.realpath, env).on;
+      if (!on && !readRecords(shipRecordDir(r.realpath, env)).some(mayBeArmed)) continue;
       const repo = repoId(r.realpath).key.split("/").slice(1).join("/");
-      if (!out.has(repo)) out.set(repo, { dir: r.realpath, repo, org: tenantOf(db, repo) });
+      if (!out.has(repo)) out.set(repo, { dir: r.realpath, repo, org: tenantOf(db, repo), on });
     } catch (e) {
       process.stderr.write(`loki-control: delivery of ${r.name} not read: ${e instanceof Error ? e.message : String(e)}\n`);
     }
@@ -70,19 +75,25 @@ export function cliAnswer(r: { exit: number | null; stdout: string; stderr: stri
   return { ok: false, say: (r.stderr.trim() || r.stdout.trim() || "The command did not answer.").slice(0, 400) };
 }
 
-/** One step of the delivery of each repository that is on and that no open stop covers, with one audit row for each new step. The caller holds one pass at a time. */
+/** One audit row for each step a `loki deliver step --json` answer names. Returns those steps. */
+export function auditSteps(db: Db, repo: string, org: string | null, got: Record<string, unknown>): (DeliverStep & { change: string })[] {
+  const steps = (Array.isArray(got["steps"]) ? got["steps"] : []) as (DeliverStep & { change: string })[];
+  for (const s of steps) {
+    audit(db, { kind: "delivery.step", target: `${repo}#${s.change}`, result: s.ok ? "ok" : "refused", org: org ?? undefined, detail: JSON.stringify({ trace_id: s.trace_id ?? null, run: s.ids?.run ?? null, goal: s.ids?.goal ?? null, work: s.ids?.work ?? null, session: s.ids?.session ?? null, say: s.say }) });
+  }
+  return steps;
+}
+
+/** One step of the delivery of each repository that is on and that no open stop covers, and of each that is off with a merge still armed. The caller holds one pass at a time. */
 export async function deliveryPass(db: Db, o: { env?: NodeJS.ProcessEnv; run?: typeof runCollect; bin?: string } = {}): Promise<{ repos: number; steps: number }> {
   const run = o.run ?? runCollect, out = { repos: 0, steps: 0 };
   const stops = openStops(db.$client);
-  for (const r of deliveringRepos(db, o.env ?? process.env)) {
-    if (stops.some((s) => s.kind === "all" || (s.kind === "org" && s.target === r.org))) continue;
+  for (const r of reposToStep(db, o.env ?? process.env)) {
+    if (r.on && stops.some((s) => s.kind === "all" || (s.kind === "org" && s.target === r.org))) continue;
     out.repos++;
     const got = cliAnswer(await run([o.bin ?? "loki", "deliver", "step", "--json"], r.dir, 0));
     if (!got.ok) process.stderr.write(`loki-control: delivery of ${r.repo} did not step: ${got.say}\n`);
-    for (const s of (Array.isArray(got["steps"]) ? got["steps"] : []) as (DeliverStep & { change: string })[]) {
-      out.steps++;
-      audit(db, { kind: "delivery.step", target: `${r.repo}#${s.change}`, result: s.ok ? "ok" : "refused", org: r.org ?? undefined, detail: JSON.stringify({ trace_id: s.trace_id ?? null, run: s.ids?.run ?? null, goal: s.ids?.goal ?? null, work: s.ids?.work ?? null, session: s.ids?.session ?? null, say: s.say }) });
-    }
+    out.steps += auditSteps(db, r.repo, r.org, got).length;
   }
   if (out.steps) forgetFacts(db);
   return out;

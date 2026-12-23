@@ -20,12 +20,12 @@ type R<T = undefined> = AdapterResult<T>;
 export interface DeliverDeps {
   now(): Date;
   /** The signed line, read again on every call. */
-  state(): { on: boolean; targets: string[]; until: string | null; limit_usd: number | null; spent_usd: number };
+  state(): { on: boolean; targets: string[]; until: string | null; limit_usd: number | null; spent_usd: number; unmeasured?: boolean };
   save(r: DeliveryRecord): void;
   emit(r: DeliveryRecord, s: DeliverStep): void;
   /** false while another change of this repository is in answered or armed. */
   mergeTurn(r: DeliveryRecord): boolean;
-  look(r: DeliveryRecord): Promise<R<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit: string | null; merged_by: string | null; checks: "green" | "pending" | "red" | "none"; behind: boolean; open_remarks: number; armed: boolean }>>;
+  look(r: DeliveryRecord): Promise<R<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit: string | null; merged_by: string | null; checks: "green" | "pending" | "red" | "none"; behind: boolean; open_remarks: number; armed: boolean; base?: string | null }>>;
   rules(r: DeliveryRecord): Promise<R<{ requires_status: boolean; auto_merge: boolean; say: string }>>;
   answer(r: DeliveryRecord): Promise<R<{ head: string | null; usd: number | null; left: number }>>;
   sealed(commit: string): Promise<R<{ verified: boolean; why: string | null }>>;
@@ -36,11 +36,15 @@ export interface DeliverDeps {
   deploy(environment: Environment, target: string, commit: string): Promise<R<{ end: "accepted" | "held" | "rolled back" | "failed"; say: string }>>;
   /** A named person's signed yes for this target and build, or null. ok false with unsupported: the target has no production place. */
   yes(target: string, commit: string): R<{ by: string } | null>;
-  takeBack(environment: Environment, target: string, why: string): Promise<R<{ say: string }>>;
+  /** Only ever this change's build: another one that is there now is left alone. */
+  takeBack(environment: Environment, target: string, commit: string, why: string): Promise<R<{ say: string }>>;
+  /** What the signed record says is in the place: true, this build runs there; false, it does not; null, not known. */
+  there(environment: Environment, target: string, commit: string): boolean | null;
   revert(r: DeliveryRecord): Promise<R<{ pr_url: string }>>;
   takeKindBack(r: DeliveryRecord, why: string): Promise<R>;
   pause(why: string): R;
-  spent(usd: number, about: string): void;
+  /** usd null: a run was made and its cost could not be measured. */
+  spent(usd: number | null, about: string): void;
   /** The same sentence on the pull request. */
   tell(r: DeliveryRecord, sentence: string): Promise<void>;
 }
@@ -66,6 +70,8 @@ export function stateSay(r: DeliveryRecord): string {
   return r.waits ?? SENTENCE[r.state];
 }
 
+/** The code host may still merge this change by itself. */
+export const mayBeArmed = (r: DeliveryRecord): boolean => !ended(r) && (r.armed_head !== null || r.state === "armed" || r.intent?.act === "arm");
 export const ended = (r: DeliveryRecord): boolean => r.state === "stayed" || r.state === "taken_back" || r.state === "stopped";
 
 export function undoOf(r: DeliveryRecord, n: number): DeliverUndo | null {
@@ -124,6 +130,7 @@ export function writeRecord(recordDir: string, r: DeliveryRecord): void {
 const UNDO_OF_STATE: Partial<Record<DeliverStateName, DeliverUndo>> = { armed: "disarm", merged: "revert", preview: "take_back_preview", staging: "take_back_staging", live: "take_back_production" };
 const DAY_MS = 86_400_000;
 const OFF = "Delivery is off for this repository.";
+const CLOSED = "The pull request was closed, so Loki stopped.";
 const TAKING_BACK = "A journey fails on what is live, so Loki takes this change back and proposes a revert.";
 
 /** Keeps the record; the sentence goes to the pull request only when it changed and delivery still reads as on. */
@@ -171,37 +178,91 @@ async function switchedOff(r: DeliveryRecord, deps: DeliverDeps, before: string)
     r.intent = null;
     return move(r, deps, before, "taken_back", { act: "pause" });
   }
-  if (r.armed_head !== null || r.intent?.act === "arm") {
-    const res = await outside(r, deps, "disarm", `disarm:${r.armed_head ?? r.head}`, () => deps.disarm(r), true);
-    if (res && !res.ok) return hold(r, deps, before, res.reason);
-    r.armed_head = null;
-    return move(r, deps, before, "stopped", { act: "disarm", waits: OFF });
+  if (!mayBeArmed(r)) return move(r, deps, before, "stopped", { waits: OFF });
+  r.armed_head ??= r.head; // an arm whose end is not known counts as armed until the host says otherwise
+  const res = await outside(r, deps, "disarm", `disarm:${r.armed_head}:${r.steps.length}`, () => deps.disarm(r), true);
+  if (res && !res.ok) {
+    const seen = await deps.look(r);
+    if (!seen.ok || (seen.value.state === "open" && seen.value.armed)) return hold(r, deps, before, res.reason);
+    r.intent = null;
+    if (seen.value.state === "merged") {
+      await merged(r, deps, before, seen.value);
+      return move(r, deps, before, "stopped", { waits: `${OFF} The code host had already merged this change.` });
+    }
   }
-  return move(r, deps, before, "stopped", { waits: OFF });
+  r.armed_head = null;
+  return move(r, deps, before, "stopped", { act: "disarm", waits: OFF });
 }
 
 /** A process died inside an act: never repeat it. */
 async function afterKill(r: DeliveryRecord, deps: DeliverDeps, before: string, intent: DeliverIntent): Promise<DeliveryRecord> {
   const unknown = `An act was started and its end is not known: ${intent.act.replace(/_/g, " ")}. A person looks.`;
-  if (intent.act !== "answer" && intent.act !== "arm" && intent.act !== "disarm") return hold(r, deps, before, unknown);
+  if (intent.act !== "answer" && intent.act !== "post_answer" && intent.act !== "arm" && intent.act !== "disarm") return afterMerge(r, deps, before, intent, unknown);
+  const was = r.armed_head;
+  if (intent.act === "arm") r.armed_head = r.head;
   const seen = await deps.look(r);
   if (!seen.ok) return hold(r, deps, before, seen.reason);
   const v = seen.value;
-  const happened = intent.act === "answer" ? v.head !== null && v.head !== r.head : intent.act === "arm" ? v.armed || v.state === "merged" : !v.armed && v.state !== "merged";
-  if (!happened) return hold(r, deps, before, unknown);
-  r.done.push(intent.key);
-  r.intent = null;
-  if (intent.act === "answer") {
-    r.head = v.head;
-    r.answers += 1;
-    return move(r, deps, before, "answering", { act: "answer" });
+  const moved = v.head !== null && v.head !== r.head;
+  if (v.state !== "open") {
+    r.intent = null;
+    if (v.state === "merged") return merged(r, deps, before, v);
+    r.armed_head = null;
+    return move(r, deps, before, "stopped", { waits: CLOSED });
   }
-  if (intent.act === "arm") {
-    r.armed_head = r.head;
+  if (intent.act === "arm" && v.armed) {
+    r.done.push(intent.key);
+    r.intent = null;
     return move(r, deps, before, "armed", { act: "arm" });
   }
-  r.armed_head = null;
-  return move(r, deps, before, "opened", { act: "disarm" });
+  if (intent.act === "arm") r.armed_head = was;
+  if (intent.act === "answer" && moved) {
+    r.done.push(intent.key);
+    r.intent = null;
+    r.head = v.head;
+    r.answers += 1;
+    deps.spent(null, `answer on change ${r.change}`); // the run was cut off, so nobody measured it
+    return move(r, deps, before, "answering", { act: "answer" });
+  }
+  if (intent.act === "disarm") {
+    r.intent = null;
+    if (v.armed) return awaitMerge(r, deps, before); // it did not happen, and taking back is never held up
+    r.done.push(intent.key);
+    r.armed_head = null;
+    return move(r, deps, before, "opened", { act: "disarm" });
+  }
+  if (!moved) {
+    if (intent.act === "answer" && r.waits !== unknown) deps.spent(null, `answer on change ${r.change}`); // said once: it may have cost something
+    return hold(r, deps, before, unknown);
+  }
+  r.intent = null;
+  r.head = v.head;
+  return move(r, deps, before, "opened");
+}
+
+/** The same after the merge: only the signed record says where a build is. A part of a take-back that is not known is passed, so the pause is always reached. */
+async function afterMerge(r: DeliveryRecord, deps: DeliverDeps, before: string, intent: DeliverIntent, unknown: string): Promise<DeliveryRecord> {
+  const commit = r.merge_commit;
+  if (intent.act === "take_kind_back" || intent.act === "pause") {
+    r.intent = null; // written on this machine, and the same line twice changes nothing
+    return takeItBack(r, deps, before);
+  }
+  const environments: Environment[] = ["preview", "staging", "production"];
+  const places = environments.flatMap((environment) => r.targets.map((target) => ({ environment, target })));
+  const back = places.find((p) => intent.key === `take_back:${p.environment}:${p.target}:${commit}`);
+  if (intent.act === "revert" || intent.act === "take_back") {
+    const gone = back !== undefined && commit !== null && deps.there(back.environment, back.target, commit) === false;
+    r.done.push(intent.key);
+    r.intent = null;
+    return move(r, deps, before, "watching", { act: intent.act, ok: gone, waits: gone ? TAKING_BACK : unknown });
+  }
+  const put = places.find((p) => intent.key === `deploy_${p.environment}:${p.target}:${commit}`);
+  if (put === undefined || commit === null || deps.there(put.environment, put.target, commit) !== true) return hold(r, deps, before, unknown);
+  r.done.push(intent.key);
+  r.intent = null;
+  if (put.environment !== "production") return placed(r, deps, before, put.environment, intent.act);
+  const yes = deps.yes(put.target, commit);
+  return move(r, deps, before, r.state, { act: intent.act, by: yes.ok ? (yes.value?.by ?? null) : null, undo: "take_back_production" });
 }
 
 async function merged(r: DeliveryRecord, deps: DeliverDeps, before: string, v: { merge_commit: string | null; merged_by: string | null }): Promise<DeliveryRecord> {
@@ -212,32 +273,63 @@ async function merged(r: DeliveryRecord, deps: DeliverDeps, before: string, v: {
   return move(r, deps, before, "merged", { by: v.merged_by });
 }
 
+/** The answer holds for one commit going into one branch. */
+const mayKey = (r: DeliveryRecord): string => `may:${r.base}:${r.head}`;
+type Seen = Extract<Awaited<ReturnType<DeliverDeps["look"]>>, { ok: true }>["value"];
+/** The host is asked first, for as long as a change is not merged. A change that merged, closed, moved, went red or got a remark is not what was checked, so it
+ *  goes back to the start, disarmed. */
+async function lookFirst(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<{ over: DeliveryRecord } | { v: Seen }> {
+  const seen = await deps.look(r);
+  if (!seen.ok) return { over: await hold(r, deps, before, seen.reason) };
+  const v = seen.value;
+  if (v.state === "merged") return { over: await merged(r, deps, before, v) };
+  if (v.state === "closed") {
+    r.armed_head = null;
+    return { over: await move(r, deps, before, "stopped", { waits: CLOSED }) };
+  }
+  // a branch that is only behind is brought up to date when Loki may merge it, not while a person has to
+  const stale = v.behind && r.state !== "waiting_for_merge" && r.done.includes(mayKey(r));
+  if ((v.head ?? r.head) === r.head && (v.base ?? r.base) === r.base && v.checks !== "red" && v.open_remarks === 0 && !stale) return { v };
+  const armed = r.armed_head !== null;
+  if (armed) {
+    const res = await outside(r, deps, "disarm", `disarm:${r.armed_head}:${r.steps.length}`, () => deps.disarm(r));
+    if (!res) return { over: r };
+    if (!res.ok) return { over: await hold(r, deps, before, res.reason) };
+    r.armed_head = null;
+  }
+  r.head = v.head ?? r.head;
+  r.base = v.base ?? r.base;
+  return { over: await move(r, deps, before, "opened", armed ? { act: "disarm" } : {}) };
+}
+
 async function working(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const seen = await deps.look(r);
   if (!seen.ok) return hold(r, deps, before, seen.reason);
   const v = seen.value;
-  if (v.state === "closed") return move(r, deps, before, "stopped", { waits: "The pull request was closed, so Loki stopped." });
+  if (v.state === "closed") return move(r, deps, before, "stopped", { waits: CLOSED });
   if (v.state === "merged") return merged(r, deps, before, v);
-  if (v.head !== null) r.head = v.head;
+  r.head = v.head ?? r.head;
+  r.base = v.base ?? r.base;
   if (v.checks !== "red" && v.open_remarks === 0 && !v.behind) return move(r, deps, before, "up_to_date");
   const st = deps.state();
   if (st.limit_usd !== null && st.spent_usd >= st.limit_usd) return hold(r, deps, before, "The money limit you set is reached, so Loki starts no new run here.");
+  if (st.limit_usd !== null && st.unmeasured) return hold(r, deps, before, "The cost of an earlier run could not be measured, so Loki cannot tell whether your money limit is reached and starts no new run here.");
   const key = `answer:${r.head}:${v.checks}:${v.open_remarks}:${v.behind}`;
   if (r.done.includes(key)) return hold(r, deps, before, "Loki answered what it could. A person looks at what is left.");
   const res = await outside(r, deps, "answer", key, () => deps.answer(r));
   if (!res) return r;
   if (!res.ok) return hold(r, deps, before, res.reason);
   const usd = res.value.usd;
-  if (usd !== null && usd > 0) {
-    deps.spent(usd, `answer on change ${r.change}`);
-    r.spent_usd += usd;
-  }
+  if (usd !== 0) deps.spent(usd, `answer on change ${r.change}`);
+  r.spent_usd += usd ?? 0;
   r.head = res.value.head ?? r.head;
   r.answers += 1;
   return move(r, deps, before, "answering", { act: "answer" });
 }
 
 async function checkIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
+  const first = await lookFirst(r, deps, before);
+  if ("over" in first) return first.over;
   const head = r.head;
   if (head === null) return hold(r, deps, before, "The latest commit of this change could not be read.");
   const seal = await deps.sealed(head);
@@ -250,50 +342,42 @@ async function checkIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Pr
   if (!res.ok) return hold(r, deps, before, res.reason);
   r.category = res.value.category;
   const may = res.value.may && journeys.value.may;
-  if (may) r.done.push(`may:${head}`);
+  if (may) r.done.push(mayKey(r));
   const why = may ? null : (res.value.reasons[0] ?? journeys.value.reasons[0] ?? "A person merges this change.");
   return move(r, deps, before, "answered", { act: "post_answer", waits: why });
 }
 
 async function armIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const head = r.head;
-  if (head === null || !r.done.includes(`may:${head}`)) return move(r, deps, before, "waiting_for_merge", { waits: r.waits });
+  if (head === null || !r.done.includes(mayKey(r))) return move(r, deps, before, "waiting_for_merge", { waits: r.waits });
+  const first = await lookFirst(r, deps, before);
+  if ("over" in first) return first.over;
+  if (first.v.checks === "pending") return hold(r, deps, before, "The checks on the code host are still running.");
   const rules = await deps.rules(r);
-  if (!rules.ok) return hold(r, deps, before, rules.reason);
+  if (!rules.ok) return rules.unsupported ? move(r, deps, before, "waiting_for_merge", { waits: rules.reason }) : hold(r, deps, before, rules.reason);
   if (!rules.value.requires_status || !rules.value.auto_merge) return move(r, deps, before, "waiting_for_merge", { waits: rules.value.say });
-  if (!deps.mergeTurn(r)) return move(r, deps, before, "waiting_for_merge", { waits: "Another change of this repository merges first." });
-  const res = await outside(r, deps, "arm", `arm:${head}`, () => deps.arm(r, head));
+  if (!deps.mergeTurn(r)) return hold(r, deps, before, "Another change of this repository merges first.");
+  const res = await outside(r, deps, "arm", `arm:${head}:${r.steps.length}`, () => deps.arm(r, head));
   if (!res) return r;
   if (!res.ok) return res.unsure ? hold(r, deps, before, res.reason) : move(r, deps, before, "waiting_for_merge", { act: "arm", ok: false, waits: res.reason });
   r.armed_head = head;
+  if (!deps.state().on) return switchedOff(r, deps, before); // turned off while the host was being asked
   return move(r, deps, before, "armed", { act: "arm" });
 }
 
 async function awaitMerge(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
-  const seen = await deps.look(r);
-  if (!seen.ok) return hold(r, deps, before, seen.reason);
-  const v = seen.value;
-  if (v.state === "merged") return merged(r, deps, before, v);
-  if (v.state === "closed") {
-    r.armed_head = null;
-    return move(r, deps, before, "stopped", { waits: "The pull request was closed, so Loki stopped." });
-  }
-  if (v.head !== null && v.head !== r.head) {
-    if (r.armed_head !== null) {
-      const res = await outside(r, deps, "disarm", `disarm:${r.armed_head}`, () => deps.disarm(r));
-      if (!res) return r;
-      if (!res.ok) return hold(r, deps, before, res.reason);
-      r.armed_head = null;
-      r.head = v.head;
-      return move(r, deps, before, "opened", { act: "disarm" });
-    }
-    r.head = v.head;
-    return move(r, deps, before, "opened");
-  }
+  const first = await lookFirst(r, deps, before);
+  if ("over" in first) return first.over;
   return r.state === "armed" ? hold(r, deps, before, null) : keep(r, deps, before);
 }
 
-/** One place per call: preview after the merge, then staging. The state moves when the last target is there. */
+/** A build arrived in preview or staging. The state moves when the last target is there. */
+function placed(r: DeliveryRecord, deps: DeliverDeps, before: string, environment: "preview" | "staging", act: DeliverAct): Promise<DeliveryRecord> {
+  const last = r.targets.every((t) => r.done.includes(`deploy_${environment}:${t}:${r.merge_commit}`));
+  return move(r, deps, before, last ? environment : r.state, { act, undo: `take_back_${environment}` });
+}
+
+/** One place per call: preview after the merge, then staging. */
 async function deployTo(r: DeliveryRecord, deps: DeliverDeps, before: string, environment: "preview" | "staging"): Promise<DeliveryRecord> {
   const commit = r.merge_commit;
   if (commit === null) return hold(r, deps, before, "The merged commit could not be read.");
@@ -304,10 +388,9 @@ async function deployTo(r: DeliveryRecord, deps: DeliverDeps, before: string, en
   const res = await outside(r, deps, act, keyOf(target), () => deps.deploy(environment, target, commit));
   if (!res) return r;
   if (!res.ok && !res.unsupported) return hold(r, deps, before, res.reason);
-  if (!res.ok) r.done.push(keyOf(target));
+  if (!res.ok) r.done.push(keyOf(target), `no_${environment}:${target}`);
   if (res.ok && res.value.end !== "accepted") return move(r, deps, before, "stopped", { act, ok: false, waits: res.value.say });
-  const last = r.targets.every((t) => r.done.includes(keyOf(t)));
-  return move(r, deps, before, last ? environment : r.state, { act, undo: `take_back_${environment}` });
+  return placed(r, deps, before, environment, act);
 }
 
 function watch(r: DeliveryRecord, deps: DeliverDeps): void {
@@ -355,22 +438,26 @@ async function goLive(r: DeliveryRecord, deps: DeliverDeps, before: string): Pro
 /** Take back each place, then propose the revert, then take the kind back, then pause. One per call; a part the host or target refuses for good is passed. */
 async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const commit = r.merge_commit;
-  const places = r.targets.map((target) => {
+  if (commit === null) return hold(r, deps, before, "The merged commit could not be read.");
+  const at = r.targets.map((target) => {
     const environment: Environment = r.done.includes(`deploy_production:${target}:${commit}`) ? "production" : "staging";
     return { target, environment, key: `take_back:${environment}:${target}:${commit}` };
   });
+  const places = at.filter((p) => p.environment === "production" || !r.done.includes(`no_staging:${p.target}`));
+  const failed = r.steps.filter((s) => !s.ok && (s.act === "take_back" || s.act === "revert")).map((s) => s.say);
+  const end = failed.length ? `Loki could not take all of this change back, so a person looks: ${failed.join(" ")}` : null;
   const part = async <T>(act: DeliverAct, key: string, run: () => Promise<R<T>> | R<T>, to: DeliverStateName): Promise<DeliveryRecord> => {
     const res = await outside(r, deps, act, key, run);
     if (!res) return r;
     if (!res.ok && (res.unsure || res.retryable)) return hold(r, deps, before, res.reason);
     if (!res.ok) r.done.push(key);
-    return move(r, deps, before, to, { act, ok: res.ok, waits: res.ok ? (to === "taken_back" ? null : TAKING_BACK) : res.reason });
+    return move(r, deps, before, to, { act, ok: res.ok, waits: res.ok ? (to === "taken_back" ? end : TAKING_BACK) : res.reason });
   };
   const place = places.find((p) => !r.done.includes(p.key));
-  if (place) return part("take_back", place.key, () => deps.takeBack(place.environment, place.target, TAKING_BACK), "watching");
+  if (place) return part("take_back", place.key, () => deps.takeBack(place.environment, place.target, commit, TAKING_BACK), "watching");
   if (!r.done.includes(`revert:${commit}`)) return part("revert", `revert:${commit}`, () => deps.revert(r), "watching");
   if (!r.done.includes(`take_kind_back:${r.change}`)) return part("take_kind_back", `take_kind_back:${r.change}`, () => deps.takeKindBack(r, TAKING_BACK), "watching");
-  await deps.tell(r, SENTENCE.taken_back); // said before the pause: nothing is posted once delivery reads as off
+  await deps.tell(r, end ?? SENTENCE.taken_back); // said before the pause: nothing is posted once delivery reads as off
   return part("pause", `pause:${r.change}`, () => deps.pause(TAKING_BACK), "taken_back");
 }
 
@@ -406,9 +493,8 @@ export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<D
       const seal = await deps.sealed(r.merge_commit);
       if (!seal.ok) return hold(r, deps, before, seal.reason);
       if (!seal.value.verified) return move(r, deps, before, "stopped", { ok: false, waits: seal.value.why ?? "The merged build is not verified." });
-      if (r.targets.length > 0) return deployTo(r, deps, before, "preview");
-      watch(r, deps);
-      return move(r, deps, before, "watching");
+      if (r.targets.length === 0) return move(r, deps, before, "stopped", { waits: "The change is merged. No target is set for delivery, so Loki stops here." });
+      return deployTo(r, deps, before, "preview");
     }
     case "preview":
       return deployTo(r, deps, before, "staging");

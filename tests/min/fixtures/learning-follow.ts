@@ -183,6 +183,14 @@ await leg("F9 the delivery pass steps only a repository whose delivery is on, an
   eq(ran, [["deliver step", a], ["deliver off", a]], "commands");
   eq(await deliveryPass(h9.db, { run }), { repos: 0, steps: 0 }, "a stop covers it");
   on.delete(a);
+  // off, and the code host may still merge a change by itself: that one is stepped, which only disarms. plant: step only what is on
+  const { newRecord, writeRecord } = await import(src("ship/deliver.ts"));
+  const { shipRecordDir } = await import(src("ship/ledger.ts"));
+  const left = newRecord({ repo: "acme/delivers", change: "1", pr_url: "https://github.com/acme/delivers/pull/1", branch: "loki/x", base: "main", title: "t", head: "aaa", run_id: null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, targets: [], now: new Date() });
+  writeRecord(shipRecordDir(a), { ...left, state: "armed", armed_head: "aaa" });
+  eq(await deliveryPass(h9.db, { run }), { repos: 1, steps: 0 }, "off but armed, under a stop");
+  writeRecord(shipRecordDir(a), left);
+  eq(await deliveryPass(h9.db, { run }), { repos: 0, steps: 0 }, "off and not armed");
   h9.close();
 });
 

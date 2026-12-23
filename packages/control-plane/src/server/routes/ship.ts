@@ -37,7 +37,7 @@ import { deliveryOf, type DeliveryView } from "../../../../../loki-ts/src/ship/d
 import { journeysState, type JourneysState } from "../../../../../loki-ts/src/ship/journeys.ts";
 import { deliverState } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
-import { cliAnswer } from "../follow.ts";
+import { auditSteps, cliAnswer } from "../follow.ts";
 import { getLine, lineId, runOfFiring, turnOff, turnOn, upsertLine } from "../../db/lines.ts";
 import { problemsOf, setClosing, type ProblemRow, type ProblemState } from "../../db/problems.ts";
 import { effectiveVerdict } from "../integrity.ts";
@@ -332,7 +332,10 @@ function mountDelivery(ctx: RouteCtx): void {
       if (!inOrg(repo)) return no(404, "repo_not_found", "repository not found");
       const org = tenantOf(ctx.db, repo), dir = repoDirsOf(ctx.db, repo)[0];
       if (!dir) return no(409, "repo_not_local", "This repository is not on this machine, so the Hub cannot reach it.", org);
-      const a = currentActor()!, name = a.kind === "user" && a.userId ? a.userId : actorLabel(), by = personOf(name).startsWith("error:") ? userInfo().username : name;
+      const a = currentActor()!, name = a.kind === "user" && a.userId ? a.userId : actorLabel(), usable = !personOf(name).startsWith("error:");
+      // the account of this machine is the owner; anybody else is signed under their own name or not at all
+      if (!usable && a.kind === "user") return no(409, "name_unusable", "Your sign-in name cannot be written in the signed record, so nothing was done. Ask an administrator for a name of letters, digits, spaces and . _ @ + -", org);
+      const by = usable ? name : userInfo().username;
       const list = commands(b, by);
       if (typeof list === "string") return no(400, "bad_request", list, org);
       const said: string[] = [];
@@ -341,8 +344,10 @@ function mountDelivery(ctx: RouteCtx): void {
         const ran = await deliveryIo.run([ctx.startBin ?? "loki", ...argv], dir, 0);
         const got = argv[0] === "deploy" ? deploySay(ran) : cliAnswer(ran);
         said.push(got.say);
-        ids = { ...ids, ...(got as Body) };
-        if (!got.ok) return no(409, "refused", said.join(" "), org);
+        const steps = auditSteps(ctx.db, repo, org, got as Body);
+        ids = { ...ids, ...(got as Body), ...(steps[0] ? { ...steps[0].ids, trace_id: steps[0].trace_id } : {}) };
+        // the first command is the person's act; one that follows it only goes on with it, and the next pass does that too
+        if (!got.ok && said.length === 1) return no(409, "refused", got.say, org);
       }
       const say = said.join(" ");
       row("ok", say, org, ids);

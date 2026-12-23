@@ -173,6 +173,18 @@ await row("H14 a viewer's GET of delivery and of journeys carries no act", async
   const j = await api("GET", "/v1/ship/journeys?repo=acme/api", wi);
   eq([j.status, j.json.can, j.json.journeys[0].can], [200, [], []], "journeys");
 });
+await row("H15 a recorded yes stays a yes when the step after it fails, its row carries the ids of the step, and a name that cannot be signed is refused", async () => { // plant: refuse on any command that is not ok; sign with the machine's account
+  const run = deliveryIo.run, ids = { goal: "g1", work: "w1", run: "r1", session: null };
+  Object.assign(deliveryIo, { run: async (argv: string[]) => (ran.push(argv), argv[1] === "deploy" ? { exit: 0, stdout: "Recorded.\n", stderr: "" } : { exit: 1, stdout: `${JSON.stringify({ ok: false, say: "The host did not answer.", steps: [{ change: "1", ok: true, say: "s", ids, trace_id: "t1" }] })}\n`, stderr: "" }) });
+  const body = { repo: "acme/api", target: "web", commit: "a".repeat(40), confirm: "production" };
+  const r = await api("POST", "/v1/ship/delivery/yes", person("acme", "gu", "admin"), body);
+  const last = sqlite.query("select result, detail from actions where kind = 'delivery.yes' order by id desc").get() as { result: string; detail: string }, detail = JSON.parse(last.detail);
+  eq([r.status, r.json.ok, last.result, detail.trace_id, detail.run], [200, true, "ok", "t1", "r1"], "yes");
+  const before = ran.length;
+  const odd = await api("POST", "/v1/ship/delivery/off", person("acme", "a".repeat(90), "admin"), { repo: "acme/api" });
+  eq([odd.status, odd.json.code, ran.length], [409, "name_unusable", before], "odd name");
+  Object.assign(deliveryIo, { run });
+});
 server.stop(true);
 hub.close();
 process.exit(bad ? 1 : 0);

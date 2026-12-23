@@ -91,14 +91,15 @@ export interface SourceControlAdapter {
   comment(a: HostAsk & { change: string; marker: string; body: string }): Promise<AdapterResult<{ posted: boolean }>>;
   /** A commit status on a head sha: the loki/receipt status, or the one named by context. */
   setStatus(a: { repoDir: string; sha: string; state: "success" | "failure"; description: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv; context?: string }): Promise<AdapterResult>;
-  checks(a: HostAsk & { change: string }): Promise<AdapterResult<{ state: "green" | "pending" | "red" | "none" }>>;
+  /** ignore: the name of a status that is Loki's own answer, which is not a check of the change. */
+  checks(a: HostAsk & { change: string; ignore?: string }): Promise<AdapterResult<{ state: "green" | "pending" | "red" | "none" }>>;
   reviews(a: HostAsk & { change: string }): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string }[]>>;
-  mergeState(a: HostAsk & { change: string }): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; armed?: boolean }>>;
+  mergeState(a: HostAsk & { change: string }): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; armed?: boolean; /** the branch it merges into */ base?: string | null }>>;
   branchRules(a: HostAsk & { branch: string }): Promise<AdapterResult<BranchRules>>;
   /** Ask the host to merge the change itself once its own rules are met. head: a full commit; the host must refuse when the head moved. */
   armMerge(a: HostAsk & { change: string; head: string }): Promise<AdapterResult<{ armed: boolean }>>;
   disarmMerge(a: HostAsk & { change: string }): Promise<AdapterResult<{ armed: false }>>;
-  listChanges(a: HostAsk & { branchPrefix?: string }): Promise<AdapterResult<{ change: string; url: string | null; title: string; head: string; draft: boolean }[]>>;
+  listChanges(a: HostAsk & { branchPrefix?: string }): Promise<AdapterResult<{ change: string; url: string | null; title: string; head: string; draft: boolean; /** its branch lives in another repository, so anyone may have written it */ fork?: boolean }[]>>;
   /** value null: the sender is not proven, nothing starts. */
   event(a: { headers: Record<string, string>; body: string; secret: string | null }): Promise<AdapterResult<{ kind: string; change: string | null } | null>>;
   /** Optional, and not one of HOST_CALLS, so no host's can() changes: every repository an owner (an organisation or a person) has on this host, as far as the

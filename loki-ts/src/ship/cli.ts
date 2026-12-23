@@ -10,8 +10,8 @@ import { openBrowser } from "../commands/control.ts";
 import { judgeModel, judgeOff } from "../features/opus_consult.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
 import { liveUrl, type AfterDeploy } from "./after_deploy.ts";
-import { deliveryOf, localDeps, revertPull, STILL_YOURS, stepRepo, WILL, withAppAt } from "./deliver_local.ts";
-import { ended, readRecords, step, undoOf, writeRecord, type DeliverStep, type DeliveryRecord } from "./deliver.ts";
+import { deliveryOf, localDeps, passRuns, revertPull, STILL_YOURS, stepRepo, takeBackBuild, WILL, withAppAt } from "./deliver_local.ts";
+import { ended, mayBeArmed, readRecords, step, undoOf, writeRecord, type DeliverStep, type DeliveryRecord } from "./deliver.ts";
 import { checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase } from "./database.ts";
@@ -685,7 +685,7 @@ async function deliverOffCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Prom
   if (!off.ok) return answerWith(a, false, off.say);
   const deps = localDeps(dir, env);
   const failed: string[] = [];
-  for (const r of readRecords(placeOf(dir, env).recordDir).filter((x) => !ended(x) && (x.state === "armed" || x.armed_head !== null || x.intent?.act === "arm"))) {
+  for (const r of readRecords(placeOf(dir, env).recordDir).filter(mayBeArmed)) {
     try {
       const after = await step(r, deps); // off: its first rule disarms
       if (!ended(after)) failed.push(`${r.pr_url} could not be disarmed: ${after.waits ?? "the code host gave no reason"}`);
@@ -707,6 +707,7 @@ async function deliverUndoCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Pro
   const undo = undoOf(r, n);
   const target = r.steps.find((s) => s.n === n);
   if (!undo || !target || target.undone) return answerWith(a, false, `Step ${n} of change ${change} cannot be undone.`);
+  if (r.intent !== null && passRuns(p.recordDir)) return answerWith(a, false, `Loki is in the middle of an act on change ${change} (${r.intent.act.replace(/_/g, " ")}). Try again when it has ended, or turn delivery off first.`);
   const deps = localDeps(dir, env);
   let ok = true, say = "";
   let state: DeliveryRecord["state"] = "stopped";
@@ -723,14 +724,16 @@ async function deliverUndoCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Pro
     say = got.ok ? `${by} opened a revert pull request: ${got.value.pr_url}` : got.reason;
   } else {
     const where = environment(undo.slice("take_back_".length));
+    const commit = r.merge_commit;
+    if (commit === null) return answerWith(a, false, `The merged commit of change ${change} is not known, so nothing was moved.`);
     if (where === "production") state = "taken_back";
     const said: string[] = [];
-    for (const t of r.targets) {
-      const m = await rollBack(placeOf(dir, env), { target: t, environment: where, by, reason: "undone by a person" });
+    for (const t of r.targets.filter((x) => r.done.includes(`deploy_${where}:${x}:${commit}`) && !r.done.includes(`no_${where}:${x}`))) {
+      const m = await takeBackBuild(dir, env, { target: t, environment: where, commit, by, reason: "undone by a person" });
       ok &&= m.ok;
-      said.push(...m.refused, ...m.say);
+      said.push(m.ok ? m.value.say : m.reason);
     }
-    say = `${by} took ${where} back. ${said.join("; ")}`;
+    say = `${ok ? `${by} took ${where} back.` : `${where} could not be taken back.`} ${said.join("; ")}`;
   }
   const step_: DeliverStep = { n: r.steps.length + 1, at: new Date().toISOString(), state: ok ? state : r.state, act, by, say, ok, undo: null, undone: false, ids: r.ids, trace_id: r.trace_id };
   r.steps.push(step_);
@@ -744,7 +747,7 @@ async function deliverUndoCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Pro
   writeRecord(p.recordDir, r);
   deps.emit(r, step_);
   await sendShip([p.recordDir], env);
-  return answerWith(a, ok, say);
+  return answerWith(a, ok, say, { ...r.ids, trace_id: r.trace_id });
 }
 
 export async function runDeliverCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
@@ -776,7 +779,7 @@ export async function runDeliverCli(argv: readonly string[], env: NodeJS.Process
     const r = readRecords(placeOf(dir, env).recordDir).find((x) => x.change === change);
     if (!r) return answerWith(a, false, `There is no delivery of change ${change} here.`);
     deliverLine(dir, by, { act: "wrong_call", change, head: r.head, ids: r.ids, trace_id: r.trace_id }, env);
-    return answerWith(a, true, `Recorded: ${by} says the call on change ${change} was wrong.`);
+    return answerWith(a, true, `Recorded: ${by} says the call on change ${change} was wrong.`, { ...r.ids, trace_id: r.trace_id });
   } catch (e) {
     if (e instanceof Usage) return usage(e.message, "deliver");
     return answerWith(a, false, `loki deliver ${verb}: ${(e as Error).message}`);

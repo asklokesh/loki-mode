@@ -204,7 +204,7 @@ export async function noteEnded(slug: string, answered: Map<number, string>, ope
  *  (`loki address <ref> --watch`, posting only with --post). `lastPrint` and `tries` live with the caller, so a print is answered once. */
 export interface FollowState { lastPrint: Map<number, string>; tries: Map<number, number>; say: (s: string) => void; ctl: { stopping: boolean; child: ReturnType<typeof spawn> | null; wake?: (() => void) | undefined }; out?: 1 | 2 /* where the address run prints (default stdout) */; follows?: boolean /* the start goes on with the check of the whole pull request */; update?: boolean /* only bring the branch up to date with its target */ }
 /** Stops an address run now, with the Loki run it waits for: it leads a process group of its own, so nothing of it goes on working (and spending) alone. */
-const stopPass = (c: ReturnType<typeof spawn> | null): void => { if (!c?.pid) return; try { process.kill(-c.pid, "SIGTERM"); } catch { c.kill("SIGTERM"); } };
+export const stopPass = (c: ReturnType<typeof spawn> | null): void => { if (!c?.pid) return; try { process.kill(-c.pid, "SIGTERM"); } catch { c.kill("SIGTERM"); } };
 /** cli.ts ends the process at once on a signal unless the command says that it ends itself; returns what was set before. */
 const ownStop = (on: boolean): boolean => { const g = globalThis as Record<symbol, unknown>, k = Symbol.for("loki.ownsStopSignals"), was = g[k] === true; g[k] = on; return was; };
 const groupGone = async (pid: number, ms = 20_000): Promise<void> => { for (let t = 0; t < ms; t += 100) { try { process.kill(-pid, 0); } catch { return; } await new Promise((r) => setTimeout(r, 100)); } };

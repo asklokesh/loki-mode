@@ -223,7 +223,7 @@ export async function mergeAnswer(p: Place, base: string, head: string): Promise
 
 // ---------- the delivery switch ----------
 
-export interface DeliverState { on: boolean; by: string | null; targets: string[]; until: string | null; limit_usd: number | null; spent_usd: number }
+export interface DeliverState { on: boolean; by: string | null; targets: string[]; until: string | null; limit_usd: number | null; spent_usd: number; unmeasured?: true /* a run since then has no measured cost */ }
 type DeliverAct = "on" | "off" | "pause" | "spent" | "arm" | "disarm" | "answer" | "revert" | "wrong_call";
 
 const SWITCH_ACTS: readonly string[] = ["on", "off", "pause"];
@@ -262,12 +262,10 @@ export function deliverState(repoDir: string, env: NodeJS.ProcessEnv = process.e
   const d = s.last.data;
   const until = textOr(d["until"]);
   if (until !== null && !(endOf(until) > now.getTime())) return deliverOffState();
-  const spent = s.lines
-    .slice(s.lines.lastIndexOf(s.last) + 1)
-    .filter((l) => l.kind === "deliver" && l.trusted && l.data["act"] === "spent")
-    .reduce((sum, l) => sum + (typeof l.data["usd"] === "number" && l.data["usd"] > 0 ? l.data["usd"] : 0), 0);
+  const spends = s.lines.slice(s.lines.lastIndexOf(s.last) + 1).filter((l) => l.kind === "deliver" && l.trusted && l.data["act"] === "spent");
+  const spent = spends.reduce((sum, l) => sum + (typeof l.data["usd"] === "number" && l.data["usd"] > 0 ? l.data["usd"] : 0), 0);
   const targets = Array.isArray(d["targets"]) ? d["targets"].filter((t): t is string => typeof t === "string") : [];
-  return { on: true, by: s.last.by, targets, until, limit_usd: typeof d["limit_usd"] === "number" ? d["limit_usd"] : null, spent_usd: spent };
+  return { on: true, by: s.last.by, targets, until, limit_usd: typeof d["limit_usd"] === "number" ? d["limit_usd"] : null, spent_usd: spent, ...(spends.some((l) => typeof l.data["usd"] !== "number") ? { unmeasured: true as const } : {}) };
 }
 
 export function deliverSay(repoDir: string, env: NodeJS.ProcessEnv = process.env): string {

@@ -124,7 +124,7 @@ export function writeAtomic(path: string, text: string | Buffer): void {
   } catch (e) { try { unlinkSync(tmp); } catch { /* never written */ } throw e; }
 }
 /** Whole-file exclusive create: the body is written to a temp file and hard-linked into place, so the name is never seen half-written. false when the name exists. */
-function createExclusive(path: string, text: string): boolean {
+export function createExclusive(path: string, text: string): boolean {
   const tmp = `${path}.${process.pid}.${++tmpSeq}.tmp`;
   writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
   try {
@@ -571,7 +571,7 @@ const pidGone = (pid: number): boolean => { try { process.kill(pid, 0); return f
 /** Liveness of a holder (lead rulings 8 and 9). Another host: only the expiry speaks. This host: a pid the kernel says is gone is dead; a known start
  *  time decides alone (match: live even past expires_at, so a suspended or blocked run keeps its lease; differ: the pid was reused, dead); an unknown
  *  start time, written or read now, means live until expires_at, never dead. */
-function holderLive(host: string, pid: number, start: string, expired: boolean): boolean {
+export function holderLive(host: string, pid: number, start: string, expired: boolean): boolean {
   if (host !== rawHostId()) return !expired;
   if (pidGone(pid)) return false;
   if (start === "" || start === START_UNKNOWN) return !expired;

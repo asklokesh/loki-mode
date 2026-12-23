@@ -137,7 +137,7 @@ const why = (e: unknown): string => cleanQuoted(e instanceof Error ? e.message :
 /** The name an act is signed under: a signed-in person's own, the owner's, or, for an owner token that carries no name, this machine's account (as routes/ship.ts does). */
 const signer = (): string => {
   const a = currentActor(), name = a?.kind === "user" && a.userId ? a.userId : actorLabel();
-  return personOf(name).startsWith("error:") ? userInfo().username : name;
+  return a?.kind !== "user" && personOf(name).startsWith("error:") ? userInfo().username : name; // a user's name that cannot be signed is refused, never swapped
 };
 
 /** The five /v1/learning routes. */

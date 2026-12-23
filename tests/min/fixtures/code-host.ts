@@ -223,6 +223,15 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   say(no.every((r) => !r.ok) && sent.length === 0, "github: a head, change or branch that is not in form never reaches gh");
   const blind = await githubAdapter({ gh: async () => ({ code: 1, stdout: "", stderr: "HTTP 404" }) }).branchRules({ ...ask, branch: "main" });
   say(!blind.ok && blind.unsure === true, "github: rules that cannot be read are unsure");
+  // plant: drop the ignore filter, isCrossRepository, baseRefName or the 5xx from CUT
+  const facts = githubAdapter({ gh: async (argv) => ({ code: 0, stderr: "", stdout: JSON.stringify(argv[1] === "checks" ? [{ name: "Loki merge policy", bucket: "fail" }, { name: "build", bucket: "pass" }]
+    : argv[1] === "list" ? [{ number: 9, url: "https://github.com/o/r/pull/9", title: "t", headRefName: "loki/a", isDraft: false, isCrossRepository: true }] : { state: "OPEN", headRefOid: head, baseRefName: "release", autoMergeRequest: null }) }) });
+  const [own, all, listed, state] = [await facts.checks({ ...ask, change: "9", ignore: "Loki merge policy" }), await facts.checks({ ...ask, change: "9" }), await facts.listChanges({ ...ask, branchPrefix: "loki/" }), await facts.mergeState({ ...ask, change: "9" })];
+  say(own.ok && own.value.state === "green" && all.ok && all.value.state === "red", "github: a named status can be left out of the checks");
+  say(listed.ok && listed.value[0]?.fork === true && state.ok && state.value.base === "release", "github: a change from another repository and the branch it merges into are said");
+  const late = await githubAdapter({ gh: async () => ({ code: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" }) }).armMerge({ ...ask, change: "7", head });
+  const killed = await githubAdapter({ gh: async () => ({ code: 137, stdout: "", stderr: "" }) }).armMerge({ ...ask, change: "7", head });
+  say(!late.ok && late.unsure === true && !killed.ok && killed.unsure === true, "github: a server error or a stopped gh while arming is unsure, never a refusal");
   say([...calls, ...sent].every((argv) => argv.every((x) => x !== "--admin" && x !== "--force")), "github: no call passes --admin or a force flag");
 }
 console.log(out.join("\n"));

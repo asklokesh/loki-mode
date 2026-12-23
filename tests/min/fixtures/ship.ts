@@ -1390,8 +1390,35 @@ await leg("J4 one yes for the build on staging covers an earlier change it conta
   eq([deps.yes("web", first).value, deps.yes("inner", first).unsupported], [null, true], "nobody said yes");
   line("yes", { ...envs.yesTo(place(dir).policy.targets[0]) });
   eq(deps.yes("web", first).value, null, "the later build is not live yet");
-  line("deploy", { end: "accepted", now: { commit: second, state: "live", healthy: true, url: null }, verified: true });
+  line("deploy", { end: "accepted", rehearsal: true, now: { commit: second, state: "live", healthy: true, url: null }, verified: true });
   eq(deps.yes("web", first).value, { by: "Dana" }, "covered");
+});
+await leg("J5 a take-back never moves another build and never goes back to one that holds the change; a target that left the signed line gets no build; a lock nobody holds is not a pass", async () => { // plant: call rollBack without asking what is there
+  const { localDeps, passRuns, takeBackBuild } = await import(src("ship/deliver_local.ts"));
+  const { processStartTime } = await import(src("util/run_pid.ts"));
+  const { rawHostId } = await import(src("util/outbox.ts"));
+  const dir = mkRepo({ targets: [target(), target({ name: "inner", environments: ["preview", "staging"] })] });
+  const first = head(dir);
+  const second = put(dir, { "more.txt": "more" });
+  const third = put(dir, { "third.txt": "third" });
+  const record = place(dir).recordDir;
+  const went = (commit: string): void => void ledger.appendShip(record, { id: ledger.newShipId(new Date()), kind: "deploy", at: new Date().toISOString(), target: "web", environment: "production", commit, by: "Dana", data: { end: "accepted", rehearsal: true, now: { commit, state: "live", healthy: true, url: null }, verified: true } });
+  went(first);
+  went(second);
+  const back = (commit: string) => takeBackBuild(dir, process.env, { environment: "production", target: "web", commit, by: "Loki", reason: "a journey fails" });
+  const before = ledger.readShip(record).length;
+  const [other, older] = [await back(third), await back(first)];
+  eq([other.ok, older.ok, older.retryable, ledger.readShip(record).length], [true, false, false, before], "nothing moved");
+  has([other.value.say], "not in production of web any more", "another build is there");
+  has([older.reason], "may hold this change too", "the earlier build holds it");
+  eq([localDeps(dir).there("production", "web", first), localDeps(dir).there("production", "web", third)], [true, false], "what the record says is there");
+  eq((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, true, "on");
+  has([(await localDeps(dir).deploy("preview", "inner", third)).reason], "not a target of delivery any more", "a target outside the signed line");
+  const lock = join(record, "deliver", "step.pid");
+  mkdirSync(join(record, "deliver"), { recursive: true });
+  const held = (text: string): boolean => (writeFileSync(lock, text), passRuns(record));
+  const mine = { host: rawHostId(), pid: process.pid, start: processStartTime(process.pid) ?? "", at: Date.now() };
+  eq([held(""), held(JSON.stringify({ ...mine, start: "another start" })), held(JSON.stringify(mine))], [false, false, true], "empty, reused, held");
 });
 
 server.stop(true);

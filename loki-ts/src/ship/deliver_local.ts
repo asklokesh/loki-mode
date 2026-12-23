@@ -1,9 +1,9 @@
 // The real parts of the delivery line: the code host, the deploy targets, the app and the record on this machine. New file: no module holds the real deps
 // of the line, as wide/local_deps.ts does for wide. ship/deliver.ts decides what happens; nothing here decides, it asks or does one thing.
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { followUpPass } from "../commands/issues_watch.ts";
+import { followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
 import { applyUndo } from "../commands/undo_apply.ts";
 import { readEvents } from "../engine10/events.ts";
 import { STATUS_NAME, deliverLine, deliverOff, deliverSay, deliverState, mergeAnswer, takeBackAlone, type DeliverState } from "./merge_policy.ts";
@@ -14,20 +14,30 @@ import { sendShip } from "../trace/send.ts";
 import { appProbe, stopApp } from "../util/app_probe.ts";
 import { runCost } from "../util/child_ledger.ts";
 import { isLokiPrBranch } from "../util/pr_lessons.ts";
-import { redactSecrets } from "../util/redact.ts";
-import { ensureSub, repoId } from "../util/repo_record.ts";
+import { cleanQuoted, redactSecrets } from "../util/redact.ts";
+import { rawHostId } from "../util/outbox.ts";
+import { createExclusive, ensureSub, holderLive, repoId, withGate } from "../util/repo_record.ts";
+import { processStartTime } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { liveUrl } from "./after_deploy.ts";
-import { actAt, moveTo, placeOf, rollBack, verifiedReceipt, yesLine } from "./environments.ts";
-import { alive, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
-import { ended, newRecord, readRecords, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
-import { checkJourneys, journeysState } from "./journeys.ts";
+import { actAt, goesBackTo, linesFor, moveTo, placeOf, rollBack, verifiedReceipt, yesLine, type Place } from "./environments.ts";
+import type { TargetSpec } from "./targets.ts";
+import { shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
+import { ended, mayBeArmed, newRecord, readRecords, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
+import { checkJourneys, journeysAnswer, journeysState } from "./journeys.ts";
 
 const no = (reason: string, unsure = false): { ok: false; reason: string; retryable: boolean; unsure?: true } => ({ ok: false, reason, retryable: true, ...(unsure ? { unsure: true as const } : {}) });
+/** Refused for good: asking again changes nothing. */
+const never = (reason: string): { ok: false; reason: string; retryable: boolean } => ({ ok: false, reason, retryable: false });
 const yes = <T>(value: T): { ok: true; value: T } => ({ ok: true, value });
 const done: { ok: true; value: undefined } = { ok: true, value: undefined };
 const OFF = "Delivery is off for this repository, so nothing was sent.";
-const said = (e: unknown): string => redactSecrets((e as Error).message).split("\n")[0]!.slice(0, 300);
+/** The sentence may be posted on the pull request, so no folder of this machine is in it, and it is the same sentence each time. */
+const said = (e: unknown): string => {
+  const line = redactSecrets((e as Error).message).split("\n")[0]!;
+  if (/^Command failed: git\b/.test(line)) return "a git command could not finish on this machine";
+  return line.replace(/(?<![:\w/])\/(?:[^\s'"`:,;()/]+\/)+[^\s'"`:,;()]*/g, "a folder on this machine").slice(0, 300);
+};
 
 const git = (repoDir: string, ...args: string[]): string => safeGit(repoDir, args).trim();
 const tryGit = (repoDir: string, ...args: string[]): string | null => {
@@ -41,9 +51,22 @@ const tryGit = (repoDir: string, ...args: string[]): string | null => {
 const fetched = (repoDir: string, ref: string): void => {
   if (/^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(ref)) tryGit(repoDir, "fetch", "--quiet", "origin", ref);
 };
+/** Whether build `big` holds commit `small`; null when either is not here to be asked. */
+const holds = (repoDir: string, big: string, small: string): boolean | null => {
+  if (big === small) return true;
+  const here = (c: string): boolean => tryGit(repoDir, "cat-file", "-e", `${c}^{commit}`) !== null;
+  for (const c of [big, small]) {
+    if (here(c)) continue;
+    fetched(repoDir, c);
+    if (!here(c)) return null;
+  }
+  return tryGit(repoDir, "merge-base", "--is-ancestor", small, big) !== null;
+};
+/** What is in a place, as the record counts for the target the way it is set up now: a rehearsal put nothing in a real place. */
+const thereIn = (p: Place, t: TargetSpec, environment: Environment): Standing | undefined => standings(linesFor(p.lines, t)).find((s) => s.target === t.name && s.environment === environment);
 /** The place runs this commit: this very build, or a later healthy one that contains it. One yes for a batch covers every change in the build it names. */
 const carries = (repoDir: string, there: Standing | undefined, commit: string): boolean =>
-  there?.state === "live" && !!there.commit && (there.commit === commit || (there.healthy && tryGit(repoDir, "merge-base", "--is-ancestor", commit, there.commit) !== null));
+  there?.state === "live" && !!there.commit && (there.commit === commit || (there.healthy && holds(repoDir, there.commit, commit) === true));
 const originOf = (repoDir: string): string => tryGit(repoDir, "config", "--get", "remote.origin.url") ?? "";
 
 /** The app of exactly one commit, started from a detached checkout under the record folder, and stopped and removed however `use` ends. */
@@ -77,7 +100,7 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv): Promise<Ad
   let unsure: string | null = null;
   for (const t of targets) {
     const where: Environment = t.environments.includes("production") ? "production" : "staging";
-    const url = liveUrl(t, where, standings(p.lines).find((s) => s.target === t.name && s.environment === where)?.url ?? null);
+    const url = liveUrl(t, where, thereIn(p, t, where)?.url ?? null);
     if (!url) {
       unsure = `${t.name} has no live address`;
       continue;
@@ -86,16 +109,37 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv): Promise<Ad
     const counting = journeysState(repoDir, env).journeys.filter((j) => j.state === "confirmed" && j.counts && !j.flaky);
     const bad = counting.filter((j) => j.live?.ok === false);
     if (bad.length) failing.push(...bad.map((j) => `${j.words}: fails: ${j.live!.say}`));
-    else if (!answer.confirmed || counting.some((j) => !j.live || j.live.ok === null)) unsure = `the journeys on ${t.name} could not all be told`;
+    else if (!answer.may || counting.some((j) => !j.live || j.live.ok === null)) unsure = answer.reasons[0] ?? `the journeys on ${t.name} could not all be told`;
   }
   if (failing.length) return yes({ may: false, reasons: failing });
   return unsure ? no(unsure, true) : yes({ may: true, reasons: [] });
 }
 
+/** Takes one change's build out of a place, for Loki or for a person. A later build that holds it is taken back too; a build that does not hold it is left
+ *  alone, and nothing goes back to an earlier build that still holds it. */
+export async function takeBackBuild(repoDir: string, env: NodeJS.ProcessEnv, a: { environment: Environment; target: string; commit: string; by: string; reason: string }): Promise<AdapterResult<{ say: string }>> {
+  const p = placeOf(repoDir, env);
+  const where = `${a.environment} of ${a.target}`;
+  const t = p.policy.targets.find((x) => x.name === a.target);
+  if (!t) return never(`no target ${a.target} is set up in .loki/policies.json`);
+  const there = thereIn(p, t, a.environment);
+  if (!there?.commit) return never(`nothing Loki put there is in ${where}`);
+  const held = holds(repoDir, there.commit, a.commit);
+  if (held === false) return yes({ say: `This change is not in ${where} any more, so nothing was moved.` });
+  if (held === null) return never(`Loki cannot tell whether this change is in ${where}, so a person takes it back`);
+  const to = goesBackTo(p.lines, t, a.environment);
+  if (to !== null && holds(repoDir, to, a.commit) !== false) return never(`the earlier build of ${where} may hold this change too, so a person takes it back`);
+  const m = await rollBack(p, { target: a.target, environment: a.environment, by: a.by, reason: a.reason });
+  const say = [...m.refused, ...m.say].join("; ");
+  if (m.ok) return yes({ say });
+  if (m.refused.length) return / is moving a build to /.test(say) ? no(say) : never(say);
+  return m.unsure ? no(say, true) : never(say);
+}
+
 /** The revert pull request of a merged change: applyUndo makes the branch, the host opens it. Never a revert of a revert. */
 export async function revertPull(repoDir: string, r: DeliveryRecord, env: NodeJS.ProcessEnv): Promise<AdapterResult<{ pr_url: string }>> {
-  if (r.branch.startsWith("loki/undo-") || /^revert\b/i.test(r.title)) return no("this change is itself a revert, and Loki does not revert a revert");
-  if (!r.merge_commit) return no("this change has no merge commit, so there is nothing to revert");
+  if (r.branch.startsWith("loki/undo-") || /^revert\b/i.test(r.title)) return never("this change is itself a revert, and Loki does not revert a revert");
+  if (!r.merge_commit) return never("this change has no merge commit, so there is nothing to revert");
   try {
     fetched(repoDir, r.base);
     fetched(repoDir, r.merge_commit);
@@ -107,7 +151,7 @@ export async function revertPull(repoDir: string, r: DeliveryRecord, env: NodeJS
       const rows = git(repoDir, "log", "-n", "200", "--format=%H%x09%(trailers:key=Loki-Run,valueonly,separator=%x2c)", r.merge_commit).split("\n").map((l) => l.split("\t"));
       const end = rows.findIndex((x) => x[1] !== r.run_id);
       shas = rows.slice(0, end < 0 ? rows.length : end).map((x) => x[0]!);
-      if (!r.run_id || !shas.length) return no("Loki cannot tell which commits this change added, so a person reverts it");
+      if (!r.run_id || !shas.length) return never("Loki cannot tell which commits this change added, so a person reverts it");
     } else if (r.head) {
       // a rebase left each of the change's commits on the base; a squash left one
       fetched(repoDir, r.head);
@@ -125,7 +169,7 @@ export async function revertPull(repoDir: string, r: DeliveryRecord, env: NodeJS
         { run_id: id, verdict: "UNCHECKED" as never, base_sha: parents[0]!, head_sha: r.merge_commit, branch: r.branch, branch_local: false, remote_branches: [], default_branch: `origin/${r.base}`, pr_url: r.pr_url, commits: shas.map((sha) => ({ sha, subject: r.title, state: "on-default" as const })), excluded_other_runs: 0, branch_extra_commits: 0, actions: [`revert ${r.pr_url}`], warnings: [] },
         { repoDir, undoDir: dir, yes: true, closePr: false, out: (s) => void out.push(s), err: (s) => void out.push(s) } as Parameters<typeof applyUndo>[1],
       );
-      if (code !== 0) return no(`the revert could not be made: ${redactSecrets(out.join(" ")).replace(/\s+/g, " ").slice(-300)}`);
+      if (code !== 0) return never(`the revert could not be made: ${redactSecrets(out.join(" ")).replace(/\s+/g, " ").slice(-300)}`);
     }
     const bodyFile = join(dir, `${r.change}.revert.md`);
     writeFileSync(bodyFile, `Reverts ${r.pr_url}.\n`, { mode: 0o600 });
@@ -162,24 +206,30 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
   const record = shipRecordDir(repoDir, env);
   const on = (): boolean => deliverState(repoDir, env).on; // rule 0d: read from the ledger again before an outside act
   const lacks = (call: "branchRules" | "armMerge" | "disarmMerge", words: string) => (typeof host[call] === "function" ? null : unsupported(`${host.title ?? host.system} cannot ${words}.`));
-  const comment = async (change: string, marker: string, body: string): Promise<void> => void (await host.comment({ ...ask, change, marker, body: redactSecrets(body) }));
+  const comment = async (change: string, marker: string, body: string): Promise<void> => void (await host.comment({ ...ask, change, marker, body: cleanQuoted(body, 2000) }));
   const look: DeliverDeps["look"] = async (r) => {
     const m = await host.mergeState({ ...ask, change: r.change });
     if (!m.ok) return m;
-    const [checks, reviews] = [await host.checks({ ...ask, change: r.change }), await host.reviews({ ...ask, change: r.change })];
+    const [checks, reviews] = [await host.checks({ ...ask, change: r.change, ignore: STATUS_NAME }), await host.reviews({ ...ask, change: r.change })];
     if (m.value.state === "open" && !checks.ok) return checks;
     if (m.value.state === "open" && !reviews.ok) return reviews;
-    fetched(repoDir, r.base);
+    const base = m.value.base ?? r.base;
+    fetched(repoDir, base);
     fetched(repoDir, r.branch);
     const last = new Map<string, string>();
     for (const v of reviews.ok ? reviews.value : []) if (v.state !== "comment") last.set(v.by, v.state);
-    const behind = m.value.state === "open" && m.value.head !== null && tryGit(repoDir, "merge-base", "--is-ancestor", `origin/${r.base}`, m.value.head) === null;
-    return yes({ state: m.value.state, head: m.value.head, merge_commit: m.value.merge_commit ?? null, merged_by: r.armed_head !== null ? null : (m.value.merged_by ?? null) /* an armed merge is the host's: GitHub names the account that armed it */, checks: checks.ok ? checks.value.state : "none", behind, open_remarks: [...last.values()].filter((s) => s === "changes").length, armed: m.value.armed === true });
+    const behind = m.value.state === "open" && m.value.head !== null && tryGit(repoDir, "merge-base", "--is-ancestor", `origin/${base}`, m.value.head) === null;
+    return yes({ state: m.value.state, head: m.value.head, merge_commit: m.value.merge_commit ?? null, merged_by: r.armed_head !== null ? null : (m.value.merged_by ?? null) /* an armed merge is the host's: GitHub names the account that armed it */, checks: checks.ok ? checks.value.state : "none", behind, open_remarks: [...last.values()].filter((s) => s === "changes").length, armed: m.value.armed === true, base });
   };
   return {
     now: () => new Date(),
     state: () => deliverState(repoDir, env),
-    save: (r) => writeRecord(record, r),
+    save: (r) => {
+      const kept = readRecords(record).find((x) => x.change === r.change);
+      // a person's undo or off wrote a step meanwhile: theirs stands, unless the merge may be armed, which has to stay known until it is disarmed
+      if (!mayBeArmed(r) && kept?.steps.some((s, i) => r.steps[i]?.at !== s.at || r.steps[i]?.by !== s.by)) throw new Error("a person changed this delivery meanwhile, so this step was dropped");
+      writeRecord(record, r);
+    },
     emit: (r, s) => {
       appendDeliveryEvent(repoDir, { repo: r.repo, change: r.change, pr_url: r.pr_url, state: s.state, act: s.act, by: s.by, say: s.say, ok: s.ok, n: s.n, ids: s.ids, trace_id: s.trace_id }, () => new Date(), "delivery.step");
       if (s.ok && (s.act === "arm" || s.act === "disarm" || s.act === "answer" || s.act === "revert")) deliverLine(repoDir, s.by, { act: s.act, change: r.change, head: r.head, ids: s.ids, trace_id: s.trace_id }, env);
@@ -206,9 +256,19 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
       const before = new Set(existsSync(join(root, "kept")) ? readdirSync(join(root, "kept")) : []);
       const number = Number(r.change);
       let heard = "";
-      const code = await followUpPass({ slug, dir: root }, [{ number, head: r.branch, oid: r.head, print: `${r.head} ${Date.now()}` }], { lastPrint: new Map(), tries: new Map(), say: (s) => void (heard = s), ctl: { stopping: false, child: null }, out: 2, update: now.value.behind /* an update answers nothing else, so remarks and checks are the next run */ }, true, root);
+      const ctl: FollowState["ctl"] = { stopping: false, child: null };
+      // delivery off and Stop everything end the run they find, not only the next one
+      let told: FollowState["ctl"]["child"] = null;
+      const still = setInterval(() => {
+        if (!ctl.stopping && on()) return;
+        ctl.stopping = true;
+        if (ctl.child === told) return;
+        told = ctl.child;
+        stopPass(told);
+      }, 2000);
+      const code = await followUpPass({ slug, dir: root }, [{ number, head: r.branch, oid: r.head, print: `${r.head} ${Date.now()}` }], { lastPrint: new Map(), tries: new Map(), say: (s) => void (heard = s), ctl, out: 2, update: now.value.behind /* an update answers nothing else, so remarks and checks are the next run */ }, true, root).finally(() => clearInterval(still));
       const after = await look(r);
-      if (!after.ok) return after;
+      if (!after.ok) return yes({ head: null, usd: addressCost(root, before), left: 1 }); // the run is over and its cost counts; the next step looks again
       if (code !== null && code !== 0 && after.value.head === r.head && addressCost(root, before) === 0) return no(`the address run did not finish: ${redactSecrets(heard).slice(0, 200)}`);
       return yes({ head: after.value.head, usd: addressCost(root, before), left: after.value.open_remarks + (after.value.behind ? 1 : 0) + (after.value.checks === "red" ? 1 : 0) });
     },
@@ -223,6 +283,10 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     },
     journeys: async (at) => {
       if (at === "live") return journeysLive(repoDir, env);
+      if (journeysState(repoDir, env).confirmed === 0) {
+        const none = journeysAnswer(repoDir, at, env); // nothing to run, so the app is not started
+        return yes({ may: none.may, reasons: none.reasons });
+      }
       const ran = await withAppAt(repoDir, at, env, (url) => checkJourneys(repoDir, { at, url, prove: true }, env));
       return ran.ok ? yes({ may: ran.value.may, reasons: ran.value.reasons }) : ran;
     },
@@ -233,10 +297,10 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
         const a = await mergeAnswer(placeOf(repoDir, env), git(repoDir, "rev-parse", `origin/${r.base}`), head);
         if (!on()) return no(OFF);
         const post = await host.setStatus({ repoDir, sha: head, state: a.may ? "success" : "failure", context: STATUS_NAME, description: (a.may ? `${a.category}: VERIFIED, no reviewer needed` : a.reasons[0]!).slice(0, 139), pinnedOrigin, env });
-        if (!post.ok) return post;
+        if (!post.ok && !post.unsupported) return no(post.reason); // the same status again changes nothing, so this act may be tried again
         return yes({ may: a.may, category: a.category, reasons: a.reasons });
       } catch (e) {
-        return no(said(e), true);
+        return no(said(e));
       }
     },
     arm: async (r, head) => {
@@ -254,13 +318,15 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     },
     deploy: async (environment, target, commit) => {
       try {
-        if (!on()) return no(OFF);
+        const now = deliverState(repoDir, env);
+        if (!now.on) return no(OFF);
+        if (!now.targets.includes(target)) return no(`${target} is not a target of delivery any more`);
         fetched(repoDir, commit);
         const p = placeOf(repoDir, env);
         const t = p.policy.targets.find((x) => x.name === target);
         if (!t) return no(`no target ${target} is set up in .loki/policies.json`);
         if (!t.environments.includes(environment)) return unsupported(`${target} has no ${environment}.`);
-        const there = standings(p.lines).find((s) => s.target === target && s.environment === environment);
+        const there = thereIn(p, t, environment);
         if (carries(repoDir, there, commit)) return yes({ end: "accepted" as const, say: `${commit.slice(0, 12)} is already in ${environment} of ${target}.` }); // nothing moves
         // rule 0e: production moves only on a signed yes for this target and build, whatever step asked for
         if (environment === "production" && !yesLine(p.lines, t, "production", commit)) return no(`production needs a yes for ${target} and build ${commit.slice(0, 12)} from a named person`);
@@ -277,18 +343,24 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
       const t = p.policy.targets.find((x) => x.name === target);
       if (!t) return no(`no target ${target} is set up in .loki/policies.json`);
       if (!t.environments.includes("production")) return unsupported(`${target} has no production.`);
-      const there = standings(p.lines).find((s) => s.target === target && s.environment === "production");
+      const there = thereIn(p, t, "production");
       const line = yesLine(p.lines, t, "production", commit) ?? (carries(repoDir, there, commit) ? yesLine(p.lines, t, "production", there!.commit) : null);
       return yes(line?.by ? { by: line.by } : null);
     },
-    takeBack: async (environment, target, why) => {
+    takeBack: async (environment, target, commit, why) => {
       try {
         if (!on()) return no(OFF);
-        const m = await rollBack(placeOf(repoDir, env), { target, environment, by: "Loki", reason: why.slice(0, 300) });
-        return m.ok ? yes({ say: m.say.join("; ") }) : no([...m.refused, ...m.say].join("; "), m.end !== null);
+        return await takeBackBuild(repoDir, env, { environment, target, commit, by: "Loki", reason: why.slice(0, 300) });
       } catch (e) {
         return no(said(e), true);
       }
+    },
+    there: (environment, target, commit) => {
+      const p = placeOf(repoDir, env);
+      const t = p.policy.targets.find((x) => x.name === target);
+      const s = t && thereIn(p, t, environment);
+      if (s?.state !== "live" || !s.commit) return null;
+      return carries(repoDir, s, commit) ? true : holds(repoDir, s.commit, commit) === false ? false : null;
     },
     revert: async (r) => (on() ? revertPull(repoDir, r, env) : no(OFF)),
     takeKindBack: async (r, why) => {
@@ -319,37 +391,38 @@ async function takeIn(repoDir: string, env: NodeJS.ProcessEnv, record: string): 
   const base = (tryGit(repoDir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD") ?? "origin/main").replace(/^origin\//, "");
   const p = placeOf(repoDir, env);
   for (const c of open.value) {
-    if (known.has(c.change) || !isLokiPrBranch(c.head) || !c.url) continue;
+    if (known.has(c.change) || c.fork || !isLokiPrBranch(c.head) || !c.url) continue;
     const state = await host.mergeState({ repoDir, pinnedOrigin, env, change: c.change });
     if (!state.ok || !state.value.head) continue;
     fetched(repoDir, c.head);
     const act = actAt(p, state.value.head);
-    writeRecord(record, newRecord({ repo: repoId(repoDir).key, change: c.change, pr_url: c.url, branch: c.head, base, title: c.title, head: state.value.head, run_id: act.ids.run ?? (c.head.startsWith("loki/e10-") ? c.head.slice("loki/".length) : null), ids: act.ids, trace_id: act.trace_id, targets: deliverState(repoDir, env).targets, now: new Date() }));
+    writeRecord(record, newRecord({ repo: repoId(repoDir).key, change: c.change, pr_url: c.url, branch: c.head, base: state.value.base ?? base, title: c.title, head: state.value.head, run_id: act.ids.run ?? (c.head.startsWith("loki/e10-") ? c.head.slice("loki/".length) : null), ids: act.ids, trace_id: act.trace_id, targets: deliverState(repoDir, env).targets, now: new Date() }));
   }
   return null;
+}
+
+const lockOf = (record: string): string => join(ensureSub(record, "deliver"), "step.pid");
+/** A pass of this repository is running: its process is there and is the one that took the lock. */
+export function passRuns(record: string): boolean {
+  try {
+    const h = JSON.parse(readFileSync(lockOf(record), "utf8")) as { host: string; pid: number; start: string; at: number };
+    return holderLive(h.host, h.pid, h.start, !(Date.now() - h.at < 6 * 3_600_000));
+  } catch {
+    return false; // no lock, or not one a pass wrote
+  }
 }
 
 /** One pass at a time per repository; each record that has not ended gets one step. */
 export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; say: string; steps: PassStep[] }> {
   const record = shipRecordDir(repoDir, env);
-  const lock = join(ensureSub(record, "deliver"), "step.pid");
-  const take = (): boolean => {
-    try {
-      const fd = openSync(lock, "wx", 0o600);
-      writeSync(fd, String(process.pid));
-      closeSync(fd);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  if (!take()) {
-    let held = 0;
-    try { held = Number(readFileSync(lock, "utf8")); } catch { /* gone meanwhile */ }
-    if (held !== process.pid && alive(held)) return { ok: false, say: "Another delivery pass of this repository is running.", steps: [] };
+  const lock = lockOf(record);
+  const mine = JSON.stringify({ host: rawHostId(), pid: process.pid, start: processStartTime(process.pid) ?? "", at: Date.now() });
+  const taken = withGate(`${lock}.gate`, () => {
+    if (passRuns(record)) return false;
     rmSync(lock, { force: true });
-    if (!take()) return { ok: false, say: "Another delivery pass of this repository is running.", steps: [] };
-  }
+    return createExclusive(lock, mine);
+  });
+  if (!taken) return { ok: false, say: "Another delivery pass of this repository is running.", steps: [] };
   const steps: PassStep[] = [];
   const failed: string[] = [];
   try {
@@ -359,7 +432,10 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
       if (why) failed.push(`The open pull requests could not be read: ${why}`);
     }
     // the change merged last goes first: it is the build that is there now, so a journey that breaks is laid to it and not to an older change
-    for (const r of readRecords(record).filter((x) => !ended(x)).sort((a, b) => (b.merged_at ?? "").localeCompare(a.merged_at ?? "") || a.opened_at.localeCompare(b.opened_at))) {
+    const due = readRecords(record).filter((x) => !ended(x)).sort((a, b) => (b.merged_at ?? "").localeCompare(a.merged_at ?? "") || a.opened_at.localeCompare(b.opened_at)).map((x) => x.change);
+    for (const change of due) {
+      const r = readRecords(record).find((x) => x.change === change); // read again: a pass is long, and a person may have undone it meanwhile
+      if (!r || ended(r)) continue;
       const before = r.steps.length;
       try {
         const after = await step(r, deps);
@@ -422,11 +498,13 @@ export async function deliveryOf(repoDir: string, env: NodeJS.ProcessEnv = proce
   let batches: DeliveryView["batches"] = [];
   const waiting = records.filter((r) => r.state === "waiting_for_yes");
   if (waiting.length) {
-    const now = standings(placeOf(repoDir, env).lines);
-    batches = [...new Set(waiting.flatMap((r) => r.targets))].flatMap((target) => {
-      const commit = now.find((s) => s.target === target && s.environment === "staging")?.commit;
-      const changes = waiting.filter((r) => r.targets.includes(target)).map((r) => r.change);
-      return commit ? [{ target, commit, changes, say: `${changes.length} change(s) are on staging of ${target} and wait for a yes.` }] : [];
+    const p = placeOf(repoDir, env);
+    // only what a yes would put live: this target has a production, staging runs the build and is healthy, and the build holds the change
+    batches = p.policy.targets.filter((t) => t.environments.includes("production")).flatMap((t) => {
+      const there = thereIn(p, t, "staging");
+      if (there?.state !== "live" || !there.healthy || !there.commit) return [];
+      const changes = waiting.filter((r) => r.targets.includes(t.name) && r.merge_commit !== null && !r.done.includes(`deploy_production:${t.name}:${r.merge_commit}`) && carries(repoDir, there, r.merge_commit)).map((r) => r.change);
+      return changes.length ? [{ target: t.name, commit: there.commit, changes, say: `${changes.length} change(s) are on staging of ${t.name} and wait for a yes.` }] : [];
     });
   }
   const revertUrl = (change: string): string | null => {

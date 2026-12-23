@@ -9,11 +9,13 @@ const line = await import(join(ROOT, "loki-ts/src/ship/deliver.ts"));
 const ok = <T>(value: T) => ({ ok: true as const, value });
 const unsure = { ok: false as const, reason: "The host did not answer clearly.", retryable: false, unsure: true as const };
 
+const refused = { ok: false as const, reason: "The host refused.", retryable: false };
+
 function world() {
   const w = {
     on: true, offAfter: Infinity, asked: 0, limit: null as number | null, spent: 0, now: Date.parse("2026-01-01T00:00:00Z"),
     look: { state: "open", head: "aaa", merge_commit: null as string | null, merged_by: null as string | null, checks: "green", behind: false, open_remarks: 0, armed: false },
-    unreadable: false, live: true, may: true, yes: null as string | null, die: false, acts: [] as string[], saved: null as any,
+    unreadable: false, live: true, may: true, yes: null as string | null, die: false, unmeasured: false, there: null as boolean | null, cut: null as string | null, acts: [] as string[], saved: null as any,
     deps: null as any,
   };
   const act = (name: string) => {
@@ -22,7 +24,7 @@ function world() {
   };
   w.deps = {
     now: () => new Date(w.now),
-    state: () => ({ on: w.on && w.asked++ < w.offAfter, targets: ["web"], until: null, limit_usd: w.limit, spent_usd: w.spent }),
+    state: () => ({ on: w.on && w.asked++ < w.offAfter, targets: ["web"], until: null, limit_usd: w.limit, spent_usd: w.spent, unmeasured: w.unmeasured }),
     save: (r: any) => { w.saved = structuredClone(r); },
     emit: () => {},
     mergeTurn: () => true,
@@ -32,15 +34,19 @@ function world() {
     sealed: async () => ok({ verified: true, why: null }),
     journeys: async (at: string) => ok({ may: at === "live" ? w.live : w.may, reasons: ["No journey is confirmed for this repository, so a person merges every change."] }),
     mergeAnswer: async () => { act("post_answer"); return ok({ may: w.may, category: "fix", reasons: w.may ? [] : ["No journey is confirmed for this repository, so a person merges every change."] }); },
-    arm: async () => { act("arm"); w.look.armed = true; return ok(undefined); },
-    disarm: async () => { act("disarm"); w.look.armed = false; return ok(undefined); },
+    arm: async () => { act("arm"); w.look.armed = true; return w.cut === "arm" ? unsure : ok(undefined); },
+    disarm: async () => { act("disarm"); if (w.cut === "disarm") return refused; w.look.armed = false; return ok(undefined); },
     deploy: async (environment: string) => { act(`deploy_${environment}`); return ok({ end: "accepted", say: "" }); },
     yes: () => ok(w.yes === null ? null : { by: w.yes }),
-    takeBack: async () => { act("take_back"); w.live = true; return ok({ say: "" }); },
+    takeBack: async () => { act("take_back"); if (w.cut === "take_back") return refused; w.live = true; return ok({ say: "" }); },
     revert: async () => { act("revert"); return ok({ pr_url: "https://example.test/pr/2" }); },
     takeKindBack: async () => { act("take_kind_back"); return ok(undefined); },
     pause: () => { act("pause"); return ok(undefined); },
-    spent: (usd: number) => { w.spent += usd; },
+    there: () => w.there,
+    spent: (usd: number | null) => {
+      w.spent += usd ?? 0;
+      w.unmeasured ||= usd === null;
+    },
     tell: async () => {},
   };
   return w;
@@ -145,4 +151,104 @@ function row(name: string, expected: unknown, got: unknown): void {
   merge(w);
   r = await walk(w, r, "live");
   row("production is never reached without a yes", ["waiting_for_yes", false], [r.state, w.acts.includes("deploy_production")]);
+}
+{
+  const w = world();
+  let r = await walk(w, fresh(), "answered");
+  w.cut = "arm"; // the answer to the arm is lost, and the merge is armed
+  r = await line.step(r, w.deps);
+  w.on = false;
+  w.cut = "disarm";
+  r = await line.step(r, w.deps);
+  const held = [line.ended(r), line.mayBeArmed(r)];
+  w.cut = null;
+  r = await line.step(r, w.deps);
+  row("off never leaves a merge armed, also one whose arm was cut off", [[false, true], "stopped", false], [held, r.state, w.look.armed]);
+}
+{
+  const w = world();
+  let r = await armed(w);
+  merge(w);
+  w.on = false;
+  w.cut = "disarm";
+  r = await line.step(r, w.deps);
+  row("off after the host merged stops and keeps the revert", ["stopped", "ccc", true], [r.state, r.merge_commit, r.steps.some((s: any) => line.undoOf(r, s.n) === "revert")]);
+}
+{
+  const w = world();
+  const r = await walk(w, fresh(), "answered");
+  w.deps.arm = async () => { w.acts.push("arm"); w.look.armed = true; w.on = false; return ok(undefined); };
+  const after = await line.step(r, w.deps);
+  row("turned off while the host arms disarms at once", ["stopped", false], [after.state, w.look.armed]);
+}
+for (const [what, change] of [["a remark", { open_remarks: 1 }], ["a red check", { checks: "red" }], ["another base", { base: "other" }]] as const) {
+  const w = world();
+  let r = await armed(w);
+  Object.assign(w.look, change);
+  r = await line.step(r, w.deps);
+  row(`${what} after arming disarms`, ["opened", false], [r.state, w.look.armed]);
+}
+{
+  const w = world();
+  let r = await walk(w, fresh(), "answered");
+  w.look.checks = "pending";
+  r = await line.step(r, w.deps);
+  row("nothing is armed while checks run", ["answered", false], [r.state, w.acts.includes("arm")]);
+  w.deps.mergeTurn = () => false;
+  w.look.checks = "green";
+  r = await line.step(r, w.deps);
+  const waited = r.state;
+  w.deps.mergeTurn = () => true;
+  r = await line.step(r, w.deps);
+  row("a change that waited its turn is armed later", ["answered", "armed"], [waited, r.state]);
+}
+{
+  const w = world();
+  w.deps.sealed = async () => ok({ verified: false, why: "Not verified." });
+  let r = await walk(w, fresh(), "up_to_date");
+  r = await line.step(r, w.deps);
+  const held = r.state;
+  w.look.head = "ddd";
+  r = await line.step(r, w.deps);
+  row("a build that is not verified holds, and its next commit is seen", ["up_to_date", "opened", "ddd"], [held, r.state, r.head]);
+}
+{
+  const w = world();
+  let r = await watched(w);
+  w.live = false;
+  w.cut = "take_back";
+  w.acts.length = 0;
+  r = await walk(w, r, "taken_back");
+  row("a take-back the target refuses still reaches the pause, and says so", [["take_back", "revert", "take_kind_back", "pause"], true], [w.acts, String(r.waits).includes("could not take all of this change back")]);
+}
+{
+  const w = world();
+  let r = fresh();
+  r.targets = [];
+  r = await walk(w, r, "armed");
+  merge(w);
+  r = await walk(w, r, "stopped");
+  row("no target stops after the merge", ["stopped", false], [r.state, w.acts.some((a) => a.startsWith("deploy"))]);
+}
+{
+  const w = world();
+  w.limit = 5;
+  w.look.checks = "red";
+  w.deps.answer = async () => { w.acts.push("answer"); w.look.head = `h${w.acts.length}`; return ok({ head: w.look.head, usd: null, left: 1 }); };
+  let r = await line.step(fresh(), w.deps);
+  r = await line.step(r, w.deps);
+  row("a cost nobody measured starts no second run under a limit", [1, true], [w.acts.length, String(r.waits).includes("could not be measured")]);
+}
+{
+  const w = world();
+  let r = await armed(w);
+  merge(w);
+  r = await walk(w, r, "merged");
+  w.die = true;
+  await line.step(r, w.deps).catch(() => {});
+  w.die = false;
+  const unknown = await line.step(w.saved, w.deps);
+  w.there = true;
+  r = await line.step(unknown, w.deps);
+  row("a deploy that was cut off is recorded from the signed record, never repeated", ["merged", "preview", 1], [unknown.state, r.state, w.acts.filter((a) => a === "deploy_preview").length]);
 }
