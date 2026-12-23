@@ -118,6 +118,11 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
 }
 
 /** The page. Everything it shows is the Hub's answer; loading, empty, error and not allowed are drawn with the shared parts. */
+/** The page says one number of what waits on people: the Needs you count its tile and the badge show. Under a filter the sentence's own number is of that choice, and says so. */
+export function oneWait(say: string, need: number | undefined, filtered: boolean): string {
+  if (need === undefined) return say;
+  return say.replace(/(?:\d+ waits? on people|Nothing waits on people)/, (all) => filtered ? `${all} in this choice` : need === 0 ? "Nothing waits on people" : `${need} ${need === 1 ? "waits" : "wait"} on people`);
+}
 export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, said, share, csv }: {
   page: MontricsPage; needs: NeedsAnswer | null | undefined; asked: Asked; q: Record<string, string>; here: Record<string, string>; onOpen: (rows: string) => void; onFilter: (k: string, v: string) => void;
   said: { t: string; bad: boolean } | null; share: () => void; csv: () => void;
@@ -169,13 +174,13 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
           </div>
         ) : null}
         {page.late.map((l) => <Note key={l.what}>{CAP(l.what)}: last read {ago(l.last) || l.last}.</Note>)}
-        <p className="lk-say" aria-live="polite">{page.say}</p>
+        <p className="lk-say" aria-live="polite">{oneWait(page.say, needs?.count, !!(q["org"] || q["team"] || q["repo"]))}</p>
         {page.removed ? <p className="lk-f2 lk-sm">{page.removed}</p> : null}
         {nothing ? <Empty title={`Nothing was delivered in the last ${page.days} days.`} action={<Button href="#work">See all work</Button>}>Hand in a piece of work from Work and it shows here.</Empty> : <>
           <Tiles>
             {delivered ? <Tile label="Delivered" value={delivered.text} href={rowsHref(delivered.rows)} change={delivered.change ?? undefined} sample={`n = ${delivered.n}`} /> : null}
             {kept ? <Tile label={kept.name} state="said" value={kept.text} href={rowsHref(kept.rows)} change={kept.change ?? undefined} sample={[kept.note, `Cost per such change: ${page.cost_per_kept}`].filter(Boolean).join(" · ")} /> : null}
-            {needs === undefined ? <Tile label="Needs you" state="loading" /> : needs === null || needCount === undefined ? <Tile label="Needs you" state="error" /> : <Tile label="Needs you" value={needCount} href="#needs" sample={groups && groups.harm > 0 ? `${groups.harm} could cause harm` : undefined} />}
+            {needs === undefined ? <Tile label="Needs you" state="loading" /> : needs === null || needCount === undefined ? <Tile label="Needs you" state="error" /> : <Tile label={q["org"] || q["team"] || q["repo"] ? "Needs you, whole Hub" : "Needs you"} value={needCount} href="#needs" sample={groups && groups.harm > 0 ? `${groups.harm} could cause harm` : undefined} />}
             {time ? <Tile label="Time to delivered" value={time.text} state={few(time) ? "few" : time.value === null ? "missing" : "value"} href={rowsHref(time.rows)} sample={`n = ${time.n}`} /> : null}
             {spent && delivered ? <Tile label="Cost per delivered piece" value={page.cost_per_delivered} state={few(delivered) ? "few" : spent.value === null ? "missing" : "value"} href={rowsHref(spent.rows)} sample={spent.note || `n = ${delivered.n}`} /> : null}
           </Tiles>
