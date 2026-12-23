@@ -15,7 +15,7 @@ import { Bars, Columns, Tile, Tiles } from "./Chart";
 import { Button, Fold, MenuButton, Segmented, Tabs, TextField, vars } from "./Controls";
 import { DriftLine } from "./DriftLine";
 import { MontricsRows } from "./MontricsRows";
-import { DataTable, FilterBar, type Column } from "./Table";
+import { DataTable, FilterBar, type Column, type Summary } from "./Table";
 import { Empty, ErrorNote, Loading, NotAllowed, Note } from "./Status";
 
 const DAY = 86_400_000;
@@ -168,6 +168,18 @@ const PART_COLUMNS: Column<BuildPart>[] = [
   { key: "sessions", label: "Sessions", num: true, cell: (p) => p.sessions },
   { key: "share", label: "Share", num: true, cell: (p) => measured(p.share_pct, (n) => `${n}%`) },
 ];
+/** On a phone a part is a row with its figures under its name, in the order of the columns. */
+const partRow = (p: BuildPart): Summary => ({
+  icon: "clock",
+  tone: "f3",
+  title: p.name,
+  facts: [
+    p.usd === null || p.usd === undefined ? "dollars not measured" : dollars(p.usd),
+    p.minutes === null || p.minutes === undefined ? "minutes not measured" : `${p.minutes} ${plural(p.minutes, "minute", "minutes")}`,
+    `${p.sessions} ${plural(p.sessions, "session", "sessions")}`,
+    p.share_pct === null || p.share_pct === undefined ? "share not measured" : `${p.share_pct}% share`,
+  ].join(" · "),
+});
 
 /** Where the time and the dollars of a delivered piece go: one bar per part of the road, as the Hub counted it. */
 function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
@@ -201,7 +213,7 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
         {parts?.length ? <>
           <Fold label="Parts of building" open={open} onToggle={() => setOpen(!open)} count={parts.length} />
           {open ? <>
-            <DataTable label="Parts of building" columns={PART_COLUMNS} rows={parts} rowId={(p) => p.key} figures flush wrap />
+            <DataTable label="Parts of building" columns={PART_COLUMNS} rows={parts} rowId={(p) => p.key} figures flush wrap summary={partRow} />
             <ul className="lk-sm lk-f2">
               {parts.map((p) => {
                 const say = tokensSay(p);
