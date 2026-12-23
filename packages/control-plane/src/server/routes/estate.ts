@@ -1,13 +1,19 @@
-// The estate: the versions each repository declares (put by the command from a checkout) and the rules a person wrote about them.
+// The estate: the versions each repository declares (read by the Hub from the checkouts on its machine, or put by the command from a checkout elsewhere)
+// and the rules a person wrote about them.
 // New file: no route owns what version each repository is on.
 import { createHash, randomBytes } from "node:crypto";
+import { readdirSync } from "node:fs";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
+import { repoNameOf } from "../../../../../loki-ts/src/commands/holes.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
+import { estateOf } from "../../../../../loki-ts/src/wide/estate.ts";
 import { open as openWide } from "../../../../../loki-ts/src/wide/machine.ts";
 import { load as loadWide } from "../../../../../loki-ts/src/wide/record.ts";
 import { complies, startOf, type Rule } from "../../../../../loki-ts/src/wide/standing.ts";
+import { ownerOrg, tenantOf } from "../../db/tenancy.ts";
+import { listedRepos } from "../repos.ts";
 import { TASK_MAX } from "../spawn.ts";
 import { actorLabel } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
@@ -25,8 +31,60 @@ const clip = (v: unknown, n: number): string => (typeof v === "string" ? v.repla
 const shownOf = (s: { words: string; repos: string[] }): string => createHash("sha256").update(`${s.words}\n${s.repos.join("\n")}`).digest("hex");
 type Row = { repo: string; key: string; value: string; evidence: string; at: string };
 
+/** Replaces what is kept for one repository; answers how many facts were kept. The command's put and the Hub's own reading both store here. */
+function store(sqlite: Database, org: string, repo: string, facts: readonly unknown[], at: string): number {
+  const scan = `scan-${randomBytes(8).toString("hex")}`;
+  const kept = new Map<string, { value: string; evidence: string }>();
+  for (const f of facts as Record<string, unknown>[]) {
+    const key = clip(f?.["key"], 300), value = clip(f?.["value"], 200), evidence = clip(f?.["evidence"], 500);
+    if (KEY.test(key) && value && evidence) kept.set(key, { value, evidence });
+  }
+  sqlite.transaction(() => {
+    sqlite.query("delete from estate_rows where org_id = ? and repo = ?").run(org, repo);
+    const put = sqlite.query("insert into estate_rows (org_id, repo, key, value, evidence, scan_id, at) values (?, ?, ?, ?, ?, ?, ?)");
+    for (const [key, f] of kept) put.run(org, repo, key, f.value, f.evidence, scan, at);
+  })();
+  return kept.size;
+}
+
+/** How old a reading of a checkout may get before the Hub reads it again. */
+const READ_AGAIN_MS = 6 * 3_600_000;
+/** What the Hub remembers between ticks: a folder's repository name, when it was last tried (a repository with no facts keeps no row), and what was said. */
+interface Reading { ctx: RouteCtx; names: Map<string, string>; tried: Map<string, number>; said: Set<string> }
+const mounted = new WeakMap<object, Reading>();
+
+/** The timer's own entry (app.ts): reads at most one listed repository of this machine, the one never read or read longest ago. */
+export function estateTick(sqlite: Database, now: Date = new Date()): void {
+  const m = mounted.get(sqlite);
+  if (!m) return;
+  const last = sqlite.query("select max(at) as at from estate_rows where org_id = ? and repo = ?");
+  let due: { dir: string; org: string; repo: string; key: string; at: number } | null = null;
+  for (const r of listedRepos(m.ctx.db)) {
+    let name = m.names.get(r.realpath);
+    if (name === undefined) m.names.set(r.realpath, (name = normRepo(repoNameOf(r.realpath, process.env))));
+    const org = tenantOf(m.ctx.db, name) ?? ownerOrg(m.ctx.db) ?? "";
+    const key = `${org}\n${name}`;
+    const kept = (last.get(org, name) as { at: string | null }).at;
+    const at = Math.max(kept ? Date.parse(kept) : 0, m.tried.get(key) ?? 0);
+    if (now.getTime() - at >= READ_AGAIN_MS && (!due || at < due.at)) due = { dir: r.realpath, org, repo: name, key, at };
+  }
+  if (!due) return;
+  m.tried.set(due.key, now.getTime());
+  try {
+    // a folder that cannot be listed must not read as a repository with no versions
+    readdirSync(due.dir);
+    store(sqlite, due.org, due.repo, estateOf(due.dir), now.toISOString());
+    m.said.delete(due.key);
+  } catch (e) {
+    if (m.said.has(due.key)) return;
+    m.said.add(due.key);
+    process.stderr.write(`loki-control: versions of ${due.repo} not read, what was read before stays: ${e instanceof Error ? e.message : String(e)}\n`);
+  }
+}
+
 export function mount(ctx: RouteCtx): void {
   const { app, act, db } = ctx;
+  if (ctx.sqlite) mounted.set(ctx.sqlite, { ctx, names: new Map(), tried: new Map(), said: new Set() });
   const orgOfCaller = (sqlite: Database): string => {
     const a = currentActor();
     if (a && a.kind !== "owner") return a.orgId;
@@ -75,7 +133,10 @@ export function mount(ctx: RouteCtx): void {
       const s = startFor(r, no);
       const started = sqlite.query("select wide_id, state, at, by, note from estate_starts where org_id = ? and rule_id = ? order by at desc limit 1").get(org, r.id) as { wide_id: string | null; state: string; at: string; by: string; note: string | null } | null;
       const can = { start: no.length > 0 && mayStart() };
-      return { id: r.id, key: r.key, version: r.version, by: r.by, yes: judged.filter((j) => j.is === "yes").length, no: no.length, not_read: judged.filter((j) => j.is === "not read").length, ask: s.words, repos: s.repos, shown: shownOf(s), started, can };
+      const last = sqlite.query("select repos from estate_starts where org_id = ? and rule_id = ? and state = 'started' order by at desc limit 1").get(org, r.id) as { repos: string } | null;
+      const then = last ? (JSON.parse(last.repos) as string[]) : null;
+      const fell = then ? no.filter((repo) => !then.includes(repo)) : [];
+      return { id: r.id, key: r.key, version: r.version, by: r.by, yes: judged.filter((j) => j.is === "yes").length, no: no.length, not_read: judged.filter((j) => j.is === "not read").length, ask: s.words, repos: s.repos, shown: shownOf(s), started, can, fell };
     });
     const say = rows.length === 0
       ? "No repository has been read yet."
@@ -103,18 +164,8 @@ export function mount(ctx: RouteCtx): void {
     const facts = b?.["facts"];
     if (!repo || !Array.isArray(facts)) return bad(c, "Name the repository and its facts.");
     if (!sees(repo)) return bad(c, "That repository is not one you can write.", "not_found", 404);
-    const org = orgOfCaller(sqlite), scan = `scan-${randomBytes(8).toString("hex")}`, at = new Date().toISOString();
-    const kept = new Map<string, { value: string; evidence: string }>();
-    for (const f of facts as Record<string, unknown>[]) {
-      const key = clip(f?.["key"], 300), value = clip(f?.["value"], 200), evidence = clip(f?.["evidence"], 500);
-      if (KEY.test(key) && value && evidence) kept.set(key, { value, evidence });
-    }
-    sqlite.transaction(() => {
-      sqlite.query("delete from estate_rows where org_id = ? and repo = ?").run(org, repo);
-      const put = sqlite.query("insert into estate_rows (org_id, repo, key, value, evidence, scan_id, at) values (?, ?, ?, ?, ?, ?, ?)");
-      for (const [key, f] of kept) put.run(org, repo, key, f.value, f.evidence, scan, at);
-    })();
-    return c.json({ ...answer(sqlite), say: kept.size === 0 ? `Nothing about versions was read in ${repo}.` : `${kept.size} facts kept for ${repo}.` });
+    const kept = store(sqlite, orgOfCaller(sqlite), repo, facts, new Date().toISOString());
+    return c.json({ ...answer(sqlite), say: kept === 0 ? `Nothing about versions was read in ${repo}.` : `${kept} facts kept for ${repo}.` });
   });
 
   act.put("/v1/estate/rules", async (c) => {
