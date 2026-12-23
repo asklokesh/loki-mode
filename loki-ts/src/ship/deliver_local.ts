@@ -132,7 +132,7 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
 
 /** Takes one change's build out of a place, for Loki or for a person. A later build that holds it is taken back too; a build that does not hold it is left
  *  alone, and nothing goes back to an earlier build that still holds it. */
-export async function takeBackBuild(repoDir: string, env: NodeJS.ProcessEnv, a: { environment: Environment; target: string; commit: string; by: string; reason: string }): Promise<AdapterResult<{ say: string }>> {
+export async function takeBackBuild(repoDir: string, env: NodeJS.ProcessEnv, a: { environment: Environment; target: string; commit: string; by: string; reason: string }): Promise<AdapterResult<{ say: string; moved?: false }>> {
   const p = placeOf(repoDir, env);
   const where = `${a.environment} of ${a.target}`;
   const t = p.policy.targets.find((x) => x.name === a.target);
@@ -140,7 +140,7 @@ export async function takeBackBuild(repoDir: string, env: NodeJS.ProcessEnv, a: 
   const there = thereIn(p, t, a.environment);
   if (!there?.commit) return never(`nothing Loki put there is in ${where}`);
   const held = holds(repoDir, there.commit, a.commit);
-  if (held === false) return yes({ say: `This change is not in ${where} any more, so nothing was moved.` });
+  if (held === false) return yes({ say: `This change is not in ${where} any more, so nothing was moved.`, moved: false });
   if (held === null) return never(`Loki cannot tell whether this change is in ${where}, so a person takes it back`);
   const to = goesBackTo(p.lines, t, a.environment);
   if (to !== null && holds(repoDir, to, a.commit) !== false) return never(`the earlier build of ${where} may hold this change too, so a person takes it back`);
@@ -466,8 +466,10 @@ export async function needReviewer(repoDir: string, category: string, by: string
   return failed;
 }
 
-/** The process of a person's undo is still there. */
-const pressLive = (i: NonNullable<DeliveryRecord["intent"]>): boolean => !!i.press && holderLive(i.press.host, i.press.pid, i.press.start, !(Date.now() - Date.parse(i.at) < 3_600_000));
+/** held: an act of Loki's own whose end is not known, kept under a person's press so that it is looked at afterwards. */
+type Pressed = NonNullable<DeliveryRecord["intent"]> & { held?: DeliveryRecord["intent"] };
+/** The process of a person's undo is still there. pid 0: the press waits for the next pass and nobody holds it. */
+const pressLive = (i: NonNullable<DeliveryRecord["intent"]>): boolean => !!i.press && i.press.pid !== 0 && holderLive(i.press.host, i.press.pid, i.press.start, !(Date.now() - Date.parse(i.at) < 3_600_000));
 const UNDO_ACT = { disarm: "disarm", revert: "revert", take_back_preview: "take_back", take_back_staging: "take_back", take_back_production: "take_back" } as const;
 /** A person's own undo of one step. It only takes back, so it also works while delivery is off. The press is written down before the act: when this process dies the next
  *  pass finishes it (finish), and that pass acts again only when a look shows that it did not happen. */
@@ -478,16 +480,25 @@ export async function undoStep(repoDir: string, env: NodeJS.ProcessEnv, a: { cha
   if (!r) return refuse(`There is no delivery of change ${a.change} here.`);
   const undo = undoOf(r, a.n);
   const target = r.steps.find((s) => s.n === a.n);
-  const was = r.intent;
+  const was: Pressed | null = r.intent;
+  const held = was?.press ? (was.held ?? null) : was;
   if (was && pressLive(was)) return refuse(`${was.press!.by} is undoing a step of change ${a.change} right now. Try again when that has ended.`);
   if (!undo || !target || target.undone) {
-    if (a.finish) writeRecord(record, { ...r, intent: null }); // what was pressed cannot be undone any more
+    if (a.finish) writeRecord(record, { ...r, intent: held }); // what was pressed cannot be undone any more
     return refuse(`Step ${a.n} of change ${a.change} cannot be undone.`);
   }
   if (!a.finish && was !== null && passRuns(record)) return refuse(`Loki is in the middle of an act on change ${a.change} (${was.act.replace(/_/g, " ")}). Try again when it has ended, or turn delivery off first.`);
   const act = UNDO_ACT[undo], where = act === "take_back" ? (undo.slice("take_back_".length) as Environment) : null, commit = r.merge_commit;
   if (where && commit === null) return refuse(`The merged commit of change ${a.change} is not known, so nothing was moved.`);
-  const places = where ? r.targets.filter((x) => r.done.includes(`deploy_${where}:${x}:${commit}`) && !r.done.includes(`no_${where}:${x}`)) : [];
+  const placesIn = (e: Environment): string[] => r.targets.filter((x) => r.done.includes(`deploy_${e}:${x}:${commit}`) && !r.done.includes(`no_${e}:${x}`));
+  const places = where ? placesIn(where) : [];
+  if (where && !places.length) {
+    if (a.finish) writeRecord(record, { ...r, intent: held });
+    return refuse(`Nothing of change ${a.change} is in ${where} any more.`);
+  }
+  // an undo ends the record only when it undoes where the change is now: taking back an earlier place leaves the change running further on
+  const furthest = (["production", "staging", "preview"] as const).find((e) => placesIn(e).length);
+  const ends = where === null || where === "production" || (where === furthest && held === null);
   const deps = localDeps(repoDir, env);
   const wait = (why: string): { ok: boolean; say: string; record: DeliveryRecord } => {
     r.waits = why;
@@ -501,7 +512,8 @@ export async function undoStep(repoDir: string, env: NodeJS.ProcessEnv, a: { cha
     if (!seen.ok) return wait(seen.reason);
     open = seen.value;
   }
-  r.intent = { key: `undo:${a.n}`, act, at: new Date().toISOString(), press: { by: a.by, n: a.n, host: rawHostId(), pid: process.pid, start: processStartTime(process.pid) ?? "" } };
+  const pressed: Pressed = { key: `undo:${a.n}`, act, at: new Date().toISOString(), press: { by: a.by, n: a.n, host: rawHostId(), pid: process.pid, start: processStartTime(process.pid) ?? "" }, held };
+  r.intent = pressed;
   writeRecord(record, r);
   let ok = true, again = false, say = "";
   try {
@@ -517,26 +529,32 @@ export async function undoStep(repoDir: string, env: NodeJS.ProcessEnv, a: { cha
       say = got.ok ? `${a.by} opened a revert pull request: ${got.value.pr_url}` : got.reason;
     } else {
       const heard: string[] = [];
+      let moved = false;
       for (const t of places) {
         const m = await takeBackBuild(repoDir, env, { target: t, environment: where!, commit: commit!, by: a.by, reason: "undone by a person" });
         ok &&= m.ok;
         again ||= !m.ok && m.retryable && !m.unsure;
+        moved ||= m.ok && m.value.moved !== false;
         heard.push(m.ok ? m.value.say : m.reason);
       }
-      say = `${ok ? `${a.by} took ${where} back.` : `${where} could not be taken back.`} ${heard.join("; ")}`;
+      say = [...(!ok ? [`${where} could not be taken back.`] : moved ? [`${a.by} took ${where} back.`] : []), heard.join("; ")].join(" ");
     }
   } catch (e) {
-    r.intent = was?.press ? null : was;
+    r.intent = held;
     writeRecord(record, r);
     throw e;
   }
-  if (a.finish && !ok && again) return wait(say); // the press stays, and the next pass tries again
-  const state: DeliverStateName = !ok ? r.state : undo === "take_back_production" ? "taken_back" : "stopped";
+  if (a.finish && !ok && again) {
+    pressed.press!.pid = 0;
+    return wait(say); // the press stays, and the next pass tries again
+  }
+  const state: DeliverStateName = !ok || !ends ? r.state : undo === "take_back_production" ? "taken_back" : "stopped";
   const s: DeliverStep = { n: r.steps.length + 1, at: new Date().toISOString(), state, act, by: a.by, say, ok, undo: null, undone: false, ids: r.ids, trace_id: r.trace_id };
   r.steps.push(s);
-  r.intent = ok || was?.press ? null : was;
-  if (ok) {
-    target.undone = true;
+  r.intent = ok && ends ? null : held;
+  if (ok) target.undone = true;
+  if (ok && !ends && was?.press) r.waits = null; // why the press had to wait is over
+  if (ok && ends) {
     r.state = state;
     r.waits = say;
     r.armed_head = null;
