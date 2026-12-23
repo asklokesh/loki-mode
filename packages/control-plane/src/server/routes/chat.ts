@@ -22,7 +22,7 @@ import { activeCount, addTurn, createThread, getMessage } from "../../ask/store.
 import { runAskJob } from "../../ask/worker.ts";
 import { policyFor } from "../../db/endpoints.ts";
 import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf, type ScopedActor } from "../../db/tenancy.ts";
-import { actorLabel, actorStore } from "../actor.ts";
+import { actorLabel, actorStore, type Actor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { background } from "../error_words.ts";
@@ -43,9 +43,9 @@ const SYNC_MS = 5000, RETRY_MS = 60_000;
 interface Door { adapter: string; mode: "socket" | "signed"; signing_ref: string | null; token_ref: string | null; app_token_ref: string | null; bot_name: string | null; bot_id: string | null; last_test: string | null; real_at: string | null; by: string; at: string }
 const RULE = "Loki answers only in public channels and only a matched person, and starts work only when that person may start work here and then replies yes in the thread.";
 const CLIP = 4000;
-const START = /^start\s+([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(#\d+)?(?:\s+([\s\S]+))?$/i;
+export const START = /^start\s+([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(#\d+)?(?:\s+([\s\S]+))?$/i;
 /** The goal a start names: the words, the issue, or the issue and then the words. */
-const goalOf = (m: RegExpExecArray): string => {
+export const goalOf = (m: RegExpExecArray): string => {
   const words = (m[3] ?? "").trim(), issue = m[2] ? `Fix issue ${m[1]!}${m[2]}` : "";
   return [issue, words].filter(Boolean).join(": ");
 };
@@ -57,6 +57,68 @@ const whyNot = (status: string, error: string): string =>
         : /log ?in|logged|sign ?in|authenticat|api key|unauthorized|401/i.test(error) ? "I could not answer, because the claude command is not signed in on the computer that runs this Hub. Run claude there once, sign in and ask again."
           : "I could not answer that.";
 const num = (v: string | undefined, d: number): number => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
+
+/** The signed-in person, or the person a chat user is matched to, may start work. */
+export const mayStart = (): boolean => { const a = currentActor(); return !!a && (a.kind === "owner" || (a.kind === "user" && a.scopes.includes("work:start") && mayAct(a, "retry").ok)); };
+/** Ask reads the whole Hub (its own routes are the owner's), so with more than one organisation here, or for a person held to some repositories, only the owner asks. */
+const mayAsk = (sqlite: Database): boolean => { const a = currentActor(); return !!a && (a.kind === "owner" || (a.kind === "user" && (a.role === "owner" || (a.repos === null && (sqlite.query("select id from orgs limit 2").all() as unknown[]).length === 1)))); };
+
+/** What a door brings to a mention: its record, what it writes down, and how it speaks. */
+export interface MentionHub {
+  db: RouteCtx["db"];
+  sqlite: Database;
+  act: (kind: string, target: string, result: string, traceId: string) => void;
+  /** why the last question got no answer; null once one did */
+  unanswered: (why: string | null) => void;
+  /** how the door is named to a person who may not ask through it */
+  from: string;
+  /** said after "that got no answer": where the reason is read */
+  readAt: string;
+}
+type Reply = (text: string, kind?: "say" | "answer" | "refused") => Promise<unknown>;
+
+const askLoki = async (hub: MentionHub, m: { id: string; trace: string; text: string }, say: Reply): Promise<void> => {
+  const { db, sqlite } = hub, { id, trace } = m;
+  // the switch of the chat door is the leave to ask here; LOKI_CP_ASK is the setting of the Ask page alone
+  if (!(db.$client instanceof Database)) { await say("This Hub keeps its record on a shared database, and questions are answered only on a Hub with a local one."); return; }
+  if (queueSettings(sqlite).halted) { await say("Everything on this Hub is stopped, so I do not answer until a person lifts the stop.", "refused"); return; }
+  const held = { ...process.env };
+  setPolicy(held, policyFor(db, ownerOrg(db)));
+  const refused = endpointRefusal(modelEndpoint("claude", held), held);
+  if (refused !== null) { await say(refused, "refused"); return; }
+  if (activeCount(db) >= num(process.env.LOKI_ASK_MAX_JOBS, 2)) { await say("Too many questions are being answered right now. Ask again shortly."); return; }
+  const { assistantId } = addTurn(db, createThread(db, { provider: "claude", model: null, repo: null }), maskForModel(m.text.slice(0, CLIP)));
+  hub.act("ask", id, "queued", trace);
+  const file = db.$client.filename;
+  await runAskJob(db, assistantId, {
+    toolsServer: process.env.LOKI_ASK_TOOLS_SERVER || undefined, dbPath: file && file !== ":memory:" ? file : process.env.LOKI_CONTROL_DB ?? "", bin: process.env.LOKI_ASK_BIN || undefined,
+    timeoutMs: num(process.env.LOKI_ASK_TIMEOUT_S, 600) * 1000, maxUsd: num(process.env.LOKI_ASK_MAX_USD, 1),
+  });
+  const done = getMessage(db, assistantId);
+  if (done?.status === "done" && done.text?.trim()) { hub.unanswered(null); await say(done.text, "answer"); return; }
+  // the channel gets a plain sentence; the reason is read on the Hub
+  const why = redactSecrets(done?.error ?? "the model gave no text").replace(/\s+/g, " ").slice(0, 300);
+  hub.unanswered(why);
+  hub.act("ask", id, "failed", trace);
+  await say(`${whyNot(done?.status ?? "", why)}${hub.readAt}`, "answer");
+};
+
+/** One mention of a matched person, from any door: a yes, a start or a question. From here on every check, cap and audit row is that person's.
+ *  A door without `start` only brings questions. */
+export async function takeMention(hub: MentionHub, m: { id: string; trace: string; text: string }, who: Actor, reply: Reply, start?: { yes: () => Promise<void>; plan: (match: RegExpExecArray) => Promise<void> }): Promise<void> {
+  await actorStore.run(who, async () => {
+    const match = start ? START.exec(m.text) : null, yes = !!start && /^yes[.!]?$/i.test(m.text), starting = !!start && (!!match || yes || /^start\b/i.test(m.text));
+    if (starting ? !mayStart() : !mayAsk(hub.sqlite)) {
+      hub.act("refused", m.id, "role_cannot", m.trace);
+      await reply(starting ? "You may not start work on this Hub, so nothing was started." : `Only the owner of this Hub may ask it questions from ${hub.from}.`, "refused");
+      return;
+    }
+    if (yes) await start!.yes();
+    else if (match) await start!.plan(match);
+    else if (starting) await reply("Name the repository: start owner/name and then the goal.");
+    else await askLoki(hub, m, reply);
+  });
+}
 
 interface Line { id: string; org_id: string; adapter: string; channel: string; thread: string; chat_user: string; person: string | null; kind: string; text: string; work: string | null; item_id: string | null; trace_id: string; at: string }
 
@@ -115,34 +177,6 @@ export function mount(ctx: RouteCtx): void {
     const rows = sql().query("select u.id id from memberships m join users u on u.id = m.user_id where m.org_id = ? and (u.id = ? or lower(coalesce(u.email, '')) = ? or lower(coalesce(u.name, '')) = ?)").all(org(), name, name.toLowerCase(), name.toLowerCase()) as { id: string }[];
     return rows.length === 1 ? rows[0]!.id : null;
   };
-  const mayStart = (): boolean => { const a = currentActor(); return !!a && a.kind === "user" && a.scopes.includes("work:start") && mayAct(a, "retry").ok; };
-  /** Ask reads the whole Hub (its own routes are the owner's), so with more than one organisation here, or for a person held to some repositories, only the owner asks. */
-  const mayAsk = (): boolean => { const a = currentActor(); return !!a && a.kind === "user" && (a.role === "owner" || (a.repos === null && (sql().query("select id from orgs limit 2").all() as unknown[]).length === 1)); };
-
-  const askLoki = async (a: ChatAdapter, m: ChatMention, id: string, trace: string): Promise<void> => {
-    // the switch of the chat door is the leave to ask here; LOKI_CP_ASK is the setting of the Ask page alone
-    if (!(db.$client instanceof Database)) { await say(a, m, id, "This Hub keeps its record on a shared database, and questions are answered only on a Hub with a local one."); return; }
-    if (queueSettings(sql()).halted) { await say(a, m, id, "Everything on this Hub is stopped, so I do not answer until a person lifts the stop.", "refused"); return; }
-    const held = { ...process.env };
-    setPolicy(held, policyFor(db, ownerOrg(db)));
-    const refused = endpointRefusal(modelEndpoint("claude", held), held);
-    if (refused !== null) { await say(a, m, id, refused, "refused"); return; }
-    if (activeCount(db) >= num(process.env.LOKI_ASK_MAX_JOBS, 2)) { await say(a, m, id, "Too many questions are being answered right now. Ask again shortly."); return; }
-    const { assistantId } = addTurn(db, createThread(db, { provider: "claude", model: null, repo: null }), maskForModel(m.text.slice(0, CLIP)));
-    act("ask", id, "queued", trace);
-    const file = db.$client.filename;
-    await runAskJob(db, assistantId, {
-      toolsServer: process.env.LOKI_ASK_TOOLS_SERVER || undefined, dbPath: file && file !== ":memory:" ? file : process.env.LOKI_CONTROL_DB ?? "", bin: process.env.LOKI_ASK_BIN || undefined,
-      timeoutMs: num(process.env.LOKI_ASK_TIMEOUT_S, 600) * 1000, maxUsd: num(process.env.LOKI_ASK_MAX_USD, 1),
-    });
-    const done = getMessage(db, assistantId);
-    if (done?.status === "done" && done.text?.trim()) { noAnswer = null; await say(a, m, id, done.text, "answer"); return; }
-    // the channel gets a plain sentence; the reason is read on the Hub
-    noAnswer = redactSecrets(done?.error ?? "the model gave no text").replace(/\s+/g, " ").slice(0, 300);
-    act("ask", id, "failed", trace);
-    await say(a, m, id, `${whyNot(done?.status ?? "", noAnswer)} The Hub shows the reason in Settings, Connections, Chat.`, "answer");
-  };
-
   /** The repository a start names, when it is one of the owner organisation's; else null. */
   const ownRepo = (repo: string): boolean => { const a = currentActor(); return tenantOf(db, repo) === ownerOrg(db) && !(a && a.kind !== "owner" && a.repos !== null && !a.repos.includes(repo.toLowerCase())); };
   /** The expected cost and time of this start (routes/expected.ts). */
@@ -183,7 +217,7 @@ export function mount(ctx: RouteCtx): void {
     if (doorOf(a.name)?.bot_id === m.chatUser) return;
     const id = `chl_${createHash("sha256").update(JSON.stringify([a.name, m.channel, m.thread, m.chatUser, m.at, m.text])).digest("hex").slice(0, 24)}`;
     const trace = traceOfAct(null, id);
-    const match = START.exec(m.text), yes = /^yes[.!]?$/i.test(m.text), starting = !!match || yes || /^start\b/i.test(m.text);
+    const yes = /^yes[.!]?$/i.test(m.text), starting = yes || START.test(m.text) || /^start\b/i.test(m.text);
     // a yes people say to each other, in a thread Loki has no line in, is not for Loki and is not kept
     if (yes && !sql().query("select id from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? limit 1").get(org(), a.name, m.channel, m.thread)) return;
     const isPublic = m.isPublic || (await a.publicChannel?.(m.channel, doorEnv(a))) === true;
@@ -202,20 +236,9 @@ export function mount(ctx: RouteCtx): void {
       return;
     }
     // from here on every check, cap and audit row is that person's
-    await actorStore.run(who, () => serve(a, m, id, trace, { match, yes, starting }));
+    const hub: MentionHub = { db, sqlite: sql(), act: (kind, target, result, traceId) => act(kind, target, result, traceId), unanswered: (why) => { noAnswer = why; }, from: "chat", readAt: " The Hub shows the reason in Settings, Connections, Chat." };
+    await takeMention(hub, { id, trace, text: m.text }, who, (text, kind) => say(a, m, id, text, kind), { yes: () => startPlanned(a, m, id), plan: (match) => planFor(a, m, id, match) });
   };
-  const serve = async (a: ChatAdapter, m: ChatMention, id: string, trace: string, { match, yes, starting }: { match: RegExpExecArray | null; yes: boolean; starting: boolean }): Promise<void> => {
-    if (starting ? !mayStart() : !mayAsk()) {
-      act("refused", id, "role_cannot", trace);
-      await say(a, m, id, starting ? "You may not start work on this Hub, so nothing was started." : "Only the owner of this Hub may ask it questions from chat.", "refused");
-      return;
-    }
-    if (yes) await startPlanned(a, m, id);
-    else if (match) await planFor(a, m, id, match);
-    else if (starting) await say(a, m, id, "Name the repository: start owner/name and then the goal.");
-    else await askLoki(a, m, id, trace);
-  };
-
   /** Records an event before anything is done with it; false for one already seen, however it came in. */
   const fresh = (adapter: string, eventId: string): boolean =>
     sql().query("insert into chat_seen(org_id, adapter, event_id, at) values(?,?,?,?) on conflict do nothing").run(org(), adapter, eventId, new Date().toISOString()).changes > 0;
@@ -284,17 +307,27 @@ export function mount(ctx: RouteCtx): void {
   };
   const person = (c: Context): Response | null => (currentActor()?.kind === "service" ? c.json({ error: "A person does this. An agent or a service cannot.", code: "person_only" }, 403) : null);
 
+  /** The lines of the Hub's own Talk threads that led to this work, held to the caller's organisation. They need no chat door. */
+  const talkLines = (work: string) => {
+    if (!ctx.sqlite || !work) return [];
+    const a = currentActor(), mine = a && a.kind !== "owner" ? a.orgId : org();
+    const rows = sql().query(`select l.id id, l.by by_, l.text text, l.at at, t.person person from talk_lines l join talk_threads t on t.id = l.thread_id and t.org_id = l.org_id
+      where l.org_id = ? and l.thread_id in (select id from talk_threads where org_id = ? and (work = ? or work in (select change_id from work_index where id = ?)) union select thread_id from talk_lines where org_id = ? and item_id = ?) order by l.at, l.id`)
+      .all(mine, mine, work, work, mine, work) as { id: string; by_: string; text: string; at: string; person: string }[];
+    return rows.map((l) => ({ id: l.id, who: l.by_ === "loki" ? "Loki" : l.person, person: l.by_ === "loki" ? null : l.person, kind: l.by_ === "loki" ? "say" : "ask", text: l.text, at: l.at }));
+  };
   app.get("/v1/chat/thread", (c) => {
+    const talk = talkLines(c.req.query("work") ?? "");
     const g = gate(c);
-    if (g) return g;
+    if (g) return talk.length ? c.json({ lines: talk, say: `${talk.length} lines from Talk.`, mark: "real", can: {} }) : g;
     const work = c.req.query("work") ?? "";
     if (!work) return c.json({ error: "name the work" }, 400);
     const rows = sql().query(`select * from chat_lines where org_id = ? and (adapter, channel, thread) in (select adapter, channel, thread from chat_lines where org_id = ? and (work = ? or item_id = ? or work in (select change_id from work_index where id = ?))) order by at, id`)
       .all(org(), org(), work, work, work) as Line[];
     return c.json({
-      lines: rows.map((l) => ({ id: l.id, who: l.chat_user === "loki" ? doorOf(l.adapter)?.bot_name ?? "Loki" : l.person ?? l.chat_user, person: l.person, kind: l.kind, text: l.text, at: l.at })),
-      say: rows.length ? `${rows.length} lines from the chat thread.` : "This work was not asked for in chat.",
-      mark: rows.length ? markOf(ADAPTERS.find((a) => a.name === rows[0]!.adapter) ?? null) : "not run",
+      lines: [...rows.map((l) => ({ id: l.id, who: l.chat_user === "loki" ? doorOf(l.adapter)?.bot_name ?? "Loki" : l.person ?? l.chat_user, person: l.person, kind: l.kind, text: l.text, at: l.at })), ...talk],
+      say: rows.length ? `${rows.length} lines from the chat thread.` : talk.length ? `${talk.length} lines from Talk.` : "This work was not asked for in chat.",
+      mark: rows.length ? markOf(ADAPTERS.find((a) => a.name === rows[0]!.adapter) ?? null) : talk.length ? "real" : "not run",
       can: {},
     });
   });
