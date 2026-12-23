@@ -10,7 +10,7 @@ import { Montrics } from "./components/Montrics";
 import { Settings, type SettingsTab } from "./components/Settings";
 import { Repos } from "./components/Repos";
 import { Palette, paletteActions } from "./components/Palette";
-import { Button, Dialog } from "./components/Controls";
+import { Button, Dialog, useMedia } from "./components/Controls";
 import { ErrorNote, FactList, Loading } from "./components/Status";
 import { Checks } from "./components/Checks";
 import { Goals } from "./components/Goals";
@@ -91,6 +91,22 @@ export function App() {
   const repoKnown = useRepoKnown(route.hub === "repo" ? route.repo ?? null : null, repos, d.loading);
   const fresh = !d.loading && !d.error && d.runs.length === 0 && !allGoals?.length && needs === 0; // nothing has ever run and nothing waits (a held deploy does): one sentence and one first step, not empty lists
 
+  // under 1024 px a new page starts at the top, and going back to a page keeps where it was
+  const narrow = useMedia("(max-width:1023px)"), tops = useRef(new Map<string, number>()), path = typeof location === "undefined" ? "" : location.hash.split("?")[0]!;
+  useEffect(() => {
+    if (!narrow) return;
+    const on = (e: Event): void => { const t = e.target as HTMLElement; if (t.classList?.contains("lk-scroll")) tops.current.set(location.hash.split("?")[0]!, t.scrollTop); };
+    addEventListener("scroll", on, true);
+    return () => removeEventListener("scroll", on, true);
+  }, [narrow]);
+  useEffect(() => {
+    if (!narrow) return;
+    const seen = !!(history.state as { seen?: boolean } | null)?.seen;
+    if (!seen) history.replaceState({ ...(history.state as object | null), seen: true }, "");
+    const f = requestAnimationFrame(() => { const el = document.querySelector("main .lk-scroll"); if (el) el.scrollTop = seen ? tops.current.get(path) ?? 0 : 0; });
+    return () => cancelAnimationFrame(f);
+  }, [narrow, path]);
+
   const view = route.view;
   const menu = menuOf(route);
   const listView: ListView = route.run || route.work || !isListView(view) ? last : view;
@@ -99,8 +115,6 @@ export function App() {
   const hub = route.hub === "goals" ? null : route.hub ?? null; // a goal opens beside its list, as a piece of work does
     const page = d.signedOut ? "Sign in" : hub === "repo" ? route.repo ?? HUB_TITLES.repo : hub ? HUB_TITLES[hub] : menu === "work" ? "Work" : TITLES[listView];
   useEffect(() => { document.title = tabTitle(needs, page); }, [needs, page]);
-  // a row of tabs wider than a phone starts with the open one in view
-  useEffect(() => { for (const t of document.querySelectorAll<HTMLElement>('.lk-tabs [aria-current="page"], .tabs [aria-current="page"]')) { const row = t.parentElement!; row.scrollLeft = t.offsetLeft - row.offsetLeft - (row.clientWidth - t.offsetWidth) / 2; } }, [route]);
   // The door (GET /auth/door) is read only where it is drawn: a tab that is signed out, the sign-in page, the first-visit set-up. Questions other browsers and computers ask wait here for an answer.
   const door = useDoor(d.signedOut || route.hub === "signin" || route.hub === "setup");
   const asks = useAsks(!d.signedOut && !d.restarting, route.hub === "connect" ? route.code ?? null : null);

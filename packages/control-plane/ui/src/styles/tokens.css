@@ -24,6 +24,9 @@
   /* measures */
   --side:224px; --side-min:56px; --top:48px; --head:56px; --bar:40px; --rail:320px; --panel:480px; --read:720px;
   --row:40px; --row-2:56px; --ctl:32px; --th:32px; --icon:16px;
+  /* touch screens: the notch, the on screen keyboard, the target and input sizes */
+  --safe-t:env(safe-area-inset-top,0px); --safe-r:env(safe-area-inset-right,0px); --safe-b:env(safe-area-inset-bottom,0px); --safe-l:env(safe-area-inset-left,0px);
+  --kb:0px; --tap:44px; --t-in:var(--t-md);
   /* motion */
   --fast:120ms; --slow:160ms; --ease:cubic-bezier(.2,0,0,1);
 }
@@ -38,6 +41,7 @@
 }
 :root[data-density="compact"]{ --row:32px; --row-2:48px; --ctl:28px; --th:28px; --t-md:13px; }
 @media (max-width:619px){ :root{ --ctl:44px; --row-2:60px; } }
+@media (pointer:coarse) and (max-width:1023px){ :root,:root[data-density]{ --ctl:44px; --row:44px; --t-in:16px; } }
 :root[data-theme="light"]{ color-scheme:light; }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
   --bg:#0F1114; --bg-sub:#15181C; --bg-raised:#1A1E23; --bg-hover:#1F242B; --bg-selected:#23254A;

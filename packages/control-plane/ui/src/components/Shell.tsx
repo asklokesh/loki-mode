@@ -8,6 +8,7 @@ import { crumbsOf, DEFAULT_VIEWS, entryOf, MENU, MORE, PHONE, type MenuId, type 
 import { goalIdOf, SERVICE_DOWN } from "../lib/model";
 import type { Density, Said as SaidOf, Theme } from "../lib/data";
 import { Button, Frame, PhoneBar, SideBar, ToastHost, TopBar, useMedia, type MenuItem, type NavEntry } from "./Controls";
+import { MEDIA, useTouch } from "../lib/touch";
 import { Icon, Sprite } from "./Icon";
 import { Empty, ErrorBoundary, Note, UnreadableNote } from "./Status";
 
@@ -72,7 +73,7 @@ export function Shell({ menu, down = false, needs = 0, harm = false, canStart = 
   density?: Density; onDensity?: (d: Density) => void; onKeys?: () => void; /** ends this browser's sign-in (a person's, or the owner's, the Hub's own token too) */ onSignOut?: () => void;
   children: ReactNode;
 }) {
-  const hash = useHash(), route = parse(hash), narrow = useMedia("(max-width:1023px)");
+  const hash = useHash(), route = parse(hash), narrow = useMedia("(max-width:1023px)"), phone = useMedia(MEDIA.phone), touch = useTouch();
   const [folded, setFolded] = useState(false), [seen, setSeen] = useState<string[]>([]), [told, setTold] = useState<FrameSay>({});
   const here = route.hub === "repo" && known ? route.repo : undefined;
   useEffect(() => { if (here) setSeen((p) => [here, ...p.filter((x) => x !== here)].slice(0, 5)); }, [here]);
@@ -89,21 +90,29 @@ export function Shell({ menu, down = false, needs = 0, harm = false, canStart = 
   }, [onSearch]);
   const entry = (id: MenuId): NavEntry => ({ ...entryOf(id), ...(id === "needs" ? { count: needs, hot: harm } : {}) });
   const themes: MenuItem[] = onTheme ? [{ group: "Theme" }, ...([["System", null], ["Light", "light"], ["Dark", "dark"]] as const).map(([label, t]): MenuItem => ({ label, checked: theme === t, onSelect: () => onTheme(t) }))] : [];
-  const person: MenuItem[] = [
-    ...themes,
-    ...(onDensity ? [{ group: "Density" }, { label: "Comfortable", checked: density !== "compact", onSelect: () => onDensity("comfortable") }, { label: "Compact", checked: density === "compact", onSelect: () => onDensity("compact") }] : []),
-    ...(onKeys || onSignOut ? ["line" as const] : []),
-    ...(onKeys ? [{ label: "Keys", icon: "key" as const, hint: "?", onSelect: onKeys }] : []),
-    ...(onSignOut ? [{ label: "Sign out", onSelect: onSignOut }] : []),
+  const density_: MenuItem[] = onDensity ? [{ group: "Density" }, { label: "Comfortable", checked: density !== "compact", onSelect: () => onDensity("comfortable") }, { label: "Compact", checked: density === "compact", onSelect: () => onDensity("compact") }] : [];
+  const out: MenuItem[] = onSignOut ? [{ label: "Sign out", onSelect: onSignOut }] : [];
+  const keys: MenuItem[] = onKeys && !touch ? [{ label: "Keys", icon: "key", hint: "?", onSelect: onKeys }] : [];
+  const allViews = [...DEFAULT_VIEWS, ...views].map((v) => ({ ...v, current: hash === v.href }));
+  const recent = seen.map((r) => ({ label: r.split("/").pop()!, title: r, href: href.repo(r), current: here === r }));
+  const runnersLine = runners === null ? undefined : { text: runners ? `${runners} ${runners === 1 ? "runner" : "runners"} live` : "No runner live", tone: runners ? ("ok" as const) : ("warn" as const), href: href.settings("runners") };
+  // The More sheet: what the side bar holds and the phone bar has no room for. The rail of a tablet, and of a phone on its side, opens the same list from the person's entry.
+  const groups: { heading?: string; items: MenuItem[] }[] = [
+    { heading: "Places", items: MORE.map((id): MenuItem => { const m = entryOf(id); return { label: m.label, icon: m.icon, href: m.href }; }) },
+    { heading: "Yours", items: [...allViews.map((v): MenuItem => ({ label: v.label, icon: v.icon, href: v.href })), ...recent.map((r): MenuItem => ({ label: r.label, icon: "repo", href: r.href })), ...(org?.menu ?? [])] },
+    { heading: "This Hub", items: [...(runnersLine ? [{ label: runnersLine.text, href: runnersLine.href }] : []), ...themes, ...density_, ...(release ? [{ label: `${release}.`, href: href.settings("hub") }] : []), ...keys, ...out] },
   ];
+  const person: MenuItem[] = narrow && !phone
+    ? groups.flatMap((g): MenuItem[] => (g.items.length ? [{ group: g.heading! }, ...g.items] : []))
+    : [...themes, ...density_, ...(keys.length || out.length ? ["line" as const] : []), ...keys, ...out];
   return (
     <Frame folded={folded} open={open}
       side={<SideBar entries={MENU.map((m) => entry(m.id))} current={menu} onFold={() => setFolded(true)} org={org ?? { name: "Loki Hub" }}
-        views={[...DEFAULT_VIEWS, ...views].map((v) => ({ ...v, current: hash === v.href }))} recent={seen.map((r) => ({ label: r.split("/").pop()!, title: r, href: href.repo(r), current: here === r }))}
-        runners={runners === null ? undefined : { text: runners ? `${runners} ${runners === 1 ? "runner" : "runners"} live` : "No runner live", tone: runners ? "ok" : "warn", href: href.settings("runners") }}
+        views={allViews} recent={recent}
+        runners={runnersLine}
         note={release ? { text: `${release}.`, href: href.settings("hub") } : undefined} person={{ name, role: role && role[0]!.toUpperCase() + role.slice(1), menu: person }} />}
       top={<TopBar crumbs={crumbsOf(route, { title: told.title ?? place?.title, repo: told.repo ?? place?.repo }) ?? [{ label: title }]} onSearch={onSearch} onStart={onStart} canStart={canStart} quietStart={told.ownMain} unfold={folded && !narrow ? () => setFolded(false) : undefined} />}
-      phone={<PhoneBar entries={PHONE.map(entry)} current={menu} more={{ current: MORE.includes(menu), items: [...MORE.map((id): MenuItem => { const m = entryOf(id); return { label: m.label, icon: m.icon, href: m.href }; }), ...themes] }} />}>
+      phone={<PhoneBar entries={PHONE.map(entry)} current={menu} more={{ current: MORE.includes(menu), groups: groups.filter((g) => g.items.length > 0) }} />}>
       <Sprite />
       {down ? <p className="lk-note lk-bad lk-down" role="status"><Icon id="alert" tone="bad" /><span><Say text={SERVICE_DOWN} /></span></p> : null}
       <ErrorBoundary at={hash}><FrameTold value={setTold}>{children}</FrameTold></ErrorBoundary>
