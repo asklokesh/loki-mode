@@ -541,4 +541,38 @@ const blocked = (a: App, run: string, repo: string): Promise<Answer> => shipRun(
   say("A9 what became of each direction is in the run's feed, for both", two.body.notes === undefined && feed.can_steer === true && feed.feed.map((f: any) => `${f.actor}:${f.status}`).join() === "user:ann@red:applied,user:bob@red:not_applied", [two, feed]);
   a.close();
 }
+// the Hub's minute pass: an unchanged checkout is asked about once. Each row names the edit of util/repo_record.ts repoId that turns it red.
+{
+  const { repoId } = await import(`${ts}/util/repo_record.ts`);
+  const bin = join(scratch, "counting-git");
+  const calls = join(bin, "calls");
+  mkdirSync(bin, { recursive: true });
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\necho x >> "${calls}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const dir = join(scratch, "kept");
+  const bare = join(scratch, "kept-local");
+  for (const d of [dir, bare]) {
+    mkdirSync(d, { recursive: true });
+    git(d, "init", "-q");
+  }
+  git(dir, "remote", "add", "origin", "https://git.example/red/kept.git");
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  const read = (d: string): { key: string; n: number } => {
+    writeFileSync(calls, "");
+    const key = repoId(d).key;
+    return { key, n: readFileSync(calls, "utf8").split("\n").filter(Boolean).length };
+  };
+  const [first, second] = [read(dir), read(dir)];
+  say("G1 the second read of an unchanged checkout starts no git process", first.n > 0 && second.n === 0 && second.key === first.key, [first, second]); // red: no kept answer
+  git(dir, "remote", "set-url", "origin", "https://git.example/red/moved.git");
+  const moved = read(dir);
+  say("G2 a changed origin is read again and gives the new key", moved.n > 0 && moved.key === "git.example/red/moved", moved); // red: the stamp compare removed
+  const [l1, l2] = [read(bare), read(bare)];
+  say("G3 a checkout with no remote is read each time", l1.n > 0 && l2.n === l1.n, [l1, l2]); // red: a local/ id is kept
+  git(dir, "config", "include.path", "other.cfg");
+  const [i1, i2] = [read(dir), read(dir)];
+  say("G4 a config that includes another file is read each time", i1.n > 0 && i2.n === i1.n, [i1, i2]); // red: the include test removed
+  process.env.PATH = path;
+}
 process.exit(0);

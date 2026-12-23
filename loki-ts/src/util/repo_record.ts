@@ -82,10 +82,46 @@ function remoteUrl(repoDir: string): string | null {
 }
 const pathHash = (repoDir: string): string => sha256(`${hostname()}:${realOr(repoDir)}`).slice(0, 24);
 
-/** Remote first; else local/<smallest root commit> so every clone of one history unifies; else local/path-<hash of host and path> (no commit yet). */
+const keptIds = new Map<string, { stamp: string; id: RepoId }>();
+const copyId = (id: RepoId): RepoId => ({ ...id, segments: [...id.segments] });
+
+/** The repository's git config file as it is now (path, inode, time, size; a worktree's file is its main repository's), found without a git process.
+ *  null when that file is not the whole truth or cannot be found: no .git here, a stat that fails, or git pointed elsewhere by the environment. */
+function configStamp(dir: string): { file: string; stamp: string } | null {
+  if (process.env["GIT_DIR"] || process.env["GIT_COMMON_DIR"] || process.env["GIT_CONFIG"]) return null;
+  try {
+    let gitDir = join(dir, ".git");
+    if (statSync(gitDir).isFile()) {
+      const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitDir, "utf8"));
+      if (!m) return null;
+      gitDir = resolve(dir, m[1]!.trim());
+      const common = join(gitDir, "commondir");
+      if (existsSync(common)) gitDir = resolve(gitDir, readFileSync(common, "utf8").trim());
+    }
+    const file = join(gitDir, "config"), st = statSync(file);
+    return { file, stamp: `${file}:${st.ino}:${st.mtimeMs}:${st.size}` };
+  } catch { return null; }
+}
+
+/** True when only a change to this file can move the remote: it holds the address itself and pulls in no other file (include, includeIf, worktreeConfig). */
+function configDecides(file: string, url: string): boolean {
+  try {
+    const text = readFileSync(file, "utf8");
+    return text.includes(url) && !/\[\s*include|worktreeconfig/i.test(text);
+  } catch { return false; }
+}
+
+/** Remote first; else local/<smallest root commit> so every clone of one history unifies; else local/path-<hash of host and path> (no commit yet).
+ *  An id that came from a remote is kept in memory for the checkout and answered with no git process until the git config file changes; then it is
+ *  read again. A local/ id is read every time (a first commit changes it and no config file moves), and so is one whose config does not decide it. */
 export function repoId(repoDir: string): RepoId {
+  const at = realOr(repoDir), now = configStamp(at), kept = keptIds.get(at);
+  if (now && kept?.stamp === now.stamp) return copyId(kept.id);
   const url = remoteUrl(repoDir), p = url ? parseRemote(url) : null;
-  if (p) return p;
+  if (p) {
+    if (now && url && configDecides(now.file, url)) keptIds.set(at, { stamp: now.stamp, id: copyId(p) });
+    return p;
+  }
   const roots = (git(repoDir, ["rev-list", "--max-parents=0", "HEAD"]) ?? "").split("\n").map((s) => s.trim()).filter((s) => LOCAL_SEG.test(s) && !s.startsWith("path-")).sort();
   const seg = roots[0] ?? `path-${pathHash(repoDir)}`;
   return { key: `local/${seg}`, host: "local", segments: [seg], local: true };
