@@ -313,12 +313,13 @@ export function mount(ctx: RouteCtx): void {
     return !t || (t.n < 5 && Date.now() >= t.next);
   };
   const tell = async (a: ChatAdapter, l: Line, key: string, text: string): Promise<void> => {
-    if (await say(a, l, key, text)) {
+    const n = tries.get(key)?.n ?? 0;
+    // each try is taken in the store first, so two Hubs on one store post it once; the day lets a restarted Hub try again later
+    if (fresh(a.name, `${key}:${new Date().toISOString().slice(0, 10)}:${n}`) && await say(a, l, key, text)) {
       tries.delete(key);
       tie(a, l, l.id, l.work!, l.item_id!);
       return;
     }
-    const n = tries.get(key)?.n ?? 0;
     tries.set(key, { n: n + 1, next: Date.now() + 30_000 * 2 ** n });
   };
   const sayEnds = async (): Promise<void> => {

@@ -1960,12 +1960,14 @@ const ingestNow = async (t: App, source: string, run: string, events: ReturnType
   const r = await send(t, "POST", "/v1/ingest", { source, run_id: run, events: events.map((e, seq) => ({ ...e, seq, ts: at })) });
   eq(r.status, 200, `ingest ${run} ${r.text}`);
 };
-await leg("work asked for in chat that went through the queue says its end once, after two passes", async () => {
+// Plant: tell in routes/chat.ts without taking the try in the store first (both Hubs then post the end).
+await leg("work asked for in chat that went through the queue says its end once, after two passes of two Hubs on one store", async () => {
   const env = process.env, kept = [env.LOKI_CHAT_ADAPTER, env.LOKI_CHAT_SLACK_SIGNING_SECRET, env.LOKI_CHAT_STAND_IN_URL];
   const { startStandInChat } = await import(join(ROOT, "loki-ts/src/integrations/chat_stand_in.ts"));
   env.LOKI_CHAT_ADAPTER = "stand-in"; env.LOKI_CHAT_SLACK_SIGNING_SECRET = "made-up-for-this-suite";
   const chat = startStandInChat(env); env.LOKI_CHAT_STAND_IN_URL = chat.url;
-  const t = mk();
+  const t = mk(), at = join(T, `app-${n}`);
+  const second = createApp({ dbPath: join(at, "control.db"), repoDir: join(at, "repo"), answerDir: join(at, "answers"), loopbackOnly: true });
   try {
     eq((await send(t, "PUT", "/v1/switches/chat", { on: true })).status, 200, "chat on");
     await ingestNow(t, "srcChat", "chat-run", runEvents("chat-run", { repo: "acme/api", verdict: "VERIFIED", task: "fix the page", started: { change_id: "chg-chat-end" } }));
@@ -1975,7 +1977,7 @@ await leg("work asked for in chat that went through the queue says its end once,
     eq((sql.query("select count(*) n from chat_lines where id = 'chl_queued:end:say'").get() as { n: number }).n, 1, "one end line");
     eq(chat.posts.length, 1, "one post");
   } finally {
-    chat.stop(); t.close();
+    chat.stop(); second.close(); t.close();
     [env.LOKI_CHAT_ADAPTER, env.LOKI_CHAT_SLACK_SIGNING_SECRET, env.LOKI_CHAT_STAND_IN_URL] = kept;
     for (const k of ["LOKI_CHAT_ADAPTER", "LOKI_CHAT_SLACK_SIGNING_SECRET", "LOKI_CHAT_STAND_IN_URL"]) if (env[k] === "undefined") delete env[k];
   }

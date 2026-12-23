@@ -494,7 +494,11 @@ function mountDelivery(ctx: RouteCtx): void {
     for (const i of b["items"] as Item[]) if (!asked.has(i.change)) asked.set(i.change, i.head);
     const merged: string[] = [], left: { change: string; code: string; say: string }[] = [];
     for (const [change, head] of asked) {
-      const done = await door.arm({ change, head, shown: "" }, repo, org, by);
+      // one that breaks off is named and the others go on, so the answer always says which were asked for
+      const done = await door.arm({ change, head, shown: "" }, repo, org, by).catch((e: unknown): Acted => {
+        process.stderr.write(`loki-control: a merge broke off: ${cleanQuoted(e instanceof Error ? e.message : String(e), 300)}\n`);
+        return { ok: false, code: "not_known", say: "Whether the code host was asked for this one is not known. Look at its pull request." };
+      });
       if (done.ok) merged.push(change);
       else left.push({ change, code: done.code ?? "refused", say: done.say });
     }

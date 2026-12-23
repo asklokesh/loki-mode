@@ -173,6 +173,9 @@ await row("H17 a merge of a change this Hub does not know, or of another organis
     eq((await api("POST", `/v1/ship/delivery/${path}`, jo, { ...body, repo: "acme/api" })).status, 400, `${path} unknown`);
     eq((await api("POST", `/v1/ship/delivery/${path}`, jo, { ...body, repo: "beta/app" })).status, 404, `${path} other organisation`);
   }
+  const items = [{ change: "7", head: "a".repeat(40) }], many = (over: object) => api("POST", "/v1/ship/delivery/merge-many", jo, { repo: "acme/api", items, yes: true, ...over });
+  eq((await many({})).json.left?.map((x: { code: string }) => x.code), ["not_ready"], "merge-many unknown");
+  eq([(await many({ repo: "beta/app" })).status, (await many({ yes: "true" })).status, (await many({ items: [] })).status], [404, 400, 400], "merge-many other organisation, no yes, no change");
   eq(ran.length, before, "no command ran");
 });
 await row("H18 a kind is offered to merge alone only when it earned it and nobody allowed it or took it back, and the card opens the tab where it is taken back", async () => { // plant: a link to a page that does not exist; drop the taken_back test

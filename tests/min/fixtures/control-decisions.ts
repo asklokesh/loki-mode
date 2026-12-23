@@ -258,6 +258,34 @@ await leg("a merge is offered for the commit the Hub last read when the run cove
     sql.query("delete from pr_outcomes where pr_url = ?").run(PR);
   }
 });
+// Plant: merge-many without its catch (one merge that breaks off then hides which of the others were asked for); or one that stops at the first refusal.
+await leg("several merges on one press: the ready one is asked for at its commit, a moved commit and an unknown change are named, and one that breaks off does not hide the others", async () => {
+  const { deliveryIo } = await import(join(CP, "server/routes/ship.ts")), { syncWork } = await import(join(CP, "server/work_index.ts"));
+  const sql = t.db.$client, run = deliveryIo.run, asked: string[][] = [];
+  sql.query("update local_repos set name = 'o/r' where realpath = ?").run(REPO);
+  sql.query("insert into pr_outcomes(pr_url, repo, state, head_sha, checked_at) values(?, 'o/r', 'open', ?, '2026-12-09T17:00:00Z') on conflict(pr_url) do update set head_sha = excluded.head_sha").run(PR, HEAD);
+  syncWork(t.db);
+  const was = sql.query("select w.id id, w.state state, w.harm harm, w.proof_proven proven, w.proof_total total, w.latest_run run, w.change_id change from work_index w join changes c on c.change_id = w.change_id where c.pr_url = ? limit 1").get(PR) as { id: string; state: string; harm: string | null; proven: number; total: number; run: string; change: string };
+  const put = (state: string, harm: string | null, proven: number, total: number, latest: string) => sql.query("update work_index set state = ?, harm = ?, proof_proven = ?, proof_total = ?, latest_run = ? where id = ?").run(state, harm, proven, total, latest, was.id);
+  const press = async (...items: [string, string][]) => {
+    put("ready", null, 3, 3, "hub-r1");
+    const r = await call(t.app, "POST", "/v1/ship/delivery/merge-many", { tok: OWNER, body: { repo: "o/r", yes: true, items: items.map(([change, head]) => ({ change, head })) } });
+    return [r.status, r.json.ok, r.json.merged, (r.json.left as { change: string; code: string }[] | undefined)?.map((x) => [x.change, x.code])];
+  };
+  try {
+    deliveryIo.run = async (argv: string[]) => { asked.push(argv); return { exit: 0, stdout: `{"ok":true,"say":"asked"}\n`, stderr: "" }; };
+    eq(await press(["chg-none", HEAD], [was.change, HEAD], [was.change, LATER]), [200, true, [was.change], [["chg-none", "not_ready"]]], "one of two, the same change asked once");
+    eq([asked.length, asked[0]?.slice(1, 4), asked[0]?.includes(HEAD)], [1, ["deliver", "arm", "106"], true], "one command, for the checked commit");
+    eq(await press([was.change, LATER]), [409, false, [], [[was.change, "head_moved"]]], "a later push");
+    deliveryIo.run = async () => { throw new Error("broke off"); };
+    eq(await press([was.change, HEAD], ["chg-none", HEAD]), [409, false, [], [[was.change, "not_known"], ["chg-none", "not_ready"]]], "broke off");
+  } finally {
+    deliveryIo.run = run;
+    put(was.state, was.harm, was.proven, was.total, was.run);
+    sql.query("delete from pr_outcomes where pr_url = ?").run(PR);
+    sql.query("update local_repos set name = 'r' where realpath = ?").run(REPO);
+  }
+});
 await leg("ready: marks the draft ready through the push script (pr-ready, pinned origin), comments who accepted which item, sets loki/receipt pending, never success", async () => {
   const r = await call(t.app, "POST", READY, { tok: OWNER, body: {} });
   eq([r.status, r.json.ok, r.json.was_draft, r.json.comment_posted, r.json.status_set], [200, true, true, true, true], `ready ${r.text.slice(0, 300)}`);
