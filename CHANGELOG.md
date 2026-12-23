@@ -5,6 +5,39 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.41.0 - Say it in plain words, and hear back where you asked
+
+### New
+- **Questions reach the thread:** when work you started in a chat thread stops on a question, Loki says so in that thread once, with the question and where to answer it. How the work really ended is still told there afterwards.
+- **A start without the repository:** "start" and then what to do is enough in chat and in Talk. With one repository Loki plans for it; with several it asks which, and Talk offers each as a button. The plan still waits for your yes.
+- **An issue named in chat or Talk starts as the issue:** "start acme/api#12" now runs from the issue's own text, as the Start box does.
+- **A goal over several repositories reads as one:** the goal's page lists every repository with its parts and its pull request, names the repository of each part, and says in which order to merge.
+- **A folder Loki asks for is one press:** when a goal waits to learn where a repository is and the Hub knows a folder for it, the page offers that folder as a button.
+- **An update no longer disturbs a run:** installing a new Loki while a run is working used to mix two versions in that run. A run now works from its own copy of Loki, kept under `~/.loki/engines` and removed when nothing uses it.
+- **Proposals know where they belong:** a proposal from a source that is about one repository carries it, and an accepted proposal says how its work ended.
+
+### Changed: please read
+- "start acme/api#12" in chat or Talk used to hand a run the words "Fix issue acme/api#12". It now starts the issue itself. A plan that was shown before the update keeps the old way.
+- The dialog that accepts a proposal no longer starts on the first repository of the list. Choose one, unless the proposal brought its own.
+- Talk now says how work ended in the same words as chat.
+- When a run is resumed with another version of Loki than it began with, it says so.
+- Labels are given by the same rules as before. Nothing in this version starts work by itself.
+
+### Fixed
+- The dialog that accepts a proposal offered no repository on a Hub whose repositories were never put into an organisation by hand. It now offers the repositories of this computer.
+- Starting an issue a second time no longer tells the end of its earlier run.
+
+### Removed or replaced
+- The reply "Name the repository: start owner/name and then the goal."
+- Talk's own wording of how work ended.
+- The command typed in a terminal to tell a goal where a repository is, where the Hub knows the folder.
+
+### Not in this version
+- Answering Loki's question in the chat thread itself.
+- A goal whose parts in another repository run on a runner of another machine.
+- Telling the sender of a signal in its own system how the work ended.
+- "Make this work" in Talk still opens the Start box.
+
 ## v13.40.0 - GitLab and Forgejo go all the way, and runners leave by themselves
 
 ### New
