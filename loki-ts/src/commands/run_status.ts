@@ -10,7 +10,7 @@ import type { EventEnvelope } from "../engine10/types.ts";
 import { fourLines, labelOf, type RunResult } from "../engine10/hold_labels.ts";
 import { STAGE_ORDER, controlRunLink, resultOfRun, statusNextStep, workItemBlockers, workItemId, workItemState, type WorkItemState } from "../util/run_outputs.ts";
 import { liveRun, liveRuns, readRunControl, stopRunNow, writeRunControl, type RunControlAction } from "../util/run_control.ts";
-import { readRunPid, runOwnerAlive } from "../util/run_pid.ts";
+import { readAliveBeat, readRunPid, runOwnerAlive } from "../util/run_pid.ts";
 import { isRunId } from "./undo.ts";
 import { registeredCheckouts, runsOfFolders } from "../util/repo_record.ts";
 import { cardWithIssueLines, INTENT_ANSWER_FILE, issueAcceptanceOf, renderIntent } from "../util/intent_card.ts";
@@ -85,7 +85,7 @@ export function summarize(runId: string, events: EventEnvelope[], root: string, 
   const pr = events.findLast((e) => e.type === "pr.opened")?.data.url ?? f.run.completed?.data.pr_url ?? (events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data.continued_from as { pr_url?: unknown } | undefined)?.pr_url; // a run that goes on with a pull request works on it from the start
   const sealed = events.findLast((e) => e.type === "receipt.sealed")?.data.path;
   const receipt = join(root, runId, "receipt.json");
-  const dir = join(root, runId), gone = !done && readRunPid(dir) !== null && !runOwnerAlive(dir); // the recorded process is dead: the run is not going on, whatever its last event says
+  const dir = join(root, runId), gone = !done && !runOwnerAlive(dir) && (readRunPid(dir) !== null || readAliveBeat(dir) !== null); // the recorded process is dead, or left without an end: the run is not going on, whatever its last event says
   const state = gone ? "stalled" : workItemState(events, nowMs);
   return {
     engine: "loki10",
