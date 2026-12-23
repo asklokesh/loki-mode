@@ -1604,6 +1604,102 @@ await leg("J9 taking a kind back reaches a merge that is armed already: the comm
   eq([now.state, now.armed_head, now.done], ["waiting_for_merge", null, []], "the record");
 });
 
+await leg("J13 a change is blamed for a failing live journey only on two separate looks at its own build, after a pass on the build before; every other case says why not", async () => { // plant: sure on the first look; sure for any live build
+  const { localDeps, liveNowAndThen } = await import(src("ship/deliver_local.ts"));
+  const { step, newRecord, writeRecord: keepRecord } = await import(src("ship/deliver.ts"));
+  let how: "up" | "down" | "wrong" = "up";
+  const live = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (how === "down" ? new Response("no", { status: 503 }) : how === "wrong" ? new Response("no", { status: 404 }) : new Response("page /hello")) });
+  const url = `http://127.0.0.1:${live.port}`;
+  try {
+    /** Build A is live and was looked at, then build B of the change goes live. passed: what the app said while A was live. */
+    const world = async (passed = true) => {
+      how = "up";
+      const dir = withJourney();
+      writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [target({ url: { production: url } })] } }));
+      git(dir, "remote", "add", "origin", `https://github.com/acme/blame-${++n}.git`); // its own record
+      await journeys.confirmJourney(dir, "hello", "Dana");
+      eq((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, true, "on");
+      const a = head(dir), record = place(dir).recordDir;
+      const went = (commit: string): void => void ledger.appendShip(record, { id: ledger.newShipId(new Date()), kind: "deploy", at: new Date().toISOString(), target: "web", environment: "production", commit, by: "Dana", data: { end: "accepted", rehearsal: true, provider: "rehearsal", now: { commit, state: "live", healthy: true, url: null }, verified: true } });
+      eq((await journeys.checkJourneys(dir, { at: a, url, prove: true })).may, true, "seen to fail with the feature away");
+      went(a);
+      if (!passed) how = "wrong";
+      await localDeps(dir).journeys("live");
+      how = "up";
+      const b = put(dir, { "more.txt": "more" });
+      went(b);
+      const deps = localDeps(dir);
+      const r = newRecord({ repo: "acme/shop", change: "7", pr_url: "https://github.com/acme/shop/pull/7", branch: "loki/x", base: "main", title: "A change", head: b, run_id: null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, targets: ["web"], now: new Date() });
+      Object.assign(r, { state: "watching", merge_commit: b, merged_at: "2026-12-21T09:00:00Z", done: [`deploy_production:web:${b}`], steps: [{ n: 1, at: "2026-12-21T09:00:00Z", state: "live", act: "deploy_production", by: "Dana", say: "s", ok: true, undo: "take_back_production", undone: false, ids: r.ids, trace_id: null }] });
+      keepRecord(record, r);
+      return { dir, a, b, r, deps, went, record };
+    };
+    const older = (r: any): any => (r.live_fail && (r.live_fail.at = new Date(Date.parse(r.live_fail.at) - 11 * 60_000).toISOString()), r);
+    const nothing = (w: { dir: string; b: string }, r: any, part: string, what: string): void => {
+      eq([now(w.dir, "production").commit === w.b || part.includes("not the build"), r.done.some((k: string) => k.startsWith("take_back:"))], [true, false], `${what}: nothing moved`);
+      yes(String(r.waits).includes(part), `${what}: ${r.waits}`);
+    };
+    let w = await world();
+    how = "wrong";
+    let r = await step(w.r, w.deps);
+    nothing(w, r, "seen to fail once", "one look");
+    r = await step(r, w.deps);
+    nothing(w, r, "seen to fail once", "two looks inside one window");
+    how = "up";
+    r = await step(older(r), w.deps);
+    eq([r.waits, r.live_fail ?? null], [null, null], "a passing look ends it");
+    // a kept answer read twice is one look
+    w = await world();
+    how = "wrong";
+    const kept = { ...w.deps, journeys: liveNowAndThen(w.dir, process.env, w.record, w.deps.journeys) };
+    r = await step(w.r, kept);
+    r = await step(r, kept);
+    nothing(w, r, "seen to fail once", "a kept answer");
+    // a person put another build there
+    w = await world();
+    const c = put(w.dir, { "other.txt": "other" });
+    w.went(c);
+    how = "wrong";
+    r = await step(w.r, w.deps);
+    r = await step(older(r), w.deps);
+    nothing(w, r, `Build ${c.slice(0, 12)} is live on web, and it is not the build of this change.`, "another build");
+    // the app does not answer
+    w = await world();
+    how = "down";
+    r = w.r;
+    for (let i = 0; i < 3; i++) r = await step(older(r), w.deps);
+    nothing(w, r, "the app did not answer", "down");
+    // it never passed on the build before
+    w = await world(false);
+    how = "wrong";
+    r = await step(w.r, w.deps);
+    nothing(w, older(r), "never passed", "never passed before");
+    // it passed on this build earlier
+    w = await world();
+    await w.deps.journeys("live");
+    how = "wrong";
+    r = await step(w.r, w.deps);
+    nothing(w, r, "It passed on this build earlier.", "passed here");
+    // something else arrived with the build
+    w = await world();
+    put(w.dir, { "one.txt": "one" });
+    const two = put(w.dir, { "two.txt": "two" });
+    w.went(two);
+    Object.assign(w.r, { merge_commit: two, done: [`deploy_production:web:${two}`] });
+    how = "wrong";
+    r = await step(w.r, w.deps);
+    nothing({ dir: w.dir, b: two }, r, "More than this change arrived on web with this build.", "two commits at once");
+    // two separate failing looks on the build of this change
+    w = await world();
+    how = "wrong";
+    r = await step(w.r, w.deps);
+    r = await step(older(r), w.deps);
+    eq([String(r.waits).includes("Loki read that this change broke it"), now(w.dir, "production").commit], [true, w.b], `${r.waits}`);
+  } finally {
+    live.stop(true);
+  }
+});
+
 await leg("J11 an undo a person pressed is finished by the next pass when its process died: production goes back once, and a revert the host has is not opened again", async () => { // plant: write the record only after the act
   const { readRecords } = await import(src("ship/deliver.ts"));
   const { stepRepo, undoStep } = await import(src("ship/deliver_local.ts"));
