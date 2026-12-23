@@ -65,8 +65,8 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     const limited = /rate limit|HTTP 429|secondary rate/i.test(r.stderr);
     return fail(`${what} failed (${limited ? "GitHub rate limit" : `gh exit ${r.code}`})`, limited || r.code !== 1);
   };
-  /** The review threads of a pull request, then one reply and a resolve for each closed finding's own thread. Whatever cannot be read or sent is left as it is, with why. */
-  const settle = async (slug: string, number: number, closed: readonly ClosedRow[], env: NodeJS.ProcessEnv, settled: string[], skipped: { id: string; why: string }[]): Promise<void> => {
+  /** The review threads of a pull request, then one reply and a resolve for each closed finding's own thread, and the resolve alone where the reply is already there. Whatever cannot be read or sent is left as it is, with why. */
+  const settle = async (slug: string, number: number, closed: readonly ClosedRow[], open: ReadonlySet<string>, env: NodeJS.ProcessEnv, settled: string[], skipped: { id: string; why: string }[]): Promise<void> => {
     const [owner, name] = slug.split("/") as [string, string];
     const threads: Thread[] = [];
     for (let after: string | null = null; ;) {
@@ -79,19 +79,22 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       after = next;
     }
     const ours = (c: ThreadComment | undefined, mark: string): boolean => c?.viewerDidAuthor === true && typeof c.body === "string" && c.body.startsWith(mark);
-    for (const c of closed) {
-      if (!MARKER.test(`finding-${c.id}`)) continue;
-      const reply = `<!-- loki-closed:${c.id} -->`;
-      for (const th of threads) {
-        const said = th?.comments?.nodes ?? [];
-        // A reply of ours already there means this thread was answered once; one a person opened again stays theirs.
-        if (typeof th?.id !== "string" || th.isResolved !== false || !ours(said[0], `<!-- loki-finding:${c.id} -->`) || said.some((x) => ours(x, reply))) continue;
+    for (const th of threads) {
+      const said = th?.comments?.nodes ?? [];
+      const id = ours(said[0], "<!-- loki-finding:") ? /^<!-- loki-finding:([A-Za-z0-9_.:-]{1,100}) -->/.exec(said[0]!.body as string)?.[1] : undefined;
+      if (typeof th?.id !== "string" || th.isResolved !== false || !id || open.has(id)) continue;
+      const reply = `<!-- loki-closed:${id} -->`, alone = th.comments?.pageInfo?.hasNextPage !== true && said.every((x) => ours(x, "<!-- loki"));
+      if (said.some((x) => ours(x, reply))) {
+        if (!alone) continue; // answered once, and a person wrote here: it stays theirs. Else the resolve did not go through, so it gets the resolve alone.
+      } else {
+        const c = closed.find((x) => x.id === id);
+        if (!c) continue;
         const sent = await act(["api", "graphql", "-f", `query=${REPLY}`, "-f", `thread=${th.id}`, "-f", `body=${reply}\n${c.text}`], env, "the reply");
-        if (!sent.ok) { skipped.push({ id: c.id, why: sent.reason }); continue; }
-        if (th.comments?.pageInfo?.hasNextPage === true || said.some((x) => !ours(x, "<!-- loki"))) continue; // somebody else wrote here: it stays open
-        const done = await act(["api", "graphql", "-f", `query=${RESOLVE}`, "-f", `thread=${th.id}`], env, "resolving the thread");
-        if (done.ok) settled.push(c.id); else skipped.push({ id: c.id, why: done.reason });
+        if (!sent.ok) { skipped.push({ id, why: sent.reason }); continue; }
+        if (!alone) continue; // somebody else wrote here: it stays open
       }
+      const done = await act(["api", "graphql", "-f", `query=${RESOLVE}`, "-f", `thread=${th.id}`], env, "resolving the thread");
+      if (done.ok) settled.push(id); else skipped.push({ id, why: done.reason });
     }
   };
   return {
@@ -146,7 +149,7 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
         if (r.code === 0) placed.push(row.id); else skipped.push({ id: row.id, why: /HTTP 422/.test(r.stderr) ? "the code host refused this line" : `gh exit ${r.code}` });
       }
       const settled: string[] = [];
-      if (a.closed?.length) await settle(t.slug, Number(a.change), a.closed, t.env, settled, skipped);
+      if (a.closed) await settle(t.slug, Number(a.change), a.closed, new Set(a.rows.map((r) => r.id)), t.env, settled, skipped);
       return { ok: true, value: { placed, settled, skipped } };
     },
     async setStatus(a): Promise<AdapterResult> {
