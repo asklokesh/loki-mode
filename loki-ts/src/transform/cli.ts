@@ -1,13 +1,16 @@
 // transform/cli.ts: `loki modernize`: moves an existing system to a new form in slices, each proven equal to what the old code did.
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveRunProvider } from "../runner/state.ts";
 import { unsupportedProviderMessage, VALID_PROVIDERS } from "../runner/types.ts";
+import { originSlug } from "../features/speed/run_group.ts";
 import { sessionProblem } from "../ship/ledger.ts";
+import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
 import { assess, assessmentText } from "./assess.ts";
+import { type EdgeResult, recordEdge, replayEdge } from "./edge.ts";
 import { type CutoverInput, switchSlice, TARGETS, type Target } from "./cutover.ts";
-import { isTransformId, newestTransform, readPlan, readStatus, type Side, TransformLog } from "./record.ts";
+import { isTransformId, makeTransformId, newestTransform, readPlan, readStatus, sha256, type Side, TransformLog } from "./record.ts";
 import { type Deps, type RunOptions, runTransform, checkSlice, statusText } from "./run.ts";
 import { inventoryText, takeInventory } from "./inventory.ts";
 import { commitOf, fetchRepoRef, repoProblem, withCheckout } from "./tree.ts";
@@ -21,6 +24,9 @@ export const USAGE = `Usage:
   loki modernize cutover <slice> --target T [--yes T] [--health-url URL [--health-match STR]] [--env-file FILE] [--deploy-target NAME] [--id <id>]
   loki modernize rollback <slice> --target T [--yes T] [...]     the old code runs again on that target
   loki modernize unit --repo <owner/name> --ref <ref> --unit <slice or file> [--mid <id>] [--target <target>]
+  loki modernize edge record --old <address> --port N             a service in any language: keep what it answers, through 127.0.0.1:N, until Ctrl-C
+  loki modernize edge replay --new <address>                     send the recorded requests to the new service and show what differs
+  loki modernize edge show                                       the recording of this folder and its last replay
 
 <target> is what the new code should be, in your words: "python3", "a Go service", "TypeScript on Node 22".
 Targets of a cut-over: ${TARGETS.join(", ")}. Each one needs its own yes. --deploy-target: which target of .loki/policies.json, when it lists several. status, prove, cutover and rollback run in the repository's folder.
@@ -31,7 +37,7 @@ const REMOVED: Readonly<Record<string, string>> = {
   "--workers": "slices are built one after another on one branch, so each commit that is deployed has its own receipt",
   "--remote": "it was read and never used. Loki's workers take whole runs: loki queue work",
 };
-const VALUES = new Set(["--to", "--budget", "--provider", "--resume", "--cases", "--id", "--from", "--target", "--yes", "--health-url", "--health-match", "--env-file", "--deploy-target", "--repo", "--ref", "--unit", "--mid"]);
+const VALUES = new Set(["--to", "--budget", "--provider", "--resume", "--cases", "--id", "--from", "--target", "--yes", "--health-url", "--health-match", "--env-file", "--deploy-target", "--repo", "--ref", "--unit", "--mid", "--old", "--new", "--port"]);
 const SWITCHES = new Set(["--assess", "--dry-run", "--no-pr", "--json"]);
 
 export interface Parsed { words: string[]; values: Record<string, string>; on: Set<string> }
@@ -136,6 +142,87 @@ function onRecord(p: Parsed, command: string): number {
   return 0;
 }
 
+/** An http or https address without a name or password in it, or null. */
+function address(given: string | undefined): string | null {
+  try {
+    const u = new URL(given ?? "");
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    u.username = "";
+    u.password = "";
+    u.search = "";
+    u.hash = "";
+    return u.href.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+interface Edge { old?: string; next?: string; id?: string; at?: string; result?: EdgeResult }
+
+/** modernize edge record | replay | show. The recording is this folder's, under the transform data folder; only counts and one line go to a Hub. */
+async function edge(args: readonly string[]): Promise<number> {
+  const p = parse(args);
+  if (typeof p === "string") return fail(`${p}\n${USAGE}`);
+  const [word, extra] = p.words;
+  if (extra !== undefined) return fail(`unexpected: ${extra}\n${USAGE}`);
+  const dir = join(process.env["LOKI_DATA_DIR"] || join(homedir(), ".loki"), "transform", "edge", sha256(process.cwd()).slice(0, 16));
+  const cases = join(dir, "cases.jsonl");
+  const kept = join(dir, "edge.json");
+  const was: Edge = existsSync(kept) ? (JSON.parse(readFileSync(kept, "utf8")) as Edge) : {};
+  const keep = (next: Edge): void => {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(kept, `${JSON.stringify(next)}\n`, { mode: 0o600 });
+  };
+  const counted = (r: EdgeResult): string => `${r.same} of ${r.cases} answers the same${r.first_diff ? `\nFirst difference: ${r.first_diff}` : ""}\n`;
+  if (word === "show") {
+    if (!was.old) return fail("nothing is recorded from this folder; start with: loki modernize edge record --old <address> --port N", 1);
+    process.stdout.write(`Recorded from ${was.old} in ${cases}\n${was.result ? `Replayed on ${was.next} at ${was.at}: ${counted(was.result)}` : "Not replayed yet.\n"}`);
+    return 0;
+  }
+  if (word === "record") {
+    const old = address(p.values["--old"]);
+    const port = Number(p.values["--port"]);
+    if (old === null) return fail("edge record: --old must be an http or https address");
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return fail("edge record: --port must be a port number");
+    // A recording of another service starts again: two services' answers are never replayed as one.
+    if (was.old !== undefined && was.old !== old) rmSync(cases, { force: true });
+    keep({ old });
+    const stop = new AbortController();
+    const end = (): void => stop.abort();
+    process.once("SIGINT", end);
+    process.once("SIGTERM", end);
+    process.stdout.write(`Send requests to http://127.0.0.1:${port}; each is passed to ${old} and recorded. Ctrl-C ends.\n`);
+    const n = await recordEdge({ old, port, out: cases, signal: stop.signal });
+    process.stdout.write(`${n} exchange(s) recorded in ${cases}\n`);
+    return 0;
+  }
+  if (word !== "replay") return fail(`edge: record, replay or show\n${USAGE}`);
+  const next = address(p.values["--new"]);
+  if (next === null) return fail("edge replay: --new must be an http or https address");
+  if (!was.old || !existsSync(cases)) return fail("edge replay: nothing is recorded from this folder", 1);
+  const result = await replayEdge({ cases, next });
+  if (result.cases === 0) return fail("edge replay: the recording holds no exchange", 1);
+  const id = makeTransformId();
+  keep({ old: was.old, next, id, at: new Date().toISOString(), result });
+  process.stdout.write(counted(result));
+  const url = namedHub(process.env);
+  if (url !== null) {
+    const repo = p.values["--repo"] ?? originSlug(process.cwd());
+    if (!repo) process.stderr.write("Not sent to the Hub: this folder has no origin; name it with --repo owner/name\n");
+    else {
+      // Counts only: the recorded and new bodies stay on this machine.
+      const first_diff = result.first_diff?.replace(/: body .*$/s, ": the answer body differs") ?? null;
+      const sent = await fetch(`${url}/v1/edge`, {
+        method: "PUT",
+        headers: { ...hubHeaders(process.env, url), "content-type": "application/json" },
+        body: JSON.stringify({ repo, id, ...result, first_diff, old_address: was.old, new_address: next }),
+      }).catch(() => null);
+      if (!sent?.ok) process.stderr.write(`Not sent to the Hub: ${sent ? `it answered ${sent.status}${connectAgain(process.env, url, sent.status)}` : `nothing answers at ${url}`}\n`);
+    }
+  }
+  return result.differ === 0 ? 0 : 1;
+}
+
 /** --assess: reads the commit at HEAD and prints it. Nothing is kept, built or run, and no model is asked. */
 function assessment(p: Parsed): number {
   const [repo, extra] = p.words;
@@ -167,6 +254,7 @@ async function command(args: readonly string[], deps: Deps): Promise<number> {
     process.stdout.write(USAGE);
     return args.length === 0 ? 2 : 0;
   }
+  if (args[0] === "edge") return edge(args.slice(1));
   const word = ["capture", "status", "prove", "cutover", "rollback", "unit"].find((c) => c === args[0]) ?? null;
   const p = parse(word ? args.slice(1) : args);
   if (typeof p === "string") return fail(`${p}\n${USAGE}`);

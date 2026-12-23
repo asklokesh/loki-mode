@@ -11,6 +11,7 @@
 #   TF11 the words of the command: what it refuses and why, and heal and migrate still reach the bash command.
 #   TF12 one slice of a GitHub repository, as a trigger server starts it.
 #   TF13 every capability of the code this replaced is in the guide with the leg that covers it, and that code is gone.
+#   TF15 a service recorded at its HTTP edge and replayed on a second one: the difference is shown and no secret is kept.
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
 #   1. inventory.ts takeInventory(dir, commit): read o.repoDir instead of the checkout of the commit: TF1 "it reads the commit, not the folder".
@@ -266,6 +267,29 @@ has "TF12 the trigger server's own command line is understood" "$o2" "no slice i
 
 echo "TEST: what the old code did"
 G="$ROOT/docs/v10/GUIDE-MODERNIZE.md"
+# TF15: two made-up services on loopback ports the system picks; the test ends only the processes it started.
+out="$(cd "$ROOT" && bun -e '
+import { readFileSync } from "node:fs";
+import { recordEdge, replayEdge } from "./loki-ts/src/transform/edge.ts";
+const serve = (status) => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ n: 1 }, { status }) });
+const old = serve(200), next = serve(500), stop = new AbortController(), file = process.argv[1];
+const free = serve(200), port = free.port;
+free.stop(true);
+const done = recordEdge({ old: `http://127.0.0.1:${old.port}`, port, out: file, signal: stop.signal });
+await Bun.sleep(200);
+await fetch(`http://127.0.0.1:${port}/orders/7?password=hunter2hunter2`, { headers: { cookie: "s=topsecretcookie" } });
+stop.abort();
+const n = await done;
+const r = await replayEdge({ cases: file, next: `http://127.0.0.1:${next.port}` });
+console.log(n, r.same, r.differ, r.first_diff);
+console.log(/hunter2|topsecretcookie/.test(readFileSync(file, "utf8")) ? "SECRET KEPT" : "no secret");
+old.stop(true);
+next.stop(true);
+' "$(mktemp -d "$T/edge.XXXXXX")/cases.jsonl" 2>&1)"
+has "TF15 one exchange is recorded and the changed status is the difference" "$out" "1 0 1 GET /orders/7"
+has "TF15 the difference is one plain line" "$out" "status 200 became 500"
+has "TF15 no secret is in the cases file" "$out" "no secret"
+
 rows="$(sed -n '/^## What it did before/,/^## /p' "$G" | grep '^| [A-Z]' | grep -vc '^| Before')"
 [ "$rows" -ge 15 ] && ok "TF13 the guide lists $rows capabilities of the code this replaced" || bad "TF13 only $rows capabilities listed"
 gone=""
