@@ -7,14 +7,16 @@ export function currentBranch(repoDir: string): string | null {
   } catch { return null; }
 }
 /** D7: the branch a resumed run returns to. The current branch when it is not the run branch (that is where the user is now). On the run branch (a killed
- *  process left the checkout there) it is the branch intake recorded (stage.completed intake, pr_base.start_branch) when that branch still exists; else
- *  null, and the run end returns to the recorded base commit, detached (util/base_guard.ts returnCheckout). The failure: a resume took the run branch as
- *  the branch to return to and left the checkout on it (FireLater#24 on 11.176.0). */
+ *  process left the checkout there) it is the branch recorded with the run (stage.completed intake, start_branch or pr_base.start_branch; else
+ *  run.started start_branch, for a run stopped before intake settled) when that branch still exists; else null, and the run end returns to the recorded
+ *  base commit, detached (util/base_guard.ts returnCheckout). A repository with no pull request target records no pr_base, only the name itself.
+ *  The failure: a resume took the run branch as the branch to return to and left the checkout on it (FireLater#24 on 11.176.0). */
 export function resumeOrigBranch(repoDir: string, runBranch: string, events: readonly { type: string; stage?: string | null; data: Record<string, unknown> }[]): string | null {
   const cur = currentBranch(repoDir);
   if (cur !== runBranch) return cur;
-  const pb = events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data["pr_base"] as { start_branch?: unknown } | undefined, rec = typeof pb?.start_branch === "string" ? pb.start_branch : "";
-  if (!rec || rec === runBranch) return null;
+  const names = events.flatMap((e) => e.type === "run.started" ? [e.data["start_branch"]] : e.type === "stage.completed" && e.stage === "intake" ? [(e.data["pr_base"] as { start_branch?: unknown } | undefined)?.start_branch, e.data["start_branch"]] : []);
+  const rec = names.findLast((n): n is string => typeof n === "string" && n !== "" && n !== runBranch); // an intake run again on the run branch names the run branch: skipped
+  if (!rec) return null;
   try { safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${rec}`]); return rec; } catch { return null; }
 }
 

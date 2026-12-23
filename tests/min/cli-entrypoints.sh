@@ -1315,6 +1315,55 @@ cf_bad="$(cat "$CF"/out/*)"
 $cf_bad"
 # ---- CRASH-FUZZ end ----
 
+# A VERIFIED label stands on the receipt: with receipt.json gone, status says UNCHECKED. Plant: util/run_outputs.ts resultOfRun returns r unchanged.
+cp -R "$CF/base" "$CF/norec" && rm -f -- "$CF/norec/.loki/runs/$CF_RUN/receipt.json"
+nr="$(cd "$CF/norec" && HOME="$CF/home" cf_env "$ROOT/bin/loki" status 2>&1; cd "$CF/norec" && HOME="$CF/home" cf_env "$ROOT/bin/loki" status --json 2>/dev/null)"
+grep -q "^Loki 10 run $CF_RUN: UNCHECKED" <<< "$nr" && grep -q '"outcome":"UNCHECKED"' <<< "$nr" && ! grep -qE ': VERIFIED|"(label|outcome|verdict)":"VERIFIED"|^ +proven ' <<< "$nr" \
+    && ok "status with no receipt shows no VERIFIED label" || bad "status with no receipt: $(head -c 400 <<< "$nr")"
+
+# Damaged learnings lines survive a dedupe and are counted; a memory file that cannot be read is said, never "No matches".
+# Plant: commands/memory.ts dedupe skips a line that does not parse; searchMemory drops the unread push.
+MD="$T/memdedupe"; mkdir -p "$MD/home/.loki/learnings" "$MD/work/.loki/decisions"
+printf '{"description":"a"}\nnot json\n{"description":"a"}\n' > "$MD/home/.loki/learnings/patterns.jsonl"
+md="$(cd "$MD/work" && HOME="$MD/home" LOKI_CONTROL=0 "$ROOT/bin/loki" memory dedupe 2>&1)"
+grep -qx 'not json' "$MD/home/.loki/learnings/patterns.jsonl" && grep -q 'patterns: 1 line(s) could not be read; they are kept' <<< "$md" && grep -q 'removed 1 duplicates' <<< "$md" \
+    && ok "memory dedupe keeps damaged lines and says how many" || bad "memory dedupe: $md"
+printf 'needle\n' > "$MD/work/.loki/decisions/d.md"; chmod 000 "$MD/work/.loki/decisions/d.md"
+ms="$(cd "$MD/work" && HOME="$MD/home" LOKI_CONTROL=0 "$ROOT/bin/loki" memory search needle 2>&1)"; msrc=$?
+chmod 600 "$MD/work/.loki/decisions/d.md"
+[ "$(id -u)" = 0 ] || { [ "$msrc" = 1 ] && grep -q 'could not be read' <<< "$ms" && ! grep -q '^No matches' <<< "$ms" && ok "memory search says a file could not be read" || bad "memory search: rc $msrc: $ms"; }
+
+# GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE of another repository are dropped by bin/loki; those of this folder's own (a git hook) are kept.
+# Plant: bin/loki, drop the `unset GIT_DIR ...` line.
+GE="$T/gitenv"; mkdir -p "$GE/a" "$GE/b" "$GE/home"
+for ge_r in a b; do git -C "$GE/$ge_r" init -q -b main && git -C "$GE/$ge_r" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "$ge_r"; done
+git -C "$GE/a" worktree add -q -b side "$GE/wt"
+ge_block="$(sed -n '/^if \[ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}" \]; then$/,/^fi$/p' "$ROOT/bin/loki")"
+ge() { # ge <folder> VAR=value...: the three variables as the block leaves them
+    local at="$1"; shift
+    (cd "$at" && env "$@" bash -c 'set -euo pipefail; eval "$1"; printf "%s|%s|%s\n" "${GIT_DIR:-}" "${GIT_WORK_TREE:-}" "${GIT_INDEX_FILE:-}"' _ "$ge_block")
+}
+ge_other="$(ge "$GE/a" GIT_DIR="$GE/b/.git" GIT_WORK_TREE="$GE/b" GIT_INDEX_FILE="$GE/b/.git/index"; ge "$GE/a" GIT_INDEX_FILE="$GE/b/.git/index"; ge "$GE/a" GIT_WORK_TREE="$GE/b")"
+ge_own="$(ge "$GE/a" GIT_DIR=.git GIT_INDEX_FILE="$GE/a/.git/next-index-1.lock")"
+ge_wt="$(ge "$GE/wt" GIT_DIR="$GE/a/.git/worktrees/wt" GIT_INDEX_FILE="$GE/a/.git/worktrees/wt/index")"
+[ "$ge_other" = $'||\n||\n||' ] && [ "$ge_own" = ".git||$GE/a/.git/next-index-1.lock" ] && [ "$ge_wt" = "$GE/a/.git/worktrees/wt||$GE/a/.git/worktrees/wt/index" ] \
+    && ok "git environment: another repository's is dropped, a hook's own is kept" || bad "git environment: other [$ge_other] own [$ge_own] worktree [$ge_wt]"
+ge_v="$(cd "$GE/a" && HOME="$GE/home" LOKI_CONTROL=0 GIT_DIR="$GE/b/.git" "$ROOT/bin/loki" verify 2>&1 | grep '^revision:')"
+[[ "$ge_v" == "revision: $(git -C "$GE/a" rev-parse --short=7 HEAD) "* ]] && ok "loki verify reads this folder under another repository's GIT_DIR" || bad "verify under a foreign GIT_DIR: $ge_v"
+
+# A full disk: a run whose log ends in a half-written line still reads as one the next start goes on with, and the sentence is said once.
+# Plant: util/run_outputs.ts stagesResumable reads the raw log; runner/crash.ts endPlainly drops the SAID test.
+cp -R "$CF/base" "$CF/torn" && ft="$CF/torn/.loki/runs/$CF_RUN/events.jsonl" && ft_n="$(grep -n '"type":"stage.started","stage":"implement"' "$ft" | head -1 | cut -d: -f1)"
+head -n "${ft_n:-1}" "$ft" > "$ft.n" && printf '{"v":1,"se' >> "$ft.n" && mv "$ft.n" "$ft"
+ft_o="$(cd "$CF/torn" && HOME="$CF/home" cf_env "$ROOT/bin/loki" status 2>&1)"
+grep -q 'goes on with it from where it stopped' <<< "$ft_o" && ! grep -q 'begins a new run' <<< "$ft_o" && ok "status after a half-written last line says the next start goes on with the run" || bad "status on a torn log: $ft_o"
+fd_o="$(cd "$ROOT/loki-ts" && HOME="$CF/home" bun --no-env-file -e 'const c = await import("./src/runner/crash.ts"); const e = Object.assign(new Error("x"), { code: "ENOSPC" }); c.endPlainly(e); c.saidByWorker(28); c.endPlainly(e);' 2>&1)"
+[ "$(grep -c 'the disk is full' <<< "$fd_o")" = 1 ] && ok "a full disk is said once when the worker said it" || bad "full disk: $fd_o"
+
+# Whatever bytes a provider ends its session with, "Left" holds printable characters only. Plant: engine10/hold_labels.ts runResultOf `clean` returns noLocalPaths alone.
+pb="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { runResultOf } = await import("./src/engine10/hold_labels.ts"); const ev = (type, stage, data) => ({ v: 1, seq: 0, ts: "2026-01-01T00:00:00.000Z", run: "e10-x", type, stage, data }); const r = runResultOf({ runId: "e10-x", receipt: null, events: [ev("run.started", null, {}), ev("session.ended", "implement", { exit: "error", error_line: "boom \u001b[2J\u0007\u009b\u202e\ufffd\ufffd end" }), ev("run.completed", null, { verdict: "FAILED", not_proven: [] })] }); const t = r.left.map((i) => i.what + i.raw).join(" "); console.log(t.includes("boom"), /[\u0000-\u001f\u007f-\u009f\u202e\ufffd]/.test(t));' 2>&1)"
+[ "$pb" = "true false" ] && ok "a provider's unsafe characters do not reach Left" || bad "provider bytes in Left: $pb"
+
 # A learnings file that cannot be read is said, never counted as 0: a damaged one with no line left that parses, and one that is a folder. A file that is
 # not there still counts 0. Plant: commands/memory.ts learned() drops the damaged-file rule (Patterns reads 0).
 ML="$T/memlist"; mkdir -p "$ML/home/.loki/learnings/successes.jsonl" "$ML/work"

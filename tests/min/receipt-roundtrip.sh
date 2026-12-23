@@ -1598,4 +1598,11 @@ case "$d1b$d1m" in *img.shields.io*) bad "D1 a receipt with a finding open gets 
 case "$d1g" in *img.shields.io*VERIFIED*) case "$d1n" in "**Loki receipt \`e10-d1less\`: VERIFIED**"*img.shields.io*) ok "D1 loki receipt badge and md: a sound receipt keeps its badge and its headline" ;; *) bad "D1 md of the sound one: $d1n" ;; esac ;; *) bad "D1 badge of the sound one: $d1g" ;; esac
 grep 'e10-d1open' <<< "$d1l" | grep -q 'NOT_PROVEN' && grep 'e10-d1less' <<< "$d1l" | grep -q 'VERIFIED' && ok "D1 loki receipt list shows the same words" || bad "D1 list: $d1l"
 
+# A damaged signing key: the end of the run says beside its outcome that the receipt is not signed and how to mend the key; a signed one says nothing.
+# Plant: util/receipt_signer.ts unsignedNote returns null.
+mkdir -p "$T/badkey" && printf 'junk\n' > "$T/badkey/k.pem"
+usg="$(cd "$ROOT/loki-ts" && env -u LOKI_RECEIPT_SIGNING_KEY LOKI_RECEIPT_SIGNING_KEY_FILE="$T/badkey/k.pem" bun --no-env-file -e 'const { unsignedNote } = await import("./src/util/receipt_signer.ts"); const { endOfRun } = await import("./src/engine10/output.ts"); const r = { v: 1, run_id: "r", at: "", label: "VERIFIED", verdict: "VERIFIED", ended: "finished", cause: null, done: "d", left: [], who: "you", next: { say: "s", command: null }, pr_url: null, tree: null, cost_usd: null }; const note = unsignedNote({ verification: { jwt: null } }); console.log(endOfRun(r, { unsigned: note }).slice(0, 2).join(" / ")); console.log(unsignedNote({ verification: { jwt: "a.b.c" } }) === null);' 2>&1)"
+grep -q '^Outcome: *VERIFIED / Signed: *no: this receipt is not signed, so loki verify will not accept it (signing key is not a valid PEM private key). To mend the key, set LOKI_RECEIPT_SIGNING_KEY_FILE' <<< "$usg" && [ "$(tail -1 <<< "$usg")" = true ] \
+    && ok "an unsigned receipt is said beside the outcome, with how to mend the key" || bad "unsigned note: $usg"
+
 finish

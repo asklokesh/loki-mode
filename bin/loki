@@ -32,6 +32,31 @@ SCRIPT_DIR=$(dirname "$SCRIPT_PATH")
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd)
 BASH_CLI="$REPO_ROOT/autonomy/loki"
 
+# GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE of ANOTHER repository would point every read of this folder elsewhere (and give its verdict), so they are
+# dropped here, the one entry. Those of this folder's own repository stay: git sets them inside a hook, a partial commit's temporary index included.
+if [ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}" ]; then
+    _loki_abs() { (cd "${1:-/nonexistent}" 2>/dev/null && pwd -P); }
+    _loki_own() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git "$@" 2>/dev/null; }
+    _loki_common="$(_loki_abs "$(_loki_own rev-parse --git-common-dir || true)" || true)"
+    _loki_top="$(_loki_abs "$(_loki_own rev-parse --show-toplevel || true)" || true)"
+    _loki_keep=1
+    if [ -z "$_loki_common" ]; then
+        # no repository of its own (a separate work tree setup): kept only for a folder inside the named work tree
+        _loki_wt="$(_loki_abs "${GIT_WORK_TREE:-}" || true)"
+        case "$(pwd -P)/" in "${_loki_wt:-/nonexistent}"/*) ;; *) _loki_keep=0 ;; esac
+    else
+        if [ -n "${GIT_DIR:-}" ]; then
+            _loki_theirs="$(_loki_abs "$(env -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git --git-dir="$GIT_DIR" rev-parse --git-common-dir 2>/dev/null || true)" || true)"
+            [ "$_loki_theirs" = "$_loki_common" ] || _loki_keep=0
+        fi
+        if [ -n "${GIT_WORK_TREE:-}" ]; then [ "$(_loki_abs "$GIT_WORK_TREE" || true)" = "$_loki_top" ] || _loki_keep=0; fi
+        if [ -n "${GIT_INDEX_FILE:-}" ]; then
+            case "$(_loki_abs "$(dirname -- "$GIT_INDEX_FILE")" || true)/" in "$_loki_common"/*) ;; *) _loki_keep=0 ;; esac
+        fi
+    fi
+    [ "$_loki_keep" = 1 ] || unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+fi
+
 # `loki runner start` and `loki runner listen` stay up for days and hold the Hub's token, a GitHub token and a model
 # key. What a process was started with stays readable to every process of its user (/proc/<pid>/environ, `ps -E`),
 # a build session included, so these two are started again here with a clean environment: the whole environment goes

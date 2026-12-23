@@ -750,8 +750,12 @@ const { resumeOrigBranch: f } = await import("./src/e10ext/stop_restore.ts"); co
 const d = process.env.RB, ev = (b) => [{ type: "stage.completed", stage: "intake", data: { pr_base: { start_branch: b } } }], run = "loki/e10-x";
 const onRun = [f(d, run, ev("main")), f(d, run, ev("gone")), f(d, run, []), f(d, run, ev(run))];
 spawnSync("git", ["-C", d, "checkout", "-q", "feature"]);
-console.log([onRun[0], f(d, run, ev("main")), onRun[1], onRun[2], onRun[3]].map(String).join(" "));' 2>&1)"
-[ "$RBO" = "main feature null null null" ] && ok "RESUME-BRANCH: a resume returns to the branch the run started on" || bad "RESUME-BRANCH gave: $RBO"
+const elsewhere = f(d, run, ev("main"));
+spawnSync("git", ["-C", d, "checkout", "-q", run]);
+const plain = { type: "stage.completed", stage: "intake", data: { start_branch: "main" } }; // no pull request target: no pr_base, only the name
+const noTarget = [f(d, run, [plain]), f(d, run, [{ type: "run.started", data: { start_branch: "main" } }]), f(d, run, [plain, ev(run)[0]])];
+console.log([onRun[0], elsewhere, onRun[1], onRun[2], onRun[3], ...noTarget].map(String).join(" "));' 2>&1)"
+[ "$RBO" = "main feature null null null main main main" ] && ok "RESUME-BRANCH: a resume returns to the branch the run started on" || bad "RESUME-BRANCH gave: $RBO"
 SG="$T/sd-guard"; mkdir -p "$SG/__snapshots__" "$SG/testdata" && git -C "$SG" init -q -b main && git -C "$SG" config user.name rs && git -C "$SG" config user.email rs@example.invalid
 printf 'exports[`a`] = 1;\n' > "$SG/__snapshots__/a.snap"; printf 'x\n' > "$SG/app.ts"; git -C "$SG" add -A . && git -C "$SG" commit -q -m base; BASE_G="$(git -C "$SG" rev-parse HEAD)"
 sd_guard() { # sd_guard <needs: none|cache>: dirty the snapshot, add a cache file, run the guard; print kept | dropped | snap | cache

@@ -161,18 +161,21 @@ async function runStoreSub(sub: string, argv: readonly string[]): Promise<number
       for (const k of LEARNING_KINDS) {
         const file = resolve(LEARNINGS_DIR, `${k}.jsonl`);
         if (!existsSync(file)) continue;
-        const seen = new Set<string>(), keep: Rec[] = [];
-        let n = 0, dup = 0;
-        for (const line of readFileSync(file, "utf-8").split("\n")) {
-          let e: Rec;
-          try { e = JSON.parse(line) as Rec; } catch { continue; }
-          if (typeof e["description"] !== "string") { if (e["version"] !== undefined) keep.push(e); continue; }
+        const seen = new Set<string>(), keep: string[] = [];
+        let n = 0, dup = 0, bad = 0;
+        for (const raw of readFileSync(file, "latin1").split("\n")) { // latin1 keeps every byte of a line as it was, a damaged one too
+          if (!raw.trim()) continue;
+          let e: Rec | null;
+          try { e = JSON.parse(Buffer.from(raw, "latin1").toString("utf8")) as Rec; } catch { e = null; }
+          if (!e || typeof e !== "object" || Array.isArray(e)) { bad++; keep.push(raw); continue; } // never dropped: a person may mend it
+          if (typeof e["description"] !== "string") { if (e["version"] !== undefined) keep.push(raw); continue; }
           const h = e["description"].trim().toLowerCase();
-          if (seen.has(h)) dup++; else { seen.add(h); keep.push(e); n++; }
+          if (seen.has(h)) dup++; else { seen.add(h); keep.push(raw); n++; }
         }
-        writeFileSync(file, keep.map((e) => `${JSON.stringify(e)}\n`).join(""));
+        writeFileSync(file, keep.map((l) => `${l}\n`).join(""), "latin1");
         kept += n; removed += dup;
         process.stdout.write(dup ? `${k}: kept ${n}, removed ${dup} duplicates\n` : `${k}: ${n} entries (no duplicates)\n`);
+        if (bad) process.stdout.write(`${k}: ${bad} line(s) could not be read; they are kept as they are\n`);
       }
       process.stdout.write(`\nTotal: kept ${kept} unique entries, removed ${removed} duplicates\n`);
       return 0;
@@ -254,7 +257,7 @@ export function eachLine(abs: string, onLine: (line: string, no: number) => void
 // Case-insensitive substring search over run files, decisions and semantic memory under <root>/.loki. Nothing is read through a symlink: a symlinked .loki is refused
 // (no hits), and every directory and file must resolve to its own lexical path under the real .loki. A file with more than one hard link (st_nlink > 1) is refused too.
 // Printed fields pass through the shared secret redactor; a multi-line PEM private key is withheld from its BEGIN line (redacted) through its END line (never matched or printed). The Bun route covers decisions, runs and semantic memory only.
-export function searchMemory(root: string, text: string): MemoryHit[] {
+export function searchMemory(root: string, text: string, unread: string[] = []): MemoryHit[] {
   const needle = text.toLowerCase();
   const hits: MemoryHit[] = [];
   let base: string;
@@ -270,7 +273,7 @@ export function searchMemory(root: string, text: string): MemoryHit[] {
   const scan = (abs: string, rel: string, runId: string): void => {
     try {
       const st = lstatSync(abs);
-      if (st.isSymbolicLink() || !st.isFile() || st.nlink > 1 || !inside(abs)) return;
+      if (st.isSymbolicLink() || !st.isFile() || st.nlink > 1 || realpathSync(abs) !== abs) return; // thrown, not swallowed: Bun cannot resolve a file it may not open
       const date = st.mtime.toISOString().slice(0, 10);
       let inPem = false;
       eachLine(abs, (ln, no) => {
@@ -281,10 +284,11 @@ export function searchMemory(root: string, text: string): MemoryHit[] {
         if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(ln) && !/-----END [A-Z ]*PRIVATE KEY-----/.test(ln)) inPem = true;
         if (ln.toLowerCase().includes(needle)) hits.push({ run_id: red(runId), date, file: red(rel), line: no, text: red(ln.trim()).slice(0, 200) });
       });
-    } catch { /* unreadable file: no hits */ }
+    } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") unread.push(red(rel)); } // said by the caller: not the same as no match
   };
   const names = (dir: string): string[] => {
-    try { return lstatSync(dir).isDirectory() && inside(dir) ? readdirSync(dir).sort() : []; } catch { return []; }
+    try { return lstatSync(dir).isDirectory() && inside(dir) ? readdirSync(dir).sort() : []; }
+    catch (e) { if (!["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "")) unread.push(red(dir)); return []; }
   };
   for (const id of names(resolve(base, "runs"))) {
     for (const f of names(resolve(base, "runs", id))) scan(resolve(base, "runs", id, f), `.loki/runs/${id}/${f}`, id);
@@ -417,14 +421,15 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
       if (unknownFlag("search", argv.slice(1), ["--json"], SEARCH_USAGE)) return 2;
       const text = argv.slice(1).filter((a) => !a.startsWith("-")).join(" ").trim();
       if (!text) { process.stderr.write(`${SEARCH_USAGE}\n`); return 2; }
-      const hits = searchMemory(process.cwd(), text);
+      const unread: string[] = [], hits = searchMemory(process.cwd(), text, unread), rc = unread.length && hits.length === 0 ? 1 : 0;
+      if (unread.length) process.stderr.write(`loki memory search: ${unread.length} file(s) or folder(s) could not be read, so they were not searched: ${unread.slice(0, 5).join(", ")}\n`);
       if (argv.slice(1).includes("--json")) {
         process.stdout.write(`${JSON.stringify(hits, null, 2)}\n`);
-        return 0;
+        return rc;
       }
-      if (hits.length === 0) process.stdout.write(`No matches for '${text}'\n`);
+      if (hits.length === 0) process.stdout.write(rc ? `Could not search all of memory for '${text}': no match in what could be read\n` : `No matches for '${text}'\n`);
       for (const h of hits) process.stdout.write(`${h.run_id}  ${h.date}  ${h.file}:${h.line}: ${h.text}\n`);
-      return 0;
+      return rc;
     }
     case "promote": {
       const id = argv[1];

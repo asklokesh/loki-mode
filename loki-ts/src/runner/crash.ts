@@ -261,8 +261,15 @@ export function plainOf(err: unknown): Plain {
   return { what: `something went wrong inside Loki (${err instanceof Error ? `${err.name}: ` : ""}${first || "no message"})`, next: "run the same command again; if it stops the same way, run: loki doctor" };
 }
 
+// A full disk stops the worker and then its supervisor's own writes: the sentence is said once. The worker leaves with this code, and the
+// supervisor that read it (saidByWorker) keeps quiet about the same trouble.
+const DISK_FULL_EXIT = 28, SAID = Symbol.for("loki.diskFullSaid");
+const diskFull = (err: unknown): boolean => ["ENOSPC", "EDQUOT"].includes(String((err as { code?: unknown } | null)?.code ?? ""));
+export const saidByWorker = (code: number | null): void => { if (code === DISK_FULL_EXIT) (globalThis as Record<symbol, unknown>)[SAID] = true; };
+
 /** Says it, saves the report when one is wanted, and returns the exit code to leave with. Never 0, never throws. */
 export function endPlainly(err: unknown, where = "Loki"): number {
+  if (diskFull(err) && (globalThis as Record<symbol, unknown>)[SAID] === true) return 1;
   let report: string | null = null;
   if (!captured) {
     captured = true;
@@ -276,7 +283,7 @@ export function endPlainly(err: unknown, where = "Loki"): number {
   } catch {
     /* logging must not throw on the exit path */
   }
-  return 1;
+  return diskFull(err) && process.argv.includes("engine10") && process.argv.includes("worker") ? DISK_FULL_EXIT : 1;
 }
 
 /** The reader of our output went away (a closed pipe or terminal): nothing to say and no one to say it to. */

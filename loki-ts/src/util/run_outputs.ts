@@ -629,7 +629,7 @@ function trustedLog(events: readonly EventEnvelope[], raw: string): { events: re
 function stagesResumable(repoDir: string, runId: string, events: readonly EventEnvelope[]): boolean {
   if (!branchExists(repoDir, runId) || cancelTailProblem(events)) return false;
   try {
-    const tl = trustedLog(events, readFileSync(join(repoDir, eventsRelPath(runId)), "utf8")), rp = resumePoint(tl.events, tl.raw);
+    const text = readFileSync(join(repoDir, eventsRelPath(runId)), "utf8"), tl = trustedLog(events, text.slice(0, text.lastIndexOf("\n") + 1)), rp = resumePoint(tl.events, tl.raw); // a half-written last line (a full disk) is cut by the next start (repairTornTail), so it is not counted here either
     if (!rp.ok || rp.skip.length === 0) return false;
     const base = tl.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
     if (typeof base === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(base)) safeGit(repoDir, ["cat-file", "-e", `${base}^{commit}`]);
@@ -845,7 +845,14 @@ export function noticeOf(repoDir: string, runDir: string, result: RunResult): im
 export function resultOfRun(runDir: string, runId: string): RunResult | null {
   const events = readEvents(join(runDir, "events.jsonl")); if (!events.length) return null;
   const kept = readRunResult(runDir, runId), end = events.findLast((e) => e.type === "run.completed" || e.type === "run.resumed");
-  return kept && end?.type === "run.completed" && kept.at === end.ts ? kept : resultFrom(runDir, runId, events);
+  const r = kept && end?.type === "run.completed" && kept.at === end.ts ? kept : resultFrom(runDir, runId, events);
+  return readReceiptJson(join(runDir, "receipt.json")) ? r : withoutReceipt(r);
+}
+/** A label that says the work is proven stands on the receipt: with receipt.json gone or unreadable the run reads UNCHECKED, as `loki verify` says. */
+function withoutReceipt(r: RunResult): RunResult {
+  if (!["VERIFIED", "TESTED", "ALREADY_SATISFIED"].includes(r.label)) return r;
+  const what = "the receipt of this run is missing or cannot be read";
+  return { ...r, label: "UNCHECKED", verdict: "UNCHECKED", done: "nothing is shown as proven without the receipt", left: [{ id: "no-receipt", kind: "no receipt", what, cause: null, raw: what }], who: "you", next: { command: null, say: "Put receipt.json back, or run the task again" } };
 }
 /** Writes result.json when nothing can change the result any more, and returns the result. Called at the end of a run and at the end of its last check. */
 export function settleResult(runDir: string, runId: string): RunResult | null {
