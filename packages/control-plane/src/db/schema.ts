@@ -1542,3 +1542,34 @@ export const backups = sqliteTable("backups", {
   by: text("by").notNull(),
   at: text("at").notNull(),
 });
+export const switchSetups = sqliteTable("switch_setups", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  profile: text("profile").notNull(),
+  names: text("names").notNull(),
+  before: text("before").notNull(),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+  undoneAt: text("undone_at"),
+}, (t) => [index("switch_setups_org").on(t.orgId)]);
+export const issueAnswers = sqliteTable("issue_answers", {
+  orgId: text("org_id").notNull(),
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  issue: text("issue").notNull(),
+  commentId: text("comment_id").notNull(),
+  commentUrl: text("comment_url"),
+  byLogin: text("by_login").notNull(),
+  askedAt: text("asked_at"),
+  at: text("at").notNull(),
+  used: integer("used").notNull().default(1),
+}, (t) => [primaryKey({ columns: [t.orgId, t.sourceId, t.runId] })]);
+export const learnLooks = sqliteTable("learn_looks", {
+  orgId: text("org_id").notNull(),
+  repo: text("repo").notNull(),
+  pr: integer("pr").notNull(),
+  state: text("state").notNull(),
+  added: integer("added").notNull().default(0),
+  note: text("note"),
+  at: text("at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.repo, t.pr] })]);
