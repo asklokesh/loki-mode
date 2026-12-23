@@ -128,7 +128,7 @@ tracked = [f for f in subprocess.check_output(["git", "ls-files", "-z", "--cache
 tset = set(tracked)
 dirs = {"/".join(t.split("/")[:i]) for t in tracked for i in range(1, len(t.split("/")))}
 docs = [t for t in tracked if t.endswith(".md")
-        and (t in ("README.md", "SKILL.md", "CLAUDE.md") or t.startswith(("skills/", "references/", "docs/", "wiki/")))]
+        and (t in ("README.md", "SKILL.md", "CLAUDE.md", "loki-ts/data/skill-guide.md") or t.startswith(("skills/", "references/", "docs/", "wiki/")))]
 rx = re.compile(r"(?<![A-Za-z0-9_./~$-])((?:%s)/[A-Za-z0-9_./@+-]*[A-Za-z0-9_/])" % "|".join(ROOTS))
 bad = []
 for f in docs:
@@ -192,7 +192,7 @@ bad += ["tracked under internal/: " + f for f in files if f.startswith("internal
 NAME = re.compile(r"(ROADMAP|BACKLOG|STRATEGY|MOAT|COMPETITIVE|SCORECARD)[^/]*\.(md|html|txt|json)$", re.I)
 bad += ["internal-looking doc name: " + f for f in files if NAME.search(f.split("/")[-1])]
 WORD = re.compile(r"\bmoat\b|\b8090\b|factory\.ai", re.I)
-shipped = [f for f in files if f.endswith(".md") and (f in ("README.md", "SKILL.md") or f.startswith(("docs/", "references/", "skills/", "wiki/")))]
+shipped = [f for f in files if f.endswith(".md") and (f in ("README.md", "SKILL.md", "loki-ts/data/skill-guide.md") or f.startswith(("docs/", "references/", "skills/", "wiki/")))]
 for f in shipped:
     try:
         text = open(f, encoding="utf-8").read()
@@ -389,24 +389,26 @@ grep -q '^name: loki-watch' "$CW" && grep -q '"issues", "watch", "\${LOKI_WATCH_
 
 
 # Skill hand-off (plan row 5): the "Loki Mode" skill entry runs the Loki 10 engine, it does not
-# run an in-session loop. SKILL.md must stay under 500 lines, name the hand-off, follow and receipt
+# run an in-session loop. SKILL.md is a short stub for `loki help skill`; the guide it prints must name the hand-off, follow and receipt
 # commands, and carry none of the legacy loop's state files. Every `loki start ...` example and every
 # flag in its table must route to engine10 through the real router (autonomy/route.sh), and each
 # flag it says the engine refuses must be refused. Planted defects: add "Read .loki/state/orchestrator.json"
-# to SKILL.md (text leg fails); change the issue example to `loki start --detach 123` (it routes as a
+# to the guide (text leg fails); change the issue example to `loki start --detach 123` (it routes as a
 # brief, the input leg fails); add `--model` to the accepted-flags table (route leg fails); drop `--model`
 # from the refused-flags sentence (route leg fails).
 skill_out="$(python3 -I - <<'PY2'
 import re
-s = open("SKILL.md", encoding="utf-8").read()
+s = open("loki-ts/data/skill-guide.md", encoding="utf-8").read()
 bad = []
-n = s.count("\n")
-if n >= 500: bad.append("SKILL.md is %d lines (limit 499)" % n)
+stub = open("SKILL.md", encoding="utf-8").read()
+n = stub.count("\n")
+if n >= 40: bad.append("SKILL.md is %d lines (limit 39): it only asks the program for the guide" % n)
+if "loki help skill" not in stub or "npm install -g loki-mode" not in stub: bad.append("SKILL.md does not ask the program for its guide or say how to install it")
 for w in (".loki/proofs", "orchestrator.json", "queue/pending.json", "RARV", "session.json"):
     if w in s: bad.append("legacy loop text present: " + w)
 for w in ("loki start --detach", "loki status", "loki verify", "loki answer", "loki cancel", "loki_v10_run", "loki_v10_status", "loki_v10_verify", ".loki/runs/<run-id>/receipt.json"):
     if w not in s: bad.append("hand-off text missing: " + w)
-print(("OK SKILL.md (%d lines) hands off to the engine and names no legacy loop state" % n) if not bad else "NO " + "; ".join(bad))
+print(("OK SKILL.md (%d lines) asks the program and its guide hands off to the engine and names no legacy loop state" % n) if not bad else "NO " + "; ".join(bad))
 PY2
 )"
 case "$skill_out" in "OK "*) ok "${skill_out#OK }" ;; *) bad "${skill_out#NO }" ;; esac
@@ -418,7 +420,7 @@ skill_route() { # skill_route ARGS... -> "<rc> <engine> <input type>"
 }
 skill_ex="$(python3 -I - <<'PY2'
 import re, shlex
-s = open("SKILL.md", encoding="utf-8").read()
+s = open("loki-ts/data/skill-guide.md", encoding="utf-8").read()
 for c in re.findall(r"\x60(loki start --detach [^\x60]+)\x60", s):
     print("\x1f".join(shlex.split(c)[2:]))
 PY2
@@ -436,12 +438,12 @@ while IFS= read -r line; do
 done <<EOF
 $skill_ex
 EOF
-[ "$n_ex" -ge 4 ] && [ -z "$ex_bad" ] && ok "SKILL.md: all $n_ex loki start examples route to engine10 with the input kind the table names" \
-    || bad "SKILL.md examples: $n_ex found, mis-routed:$ex_bad"
+[ "$n_ex" -ge 4 ] && [ -z "$ex_bad" ] && ok "skill guide: all $n_ex loki start examples route to engine10 with the input kind the table names" \
+    || bad "skill guide examples: $n_ex found, mis-routed:$ex_bad"
 # The accepted-flags table is read from SKILL.md itself; N and DUR placeholders get sample values.
 skill_flags="$(python3 -I - <<'PY2'
 import re
-s = open("SKILL.md", encoding="utf-8").read()
+s = open("loki-ts/data/skill-guide.md", encoding="utf-8").read()
 part = s.split("Flags the engine accepts", 1)[1].split("\n\n", 2)[1]
 for cell in re.findall(r"^\| \x60(--[^\x60]+)\x60 \|", part, re.M):
     print(" ".join({"N": "5", "DUR": "90m"}.get(w, w) for w in cell.split()))
@@ -458,11 +460,13 @@ $skill_flags
 EOF
 [ "$n_fl" -ge 4 ] || fl_bad="$fl_bad [only $n_fl accepted flags found in the table]"
 for f in "--model x/y" "--parallel"; do # --isolation worktree runs (ISOLATION #232); docker is container since 11.238.0
-    grep -q -e "${f%% *}" SKILL.md || fl_bad="$fl_bad [${f%% *} not named as refused]"
+    grep -q -e "${f%% *}" loki-ts/data/skill-guide.md || fl_bad="$fl_bad [${f%% *} not named as refused]"
     # shellcheck disable=SC2086
     r="$(skill_route "add a hello function" $f)"; [ "${r%% *}" = "8" ] || fl_bad="$fl_bad [$f not refused: $r]"
 done
-[ -z "$fl_bad" ] && ok "SKILL.md flags: the $n_fl it lists route to engine10 and the two it calls refused exit as a usage error" || bad "SKILL.md flags:$fl_bad"
+[ -z "$fl_bad" ] && ok "skill guide flags: the $n_fl it lists route to engine10 and the two it calls refused exit as a usage error" || bad "skill guide flags:$fl_bad"
+HOME="$SK" bash "$ROOT/bin/loki" help skill 2>/dev/null </dev/null | head -n1 | grep -q "^# Loki skill guide, version $(cat "$ROOT/VERSION")\$" \
+    && ok "loki help skill prints the guide of this version" || bad "loki help skill does not print the guide of this version"
 
 # Code hidden behind a trailing comment: a `//` added in the middle of a packed line removes every field after it, and nothing fails.
 # fixtures/comment-swallow.ts reads comment ranges from the TypeScript parser. Planted defect (fails this leg, run 2026-12-09): moving

@@ -3,7 +3,7 @@
 ## Project Structure
 
 ```
-SKILL.md                    # Slim core skill (~410 lines) - progressive disclosure
+SKILL.md                    # Skill stub: asks `loki help skill` (loki-ts/data/skill-guide.md)
 providers/                  # Providers (claude, opencode)
   claude.sh                 # Claude Code - full features (Tier 1)
   opencode.sh               # opencode - model-agnostic mode

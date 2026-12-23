@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Every file that advertises the release version agrees with VERSION: package.json,
-# server.json (MCP registry, two places), the Claude plugin manifest, SKILL.md header
-# and footer, both Dockerfiles, the dashboard and MCP package versions, the Helm
+# server.json (MCP registry, two places), the Claude plugin manifest,
+# both Dockerfiles, the dashboard and MCP package versions, the Helm
 # charts, and the committed Bun bundle (embedded at build time). Also runs the two
 # manifest freshness checks release.yml already calls.
 #
@@ -31,8 +31,6 @@ expect package.json "\"version\": \"$VERSION_NOW\"" 1
 expect server.json "\"version\": \"$VERSION_NOW\"" 2
 expect plugins/loki-mode/.claude-plugin/plugin.json "\"version\": \"$VERSION_NOW\"" 1
 expect packages/loki-seal/.claude-plugin/plugin.json "\"version\": \"$VERSION_NOW\"" 1 # #918: the loki-seal plugin is published at the release version (release.yml publish-plugin). Plant: set it back to 0.1.0.
-expect SKILL.md "# Loki Mode v$VERSION_NOW" 1
-expect SKILL.md "**v$VERSION_NOW |" 1
 expect docker/Dockerfile "LABEL version=\"$VERSION_NOW\"" 1
 expect docker/Dockerfile "org.opencontainers.image.version=\"$VERSION_NOW\"" 1
 expect docker/Dockerfile.sandbox "LABEL version=\"$VERSION_NOW\"" 1

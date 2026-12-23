@@ -321,7 +321,7 @@ apply_sed() {
 # Update the version string at a specific "slot" in a file, identified by a
 # sed -E expression. Never does a global literal find/replace: that would
 # also rewrite unrelated version mentions in prose (CHANGELOG headings,
-# SKILL.md body text like "v8.0.0", etc.) and would silently no-op on a file
+# body text like "v8.0.0", etc.) and would silently no-op on a file
 # that has already drifted from $old_version (observed on wiki/*.md and
 # docs/INSTALLATION.md, which sit at older versions than VERSION today).
 #
@@ -392,16 +392,6 @@ bump_all_version_files() {
         "s/^(  \"version\": \")${digits}(\",?)\$/\\1${new}\\2/" \
         "^  \"version\": \"${new}\"" \
         "package.json version"
-
-    update_version_slot "$ROOT_DIR/SKILL.md" \
-        "s/^(# Loki Mode v)${digits}\$/\\1${new}/" \
-        "^# Loki Mode v${new}\$" \
-        "SKILL.md header"
-
-    update_version_slot "$ROOT_DIR/SKILL.md" \
-        "s/^(\*\*v)${digits}( \|)/\\1${new}\\2/" \
-        "^\*\*v${new} \|" \
-        "SKILL.md footer"
 
     update_version_slot "$ROOT_DIR/docker/Dockerfile" \
         "s/^(LABEL version=\")${digits}(\")\$/\\1${new}\\2/" \
@@ -514,7 +504,7 @@ bump_all_version_files() {
         "^[[:space:]]*default: '${new}'\$" \
         "loki-verify-pr.yml version default"
 
-    # STALE-ZERO SZ-01: regenerate README facts, SKILL.md command list, Helm
+    # STALE-ZERO SZ-01: regenerate README facts, the skill guide's command list, Helm
     # appVersion and the CLI reference from VERSION and the command registry.
     if [ -x "$ROOT_DIR/scripts/generate-stale-zero.sh" ]; then
         (cd "$ROOT_DIR" && "$ROOT_DIR/scripts/generate-stale-zero.sh")
@@ -526,7 +516,7 @@ bump_all_version_files() {
 # Files staged into the release commit. Kept as its own list, sourced from
 # the same set bump_all_version_files touches, so the commit can never ship
 # a partially-bumped tree (some files updated on disk but left unstaged).
-RELEASE_COMMIT_FILES="VERSION package.json SKILL.md docker/Dockerfile docker/Dockerfile.sandbox plugins/loki-mode/.claude-plugin/plugin.json packages/loki-seal/.claude-plugin/plugin.json server.json CLAUDE.md dashboard/__init__.py docs/INSTALLATION.md wiki/Home.md wiki/_Sidebar.md wiki/API-Reference.md README.md deploy/helm/autonomi/Chart.yaml deploy/helm/control-plane/Chart.yaml docs/CLI-REFERENCE.md docs/CLI-INVENTORY.md CHANGELOG.md .github/workflows/loki-issue-to-pr.yml docs/examples/loki-issue-to-pr.yml.example docs/v10/GUIDE.md .github/workflows/loki-verify-pr.yml docs/verify-pr.md"
+RELEASE_COMMIT_FILES="VERSION package.json loki-ts/data/skill-guide.md docker/Dockerfile docker/Dockerfile.sandbox plugins/loki-mode/.claude-plugin/plugin.json packages/loki-seal/.claude-plugin/plugin.json server.json CLAUDE.md dashboard/__init__.py docs/INSTALLATION.md wiki/Home.md wiki/_Sidebar.md wiki/API-Reference.md README.md deploy/helm/autonomi/Chart.yaml deploy/helm/control-plane/Chart.yaml docs/CLI-REFERENCE.md docs/CLI-INVENTORY.md CHANGELOG.md .github/workflows/loki-issue-to-pr.yml docs/examples/loki-issue-to-pr.yml.example docs/v10/GUIDE.md .github/workflows/loki-verify-pr.yml docs/verify-pr.md"
 
 # --- Release gate ---------------------------------------------------------
 # Workflow names whose failed run at the cut SHA refuses a release. Empty: the

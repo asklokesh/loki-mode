@@ -10954,7 +10954,7 @@ main() {
                 show_help_aliases
             elif [ "${1:-}" = "all" ]; then
                 show_help_all
-            elif case "${1:-}" in providers|exit-codes|renamed) true ;; *) false ;; esac; then
+            elif case "${1:-}" in providers|exit-codes|renamed|skill) true ;; *) false ;; esac; then
                 _help_page "$1"
             elif [ -n "${1:-}" ]; then
                 # `loki help <command>` reaches the command's own help. Before
