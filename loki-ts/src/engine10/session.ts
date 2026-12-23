@@ -1,6 +1,6 @@
 // E-07: SessionRunner. Runs one provider session in its own OS process group so the whole tree can be killed together at limitS (ENGINE.md 10). E-32: the child re-enters via cli.ts's `engine10 session` route.
 import { REPO_ROOT } from "../util/paths.ts";
-import { maskForModel } from "../util/redact.ts";
+import { maskCaptured, maskForModel } from "../util/redact.ts";
 import { readRunning, RUNNING_STALE_S, runningFilePath, runningNow, type RunningCommand } from "../runner/sdk_stream_parser.ts";
 import { createWatchdog, sessionKillsS, stallThresholdS } from "../runner/watchdog.ts";
 import { classifyExitCause, hangGuard, SAFE_BUN_FLAGS, setWatchSink } from "../runner/worker_proc.ts"; export { classifyExitCause }; // exit-code table lives with MAX_TURNS_EXIT in worker_proc.ts
@@ -8,7 +8,7 @@ import { limitMarkerTail, neutralizeEngineMarkers, sdkAuthCause } from "../runne
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { diffShortstat, diffSignature, untrackedList } from "../util/anti_loop.ts"; export { diffShortstat, diffSignature, untrackedList }; // watchdog diff signature lives with the other tree-change detectors
 import { cancelSessions, sessionsCancelled, trackSession } from "../util/run_pid.ts"; export { cancelSessions }; // one registry covers every provider child (docs/cost-controls.md)
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { CLOSED_PATHS_ENV, closedBy, closedToSessions, OWN_FOLDER_ENV, setAside, transcriptsOf, withheldPath } from "../util/withheld.ts";
 import { dirname, join, resolve } from "node:path"; import { tmpdir } from "node:os"; import { randomUUID } from "node:crypto";
 import { archivePriorCosts, readProviderCost, writeProviderCost, writeReportedCost, stageMedianGapMs, type UsageEvent } from "../providers/provider_cost.ts";
@@ -531,15 +531,56 @@ export function recoverSessionWork(cfg: SessionRunnerConfig, run: { repoDir: str
   if (r.recovered.length > 0) cfg.emit?.("work.recovered", stage, { session_id: sessionId, files: r.recovered.reduce((n, x) => n + x.files, 0), stashes: r.recovered.map((x) => x.sha), from: "stash", when: `session ${when}` });
   if (r.kept.length > 0) cfg.emit?.("work.kept", stage, { session_id: sessionId, stashes: r.kept.map((x) => ({ ref: x.sha, reason: x.reason })) });
 }
+// A key block in a kept file: maskCaptured takes everything from a BEGIN line to its END line, or to the end of the text, so a script that only greps for the
+// BEGIN line would lose the rest of itself. Here a block is masked by its body (a run of 24 or more key characters), and a BEGIN line with none stays.
+const KEY_BEGIN = /(-----BEGIN [A-Z ]*PRIVATE KEY-----)/, KEY_SEP = String.raw`(?:\s|\\+[nr]|\\*["'][\s+\\,]+["'])`;
+const KEY_BODY = new RegExp(String.raw`^${KEY_SEP}*(?:(?:Proc-Type|DEK-Info): [^\n\\]*${KEY_SEP}+)*[A-Za-z0-9][A-Za-z0-9+/=]{23,}(?:${KEY_SEP}+[A-Za-z0-9+/=]+(?![^\s"'\\<]))*(?:${KEY_SEP}*-----END [A-Z ]*PRIVATE KEY-----)?`);
+/** A whole file Loki keeps (a proof script, a session's text), masked as captured output is. A second pass changes nothing. */
+export function maskKeptText(text: string): string {
+  const parts = text.split(KEY_BEGIN);
+  let out = maskCaptured(parts[0]!);
+  for (let i = 1; i < parts.length; i += 2) {
+    const rest = parts[i + 1]!, key = KEY_BODY.exec(rest);
+    out += key ? `[REDACTED:PRIVATE_KEY]${maskCaptured(rest.slice(key[0].length))}` : parts[i]! + maskCaptured(rest);
+  }
+  return out;
+}
+const maskValue = (v: unknown): unknown => typeof v === "string" ? maskKeptText(v) : Array.isArray(v) ? v.map(maskValue) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [maskKeptText(k), maskValue(x)])) : v;
+/** One JSON text masked value by value, so it stays JSON; null when it is not JSON. */
+function maskJson(s: string): string | null {
+  if (!/^\s*[{[]/.test(s)) return null;
+  try { const v = JSON.parse(s) as unknown, was = JSON.stringify(v), now = JSON.stringify(maskValue(v)); return now === was ? s : now; } catch { return null; }
+}
+/** Masks each regular text file below a folder of session files, in place: a line that is JSON by its values, the text between such lines whole. A file that
+ *  cannot be masked is not kept. */
+function maskFilesIn(dir: string): void {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const f = join(dir, e.name);
+    if (e.isDirectory()) { maskFilesIn(f); continue; }
+    if (!e.isFile()) continue;
+    try {
+      const bytes = readFileSync(f); if (bytes.includes(0)) continue;
+      const text = bytes.toString("utf8"), out: string[] = []; let plain: string[] = [], masked = maskJson(text);
+      if (masked === null) {
+        const flush = (): void => { if (plain.length) out.push(maskKeptText(plain.join("\n"))); plain = []; };
+        for (const l of text.split("\n")) { const j = maskJson(l); if (j === null) plain.push(l); else { flush(); out.push(j); } }
+        flush(); masked = out.join("\n");
+      }
+      if (masked !== text) writeFileSync(f, masked);
+    } catch { rmSync(f, { force: true }); }
+  }
+}
 /** What a session of BLIND_STAGES left behind, put with the run's withheld files: its reply, its brief, the commands it ran, and the agent's own
  *  transcript of it, however the session ended (one that ended in an error may have written tests that are used). A proof session's transcript goes later
- *  (stages/implement.ts thinProof, stages/prove.ts): that session is resumed. */
+ *  (stages/implement.ts thinProof, stages/prove.ts): that session is resumed. What is kept here is masked: nothing reads it back into a session. */
 export function keepAway(opts: Pick<SessionRunOptions, "stage" | "iterationId" | "cwd">, runDir: string | null, log: string): void {
   const cwd = opts.cwd ?? process.cwd(), left = [log, join(dirname(log), `iteration-${opts.iterationId}.brief`), runningFilePath(cwd, opts.iterationId)];
   if (opts.stage === "wall") left.push(...transcriptsOf(readSessionId(cwd, opts.iterationId)));
   try {
     if (runDir === null) throw new Error("no run folder");
-    setAside(left, withheldPath(runDir, join("sessions", opts.iterationId)));
+    const into = withheldPath(runDir, join("sessions", opts.iterationId));
+    setAside(left, into);
+    if (existsSync(into)) maskFilesIn(into);
   } catch {
     for (const f of left) rmSync(f, { recursive: true, force: true });
   }

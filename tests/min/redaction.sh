@@ -28,6 +28,8 @@
 # annotations stay readable. R1c (#792): a run token (lkr_) is masked whole and cut. R2 (#741): proofFacts masks its listing, tail and script text itself. R3 (#741): the repo card brief masks a setup run's
 # output. R4 (#739): keepRunFiles keeps a proof run folder's text files (no binary, link or node_modules), cut to 64 KB from the end, masked;
 # R4b: shallow files rank first, so a source tree the script built there does not crowd out a top-level log.
+# R5 to R5d: the kept proof script, a script taken over from an older run and a proof session's kept files hold no typed token or key body.
+# Planted fault for R5 (not yet seen red): keepProofScript writes `text` again in place of maskScript(text).
 # Expected red (not yet planted): R1 without Token in CAMEL_ASSIGNMENT; R2 without the .map(maskOutbound) in proofFacts; R3 with redactSecrets back.
 #
 # loki improve DATA (marks, agreement, the training export): tests/min/fixtures/improve/data.ts holds D1 to D9 and prints PASS or FAIL per leg. The
@@ -149,6 +151,27 @@ for (let i = 0; i < 60; i++) fs.writeFileSync(kc + "/run/app/src/f" + String(i).
 fs.writeFileSync(kc + "/run/server.log", "listening\n");
 const crowd = pf.keepRunFiles(kc + "/run", kc + "/out");
 res("R4b the top-level log is kept before a source tree fills the cap (" + crowd.length + " kept, first " + crowd[0] + ")", crowd.length === 40 && crowd[0] === "server.log");
+
+// R5: what Loki keeps of a proof session holds no typed token: the kept script, a script taken over from an older run, and the session's own files.
+process.env.HOME = "$T/r5home";
+const r5 = "$T/r5", r5s = r5 + "/scratch", r5run = r5 + "/runs/r5", wh = await import("$ROOT/loki-ts/src/util/withheld.ts"), se = await import("$ROOT/loki-ts/src/engine10/session.ts"), cr = await import("node:crypto");
+for (const d of [r5s, r5run, r5 + "/next", r5 + "/s2", r5 + "/old", r5 + "/wt/.loki"]) fs.mkdirSync(d, { recursive: true });
+const sha = (f: string) => cr.createHash("sha256").update(fs.readFileSync(f)).digest("hex"), pemHead = "-----BEGIN " + "PRIVATE KEY-----", pemBody = "MIIEvQIBADAN" + "BgkqhkiG9w0BAQEFAASC", last = 'loki_cmd 2 "the end" test -f README.md';
+const rawScript = 'loki_cmd 1 "x" curl -H "Authorization: Bearer ' + fullGh + '"\nloki_cmd 1 "no key" grep -c -- "' + pemHead + '" out.txt\nK="' + pemHead + "\n" + pemBody + "\n-----END " + 'PRIVATE KEY-----"\n' + last + "\n";
+fs.writeFileSync(r5s + "/" + pf.PROOF_SCRIPT, rawScript); fs.writeFileSync(r5s + "/" + pf.SETUP_FILE, "export T=" + fullGh + "\n");
+pf.keepProofScript(r5s, r5run);
+const keptAt = wh.withheldFile(r5run, pf.PROOF_SCRIPT), k1 = fs.readFileSync(keptAt, "utf8"), sha1 = sha(keptAt), keptSetup = fs.readFileSync(wh.withheldFile(r5run, pf.SETUP_FILE), "utf8");
+pf.keepProofScript(r5s, r5run); const sha2 = sha(keptAt); fs.copyFileSync(keptAt, r5s + "/" + pf.PROOF_SCRIPT); pf.keepProofScript(r5s, r5run);
+res("R5 keepProofScript keeps no raw token, says so on a last line, and a second pass keeps the same bytes", k1.includes("[REDACTED:GITHUB_TOKEN]") && !k1.includes(fullGh) && !keptSetup.includes(fullGh) && /\n# Loki masked 2 values [^\n]*\n$/.test(k1) && sha1 === sha2 && sha(keptAt) === sha1);
+res("R5b a check that only looks for a key's first line keeps itself and what follows; a key's body is masked", k1.includes('grep -c -- "' + pemHead + '" out.txt') && k1.includes(last) && !k1.includes(pemBody));
+const reuse = (path: string, id: string) => { fs.writeFileSync(r5 + "/next/continue.json", JSON.stringify({ continues: { run_id: id, proof: { path, sha256: sha(path) } } })); return pf.reusePriorProof(r5 + "/next", r5 + "/s2"); };
+fs.writeFileSync(r5 + "/old/" + pf.PROOF_SCRIPT, rawScript);
+const fromRaw = reuse(r5 + "/old/" + pf.PROOF_SCRIPT, "old"), rawCopied = fs.existsSync(r5 + "/s2/" + pf.PROOF_SCRIPT), fromMasked = reuse(keptAt, "r5");
+res("R5c reusePriorProof leaves an older script with a raw token and takes a masked one, whose hash stays true", fromRaw === null && !rawCopied && fromMasked?.sha256 === sha(r5 + "/s2/" + pf.PROOF_SCRIPT));
+const slog = r5 + "/wt/.loki/iteration-i1.log", row = JSON.stringify({ text: "key " + fullGh + "\n" + pemHead + "\n" + pemBody + "\n", n: 1 });
+fs.writeFileSync(slog, "said " + fullGh + "\n" + row + "\nplain\n"); se.keepAway({ stage: "prove", iterationId: "i1", cwd: r5 + "/wt" }, r5run, slog);
+const slines = fs.readFileSync(wh.withheldFile(r5run, "sessions/i1/0/iteration-i1.log"), "utf8").split("\n");
+res("R5d keepAway masks the session files it keeps and a JSON line stays JSON", !fs.existsSync(slog) && !slines.join("\n").includes(fullGh) && !slines.join("\n").includes(pemBody) && slines[0]!.includes("[REDACTED") && JSON.parse(slines[1]!).n === 1 && slines[2] === "plain");
 TS
 
 out="$(bun run "$T/redact-check.ts" 2>&1)"
