@@ -1,4 +1,4 @@
-// CPE-14: GET and PUT /v1/config for the repo's loki.yaml. Both live on the loopback-only router.
+// CPE-14: GET and PUT /v1/config for the repo's loki.yaml. Both live on the loopback-only router. GET also says where each setting comes from.
 // Writes keep comments (yaml Document API), are atomic (temp file plus rename in the same directory), use a sha256 ETag with If-Match,
 // and refuse anything that looks like a secret: loki.yaml stores env var NAMES only (schemas/loki-yaml.schema.json).
 import { createHash, randomBytes } from "node:crypto";
@@ -222,6 +222,44 @@ function atomicWrite(file: string, text: string, mode: number): void {
 const etagOf = (raw: string): string => `"${sha(raw)}"`;
 const norm = (h: string | undefined): string | null => (h ? h.trim().replace(/^W\//, "").replace(/^"|"$/g, "") : null);
 
+// Where each setting of loki.yaml comes from. The environment names are those of autonomy/lib/loki_yaml.py ENV_OVERRIDES, plus
+// LOKI_BUDGET_LIMIT, which wins over the per-run budget (loki-ts/src/e10ext/budget_cap.ts). Names only, never a value.
+const ENV_OF: Record<string, readonly string[]> = {
+  provider: ["LOKI_PROVIDER"],
+  "models.default": ["LOKI_MODEL_DEVELOPMENT"],
+  "models.cheap": ["LOKI_MODEL_FAST"],
+  "git.token_env": ["LOKI_GIT_TOKEN_ENV"],
+  concurrency: ["LOKI_BACKLOG_CONCURRENCY"],
+  "budgets.per_run_usd": ["LOKI_BUDGET_LIMIT", "LOKI_BUDGET_PER_RUN_USD"],
+  "budgets.per_run": ["LOKI_BUDGET_LIMIT"],
+  "budgets.per_day_usd": ["LOKI_BUDGET_PER_DAY_USD"],
+  "notifications.slack_webhook_env": ["LOKI_SLACK_WEBHOOK_ENV"],
+};
+
+/** Settings a pull request cannot set: receipts.pr_comment and knowledge.write are read at the run's base commit (util/receipt_record.ts,
+ *  e10ext/knowledge_facts.ts); session.keep_env is read only from the person's own settings file on this machine (util/credential_env.ts). */
+export const HOST_ONLY: readonly string[] = ["receipts.pr_comment", "knowledge.write", "session.keep_env"];
+
+/** The keys the schema names, in its order. A list and a map of names (workspaces) are one key; a key the schema says is no longer used is left out. */
+function schemaKeys(s: Schema & { description?: string }, path = ""): string[] {
+  if (s.properties) return Object.entries(s.properties).flatMap(([k, v]) => schemaKeys(v, path ? `${path}.${k}` : k));
+  return /^not (used|needed) any ?more/.test(s.description ?? "") ? [] : [path];
+}
+
+export type SettingSource = { key: string; from: "loki.yaml" | "environment" | "default"; set_by_repo: boolean; env?: string };
+
+/** One row per schema key. The environment wins over loki.yaml; set_by_repo says the repository's file names the key, whichever one wins. */
+export function settingSources(config: Json, env: Record<string, string | undefined>): SettingSource[] {
+  return schemaKeys(schema as Schema).map((key) => {
+    let at: Json = config;
+    for (const k of key.split(".")) at = isObj(at) && Object.hasOwn(at, k) ? at[k] : undefined;
+    const set_by_repo = at !== undefined;
+    const name = ENV_OF[key]?.find((n) => (env[n] ?? "") !== "");
+    if (name) return { key, from: "environment", set_by_repo, env: name };
+    return { key, from: set_by_repo ? "loki.yaml" : "default", set_by_repo };
+  });
+}
+
 export function mount(ctx: RouteCtx): void {
   const { act, db, repoDir, local } = ctx;
 
@@ -243,12 +281,15 @@ export function mount(ctx: RouteCtx): void {
       const doc = parseDocument(raw);
       let config: Json = {};
       let errors: string[] = doc.errors.map((e) => e.message.split("\n")[0]!);
-      if (!errors.length) {
+      let readable = !errors.length;
+      if (readable) {
         config = doc.toJS({ maxAliasCount: 20 }) ?? {};
-        if (tooDeep(config)) { config = {}; errors = ["(root): nested too deeply"]; } else errors = validateConfig(config);
+        if (tooDeep(config)) { config = {}; readable = false; errors = ["(root): nested too deeply"]; } else errors = validateConfig(config);
       }
       c.header("ETag", etagOf(raw));
-      return c.json({ path: "loki.yaml", exists: r.exists, etag: etagOf(raw), config, errors });
+      // A file that could not be read says nothing about where a setting comes from, so no row is claimed.
+      const sources = readable ? settingSources(config, process.env) : [];
+      return c.json({ path: "loki.yaml", exists: r.exists, etag: etagOf(raw), config, errors, sources, host_only: HOST_ONLY });
     } catch (e) {
       return deny(c, "config.read", 422, `loki.yaml could not be read safely: ${(e as Error).message.split("\n")[0]}`);
     }
