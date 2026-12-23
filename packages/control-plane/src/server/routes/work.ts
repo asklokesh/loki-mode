@@ -14,6 +14,7 @@ import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { askedView, currentActor, runInOrg, viewOf } from "../auth.ts";
 import { covers, within, type View } from "../../db/company.ts";
+import { orgRepos, type ScopedActor } from "../../db/tenancy.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
 import { displayLabel, holdClassOf, WORDS_PR_NEXT } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
@@ -291,6 +292,17 @@ function inRepo(db: Db, repo: string) {
   if (r.includes("/")) return sql`(lower(${runs.originRepo}) = ${r} or ${named})`;
   const folders = folderSources(db, r);
   return sql`(lower(${runs.originRepo}) = ${r} or substr(lower(${runs.originRepo}), length(${runs.originRepo}) - ${r.length}) = ${`/${r}`} or ${folders.length ? sql`(${runs.originRepo} is null and ${inArray(runs.sourceId, folders)})` : sql`1 = 0`})`;
+}
+
+/** True when the repository is one of this person's organisation (or of the company it is in), held people only theirs: listed for the organisation, or holding a run they may read. */
+function seesRepo(db: Db, who: ScopedActor, repo: string): boolean {
+  if (!who.orgId) return false;
+  const r = repo.toLowerCase(), is = (full: string): boolean => (r.includes("/") ? full === r : full === r || full.endsWith(`/${r}`));
+  const orgs = [who.orgId, ...(who.company?.orgs ?? [])];
+  const listed = orgs.flatMap((o) => (o === who.orgId && who.repos !== null ? who.repos : orgRepos(db, o))).some((x) => is(x.toLowerCase()));
+  if (listed) return true;
+  return db.selectDistinct({ org: runs.orgId, repo: runs.originRepo }).from(runs).where(inRepo(db, r)).all()
+    .some((x) => covers({ orgs: [who.orgId], repos: who.repos }, x.org, x.repo) || (x.org !== null && who.company !== null && who.company.orgs.includes(x.org)));
 }
 
 export interface PrRead { state: string; draft: boolean | null; merged_at: string | null; checked_at: string }
@@ -627,6 +639,9 @@ export function mount(ctx: RouteCtx): void {
   };
   app.get("/v1/work", (c) => {
     const q = c.req.query();
+    // a person asking for a repository outside what they may see is told what they are told for one that does not exist: a list of zeros would read as their own, empty
+    const who = currentActor();
+    if (q.repo && q.repo.length <= 200 && who && who.kind !== "owner" && !seesRepo(db, who, q.repo)) return c.json({ error: "There is no repository with this name that you can see.", code: "repo_unknown" }, 404);
     if (q.state !== undefined || q.sort !== undefined || q.dir !== undefined || q.format !== undefined || q.person !== undefined || q.proof !== undefined) return listIndexed(c, q);
     if (q.label !== undefined && !Object.hasOwn(LABELS, q.label)) return c.json({ error: `label must be ${Object.keys(LABELS).join(", ")}` }, 400);
     if (q.bucket !== undefined && !BUCKETS.has(q.bucket)) return c.json({ error: "bucket must be needs, running, delivered, history or all" }, 400);

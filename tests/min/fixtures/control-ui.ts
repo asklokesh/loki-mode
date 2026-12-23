@@ -2055,6 +2055,22 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const p = await open(`${E}#repo/${encodeURIComponent(ROOT.split("/").pop()!)}`, 1280, "light", "text=This Hub has no work under this repository name.");
         eq(await p.evaluate(() => document.querySelectorAll(".lk-note.lk-bad").length), 0, "red text"); await p.close();
       });
+      await leg("frame D2d: a person of an organisation who opens a repository outside it is told there is none they can see, with no tile and no zero", async () => {
+        const ten = await import(join(ROOT, "packages/control-plane/src/db/tenancy.ts"));
+        const t = createApp({ dbPath: join(box, "tenant.db"), uiDir: dist, repoDir: ROOT, loopbackOnly: true, token: "d2d-owner", tenancy: true, ghImpl: async () => ({ code: 1, stdout: "", stderr: "stub" }) });
+        ten.createOrg(t.db, { id: "acme" }); ten.createOrg(t.db, { id: "beta" }); ten.addProjectRepos(t.db, { orgId: "acme", repos: ["acme/api"] }); ten.addProjectRepos(t.db, { orgId: "beta", repos: ["beta/web"] });
+        ten.createUser(t.db, { id: "alice" }); ten.setMembership(t.db, { orgId: "acme", userId: "alice", role: "member" });
+        const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: t.app.fetch });
+        try {
+          const at = `http://127.0.0.1:${srv.port}/`, p = await open(`${at}#token=${ten.createToken(t.db, { orgId: "acme", name: "alice", userId: "alice" }).token}`, 1280, "light", ".nav");
+          for (const repo of ["beta/web", "nobody/nothing"]) {
+            await p.goto(`${at}#repo/${encodeURIComponent(repo)}`); await p.waitForSelector("text=There is no repository with this name that you can see.");
+            eq(await p.evaluate(() => document.querySelectorAll("[data-testid=tile], .lk-note.lk-bad").length), 0, `${repo}: tiles or red text`);
+          }
+          await p.goto(`${at}#repo/${encodeURIComponent("acme/api")}`); await p.waitForSelector("[data-testid=tile]");
+          await p.close();
+        } finally { srv.stop(true); t.close?.(); }
+      });
       await leg("frame D2c: a folder with no remote is on the Repositories page, its own page holds its work, All work narrows to it, and nothing says Loki did not work there; a recorded repository with no run is listed too", async () => {
         const p = await open(`${W}#repo/plain-folder`, 1280, "light", "tr[data-row]");
         const text = (): Promise<string> => p.evaluate(() => document.body.innerText);

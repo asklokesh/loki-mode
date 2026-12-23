@@ -114,7 +114,11 @@ export function useRepoKnown(name: string | null, repos: readonly string[], load
     if (!name || named || loading) return;
     let alive = true;
     const put = (known: boolean): void => { if (alive) setA({ name, known }); };
-    getRepoIssues(name).then(() => put(true), (e: unknown) => put(!isUnknownRepo(e)));
+    // the issues route is the Hub owner's: a person of an organisation (403) is answered by the work list, which refuses a repository they cannot see
+    getRepoIssues(name).then(() => put(true), (e: unknown) => {
+      if (e instanceof HttpError && e.status === 403) void getWork({ repo: name, limit: 1 }).then(() => put(true), (x: unknown) => put(!isUnknownRepo(x)));
+      else put(!isUnknownRepo(e));
+    });
     return () => { alive = false; };
   }, [name, named, loading]);
   return named ? true : a && a.name === name ? a.known : null;
