@@ -107,8 +107,14 @@ export const href = {
   /** one change in every repository, or the page of all of them */
   wide: (id?: string): string => (id ? `#wide/${encodeURIComponent(id)}` : "#wide"),
 };
-/** Rewrites the current hash's filters, keeping its path (a list's filter bar calls this). */
-export function setQuery(q: Readonly<Record<string, string | null | undefined>>): void { location.hash = withQuery(location.hash || "#", q); }
+/** Rewrites the current hash's filters, keeping its path (a list's filter bar calls this). The page hears of it at once, not on the browser's later event:
+ *  a box whose words are kept in the address would otherwise be set back to the old words between two keys, and lose what was typed. */
+export function setQuery(q: Readonly<Record<string, string | null | undefined>>): void {
+  const next = withQuery(location.hash || "#", q);
+  if (next === location.hash) return;
+  history.pushState(history.state, "", next);
+  dispatchEvent(new HashChangeEvent("hashchange"));
+}
 export function useRoute(): Route {
   const [r, set] = useState<Route>(() => parse(location.hash));
   useEffect(() => {

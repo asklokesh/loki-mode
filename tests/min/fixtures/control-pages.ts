@@ -682,16 +682,18 @@ await leg("1003 viewer: a person who is no admin is shown one sentence instead o
 
 // ---- #814: what a person types. The fields themselves are typed into in a browser (control-ui.ts, hub-pages.ts FIELDS); here is what the server does with it ----
 await leg("814 every field: each text field of the Hub's source is in the list the browser types into, so a new one cannot be left out", async () => {
-  const { FIELDS, SAME } = await import("./hub-pages.ts");
+  const { FIELDS, NOT_TYPED, SAME } = await import("./hub-pages.ts");
   const { readdirSync, readFileSync } = await import("node:fs");
   const dir = join(UI, "src/components");
   const found: Record<string, number> = {};
   for (const f of readdirSync(dir).filter((x) => x.endsWith(".tsx"))) {
-    const n = [...readFileSync(join(dir, f), "utf8").matchAll(/<(?:textarea|input)\s(?![^>]*type="(?:checkbox|radio)")/g)].length;
+    // the parts TextField and TextArea are how most pages draw a box; a bare input or textarea counts too
+    const n = [...readFileSync(join(dir, f), "utf8").matchAll(/<(?:textarea|input|TextField|TextArea)\s(?![^>]*type="(?:checkbox|radio)")/g)].length
+      - NOT_TYPED.filter((x) => x.file === f).reduce((sum, x) => sum + x.n, 0);
     if (n) found[f] = n;
   }
   const listed: Record<string, Set<string>> = {};
-  for (const f of FIELDS) (listed[f.file] ??= new Set()).add(f.box);
+  for (const f of FIELDS.filter((x) => !x.again)) (listed[f.file] ??= new Set()).add(f.box);
   const have = Object.fromEntries(Object.entries(listed).map(([f, boxes]) => [f, boxes.size + (SAME[f] ?? 0)]));
   eq(Object.entries(have).sort(), Object.entries(found).sort(), "fields listed, and fields in the source");
 });

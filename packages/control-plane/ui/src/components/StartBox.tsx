@@ -68,7 +68,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [text, setText] = useState("");
   const [choices, setChoices] = useState<RepoChoice[] | null>(null);
   const [pick, setPick] = useState(""); // the repository the person chose (a folder name); "" is none: words then start a new app
-  const [app, setApp] = useState(""); // the new folder's name, once the person edited it
+  const [app, setApp] = useState<string | null>(null); // the new folder's name, once the person edited it; emptied it stays empty while they type another
   const [choice, setChoice] = useState<RunChoice>(NO_CHOICE);
   const [budget, setBudget] = useState("");
   const [split, setSplit] = useState(false);
@@ -94,7 +94,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const asIssue = read.kind === "issue";
   const repoValue = asIssue ? read.choice?.value ?? null : read.kind === "idea" ? chosen?.value ?? null : null;
   const newApp = read.kind === "idea" && !chosen;
-  const appName = newApp ? (app.trim() || appNameFrom(text)) : "";
+  const appName = newApp ? (app?.trim() || appNameFrom(text)) : "";
   const goalIssue = (goal || wide) && asIssue; // a long goal, and a change in every repository, are written in words
   const words = read.kind !== "repository" && read.kind !== "pull" && text.trim() !== "";
   const can = canDo("start", caps), queueLine = startQueueLine(caps);
@@ -118,7 +118,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         return;
       }
       const r = await sendJson<StartAck>("POST", "/v1/start", body());
-      noted(r, kindOf()); setText(""); setApp(""); setGoal(false); onStarted();
+      noted(r, kindOf()); setText(""); setApp(null); setGoal(false); onStarted();
       if (goal) for (const ms of [3000, 8000, 20000]) setTimeout(() => readGoals(true), ms);
       if (newApp) void loadChoices(); // the new folder is a repository from now on
     } catch (e) { fail(e); } finally { setBusy(false); }
@@ -135,7 +135,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     setBusy(true); setErr(null);
     try {
       const r = await startContract(contract.id) as StartAck;
-      noted(r, kindOf()); setContract(null); setText(""); setApp(""); onStarted();
+      noted(r, kindOf()); setContract(null); setText(""); setApp(null); onStarted();
     } catch (e) { fail(e); } finally { setBusy(false); }
   };
   const addIt = async (): Promise<void> => {
@@ -163,7 +163,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       ) : null}
       <div className="lk-sect">
         {wide ? null : <Field label="Where">{(p) => <Select id={p.id} label="Where" value={pick} disabled={asIssue && read.own} onChange={setPick} options={[{ value: "", label: "A new app" }, ...list.map((c) => ({ value: c.value, label: c.label === c.value ? c.label : `${c.label} (${c.value})` }))]} />}</Field>}
-        {newApp && words && !wide ? <TextField label="Folder name" value={app || appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" /> : null}
+        {newApp && words && !wide ? <TextField label="Folder name" value={app ?? appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" /> : null}
         <Checkbox label="Work on it in parts (a long goal)" checked={goal} onChange={(v) => { setGoal(v); if (v) setWide(false); }} />
         <p className="lk-help" id={`${ids}-goal`}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</p>
         <Checkbox label="In every repository it applies to" checked={wide} onChange={(v) => { setWide(v); if (v) setGoal(false); }} />
