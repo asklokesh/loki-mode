@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A reviewer's finding on a pull request stays open until Loki shows it is fixed.** `loki verify-pr` counts every finding Loki's receipts on the pull request leave open, and clears one only when a later signed receipt names it as closed. When the key of the machine that signed it is not known, the answer says which key to add.
 - A finding whose fix was later taken back is open again.
 - `loki receipt badge`, `loki receipt md` and `loki receipt list` show the label a receipt has under today's rule, so a run with a reviewer's finding still open no longer gets the VERIFIED badge.
+- The Hub reads a receipt longer than one megabyte like any other, and a receipt that cannot be read no longer leaves a run marked Verified.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.

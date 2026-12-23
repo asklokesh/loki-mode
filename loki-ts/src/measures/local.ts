@@ -6,10 +6,9 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { personOfRun } from "../e10ext/runner_report.ts";
 import { readEvents } from "../engine10/events.ts";
-import { readReceiptJson } from "../engine10/hold_labels.ts";
 import { deployEnds, readShip } from "../ship/ledger.ts";
 import { readOutcomes, recordDir, repoId, repoRuns, type RunOutcome } from "../util/repo_record.ts";
-import { projectRun, titleOf } from "../../../packages/control-plane/src/server/runs.ts";
+import { projectRun, titleOf } from "../../../packages/control-plane/src/server/runs.ts"; import { runJsonState } from "../../../packages/control-plane/src/server/diffstat.ts";
 import { effectiveVerdict } from "../../../packages/control-plane/src/server/integrity.ts";
 import { appFolders, groupOf, hiddenRun, waitingOf } from "../../../packages/control-plane/src/server/routes/work.ts";
 import { currentLabel } from "../engine10/types.ts";
@@ -29,7 +28,7 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
   const here = ((): string => { try { return realpathSync(repoDir); } catch { return repoDir; } })(), appOf = appFolders();
   const groups = new Map<string, Piece>(), commands = new Set<string>();
   const runs = repoRuns(repoDir).map((r) => ({ r, evs: readEvents(join(r.dir, "events.jsonl")) })).filter((x) => x.evs.length > 0);
-  const rows = runs.map(({ r, evs }) => ({ evs, row: projectRun(evs, "local", r.id, () => readReceiptJson(join(r.dir, "receipt.json"))) })).sort((a, b) => (a.row.startedAt ?? "").localeCompare(b.row.startedAt ?? "") || (a.row.runId < b.row.runId ? 1 : -1));
+  const rows = runs.map(({ r, evs }) => ({ evs, row: projectRun(evs, "local", r.id, () => runJsonState(r.dir, "receipt.json")) })).sort((a, b) => (a.row.startedAt ?? "").localeCompare(b.row.startedAt ?? "") || (a.row.runId < b.row.runId ? 1 : -1));
   const ids = new Set(rows.map((x) => x.row.runId));
   const id = repoId(repoDir), outcomes = readOutcomes(recordDir(id));
   for (const { evs, row } of rows) {
