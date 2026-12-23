@@ -7,9 +7,13 @@
 // It also serves what a repository's loop holds and what Loki may do alone there (13.22.0): GET /v1/learning and the four acts on it (try a note or take it
 // back; allow a kind of change or take that back). The loop, the policy and their sentences are loki-ts's (metrics/improve_loop.ts, ship/merge_policy.ts,
 // metrics/scorecard.ts); here they are held to the caller's organisation, an act is for a person only, and each act leaves one audit row.
+//
+// And it reads reviews by itself (13.29.0): once a change's pull request is merged or closed, what the reviewers wrote is stored as proposed notes
+// (loki-ts util/pr_lessons.ts learnFromPr, which starts no model call; a proposed note reaches no run until a person approves it).
 import { readFileSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join, sep } from "node:path";
+import type { Database } from "bun:sqlite";
 import { and, asc, eq } from "drizzle-orm";
 import type { Context } from "hono";
 import type { Db } from "../../db/migrate.ts";
@@ -29,6 +33,8 @@ import { cardParts, peopleRecord, type CardParts } from "../../../../../loki-ts/
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { allowAlone, aloneState, takeBackAlone } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
+import { approvalOn, approvedOnBase, learnFromPr, loadLessons, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
+import { stoppedFor } from "../stopper.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
 import { repoDirsOf } from "./workspace.ts";
@@ -118,6 +124,7 @@ export interface LearningIo {
   takeBackAlone: (repoDir: string, kind: string, a: { by: string | null; why: string }) => Promise<Said>;
   cardParts: (repoDir: string) => Promise<CardParts | null>;
   peopleRecord: (p: CardParts) => Promise<unknown>;
+  learn: (repoDir: string, pr: string) => Promise<LearnResult>;
 }
 /** The one seam between these routes and loki-ts, so a test can stand in for it. */
 export const learningIo: LearningIo = {
@@ -128,6 +135,7 @@ export const learningIo: LearningIo = {
   takeBackAlone: (d, kind, a) => takeBackAlone(d, kind, a),
   cardParts: (d) => cardParts(d),
   peopleRecord: async (p) => peopleRecord(p),
+  learn: (d, pr) => learnFromPr(d, pr),
 };
 
 export const NO_CHECKOUT = "This repository has no checkout on the machine that serves this page. Its notes and what Loki may do alone are read where it is: loki improve loop, loki merge policy.";
@@ -140,8 +148,84 @@ const signer = (): string => {
   return a?.kind !== "user" && personOf(name).startsWith("error:") ? userInfo().username : name; // a user's name that cannot be signed is refused, never swapped
 };
 
+const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\/?$/;
+const READ_MS = 60_000;
+
+/** One pass: every merged or closed pull request with a checkout here and no look yet, one at a time. A failed look is tried again only when the
+ *  pull request's state was read again after it. A closed, unmerged one is read only where LOKI_LESSONS_REJECTED=1, as learnFromPr requires. */
+export async function readReviews(db: Db, sqlite: Database): Promise<void> {
+  if (!approvalOn()) return; // a note would be read by runs with nobody's yes
+  const owner = (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
+  const rows = sqlite.query("select c.org_id org_id, c.pr_url pr_url, p.state state, p.checked_at checked_at from changes c join pr_state p on p.pr_url = c.pr_url where lower(p.state) in ('merged', 'closed')").all() as { org_id: string | null; pr_url: string; state: string; checked_at: string }[];
+  const seen = new Set<string>();
+  for (const r of rows) {
+    const m = PR_URL.exec(r.pr_url);
+    if (!m) continue;
+    if (r.state.toLowerCase() === "closed" && process.env["LOKI_LESSONS_REJECTED"] !== "1") continue;
+    const org = r.org_id ?? owner, repo = m[1]!, pr = Number(m[2]), key = `${org}\0${repo}\0${pr}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (org !== owner && tenantOf(db, repo) !== org) continue;
+    if (stoppedFor(sqlite, { org })) continue;
+    const look = sqlite.query("select state, at from learn_looks where org_id = ? and repo = ? and pr = ?").get(org, repo, pr) as { state: string; at: string } | null;
+    if (look && (look.state === "read" || r.checked_at <= look.at)) continue;
+    const dir = repoDirsOf(db, repo)[0];
+    if (!dir) continue;
+    const row = (result: "intent" | "ok" | "failed", say: string): void => {
+      audit(db, { kind: "learning.review.read", target: `${repo}#${pr}`, result, org, detail: JSON.stringify({ trace_id: null, source: null, run: null, goal: null, work: null, session: null, say }) });
+    };
+    row("intent", "read what the reviewers wrote");
+    let state: "read" | "failed" = "read", added = 0, note: string | null = null;
+    try {
+      const got = await learningIo.learn(dir, `${repo}#${pr}`);
+      added = got.added;
+      note = got.reason ? cleanQuoted(got.reason, 300) : null;
+    } catch (e) {
+      state = "failed";
+      note = why(e);
+    }
+    sqlite.query("insert into learn_looks (org_id, repo, pr, state, added, note, at) values (?, ?, ?, ?, ?, ?, ?) on conflict (org_id, repo, pr) do update set state = excluded.state, added = excluded.added, note = excluded.note, at = excluded.at")
+      .run(org, repo, pr, state, added, note, new Date().toISOString());
+    row(state === "read" ? "ok" : "failed", note ?? `${added} notes proposed`);
+  }
+}
+
+/** A note from a review that no run reads yet. The words are the reviewer's: data, shown as text. */
+export interface ReviewNote { id: string; text: string; pr_url: string; number: number }
+export interface LearningRead { changes: number; notes_waiting: number; last_at: string | null; say: string }
+
+/** What GET /v1/learning says about the reviews of one repository. */
+function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | null): { read: LearningRead; review_notes: ReviewNote[] } {
+  let changes = 0, last_at: string | null = null;
+  try {
+    const got = sqlite.query("select count(*) n, max(at) last_at from learn_looks where org_id = ? and lower(repo) = lower(?) and state = 'read'").get(org, repo) as { n: number; last_at: string | null } | null;
+    changes = Number(got?.n ?? 0);
+    last_at = got?.last_at ?? null;
+  } catch { /* a store without the table has read nothing */ }
+  const waiting = dir ? loadLessons(dir).filter((l) => l.approval?.state === "proposed" && l.source?.pr.toLowerCase().startsWith(`${repo.toLowerCase()}#`)) : [];
+  const onBase = dir && waiting.length ? approvedOnBase(dir) : new Set<string>();
+  const review_notes = waiting.filter((l) => !onBase.has(l.id)).map((l) => ({ id: l.id, text: cleanQuoted(l.text, 4000), pr_url: l.source.pr_url, number: Number(l.source.pr.split("#")[1]) }));
+  const n = review_notes.length;
+  const counted = changes ? `Loki read the review of ${changes} ${changes === 1 ? "change" : "changes"}; ${n} ${n === 1 ? "note waits" : "notes wait"} for you.` : n ? `${n} ${n === 1 ? "note waits" : "notes wait"} for you.` : "Loki has read no review yet.";
+  const say = approvalOn() ? counted : "Loki does not read reviews by itself here: LOKI_PR_LESSONS_APPROVAL is off, so a run would read a note nobody approved.";
+  return { read: { changes, notes_waiting: n, last_at, say }, review_notes };
+}
+
 /** The five /v1/learning routes. */
 function mountLearning(ctx: RouteCtx): void {
+  const sqlite = ctx.sqlite ?? ctx.db.$client;
+  let reading = false;
+  // the app other machines reach is a second one of this process: one pass is enough
+  const timer = ctx.far ? null : setInterval(() => {
+    if (reading) return;
+    reading = true;
+    // a closed database ends the loop
+    void readReviews(ctx.db, sqlite).catch((e) => {
+      if (/closed/i.test(String(e))) clearInterval(timer!);
+      else process.stderr.write(`loki-control: reading reviews: ${why(e)}\n`);
+    }).finally(() => { reading = false; });
+  }, READ_MS);
+  timer?.unref?.();
   /** The owner reads every repository; anyone else, those of their own organisation. */
   const inOrg = (repo: string): boolean => {
     const a = currentActor();
@@ -154,7 +238,8 @@ function mountLearning(ctx: RouteCtx): void {
     if (!REPO_NAME.test(repo)) return c.json({ error: "name the repository as owner/name", code: "repo_required" }, 400);
     if (!inOrg(repo)) return c.json(notFound, 404);
     const dir = repoDirsOf(ctx.db, repo)[0];
-    if (!dir) return c.json({ repo, local: false, say: NO_CHECKOUT });
+    const reviews = reviewsOf(sqlite, tenantOf(ctx.db, repo) ?? "", repo, dir ?? null);
+    if (!dir) return c.json({ repo, local: false, say: NO_CHECKOUT, ...reviews });
     const said: { loop_say?: string; alone_say?: string; people_say?: string } = {};
     let loop: LearningLoop | null = null, alone: LearningAlone | null = null, people: unknown = null;
     try { loop = await learningIo.loopView(dir); } catch (e) { said.loop_say = `What Loki learned here could not be read: ${why(e)}`; }
@@ -172,7 +257,7 @@ function mountLearning(ctx: RouteCtx): void {
     // letting a kind merge without a reviewer is an administrator's; taking it back is not
     const admin = !a || a.kind === "owner" || a.scopes.includes("org:admin");
     if (can_act && !admin && alone) alone = { ...alone, kinds: alone.kinds.map((x) => (x.can.includes("allow") ? { ...x, can: x.can.filter((w) => w !== "allow"), say: `${x.say ?? ""} An administrator can allow it.`.trim() } : x)) };
-    return c.json({ repo, local: true, loop, alone, people, can_act, ...said });
+    return c.json({ repo, local: true, loop, alone, people, can_act, ...reviews, ...said });
   });
 
   /** One act: the guards in order, the function, and one audit row whatever the answer. */
