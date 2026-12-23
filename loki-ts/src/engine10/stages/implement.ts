@@ -23,7 +23,7 @@ import { NAMED_SITE_LINE, namedSites, namedSitesEnabled, type ContinueRecord, as
 import { INTERRUPTED_BRIEF, interruptedSession, planChain, readSessionId } from "../../runner/session_resume.ts"; import { FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, runNames } from "../../util/intent_card.ts";
 import { routerEnabled } from "../../runner/router/flag.ts";
 import { buildModelNow, buildPin, envOverride, redoOnNext } from "../../runner/router/policy.ts";
-import { bareRun, defaultBudgetsOn, noProgressRounds, type ImplementExit, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult, type TestMap, type TestRef, taskBlock } from "../types.ts";
+import { bareRun, defaultBudgetsOn, noProgressRounds, type ImplementExit, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult, type TestMap, type TestRef, taskBlock, type EventType } from "../types.ts";
 import { safeGit } from "../../util/safe_git.ts"; import { maskForModel } from "../../util/redact.ts"; import { runPickedChoice, sha256 } from "./seal.ts";
 import { adviceBlock, assumptionOf, consultEnabled, judge, neverStopActive, runConsult, type NeverStopRecord } from "../../features/opus_consult.ts"; import { currentDiff } from "../../runner/session_resume.ts";
 import { assumptionsBlock, rankedRemedyBlock, rankedRemedyEnabled } from "../../features/spec_ambiguity.ts";
@@ -316,6 +316,10 @@ export const reviewBesideProofOn = (env: NodeJS.ProcessEnv = process.env): boole
  *  (the reviewer reads the live checkout, so a read that overlapped a transient edit is never trusted). Pure. */
 export const earlyReadUsable = (s: { tree0: string | null; tree: string | null; restored: string[]; created: string[]; runRestored: string[] }): boolean =>
   !!s.tree0 && s.tree === s.tree0 && s.restored.length === 0 && s.created.length === 0 && s.runRestored.length === 0;
+/** The author turn left the tree Loki already measured: no file in the turn's diff and the same tree hash. Pure. */
+export const sameTreeAsMeasured = (paths: readonly string[], before: string | null, after: string | null): boolean => paths.length === 0 && !!before && before === after;
+/** A measurement that may stand for a second run of the same tree. A turn can change what git ignores (installed packages, a local database), so anything short of a whole pass is run again. */
+export const passedWhole = (r: ProofRerun | null): boolean => !!r && r.exit === 0 && !r.refused && r.failed === 0 && !r.not_run && (r.checks ?? []).every((c) => c.ok);
 export const thinNotRun = (reason: string): ThinProofResult => ({ proof_author: { status: "not run", reason, iteration_ids: [], restored: [], created: [], rounds: 0 }, fix_turn: null, still_open: null });
 /** One run of Loki's own copy of the proof script on this tree, and on the base when it passes in full, with its events and its round on record. */
 async function measureProof(ctx: RunContext, signal: AbortSignal, rounds: ThinProofDeps["proofRounds"]): Promise<{ pr: ProofRerun | null; pb: ProofBase | null }> {
@@ -356,6 +360,12 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   writeProofKit(sd.dir, labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks);
   for (const f of [SETUP_FILE, SETUP_FIX_FILE]) if (existsSync(join(d.scratch.dir, f))) copyFileSync(join(d.scratch.dir, f), join(sd.dir, f)); // what the repo card handed the author
   const measure = (): Promise<{ pr: ProofRerun | null; pb: ProofBase | null }> => measureProof(ctx, signal, d.proofRounds);
+  const keptProof = async (paths: readonly string[], before: string | null, last: ProofRerun | null): Promise<boolean> => { // true: the earlier result of this same tree stands, and no second run is made
+    const after = await worktreeTree(ctx.repoDir);
+    if (!sameTreeAsMeasured(paths, before, after) || !passedWhole(last)) return false;
+    ctx.emit("proof.kept" as string as EventType, "implement", { round: d.proofRounds.length, reason: "same tree", tree: after!.slice(0, 12) });
+    return true;
+  };
   const provers: string[] = [], transcripts = (): string[] => provers.flatMap((id) => transcriptsOf(readSessionId(ctx.repoDir, id)));
   const toAuthor = async (found: string[], failing: string, text: string): Promise<boolean> => {
     const reopen = closeToSessions([sd.dir]), back = setAside(transcripts(), withheldPath(ctx.runDir, "sessions"));
@@ -401,11 +411,12 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   // T5: the one author turn after the first session; T6: Loki's copy again, and the turn is undone when a check that passed before it fails after it
   let fix: ThinProofResult["fix_turn"] = null, stillOpen: string[] | null = null, pr2: ProofRerun | null = null, pb2: ProofBase | null = null, wrong: string[] = [];
   const revRounds: NonNullable<ThinProofResult["review_rounds"]> = []; // filled as each turn's facts are written; the last one after the closing read, which the stage runs when this has returned
+  let stale = false; // a second run that gave no result: the last result held is then of an older tree and is never kept for this one
   if (text && d.author && !signal.aborted) {
     const pre = snapshotDiff(ctx.repoDir, ctx.baseSha); noteBuilt(ctx.runDir, ctx.repoDir, ctx.baseSha);
     if (await toAuthor(handFound, failing, text)) {
       const paths = turnChangedPaths(pre, snapshotDiff(ctx.repoDir, ctx.baseSha)); wrong = checkWrongLines(d.reply());
-      if (pr1 && !signal.aborted && existsSync(withheldFile(ctx.runDir, PROOF_SCRIPT))) ({ pr: pr2, pb: pb2 } = await measure()); // Loki's own copy, never one from a directory a session works in
+      if (pr1 && !signal.aborted && existsSync(withheldFile(ctx.runDir, PROOF_SCRIPT)) && !(await keptProof(paths, tree, pr1))) { ({ pr: pr2, pb: pb2 } = await measure()); stale = !pr2; } // Loki's own copy, never one from a directory a session works in
       const regressed = pr1 && pr2 ? regressedChecks(pr1.checks, pr2.checks) : [];
       if (regressed.length) { try { restoreTurnPaths(ctx.repoDir, ctx.baseSha, pre, paths); } catch { /* the closing read then reads what is left */ } fix = { undone: true, regressed, paths }; stillOpen = handFound.map((f) => f.slice(0, 300)); }
       else fix = { undone: false, paths };
@@ -424,7 +435,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     if (!text || !(await toAuthor(again, "", text))) break;
     const paths = turnChangedPaths(pre, snapshotDiff(ctx.repoDir, ctx.baseSha)); wrong = [...wrong, ...checkWrongLines(d.reply())];
     let prN: ProofRerun | null = null, pbN: ProofBase | null = null;
-    if (before && !signal.aborted && existsSync(withheldFile(ctx.runDir, PROOF_SCRIPT))) ({ pr: prN, pb: pbN } = await measure());
+    if (before && !signal.aborted && existsSync(withheldFile(ctx.runDir, PROOF_SCRIPT)) && !(await keptProof(paths, t, stale ? null : before))) { ({ pr: prN, pb: pbN } = await measure()); stale = !prN; }
     const regressed = before && prN ? regressedChecks(before.checks, prN.checks) : [];
     if (regressed.length) { try { restoreTurnPaths(ctx.repoDir, ctx.baseSha, pre, paths); } catch { /* the closing read then reads what is left */ } d.rounds?.turn({ raised: again, declined: declinedLines(d.reply()).size, paths, kept: false, recorded: (f) => revRounds.push({ ...f, regressed }) }); stillOpen = again.map((f) => f.slice(0, 300)); break; }
     d.rounds?.turn({ raised: again, declined: declinedLines(d.reply()).size, paths, kept: true, recorded: (f) => revRounds.push(f) }); fix = { undone: false, paths: [...new Set([...fix.paths, ...paths])] };
@@ -436,7 +447,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     const noCheck = asks.flatMap((l, i) => { const e = last.lines[String(i + 1)]; return optionalAsk(l) || (e && e.proved + e.failed + (e.not_run ?? 0) > 0 /* a step that could not run is a check of its line: the prover was told once already (T2b) */) ? [] : [i + 1]; });
     const facts = baseFacts(asks, last, lastBase), lastFailing = (last.checks ?? []).filter((c) => !c.ok);
     const fault = last.refused ? `Loki did not run your script: ${last.refused}.` : last.exit !== 0 && !lastFailing.length ? `Your script did not pass when Loki ran it (exit ${last.exit === null ? "none, it did not finish in time" : last.exit}) and no check failed. The end of its output:\n${last.tail.slice(-2000)}` : "";
-    if (fix || noCheck.length || facts.length || fault) {
+    if ((fix && (fix.paths.length > 0 || wrong.length > 0 || lastFailing.length > 0)) || noCheck.length || facts.length || fault) { // a turn that changed nothing and left nothing open gives the prover nothing new
       const extra = [
         fix && fix.paths.length ? `After your script ran, the author changed: ${fix.paths.slice(0, 30).join(", ")}.` : "",
         wrong.length ? `The author says these checks are wrong against the issue:\n${wrong.join("\n")}` : "",
