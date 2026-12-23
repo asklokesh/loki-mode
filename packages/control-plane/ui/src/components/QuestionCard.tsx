@@ -34,8 +34,8 @@ export const hasMore = (c: Card): boolean => c.details.replace(/\s+/g, " ").trim
 /** The status line after a send, keyed on what the resume route answered (never a success line without a parsed ok). */
 export function sentLine(r: { ok: boolean; status: number }, runId: string, decide: boolean): { t: string; bad: boolean; /** the run did not start again: the words have to stay on screen */ stays?: boolean } {
   if (r.ok) return { t: decide ? "Loki is deciding. The run is starting again." : "Answer sent. The run is starting again.", bad: false };
-  // 404: the resume was never tried on this computer, so a command to type would not help whoever reads this
-  return { t: r.status === 404 ? "Answer saved. Open it at the computer that runs this Hub." : `Answer saved. To continue, run: loki answer ${runId}`, bad: r.status === 0 || r.status >= 500, stays: true };
+  // 403 and 404: the resume was never tried on this computer, so a command to type would not help whoever reads this
+  return { t: r.status === 404 || r.status === 403 ? "Answer saved. Open it at the computer that runs this Hub." : `Answer saved. To continue, run: loki answer ${runId}`, bad: r.status === 0 || r.status >= 500, stays: true };
 }
 
 /** Who has answered already. Two different answers wait for a person to choose one; the run goes on with that one only. */

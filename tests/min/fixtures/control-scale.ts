@@ -484,7 +484,7 @@ const blocked = (a: App, run: string, repo: string): Promise<Answer> => shipRun(
   a.close();
 }
 // ---- the owner's phone, on a Hub on one computer ----
-// Plants, not yet planted: app.ts answer route without `far` -> H1; control.ts actsFromAway without the owner test -> H3; ACT_HERE without stoppedFor -> H6; queue.ts mountStartsHere without refused() -> H5.
+// Plants, not yet planted: app.ts answer route without `far` -> H1; without the service test -> H1b; control.ts actsFromAway without the owner test -> H3; ACT_HERE without stoppedFor -> H6; queue.ts mountStartsHere without refused() -> H5.
 {
   const { localRepos } = await import(`${cp}/db/schema.ts`);
   const { phoneLink } = await import(`${cp}/server/auth.ts`);
@@ -513,6 +513,9 @@ const blocked = (a: App, run: string, repo: string): Promise<Answer> => shipRun(
   const more = await from(far, "POST", `${at}/e10-p1/answer`, phone, { answer: "Use tabs" });
   say("H1 an answer from the owner's phone lets the run go on, once", phone !== "" && told.body.resumed === true && went.length === 1 && went[0]!.argv.join(" ") === "loki answer e10-p1", [page.status, told, more, went]);
   went[0]?.exit(0);
+  await blocked(a, "e10-p3", "red/api");
+  const kept = await from(far, "POST", `${at}/e10-p3/answer`, service, { answer: "Use tabs" });
+  say("H1b an answer from a service is kept and lets nothing go on", kept.body.resumed === undefined && went.length === 1, [kept, went]);
   await shipRun(a, "e10-p2", "red/api", { verdict: "FAILED", issue: 7 });
   const again = await from(far, "POST", `${at}/e10-p2/retry`, phone, {}), twice = await from(far, "POST", `${at}/e10-p2/retry`, phone, {});
   say("H2 Start it again from the phone starts one run, and a second press while it starts is refused", again.status === 200 && twice.status === 409 && went.length === 2, [again, twice, went]);

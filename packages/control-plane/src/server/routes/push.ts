@@ -5,6 +5,7 @@ import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { hubTokenFile } from "../../../../../loki-ts/src/util/credential_env.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
+import type { Db } from "../../db/migrate.ts";
 import { ownerOrg } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
@@ -14,6 +15,7 @@ import { endpointRefusal, sendPush, vapidKeys, type VapidKeys } from "../push.ts
 import { stoppedFor } from "../stopper.ts";
 import { awaySecure, madeHere, readShare } from "./door.ts";
 import type { RouteCtx } from "./index.ts";
+import { runFolderOf } from "../repos.ts";
 import { syncWork } from "../work_index.ts";
 import { needsFor } from "./needs.ts";
 
@@ -26,6 +28,21 @@ const NEWS_MS = 120_000;
 /** Why a closed piece of work ended, in words. */
 const ENDED: Readonly<Record<string, string>> = { stopped: "stopped", done: "done", given_up: "given up", pr_closed: "the pull request was closed", seen: "closed" };
 type Sub = { id: string; org_id: string; person: string; endpoint: string; label: string; at: string; ends: number; last_ok_at: string | null; last_error: string | null };
+
+/** Work of this person that ended after `since` and that they were not told of. A run names whoever its machine is signed in as, so the owner's is also what ran in a folder of this computer
+ *  under a name that is no other member's, and work nobody is named on. ownerName: the name the owner's token stands for, which is a member too. */
+export function endedOf(db: Db, p: { org_id: string; person: string }, since: string, ownerName = "owner"): string[] {
+  const sqlite = db.$client, owner = p.person === "owner" && p.org_id === ownerOrg(db);
+  if (!owner && !sqlite.query("select 1 x from memberships where org_id = ? and user_id = ?").get(p.org_id, p.person)) return [];
+  const rows = sqlite.query(`select id, latest_source s, latest_run r, asked_by a from work_index w where bucket in ('delivered', 'history') and hidden = 0 and updated_at > ?
+    and (org_id = ? or (org_id is null and ? = 1)) and (asked_by = ? or ? = 1)
+    and not exists (select 1 from push_sent x where x.org_id = ? and x.person = ? and x.need_id = 'end:' || w.id || ':' || w.latest_run)`)
+    .all(since, p.org_id, owner ? 1 : 0, p.person, owner ? 1 : 0, p.org_id, p.person) as { id: string; s: string; r: string; a: string | null }[];
+  const member = sqlite.query("select 1 x from memberships m left join users u on u.id = m.user_id where m.org_id = ? and m.user_id <> ? and (m.user_id = ? or lower(u.email) = lower(?))");
+  const theirs = (w: { s: string; r: string; a: string | null }): boolean =>
+    w.a === p.person || w.a === null || w.a.startsWith("queue:") || (!member.get(p.org_id, ownerName, w.a, w.a) && runFolderOf(db, w.s, w.r) !== null);
+  return rows.filter(theirs).map((w) => `end:${w.id}:${w.r}`);
+}
 
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
@@ -71,7 +88,7 @@ export function mount(ctx: RouteCtx): void {
 
   /** The newest end of work this person was just told of, for the worker: a push carries no text, so it reads this after sign-in. */
   const newsOf = (sqlite: Database, org: string, person: string): { title: string; body: string; open: string; also: boolean } | null => {
-    const recent = sqlite.query("select need_id from push_sent where org_id = ? and person = ? and at >= ? order by at desc, rowid desc").all(org, person, new Date(Date.now() - NEWS_MS).toISOString()) as { need_id: string }[];
+    const recent = sqlite.query("select need_id from push_sent where org_id = ? and person = ? and at >= ? order by at desc, need_id").all(org, person, new Date(Date.now() - NEWS_MS).toISOString()) as { need_id: string }[];
     const end = recent.find((r) => r.need_id.startsWith("end:"));
     if (!end) return null;
     const piece = end.need_id.slice(4, end.need_id.lastIndexOf(":"));
@@ -150,16 +167,12 @@ export function mount(ctx: RouteCtx): void {
     }
     pauses.delete(key);
   };
-  /** Work of this person that ended after the oldest of their devices that asked to hear of it. The owner's also holds work no person is named on. */
+  /** Work of this person that ended after the oldest of their devices that asked to hear of it. */
   const tellEnds = async (sqlite: Database, p: Person, key: string): Promise<void> => {
     const subs = mine(sqlite, p.org_id, p.person).filter((s) => s.ends === 1);
     if (subs.length === 0) return;
     syncWork(db);
-    const owner = p.person === "owner" ? 1 : 0;
-    const ended = sqlite.query(`select id, latest_run from work_index where bucket in ('delivered', 'history') and hidden = 0 and updated_at > ?
-      and (org_id = ? or (org_id is null and ? = 1)) and (asked_by = ? or (? = 1 and (asked_by is null or asked_by like 'queue:%')))`)
-      .all(subs[0]!.at, p.org_id, owner, p.person, owner) as { id: string; latest_run: string }[];
-    await tellOnce(sqlite, p, key, ended.map((w) => `end:${w.id}:${w.latest_run}`), subs);
+    await tellOnce(sqlite, p, key, endedOf(db, p, subs[0]!.at, ctx.owner), subs);
   };
   const tick = async (sqlite: Database): Promise<void> => {
     const people = sqlite.query("select distinct org_id, person from push_subs").all() as Person[];

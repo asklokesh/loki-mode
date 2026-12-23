@@ -35,7 +35,7 @@ export function Notices() {
       <p className="lk-f2">{dead ? whyNot ?? data.say : data.say}</p>
       {!dead && whyNot && whyNot !== data.say ? <Note tone="bad">{whyNot}</Note> : null}
       {dead ? null : <p className="lk-line"><Switch label="Tell me when Loki needs me" checked={on} disabled={busy} onChange={(v) => change(v ? enable(data.key) : disable(data.subs))} /><span>Tell me when Loki needs me</span></p>}
-      {!dead && own ? <Checkbox label="Also tell this device when work I started ends" checked={own.ends} disabled={busy} onChange={(v) => change(enable(data.key, v))} /> : null}
+      {!dead && own ? <Checkbox label="Also tell this device when work I started ends" checked={own.ends === true} disabled={busy} onChange={(v) => change(enable(data.key, v))} /> : null}
       {data.subs.length > 0 ? (
         <ListRows label="Your devices">
           {data.subs.map((s) => (

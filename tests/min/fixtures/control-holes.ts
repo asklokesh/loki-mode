@@ -509,6 +509,11 @@ await leg("with the queue off a yes to another agent's task starts it on this ma
     eq([items(), begun], [[{ state: "leased", o: "this-computer" }], 1], "two yeses, one start on this computer");
     ok((await rpc("CancelTask", { id: task.id })).error, "a cancel before the run is known says so");
     eq(items().length, 1, "and ends nothing");
+    const cut = (await rpc("SendMessage", msg("m5", "add a page about returns"))).result.task;
+    sql.query("update a2a_tasks set state = 'TASK_STATE_SUBMITTED' where id = ?").run(cut.id);
+    const said = (await rpc("SendMessage", msg("m6", "yes", { taskId: cut.id }))).result.task;
+    ok(said.status.message.parts[0].text.startsWith("The start of this work was cut off."), "a claim a crash left behind does not ask for a yes");
+    eq([items().length, begun, (await rpc("CancelTask", { id: cut.id })).result.status.state], [1, 1, "TASK_STATE_CANCELED"], "it starts nothing and can be cancelled");
   } finally { l.stop(); }
 });
 q.stop();

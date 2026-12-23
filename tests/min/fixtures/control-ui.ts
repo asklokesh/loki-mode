@@ -461,6 +461,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     await leg("status line (#746 C6): a started resume and a refused one say different things, and the refusal names the command with the real run id", () => {
       eq(qc.sentLine({ ok: true, status: 200 }, "e10-x", false).t, "Answer sent. The run is starting again.", "started");
       eq(qc.sentLine({ ok: false, status: 409 }, "e10-x", false).t, "Answer saved. To continue, run: loki answer e10-x", "refused");
+      for (const status of [403, 404]) eq(qc.sentLine({ ok: false, status }, "e10-x", false).t, "Answer saved. Open it at the computer that runs this Hub.", `never tried here: ${status}`);
     });
   } finally { rmSync(adir, { recursive: true, force: true }); }
 }

@@ -87,6 +87,7 @@ export function mount(ctx: RouteCtx): void {
       say = line ?? (state === "TASK_STATE_SUBMITTED" ? "Waiting for a runner." : state === "TASK_STATE_WORKING" ? "Loki is working on it." : "Cancelled.");
       if (state !== r.state) set(r.id, state, line);
     } else if (state === "TASK_STATE_CANCELED") say = "Cancelled.";
+    else if (state === "TASK_STATE_SUBMITTED" && !r.item_id) say = "The start of this work was cut off. Cancel this task and send it again.";
     else if (state === "TASK_STATE_INPUT_REQUIRED" && line) say = `${line}\n${say}`; // why the last yes started nothing
     const message: Message = { messageId: `${r.id}-${state}`, contextId: r.context_id ?? undefined, taskId: r.id, role: "ROLE_AGENT", parts: [{ text: say }] };
     const artifacts = line && ENDED.includes(state) ? [{ artifactId: `${r.id}-result`, name: "result", parts: [{ text: line }, ...(pr ? [{ url: pr }] : [])] }] : undefined;
@@ -373,7 +374,7 @@ export function mount(ctx: RouteCtx): void {
         const why = await begun;
         if (why !== null) {
           // the item of a start that never began is gone, so the task waits for a yes again and says why
-          sqlite.query("update a2a_tasks set state = 'TASK_STATE_INPUT_REQUIRED', item_id = null, result = ?, updated_at = ? where id = ?").run(why, new Date().toISOString(), r.id);
+          sqlite.query("update a2a_tasks set state = 'TASK_STATE_INPUT_REQUIRED', item_id = null, result = ?, updated_at = ? where id = ? and state <> 'TASK_STATE_CANCELED'").run(why, new Date().toISOString(), r.id);
           refused = why;
         }
       }

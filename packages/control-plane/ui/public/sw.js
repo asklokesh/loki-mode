@@ -20,7 +20,8 @@ self.addEventListener("push", (event) => {
     const needs = await read("./v1/needs");
     const first = needs && needs.queue && needs.queue[0] && needs.queue[0].title;
     const body = !first ? "" : needs.count > 1 ? `${first} (${needs.count} waiting)` : first;
-    await self.registration.showNotification("Loki needs you", { body, tag: "loki-needs", renotify: true, icon });
+    // a notice that reached the device late may find nothing waiting any more
+    await self.registration.showNotification(needs && needs.count === 0 ? "Nothing waits for you now" : "Loki needs you", { body, tag: "loki-needs", renotify: true, icon });
   })());
 });
 

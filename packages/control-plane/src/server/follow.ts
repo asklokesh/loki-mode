@@ -256,8 +256,12 @@ function startWaitingRepairs(db: Db, env: NodeJS.ProcessEnv, queue?: boolean): v
     try {
       const cut = w.target.lastIndexOf("#"), repo = w.target.slice(0, cut), change = w.target.slice(cut + 1), { org } = w;
       if (heldHere(sqlite, queue !== false, repo)) continue;
-      const fail = (why: string): void =>
+      const last = (): number => (sqlite.query("select max(id) id from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ?").get(w.target, org) as { id: number }).id;
+      // the look and the row are one step: a second Hub that started the repair meanwhile is not written over with a no
+      const fail = (why: string): void => sqlite.transaction((): void => {
+        if (last() !== w.id) return;
         recordAction(sqlite, { actor: BY, kind: "delivery.repair", target: w.target, result: "failed", org, detail: JSON.stringify({ say: `The repair could not start: ${why.replace(/\.$/, "")}.`, item: null }) });
+      }).immediate();
       const dir = dirs.get(repo.toLowerCase());
       if (!dir) { fail("the folder of this repository is not on this computer"); continue; }
       const run = readRecords(shipRecordDir(dir, env)).find((x) => x.change === change)?.run_id ?? null;
@@ -269,8 +273,7 @@ function startWaitingRepairs(db: Db, env: NodeJS.ProcessEnv, queue?: boolean): v
       if (no) { fail(no); continue; }
       const got = startRepair(db, { dir, org, repo, change, by: null, person, env, queue });
       // an answer that wrote no row (the change is no longer taken back) still ends the wait
-      const last = sqlite.query("select max(id) id from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ?").get(w.target, org) as { id: number };
-      if (!got.ok && last.id === w.id) fail(got.say);
+      if (!got.ok) fail(got.say);
     } catch (e) {
       process.stderr.write(`loki-control: no repair for ${w.target}: ${e instanceof Error ? e.message : String(e)}\n`);
     }

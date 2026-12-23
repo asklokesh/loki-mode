@@ -2449,6 +2449,25 @@ await leg("told when work ends: a device from before says no, and the news is th
   eq((await news()).news, null, "another person's news");
   t.close();
 });
+await leg("told when work ends: the owner's is what ran on this computer under the name its git or gh gives, never a member's nor another machine's", async () => {
+  const t = mk({ token: OWNER, tenancy: true }), sql = t.db.$client, { endedOf } = await import(join(ROOT, "packages/control-plane/src/server/routes/push.ts"));
+  const org = (sql.query("select id from orgs where owner = 1").get() as { id: string }).id, folder = join(T, "ends-here");
+  mkdirSync(folder, { recursive: true });
+  t.db.insert(schema.localRepos).values({ sourceId: "srcHere", realpath: folder, name: "ends-here", discoveredAt: ts() }).run();
+  sql.query("insert into users (id, email, created_at) values ('ann', 'ann@x', ?)").run(ts());
+  sql.query("insert into memberships (org_id, user_id, role, created_at) values (?, 'ann', 'operator', ?)").run(org, ts());
+  for (const [n, source, actor] of [[1, "srcHere", "octo"], [2, "srcHere", "ann"], [3, "srcFar", "bob"]] as const) {
+    const pr = `https://github.com/acme/api/pull/${n}`;
+    await put(t, source, `ends-${n}`, { repo: "acme/api", issue: `acme/api#${n}`, title: `Piece ${n}`, pr, started: { actor } }, OWNER);
+    setPr(t, pr, "merged");
+  }
+  await call(t, "/v1/work", OWNER);
+  const told = (person: string, since = "2026-01-01T00:00:00.000Z") => endedOf(t.db, { org_id: org, person }, since).map((x: string) => x.slice(x.lastIndexOf(":") + 1));
+  eq([told("owner"), told("ann"), told("owner", "2099-01-01T00:00:00.000Z")], [["ends-1"], ["ends-2"], []], "each their own, and nothing from before the device");
+  sql.query("delete from memberships where user_id = 'ann'").run();
+  eq(told("ann"), [], "a person who left is told nothing");
+  t.close();
+});
 
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
 
