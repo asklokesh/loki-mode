@@ -146,10 +146,13 @@ function record(sqlite: Database, at: string, kind: string, id: string, result: 
 // reads the same value inside its own transaction and the history of who halted or capped is the audit trail. The retention sweep in enqueue
 // removes only queue.% rows, never these. No row: not halted and no cap (the server's own LOKI_QUEUE_MAX_OPEN still applies).
 const SETTINGS_KIND = "hub.queue_settings";
+const SETTINGS_LOST = "the queue settings could not be read; turn the halt off to hand work out again";
 export type QueueSettings = { halted: boolean; reason: string | null; max_open: number | null; at: string | null; by: string | null };
 export function queueSettings(sqlite: Database, target = "*"): QueueSettings {
   const r = sqlite.query("select ts, actor, detail from actions where kind = ? and target = ? order by id desc limit 1").get(SETTINGS_KIND, target) as { ts: string; actor: string; detail: string | null } | null;
   const d = (r ? parseJson(r.detail) : null) as { halted?: unknown; reason?: unknown; max_open?: unknown } | null;
+  // a setting that cannot be read hands nothing out: the Hub reads as halted, and an organisation takes nothing new, until it is saved again
+  if (r && typeof d?.halted !== "boolean") return { halted: target === "*", reason: target === "*" ? SETTINGS_LOST : null, max_open: target === "*" ? null : 0, at: r.ts, by: r.actor };
   const cap = d && Number.isInteger(d.max_open) && (d.max_open as number) >= 0 ? (d.max_open as number) : null;
   return { halted: d?.halted === true, reason: typeof d?.reason === "string" ? d.reason : null, max_open: cap, at: r?.ts ?? null, by: r?.actor ?? null };
 }
@@ -989,7 +992,7 @@ export function hubAnswerItem(sqlite: Database | undefined, queueOn: boolean, a:
   const repo = itemRepo ?? (a.originRepo ? normRepo(a.originRepo.replace(/^https?:\/\/github\.com\//i, "")) : "");
   if (!REPO_RE.test(repo)) return { error: "the run recorded no GitHub repository, so no worker can be chosen for this answer; run loki answer in its folder", code: "no_repo" };
   const text = a.decide ? null : (a.answer ?? "").trim();
-  const waiting = openAnswers(sqlite, a.source, a.run).find((x) => { const rq = readCell(x.request, true) as { answer?: string; decide?: boolean }; return a.decide ? rq.decide === true : rq.answer === text; });
+  const waiting = openAnswers(sqlite, a.source, a.run).find((x) => { const rq = (readCell(x.request, true) ?? {}) as { answer?: string; decide?: boolean }; return a.decide ? rq.decide === true : rq.answer === text; });
   if (waiting) return { item_id: waiting.id, deduped: true };
   const key = `answer:${sha(`${a.source}\n${a.run}\n${text ?? "decide"}${a.again ? `\n${a.again}` : ""}`).slice(0, 32)}`;
   const said = a.decide ? { decide: true } : { answer: text };

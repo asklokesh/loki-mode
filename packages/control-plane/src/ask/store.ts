@@ -54,7 +54,8 @@ export function listEvents(db: Db, messageId: string, afterSeq = -1) {
 /** Tool calls the answer was grounded on, in call order. */
 export function citations(db: Db, messageId: string): { id: unknown; name: unknown; input: unknown }[] {
   return listEvents(db, messageId).filter((e) => e.kind === "tool_use").map((e) => {
-    const p = JSON.parse(e.payload) as { id?: unknown; name?: unknown; input?: unknown };
+    let p: { id?: unknown; name?: unknown; input?: unknown } = {};
+    try { p = (JSON.parse(e.payload) ?? {}) as typeof p; } catch { /* a damaged call is listed with no name */ }
     return { id: p.id, name: p.name, input: p.input };
   });
 }

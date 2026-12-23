@@ -46,10 +46,13 @@ const bit = (b: boolean | null): number | null => (b === null ? null : b ? 1 : 0
 const clean = (s: string, n: number): string => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim().slice(0, n);
 
 type FRow = typeof holeFindings.$inferSelect;
+const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+/** A hole stays listed as exploited when what was stored about that cannot be read: it never becomes less urgent for being damaged. */
+const exploitedOf = (cell: string, since: string): Finding["exploited"] => { const v: unknown = readCell(cell, false); return isObj(v) && typeof v["added"] === "string" ? (v as unknown as Finding["exploited"]) : { added: since, due: null }; };
 const toFinding = (r: FRow): Finding => ({
   key: r.key, repo: r.repo, file: r.file, ecosystem: r.ecosystem as Finding["ecosystem"], name: r.name, versions: list(r.versions), group: r.holeGroup, ids: list(r.ids),
   severity: r.severity as Severity, first_severity: r.firstSeverity as Severity, score: r.score, fixed: list(r.fixed), reach: r.reach as Finding["reach"], reach_at: list(r.reachAt),
-  direct: flag(r.direct), dev: flag(r.dev), via: list(r.via), exploited: r.exploited ? ((readCell(r.exploited, false) ?? null) as Finding["exploited"]) : null, first_seen: r.firstSeen, last_seen: r.lastSeen,
+  direct: flag(r.direct), dev: flag(r.dev), via: list(r.via), exploited: r.exploited ? exploitedOf(r.exploited, r.firstSeen) : null, first_seen: r.firstSeen, last_seen: r.lastSeen,
   judged: r.judged === 1, gone_at: r.goneAt, gone_commit: r.goneCommit, back: r.back, due_at: r.dueAt, rule_sha: r.ruleSha,
 });
 const fromFinding = (f: Finding, org: string, keep: { groupKey: string | null; itemId: string | null; changeId: string | null; lastScanId: string | null }): FRow => ({
@@ -101,8 +104,8 @@ function newestScans(db: Db, view: View | undefined): { answered: Map<string, Kn
     if (!tried.has(k)) tried.set(k, s);
     if (s.failureKind === null && !answered.has(k)) {
       let versions: ScanAnswer["versions"] = {}, reads: FileRead[] = [];
-      try { versions = JSON.parse(s.versions) as ScanAnswer["versions"]; } catch { /* a plan then reads every candidate as unknown */ }
-      try { reads = JSON.parse(s.reads) as FileRead[]; } catch { /* shown as no read */ }
+      try { const v: unknown = JSON.parse(s.versions); if (isObj(v)) versions = Object.fromEntries(Object.entries(v).filter(([, x]) => Array.isArray(x))) as ScanAnswer["versions"]; } catch { /* a plan then reads every candidate as unknown */ }
+      try { const v: unknown = JSON.parse(s.reads); if (Array.isArray(v)) reads = v.filter(isObj) as unknown as FileRead[]; } catch { /* shown as no read */ }
       answered.set(k, { versions, reads, scan: s });
     }
   }
