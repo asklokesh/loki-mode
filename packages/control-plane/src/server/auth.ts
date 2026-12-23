@@ -148,6 +148,9 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["DELETE", "/v1/org/sign-in", "machine"],
   // sessions (routes/door.ts): a person lists, ends one or ends every one of their own sign-ins; the owner's browsers are listed there too. Making one (POST) is the owner token's alone.
   ["GET", "/v1/sessions", "org:read"], ["DELETE", "/v1/sessions", "org:read"], ["DELETE", "/v1/sessions/:id", "org:read"],
+  ["POST", "/v1/sessions", "machine"], ["GET", "/v1/share", "machine"], ["PUT", "/v1/share", "machine"],
+  // who may come in (routes/door.ts): on a loopback Hub the owner answers; REMOTE_SCOPES opens these to people on a Hub they sign in to
+  ["GET", "/v1/open/asks", "machine"], ["POST", "/v1/open/asks/:id", "machine"],
   // #1028, #1029: the company of the token's organisation. The handler asks for a role in it (routes/company.ts)
   ["GET", "/v1/company", "org:read"],
   ["PUT", "/v1/company/members/:user", "org:read"],
@@ -233,9 +236,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/connections/test", "org:admin"], // Test all: the same test as the line above, one part after another
   ["DELETE", "/v1/connections/:kind/:name", "org:admin"],
   ["POST", "/v1/connections/:kind/:name/restore", "org:admin"],
+  ["PUT", "/v1/connections/:kind/:name/key", "org:admin"], ["DELETE", "/v1/connections/:kind/:name/key", "org:admin"], // as turning a connection off; the handler also asks for this machine
   ["POST", "/v1/notices/test", "org:admin"],
   ["POST", "/v1/needs/wrong-call", "runs:write"], ["GET", "/v1/ship/plan", "machine"], ["POST", "/v1/ship/to", "machine"],
-  ["GET", "/v1/jobs", "runs:read"], ["POST", "/v1/jobs/read", "work:start"], ["POST", "/v1/jobs/on", "work:start"], ["POST", "/v1/jobs/off", "work:start"], ["POST", "/v1/jobs/left-out", "work:start"], ["POST", "/v1/jobs/:id/off", "work:start"], ["POST", "/v1/jobs/:id/on", "work:start"], ["POST", "/v1/jobs/:id/run", "work:start"], ["POST", "/v1/jobs/:id/fire", "work:start"],
+  ["GET", "/v1/jobs", "runs:read"], ["POST", "/v1/jobs", "machine"], /* writes a file into a folder of this machine */ ["POST", "/v1/jobs/read", "work:start"], ["POST", "/v1/jobs/on", "work:start"], ["POST", "/v1/jobs/off", "work:start"], ["POST", "/v1/jobs/left-out", "work:start"], ["POST", "/v1/jobs/:id/off", "work:start"], ["POST", "/v1/jobs/:id/on", "work:start"], ["POST", "/v1/jobs/:id/run", "work:start"], ["POST", "/v1/jobs/:id/fire", "work:start"],
   ["POST", "/v1/notices/send", "runs:ingest"], ["GET", "/v1/notices/choice", "runs:read"], ["PUT", "/v1/notices/choice", "runs:write"], ["GET", "/v1/notices/question", "runs:read"],
   ["GET", "/v1/fleet/runs", "runs:read"],
   ["GET", "/v1/fleet/summary", "runs:read"],

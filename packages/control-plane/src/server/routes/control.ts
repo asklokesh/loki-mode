@@ -205,7 +205,7 @@ export function mount(ctx: RouteCtx): void {
     if (verifyRunPid(a.runDir, a.run).ok) return done(409, "refused", { error: "this run is still running", code: "still_running" });
     const row = db.select().from(runs).where(and(eq(runs.sourceId, a.source), eq(runs.runId, a.run))).get();
     if (!row) return done(404, "refused", { error: "No run with this id on this machine.", code: "run_not_found" });
-    if (!blockedQuestion(loadEvents(db, a.source, a.run), row.verdict)) return done(409, "refused", { error: "run is not BLOCKED, so there is nothing to resume", code: "not_blocked" });
+    if (!blockedQuestion(loadEvents(db, a.source, a.run), row.verdict)) return done(409, "refused", { error: "This run is not waiting for an answer, so there is nothing to go on with. Reload the page to see where it stands.", code: "not_blocked" });
     const asked = askedOf(db, a.source, a.run);
     if (asked && answersOf(db, asked, actorLabel()).conflict) return done(409, "refused", { error: "two people answered differently; the run waits until one of the answers is chosen", code: "answers_conflict" });
     if (!existsSync(join(answerDir, a.source, `${a.run}.answer.txt`))) return done(409, "refused", { error: "no answer recorded for this run; answer it first", code: "no_answer" });

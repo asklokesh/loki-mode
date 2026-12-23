@@ -302,7 +302,7 @@ function mountDelivery(ctx: RouteCtx): void {
       if (!REPO_NAME.test(repo)) return c.json({ error: "name the repository as owner/name", code: "repo_required" }, 400);
       if (!inOrg(repo)) return c.json({ error: "repository not found", code: "repo_not_found" }, 404);
       const dir = repoDirsOf(ctx.db, repo)[0];
-      if (!dir) return c.json({ error: "This repository is not on this machine, so the Hub cannot reach it.", code: "repo_not_local" }, 409);
+      if (!dir) return c.json({ error: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", code: "repo_not_local" }, 409);
       try {
         return c.json((await of(dir)) as object);
       } catch (e) {
@@ -339,7 +339,7 @@ function mountDelivery(ctx: RouteCtx): void {
       if (!repo) return no(400, "repo_required", "name the repository as owner/name");
       if (!inOrg(repo)) return no(404, "repo_not_found", "repository not found");
       const org = tenantOf(ctx.db, repo), dir = repoDirsOf(ctx.db, repo)[0];
-      if (!dir) return no(409, "repo_not_local", "This repository is not on this machine, so the Hub cannot reach it.", org);
+      if (!dir) return no(409, "repo_not_local", "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", org);
       const by = signsAs();
       if (by === null) return no(409, "name_unusable", "Your sign-in name cannot be written in the signed record, so nothing was done. Ask an administrator for a name of letters, digits, spaces and . _ @ + -", org);
       const list = commands(b, by);
@@ -439,7 +439,7 @@ export function mount(ctx: RouteCtx): void {
       const exact = named.find((r) => r.key === repo);
       if (!exact && named.length > 1) return refuse(409, { error: `More than one repository on this machine is called ${repo}. Name it in full: ${named.map((r) => r.key).join(", ")}.`, code: "repo_ambiguous" }, "more than one repository", name);
       const folder = (exact ?? named[0])?.dir;
-      if (!folder) return refuse(404, { error: "This repository is not on this machine, so the Hub cannot reach it.", code: "repo_not_local" }, "repo not local", name);
+      if (!folder) return refuse(404, { error: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", code: "repo_not_local" }, "repo not local", name);
       const actor = actorLabel(), who = kind === "yes" ? by : personOf(actor).startsWith("error:") ? userInfo().username : actor;
       const base = [ctx.startBin ?? "loki", "deploy"];
       let build = ""; // of the plan the yes was said to: a commit that lands meanwhile is another build
@@ -531,7 +531,7 @@ export function mount(ctx: RouteCtx): void {
     const exact = named.find((r) => r.key === asked(c));
     if (!exact && named.length > 1) return c.json({ error: "More than one repository on this machine has that name. Name it in full.", code: "repo_ambiguous" }, 409);
     const folder = (exact ?? named[0])?.dir;
-    if (!folder) return c.json({ error: "This repository is not on this machine, so the Hub cannot reach it.", code: "repo_not_local" }, 404);
+    if (!folder) return c.json({ error: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", code: "repo_not_local" }, 404);
     const got = await planOf(ctx.startBin ?? "loki", folder, target, environment);
     if ("error" in got) return c.json({ error: got.error }, 502);
     return c.json({ plans: viewOf(got.rows), digest: digest(got.rows), can_decide: ownerHere(ctx, c) } satisfies ShipPlanAnswer);
@@ -546,7 +546,7 @@ export function mount(ctx: RouteCtx): void {
     const named = repositories(ctx.repoDir, repo), exact = repo ? named.find((r) => r.key === repo) : undefined;
     if (!exact && named.length > 1) return c.json({ error: "More than one repository on this machine has that name. Name it in full.", code: "repo_ambiguous" }, 409);
     const got = exact ?? named[0];
-    return got ?? c.json({ error: "This repository is not on this machine, so the Hub cannot reach it.", code: "repo_not_local" }, 404);
+    return got ?? c.json({ error: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", code: "repo_not_local" }, 404);
   };
   const problemView = async (c: Context, where: { key: string; dir: string }, target: string, p: ProblemRow): Promise<ProblemView> => {
     const org = callerOrg(), now = new Date(), nowIso = now.toISOString();

@@ -190,7 +190,7 @@ export function useMedia(query: string): boolean {
   }, [query]);
   return on;
 }
-export function ReorderList({ label, items, onChange }: { label: string; items: { id: string; label: string }[]; onChange: (ids: string[]) => void }) {
+export function ReorderList({ label, items, onChange }: { label: string; items: { id: string; label: string; act?: ReactNode }[]; onChange: (ids: string[]) => void }) {
   const [lifted, setLifted] = useState<string | null>(null), [drag, setDrag] = useState<string | null>(null), [say, setSay] = useState(""), was = useRef<string[]>([]), grips = useRef<Record<string, HTMLButtonElement | null>>({});
   const ids = items.map((i) => i.id);
   const move = (id: string, to: number): void => {
@@ -212,7 +212,7 @@ export function ReorderList({ label, items, onChange }: { label: string; items: 
         {items.map((it) => (
           <li key={it.id} className={lifted === it.id || drag === it.id ? "is-lifted" : undefined} draggable onDragStart={() => setDrag(it.id)} onDragEnd={() => setDrag(null)} onDragOver={(e) => { e.preventDefault(); if (drag && drag !== it.id) move(drag, ids.indexOf(it.id)); }}>
             <button ref={(el) => { grips.current[it.id] = el; }} type="button" className="lk-btn lk-plain lk-icon lk-small" aria-label={`Move ${it.label}`} aria-pressed={lifted === it.id} onKeyDown={(e) => key(e, it.id)} onBlur={() => lifted === it.id && setLifted(null)}><Icon id="grip" /></button>
-            <span className="lk-cut lk-grow">{it.label}</span>
+            <span className="lk-cut lk-grow">{it.label}</span>{it.act}
           </li>))}
       </ul>
       <span className="lk-sr" role="status" aria-live="assertive">{say}</span>

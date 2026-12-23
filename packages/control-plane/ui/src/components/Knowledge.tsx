@@ -78,7 +78,7 @@ export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync,
         <div><Button small busy={busy === "all"} disabled={busy !== null} onClick={() => onSync(null)}>Read all again</Button></div></> : null}
       </div>
       {bar}
-      <div className="lk-scroll" tabIndex={0} aria-label="What is known">
+      <div className="lk-scroll lk-pad" tabIndex={0} aria-label="What is known">
         <DataTable label="What is known" flush columns={factColumns} rows={facts.facts} rowId={(f) => f.id} wrap onNeedMore={facts.next_cursor && !loading ? onMore : undefined}
           empty={<Empty icon="book" title={filtered ? "No fact matches" : "Nothing was learned yet"} action={filtered ? <Button href="#knowledge">Clear the filters</Button> : <Button busy={busy !== null} onClick={() => onSync(null)}>Read the sources again</Button>}>{filtered ? "Clear a filter to see more." : "Nothing was learned from these sources yet."}</Empty>}
           summary={(f) => ({ icon: STATE[f.state].icon, tone: STATE[f.state].tone, title: firstSentence(f.title, 160), facts: `${STATE[f.state].word} · ${f.source}` })} />
