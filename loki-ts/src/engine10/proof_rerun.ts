@@ -13,7 +13,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { cleanupSessionScratch, createSessionScratch, hangReason, scratchSessionEnv, TASK_MEMORY_SUBDIR, withScratchMarker } from "../runner/worker_proc.ts";
 import { run } from "../util/shell.ts";
 import { noteHarnessRestored, resultTree, safeGit, withTrackedRestored } from "../util/safe_git.ts";
-import { CONNECTION_ENV, maskKeptText } from "./session.ts";
+import { CONNECTION_ENV, maskKeptScript } from "./session.ts";
 import { acceptanceLines, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, type NamesRead, optionalAsk, type ProductRead, readPromise } from "../util/intent_card.ts";
 import { cardPathEnv, neededOrUnread } from "../util/stack_tools.ts";
 import { maskCaptured, maskForModel, maskOutbound, redactSecrets } from "../util/redact.ts";
@@ -596,10 +596,10 @@ export const proofLoopMax = (env: NodeJS.ProcessEnv = process.env): number => { 
 export const proofRerunOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PROOF_RERUN"] ?? "").trim());
 
 const MASKED_NOTE = /\n# Loki masked \d+ values? that looks? like (?:a secret|secrets); a check that needs one reads it from the environment\n$/;
-/** The proof script as Loki keeps and runs it: no token, web token or key block typed into it stays. When something was masked its last line says so (a
+/** The proof script as Loki keeps and runs it: no provider token or key block typed into it stays. When something was masked its last line says so (a
  *  trailing comment moves no statement). Every hash, run and label is worked out from this kept copy. A second pass changes nothing. */
 function maskScript(text: string): string {
-  const masked = maskKeptText(text); if (masked === text) return text;
+  const masked = maskKeptScript(text); if (masked === text) return text;
   const count = (s: string): number => s.split("[REDACTED").length - 1, n = Math.max(1, count(masked) - count(text)), body = masked.replace(MASKED_NOTE, "\n");
   return `${body}${body.endsWith("\n") ? "" : "\n"}# Loki masked ${n === 1 ? "1 value that looks like a secret" : `${n} values that look like secrets`}; a check that needs one reads it from the environment\n`;
 }
@@ -616,7 +616,7 @@ export function reusePriorProof(runDir: string, scratchDir: string): { from: str
     const folder = basename(dirname(path)); // the run's own folder in an older Loki, else its withheld files
     if (basename(path) !== PROOF_SCRIPT || (folder !== from && !folder.startsWith(`${from}.`))) return null; // only the kept script of the attempt it names
     const bytes = readFileSync(path); if (bytes.length === 0 || bytes.length > MAX_SCRIPT_BYTES || createHash("sha256").update(bytes).digest("hex") !== sha) return null;
-    const raw = (s: string): boolean => maskKeptText(s) !== s, setup = join(dirname(path), SETUP_FILE);
+    const raw = (s: string): boolean => maskKeptScript(s) !== s, setup = join(dirname(path), SETUP_FILE);
     if (raw(bytes.toString("utf8")) || (existsSync(setup) && raw(readFileSync(setup, "utf8")))) return null;
     const kept = withheldDir(runDir);
     for (const d of [kept, scratchDir]) writeFileSync(join(d, PROOF_SCRIPT), bytes, { mode: 0o700 });
@@ -644,7 +644,7 @@ export function keepProofScript(scratchDir: string, runDir: string): boolean {
     // The setup Loki handed the session from the repo card ($LOKI_SCRATCH/loki-setup.sh): a proof script may source it, so it is kept beside the script and
     // put back in Loki's own scratch for the re-run. Without it a script built on that setup was "blocked" in every round of Loki's run.
     // Never the hostile rows: only Loki writes them, and a copy from the scratch (older, or the session's own) would drop what a reviewer asked for.
-    for (const f of HANDED.filter((x) => x !== HOSTILE_ROWS)) { try { const su = join(scratchDir, f); if (existsSync(su) && statSync(su).size <= MAX_SCRIPT_BYTES) { let t = readFileSync(su, "utf8"); if (f === SETUP_FILE) { for (const d of names) t = t.split(d).join("${LOKI_SCRATCH}"); t = maskKeptText(t); } writeFileSync(join(kept, f), t, { mode: 0o700 }); } } catch { /* the re-run then reports the missing file */ } } // the fix patch is kept byte for byte: a path swap inside a diff would stop it applying
+    for (const f of HANDED.filter((x) => x !== HOSTILE_ROWS)) { try { const su = join(scratchDir, f); if (existsSync(su) && statSync(su).size <= MAX_SCRIPT_BYTES) { let t = readFileSync(su, "utf8"); if (f === SETUP_FILE) { for (const d of names) t = t.split(d).join("${LOKI_SCRATCH}"); t = maskKeptScript(t); } writeFileSync(join(kept, f), t, { mode: 0o700 }); } } catch { /* the re-run then reports the missing file */ } } // the fix patch is kept byte for byte: a path swap inside a diff would stop it applying
     return true;
   } catch { return false; }
 }

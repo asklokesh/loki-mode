@@ -123,6 +123,10 @@ export const maskForModel = (s: string): string => {
   }
   return cur;
 };
+/** A script Loki keeps and runs again: only a whole provider token, never inside a longer word (`task-...` holds `sk-`). A web token, a Bearer value and the cut
+ *  shapes stay: a script that signs in with one it made up for its own server has to keep working, and here a line end is no cut. */
+const SCRIPT_RULES = SHAPE_RULES.filter(([, to]) => to !== "[REDACTED:JWT]").map(([re, to]): [RegExp, string] => [new RegExp(`(?<![A-Za-z0-9])(?:${re.source})`, re.flags), to as string]);
+export const maskTokens = (s: string): string => SCRIPT_RULES.reduce((a, [re, to]) => a.replace(re, to), s);
 /** What a run's own commands printed, masked where it is first read (engine10/proof_rerun.ts runProofScript), so no stored copy of it holds a token: each
  *  token known by its shape, a whole Bearer value of any shape, and every cut shape, to a fixpoint (the proof helper cuts with tail -c and cut -c before Loki reads). maskForModel leaves the cut key
  *  shapes and maskOutbound adds the name rules, which in test output match the code. A marker is never empty, so "printed something" reads as before. */

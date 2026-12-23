@@ -9,6 +9,7 @@
 import { checkerPin } from "../../runner/router/policy.ts";
 import { cmdSilenceS, defaultBudgetsOn, MAX_TIMER_MS, noProgressRounds } from "../types.ts";
 import { createHash } from "node:crypto";
+import { maskFilesIn } from "../session.ts";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -383,7 +384,7 @@ export const proveStage: Stage = {
       mkdirSync(work, { mode: 0o700 });
       const ps = await ctx.sessions.run({ stage: "prove", brief: proverBrief(issue, fixed, work, card?.line ?? "", scriptS), tier: "development", ...checkerPin("proof-session", ctx.provider, ctx.model), iterationId: proverId, limitS: proverS, signal, cwd: ctx.repoDir, outputs: proverOutputs(work, fixed.length), ...(pathAppend.length ? { pathAppend } : {}), sessionEnv: scratchSessionEnv(proverScratch) });
       keepProverFiles(work, dir);
-      setAside(transcriptsOf(readSessionId(ctx.repoDir, proverId)), withheldPath(ctx.runDir, "sessions"));
+      const into = withheldPath(ctx.runDir, "sessions"); setAside(transcriptsOf(readSessionId(ctx.repoDir, proverId)), into); if (existsSync(into)) maskFilesIn(into);
       { const c = cleanupSessionScratch(proverScratch); if (c.stopped.length) rec.notes.push(`prove: the prover's own runs left ${c.stopped.length} process(es) running; stopped by the harness: ${clean(c.stopped.map((x) => `${x.pid} (${x.why})`).join(", "), 200)}`); if (c.kept) rec.notes.push(`prove: ${c.kept}`); } // its self-run (setup, asks, teardown) may leave services behind; proven ownership, as for implement
       const put = guardTree(ctx.repoDir, ctx.baseSha, pre); rec.tree_restored.push(...put);
       const edited = put.filter((f) => existsSync(join(ctx.repoDir, f))), added = put.filter((f) => !edited.includes(f)); // after the put-back an edited or deleted file is there again; a file the prover's own run created is gone

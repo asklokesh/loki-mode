@@ -125,6 +125,7 @@ export function extractSetup(script: string, repoDir: string): { text: string } 
  *  person or another machine wrote. The generic redactor is not used: it blanks the throwaway password and signing secret a script invents for its own
  *  empty database, and the recipe then no longer runs; a setup that carries anything shaped like a real provider credential is refused whole. */
 export function setupRefusal(text: string): string | null {
+  if (text.includes("[REDACTED")) return "a secret in it was masked, so it no longer runs by itself";
   if (REAL_TOKEN.test(text)) return "it carries something shaped like a real credential";
   if (text.length > MAX_SETUP) return `more than ${MAX_SETUP} characters before the first check`;
   if (text.includes(homedir()) || /(^|[\s"'=:])\/(Users|home|private\/var|var\/folders)\//.test(text)) return "it names a path of this machine";

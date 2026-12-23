@@ -1,6 +1,6 @@
 // E-07: SessionRunner. Runs one provider session in its own OS process group so the whole tree can be killed together at limitS (ENGINE.md 10). E-32: the child re-enters via cli.ts's `engine10 session` route.
 import { REPO_ROOT } from "../util/paths.ts";
-import { maskCaptured, maskForModel } from "../util/redact.ts";
+import { maskCaptured, maskForModel, maskTokens } from "../util/redact.ts";
 import { readRunning, RUNNING_STALE_S, runningFilePath, runningNow, type RunningCommand } from "../runner/sdk_stream_parser.ts";
 import { createWatchdog, sessionKillsS, stallThresholdS } from "../runner/watchdog.ts";
 import { classifyExitCause, hangGuard, SAFE_BUN_FLAGS, setWatchSink } from "../runner/worker_proc.ts"; export { classifyExitCause }; // exit-code table lives with MAX_TURNS_EXIT in worker_proc.ts
@@ -535,13 +535,14 @@ export function recoverSessionWork(cfg: SessionRunnerConfig, run: { repoDir: str
 // BEGIN line would lose the rest of itself. Here a block is masked by its body (a run of 24 or more key characters), and a BEGIN line with none stays.
 const KEY_BEGIN = /(-----BEGIN [A-Z ]*PRIVATE KEY-----)/, KEY_SEP = String.raw`(?:\s|\\+[nr]|\\*["'][\s+\\,]+["'])`;
 const KEY_BODY = new RegExp(String.raw`^${KEY_SEP}*(?:(?:Proc-Type|DEK-Info): [^\n\\]*${KEY_SEP}+)*[A-Za-z0-9][A-Za-z0-9+/=]{23,}(?:${KEY_SEP}+[A-Za-z0-9+/=]+(?![^\s"'\\<]))*(?:${KEY_SEP}*-----END [A-Z ]*PRIVATE KEY-----)?`);
-/** A whole file Loki keeps (a proof script, a session's text), masked as captured output is. A second pass changes nothing. */
-export function maskKeptText(text: string): string {
+/** A session's text Loki keeps, masked as captured output is; maskKeptScript does it for a script that runs again. A second pass changes nothing. */
+export const maskKeptScript = (text: string): string => maskKeptText(text, maskTokens);
+function maskKeptText(text: string, mask: (s: string) => string = maskCaptured): string {
   const parts = text.split(KEY_BEGIN);
-  let out = maskCaptured(parts[0]!);
+  let out = mask(parts[0]!);
   for (let i = 1; i < parts.length; i += 2) {
     const rest = parts[i + 1]!, key = KEY_BODY.exec(rest);
-    out += key ? `[REDACTED:PRIVATE_KEY]${maskCaptured(rest.slice(key[0].length))}` : parts[i]! + maskCaptured(rest);
+    out += key ? `[REDACTED:PRIVATE_KEY]${mask(rest.slice(key[0].length))}` : parts[i]! + mask(rest);
   }
   return out;
 }
@@ -553,7 +554,7 @@ function maskJson(s: string): string | null {
 }
 /** Masks each regular text file below a folder of session files, in place: a line that is JSON by its values, the text between such lines whole. A file that
  *  cannot be masked is not kept. */
-function maskFilesIn(dir: string): void {
+export function maskFilesIn(dir: string): void {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     const f = join(dir, e.name);
     if (e.isDirectory()) { maskFilesIn(f); continue; }
