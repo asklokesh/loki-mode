@@ -1,0 +1,1 @@
+CREATE TABLE `targets` (`org_id` text PRIMARY KEY NOT NULL, `speed` text NOT NULL, `goal_ms` integer NOT NULL, `base_ms` integer, `base_n` integer NOT NULL DEFAULT 0, `base_back` integer NOT NULL DEFAULT 0, `base_settled` integer NOT NULL DEFAULT 0, `by` text NOT NULL, `at` text NOT NULL);
