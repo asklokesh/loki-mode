@@ -51,7 +51,7 @@ export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[]
   { kinds: ["shared test setup changed"], plain: "The change edits a file every test loads." },
   { kinds: ["shared test stand-in changed"], plain: "The change edits a stand-in (mock) that other tests use." },
   { kinds: ["test runner settings changed", "runner config", "test settings changed"], plain: "The change edits the settings the tests run with." },
-  { kinds: ["unrelated edit"], plain: "The change also edits a file that has nothing to do with the task, and no test runs it." },
+  { kinds: ["unrelated edit"], plain: "The change also edits a file or a function that has nothing to do with the task, and no test runs it." },
   { kinds: ["protected file changed"], plain: "The change edits a file that decides how the tests run. Read it and accept it if it is what you want." },
   { kinds: ["intended change to a test"], plain: "A test as it was before the change fails on the change. Accept it if that behavior is what you asked for." },
   { kinds: ["merge result fails"], plain: "The change passes by itself and fails once it is merged with the branch it goes into." },
