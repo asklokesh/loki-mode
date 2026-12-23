@@ -5,6 +5,36 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.38.0 - Loki repairs, updates and learns with less asking
+
+### New
+- **A repair after a take-back:** when Loki takes a change back from a live place, it can start one piece of work that looks for the cause and proposes a fix as a new pull request. Turn it on under Settings, Connections, How changes land. It is off until you do. Loki starts one repair for a change, never a repair of a repair, and none for a change a person took back. The Delivery tab and the card in Needs you say what it did.
+- **Safe fixes of known holes by themselves:** the rule for known holes has a new field, "Safe fixes Loki starts by itself each day". Empty means none. A safe fix moves a package to a version that breaks nothing known and brings nothing new. Loki tries each hole once by itself, one fix at a time in a repository.
+- **A watched number reads itself:** when a change goes live through delivery, Loki notes the time and reads the number one window later. You can still say when a change went live.
+- **Versions are read by themselves:** the Hub reads the versions of every repository on its machine every six hours. A rule names the repositories that stopped meeting it since it was last started.
+- **A closed pull request teaches:** what reviewers wrote on a pull request of Loki's that was closed without merging becomes a note that waits for your yes.
+- **Too big for one run:** a standing take can start such an issue in parts. Agree to its sentence again to allow it.
+
+### Changed: please read
+- A watched number is read without a press while the switch for numbers is on. The time a change went live is no longer required when you start to watch.
+- A start in parts waits for a runner of this version or newer.
+- `LOKI_LESSONS_REJECTED` is gone. Closed pull requests of Loki's are always read, and their notes wait for a yes. If you turned that yes off with `LOKI_PR_LESSONS_APPROVAL=0`, the notes `loki memory learn` takes from a closed pull request are used at once.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge more by itself.
+
+### Fixed
+- A known hole now shows the pull request of its fix: open, merged, or closed. Before, the row went back to open as soon as the run ended. A fix that was merged and did not clear the hole can be started again.
+- A start in parts that went through the queue lost its parts and ran as one piece.
+- Choices and switches without a visible name now have one, among them the rule for known holes, proposals, moves and chat.
+
+### Removed or replaced
+- The press for the first read of a watched number.
+- The command in every checkout of the Hub's machine to read its versions. For a checkout on another machine it stays.
+
+### Not in this version
+- A first scan for known holes with no person asking for it.
+- A rule about versions that starts work by itself.
+- Parts when several issues are started at once.
+
 ## v13.37.0 - Loki goes on by itself, and says plainly what is missing
 
 ### New

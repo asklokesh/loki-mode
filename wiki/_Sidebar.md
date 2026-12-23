@@ -41,6 +41,6 @@
 
 ---
 
-**Version:** 13.37.0
+**Version:** 13.38.0
 
 [Autonomi](https://www.autonomi.dev/) | [GitHub](https://github.com/asklokesh/loki-mode) | [npm](https://www.npmjs.com/package/loki-mode)
