@@ -618,7 +618,8 @@ export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<D
         if (!seen.ok) return hold(r, deps, before, seen.reason);
         if (seen.value.state !== "merged" || seen.value.merge_commit === null) return hold(r, deps, before, "The merged commit could not be read.");
         r.merge_commit = seen.value.merge_commit;
-        r.merged_by = r.merged_by ?? seen.value.merged_by;
+        // the host names the account that armed a merge, so nobody is named for a change that was ever armed
+        if (!r.steps.some((s) => s.act === "arm")) r.merged_by = r.merged_by ?? seen.value.merged_by;
       }
       const seal = await deps.sealed(r.merge_commit);
       if (!seal.ok) return hold(r, deps, before, seal.reason);

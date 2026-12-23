@@ -339,6 +339,20 @@ await leg("pr-state: another host is read through the adapter of the checkout's 
     eq([s[at(1)]?.state, s[at(1)]?.draft, s[at(2)]?.state, Object.keys(s).length], ["open", true, "merged", 2], "the open one from the list, the other from one read");
     ok0(wire.every((u) => u.startsWith("https://gitlab.com/api/v4/projects/o%2Fr/") && !/merge_requests\/(3|4|5)\b/.test(u)), `an address outside the origin was asked about: ${wire.join(" ")}`);
     eq(gcalls, [], "gh is not asked about another host");
+    // a host that does not answer holds up nothing GitHub is asked
+    let answer = (_: Response): void => {};
+    globalThis.fetch = (() => new Promise<Response>((r) => { answer = r; })) as unknown as typeof fetch;
+    const hub = "https://github.com/o/n/pull/1";
+    t.db.delete(prT).run();
+    const slow = prReader(t.db, async () => ({ code: 0, stdout: JSON.stringify([{ number: 1, state: "OPEN", mergedAt: null, isDraft: false }]), stderr: "" }), () => clock);
+    slow.read();
+    await new Promise((r) => setTimeout(r, 50));
+    t.db.insert(runsT).values({ ...base, sourceId: "s", runId: "f", prUrl: hub }).run();
+    slow.read();
+    await new Promise((r) => setTimeout(r, 50));
+    const held = slow.read();
+    eq([held.states[hub]?.state, held.checking], ["open", true], "GitHub is read while the other host is still being waited for");
+    answer(new Response("", { status: 500 }));
   } finally {
     globalThis.fetch = realFetch;
     if (key === undefined) delete process.env["LOKI_GITLAB_TOKEN"]; else process.env["LOKI_GITLAB_TOKEN"] = key;

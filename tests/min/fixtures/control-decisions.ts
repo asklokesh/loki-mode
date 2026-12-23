@@ -529,6 +529,13 @@ await leg("hub actions: publish on another code host answers the link of this ru
       const r = await press(run_id, url);
       eq([r.status, r.json.code], [502, "publish_unconfirmed"], `refused ${run_id} ${url}`);
     }
+    // on a host Loki has an adapter for, a github.com link in the printed text is not this change's
+    git("config", "remote.origin.url", "https://gitlab.com/team/app.git");
+    deps.publish = async () => ({ exit: 0, stdout: "see https://github.com/asklokesh/FireLater/pull/1\n", stderr: "" });
+    rmSync(file, { force: true });
+    const quoted = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
+    eq([quoted.status, quoted.json.code], [502, "publish_unconfirmed"], "a printed github.com link is not taken");
+    git("config", "remote.origin.url", "git@git.example.test:team/app.git");
     const ok1 = await press(HUB, link);
     eq([ok1.status, ok1.json.pr_url], [200, link], `success ${ok1.text.slice(0, 200)}`);
     const n0 = pubCalls.length;

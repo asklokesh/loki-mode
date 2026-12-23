@@ -164,11 +164,11 @@ export function forgetGone(sqlite: Database, db: RouteCtx["db"], now: Date, orgI
   return n;
 }
 
-let lastPrune = 0;
-/** At most once every 10 minutes: a claim whose run never reached the store within a day is dropped, and gone pods are forgotten (forgetGone). */
+const lastPrune = new Map<string, number>(); // by organisation, so a busy one does not use up the turn of another
+/** At most once every 10 minutes for each organisation: a claim whose run never reached the store within a day is dropped, and gone pods are forgotten (forgetGone). */
 function pruneClaims(sqlite: Database, db: RouteCtx["db"], now: Date, orgId: string): void {
-  if (now.getTime() - lastPrune < 10 * 60_000) return;
-  lastPrune = now.getTime();
+  if (now.getTime() - (lastPrune.get(orgId) ?? 0) < 10 * 60_000) return;
+  lastPrune.set(orgId, now.getTime());
   try {
     sqlite.query("delete from runner_runs where linked_at < ? and not exists (select 1 from runs r where r.source_id = runner_runs.source_id and r.run_id = runner_runs.run_id)").run(new Date(now.getTime() - GONE_MS).toISOString());
     forgetGone(sqlite, db, now, orgId);

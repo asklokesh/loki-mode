@@ -94,9 +94,10 @@ function row(name: string, expected: unknown, got: unknown): void {
   r = await walk(w, r, "watching");
   row("a merge whose commit cannot be read holds and builds nothing", [null, "The merged commit could not be read.", []], [r.merge_commit, r.waits, w.acts]);
   merge(w);
+  w.look.merged_by = "the account that armed it";
   w.yes = "Ana";
   r = await walk(w, r, "watching");
-  row("and goes on at the next pass once the host says the commit", ["watching", "ccc"], [r.state, r.merge_commit]);
+  row("and goes on at the next pass once the host says the commit, naming nobody for a merge Loki armed", ["watching", "ccc", null], [r.state, r.merge_commit, r.merged_by]);
 }
 {
   const w = world();

@@ -449,6 +449,9 @@ await leg("RN27 gone pods are forgotten by themselves: not a machine, a quiet po
   add(rid("D"), "pod", gone);
   eq(R.report(sq(a), a.db, { runner: ident() }, { now: new Date(Date.now() + 11 * 60_000) }).status, 200, "a report runs the pass");
   eq(sq(a).query("select 1 x from runners where id = ?").get(rid("D")), null, "forgotten on a report");
+  sq(a).query("insert into runners (org_id, id, name, kind, where_kind, first_seen, last_heard_at) values ('acme', ?, 'p', 'cli', 'pod', ?, ?)").run(rid("E"), gone, gone);
+  R.report(sq(a), a.db, { runner: ident() }, { now: new Date(Date.now() + 11 * 60_000), orgId: "acme" });
+  eq(sq(a).query("select 1 x from runners where id = ?").get(rid("E")), null, "the pass of one organisation does not use up the turn of another");
   const fill = (where: string, heard: string) => sq(a).query("with recursive s(i) as (select 1 union all select i + 1 from s where i < ?) insert into runners (org_id, id, name, kind, where_kind, first_seen, last_heard_at) select '', 'f' || i, 'f', 'cli', ?, ?, ? from s").run(R.MAX_RUNNERS, where, heard, heard);
   fill("pod", gone);
   eq(R.report(sq(a), a.db, { runner: ident({ id: rid("N") }) }).status, 200, "a full store of gone pods takes a new runner");

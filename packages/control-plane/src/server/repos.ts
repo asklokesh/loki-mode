@@ -351,16 +351,17 @@ export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEn
 }
 
 /** What the code host said about the pull requests this Hub holds. read() answers from the cache at once and starts one background pass for those never read or too old
- *  (one pass at a time, PR_TTL_MS apart, a failed one again after a minute); checking says a pass is on its way. GET /v1/work and GET /v1/pr-state share one reader. */
+ *  (one pass at a time for GitHub and one for the other hosts, PR_TTL_MS apart, a failed one again after a minute); checking says a pass is on its way. GET /v1/work and GET /v1/pr-state share one reader. */
 export interface PrReader { read: () => { states: Record<string, { state: PrKind; merged_at: string | null; checked_at: string; draft: boolean | null }>; checking: boolean } }
 export function prReader(db: Db, gh: GhRunner = defaultGh, now: () => number = Date.now): PrReader {
   const failed = new Map<string, number>();
-  let inflight: Promise<void> | null = null, observing: Promise<void> | null = null, lastObserve = 0;
+  let inflight: Promise<void> | null = null, away: Promise<void> | null = null, observing: Promise<void> | null = null, lastObserve = 0;
   const cursor = { after: "" };
   return { read: () => {
     // The pull requests the work list shows: ones never asked about first, then open ones, then the rest, newest first, so a store with more
-    // than PR_MAX_URLS pull requests is read in the end and a merged one is not asked about again.
-    const age = sql`max(${runs.startedAt})`, rank = sql`case when max(${prState.state}) is null then 0 when max(${prState.state}) = 'open' then 1 else 2 end`;
+    // than PR_MAX_URLS pull requests is read in the end and a merged one is not asked about again. One on another host that was never read comes after
+    // the open ones: with no key for that host it stays unread, and it must not push the others out of the list.
+    const age = sql`max(${runs.startedAt})`, rank = sql`case when max(${prState.state}) is null then (case when ${runs.prUrl} like 'https://github.com/%' then 0 else 2 end) when max(${prState.state}) = 'open' then 1 else 3 end`;
     // An address on another host is listed only when this machine has a checkout of its run's source: that checkout names the host that is asked.
     const listed = db.select({ u: runs.prUrl, folder: sql<string | null>`max(${localRepos.realpath})` }).from(runs).leftJoin(prState, eq(prState.prUrl, runs.prUrl)).leftJoin(localRepos, eq(localRepos.sourceId, runs.sourceId))
       .where(sql`${runs.prUrl} like 'https://github.com/%/pull/%' or (${runs.prUrl} like 'https://%' and ${runs.prUrl} not like 'https://github.com/%' and ${localRepos.realpath} is not null)`)
@@ -370,7 +371,9 @@ export function prReader(db: Db, gh: GhRunner = defaultGh, now: () => number = D
     const t = now();
     const want = urls.filter((u) => { const r = cached.get(u); return (!r || prStale(r.state, r.checkedAt, t)) && !(failed.has(u) && t - failed.get(u)! < PR_RETRY_MS); });
     const onGh = want.filter((u) => !folders.has(u)), elsewhere = want.flatMap((u) => (folders.has(u) ? [{ url: u, folder: folders.get(u)! }] : []));
-    if (want.length > 0 && !inflight) inflight = refreshPrState(db, gh, onGh, failed, now).then(() => refreshHostPrState(db, elsewhere, failed, now)).catch(() => { for (const u of want) failed.set(u, now()); }).finally(() => { inflight = null; });
+    if (onGh.length > 0 && !inflight) inflight = refreshPrState(db, gh, onGh, failed, now).catch(() => { for (const u of onGh) failed.set(u, now()); }).finally(() => { inflight = null; });
+    // its own pass: a code host that is slow to answer never holds up what GitHub is asked
+    if (elsewhere.length > 0 && !away) away = refreshHostPrState(db, elsewhere, failed, now).finally(() => { away = null; });
     // C2: the pipeline watch rides the same background pass, never this request (a failure is one stderr line inside observeDeploys or here)
     if (!observing && t - lastObserve >= DELIVERY_RETRY_MS && existsSync(deliverySettingsPath())) {
       lastObserve = t;
@@ -378,7 +381,7 @@ export function prReader(db: Db, gh: GhRunner = defaultGh, now: () => number = D
     }
     const states: ReturnType<PrReader["read"]>["states"] = {};
     for (const u of urls) { const r = cached.get(u); if (r) states[u] = { state: r.state as PrKind, merged_at: r.mergedAt, checked_at: r.checkedAt, draft: r.draft === null ? null : r.draft === 1 }; }
-    return { states, checking: inflight !== null };
+    return { states, checking: inflight !== null || away !== null };
   } };
 }
 /** Somebody waits for these pull requests: the next read asks GitHub about them again when their answer is older than a minute, not ten. */

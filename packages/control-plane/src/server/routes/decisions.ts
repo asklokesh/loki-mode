@@ -35,6 +35,7 @@ import { defaultGh, notLocalSentence, runFolderOf, type GhRunner } from "../repo
 import { readRunJson } from "../diffstat.ts";
 import { noNewStart } from "../result_lines.ts";
 import { changeAt } from "../../../../../loki-ts/src/integrations/host_names.ts";
+import { otherHostFor } from "../../../../../loki-ts/src/integrations/other_hosts.ts";
 import { holdingItems, loadEvents, runDetail, type HoldingItem, displayFactsFor } from "../runs.ts";
 import { PUBLISH_ARGV, runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
@@ -294,7 +295,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
       if (r.exit !== 0) return done(502, "error", { error: `loki ${shown} did not open the pull request${r.exit === null ? "" : ` (exit ${r.exit})`}: ${tailWords(`${r.stdout}\n${r.stderr}`) || "it printed nothing"}`, code: "publish_failed", exit: r.exit }, `exit ${r.exit}`);
       // loki start --resume prints "published run <id>: PR <url>" (or "PR reused <url>") on a new pull request and "publish: run <id> already opened its
       // pull request: <url>" when one exists; both exit 0 and both are success. Read both streams: the line goes to stdout today.
-      const printed = prUrlIn(`${r.stdout}\n${r.stderr}`);
+      const printed = otherHostFor(readOriginUrl(repo) ?? "") ? null : prUrlIn(`${r.stdout}\n${r.stderr}`);
       const repoOf = printed ? PR_URL.exec(printed)![1]!.toLowerCase() : null;
       // Another code host: the printed words prove nothing. The record the command wrote for this run does, when its link lies under the checkout's origin.
       const url = printed ?? (() => {

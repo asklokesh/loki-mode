@@ -120,7 +120,7 @@ const gitlab: RestDialect = {
   },
   async list(w) {
     const r = await pages(w, "/merge_requests?state=opened"); if (!r.ok) return r;
-    return { ok: true, value: r.value.filter((x) => iid(x) !== null && typeof x["source_branch"] === "string").map((x) => ({ change: iid(x)!, title: hostText(x["title"], 500), head: String(x["source_branch"]), draft: x["draft"] === true || DRAFT.test(hostText(x["title"], 500)) })) };
+    return { ok: true, value: r.value.filter((x) => iid(x) !== null && typeof x["source_branch"] === "string").map((x) => ({ change: iid(x)!, title: hostText(x["title"], 500), head: String(x["source_branch"]), draft: x["draft"] === true || DRAFT.test(hostText(x["title"], 500)), fork: x["source_project_id"] !== x["target_project_id"] })) };
   },
   async issue(w, n) {
     const r = await w.get(`/issues/${n}`); if (!r.ok) return r;

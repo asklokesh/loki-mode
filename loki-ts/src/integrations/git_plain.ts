@@ -141,7 +141,7 @@ export interface RestDialect {
   checks(w: Wire, id: string): Promise<AdapterResult<{ state: "green" | "pending" | "red" | "none" }>>;
   reviews(w: Wire, id: string): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string }[]>>;
   merge(w: Wire, id: string): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; base?: string | null }>>;
-  list(w: Wire, prefix: string | undefined): Promise<AdapterResult<{ change: string; title: string; head: string; draft: boolean }[]>>;
+  list(w: Wire, prefix: string | undefined): Promise<AdapterResult<{ change: string; title: string; head: string; draft: boolean; fork?: boolean }[]>>;
   issue(w: Wire, n: number): Promise<AdapterResult<{ title: string; body: string; state: string }>>;
   /** Whether the host's own proof of the sender holds. */
   proven(headers: Record<string, string>, body: string, secret: string): boolean;
@@ -328,7 +328,7 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
     async listChanges(a) {
       const t = await keyed(a); if (!("w" in t)) return t;
       const r = await d.list(t.w, a.branchPrefix); if (!r.ok) return r;
-      return { ok: true, value: r.value.filter((x) => !a.branchPrefix || x.head.startsWith(a.branchPrefix)).map((x) => ({ change: x.change, url: d.changeUrl(t.w.base, t.w.slug, x.change), title: hostText(x.title, 500), head: x.head, draft: x.draft })) };
+      return { ok: true, value: r.value.filter((x) => !a.branchPrefix || x.head.startsWith(a.branchPrefix)).map((x) => ({ change: x.change, url: d.changeUrl(t.w.base, t.w.slug, x.change), title: hostText(x.title, 500), head: x.head, draft: x.draft, ...(x.fork ? { fork: true } : {}) })) };
     },
     async event(a) {
       const h = lowered(a.headers);

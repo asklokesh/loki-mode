@@ -88,7 +88,7 @@ const forgejo: RestDialect = {
   },
   async list(w) {
     const r = await pages(w, "/pulls?state=open"); if (!r.ok) return r;
-    return { ok: true, value: r.value.filter((x) => num(x) !== null && typeof obj(x["head"])["ref"] === "string").map((x) => ({ change: num(x)!, title: hostText(x["title"], 500), head: String(obj(x["head"])["ref"]), draft: x["draft"] === true || DRAFT.test(hostText(x["title"], 500)) })) };
+    return { ok: true, value: r.value.filter((x) => num(x) !== null && typeof obj(x["head"])["ref"] === "string").map((x) => ({ change: num(x)!, title: hostText(x["title"], 500), head: String(obj(x["head"])["ref"]), draft: x["draft"] === true || DRAFT.test(hostText(x["title"], 500)), fork: obj(x["head"])["repo_id"] !== obj(x["base"])["repo_id"] })) };
   },
   async issue(w, n) {
     const r = await w.get(`/issues/${n}`); if (!r.ok) return r;
