@@ -2,7 +2,7 @@
 // Built from the shared parts only (Status, Controls). Buttons follow the server's `can`.
 import { useCallback, useEffect, useState } from "react";
 import { dropChange, getPreview, makeChange, type PreviewAnswer } from "../lib/preview";
-import { Button } from "./Controls";
+import { Button, CopyButton } from "./Controls";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -33,7 +33,7 @@ export function PreviewPoint({ workId }: { workId: string }) {
         ? <Empty title="No preview of this work">To start one on the Hub's machine, run: loki control preview up &lt;dir&gt; --work {workId}</Empty>
         : null}
       {data.previews.filter((p) => p.state === "up").map((p) => (
-        <p key={p.id}><a href={p.address} target="_blank" rel="noreferrer">{p.address}</a>, started by {p.by}, <Time at={p.at} /></p>
+        <p key={p.id} className="lk-long"><a href={p.address} target="_blank" rel="noreferrer">{p.address}</a>, started by {p.by}, <Time at={p.at} /> <CopyButton text={p.address} label="Copy the address" small iconOnly /></p>
       ))}
       {data.points.map((p) => (
         <div key={p.id}>

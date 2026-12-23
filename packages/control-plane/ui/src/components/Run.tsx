@@ -11,7 +11,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getRunTrace, type RunTrace } from "../api";
 import { safeHttpsHref } from "../lib/model";
-import { Button, IconButton, MenuButton, Segmented, vars, type MenuItem } from "./Controls";
+import { Button, CopyButton, Dialog, IconButton, MenuButton, Segmented, vars, type MenuItem } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { usePhone } from "./Table";
 import { Empty, ErrorNote, Loading, durText } from "./Status";
@@ -23,13 +23,15 @@ const STEP_ICON: Record<StepState, [IconId, Tone, boolean]> = { done: ["check", 
 
 export function StageLine({ steps, onSelect, attempt }: { steps?: Step[]; onSelect?: (i: number) => void; attempt?: { n: number; of: number; items?: MenuItem[] } }) {
   const list: Step[] = steps ?? STEP_NAMES.map((name) => ({ name, state: "idle" as StepState }));
+  const phone = usePhone(), road = useRef<HTMLDivElement>(null), now = list.findIndex((s) => s.state === "now");
+  useEffect(() => { if (phone && now >= 0) road.current?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" }); }, [phone, now]);
   return (
-    <div data-testid="stage-line">
+    <div data-testid="stage-line" ref={road}>
       <div className="lk-steps" role="group" aria-label="Steps">
         {list.map((s, i) => {
           const [icon, tone, spin] = STEP_ICON[s.state];
           return (
-            <button key={s.name} type="button" className={s.state === "idle" || s.state === "skipped" ? undefined : `is-${s.state}`} aria-current={s.state === "now" ? "step" : undefined} onClick={() => onSelect?.(i)}>
+            <button key={s.name} type="button" className={s.state === "idle" || s.state === "skipped" ? "lk-tap" : `lk-tap is-${s.state}`} aria-current={s.state === "now" ? "step" : undefined} onClick={() => onSelect?.(i)}>
               <Icon id={icon} tone={tone} spin={spin} /><span>{s.name}</span>
               <span className="lk-took">{s.seconds ? `${durText(s.seconds)}${s.state === "now" ? " so far" : ""}` : s.state === "skipped" ? "Skipped" : "Not reached"}</span>
             </button>
@@ -76,7 +78,7 @@ export function LogView({ groups, running = false, name = "Log" }: { groups: Log
   shown.forEach(({ g, lines }) => {
     const base = n, isOpen = open(g) || !!lc;
     parts.push(
-      <button key={`h${g.id}`} type="button" className="lk-fold" aria-expanded={isOpen} onClick={() => setShut({ ...shut, [g.id]: isOpen })}>
+      <button key={`h${g.id}`} type="button" className="lk-fold lk-tap" aria-expanded={isOpen} onClick={() => setShut({ ...shut, [g.id]: isOpen })}>
         <Icon id={isOpen ? "down" : "right"} /><span>{g.step}</span>{g.state === "broke" ? <Icon id="x" tone="bad" /> : null}<span className="lk-f3">{durText(g.seconds)}</span></button>,
     );
     y += HEAD_H;
@@ -100,11 +102,11 @@ export function LogView({ groups, running = false, name = "Log" }: { groups: Log
     <div ref={box} className={`lk-code${big ? " lk-tall" : ""}`} tabIndex={0} role="region" aria-label={name} data-testid="log-view" onScroll={onScroll}>
       <header>
         <b className="lk-name">{name}</b>
-        <span className="lk-local"><Icon id="search" /><input className="lk-in" type="search" placeholder="Search the log" aria-label="Search the log" value={q} onChange={(e) => setQ(e.target.value)} /></span>
+        <span className="lk-local"><Icon id="search" /><input className="lk-in" type="search" enterKeyHint="search" placeholder="Search the log" aria-label="Search the log" value={q} onChange={(e) => setQ(e.target.value)} /></span>
         <span className="lk-grow" />
         {running ? <Button kind="plain" small icon="dn" active={follow} aria-label="Follow the newest line" onClick={() => setFollow(!follow)}>Follow</Button> : null}
         <Button kind="plain" small active={wrap} aria-label="Wrap long lines" onClick={() => setWrap(!wrap)}>Wrap</Button>
-        <IconButton label="Copy the log" icon="copy" small onClick={() => { try { void navigator.clipboard?.writeText(all()); } catch { /* clipboard refused */ } }} />
+        <CopyButton text={all} label="Copy the log" small iconOnly />
         <IconButton label="Download the log" icon="get" small onClick={download} />
       </header>
       {parts}
@@ -159,26 +161,33 @@ function Side({ lines }: { lines: DiffLine[] }) {
 }
 export function ChangeView({ files, pr, onOpenFile }: { files: ChangeFile[]; pr?: { href: string; label: string; short?: string }; onOpenFile?: (i: number) => void }) {
   const phone = usePhone();
+  const [picking, setPicking] = useState(false);
   const [sort, setSort] = useState<"size" | "risk" | "name">("size"), [cur, setCur] = useState(0), [mode, setMode] = useState("unified");
   const order = useMemo(() => files.map((f, i) => ({ f, i })).sort((a, b) => sort === "name" ? a.f.path.localeCompare(b.f.path) : sort === "risk" ? (b.f.mark === "risk" ? 1 : 0) - (a.f.mark === "risk" ? 1 : 0) || (b.f.added + b.f.removed) - (a.f.added + a.f.removed) : (b.f.added + b.f.removed) - (a.f.added + a.f.removed)), [files, sort]);
   const f = files[Math.min(cur, files.length - 1)], add = files.reduce((a, x) => a + x.added, 0), del = files.reduce((a, x) => a + x.removed, 0);
   useEffect(() => { if (f) onOpenFile?.(Math.min(cur, files.length - 1)); }, [cur, files.length]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!f) return <Empty icon="file" title="No files changed">Nothing in this change touches a file.</Empty>;
-  const copy = (): void => { try { void navigator.clipboard?.writeText((f.patch ?? []).map((l) => `${l.sign}${l.text}`).join("\n")); } catch { /* clipboard refused */ } };
+  const patch = (): string => (f.patch ?? []).map((l) => `${l.sign}${l.text}`).join("\n");
+  const list = (
+    <>
+      <MenuButton kind="plain" small label={`Sort by ${sort}`} items={(["size", "risk", "name"] as const).map((k) => ({ label: k[0]!.toUpperCase() + k.slice(1), checked: sort === k, onSelect: () => setSort(k) }))} />
+      <ul className="lk-files">{order.map(({ f: x, i }) => (
+        <li key={x.path}><button type="button" className="lk-tap" aria-current={i === cur ? "true" : undefined} onClick={() => { setCur(i); setPicking(false); }}>
+          {x.mark ? <Icon id={x.mark === "risk" ? "alert" : "check"} tone={x.mark === "risk" ? "bad" : "ok"} /> : null}<span className={`${phone ? "lk-long" : "lk-cut"} lk-grow`}>{x.path}</span><span className="lk-ok">+{x.added}</span>{x.removed ? <span className="lk-bad">-{x.removed}</span> : null}</button></li>))}</ul>
+    </>
+  );
   return (
     <div data-testid="change-view">
       <div className="lk-line"><b className="lk-name">{files.length} file{files.length === 1 ? "" : "s"}</b><span className="lk-ok">+{add}</span><span className="lk-bad">-{del}</span><span className="lk-grow" />
         <span className="lk-wideonly"><Segmented label="Layout" value={mode} options={[{ value: "unified", label: "Unified" }, { value: "side", label: "Side by side" }]} onChange={setMode} /></span>
-        {pr ? <Button icon="ext" href={pr.href} target="_blank" rel="noopener noreferrer">{phone && pr.short ? pr.short : pr.label}</Button> : null}<IconButton label="Copy the patch" icon="copy" kind="quiet" onClick={copy} /></div>
+        {pr ? <Button icon="ext" href={pr.href} target="_blank" rel="noopener noreferrer">{phone && pr.short ? pr.short : pr.label}</Button> : null}<CopyButton text={patch} label="Copy the patch" iconOnly /></div>
       <div className="lk-diff">
-        <div>
-          <MenuButton kind="plain" small label={`Sort by ${sort}`} items={(["size", "risk", "name"] as const).map((k) => ({ label: k[0]!.toUpperCase() + k.slice(1), checked: sort === k, onSelect: () => setSort(k) }))} />
-          <ul className="lk-files">{order.map(({ f: x, i }) => (
-            <li key={x.path}><button type="button" aria-current={i === cur ? "true" : undefined} onClick={() => setCur(i)}>
-              {x.mark ? <Icon id={x.mark === "risk" ? "alert" : "check"} tone={x.mark === "risk" ? "bad" : "ok"} /> : null}<span className="lk-cut lk-grow">{x.path}</span><span className="lk-ok">+{x.added}</span>{x.removed ? <span className="lk-bad">-{x.removed}</span> : null}</button></li>))}</ul>
-        </div>
+        {phone ? (
+          <Button onClick={() => setPicking(true)}><span className="lk-long">{f.path}</span> {order.findIndex((x) => x.f === f) + 1} of {files.length}</Button>
+        ) : <div>{list}</div>}
+        {phone && picking ? <Dialog title="Files" onClose={() => setPicking(false)}>{list}</Dialog> : null}
         <div className="lk-code" tabIndex={0} role="region" aria-label={f.path}>
-          <header><span className="lk-cut">{f.path}</span></header>
+          <header><span className="lk-long">{f.path}</span></header>
           {f.patch === undefined ? <Loading what="Reading the file" rows={4} /> : f.patch === null ? <p className="lk-f2 lk-pad">This Hub holds no patch for this file. The pull request has it.</p> : mode === "side" ? <Side lines={f.patch} /> : <Unified lines={f.patch} />}
         </div>
       </div>
