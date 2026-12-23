@@ -5,6 +5,37 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.30.0 - Where the time goes, a target you set, and calls that lead somewhere
+
+### New
+- **Where does the time go:** Montrics splits the time of delivered work into its parts: asked to started, understanding and planning, building, checking, review by a second reader, sealing and opening the pull request, finished to merged, merged to live. The longest part is marked, and when a part of the Hub can shorten it, the page says which.
+- **The same on the command line:** `loki stats stages` prints that table for the runs of a repository on this computer. No Hub is needed.
+- **A target:** pick one time figure and a goal. Loki keeps the numbers of the 30 days before as the baseline. After 30 days the page says one of four plain things: go wider, add checks, look again at the longest wait, or go back to looking at each change. Nothing is changed for you.
+- **"Too low" leads somewhere:** when you say Loki read a change as less risky than it was, the page shows the exact line that makes Loki always look at changes under that folder. Add it to the settings file of the repository and commit it.
+- **A change that was taken back leaves a note:** when a merged change of Loki is reverted or rolled back, a proposed note appears on the Knowledge tab of the repository. No run reads it until you press "Approve this note".
+
+### Changed: please read
+- "Stop everything" now also refuses new questions on the Ask route of the Hub.
+- At the medium risk level, when a check of the change itself is red, the full test command now runs on the final candidate and not on a candidate that is about to change. Results and labels are decided as before. Set `LOKI_E10_FULL_SUITE_FINAL_ONLY_MEDIUM=0` to keep the old order.
+- Saying "too high" is still only kept. Loki does not lower a level from a call.
+- The Hub adds one table the first time it starts on this version, on SQLite and on Postgres.
+
+### Removed or replaced
+- The total time as the only answer about time is replaced by the split.
+- A risk call that led nowhere is replaced by a line that acts.
+- One full test run on a candidate that was certain to change is gone at the medium level.
+
+### Not in this version
+- `loki stats stages` cannot say how long work waited before it was started; only the Hub knows when it was asked for.
+- A person limited to some repositories does not see the target, because it counts the whole organisation.
+- Loki does not add the "always look here" line for you; it never changes its own settings file in a change.
+- Money per part is not measured; the table is time only.
+- Time a run spent waiting for a person inside a run is not split out.
+- A target is one per organisation, not per team or repository.
+- Loki cannot yet run today's reviewer over past changes that were taken back.
+- A signal is not looked into before you say yes; you read what was sent.
+- The full test command at the high risk level runs as before.
+
 ## v13.29.0 - Fewer switches, one set-up, and work that goes on when you answer on the issue
 
 ### New: each part is on a page you already have
