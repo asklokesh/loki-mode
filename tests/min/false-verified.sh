@@ -465,7 +465,10 @@ if (group === "deps") { // the packages the checks run on (project_model/install
   rmSync(down); const f3 = await at("r2"); say(f3.fresh && f3.ok && f3.blocked?.length === 0, `${group}: once it passes nothing is blocked`);
   const plain = join(dir, "plain"); mkdirSync(join(plain, ".venv", "bin"), { recursive: true }); writeFileSync(join(plain, ".venv", "pyvenv.cfg"), "home = /usr/bin\n"); writeFileSync(join(plain, ".venv", "bin", "python"), "#!/bin/sh\nexit 0\n", { mode: 0o755 }); writeFileSync(join(plain, "requirements.txt"), "a==1\n"); execFileSync("git", ["-C", plain, "init", "-q"]); execFileSync("git", ["-C", plain, "add", "requirements.txt"]);
   const dec = await depsFresh({ repoDir: plain, runId: "r4", emit: () => undefined }, ["requirements.txt"], new AbortController().signal);
-  say(dec.needed && !dec.ok && dec.blocked?.[0]?.declined === true, `${group}: an environment Loki never installs into holds the label for a dependency edit`);
+  say(dec.needed && !dec.ok && dec.blocked?.[0]?.declined === true, `${group}: an environment Loki never installs into is told from an install that failed`);
+  const { declinedInstallLine, unusedInstallNotes } = (await import(`${root}/loki-ts/src/project_model/install.ts`)) as Record<string, any>, line = declinedInstallLine(dec.blocked[0]);
+  const notes = (result: string): any => unusedInstallNotes([line], null, ["requirements.txt"], ["pytest:test_a.py"], plain, [{ name: "pytest:test_a.py", result }]);
+  say(notes("pass").cap.length === 0 && /ran on the packages that were there/.test(notes("pass").na[0] ?? "") && notes("fail").cap.length === 1 && notes("not_run").cap.length === 1, `${group}: such an install is disclosed when its checks passed, and holds the label when one did not`);
   lock("5"); process.env["LOKI_E10_INSTALL"] = "0"; const off = await at("r3"); delete process.env["LOKI_E10_INSTALL"];
   say(off.needed && !off.ok && /switched off/.test(off.blocked?.[0]?.why ?? ""), `${group}: with the install switched off a dependency edit is held the same way, and says it is switched off`);
 }

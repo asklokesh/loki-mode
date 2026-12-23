@@ -532,7 +532,7 @@ async function installRoots(ctx: DepsCtx, model: ProjectApi, roots: readonly str
 
 /** A package whose dependency file changed and whose install did not pass for the files as they are now: the packages on disk are older ones, so a pass there
  *  is a false pass and a failure sends a fix round after a fault the change does not have. Its checks are not run. `declined`: Loki never installs this one (a Python environment that is
- *  there already, an install the repository does not declare), so no later try can pass: its checks run on what is there, and the line holds the label. */
+ *  there already, an install the repository does not declare), so no later try can pass: its checks run on what is there, and declinedInstallLine says so. */
 export interface DepsBlock { root: string; cwd: string; eco: string | null; why: string; declined: boolean }
 export interface DepsFresh { needed: boolean; fresh: boolean; ok: boolean; roots: string[]; key: string; blocked: DepsBlock[] }
 export const DEPS_NOT_INSTALLED = "the packages of the lockfile could not be installed";
@@ -561,7 +561,9 @@ export function depsBlockOf(blocked: readonly DepsBlock[], repoDir: string, c: {
 }
 export const depsCheckReason = (b: DepsBlock): string => `${DEPS_NOT_INSTALLED}, so this check was not run on older ones (${b.why})`;
 /** The line of the receipt for one package (closure.ts: it holds the label, whatever the install printed). */
-export const depsBlockLine = (b: DepsBlock): string => `${DEPS_NOT_INSTALLED}, so ${b.declined ? "the checks ran on older ones" : "its checks were not run on older ones"}: ${b.why} (install:${b.root}; harness-owned)`;
+export const depsBlockLine = (b: DepsBlock): string => `${DEPS_NOT_INSTALLED}, so its checks were not run on older ones: ${b.why} (install:${b.root}; harness-owned)`;
+/** The line of an install Loki never makes, after an edit of its dependency files. It goes through unusedInstallNotes like the one of intake: disclosed when every check of its ecosystem passed, else a cap. */
+export const declinedInstallLine = (b: DepsBlock): string => `${b.why.slice(Math.max(0, b.why.indexOf(UNDECLARED_INSTALL)))}; the change edits its dependency files, so the checks ran on the packages that were there (install:${b.root}; harness-owned)`;
 
 /** A program lands a part by rerunning its checks in the integration worktree, a fresh checkout where nothing was ever installed. This installs what a run
  *  installs at intake: each package with no dependencies yet, and each one whose manifest or lockfile the landed part changed. `modelDir` is a checkout whose
