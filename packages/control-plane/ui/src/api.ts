@@ -899,6 +899,7 @@ export interface Need {
   /** The group it stands in, the one order of the queue (server needsQueue); repeats of one cause in one repository are one row that stands for that many, with its members. */
   group?: NeedGroup; cause_key?: string | null; repeats?: number; members?: { id: string; title: string; at: string | null }[];
   asked_by?: string | null; owner?: string | null; stale?: boolean; due_at?: string | null; /** why it waits, in a few words */ short?: string; promises?: { proven: number; total: number } | null;
+  /** what people with write access wrote on the pull request that Loki has not answered; their words, shown as text only */ wrote?: { say: string; text: string };
 }
 export type NeedGroup = "harm" | "questions" | "yes" | "review" | "stopped" | "old";
 export const NEED_GROUPS: readonly NeedGroup[] = ["harm", "questions", "yes", "review", "stopped", "old"];

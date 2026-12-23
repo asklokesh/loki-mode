@@ -913,7 +913,7 @@ export function formatRunLessons(ls: Lesson[], cap = RUN_LESSON_CAP): string {
 // R1 PR review loop (`loki address <o/r#N>`, also `loki verify-pr respond`): Loki answers review comments on a pull request it
 // opened. Each open item from a user with write access gets one Loki 10 run on the PR branch tip; its change lands on the branch only
 // when that run's own receipt is VERIFIED and measures from the tip. Replies go to the address dir; --post pushes and posts them.
-export interface OpenComment { id: number; body: string; path: string; line: number | null; url: string; author: string; kind: "thread" | "review" | "comment" | "check" | "conflict" | "behind"; hunk: string; key?: string; title?: string; read?: number /* a thread: the newest comment of it this reading holds */; again?: { key: string; words: string } /* a thread Loki tried and could not settle, opened again by these later words */ }
+export interface OpenComment { id: number; body: string; path: string; line: number | null; url: string; author: string; kind: "thread" | "review" | "comment" | "check" | "conflict" | "behind"; hunk: string; at?: string /* when a person wrote it */; key?: string; title?: string; read?: number /* a thread: the newest comment of it this reading holds */; again?: { key: string; words: string } /* a thread Loki tried and could not settle, opened again by these later words */ }
 /** One fix run as its `--json` result line reports it (engine10/supervisor.ts main). */
 export interface FixRun { runId: string; outcome: string; receiptSha256: string | null }
 export interface RespondDeps {
@@ -1074,7 +1074,7 @@ export async function openReviewComments(gh: GhClient, repo: string, num: number
     again.set(root, { key, words: unread.map((u) => u.body).join("\n\n") });
   }
   const roots = all.filter((c) => !c.in_reply_to_id && Number.isInteger(c.id));
-  const asItem = (c: Record<string, any>) => ({ id: c.id as number, body: [String(c.body), ...(words.get(c.id as number) ?? []).map((b) => `Later in the same thread: ${b}`)].join("\n\n"), path: String(c.path ?? ""), line: Number.isInteger(c.line) ? (c.line as number) : null, url: String(c.html_url ?? ""), author: String(c.user?.login ?? ""), kind: "thread" as const, hunk: String(c.diff_hunk ?? "").slice(-1500), read: newest.get(c.id as number) ?? (c.id as number), ...(again.has(c.id as number) ? { again: again.get(c.id as number)! } : {}) });
+  const asItem = (c: Record<string, any>) => ({ id: c.id as number, body: [String(c.body), ...(words.get(c.id as number) ?? []).map((b) => `Later in the same thread: ${b}`)].join("\n\n"), path: String(c.path ?? ""), line: Number.isInteger(c.line) ? (c.line as number) : null, url: String(c.html_url ?? ""), author: String(c.user?.login ?? ""), kind: "thread" as const, hunk: String(c.diff_hunk ?? "").slice(-1500), at: String(c.created_at ?? ""), read: newest.get(c.id as number) ?? (c.id as number), ...(again.has(c.id as number) ? { again: again.get(c.id as number)! } : {}) });
   const live = roots.filter((c) => { const b = String(c.body ?? ""); return b.trim() !== "" && !b.includes(LOKI_TEXT) && !resolved.has(c.id); });
   const items: OpenComment[] = live.filter((c) => !answered.has(c.id)).map(asItem);
   const held: OpenComment[] = live.filter((c) => answered.has(c.id) && !fixed.has(c.id)).map(asItem); // Loki tried and the request is still undone at this head
@@ -1085,7 +1085,7 @@ export async function openReviewComments(gh: GhClient, repo: string, num: number
     summaries = reviews.length;
     for (const r of reviews) {
       if (String(r.body).includes(LOKI_TEXT)) continue;
-      const it: OpenComment = { id: r.id as number, body: String(r.body), path: "", line: null, url: String(r.html_url ?? ""), author: String(r.user?.login ?? ""), kind: "review", hunk: "" };
+      const it: OpenComment = { id: r.id as number, body: String(r.body), path: "", line: null, url: String(r.html_url ?? ""), author: String(r.user?.login ?? ""), kind: "review", hunk: "", at: String(r.submitted_at ?? "") };
       if (!done.some((b) => settles(b, r.id as number))) items.push(it); else if (done.some((b) => heldAt(b, r.id as number)) && !done.some((b) => addressed(b, r.id as number))) held.push(it);
     }
   }
@@ -1118,7 +1118,7 @@ export async function openPrItems(gh: GhClient, repo: string, num: number, o: { 
       if (!Number.isInteger(c?.id) || body.trim() === "" || body.includes(LOKI_TEXT) || body.startsWith(DEEP_COMMENT_LEAD) || String(c?.user?.type ?? "") === "Bot" || !(String(c?.created_at ?? "") > cutoff)) continue;
       const key = `${prefix}:${c.id}`;
       if (addressedCount(key) > 0 || settled(key) || o.seen.has(key)) { skipped++; continue; }
-      items.push({ id: c.id as number, body, path: "", line: null, url: String(c.html_url ?? ""), author: String(c.user?.login ?? ""), kind: "comment", hunk: "", key, title });
+      items.push({ id: c.id as number, body, path: "", line: null, url: String(c.html_url ?? ""), author: String(c.user?.login ?? ""), kind: "comment", hunk: "", at: String(c.created_at ?? ""), key, title });
     }
     return items;
   };
@@ -1381,7 +1381,7 @@ function readSeen(file: string): Set<string> {
 export const watchDir = (env: NodeJS.ProcessEnv = process.env): string => env["LOKI_WATCH_DIR"] || join(homedir(), ".loki", "watch");
 export const addressRoot = (slug: string, dir: string, onePr: boolean): string => join(dir, `${slug.replace("/", "__")}.address${onePr ? "-watch" : ""}`);
 export const seenFileIn = (root: string, n: number): string => join(root, `pr-${n}.seen.json`);
-const seenOnThisMachine = (slug: string, n: number): Set<string> => new Set([true, false].flatMap((onePr) => [...readSeen(seenFileIn(addressRoot(slug, watchDir(), onePr), n))]));
+export const seenOnThisMachine =(slug: string, n: number): Set<string> => new Set([true, false].flatMap((onePr) => [...readSeen(seenFileIn(addressRoot(slug, watchDir(), onePr), n))]));
 /** Everything open on a pull request now: review threads and summaries (found), plain comments, failing checks and the conflict (more). One reader for
  *  `loki address` and for the work record, so the two never disagree about what is left. */
 async function openItemsOf(gh: GhClient, pr: { repo: string; num: number }, prJson: Record<string, any>, issueComments: ReadonlyArray<Record<string, any>>, head: string, seen: ReadonlySet<string>) {

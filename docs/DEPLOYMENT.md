@@ -273,6 +273,14 @@ and follow-up replies inside a thread Loki already answered (`loki address` take
 thread roots and review summaries; a new inline comment starts a new item). The CI repair starts from the checkout the trigger server runs in and does not
 fetch first, so keep that checkout on the default branch and up to date.
 
+On the Hub, the card of a waiting GitHub pull request says how many people with write access wrote on it since Loki last answered, and shows the newest words.
+**Go on with what they wrote** starts the same issue again, and Loki answers the open comments. Nothing starts from a comment alone. Runs that did not come from an
+issue, and pull requests on other code hosts, get no such line.
+
+On a proposal and on an open imported finding, **Look into this first** starts one read-only model session in the repository's checkout on the Hub's machine.
+The session opens files of that checkout only, has no shell, and is kept from credential stores and untracked secret files. The answer and its cost are kept on the row. A Hub with no checkout of the repository, or a machine without the claude command line, says so. Stop everything ends a
+look that is running. The cost of a look stands on its row only and is not in the totals of Montrics.
+
 ## Recurring jobs: work that starts by itself
 
 A recurring job is a file in `loki/jobs/` of a repository, named after itself. It says when work starts, what it is and what it may do. The Hub reads

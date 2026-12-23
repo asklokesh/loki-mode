@@ -568,8 +568,9 @@ if [ ! -f "$ROOT/tests/min/fixtures/control-connections.ts" ]; then echo "SKIP: 
 fi
 
 # Release 13.12.0: one line per new fixture, each against a throwaway home (changes to look at and open your app, recurring jobs in the Hub, the engine under them, answer once),
-# then the Hub parts for looking after an app, an update of a pull request, what a run costs and who steps in (control-after.ts), and who may learn, allow, merge and put live (learning-hub.ts).
-for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once" "control-after:control-after" "learning-hub:learning-hub"; do
+# then the Hub parts for looking after an app, an update of a pull request, what a run costs and who steps in (control-after.ts), who may learn, allow, merge and put live (learning-hub.ts),
+# the read-only look before a yes (control-looks.ts), and what people wrote on a waiting pull request (control-needs.ts).
+for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once" "control-after:control-after" "learning-hub:learning-hub" "looks:control-looks" "wrote:control-needs"; do
     tag="${spec%%:*}"; fx="${spec#*:}"
     echo "TEST: Hub $tag fixture ($fx.ts)"
     if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi

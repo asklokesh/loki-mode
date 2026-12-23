@@ -1,10 +1,11 @@
 // Work proposed from business signals, and the address that receives them. New file: no screen showed a signal.
 // Proposals self-reads GET /v1/proposals. Accept shows the text and the expected cost first, then sends yes to that text. SignalDoor shows the sources, their addresses and the last signals.
-import { useCallback, useEffect, useState } from "react";
-import { decideProposal, forgetSourceSecret, getProposals, getSources, putSource, removeSource, testSource, type Proposal, type ProposalsAnswer, type SignalSourceRow, type SourcesAnswer } from "../lib/signals";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { decideProposal, forgetSourceSecret, getLook, getProposals, getSources, startLook, type Look, type LookKind, putSource, removeSource, testSource, type Proposal, type ProposalsAnswer, type SignalSourceRow, type SourcesAnswer } from "../lib/signals";
 import { Button, Dialog, Select, TextField, toast } from "./Controls";
 import { Empty, Loading, Note, plainTimes, Tag, Time, Unread } from "./Status";
 import { href } from "../lib/router";
+import { useLive } from "../lib/touch";
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** A switch that is off answers 404 with code "off": the part then shows nothing on the work list. */
@@ -16,6 +17,41 @@ function useProposals() {
   const load = useCallback(() => { getProposals().then((d) => { setData(d); setErr(null); }).catch((e: unknown) => setErr(msg(e))); }, []);
   useEffect(load, [load]);
   return { data, err, setData, setErr, load };
+}
+
+/** "Look into this first": one read-only model session in the repository, and its kept answer. The answer is text from a model, shown as text. */
+export function LookFirst({ kind, id, about }: { kind: LookKind; id: string; about: string }): ReactNode {
+  const [look, setLook] = useState<Look | null | undefined>(undefined); // undefined: not read yet
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [unread, setUnread] = useState<string | null>(null);
+  const load = useCallback(() => {
+    getLook(kind, id).then((l) => { setLook(l); setUnread(null); }).catch((e: unknown) => setUnread(msg(e)));
+  }, [kind, id]);
+  useEffect(load, [load]);
+  const running = look?.state === "running";
+  useLive(load, 30_000, running);
+  const press = (): void => {
+    setBusy(true); setErr(null);
+    startLook(kind, id).then((r) => setLook(r.look)).catch((e: unknown) => setErr(msg(e))).finally(() => setBusy(false));
+  };
+  return (
+    <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+      <Button small className="lk-tap" busy={busy} disabled={running} aria-label={`Look into this first: ${about}`} onClick={press}>Look into this first</Button>
+      <div className="lk-f3">This starts one read-only model session in the repository. Its cost shows with the answer.</div>
+      {err ? <Note tone="bad">{err}</Note> : null}
+      {unread ? <Unread what="The last look could not be read." details={unread} retry={load} /> : null}
+      {unread || look ? null : <div className="lk-f3" role="status">{look === undefined ? "Reading the last look." : "Nobody has looked yet."}</div>}
+      {look ? <div>
+        <div className="lk-f3">{look.by} asked <Time at={look.at} />.{look.commit ? ` Read the checkout at commit ${look.commit.slice(0, 12)}, with what is not committed there.` : ""}</div>
+        {look.state === "running" ? <div>Looking...</div> : <>
+          {look.answer ? <div style={{ whiteSpace: "pre-wrap" }}>{look.answer}</div> : null}
+          {look.state === "failed" ? <Note tone="bad">{look.why ?? "It could not look."}</Note> : null}
+          <div className="lk-f3">{typeof look.usd === "number" ? `Cost $${look.usd.toFixed(4)}` : "cost not measured"}</div>
+        </>}
+      </div> : null}
+    </div>
+  );
 }
 
 function Accept({ p, repos, onClose, onDone }: { p: Proposal; repos: string[]; onClose: () => void; onDone: (d: ProposalsAnswer) => void }) {
@@ -68,6 +104,7 @@ export function Proposals() {
             {p.state === "proposed" ? <><Button onClick={() => setAccepting(p)}>Accept</Button> <Button onClick={() => decide(p.id, "reject")}>Reject</Button></> : null}
             {p.state === "accepted" || p.state === "rejected" ? <Button onClick={() => decide(p.id, "withdraw")}>Take back</Button> : null}
           </div> : null}
+          {data.can.decide && p.state === "proposed" ? <LookFirst kind="proposal" id={p.id} about={p.title} /> : null}
         </li>
       ))}</ol> : <Empty small title="No proposal yet">Send signals to the address shown in Settings.</Empty>}
       {accepting ? <Accept p={accepting} repos={data.repos} onClose={() => setAccepting(null)} onDone={(d) => { setData(d); setAccepting(null); }} /> : null}

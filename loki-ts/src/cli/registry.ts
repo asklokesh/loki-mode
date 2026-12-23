@@ -831,6 +831,8 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Where a finding that holds a change points: the file, the line and a quoted line, read in the Hub", "story.findings in the seal event", codeOnly("new; shown from made-up seal events, no real run has been read")),
   feat("The asked reader: the acceptance line check also names an asked part with no code, code that does something else, or behaviour taken away beside it; it holds the label only when two readings quote both sides, and it never gives VERIFIED", "LOKI_E10_ASKED_READER=0 turns it off; asked in the receipt", codeOnly("new; shown from made-up seal events and a stand-in model, no real run has been read")),
   feat("The odd input mark: a call that reported far more input than Loki sent, noted beside the cost and never changing it", "story.odd_input in the seal event", codeOnly("new; shown from made-up seal events, no real run has been read")),
+  feat("A read-only look into the repository before a yes to a proposal or an imported finding", "Look into this first on the Hub; POST and GET /v1/looks", codeOnly("new; written against a stand-in reader, no real model session has been started from the Hub")),
+  feat("Comments on a waiting pull request, in Needs you: how many people with write access wrote since Loki last answered, the newest words, and one press that sends Loki on with them (GitHub, for runs that came from an issue)", "Go on with what they wrote on the card in Needs you", codeOnly("new; written against a stand-in GitHub, no real pull request has been read")),
 ];
 
 /** The settings a person is supported in setting. Every other LOKI_ name in the code is internal and may change without notice. The page
