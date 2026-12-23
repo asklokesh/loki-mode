@@ -508,6 +508,12 @@ export async function joinWithInvite(token: string, name: string, email: string)
   if (r.status === 200 && typeof r.body.token === "string") return { token: r.body.token };
   return { error: typeof r.body.error === "string" ? r.body.error : isRestarting(r.status) ? "The Hub did not answer. Try again in a moment." : "This invite could not be used." };
 }
+/** Use a sign-in link: only this press spends it. */
+export async function signInWithLink(token: string): Promise<{ token: string } | { error: string }> {
+  const r = await publicCall("POST", `/link/${encodeURIComponent(token)}`, {});
+  if (r.status === 200 && typeof r.body.token === "string") return { token: r.body.token };
+  return { error: typeof r.body.error === "string" ? r.body.error : isRestarting(r.status) ? "The Hub did not answer. Try again in a moment." : "This link could not be used." };
+}
 /** Ask /health until the Hub answers, then call on. Stops when stop() is called. */
 export function waitForHub(on: () => void, everyMs = 2000): () => void {
   let live = true, t: ReturnType<typeof setTimeout> | undefined;
