@@ -201,7 +201,7 @@ async function attestFileCmd(path: string, deps: VerifyDeps, rec: ExplainRec, ma
   if (a.verdict === "VERIFIED") {
     const read = (() => { try { const j = JSON.parse(readFileSync(join(dirname(path), "receipt.json"), "utf8")) as Record<string, unknown>; return { outcome: outcomeOf(j), why: readVerdict(j).why }; } catch { return { outcome: "UNREADABLE", why: null }; } })();
     const outcome = read.outcome, said = read.why !== null && read.why.startsWith(DEFECT_OPEN_LEAD) ? read.why.replace(/\bDEFECT\b/g, "fault") : `run outcome ${outcome}`; // an open reviewer finding is named as it is, not as an outcome
-    if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") { rec.verdict = `NOT VERIFIED (${said})`; process.stdout.write(`run: ${path}\nverdict: NOT VERIFIED (${said}; evidence bundle integrity intact)${note}\n${a.summary ?? ""}\n`); return 4; }
+    if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") { rec.verdict = `NOT VERIFIED (${said})`; process.stdout.write(`run: ${path}\nverdict: NOT VERIFIED (${said}; evidence bundle integrity intact)${note}\n${read.why && !read.why.startsWith(DEFECT_OPEN_LEAD) ? `why: ${printable(read.why)}\n` : ""}${a.summary ?? ""}\n`); return 4; }
   }
   process.stdout.write(`run: ${path}\nverdict: ${a.verdict}${note}\n`);
   for (const r of a.reasons) process.stdout.write(`  ${r}\n`);
@@ -298,7 +298,7 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
   // An intact (VERIFIED or UNSIGNED) receipt of a run that did not verify is never exit 0 and no flag changes that; unreadable fails closed.
   if (result.verdict === "VERIFIED" || result.verdict === "UNSIGNED") {
     const outcome = (() => { try { return outcomeOf(JSON.parse(readFileSync(receiptPath, "utf8"))); } catch { return "UNREADABLE"; } })();
-    if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") { rec.verdict = `NOT VERIFIED (run outcome ${outcome})`; rec.independent = independentCounts(receiptPath); process.stdout.write(`run: ${runId}\nverdict: NOT VERIFIED (run outcome ${outcome}; receipt integrity ${result.verdict === "UNSIGNED" ? "unattested" : "intact"})\n`); return 4; }
+    if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") { rec.verdict = `NOT VERIFIED (run outcome ${outcome})`; rec.independent = independentCounts(receiptPath); process.stdout.write(`run: ${runId}\nverdict: NOT VERIFIED (run outcome ${outcome}; receipt integrity ${result.verdict === "UNSIGNED" ? "unattested" : "intact"})\n`); const why = (() => { try { return readVerdict(JSON.parse(readFileSync(receiptPath, "utf8"))).why; } catch { return null; } })(); if (why) process.stdout.write(`why: ${printable(why.replace(/\bDEFECT\b/g, "fault"))}\n`); return 4; } // the reason an older VERIFIED does not count now (ship/gate.ts reads this line)
   }
   if (result.verdict === "VERIFIED" || result.verdict === "UNSIGNED") { const note = wallNotComparedNote(receiptPath); if (note) result = { ...result, reasons: [...result.reasons, note] }; }
   rec.verdict = result.verdict; rec.reasons = result.reasons; rec.receiptSha256 = result.receiptSha256 ?? null; rec.independent = independentCounts(receiptPath); process.stdout.write(`run: ${runId}\nverdict: ${result.verdict}\n`);

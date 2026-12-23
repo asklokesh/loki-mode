@@ -113,7 +113,7 @@ export function receiptVerdict(dir: string, rp: string, env: NodeJS.ProcessEnv =
     case 1: return `receipt ${id} is TAMPERED: ${(out.split("\n")[2] ?? "").trim()}`;
     case 2: return `receipt ${id} is UNCHECKED: its signature or log could not be evaluated here, so nothing was proven`;
     case 3: return `receipt ${id} is UNSIGNED: integrity holds but provenance is unproven (docs/SIGNED-RECEIPTS.md)`;
-    case 4: return `receipt ${id} is intact but its run did not verify (${(/^verdict: (.*)$/m.exec(out)?.[1] ?? "")})`;
+    case 4: return `receipt ${id} is intact but its run did not verify (${["verdict", "why"].map((k) => new RegExp(`^${k}: (.*)$`, "m").exec(out)?.[1]).filter(Boolean).join("; ")})`;
     default: return `receipt ${id} could not be checked (loki verify exited ${v.status})`;
   }
 }
