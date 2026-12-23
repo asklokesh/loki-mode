@@ -21,9 +21,11 @@ import { DataTable, type Column } from "./Table";
 import { VerifySetup } from "./VerifySetup";
 import { Holes } from "./Holes";
 import { WideForRepo } from "./Wide";
+import { Assessment } from "./Assessment";
+import { Book } from "./Book";
 
-export type RepoTab = "work" | "issues" | "checks" | "delivery" | "knowledge" | "moves" | "holes";
-export const REPO_TABS: readonly [RepoTab, string][] = [["work", "Work"], ["issues", "Issues"], ["checks", "Checks"], ["delivery", "Delivery"], ["knowledge", "Knowledge"], ["moves", "Moves"], ["holes", "Known holes"]];
+export type RepoTab = "work" | "issues" | "checks" | "delivery" | "knowledge" | "moves" | "holes" | "assessment" | "book";
+export const REPO_TABS: readonly [RepoTab, string][] = [["work", "Work"], ["issues", "Issues"], ["checks", "Checks"], ["delivery", "Delivery"], ["knowledge", "Knowledge"], ["moves", "Moves"], ["holes", "Known holes"], ["assessment", "Assessment"], ["book", "Book"]];
 const KB = (n: number): string => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} kB`);
 
 /** work: this repository's pieces of work, newest first, all of them; null while they load. */
@@ -103,6 +105,8 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", 
         : tab === "delivery" ? <div className="lk-scroll" tabIndex={0} aria-label="Delivery of this repository">{delivery ?? null}</div>
         : tab === "moves" ? moves ?? null
         : tab === "holes" ? <Holes repo={name} />
+        : tab === "assessment" ? <div className="lk-scroll" tabIndex={0} aria-label="Assessment of this repository"><div className="lk-pad">{name ? <Assessment key={name} repo={name} /> : null}</div></div>
+        : tab === "book" ? <div className="lk-scroll" tabIndex={0} aria-label="Book of this repository"><div className="lk-pad">{name ? <Book key={name} repo={name} /> : null}</div></div>
         : (
           <>
           {wide ?? null}

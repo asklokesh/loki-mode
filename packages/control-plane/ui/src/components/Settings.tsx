@@ -16,6 +16,12 @@ import { Runners } from "./Runners";
 import { StandIns } from "./StandIns";
 import { DataTable, usePhone, type Column } from "./Table";
 import { CopyButton, useDo } from "./Admin";
+import { getSwitches, setSwitch } from "../lib/switches";
+import { ChatDoor } from "./ChatDoor";
+import { ModelLevels } from "./ModelLevels";
+import { ToolDoor } from "./ToolDoor";
+import { SignalDoor } from "./Proposals";
+import { A2aDoor } from "./A2aDoor";
 
 /** The service's facts, pure: what a person wants first (version, since when), then the process ids under Details. */
 export function ServiceFacts({ info }: { info: ServiceInfo }) {
@@ -274,6 +280,40 @@ function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
   return <><Dashboard tick={tick} /><Network share={share} onShare={share.set} owner={owner} /><Sessions /><ConnectComputer address={ours ?? (typeof location === "undefined" ? "" : location.origin)} reachable={!!ours || !ownComputer()} /><Providers who={who} /></>;
 }
 
+const DOORS: readonly [string, string, () => ReactNode][] = [
+  ["chat", "Chat", () => <ChatDoor />],
+  ["choose_model", "Choose for me", () => <ModelLevels />],
+  ["tools", "Company tools", () => <ToolDoor />],
+  ["signals", "Signals", () => <SignalDoor />],
+  ["a2a", "Other agents", () => <A2aDoor />],
+];
+
+/** The five outside doors, each under its organisation switch. A viewer who may not set one reads a single line about it. */
+function Doors() {
+  const read = useRead(getSwitches, []), { busy, run } = useDo();
+  if (read.err) return <ErrorNote what="The switches could not be read." who={plainScope(read.err.message ?? "")} action={<Button onClick={read.again}>Try again</Button>} />;
+  if (!read.data) return <Loading what="Reading the switches" />;
+  const { switches, can } = read.data;
+  return (
+    <>
+      {DOORS.map(([name, label, part]) => {
+        const sw = switches.find((x) => x.name === name), on = sw?.on ?? false;
+        if (!can.set) return <p key={name} className="lk-f2">{`${label} is ${on ? "on" : "off"}.`}</p>;
+        return (
+          <section key={name} className="lk-sect" aria-label={label}>
+            <h2>{label}</h2>
+            <p className="lk-line">
+              <Switch label={label} checked={on} disabled={busy} onChange={(v) => void run(async () => { const a = await setSwitch(name, v); read.set(a); return a.switches.find((x) => x.name === name)?.say ?? "Saved."; })} />
+              <span>{on ? "On" : "Off"}{sw?.by ? <span className="lk-f3">{`, set by ${sw.by}`}{sw.at ? <> <Time at={sw.at} /></> : null}</span> : null}</span>
+            </p>
+            {part()}
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
 export type SettingsTab = "hub" | "people" | "connections" | "runners" | "access" | "audit" | "real" | "start";
 /** The groups of the list on the left, in order; every page of Settings is in one of them. */
 export const SETTINGS_GROUPS: readonly [string, readonly [SettingsTab, string][]][] = [
@@ -299,8 +339,8 @@ export function Settings({ tab, tick = 0, who, tenancy, start, tenancyState = "r
   else if (away && tenancyState === "error") body = <ErrorNote what="Who may use this Hub could not be read." who={plainScope(tenancyError ?? "")} action={<Button onClick={onRetry}>Try again</Button>} />;
   else if (noConnections) body = <ConnectNotAllowed />;
   else if (away) body = <Empty icon="lock" title="These pages are for admins" action={<Button href={href.settings("hub")}>Go to This Hub</Button>}>{tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."}</Empty>;
-  else if (shown === "hub") body = <Hub tick={tick} who={who} />;
-  else if (shown === "connections") body = <Connect />;
+  else if (shown === "hub") body = <><Hub tick={tick} who={who} />{seen.has("connections") ? null : <Doors />}</>;
+  else if (shown === "connections") body = <><Connect /><Doors /></>;
   else if (shown === "runners") body = <Runners tick={tick} />;
   else if (shown === "people") body = <PeopleLimits who={who} tick={tick} />;
   else if (shown === "access") body = <Access who={who} tick={tick} />;
