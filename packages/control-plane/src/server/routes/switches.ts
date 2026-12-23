@@ -15,8 +15,8 @@ import { currentActor, personKey, viewOf } from "../auth.ts";
 import { mayAct } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 
-export type SwitchName = "chat" | "choose_model" | "tools" | "signals" | "a2a" | "saved_env" | "footprint" | "backlog" | "preview" | "numbers" | "events_out" | "keep_up" | "stations" | "repair";
-const NAMES: readonly SwitchName[] = ["chat", "choose_model", "tools", "signals", "a2a", "saved_env", "footprint", "backlog", "preview", "numbers", "events_out", "keep_up", "stations", "repair"];
+export type SwitchName = "chat" | "choose_model" | "tools" | "signals" | "a2a" | "saved_env" | "footprint" | "backlog" | "preview" | "numbers" | "events_out" | "keep_up" | "stations" | "repair" | "estate";
+const NAMES: readonly SwitchName[] = ["chat", "choose_model", "tools", "signals", "a2a", "saved_env", "footprint", "backlog", "preview", "numbers", "events_out", "keep_up", "stations", "repair", "estate"];
 const SAY: Record<SwitchName, string> = {
   chat: "Matched people may ask questions and ask for work from chat.",
   choose_model: "Loki may choose the model for a piece of work.",
@@ -32,11 +32,12 @@ const SAY: Record<SwitchName, string> = {
   keep_up: "Loki may update its open changes by itself when the main branch moves.",
   stations: "A company's own step may be asked about each open change and may hold it.",
   repair: "Loki may start one repair when it took a change back.",
+  estate: "Loki may open the change of a version rule when repositories fall below it.",
 };
 
 type GroupKey = "starts" | "builds" | "lands" | "leaves";
 export const SWITCH_GROUPS: readonly { key: GroupKey; label: string; names: readonly SwitchName[] }[] = [
-  { key: "starts", label: "How work starts", names: ["backlog", "chat", "signals", "a2a"] },
+  { key: "starts", label: "How work starts", names: ["backlog", "chat", "signals", "a2a", "estate"] },
   { key: "builds", label: "How Loki builds", names: ["choose_model", "saved_env", "footprint", "tools", "preview"] },
   { key: "lands", label: "How changes land", names: ["keep_up", "stations", "repair"] },
   { key: "leaves", label: "What leaves this Hub", names: ["events_out", "numbers"] },
@@ -51,6 +52,7 @@ const SPENDS: Partial<Record<SwitchName, string>> = {
   repair: "One run for each change Loki takes back.",
   footprint: "Work that touches other files runs at the same time, so more sessions run at once.",
   preview: "A running app is shown on an address of this Hub.",
+  estate: "Reading the scope of such a change is a model call for each repository.",
 };
 const LABEL: Record<SwitchName, string> = {
   chat: "Chat",
@@ -67,7 +69,11 @@ const LABEL: Record<SwitchName, string> = {
   keep_up: "Changes kept up to date",
   stations: "Your own steps",
   repair: "Repair after a take-back",
+  estate: "Version rules",
 };
+
+/** The switches that spend by themselves. */
+const BY_ITSELF: ReadonlySet<SwitchName> = new Set<SwitchName>(["repair", "estate"]);
 
 type ProfileKey = "me" | "team" | "company";
 const ME: readonly SwitchName[] = ["backlog", "keep_up", "footprint", "saved_env"];
@@ -219,8 +225,8 @@ export function mount(ctx: RouteCtx): void {
     if (typeof on !== "boolean") return c.json({ error: "the body is { \"on\": true } or { \"on\": false }", code: "bad_body" }, 400);
     const state = on ? "on" : "off";
     write(org, name, state, actorLabel(), new Date().toISOString());
-    // the label above cannot be checked against the members, so this switch, which spends by itself, also keeps the person's key
-    if (name === "repair" && on) audit(db, { kind: "switch.repair_by", target: name, result: "ok", detail: personKey(currentActor()), org: org || undefined });
+    // the label above cannot be checked against the members, so a switch that spends by itself also keeps the person's key
+    if (BY_ITSELF.has(name) && on) audit(db, { kind: `switch.${name}_by`, target: name, result: "ok", detail: personKey(currentActor()), org: org || undefined });
     audit(db, { kind: "switch.set", target: name, result: "ok", detail: `${actorLabel()} set ${state}`, org: org || undefined });
     return c.json(answer(org));
   });
