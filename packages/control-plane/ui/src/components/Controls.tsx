@@ -73,7 +73,9 @@ function Menu({ anchor, items, onClose, align = "start", search, matchWidth, lab
   }, [anchor, align, matchWidth, shown.length]);
   const focusables = (): HTMLElement[] => Array.from(box.current?.querySelectorAll<HTMLElement>("[role^=menuitem]:not([aria-disabled=true])") ?? []);
   useEffect(() => {
-    (box.current?.querySelector<HTMLElement>("input") ?? focusables().find((e) => e.getAttribute("aria-checked") === "true") ?? focusables()[0])?.focus();
+    // a picker opens on its choice; a menu that also goes somewhere (the phone's More) opens on its first line
+    const all = focusables(), picker = all.every((e) => e.getAttribute("role") === "menuitemradio");
+    (box.current?.querySelector<HTMLElement>("input") ?? (picker ? all.find((e) => e.getAttribute("aria-checked") === "true") : undefined) ?? all[0])?.focus();
     const away = (e: PointerEvent): void => { if (!box.current?.contains(e.target as Node) && !anchor.contains(e.target as Node)) onClose(false); };
     document.addEventListener("pointerdown", away, true);
     return () => document.removeEventListener("pointerdown", away, true);
