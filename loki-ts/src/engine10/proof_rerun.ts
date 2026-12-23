@@ -410,7 +410,7 @@ export function tallyProof(out: string, token: string, repoDir?: string, fns?: S
   const t: Record<string, ItemTally> = {}, ran = ranCommands(out, token, repoDir);
   for (const [i, c] of proofLines(out, token).entries()) {
     const e = (t[c.item] ??= { proved: 0, failed: 0, real: 0, http: 0 }), txt = c.text.slice(0, 300);
-    if (c.ok) { e.proved++; e.first_proved ??= txt; if (realStep(c.text, repoDir, fns)) e.real = (e.real ?? 0) + 1; if (httpStep(c.text)) e.http = (e.http ?? 0) + 1; const kd = repoDir ? stepKind(c.text, repoDir, fns) : "other"; if (kd === "inert") { e.inert = (e.inert ?? 0) + 1; e.first_inert ??= txt; } else { e.first_counted ??= txt; const full = ran[i], shown = checkCmd(c.text, fns), cmd = full ? [full.cmd, ...shown.split("\n").slice(1)].join("\n") : shown; if ((e.cmds?.length ?? 0) < 8) (e.cmds ??= []).push(`${full?.cd ?? ""}${cmd}`.slice(0, 2000)); } } else { e.failed++; e.first_failed ??= txt; }
+    if (c.ok) { e.proved++; e.first_proved ??= txt; if (realStep(c.text, repoDir, fns)) e.real = (e.real ?? 0) + 1; if (httpStep(c.text)) e.http = (e.http ?? 0) + 1; const kd = repoDir ? stepKind(c.text, repoDir, fns) : "other"; if (kd === "inert") { e.inert = (e.inert ?? 0) + 1; e.first_inert ??= txt; } else { e.first_counted ??= txt; const full = ran[i], shown = checkCmd(c.text, fns), cmd = full ? [full.cmd, ...shown.split("\n").slice(1)].join("\n") : shown; if ((e.cmds?.length ?? 0) < 8) (e.cmds ??= []).push(`${`${full?.cd ?? ""}${cmd}`.slice(0, 2000)}\n${functionBodies(c.text, fns).slice(0, 8000)}`.trimEnd()); } } else { e.failed++; e.first_failed ??= txt; }
   }
   for (const c of notRunLines(out, token)) { const e = (t[c.item] ??= { proved: 0, failed: 0, real: 0, http: 0 }); e.not_run = (e.not_run ?? 0) + 1; e.first_not_run ??= c.text.slice(0, 300); }
   return t;
@@ -455,7 +455,7 @@ export const leadWords = (w: string[]): string[] => {
 /** LOKI_E10_FN_STEPS: on by default; 0 restores the 11.197.0 reading (a step that runs a function of the script is "other", never counted). */
 export const fnStepsOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_FN_STEPS"] ?? "").trim());
 /** The functions a kept proof script defines: name -> the command texts of its body, or null when Loki does not open it. */
-export type ScriptFunctions = Map<string, string[] | null>;
+export type ScriptFunctions = Map<string, string[] | null> & { /** name -> the body as written, quotes and words kept: what an example is looked for in */ raw?: Map<string, string> };
 /** Reads shell source from `i`, respecting quotes, comments, here-documents and ${...}. Returns command texts in which quoted text cannot read as a command: a
  *  '...' string becomes the word Q (its text is read as commands only as the program of `bash|sh|zsh -c`), a "..." string with white space becomes Q and each
  *  $(...) inside it is returned as a command text of its own, a here-document body is dropped. With `untilBrace` it stops at the } that closes the block opened
@@ -498,13 +498,13 @@ const opaqueScript = (text: string): boolean => /(^|[\s;&|({])(eval|alias|unset\
  *  name defined more than once or whose body cannot be read to its closing brace, and for every name of an opaque script. The helper's own functions are never
  *  listed (a script that redefines them is refused before it runs, proofScriptRefusal). */
 export function scriptFunctions(text: string): ScriptFunctions {
-  const out: ScriptFunctions = new Map(), re = /(?:^|\n)[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*\([ \t]*\)[ \t\n]*\{|(?:^|\n)[ \t]*function[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t\n]*\{/g;
+  const out: ScriptFunctions = new Map(), raw = (out.raw = new Map<string, string>()), re = /(?:^|\n)[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*\([ \t]*\)[ \t\n]*\{|(?:^|\n)[ \t]*function[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t\n]*\{/g;
   const here: [number, number][] = [], hr = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n/g; // a definition inside a here-document is text handed to another program
   for (let h = hr.exec(text); h; h = hr.exec(text)) { const e = new RegExp(`\\n\\t*${h[2]}[ \\t]*(\\n|$)`).exec(text.slice(h.index + h[0].length - 1)); if (!e) { here.push([h.index, text.length]); break; } const end = h.index + h[0].length - 1 + e.index + e[0].length; here.push([h.index, end]); hr.lastIndex = end; }
   for (let m = re.exec(text); m; m = re.exec(text)) {
     const at = m.index; if (here.some(([a, b]) => at >= a && at < b)) continue;
     const name = (m[1] ?? m[2])!, r = shellRead(text, at + m[0].length, true);
-    if (!/^(loki_http|loki_cmd|loki_hostile|_lp|_lmore)$/.test(name)) out.set(name, out.has(name) || !r ? null : r.texts);
+    if (!/^(loki_http|loki_cmd|loki_hostile|_lp|_lmore)$/.test(name)) { out.set(name, out.has(name) || !r ? null : r.texts); if (r) raw.set(name, text.slice(at + m[0].length, r.end)); }
     if (r) re.lastIndex = r.end;
   }
   if (opaqueScript(text)) for (const k of out.keys()) out.set(k, null);
@@ -525,8 +525,17 @@ export function functionKind(name: string, fns: ScriptFunctions, repoDir?: strin
   }
   return kinds.includes("runner") ? "runner" : kinds.includes("path") ? "path" : "other";
 }
-/** The command texts of a function and of the functions it runs (same limits as functionKind): what a counted function step's recorded command carries. */
-const functionTexts = (name: string, fns: ScriptFunctions, depth = 0, seen: readonly string[] = []): string[] => { const body = fns.get(name); if (!body || depth >= 4 || seen.includes(name)) return []; return [...body, ...[...fns.keys()].filter((n) => n !== name && body.some((t) => new RegExp(`(^|[\\s;&|(])${n}(\\s|$)`).test(t))).flatMap((n) => functionTexts(n, fns, depth + 1, [...seen, name]))]; };
+/** The names of a function and of the functions it runs (same limits as functionKind). */
+const functionNames = (name: string, fns: ScriptFunctions, depth = 0, seen: readonly string[] = []): string[] => { const body = fns.get(name); if (!body || depth >= 4 || seen.includes(name)) return []; return [name, ...[...fns.keys()].filter((n) => n !== name && body.some((t) => new RegExp(`(^|[\\s;&|(])${n}(\\s|$)`).test(t))).flatMap((n) => functionNames(n, fns, depth + 1, [...seen, name]))]; };
+/** What a counted function step's recorded command carries. */
+const functionTexts = (name: string, fns: ScriptFunctions): string[] => functionNames(name, fns).flatMap((n) => fns.get(n) ?? []);
+/** Comment lines ask nothing, in a test file or in a function of the proof script. */
+const noCommentLines = (text: string): string => text.replace(/\/\*[^]*?\*\/|^\s*(?:\/\/|#|\*).*$|\s\/\/ .*$/gm, "");
+/** For a step that runs a function of the script: that function's body as written, and the bodies of the functions it runs, comments removed; else "". */
+function functionBodies(text: string, fns?: ScriptFunctions): string {
+  const fn = fns ? stepFunction((text.split(" | cmd: ")[1] ?? "").split(" | ")[0]!, fns) : null;
+  return fn ? maskCaptured(functionNames(fn, fns!).map((n) => noCommentLines(fns!.raw?.get(n) ?? "")).join("\n")) : "";
+}
 /** ADS-REAL (Fable): a passing loki_cmd step ran something of the repository's when, in command position of one of its segments (split at ; && || | ( )), it
  *  runs the repository's runner, or a path that exists in the repository, or a file reader (grep, test, cat, ...) on such a path. `bash|sh|zsh -c` hands the
  *  rest of its segment to the inner command; `bash <script>` runs the script path. Leading VAR=value, env, exec, command, time are skipped. A runner or path
@@ -1413,7 +1422,7 @@ const NAMED_TEST_CAP = 40;
 function checkTexts(cmds: readonly string[], name: string, facts?: { repo: string; base: string }): string[] {
   if (!facts) return cmds.map(noShellComments);
   const side = (rel: string): boolean => !!rel && !rel.startsWith("..") && !rel.startsWith(".loki/") && !basename(rel).startsWith("loki_wall_") && isTestSidePath(rel);
-  const read = (rel: string): string => { try { const p = join(facts.repo, rel); return statSync(p).isFile() && statSync(p).size < 512_000 ? readFileSync(p, "utf8").replace(/\/\*[^]*?\*\/|^\s*(?:\/\/|#|\*).*$|\s\/\/ .*$/gm, "") : ""; } catch { return ""; } };
+  const read = (rel: string): string => { try { const p = join(facts.repo, rel); return statSync(p).isFile() && statSync(p).size < 512_000 ? noCommentLines(readFileSync(p, "utf8")) : ""; } catch { return ""; } };
   const isDir = (rel: string): boolean => { try { return statSync(join(facts.repo, rel)).isDirectory(); } catch { return false; } };
   let touched: string[] | null = null;
   return cmds.flatMap((raw) => {
