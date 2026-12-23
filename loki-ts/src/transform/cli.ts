@@ -5,13 +5,16 @@ import { join, resolve } from "node:path";
 import { resolveRunProvider } from "../runner/state.ts";
 import { unsupportedProviderMessage, VALID_PROVIDERS } from "../runner/types.ts";
 import { sessionProblem } from "../ship/ledger.ts";
+import { assess, assessmentText } from "./assess.ts";
 import { type CutoverInput, switchSlice, TARGETS, type Target } from "./cutover.ts";
 import { isTransformId, newestTransform, readPlan, readStatus, type Side, TransformLog } from "./record.ts";
 import { type Deps, type RunOptions, runTransform, checkSlice, statusText } from "./run.ts";
-import { fetchRepoRef } from "./tree.ts";
+import { inventoryText, takeInventory } from "./inventory.ts";
+import { commitOf, fetchRepoRef, repoProblem, withCheckout } from "./tree.ts";
 
 export const USAGE = `Usage:
   loki modernize <repo> --to "<target>" [--dry-run] [--cases FILE] [--budget USD] [--provider P] [--no-pr] [--resume <id>]
+  loki modernize <repo> --assess [--json]                         read only: languages, parts, what stands in the way, a rough order
   loki modernize capture <repo> --to "<target>" [--cases FILE]   record the old behaviour and stop there
   loki modernize status [--id <id>] [--json]                     each slice: its tests, its result, where its new code runs
   loki modernize prove <slice> [--from <ref>] [--id <id>]        check new code written on any branch
@@ -29,7 +32,7 @@ const REMOVED: Readonly<Record<string, string>> = {
   "--remote": "it was read and never used. Loki's workers take whole runs: loki queue work",
 };
 const VALUES = new Set(["--to", "--budget", "--provider", "--resume", "--cases", "--id", "--from", "--target", "--yes", "--health-url", "--health-match", "--env-file", "--deploy-target", "--repo", "--ref", "--unit", "--mid"]);
-const SWITCHES = new Set(["--dry-run", "--no-pr", "--json"]);
+const SWITCHES = new Set(["--assess", "--dry-run", "--no-pr", "--json"]);
 
 export interface Parsed { words: string[]; values: Record<string, string>; on: Set<string> }
 export function parse(args: readonly string[]): Parsed | string {
@@ -133,6 +136,24 @@ function onRecord(p: Parsed, command: string): number {
   return 0;
 }
 
+/** --assess: reads the commit at HEAD and prints it. Nothing is kept, built or run, and no model is asked. */
+function assessment(p: Parsed): number {
+  const [repo, extra] = p.words;
+  if (repo === undefined) return fail(`missing <repo>\n${USAGE}`);
+  if (extra !== undefined) return fail(`unexpected: ${extra}\n${USAGE}`);
+  const other = [...Object.keys(p.values), ...[...p.on].filter((f) => f !== "--assess" && f !== "--json")];
+  if (other.length > 0) return fail(`--assess takes only --json, not ${other.join(", ")}`);
+  const repoDir = resolve(repo);
+  if (!existsSync(repoDir) || !statSync(repoDir).isDirectory()) return fail(`not a folder: ${repo}`);
+  const problem = repoProblem(repoDir);
+  if (problem) return fail(problem);
+  const commit = commitOf(repoDir, "HEAD")!;
+  const inventory = withCheckout(repoDir, commit, (dir) => takeInventory(dir, commit), true);
+  const a = assess(inventory);
+  process.stdout.write(p.on.has("--json") ? `${JSON.stringify(a, null, 2)}\n` : `${inventoryText(inventory)}\n${assessmentText(a)}\n`);
+  return 0;
+}
+
 export async function main(args: readonly string[], deps: Deps = {}): Promise<number> {
   try {
     return await command(args, deps);
@@ -150,6 +171,8 @@ async function command(args: readonly string[], deps: Deps): Promise<number> {
   const p = parse(word ? args.slice(1) : args);
   if (typeof p === "string") return fail(`${p}\n${USAGE}`);
   if (word === "unit") return unit(p, deps);
+  if (word === null && p.on.has("--assess")) return assessment(p);
+  if (p.on.has("--assess")) return fail(`${word}: --assess is not used here`);
   if (word !== null && word !== "capture") return onRecord(p, word);
   const o = runOptions(p, p.words[0], word === "capture" ? "capture" : p.on.has("--dry-run") ? "plan" : "build");
   if (typeof o === "string") return fail(`${o}\n${USAGE}`);
