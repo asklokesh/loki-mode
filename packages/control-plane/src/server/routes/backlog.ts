@@ -37,8 +37,8 @@ const TICK_MS = 60_000, FIRST_PAUSE_MS = 60_000, LONGEST_PAUSE_MS = 3_600_000;
 const COMMENT_JQ = '[.[] | {id, bot: (.user.type == "Bot" or .performed_via_github_app != null), url: .html_url, body: ((.body // "")[0:4000]), by: .author_association, login: .user.login, at: .created_at}]';
 const OWN_MARK = "<!-- loki", OFF = "Turn on Backlog in Settings, Connections first.";
 const OTHER_SAY = "A comment on the issue is from somebody outside the repository's members, so Loki did not use it.";
-/** The two bits of backlog_take.answer_comments: people's words; failed checks and Loki's own turn. A stored 1 stays words only. */
-const ON_WORDS = 1, ON_ITSELF = 2;
+/** The bits of backlog_take.answer_comments: people's words; failed checks and Loki's own turn; a yes to a sentence that named parts. A stored 1 stays words only. */
+const ON_WORDS = 1, ON_ITSELF = 2, ON_PARTS = 4;
 /** What the take last said about a pull request: kept over the daily count. */
 const ABOUT_PR = /^(Went on with |Did not go on |Pull request )/;
 const WEEK_MS = 7 * 24 * 3_600_000, WROTE_EVERY_MS = 2 * 60_000;
@@ -107,7 +107,7 @@ export function mount(ctx: RouteCtx): void {
     const e = expectedFor(db, org, repo, "");
     const range = e.usd ? `${e.usd[0].toFixed(2)} to ${e.usd[1].toFixed(2)} USD` : "an unknown cost";
     const ready = groups.length === 1 && groups[0] === "ready", names = GROUPS.filter(([k]) => groups.includes(k)).map(([, name]) => name).join(", ");
-    const sentence = `Start up to ${perDay} ${ready ? "ready issues" : "issues"} of ${repo} a day${ready ? "" : ` from these groups: ${names}`}, written by members, expected ${range} each${bits & ON_WORDS ? "; also go on when people write on Loki's pull requests" : ""}${bits & ON_ITSELF ? "; also go on when checks fail on them or the next step is Loki's own" : ""}`;
+    const sentence = `Start up to ${perDay} ${ready ? "ready issues" : "issues"} of ${repo} a day${ready ? "" : ` from these groups: ${names}`}, written by members, expected ${range} each${groups.includes("split") ? "; an issue too big for one run is built in parts" : ""}${bits & ON_WORDS ? "; also go on when people write on Loki's pull requests" : ""}${bits & ON_ITSELF ? "; also go on when checks fail on them or the next step is Loki's own" : ""}`;
     return { sentence, shown: sha(sentence) };
   };
   const takeOf = (org: string, repo: string): Take | null => sqlite.query("select org_id, repo, per_day, groups, by, last_day, taken_today, last_say, answer_comments from backlog_take where org_id = ? and repo = ? and on_now = 1").get(org, repo) as Take | null;
@@ -207,7 +207,7 @@ export function mount(ctx: RouteCtx): void {
     }
     const sorted = sqlite.query("select issue, title, grp, reason, question, same_as from backlog_sort where org_id = ? and repo = ?").all(org, repo) as Sorted[];
     const known = sorted.map((s) => ({ issue: s.issue, title: s.title, body: "", labels: [], by_member: !s.reason.startsWith(OUTSIDE_PREFIX) }));
-    let started = false;
+    let started = false, inParts = "";
     for (const p of pickForTake(sorted, known, JSON.parse(t.groups) as Group[], sorted.length, takenOf(repo))) {
       // Read again at the moment of the start: it may be closed or changed since the sort.
       const r = await gh(["api", `repos/${ownerName}/issues/${p.issue}`, "--jq", ONE_JQ]);
@@ -222,7 +222,8 @@ export function mount(ctx: RouteCtx): void {
       const record = (result: string): void => void audit(db, { kind: "backlog.take_start", target: `${repo}#${p.issue}`, result, detail, org: org || undefined });
       if (!pauses.get(key)?.why.startsWith("Not started")) record("intent"); // a second try of the same start is one more row only when its reason is new
       const brief = maskForModel(`Resolve issue #${p.issue} of ${ownerName}: ${String(issue.title)}\n\n${String(issue.body)}`).replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " ").slice(0, 4000);
-      const q = enqueueHubBrief(sqlite, { brief, repo: ownerName, via, by: t.by });
+      const parts = p.grp === "split" && (t.answer_comments & ON_PARTS) !== 0; // only a yes that named parts covers them
+      const q = enqueueHubBrief(sqlite, { brief, repo: ownerName, via, by: t.by, ...(parts ? { opts: { split: true } } : {}) });
       const ok = q.status === 200 || q.status === 201;
       if (!ok) {
         giveBackTake(sqlite, org, repo, day);
@@ -232,13 +233,14 @@ export function mount(ctx: RouteCtx): void {
       }
       record("ok");
       started = true;
+      if (parts) inParts = `Started issue ${p.issue} in parts.`;
       pauses.delete(key);
     }
     pauses.delete(key);
     const now = takeOf(org, repo), taken = now?.last_day === day ? now.taken_today : 0;
     // what a comment started stays said until the take itself starts something
-    if (!started && now?.last_day === day && ABOUT_PR.test(now.last_say ?? "")) return;
-    note(taken === 0 ? "Nothing ready today." : `Took ${taken} of ${now?.per_day ?? t.per_day} today.`);
+    if (!started && now?.last_day === day && (ABOUT_PR.test(now.last_say ?? "") || (now.last_say ?? "").endsWith(" in parts."))) return;
+    note(inParts || (taken === 0 ? "Nothing ready today." : `Took ${taken} of ${now?.per_day ?? t.per_day} today.`));
   };
 
   /** What the take says about a pull request, written only when it differs; it never covers a start of another pull request. */
@@ -519,7 +521,7 @@ export function mount(ctx: RouteCtx): void {
     const per = b?.per_day, groups = groupsOf(b?.groups);
     if (typeof per !== "number" || !Number.isInteger(per) || per < 1 || !groups) return c.json({ error: "Give per_day as a whole number and at least one group.", code: "bad_body" }, 400);
     const repo = normRepo(known.ownerName);
-    const bits = (b?.comments === true ? ON_WORDS : 0) | (b?.itself === true ? ON_ITSELF : 0);
+    const bits = (b?.comments === true ? ON_WORDS : 0) | (b?.itself === true ? ON_ITSELF : 0) | (groups.includes("split") ? ON_PARTS : 0);
     if (b?.yes !== true || b.shown !== offer(org, repo, per, groups, bits).shown) return c.json({ error: "The text changed since it was shown. Read it again.", code: "text_changed" }, 409);
     takeRecord("backlog.take_on", repo, org, () => {
       sqlite.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at, answer_comments) values (?, ?, ?, ?, 1, ?, ?, ?) on conflict (org_id, repo) do update set per_day = excluded.per_day, groups = excluded.groups, on_now = 1, by = excluded.by, at = excluded.at, last_say = null, answer_comments = excluded.answer_comments").run(org, repo, per, JSON.stringify(groups), personKey(currentActor()), new Date().toISOString(), bits);
