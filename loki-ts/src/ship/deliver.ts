@@ -31,6 +31,7 @@ export interface DeliverDeps {
   sealed(commit: string): Promise<R<{ verified: boolean; why: string | null }>>;
   /** first: asked before a production deploy, so a place that holds no build yet has nothing that could fail. */
   journeys(at: string, first?: boolean): Promise<R<{ may: boolean; reasons: string[] }>>;
+  /** The answer now, reported on the commit. Asked again before a merge is armed and for as long as it is. */
   mergeAnswer(r: DeliveryRecord, head: string): Promise<R<{ may: boolean; category: string; reasons: string[] }>>;
   arm(r: DeliveryRecord, head: string): Promise<R>;
   disarm(r: DeliveryRecord): Promise<R>;
@@ -275,8 +276,37 @@ async function merged(r: DeliveryRecord, deps: DeliverDeps, before: string, v: {
 }
 
 /** The answer holds for one commit going into one branch. */
-const mayKey = (r: DeliveryRecord): string => `may:${r.base}:${r.head}`;
+export const mayKey = (r: DeliveryRecord): string => `may:${r.base}:${r.head}`;
 type Seen = Extract<Awaited<ReturnType<DeliverDeps["look"]>>, { ok: true }>["value"];
+/** Disarms a merge that is armed. Null: nothing is armed any more; else the record as it holds. */
+async function disarmed(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord | null> {
+  if (r.armed_head === null) return null;
+  const res = await outside(r, deps, "disarm", `disarm:${r.armed_head}:${r.steps.length}`, () => deps.disarm(r));
+  if (!res) return r;
+  if (!res.ok) return hold(r, deps, before, res.reason);
+  r.armed_head = null;
+  return null;
+}
+/** A yes is good for the moment it was given: the kind may have been taken back since, a hold added, a journey changed. So it is asked again before the merge is
+ *  armed and on each look while it is armed. A no ends the yes and disarms. An answer that cannot be read is no yes: it disarms too, and is asked again. */
+async function mayStill(r: DeliveryRecord, deps: DeliverDeps, before: string, head: string): Promise<DeliveryRecord | null> {
+  if (!deps.state().on) return r;
+  const armed = r.armed_head !== null;
+  let res: Awaited<ReturnType<DeliverDeps["mergeAnswer"]>>;
+  try {
+    res = await deps.mergeAnswer(r, head);
+  } catch {
+    res = { ok: false, reason: "Whether this change may merge without a reviewer could not be read.", retryable: true };
+  }
+  if (res.ok && res.value.may) return null;
+  if (res.ok) r.done = r.done.filter((k) => k !== mayKey(r));
+  const over = await disarmed(r, deps, before);
+  if (over) return over;
+  const why = res.ok ? (res.value.reasons[0] ?? "A person merges this change.") : res.reason;
+  if (!res.ok && r.state === "waiting_for_merge") return keep(r, deps, before);
+  if (!res.ok && !armed) return hold(r, deps, before, why);
+  return move(r, deps, before, res.ok ? "waiting_for_merge" : "answered", { waits: why, ...(armed ? { act: "disarm" as const } : {}) });
+}
 /** The host is asked first, for as long as a change is not merged. A change that merged, closed, moved, went red or got a remark is not what was checked, so it
  *  goes back to the start, disarmed. */
 async function lookFirst(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<{ over: DeliveryRecord } | { v: Seen }> {
@@ -292,12 +322,8 @@ async function lookFirst(r: DeliveryRecord, deps: DeliverDeps, before: string): 
   const stale = v.behind && r.state !== "waiting_for_merge" && r.done.includes(mayKey(r));
   if ((v.head ?? r.head) === r.head && (v.base ?? r.base) === r.base && v.checks !== "red" && v.open_remarks === 0 && !stale) return { v };
   const armed = r.armed_head !== null;
-  if (armed) {
-    const res = await outside(r, deps, "disarm", `disarm:${r.armed_head}:${r.steps.length}`, () => deps.disarm(r));
-    if (!res) return { over: r };
-    if (!res.ok) return { over: await hold(r, deps, before, res.reason) };
-    r.armed_head = null;
-  }
+  const over = await disarmed(r, deps, before);
+  if (over) return { over };
   r.head = v.head ?? r.head;
   r.base = v.base ?? r.base;
   return { over: await move(r, deps, before, "opened", armed ? { act: "disarm" } : {}) };
@@ -358,6 +384,8 @@ async function armIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Prom
   if (!rules.ok) return rules.unsupported ? move(r, deps, before, "waiting_for_merge", { waits: rules.reason }) : hold(r, deps, before, rules.reason);
   if (!rules.value.requires_status || !rules.value.auto_merge) return move(r, deps, before, "waiting_for_merge", { waits: rules.value.say });
   if (!deps.mergeTurn(r)) return hold(r, deps, before, "Another change of this repository merges first.");
+  const no = await mayStill(r, deps, before, head);
+  if (no) return no;
   const res = await outside(r, deps, "arm", `arm:${head}:${r.steps.length}`, () => deps.arm(r, head));
   if (!res) return r;
   if (!res.ok) return res.unsure ? hold(r, deps, before, res.reason) : move(r, deps, before, "waiting_for_merge", { act: "arm", ok: false, waits: res.reason });
@@ -369,6 +397,15 @@ async function armIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Prom
 async function awaitMerge(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const first = await lookFirst(r, deps, before);
   if ("over" in first) return first.over;
+  if (r.head !== null && r.done.includes(mayKey(r))) {
+    const no = await mayStill(r, deps, before, r.head);
+    if (no) return no;
+  } else if (r.armed_head !== null) {
+    // the yes was taken away while the merge was armed, and the disarm did not come through then
+    const over = await disarmed(r, deps, before);
+    if (over) return over;
+    return move(r, deps, before, "waiting_for_merge", { act: "disarm", waits: "This kind of change needs a reviewer again, so a person merges this one." });
+  }
   return r.state === "armed" ? hold(r, deps, before, null) : keep(r, deps, before);
 }
 

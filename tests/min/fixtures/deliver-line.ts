@@ -15,12 +15,12 @@ function world() {
   const w = {
     on: true, offAfter: Infinity, asked: 0, limit: null as number | null, spent: 0, now: Date.parse("2026-01-01T00:00:00Z"),
     look: { state: "open", head: "aaa", merge_commit: null as string | null, merged_by: null as string | null, checks: "green", behind: false, open_remarks: 0, armed: false },
-    unreadable: false, live: true, may: true, yes: null as string | null, die: false, unmeasured: false, there: null as boolean | null, cut: null as string | null, acts: [] as string[], saved: null as any,
+    unreadable: false, live: true, may: true, yes: null as string | null, die: false as boolean | string, unmeasured: false, there: null as boolean | null, cut: null as string | null, acts: [] as string[], saved: null as any,
     deps: null as any,
   };
   const act = (name: string) => {
     w.acts.push(name);
-    if (w.die) throw new Error("killed");
+    if (w.die === true || w.die === name) throw new Error("killed");
   };
   w.deps = {
     now: () => new Date(w.now),
@@ -104,7 +104,7 @@ function row(name: string, expected: unknown, got: unknown): void {
 {
   const w = world();
   let r = await walk(w, fresh(), "answered");
-  w.die = true;
+  w.die = "arm";
   await line.step(r, w.deps).catch(() => {});
   w.die = false;
   r = await line.step(w.saved, w.deps);
@@ -263,4 +263,41 @@ for (const [what, change] of [["a remark", { open_remarks: 1 }], ["a red check",
   w.there = true;
   r = await line.step(unknown, w.deps);
   row("a deploy that was cut off is recorded from the signed record, never repeated", ["merged", "preview", 1], [unknown.state, r.state, w.acts.filter((a) => a === "deploy_preview").length]);
+}
+// a kind that was taken back, and an answer that cannot be read
+{
+  const w = world();
+  let r = await armed(w);
+  w.may = false;
+  w.acts.length = 0;
+  r = await line.step(r, w.deps);
+  row("a kind taken back while a merge is armed disarms at the next look", ["waiting_for_merge", null, false, true], [r.state, r.armed_head, w.look.armed, w.acts.includes("post_answer")]);
+  w.may = true;
+  r = await line.step(r, w.deps);
+  row("and it is not armed again by itself", ["waiting_for_merge", false], [r.state, w.look.armed]);
+}
+{
+  const w = world();
+  let r = await armed(w);
+  w.deps.mergeAnswer = async () => { throw new Error("no answer"); };
+  r = await line.step(r, w.deps);
+  row("a merge answer that cannot be read disarms", ["answered", null, false], [r.state, r.armed_head, w.look.armed]);
+}
+{
+  const w = world();
+  let r = await walk(w, fresh(), "answered");
+  w.may = false;
+  r = await line.step(r, w.deps);
+  row("a kind taken back between the answer and the arm is not armed", ["waiting_for_merge", false], [r.state, w.acts.includes("arm")]);
+}
+{
+  const w = world();
+  let r = await armed(w);
+  w.may = false;
+  w.cut = "disarm";
+  r = await line.step(r, w.deps);
+  const held = [r.state, w.look.armed];
+  w.cut = null;
+  r = await line.step(r, w.deps);
+  row("a disarm the host refused is asked for again", [["armed", true], "waiting_for_merge", false], [held, r.state, w.look.armed]);
 }

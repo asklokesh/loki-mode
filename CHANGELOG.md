@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **One run, one label.** A run that was sealed VERIFIED while a reviewer's finding was still open, or without a record of a check that proves the change, said NOT PROVEN on its result lines and Verified in the lists of the Hub. It now says NOT PROVEN everywhere: Work, Needs you, the runs list and its filters, the counts, Montrics, changes, the audit export and `loki stats --outcomes`. Runs the Hub already holds are put right the first time this version starts. A label is only ever lowered, and the run's own log and receipt stay as they were.
 - A run sent from another machine keeps the label it was sent with, because its receipt is not on the Hub's machine.
+- **Taking a kind of change back also stops a merge that was already on its way.** Before, a pull request whose merge GitHub was already asked to do could still merge without a reviewer. Now the commit is marked as needing a reviewer, the merge is disarmed at once, and Loki asks again on every look while a merge is armed.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.

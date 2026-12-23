@@ -1498,6 +1498,29 @@ await leg("J8 one look at the live app holds for its minutes, not past a new bui
   eq(seen.size, 23, "each had its turn");
 });
 
+/** A delivery record of the newest commit, as the line keeps it. */
+const delivery = async (dir: string, more: Record<string, unknown> = {}): Promise<string> => {
+  const { newRecord, writeRecord: keepRecord } = await import(src("ship/deliver.ts"));
+  const r = newRecord({ repo: "acme/shop", change: "7", pr_url: "https://github.com/acme/shop/pull/7", branch: "loki/x", base: "main", title: "A change", head: head(dir), run_id: null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, targets: ["web"], now: new Date() });
+  keepRecord(place(dir).recordDir, { ...r, ...more });
+  return place(dir).recordDir;
+};
+await leg("J9 taking a kind back reaches a merge that is armed already: the commit is told no first, then the merge is disarmed, with no pass in between", async () => { // plant: only write the line
+  const { readRecords } = await import(src("ship/deliver.ts"));
+  const dir = mkRepo({ approvers, merge_without_review: ["docs"] });
+  earned(dir, (i) => `docs/earned-${i}.md`);
+  await allow(dir, "docs");
+  const sha = put(dir, { "docs/guide.md": "x\n" });
+  const record = await delivery(dir, { state: "armed", category: "docs", armed_head: sha, done: [`may:main:${sha}`] });
+  writeFileSync(join(HOME, "gh.log"), "");
+  const r = await merge.takeBackAlone(dir, "docs", { by: "Lee", why: "taken back by a person" });
+  const calls = readFileSync(join(HOME, "gh.log"), "utf8").split("\n");
+  const no = calls.findIndex((l) => l.includes(`statuses/${sha}`) && l.includes("state=failure")), off = calls.findIndex((l) => l.startsWith("pr merge 7") && l.includes("--disable-auto"));
+  eq([r.ok, no >= 0, off > no], [true, true, true], `${r.say} ${calls.join(" / ")}`);
+  const now = readRecords(record)[0];
+  eq([now.state, now.armed_head, now.done], ["waiting_for_merge", null, []], "the record");
+});
+
 server.stop(true);
 __setJudgeCallForTests(null);
 console.log(lines.join("\n"));
