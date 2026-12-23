@@ -8,6 +8,7 @@ import { runPrReady, runScannedPushPr } from "../engine10/stages/pr.ts";
 import { maskOutbound } from "../util/redact.ts";
 import { type Builder, buildSlice, landSlice, startBuilder } from "./build.ts";
 import { oldRuntime, type Propose, readInputs, recordBehaviour, type Runtime, sealedTests, sealTests } from "./capture.ts";
+import { assess, assessmentText } from "./assess.ts";
 import { inventoryText, takeInventory } from "./inventory.ts";
 import { prepareSlice, testsPath } from "./prepare.ts";
 import { SessionFailed, sessionPropose } from "./propose.ts";
@@ -296,6 +297,7 @@ export async function runTransform(o: RunOptions, deps: Deps = {}): Promise<numb
   }
   const plan = readPlan(o.repoDir, id);
   say(o.resume === null ? inventoryText(readInventory(o.repoDir, id)) : `Going on with ${id}, to ${status.to}`);
+  if (o.resume === null) say(assessmentText(assess(readInventory(o.repoDir, id))));
   say(planText(plan));
   if (o.until === "plan") {
     say(`Nothing was run or changed. Go on with: loki modernize ${o.repoDir} --to ${JSON.stringify(status.to)} --resume ${id}`);

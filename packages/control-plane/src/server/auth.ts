@@ -461,6 +461,8 @@ function scopeRefusal(c: Context, actor: ScopedActor, remote: boolean): Response
 }
 /** The web call of a job. */
 const JOB_CALL = /^\/v1\/jobs\/[^/]+\/fire\/?$/;
+/** The inbound address of a chat adapter. */
+const CHAT_CALL = /^\/v1\/chat\/in\/[^/]+\/?$/;
 /** The /v1 guard, the one place a request gets its actor; register it with app.use("/v1/*", ...) so Hono's decoded route matching decides coverage, never
  *  the raw URL. The owner token passes as `owner` (the name serve.ts gives it). A run token (#792) reaches only the routes its scope declares. With
  *  tenancy on, an lkt_ token resolves to a scoped actor, which needs the route's declared scope, and a route naming one run needs that run to be in its
@@ -482,6 +484,8 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     if (actor && actor.kind !== "owner" && "item" in actor && typeof actor.item === "string" && actor.label.startsWith("run:") && !o.db.select({ id: queueItems.id }).from(queueItems).where(and(eq(queueItems.id, actor.item), eq(queueItems.state, "leased"))).get()) return c.json({ error: "this run's login has ended: its work item is no longer leased", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     // an alert sender has one header to prove itself with, and it carries the job's own secret: routes/lines.ts checks that before anything starts, and refuses every other job's call without a sign-in
     if (!actor && c.req.method === "POST" && JOB_CALL.test(c.req.path)) return next();
+    // a chat system carries no token but signs its body: routes/chat.ts answers 404 while the switch is off and refuses a wrong or missing signature before it reads the body as data
+    if (!actor && c.req.method === "POST" && CHAT_CALL.test(c.req.path)) return next();
     if (!actor) return c.json({ error: "this Loki Hub needs you to sign in", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     if (actor.kind !== "owner") {
       const no = scopeRefusal(c, actor, !!o.remote); if (no) return no;

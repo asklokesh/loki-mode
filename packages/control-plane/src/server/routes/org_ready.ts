@@ -75,8 +75,9 @@ export function mount(ctx: RouteCtx): void {
       }
     })();
     const trace_id = traceOfAct(b.trace_id, id);
-    audit(db, { kind: "org.scan", target: owner, result: "ok", detail: JSON.stringify({ goal: null, work: null, run: id, session: null, trace_id }), org: held[0]?.org || a?.orgId || undefined });
-    return c.json(answer(undefined, owner));
+    audit(db, { kind: "org.scan", target: owner, result: "ok", detail: JSON.stringify({ goal: null, work: null, run: id, session: null, trace_id }), org: held[0]?.org || (a && a.kind !== "owner" ? a.orgId : "") || undefined });
+    const v = askedView(c, db);
+    return c.json(answer(v instanceof Response ? { orgs: [], repos: null } : v.view, owner));
   });
 
   app.post("/v1/org/ready/scan", async (c) => {
@@ -91,7 +92,7 @@ export function mount(ctx: RouteCtx): void {
     if (scanning.has(key)) return c.json(answer(v.view, owner));
     scanning.add(key);
     const trace_id = traceOfAct(undefined, `scan:${key}:${Date.now()}`);
-    audit(db, { kind: "org.scan", target: owner, result: "asked", detail: JSON.stringify({ goal: `${actorLabel()} asked for a scan`, work: null, run: null, session: null, trace_id }), org: currentActor()?.orgId || undefined });
+    audit(db, { kind: "org.scan", target: owner, result: "asked", detail: JSON.stringify({ goal: `${actorLabel()} asked for a scan`, work: null, run: null, session: null, trace_id }), org: v.view?.orgs[0] || undefined });
     const done = await (ctx.spawnImpl ?? spawnStart)([ctx.startBin ?? "loki", "onboard", "org", owner], ctx.repoDir, () => { scanning.delete(key); }, { LOKI_CONTROL_URL: new URL(c.req.url).origin });
     if ("error" in done) {
       scanning.delete(key);

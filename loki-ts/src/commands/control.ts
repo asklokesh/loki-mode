@@ -90,13 +90,13 @@ Commands:
   holes import <file.sarif> --repo R | imported | fix-imported KEY... --yes
                                  Findings of other scanners: bring them in, list them, start fixes
   chat people | test | status    Who in chat is which person, and whether the chat door answers
-  playbooks list | save <run> | write <name> <file> | run <name> --repo R --goal G --yes | remove <name> | restore <name>
+  playbooks list | save <run> [--name NAME] | write <name> <file> | run <name> --repo R --goal G --yes | remove <name> | restore <name>
                                  Saved ways of doing a piece of work
   tools list | add <name> <address> [--key-ref NAME] | rule <name> <tool> allow|refuse | test <name> | call <name> <tool> --args JSON | calls [--run ID] | remove <name>
                                  The company's tools that runs may call
-  signals send <file.json|file.csv> | list | accept ID --yes | reject ID | withdraw ID
+  signals send <file.json|file.csv> | list | accept ID --repo R --yes | reject ID | withdraw ID
                                  Signals from other systems and the proposals made from them
-  book make | show | edit <section> <file> | start ID --yes | drop ID
+  book make | show | edit <section> <file> | start ID --yes | drop ID   [--repo R]
                                  The book of a repository
   a2a card | tasks | cancel ID   Work other agents ask this Hub for
   runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>

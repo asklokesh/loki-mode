@@ -27,7 +27,7 @@ export type Role = (typeof ROLES)[number];
 // API token can never ingest. It reaches POST /v1/ingest, POST /v1/runners/report and GET /v1/cost/usage (auth.ts ROUTE_SCOPES).
 // #828: `queue:work` (lease, heartbeat, complete, fail, release; lease is limited to the token's organisation's repositories) and `queue:stats`
 // (queue depth only, for an autoscaler) belong to the one role `worker` and to no other role, so no existing token or default token widens.
-// #828: `queue:enqueue` (POST /v1/queue/items only, for its own organisation's repositories) belongs to the one role `intake`: what a webhook
+// #828: `queue:enqueue` (POST /v1/queue/items, /v1/knowledge/push and /v1/signals only, for its own organisation) belongs to the one role `intake`: what a webhook
 // receiver holds instead of the owner token. No other role gains it.
 // #860: `work:start` (start and cancel work for the organisation's repositories, on a Hub that hands work to runners) belongs to operator, admin and owner;
 // `org:provision` (/scim/v2 only) to the one role `provisioner`: what an identity provider holds to keep people and groups.

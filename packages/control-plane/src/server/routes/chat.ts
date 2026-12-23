@@ -16,7 +16,7 @@ import { standInChat } from "../../../../../loki-ts/src/integrations/chat_stand_
 import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { endpointRefusal, setPolicy } from "../../../../../loki-ts/src/util/company_endpoints.ts";
-import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { activeCount, addTurn, createThread, getMessage } from "../../ask/store.ts";
 import { runAskJob } from "../../ask/worker.ts";
 import { policyFor } from "../../db/endpoints.ts";
@@ -72,7 +72,7 @@ export function mount(ctx: RouteCtx): void {
     const refused = endpointRefusal(modelEndpoint("claude", held), held);
     if (refused !== null) { await say(a, m, id, refused, "refused"); return; }
     if (activeCount(db) >= num(process.env.LOKI_ASK_MAX_JOBS, 2)) { await say(a, m, id, "Too many questions are being answered right now. Ask again shortly."); return; }
-    const { assistantId } = addTurn(db, createThread(db, { provider: "claude", model: null, repo: null }), m.text.slice(0, CLIP));
+    const { assistantId } = addTurn(db, createThread(db, { provider: "claude", model: null, repo: null }), maskForModel(m.text.slice(0, CLIP)));
     act("ask", id, "queued", trace);
     const file = db.$client.filename;
     await runAskJob(db, assistantId, {
@@ -112,7 +112,7 @@ export function mount(ctx: RouteCtx): void {
     if (!ctx.queue) { await say(a, m, id, "The queue of this Hub is off, so work cannot start from chat."); return; }
     if (sql().query("update chat_lines set item_id = 'starting' where id = ? and item_id is null").run(waiting.id).changes === 0) return;
     const repo = match[1]!, goal = (match[3] ?? `Fix issue ${repo}${match[2] ?? ""}`).trim();
-    const r = enqueueHubBrief(sql(), { brief: goal, repo, via: `chat:${waiting.id}` });
+    const r = enqueueHubBrief(sql(), { brief: maskForModel(goal), repo, via: `chat:${waiting.id}` });
     const item = r.body.item as { id: string; change_id?: string | null } | undefined;
     if (!item) {
       sql().query("update chat_lines set item_id = null where id = ?").run(waiting.id);

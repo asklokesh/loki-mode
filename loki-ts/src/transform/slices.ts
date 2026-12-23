@@ -115,8 +115,10 @@ export function planText(plan: Plan): string {
     const how = s.kind === "call" ? `${s.entries.length} function(s)${s.program ? `, ${s.program} is also run as a program` : ""}` : `run with ${s.runner}`;
     lines.push(`  ${s.id}: ${s.files.join(", ")} (${s.lines} lines, ${how}${s.uses.length ? `, uses ${s.uses.join(", ")}` : ""})`);
   }
-  if (plan.left.length > 0) lines.push(`Left as it is: ${plan.left.length} unit(s)`);
-  for (const l of plan.left.slice(0, 20)) lines.push(`  ${l.files.join(", ")}: ${l.why}`);
-  if (plan.left.length > 20) lines.push(`  and ${plan.left.length - 20} more (plan.json)`);
+  // units in a language Loki reads and does not move are told by the assessment (assess.ts), not listed one by one here
+  const rest = plan.left.filter((l) => !l.files.every((f) => /\.(java|php|cob|cbl|cpy|c|h)$/i.test(f)));
+  if (rest.length > 0) lines.push(`Left as it is: ${rest.length} unit(s)`);
+  for (const l of rest.slice(0, 20)) lines.push(`  ${l.files.join(", ")}: ${l.why}`);
+  if (rest.length > 20) lines.push(`  and ${rest.length - 20} more (plan.json)`);
   return lines.join("\n");
 }
