@@ -41,6 +41,7 @@ export function ToolDoor() {
       {data.servers.map((s) => (
         <div key={s.id} data-testid="tool-server">
           <h3>{s.name}</h3>
+          <p className="lk-f3 lk-sm" data-testid="tool-mark">{s.mark}</p>
           <p className="lk-f2 lk-sm">{s.address}. {s.key_ref ? `Key on the Hub at ${s.key_ref}.` : "No key."} {s.calls_7d} calls in 7 days.{s.last_test ? ` ${s.last_test}` : ""}</p>
           {s.removed ? (change ? <Button small busy={busy} onClick={() => void run(() => restoreTool(s.id))}>Restore</Button> : <p className="lk-f3">Removed</p>) : (
             <>

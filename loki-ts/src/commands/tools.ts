@@ -13,7 +13,7 @@ export const TOOLS_USAGE = `Usage: loki control tools <command>
 `;
 
 type Body = Record<string, unknown>;
-type Server = { id: string; name: string; address: string; removed: boolean; last_test: string | null; tools: { name: string; rule: string }[] };
+type Server = { id: string; name: string; address: string; removed: boolean; last_test: string | null; mark: string; tools: { name: string; rule: string }[] };
 
 export async function toolsCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o: { url: string }): Promise<number> {
   const out = (s: string): void => void process.stdout.write(`${s}\n`), err = (s: string): void => void process.stderr.write(`${s}\n`);
@@ -56,7 +56,7 @@ export async function toolsCmd(rest: readonly string[], env: NodeJS.ProcessEnv, 
     const b = await ask("GET", "/v1/tools");
     if (!b) return 1;
     for (const s of (b["servers"] as Server[]).filter((x) => !x.removed)) {
-      out(`${s.name}  ${s.address}${s.last_test ? `  (${s.last_test})` : ""}`);
+      out(`${s.name}  ${s.address}  [${s.mark}]${s.last_test ? `  (${s.last_test})` : ""}`);
       for (const t of s.tools) out(`  ${t.rule.padEnd(7)} ${t.name}`);
     }
     return said(b);

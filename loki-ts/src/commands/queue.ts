@@ -28,6 +28,7 @@ import { armTimer } from "../engine10/types.ts";
 import { printForecast, readingFromGovernorJson, recordWindowDelta, type UsageReading } from "../contrib/forecast.ts";
 import { runnerReportsOn, startWorkerReports } from "../e10ext/runner_report.ts";
 import * as work from "../util/runner_work.ts";
+import { toolDoorFor } from "../mcp/door_proxy.ts";
 import { ENDING_PLAIN, endingOf } from "../runner/endings.ts";
 import { openIntents } from "../engine10/publisher.ts";
 import { deliverNote, isNote } from "../util/steer_inbox.ts";
@@ -1337,17 +1338,21 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       d.err(`[${item.id}] ${o.task ? `${item.repo} (${taskRun!.cwd})` : item.ref}\n`);
       const t0 = Date.now();
       let res: RunResult;
+      let door: { stop(): Promise<void> } | null = null;
       try {
+        const hubEnv = runHubEnv(o.task ? o.ci.env ?? process.env : work.runEnvOf(o.ci.env ?? process.env, authEnv), item.id);
+        door = await toolDoorFor(hubEnv, cp.url, item.id);
         const itemPr = part ? false : typeof item.request?.pr === "boolean" ? item.request.pr : pr; // a part never opens a pull request: the driver's program does
         res = await d.runner(runRef, { pr: itemPr, ...((d.draft || item.request?.draft === true) && !part ? { draft: true } : {}), ...(taskRun ?? {}), ...(brief !== null && !taskRun ? { logName: `brief-${item.id}` } : {}), ...(itemArgv ? { argv: itemArgv, logName: given ? `run-${given.run_id}` : `answer-${item.id}` } : itemFlags.flags.length ? { startFlags: itemFlags.flags } : {}), signal: runAbort.signal,
           ...(o.task ? {} : { started: (pid: number) => work.writeHeld(d.lokiDir, { item, lease_token: token, lease_epoch: epoch, group: pid }) }),
-          env: { ...runHubEnv(o.task ? o.ci.env ?? process.env : work.runEnvOf(o.ci.env ?? process.env, authEnv), item.id), ...itemFlags.env, ...givenEnv, ...(o.task ? {} : { [RUN_CONTROL_ENV]: work.stopFile(d.lokiDir, item.id) }), ...answeredByEnv(item), ...(item.change_id && !itemArgv ? { LOKI_CHANGE_ID: item.change_id } : {}), ...(!part && /^[0-9a-f]{32}$/.test(item.trace_id ?? "") ? { LOKI_TRACE_ID: item.trace_id! } : {}) /* a goal's part takes its goal's trace instead */, ...(reportsOn ? { LOKI_RUNNER_KIND: "queue" } : {}), LOKI_STARTED_BY: `queue:${item.id}`, ...(part ? part.env : {}) } });
+          env: { ...hubEnv, ...itemFlags.env, ...givenEnv, ...(o.task ? {} : { [RUN_CONTROL_ENV]: work.stopFile(d.lokiDir, item.id) }), ...answeredByEnv(item), ...(item.change_id && !itemArgv ? { LOKI_CHANGE_ID: item.change_id } : {}), ...(!part && /^[0-9a-f]{32}$/.test(item.trace_id ?? "") ? { LOKI_TRACE_ID: item.trace_id! } : {}) /* a goal's part takes its goal's trace instead */, ...(reportsOn ? { LOKI_RUNNER_KIND: "queue" } : {}), LOKI_STARTED_BY: `queue:${item.id}`, ...(part ? part.env : {}) } });
       } catch (e) {
         res = { rc: 1, output: `runner threw: ${e instanceof Error ? e.message : String(e)}` };
       } finally {
         clearInterval(hb);
         if (stepEnd) clearTimeout(stepEnd);
         stop.signal.removeEventListener("abort", onStop);
+        await door?.stop();
       }
       dropCheckoutLock(itemLoki, lockId);
       let endRunDir: string | null = part ? join(part.wt, ".loki", "runs", part.runId) : null;

@@ -14,7 +14,8 @@
 // Public API:
 //   mcpConfigPath(targetDir) -> absolute path to Loki bundle (idempotent write)
 //   userMcpConfigPath() -> absolute path to ~/.claude/mcp.json if readable, else null
-//   buildMcpConfigArgv(targetDir) -> ["--mcp-config", "<loki>", "<user?>"]
+//   toolDoorServers(env) -> the run's company tools entry for a session that builds, else null
+//   buildMcpConfigArgv(targetDir) -> ["--mcp-config", "<loki>", "<user?>", "<company tools?>"]
 //
 // Design notes:
 // - Bundle shape is hardcoded (no runtime read of project .mcp.json) to prevent
@@ -151,6 +152,15 @@ export function userMcpConfigPath(): string | null {
   }
 }
 
+/** The run's company tools (mcp/door_proxy.ts) as one http server entry, for a session that builds: the implement and fix stages only. A checker
+ *  (proof-session in prove, blind-writer in wall, line-mapping), a planner, the seal and a session whose stage is not known get nothing. It is
+ *  never written into the bundle file, which sessions of one folder share. */
+export function toolDoorServers(env: NodeJS.ProcessEnv = process.env): Record<string, { type: "http"; url: string }> | null {
+  const url = env["LOKI_TOOL_DOOR_URL"] ?? "", stage = env["LOKI_E10_STAGE"];
+  if (!url.startsWith("http://127.0.0.1:") || (stage !== "implement" && stage !== "fix")) return null;
+  return { "company-tools": { type: "http", url } };
+}
+
 // Composes the variadic --mcp-config argv: ["--mcp-config", "<loki>"] plus user
 // overlay path appended when present. Per Commander `<configs...>` semantics,
 // each path is a separate argv element (verified via `claude --help`).
@@ -161,5 +171,7 @@ export function buildMcpConfigArgv(targetDir: string): string[] {
   if (user !== null) {
     argv.push(user);
   }
+  const door = toolDoorServers();
+  if (door !== null) argv.push(JSON.stringify({ mcpServers: door })); // --mcp-config takes JSON text as well as a file
   return argv;
 }
