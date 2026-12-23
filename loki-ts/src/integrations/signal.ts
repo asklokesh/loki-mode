@@ -117,7 +117,7 @@ SOURCES["plain"] = {
 
 /** What any sender must do for the intake to count it right and to keep strangers out. Written, not run. */
 export async function conformance(x: SignalSource): Promise<CheckResult[]> {
-  const secret = "c3RhbmQtaW4gc2VjcmV0IGZvciB0aGUgY29uZm9ybWFuY2UgY2hlY2s=";
+  const secret = btoa("stand-in secret for the conformance check");
   let reads = 0;
   const counted: SignalSource = { ...x, read: (b, t) => { reads++; return x.read(b, t); } };
   const post = (headers: Headers, body: string) => takePost(counted, headers, body, secret, headers.get("content-type") ?? "application/json");
