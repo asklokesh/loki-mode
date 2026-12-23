@@ -340,6 +340,24 @@ await leg("what happened while events out was off is not sent when it comes on",
     eq([got.some((e) => e.subject === "while-on"), got.some((e) => e.subject === "while-off")], [true, false], "only what came after");
   } finally { to.stop(true); }
 });
+await leg("Decide the same takes an earlier decision over, under the presser's name, and never for an agent", async () => {
+  const d = hub(false), agent = svc(d, "acme", "d-admin"), first = person(d, "acme", "d-first", "admin"), second = person(d, "acme", "d-second", "admin");
+  try {
+    await api(d, "PUT", "/v1/holes/scans", agent, scan("acme/api", "dddd111", { holes: [ONE] }));
+    await api(d, "PUT", "/v1/holes/scans", agent, scan("acme/web", "dddd222", { holes: [ONE] }));
+    const rows = async (tok: string) => (await api(d, "GET", "/v1/holes", tok)).json.holes;
+    const api_ = (await rows(first)).find((r: any) => r.repo === "acme/api");
+    eq((await api(d, "POST", `/v1/holes/${encodeURIComponent(api_.key)}/decide`, first, { kind: "does_not_apply", reason: "not used" })).status, 200, "first decision");
+    const web = (await rows(second)).find((r: any) => r.repo === "acme/web"), same = web.actions.find((a: any) => a.id === "decide_same");
+    eq([same?.label, same?.body], ["Decide the same", { kind: "does_not_apply", reason: "Same as in acme/api: not used" }], "the button");
+    eq((await api(d, "POST", same.path, agent, same.body)).status, 403, "an agent is refused");
+    eq((await api(d, "POST", same.path, second, same.body)).status, 200, "a person");
+    const rowsNow = d.db.$client.query("select by from hole_decisions where finding_key = ?").all(web.key) as { by: string }[];
+    eq(rowsNow.length, 1, "one decision row");
+    ok(rowsNow[0]!.by.includes("d-second"), `under the presser's name: ${rowsNow[0]!.by}`);
+    ok(!(await rows(second)).find((r: any) => r.repo === "acme/web").actions.some((a: any) => a.id === "decide_same"), "gone once decided");
+  } finally { d.stop(); }
+});
 q.stop();
 console.log(out.join("\n"));
 process.exit(0);
