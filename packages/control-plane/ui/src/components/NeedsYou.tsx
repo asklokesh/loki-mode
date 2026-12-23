@@ -288,6 +288,61 @@ function AcceptGroup({ rows, onDone }: { rows: Alike[]; onDone: () => void }) {
   );
 }
 
+type MergeCard = { key: string; title: string; repo: string; change: string; head: string; confirm: string | null };
+const mergeCards = (rows: readonly Need[]): MergeCard[] => rows.flatMap((n) => {
+  const a = n.actions?.find((x) => x.id === "merge_one" && !x.instead);
+  if (!a) return [];
+  const repo = String(a.body?.["repo"] ?? ""), change = String(a.body?.["change"] ?? ""), head = String(a.body?.["head"] ?? "");
+  return [{ key: `${repo} ${change}`, title: titleOf(n), repo, change, head, confirm: a.confirm }];
+});
+type ManyAnswer = { say: string; merged: string[]; left: { change: string; code: string; say: string }[] };
+
+/** One yes for every ready change that was listed, each for its own commit; one call per repository. It stays mounted so the answers outlive the next read of the queue. */
+function MergeGroup({ cards, onDone }: { cards: MergeCard[]; onDone: () => void }) {
+  const [list, setList] = useState<MergeCard[] | null>(null), [busy, setBusy] = useState(false), touch = useTouch();
+  const [said, setSaid] = useState<{ repo: string; t: string; bad: boolean }[]>([]);
+  const [left, setLeft] = useState<Record<string, string>>({});
+  const open = (): void => { setSaid([]); setLeft({}); setList(cards); };
+  const yes = async (): Promise<void> => {
+    setBusy(true);
+    for (const repo of new Set(list!.map((c) => c.repo))) {
+      const items = list!.filter((c) => c.repo === repo).map((c) => ({ change: c.change, head: c.head }));
+      try {
+        const r = await sendJson<ManyAnswer>("POST", "/v1/ship/delivery/merge-many", { repo, items, yes: true });
+        setSaid((had) => [...had, { repo, t: r.say, bad: r.left.length > 0 }]);
+        setLeft((had) => ({ ...had, ...Object.fromEntries(r.left.map((x) => [`${repo} ${x.change}`, x.say])) }));
+      } catch (e) {
+        setSaid((had) => [...had, { repo, t: (e as Error).message, bad: true }]);
+      }
+    }
+    setBusy(false);
+    pulse();
+    onDone();
+  };
+  if (!list && cards.length < 2) return null;
+  const asked = said.length > 0;
+  return (
+    <div className="lk-pad">
+      {cards.length > 1 ? <Button small={!touch} onClick={open}>Merge these {cards.length} when the rules pass</Button> : null}
+      {list ? (
+        <Dialog title={`Merge these ${list.length} when the rules pass`} onClose={() => { if (!busy) setList(null); }} foot={asked && !busy ? <Button onClick={() => setList(null)}>Close</Button> : <><Button disabled={busy} onClick={() => setList(null)}>Cancel</Button><Button kind="main" full busy={busy} disabled={busy} onClick={() => void yes()}>Merge these {list.length} when the rules pass</Button></>}>
+          {list[0]?.confirm ? <p className="lk-text">{list[0].confirm}</p> : null}
+          <ul className="lk-left">
+            {list.map((c) => (
+              <li key={c.key}>
+                <Icon id={left[c.key] ? "stop" : "pr"} tone={left[c.key] ? "bad" : "f2"} />
+                <div><span className="lk-long">{c.title}</span><div className="lk-f3 lk-sm lk-long">{repoName(c.repo)} {c.head.slice(0, 7)}</div>{left[c.key] ? <div className="lk-sm lk-long">{left[c.key]}</div> : null}</div>
+                <span />
+              </li>
+            ))}
+          </ul>
+          {said.map((x) => <Note key={x.repo} tone={x.bad ? "bad" : "ok"}>{repoName(x.repo)}: {x.t}</Note>)}
+        </Dialog>
+      ) : null}
+    </div>
+  );
+}
+
 export interface NeedsViewProps { a: NeedsAnswer | null; error: string | null; loading: boolean; onRetry: () => void; onDone: () => void; onMore?: () => void; /** what an old address to a question says now: answered or gone */ told?: QuestionState | null; /** drawn above the page: the line of a start that was just made */ top?: ReactNode; /** the person's own name, for the Mine tab; null: the tab is not drawn */ me?: string | null }
 
 /** The page, pure in its props. The count is a.count, else a.total: the server's. */
@@ -359,6 +414,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
         ]}
         search={{ value: find, onChange: setFind }} right={<span className="lk-f3 lk-sm">{total} wait{total === 1 ? "s" : ""} on {person ? "you" : "people"}</span>} /> : null}
       <div className="lk-scroll" tabIndex={0} aria-label="What waits">
+        <MergeGroup cards={mergeCards(shown)} onDone={onDone} />
         {list || (!a && !error) ? (
           <DataTable label="Needs you" columns={columns} rows={[]} rowId={keyOf} groups={groups} loading={!a && !error} loadingSay="Reading what waits on you" openId={openId} onPeek={look} onOpen={look}
             select={{ ids: picked, onChange: setPicked, canSelect: canSee }}
