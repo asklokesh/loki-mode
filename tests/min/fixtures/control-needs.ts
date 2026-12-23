@@ -102,3 +102,38 @@ try {
 } catch (e) {
   console.log(`FAIL ${SELF_LEG}: ${e instanceof Error ? e.message : String(e)}`);
 }
+
+// A note that waits: one card in the group "yes"; a yes to other words is refused and the card stays; a no removes note and card and writes the audit row.
+const NOTE_LEG = "A note that waits stands in Needs you with a yes and a no";
+try {
+  const [root, dir] = [process.argv[2]!, process.argv[3]!], server = join(root, "packages/control-plane/src/server");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { createApp } = await import(join(server, "app.ts"));
+  const { needsOfDelivery, needsOfNotes } = await import(join(server, "routes/needs.ts"));
+  const { textSha } = await import(join(root, "loki-ts/src/util/pr_lessons.ts"));
+  const checkout = join(dir, "noted");
+  mkdirSync(join(checkout, ".loki/memory/semantic"), { recursive: true });
+  Bun.spawnSync(["git", "init", "-q", checkout]);
+  Bun.spawnSync(["git", "-C", checkout, "remote", "add", "origin", "https://github.com/o/r.git"]);
+  const text = "Keep the error text when a call fails.";
+  writeFileSync(join(checkout, ".loki/memory/semantic/pr-lessons.json"), JSON.stringify({ version: 2, lessons: [{ id: "prl-0123456789ab", text, source: { pr: "o/r#41", pr_url: "https://github.com/o/r/pull/41" }, learned_at: new Date().toISOString(), uses: [], approval: { state: "proposed", text_sha256: textSha(text) } }] }));
+  process.env["LOKI_CONTROL_ALLOW_TMP"] = "1";
+  const { app, db, close } = createApp({ dbPath: join(dir, "note.db"), token: "owner-token-for-the-note-leg", owner: "owner", repoDir: checkout });
+  const { syncLocalRepos } = await import(join(server, "repos.ts"));
+  syncLocalRepos(db, checkout);
+  const headers = { authorization: "Bearer owner-token-for-the-note-leg", host: "localhost", "content-type": "application/json" };
+  const cards = async () => (await (await app.request("/v1/needs", { headers })).json()).queue.filter((n: { id: string }) => n.id.startsWith("note:"));
+  const press = (verb: string, shown: string) => app.request(`/v1/learning/reviews/prl-0123456789ab/${verb}`, { method: "POST", headers, body: JSON.stringify({ repo: "o/r", shown }) });
+  const [card] = await cards();
+  if (card?.group !== "yes" || card.title !== "A note from pull request 41 waits for your yes") throw new Error(`card: ${JSON.stringify(card)}`);
+  if ((await press("approve", textSha("other words"))).status !== 409 || (await cards()).length !== 1) throw new Error("a yes with changed words was taken");
+  if ((await press("drop", textSha(text))).status !== 200 || (await cards()).length !== 0) throw new Error("the no did not remove the note");
+  if (!db.$client.query("select 1 from audit where kind = 'learning.review.drop' and result = 'ok'").get()) throw new Error("no audit row");
+  if (needsOfNotes("o/r", []).length) throw new Error("a card with no note");
+  const taken = (can_repair: boolean) => needsOfDelivery("o/r", { changes: [], batches: [], failing: [], can: [], taken_back: [{ change: "7", say: "", at: null, pr_url: null, revert_url: null, answered: false, can_repair }] }, null)[0]!.actions.some((a: { id: string }) => a.id === "repair");
+  if (!taken(true) || taken(false)) throw new Error("Start a repair does not follow can_repair");
+  close();
+  console.log(`PASS ${NOTE_LEG}`);
+} catch (e) {
+  console.log(`FAIL ${NOTE_LEG}: ${e instanceof Error ? e.message : String(e)}`);
+}
