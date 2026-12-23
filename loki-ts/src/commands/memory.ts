@@ -168,7 +168,7 @@ async function runStoreSub(sub: string, argv: readonly string[]): Promise<number
           let e: Rec | null;
           try { e = JSON.parse(Buffer.from(raw, "latin1").toString("utf8")) as Rec; } catch { e = null; }
           if (!e || typeof e !== "object" || Array.isArray(e)) { bad++; keep.push(raw); continue; } // never dropped: a person may mend it
-          if (typeof e["description"] !== "string") { if (e["version"] !== undefined) keep.push(raw); continue; }
+          if (typeof e["description"] !== "string") { keep.push(raw); continue; } // nothing to compare: kept as it is
           const h = e["description"].trim().toLowerCase();
           if (seen.has(h)) dup++; else { seen.add(h); keep.push(raw); n++; }
         }
