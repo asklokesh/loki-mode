@@ -19,6 +19,7 @@ import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { endpointRefusal, setPolicy } from "../../../../../loki-ts/src/util/company_endpoints.ts";
 import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { activeCount, addTurn, createThread, getMessage } from "../../ask/store.ts";
+import { fromChat } from "../../ask/prompt.ts";
 import { runAskJob } from "../../ask/worker.ts";
 import { policyFor } from "../../db/endpoints.ts";
 import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf, type ScopedActor } from "../../db/tenancy.ts";
@@ -31,6 +32,7 @@ import { hubAddress, onlyNear } from "./door.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubBrief, queueSettings } from "./queue.ts";
+import { hereRefusal, hereWork, NO_ROAD, startsHere } from "./start.ts";
 import { switchOn } from "./switches.ts";
 import { doorKey, hubOwner, keepKey, keyGate, keyKept, keyRef, keyValue } from "./tools.ts";
 
@@ -90,10 +92,11 @@ const askLoki = async (hub: MentionHub, m: { id: string; trace: string; text: st
   const { assistantId } = addTurn(db, createThread(db, { provider: "claude", model: null, repo: null }), maskForModel(m.text.slice(0, CLIP)));
   hub.act("ask", id, "queued", trace);
   const file = db.$client.filename;
-  await runAskJob(db, assistantId, {
+  const job = () => runAskJob(db, assistantId, {
     toolsServer: process.env.LOKI_ASK_TOOLS_SERVER || undefined, dbPath: file && file !== ":memory:" ? file : process.env.LOKI_CONTROL_DB ?? "", bin: process.env.LOKI_ASK_BIN || undefined,
     timeoutMs: num(process.env.LOKI_ASK_TIMEOUT_S, 600) * 1000, maxUsd: num(process.env.LOKI_ASK_MAX_USD, 1),
   });
+  await (hub.from === "chat" ? fromChat.run(true, job) : job());
   const done = getMessage(db, assistantId);
   if (done?.status === "done" && done.text?.trim()) { hub.unanswered(null); await say(done.text, "answer"); return; }
   // the channel gets a plain sentence; the reason is read on the Hub
@@ -159,7 +162,7 @@ export function mount(ctx: RouteCtx): void {
   const keep = (l: Omit<Line, "work" | "item_id" | "org_id">): boolean =>
     sql().query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values(?,?,?,?,?,?,?,?,?,null,null,?,?) on conflict(id) do nothing")
       .run(l.id, org(), l.adapter, l.channel, l.thread, l.chat_user, l.person, l.kind, redactSecrets(l.text).slice(0, CLIP), l.trace_id, l.at).changes > 0;
-  const say = async (a: ChatAdapter, m: ChatMention, from: string, text: string, kind: "say" | "answer" | "refused" = "say"): Promise<boolean> => {
+  const say = async (a: ChatAdapter, m: Pick<ChatMention, "channel" | "thread">, from: string, text: string, kind: "say" | "answer" | "refused" = "say"): Promise<boolean> => {
     const clipped = redactSecrets(text).slice(0, CLIP), trace = traceOfAct(null, from);
     const r = await a.post({ channel: m.channel, thread: m.thread }, clipped, doorEnv(a));
     act("post", from, r.ok ? "posted" : "failed", trace);
@@ -186,6 +189,8 @@ export function mount(ctx: RouteCtx): void {
     const repo = match[1]!, goal = goalOf(match);
     if (!goal) { await say(a, m, id, "Say what to do: start owner/name and then the goal."); return; }
     if (!ownRepo(repo)) { act("refused", id, "repo_not_in_org", traceOfAct(null, id)); await say(a, m, id, "That repository is not one you may start work in, so nothing was started.", "refused"); return; }
+    const no = ctx.queue ? null : hereRefusal(sql(), repo);
+    if (no) { act("refused", id, "not_here", traceOfAct(null, id)); await say(a, m, id, `Nothing was started. ${no}`, "refused"); return; }
     const posted = await say(a, m, id, `Plan: start work on ${repo}: ${goal.slice(0, 500)}\n${await checkLine(repo, goal)}\nReply yes in this thread to start. Only you can say yes.`);
     // only a start whose plan the person could read waits for a yes
     if (posted) sql().query("update chat_lines set kind = 'start' where id = ? and org_id = ?").run(id, org());
@@ -196,7 +201,7 @@ export function mount(ctx: RouteCtx): void {
     // only the newest plan: a later yes must not start one it replaced
     const match = waiting && waiting.item_id === null ? START.exec(waiting.text) : null;
     if (!waiting || !match) { await say(a, m, id, "Nothing of yours waits for a yes in this thread."); return; }
-    if (!ctx.queue) { await say(a, m, id, "The queue of this Hub is off, so work cannot start from chat."); return; }
+    if (!ctx.queue) { await startHere(a, m, id, waiting, match); return; }
     if (sql().query("update chat_lines set item_id = 'starting' where id = ? and item_id is null").run(waiting.id).changes === 0) return;
     const repo = match[1]!, goal = goalOf(match);
     const r = enqueueHubBrief(sql(), { brief: maskForModel(goal), repo, via: `chat:${waiting.id}` });
@@ -210,7 +215,48 @@ export function mount(ctx: RouteCtx): void {
     const work = item.change_id ?? item.id;
     act("start", waiting.id, "queued", waiting.trace_id, work);
     await say(a, m, id, "Started. The work is queued in the Hub.");
-    sql().query("update chat_lines set work = ?, item_id = ? where org_id = ? and adapter = ? and channel = ? and thread = ? and (id = ? or (item_id is null and kind != 'start'))").run(work, item.id, org(), a.name, m.channel, m.thread, waiting.id);
+    tie(a, m, waiting.id, work, item.id);
+  };
+  /** The lines of the thread belong to the work they led to. */
+  const tie = (a: ChatAdapter, m: Pick<ChatMention, "channel" | "thread">, waiting: string, work: string, item: string): void => {
+    sql().query("update chat_lines set work = ?, item_id = ? where org_id = ? and adapter = ? and channel = ? and thread = ? and (id = ? or (item_id is null and kind != 'start'))").run(work, item, org(), a.name, m.channel, m.thread, waiting);
+  };
+  const pageOf = (work: string): string => (ctx.publicUrl ? `${ctx.publicUrl.replace(/\/+$/, "")}/#work/${encodeURIComponent(work)}` : `${work} on the Work page of the Hub`);
+  /** A yes with the queue off: the work starts on this machine by the Start form's own road (routes/start.ts). The line is claimed with the name of its work, which is
+   *  made from the line, so a second yes claims nothing and a stop of this Hub at any moment leaves a name to look for (sayEnds). */
+  const startHere = async (a: ChatAdapter, m: ChatMention, id: string, waiting: Line, match: RegExpExecArray): Promise<void> => {
+    const road = startsHere(sql()), work = hereWork(waiting.id);
+    if (!road) { await say(a, m, id, NO_ROAD, "refused"); return; }
+    if (sql().query("update chat_lines set item_id = ?, work = ? where id = ? and org_id = ? and item_id is null").run(work, work, waiting.id, org()).changes === 0) return;
+    const r = await road.start({ work, repo: match[1]!, at: waiting.at, goal: goalOf(match), trace: waiting.trace_id });
+    if (!r.ok) {
+      sql().query("update chat_lines set item_id = null, work = null where id = ? and org_id = ? and item_id = ?").run(waiting.id, org(), work);
+      act("refused", waiting.id, "not_started", waiting.trace_id);
+      await say(a, m, id, `Nothing was started: ${r.error}`, "refused");
+      return;
+    }
+    act("start", waiting.id, "started", waiting.trace_id, work);
+    await say(a, m, id, `Started on the computer that runs this Hub: ${pageOf(work)}`);
+    tie(a, m, waiting.id, work, work);
+  };
+  /** Work started here says in its thread how it ended, once. A post that fails is tried again after a growing pause, five times in all. */
+  const tries = new Map<string, { n: number; next: number }>();
+  let ending = false;
+  const sayEnds = async (): Promise<void> => {
+    const a = configured(), road = startsHere(sql());
+    if (ending || !a || !road || !on()) return;
+    ending = true;
+    try {
+      const open = sql().query("select * from chat_lines l where l.org_id = ? and l.adapter = ? and l.kind = 'start' and l.item_id like 'here-%' and not exists (select 1 from chat_lines e where e.org_id = l.org_id and e.id = l.id || ':end:say')").all(org(), a.name) as Line[];
+      for (const l of open) {
+        const t = tries.get(l.id) ?? { n: 0, next: 0 }, match = START.exec(l.text);
+        if (!match || t.n >= 5 || Date.now() < t.next) continue;
+        const how = await road.ended({ work: l.item_id!, repo: match[1]!, at: l.at });
+        if (how === null) continue;
+        if (await say(a, l, `${l.id}:end`, `${how} ${pageOf(l.item_id!)}`)) { tries.delete(l.id); tie(a, l, l.id, l.item_id!, l.item_id!); }
+        else tries.set(l.id, { n: t.n + 1, next: Date.now() + 30_000 * 2 ** t.n });
+      }
+    } finally { ending = false; }
   };
 
   const handle = async (a: ChatAdapter, m: ChatMention): Promise<void> => {
@@ -296,6 +342,7 @@ export function mount(ctx: RouteCtx): void {
     const timer = setInterval(() => {
       // a closed database ends the loop, and the connection with it
       void sync().catch(() => { clearInterval(timer); listening?.stop(); });
+      void sayEnds().catch((e: unknown) => background("how work asked for in chat ended", e));
     }, SYNC_MS);
     timer.unref?.();
   }
@@ -315,7 +362,7 @@ export function mount(ctx: RouteCtx): void {
     const a = currentActor(), mine = a && a.kind !== "owner" ? a.orgId : org();
     type Said = { id: string; by_: string; text: string; at: string; person: string; thread: string };
     const lines = "select l.id id, l.by by_, l.text text, l.at at, t.person person, l.thread_id thread from talk_lines l join talk_threads t on t.id = l.thread_id and t.org_id = l.org_id where l.org_id = ?";
-    const plans = sql().query(`${lines} and l.waits is not null and l.item_id in (select id from queue_items where id = ? or change_id = ? or change_id in (select change_id from work_index where id = ?)) order by l.at, l.id`).all(mine, work, work, work) as Said[];
+    const plans = sql().query(`${lines} and l.waits is not null and (l.item_id in (select id from queue_items where id = ? or change_id = ? or change_id in (select change_id from work_index where id = ?)) or (l.item_id like 'here-%' and (l.item_id = ? or l.item_id in (select change_id from work_index where org_id = l.org_id and id = ?)))) order by l.at, l.id`).all(mine, work, work, work, work, work) as Said[];
     const rows = plans.flatMap((p) => {
       const near = (where: string, order: "asc" | "desc"): Said[] => sql().query(`${lines} and l.thread_id = ? and ${where} order by l.at ${order}, l.id ${order} limit 1`).all(mine, p.thread, p.at) as Said[];
       return [...near("l.by = 'person' and l.at <= ?", "desc"), p, ...near("l.by = 'loki' and l.text like 'Started. %' and l.at >= ?", "asc"), ...(sql().query(`${lines} and l.id = ?`).all(mine, `tl_end_${p.id}`) as Said[])];

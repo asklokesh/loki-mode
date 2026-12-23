@@ -441,17 +441,59 @@ function manifestText(hubAddress: string | null, mode: "socket" | "signed"): str
 /** The seven steps of the setup, in the chat system's own words. The Hub's page shows them in this order, each beside what it needs. */
 const setupSteps = (mode: "socket" | "signed"): string[] => [
   "Copy the app description.",
-  "Open api.slack.com/apps, press Create New App and choose From a manifest. Pick your workspace, choose YAML, paste the description over what is there, press Next and then Create. Then open Install App in the menu on the left, press Install to Workspace and press Allow.",
+  "Open api.slack.com/apps, press Create New App, choose Paste a manifest and press Continue. Choose YAML, paste the description over what is there, choose your workspace below it, press Next and then Create. Then open Install App in the menu on the left, press Install to and the name of your workspace, and press Allow.",
   mode === "socket"
-    ? "Make the app level token: open Basic Information, find App-Level Tokens, press Generate Token and Scopes, give it any name, add the scope connections:write and press Generate. Copy the token. It starts with xapp-."
+    ? "Make the app level token: open Basic Information, find App-Level Tokens, press Generate Token and Scopes and give it any name. Press Add Scope, choose connections:write, press Generate and then Copy. It starts with xapp-."
     : "Find the signing secret: open Basic Information, find App Credentials, press Show beside Signing Secret and copy it.",
   mode === "socket"
-    ? "Paste the two keys. The bot token is in the app's settings under OAuth & Permissions, named Bot User OAuth Token. It starts with xoxb-. The app level token is the one from step 3."
-    : "Paste the two keys. The bot token is in the app's settings under OAuth & Permissions, named Bot User OAuth Token. It starts with xoxb-. The signing secret is the one from step 3.",
+    ? "Paste the two keys. For the bot token open OAuth & Permissions, find OAuth Tokens and press Copy. It starts with xoxb-. The app level token is the one from step 3."
+    : "Paste the two keys. For the bot token open OAuth & Permissions, find OAuth Tokens and press Copy. It starts with xoxb-. The signing secret is the one from step 3.",
   mode === "socket" ? "Press Test." : "Press Test. Then open App Manifest in the app's settings and verify the request URL there, so that Slack sends messages to this Hub.",
   "Match your chat user to your name on this Hub. In Slack, click your picture, choose Profile, open the menu with the three dots and choose Copy member ID. It starts with U.",
   "In Slack, open a public channel, write /invite @Loki and send it. Then write @Loki and your question.",
 ];
+
+const escaped = (t: string): string => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const WEB = "https?://(?:[^\\s()<>|]|\\([^\\s()<>|]*\\))+";
+/** In this order at each place: code, a link or a picture, an address in angle brackets, bold. */
+const MARKS = new RegExp(`(\`+)([^\\n]+?)\\1|!?\\[([^\\]\\n]+)\\]\\(\\s*([^\\s()]*(?:\\([^\\s()]*\\)[^\\s()]*)*)(?:\\s+"[^"\\n]*")?\\s*\\)|<(${WEB})>|\\*\\*(?=\\S)([^\\n]+?)(?<=\\S)\\*\\*`, "g");
+/** One stretch of markdown. Every character of the text is escaped, and an angle bracket is written only around a web address, so no text can name a person or a channel. */
+const inline = (t: string, bold = true): string => {
+  let out = "", at = 0;
+  for (const m of t.matchAll(MARKS)) {
+    const [all, , code, label, url, plain, strong] = m;
+    out += escaped(t.slice(at, m.index));
+    at = m.index + all.length;
+    if (code !== undefined) out += `\`${escaped(code.trim())}\``;
+    else if (label !== undefined) { const said = escaped(label.replace(/\*\*|`/g, "").replace(/\|/g, " ")); out += new RegExp(`^${WEB}$`).test(url ?? "") ? `<${escaped(url!)}|${said}>` : said; }
+    else if (plain !== undefined) out += `<${escaped(plain)}>`;
+    else out += bold ? `*${inline(strong!, false)}*` : inline(strong!, false);
+  }
+  return out + escaped(t.slice(at));
+};
+const cellsOf = (row: string): string[] => row.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((x) => x.replace(/\\\|/g, "|").trim());
+/** The markdown a model writes, as the marks this chat system shows: a link by its name, bold with one star, a heading as a bold line, and each row of a table as one short line. */
+export function toMrkdwn(text: string): string {
+  const out: string[] = [], lines = text.split(/\r?\n/);
+  let fence = "";
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!, mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (mark && (fence === "" || mark.startsWith(fence))) { fence = fence === "" ? mark : ""; out.push("```"); continue; }
+    if (fence !== "") { out.push(escaped(line)); continue; }
+    if (line.includes("|") && (lines[i + 1] ?? "").includes("|") && /^[\s|:-]*-[\s|:-]*$/.test(lines[i + 1]!)) {
+      for (i += 2; i < lines.length && lines[i]!.includes("|"); i++) {
+        const [first = "", ...rest] = cellsOf(lines[i]!), more = rest.filter(Boolean).map((x) => inline(x)).join(", ");
+        out.push([first ? `*${inline(first, false)}*` : "", more].filter(Boolean).join(" "));
+      }
+      i--;
+      continue;
+    }
+    const head = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(line)?.[1];
+    out.push(head ? `*${inline(head, false)}*` : inline(line));
+  }
+  if (fence !== "") out.push("```");
+  return out.join("\n");
+}
 
 export const slackChat: ChatAdapter = {
   name: "slack",
@@ -469,9 +511,7 @@ export const slackChat: ChatAdapter = {
   async post(thread, text, env) {
     const token = env[CHAT_TOKEN_ENV] ?? "";
     if (!token) return { ok: false, reason: `${CHAT_TOKEN_ENV} is not set`, retryable: false };
-    // two stars mark bold in what a model writes and one star does here
-    const safe = text.replace(/\*\*([^*\n]+)\*\*/g, "*$1*").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const r = await api("chat.postMessage", token, { type: "application/json; charset=utf-8", body: JSON.stringify({ channel: thread.channel, thread_ts: thread.thread, text: safe }) });
+    const r = await api("chat.postMessage", token, { type: "application/json; charset=utf-8", body: JSON.stringify({ channel: thread.channel, thread_ts: thread.thread, text: toMrkdwn(text), link_names: false }) });
     return r.ok ? { ok: true, value: undefined } : r;
   },
   async whoAmI(env) {

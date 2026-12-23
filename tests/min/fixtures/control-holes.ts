@@ -236,6 +236,61 @@ await leg("chat answers and starts only for a matched person with the right to, 
     eq((await chat.mention(q.url, { user: "U1", text: "yes", wrongSignature: true })).status, 401, "a wrong signature");
   } finally { chat.stop(); }
 });
+// An ordinary Hub: on this machine only, its queue off. Plants: the claim without "item_id is null" (two starts); why() without stoppedFor (a stopped Hub starts); prior() answering
+// false always (a line left by a stopped Hub starts a second time); sayEnds in chat.ts without its "not exists" (the end is said twice).
+await leg("with the queue off a yes in chat or in Talk starts the work on this machine once, under the person who said it, and the thread hears the end", async () => {
+  const env = process.env, home = env.HOME, dir = join(T, "local"), repo = join(dir, "repo"); mkdirSync(repo, { recursive: true }); env.HOME = dir;
+  for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/main/site.git"]]) Bun.spawnSync(["git", "-C", repo, ...a]);
+  const begun: { cwd: string; env: Record<string, string>; exit: (code: number) => void }[] = [];
+  const app = createApp({ dbPath: join(dir, "control.db"), repoDir: repo, answerDir: join(dir, "a"), loopbackOnly: true, token: OWNER, tenancy: true, queue: false, owner: "owner",
+    spawnImpl: (async (_argv: string[], cwd: string, onExit: (code: number) => void, e: Record<string, string>) => { begun.push({ cwd, env: e, exit: onExit }); return { pid: 4_000_000 + begun.length }; }) as never });
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.app.fetch }), l = { ...app, url: `http://127.0.0.1:${s.port}`, stop: () => { s.stop(true); app.close(); } };
+  const { startStandInChat } = await import(join(ROOT, "loki-ts/src/integrations/chat_stand_in.ts"));
+  env.LOKI_CHAT_ADAPTER = "stand-in"; env.LOKI_CHAT_SLACK_SIGNING_SECRET = "made-up-for-this-suite";
+  const chat = startStandInChat(env); env.LOKI_CHAT_STAND_IN_URL = chat.url;
+  const said = async (like: RegExp, n = 1): Promise<string> => { for (let i = 0; i < 500; i++) { const got = chat.posts.filter((p: { text: string }) => like.test(p.text)); if (got.length >= n) return got[n - 1]!.text; await Bun.sleep(20); } throw new Error(`the thread never heard ${like}: ${JSON.stringify(chat.posts)}`); };
+  const sqlite = l.db.$client, org = (sqlite.query("select id from orgs where owner = 1").get() as { id: string }).id;
+  try {
+    eq((await api(l, "PUT", "/v1/switches/chat", OWNER, { on: true })).status, 200, "chat on");
+    person(l, org, "ann", "admin"); person(l, org, "bob", "admin");
+    for (const [u, p] of [["U1", "ann"], ["U2", "bob"]]) eq((await api(l, "PUT", "/v1/chat/people", OWNER, { chat_user: u, person: p })).status, 200, "matched");
+    await chat.mention(l.url, { user: "U1", text: "start main/other fix the page", thread: "1.1" });
+    ok(/^Nothing was started\. main\/other has no folder .* add it under Repositories/.test(await said(/main\/other/)), "no folder: said with the next step");
+    await chat.mention(l.url, { user: "U1", text: "start main/site fix the page", thread: "2.2" }); await said(/^Plan: start work on main\/site/);
+    eq(begun.length, 0, "nothing before the yes");
+    await chat.mention(l.url, { user: "U2", text: "yes", thread: "2.2" }); await said(/Nothing of yours waits/);
+    eq(begun.length, 0, "another person's yes starts nothing");
+    await Promise.all([chat.mention(l.url, { user: "U1", text: "yes", thread: "2.2" }), chat.mention(l.url, { user: "U1", text: "Yes!", thread: "2.2" })]);
+    ok(/^Started on the computer that runs this Hub: here-/.test(await said(/^Started/)), "started, with the id of the work"); await Bun.sleep(100);
+    eq([begun.length, begun[0]!.cwd.endsWith("/local/repo"), begun[0]!.env.LOKI_ACTOR], [1, true, "ann"], "two yeses, one start, as the person");
+    const work = begun[0]!.env.LOKI_CHANGE_ID!;
+    ok((await api(l, "GET", `/v1/chat/thread?work=${encodeURIComponent(work)}`, OWNER)).json.lines.length >= 4, "the page of the work shows the thread");
+    begun[0]!.exit(1);
+    ok(/^No run began: .* Send your start line again/.test(await said(/^No run began/)), "the end reaches the thread"); await Bun.sleep(5500);
+    eq(chat.posts.filter((p: { text: string }) => /^No run began/.test(p.text)).length, 1, "said once");
+    // a Hub that stopped between the yes and the start: the line is not stuck, and nothing starts by itself
+    sqlite.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_left', ?, 'stand-in', 'C0PUBLIC', '3.3', 'U1', 'ann', 'start', 'start main/site fix it', 'here-chl_left', 'here-chl_left', 't', ?)").run(org, new Date().toISOString());
+    await said(/^No run began, because this Hub was stopped/); eq(begun.length, 1, "not started a second time");
+    // Talk, by the same road
+    const plan = (await api(l, "POST", "/v1/talk", OWNER, { text: "start main/site make it blue" })).json, line = plan.lines.find((x: { waits: unknown }) => x.waits);
+    const yes = () => api(l, "POST", "/v1/talk", OWNER, { thread: plan.thread, yes: true, shown: line.waits.shown }), two = await Promise.all([yes(), yes()]);
+    eq([begun.length, two.some((r) => /Started/.test(r.json.say))], [2, true], "Talk starts once");
+    ok((await api(l, "GET", `/v1/chat/thread?work=${encodeURIComponent(begun[1]!.env.LOKI_CHANGE_ID!)}`, OWNER)).json.lines.length >= 3, "and its work shows the lines");
+    begun[1]!.exit(1); await Bun.sleep(50);
+    const read = async () => (await api(l, "GET", `/v1/talk?thread=${plan.thread}`, OWNER)).json.lines.filter((x: { text: string }) => /^No run began/.test(x.text)).length;
+    eq([await read(), await read()], [1, 1], "Talk hears the end once");
+    // Stop everything, between the plan and the yes
+    await chat.mention(l.url, { user: "U1", text: "start main/site one more", thread: "4.4" }); await said(/^Plan: start work on main\/site: one more/);
+    const { stopNow } = await import(join(CP, "server/stopper.ts")); await stopNow(sqlite, { kind: "all", target: "all", org: null, reason: null, by: "suite", driver: null });
+    await chat.mention(l.url, { user: "U1", text: "yes", thread: "4.4" }); await said(/^Nothing was started: .*stopped/); eq(begun.length, 2, "a stopped Hub starts nothing");
+  } finally { chat.stop(); l.stop(); env.HOME = home; }
+});
+await leg("a question from chat asks the model for a short answer with no table, and no answer names a page that is not there", async () => {
+  const { buildPrompt, fromChat } = await import(join(CP, "ask/prompt.ts")), o = { history: [], question: "what is waiting" };
+  const plain = buildPrompt(o), chat = fromChat.run(true, () => buildPrompt(o));
+  ok(!/team chat, so/.test(plain) && /about ten short lines/.test(chat) && /never a table/.test(chat) && /Leave run ids out/.test(chat), "only for chat");
+  ok(!/Compose page/.test(plain) && /start owner\/name and then the goal/.test(plain), "how work is started");
+});
 // The parts of 13.26.0 (routes/preview.ts, numbers.ts, events.ts). Plants: preview.ts without the text check, and WAITS without its second half; numbers.ts and events.ts
 // without hubOwner; numbers.ts without the not live check; events.ts reading from cursor_at alone.
 const mainOrg = () => (q.db.$client.query("select id from orgs where owner = 1").get() as { id: string }).id;
