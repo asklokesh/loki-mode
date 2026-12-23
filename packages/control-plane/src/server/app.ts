@@ -308,6 +308,28 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     return detail(c, named.find((r) => !actor || actor.kind === "owner" || runInOrg(db, r.s, id, actor))?.s ?? "", id);
   });
 
+  // The page's files. Hashed names under /assets never change, so a phone keeps them; the page itself and the manifest are asked for again each time.
+  const zipped = new Map<string, { mtime: number; body: Uint8Array<ArrayBuffer> }>();
+  const page = (file: string) => new Response(Bun.file(file), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
+  const asset = (c: Context, f: string, p: string): Response => {
+    if (p === "/manifest.webmanifest") return new Response(Bun.file(f), { headers: { "content-type": "application/manifest+json", "cache-control": "no-cache" } });
+    if (p.startsWith("/icons/")) return new Response(Bun.file(f), { headers: { "content-type": f.endsWith(".svg") ? "image/svg+xml" : "image/png", "cache-control": "public, max-age=86400" } });
+    if (!p.startsWith("/assets/")) return new Response(Bun.file(f));
+    const headers = new Headers({ "cache-control": "public, max-age=31536000, immutable" });
+    const kind = p.endsWith(".js") ? "text/javascript; charset=utf-8" : p.endsWith(".css") ? "text/css; charset=utf-8" : null;
+    if (!kind) return new Response(Bun.file(f), { headers });
+    headers.set("content-type", kind);
+    headers.set("vary", "accept-encoding");
+    if (!/\bgzip\b/.test(c.req.header("accept-encoding") ?? "")) return new Response(Bun.file(f), { headers });
+    const mtime = statSync(f).mtimeMs;
+    let z = zipped.get(f);
+    if (z?.mtime !== mtime) {
+      z = { mtime, body: Bun.gzipSync(readFileSync(f)) };
+      zipped.set(f, z);
+    }
+    headers.set("content-encoding", "gzip");
+    return new Response(z.body, { headers });
+  };
   // Static UI with SPA fallback. Registered last so /v1, /health and /ready always win.
   app.get("*", (c) => {
     let p: string;
@@ -315,7 +337,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (!uiDir || /^\/(v1|auth|scim)\//.test(p)) return c.json({ error: "not found" }, 404);
     const root = resolve(uiDir);
     const f = resolve(root, `.${p}`);
-    if (f.startsWith(root + sep) && existsSync(f) && statSync(f).isFile()) return new Response(Bun.file(f));
+    if (f.startsWith(root + sep) && existsSync(f) && statSync(f).isFile()) return f === join(root, "index.html") ? page(f) : asset(c, f, f.slice(root.length).split(sep).join("/"));
     if (/\.[a-z0-9]+$/i.test(p)) return c.json({ error: "not found" }, 404); // a missing asset is a 404, not index.html
     if (!existsSync(join(root, "index.html"))) {
       // The page was there when this server started and is not now: the install was deleted (a test install in a temp directory, an uninstall) while
@@ -324,7 +346,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
       if (gone) opts.onInstallGone?.();
       return c.text(`This dashboard was started from an install that no longer exists${gone ? "" : " in full (its dashboard page is missing)"}; run \`loki dashboard\` to start the current one.\n`, 503);
     }
-    return new Response(Bun.file(join(root, "index.html")));
+    return page(join(root, "index.html"));
   });
 
   return { app, db, accuracyTick: accTick, close: () => { clearInterval(reconciler); clearInterval(streams); if (!opts.far?.shared) sqlite.close(); } };

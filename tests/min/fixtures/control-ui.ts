@@ -137,6 +137,36 @@ await leg("start: a cross-origin browser post is a 403", async () => {
   eq((await post({ target: "acme/api#1", repo: ROOT }, { origin: "https://evil.example" })).status, 403, "origin");
   eq(calls.length, n, "spawn count");
 });
+// Lane server, 13.27.0: a home screen and a slow phone fetch the page's files with no sign-in. Plant: app.ts answers /assets with no cache-control.
+await leg("phone files: with no sign-in the manifest and the icons are 200 with their types while /v1/work is 401; an asset is immutable and gzipped when asked", async () => {
+  const { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "loki-ui-files-"));
+  try {
+    cpSync(join(ROOT, "packages/control-plane/ui/public"), dir, { recursive: true });
+    mkdirSync(join(dir, "assets"));
+    writeFileSync(join(dir, "assets/index-abc123.js"), "export const x = 1;\n".repeat(100));
+    writeFileSync(join(dir, "index.html"), "<!doctype html><title>Loki Hub</title>");
+    writeFileSync(join(dir, "manifest.webmanifest"), '{"name":"Loki Hub"}'); // the lane's own file may not be in this tree yet
+    const t = createApp({ dbPath: ":memory:", uiDir: dir, repoDir: ROOT, loopbackOnly: true, token: "secret-test-token" });
+    const at = async (path: string, headers: Record<string, string> = {}) => {
+      const r = await t.app.request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1", ...headers } }, peer);
+      return [r.status, r.headers.get("content-type")?.split(";")[0], r.headers.get("cache-control"), r.headers.get("content-encoding")];
+    };
+    eq(await at("/manifest.webmanifest"), [200, "application/manifest+json", "no-cache", null], "manifest");
+    eq(await at("/icons/icon-192.png"), [200, "image/png", "public, max-age=86400", null], "png");
+    eq(await at("/icons/icon.svg"), [200, "image/svg+xml", "public, max-age=86400", null], "svg");
+    eq(await at("/assets/index-abc123.js"), [200, "text/javascript", "public, max-age=31536000, immutable", null], "asset");
+    eq(await at("/assets/index-abc123.js", { "accept-encoding": "gzip, br" }), [200, "text/javascript", "public, max-age=31536000, immutable", "gzip"], "gzipped asset");
+    eq((await at("/index.html")).slice(0, 3), [200, "text/html", "no-cache"], "index.html");
+    eq((await at("/needs")).slice(0, 3), [200, "text/html", "no-cache"], "the page for any path");
+    eq((await at("/v1/work"))[0], 401, "work");
+    eq((await at("/icons/none.png"))[0], 404, "a missing icon");
+    t.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 await leg("start: a token-protected server refuses a post without it", async () => {
   const t = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true, token: "secret-test-token", spawnImpl: spawnImpl as never });
   const n = calls.length;
@@ -1916,7 +1946,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   const home = userInfo().homedir; // the suite's HOME is a throwaway one; a browser is found in the person's own cache
   const browser = [process.env.LOKI_UI_BROWSER ?? "", ...[join(home, "Library/Caches/ms-playwright"), join(home, ".cache/ms-playwright"), process.env.PLAYWRIGHT_BROWSERS_PATH ?? ""].map((d) => (d ? newest(d, /^(chrome-)?headless[-_]shell$|^chrome$/) ?? "" : "")),
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find((p) => p && existsSync(p)) ?? null;
-  if (!existsSync(join(dist, "index.html")) || !browser) out.push(`SKIP the frame's browser legs (D1b, D2b, D2c, D3b, D8, D11, D13): ${browser ? "LOKI_UI_DIST names no build" : "no Chromium or Chrome found; set LOKI_UI_BROWSER"}`);
+  if (!existsSync(join(dist, "index.html")) || !browser) out.push(`SKIP the frame's browser legs (D1b, D2b, D2c, D3b, D3c, D8, D11, D13): ${browser ? "LOKI_UI_DIST names no build" : "no Chromium or Chrome found; set LOKI_UI_BROWSER"}`);
   else {
     const { chromium } = await import(join(ROOT, "packages/control-plane/node_modules/playwright-core/index.mjs"));
     const axe = readFileSync(join(ROOT, "packages/control-plane/node_modules/axe-core/axe.min.js"), "utf8");
@@ -2240,6 +2270,63 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq(await p.evaluate(() => [document.querySelectorAll("[data-testid=list-row] input").length, document.documentElement.scrollWidth - innerWidth, [...document.querySelectorAll<HTMLElement>(".lk-bulk")].filter((x) => x.scrollWidth > x.clientWidth + 1).length]), [0, 0, 0], `${hash}: the box is outside the link, and nothing scrolls sideways`);
           await p.click('[data-testid=bulk-bar] button:text-is("Clear")'); await p.waitForFunction(() => !document.querySelector("[data-testid=bulk-bar]")); eq(await box.isChecked(), false, `${hash}: cleared`); await p.close();
         }
+      });
+      // Plant (seen red, then restored): the 414 px table of Settings Access as it is in 13.26.0.
+      await leg("frame D3c: at 390 and 360 px every page opens and none scrolls sideways", async () => {
+        const router = await import(join(ROOT, "packages/control-plane/ui/src/lib/router.ts"));
+        const html = readFileSync(join(dist, "index.html"), "utf8");
+        eq(["viewport-fit=cover", "user-scalable", "maximum-scale", 'rel="manifest"', 'name="theme-color"'].map((w) => html.includes(w)), [true, false, false, true, true], "index.html");
+        const first = await open(`${W}#work`, 390, "light", "[data-testid=list-row]");
+        const work = (await first.evaluate(() => document.querySelector('a[href^="#work/c"], [data-testid=list-row] a[href^="#work/"], a[data-testid=list-row][href^="#work/"]')?.getAttribute("href") ?? "")) as string;
+        await first.close();
+        ok(work, "no piece of work to open");
+        const repo = "#repo/acme%2Fapi";
+        const PHONE_PAGES: string[] = [
+          `${F}#needs`,
+          `${F}#work`,
+          ...["queued", "running", "needs", "ready", "delivered", "history", "recurring"].map((t) => `${F}#work/${t}`),
+          ...["", "/open", "/change", "/activity", "/proof"].map((t) => `${W}${work}${t}`),
+          `${standIn.url}#goal/${newer.GOAL}`,
+          `${F}#wide`,
+          `${F}#repos`,
+          `${F}${repo}`,
+          ...["work", "issues", "checks", "delivery", "knowledge", "moves", "holes", "assessment", "book"].map((t) => `${F}${repo}/${t}`),
+          `${F}#deploys`,
+          `${F}#deploys/history`,
+          `${F}#montrics`,
+          `${F}#montrics?open=${encodeURIComponent(router.montricsRows("spent"))}`,
+          ...["hub", "connections", "runners", "people", "access", "audit", "real", "start"].map((t) => `${F}#settings/${t}`),
+          ...["#signin", "#setup", "#join/abc", "#link/abc", "#connect/ABCD-1234"].map((h) => `${F}${h}`),
+        ];
+        const wrong: string[] = [];
+        for (const width of [390, 360]) {
+          for (const url of PHONE_PAGES) {
+            const at = `${width} ${url.slice(url.indexOf("#"))}`;
+            const p = await b.newPage({ viewport: { width, height: width === 390 ? 844 : 740 }, hasTouch: true, reducedMotion: "reduce" });
+            try {
+              p.setDefaultTimeout(10_000);
+              await p.goto(url);
+              await p.waitForSelector("h1, h2");
+              await p.waitForTimeout(300);
+              const found = (await p.evaluate(() => {
+                document.querySelectorAll("details").forEach((d) => { d.open = true; });
+                const shown = (q: string) => [...document.querySelectorAll<HTMLElement>(q)].filter((x) => x.checkVisibility());
+                const bad: string[] = [];
+                if (document.documentElement.scrollWidth > innerWidth) bad.push(`the page scrolls ${document.documentElement.scrollWidth - innerWidth} px`);
+                for (const x of shown(".lk-page,.lk-view,.lk-scroll")) if (x.scrollWidth > x.clientWidth + 1) bad.push(`${x.className} ${x.scrollWidth}>${x.clientWidth}`);
+                for (const x of shown("input:not([type=checkbox]):not([type=radio]),select,textarea")) if (parseFloat(getComputedStyle(x).fontSize) < 16) bad.push(`${x.tagName} has a font under 16 px`);
+                for (const x of shown("dialog[open],[role=dialog]")) if (x.getBoundingClientRect().height > innerHeight + 1) bad.push("a dialog is taller than the screen");
+                return bad;
+              })) as string[];
+              wrong.push(...found.map((w) => `${at}: ${w}`));
+            } catch (e) {
+              wrong.push(`${at}: ${(e as Error).message.split("\n")[0]}`);
+            } finally {
+              await p.close();
+            }
+          }
+        }
+        eq(wrong, [], "phone pages");
       });
       await leg("frame D8 (goals H6): axe-core finds nothing on the frame's pages, with goals in them, at desktop and 375 px, in light and dark", async () => {
         const bad: string[] = [], crooked: string[] = [];
