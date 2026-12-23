@@ -8,7 +8,7 @@ import { hostname, networkInterfaces } from "node:os";
 import { and, desc, eq, isNull, like, or } from "drizzle-orm";
 import type { Context } from "hono";
 import { apiTokens, hubBrowsers } from "../../db/schema.ts";
-import { createToken } from "../../db/tenancy.ts";
+import { createToken, ROLE_SCOPES, type Scope } from "../../db/tenancy.ts";
 import { companies, domainsSet } from "../../db/people.ts";
 import { audit } from "../audit.ts";
 import { browserIdOf, browserLabel, hostName, mintBrowser, OPEN_LINK_MS, tokenMatches } from "../auth.ts";
@@ -73,14 +73,23 @@ function networkAddresses(s: ShareFile): { url: string; kind: "ip" | "name" }[] 
   return secure ? [...own, ...ips, ...local] : [...ips, ...own, ...local];
 }
 
+/** True when this credential may make a sign-in for somebody (an invite, a sign-in link): the owner, or one that holds all its role does and is no connected computer's. */
+export function mayMakeSignIn(db: RouteCtx["db"], a: ReturnType<typeof currentActor>): boolean {
+  if (!a || a.kind === "owner") return true;
+  return ROLE_SCOPES[a.role].every((s) => a.scopes.includes(s)) && !db.select({ n: apiTokens.name }).from(apiTokens).where(eq(apiTokens.id, a.tokenId)).get()?.n.startsWith("computer-");
+}
+
 // ---- asks: a browser (or a computer) asks a person to let it in. In memory, ten minutes. One browser waits at a time, because its question opens a window on
 // the person's screen; computers wait side by side, each found by its own code, so nobody without a sign-in can keep another person waiting ----
-interface Ask { id: string; kind: "browser" | "computer"; /** the browser that asks; 0 for a computer */ pid: number; code: string; program: string; name: string; asked_at: string; expires: number; secret: string; state: "waiting" | "allowed" | "refused" | "ended"; token?: string; stop?: AbortController }
+interface Ask { id: string; kind: "browser" | "computer"; /** the browser that asks; 0 for a computer */ pid: number; code: string; program: string; name: string; asked_at: string; expires: number; secret: string; state: "waiting" | "allowed" | "refused" | "ended"; token?: string; stop?: AbortController; /** answers that named another code */ wrong?: number }
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const makeCode = (): string => { const p = (): string => Array.from({ length: 3 }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join(""); return `${p()}-${p()}`; };
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
 const tidy = (v: unknown, fallback: string): string => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f<>"`\\]/g, "").trim().slice(0, 60) : "") || fallback;
 const FORWARDED = ["forwarded", "x-forwarded-for", "x-real-ip", "via"];
+
+/** The person whose sign-in answers a computer's ask. */
+interface Person { orgId: string; userId: string; scopes: Scope[]; expiresAt: string | null }
 
 /** What the tests may replace: the lookup of the process on the other end, and the window of the operating system. */
 export interface DoorSeams { peer?: (c: Context) => Promise<PeerResult>; screen?: { possible: () => Promise<boolean>; ask: (text: string, stop: AbortSignal) => Promise<boolean> | null } }
@@ -164,8 +173,8 @@ export function mount(ctx: RouteCtx): void {
     return c.json({ id, code: ask.code, secret, expires_at: new Date(ask.expires).toISOString(), ways });
   });
 
-  /** Ends a waiting ask. Allowed: a browser gets its own lkb_ sign-in, a computer a token of the person who pressed Allow. */
-  function settle(ask: Ask, allow: boolean, how: "allowed_tab" | "allowed_screen", by: string, person?: { orgId: string; userId: string }): void {
+  /** Ends a waiting ask. Allowed: a browser gets its own lkb_ sign-in, a computer a token of the person who pressed Allow, with no more scopes and no later end than the sign-in they pressed it with. */
+  function settle(ask: Ask, allow: boolean, how: "allowed_tab" | "allowed_screen", by: string, person?: Person): void {
     ask.stop?.abort();
     if (!allow) { ask.state = "refused"; audit(db, { actor: by, kind: "open.refuse", target: ask.id, result: "ok", detail: `${ask.kind} ${ask.program}` }); return; }
     if (ask.kind === "browser") {
@@ -173,7 +182,8 @@ export function mount(ctx: RouteCtx): void {
       audit(db, { actor: by, kind: "open.allow", target: ask.id, result: "ok", detail: `browser ${ask.program} by ${how === "allowed_screen" ? "the window of this computer" : "a signed-in tab"}` });
     } else {
       const slug = ask.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "computer";
-      const made = (name: string) => createToken(db, { orgId: person!.orgId, name, userId: person!.userId });
+      const { orgId, userId, scopes, expiresAt } = person!, at = new Date();
+      const made = (name: string) => createToken(db, { orgId, name, userId, scopes, at, ...(expiresAt ? { expiresMs: Math.max(1, Date.parse(expiresAt) - at.getTime()) } : {}) });
       try { ask.token = made(`computer-${slug}`).token; } catch { ask.token = made(`computer-${slug}-${randomBytes(3).toString("hex")}`).token; }
       audit(db, { actor: by, kind: "computer.connect", target: ask.id, result: "ok", detail: ask.name });
     }
@@ -202,27 +212,36 @@ export function mount(ctx: RouteCtx): void {
   });
 
   // ---- the person answers (signed in): browser asks are the owner's; computer asks are a person's of this Hub ----
-  const answerer = (): { owner: true } | { owner: false; orgId: string; userId: string } | null => {
+  /** Who may answer: the owner, or a person at a sign-in of their own. An API token and a connected computer are not one. A person's answer needs the ask's code. */
+  const answerer = (): { owner: true } | ({ owner: false } & Person) | null => {
     const a = currentActor();
     if (!a) return null;
     if (a.kind === "owner") return { owner: true };
-    return a.kind === "user" && a.userId && a.orgId ? { owner: false, orgId: a.orgId, userId: a.userId } : null;
+    if (a.kind !== "user" || !a.userId || !a.orgId) return null;
+    const t = db.select({ name: apiTokens.name, expiresAt: apiTokens.expiresAt }).from(apiTokens).where(eq(apiTokens.id, a.tokenId)).get();
+    return t?.name.startsWith("signin-") ? { owner: false, orgId: a.orgId, userId: a.userId, scopes: a.scopes, expiresAt: t.expiresAt } : null;
   };
+  const sameCode = (ask: Ask, code: unknown): boolean => typeof code === "string" && code.toUpperCase() === ask.code;
+  const notAnswerer = (c: Context): Response => c.json({ error: "only the owner or a person at their own sign-in answers these", code: "not_a_person" }, 403);
   app.get("/v1/open/asks", (c) => {
     const who = answerer();
-    if (!who) return c.json({ error: "only the owner or a signed-in person answers these", code: "not_a_person" }, 403);
-    const mine = live(who.owner ? "browser" : "computer").map((ask) => ({ id: ask.id, kind: ask.kind, code: ask.code, program: ask.program, name: ask.name, asked_at: ask.asked_at }));
+    if (!who) return notAnswerer(c);
+    const waiting = who.owner ? live("browser") : live("computer").filter((ask) => sameCode(ask, c.req.query("code"))); // nobody lists another's computer: its code names it
+    const mine = waiting.map((ask) => ({ id: ask.id, kind: ask.kind, code: ask.code, program: ask.program, name: ask.name, asked_at: ask.asked_at }));
     return c.json({ asks: mine }, 200, { "cache-control": "no-store" });
   });
   app.post("/v1/open/asks/:id", async (c) => {
     const who = answerer();
-    if (!who) return c.json({ error: "only the owner or a signed-in person answers these", code: "not_a_person" }, 403);
-    let body: { allow?: unknown } | null = null;
-    try { body = JSON.parse(await c.req.text()) as { allow?: unknown }; } catch { body = null; }
+    if (!who) return notAnswerer(c);
+    let body: { allow?: unknown; code?: unknown } | null = null;
+    try { body = JSON.parse(await c.req.text()) as { allow?: unknown; code?: unknown }; } catch { body = null; }
     if (!body || typeof body.allow !== "boolean") return c.json({ error: "allow is true or false", code: "bad_request" }, 400);
+    const gone = (): Response => c.json({ error: "this request ended", code: "ask_gone" }, 404);
     const ask = [...live("browser"), ...live("computer")].find((a) => a.id === c.req.param("id"));
-    if (!ask) return c.json({ error: "this request ended", code: "ask_gone" }, 404);
+    if (!ask) return gone();
     if (who.owner ? ask.kind !== "browser" : ask.kind !== "computer") return c.json({ error: "this request is not yours to answer", code: "not_yours" }, 403);
+    // a wrong code reads exactly as an ask that ended, and a few of them end it
+    if (!who.owner && !sameCode(ask, body.code)) { if ((ask.wrong = (ask.wrong ?? 0) + 1) >= 5) ask.state = "ended"; return gone(); }
     settle(ask, body.allow, "allowed_tab", currentActor()?.label ?? owner, who.owner ? undefined : who);
     return c.json({ ok: true });
   });

@@ -244,13 +244,13 @@ export function AllowBrowser({ ask, onAnswer }: { ask: PendingAsk; onAnswer: (id
 }
 
 /** #connect/<code>: a program on a computer asks to use this Hub as the signed-in person. The code must match the one in its terminal. */
-export function ConnectComputer({ code, asks, ready, onAnswer }: { code: string; asks: PendingAsk[]; ready: boolean; onAnswer: (id: string, allow: boolean) => Promise<void> }) {
+export function ConnectComputer({ code, asks, ready, denied = false, onAnswer }: { code: string; asks: PendingAsk[]; ready: boolean; denied?: boolean; onAnswer: (id: string, allow: boolean, code?: string) => Promise<void> }) {
   const ask = asks.find((a) => a.kind === "computer" && a.code.toUpperCase() === code.toUpperCase());
   const [done, setDone] = useState<"yes" | "no" | null>(null), [busy, setBusy] = useState(false), [failed, setFailed] = useState<string | null>(null);
   const answer = async (allow: boolean): Promise<void> => {
     if (!ask) return;
     setBusy(true); setFailed(null);
-    try { await onAnswer(ask.id, allow); setDone(allow ? "yes" : "no"); } catch (e) { setFailed((e as Error).message); } finally { setBusy(false); }
+    try { await onAnswer(ask.id, allow, ask.code); setDone(allow ? "yes" : "no"); } catch (e) { setFailed((e as Error).message); } finally { setBusy(false); }
   };
   return (
     <div className="lk-scroll"><div className="lk-pad"><div className="lk-read lk-sect">
@@ -264,6 +264,7 @@ export function ConnectComputer({ code, asks, ready, onAnswer }: { code: string;
             <div className="lk-door-act"><Button kind="main" busy={busy} onClick={() => void answer(true)}>Connect</Button><Button disabled={busy} onClick={() => void answer(false)}>Do not connect</Button></div>
           </>
         )
+        : denied ? <><h1 className="lk-say">This sign-in cannot connect a computer</h1><p className="lk-f2">Sign out, then sign in with your company sign-in or a sign-in link.</p></>
         : ready ? <><h1 className="lk-say">This request is gone</h1><p className="lk-f2">It was answered or it ended. Start it again from the computer that asked.</p></>
         : <Loading what="Looking for the request" rows={2} />}
     </div></div></div>

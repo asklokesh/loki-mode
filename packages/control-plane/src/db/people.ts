@@ -5,10 +5,10 @@
 // moment of each request, and a removed or deactivated member's stops at once.
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { and, eq, inArray, isNotNull, isNull, like, lt, ne, or } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, like, lt, ne, or, sql } from "drizzle-orm";
 import { secretShapedName } from "../../../../loki-ts/src/util/credential_env.ts";
 import type { Db } from "./migrate.ts";
-import { apiTokens, identities, memberships, orgs, ssoProviders, teamMembers, teams, users } from "./schema.ts";
+import { apiTokens, identities, memberships, orgs, ssoProviders, teamMembers, teams, users, orgInvites } from "./schema.ts";
 import { createToken, removeMembership, setMembership, TenancyError, USER_ID, type CreatedToken } from "./tenancy.ts";
 
 export const SESSION_MS = 12 * 3_600_000;
@@ -152,10 +152,10 @@ export function openSession(db: Db, orgId: string, userId: string, how: How, at 
   const id = randomBytes(8).toString("hex");
   return createToken(db, { orgId, name: how === "sso" ? `signin-${id}` : `signin-${how}-${id}`, userId, ...(how === "sso" || getProvider(db, orgId) ? { expiresMs: SESSION_MS } : {}), at });
 }
-/** Gives an end to the sign-ins that had none, from now on: the organisation has a provider. */
+/** Gives an end to the sign-ins and connected computers that had none, from now on: the organisation has a provider. */
 export function limitSessions(db: Db, orgId: string, at = new Date()): void {
   db.update(apiTokens).set({ expiresAt: new Date(at.getTime() + SESSION_MS).toISOString() })
-    .where(and(eq(apiTokens.orgId, orgId), like(apiTokens.name, "signin-%"), isNull(apiTokens.expiresAt), isNull(apiTokens.revokedAt))).run();
+    .where(and(eq(apiTokens.orgId, orgId), or(like(apiTokens.name, "signin-%"), like(apiTokens.name, "computer-%")), isNull(apiTokens.expiresAt), isNull(apiTokens.revokedAt))).run();
 }
 /** Ends the sign-ins of one person (user), or of every person (none), and the computers they connected. How many were ended. */
 export function endSessions(db: Db, orgId: string, userId?: string, at = new Date()): number {
@@ -168,13 +168,13 @@ export function requireRefusal(db: Db, orgId: string): string | null {
   if (!p) return "this organisation has no live company sign-in";
   return goodTest(db, orgId, p) ? null : "test the company sign-in first: a good test of the settings that are live is needed before everyone is held to it";
 }
-/** Turns required on or off. On: ends every sign-in not made by the provider. Returns how many ended. */
+/** Turns required on or off. On: ends every sign-in not made by the provider, and every connected computer. Returns how many ended. */
 export function setRequired(db: Db, orgId: string, on: boolean, at = new Date()): number {
   if (on) { const no = requireRefusal(db, orgId); if (no) refuse(no); }
   else if (!getProvider(db, orgId)) return 0;
   db.$client.query("update sso_providers set required = ? where org_id = ?").run(on ? 1 : 0, orgId);
   if (!on) return 0;
-  return db.update(apiTokens).set({ revokedAt: at.toISOString() }).where(and(eq(apiTokens.orgId, orgId), isNull(apiTokens.revokedAt), or(...HUB_MADE.map((h) => like(apiTokens.name, `signin-${h}-%`)))!)).returning().all().length;
+  return db.update(apiTokens).set({ revokedAt: at.toISOString() }).where(and(eq(apiTokens.orgId, orgId), isNull(apiTokens.revokedAt), or(like(apiTokens.name, "computer-%"), ...HUB_MADE.map((h) => like(apiTokens.name, `signin-${h}-%`)))!)).returning().all().length;
 }
 
 /** Why a setting may not name this place for a secret, or null. A variable must read as a secret by its name: that is how Loki keeps it from the model
@@ -206,7 +206,7 @@ export function settleRole(db: Db, orgId: string, userId: string, groups: readon
   const p = getProvider(db, orgId), now = roleNow(db, orgId, userId);
   if (now === "owner" || (now && (!p || Object.keys(p.groupRoles).length === 0))) return now;
   const role = p ? roleFor(p, groups) : "viewer";
-  if (role) setMembership(db, { orgId, userId, role });
+  if (role) { setMembership(db, { orgId, userId, role }); takeBackInvites(db, orgId, userId); }
   else if (now) endMembership(db, orgId, userId, new Date());
   return role;
 }
@@ -214,6 +214,7 @@ export function settleRole(db: Db, orgId: string, userId: string, groups: readon
 function endMembership(db: Db, orgId: string, userId: string, at: Date): void {
   const kept = db.select().from(teamMembers).where(and(eq(teamMembers.orgId, orgId), eq(teamMembers.userId, userId))).all();
   removeMembership(db, { orgId, userId, at });
+  takeBackInvites(db, orgId, userId, at);
   for (const k of kept) db.insert(teamMembers).values(k).onConflictDoNothing().run();
 }
 /** True once the organisation has given its provider a token to keep people with: then only people the provider added may sign in. */
@@ -234,13 +235,29 @@ export function giveRole(db: Db, o: { orgId: string; userId: string; role: strin
     knowUser(db, o.userId, o.at ?? new Date());
   }
   setMembership(db, o);
+  takeBackInvites(db, o.orgId, o.userId, o.at);
   db.update(identities).set({ active: 1 }).where(and(eq(identities.orgId, o.orgId), eq(identities.userId, o.userId))).run();
+}
+const GIVES: Record<string, number> = { viewer: 1, member: 2, operator: 3, admin: 4, owner: 5 };
+/** The highest role this person may invite someone to now: their own when they are an admin or owner, else none. */
+const mayGive = (db: Db, orgId: string, userId: string): number => { const r = roleNow(db, orgId, userId); return r === "admin" || r === "owner" ? GIVES[r]! : 0; };
+/** False when the person who made this invite or link (invited_by) was removed or lowered below what it gives. Asked when it is used, so every way a role changes is covered. */
+export function inviterStill(db: Db, orgId: string, invitedBy: string, role: string): boolean {
+  const tail = `@${orgId}`;
+  return !invitedBy.startsWith("user:") || !invitedBy.endsWith(tail) || (GIVES[role] ?? 9) <= mayGive(db, orgId, invitedBy.slice(5, -tail.length));
+}
+/** Takes back the open invites a person may no longer give, and the sign-in links for them once they are no member, so access given back later revives none. */
+function takeBackInvites(db: Db, orgId: string, userId: string, at = new Date()): void {
+  const open = db.select().from(orgInvites).where(and(eq(orgInvites.orgId, orgId), isNull(orgInvites.usedAt), isNull(orgInvites.revokedAt))).all();
+  const gone = roleNow(db, orgId, userId) === null, by = `user:${userId}@${orgId}`;
+  for (const r of open) if ((gone && r.forUser === userId) || (r.invitedBy === by && !inviterStill(db, orgId, by, r.role))) db.update(orgInvites).set({ revokedAt: at.toISOString() }).where(eq(orgInvites.id, r.id)).run();
 }
 /** Removes a member and keeps them out: signing in again gives no access until somebody gives a role, or the provider adds them again. */
 export function dropMember(db: Db, o: { orgId: string; userId: string; at?: Date }): boolean {
   return db.transaction((t) => {
     const tx = t as unknown as Db, stamp = (o.at ?? new Date()).toISOString();
     if (!removeMembership(tx, o)) return false;
+    takeBackInvites(tx, o.orgId, o.userId, o.at);
     const out = { orgId: o.orgId, userId: o.userId, active: 0, updatedAt: stamp };
     tx.insert(identities).values({ ...out, subject: null, externalId: null, createdAt: stamp }).onConflictDoUpdate({ target: [identities.orgId, identities.userId], set: out }).run();
     return true;
@@ -250,6 +267,16 @@ export function dropMember(db: Db, o: { orgId: string; userId: string; at?: Date
 export function mayTakeIn(db: Db, orgId: string, userId: string): boolean {
   const held = [...db.select({ o: memberships.orgId }).from(memberships).where(eq(memberships.userId, userId)).all(), ...db.select({ o: identities.orgId }).from(identities).where(eq(identities.userId, userId)).all()];
   return held.length === 0 || held.some((h) => h.o === orgId);
+}
+
+/** True when an invite may make this typed address: nobody of any organisation of this Hub holds it, active or not, and no company signs its domain in.
+ *  A known person comes back by a sign-in link or the company sign-in, never by typing an address. */
+export function newToHub(db: Db, email: string): boolean {
+  const at = email.toLowerCase(), domain = at.slice(at.lastIndexOf("@") + 1);
+  return !db.select({ u: memberships.userId }).from(memberships).where(sql`lower(${memberships.userId}) = ${at}`).get()
+    && !db.select({ u: identities.userId }).from(identities).where(sql`lower(${identities.userId}) = ${at} or lower(${identities.email}) = ${at}`).get()
+    // asked through db.all, which a transaction has too (everyDomain reads the client)
+    && !db.all<{ domains: string | null }>(sql`select domains from sso_providers`).some((r) => (parsed<string[]>(r.domains) ?? []).includes(domain));
 }
 
 export interface Assertion { subject: string; email: string; name: string | null; groups: string[] }

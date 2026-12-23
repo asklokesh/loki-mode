@@ -367,17 +367,17 @@ export function useDoor(on: boolean): { door: Door | null; restarting: boolean; 
 }
 /** What is waiting for this person to answer: a browser asking to open the Hub, a computer asking to use it as them (GET /v1/open/asks). Asked while signed in, every few seconds
  *  while the tab is in view; a Hub or a credential that does not serve it (403, 404) is asked no more. */
-export function useAsks(on: boolean): { asks: PendingAsk[]; ready: boolean; answer: (id: string, allow: boolean) => Promise<void>; reload: () => void } {
-  const [asks, setAsks] = useState<PendingAsk[]>([]), [n, setN] = useState(0), [ready, setReady] = useState(false);
+export function useAsks(on: boolean, code: string | null = null): { asks: PendingAsk[]; ready: boolean; /** this sign-in may not answer */ denied: boolean; answer: (id: string, allow: boolean) => Promise<void>; reload: () => void } {
+  const [asks, setAsks] = useState<PendingAsk[]>([]), [n, setN] = useState(0), [ready, setReady] = useState(false), [denied, setDenied] = useState(false);
   useEffect(() => {
     if (!on) return;
     let live = true, off = false;
-    const read = (): void => { if (off || document.visibilityState === "hidden") return; getAsks().then((r) => { if (live) { setAsks(r.asks); setReady(true); } }, (e: unknown) => { if (live) setReady(true); if (e instanceof HttpError && (e.status === 403 || e.status === 404)) off = true; }); };
+    const read = (): void => { if (off || document.visibilityState === "hidden") return; getAsks(code ?? undefined).then((r) => { if (live) { setAsks(r.asks); setReady(true); } }, (e: unknown) => { if (live) setReady(true); if (e instanceof HttpError && (e.status === 403 || e.status === 404)) off = true; if (live && e instanceof HttpError && e.status === 403) setDenied(true); }); };
     read();
     const t = setInterval(read, 3000);
     document.addEventListener("visibilitychange", read);
     return () => { live = false; clearInterval(t); document.removeEventListener("visibilitychange", read); };
-  }, [on, n]);
-  const answer = useCallback(async (id: string, allow: boolean): Promise<void> => { await answerAsk(id, allow); setAsks((a) => a.filter((x) => x.id !== id)); setN((x) => x + 1); }, []);
-  return { asks, ready, answer, reload: () => setN((x) => x + 1) };
+  }, [on, n, code]);
+  const answer = useCallback(async (id: string, allow: boolean, shown?: string): Promise<void> => { await answerAsk(id, allow, shown); setAsks((a) => a.filter((x) => x.id !== id)); setN((x) => x + 1); }, []);
+  return { asks, ready, denied, answer, reload: () => setN((x) => x + 1) };
 }

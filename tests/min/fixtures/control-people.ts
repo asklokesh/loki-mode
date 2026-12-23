@@ -402,6 +402,42 @@ await leg("the first administrator: the owner makes a person an admin of the Hub
   const me = await api(h, "GET", "/v1/me", r.json.token); eq([me.json.name, me.json.role, me.json.org], ["Ana Root", "admin", org], "an admin of the owner's organisation");
   eq((await api(h, "POST", "/v1/setup/admin", r.json.token, { name: "Eve", email: "eve@corp.example" })).status >= 400, true, "not for a signed-in admin"); eq(audits(h, "setup.admin").map((x) => x.result), ["refused", "ok"], "audited"); h.stop();
 });
+// ---- access (13.23.1): who an invite may bring in, what a removal or a required company sign-in ends, and what a link needs ----
+const take = async (h: Hub, path: string, name: string, email: string) => { const r = await fetch(`${h.url}/invite/${path.split("/invite/")[1]}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, email }) }); return { status: r.status, json: await r.json() as any }; };
+const person = (h: Hub, org: string, id: string, role: string) => { ten.createUser(h.db, { id }); ten.setMembership(h.db, { orgId: org, userId: id, role }); };
+await leg("an invite takes in nobody of another organisation by the address typed; a person of its own organisation is told they already have access", async () => {
+  const h = hub(); ORG(h); person(h, "beta", "bo@beta.example", "admin"); person(h, "acme", "al@acme.example", "member");
+  const inv = await api(h, "POST", "/v1/org/invites?org=acme", OWNER, { role: "admin" });
+  const other = await take(h, inv.json.path, "Bo", "Bo@beta.example"); eq([other.status, other.json.token], [400, undefined], "refused");
+  eq((h.db.$client.query("select org_id from memberships where user_id = 'bo@beta.example'").all() as { org_id: string }[]).map((r) => r.org_id), ["beta"], "no role given");
+  await oidcOn(h, "beta"); await api(h, "PUT", "/v1/org/sign-in?org=beta", OWNER, { domains: ["beta.example"] });
+  eq((await take(h, inv.json.path, "New", "never-seen@beta.example")).status, 400, "nor an unknown address of a domain a company signs in");
+  const mine = await take(h, inv.json.path, "Al", "al@acme.example"); eq([mine.status, /already has access/.test(mine.json.error)], [400, true], "already in");
+  eq((await take(h, inv.json.path, "Cy", "cy@acme.example")).status, 200, "the invite still works for a new person"); h.stop();
+});
+await leg("a removed or lowered admin's open invites end with them, and an invite never gives a removed person their access back", async () => {
+  const h = hub(); ORG(h); person(h, "acme", "ed@acme.example", "admin"); person(h, "acme", "lou@acme.example", "admin"); person(h, "acme", "rex@acme.example", "member");
+  const tk = (u: string) => ten.createToken(h.db, { orgId: "acme", name: "t-" + u.split("@")[0], userId: u }).token as string;
+  const byEd = await api(h, "POST", "/v1/org/invites", tk("ed@acme.example"), { role: "admin" }), byLou = await api(h, "POST", "/v1/org/invites", tk("lou@acme.example"), { role: "admin" });
+  const open = await api(h, "POST", "/v1/org/invites?org=acme", OWNER, { role: "viewer" });
+  eq((await api(h, "DELETE", "/v1/org/members/ed@acme.example?org=acme", OWNER)).status, 200, "removed");
+  eq([(await take(h, byEd.json.path, "Ed", "ed2@acme.example")).status, (await take(h, open.json.path, "Ed", "ed@acme.example")).status], [400, 400], "neither their invite nor another brings them back");
+  eq((await api(h, "PUT", "/v1/org/members/lou@acme.example?org=acme", OWNER, { role: "member" })).status, 200, "lowered");
+  eq((await take(h, byLou.json.path, "Lou", "lou2@acme.example")).status, 400, "a lowered admin's invite is taken back");
+  ten.setMembership(h.db, { orgId: "acme", userId: "rex@acme.example", role: "admin" }); const byRex = await api(h, "POST", "/v1/org/invites", tk("rex@acme.example"), { role: "admin" });
+  ten.removeMembership(h.db, { orgId: "acme", userId: "rex@acme.example" }); // removed by a way that does not take invites back itself
+  eq((await take(h, byRex.json.path, "Rex", "rex2@acme.example")).status, 400, "the maker is asked about again when the invite is used");
+  h.stop();
+});
+await leg("company sign-in required ends the computers people connected, and a provider arriving gives each an end", async () => {
+  const h = hub(); ORG(h); person(h, "acme", "cal@acme.example", "member");
+  const pc = ten.createToken(h.db, { orgId: "acme", name: "computer-laptop", userId: "cal@acme.example" }).token as string;
+  await oidcOn(h, "acme", { default_role: "viewer" });
+  eq((h.db.$client.query("select count(*) n from api_tokens where name = 'computer-laptop' and expires_at is null").get() as { n: number }).n, 0, "it has an end");
+  ok((await testIn(h, { sub: "u-1", email: "mia@acme.example" })).kept.ok, "tested");
+  eq([(await api(h, "GET", "/v1/whoami", pc)).status, (await api(h, "PUT", "/v1/org/sign-in?org=acme", OWNER, { required: true })).status, (await api(h, "GET", "/v1/whoami", pc)).status], [200, 200, 401], "the computer is out once the company sign-in is required");
+  h.stop();
+});
 idpServer.stop(true);
 for (const l of out) console.log(l);
 process.exit(0);

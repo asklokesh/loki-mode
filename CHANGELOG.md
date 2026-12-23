@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Fixed
+- An invite adds only an address the Hub does not already know and that no company sign-in covers. Somebody who has been here before comes back by a sign-in link or the company sign-in.
+- An open invite stops working when the person who made it is removed or given a role below the one it offers.
+- Requiring company sign-in now also ends connected computers, so connect them again after signing in.
+- A computer's request is answered from your own sign-in on the page that shows its code. API tokens and connected computers cannot answer it, and a connected computer lasts no longer than the sign-in that let it in.
+- A connected computer, or a token limited to less than its role, can no longer make invites or sign-in links.
+- A link that carries a token no longer replaces the sign-in your browser already has.
 - **One run, one label.** A run that was sealed VERIFIED while a reviewer's finding was still open, or without a record of a check that proves the change, said NOT PROVEN on its result lines and Verified in the lists of the Hub. It now says NOT PROVEN everywhere: Work, Needs you, the runs list and its filters, the counts, Montrics, changes, the audit export and `loki stats --outcomes`. Runs the Hub already holds are put right the first time this version starts. A label is only ever lowered, and the run's own log and receipt stay as they were.
 - A run sent from another machine keeps the label it was sent with, because its receipt is not on the Hub's machine.
 

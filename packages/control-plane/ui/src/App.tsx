@@ -103,7 +103,7 @@ export function App() {
   useEffect(() => { for (const t of document.querySelectorAll<HTMLElement>('.lk-tabs [aria-current="page"], .tabs [aria-current="page"]')) { const row = t.parentElement!; row.scrollLeft = t.offsetLeft - row.offsetLeft - (row.clientWidth - t.offsetWidth) / 2; } }, [route]);
   // The door (GET /auth/door) is read only where it is drawn: a tab that is signed out, the sign-in page, the first-visit set-up. Questions other browsers and computers ask wait here for an answer.
   const door = useDoor(d.signedOut || route.hub === "signin" || route.hub === "setup");
-  const asks = useAsks(!d.signedOut && !d.restarting);
+  const asks = useAsks(!d.signedOut && !d.restarting, route.hub === "connect" ? route.code ?? null : null);
   const q = route.query ?? {};
   // someone who is signed in and opens #signin goes on to the page they asked for: a used link or an ended sign-in is no news to a browser that is in
   const why = q["why"] && !(!d.signedOut && ["link_used", "ended", "setup"].includes(q["why"])) ? q["why"] : null;
@@ -135,7 +135,7 @@ export function App() {
   else if (hub === "repos") main = <div className="lk-view"><Repos repos={repos} tick={d.tick} onHandIn={handIn} loading={d.loading} error={d.error} onRetry={d.reload} /></div>;
   else if (hub === "needs" && fresh && canStart) main = freshHub;
   else if (hub === "needs") main = <div className="lk-view"><NeedsYou tick={tick} top={<StartedLine />} /></div>;
-  else if (hub === "connect" && route.code) main = <div className="lk-view"><ConnectComputer code={route.code} asks={asks.asks} ready={asks.ready} onAnswer={asks.answer} /></div>;
+  else if (hub === "connect" && route.code) main = <div className="lk-view"><ConnectComputer code={route.code} asks={asks.asks} ready={asks.ready} denied={asks.denied} onAnswer={asks.answer} /></div>;
   else if (hub === "setup") main = <div className="lk-view">{door.door ? <Setup door={door.door} /> : <div className="lk-scroll"><div className="lk-pad"><Loading what="Opening set-up" /></div></div>}</div>;
   else if (hub === "knowledge") main = <div className="lk-view"><Knowledge /></div>;
   else if (hub === "deploys") main = <div className="lk-view"><Deploys /></div>;

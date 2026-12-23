@@ -41,6 +41,15 @@ const card = (o: Record<string, unknown> = {}, st: Record<string, unknown> = {},
 const shown = (h: string): string => (/<pre[^>]*>([\s\S]*?)<\/pre>/.exec(h)?.[1] ?? "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&");
 const hrefs = (h: string): string[] => [...h.matchAll(/href="([^"]*)"/g)].map((m) => m[1]!.replace(/&#x27;/g, "'").replace(/&amp;/g, "&"));
 
+await leg("a link from outside never takes the place of a sign-in this browser keeps; signed out, the link still signs in", async () => {
+  const api = await import(join(ui, "api.ts")), g = globalThis as Record<string, unknown>, was = [g.localStorage, g.sessionStorage, g.location, g.history];
+  const store = () => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) }; };
+  const at = { hash: "", pathname: "/", search: "" }; [g.localStorage, g.sessionStorage, g.location, g.history] = [store(), store(), at, { replaceState: () => { at.hash = ""; } }];
+  try {
+    at.hash = "#token=first"; ok(api.authToken() === "first" && at.hash === "", "signed out, the link signs in and leaves the address bar");
+    at.hash = "#token=second"; ok(api.authToken() === "first" && at.hash === "", "a kept sign-in stays, and the token leaves the address bar");
+  } finally { [g.localStorage, g.sessionStorage, g.location, g.history] = was; }
+});
 await leg("U1 not set up: the sentence, what it can run, the three steps in order, the file byte for byte, and GitHub's page with the file filled in", () => {
   const h = card();
   for (const x of [h, card({ fit: null })]) { has(x, 'It can run vitest, jest, pytest and bun tests. With other tests it says "No proof".', "which GitHub may charge for on private repositories"); ok(words(x).indexOf("It can run vitest") < words(x).indexOf("Add this file"), "what it can run comes after the steps"); }
