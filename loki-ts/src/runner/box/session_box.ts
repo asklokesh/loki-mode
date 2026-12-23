@@ -11,6 +11,9 @@ import { saveCheckpoint } from "../ckpt/save.ts";
 import { openCheckpointStore } from "../ckpt/open.ts";
 import type { CheckpointStore } from "../ckpt/types.ts";
 import { harnessOutputs } from "../../util/config_fence.ts";
+import { hubHeaders, namedHub } from "../../util/credential_env.ts";
+import { githubRepoOf } from "../../util/receipt_record.ts";
+import { envStoreOf } from "./env_store.ts";
 import type { BoxLimits } from "./container.ts";
 import { boxIdFor, installId } from "./labels.ts";
 import { boxEndMinutes, isolationRefusal, openDriver, requiredIsolation } from "./open.ts";
@@ -25,8 +28,10 @@ const MAX_FILE = 64 * 1024 * 1024, LAST_SNAPSHOT_MS = 60_000, PULSE_MS = 20_000,
 
 export interface BoxSessionPlan { run: string; attempt: string; org: string; sessionId: string; image: string; workDir: string; runDir: string | null; command: string[]; env: Record<string, string>; network: "none" | { gate: string }; endMinutes: number; checkpointEveryMs: number; size?: { cpu: number; memory_mb: number }; limits?: BoxLimits;
   /** Absolute paths the box must not get and may not write: the checkout's untracked secret files and the paths closed to this session. */
-  hide?: string[] }
-export interface BoxRow { v: 1; type: "box.created" | "box.probed" | "box.renewed" | "box.ended" | "checkpoint.saved" | "checkpoint.held"; run: string; session: string; at: string; data: Record<string, unknown> }
+  hide?: string[];
+  /** owner/name, for the saved environment; read from the checkout's origin when absent. */
+  repo?: string }
+export interface BoxRow { v: 1; type: "env.restored" | "env.fallback" | "box.created" | "box.probed" | "box.renewed" | "box.ended" | "checkpoint.saved" | "checkpoint.held"; run: string; session: string; at: string; data: Record<string, unknown> }
 /** head: the commit whose files are now in the work folder (the last bundle's, else the last checkpoint's); null when none came back. */
 export interface BoxSessionResult { exit: number | null; state: "exited" | "lost" | "stopped" | "refused"; why: string | null; head: string | null; box: string }
 export const boxKey = (p: Pick<BoxSessionPlan, "run" | "attempt" | "sessionId">): string => `${p.run}/${p.attempt}/${p.sessionId}`;
@@ -163,6 +168,13 @@ export interface BoxIo { out: (chunk: string) => void; err: (line: string) => vo
   /** Given the promise of the box being stopped and deleted, for a caller that is about to exit. */
   ending?: (gone: Promise<void>) => void; now?: () => number; sleep?: (ms: number) => Promise<void> }
 
+/** The Hub's row for a saved environment gets the last start; a Hub that does not answer changes nothing. */
+async function tellUsed(repo: string, ms: number, fellBack: boolean): Promise<void> {
+  const url = namedHub(process.env);
+  if (!url) return;
+  await fetch(`${url}/v1/envs/used`, { method: "PUT", headers: { ...hubHeaders(process.env, url), "content-type": "application/json" }, body: JSON.stringify({ repo, ms, fell_back: fellBack }), signal: AbortSignal.timeout(3000) }).catch(() => undefined);
+}
+
 export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Promise<BoxSessionResult> {
   const now = io.now ?? Date.now, sleep = io.sleep ?? realSleep, store = io.store ?? null;
   const key = boxKey(p), id = boxIdFor(key), workDir = resolve(p.workDir);
@@ -243,8 +255,31 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   if (p.env["LOKI_CMD_BOUNDS_LOG"] && within(p.env["LOKI_CMD_BOUNDS_LOG"], dotLoki)) asked.push(relative(dotLoki, p.env["LOKI_CMD_BOUNDS_LOG"]));
   for (const f of asked) folders.add(join(".loki", dirname(f)));
   if (dropped.length > 0) io.err(`these settings name a path outside the work folder and were not sent to the box: ${dropped.sort().join(", ")}`);
+  // The saved environment of this repository, when this machine keeps one; anything that goes wrong starts the box today's way and says so.
+  let image = p.image;
+  const envs = d.name === "container" ? envStoreOf(process.env) : null;
+  const repo = envs ? p.repo ?? githubRepoOf(workDir) : null;
+  if (envs && repo) {
+    const from = now();
+    let why: string | null = null, had = false;
+    try {
+      had = envs.age(repo) !== null;
+      const got = had ? await envs.restore(repo) : null;
+      if (got) image = got.image;
+      else if (had) why = "the saved environment could not be loaded";
+    } catch (e) {
+      had = true;
+      why = plain(e);
+    }
+    if (had) {
+      const ms = now() - from;
+      note(why ? "env.fallback" : "env.restored", why ? { repo, why, ms } : { repo, ms });
+      io.err(why ? `the saved environment of ${repo} was not used (${why}); this run starts the usual way` : `started from the saved environment of ${repo} in ${(ms / 1000).toFixed(1)} seconds`);
+      await tellUsed(repo, ms, why !== null);
+    }
+  }
   try {
-    await d.create({ key, image: p.image, size: p.size ?? { cpu: 2, memory_mb: 4096 }, cpu_kind: cpu, labels: { install: installId(), org: p.org, run: p.run, attempt: p.attempt, role: "box" }, end_time: endTime, env, network: p.network });
+    await d.create({ key, image, size: p.size ?? { cpu: 2, memory_mb: 4096 }, cpu_kind: cpu, labels: { install: installId(), org: p.org, run: p.run, attempt: p.attempt, role: "box" }, end_time: endTime, env, network: p.network });
     created = true;
   } catch (e) {
     created = true; // the box may exist even though the answer was lost; the end below stops and deletes it by id

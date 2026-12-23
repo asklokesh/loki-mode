@@ -46,6 +46,26 @@ const parseLabels = (s: unknown): Record<string, string> => {
 const isolationOf = (runtime: string | undefined): Isolation => (runtime && /runsc|gvisor/i.test(runtime) ? "user-space-kernel" : runtime && /kata/i.test(runtime) ? "microvm" : "container");
 const stateOf = (s: string): Box["state"] => (s === "running" ? "running" : s === "created" || s === "restarting" ? "starting" : "stopped");
 
+/** An image of the box's own image with what is in its /work. A plain commit leaves a volume out, and a box writes nowhere else. */
+export async function commitBox(exec: Exec, box: string, tag: string, bin = "docker"): Promise<string> {
+  const must = async (args: string[], stdin?: Uint8Array): Promise<Uint8Array> => {
+    const r = await exec([bin, ...args], stdin ? { stdin } : {});
+    if (r.code === 0) return r.stdout;
+    throw new BoxError(r.code === null ? "unreachable" : "refused", `${bin} ${args[0]} failed: ${r.stderr.trim().split("\n").pop()?.slice(0, 200) ?? ""}`);
+  };
+  const image = dec.decode(await must(["inspect", "--format", "{{.Config.Image}}", box])).trim();
+  const work = await must(["cp", "-a", `${box}:/work`, "-"]);
+  const tmp = `loki-env-copy-${box.slice(-20)}`;
+  await must(["create", "--name", tmp, image]);
+  try {
+    await must(["cp", "-a", "-", `${tmp}:/`], work);
+    await must(["commit", tmp, tag]);
+  } finally {
+    await exec([bin, "rm", "-f", tmp]);
+  }
+  return tag;
+}
+
 /** What the shared hardening list adds to a box: the seccomp profile, and the process and swap limits when they are tighter than the driver's own. */
 export interface BoxLimits { seccomp?: string; pids?: number; swap?: string }
 export function containerDriver(o: { install: string; stateDir: string; exec?: Exec; bin?: string; runtime?: string; jobDir?: string; limits?: BoxLimits }): BoxDriver {
