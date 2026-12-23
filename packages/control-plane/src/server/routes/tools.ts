@@ -3,6 +3,7 @@
 // stored, returned or logged. What a server answers is data: it is masked, returned as text and never obeyed.
 //
 //   GET    /v1/tools               servers, their tools and rules, calls of the last 7 days
+//   GET    /v1/tools/allowed       a run token only: the tools whose rule is allow
 //   PUT    /v1/tools               add or change one server (a person; another host needs yes)
 //   PUT    /v1/tools/:id/rules     allow or refuse one tool
 //   POST   /v1/tools/:id/test      list the server's tools and keep the result
@@ -14,7 +15,7 @@ import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { linkLocal } from "../../../../../loki-ts/src/util/code_host.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
-import { decide, mcpClient, type ToolRule } from "../../../../../loki-ts/src/integrations/tool_door.ts";
+import { decide, mcpClient, type ServerTool, type ToolRule } from "../../../../../loki-ts/src/integrations/tool_door.ts";
 import { STAND_IN_NAME } from "../../../../../loki-ts/src/integrations/tool_stand_in.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { readSecret, secretPlaceRefusal } from "../../db/people.ts";
@@ -24,15 +25,15 @@ import { currentActor, viewOf } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
 import { switchOn } from "./switches.ts";
 
-interface Server { id: string; org_id: string; name: string; address: string; key_ref: string | null; removed_at: string | null; last_test: string | null }
-interface Test { say: string; mark: "stand-in" | "real"; tools: { name: string; description: string }[] }
+interface Server { id: string; org_id: string; name: string; address: string; key_ref: string | null; removed_at: string | null; last_test: string | null; real_at: string | null }
+interface Test { say: string; mark: "stand-in" | "real"; tools: ServerTool[] }
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const DAY = 86_400_000;
 const testOf = (s: string | null): Test | null => { try { return s ? (JSON.parse(s) as Test) : null; } catch { return null; } };
 const loopback = (host: string): boolean => host === "localhost" || host === "[::1]" || /^127\./.test(host);
 
 /** The name of a secret as readSecret takes it, or the sentence that refuses it. Only an environment name, and never one of Loki's own or a code host's. */
-function keyRef(v: unknown): { ref: string | null } | { no: string } {
+export function keyRef(v: unknown): { ref: string | null } | { no: string } {
   if (v === undefined || v === null || v === "") return { ref: null };
   if (typeof v !== "string") return { no: "key_ref is the name of a secret" };
   const ref = v.startsWith("env:") ? v : `env:${v}`, name = ref.slice(4);
@@ -62,6 +63,10 @@ export function mount(ctx: RouteCtx): void {
   const record = (kind: string, target: string, result: string, org: string, more: Record<string, unknown> = {}): void => {
     audit(db, { kind, target, result, org, detail: JSON.stringify({ goal: null, work: null, run: null, session: null, trace_id: traceOfAct(null, `${kind}:${target}:${Date.now()}`), ...more }) });
   };
+  const runItem = (): string | null => {
+    const a = currentActor();
+    return a && a.kind === "service" && a.label.startsWith("run:") && "item" in a && typeof a.item === "string" ? a.item : null;
+  };
   const keyOf = (s: Server): { key: string | null } | { no: string } => {
     try { return { key: readSecret(s.key_ref) ?? null }; } catch { return { no: `The Hub has no secret at ${s.key_ref}.` }; }
   };
@@ -74,7 +79,7 @@ export function mount(ctx: RouteCtx): void {
       const known = new Map((t?.tools ?? []).map((x) => [x.name, x.description]));
       for (const tool of Object.keys(rules)) if (!known.has(tool)) known.set(tool, "");
       return {
-        id: s.id, name: s.name, address: s.address, key_ref: s.key_ref, removed: s.removed_at !== null, last_test: t?.say ?? null,
+        id: s.id, name: s.name, address: s.address, key_ref: s.key_ref, removed: s.removed_at !== null, last_test: t?.say ?? null, mark: s.real_at ? `real, tested ${s.real_at.slice(0, 10)}` : "not connected yet",
         tools: [...known].map(([name, description]) => ({ name, description, rule: decide(rules, name) })),
         calls_7d: sqlite().query("select id from tool_calls where server_id = ? and at >= ?").all(s.id, since).length,
       };
@@ -84,6 +89,24 @@ export function mount(ctx: RouteCtx): void {
   };
 
   app.get("/v1/tools", (c) => off(c) ?? answer(c));
+
+  app.get("/v1/tools/allowed", (c) => {
+    const x = off(c);
+    if (x) return x;
+    if (!runItem()) return no(c, "The allowed tools are listed for a run, with its run token.", "run_token_only", 403);
+    const rows = sqlite().query("select * from tool_servers where org_id = ? and removed_at is null order by name").all(orgNow()) as Server[];
+    const tools = rows.flatMap((s) => {
+      const listed = new Map((testOf(s.last_test)?.tools ?? []).map((t) => [t.name, t]));
+      return Object.entries(rulesOf(s.id)).filter(([, rule]) => rule === "allow").map(([name]) => {
+        const t = listed.get(name);
+        // a server's words and its schema are data that leaves for a model
+        let schema: unknown;
+        try { schema = t?.inputSchema ? JSON.parse(maskForModel(JSON.stringify(t.inputSchema))) : undefined; } catch { schema = undefined; }
+        return { server_id: s.id, server: s.name, name, description: maskForModel(t?.description ?? ""), ...(schema ? { input_schema: schema } : {}) };
+      });
+    });
+    return c.json({ tools });
+  });
 
   app.get("/v1/tools/calls", (c) => {
     const x = off(c);
@@ -113,7 +136,7 @@ export function mount(ctx: RouteCtx): void {
       // rules and the kept test belong to the server they were made for
       const moved = have.address !== url.href;
       if (moved) sqlite().query("delete from tool_rules where server_id = ?").run(have.id);
-      sqlite().query("update tool_servers set address = ?, key_ref = ?, removed_at = null, last_test = ? where id = ?").run(url.href, k.ref, moved ? null : have.last_test, have.id);
+      sqlite().query("update tool_servers set address = ?, key_ref = ?, removed_at = null, last_test = ?, real_at = ? where id = ?").run(url.href, k.ref, moved ? null : have.last_test, moved ? null : have.real_at, have.id);
     } else sqlite().query("insert into tool_servers (id, org_id, name, address, key_ref, added_by, at, removed_at, last_test) values (?, ?, ?, ?, ?, ?, ?, null, null)").run(randomBytes(8).toString("hex"), org, name, url.href, k.ref, actorLabel(), at);
     record("tool.add", name, "ok", org);
     return answer(c, `Saved ${name} at ${url.host}. ${k.ref ? `The key stays on the Hub at ${k.ref}.` : "No key is sent."}`);
@@ -164,6 +187,8 @@ export function mount(ctx: RouteCtx): void {
     const say = r.ok ? `${r.value.length} tool${r.value.length === 1 ? "" : "s"} listed by ${mark === "stand-in" ? "the stand-in" : "the server"}.` : `The test failed: ${maskForModel(k.key ? r.reason.split(k.key).join("[hidden]") : r.reason).slice(0, 300)}`;
     const tools = r.ok ? r.value : (testOf(s.last_test)?.tools ?? []);
     sqlite().query("update tool_servers set last_test = ? where id = ?").run(JSON.stringify({ say, mark, tools } satisfies Test), s.id);
+    // real: only a test that listed the tools of a server that is not the stand-in; a failed test keeps the date of the last good one
+    if (r.ok) sqlite().query("update tool_servers set real_at = ? where id = ?").run(mark === "real" ? new Date().toISOString() : null, s.id);
     record("tool.test", s.name, r.ok ? "ok" : "failed", org);
     return answer(c, say);
   });
@@ -172,7 +197,7 @@ export function mount(ctx: RouteCtx): void {
   app.post("/v1/tools/:id/call", async (c) => {
     const x = off(c);
     if (x) return x;
-    const a = currentActor(), item = a && a.kind === "service" && a.label.startsWith("run:") && "item" in a && typeof a.item === "string" ? a.item : null;
+    const item = runItem();
     if (!item) return no(c, "A tool is called by a run, with its run token.", "run_token_only", 403);
     const b = await body(c), tool = b?.["tool"];
     if (!b || typeof tool !== "string" || !tool || tool.length > 200) return no(c, "send tool and args", "bad_body", 400);

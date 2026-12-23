@@ -3,7 +3,7 @@ import { sendJson } from "../api";
 import { hubGet } from "./pages";
 
 export interface ToolRow { name: string; description: string; rule: "allow" | "refuse" }
-export interface ToolServerRow { id: string; name: string; address: string; key_ref: string | null; removed: boolean; last_test: string | null; tools: ToolRow[]; calls_7d: number }
+export interface ToolServerRow { id: string; name: string; address: string; key_ref: string | null; removed: boolean; last_test: string | null; mark: string; tools: ToolRow[]; calls_7d: number }
 export interface ToolsAnswer { servers: ToolServerRow[]; say: string; can: { change: boolean } }
 export interface ToolCallsAnswer { calls: { id: string; server: string; tool: string; outcome: string; ms: number | null; at: string; run_id: string | null }[]; say: string }
 
