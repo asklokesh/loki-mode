@@ -11,12 +11,12 @@ import { INDEX_FILE, knowledgeDir, KnowledgeStore, LOCAL } from "../../../../lok
 import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
 import { readEvents } from "../../../../loki-ts/src/engine10/events.ts";
 import { codeHost } from "../../../../loki-ts/src/integrations/code_hosts.ts";
-import { githubRepoFromUrl, readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
+import { readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
 import { safeGit } from "../../../../loki-ts/src/util/safe_git.ts";
 import { liveRun, stopOrderOf, stopRunNow } from "../../../../loki-ts/src/util/run_control.ts";
 import { runOwnerAlive } from "../../../../loki-ts/src/util/run_pid.ts";
-import { askModel, closedWords, findRun, GONE, keepRequest, keepsItself, priorStart, removedNames, seldom, startOf, startOver } from "../../../../loki-ts/src/wide/local_deps.ts";
+import { askModel, closedWords, findRun, GONE, keepRequest, keepsItself, priorStart, removedNames, seldom, startOf, startOver, tellOwners } from "../../../../loki-ts/src/wide/local_deps.ts";
 import { isGoodLabel } from "../../../../loki-ts/src/wide/counts.ts";
 import { step } from "../../../../loki-ts/src/wide/machine.ts";
 import { allRefs, appendEvent, changeIdOf, load, locked, save, type WideRef } from "../../../../loki-ts/src/wide/record.ts";
@@ -404,17 +404,7 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
     // the owners hear nothing until a person has approved the way, and only once on one pull request
     tell: seldom(async (rec, item, t) => {
       if (ctx.act !== ctx.app) return { told: false, said: null }; // the machine with the checkouts tells them, with its own sign-in
-      const n = /\/pull\/(\d+)$/.exec(t.pr_url ?? "")?.[1];
-      if (!n || !t.pr_url) return { told: false, said: "There is no pull request to write on." };
-      if (!item.folder) return { told: false, said: `${item.repo} has no checkout on this machine to post from.` };
-      const origin = readOriginUrl(item.folder);
-      if (!origin) return { told: false, said: `${item.repo} has no origin, so nothing could be posted.` };
-      const slug = githubRepoFromUrl(origin), prSlug = /^https:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\//.exec(t.pr_url)?.[1];
-      if (slug && prSlug && slug.toLowerCase() !== prSlug.toLowerCase()) return { told: false, said: `The pull request is not in the repository ${item.repo} is connected to, so nothing was posted.` };
-      const host = codeHost(origin), can = await host.can(origin);
-      if (can.comment !== true) return { told: false, said: `The code host of ${item.repo} cannot take a comment, so the owners were not told. ${String(can.comment)}`.trim() };
-      const r = await host.comment({ repoDir: item.folder, pinnedOrigin: origin, change: n, marker: "loki-wide", body: redactSecrets(ownerText(rec, item, t)) });
-      return r.ok ? { told: true, said: null } : { told: false, said: r.reason };
+      return tellOwners(item, t.pr_url, ownerText(rec, item, t));
     }),
   };
   return deps;

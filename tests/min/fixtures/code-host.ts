@@ -233,5 +233,22 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   const killed = await githubAdapter({ gh: async () => ({ code: 137, stdout: "", stderr: "" }) }).armMerge({ ...ask, change: "7", head });
   say(!late.ok && late.unsure === true && !killed.ok && killed.unsure === true, "github: a server error or a stopped gh while arming is unsure, never a refusal");
   say([...calls, ...sent].every((argv) => argv.every((x) => x !== "--admin" && x !== "--force")), "github: no call passes --admin or a force flag");
+  // a change over many repositories reads and readies its pull requests through this contract, by their address
+  const url = "https://github.com/o/r/pull/9";
+  const seen: string[][] = [];
+  const by = githubAdapter({ gh: async (argv) => (seen.push(argv), { code: 0, stderr: "", stdout: JSON.stringify({ state: "CLOSED", isDraft: true, headRefOid: head, comments: [{ body: "not this way", createdAt: "2026-01-02" }], reviews: [{ body: "too big", submittedAt: "2026-01-01" }] }) }) });
+  const view = await by.viewChange!({ url }), ready = await by.readyChange!({ url }), not = await by.readyChange!({ url: "--help" });
+  say(view.ok && view.value.state === "closed" && view.value.draft && view.value.head === head && view.value.words.map((w) => w.body).join("|") === "not this way|too big", "github: a change read by its address says its state, draft, head and what was written");
+  say(ready.ok && !not.ok && JSON.stringify(seen) === JSON.stringify([["pr", "view", url, "--json", "state,isDraft,headRefOid,comments,reviews"], ["pr", "ready", url]]), "github: ready is gh's own, and only for a pull request address");
+  // plant: take the loki mark filter out of lastWords, or read the pull request with gh outside the adapter
+  const bin = mkdtempSync(join(tmpdir(), "gh-"));
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho '{"state":"CLOSED","isDraft":false,"headRefOid":"","comments":[{"body":"owner says no","createdAt":"1"},{"body":"<!-- loki:loki-wide --> ours","createdAt":"2"}],"reviews":[]}'\n`, { mode: 0o755 });
+  const { closedWords } = await import("../../../loki-ts/src/wide/local_deps.ts");
+  const path = process.env["PATH"];
+  process.env["PATH"] = `${bin}:${path}`; // the spawn finds gh on the path of this process
+  const said = await closedWords(url);
+  process.env["PATH"] = path;
+  say(said === "owner says no", "wide: the owner's last words on a closed pull request are read through the code host, and Loki's own are passed over");
+  rmSync(bin, { recursive: true, force: true });
 }
 console.log(out.join("\n"));
