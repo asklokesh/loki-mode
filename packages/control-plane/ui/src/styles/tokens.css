@@ -13,8 +13,9 @@
   /* type */
   --font:system-ui,-apple-system,"Segoe UI Variable Text","Segoe UI",Roboto,"Noto Sans","Liberation Sans",Arial,sans-serif;
   --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
-  --t-xs:12px; --l-xs:16px; --t-sm:13px; --l-sm:20px; --t-md:14px; --l-md:20px;
-  --t-lg:16px; --l-lg:24px; --t-xl:20px; --l-xl:28px; --t-2xl:24px; --l-2xl:32px;
+  /* sizes in rem and line heights without a unit, so text follows the size set on the device */
+  --t-xs:.75rem; --l-xs:1.3333; --t-sm:.8125rem; --l-sm:1.5385; --t-md:.875rem; --l-md:1.4286;
+  --t-lg:1rem; --l-lg:1.5; --t-xl:1.25rem; --l-xl:1.4; --t-2xl:1.5rem; --l-2xl:1.3333;
   --w-text:400; --w-name:500; --w-head:600;
   /* space */
   --s-0:2px; --s-1:4px; --s-2:8px; --s-3:12px; --s-4:16px; --s-5:24px; --s-6:32px; --s-7:48px;
@@ -39,9 +40,9 @@
   --shadow:0 0 0 1px rgba(255,255,255,.08),0 8px 24px rgba(0,0,0,.5);
   color-scheme:dark;
 }
-:root[data-density="compact"]{ --row:32px; --row-2:48px; --ctl:28px; --th:28px; --t-md:13px; }
+:root[data-density="compact"]{ --row:32px; --row-2:48px; --ctl:28px; --th:28px; --t-md:.8125rem; --l-md:1.5385; }
 @media (max-width:619px){ :root{ --ctl:44px; --row-2:60px; } }
-@media (pointer:coarse) and (max-width:1023px){ :root,:root[data-density]{ --ctl:44px; --row:44px; --t-in:16px; } }
+@media (pointer:coarse) and (max-width:1023px){ :root,:root[data-density]{ --ctl:44px; --row:44px; --t-in:max(1rem,16px); } }
 :root[data-theme="light"]{ color-scheme:light; }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
   --bg:#0F1114; --bg-sub:#15181C; --bg-raised:#1A1E23; --bg-hover:#1F242B; --bg-selected:#23254A;

@@ -2,7 +2,7 @@
 // (the stage bar, the running sentence, cost per stage, the plain feed). New file: api.ts belongs to the Foundation lane and has no client for the
 // events, run stream, verify or artifact routes; these use its exported authToken and failIfNotOk so every call is authorised and worded the same way.
 import { authToken, failIfNotOk, type RunDetail, type RunRow, type TimelineStage } from "../api";
-import { STAGES, STAGE_MAP, duration, stageIndex } from "./model";
+import { STAGES, STAGE_MAP, duration, moneyText, stageIndex } from "./model";
 
 const base = (): string => (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? "";
 const headers = (extra: Record<string, string> = {}): Record<string, string> => { const t = authToken(); return t ? { ...extra, authorization: `Bearer ${t}` } : extra; };
@@ -407,7 +407,7 @@ export const clock = (iso: string): string => { const t = Date.parse(iso); retur
 export interface DetailExtras { fix_rounds?: number | null; cache_read_tokens?: number | null }
 export const extrasOf = (d: RunDetail | RunRow | null): DetailExtras => (d ?? {}) as DetailExtras;
 
-export const usd = (v: number | null | undefined): string => (typeof v === "number" && Number.isFinite(v) ? `$${v.toFixed(2)}` : "unpriced");
+export const usd = (v: number | null | undefined): string => moneyText(v);
 export const prNumber = (url: string | null | undefined): string | null => /\/(?:pulls?|merge_requests)\/(\d+)(?:[/?#]|$)/.exec(url ?? "")?.[1] ?? null;
 export const shortSha = (s: string | null | undefined): string => (s ? s.slice(0, 7) : "");
 

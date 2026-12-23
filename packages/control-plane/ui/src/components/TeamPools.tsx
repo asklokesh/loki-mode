@@ -1,5 +1,6 @@
 // One row per team: what it spent of its shared monthly budget and who owns it. New file: no screen part shows a team's shared budget.
 // Built from the shared parts only (Status, Table, Controls). Buttons follow the server's `can`.
+import { moneyText } from "../lib/model";
 import { useCallback, useEffect, useState } from "react";
 import { getPools, removePool, setPool, type PoolRow, type PoolsAnswer } from "../lib/teams";
 import { useDo } from "./Admin";
@@ -7,8 +8,9 @@ import { Button, SidePanel, TextField } from "./Controls";
 import { Empty, Loading, Unread } from "./Status";
 import { DataTable, type Column } from "./Table";
 
-const money = (v: number): string => `$${v.toFixed(2)}`;
-const used = (r: PoolRow): string => (r.pool_usd === null ? "no pool is set" : `${money(r.spent_usd ?? 0)} of ${money(r.pool_usd)} this month`);
+/** A pool is an amount a person typed; what was spent is a cost. */
+const amount = (v: number): string => `$${v.toFixed(2)}`;
+const used = (r: PoolRow): string => (r.pool_usd === null ? "no pool is set" : `${moneyText(r.spent_usd)} of ${amount(r.pool_usd)} this month`);
 
 export function TeamPools() {
   const [data, setData] = useState<PoolsAnswer | null>(null), [err, setErr] = useState<string | null>(null), [open, setOpen] = useState<string | null>(null);
