@@ -38,7 +38,7 @@
 //   red. Both run 2026-12-10 after commit 5736beda4 with a throwaway HOME, restored with git checkout.
 //   R11 spawn.ts planMany: drop GIT_CEILING_DIRECTORIES from a managed start's env; "B3 start-issues: exact argv, cwd and env" fails (one issue).
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!);
@@ -1594,6 +1594,55 @@ await leg("S4 change: the files of a piece of work and the patch of one file com
   eq([nolist.json.here, nolist.json.files, nolist.json.code, nopatch.json.patch, nopatch.json.code], [false, [], "no_patch_here", null, "no_patch_here"], "no folder here");
   eq((await call(t, "/v1/work/nothing/diff")).status, 404, "an unknown piece of work");
   t.close();
+});
+
+// Plants for the leg below: underReceipt returns the row as it is (every word of the flagged run); readReceiptsAgain not called by app.ts (the older row); displayFactsFor always from the
+// events (the label of the work list); refreshRuns left out of readReceiptsAgain (the index and the phone line).
+await leg("one run has one word: a receipt sealed VERIFIED with a finding open reads not proven in the work list, its index, the runs list and its filter, Needs you, Montrics and the audit export; a sound one stays VERIFIED; a row an older Hub stored is put right at the start, once", async () => {
+  const keep = { k: process.env.LOKI_RECEIPT_SIGNING_KEY, a: process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES }, signer = generateKeyPairSync("ed25519").privateKey;
+  process.env.LOKI_RECEIPT_SIGNING_KEY = String(signer.export({ type: "pkcs8", format: "pem" })); process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1";
+  const { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts")), { factsOf } = await import(join(CP, "server/montrics_facts.ts")), { exportLines } = await import(join(CP, "server/audit_export.ts")), { resultLines } = await import(join(CP, "server/result_lines.ts"));
+  const { checkHub } = await import(join(ROOT, "loki-ts/src/drift/check.ts"));
+  const kid = kidOf(createPublicKey(signer)), base = join(T, "one-word"), FLAG = "cross-review flag (claude): DEFECT: the export drops the last line";
+  const check = { id: "tests/export.test.ts", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null };
+  const good = { verdict: "VERIFIED", tree: "t1", not_proven: [], proof: { candidates: [check], defects: [], tree: "t1" } }, open = { verdict: "VERIFIED", tree: "t1", not_proven: [FLAG], proof: { candidates: [check] } };
+  const start = () => createApp({ dbPath: join(base, "control.db"), repoDir: join(base, "hub"), answerDir: join(base, "answers"), loopbackOnly: true, ghImpl: (async () => ({ code: 1, stdout: "", stderr: "stub" })) as never }) as App;
+  const send = async (t: App, source: string, run: string, pr: number, np: string[]) => {
+    const e: ReturnType<typeof ev>[] = [], add = (type: string, data: Record<string, unknown>, stage: string | null = null) => { e.push(ev(run, e.length, type, data, stage)); };
+    const seal = () => { const sum = createHash("sha256").update(e.map((x) => `${JSON.stringify(x)}\n`).join("")).digest("hex"); add("log.sealed", { kid, events_sha256: sum, tampered: false, sig: sign(null, Buffer.from(`${sum}:false`), signer).toString("base64url") }); };
+    add("run.started", { provider: "claude", model: "haiku", origin_repo: "acme/api", issue_ref: `acme/api#${pr}` }); add("stage.completed", { title: `Piece ${run}` }, "intake");
+    add("receipt.sealed", { verdict: "VERIFIED", signed: true, kid, receipt_sha256: "a".repeat(64), not_proven: np }, "seal"); seal(); add("run.completed", { verdict: "VERIFIED", not_proven: np, pr_url: PRU(pr) }); seal();
+    const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source, run_id: run, events: e }) }), LOOP);
+    ok(r.status === 200, `ingest ${run}: ${r.status} ${await r.text()}`); setPr(t, PRU(pr), "open");
+  };
+  const write = (run: string, receipt: object) => { const d = join(base, "code", ".loki", "runs", run); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "receipt.json"), JSON.stringify(receipt)); };
+  const words = async (t: App, source: string, run: string) => {
+    const w = (await call(t, "/v1/work?limit=100")).json.work.find((x: any) => x.latest.run_id === run), r = (await call(t, "/v1/runs?limit=100")).json.runs.find((x: any) => x.run_id === run), listed = async (v: string) => (await call(t, `/v1/runs?limit=100&verdict=${v}`)).json.runs.some((x: any) => x.run_id === run);
+    const row = t.db.$client.query("select proof_label p from work_index where latest_run = ?").get(run) as { p: string }, needs = (await call(t, "/v1/needs")).text;
+    const cards: string[] = []; (function walk(x: any): void { if (!x || typeof x !== "object") return; if (typeof x.short === "string" && JSON.stringify(x).includes(run)) cards.push(x.short); Object.values(x).forEach(walk); })(JSON.parse(needs));
+    const piece = factsOf(t.db, undefined, Date.now()).pieces.find((p: any) => p.tries.some((x: any) => x.run_id === run)), said = [...exportLines(t.db.$client, {}, "ndjson")].join("").split("\n").filter(Boolean).map((l: string) => JSON.parse(l)).find((a: any) => a.action === "run.end" && a.id === `${source}/${run}`);
+    return [resultLines(t.db, source, run)?.label, w.label, row.p, r.effective_verdict, r.display_label, await listed("VERIFIED"), await listed("NOT_PROVEN"), cards.length > 0 && cards.every((c) => c.startsWith("Verified")), piece.tries.at(-1).label, said.result];
+  };
+  const NOT = ["NOT PROVEN", "NOT_PROVEN", "not_proven", "NOT_PROVEN", "NOT_PROVEN", false, true, false, "NOT_PROVEN", "NOT_PROVEN"], YES = ["VERIFIED", "VERIFIED", "verified", "VERIFIED", "VERIFIED", true, false, true, "VERIFIED", "VERIFIED"];
+  mkdirSync(join(base, "code"), { recursive: true });
+  let t = start();
+  try {
+    t.db.insert(schema.localRepos).values({ sourceId: "ow", realpath: join(base, "code"), name: "code", discoveredAt: ts() }).run();
+    write("ow-open", open); write("ow-good", good);
+    await send(t, "ow", "ow-open", 71, [FLAG]); await send(t, "ow", "ow-good", 72, []); await send(t, "ow-far", "ow-away", 73, [FLAG]);
+    eq(await words(t, "ow", "ow-open"), NOT, "a finding open"); eq(await words(t, "ow", "ow-good"), YES, "a sound run"); eq(await words(t, "ow-far", "ow-away"), YES, "a run whose receipt is on another machine keeps its word");
+    eq(checkHub(t.db).differences.filter((d: any) => d.what.endsWith(": label")), [], "the lowered row is not called a difference");
+    // the store as an older Hub left it: the word of the log in the row and in what was derived from it, and no reading
+    const old = () => { const q = t.db.$client; q.query("update runs set verdict = 'VERIFIED', reread = null").run(); q.query("update work_index set proof_label = 'verified', state = 'ready'").run(); q.query("update changes set verdict = 'VERIFIED'").run(); q.query("delete from work_meta where k = 'receipts_read_by'").run(); };
+    old(); t.close(); t = start();
+    eq(await words(t, "ow", "ow-open"), NOT, "an older row, after a start"); eq(await words(t, "ow", "ow-good"), YES, "an older sound row, after a start");
+    write("ow-good", open); t.close(); t = start(); eq((t.db.$client.query("select verdict v from runs where run_id = 'ow-good'").get() as { v: string }).v, "VERIFIED", "a receipt that was read is not read at every start"); write("ow-good", good);
+    rmSync(join(base, "code", ".loki"), { recursive: true }); t.db.$client.query("update runs set integrity_key_fp = 'other'").run(); t.close(); t = start();
+    eq(await words(t, "ow", "ow-open"), NOT, "the folder is gone and the row was made again: still not proven");
+  } finally {
+    t.close();
+    for (const [k, v] of [["LOKI_RECEIPT_SIGNING_KEY", keep.k], ["LOKI_CONTROL_ALLOW_TEMP_SOURCES", keep.a]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
 });
 
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }

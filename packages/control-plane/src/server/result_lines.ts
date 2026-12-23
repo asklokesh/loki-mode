@@ -7,7 +7,7 @@ import { prState, runs } from "../db/schema.ts";
 import { effectiveVerdict } from "./integrity.ts";
 import { readRunJson, runDirFor } from "./diffstat.ts";
 import { wordsFolder } from "./repos.ts";
-import { loadEvents } from "./runs.ts";
+import { loadEvents, loweredFacts } from "./runs.ts";
 
 export type Who = "you" | "loki" | "nobody";
 export interface ResultLines {
@@ -26,12 +26,12 @@ const cache = new Map<string, ResultLines>();
 /** The four lines of a run that has ended; null for a run that has not (or one this Hub does not know). Cached per run, end time and what the Hub found out about its record.
  *  pr: the state of the pull request of the piece of work when the caller read it; without it, the state of the run's own. */
 export function resultLines(db: Db, source: string, run: string, pr?: string | null): ResultLines | null {
-  const row = db.select({ endedAt: runs.endedAt, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, prUrl: runs.prUrl }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
+  const row = db.select({ endedAt: runs.endedAt, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, reread: runs.reread, prUrl: runs.prUrl }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
   if (!row?.endedAt) return null;
   const state = pr !== undefined ? pr : row.prUrl ? db.select({ state: prState.state }).from(prState).where(eq(prState.prUrl, row.prUrl)).get()?.state ?? null : null;
   const tampered = row.tampered === 1, attested = row.attested === 1, checked = row.sigChecked === 1;
   const verdict = String(effectiveVerdict({ verdict: row.verdict, tampered, attested, sig_checked: checked }) ?? "");
-  const key = `${source}/${run}/${row.endedAt}/${row.tampered}${row.attested}${row.sigChecked}`, hit = cache.get(key);
+  const key = `${source}/${run}/${row.endedAt}/${row.tampered}${row.attested}${row.sigChecked}${row.reread ?? "?"}`, hit = cache.get(key);
   const shown = (l: ResultLines): ResultLines => { const x = afterPr(l, verdict, state); return x.can_rerun && noNewStart(db, source, run, state) ? { ...x, can_rerun: false } : x; }; // never offered where it would open a second pull request
   if (hit) return shown(hit);
   let lines: ResultLines;
@@ -41,7 +41,7 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
     const mergeState = dir ? readRunJson(dir.runDir, "merge-state.json") : null;
     // the engine knows a changed log by its own event; the Hub found the change by reading the log, so it says so the same way
     const events = [...loadEvents(db, source, run), ...(tampered ? [{ type: "tamper.detected", data: {} }] : [])];
-    const r = runResultOf({ runId: run, events: events as never, receipt, mergeState, ...(dir ? { repoDir: dir.repoReal } : {}) });
+    const r = runResultOf({ runId: run, events: events as never, receipt, mergeState, ...(row.reread && !receipt ? { facts: loweredFacts(row.reread) } : {}), ...(dir ? { repoDir: dir.repoReal } : {}) });
     const four = new Map(fourLines(r)), command = r.next.command;
     // a run a person stopped goes on when it is started again, though the engine says the turn is theirs; one stopped by a limit needs a new limit first
     const goesOn = r.ended === "stopped" && !!command && command.startsWith("loki start") && !command.includes("<");

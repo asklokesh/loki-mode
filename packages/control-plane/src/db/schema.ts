@@ -35,7 +35,7 @@ export const runs = sqliteTable("runs", {
   model: text("model"),
   startedAt: text("started_at"),
   endedAt: text("ended_at"),
-  verdict: text("verdict"),
+  verdict: text("verdict"), // the word of the run's own log, except a VERIFIED whose receipt no longer reads so: that is NOT_PROVEN here, for every reader (reread says why)
   prUrl: text("pr_url"),
   prDraft: integer("pr_draft"),
   costUsd: real("cost_usd"),
@@ -61,6 +61,7 @@ export const runs = sqliteTable("runs", {
   sigChecked: integer("sig_checked"), // log seal signature verified against a configured key
   integrityKeyFp: text("integrity_key_fp"), // key-set fingerprint the integrity result was computed under; a change triggers a boot recompute
   integrityReasons: text("integrity_reasons"), // JSON string[]
+  reread: text("reread"), // the receipt of a run sealed VERIFIED, read under today's rule (server/runs.ts underReceipt): "" it stands, a sentence why it does not, null it was not read on this machine
   changeId: text("change_id"), // A1: run.started data.change_id, else the run id; null only on a row an older Loki wrote (the boot sync fills it)
   // RELEASE C runner identity, from run.started (e10ext/runner_report.ts recordedRunner); null on a run an older Loki wrote
   runnerId: text("runner_id"),

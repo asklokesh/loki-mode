@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+- **One run, one label.** A run that was sealed VERIFIED while a reviewer's finding was still open, or without a record of a check that proves the change, said NOT PROVEN on its result lines and Verified in the lists of the Hub. It now says NOT PROVEN everywhere: Work, Needs you, the runs list and its filters, the counts, Montrics, changes, the audit export and `loki stats --outcomes`. Runs the Hub already holds are put right the first time this version starts. A label is only ever lowered, and the run's own log and receipt stay as they were.
+- A run sent from another machine keeps the label it was sent with, because its receipt is not on the Hub's machine.
+
 ## v13.23.0 - Loki delivers: from pull request to live
 
 ### New

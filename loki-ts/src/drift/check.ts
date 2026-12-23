@@ -9,7 +9,7 @@ import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import { repoRuns } from "../util/repo_record.ts";
 import { costUsdOf } from "../util/child_ledger.ts";
 import type { Db } from "../../../packages/control-plane/src/db/migrate.ts";
-import { loadEvents, projectRun, rebuildRun } from "../../../packages/control-plane/src/server/runs.ts";
+import { loadEvents, projectRun, rebuildRun, underReceipt } from "../../../packages/control-plane/src/server/runs.ts";
 import { runSource } from "../../../packages/control-plane/src/shipper/ship.ts";
 
 export interface Difference {
@@ -36,11 +36,11 @@ export interface Kit {
 }
 
 /** The columns of a runs row this check reads (raw SQL: this folder has no drizzle of its own). traceId is absent on a store from before the trace column. */
-interface RunRow { sourceId: string; runId: string; verdict: string | null; costUsd: number | null; partialUsd: number; totalSessions: number; endedAt: string | null; lastSeq: number; traceId?: string | null }
+interface RunRow { sourceId: string; runId: string; verdict: string | null; costUsd: number | null; partialUsd: number; totalSessions: number; endedAt: string | null; lastSeq: number; traceId?: string | null; reread?: string | null }
 const COLUMNS = "source_id as sourceId, run_id as runId, verdict, cost_usd as costUsd, partial_usd as partialUsd, total_sessions as totalSessions, ended_at as endedAt, last_seq as lastSeq";
 function newestRuns(db: Db, n: number): RunRow[] {
   const q = (cols: string) => db.$client.query(`select ${cols} from runs order by started_at desc limit ?`).all(n) as RunRow[];
-  try { return q(`${COLUMNS}, trace_id as traceId`); } catch { return q(COLUMNS); }
+  try { return q(`${COLUMNS}, trace_id as traceId, reread`); } catch { return q(COLUMNS); }
 }
 
 const MINUTE = 60_000, DAY = 24 * 60 * MINUTE;
@@ -86,7 +86,7 @@ export function csvCells(line: string): string[] {
 /** The runs row of a stored run against the row its own events give. Returns the differences found, and mends when asked. */
 function checkRunRow(db: Db, row: RunRow, evs: EventEnvelope[], mend: boolean, kit: Kit): { diffs: Difference[]; compared: number; notCompared: number } {
   const id = `${row.sourceId}/${row.runId}`;
-  const p = projectRun(evs, row.sourceId, row.runId) as Record<string, unknown> & ReturnType<typeof projectRun>;
+  const p = underReceipt(projectRun(evs, row.sourceId, row.runId), row.reread ?? null) as Record<string, unknown> & ReturnType<typeof projectRun>;
   const found: { what: string; a: string; b: string; say: string }[] = [];
   const add = (what: string, stored: string, again: string, say: string): void => { found.push({ what, a: stored, b: again, say }); };
   if ((row.verdict ?? null) !== (p.verdict ?? null)) add("label", String(row.verdict), String(p.verdict), `Run ${id} is labelled ${row.verdict ?? "not yet"} in the list but its own events give ${p.verdict ?? "not yet"}.`);
