@@ -31,7 +31,7 @@ import { learningIo, notesWaiting, type ReviewNote } from "./improve.ts";
 import { categoryOf, type Category } from "../../../../../loki-ts/src/ship/change.ts";
 import { diffStatFor } from "../diffstat.ts";
 import { rangeOfRun, tipOf } from "./changes.ts";
-import { isRole, ROLE_SCOPES, standingNow } from "../../db/tenancy.ts";
+import { ROLE_SCOPES, standingNow, startRight } from "../../db/tenancy.ts";
 import { stationHold } from "./stations.ts";
 import { switchOn } from "./switches.ts";
 import type { GoalView } from "./programs.ts";
@@ -516,13 +516,7 @@ function byItself(ctx: RouteCtx, slots: readonly NeedSlot[]): Map<string, string
   });
   if (!mine.length) return out;
   const read = new Map(listWork(db, { include_hidden: true, only: mine.map((m) => m.row.id), limit: mine.length }).work.map((w) => [w.id, w]));
-  const lostRight = (org: string, person: string, repo: string): boolean => {
-    if (person === personKey(null)) return false;
-    const role = (sqlite.query("select role from memberships where org_id = ? and user_id = ?").get(org, person) as { role: string } | null)?.role;
-    if (!role || !isRole(role) || !ROLE_SCOPES[role].includes("work:start")) return true;
-    const held = standingNow(db, org, person).repos;
-    return held !== null && !held.includes(repo);
-  };
+  const lostRight = (org: string, person: string, repo: string): boolean => startRight(db, org, person, [repo]) !== "ok";
   const today = new Date().toLocaleDateString("sv-SE");
   for (const { row, repo, t } of mine) {
     const x = read.get(row.id), org = t.org_id;

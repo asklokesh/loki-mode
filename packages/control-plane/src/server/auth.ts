@@ -241,7 +241,6 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/notices/send", "runs:ingest"], ["GET", "/v1/notices/choice", "runs:read"], ["PUT", "/v1/notices/choice", "runs:write"], ["GET", "/v1/notices/question", "runs:read"],
   ["GET", "/v1/fleet/runs", "runs:read"],
   ["GET", "/v1/fleet/summary", "runs:read"],
-  ["GET", "/v1/improve/causes", "machine"],
   ["GET", "/v1/focus", "machine"],
   ["POST", "/v1/focus", "machine"],
   ["GET", "/v1/tasks", "machine"],

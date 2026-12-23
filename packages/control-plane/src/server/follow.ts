@@ -16,7 +16,7 @@ import { repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { safeGit } from "../../../../loki-ts/src/util/safe_git.ts";
 import type { Db } from "../db/migrate.ts";
 import { runs, scorecards } from "../db/schema.ts";
-import { isRole, ROLE_SCOPES, standingNow, tenantOf } from "../db/tenancy.ts";
+import { startRight, tenantOf } from "../db/tenancy.ts";
 import { audit, recordAction } from "./audit.ts";
 import { forgetFacts } from "./montrics_facts.ts";
 import { tellDelivery } from "./notices.ts";
@@ -138,12 +138,9 @@ const REPAIR_NOT_KNOWN = "Loki did not start a repair: it cannot tell whether th
 
 /** Why the person who turned the switch on may not start this work any more, or null. The Hub's own owner always may. */
 function repairRightLost(db: Db, org: string, person: string | null, repo: string): string | null {
-  if (person === "owner") return null;
   if (!person) return "nobody is on record as having turned it on";
-  const role = (db.$client.query("select role from memberships where org_id = ? and user_id = ?").get(org, person) as { role: string } | null)?.role;
-  if (!role) return "the person who turned it on is no longer in this organisation";
-  const held = standingNow(db, org, person).repos;
-  return isRole(role) && ROLE_SCOPES[role].includes("work:start") && (held === null || held.includes(repo.toLowerCase())) ? null : "the person who turned it on may no longer start work here";
+  const r = startRight(db, org, person, [repo]);
+  return r === "ok" ? null : r === "gone" ? "the person who turned it on is no longer in this organisation" : "the person who turned it on may no longer start work here";
 }
 
 const REPAIR_ALREADY = "A repair for this change was already started.";

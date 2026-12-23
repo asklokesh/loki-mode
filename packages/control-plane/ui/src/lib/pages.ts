@@ -1,7 +1,7 @@
 // Pure helpers for the Hub pages (Repo, Runners, Spend, Get started): label colours, totals from GET /v1/work and the first-run
 // step states. New file: model.ts owns one run's words; these read the Hub contract's shapes.
 // Only hubGet fetches; everything else is pure, so each page's numbers can be checked from fixed inputs.
-import { authToken, failIfNotOk, refuseOwnerOnly, type WorkResponse, type WorkResults } from "../api";
+import { authToken, failIfNotOk, refuseOwnerOnly } from "../api";
 import { labelWord, moneyText } from "./model";
 
 /** GET a route api.ts has no function for (doctor, fleet summary), with the same token header and the same error sentences api.ts uses. */
@@ -18,17 +18,6 @@ export interface DoctorCheck { name: string; status: "pass" | "warn" | "fail"; d
 export const labelText = (label: string | null | undefined): string => (/^VERIFIED \(SIGNATURE NOT CHECKED\)$/i.test(label ?? "") ? "VERIFIED, SIGNATURE NOT CHECKED HERE" : labelWord(label) || "NO LABEL");
 
 export const usd = (n: number): string => moneyText(n);
-/** The caption under Pieces of work: only the counts that are not zero, as the server counted them. */
-export function piecesCaption(w: Pick<WorkResponse, "counts" | "results">): string {
-  const v = w.results?.verified ?? 0, c = w.counts;
-  return [`${v} verified`, c.needs ? `${c.needs} ${c.needs === 1 ? "needs" : "need"} you` : "", c.running ? `${c.running} running` : ""].filter(Boolean).join(", ");
-}
-/** Spent, and its caption: work with no full price is counted apart, never as $0. */
-export const spentText = (r: WorkResults | undefined): string => (!r ? "..." : r.pieces > r.unpriced ? usd(r.spend_usd) : "not measured");
-export const spentCaption = (r: WorkResults | undefined): string => (!r || r.pieces === 0 ? "" : r.unpriced ? `${r.pieces - r.unpriced} of ${r.pieces} pieces of work priced, the rest left out` : "every attempt priced");
-/** Everything spent on finished work divided by the pieces that were verified, so failed work counts against it; "not measured" when none is both verified and priced. */
-export const perVerifiedText = (r: WorkResults | undefined): string => (!r ? "..." : r.cost_per_verified_usd === null ? "not measured" : usd(r.cost_per_verified_usd));
-export const perVerifiedCaption = (r: WorkResults | undefined): string => (!r ? "" : r.verified === 0 ? "nothing verified yet" : r.cost_per_verified_n === 0 ? "no verified work is fully priced" : `all finished work, over the ${r.cost_per_verified_n} verified`);
 
 /** The first-run steps' state from what the server knows. null: the server could not say (the step shows no tick and no claim). */
 export interface StepFacts { doctor: { fail: number; warn: number; pass: number } | null; reporters: number | null; runs: number | null; finished: number | null }

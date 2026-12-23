@@ -136,13 +136,6 @@ export class HttpError extends Error {
 export interface ErrorParts { plain: string; who_fixes: "you" | "admin" | "owner" | "loki"; action: string; raw: string }
 const WHO = new Set(["you", "admin", "owner", "loki"]);
 const partsOf = (j: Record<string, unknown>): ErrorParts | undefined => (typeof j.plain === "string" && typeof j.action === "string" && typeof j.raw === "string" && typeof j.who_fixes === "string" && WHO.has(j.who_fixes) ? { plain: j.plain, who_fixes: j.who_fixes as ErrorParts["who_fixes"], action: j.action, raw: j.raw } : undefined);
-/** The four parts of any thrown thing: the server's own, or for a call that never got an answer, words that say the Hub could not be reached. */
-export function errorParts(e: unknown): ErrorParts {
-  if (e instanceof HttpError && e.parts) return e.parts;
-  const raw = e instanceof Error ? e.message : String(e);
-  if (e instanceof HttpError) return { plain: e.message, who_fixes: e.status === 401 ? "you" : e.status >= 500 ? "owner" : "you", action: e.status === 401 ? "Sign in again." : "Reload the page and try again.", raw };
-  return { plain: "The Hub did not answer.", who_fixes: "owner", action: "Check that the Hub is running, then reload.", raw };
-}
 
 const RESTART = "Run `loki dashboard` to replace it, then reload this page.";
 
@@ -339,17 +332,6 @@ export const takeBackAlone = (repo: string, kind: string): Promise<LearningDone>
 /** in_image: the agent is in Loki's sandbox image, not on this machine; it can be used once its API key is set. */
 export interface ProviderRow { id: string; installed: boolean; in_image?: boolean; version: string | null; auth_present: boolean; tiers: Record<string, string | null>; /** what a run on it cannot do, as loki doctor says it */ cannot?: string[] }
 export const getProviders = (): Promise<{ providers: ProviderRow[]; catalog_updated: string | null }> => get("/v1/providers");
-
-
-/** GET /v1/improve/causes: why runs end below VERIFIED, grouped and ranked (loki improve). The shape of loki-ts metrics/improve_causes.ts CausesReport. */
-export interface CauseGroup {
-  key: string; layer: string; cause: string; plain: string; count: number; tasks: number;
-  cost: { usd: number | null; priced: number }; wall_s: { total: number | null; measured: number }; last_at: string | null; runs: string[]; rules: string[];
-  confidence: { recorded: number; mapped: number; wording: number }; subjects: { subject: string; count: number; tasks: number }[]; note: string | null;
-  fix: string; fix_plain: string; next_step: string;
-}
-export interface CausesReport { schema: string; window: { runs_read: number; ok: number; blamed: number; skipped: Record<string, number> }; groups: CauseGroup[] }
-export const getCauses = (repo: string | null, f: ViewFilter = {}): Promise<CausesReport> => get<CausesReport>(`/v1/improve/causes${filterQs({ runner: f.runner, actor: f.actor, model: f.model, since: f.since }, { repo })}`); // HUB FILTERS R2
 
 /** GET /v1/pr-state: the last GitHub state read for each run's pull request. A url absent from states is unknown (or being checked while `checking` is true). */
 export interface PrStateEntry { state: "merged" | "open" | "closed"; merged_at: string | null; checked_at: string }
@@ -563,7 +545,6 @@ export const makeInvite = (org: InOrg, role: string, expiresHours?: number): Pro
 export const takeBackInvite = (org: InOrg, id: string): Promise<unknown> => sendJson("DELETE", `/v1/org/invites/${encodeURIComponent(id)}${filterQs({}, { org })}`, {});
 export interface Member { user_id: string; role: string; email: string | null; name: string | null }
 type InOrg = string | undefined;
-export const getMembers = (org?: InOrg): Promise<{ org: string; members: Member[] }> => get(`/v1/org/members${filterQs({}, { org })}`);
 /** add: a person this Hub does not know yet is added; without it they are refused. */
 export const setRole = (org: InOrg, user: string, role: string, add = false): Promise<unknown> => sendJson("PUT", `/v1/org/members/${encodeURIComponent(user)}${filterQs({}, { org })}`, { role, ...(add ? { add } : {}) });
 export const removeMember = (org: InOrg, user: string): Promise<unknown> => sendJson("DELETE", `/v1/org/members/${encodeURIComponent(user)}${filterQs({}, { org })}`, {});
@@ -634,7 +615,6 @@ export interface WorkItem {
 }
 /** The six words of a piece of work (PLAN 5.2), one for one state, everywhere. The six counts add up to all. */
 export type PieceState = "queued" | "running" | "waiting" | "ready" | "merged" | "closed";
-export const PIECE_STATES: readonly PieceState[] = ["queued", "running", "waiting", "ready", "merged", "closed"];
 export type ClosedBecause = "stopped" | "done" | "given_up" | "pr_closed" | "seen";
 export type ProofLabel = "verified" | "tested" | "not_proven" | "failed" | "not_checked";
 /** sig: whether this Hub checked the signature of the run. missing: on a row whose promises are all met and which is still no pass, what the run names as missing; null when it names nothing, absent on every other row. */
@@ -1124,8 +1104,6 @@ export const deliveryOn = (repo: string, ask: DeliveryOnAsk = {}): Promise<strin
 export const startRepair = (repo: string, change: string): Promise<string> => shipPost("/v1/ship/delivery/repair", { repo, change });
 export const deliveryOff = (repo: string): Promise<string> => shipPost("/v1/ship/delivery/off", { repo });
 export const deliveryUndo = (repo: string, change: string, step: number): Promise<string> => shipPost("/v1/ship/delivery/undo", { repo, change, step });
-export const deliveryYes = (repo: string, target: string, commit: string, confirm: string): Promise<string> => shipPost("/v1/ship/delivery/yes", { repo, target, commit, confirm });
-export const deliveryWrongCall = (repo: string, change: string): Promise<string> => shipPost("/v1/ship/delivery/wrong-call", { repo, change });
 export const getJourneys = (repo: string): Promise<JourneysState> => get<JourneysState>(`/v1/ship/journeys?repo=${encodeURIComponent(repo)}`);
 export const journeysPropose = (repo: string): Promise<string> => shipPost("/v1/ship/journeys/propose", { repo });
 export const journeysConfirm = (repo: string, id: string): Promise<string> => shipPost("/v1/ship/journeys/confirm", { repo, id });

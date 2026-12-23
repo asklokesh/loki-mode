@@ -387,10 +387,6 @@ export const isOrgTab = (s: string | undefined): s is OrgTab => ORG_TABS.some(([
 /** Whether these pages are for the person signed in: the Hub's owner, or somebody whose role holds org:admin. The server refuses the rest as well; this keeps a
  *  person who may not use them from being shown a way in. */
 export const mayAdminister = (who: WhoAmI | null): boolean => who?.kind === "owner" || (who?.scopes ?? []).includes("org:admin");
-/** Whether the company's figures are for them: the Hub's owner, or a person with a role in the company, who may be no admin of their own organisation. */
-export const mayReadCompany = (who: WhoAmI | null): boolean => who?.kind === "owner" || !!who?.company;
-/** The pages of the organisation this person has a way into. */
-export const orgTabsOf = (who: WhoAmI | null): [OrgTab, string][] => ORG_TABS.filter(([k]) => (k === "company" ? mayReadCompany(who) : mayAdminister(who)));
 /** The terminal command that does what a page does not. */
 export const ORG_CLI: Record<"members" | "tokens", string> = {
   members: "loki control tenancy member add <org> <user> --role <owner|admin|operator|member|viewer>",
@@ -425,10 +421,6 @@ export function workTone(label: string | null | undefined): WorkTone {
 export function workLabelText(label: string | null | undefined): string { return labelWord(label); }
 /** The chip class for a work label: ok, warn, bad, run and idle are the run chip's classes; TESTED uses the accent (c-rev). */
 
-/** The label pills over a list, as GET /v1/work takes them (label=). */
-export type WorkFilter = "all" | "review" | "work" | "verified";
-export const WORK_FILTERS: [WorkFilter, string][] = [["all", "Any label"], ["review", "Tested"], ["work", "Needs work"], ["verified", "Verified"]];
-
 /** What built a run, in one short line from its statement fields ("opencode 1.4 on gpt-5, isolation container"); a field the run did not record says "not recorded". */
 export function builtBy(s: Pick<RunStatement, "adapter" | "adapter_version" | "model" | "isolation_tier">): string {
   const adapter = s.adapter ? `${s.adapter}${s.adapter_version ? ` ${s.adapter_version}` : ""}` : "adapter not recorded";
@@ -439,16 +431,12 @@ export const modelsLine = (events: readonly { type: string; data: Record<string,
 /** A piece of work's title. Work whose run has read no task yet has none (the server sends the run's id then): that is said in words, the id stands in the line below. */
 export const untitled = (i: Pick<WorkItem, "title" | "issue_ref" | "latest">): boolean => !i.issue_ref && (!i.title || i.title === i.latest.run_id);
 export const workTitle = (i: Pick<WorkItem, "title" | "issue_ref" | "latest">): string => (untitled(i) ? (i.latest.ended_at ? "Ended before its task was read" : "Reading its task") : i.title || i.issue_ref!);
-export const attemptsText = (n: number): string => `${n} attempt${n === 1 ? "" : "s"}`;
 /** The line under a list's heading, from the server's totals: "3 pieces of work, 11 attempts." */
 export function workSub(items: number, runs: number, fallback: string, goals = 0): string {
   const g = goals > 0 ? `${goals} long goal${goals === 1 ? "" : "s"}` : "";
   if (items === 0) return g ? `${g}.` : fallback;
   return `${g ? `${g} and ` : ""}${items} piece${items === 1 ? "" : "s"} of work${runs > items ? `, ${runs} attempts` : ""}.`;
 }
-/** The line for rows that are not work (a Loki command recorded as a run). */
-export const hiddenText = (count: number, shown: boolean): string =>
-  shown ? `Showing ${count} row${count === 1 ? "" : "s"} that ${count === 1 ? "is" : "are"} not work.` : `Hidden: ${count} row${count === 1 ? "" : "s"} that ${count === 1 ? "is" : "are"} not work.`;
 // ---- The work page (#work/<change_id>): what a control can do, the three item groups, a start's state, a continued attempt ----
 export type WorkAction = "fix" | "continue" | "again" | "stop" | "publish" | "delete" | "start";
 const NO_ACT = "this Hub is not open on the machine that serves it with actions on, so it can only show work. Open it there, or run the command in a terminal";

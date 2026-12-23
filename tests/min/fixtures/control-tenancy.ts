@@ -29,6 +29,7 @@ const CP = join(ROOT, "packages/control-plane/src");
 const { createApp } = await import(join(CP, "server/app.ts"));
 const auth = await import(join(CP, "server/auth.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
+const { holdTo } = await import(join(CP, "db/company.ts"));
 const { routeModules } = await import(join(CP, "server/routes/index.ts"));
 const { openDb } = await import(join(CP, "db/migrate.ts"));
 const schema = await import(join(CP, "db/schema.ts"));
@@ -1017,6 +1018,16 @@ await leg("sessions: the owner's browsers are listed, one ends, and DELETE /v1/s
   eq([moved.status, LKB.test(tab), (await hit(t, "POST", "/v1/sessions", { tok: tab })).status, (await hit(t, "POST", "/v1/sessions", { tok: OWNER, peer: "10.1.2.3" })).status], [200, true, 403, 403], "a tab holding the Hub's token moves to its own sign-in; nothing else does");
   const ids2 = tenants(t.db), other = ten.createToken(t.db, { orgId: "acme", name: "signin-extra", userId: "alice" }).token;
   eq([(await hit(t, "GET", "/v1/sessions", { tok: other })).json.sessions.length, (await hit(t, "DELETE", "/v1/sessions", { tok: other })).json.ended, (await hit(t, "GET", "/v1/whoami", { tok: ids2.alice.token })).status], [1, 1, 200], "a person ends their own sign-ins only (an API token they made stays)");
+});
+await leg("startRight: role, narrowing, a removed member, the owner and a stricter test of the role", async () => {
+  const db = door().t.db;
+  const may = (who: string, repo = "acme/api", roleMay?: () => boolean) => ten.startRight(db, "acme", who, [repo], roleMay);
+  tenants(db);
+  eq([may("alice", "acme/x"), may("vic"), may("owner"), may("alice", "acme/api", () => false)], ["ok", "no_right", "ok", "no_right"], "wide");
+  holdTo(db, { org: "acme", userId: "alice", teams: [], repos: ["acme/api"], by: "ada" });
+  eq([may("alice", "ACME/api"), may("alice", "acme/x")], ["ok", "no_right"], "held");
+  ten.removeMembership(db, { orgId: "acme", userId: "alice" });
+  eq(may("alice"), "gone", "removed");
 });
 
 t.close();
