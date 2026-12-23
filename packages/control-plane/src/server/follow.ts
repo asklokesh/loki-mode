@@ -2,12 +2,16 @@
 // outcomes on a clock for the repositories of its own machine, and repos.ts holds the older ledger this is to replace. Reads the forge only, no model.
 // The reader is the record follower (loki-ts util/receipt_record.ts refreshOutcomes); the rows go where Montrics already reads them (routes/company.ts).
 import { eq } from "drizzle-orm";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { cardParts, hubParts, type CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
 import { mayBeArmed, readRecords, type DeliverStep } from "../../../../loki-ts/src/ship/deliver.ts";
 import { shipRecordDir } from "../../../../loki-ts/src/ship/ledger.ts";
 import { deliverState } from "../../../../loki-ts/src/ship/merge_policy.ts";
-import { outcomesOn, refreshOutcomes, type OutcomeChange } from "../../../../loki-ts/src/util/receipt_record.ts";
+import { outcomeRows, outcomesOn, refreshOutcomes, type OutcomeChange } from "../../../../loki-ts/src/util/receipt_record.ts";
+import { proposeFromTakenBack } from "../../../../loki-ts/src/util/pr_lessons.ts";
 import { repoId } from "../../../../loki-ts/src/util/repo_record.ts";
+import { safeGit } from "../../../../loki-ts/src/util/safe_git.ts";
 import type { Db } from "../db/migrate.ts";
 import { runs, scorecards } from "../db/schema.ts";
 import { tenantOf } from "../db/tenancy.ts";
@@ -44,6 +48,39 @@ function record(db: Db, repo: string, c: OutcomeChange): void {
     kind: "outcome.changed", target: run ? `${run.sourceId}/${c.run_id}` : c.pr_url, result: "ok", org: tenantOf(db, repo) ?? undefined,
     detail: JSON.stringify({ trace_id: run?.traceId ?? null, source: run?.sourceId ?? null, run: c.run_id, goal: run?.goalId ?? null, work: run?.changeId ?? null, session: null, say }),
   });
+}
+
+const TAKEN_BACK: ReadonlySet<string | null> = new Set(["reverted", "rolled back"]);
+
+/** The title and files of what a run delivered: its commit, named by the receipt the repository record holds. Empty when not known here. */
+async function deliveredWork(repoDir: string, runId: string, env: NodeJS.ProcessEnv): Promise<{ title: string; files: string[] }> {
+  const rec = await outcomeRows(repoDir, env);
+  const run = rec?.runs.find((r) => r.start.run_id === runId && r.end?.copy);
+  if (!rec || !run?.end?.copy) return { title: "", files: [] };
+  try {
+    const got = JSON.parse(readFileSync(join(rec.dir, run.end.copy, "receipt.json"), "utf8")) as { base_sha?: unknown; head_sha?: unknown };
+    const base = String(got.base_sha), head = String(got.head_sha);
+    if (!/^[0-9a-f]{7,64}$/.test(base) || !/^[0-9a-f]{7,64}$/.test(head)) return { title: "", files: [] };
+    const title = safeGit(repoDir, ["log", "-1", "--format=%s", head]).trim().replace(/^loki: /, "");
+    const files = safeGit(repoDir, ["diff", "--name-only", base, head]).split("\n").filter(Boolean);
+    return { title, files };
+  } catch {
+    return { title: "", files: [] };
+  }
+}
+
+/** A change that was merged and then reverted or rolled back leaves one proposed note. A failure is said once and the follow goes on. */
+async function teach(repoDir: string, repo: string, c: OutcomeChange, env: NodeJS.ProcessEnv): Promise<void> {
+  if (!TAKEN_BACK.has(c.now) || TAKEN_BACK.has(c.was)) return;
+  try {
+    const number = /(\d+)\/?$/.exec(c.pr_url)?.[1];
+    if (!number) return;
+    const pr = `${repo}#${number}`;
+    const work = await deliveredWork(repoDir, c.run_id, env);
+    proposeFromTakenBack(repoDir, { run_id: c.run_id, pr, pr_url: c.pr_url, how: c.now as "reverted" | "rolled back", title: work.title || pr, files: work.files });
+  } catch (e) {
+    process.stderr.write(`loki-control: no note for ${c.pr_url}: ${e instanceof Error ? e.message : String(e)}\n`);
+  }
 }
 
 interface Delivering { dir: string; repo: string; org: string | null; on: boolean }
@@ -130,7 +167,10 @@ export async function followLocal(db: Db, o: { now?: number; refresh?: typeof re
       out.read += got.read;
       out.changed += got.changed.length;
       const repo = key.split("/").slice(1).join("/");
-      for (const c of got.changed) record(db, repo, c);
+      for (const c of got.changed) {
+        record(db, repo, c);
+        await teach(r.realpath, repo, c, env);
+      }
       const p = await parts(r.realpath, env);
       if (p) {
         const kept = hubParts(p);
