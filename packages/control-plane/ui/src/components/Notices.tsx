@@ -1,0 +1,50 @@
+// Notices on this device: one switch, this person's devices and a test. New file: no screen part holds a person's notice choice.
+import { useCallback, useEffect, useState } from "react";
+import { deviceEndpoint, disable, enable, getPush, removeSub, supported, testPush, type PushAnswer } from "../lib/push";
+import { Button, Switch } from "./Controls";
+import { Loading, Note, plainTimes, Unread } from "./Status";
+import { ListRow, ListRows } from "./Table";
+
+const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+export function Notices() {
+  const [data, setData] = useState<PushAnswer | null>(null), [err, setErr] = useState<string | null>(null), [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  const [here, setHere] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const load = useCallback(() => {
+    setErr(null);
+    getPush().then(setData, (e) => setErr(why(e)));
+    void deviceEndpoint().then(setHere, () => setHere(null));
+  }, []);
+  useEffect(load, [load]);
+  const change = (p: Promise<PushAnswer>) => {
+    setBusy(true);
+    void p.then(async (a) => {
+      setData(a);
+      setSaid({ ok: true, text: a.say });
+      setHere(await deviceEndpoint());
+    }).catch((e) => setSaid({ ok: false, text: why(e) })).finally(() => setBusy(false));
+  };
+  if (err) return <Unread what="The notices could not be read." details={err} retry={load} />;
+  if (!data) return <Loading what="Reading the notices" />;
+  const on = data.subs.some((s) => s.endpoint === here);
+  const whyNot = data.why_not ?? (supported() ? null : "This browser takes no notices from the Hub.");
+  return (
+    <section className="lk-blocks" aria-label="Notices on this device">
+      <h2>Notices on this device</h2>
+      <p>{data.say}</p>
+      {whyNot && whyNot !== data.say ? <Note tone="bad">{whyNot}</Note> : null}
+      <Switch label="Tell me when Loki needs me" checked={on} disabled={busy || (!on && (!!whyNot || !data.can.subscribe))} onChange={(v) => change(v ? enable(data.key) : disable(data.subs))} />
+      {data.subs.length > 0 ? (
+        <ListRows label="Your devices">
+          {data.subs.map((s) => (
+            <ListRow key={s.id} icon="inbox" title={s.endpoint === here ? `${s.label} (this one)` : s.label}
+              facts={s.last_error ?? (s.last_ok_at ? `Last notice ${plainTimes(s.last_ok_at)}` : "No notice sent yet")}
+              right={<Button kind="harm" small busy={busy} onClick={() => change(removeSub(s.id))}>Remove</Button>} />
+          ))}
+        </ListRows>
+      ) : null}
+      {data.subs.length > 0 ? <Button busy={busy} onClick={() => change(testPush())}>Test</Button> : null}
+      {said ? <Note tone={said.ok ? "ok" : "bad"}>{said.text}</Note> : null}
+    </section>
+  );
+}
