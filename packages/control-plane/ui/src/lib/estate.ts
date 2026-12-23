@@ -1,0 +1,11 @@
+// The estate calls and their shape. New file: the calls of routes/estate.ts have no other owner.
+import { sendJson } from "../api";
+import { hubGet } from "./pages";
+
+export interface EstateRule { id: string; key: string; version: string; by: string; yes: number; no: number; not_read: number; ask: string }
+export interface EstateRow { repo: string; facts: { key: string; value: string; evidence: string }[]; at: string }
+export interface EstateAnswer { rules: EstateRule[]; rows: EstateRow[]; say: string; can: { rule: boolean } }
+
+export const getEstate = (): Promise<EstateAnswer> => hubGet<EstateAnswer>("/v1/estate");
+export const addRule = (key: string, version: string): Promise<EstateAnswer> => sendJson("PUT", "/v1/estate/rules", { key, version });
+export const removeRule = (id: string): Promise<EstateAnswer> => sendJson("DELETE", `/v1/estate/rules/${encodeURIComponent(id)}`, {});
