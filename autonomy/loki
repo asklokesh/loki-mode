@@ -7096,6 +7096,7 @@ cmd_demo() {
         local rcpt_cmd="loki verify --pubkey $rcpt_key $rcpt"
         echo ""
         echo -e "${BOLD}Verify it yourself (offline, real verifier):${NC}"
+        echo "This sample comes from a run of the engine and its checks in which a script stood in for the model: no model was called."
         if [ ! -f "$rcpt" ] || [ ! -f "$rcpt_dir/events.jsonl" ] || [ ! -f "$rcpt_key" ]; then
             echo "UNCHECKED: the bundled sealed receipt, event log or public key is missing."
             echo "  Command: $rcpt_cmd"

@@ -275,3 +275,11 @@ fbe8b6289fec1e9acae3e96d6a8064825b4b01c8:tests/min/fixtures/control-connections.
 a28ddf3c61805f1bd7f1593fc3c7901efdc30509:tests/min/fixtures/control-connections.ts:generic-api-key:173
 284b310e5bde1c2a0148bb6cfcf496ca77a72cf5:tests/min/fixtures/holes-findings.ts:generic-api-key:54
 736ea53434e9767b7da3ff44f7019265a475b99c:tests/min/fixtures/holes-findings.ts:generic-api-key:54
+c21a714a339e58ca09fe2318cc1481cb97202620:skills/fixtures/demo-receipt/receipt.json:jwt:295
+c21a714a339e58ca09fe2318cc1481cb97202620:skills/fixtures/demo-receipt/events.jsonl:generic-api-key:27
+c21a714a339e58ca09fe2318cc1481cb97202620:tests/min/fixtures/receipt-without-proof/receipt.json:jwt:114
+c21a714a339e58ca09fe2318cc1481cb97202620:tests/min/fixtures/receipt-without-proof/events.jsonl:generic-api-key:6
+af1db07a98150eaba267bd268d4e581f3013b586:skills/fixtures/demo-receipt/receipt.json:jwt:295
+af1db07a98150eaba267bd268d4e581f3013b586:skills/fixtures/demo-receipt/events.jsonl:generic-api-key:27
+af1db07a98150eaba267bd268d4e581f3013b586:tests/min/fixtures/receipt-without-proof/receipt.json:jwt:114
+af1db07a98150eaba267bd268d4e581f3013b586:tests/min/fixtures/receipt-without-proof/events.jsonl:generic-api-key:6
