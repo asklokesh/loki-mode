@@ -302,27 +302,16 @@ Loki does not forward these to a SIEM; ship the files with your own tooling (see
 
 ## Integration Patterns
 
-### Slack Notifications
+### Chat, Email and Screen Notices
 
 ```bash
-export LOKI_SLACK_WEBHOOK="https://hooks.slack.com/services/T00/B00/xxx"
+export LOKI_SLACK_WEBHOOK_URL="https://hooks.slack.com/services/T00/B00/xxx"
 
-# Test
-loki notify test "Loki Mode connected!"
-
-# Automatic notifications on:
-# - Session start
-# - Task completion
-# - Errors
-# - Session end
+# Send a test notice through each channel that is set
+loki control notify test
 ```
 
-### Discord Notifications
-
-```bash
-export LOKI_DISCORD_WEBHOOK="https://discord.com/api/webhooks/xxx/yyy"
-loki notify status
-```
+A run then sends a notice when it asks a question, is blocked, opens a pull request or finishes. See [[Notifications]] for the other channels.
 
 ### Custom Webhook Integration
 

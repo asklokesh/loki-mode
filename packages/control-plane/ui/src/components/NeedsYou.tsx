@@ -312,7 +312,9 @@ function MergeGroup({ cards, onDone }: { cards: MergeCard[]; onDone: () => void 
         setSaid((had) => [...had, { repo, t: r.say, bad: r.left.length > 0 }]);
         setLeft((had) => ({ ...had, ...Object.fromEntries(r.left.map((x) => [`${repo} ${x.change}`, x.say])) }));
       } catch (e) {
+        const none = e instanceof HttpError && Array.isArray(e.body?.["left"]) ? (e.body["left"] as ManyAnswer["left"]) : [];
         setSaid((had) => [...had, { repo, t: (e as Error).message, bad: true }]);
+        setLeft((had) => ({ ...had, ...Object.fromEntries(none.map((x) => [`${repo} ${x.change}`, x.say])) }));
       }
     }
     setBusy(false);

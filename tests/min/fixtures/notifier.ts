@@ -31,7 +31,7 @@ const smtp: Server = createServer((c) => {
 await new Promise<void>((r) => smtp.listen(0, "127.0.0.1", r));
 const dead = await new Promise<number>((r) => { const t = createServer(); t.listen(0, "127.0.0.1", () => { const p = (t.address() as { port: number }).port; t.close(() => r(p)); }); });
 const base = `http://127.0.0.1:${http.port}`, smtpUrl = `smtp://loki:${PASS}@127.0.0.1:${(smtp.address() as { port: number }).port}`;
-const env = { HOME: home, LOKI_CONTROL: "0", LOKI_WEBHOOK_URL: `${base}/hook`, LOKI_WEBHOOK_SECRET: SECRET, LOKI_SMTP_URL: smtpUrl, LOKI_NOTIFY_EMAIL_TO: "me@stand-in.test", LOKI_NOTIFY_EMAIL_FROM: "loki@stand-in.test", LOKI_SLACK_WEBHOOK_URL: `${base}/slack`, LOKI_TEAMS_WEBHOOK_URL: `${base}/teams` } as NodeJS.ProcessEnv;
+const env = { HOME: home, LOKI_CONTROL: "0", LOKI_NOTIFY_DESKTOP: "0", LOKI_WEBHOOK_URL: `${base}/hook`, LOKI_WEBHOOK_SECRET: SECRET, LOKI_SMTP_URL: smtpUrl, LOKI_NOTIFY_EMAIL_TO: "me@stand-in.test", LOKI_NOTIFY_EMAIL_FROM: "loki@stand-in.test", LOKI_SLACK_WEBHOOK_URL: `${base}/slack`, LOKI_TEAMS_WEBHOOK_URL: `${base}/teams` } as NodeJS.ProcessEnv;
 const notice = { id: "n_1", kind: "finished" as const, title: "Loki run r1: VERIFIED", lines: [["Done", "the change is made"], ["Left", "nothing"], ["Who", "nobody"], ["Next", "merge it"]] as [string, string][], link: "http://127.0.0.1:47821/needs?answer=yes&token=abc123#x" };
 
 const rs = await n.sendNotice(notice, env);
@@ -95,6 +95,6 @@ status = 409;
 const direct = await n.sendNotice(opened, viaEnv, ids);
 say("a Hub with no channel leaves the direct sends as they were", asked === 2 && direct.length === 4);
 hubStand.stop(true);
-say("no notice on the screen without a terminal, or when it is turned off", n.NOTIFIERS.desktop?.address(env) === null && n.NOTIFIERS.desktop?.address({ ...env, LOKI_NOTIFY_DESKTOP: "0" }) === null);
+say("no notice on the screen without a terminal, or when it is turned off", (process.stdout.isTTY === true || n.NOTIFIERS.desktop?.address({ ...env, LOKI_NOTIFY_DESKTOP: undefined }) === null) && n.NOTIFIERS.desktop?.address(env) === null);
 
 http.stop(true); smtp.close(); rmSync(home, { recursive: true, force: true });

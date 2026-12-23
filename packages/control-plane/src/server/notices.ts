@@ -46,7 +46,7 @@ export function peopleToTell(db: Db, org: string, hubOrder: readonly string[]): 
 /** Sends a question or a blocked notice once to each channel that people chose, however many chose it, and keeps for each person what became of it. */
 export async function sendForQuestion(db: Db, notice: Notice, ids: NoticeIds, org: string | null, env: NodeJS.ProcessEnv = process.env): Promise<Sent> {
   if (!channelsOf(db, org)) return { status: 409, code: "no_channel", error: "the channels of this Hub belong to another organisation, so it sends nothing; the run sends by itself" };
-  const hubOrder = noticeOrder(env), orgKey = org ?? ownerOrg(db) ?? "", key = questionKey(notice);
+  const hubOrder = noticeOrder(env).filter((c) => c !== "desktop"), orgKey = org ?? ownerOrg(db) ?? "", key = questionKey(notice);
   if (hubOrder.length === 0) return { status: 409, code: "no_channel", error: "no channel is set on this Hub, so it sends nothing; the run sends by itself" };
   return alone(`${orgKey}|${key}`, async () => {
     const kept = deliveriesOf(db, orgKey, { question_key: key, limit: 500 });

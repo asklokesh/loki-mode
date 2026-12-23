@@ -262,7 +262,7 @@ await leg("with the queue off a yes in chat or in Talk starts the work on this m
     await chat.mention(l.url, { user: "U2", text: "yes", thread: "2.2" }); await said(/Nothing of yours waits/);
     eq(begun.length, 0, "another person's yes starts nothing");
     await Promise.all([chat.mention(l.url, { user: "U1", text: "yes", thread: "2.2" }), chat.mention(l.url, { user: "U1", text: "Yes!", thread: "2.2" })]);
-    ok(/^Started on the computer that runs this Hub: here-/.test(await said(/^Started/)), "started, with the id of the work"); await Bun.sleep(100);
+    ok(/^Started: [^\n]*It runs on the computer that runs this Hub: here-/.test(await said(/^Started/)), "started, with the id of the work"); await Bun.sleep(100);
     eq([begun.length, begun[0]!.cwd.endsWith("/local/repo"), begun[0]!.env.LOKI_ACTOR], [1, true, "ann"], "two yeses, one start, as the person");
     const work = begun[0]!.env.LOKI_CHANGE_ID!;
     ok((await api(l, "GET", `/v1/chat/thread?work=${encodeURIComponent(work)}`, OWNER)).json.lines.length >= 4, "the page of the work shows the thread");

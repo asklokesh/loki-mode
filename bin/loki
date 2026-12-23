@@ -663,6 +663,7 @@ _loki_removed_suffix() {
         bench) printf '%s' 'Use: loki report scorecard' ;;
         syslog) printf '%s' 'Use: loki audit stream add NAME --to syslog+tls://HOST:PORT' ;;
         failover) printf '%s' 'It configured the removed legacy loop; use: loki start "<goal>"' ;;
+        notify) printf '%s' 'Notices of a run need no command; loki doctor --parts names the channels, loki control notify test sends a test notice' ;;
         *) return 1 ;;
     esac
 }

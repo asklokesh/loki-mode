@@ -56,7 +56,7 @@ Commands:
                                  Runs (who or what started each, from a terminal or a job, and the kind of login), actions through the Hub
                                  and policy decisions, oldest first, for your own tools (also: loki audit export)
   notify test [--channel NAME] [--json]
-                                 Send a test notice through each channel that is set (webhook, email, slack, teams); exit 0 only when one arrived and none failed
+                                 Send a test notice through each channel that is set (webhook, email, slack, teams, desktop); exit 0 only when one arrived and none failed
   audit stream add NAME --to https://...|syslog+tls://HOST:PORT | list | remove NAME
                                  Send the same records to your security team's system as they come (also: loki audit stream)
   copy --to postgres://USER@HOST/DB [--db PATH]

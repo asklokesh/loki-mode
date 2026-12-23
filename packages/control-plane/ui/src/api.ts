@@ -139,8 +139,9 @@ const authHeaders = (extra: Record<string, string> = {}): Record<string, string>
 /** Raised for any non-2xx answer. message is always a sentence a person can act on, never a bare "HTTP 404". */
 export class HttpError extends Error {
   /** code: the server's machine-readable reason when it sent one (scope_missing, owner_no_org, change_not_found, ...), so a view can word it.
-   *  parts: the four things the server sends apart with every error (src/server/error_words.ts); absent on an older server. */
-  constructor(readonly status: number, message: string, readonly code?: string, readonly parts?: ErrorParts) { super(message); }
+   *  parts: the four things the server sends apart with every error (src/server/error_words.ts); absent on an older server.
+   *  body: the whole answer, for a route that says more than one sentence (merge-many names each change it left). */
+  constructor(readonly status: number, message: string, readonly code?: string, readonly parts?: ErrorParts, readonly body?: Record<string, unknown>) { super(message); }
 }
 
 /** What an error shows: one plain sentence, who fixes it, what they do, and the route's own text for a Details fold. */
@@ -201,7 +202,7 @@ export async function failIfNotOk(res: Response): Promise<void> {
   const j = (await res.clone().json().catch(() => ({}))) as Record<string, unknown>;
   const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
   const said = str(j.error) ?? str(j.say) ?? str(j.message), code = str(j.code), sentence = await explainHttp(res.status, said, code, str(j.repo));
-  throw new HttpError(res.status, res.status === 409 && said && code !== "cli_refused" ? refusalSentence(sentence) : sentence, code, partsOf(j));
+  throw new HttpError(res.status, res.status === 409 && said && code !== "cli_refused" ? refusalSentence(sentence) : sentence, code, partsOf(j), j);
 }
 
 export async function get<T>(path: string): Promise<T> {

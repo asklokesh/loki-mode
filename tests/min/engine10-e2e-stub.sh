@@ -7048,7 +7048,7 @@ console.log(had, again, i.priorProof(run) !== null, fs.readFileSync(run + "/loki
 # NOTICES (lane notices): one notifier, four channels, against stand-ins on this machine (a loopback receiver, a mail catcher on a socket, a stand-in chat address).
 NT="$T/notifier"; mkdir -p "$NT/home"
 o="$(env HOME="$NT/home" bun "$ROOT/tests/min/fixtures/notifier.ts" "$ROOT" "$NT" 2>&1)"
-[ "$(grep -c '^ok ' <<< "$o")" = 18 ] && ! grep -q '^NO ' <<< "$o" && ok "notices: four channels deliver to stand-ins, both webhook signatures hold on one body, a failing channel does not stop the next, the link carries no answer, no secret or address is printed, and a channel turned off gets nothing" || bad "notices: $o"
+[ "$(grep -c '^ok ' <<< "$o")" = 21 ] && ! grep -q '^NO ' <<< "$o" && ok "notices: four channels deliver to stand-ins, both webhook signatures hold on one body, a failing channel does not stop the next, the link carries no answer, no secret or address is printed, and a channel turned off gets nothing" || bad "notices: $o"
 
 # QUOTED (lane quoted): quoteIn is the one test of "the quote is there"; placeOf records where a review finding points (a record only); the line check's reader holds only what it quotes.
 # Plants: quoted.ts quoteIn drops the length rule (the short-quote cell goes red); xreview.ts withPlaces filters on level (the splitFlags cell goes red); quoted.ts askedResult holds on one reading (the one-alone cell goes red).

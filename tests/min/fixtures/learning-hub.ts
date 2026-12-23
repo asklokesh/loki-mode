@@ -163,7 +163,7 @@ await row("H12 a person who may start work is refused delivery on, journey confi
 await row("H13 an agent credential gets 403 on every delivery and journey act", async () => {
   const agent = mintAgentToken(SHA, { v: 1, run: "r1", session: "it1", for: "ada", exp: Math.floor(Date.now() / 1000) + 600, role: "builder" });
   const before = ran.length;
-  for (const path of ["delivery/on", "delivery/off", "delivery/undo", "delivery/merge", "delivery/unmerge", "delivery/yes", "delivery/wrong-call", "journeys/propose", "journeys/confirm", "journeys/remove", "journeys/check"])
+  for (const path of ["delivery/on", "delivery/off", "delivery/undo", "delivery/merge", "delivery/merge-many", "delivery/unmerge", "delivery/yes", "delivery/wrong-call", "journeys/propose", "journeys/confirm", "journeys/remove", "journeys/check"])
     eq((await api("POST", `/v1/ship/${path}`, agent, { repo: "acme/api" })).status, 403, path);
   eq(ran.length, before, "no command ran");
 });

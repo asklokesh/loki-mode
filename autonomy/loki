@@ -10737,7 +10737,7 @@ main() {
             cmd_sandbox "$@"
             ;;
         notify)
-            echo "loki notify was removed. Notices of a run are set once: loki doctor names the channels, and a terminal shows one on this computer by itself. Send a test notice with: loki control notify test" >&2
+            echo "loki notify was removed. Notices of a run are set once: loki doctor --parts names the channels, and a terminal shows one on this computer by itself. Send a test notice with: loki control notify test" >&2
             exit 2
             ;;
         github)
