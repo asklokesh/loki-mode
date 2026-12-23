@@ -1858,6 +1858,14 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const w = await ask("/v1/workspace"); eq([w.folders, JSON.stringify(w).includes(box)], [{ [folderSource]: "plain-folder" }, false], "folder name, never its path");
   });
 
+  await leg("needs: ?repo=owner/name keeps the cards stored as github.com/owner/name", async () => {
+    const t = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true, ghImpl: async () => ({ code: 1, stdout: "", stderr: "stub" }) });
+    const call = async (path: string, body?: unknown) => (await t.app.request(`http://127.0.0.1${path}`, { method: body ? "POST" : "GET", headers: { host: "127.0.0.1", "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }, peer)).json();
+    const ev = (seq: number, type: string, d: Record<string, unknown>) => ({ v: 1, seq, ts: new Date().toISOString(), run: "w1", type, stage: null, data: d });
+    await call("/v1/ingest", { source: "s1", run_id: "w1", events: [ev(0, "run.started", { provider: "claude", model: "haiku", task_source: "text", origin_repo: "github.com/acme/shop" }), ev(1, "watch.paused", { why: "it read a key" })] });
+    const cards = async (q: string) => ((await call(`/v1/needs${q}`)) as { items: { id: string }[] }).items.filter((i) => i.id.startsWith("watch:")).length;
+    eq([await cards(""), await cards("?repo=github.com%2Facme%2Fshop"), await cards("?repo=acme%2Fshop"), await cards("?repo=ACME%2FShop"), await cards("?repo=shop"), await cards("?repo=other%2Fshop")], [1, 1, 1, 1, 1, 0], "both forms of the repository's name");
+  });
   await leg("frame D12b: the repository filter of the work index finds work in a folder with no git remote by the folder's name, only for a reader who may see it", async () => {
     const total = async (repo: string): Promise<number> => { const a = await ask(`/v1/work?state=all&repo=${repo}`); if (typeof a.total !== "number") throw new Error(`no list: ${JSON.stringify(a).slice(0, 200)}`); return a.total; };
     eq([await total("plain-folder"), await total("PLAIN-FOLDER"), await total("no-such-folder")], [1, 1, 0], "by the folder's name, any case");
