@@ -214,6 +214,18 @@ const tu = (id: string, name: string, mid: string) => ({ type: "assistant", mess
 await consumeSdkStream([tu("t1", "Read", "m1"), tu("t1", "Read", "m1"), tu("t2", "Grep", "m2"), tu("t3", "Glob", "m3"), tu("t4", "Edit", "m4"), tu("t5", "Read", "m5"), { type: "result", subtype: "success", total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 }, session_id: "s" }], { cwd: sdkDir, iteration: "it1", hookEventsEnabled: false, write: () => {} });
 out.stream_reads = JSON.parse(readFileSync(join(sdkDir, ".loki/metrics/result-cost-it1.json"), "utf8")).reads_before_first_edit;
 
+// COLD-TURNS: three answers (first, read above creation, creation above read). Red when the first answer is counted.
+const au = (mid: string, read: number, made: number) => ({ type: "assistant", message: { id: mid, content: [{ type: "text", text: "a" }], usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: read, cache_creation_input_tokens: made } } });
+await consumeSdkStream([au("c1", 0, 900), au("c2", 900, 100), au("c3", 100, 1100), { type: "result", subtype: "success", total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 }, session_id: "c" }], { cwd: sdkDir, iteration: "cold", hookEventsEnabled: false, write: () => {} });
+const coldRec = JSON.parse(readFileSync(join(sdkDir, ".loki/metrics/result-cost-cold.json"), "utf8"));
+out.cold_record = `${coldRec.cold_turns} ${coldRec.cold_tokens}`;
+const { stageShareText } = await import(join(SRC, "util/cost_breakdown.ts"));
+const costEv = (min: number, extra: Record<string, unknown>) => ({ type: "cost", stage: "implement", ts: new Date(Date.UTC(2026, 0, 1, 0, min)).toISOString(), data: { usd: 1, duration_ms: 1000, ...extra } });
+// Red when cacheTtlText stops reading cold_turns.
+out.cold_hint = stageShareText([costEv(0, { cold_turns: 3, cold_tokens: 1000000, longest_wait_s: 886 })]);
+// Red when the median gap rule is dropped for events without the field.
+out.cold_median = stageShareText([costEv(0, {}), costEv(7, {})]);
+
 const runs = join(T, "medruns");
 [0.5, 1, 0.25].forEach((r, i) => { mkdirSync(join(runs, `r${i}`), { recursive: true }); writeFileSync(join(runs, `r${i}`, "receipt.json"), JSON.stringify({ context: { context_recall: r } })); });
 mkdirSync(join(runs, "r9"), { recursive: true }); writeFileSync(join(runs, "r9", "receipt.json"), JSON.stringify({ verdict: "NOT_PROVEN" }));
@@ -637,9 +649,12 @@ eqv diet_no_tests yes "E6 diet: no test file spans in the pack"
 eqv tiny_null yes "L021 a budget too small for any body sends no pack (not an empty header)"
 eqv cov_record "0.667 0.5 3 3" "L022 contextCoverage: recall 2/3, precision 2/4, reads 3 (test and added files excluded, a deleted file counted)"
 eqv stream_reads 3 "L022 stream parser: 3 reads before the first edit (a repeated snapshot counts once, a later read not at all)"
+eqv cold_record "1 1100" "COLD-TURNS: only an answer after the first that wrote more than it read is counted"
+rn() { local v; v="$(get "$1")"; case "$v" in *"$2"*) ok "$3";; *) bad "$3 ($1: got '$v', want it to contain '$2')";; esac; }
+rn cold_hint "implement (3 answers paid for the whole context again, 1.0M tokens, longest wait 886 s); LOKI_E10_CACHE_TTL=1h" "COLD-TURNS: the cost line says what the waiting cost"
+rn cold_median "implement (median gap 7m); LOKI_E10_CACHE_TTL=1h" "COLD-TURNS: a stage with no cold turn keeps the median rule"
 eqv median "0.5 3 4" "L022 median context recall over sealed runs (an unmeasured run counted as considered only)"
 
-rn() { local v; v="$(get "$1")"; case "$v" in *"$2"*) ok "$3";; *) bad "$3 ($1: got '$v', want it to contain '$2')";; esac; }
 rn rn_changeset '"@acme/core": patch' "L3 changeset: names the package of the relevant file, not the root"
 rn rn_changeset 'newest example: .changeset/new-fix.md' "L3 changeset: newest example by mtime, README excluded"
 rn rn_changeset_root '"rootpkg": patch' "L3 changeset: no relevant file falls back to the root package name"
