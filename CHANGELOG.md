@@ -5,6 +5,43 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.26.0 - Open the Hub from your phone, start runs from a saved environment, and nine more parts of the factory floor
+
+### New: each part is on a page you already have
+- **The Hub on your phone:** `loki dashboard share --phone`, or "Use it on my phone" in Settings, opens it over https on your network and prints a link that works once, for ten minutes, and signs the phone in as the owner. Loki makes and renews the certificate itself when you gave none. The sign-in is listed in Settings, where you can end it. Chat keys can be pasted from there.
+- **Saved environments:** `loki control env save` keeps the built environment of a repository after a ready scan. A run in a box starts from it and says so with the seconds the start took. If it cannot be restored, the run starts the way it did before and says that. The organization page lists each one with its age.
+- **Work that would collide waits:** with the footprint switch on, two pieces on one repository whose planned files meet are not built at once, and two whose files do not meet can be. The work list says what waits behind what and which files they share.
+- **A sorted backlog:** one press sorts every open issue of a repository into ready, needs one answer, too big, not for an agent, or same as another, each with its reason and the expected cost and time. It starts nothing and posts nothing.
+- **Point at the page:** `loki control preview up` serves a local preview of your app. Switch on Point, click a part of the page and type the change. It shows on the page of that work with its expected range and starts only on a yes for exactly that text.
+- **Your estate at a glance:** `loki control estate scan` reads which runtime and library versions each repository is on. Write a standing rule such as "this runtime at least this version" and see who complies, with the words of the change across repositories ready to copy.
+- **A budget per team:** give a team one shared pool with one owner. Work for that team's repositories stops when the pool is spent, and the cap per person stays as a guard inside it. The organization page shows spend per team.
+- **Did the number move:** name one number for a shipped change and a metrics source that speaks the open query interface. Loki reads it before and after the change went live and says "went from 41 to 3" or "did not change".
+- **Models compared per kind of change:** the model table and `loki metrics --by model` now show documents, tests, dependencies, schema, user interface and code as separate rows under each model.
+- **Events out:** name one address and what happens in the Hub arrives there as signed events in the open CloudEvents format, so your own systems can follow along.
+- **Move a service at its edge:** `loki modernize edge record` captures what an old service answers over HTTP and `edge replay` really sends the same requests to the new one, so use a test address, and shows the first difference. It works for a service in any language, Java and .NET included.
+
+### Changed: please read
+- After `share --phone` everyone on your network uses the https address; the old http address stops answering. The phone warns once, because this computer made the certificate.
+- The Hub adds new tables the first time it starts on this version, on SQLite and on Postgres.
+- The footprint rule, the backlog sort, the preview, the number reading and events out are off until an administrator turns each one on in Settings.
+- A run in a box starts from a saved environment only after somebody saved one with `loki control env save`. The switch in Settings decides whether the Hub lists it.
+- Only the owner of the Hub can name a secret, or an address on the Hub's own computer, for a number source or for events out.
+- With the footprint switch on, more than one piece can run on a repository at a time when their planned files do not meet. With it off, nothing changes.
+- A team pool, once set, can stop a start for that team's repositories. No pool exists until an administrator sets one.
+- A modernize plan no longer says only "left as it is" for a language Loki cannot move unit by unit; it names the edge commands.
+- A yes given for a pointed change counts only for the text that was shown; if the text changed, Loki asks again.
+
+### Not in this version
+- Saved environments are kept in a folder on the machine that runs the work. A registry, boxes kept warm on a cluster and a rebuild when main moves come later.
+- Loki does not yet land changes side by side or bring a change up to date when its base moves.
+- The backlog sort reads the issues of the code host with this Hub's own sign-in, so it is for the Hub's own organization. It asks no question on the issue and takes no work by itself.
+- The preview is local, and a first preview still takes the full road.
+- A standing rule shows who complies; Loki does not start the change from it yet.
+- Loki does not shift traffic, set flags, widen or take back a release by a number.
+- A model is still chosen across all kinds of change.
+- Events go to one address and a failed event is not sent again by itself.
+- Loki records and replays a service at its edge; it does not write the new part from the record by itself.
+
 ## v13.25.0 - Connect Slack from Settings, let Loki pick the model, and see the expected cost before every yes
 
 ### New: the parts from the last version now do the whole job
