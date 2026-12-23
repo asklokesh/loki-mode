@@ -24,7 +24,7 @@ export function Estate() {
   const starting = data.rules.find((r) => r.id === asking);
   const acts = (r: EstateRule) => <span className="lk-line">{r.started?.wide_id ? <a className="lk-tap" href={`#wide/${r.started.wide_id}`}>Change started</a> : null}{r.can?.start ? <Button small className="lk-tap" onClick={() => setAsking(r.id)}>Start this change</Button> : null}{data.can.rule ? <Button small className="lk-tap" onClick={() => change(removeRule(r.id))}>Remove</Button> : null}</span>;
   const rules: Column<EstateRule>[] = [
-    { key: "rule", label: "Rule", cell: (r) => <span><Tip text={`Written by ${r.by}`}><span className="lk-long">{r.key} at least {r.version}</span></Tip>{r.fell?.length ? <><br /><span className="lk-f2 lk-sm">{r.fell.length} fell below since the last start</span></> : null}{r.alone ? <><br /><span className="lk-long lk-f2 lk-sm">{r.alone}</span></> : null}</span> },
+    { key: "rule", label: "Rule", cell: (r) => <span><Tip text={`Written by ${r.by}`}><span className="lk-long">{r.key} at least {r.version}</span></Tip>{r.fell?.length ? <><br /><span className="lk-f2 lk-sm">{r.fell.length} fell below since the last start</span></> : null}</span> },
     { key: "yes", label: "Meets it", num: true, cell: (r) => r.yes },
     { key: "no", label: "Below it", num: true, cell: (r) => r.no },
     { key: "not_read", label: "Not read", num: true, cell: (r) => r.not_read },
@@ -42,8 +42,9 @@ export function Estate() {
       <p>{data.say}</p>
       {said ? <Note tone={said.ok ? "ok" : "bad"}>{said.text}</Note> : null}
       {data.rules.length > 0 ? <DataTable label="Rules" columns={rules} rows={data.rules} rowId={(r) => r.id} wrap
-        summary={(r) => ({ icon: r.no ? "alert" : r.not_read || !r.yes ? "dash" : "check", title: `${r.key} at least ${r.version}`, facts: `Meets it ${r.yes} · Below it ${r.no} · Not read ${r.not_read} · Written by ${r.by}${r.fell?.length ? ` · ${r.fell.length} fell below since the last start` : ""}${r.alone ? ` · ${r.alone}` : ""}`, right: acts(r) })} /> : null}
+        summary={(r) => ({ icon: r.no ? "alert" : r.not_read || !r.yes ? "dash" : "check", title: `${r.key} at least ${r.version}`, facts: `Meets it ${r.yes} · Below it ${r.no} · Not read ${r.not_read}`, right: acts(r) })} /> : null}
       {data.rules.filter((r) => r.fell?.length).map((r) => <p key={r.id} className="lk-long">{r.key} at least {r.version}: {fellSay(r.fell!)}</p>)}
+      {data.rules.filter((r) => r.alone).map((r) => <p key={`${r.id}-alone`} className="lk-long">{r.key} at least {r.version}: {r.alone}</p>)}
       {starting?.shown && starting.can?.start ? (
         <div>
           <p className="lk-long">{starting.ask}</p>
