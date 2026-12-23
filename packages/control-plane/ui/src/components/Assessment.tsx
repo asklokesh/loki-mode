@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { type AssessAnswer, forgetAssessment, getAssessment, makeAssessment } from "../lib/assess";
 import { Button } from "./Controls";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
-import { DataTable, usePhone } from "./Table";
+import { DataTable } from "./Table";
 
 /** The two ranges alone, so the column is never cut; the whole sentence with its basis is the total below. */
 const short = (e: { usd: [number, number] | null; minutes: [number, number] | null; text: string } | null | undefined): string =>
