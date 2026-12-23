@@ -17,7 +17,7 @@ import { actorLabel, currentActor } from "../actor.ts";
 import { recordAction } from "../audit.ts";
 import { reachedRepos } from "../../db/caps.ts";
 import { dbOf, hasColumn, hasTable } from "../../db/migrate.ts";
-import { repoOrgOf, tenantOf } from "../../db/tenancy.ts";
+import { ownerOrg, repoOrgOf, tenantOf } from "../../db/tenancy.ts";
 import { isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
 import { actRefusal } from "./decisions.ts";
@@ -27,7 +27,9 @@ import { sameOrigin } from "./session_control.ts";
 import { checkMany, runFlags, type RunOpts } from "../spawn.ts";
 import { resolveRepo } from "../repos.ts";
 import { loadEvents } from "../runs.ts";
-import { githubRepoFromUrl } from "../../../../../loki-ts/src/util/engine_origin.ts";
+import { githubRepoFromUrl, readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts";
+import { footprintOf, meets, type Footprint } from "../../../../../loki-ts/src/ship/footprint.ts";
+import { switchOn } from "./switches.ts";
 import { STOP_BOUND_S, stopOrderOf, type StopOrder } from "../../../../../loki-ts/src/util/run_control.ts";
 
 export const queueOn = (env: Record<string, string | undefined>): boolean => (env.LOKI_QUEUE ?? "").trim().toLowerCase() === "control";
@@ -405,6 +407,55 @@ function sweepExpired(sqlite: Database, now: string, except: string | null = nul
  *  provider's reset (not_before): no worker leases the item before then. The column is indexed with state (queue_items_lease), so the pick stays cheap. */
 const DEFERRED_UNTIL = "(lease_expires_at is null or lease_expires_at <= ?)";
 export type LeaseIn = { owner?: unknown; kinds?: unknown; repo?: unknown; lease_seconds?: unknown };
+/** The stored footprint of one item, or null (no table, no row, a row that cannot be read). */
+function footprintRow(sqlite: Database, org: string, id: string): Footprint | null {
+  const r = sqlite.query("select files from footprints where org_id = ? and item_id = ?").get(org, id) as { files: string } | null;
+  const files = r ? parseJson(r.files) : null;
+  return Array.isArray(files) && files.length ? { files: files.map(String) } : null;
+}
+
+/** Switch "footprint": keeps the files a queued brief is likely to touch, when this machine has a checkout of its repository. A checkout here belongs to
+ *  the organisation that owns the Hub, so only its items are read. A failure prints one line and changes nothing about the enqueue. */
+function keepFootprint(sqlite: Database, id: string, repo: string, brief: string): void {
+  try {
+    if (!hasTable(sqlite, "footprints")) return;
+    const item = sqlite.query("select org_id from queue_items where id = ?").get(id) as { org_id: string | null } | null;
+    const owner = ownerOrg(dbOf(sqlite)) ?? "", org = item?.org_id || owner;
+    if (!item || org !== owner || !switchOn(sqlite, org, "footprint")) return;
+    for (const { realpath } of sqlite.query("select realpath from local_repos").all() as { realpath: string }[]) {
+      if (githubRepoFromUrl(readOriginUrl(realpath))?.toLowerCase() !== repo.toLowerCase()) continue;
+      const fp = footprintOf(brief, realpath);
+      if (fp) sqlite.query("insert into footprints (org_id, item_id, repo, files, at) values (?, ?, ?, ?, ?) on conflict (org_id, item_id) do nothing").run(org, id, repo, JSON.stringify(fp.files), new Date().toISOString());
+      return;
+    }
+  } catch (e) {
+    console.error(`footprint not kept for ${id}: ${redactSecrets((e as Error).message)}`);
+  }
+}
+
+/** Switch "footprint": among the queued items of repositories with a leased item, `skip` meets a leased one's files and `free` meets none, so it may be
+ *  leased past the per-repository cap. An item without a footprint, or beside a leased one without it, is in neither: today's rule holds for it. */
+function sameFiles(sqlite: Database, full: readonly string[], kinds: readonly string[], org: string | undefined, repo: string | null | undefined, now: string): { skip: string[]; free: string[]; waits: { repo: string; behind: string; shared: string[] } | null } {
+  const out: { skip: string[]; free: string[]; waits: { repo: string; behind: string; shared: string[] } | null } = { skip: [], free: [], waits: null };
+  if (!hasTable(sqlite, "footprints")) return out;
+  const leased = sqlite.query("select id, repo, org_id from queue_items where state = 'leased' and repo is not null").all() as { id: string; repo: string; org_id: string | null }[];
+  if (!leased.length) return out;
+  const owner = ownerOrg(dbOf(sqlite)) ?? "";
+  const busy = new Map<string, { id: string; fp: Footprint | null }[]>();
+  for (const l of leased) busy.set(l.repo, [...(busy.get(l.repo) ?? []), { id: l.id, fp: footprintRow(sqlite, l.org_id || owner, l.id) }]);
+  const queued = sqlite.query(`select id, repo, org_id from queue_items where state = 'queued' and kind in (${kinds.map(() => "?").join(", ")})${hasEndings(sqlite) ? " and held_reason is null" : ""} and ${DEFERRED_UNTIL} order by priority desc, created_at`).all(...kinds, now) as { id: string; repo: string | null; org_id: string | null }[];
+  for (const q of queued) {
+    if (q.repo === null || (repo !== undefined && q.repo !== repo) || (org !== undefined && q.org_id !== org)) continue;
+    const beside = busy.get(q.repo), mine = q.org_id || owner;
+    if (!beside || !switchOn(sqlite, mine, "footprint")) continue;
+    const fp = footprintRow(sqlite, mine, q.id);
+    if (!fp) continue;
+    const hit = beside.map((l) => ({ behind: l.id, shared: l.fp ? meets(fp, l.fp) : [] })).find((h) => h.shared.length);
+    if (hit) { out.skip.push(q.id); out.waits ??= { repo: q.repo, ...hit }; } else if (full.includes(q.repo) && beside.every((l) => l.fp)) out.free.push(q.id);
+  }
+  return out;
+}
+
 /** Lease the next item: highest priority, then oldest. One immediate transaction: expired leases are swept, the overall and per-repository caps are
  *  counted, and the item is taken, so no two callers can pass a cap together or take one item. `repo` present (a string or null) limits the lease
  *  to that repository's items (null: items with no repository); absent, any repository. Nothing to take is a 200 with item null and the reason. */
@@ -433,25 +484,30 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
     const full = (sqlite.query("select repo from queue_items where state = 'leased' and repo is not null group by repo having count(*) >= ?").all(lim.maxActivePerRepo) as { repo: string }[]).map((r) => r.repo);
     const capped = reachedRepos(sqlite, t); // #862: work of a project that has spent its month waits in the queue
     if (hasRepo && repo !== null && capped.includes(repo)) { out = { status: 200, body: { item: null, reason: "spend_cap", repo } }; return; }
-    if (hasRepo && repo !== null && full.includes(repo)) { out = { status: 200, body: { item: null, reason: "limit_repo", repo, max_active_per_repo: lim.maxActivePerRepo } }; return; }
+    const files = sameFiles(sqlite, full, kinds, o.org, hasRepo ? repo : undefined, now);
+    const waitsBody = files.waits ? { item: null, reason: "waits_same_files", ...files.waits } : null;
+    if (hasRepo && repo !== null && full.includes(repo) && !files.free.length) { out = { status: 200, body: waitsBody ?? { item: null, reason: "limit_repo", repo, max_active_per_repo: lim.maxActivePerRepo } }; return; }
+    const marks = (l: readonly string[]): string => l.map(() => "?").join(", ");
+    const orFree = files.free.length ? ` or id in (${marks(files.free)})` : "";
     // a held item gave its place to the others of its campaign: let go again it waits for one, so no more of a campaign run at once than it was given
     const wide = hasTable(sqlite, "campaign_items") ? (sqlite.query("select ci.campaign_id id from campaign_items ci join campaigns c on c.id = ci.campaign_id join queue_items q on q.id = ci.queue_item_id where ci.state = 'queued' and q.state = 'leased' group by ci.campaign_id, c.concurrency having count(*) >= c.concurrency").all() as { id: string }[]).map((r) => r.id) : [];
     const notWide = wide.length ? `not exists (select 1 from campaign_items ci where ci.queue_item_id = queue_items.id and ci.campaign_id in (${wide.map(() => "?").join(", ")}))` : "";
     const notCapped = capped.length ? ` and (repo is null or repo not in (${capped.map(() => "?").join(", ")}))` : "";
     const kindIn = kinds.map(() => "?").join(", "), fullIn = full.map(() => "?").join(", ");
-    const where = [`state = 'queued'`, `kind in (${kindIn})`, ...(hasRepo ? [repo === null ? "repo is null" : "repo = ?"] : []), ...(full.length && !hasRepo ? [`(repo is null or repo not in (${fullIn}))`] : []),
+    const where = [`state = 'queued'`, `kind in (${kindIn})`, ...(hasRepo ? [repo === null ? "repo is null" : "repo = ?"] : []), ...(full.length && (!hasRepo || files.free.length) ? [`(repo is null or repo not in (${fullIn})${orFree})`] : []),
+      ...(files.skip.length ? [`id not in (${marks(files.skip)})`] : []),
       ...(notCapped ? [notCapped.replace(" and ", "")] : []),
       ...(notWide ? [notWide] : []),
       ...(o.org !== undefined ? ["org_id = ?"] : []),
       ...(hasTable(sqlite, "stops") ? ["not exists (select 1 from stops s where s.lifted_at is null and (s.kind = 'all' or (s.kind = 'org' and s.target = queue_items.org_id) or (s.kind = 'goal' and substr(queue_items.ref, 1, length(s.target) + 6) = 'part:' || s.target || ':' and (s.org_id is null or s.org_id = queue_items.org_id)) or (s.kind = 'run' and queue_items.ref = 'run:' || s.target and (s.org_id is null or s.org_id = queue_items.org_id))))"] : []), // a stopped scope hands out nothing, also what is queued after the stop
       ...(hasEndings(sqlite) ? ["held_reason is null"] : []), // a held item waits for a person and is never leased
       DEFERRED_UNTIL]; // F5 (#828): an item handed back for a provider wait is not leased before its not_before
-    const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && !hasRepo ? full : []), ...capped, ...wide, ...(o.org !== undefined ? [o.org] : []), now];
+    const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && (!hasRepo || files.free.length) ? [...full, ...files.free] : []), ...files.skip, ...capped, ...wide, ...(o.org !== undefined ? [o.org] : []), now];
     const pick = sqlite.query(`select * from queue_items where ${where.join(" and ")} order by priority desc, created_at, rowid limit 1`).get(...args) as Row | null;
     if (!pick) {
       const waiting = full.length > 0 && !!sqlite.query(`select 1 from queue_items where state = 'queued' and kind in (${kindIn})${hasRepo ? (repo === null ? " and repo is null" : " and repo = ?") : ""}${notCapped}${hasEndings(sqlite) ? " and held_reason is null" : ""} limit 1`).get(...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...capped);
       const behind = notWide !== "" && !!sqlite.query(`select 1 from queue_items where state = 'queued'${hasEndings(sqlite) ? " and held_reason is null" : ""} and ${notWide.replace("not exists", "exists")} limit 1`).get(...wide);
-      out = { status: 200, body: { item: null, reason: waiting ? "limit_repo" : capped.length ? "spend_cap" : behind ? "limit_campaign" : "empty" } };
+      out = { status: 200, body: waitsBody ?? { item: null, reason: waiting ? "limit_repo" : capped.length ? "spend_cap" : behind ? "limit_campaign" : "empty" } };
       return;
     }
     const token = randomBytes(24).toString("base64url"), expires = new Date(t.getTime() + secs * 1000).toISOString();
@@ -860,7 +916,9 @@ export function enqueueHubBrief(sqlite: Database, s: { brief: string; repo: stri
   if (fl.budget) request.budget = fl.budget;
   if (fl.roleArgs.length) request.roles = Object.fromEntries(Object.entries(o.roles as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== ""));
   const repo = normRepo(s.repo);
-  return enqueue(sqlite, { kind: "start", ref: briefRef(repo, brief), repo, request }, { org: askingOrg() });
+  const r = enqueue(sqlite, { kind: "start", ref: briefRef(repo, brief), repo, request }, { org: askingOrg() });
+  if (r.status === 200 || r.status === 201) keepFootprint(sqlite, (r.body.item as QueueItemOut).id, repo, brief);
+  return r;
 }
 
 /** The click's answer for an enqueue: 200 {ok, state: "queued", queued: true, item_id, poll, item: itemView, deduped, ...extra}, else the refusal. */
