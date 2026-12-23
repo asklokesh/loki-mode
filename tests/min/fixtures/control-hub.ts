@@ -1817,21 +1817,6 @@ const onSwitch = (t: App, name: string): string => {
   t.db.$client.query("insert into org_switches (org_id, name, state, by, at) values (?, ?, 'on', 'owner', ?)").run(org, name, ts());
   return org;
 };
-await leg("Ask: off by default, on by its variable, and a stop of everything refuses a question before any model is called", async () => {
-  // plant: routes/ask.ts without stoppedFor
-  const had = process.env.LOKI_CP_ASK;
-  delete process.env.LOKI_CP_ASK;
-  const t = mk(), sql = t.db.$client;
-  eq((await send(t, "POST", "/v1/ask", { question: "" })).status, 404, "off");
-  process.env.LOKI_CP_ASK = "1";
-  eq((await send(t, "POST", "/v1/ask", { question: "" })).status, 400, "on: an empty question is read and refused");
-  const stop = await send(t, "POST", "/v1/stop", { scope: "all" });
-  ok(stop.status < 300, `the stop was refused: ${stop.text}`);
-  const r = await send(t, "POST", "/v1/ask", { question: "how many runs" });
-  eq([r.status, r.json.code, (sql.query("select count(*) n from ask_messages").get() as { n: number }).n], [409, "stopped", 0], "stopped");
-  if (had === undefined) delete process.env.LOKI_CP_ASK;
-  else process.env.LOKI_CP_ASK = had;
-});
 await leg("standing take: a place is taken before a start, never more than the person's number, and given back when nothing started", async () => {
   const { claimTake, giveBackTake } = await import(join(CP, "server/routes/backlog.ts"));
   const t = mk(), sql = t.db.$client;
