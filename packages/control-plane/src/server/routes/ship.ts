@@ -301,7 +301,8 @@ function journeysFor(v: JourneysState, may: { act: boolean; admin: boolean }): J
 
 type Body = Record<string, unknown>;
 type Need3 = "admin" | "act" | "write";
-type Acted = { ok: boolean; code?: string; say: string };
+/** more: fields of one route's answer, sent with it whether it went through or not. */
+type Acted = { ok: boolean; code?: string; say: string; more?: Body };
 type Held = { code: string; say: string };
 
 /** The one audit row writer of a delivery act. */
@@ -459,7 +460,7 @@ function mountDelivery(ctx: RouteCtx): void {
         row("intent", "", org);
       }
       const done = own ? await own(b, repo, org, by) : await runActs(ctx, row, list, dir, repo, org, !!gate);
-      return done.ok ? c.json({ ok: true, say: done.say }) : c.json({ ok: false, say: done.say, error: done.say, code: done.code }, 409);
+      return done.ok ? c.json({ ok: true, say: done.say, ...done.more }) : c.json({ ok: false, say: done.say, error: done.say, code: done.code, ...done.more }, 409);
     });
   };
   const text = (b: Body, k: string): string => (typeof b[k] === "string" ? (b[k] as string) : "");
@@ -481,6 +482,25 @@ function mountDelivery(ctx: RouteCtx): void {
     if (pullNumber(b, org) === null) return NO_PULL;
     return /^[0-9a-f]{40}$/.test(text(b, "head")) ? [] : "Name the commit the yes is for, as 40 hex characters.";
   }, undefined, (b, repo, org, by) => door.arm({ change: text(b, "change"), head: text(b, "head"), shown: "" }, repo, org, by));
+  // One press for several changes of one repository: each is armed by the same door as one merge, with its own checks and audit rows.
+  type Item = { change: string; head: string };
+  const isItem = (x: unknown): x is Item => !!x && typeof x === "object" && typeof (x as Item).change === "string" && typeof (x as Item).head === "string" && /^[0-9a-f]{40}$/.test((x as Item).head);
+  post("/v1/ship/delivery/merge-many", "delivery.merge_many", "act", (b) => {
+    const items = b["items"];
+    if (b["yes"] !== true) return "Say yes to merge these changes.";
+    return Array.isArray(items) && items.length > 0 && items.every(isItem) ? [] : "Name each change and the commit the yes is for, as 40 hex characters.";
+  }, undefined, async (b, repo, org, by) => {
+    const asked = new Map<string, string>();
+    for (const i of b["items"] as Item[]) if (!asked.has(i.change)) asked.set(i.change, i.head);
+    const merged: string[] = [], left: { change: string; code: string; say: string }[] = [];
+    for (const [change, head] of asked) {
+      const done = await door.arm({ change, head, shown: "" }, repo, org, by);
+      if (done.ok) merged.push(change);
+      else left.push({ change, code: done.code ?? "refused", say: done.say });
+    }
+    const say = [`Asked the code host to merge ${merged.length} of ${asked.size}.`, left[0]?.say].filter(Boolean).join(" ");
+    return { ok: merged.length > 0, code: left[0]?.code, say, more: { merged, left } };
+  });
   post("/v1/ship/delivery/unmerge", "delivery.unmerge_one", "act", (b, by, org) => {
     const change = pullNumber(b, org);
     return change === null ? NO_PULL : [signed("deliver", by, "disarm", change)];
