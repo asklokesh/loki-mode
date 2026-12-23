@@ -6,7 +6,7 @@
 import type { Database } from "bun:sqlite";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { dbOf, type Db } from "./migrate.ts";
-import { projectRepos, projects, runs, spendCaps } from "./schema.ts";
+import { projectRepos, projects, runs, spendCaps, teamRepos, teams } from "./schema.ts";
 import { tenantOf, TenancyError } from "./tenancy.ts";
 import { meterPeriod, usageOf } from "./usage.ts";
 
@@ -47,6 +47,28 @@ export function spent(db: Db, org: string, scope: CapScope, subject: string, at:
   const a = usageOf(db, and(eq(runs.orgId, org), gte(runs.startedAt, w.since), lt(runs.startedAt, w.until), scope === "person" ? ofPerson : ofProject)!);
   return { micros: Number(a.pricedMicros) + Number(a.partialMicros), unpriced: Number(a.unpriced) };
 }
+// ---- Team pools: one monthly budget a team shares, with one owner (routes/team_pools.ts writes team_pools). The caps above stay as guards inside it.
+/** The teams of the organisation a repository is in; it may be in several. */
+export function teamsOfRepo(db: Db, org: string, repo: string): string[] {
+  return db.select({ t: teamRepos.teamId }).from(teamRepos).where(and(eq(teamRepos.orgId, org), sql`lower(${teamRepos.repo}) = ${repo.toLowerCase()}`)).all().map((x) => x.t).sort();
+}
+/** What one team's repositories spent in the month, counted from the same run rows as spent(). */
+export function teamSpent(db: Db, org: string, team: string, at: Date): { micros: number; unpriced: number } {
+  const w = month(at), ofTeam = sql`lower(${runs.originRepo}) in (select lower(${teamRepos.repo}) from ${teamRepos} where ${teamRepos.orgId} = ${org} and ${teamRepos.teamId} = ${team})`;
+  const a = usageOf(db, and(eq(runs.orgId, org), gte(runs.startedAt, w.since), lt(runs.startedAt, w.until), ofTeam)!);
+  return { micros: Number(a.pricedMicros) + Number(a.partialMicros), unpriced: Number(a.unpriced) };
+}
+/** The pools a repository draws on: one for each of its teams that has a team_pools row. */
+function poolsFor(db: Db, org: string, repo: string | null): { team: string; name: string; micros: number; owner: string }[] {
+  if (!repo) return [];
+  return teamsOfRepo(db, org, repo).flatMap((team) => {
+    const row = db.$client.query("select usd, owner from team_pools where org_id = ? and team = ?").get(org, team) as { usd: number; owner: string } | null;
+    if (!row) return [];
+    const name = db.select({ n: teams.name }).from(teams).where(and(eq(teams.orgId, org), eq(teams.id, team))).get()?.n ?? team;
+    return [{ team, name, micros: Number(row.usd), owner: row.owner }];
+  });
+}
+
 export function listCaps(db: Db, org: string, at = new Date()) {
   const rows = db.select().from(spendCaps).where(eq(spendCaps.orgId, org)).orderBy(spendCaps.scope, spendCaps.subject).all();
   return {
@@ -90,12 +112,18 @@ export function checkCaps(db: Db, who: { person: string | null; repo: string | n
     else if (pct >= cap.warnPct) out.warnings.push(`${subject} has spent ${money(s.micros)} of the ${money(cap.usdMicros)} a month an admin of ${org} allows (${pct}%); ${money(rest)} is left until ${over}`);
     if (s.unpriced > 0) out.warnings.push(`${s.unpriced} of ${subject}'s runs this month have no price, so the true figure is higher than the one the cap is held against`);
   }
+  for (const pool of poolsFor(db, org, who.repo)) {
+    const s = teamSpent(db, org, pool.team, at), rest = pool.micros - s.micros;
+    left = Math.min(left, Math.max(0, rest));
+    if (rest <= 0) out.stop ??= `The team ${pool.name} has spent ${money(s.micros)} of its ${money(pool.micros)} shared budget for this month; its owner is ${pool.owner}, work can start again on ${over} or when an admin of ${org} raises it`;
+    if (s.unpriced > 0) out.warnings.push(`${s.unpriced} of the team ${pool.name}'s runs this month have no price, so the true figure is higher than the one the shared budget is held against`);
+  }
   if (Number.isFinite(left)) out.left_usd = Math.floor(left / 10_000) / 100;
   return out;
 }
-/** The repositories with work in the queue whose project has reached its cap, so their items wait (routes/queue.ts lease). */
+/** The repositories with work in the queue whose project or team has reached its budget, so their items wait (routes/queue.ts lease). */
 export function reachedRepos(sqlite: Database, at = new Date()): string[] {
-  if (!sqlite.query("select 1 x from spend_caps where scope = 'project' limit 1").get()) return [];
+  if (!sqlite.query("select 1 x from spend_caps where scope = 'project' limit 1").get() && !sqlite.query("select 1 x from team_pools limit 1").get()) return [];
   const db = dbOf(sqlite), waiting = sqlite.query("select distinct repo from queue_items where state = 'queued' and repo is not null").all() as { repo: string }[];
   return waiting.map((r) => r.repo).filter((repo) => checkCaps(db, { person: null, repo }, at).stop !== null);
 }
