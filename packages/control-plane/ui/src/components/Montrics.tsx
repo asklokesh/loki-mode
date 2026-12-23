@@ -213,7 +213,7 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
         {parts?.length ? <>
           <Fold label="Parts of building" open={open} onToggle={() => setOpen(!open)} count={parts.length} />
           {open ? <>
-            <DataTable label="Parts of building" columns={PART_COLUMNS} rows={parts} rowId={(p) => p.key} figures flush wrap summary={partRow} />
+            <DataTable label="Parts of building" columns={PART_COLUMNS} rows={parts} rowId={(p) => p.key} flush wrap summary={partRow} />
             <ul className="lk-sm lk-f2">
               {parts.map((p) => {
                 const say = tokensSay(p);
