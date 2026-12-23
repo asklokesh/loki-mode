@@ -2,7 +2,7 @@
 // Built from the shared parts only (Status, Table, Controls). Buttons follow the server's `can`.
 import { useCallback, useEffect, useState } from "react";
 import { addRule, getEstate, removeRule, type EstateAnswer, type EstateRow, type EstateRule } from "../lib/estate";
-import { Button, TextField } from "./Controls";
+import { Button, CopyButton, TextField, Tip } from "./Controls";
 import { Empty, ErrorNote, Loading, Note } from "./Status";
 import { DataTable, type Column } from "./Table";
 
@@ -14,32 +14,33 @@ export function Estate() {
   const load = useCallback(() => { setErr(null); getEstate().then(setData, (e) => setErr(why(e))); }, []);
   useEffect(load, [load]);
   const change = (p: Promise<EstateAnswer>) => void p.then((a) => { setData(a); setSaid({ ok: true, text: a.say }); }, (e) => setSaid({ ok: false, text: why(e) }));
-  const copy = (ask: string) => void (async () => navigator.clipboard.writeText(ask))().then(() => setSaid({ ok: true, text: "The ask is copied." }), () => setSaid({ ok: false, text: `Copy it by hand: ${ask}` }));
   if (err) return <ErrorNote what="The versions could not be read." details={err} action={<Button onClick={load}>Try again</Button>} />;
   if (!data) return <Loading what="Reading the versions" />;
+  const acts = (r: EstateRule) => <span className="lk-line"><CopyButton small label="Copy the ask" text={r.ask} />{data.can.rule ? <Button small className="lk-tap" onClick={() => change(removeRule(r.id))}>Remove</Button> : null}</span>;
   const rules: Column<EstateRule>[] = [
-    { key: "rule", label: "Rule", cell: (r) => <span title={`Written by ${r.by}`}>{r.key} at least {r.version}</span> },
+    { key: "rule", label: "Rule", cell: (r) => <Tip text={`Written by ${r.by}`}><span className="lk-long">{r.key} at least {r.version}</span></Tip> },
     { key: "yes", label: "Meets it", num: true, cell: (r) => r.yes },
     { key: "no", label: "Below it", num: true, cell: (r) => r.no },
     { key: "not_read", label: "Not read", num: true, cell: (r) => r.not_read },
-    { key: "act", label: "", cell: (r) => <span><Button small onClick={() => copy(r.ask)}>Copy the ask</Button> {data.can.rule ? <Button small onClick={() => change(removeRule(r.id))}>Remove</Button> : null}</span> },
+    { key: "act", label: "", cell: (r) => acts(r) },
   ];
   const want = filter.trim().toLowerCase();
   const rows = data.rows.map((r) => ({ ...r, facts: r.facts.filter((f) => f.key.toLowerCase().includes(want)) })).filter((r) => r.facts.length > 0);
   const repos: Column<EstateRow>[] = [
-    { key: "repo", label: "Repository", cell: (r) => r.repo },
-    { key: "facts", label: "Versions", cell: (r) => <span>{r.facts.map((f) => <span key={f.key} title={`From ${f.evidence}`}>{f.key} {f.value}<br /></span>)}</span> },
+    { key: "repo", label: "Repository", cell: (r) => <span className="lk-long">{r.repo}</span> },
+    { key: "facts", label: "Versions", cell: (r) => <span>{r.facts.map((f) => <span key={f.key}><Tip text={`From ${f.evidence}`}><span className="lk-long">{f.key} {f.value}</span></Tip><br /></span>)}</span> },
   ];
   return (
     <section>
       <h2>Versions</h2>
       <p>{data.say}</p>
       {said ? <Note tone={said.ok ? "ok" : "bad"}>{said.text}</Note> : null}
-      {data.rules.length > 0 ? <DataTable label="Rules" columns={rules} rows={data.rules} rowId={(r) => r.id} wrap /> : null}
+      {data.rules.length > 0 ? <DataTable label="Rules" columns={rules} rows={data.rules} rowId={(r) => r.id} wrap
+        summary={(r) => ({ icon: r.no ? "alert" : "check", title: `${r.key} at least ${r.version}`, facts: `Meets it ${r.yes} · Below it ${r.no} · Not read ${r.not_read} · Written by ${r.by}`, right: acts(r) })} /> : null}
       {data.can.rule ? (
         <div>
-          <TextField label="What (for example runtime:node)" value={key} onChange={(e) => setKey(e.target.value)} />
-          <TextField label="At least version" value={version} onChange={(e) => setVersion(e.target.value)} />
+          <TextField kind="code" label="What (for example runtime:node)" value={key} onChange={(e) => setKey(e.target.value)} />
+          <TextField kind="code" label="At least version" value={version} onChange={(e) => setVersion(e.target.value)} />
           <Button disabled={!key.trim() || !version.trim()} onClick={() => change(addRule(key.trim(), version.trim()))}>Add rule</Button>
         </div>
       ) : null}
@@ -47,8 +48,9 @@ export function Estate() {
         ? <Empty title="No repository read yet">Run loki control estate scan with the folders of your checkouts.</Empty>
         : (
           <>
-            <TextField label="Show only" value={filter} onChange={(e) => setFilter(e.target.value)} />
-            <DataTable label="Repositories" columns={repos} rows={rows} rowId={(r) => r.repo} wrap />
+            <TextField kind="search" label="Show only" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <DataTable label="Repositories" columns={repos} rows={rows} rowId={(r) => r.repo} wrap
+              summary={(r) => ({ icon: "repo", title: r.repo, facts: r.facts.map((f) => `${f.key} ${f.value} (from ${f.evidence})`).join(" · ") })} />
           </>
         )}
     </section>

@@ -2,18 +2,19 @@
 // Plain first: one sentence and one progress line, then a table of repositories, each opening to its evidence. One main button per state, and it is drawn only when the
 // server said this viewer may press it (WideView.can). Every number comes from the server's counts (lib/wide.ts prints them); the page counts nothing itself.
 // Built from the shared parts only (Status, Table, Controls, Chart); no style of its own.
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { HttpError } from "../api";
 import { useAct, type Said as SaidOf } from "../lib/data";
 import { ago } from "../lib/model";
 import { labelText, usd } from "../lib/pages";
 import { href, withQuery } from "../lib/router";
+import { useLive } from "../lib/touch";
 import {
   beforeGo, boardSentence, changeScope, changeWay, daysOpen, eventSentence, getWide, getWideDiff, getWideEvents, getWideItems, isOver, lastTry, leftSentence, LEFT_WORD, letGo, listWide, lookAgain, markReady, PLACE_ORDER, PLACE_WORD, prOf, progressParts, scopeSentence,
   stageSentence, whyGroups, STAGE_WORD, stateWord, stopWide, undoWide, whoName, type AfterEnd, type ItemQuery, type UndoLine, type WideEvent, type WideItem, type WideView, plural } from "../lib/wide";
-import { Button, Checkbox, Fold, PageHead, Select, SidePanel, TextArea, TextField, vars } from "./Controls";
+import { Button, Checkbox, Fold, PageHead, Select, SidePanel, TextArea, TextField, Tip, vars } from "./Controls";
 import { Empty, ErrorNote, FactList, Loading, Note, Proof, Tag, Time, proofWord } from "./Status";
-import { DataTable, FilterBar, type Column } from "./Table";
+import { DataTable, FilterBar, usePhone, type Column } from "./Table";
 import { Estate } from "./Estate";
 
 // ---- reading: one read that keeps its last answer while a newer one runs or fails, so nothing vanishes under the reader ----
@@ -23,18 +24,18 @@ function useRead<T>(load: () => Promise<T>, key: string, every: number | null): 
   const [n, setN] = useState(0);
   const ref = useRef(load);
   ref.current = load;
-  useEffect(() => {
-    let live = true;
-    const go = (): void => {
-      ref.current().then(
-        (d) => { if (live) set((o) => ({ key, data: d, error: null, status: 200, at: o.at + 1 })); },
-        (e: unknown) => { if (live) set((o) => ({ key, data: o.key === key ? o.data : null, error: (e as Error).message, status: (e as HttpError).status ?? 0, at: o.at })); },
-      );
-    };
-    go();
-    const t = every ? setInterval(go, every) : null;
-    return () => { live = false; if (t) clearInterval(t); };
-  }, [key, n, every]);
+  const keyRef = useRef(key);
+  keyRef.current = key;
+  // an answer for an address that was left is dropped; a failed read rejects, so useLive does not count it
+  const go = useCallback((): Promise<void> => {
+    const k = keyRef.current;
+    return ref.current().then(
+      (d) => { if (keyRef.current === k) set((o) => ({ key: k, data: d, error: null, status: 200, at: o.at + 1 })); },
+      (e: unknown) => { if (keyRef.current === k) set((o) => ({ key: k, data: o.key === k ? o.data : null, error: (e as Error).message, status: (e as HttpError).status ?? 0, at: o.at })); throw e; },
+    );
+  }, []);
+  useEffect(() => { go().catch(() => undefined); }, [go, key, n]);
+  useLive(go, every ?? 0, every !== null);
   const mine = s.key === key;
   return { data: mine ? s.data : null, error: mine ? s.error : null, status: mine ? s.status : 0, loading: !mine || (s.data === null && s.error === null), at: s.at, reload: () => setN((x) => x + 1) };
 }
@@ -96,7 +97,8 @@ function Disc({ label, open: first = false, onToggle, children }: { label: strin
 }
 /** One table of the page, read-only. */
 function Grid<R>({ label, columns, rows, rowId }: { label: string; columns: Column<R>[]; rows: R[]; rowId: (r: R) => string }): ReactElement {
-  return <div className="lk-scroll" tabIndex={0} aria-label={label}><DataTable<R> label={label} columns={columns} rows={rows} rowId={rowId} wrap /></div>;
+  const phone = usePhone(); // on a phone a table of figures keeps its columns and scrolls in its own box
+  return <div className="lk-scroll" tabIndex={0} aria-label={label}><DataTable<R> label={label} columns={columns} rows={rows} rowId={rowId} wrap figures={phone} /></div>;
 }
 const ChoiceOptions = (first: string): { value: string; label: string }[] => [{ value: "", label: first }, { value: "again", label: "Try again" }, { value: "leave_out", label: "Leave it out" }, { value: "stand", label: "Let it stand" }];
 
@@ -144,7 +146,7 @@ function ScopeEdit({ id, v, item, done }: { id: string; v: WideView; item: WideI
   const pilot = v.waves[0]?.repos ?? [], inPilot = pilot.includes(item.repo);
   return (
     <div className="lk-sect">
-      <TextField label="Your reason, kept with the decision" value={why} onChange={(e) => setWhy(e.target.value)} placeholder="One line" autoComplete="off" />
+      <TextField kind="text" label="Your reason, kept with the decision" value={why} onChange={(e) => setWhy(e.target.value)} placeholder="One line" autoComplete="off" />
       <div className="lk-acts">
         {item.place !== "in" ? <Button disabled={busy || !why.trim()} onClick={() => send("in", `${item.repo} needs the change.`)}>It needs the change</Button> : null}
         {item.place !== "out" ? <Button disabled={busy || !why.trim()} onClick={() => send("out", `${item.repo} is left out.`)}>Leave it out</Button> : null}
@@ -200,7 +202,7 @@ function UnsureBar({ id, v, repos, done }: { id: string; v: WideView; repos: str
     <div className="lk-sect">
       {repos.length > 1 ? <>
         <Note tone="warn" icon="alert">{repos.length} in this list are not sure. Open one to see its lines, or decide for all {repos.length}.</Note>
-        <TextField label="Your reason, kept with the decision" placeholder="Your reason, one line" value={why} onChange={(e) => setWhy(e.target.value)} autoComplete="off" />
+        <TextField kind="text" label="Your reason, kept with the decision" placeholder="Your reason, one line" value={why} onChange={(e) => setWhy(e.target.value)} autoComplete="off" />
         <div className="lk-acts">
           <Button disabled={busy || !why.trim()} onClick={() => send("in")}>All need the change</Button>
           <Button disabled={busy || !why.trim()} onClick={() => send("out")}>Leave all out</Button>
@@ -224,7 +226,7 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
   const filtered = !!(place || state || owner || name.trim());
   const openItem = open ? r.items.find((i) => i.repo === open) ?? null : null;
   const columns: Column<WideItem>[] = [
-    { key: "repo", label: "Repository", cell: (i) => <Button kind="plain" small aria-expanded={open === i.repo} onClick={() => setOpen(open === i.repo ? null : i.repo)}>{i.repo}</Button> },
+    { key: "repo", label: "Repository", cell: (i) => <Button kind="plain" small className="lk-tap lk-long" aria-expanded={open === i.repo} onClick={() => setOpen(open === i.repo ? null : i.repo)}>{i.repo}</Button> },
     { key: "place", label: "Place", w: 190, cell: (i) => <>{PLACE_WORD[i.place]}{i.place === "in" && i.hits_total ? <Hint> ({i.hits_total}{i.hits_more ? "+" : ""})</Hint> : null}</> },
     { key: "owner", label: "Owner", w: 160, cell: (i) => owned(i.owners) },
     ...(early(v)
@@ -243,7 +245,7 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
   return (
     <Sect title="Repositories">
       {v.stage === "scoping" ? null : <p className="lk-say">{scopeSentence(v.counts)}</p>}
-      {v.signs.length ? <p className="lk-f2 lk-sm">Found by these words: {v.signs.map((g, k) => <span key={g.id}>{k ? ", " : ""}<span className="lk-code" title={g.why || undefined}>{g.query}</span></span>)}. A repository that does the same thing in other words may not be here, so check the ones left out.</p> : null}
+      {v.signs.length ? <p className="lk-f2 lk-sm">Found by these words: {v.signs.map((g, k) => <span key={g.id}>{k ? ", " : ""}{g.why ? <Tip text={g.why}><span className="lk-code lk-long">{g.query}</span></Tip> : <span className="lk-code lk-long">{g.query}</span>}</span>)}. A repository that does the same thing in other words may not be here, so check the ones left out.</p> : null}
       <FilterBar filters={filters} search={{ value: name, onChange: setName, placeholder: "Find by name" }} />
       <UnsureBar key={v.stage} id={id} v={v} repos={shown.filter((i) => i.place === "unsure").map((i) => i.repo)} done={done} />
       {r.loading ? <Loading what="Reading the repositories" /> : r.error && r.items.length === 0 ? (
@@ -329,7 +331,7 @@ function Way({ id, v, done }: { id: string; v: WideView; done: () => void }): Re
       {!w ? <p className="lk-say">{v.stage === "scoping" || v.stage === "scope_waiting" || v.stage === "pilot" ? "Loki writes the way when the pilot has ended: a short text from what the pilot runs did and what tripped them." : "No way was written."}</p> : (
         <>
           <p className="lk-say">Written by {whoName(w.written_by)} {ago(w.written_at)}, from {plural(w.from_runs.length, "pilot run", "pilot runs")}. {w.approved_at ? `Approved by ${whoName(w.approved_by)} ${ago(w.approved_at)}. Every later run reads this exact text.` : "Every later run reads this exact text once it is approved."}</p>
-          {editable ? <TextArea label="The way" rows={10} value={text} onChange={(e) => setText(e.target.value)} /> : <pre className="lk-code" tabIndex={0}>{w.text}</pre>}
+          {editable ? <TextArea kind="text" label="The way" rows={10} value={text} onChange={(e) => setText(e.target.value)} /> : <pre className="lk-code" tabIndex={0}>{w.text}</pre>}
           <h3>What the pilot did not show</h3>
           {w.not_shown.length ? <ul>{w.not_shown.map((n, k) => <li key={k}>{n}</li>)}</ul> : <p className="lk-f2 lk-sm">Loki found nothing the pilot left out of view.</p>}
           {editable ? (
@@ -364,10 +366,10 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
   const can = v.can.start && (v.can.whole || v.needs.length > 0); // somebody held to some repositories has a card only when the whole hold is theirs
   const cannot = v.can.start ? "Only the person who asked, or an admin, can decide this." : v.can.why_not;
   const columns: Column<string>[] = [
-    { key: "repo", label: "Repository", cell: (repo) => repo },
+    { key: "repo", label: "Repository", cell: (repo) => <span className="lk-long">{repo}</span> },
     { key: "label", label: "How it ended", w: 260, cell: (repo) => { const i = by.get(repo), t = i ? lastTry(i) : null; return <>{i ? <Label i={i} /> : <None />} <RunLink t={t} />{t?.why || t?.said ? <Hint> {t.why || t.said}</Hint> : null}</>; } },
     { key: "do", label: "What to do", w: 190, cell: (repo) => <Select value={pick[repo]?.do ?? ""} disabled={!can} options={ChoiceOptions("Choose")} onChange={(d) => set(repo, { do: d as AfterEnd | "" })} /> },
-    { key: "note", label: "Your note for the next try", w: 260, cell: (repo) => (pick[repo]?.do === "again" ? <TextField label={`Note for ${repo}`} value={pick[repo]?.note ?? ""} onChange={(e) => set(repo, { note: e.target.value })} placeholder="Optional" autoComplete="off" /> : <None />) },
+    { key: "note", label: "Your note for the next try", w: 260, cell: (repo) => (pick[repo]?.do === "again" ? <TextField kind="text" label={`Note for ${repo}`} value={pick[repo]?.note ?? ""} onChange={(e) => set(repo, { note: e.target.value })} placeholder="Optional" autoComplete="off" /> : <None />) },
   ];
   return (
     <Sect title="Needs your decision">
@@ -437,7 +439,7 @@ function LeftOutCheck({ id, v, tick, done }: { id: string; v: WideView; tick: nu
     { key: "why", label: "Why it is out", cell: (i) => i.reason || "No word was found." },
     ...(can ? [{ key: "needs", label: "If it needs the change", w: 320, cell: (i: WideItem) => (
       <div className="lk-acts">
-        <TextField label={`Why ${i.repo} needs the change`} value={why[i.repo] ?? ""} onChange={(e) => setWhy((w) => ({ ...w, [i.repo]: e.target.value }))} placeholder="Your reason, one line" autoComplete="off" />
+        <TextField kind="text" label={`Why ${i.repo} needs the change`} value={why[i.repo] ?? ""} onChange={(e) => setWhy((w) => ({ ...w, [i.repo]: e.target.value }))} placeholder="Your reason, one line" autoComplete="off" />
         <Button disabled={busy || !(why[i.repo] ?? "").trim()} onClick={() => void act(async () => { await changeScope(id, { set: [{ repo: i.repo, to: "in", reason: (why[i.repo] ?? "").trim() }] }); return `${i.repo} needs the change.`; })}>This one needs it</Button>
       </div>) }] : []),
   ];
@@ -460,7 +462,7 @@ function PilotDiff({ id, v, tick }: { id: string; v: WideView; tick: number }): 
   if (ended.length === 0 || (v.stage !== "way_waiting" && v.stage !== "pilot")) return null;
   return (
     <Sect title="What the pilot changed">
-      <p className="lk-f2 lk-sm">{pick.repo}, one of {ended.length}.{ended.length > 1 ? <> <Button small kind="plain" onClick={() => setAt((at + 1) % ended.length)}>Show another</Button></> : null}</p>
+      <p className="lk-f2 lk-sm">{pick.repo}, one of {ended.length}.{ended.length > 1 ? <> <Button small kind="plain" className="lk-tap" onClick={() => setAt((at + 1) % ended.length)}>Show another</Button></> : null}</p>
       {d.loading ? <Loading what="Reading the change" rows={2} /> : d.error ? <Note tone="bad">{d.error}</Note> : d.data ? (
         <>
           <pre className="lk-code" tabIndex={0} aria-label={`The change made in ${pick.repo}`}>{d.data.diff || "This run left no change to show."}</pre>
@@ -490,7 +492,7 @@ function MergeCard({ id, v, done }: { id: string; v: WideView; done: () => void 
         <>
           <p className="lk-f2 lk-sm">They start by themselves within a minute or two of the merge. If you do not want to wait, they can go now.</p>
           <Disc label="Version to use">
-            <TextField label="A version that is not merged yet" help="If they should use one, write it here. Loki gives it to each run as plain text, not as an order." value={version} onChange={(e) => setVersion(e.target.value)} placeholder="For example: 2.4.0-rc1" autoComplete="off" />
+            <TextField kind="code" label="A version that is not merged yet" help="If they should use one, write it here. Loki gives it to each run as plain text, not as an order." value={version} onChange={(e) => setVersion(e.target.value)} placeholder="For example: 2.4.0-rc1" autoComplete="off" />
           </Disc>
           <div className="lk-acts"><Button kind="main" disabled={busy} onClick={() => void act(async () => { await letGo(id, { others: true, ...(version.trim() ? { use_version: version.trim() } : {}) }); return "The others can go now."; })}>The others can go now</Button></div>
         </>
@@ -528,12 +530,12 @@ function Board({ id, v, tick, done }: { id: string; v: WideView; tick: number; d
   if (rows.length === 0 && !v.by_owner?.length) return null;
   const owner: Column<{ owner: string; repos: number; open: number }>[] = [{ key: "owner", label: "Owner", cell: (o) => o.owner }, { key: "repos", label: "Repositories", w: 140, num: true, cell: (o) => o.repos }, { key: "open", label: "Open now", w: 140, num: true, cell: (o) => o.open }];
   const openCols: Column<Pair>[] = [
-    { key: "repo", label: "Repository", cell: (x) => x.i.repo }, { key: "owner", label: "Owner", w: 160, cell: (x) => owned(x.i.owners) },
+    { key: "repo", label: "Repository", cell: (x) => <span className="lk-long">{x.i.repo}</span> }, { key: "owner", label: "Owner", w: 160, cell: (x) => owned(x.i.owners) },
     { key: "pr", label: "Pull request", w: 200, cell: (x) => <><Pr t={x.t} />{x.t.pr_draft ? <Hint> draft</Hint> : null}</> },
     { key: "for", label: "Open for", w: 120, cell: (x) => { const d = daysOpen(x.t); return d === null ? <None /> : plural(d, "day", "days"); } },
   ];
   const noCols: Column<Pair>[] = [
-    { key: "repo", label: "Repository", cell: (x) => x.i.repo }, { key: "owner", label: "Owner", w: 160, cell: (x) => owned(x.i.owners) },
+    { key: "repo", label: "Repository", cell: (x) => <span className="lk-long">{x.i.repo}</span> }, { key: "owner", label: "Owner", w: 160, cell: (x) => owned(x.i.owners) },
     { key: "said", label: "Their last words", cell: (x) => (x.t.owner_said ? <q>{x.t.owner_said}</q> : <Hint>No comment was left.</Hint>) },
   ];
   return (
@@ -579,7 +581,7 @@ function StopBlock({ id, v, done }: { id: string; v: WideView; done: () => void 
   if (!v.can.whole || isOver(v.stage)) return null;
   return why === null ? <div className="lk-acts"><Button kind="plain" onClick={() => setWhy("")}>Stop this change</Button></div> : (
     <div className="lk-sect">
-      <TextField label="Why stop?" help="Running work is stopped. Nothing already done is taken back." value={why} onChange={(e) => setWhy(e.target.value)} autoComplete="off" />
+      <TextField kind="text" label="Why stop?" help="Running work is stopped. Nothing already done is taken back." value={why} onChange={(e) => setWhy(e.target.value)} autoComplete="off" />
       <div className="lk-acts">
         <Button kind="harm" disabled={busy || !why.trim()} onClick={() => void act(async () => { await stopWide(id, why.trim()); setWhy(null); return "Stopped."; })}>Stop it</Button>
         <Button kind="plain" onClick={() => setWhy(null)}>Keep going</Button>
@@ -692,7 +694,7 @@ function List(): ReactElement {
 
 function WideTable({ rows }: { rows: WideView[] }): ReactElement {
   const columns: Column<WideView>[] = [
-    { key: "change", label: "Change", cell: (w) => <a className="lk-name lk-cut" href={href.wide(w.id)}>{w.text.length > 90 ? `${w.text.slice(0, 90)}...` : w.text}</a> },
+    { key: "change", label: "Change", cell: (w) => <a className="lk-name lk-cut lk-tap" href={href.wide(w.id)}>{w.text.length > 90 ? `${w.text.slice(0, 90)}...` : w.text}</a> },
     { key: "state", label: "State", w: 190, cell: (w) => sentence(STAGE_WORD[w.stage]) },
     { key: "progress", label: "Progress", w: 280, cell: (w) => boardSentence(w.counts, isOver(w.stage)) },
     { key: "asked", label: "Asked", w: 200, cell: (w) => <>{whoName(w.asked_by)} <Time at={w.asked_at} /></> },

@@ -4,10 +4,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getGoalPlan, HttpError, sendGoalPlan, type GoalPlan, type PlanLine } from "../api";
 import { ago } from "../lib/model";
+import { useLive } from "../lib/touch";
 import { Button, TextField } from "./Controls";
 import { Icon } from "./Icon";
 import { Say } from "./Shell";
 import { ErrorNote, Loading, Note, StateMark } from "./Status";
+import { usePhone } from "./Table";
 
 /** The time left before Loki builds by itself, in words; "now" once it is up. null: no time was set. */
 export function leftOf(until: string | null | undefined, now: number): string | null {
@@ -42,7 +44,7 @@ function Line({ l, edit, text, busy, setEdit, setText, send }: { l: PlanLine; ed
         <span className={dropped ? "lk-f3" : undefined}><b>{l.id}</b> {dropped ? <s>{l.text}</s> : l.text}</span>
         {mine ? (
           <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setEdit(null); } }}>
-            <TextField label={mine.kind === "change" ? `New words for ${l.id}` : `Why drop ${l.id}`} type="text" maxLength={400} value={text} onChange={(e) => setText(e.target.value)} autoComplete="off" autoFocus />
+            <TextField label={mine.kind === "change" ? `New words for ${l.id}` : `Why drop ${l.id}`} kind="text" maxLength={400} value={text} onChange={(e) => setText(e.target.value)} autoComplete="off" autoFocus />
             <div className="lk-line">
               <Button type="submit" kind={mine.kind === "drop" ? "harm" : "quiet"} disabled={busy || !ONE(text)}>{mine.kind === "change" ? "Change the line" : "Drop the line"}</Button>
               <Button kind="plain" onClick={() => setEdit(null)}>Cancel</Button>
@@ -52,8 +54,8 @@ function Line({ l, edit, text, busy, setEdit, setText, send }: { l: PlanLine; ed
       </div>
       {dropped ? <span className="lk-sm lk-f3">Dropped</span> : mine ? <span /> : (
         <span className="lk-line">
-          <Button kind="plain" small disabled={busy} aria-label={`Change line ${l.id}: ${l.text}`} onClick={() => { setEdit({ id: l.id, kind: "change" }); setText(l.text); }}>Change</Button>
-          <Button kind="plain" small disabled={busy} aria-label={`Drop line ${l.id}: ${l.text}`} onClick={() => { setEdit({ id: l.id, kind: "drop" }); setText(""); }}>Drop</Button>
+          <Button kind="plain" small className="lk-tap" disabled={busy} aria-label={`Change line ${l.id}: ${l.text}`} onClick={() => { setEdit({ id: l.id, kind: "change" }); setText(l.text); }}>Change</Button>
+          <Button kind="plain" small className="lk-tap" disabled={busy} aria-label={`Drop line ${l.id}: ${l.text}`} onClick={() => { setEdit({ id: l.id, kind: "drop" }); setText(""); }}>Drop</Button>
         </span>
       )}
     </li>
@@ -63,6 +65,7 @@ function Line({ l, edit, text, busy, setEdit, setText, send }: { l: PlanLine; ed
 /** The step, drawn. Five states: reading, could not read, planning again (what was sent stays on the page), nothing waiting (a plan was shown and the build went on), and the plan itself. A goal with no plan shown draws nothing. */
 export function PlanView({ plan, err, loading, now, busy, held, said, sent, onSend, onRetry }: PlanViewProps) {
   const [edit, setEdit] = useState<Edit>(null), [text, setText] = useState("");
+  const phone = usePhone();
   if (err && (err.status === 403 || err.status === 404)) return null; // the goal page says where goals can be read
   if (!plan && err) return <section className="lk-sect" aria-label="The plan" data-testid="goal-plan"><ErrorNote title="The plan could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} /></section>;
   if (!plan) return loading ? <section className="lk-sect" aria-label="The plan" data-testid="goal-plan"><Loading what="Reading the plan" rows={2} /></section> : null;
@@ -86,19 +89,19 @@ export function PlanView({ plan, err, loading, now, busy, held, said, sent, onSe
       {plan.lines.length === 0 ? <p className="lk-f2">The plan has no line to show yet.</p> : <ul className="lk-left" aria-label="The plan, line by line">{plan.lines.map((l) => <Line key={l.id} l={l} edit={edit} text={text} busy={busy} setEdit={setEdit} setText={setText} send={send} />)}</ul>}
       {edit === "add" ? (
         <form className="lk-sect lk-read" onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setEdit(null); } }}>
-          <TextField label="The new line, in your words" type="text" maxLength={400} value={text} onChange={(e) => setText(e.target.value)} autoComplete="off" autoFocus />
+          <TextField label="The new line, in your words" kind="text" maxLength={400} value={text} onChange={(e) => setText(e.target.value)} autoComplete="off" autoFocus />
           <div className="lk-line"><Button type="submit" disabled={busy || !ONE(text)}>Add the line</Button><Button kind="plain" onClick={() => setEdit(null)}>Cancel</Button></div>
         </form>
       ) : null}
-      <div className="lk-line">
-        <Button kind="main" icon="play" busy={busy} disabled={live === 0} onClick={() => onSend({ go: true }, "go")}>{busy ? "Sending" : "Go"}</Button>
-        {edit === "add" ? null : <Button disabled={busy} onClick={() => { setEdit("add"); setText(""); }}>Add a line</Button>}
+      <div className={phone ? "lk-sect" : "lk-line"}>
+        <Button kind="main" full={phone} icon="play" busy={busy} disabled={live === 0} onClick={() => onSend({ go: true }, "go")}>{busy ? "Sending" : "Go"}</Button>
+        {edit === "add" ? null : <Button full={phone} disabled={busy} onClick={() => { setEdit("add"); setText(""); }}>Add a line</Button>}
       </div>
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
       {sent.length ? <p className="lk-f3 lk-sm">Sent, not read yet: {sent.join(", ")}.</p> : null}
       {plan.text || plan.how.length ? (
-        <details><summary>The whole plan, and the words Loki reads</summary>
-          {plan.text ? <pre className="lk-code">{plan.text}</pre> : null}
+        <details><summary className="lk-tap">The whole plan, and the words Loki reads</summary>
+          {plan.text ? <pre className="lk-code lk-long">{plan.text}</pre> : null}
           {plan.how.length ? <p className="lk-f2">Or write it yourself in the message box, in these words: {plan.how.map((h, i) => <span key={h}>{i ? ", " : ""}<Say text={`\`${h}\``} /></span>)}.</p> : null}
           {plan.shown ? <p className="lk-f3 lk-sm">Shown {WHERE[plan.shown.on] ?? "to you"} {ago(plan.shown.at)}.</p> : null}
         </details>
@@ -120,20 +123,22 @@ export function PlanStep({ id, repo, stamp, held, waits, onMoved, onSent }: { id
     seen.current = at;
     if (moved || plan.waiting !== (waits === true)) told.current?.();
   }, [plan]); // eslint-disable-line react-hooks/exhaustive-deps
-  const read = useCallback((): void => {
-    getGoalPlan(id, repo).then((p) => { setPlan(p); setErr(null); setLoading(false); if (p.shown?.at !== shownAt.current || !p.waiting) { shownAt.current = p.shown?.at ?? null; setSent([]); } })
-      .catch((e: unknown) => { setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); setLoading(false); });
+  // rejects when the read failed, so useLive does not count it as a read that succeeded
+  const read = useCallback((): Promise<void> => {
+    return getGoalPlan(id, repo).then((p) => { setPlan(p); setErr(null); setLoading(false); if (p.shown?.at !== shownAt.current || !p.waiting) { shownAt.current = p.shown?.at ?? null; setSent([]); } })
+      .catch((e: unknown) => { setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); setLoading(false); throw e; });
   }, [id, repo]);
-  useEffect(() => { read(); }, [read, stamp]);
-  useEffect(() => { if (over) return; const t = setInterval(read, POLL_MS); return () => clearInterval(t); }, [over, read]);
+  const again = useCallback((): void => { read().catch(() => undefined); }, [read]);
+  useEffect(() => { again(); }, [again, stamp]);
+  useLive(read, POLL_MS, !over);
   useEffect(() => { if (!waiting) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, [waiting]);
   const [late, setLate] = useState(false);
   useEffect(() => { const t = setTimeout(() => setLate(true), 300); return () => clearTimeout(t); }, []);
   const onSend = (words: { change: string } | { go: true }, about: string): void => {
     setBusy(true); setSaid(null);
-    sendGoalPlan(id, repo, words).then((r) => { setSaid({ t: `Sent. ${r.applies ?? ""}`.trim(), bad: false }); setSent((x) => [...x, about]); onSent?.(); told.current?.(); setTimeout(read, 1500); })
-      .catch((e: unknown) => { setSaid({ t: (e as Error).message, bad: true }); if (e instanceof HttpError && e.status === 409) read(); })
+    sendGoalPlan(id, repo, words).then((r) => { setSaid({ t: `Sent. ${r.applies ?? ""}`.trim(), bad: false }); setSent((x) => [...x, about]); onSent?.(); told.current?.(); setTimeout(again, 1500); })
+      .catch((e: unknown) => { setSaid({ t: (e as Error).message, bad: true }); if (e instanceof HttpError && e.status === 409) again(); })
       .finally(() => setBusy(false));
   };
-  return <PlanView plan={plan} err={err} loading={loading && late} now={now} busy={busy} held={held} said={said} sent={sent} onSend={onSend} onRetry={() => { setLoading(true); setErr(null); read(); }} />;
+  return <PlanView plan={plan} err={err} loading={loading && late} now={now} busy={busy} held={held} said={said} sent={sent} onSend={onSend} onRetry={() => { setLoading(true); setErr(null); again(); }} />;
 }
