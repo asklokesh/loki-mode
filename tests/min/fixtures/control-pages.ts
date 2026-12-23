@@ -751,26 +751,28 @@ await leg("1016 changes: a change across repositories is one card with its order
   eq([lead(live), lead(live, back), lead(held), lead(live, P("p5", "2026-12-21T13:00:00Z", "staging", { reverse: true, ok: false, back: [row("worker", "rolled back"), row("web", "failed"), row("api", "not reached")] }))], [{ lead: "back", other: "live" }, { lead: "live", other: null }, { lead: "live", other: null }, { lead: "back", other: "live" }], "which button leads");
   const repo = (history: unknown[], programs: unknown[]) => ({ repo: "github.com/acme/web", environments: [], history, programs });
   const on = { tab: "deploys", err: null, onRetry: () => undefined };
-  const card = text(draw(DeploysView, { ...on, canDecide: true, repos: [repo([], [held, live])] }));
-  for (const w of ["A change in 3 steps", "Change prog-1, staging of web", "1 api Live 2 web Live 3 worker Live", "Take it back", "Earlier moves (1)"]) ok(card.includes(w), `missing "${w}" in ${card.slice(0, 500)}`);
+  // a change is opened in the side panel
+  const card = text(draw(DeploysView, { ...on, open: "change:prog-1", canDecide: true, repos: [repo([], [held, live])] }));
+  ok(draw(DeploysView, { ...on, open: "change:prog-1", canDecide: true, repos: [repo([], [held, live])] }).includes('title="Change prog-1"'), "the id of the change is kept");
+  for (const w of ["A change in 3 steps", "staging of web", "1 api Live 2 web Live 3 worker Live", "Take back", "Earlier moves (1)"]) ok(card.includes(w), `missing "${w}" in ${card.slice(0, 500)}`);
   ok(!card.includes("Put it live"), "no Put it live beside a change whose steps are all live");
   // the change is named by what it is for, the second button by where else it can go, and nothing is offered once it is live in production
-  const named = text(draw(DeploysView, { ...on, canDecide: true, repos: [repo([], [{ ...live, goal_words: "Let teams share one account. Owners invite people." }])] }));
-  for (const w of ["Let teams share one account.", "A change in 3 steps, staging of web", "Put it in production too"]) ok(named.includes(w), `missing "${w}" in ${named.slice(0, 500)}`);
+  const named = text(draw(DeploysView, { ...on, open: "change:prog-1", canDecide: true, repos: [repo([], [{ ...live, goal_words: "Let teams share one account. Owners invite people." }])] }));
+  for (const w of ["Let teams share one account", "3 steps", "staging of web", "Put live in production too"]) ok(named.includes(w), `missing "${w}" in ${named.slice(0, 500)}`);
   ok(!named.includes("Change prog-1"), "the id is not its name");
   const prodLive = P("p9", "2026-12-21T18:00:00Z", "production", { moved: steps.map((x) => row(x, "accepted")) });
   eq([lead(prodLive), pm.firstPlace(pm.changesOf([live])[0], "live")], [{ lead: "back", other: null }, { target: "web", environment: "production" }], "live in production: nothing is left to put anywhere");
-  ok(text(draw(DeploysView, { ...on, canDecide: false, repos: [repo([], [live])] })).includes("The person who runs this Hub decides this: loki deploy program prog-1 --target web --environment staging"), "someone else reads who decides and the command");
+  ok(text(draw(DeploysView, { ...on, open: "change:prog-1", canDecide: false, repos: [repo([], [live])] })).includes("The person who runs this Hub decides this: loki deploy program prog-1 --target web --environment staging"), "someone else reads who decides and the command");
   const yes = { id: "y1", kind: "yes", at: "2026-12-21T14:03:00Z", target: "web", environment: "production", commit: null, by: "Mia Chen", trusted: true, data: { via: "slack:U0123" } };
-  ok(text(draw(DeploysView, { ...on, repos: [repo([yes], [])] })).includes("Mia Chen, a named approver, said yes, from slack:U0123, on 2026-12-21 14:03 UTC."), "who, where from and when");
-  eq(text(draw(DeploysView, { ...on, repos: [repo([], [])] })).includes("Nothing has been deployed"), false, "a repository with a record is not empty");
+  ok(text(draw(DeploysView, { ...on, open: "github.com/acme/web|web", repos: [repo([yes], [])] })).includes("Mia Chen, a named approver, said yes, from slack:U0123, on 2026-12-21 14:03 UTC."), "who, where from and when");
+  eq([repo([yes], []), repo([], [])].map((r) => text(draw(DeploysView, { ...on, repos: [r] })).includes("Nothing has been deployed")), [false, true], "a repository with a record is not empty, and one with none is said to be");
   // the home repository is "." in the record: the server names it, and says when one repository moves in two steps; the page never shows the record's own names
   const { moveEnd, stepNames } = await import(join(CP, "server/routes/ship.ts"));
   const names = stepNames([".", "caller", "home~contract"], "shop");
   eq([names, stepNames([".", "home"], "shop").twice], [{ titles: { ".": "shop", caller: "caller", "home~contract": "shop, the contract step" }, twice: true }, false], "the steps in words");
   const homely = (o: Record<string, unknown> = {}) => { const p = P("h1", "2026-12-21T17:00:00Z", "preview", { ok: false, moved: [row(".", "accepted"), row("caller", "held"), row("home~contract", "not reached")], back: [row(".", "rolled back")] }); return { ...p, data: { ...p.data, order: [".", "caller", "home~contract"] }, ...names, ...o }; };
-  const shown = text(draw(DeploysView, { ...on, canDecide: true, repos: [repo([], [homely()])] }));
-  ok(shown.includes("1 shop Live then taken back") && shown.includes("3 shop, the contract step") && !/ \. (Live|Taken)|~contract/.test(shown), `the card: ${shown.slice(0, 400)}`);
+  const shown = text(draw(DeploysView, { ...on, open: "change:prog-1", canDecide: true, repos: [repo([], [homely()])] }));
+  ok(shown.includes("1 shop Live then Taken back") && shown.includes("3 shop, the contract step") && !/ \. (Live|Taken)|~contract/.test(shown), `the card: ${shown.slice(0, 400)}`);
   eq([pm.placesFor(pm.changesOf([homely()])[0], "live"), pm.placesFor(pm.changesOf([homely({ twice: false })])[0], "live").length], [[{ target: "web", environment: "preview" }], 3], "past preview is not offered when one repository moves in two steps");
   const did = (step: string, end: string) => ({ ...row(step, end), say: [] }), failed = { ok: false, moved: [did(".", "accepted"), did("caller", "held")], rolled_back: [did(".", "rolled back")], waits: null };
   const said2 = text(draw(pm.Answer, { a: { ok: false, error: "It stopped.", move: failed, command: null }, titles: names.titles }));
