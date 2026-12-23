@@ -1033,7 +1033,9 @@ await leg("hub open settings: Switch on stays disabled until a good test of this
   ok(/aria-disabled="true"[^>]*>Switch on</.test(draw(CompanyView, props(good, { dirty: true }))), "a good test, then a change");
   ok(text(draw(TestResult, { last: good.last_test })).includes("The provider says you are Sam, sam@example.com. Groups: eng. Role you would get: member."), "the result sentence");
   ok(text(draw(CompanyView, props(read({ enabled: true }), { confirm: true }))).includes("The owner link of this Hub still works: loki dashboard link"), "require asks first");
-  for (const w of ["https://loki.example.com/auth/oidc/callback", "Redirect address", "Role on first sign-in", "E-mail domains", "Test sign-in"]) ok(text(none).includes(w), `missing: ${w}`);
+  // the address to register is in a box a person copies from, so it is read from the markup
+  ok(none.includes('value="https://loki.example.com/auth/oidc/callback"'), "the redirect address to register");
+  for (const w of ["Redirect address", "Role on first sign-in", "E-mail domains", "Test sign-in"]) ok(text(none).includes(w), `missing: ${w}`);
   const part = text(draw(SignInsPart, { user: "sam", name: "Sam", company: false }));
   ok(part.includes("Sign out everywhere") && part.includes("Make a sign-in link"), "the sign-ins of a person");
   ok(!text(draw(SignInsPart, { user: "sam", name: "Sam", company: true })).includes("Make a sign-in link"), "no link with a company sign-in");
