@@ -375,7 +375,8 @@ function receiptKeys(ref: PrRef, env: NodeJS.ProcessEnv): { get(kid: string): Re
 }
 function defaultFindings(ref: PrRef, author: string | null, env: NodeJS.ProcessEnv): { runId: string; open: OpenOnPr[] } | null {
   const said = sh(["api", "--paginate", `repos/${ref.repo}/issues/${ref.number}/comments?per_page=100`, "--jq", '.[] | select(.body | contains("<!-- loki-receipt")) | {login: (.user.login // ""), association: (.author_association // ""), body: .body} | @json'], env, ref.host ?? GITHUB);
-  return openOnPullRequest(said.split("\n").filter(Boolean).map((l) => JSON.parse(l) as { login: string; association: string; body: string }), author, receiptKeys(ref, env));
+  const commits = sh(["api", "--paginate", `repos/${ref.repo}/pulls/${ref.number}/commits?per_page=100`, "--jq", ".[].sha"], env, ref.host ?? GITHUB);
+  return openOnPullRequest(said.split("\n").filter(Boolean).map((l) => JSON.parse(l) as { login: string; association: string; body: string }), author, receiptKeys(ref, env), new Set(commits.split("\n").filter(Boolean)));
 }
 /** GitHub lists at most this many files of a pull request and does not say when it left some out. */
 const PR_FILES_MAX = 3000;

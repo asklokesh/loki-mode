@@ -108,25 +108,26 @@ export function receiptOfComment(body: string, keys: KeyLookup): { cls: ReceiptC
 export type OpenOnPr = Defect & { runId: string; unchecked: boolean };
 /** Pure: the reviewer findings that Loki's receipts on a pull request leave open, whatever commit they were made on. A comment can only ADD one, and counts for that when the pull
  *  request's author, or an owner, member or collaborator of the repository, wrote it, so a stranger can hold nothing; one with no signed receipt is read by its lines. A finding is
- *  closed only by a later receipt whose signature holds under one of `keys` and whose own ledger names it as closed: a run id is typed text and anybody can type a receipt with
- *  nothing in it, so being newer, or silent about a finding, closes nothing. */
-export function openOnPullRequest(comments: readonly { login: string; association: string; body: string }[], author: string | null, keys: KeyLookup): { runId: string; open: OpenOnPr[] } | null {
+ *  closed only by a later receipt that passes all of these, whoever posted the comment: its signature holds under one of `keys`; it was sealed on a commit of this pull request
+ *  (`commits`), so a receipt copied from another pull request closes nothing; and its own ledger names that finding's id as closed (the text stands in for the id only where the
+ *  finding came from a comment with no receipt, which has none). A run id is typed text and anybody can type a receipt with nothing in it, so being newer, or silent, closes nothing. */
+export function openOnPullRequest(comments: readonly { login: string; association: string; body: string }[], author: string | null, keys: KeyLookup, commits: ReadonlySet<string>): { runId: string; open: OpenOnPr[] } | null {
   const who = (login: string): string => login.toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, ""), by = who(author ?? ""); // an app is "app/name" in one GitHub API and "name[bot]" in the other
-  const said: { runId: string; open: OpenOnPr[]; closed: Defect[]; trusted: boolean }[] = [];
+  const said: { runId: string; open: OpenOnPr[]; closed: Defect[]; trusted: boolean; read: boolean /* from a receipt, not from lines */ }[] = [];
   for (const c of comments) {
     const runId = runIdOfComment(c.body), counts = (by !== "" && who(c.login) === by) || ["OWNER", "MEMBER", "COLLABORATOR"].includes(c.association);
     if (runId === null) continue;
     const { cls, receipt } = receiptOfComment(c.body, keys), trusted = cls.trust === "verified";
     if (!counts && !trusted) continue;
     const read = receipt ?? { not_proven: c.body.split(/\r?\n/).filter((l) => /^\s*- /.test(l)).map((l) => l.replace(/^\s*- /, "")) };
-    said.push({ runId, trusted, closed: receipt ? closedFindings(receipt) : [], open: !counts ? [] : openFindings(read).map((d) => ({ ...d, runId, unchecked: false })) });
+    said.push({ runId, read: receipt !== null, trusted: trusted && cls.head !== null && commits.has(cls.head), closed: receipt ? closedFindings(receipt) : [], open: !counts ? [] : openFindings(read).map((d) => ({ ...d, runId, unchecked: false })) });
   }
   if (said.length === 0) return null;
   said.sort((a, b) => (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0)); // run ids sort by their start time; the order of the comments decides between two of one run
   const open: OpenOnPr[] = [], same = (a: Defect, b: Defect): boolean => a.id === b.id || findingKey(a.text) === findingKey(b.text);
   for (const [i, s] of said.entries()) for (const d of s.open) {
-    const later = said.slice(i + 1), closes = later.filter((x) => x.closed.some((c) => same(c, d)));
-    if (closes.some((x) => x.trusted) || later.some((x) => x.open.some((o) => same(o, d)))) continue; // a later comment that has it open speaks for it
+    const later = said.slice(i + 1), closes = later.filter((x) => x.closed.some((c) => (s.read ? c.id === d.id : same(c, d))));
+    if (closes.some((x) => x.trusted) || later.some((x) => (x.read || !s.read) && x.open.some((o) => same(o, d)))) continue; // a later comment that has it open speaks for it; typed lines never speak for a receipt's finding
     open.push({ ...d, unchecked: closes.length > 0 });
   }
   return { runId: said.at(-1)!.runId, open };
