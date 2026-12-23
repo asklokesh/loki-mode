@@ -19,3 +19,24 @@ export const putSource = (body: SourceBody): Promise<SourcesAnswer> => sendJson<
 export const removeSource = (id: string): Promise<SourcesAnswer> => sendJson<SourcesAnswer>("DELETE", `/v1/signals/sources/${encodeURIComponent(id)}`, {});
 export const testSource = (id: string): Promise<SourcesAnswer> => sendJson<SourcesAnswer>("POST", `/v1/signals/sources/${encodeURIComponent(id)}/test`, {});
 export const forgetSourceSecret = (id: string): Promise<SourcesAnswer> => sendJson<SourcesAnswer>("DELETE", `/v1/signals/sources/${encodeURIComponent(id)}?forget=1`, {});
+
+// A read-only look before a yes (server routes/looks.ts).
+export type LookKind = "proposal" | "finding";
+export interface Look { id: string; commit: string; state: "running" | "done" | "failed"; answer: string | null; why: string | null; usd: number | null; by: string; at: string }
+type Looks = { looks: Record<string, Look> };
+const waiting: Partial<Record<LookKind, { ids: Set<string>; answer: Promise<Looks> }>> = {};
+/** The newest look of one row. Rows that ask in the same moment share one read. */
+export function getLook(kind: LookKind, id: string): Promise<Look | null> {
+  let w = waiting[kind];
+  if (!w || w.ids.size >= 50) {
+    const ids = new Set<string>();
+    const answer = Promise.resolve().then(() => {
+      if (waiting[kind]?.ids === ids) delete waiting[kind];
+      return hubGet<Looks>(`/v1/looks?kind=${kind}${[...ids].map((x) => `&id=${encodeURIComponent(x)}`).join("")}`);
+    });
+    w = waiting[kind] = { ids, answer };
+  }
+  w.ids.add(id);
+  return w.answer.then((r) => r.looks[id] ?? null);
+}
+export const startLook = (kind: LookKind, id: string): Promise<{ look: Look }> => sendJson<{ look: Look }>("POST", "/v1/looks", { kind, id });

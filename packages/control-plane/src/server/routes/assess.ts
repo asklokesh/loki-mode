@@ -19,21 +19,24 @@ import { originSlug } from "./workspace.ts";
 
 const REPO = /^[\w.-]+(\/[\w.-]+)?$/;
 
+/** The folder on this machine that is this repository: by its origin, else, for one with no origin, by its name. */
+export const checkoutOf = (db: RouteCtx["db"], repo: string): string | null => {
+  const all = db.select({ p: localRepos.realpath, n: localRepos.name }).from(localRepos).all().filter((r) => existsSync(r.p));
+  return (all.find((r) => originSlug(r.p)?.toLowerCase() === repo.toLowerCase()) ?? all.find((r) => r.n.toLowerCase() === repo.toLowerCase() && !originSlug(r.p)))?.p ?? null;
+};
+/** The repository and its organisation for this caller, or the answer that refuses. */
+export const heldRepo = (db: RouteCtx["db"], c: Context, named: unknown): { repo: string; org: string } | Response => {
+  if (typeof named !== "string" || !REPO.test(named)) return c.json({ error: "repo is owner/name", code: "bad_repo" }, 400);
+  const repo = normRepo(named), a = currentActor(), org = tenantOf(db, repo) ?? "";
+  if (a && a.kind !== "owner" && (org !== a.orgId || (a.repos !== null && !a.repos.includes(repo)))) return c.json({ error: `${repo} is not a repository of your organisation`, code: "repo_not_in_org" }, 403);
+  return { repo, org };
+};
+
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const sqlite = ctx.sqlite ?? db.$client;
-  /** The folder on this machine that is this repository: by its origin, else, for one with no origin, by its name. */
-  const checkout = (repo: string): string | null => {
-    const all = db.select({ p: localRepos.realpath, n: localRepos.name }).from(localRepos).all().filter((r) => existsSync(r.p));
-    return (all.find((r) => originSlug(r.p)?.toLowerCase() === repo.toLowerCase()) ?? all.find((r) => r.n.toLowerCase() === repo.toLowerCase() && !originSlug(r.p)))?.p ?? null;
-  };
-  /** The repository and its organisation for this caller, or the answer that refuses. */
-  const held = (c: Context, named: unknown): { repo: string; org: string } | Response => {
-    if (typeof named !== "string" || !REPO.test(named)) return c.json({ error: "repo is owner/name", code: "bad_repo" }, 400);
-    const repo = normRepo(named), a = currentActor(), org = tenantOf(db, repo) ?? "";
-    if (a && a.kind !== "owner" && (org !== a.orgId || (a.repos !== null && !a.repos.includes(repo)))) return c.json({ error: `${repo} is not a repository of your organisation`, code: "repo_not_in_org" }, 403);
-    return { repo, org };
-  };
+  const checkout = (repo: string): string | null => checkoutOf(db, repo);
+  const held = (c: Context, named: unknown): { repo: string; org: string } | Response => heldRepo(db, c, named);
   const answer = (repo: string, org: string, say?: string) => {
     const row = sqlite.query("select body from assessments where org_id = ? and repo = ?").get(org, repo) as { body: string } | null;
     const assessment = row ? withExpected(JSON.parse(row.body) as Assessment) : null;

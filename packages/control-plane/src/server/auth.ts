@@ -373,6 +373,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["PUT", "/v1/holes/imports", "runs:write"], ["GET", "/v1/holes/imported", "runs:read"], ["POST", "/v1/holes/imported/fix", "work:start"], ["POST", "/v1/holes/imported/state", "runs:write"],
   ["GET", "/v1/tools", "org:read"], ["PUT", "/v1/tools", "org:admin"], ["DELETE", "/v1/tools/:id", "org:admin"], ["POST", "/v1/tools/:id/restore", "org:admin"], ["PUT", "/v1/tools/:id/rules", "org:admin"], ["POST", "/v1/tools/:id/test", "org:admin"], ["POST", "/v1/tools/:id/call", "runs:ingest"], ["GET", "/v1/tools/calls", "runs:read"],
   ["POST", "/v1/signals", "queue:enqueue"], ["GET", "/v1/proposals", "runs:read"], ["POST", "/v1/proposals/:id/decide", "work:start"],
+  ["GET", "/v1/looks", "runs:read"], ["POST", "/v1/looks", "work:start"], // routes/looks.ts: a read-only look before a yes
   ["GET", "/v1/assess", "runs:read"], ["POST", "/v1/assess", "runs:write"], ["DELETE", "/v1/assess", "runs:write"],
   ["GET", "/v1/book", "runs:read"], ["POST", "/v1/book/make", "runs:write"], ["PUT", "/v1/book/sections/:id", "runs:write"], ["POST", "/v1/book/edits/:id/decide", "work:start"],
   ["GET", "/v1/a2a/card", "runs:read"], ["POST", "/v1/a2a", "work:start"], ["GET", "/v1/a2a/tasks", "org:read"],
@@ -406,7 +407,7 @@ const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, sc
   ["GET", "/v1/knowledge/connect", "org:admin"], ["GET", "/v1/knowledge/connect/:id", "org:admin"], ["POST", "/v1/knowledge/connect", "org:admin"],
   ["GET", "/v1/knowledge", "org:read"], ["GET", "/v1/knowledge/find", "org:read"], ["GET", "/v1/knowledge/facts", "org:read"], ["GET", "/v1/knowledge/report", "org:read"], ["GET", "/v1/knowledge/drift", "org:read"], ["POST", "/v1/knowledge/mcp", "org:read"],
   // the next ten: each starts work
-  ["POST", "/v1/playbooks/:id/run", "work:start"], ["POST", "/v1/holes/imported/fix", "work:start"], ["POST", "/v1/proposals/:id/decide", "work:start"], ["POST", "/v1/book/edits/:id/decide", "work:start"], ["POST", "/v1/a2a", "work:start"], ["POST", "/v1/preview/points/:id/decide", "work:start"], ["POST", "/v1/talk", "work:start"]];
+  ["POST", "/v1/playbooks/:id/run", "work:start"], ["POST", "/v1/holes/imported/fix", "work:start"], ["POST", "/v1/proposals/:id/decide", "work:start"], ["POST", "/v1/book/edits/:id/decide", "work:start"], ["POST", "/v1/a2a", "work:start"], ["POST", "/v1/preview/points/:id/decide", "work:start"], ["POST", "/v1/talk", "work:start"], ["POST", "/v1/looks", "work:start"]];
 const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "queue:enqueue": 3, "org:provision": 3, "runs:write": 4, "work:start": 4, "fleet:stop": 4, "org:admin": 5, machine: 6 };
 const toRe = (p: string): RegExp => new RegExp(`^${p.split("/").map((seg) => (seg === "*" ? ".*" : seg.startsWith(":") ? "[^/]+" : escapeRegex(seg))).join("/")}/?$`);
 const compile = (list: typeof ROUTE_SCOPES) => list.map(([m, p, s]) => ({ m, re: toRe(p), s }));

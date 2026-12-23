@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { expectedCost, fixImported, getImported, setImportedState, type ImportedAnswer, type ImportedRow } from "../lib/findings";
 import { Button, Dialog } from "./Controls";
 import { sevMark } from "./Holes";
+import { LookFirst } from "./Proposals";
 import { Empty, ErrorNote, Loading, Note, Tag, Time } from "./Status";
 import { DataTable, type Column } from "./Table";
 
@@ -28,7 +29,7 @@ export function FindingsImported({ repo }: { repo?: string }) {
   };
   const cols: Column<ImportedRow>[] = [
     { key: "sev", label: "How dangerous", w: 130, cell: (r) => sevMark(r.severity as Sev) },
-    { key: "what", label: "Finding", cell: (r) => <><strong>{r.rule}</strong><div>{r.text}</div><div className="lk-f3">{repo ? "" : `${r.repo} `}{r.file}{r.line === null ? "" : `:${r.line}`} · {r.tool}</div></> },
+    { key: "what", label: "Finding", cell: (r) => <><strong>{r.rule}</strong><div>{r.text}</div><div className="lk-f3">{repo ? "" : `${r.repo} `}{r.file}{r.line === null ? "" : `:${r.line}`} · {r.tool}</div>{a.can.drop && r.state === "open" ? <LookFirst kind="finding" id={r.key} about={r.rule} /> : null}</> },
     { key: "age", label: "First seen", w: 120, from: 1280, cell: (r) => <Time at={r.first_seen} /> },
     { key: "state", label: "Where it stands", w: 130, cell: (r) => <Tag>{r.state}</Tag> },
     { key: "act", label: "Actions", w: 130, cell: (r) => !a.can.drop || r.state === "closed" ? null : r.state === "open" || r.state === "fixing"
