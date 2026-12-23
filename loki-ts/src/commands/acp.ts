@@ -83,7 +83,7 @@ export function answeredBeforeEnd(stream: Stream): Stream {
   let settled: (() => void) | null = null;
   const readable = stream.readable.pipeThrough(new TransformStream<AnyMessage, AnyMessage>({
     transform(m, to) {
-      if ("method" in m && "id" in m) open.add(m.id);
+      if ("method" in m && typeof m.method === "string" && "id" in m) open.add(m.id); // a message with no method name is never answered: waiting for it would hang
       to.enqueue(m);
     },
     async flush() {
