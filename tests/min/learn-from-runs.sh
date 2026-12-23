@@ -665,6 +665,7 @@ lk_loop() { (cd "$REPO" && LOKI_NO_COMPLETIONS=1 LOKI_IMPROVE_MIN_OBSERVE=2 env 
 UNSET=(-u LOKI_PR_LESSONS -u LOKI_WORKED_EXAMPLE)
 # Earlier legs' repositories have ledgers of their own by now; LOOPJ reads the one ledger of this HOME, so start it from none.
 find "$T" "$HOME/.loki/repos" -type f \( -name loop.json -o -name history.jsonl \) -path '*/improve/*' -delete 2>/dev/null
+find "$HOME/.loki/improve" -depth -type d -empty -delete 2>/dev/null # an earlier leg leaves the folder empty; one that holds anything still reads as the legacy store
 new_repo "$T/repo-loop"
 run_engine L1 "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_IMPROVE_MIN_OBSERVE=2
 echo "    L1 $RID $(outcome)"
@@ -792,6 +793,9 @@ for c in memory rollback crash; do
     out="$(cd "$MS/repo" && env -i HOME="$MS/home" PATH=/usr/bin:/bin LOKI_TELEMETRY_DISABLED=true LOKI_TS_ENTRY="$T/none.js" bash "$ROOT/autonomy/loki" "$c" list </dev/null 2>&1)"; rc=$?
     [ "$rc" = 1 ] && grep -q "loki $c: needs the Bun engine" <<< "$out" && ok "store: with no engine loki $c says so and exits 1" || bad "store: no engine, loki $c gave $rc: $out"
 done
+# loki trust is retired: with or without the engine it exits 2 and names what replaced it, and starts nothing.
+out="$(cd "$MS/repo" && env -i HOME="$MS/home" PATH=/usr/bin:/bin LOKI_TELEMETRY_DISABLED=true LOKI_TS_ENTRY="$T/none.js" bash "$ROOT/autonomy/loki" trust list </dev/null 2>&1)"; rc=$?
+[ "$rc" = 2 ] && grep -q "loki trust is gone: loki merge policy shows the record of each kind of change" <<< "$out" && ok "store: loki trust exits 2 and names loki merge policy" || bad "store: loki trust gave $rc: $out"
 
 # Update and check again (fixtures/update-head.ts): a pull request behind its target, against a local bare repository and a stub run.
 mkdir -p "$T/update-head/home"

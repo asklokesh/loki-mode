@@ -12,6 +12,8 @@ import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
+import { PROOF } from "./proof.ts";
+
 const ROOT = process.env.ROOT!, D = process.env.PS_T!, HOME = process.env.HOME ?? "";
 if (!D || !HOME.startsWith(D)) { process.stdout.write("  FAIL: program status fixture: HOME must be inside PS_T (it makes a signing key)\n"); process.exit(1); }
 const src = `${ROOT}/loki-ts/src`;
@@ -32,7 +34,7 @@ const sha = async (s: string): Promise<string> => new Bun.CryptoHasher("sha256")
 async function sealed(r: string, run: string, verdict: string, signed = true): Promise<string> {
   const rel = `.loki/runs/${run}/receipt.json`, log = new ev.EventLog(join(r, ".loki/runs", run, "events.jsonl"), run);
   log.append("run.started", null, {});
-  const body = { schema: "loki.v10.receipt/1", run_id: run, verdict, head_sha: g(r, "rev-parse", "HEAD"), checks: [], not_proven: [], time: { stages: {} }, events_sha256: await sha(readFileSync(log.path, "utf8")) };
+  const body = { schema: "loki.v10.receipt/1", run_id: run, verdict, proof: PROOF, head_sha: g(r, "rev-parse", "HEAD"), checks: [], not_proven: [], time: { stages: {} }, events_sha256: await sha(readFileSync(log.path, "utf8")) };
   const hash = seal.receiptSha256(body), sig = signed ? signer.signReceipt(run, hash) : { jwt: null, kid: null };
   writeFileSync(join(r, rel), JSON.stringify({ ...body, receipt_sha256: hash, verification: { jwt: sig.jwt, kid: sig.kid } }));
   return rel;

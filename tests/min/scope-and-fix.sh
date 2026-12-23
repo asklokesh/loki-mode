@@ -785,12 +785,15 @@ run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_E10_OPUS_CON
 n="$(fix_sessions)"
 [ "$n" = "1" ] && ok "no progress: one fix round, then fixing stops" || { bad "no progress: $n fix sessions (want 1)"; dump; }
 [ "$(ev 'sum(1 for e in E if e["type"]=="fix.round")')" = "1" ] && ok "no progress: one fix.round event" || bad "no progress: fix.round events: $(ev 'sum(1 for e in E if e["type"]=="fix.round")')"
-[ "$(ev 'sum(1 for e in E if e["type"]=="stage.started" and e["stage"]=="verify")')" = "2" ] && ok "no progress: verify ran twice" || bad "no progress: verify ran $(ev 'sum(1 for e in E if e["type"]=="stage.started" and e["stage"]=="verify")') times (want 2)"
+NPS="$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"]')"
+# 13.21.0: the first verify, the fix round's, and the one full pass before the work is read again
+[ "$NPS" = "['complete', 'round', 'complete']" ] && ok "no progress: one round verify, then the one full pass" || bad "no progress: verify scopes $NPS (want complete, round, complete)"
 [ "$(outcome)" = "STALLED" ] && ok "no progress: run ends STALLED" || bad "no progress: outcome is '$(outcome)', not STALLED"
 # NO-DEFAULT-BUDGET: with no budget the round count is not the bound; two rounds in a row without progress end the loop (plant NB4: drop stillRounds++ and this run never stops fixing).
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_E10_OPUS_CONSULT=0
-[ "$(fix_sessions)" = 2 ] && [ "$(ev 'sum(1 for e in E if e["type"]=="stage.started" and e["stage"]=="verify")')" = 3 ] && [ "$(outcome)" = "STALLED" ] \
-    && ok "no progress, no budget: two fix rounds without progress, then fixing stops; STALLED" || { bad "no progress, no budget: $(fix_sessions) fix sessions, outcome '$(outcome)'"; dump; }
+NPS="$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"]')"
+[ "$(fix_sessions)" = 2 ] && [ "$NPS" = "['complete', 'round', 'round', 'complete']" ] && [ "$(outcome)" = "STALLED" ] \
+    && ok "no progress, no budget: two fix rounds without progress, then fixing stops; STALLED" || { bad "no progress, no budget: $(fix_sessions) fix sessions, outcome '$(outcome)', verify scopes $NPS"; dump; }
 # RELEASE D2 (written, not run: suites deferred to the final pass): a fix round whose session changed no file ends the fix loop at once, with no re-verify of
 # the same tree, and its items are held with that reason (E2E_STUB_FIX=stepback changes nothing without a STEP BACK brief). Plant: machine.ts: drop the
 # one-no-op stop (verify runs 3 times, two fix sessions, and no hold line).
@@ -1388,7 +1391,7 @@ res("HR-D1 all: a config change (package.json)", aff({ ...base0, "package.json":
 res("HR-D1 all: a CI file and an env file", aff({ ...base0, ".github/workflows/ci.yml": "x" }) === "all" && aff({ ...base0, ".env.test": "x" }) === "all");
 res("HR-D1 all: a changed file the map does not know (a note, a migration, a fixture, a generated file, a Go file)", ["docs/notes.md", "db/migrations/001.sql", "tests/fixtures/data.json", "src/api.generated.ts", "pkg/x.go"].every((f) => aff({ ...base0, [f]: "x" }) === "all"));
 res("HR-D1 all: a deleted file and a file that left the change", aff({ ...base0, "src/calc.ts": "-" }) === "all" && aff({ "calc.test.ts": "h2" }) === "all" && why[0]!.includes("src/calc.ts"));
-res("HR-D1 all: no file hashes from the last verify", aff(base0, undefined) === "all" && aff(base0, { checks: [] }) === "all" && why[0]!.includes("no file hashes"));
+res("HR-D1 all: no file hashes from the last verify", aff(base0, null as never) === "all" && aff(base0, { checks: [] }) === "all" && why[0]!.includes("no file hashes"));
 res("HR-D1 all: a dependency folder, and a dependency file the verify saw change", aff({ ...base0, "node_modules/x/index.js": "x" }) === "all" && aff({ ...base0, "src/calc.ts": "h9" }, prevV, amap(), { depsChanged: true }) === "all");
 res("HR-D1 all: the map was built for another tree; the reverse-dependent scan did not finish", aff({ ...base0, "src/calc.ts": "h9" }, prevV, amap({ builtFor: "t1" }), { tree: "t2" }) === "all" && aff({ ...base0, "src/calc.ts": "h9" }, prevV, amap({ dependents: () => ({ tests: [], dropped: 3, truncated: false }) })) === "all" && aff({ ...base0, "src/calc.ts": "h9" }, prevV, amap({ dependents: () => ({ tests: [], dropped: 0, truncated: true }) })) === "all");
 res("HR-D1 nothing changed since the last verify: an empty round, not all", ((r) => r !== "all" && r.tests.length === 0)(aff({ ...base0 })));
@@ -1417,6 +1420,7 @@ res("ADS replay FireLater#24: no re-run, a failing one, one that exited non-zero
 res("ADS-LINES plants 1 and 2: 10 acceptance lines and 1 proved step (also the shape of a proof whose only step runs no repository code) stay NOT_PROVEN, and the note says 1 of 10", asv(run([1]), lines(10)) === "NOT_PROVEN" && alreadyLinesNote(ruleStatus(lines(10), run([1]), null)).includes("met 1 of 10 acceptance line(s); first unmet: acceptance line 2"));
 res("ADS-LINES: a passing re-run with no acceptance lines stays NOT PROVEN and says so; a line with a failed check is unmet", asv(run([1, 2, 3]), []) === "NOT_PROVEN" && alreadyLinesNote([]).includes("has no acceptance lines") && asv(run([1, 2, 3], { lines: { ...proved([1, 2, 3]), "2": { proved: 1, failed: 1 } } })) === "NOT_PROVEN");
 res("ADS note: the held run says why", alreadyDoneNotShownNote(null).includes("no proof script was kept") && alreadyDoneNotShownNote({ exit: 1, proved: 20, failed: 3 }).includes("exit 1, 20 proved, 3 failed") && alreadyDoneNotShownNote({ refused: "x", exit: null, proved: 0, failed: 0 }).includes("not run: x"));
+{ // its own block: it declares `rt` and `one`, which an earlier group of this script also declares
 // ADS-REAL (Fable): a met line also needs a passing step that ran something of the repository's. Unit cases, then Fable's planted defect for real: the kit's own
 // loki_cmd on a throwaway repo, 3 acceptance lines each "proved" by a step of true, must read NOT PROVEN; the same 3 lines proved by node and a repository path read
 // ALREADY_SATISFIED.
@@ -1446,10 +1450,12 @@ res("ADS-REAL fresh-install line: met when the re-run has an answered request el
 res("ADS claim: a failed commit or a verify that did not agree is not an already-done claim", !alreadyDoneClaimed({ ...fl24, commit: { failed: true } } as never) && !alreadyDoneClaimed({ ...fl24, verify: { already_satisfied: false } } as never) && alreadyDoneClaimed({ intake: { already_satisfied: true }, implement: { exit: "done" }, verify: { already_satisfied: true }, commit: {} } as never));
 const sealSrc = readFileSync("$ROOT/loki-ts/src/engine10/stages/seal.ts", "utf8");
 res("ADS wiring: seal re-runs the proof on the unchanged tree, counts it as proof, reuses it for the issue lines and names a held run", sealSrc.includes('const alreadyRun = alreadyDoneClaimed(o) && (!diffOk || diff.stdout === "") ? await rerunProof(ctx.repoDir, ctx.runDir, signal) : null, alreadyLines = alreadyRun ? alreadyRealLines(ruleStatus(issueAsks, alreadyRun, null, runNames(o.intake)), alreadyRun) : [], alreadyOk = alreadyDoneShown(o, alreadyRun) && alreadyLinesMet(alreadyLines);') && sealSrc.includes("there = alreadyOk || (exoProof && !unshown(o))") && sealSrc.includes("const proofRun = alreadyRun ?? (") && sealSrc.includes("alreadyDoneShown(o, alreadyRun) ? alreadyLinesNote(alreadyLines) : alreadyDoneNotShownNote(alreadyRun)"));
+}
 
 // MEASURED-LABELS (G4): a label comes from Loki's measurement, never from the session's claim. A conflict claim seals SPEC_CONFLICT only when the last verify
 // shows it (a Wall red on base passes, a check the run did not write fails attributed to the change, the claim names it); with no measurement the run is
 // NOT PROVEN with the claim disclosed; a measured false claim is FAILED; a measured pre-existing failure is excused. Then the stored runs that sealed SPEC_CONFLICT.
+{ // its own block: an earlier group of this script declares `why` too
 const g4 = await import("$ROOT/loki-ts/src/engine10/stages/seal.ts"), g4m = await import("$ROOT/loki-ts/src/engine10/machine.ts");
 const why = "tests/old.test.ts fails identically on clean HEAD, so it cannot pass without editing a read-only test", fc = (n: string) => ({ name: n, result: "fail", provenance: "exogenous" }) as never, pc = (n: string) => ({ name: n, result: "pass", provenance: "exogenous" }) as never;
 const cv = (extra: Record<string, unknown> = {}) => ({ checks: [{ name: "vitest:tests/old.test.ts", result: "fail", ids: ["keeps the old title"] }, { name: "vitest:tests/wall_title.test.ts", result: "pass", n: 3 }], target_checks: ["vitest:tests/wall_title.test.ts"], changed_files: ["src/title.ts"], ...extra });
@@ -1520,6 +1526,7 @@ const rk = ["firelater18", "firelater23", "hm124107_haiku_s2"], before = rk.map(
 res("G4 replay: the stored FireLater#18, FireLater#23 and hm124107 Haiku seed 2 runs, each sealed SPEC_CONFLICT on a session's claim, read SPEC_CONFLICT with the rule off (" + before.join(",") + ") and with it what their outputs read with no claim (" + after.join(",") + "; no claim " + noClaim.join(",") + ")", rk.every((k) => crp[k].sealed === "SPEC_CONFLICT") && before.every((v) => v === "SPEC_CONFLICT") && after.join(",") === "FAILED,FAILED,NOT_PROVEN" && after.join(",") === noClaim.join(","));
 const sealSrcG4 = readFileSync("$ROOT/loki-ts/src/engine10/stages/seal.ts", "utf8");
 res("G4 wiring: verdictOf labels a claim only through measuredConflictOf (no claimHeld), and the receipt names the claim and what refuted it", sealSrcG4.includes('if (exit === "spec_conflict" && (!measuredLabelsOn() || planStop(o) || measuredConflictOf(o) !== null)) return "SPEC_CONFLICT";') && !sealSrcG4.includes("claimHeld") && sealSrcG4.includes("notProven.add(" + String.fromCharCode(96) + String.fromCharCode(36) + "{CLAIM_NOT_MEASURED}") && sealSrcG4.includes("CLAIM_REFUTED}"));
+}
 
 res("L026 brief: no invitation to run the full suite", !FIXED_RULES.includes("including the package's full suite") && FIXED_RULES.includes("not the package's full suite") && FIXED_RULES.includes("medium or high"));
 const nb = buildImplementBrief("task", null, []);
@@ -2206,7 +2213,7 @@ has "jest Validation Error: verify ran the jest check" "$ran" "'not_run'"
 # twostep: round 1 fixes multiply() but adds a failing extra.test.ts, round 2 fixes that. Risk tier medium runs the full suite.
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=twostep LOKI_RISK_TIER=medium LOKI_E10_ONE_ROAD=0 # the plain road: on the work road the stub's kept proof script is the change's own proof
 scopes="$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"]')"
-suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail"))')"
+suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail") and e["data"].get("reused") is not True)')"
 [ "$scopes" = "['complete', 'round', 'round', 'complete']" ] && ok "round verify: each fix round is re-verified on the round scope, and the one full pass runs on the final commit" || { bad "round verify: verify scopes $scopes"; dump; }
 [ "$suites" = "2" ] && ok "round verify: the full suite ran 2 times in a 2-round run (was 3; the full pass reuses the round's suite result)" || bad "round verify: the full suite ran $suites times (want 2)"
 # R2-5 (9186920aa): with the Wall off a code change whose own fail-then-pass trial said no is not VERIFIED.
@@ -2220,7 +2227,7 @@ run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_RISK_TIER=me
 last="$(ev '[e["data"] for e in E if e["type"]=="stage.completed" and e["stage"]=="verify" and e["data"].get("verify_scope")=="round"][-1]')"
 has "round-only end: the stalled round's verify has scope round" "$last" "'verify_scope': 'round'"
 has "round-only end: that verify lists the missing complete verify as NOT PROVEN" "$last" "quick re-verify only"
-suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail"))')"
+suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail") and e["data"].get("reused") is not True)')"
 [ "$(fix_sessions)" = "1" ] && ok "round-only end: one fix round, then STALLED (the same targeted failure settles the stall with a suite rerun)" || { bad "round-only end: $(fix_sessions) fix sessions (want 1)"; dump; }
 [ "$suites" = "2" ] && ok "round-only end: the stall was settled by one harness suite rerun, not a model session" || bad "round-only end: full suite ran $suites times (want 2)"
 [ "$(outcome)" != "VERIFIED" ] && ok "round-only end: not VERIFIED (Outcome $(outcome))" || bad "round-only end: VERIFIED without a complete verify"
@@ -3532,7 +3539,7 @@ r.push(v.wallTailOf("token ghp_" + "a".repeat(36) + " in " + d + "/src/x.py", d)
 console.log(r.join(" | "));' 2>&1)"
 XCFT='check-failures.txt | == pytest:tests/a.py ==~FAILED tests/a.py::t - AssertionError: 1 != 2~~== full suite: x ==~boom~ | true | 40 | true | true | undefined | false | redacted'
 VCF="$ROOT/loki-ts/src/engine10/stages/verify.ts"
-[ "$CFT" = "$XCFT" ] && grep -q 'if (ctx.runDir) writeCheckFailureTails(ctx.runDir, checks.filter((c) => c.result === "fail" && !isHold(c) && !preRed.names.includes(c.name) && failTails.has(c)).map((c) => ({ name: c.name, out: failTails.get(c)! })));' "$VCF" \
+[ "$CFT" = "$XCFT" ] && grep -q 'if (ctx.runDir) writeCheckFailureTails(ctx.runDir, checks.filter((c) => c.result === "fail" && !isHold(c) && !wallNames.has(c.name) && !preRed.names.includes(c.name) && failTails.has(c)).map((c) => ({ name: c.name, out: failTails.get(c)! })));' "$VCF" \
     && ok "check-failure-tails: verify keeps the redacted tail of each still-failing check in the run dir (never a held-out or pre-existing one), within 256 KiB in all and 16 KiB per check, and removes the file when nothing fails" \
     || bad "check-failure-tails gave: $CFT (want: $XCFT)"
 # PYTEST-FALLBACK (verify-dev 2026-11-13, Python-Markdown: a unittest repo whose venv has no pytest; every test_*.py ran as pytest and "failed" in 0.05 s with no ids):
@@ -3682,7 +3689,7 @@ if [ -x "$FL_VT_NM/.bin/vitest" ]; then
     FL_OFF="LOKI_E10_NAMED_EXACT=0 LOKI_E10_OWN_BY_PATH=0 LOKI_E10_TOUCHED_BASE_RED=0 LOKI_E10_COLLATERAL_BASELINE=0 LOKI_E10_ID_PKG_RELATIVE=0 LOKI_E10_PROOF_PROJECT_API=0 LOKI_E10_DEFAULT_BUDGETS=1 LOKI_SESSION_MODEL=sonnet" # the FireLater#24 run had budgets (one stall round)
     # shellcheck disable=SC2086
     fl_run $FL_OFF; FL_BEFORE="$(fl_sig)"
-    case "$FL_BEFORE" in STALLED*"|fix=1|quick"|FAILED*"|quick") ok "fl24 monorepo before (every acc-154 knob off): reproduces FireLater#24: base-red page, chart and edited tests block, a fix round chases them, the verify stays quick ($FL_BEFORE)" ;; *) bad "fl24 monorepo before: $FL_BEFORE"; dump ;; esac
+    case "$FL_BEFORE" in STALLED*"|fix=1|complete"|FAILED*"|complete") ok "fl24 monorepo before (every acc-154 knob off): reproduces FireLater#24: base-red page, chart and edited tests block, a fix round chases them, and the one full pass reads the same ($FL_BEFORE)" ;; *) bad "fl24 monorepo before: $FL_BEFORE"; dump ;; esac
     fl_run; FL_AFTER="$(fl_sig)"; FL_NOTES="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
     FL_BLOCK="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(";".join(c["name"] for c in r["checks"] if c["result"]=="fail" and not c.get("pre_red")))' "$RUNDIR/receipt.json" 2>/dev/null)"
     [ "$(outcome)" = "VERIFIED" ] && [ -z "$FL_BLOCK" ] && [ "${FL_AFTER##*|}" = "complete" ] && [ "$(fix_sessions)" = 0 ] && ok "fl24 monorepo after (defaults): VERIFIED with no fix round and a complete verify; no base-red check blocks ($FL_AFTER)" || { bad "fl24 monorepo after: $FL_AFTER blocking='$FL_BLOCK'"; dump; }
@@ -6967,9 +6974,12 @@ const fu = await import(root + "/loki-ts/src/features/speed/fix_units.ts");
 res("L4 install: no time limit by default, 300 s with budgets on", ins.installCapMs({}) === Infinity && ins.installCapMs(B) === 300_000);
 const env = { PATH: process.env.PATH ?? "" }, sig = new AbortController().signal;
 const talky = await ins.runDetached("for i in 1 2 3 4 5 6 7 8; do echo step $i; sleep 0.1; done", work, env, sig, Infinity, 400);
-const quiet = await ins.runDetached("sleep 3; echo late", work, env, sig, Infinity, 300);
+// The hung command is an idle process, not `sleep` (which the hang judge knows to be waiting on purpose). Left running it ends by itself after 20 s with exit 0.
+process.env.LOKI_E10_HANG_WATCH_S = "2"; const quietFrom = Date.now();
+const quiet = await ins.runDetached("bun -e 'setTimeout(() => {}, 20000)'; echo late", work, env, sig, Infinity, 300), quietMs = Date.now() - quietFrom;
+delete process.env.LOKI_E10_HANG_WATCH_S;
 res("L4 install: with no limit an install that keeps printing for longer than the silence window finishes (exit 0)", talky.code === 0 && talky.cut === null);
-res("L4 install: with no limit a silent install stops on the silence window (cut silent), never at once", quiet.cut === "silent");
+res("L4 install: with no limit a silent install stops on the silence window (cut silent), never at once", quiet.cut === "silent" && quietMs >= 1000 && quietMs < 15000);
 res("L4 Wall: a user LOKI_E10_WALL_LIMIT_S of 900 is honoured, garbage falls back to the size default", sz.wallLimitS("normal", { LOKI_E10_WALL_LIMIT_S: "900" }) === 900 && sz.wallLimitS("small", { LOKI_E10_WALL_LIMIT_S: "x" }) === 90);
 res("L4 Wall: the base run has no per-file limit by default (silence guard), 60 s with budgets on", wl.baseRunTimeoutMs({}) === Infinity && wl.baseRunTimeoutMs(B) === 60_000);
 res("L4 Wall: the stage limit and the retry rung are sized from a user's larger Wall limit", wl.wallRungS({ LOKI_E10_WALL_LIMIT_S: "900" }) === 1140 && wl.wallStageLimitS({ LOKI_E10_WALL_LIMIT_S: "900" }) === 2280 && wl.wallRungS({}) === 540);

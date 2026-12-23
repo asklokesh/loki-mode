@@ -1251,7 +1251,7 @@ X6='not started | not started | cut | unattributable | not comparable | names-li
 [ "$A6" = "$X6" ] && ok "unit: a failing check the run did not write is FAILED when the base run passed, when head cannot load a module base loaded, when base printed ids and head none, when the base comparison did not excuse it (an id not red on base, or every id red on base with another error), when a package installed at intake is gone, or when a failure line names a changed file; a base run cut, not started, unreadable while red, or not comparable (a module head loads and base cannot, a pass with no test run, or fewer than half of head's tests while no test file changed, whether base was red or green) holds NOT_PROVEN; the run's own test, lint, an unrecorded check and the knobs off stay as they were" \
     || bad "exogenous-red unit gave: $A6 (want: $X6)"
 VBU="$ROOT/loki-ts/src/engine10/stages/verify.ts"
-grep -q '(Object.keys(exoAttr).length ? { exogenous_attribution: exoAttr } : {})' "$VBU" && grep -q 'c.result !== "fail" || !c.ids?.length || preRed.names.includes(c.name) || targetNames.has(c.name) || wallNames0.has(c.name) || isHold(c) || changed.includes(t.path) || exoAttr\[c.name\]) continue;' "$VBU" && grep -q ', ...unrunSuitesCarried(ctx.outputs().verify?.not_proven, checks)\]), ...exoHeld,' "$VBU" && grep -q 'failOuts.set(check, attempt.out)' "$VBU" && grep -q 'names_changed: named(failOuts.get(c) ?? excerpts.get(c) ?? "")' "$VBU" && ! grep -q 'prev\[c.name\]' "$VBU" && grep -q ': headOnly && cmp ? { state: "compared"' "$VBU" && [ "$(grep -c 'withGone(' "$VBU")" = 2 ] && [ "$(grep -c 'depsGoneSince(' "$VBU")" = 1 ] && [ "$(grep -n 'const goneAtStart = new Map' "$VBU" | cut -d: -f1)" -lt "$(grep -n 'await runTests(split.first);' "$VBU" | cut -d: -f1)" ] && grep -q 'const gone = (cwd: string): string | null => goneAtStart.get(' "$VBU" && ok "exogenous-red wiring: verify records one attribution per failing suite or untouched test file it did not excuse (never a Wall, holdout or task-named test, never a file with no failing id), reads the changed-file flag from the whole output, carries no record from an earlier verify, blames a head-only load error only against a live base rerun, blames a package that was gone since intake when verify started (read before its first command, never after), and lists each held check under NOT PROVEN" || bad "exogenous-red wiring: verify does not record exogenous_attribution as the rule needs"
+grep -q '(Object.keys(exoAttr).length ? { exogenous_attribution: exoAttr } : {})' "$VBU" && grep -q 'c.result !== "fail" || !c.ids?.length || preRed.names.includes(c.name) || targetNames.has(c.name) || wallNames0.has(c.name) || isHold(c) || changed.includes(t.path) || exoAttr\[c.name\]) continue;' "$VBU" && grep -q ', ...unrunSuitesCarried(ctx.outputs().verify?.not_proven, checks)\]), ...exoHeld,' "$VBU" && grep -q 'failOuts.set(check, attempt.out)' "$VBU" && grep -q 'names_changed: named(failOuts.get(c) ?? excerpts.get(c) ?? "")' "$VBU" && ! grep -q 'prev\[c.name\]' "$VBU" && grep -q ': headOnly && cmp ? { state: "compared"' "$VBU" && [ "$(grep -c 'withGone(' "$VBU")" = 2 ] && [ "$(grep -c 'depsGoneSince(' "$VBU")" = 1 ] && [ "$(grep -n 'const goneAtStart = new Map' "$VBU" | cut -d: -f1)" -lt "$(grep -n 'await runTests(first);' "$VBU" | cut -d: -f1)" ] && grep -q 'const gone = (cwd: string): string | null => goneAtStart.get(' "$VBU" && ok "exogenous-red wiring: verify records one attribution per failing suite or untouched test file it did not excuse (never a Wall, holdout or task-named test, never a file with no failing id), reads the changed-file flag from the whole output, carries no record from an earlier verify, blames a head-only load error only against a live base rerun, blames a package that was gone since intake when verify started (read before its first command, never after), and lists each held check under NOT PROVEN" || bad "exogenous-red wiring: verify does not record exogenous_attribution as the rule needs"
 
 # UNRUNNABLE-CHECK (LOKI_E10_UNRUNNABLE_CHECK, default on; founder decision 2026-11-20). A check that could not run on the base commit or on the change, for
 # the same reason, does not hold the label when all hold: the change's own test fails before the change and passes after it; no changed file is in the check's
@@ -2649,9 +2649,12 @@ out.push(h(null), h({ tool: "Bash", elapsed_s: 95, what: "npm test" }), h({ tool
 console.log(out.join("|"));' 2>&1)"
 RM5S="$(cd "$ROOT/loki-ts" && RD="$T/rm5s" bun -e '
 import { createSessionRunner } from "./src/engine10/session.ts";
-import { mkdirSync } from "node:fs"; import { execSync } from "node:child_process"; import { join } from "node:path";
-const frames = `mkdir -p .loki/sessions; for i in $(seq 1 50); do printf "{\\"running\\":{\\"tool\\":\\"Bash\\",\\"elapsed_s\\":30,\\"what\\":\\"npm test\\",\\"at\\":%s000},\\"commands\\":[{\\"tool\\":\\"Bash\\",\\"seconds\\":120,\\"what\\":\\"npm test\\"}]}" $(date +%s) > .loki/sessions/e10-running-$LOKI_ITERATION.json; sleep 0.1; done`;
-const quiet = "sleep 5";
+import { mkdirSync, writeFileSync } from "node:fs"; import { execSync } from "node:child_process"; import { join } from "node:path";
+const framesJs = `${process.env.RD}-frames.js`; writeFileSync(framesJs, `const f = require("fs"), w = () => f.writeFileSync(".loki/sessions/e10-running-" + process.env.LOKI_ITERATION + ".json", JSON.stringify({ running: { tool: "Bash", elapsed_s: 30, what: "npm test", at: Math.floor(Date.now() / 1000) * 1000 }, commands: [{ tool: "Bash", seconds: 120, what: "npm test" }] })); w(); setInterval(w, 100); setTimeout(() => process.exit(0), 5000);`);
+const frames = `mkdir -p .loki/sessions; exec bun ${framesJs}`;
+// The hung session is one idle process, not `sleep` (which the hang judge knows to be waiting on purpose); the frames are written by the same idle process.
+const idle = (ms: number) => `exec bun -e "setTimeout(() => {}, ${ms})"`;
+const quiet = idle(5000);
 const one = async (name: string, script: string, env: Record<string, string | undefined>) => {
   const d = `${process.env.RD}-${name}`; mkdirSync(join(d, ".loki"), { recursive: true }); execSync("git init -q", { cwd: d });
   for (const [k, v] of Object.entries(env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -2660,11 +2663,11 @@ const one = async (name: string, script: string, env: Record<string, string | un
   const res = await rn.run({ stage: "implement", brief: "b", tier: "development", iterationId: "it" + name, limitS: 30, signal: new AbortController().signal, cwd: d });
   return { ev, res };
 };
-const base = { LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2" };
+const base = { LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_E10_HANG_WATCH_S: "1", LOKI_E10_HANG_SAMPLE_S: "0.25" };
 const hb = (r: Awaited<ReturnType<typeof one>>) => r.ev.filter((e) => e.type === "heartbeat").map((e) => e.data);
 const stall = (r: Awaited<ReturnType<typeof one>>) => r.ev.filter((e) => e.type === "session.stalled").map((e) => Math.floor(Number(e.data["idle_s"])));
 const out: string[] = [];
-const q = await one("q", quiet, base), f = await one("f", frames + "; sleep 5", base);
+const q = await one("q", quiet, base), f = await one("f", frames, base);
 const strip = (d: Record<string, unknown>) => { const { elapsed_s: _e, ...rest } = d; return JSON.stringify(rest); };
 out.push(`quiet:${hb(q).every((d) => !("running" in d))}:${strip(hb(q)[0]!)}`);
 out.push(`frames:${hb(f).some((d) => (d["running"] as { tool?: string; what?: string } | undefined)?.tool === "Bash" && (d["running"] as { what?: string }).what === "npm test")}`);
@@ -2693,18 +2696,20 @@ IFS='|' read -r -a RM5A <<<"$RM5P"; IFS='|' read -r -a RM5B <<<"$RM5S"
 C3="$(cd "$ROOT/loki-ts" && RD="$T/c3" bun -e '
 import { createSessionRunner, loopKillFor } from "./src/engine10/session.ts";
 import { bareBashMaxMs } from "./src/runner/worker_proc.ts";
-import { mkdirSync } from "node:fs"; import { execSync } from "node:child_process"; import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs"; import { execSync } from "node:child_process"; import { join } from "node:path";
 const frame = (ago: number) => `mkdir -p .loki/sessions; printf "{\\"running\\":{\\"tool\\":\\"Bash\\",\\"elapsed_s\\":30,\\"what\\":\\"npm test\\",\\"at\\":%s000},\\"commands\\":[]}" $(( $(date +%s) - ${ago} )) > .loki/sessions/e10-running-$LOKI_ITERATION.json`;
-const fresh = `for i in $(seq 1 50); do ${frame(0)}; sleep 0.1; done`;
+const idle = (ms: number) => `exec bun -e "setTimeout(() => {}, ${ms})"`; // hung, as above: not `sleep`
+const freshJs = `${process.env.RD}-frames.js`; writeFileSync(freshJs, `const f = require("fs"), w = () => f.writeFileSync(".loki/sessions/e10-running-" + process.env.LOKI_ITERATION + ".json", JSON.stringify({ running: { tool: "Bash", elapsed_s: 30, what: "npm test", at: Math.floor(Date.now() / 1000) * 1000 }, commands: [] })); w(); setInterval(w, 100); setTimeout(() => process.exit(0), 5000);`);
+const fresh = `mkdir -p .loki/sessions; exec bun ${freshJs}`;
 const one = async (name: string, script: string, mode: string | undefined) => {
   const d = `${process.env.RD}-${name}`; mkdirSync(join(d, ".loki"), { recursive: true }); execSync("git init -q", { cwd: d });
-  for (const [k, v] of Object.entries({ LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_RETRY_WATCHDOG: "0", LOKI_E10_SESSION_MODE: mode })) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  for (const [k, v] of Object.entries({ LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_E10_HANG_WATCH_S: "1", LOKI_E10_HANG_SAMPLE_S: "0.25", LOKI_RETRY_WATCHDOG: "0", LOKI_E10_SESSION_MODE: mode })) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   const ev: { type: string; data: Record<string, unknown> }[] = [];
   const rn = createSessionRunner({ provider: "claude", lokiRoot: join(d, ".loki"), heartbeatMs: 200, emit: (type: string, _s: string | null, data: Record<string, unknown>) => ev.push({ type, data }), childCommand: ["bash", ["-c", script]] });
   const res = await rn.run({ stage: "implement", brief: "b", tier: "development", iterationId: "it" + name, limitS: 30, signal: new AbortController().signal, cwd: d, sessionEnv: { LOKI_SCRATCH: d } });
   return `${res.killed}:${ev.some((e) => e.type === "session.stalled")}:${res.durationS < 3.5}`;
 };
-const out = [await one("a", fresh, "bare"), await one("b", "sleep 5", "bare"), await one("c", `${frame(80)}; sleep 5`, "bare"), await one("d", fresh, undefined)];
+const out = [await one("a", fresh, "bare"), await one("b", idle(5000), "bare"), await one("c", `${frame(80)}; ${idle(5000)}`, "bare"), await one("d", fresh, undefined)];
 const noLimit = bareBashMaxMs(Infinity, {}) / 1000;
 out.push(`${loopKillFor(3600, true, Infinity, {}) === 3600 + noLimit}:${loopKillFor(3600, false, Infinity, {})}:${loopKillFor(40, true, Infinity, { LOKI_E10_LOOP_KILL_S: "40" })}:${loopKillFor(0, true, 900, {})}`);
 console.log(out.join("|"));' 2>&1)"
@@ -2882,7 +2887,7 @@ const oc = s.childEnv(call, { provider: "opencode" }); out.push(`opencode=${"OPE
 console.log(out.join(" "));' 2>&1 | tail -1)"
 has "session env: secret-shaped names are withheld (count only) while toolchain, proxy, provider login and Loki's own names stay" "$SS" "toolchain=true withheld=6 gone=true auth=true registry=true:3 bedrock=true opencode=true"
 S10="$ROOT/loki-ts/src/engine10/session.ts" SUP="$ROOT/loki-ts/src/engine10/supervisor.ts"
-grep -qF '...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -q 'launchSession(cfg.childCommand ? "process" : sessionExecutor(process.env, cfg.provider), cmd, args' "$S10" \
+grep -qF '...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -qF 'const executor = cfg.childCommand ? "process" : sessionExecutor(process.env, cfg.provider);' "$S10" && grep -q 'launchSession(executor, cmd, args' "$S10" \
     && ok "session.started carries what confined the session (runIsolation: the tier, the network, the push rule, the names given) and the withheld count, and every session process starts through launchSession" || bad "session.started tier/count or launchSession wiring missing"
 grep -q 'process.stdout.write(`${headLines.join("\\n")}\\n${isoTier.line}\\n`)' "$SUP" \
     && grep -q 'if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\\n`)' "$SUP" && ! grep -q 'engine legacy' "$SUP" \
