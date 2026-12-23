@@ -1,4 +1,4 @@
-// loki control signals: send a file of business signals to the Hub, list the proposals, and decide one as a person. New file: no command owned signals.
+// loki control signals: send a file of business signals to the Hub, list the proposals, decide one as a person, and manage the senders. New file: no command owned signals.
 import { readFileSync } from "node:fs";
 import { agentSeated } from "../util/agent_identity.ts";
 import { hubOf } from "./holes.ts";
@@ -10,6 +10,11 @@ export const SIGNALS_USAGE = `Usage: loki control signals <command>
   accept ID --repo OWNER/NAME --yes Start the work (a person only). Without --yes the expected cost is shown and nothing starts
   reject ID                         Nothing is started
   withdraw ID                       Take back an accept that has not started, or reopen a rejected proposal
+  sources [--json]                  The senders, the address to paste into each, and whether a real delivery came
+  source-add KIND NAME --secret ENV_NAME [--repo OWNER/NAME --label LABEL]
+                                    Add or change a sender; --repo and --label are for github
+  source-test ID                    The Hub posts its own sample (a stand-in pass, no real delivery)
+  source-remove ID                  Its address refuses every post
 `;
 
 interface Row { id: string; title: string; why: string; state: string; repo: string | null }
@@ -37,6 +42,24 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
     if (rest.includes("--json")) { out(JSON.stringify(r.body)); return 0; }
     out(said(r.body, r.status));
     for (const p of (r.body["proposals"] ?? []) as Row[]) out(`${p.id}  ${p.state}  ${p.title}\n    ${p.why}${p.repo ? ` (${p.repo})` : ""}`);
+    return 0;
+  }
+  if (act === "sources" || act === "source-add" || act === "source-test" || act === "source-remove") {
+    if (act !== "sources" && agentSeated(env)) return fail("Only a person can change a signal source. This is an agent's session.");
+    const flag = (name: string): string | undefined => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : undefined; };
+    if (act === "source-add" && (!arg || !rest[2] || !flag("--secret"))) return fail("source-add needs KIND NAME --secret ENV_NAME", 2);
+    if ((act === "source-test" || act === "source-remove") && !arg) return fail(SIGNALS_USAGE, 2);
+    const id = encodeURIComponent(arg ?? "");
+    const r = act === "sources" ? await hub.call("GET", "/v1/signals/sources")
+      : act === "source-add" ? await hub.call("PUT", "/v1/signals/sources", { kind: arg, name: rest[2], secret_ref: flag("--secret"), repo: flag("--repo"), label: flag("--label") })
+        : act === "source-test" ? await hub.call("POST", `/v1/signals/sources/${id}/test`, {})
+          : await hub.call("DELETE", `/v1/signals/sources/${id}`);
+    if (r.status !== 200) return fail(said(r.body, r.status));
+    if (act === "sources" && rest.includes("--json")) { out(JSON.stringify(r.body)); return 0; }
+    out(said(r.body, r.status));
+    if (act === "sources" || act === "source-add") {
+      for (const s of (r.body["sources"] ?? []) as { id: string; kind: string; name: string; address: string; mark: string; removed: boolean }[]) if (!s.removed) out(`${s.id}  ${s.kind}  ${s.name}  ${s.mark}\n    ${s.address}`);
+    }
     return 0;
   }
   if (act !== "accept" && act !== "reject" && act !== "withdraw") return fail(SIGNALS_USAGE, 2);

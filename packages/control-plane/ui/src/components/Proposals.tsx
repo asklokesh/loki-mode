@@ -1,9 +1,9 @@
 // Work proposed from business signals, and the address that receives them. New file: no screen showed a signal.
-// Proposals self-reads GET /v1/proposals. Accept shows the expected cost first (GET /v1/expected), then sends yes. SignalDoor shows the address and the last signals.
+// Proposals self-reads GET /v1/proposals. Accept shows the expected cost first (GET /v1/expected), then sends yes. SignalDoor shows the sources, their addresses and the last signals.
 import { useCallback, useEffect, useState } from "react";
 import { getExpected } from "../lib/expected";
-import { decideProposal, getProposals, type Proposal, type ProposalsAnswer } from "../lib/signals";
-import { Button, Dialog, Select, TextField } from "./Controls";
+import { decideProposal, getProposals, getSources, putSource, removeSource, testSource, type Proposal, type ProposalsAnswer, type SignalSourceRow, type SourcesAnswer } from "../lib/signals";
+import { Button, Dialog, Select, TextField, toast } from "./Controls";
 import { Empty, ErrorNote, Loading, Note, Tag, Time } from "./Status";
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -70,13 +70,55 @@ export function Proposals() {
   );
 }
 
+function Sources({ repos }: { repos: string[] }) {
+  const [data, setData] = useState<SourcesAnswer | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [kind, setKind] = useState("");
+  const [name, setName] = useState("");
+  const [secret, setSecret] = useState("");
+  const [repo, setRepo] = useState(repos[0] ?? "");
+  const [label, setLabel] = useState("");
+  const load = useCallback(() => { getSources().then((d) => { setData(d); setErr(null); }).catch((e: unknown) => setErr(msg(e))); }, []);
+  useEffect(load, [load]);
+  const run = (p: Promise<SourcesAnswer>, then?: () => void): void => { p.then((d) => { setData(d); setErr(null); then?.(); }).catch((e: unknown) => setErr(msg(e))); };
+  if (!data) return err ? <ErrorNote what={err} action={<Button onClick={load}>Try again</Button>} /> : <Loading what="signal sources" />;
+  const remove = (s: SignalSourceRow): void => run(removeSource(s.id), () => toast({ text: `Removed ${s.name}.`, undo: () => run(putSource({ kind: s.kind, name: s.name, secret_ref: s.secret_ref ?? "", ...(s.repo ? { repo: s.repo } : {}), ...(s.label ? { label: s.label } : {}) })) }));
+  const add = (): void => run(putSource({ kind, name, secret_ref: secret, ...(kind === "github" ? { repo, label } : {}) }), () => { setName(""); setSecret(""); setLabel(""); });
+  return (
+    <>
+      <p>{data.say}</p>
+      {err ? <Note tone="bad">{err}</Note> : null}
+      <ul>{data.sources.filter((s) => !s.removed).map((s) => (
+        <li key={s.id}>
+          <strong>{s.name}</strong> <Tag>{s.kind}</Tag> <Tag>{s.mark}</Tag>
+          <div>Paste this address into the sender: <code>{s.address}</code></div>
+          <div>Secret {s.secret_ref}, {s.check}.{s.repo ? ` Issues of ${s.repo} labelled ${s.label}.` : ""}</div>
+          {s.last_test ? <div>{s.last_test}</div> : null}
+          {data.can.change ? <div><Button onClick={() => run(testSource(s.id))}>Test</Button> <Button onClick={() => remove(s)}>Remove</Button></div> : null}
+        </li>
+      ))}</ul>
+      {data.can.change ? <div>
+        <Select label="Sender" value={kind || null} onChange={setKind} options={data.kinds.map((k) => ({ value: k, label: k }))} />
+        <TextField label="Name" value={name} onChange={(e) => setName(e.target.value)} />
+        <TextField label="Secret name (an environment variable on the Hub)" value={secret} onChange={(e) => setSecret(e.target.value)} />
+        {kind === "github" ? <>
+          <Select label="Repository" value={repo || null} onChange={setRepo} options={repos.map((r) => ({ value: r, label: r }))} />
+          <TextField label="Label" value={label} onChange={(e) => setLabel(e.target.value)} />
+        </> : null}
+        <Button kind="main" disabled={!kind || !name || !secret || (kind === "github" && (!repo || !label))} onClick={add}>Add source</Button>
+      </div> : null}
+    </>
+  );
+}
+
 export function SignalDoor() {
   const { data, err, load } = useProposals();
   return (
     <section>
       <h2>Business signals</h2>
       {err ? (isOff(err) ? <p>{err}</p> : <ErrorNote what={err} action={<Button onClick={load}>Try again</Button>} />) : !data ? <Loading what="signals" /> : <>
-        <p>Send signals to <code>{data.address}</code> with an intake token. A JSON array or CSV with id, source, customer, text, count and at.</p>
+        <Sources repos={data.repos} />
+        <p>Any other sender: send a JSON array or CSV with id, source, customer, text, count and at to <code>{data.address}</code> with an intake token.</p>
         {data.recent.length ? <ul>{data.recent.map((s) => (
           <li key={s.id}><Tag>{s.mark === "stand-in" ? "stand-in, not run" : "real"}</Tag> {s.source}{s.customer ? `, ${s.customer}` : ""}: {s.text} <Time at={s.at} /></li>
         ))}</ul> : <Empty title="Nothing received yet">The last signals will be listed here.</Empty>}
