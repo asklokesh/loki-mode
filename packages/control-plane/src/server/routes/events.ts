@@ -12,10 +12,10 @@ import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { stoppedFor } from "../stopper.ts";
 import type { RouteCtx } from "./index.ts";
-import { switchOn, type SwitchName } from "./switches.ts";
+import { switchOn } from "./switches.ts";
 import { keyRef } from "./tools.ts";
 
-const SWITCH = "events_out" as SwitchName;
+const SWITCH = "events_out";
 const EVERY_MS = 5_000, BATCH = 50;
 interface Out { org_id: string; address: string; secret_ref: string | null; last_test: string | null; cursor_at: string }
 interface Act { id: number; ts: string; kind: string; target: string; result: string; detail: string | null }

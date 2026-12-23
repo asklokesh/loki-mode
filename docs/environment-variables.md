@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 87 are the settings Loki supports. The code reads 1285 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 89 are the settings Loki supports. The code reads 1287 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -38,6 +38,8 @@ These 87 are the settings Loki supports. The code reads 1285 `LOKI_` names in al
 | `LOKI_INSTALL_ID` | - | made once and kept in ~/.loki/install-id | The name this install puts on every box it makes, so a stop reaches only its own. |
 | `LOKI_BOX_REQUIRE_ISOLATION` | - | no level is required | The weakest wall a run's sessions may have; a run that would have a weaker one is refused with one line. Sessions run on this machine (none) or in a container today, so a level above container refuses every run. One of: none, container, user-space-kernel, microvm, vm. |
 | `LOKI_CHECKPOINT_STORE` | - | checkpoints stay on this machine | Where a run's checkpoints are kept off this machine: a folder (an absolute path, for example a mounted volume) or s3://bucket/prefix. A checkpoint is scanned for secrets first; one with a secret stays on this machine. |
+| `LOKI_ENV_STORE` | - | ~/.loki/envs | The folder where saved set-up environments are kept. |
+| `LOKI_PREVIEW_PORT` | - | a free port | The port a preview of an app listens on. |
 | `LOKI_CHECKPOINT_S3_ENDPOINT` | - | the store's default address | The address of an S3-style store that is not AWS. |
 | `LOKI_BOX_END_MINUTES` | - | 15 | Minutes a box lives before it ends by itself. A session's box is renewed while Loki watches it. |
 | `LOKI_BOX_NAMESPACE` | - | the pod's own namespace | The Kubernetes namespace boxes are made in. |

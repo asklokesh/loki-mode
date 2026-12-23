@@ -13,7 +13,7 @@ import { effectiveVerdict } from "../../../packages/control-plane/src/server/int
 import { appFolders, groupOf, hiddenRun, waitingOf } from "../../../packages/control-plane/src/server/routes/work.ts";
 import { currentLabel } from "../engine10/types.ts";
 import { wideOfChange } from "../wide/types.ts";
-import { causeOf } from "./compute.ts";
+import { causeOf, kindOfRun } from "./compute.ts";
 import { settledOf, stayedOf } from "./kept.ts";
 import type { Deploy, Facts, Piece, Pr, Try } from "./types.ts";
 
@@ -42,6 +42,7 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
     const t: Try = { source_id: "local", run_id: row.runId, n: piece.tries.length + 1, started_at: row.startedAt, ended_at: row.endedAt, last_heard_at: row.lastEventAt, state: ended ? "ended" : paused ? "paused" : "running", label: currentLabel(label),
       model: row.model, person: personOfRun(row), usd: row.costUsd, partial_usd: row.partialUsd, agent_sessions: row.totalSessions, trace_id: row.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null };
     piece.tries.push(t);
+    piece.kind = kindOfRun(evs.filter((e) => e.stage === "verify").map((e) => e.data));
     piece.title = title ?? row.issueRef ?? row.runId;
     piece.goal_id = row.goalId ?? wideOfChange(row.changeId) ?? piece.goal_id;
     const app = appOf(here, row.originRepo);

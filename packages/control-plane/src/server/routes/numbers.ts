@@ -63,8 +63,12 @@ export function mount(ctx: RouteCtx): void {
 
   const answer = (c: Context, say?: string) => {
     const org = orgNow(), repo = c.req.query("repo");
+    // A person held to some repositories sees the numbers of those only, and no source: a source belongs to the whole organisation.
+    const a = currentActor();
+    const held = a && a.kind !== "owner" ? a.repos : null;
     const sources = sql().query("select * from number_sources where org_id = ? and removed_at is null order by name").all(org) as Source[];
-    const rows = sql().query(`select * from watched_numbers where org_id = ?${repo ? " and repo = ?" : ""} order by at desc`).all(...(repo ? [org, normRepo(repo)] : [org])) as Watched[];
+    const found = sql().query(`select * from watched_numbers where org_id = ?${repo ? " and repo = ?" : ""} order by at desc`).all(...(repo ? [org, normRepo(repo)] : [org])) as Watched[];
+    const rows = held === null ? found : found.filter((w) => w.repo !== null && held.includes(w.repo));
     const watched = rows.map((w) => ({
       id: w.id, repo: w.repo, work: w.work, query: w.query, state: w.state, before: num(w.before_value), after: num(w.after_value), at: w.at,
       line: w.state === "read" ? movedLine(w.query, num(w.before_value), num(w.after_value)) : w.state === "failed" ? `${w.query} could not be read: ${w.note ?? "no reason was given"}` : `${w.query} has not been read yet`,
@@ -72,10 +76,10 @@ export function mount(ctx: RouteCtx): void {
     const marks = sources.map((s) => testOf(s.last_test)?.mark);
     const on = switchOn(sql(), org, "numbers");
     return c.json({
-      sources: sources.map((s) => ({ id: s.id, name: s.name, address: s.address, key_ref: s.key_ref, last_test: testOf(s.last_test)?.say ?? null })),
+      sources: (held === null ? sources : []).map((s) => ({ id: s.id, name: s.name, address: s.address, key_ref: s.key_ref, last_test: testOf(s.last_test)?.say ?? null })),
       watched, on,
       say: say ?? (!on ? "Reading numbers is turned off." : watched.length ? `${watched.length} number${watched.length === 1 ? "" : "s"} watched.` : "No number is watched."),
-      can: { source: person() && owns(org), watch: sources.length > 0 },
+      can: { source: held === null && person() && owns(org), watch: held === null && sources.length > 0 },
       mark: marks.includes("real") ? "real" : marks.includes("stand-in") ? "stand-in" : "not run",
     });
   };

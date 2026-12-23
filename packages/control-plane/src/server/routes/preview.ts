@@ -14,7 +14,7 @@ import { mayAct } from "./decisions.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubBrief, normRepo } from "./queue.ts";
-import { switchOn, type SwitchName } from "./switches.ts";
+import { switchOn } from "./switches.ts";
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ADDRESS = /^http:\/\/(127\.0\.0\.1|localhost):\d{2,5}$/;
@@ -51,7 +51,7 @@ export function mount(ctx: RouteCtx): void {
   };
   /** The switch and the owner organisation, for the two routes that serve this machine's own preview. */
   const refused = (c: Context, sqlite: Database, org: string): Response | null => {
-    if (!switchOn(sqlite, org, "preview" as SwitchName)) return bad(c, "Preview is off for your organisation.", "off", 404);
+    if (!switchOn(sqlite, org, "preview")) return bad(c, "Preview is off for your organisation.", "off", 404);
     if (org !== (ownerOrg(db) ?? "")) return bad(c, "A preview runs on this Hub's own machine, for the owner organisation only.", "owner_only", 403);
     return null;
   };
@@ -66,7 +66,7 @@ export function mount(ctx: RouteCtx): void {
       return { id: p.id, route: p.route, element: p.element, text: p.text, by: p.by, state: p.state, work: p.work, shown, expected: p.state === "said" ? expectedFor(db, org, p.repo, shown) : null, at: p.at };
     });
     const waiting = points.filter((p) => p.state === "said").length;
-    const say = !switchOn(sqlite, org, "preview" as SwitchName) ? "Preview is off for your organisation."
+    const say = !switchOn(sqlite, org, "preview") ? "Preview is off for your organisation."
       : previews.length === 0 ? "No preview yet."
         : waiting === 0 ? "No change is waiting for a yes." : `${waiting} change${waiting === 1 ? " is" : "s are"} waiting for a yes.`;
     return { previews, points, say, can: { decide: mayDecide() && !!ctx.queue } };

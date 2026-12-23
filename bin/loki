@@ -601,7 +601,7 @@ _loki_bun_why() {
 # or --resume; everything else (heal, migrate, --help, an unknown word) goes on to the bash command and its messages.
 if [ "${1:-}" = "modernize" ]; then
     _loki_mod=0
-    case "${2:-}" in capture|status|prove|cutover|rollback|unit) _loki_mod=1 ;; esac
+    case "${2:-}" in capture|status|prove|cutover|rollback|unit|edge) _loki_mod=1 ;; esac
     for _loki_mod_a in "$@"; do
         case "$_loki_mod_a" in --to|--resume) _loki_mod=1 ;; esac
     done

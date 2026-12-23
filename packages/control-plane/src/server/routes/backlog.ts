@@ -60,7 +60,10 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/backlog", (c) => {
     const given = c.req.query("repo") ?? "";
     if (!given) return c.json({ error: "repo is owner/name", code: "bad_repo" }, 400);
-    return c.json(answer(orgOfCaller(), nameOf(given)));
+    const a = currentActor();
+    const repo = nameOf(given);
+    if (a && a.kind !== "owner" && a.repos !== null && !a.repos.includes(repo)) return c.json({ error: "There is no such repository.", code: "not_found" }, 404);
+    return c.json(answer(orgOfCaller(), repo));
   });
 
   app.post("/v1/backlog/sort", async (c) => {
