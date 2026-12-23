@@ -126,7 +126,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
       return <span className="lk-line"><a className="lk-name lk-cut lk-long" href={workHref(i)}>{t}</a>{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{n ? <span className="lk-f3">{n}</span> : null}{why ? <span className="lk-f3 lk-cut">{why}</span> : null}</span>;
     } },
     ...(show("repo") ? [{ key: "repo", label: "Repository", w: 148, from: from(1280), cell: (r: Row) => <RepoName repo={r.goal ? r.goal.origin ?? r.goal.repo : r.item!.origin_repo} /> }] : []),
-    ...(show("proof") ? [{ key: "proof", label: "Proof", w: 200, from: from(1280), cell: (r: Row) => (r.item ? proofOf(r.item, ["merged", "closed"].includes(workState(r.item))) : null) }] : []),
+    ...(show("proof") ? [{ key: "proof", label: "Proof", w: rows.some((r) => sigUnchecked(r.item?.proof)) ? 336 : 200, from: from(1280), cell: (r: Row) => (r.item ? proofOf(r.item, ["merged", "closed"].includes(workState(r.item))) : null) }] : []),
     ...(show("by") ? [{ key: "by", label: "Asked by", w: 100, from: from(1400), cell: (r: Row) => (r.item?.asked_by ? <Person name={r.item.asked_by} /> : null) }] : []),
     { key: "updated", label: "Updated", w: 104, num: true, sortable: true, cell: (r) => (r.item ? <Time at={r.item.updated_at ?? r.item.latest.started_at} /> : null) },
     ...(show("cost") ? [{ key: "cost", label: "Cost", w: 96, num: true, sortable: true, from: from(1400), cell: (r: Row) => (r.item ? <Money usd={r.item.cost_usd_total} /> : null) }] : []),

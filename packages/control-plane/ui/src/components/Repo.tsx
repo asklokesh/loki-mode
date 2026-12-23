@@ -4,7 +4,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { getKnowledge, getRunners, HttpError, type RepoKnowledge, type Runner, type WorkItem } from "../api";
 import { href, withQuery } from "../lib/router";
-import { plainScope, workHref, workTitle } from "../lib/model";
+import { plainScope, sigUnchecked, workHref, workTitle } from "../lib/model";
 import { Button, MenuButton, CopyButton, PageHead, Tabs } from "./Controls";
 import { Tile, Tiles } from "./Chart";
 import { Checks } from "./Checks";
@@ -58,10 +58,10 @@ function knowledgeCard(d: RepoData): ReactNode {
   );
 }
 
-const columns: Column<WorkItem>[] = [
+const columnsOf = (items: readonly WorkItem[]): Column<WorkItem>[] => [
   { key: "work", label: "Work", cell: (w) => <><a className="lk-name lk-cut lk-long" href={workHref(w)}>{workTitle(w)}</a>{w.issue_ref ? <span className="lk-f3 lk-xs lk-line">{w.issue_ref}</span> : null}</> },
   { key: "state", label: "Now", w: 152, cell: (w) => (w.state ? <StateMark state={w.state} /> : <span className="lk-f3">-</span>) },
-  { key: "proof", label: "Proof", w: 200, from: 1280, cell: (w) => (w.proof ? <Proof label={proofWord(w.proof.label)!} n={w.proof.proven} total={w.proof.total} over={w.state === "merged" || w.state === "closed"} /> : <span className="lk-f3">-</span>) },
+  { key: "proof", label: "Proof", w: items.some((w) => sigUnchecked(w.proof)) ? 336 : 200, from: 1280, cell: (w) => (w.proof ? <Proof label={proofWord(w.proof.label)!} n={w.proof.proven} total={w.proof.total} over={w.state === "merged" || w.state === "closed"} unchecked={sigUnchecked(w.proof)} /> : <span className="lk-f3">-</span>) },
   { key: "attempts", label: "Attempts", w: 96, num: true, from: 1280, cell: (w) => w.attempts },
   { key: "spent", label: "Spent", w: 104, num: true, cell: (w) => <Money usd={w.cost_usd_total} missing="not measured" /> },
   { key: "last", label: "Last attempt", w: 120, cell: (w) => <Time at={w.latest.started_at} /> },
@@ -113,7 +113,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", 
           <>
           {wide ?? null}
           <div className="lk-scroll" tabIndex={0} aria-label="Work of this repository">
-            <DataTable label="Work" columns={columns} rows={work ?? []} rowId={(w) => w.id} hrefOf={workHref} loading={!work && !d.workErr}
+            <DataTable label="Work" columns={columnsOf(work ?? [])} rows={work ?? []} rowId={(w) => w.id} hrefOf={workHref} loading={!work && !d.workErr}
               error={d.workErr ? <ErrorNote title="The work could not be read" what={d.workErr} action={onRetry ? <Button onClick={onRetry}>Try again</Button> : undefined} /> : undefined}
               empty={<Empty icon="work" title="No work from this repository yet" action={onHandIn ? <Button onClick={() => onHandIn(name)}>Start</Button> : undefined}>This Hub has recorded no work in it.</Empty>}
               summary={(w) => ({ icon: w.state === "running" ? "running" : w.state === "merged" ? "merged" : w.state === "closed" ? "closed" : w.state === "ready" ? "ready" : w.state === "waiting" ? "needs" : "queued", title: workTitle(w), facts: `${w.state ?? "work"} · ${w.attempts} attempt${w.attempts === 1 ? "" : "s"}`, href: workHref(w) })} />
