@@ -23,7 +23,7 @@ const SAY: Record<SwitchName, string> = {
   tools: "Runs may call the company's tools.",
   signals: "Other systems may send signals that become proposals.",
   a2a: "Other agents may ask this Hub for work.",
-  saved_env: "A set-up environment may be saved for a repository, kept by a run by itself and started from; it uses disk, one image per repository.",
+  saved_env: "A set-up environment may be saved for a repository, kept by a run by itself and started from.",
   footprint: "Work that touches the same files as running work waits for it, and work that touches none of them may run beside it.",
   backlog: "Loki may read and sort a repository's open issues, start the number a day you set for it, and read a member's answer on an issue.",
   preview: "A running preview of an app may be shown, and what people point at in it kept.",
@@ -43,7 +43,7 @@ export const SWITCH_GROUPS: readonly { key: GroupKey; label: string; names: read
 /** These do nothing until a person gives them an address, a key or a source. */
 const CONNECT: ReadonlySet<SwitchName> = new Set<SwitchName>(["chat", "tools", "signals", "a2a", "numbers", "events_out", "stations"]);
 const SPENDS: Partial<Record<SwitchName, string>> = {
-  saved_env: "It uses disk.",
+  saved_env: "It uses disk, one image per repository.",
   keep_up: "The code host runs its checks again each time the base of a waiting change moves.",
   backlog: "Sorting is a model call per repository.",
   choose_model: "Runs may use another model than the one you set.",

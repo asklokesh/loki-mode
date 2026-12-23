@@ -6,6 +6,7 @@ import { getRunners, getStats } from "../api";
 import { href } from "../lib/router";
 import { hubGet, stepStates, type DoctorCheck, type StepFacts } from "../lib/pages";
 import { getSwitches, setUp, undoSetUp, type Profile, type SwitchesAnswer } from "../lib/switches";
+import { PARTS } from "../lib/switches";
 import { useDo } from "./Admin";
 import { Button, Fold, PageHead, CopyButton, SidePanel } from "./Controls";
 import { Icon } from "./Icon";
@@ -14,7 +15,7 @@ import { Empty, Loading, Note, Unread } from "./Status";
 import { ownerName, PickRepo } from "./VerifySetup";
 
 /** The names of the parts a profile only offers: each does nothing until a person connects it. */
-const PART: Record<string, string> = { chat: "Chat", tools: "Company tools", signals: "Signals", a2a: "Other agents", numbers: "Numbers after release", events_out: "Events out", stations: "Your own steps" };
+const LABEL_OF = new Map(PARTS);
 
 /** The hash of the lines a yes is for. With every part ticked it is the server's own, so a page without crypto.subtle (plain http) still works. */
 async function hashOf(p: Profile, lines: string[]): Promise<string> {
@@ -60,7 +61,7 @@ export function SetUpFor({ compact, onRead }: { compact?: boolean; onRead?: (a: 
   const last = a.last_setup;
   const body = (
     <>
-      <div role="radiogroup" aria-label="Who uses this Hub">
+      <div role="radiogroup" aria-label="Who uses this Hub" className="lk-picks">
         {a.profiles.map((p) => (
           <label key={p.key} className="lk-check lk-tap">
             <input type="radio" className="lk-box" name={compact ? "set-up-sheet" : "set-up"} checked={p.key === profile.key} onChange={() => { setKey(p.key); setLeft([]); setSaid(null); }} />
@@ -68,10 +69,10 @@ export function SetUpFor({ compact, onRead }: { compact?: boolean; onRead?: (a: 
           </label>
         ))}
       </div>
-      <ul aria-label="Parts this turns on">
+      <ul aria-label="Parts this turns on" className="lk-picks">
         {profile.turns_on.map((name) => {
           const sw = part(name), line = off.find((o) => o.name === name)?.line;
-          if (line === undefined) return <li key={name} className="lk-f2">{sw?.say} <span className="lk-f3">already on</span></li>;
+          if (line === undefined) return <li key={name} className="lk-check"><Icon id="check" tone="ok" /><span className="lk-grow"><b className="lk-name">{LABEL_OF.get(name) ?? name}</b> <span className="lk-f3">Already on</span></span></li>;
           return (
             <li key={name}>
               <label className="lk-check lk-tap">
@@ -82,7 +83,7 @@ export function SetUpFor({ compact, onRead }: { compact?: boolean; onRead?: (a: 
           );
         })}
       </ul>
-      {profile.offers.length ? <p className="lk-line"><span>Worth setting up next:</span>{profile.offers.map((n) => <a key={n} className="lk-tap" href={href.settings(`connections?part=${n}`)}>{PART[n] ?? n}</a>)}</p> : null}
+      {profile.offers.length ? <p className="lk-line"><span>Worth setting up next:</span>{profile.offers.map((n) => <a key={n} className="lk-tap" href={href.settings(`connections?part=${n}`)}>{LABEL_OF.get(n) ?? n}</a>)}</p> : null}
       {said ? <Note tone="ok" icon="check">{said}</Note> : null}
       {last?.can_undo ? <div className="lk-acts"><Button className="lk-tap" busy={busy} onClick={() => putBack(last.id)}>Put it back</Button></div> : null}
     </>
@@ -90,7 +91,7 @@ export function SetUpFor({ compact, onRead }: { compact?: boolean; onRead?: (a: 
   if (!compact) return <>{body}{act ? <div className="lk-acts">{act}</div> : null}</>;
   return (
     <>
-      <p className="lk-line"><span className="lk-f2">Parts are off until you turn them on.</span><Button small className="lk-tap" onClick={() => setOpen(true)}>Set up for me</Button></p>
+      <p className="lk-line"><span className="lk-f2">Parts are off until you turn them on.</span><Button small className="lk-tap" onClick={() => { read.again(); setOpen(true); }}>Set up for me</Button></p>
       {open ? <SidePanel title="Set up for me" label="Set up for me" onClose={() => setOpen(false)} foot={act}>{body}</SidePanel> : null}
     </>
   );

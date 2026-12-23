@@ -462,6 +462,11 @@ input,select,textarea,.lk-in,.lk-pick{font-size:var(--t-in)}
 .lk-table td .lk-btn.lk-small:not(.lk-icon){border-color:var(--line-strong);background:var(--bg)}
 .lk-chart g:focus .lk-hit{fill:var(--bg-hover)}
 }
+.lk-parts{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-3);margin-bottom:var(--s-6)}
+.lk-pgroup{border-top:1px solid var(--line)} .lk-pgroup>.lk-line{min-height:var(--tap);width:100%}
+.lk-pgroup>.lk-sect{border-top:0;padding:var(--s-2) 0 var(--s-4) var(--s-5)}
+.lk-outside{margin-bottom:var(--s-3)}
+.lk-picks{display:grid;gap:var(--s-3);margin:0 0 var(--s-4)} .lk-picks .lk-check{align-items:flex-start;flex-wrap:nowrap}
 @media print{
   .lk-app{display:block;height:auto}
   .lk-side,.lk-top,.lk-phone,.lk-acts,.lk-tabs,.lk-bar,dialog{display:none!important}

@@ -1,5 +1,6 @@
 // "Search or do anything": a modal list of every place in the Hub, the actions that work from here, and a search of work and goals by title and issue.
 // Opens on K and Cmd or Ctrl K (App.tsx). A native modal dialog keeps focus inside it; arrow keys move, Enter opens, Escape closes.
+import { PARTS } from "../lib/switches";
 import { useEffect, useRef, useState } from "react";
 import { getWork } from "../api";
 import { workHref, workTitle } from "../lib/model";
@@ -11,13 +12,6 @@ import { Icon } from "./Icon";
 
 export interface PaletteAction { group: string; label: string; /** for a Keys row: the key (the Keys dialog of App.tsx lists them; the search does not) */ cli?: string; go: () => void; words?: string }
 
-/** The parts of Connections behind an organisation switch: the name the server knows and the words a person reads. */
-export const PARTS: readonly (readonly [string, string])[] = [
-  ["backlog", "Backlog"], ["chat", "Chat"], ["signals", "Signals"], ["a2a", "Other agents"],
-  ["choose_model", "Choose for me"], ["saved_env", "Environments"], ["footprint", "Overlapping work"], ["tools", "Company tools"], ["preview", "Preview pointing"],
-  ["keep_up", "Changes kept up to date"], ["stations", "Your own steps"],
-  ["events_out", "Events out"], ["numbers", "Numbers after release"],
-];
 
 /** The fixed entries: the six pages and their tabs, Start, and the theme switch. The pages come from MENU (lib/nav.ts), so the palette cannot list a page the menu lacks.
  *  org the People and Access tabs only for an admin with tenancy on. */

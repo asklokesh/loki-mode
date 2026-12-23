@@ -19,7 +19,7 @@ import { DataTable, usePhone, type Column } from "./Table";
 import { useDo } from "./Admin";
 import { getSwitches, setSwitch, type SwitchView } from "../lib/switches";
 import { SetUpFor } from "./GetStarted";
-import { PARTS } from "./Palette";
+import { PARTS } from "../lib/switches";
 import { ChatDoor } from "./ChatDoor";
 import { ModelLevels } from "./ModelLevels";
 import { ToolDoor } from "./ToolDoor";
@@ -402,13 +402,13 @@ function Parts() {
   };
   return (
     <>
-      <SetUpFor compact />
+      <SetUpFor compact onRead={read.set} />
       <TextField label="Find a part" kind="search" value={find} onChange={(e) => setFind(e.target.value)} />
       {found.length === 0 ? <p className="lk-line"><span className="lk-f2">No part matches</span><Button onClick={() => setFind("")}>Clear</Button></p> : null}
       {found.map(({ g, all, list }) => {
         const open = q ? true : opened[g.key] ?? all.some((x) => x.on || x.name === want);
         return (
-          <div key={g.key}>
+          <div key={g.key} className="lk-pgroup">
             <Fold label={`${g.label}, ${all.filter((x) => x.on).length} of ${all.length} on`} open={open} onToggle={() => setOpened((o) => ({ ...o, [g.key]: !open }))} />
             {open ? list.map(part) : null}
           </div>
@@ -444,7 +444,7 @@ export function Settings({ tab, tick = 0, who, tenancy, start, tenancyState = "r
   else if (noConnections) body = <ConnectNotAllowed />;
   else if (away) body = <Empty icon="lock" title="These pages are for admins" action={<Button href={href.settings("hub")}>Go to This Hub</Button>}>{tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."}</Empty>;
   else if (shown === "hub") body = <><Hub tick={tick} who={who} />{seen.has("connections") ? null : <Parts />}</>;
-  else if (shown === "connections") body = <><Connect /><Parts /></>;
+  else if (shown === "connections") body = <><PageHead title="Connections" /><section className="lk-parts" aria-label="Parts of this Hub"><Parts /></section><Connect /></>;
   else if (shown === "runners") body = <Runners tick={tick} />;
   else if (shown === "people") body = <PeopleLimits who={who} tick={tick} />;
   else if (shown === "access") body = <Access who={who} tick={tick} />;
