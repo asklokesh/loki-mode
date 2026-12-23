@@ -29,7 +29,7 @@ import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
 import { covers, within, type View } from "../../db/company.ts";
 import { dbOf, type Db } from "../../db/migrate.ts";
 import { changes, holeDecisions, holeFindings, holeRules, holeScans, prOutcomes, prState } from "../../db/schema.ts";
-import { isRole, orgRepos, standingNow, tenantOf } from "../../db/tenancy.ts";
+import { orgRepos, startRight, tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit, recordAction } from "../audit.ts";
 import { askedView, currentActor, personKey, viewOf } from "../auth.ts";
@@ -311,12 +311,8 @@ export function startFixes(ctx: RouteCtx, a: { by: string; groups: string[]; aut
 
 // ---- safe fixes the rule starts by itself ----
 /** Why the person who set the rule may not have this start made any more. The Hub's own owner always may. */
-function lostRight(db: Db, sqlite: Database, org: string, person: string, repo: string): boolean {
-  if (person === personKey(null)) return false;
-  const role = (sqlite.query("select role from memberships where org_id = ? and user_id = ?").get(org, person) as { role: string } | null)?.role;
-  const held = role ? standingNow(db, org, person).repos : null;
-  return !role || !isRole(role) || !mayAct({ kind: "user", role, userId: person, label: person } as Parameters<typeof mayAct>[0], "publish").ok || (held !== null && !held.includes(repo.toLowerCase()));
-}
+const lostRight = (db: Db, org: string, person: string, repo: string): boolean =>
+  startRight(db, org, person, [repo], (role) => mayAct({ kind: "user", role, userId: person, label: person } as Parameters<typeof mayAct>[0], "publish").ok) !== "ok";
 /** A repository with a run a person marked as not trusted gets no start by itself. */
 const distrusted = (sqlite: Database, repo: string): boolean =>
   !!sqlite.query("select 1 x from run_trust t join runs r on r.source_id = t.source_id and r.run_id = t.run_id where t.state = 'not_trusted' and lower(r.origin_repo) = ? limit 1").get(repo.toLowerCase());
@@ -344,7 +340,7 @@ function holesFixPass(ctx: RouteCtx, now: Date): void {
         const g = r.group;
         // a repository that moved to another organisation since its scan is not this rule's any more
         if (!g || (tenantOf(db, g.repo) ?? "") !== org || g.repo.startsWith("checkout.local/")) return false;
-        if (g.kind !== "safe" || tried.has(g.key) || (road && (road.why(g.repo) !== null || heldHere(sqlite, false, g.repo))) || lostRight(db, sqlite, org, by, g.repo) || distrusted(sqlite, g.repo)) return false;
+        if (g.kind !== "safe" || tried.has(g.key) || (road && (road.why(g.repo) !== null || heldHere(sqlite, false, g.repo))) || lostRight(db, org, by, g.repo) || distrusted(sqlite, g.repo)) return false;
         const packages = new Set(ripe(rows.filter((x) => x.group?.key === g.key)).map((x) => packageOf(x.f)));
         return packages.size > 0 && !g.steps.some((s) => packages.has(packageOf(s)) && s.comes.length > 0);
       });
@@ -403,7 +399,7 @@ export function holesPass(ctx: RouteCtx, now: Date): { queued: string[]; ran: st
       // the rule, the stop and the person's right are read again before each start
       const set = ruleOf(db, org), by = setterOf(db, org);
       if (!set.rule?.scan_new || !set.by || by === null || stoppedFor(sqlite, { org })) break;
-      if (lostRight(db, sqlite, org, by, repo) || distrusted(sqlite, repo)) continue;
+      if (lostRight(db, org, by, repo) || distrusted(sqlite, repo)) continue;
       // the claim stands before the start: a crash can lose a first scan and never asks for two
       recordAction(sqlite, { kind: "holes.scan", target: repo, result: "intent", detail: `the rule of ${set.by}`, org, ts: now.toISOString() });
       known.add(repo);

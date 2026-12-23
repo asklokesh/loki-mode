@@ -12,7 +12,7 @@ import { estateOf } from "../../../../../loki-ts/src/wide/estate.ts";
 import { open as openWide } from "../../../../../loki-ts/src/wide/machine.ts";
 import { load as loadWide } from "../../../../../loki-ts/src/wide/record.ts";
 import { complies, startOf, type Rule } from "../../../../../loki-ts/src/wide/standing.ts";
-import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf } from "../../db/tenancy.ts";
+import { ownerOrg, startRight, tenantOf } from "../../db/tenancy.ts";
 import { listedRepos } from "../repos.ts";
 import { TASK_MAX } from "../spawn.ts";
 import { actorLabel } from "../actor.ts";
@@ -151,14 +151,8 @@ function openChange(ctx: RouteCtx, sqlite: Database, o: Opening): { wide: string
 }
 
 /** May the person who turned the switch on still start work in every one of these repositories? The Hub's own owner may, in the owner's organisation. */
-function mayStill(ctx: RouteCtx, sqlite: Database, org: string, person: string | null, repos: readonly string[]): boolean {
-  if (!person) return false;
-  if (person === "owner") return org === (ownerOrg(ctx.db) ?? "");
-  const role = (sqlite.query("select role from memberships where org_id = ? and user_id = ?").get(org, person) as { role: string } | null)?.role;
-  if (!role || !isRole(role) || !ROLE_SCOPES[role].includes("work:start")) return false;
-  const held = standingNow(ctx.db, org, person).repos;
-  return held === null || repos.every((r) => held.includes(r.toLowerCase()));
-}
+const mayStill = (ctx: RouteCtx, org: string, person: string | null, repos: readonly string[]): boolean =>
+  !!person && (person === "owner" ? org === (ownerOrg(ctx.db) ?? "") : startRight(ctx.db, org, person, repos) === "ok");
 
 /** At most one rule a tick. The switch, the stop, the person's right and the change still going are all read again before the change is opened. */
 function openByRule(ctx: RouteCtx, sqlite: Database): void {
@@ -177,7 +171,7 @@ function openByRule(ctx: RouteCtx, sqlite: Database): void {
       const set = sqlite.query("select by from org_switches where org_id = ? and name = 'estate'").get(org) as { by: string };
       const person = (sqlite.query("select detail from actions where kind = 'switch.estate_by' and org_id = ? order by id desc limit 1").get(org) as { detail: string | null } | null)?.detail?.replace(/, away$/, "") ?? null;
       const s = startFor(rule, fell), by = `${BY_RULE}${set.by}`;
-      if (!mayStill(ctx, sqlite, org, person, s.repos)) {
+      if (!mayStill(ctx, org, person, s.repos)) {
         keepStart(sqlite, org, rule.id, s.repos, by, "refused", RIGHT_LOST);
         recordStart(ctx, org, rule, "refused");
         return;
