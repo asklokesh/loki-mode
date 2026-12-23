@@ -11,7 +11,7 @@ import { readEvents } from "../engine10/events.ts";
 import { labelWords } from "../engine10/output.ts";
 import { currentLabel, type Obj } from "../engine10/types.ts";
 import { copyTree, ensureSub, withGate } from "../util/repo_record.ts";
-import { DEFECT_OPEN_LEAD, readVerdict } from "../util/label_gate.ts";
+import { DEFECT_OPEN_LEAD, NO_RECORD, readVerdict } from "../util/label_gate.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { checkAfter, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeHealth, proofAtCommit, proofAtReceipt, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
 import { changeOf, type Change } from "./change.ts";
@@ -111,8 +111,9 @@ export function actAt(p: Place, commit: string | null): ReturnType<typeof actOf>
   if (commit) { try { tree = safeGit(p.repoDir, ["rev-parse", `${commit}^{tree}`]).trim(); } catch { /* a commit this checkout does not have */ } }
   return actOf(receiptRoots(p.repoDir, p.recordDir), commit ? { commit, tree } : null, p.env, p.act);
 }
-export async function verifiedReceipt(repoDir: string, recordDir: string, commit: string): Promise<BuildReceipt | { why: string }> {
+export async function verifiedReceipt(repoDir: string, recordDir: string, commit: string): Promise<BuildReceipt | { why: string; older?: boolean }> {
   const tree = safeGit(repoDir, ["rev-parse", `${commit}^{tree}`]).trim();
+  let older = false;
   let why = `no Loki run sealed ${commit.slice(0, 12)} or the same files`;
   for (const root of receiptRoots(repoDir, recordDir)) {
     let ids: string[] = [];
@@ -132,7 +133,11 @@ export async function verifiedReceipt(repoDir: string, recordDir: string, commit
       if (r["head_sha"] !== commit && r["tree"] !== tree) continue;
       const read = readVerdict(r); // the one rule for a stored word: a finding still open lowers a stored VERIFIED
       if (!PROVEN.includes(read.verdict)) {
-        why = read.why !== null && read.why.startsWith(DEFECT_OPEN_LEAD) ? `run ${id} is not VERIFIED now: ${read.why.replace(/\bDEFECT\b/g, "fault")}` : `run ${id} ended ${labelWords(currentLabel(read.verdict))}, not VERIFIED`;
+        why = read.why !== null && read.why.startsWith(DEFECT_OPEN_LEAD) ? `run ${id} is not VERIFIED now: ${read.why.replace(/\bDEFECT\b/g, "fault")}`
+          : read.why === NO_RECORD ? `run ${id} was sealed VERIFIED by an older version of Loki, and its record cannot show the check that proves it, so it does not count as VERIFIED now`
+          : read.why !== null ? `run ${id} was sealed VERIFIED and does not count as VERIFIED now: ${read.why}`
+          : `run ${id} ended ${labelWords(currentLabel(read.verdict))}, not VERIFIED`;
+        older = read.why === NO_RECORD;
         continue;
       }
       const v = await (await import("../engine10/verify_cmd.ts")).verifyReceipt(path);
@@ -141,9 +146,10 @@ export async function verifiedReceipt(repoDir: string, recordDir: string, commit
         return { run_id: id, sha256: v.receiptSha256, folder: join(root, id), asked: [intake?.["title"], intake?.["task"]].filter((x) => typeof x === "string").join("\n") };
       }
       why = `the receipt of run ${id} does not check out here (${v.reasons[0] ?? v.verdict})`;
+      older = false;
     }
   }
-  return { why };
+  return { why, older };
 }
 
 /** The first commit of `head` that no VERIFIED run of Loki covers and `base` does not hold, as a sentence; null when every one is covered. A receipt covers only what lies
@@ -242,7 +248,7 @@ export async function prepare(p: Place, a: { target: string; environment: Enviro
   }
   const receipt = await verifiedReceipt(p.repoDir, p.recordDir, a.commit);
   if ("why" in receipt) {
-    if (a.environment === "production") no(`production needs a VERIFIED build: ${receipt.why}`);
+    if (a.environment === "production") no(`production needs a VERIFIED build: ${receipt.why}${receipt.older ? `. Nothing seals the same commit again: make the next change with loki start, and deploy the build that it seals VERIFIED` : ""}`);
   } else got.receipt = receipt;
   const before = NEEDS[a.environment];
   if (before) {

@@ -227,6 +227,14 @@ await leg("E4 a yes for another build, and a receipt that is PARTIAL or has a wr
   seal(dir, { badsig: true });
   has((await move(dir, "production")).refused, "production needs a VERIFIED build", "bad signature");
 });
+await leg("E4b a build sealed by an older Loki is refused production with the true reason and a next step that exists", async () => { // plant: say that the run ended NOT PROVEN
+  const dir = mkRepo();
+  const id = seal(dir, { more: { proof: undefined } });
+  for (const e of ["preview", "staging"]) await move(dir, e);
+  const refused = (await move(dir, "production")).refused;
+  has(refused, `production needs a VERIFIED build: run ${id} was sealed VERIFIED by an older version of Loki, and its record cannot show the check that proves it, so it does not count as VERIFIED now. Nothing seals the same commit again: make the next change with loki start, and deploy the build that it seals VERIFIED`, "why and what next");
+  eq(refused.some((x: string) => x.includes("ended NOT PROVEN")), false, "it did not end so");
+});
 await leg("E5 a preview of a build with no receipt is labelled unproven in the statement and in what is printed", async () => {
   const dir = mkRepo();
   const r = await move(dir, "preview");
