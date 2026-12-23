@@ -182,6 +182,11 @@ export function withArchivedCosts(lokiRoot: string, ids: string[], keep: (archiv
 }
 /** D48: marker on a result-cost file and the cost event/receipt for a CLI-invoker session that has no provider-reported dollars (recorded as 0, never null). */
 export const UNMETERED = "cli-invoker-unmetered";
+/** The dollars a receipt recorded, or null: none, or the placeholder zero of a session nobody priced. */
+export function receiptUsd(cost: unknown): number | null {
+  const c = (cost ?? {}) as { usd?: unknown; source?: unknown };
+  return typeof c.usd === "number" && !(c.usd === 0 && c.source === UNMETERED) ? c.usd : null;
+}
 /** E-69 "never ran" shape of a result-cost file: a quota error result is always exactly $0, with all four usage counts 0 and source not the unmetered marker. Unreadable or any other shape is not it (an unknown cost must stay in the sum, flagged partial). */
 export function neverRan(path: string, unmeteredMarker: string): boolean {
   try {

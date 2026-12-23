@@ -149,7 +149,7 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       : state === "unknown" ? `was opened on another machine (${ob.host}), so this one cannot tell whether it is running`
       : waiting_for!.reason === "usage_limit" ? `is waiting for the provider's usage limit to reset${waiting_for!.resets_at ? ` (at ${waiting_for!.resets_at})` : ""}`
       : waiting_for!.reason === "login" ? "is waiting for you to sign in to the provider again" : waiting_for!.reason === "an answer" ? "is waiting for your answer" : `is waiting (${waiting_for!.reason})`;
-    const cost = !costRuns ? "no part has run yet" : measured === 0 ? `not measured (${costRuns} part run${costRuns === 1 ? "" : "s"})` : measured < costRuns ? `partial: $${usd.toFixed(2)} for ${measured} of ${costRuns} part runs` : `$${usd.toFixed(2)} for ${costRuns} part run${costRuns === 1 ? "" : "s"}`;
+    const cost = !costRuns ? "no part has run yet" : measured === 0 ? `cost not recorded (${costRuns} part run${costRuns === 1 ? "" : "s"})` : measured < costRuns ? `partial: $${usd.toFixed(2)} for ${measured} of ${costRuns} part runs` : `$${usd.toFixed(2)} for ${costRuns} part run${costRuns === 1 ? "" : "s"}`;
     const lines = [
       `This folder has a long goal${halted || rec.complete ? "" : " running as a program"}; it ${doing}. It is on round ${rec.waves.length} of parts, ${counts.done} of ${rows.length - counts.superseded} parts are done, and ${proven} of ${acc.length} goal lines are proven.`,
       ...(state === "stopped" && rec.stop_reason && !status.held ? [`  Why it stopped: ${rec.stop_reason.replace(/\s+/g, " ")}`] : []),

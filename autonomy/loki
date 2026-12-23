@@ -2153,12 +2153,12 @@ cmd_status() {
     if [ -f "$LOKI_DIR/metrics/budget.json" ]; then
         local budget_limit budget_used budget_remaining
         budget_limit=$(LOKI_BUDGET_FILE="$LOKI_DIR/metrics/budget.json" _loki_py -c "import json,os; d=json.load(open(os.environ['LOKI_BUDGET_FILE'])); print(d.get('budget_limit', 0))" 2>/dev/null || echo "0")
-        budget_used=$(LOKI_BUDGET_FILE="$LOKI_DIR/metrics/budget.json" _loki_py -c "import json,os; d=json.load(open(os.environ['LOKI_BUDGET_FILE'])); v=d.get('budget_used'); print('unmeasured' if v is None else round(v, 2))" 2>/dev/null || echo "0")
+        budget_used=$(LOKI_BUDGET_FILE="$LOKI_DIR/metrics/budget.json" _loki_py -c "import json,os; d=json.load(open(os.environ['LOKI_BUDGET_FILE'])); v=d.get('budget_used'); print('unmeasured' if not v else round(v, 2))" 2>/dev/null || echo "0")
         if [ "$budget_used" = "unmeasured" ]; then
             if [ "$budget_limit" != "0" ]; then
-                echo -e "${CYAN}Budget:${NC} unmeasured / \$$budget_limit"
+                echo -e "${CYAN}Budget:${NC} cost not recorded / \$$budget_limit"
             else
-                echo -e "${CYAN}Cost:${NC} unmeasured"
+                echo -e "${CYAN}Cost:${NC} cost not recorded"
             fi
         elif [ "$budget_limit" != "0" ]; then
             echo -e "${CYAN}Budget:${NC} \$$budget_used / \$$budget_limit"
@@ -14311,6 +14311,14 @@ def _fmt_usd(v):
         s += "0"
     return "$" + s
 
+def _receipt_usd(d):
+    c = d.get("cost") if isinstance(d, dict) else None
+    if not isinstance(c, dict):
+        return None
+    if c.get("usd") == 0 and c.get("source") == "cli-invoker-unmetered":
+        return None
+    return c.get("usd")
+
 # --- the runs: id -> folder. The list bash was given, else this checkout's own ---
 with os.fdopen(3, encoding="utf-8") as _fh:
     run_dirs = [l for l in _fh.read().split("\n") if l]
@@ -14346,7 +14354,7 @@ if _ids:
                 current_model = _d["model"]
             elif _e.get("type") == "cost":
                 _u = _d.get("usd")
-                if isinstance(_u, (int, float)) and not isinstance(_u, bool):
+                if isinstance(_u, (int, float)) and not isinstance(_u, bool) and not (_u == 0 and _d.get("source") == "cli-invoker-unmetered"):
                     _sum += float(_u)
                     _found = True
                 for _k in _tk:
@@ -14358,7 +14366,7 @@ if _ids:
         _sum, _found, _tk = 0.0, False, dict.fromkeys(_tk, 0)
     try:
         _rc = json.load(open(os.path.join(_rd, "receipt.json")))
-        _ru = _rc["cost"].get("usd") if isinstance(_rc, dict) and isinstance(_rc.get("cost"), dict) else None
+        _ru = _receipt_usd(_rc)
         if isinstance(_ru, (int, float)) and not isinstance(_ru, bool):
             _sum, _found = float(_ru), True
         if not current_model and isinstance(_rc, dict) and isinstance(_rc.get("model"), str):
@@ -14385,7 +14393,7 @@ for name in sorted(run_at):
         continue
     if not isinstance(d, dict):
         continue
-    run_cost = d["cost"].get("usd") if isinstance(d.get("cost"), dict) else None
+    run_cost = _receipt_usd(d)
     run_cost_num = None
     if run_cost is not None:
         try:
@@ -14403,6 +14411,12 @@ for name in sorted(run_at):
 if cost_month:
     runs = [r for r in runs if (r.get("generated_at") or "").startswith(cost_month)]
     project_total = sum(r["cost_usd"] for r in runs if r.get("cost_usd") is not None)
+# The total holds only what was recorded: None when there are runs and none has a figure.
+unrecorded = sum(1 for r in runs if r.get("cost_usd") is None)
+runs_counted = len(runs)
+total_known = project_total
+if (runs and unrecorded == runs_counted) or (not runs and current_run is not None and current_cost is None):
+    total_known = None
 runs.sort(key=lambda x: (x.get("generated_at") or ""), reverse=True)
 if last_n > 0:
     runs = runs[:last_n]
@@ -14501,7 +14515,8 @@ if show_json:
         },
         "runs": runs,
         "runs_count": len(runs),
-        "project_total_usd": round(project_total, 6) if runs else 0.0,
+        "project_total_usd": None if total_known is None else round(total_known, 6),
+        "runs_without_cost": unrecorded,
         "by_model": {k: round(v, 6) for k, v in by_model.items()},
         "budget": {
             "limit": budget_limit,
@@ -14527,7 +14542,7 @@ print(CYAN + "Current run" + NC)
 if current_run is None:
     print("  No run yet (a loki start run records one in .loki/runs).")
 elif current_cost is None:
-    print("  " + current_run + ": cost not recorded.")
+    print("  " + current_run + ": cost not recorded")
 else:
     mtxt = (" (" + current_model + ")") if current_model else ""
     print("  " + current_run + ": " + BOLD + _fmt_usd(current_cost) + NC + mtxt)
@@ -14535,7 +14550,11 @@ else:
 print()
 print(CYAN + "Project history" + NC)
 print("  Runs recorded: " + str(len(runs)))
-print("  Total spend:   " + BOLD + (_fmt_usd(project_total) if runs else "$0.00") + NC)
+if total_known is None:
+    print("  Total spend:   " + BOLD + "cost not recorded" + NC)
+else:
+    note = " (cost not recorded for " + str(unrecorded) + " of " + str(runs_counted) + " runs)" if unrecorded else ""
+    print("  Total spend:   " + BOLD + (_fmt_usd(total_known) if runs else "$0.00") + NC + note)
 
 if by_model:
     print()

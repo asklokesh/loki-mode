@@ -10,6 +10,7 @@
 // file and keeps only releases, passport and chain.
 
 import { readRecord } from "../util/atomic.ts";
+import { receiptUsd } from "../providers/provider_cost.ts";
 import { cpSync, existsSync, mkdirSync, readdirSync, statSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -126,8 +127,7 @@ function receiptRows(): ReceiptRow[] {
     const read = readRecord(rp), d = read ?? {}; // a receipt that cannot be read is listed as UNCHECKED
     let sealed: string | null = null;
     try { sealed = statSync(rp).mtime.toISOString(); } catch { /* none */ }
-    const usd = obj(d["cost"])["usd"];
-    rows.push({ id, verdict: read === null ? "UNCHECKED" : typeof d["verdict"] === "string" ? currentLabel(outcomeOf(d)) : null, sealed, cost_usd: typeof usd === "number" ? usd : null });
+    rows.push({ id, verdict: read === null ? "UNCHECKED" : typeof d["verdict"] === "string" ? currentLabel(outcomeOf(d)) : null, sealed, cost_usd: receiptUsd(d["cost"]) });
   }
   return rows.sort((x, y) => ((x.sealed ?? "") === (y.sealed ?? "") ? (x.id < y.id ? 1 : -1) : (x.sealed ?? "") < (y.sealed ?? "") ? 1 : -1));
 }
@@ -140,7 +140,7 @@ function listProofs(asJson = false): number {
     return 0;
   }
   process.stdout.write(`${pad("RUN_ID", 34)}  ${pad("SEALED", 20)}  ${pad("VERDICT", 18)}  COST_USD\n`);
-  for (const r of rows) process.stdout.write(`${pad(r.id, 34)}  ${pad((r.sealed ?? "-").slice(0, 19), 20)}  ${pad(r.verdict ?? "-", 18)}  ${r.cost_usd === null ? "-" : r.cost_usd.toFixed(4)}\n`);
+  for (const r of rows) process.stdout.write(`${pad(r.id, 34)}  ${pad((r.sealed ?? "-").slice(0, 19), 20)}  ${pad(r.verdict ?? "-", 18)}  ${r.cost_usd === null ? "cost not recorded" : r.cost_usd.toFixed(4)}\n`);
   return 0;
 }
 
@@ -255,13 +255,13 @@ async function mdProof(id: string | undefined): Promise<number> {
   const checks = Array.isArray(r["checks"]) ? (r["checks"] as unknown[]).map(obj) : [];
   const count = (res: string): number => checks.filter((c) => c["result"] === res).length;
   const notProven = Array.isArray(r["not_proven"]) ? (r["not_proven"] as unknown[]).filter((x): x is string => typeof x === "string") : [];
-  const usd = obj(r["cost"])["usd"];
+  const usd = receiptUsd(r["cost"]);
   const out: string[] = [];
   out.push(`**Loki receipt \`${runId}\`: ${s("verdict") ? currentLabel(outcomeOf(r)) : "verdict unknown"}** (signature ${v.verdict})`, "");
   if (s("base_sha") && s("head_sha")) out.push(`- Commits: \`${s("base_sha").slice(0, 12)}..${s("head_sha").slice(0, 12)}\``);
   if (checks.length) out.push(`- Checks: ${count("pass")} passed, ${count("fail")} failed, ${count("not_run")} not run`);
   if (notProven.length) out.push(`- Not proven: ${notProven.join("; ")}`);
-  if (typeof usd === "number") out.push(`- Cost: $${usd.toFixed(2)}`);
+  out.push(usd === null ? "- Cost: not recorded" : `- Cost: $${usd.toFixed(2)}`);
   out.push(`- Check it yourself: \`loki verify ${runId}\``);
   const { md: badge } = await runBadgeMd(rp);
   if (badge) out.push("", badge);

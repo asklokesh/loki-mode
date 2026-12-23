@@ -240,14 +240,23 @@ export function partialCost(events: EventEnvelope[], tampered = false, lokiRoot?
 }
 
 /** THE run dollar total (run.completed, console Cost line, Slack, handoff, status, dashboard): runCost: live stage cost events plus this run's child sessions. Null when tampered or any part is unknown, never an undercount. */
-export const runCostUsd = (events: EventEnvelope[], tampered = false, lokiRoot?: string): number | null => (tampered ? null : runCost(events, lokiRoot).usd);
+export const runCostUsd = (events: EventEnvelope[], tampered = false, lokiRoot?: string): number | null => {
+  const usd = tampered ? null : runCost(events, lokiRoot).usd;
+  return usd === 0 && onlyUnmetered(events) ? null : usd;
+};
+
+/** Every cost event of the run is the CLI invoker's placeholder: a zero nobody measured, so the run has no recorded cost. */
+export const onlyUnmetered = (events: readonly EventEnvelope[]): boolean => {
+  const costs = events.filter((e) => e.type === "cost");
+  return costs.length > 0 && costs.every((e) => e.data["source"] === "cli-invoker-unmetered");
+};
 
 /** runCostUsd of a run that is over: one that called no model cost $0.00. While a run works, no cost yet stays unknown. */
 export const endedCostUsd = (events: EventEnvelope[], tampered = false, lokiRoot?: string): number | null => (!tampered && noModelUsed(events, lokiRoot) ? 0 : runCostUsd(events, tampered, lokiRoot));
 
 /** The summary Cost inputs for a run's events. A run whose every cost event is the CLI invoker's unmetered marker (a recorded 0, no provider dollars) has no measured cost: usd null and zero measured sessions, so the Cost line reads "not measured", never "$0.00". A tampered log reports no trusted figure. */
 export function summaryCost(events: EventEnvelope[], tampered: boolean, lokiRoot?: string): { usd: number | null; pc: { measured: number; total: number; usd: number }; allUnmetered: boolean } {
-  const costs = events.filter((e) => e.type === "cost"), allUnmetered = costs.length > 0 && costs.every((e) => e.data.source === "cli-invoker-unmetered");
+  const allUnmetered = onlyUnmetered(events);
   const pc = partialCost(events, tampered, lokiRoot);
   if (allUnmetered && !tampered) return { usd: null, pc: { measured: 0, total: pc.total, usd: 0 }, allUnmetered };
   return { usd: runCostUsd(events, tampered, lokiRoot), pc, allUnmetered };

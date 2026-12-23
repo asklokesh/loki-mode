@@ -9,6 +9,7 @@ import { isEnvelope, outcomeOf } from "../features/receipt_dsse.ts";
 import { classifyRisk, criticalRules, diffFilesFromPatch, type RiskTier } from "../util/check_result.ts";
 import { passportsIn, renderProofCard } from "../util/receipt_surface.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
+import { receiptUsd } from "../providers/provider_cost.ts";
 import { actCtxOf, labelAct } from "../engine10/acts.ts";
 import type { GhResult } from "./issues_run.ts";
 import type { KeyObject } from "node:crypto";
@@ -118,7 +119,7 @@ export function rankEntries(es: QueueEntry[]): QueueEntry[] {
 function readyBlock(e: QueueEntry): string {
   const p = e.passport.predicate ?? {}, cost = p["cost"] as { usd?: unknown } | undefined, time = p["time"] as { wall_s?: unknown } | undefined;
   const checks = Array.isArray(p["checks"]) ? (p["checks"] as unknown[]).length : 0, np = Array.isArray(p["not_proven"]) ? (p["not_proven"] as unknown[]).map(String) : [];
-  const card = renderProofCard({ verdict: e.passport.outcome ?? "VERIFIED", usd: typeof cost?.usd === "number" ? cost.usd : null, wallS: typeof time?.wall_s === "number" ? time.wall_s : 0, checks, mutationProof: typeof p["mutation_proof"] === "string" ? p["mutation_proof"] : null, sha: e.passport.receipt_sha256 });
+  const card = renderProofCard({ verdict: e.passport.outcome ?? "VERIFIED", usd: receiptUsd(cost), wallS: typeof time?.wall_s === "number" ? time.wall_s : 0, checks, mutationProof: typeof p["mutation_proof"] === "string" ? p["mutation_proof"] : null, sha: e.passport.receipt_sha256 });
   const more = e.paths.length > 5 ? `, +${e.paths.length - 5} more` : "";
   return [
     `#${e.pr.number} READY low risk ${e.pr.title} ${e.pr.url}`,

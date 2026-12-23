@@ -1311,4 +1311,12 @@ cf_bad="$(cat "$CF"/out/*)"
 $cf_bad"
 # ---- CRASH-FUZZ end ----
 
+# A learnings file that cannot be read is said, never counted as 0: a damaged one with no line left that parses, and one that is a folder. A file that is
+# not there still counts 0. Plant: commands/memory.ts learned() drops the damaged-file rule (Patterns reads 0).
+ML="$T/memlist"; mkdir -p "$ML/home/.loki/learnings/successes.jsonl" "$ML/work"
+printf 'not json\nnot json either\n' > "$ML/home/.loki/learnings/patterns.jsonl"
+ml="$(cd "$ML/work" && HOME="$ML/home" LOKI_CONTROL=0 "$ROOT/bin/loki" memory list --json 2>/dev/null)"; mlrc=$?
+[ "$mlrc" = 1 ] && [ "$(jq -c '[.patterns, .mistakes, .successes]' <<< "$ml" 2>/dev/null)" = "[null,0,null]" ] \
+    && ok "memory list: a damaged or unreadable learnings file has no count, a missing one counts 0" || bad "memory list: rc $mlrc: $(head -c 300 <<< "$ml")"
+
 finish

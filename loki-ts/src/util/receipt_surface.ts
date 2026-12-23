@@ -47,7 +47,7 @@ export function renderProofCard(i: {
   tampered?: boolean;
 }): string {
   const verdict = i.tampered ? "TAMPERED" : i.verdict;
-  const cost = i.usd == null ? "cost not measured" : `$${i.usd.toFixed(2)}`;
+  const cost = i.usd == null ? "cost not recorded" : `$${i.usd.toFixed(2)}`;
   const secs = Number.isFinite(i.wallS) && i.wallS >= 0 ? Math.round(i.wallS) : 0;
   const n = Number.isFinite(i.checks) && i.checks > 0 ? Math.floor(i.checks) : 0;
   const proof = i.mutationProof ?? "fail-to-pass: no proof line on the receipt";
