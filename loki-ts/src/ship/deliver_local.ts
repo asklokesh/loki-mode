@@ -281,7 +281,9 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
       const kept = readRecords(record).find((x) => x.change === r.change);
       // a disarm written while this pass held an older copy (needReviewer takes no pass lock): the step and the no that came with it stay
       const missed = kept?.steps.filter((s) => s.act === "disarm" && !r.steps.some((x) => x.at === s.at && x.act === s.act)) ?? [];
-      if (missed.length && mayBeArmed(r)) {
+      if (missed.length && mayBeArmed(r) && !r.steps.some((s) => s.act === "arm" && s.ok && s.at > missed.at(-1)!.at)) {
+        // the host no longer holds it armed by Loki: kept armed, the next pass would read it as a person's disarm and never arm that commit again
+        Object.assign(r, { armed_head: kept!.armed_head, intent: kept!.intent, state: kept!.state, waits: kept!.waits });
         r.steps.push(...missed.map((s, i) => ({ ...s, n: r.steps.length + i + 1 })));
         r.done = r.done.filter((k) => k !== mayKey(r));
       }

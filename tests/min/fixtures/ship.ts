@@ -1142,6 +1142,10 @@ await leg("G5 a commit of somebody else under a sealed one needs a person: the r
   const s = stranger(); loki();
   const over = await ask();
   eq([over.may, over.reasons], [false, [`commit ${s.slice(0, 12)} by Mallory is in this change, and no VERIFIED run of Loki covers it`]], "a stranger's commit between two of Loki's");
+  from(); loki();
+  const theirs = stranger();
+  seal(dir, { verdict: "ALREADY_SATISFIED", base: theirs }); // a later run that found the work done there changed nothing, so it covers nothing
+  has((await ask()).reasons, `commit ${theirs.slice(0, 12)} by Mallory`, "a stranger's commit that a run found already done");
   from();
   const low = stranger(); loki(); loki();
   has((await ask()).reasons, `commit ${low.slice(0, 12)} by Mallory`, "a stranger's commit below both");
@@ -1629,9 +1633,9 @@ await leg("J9 taking a kind back reaches a merge that is armed already: the comm
   const now = readRecords(record)[0];
   eq([now.state, now.armed_head, now.done], ["waiting_for_merge", null, []], "the record");
   const { localDeps } = await import(src("ship/deliver_local.ts"));
-  localDeps(dir).save(held); // the pass writes its older copy: the merge stays known as maybe armed, and what a person did stays
+  localDeps(dir).save(held); // the pass writes its older copy: what a person did stays, and the merge is not taken for one disarmed on the host
   const after = readRecords(record)[0];
-  eq([after.steps.map((s: any) => [s.act, s.by]), after.done], [[["disarm", "Lee"]], []], "the disarm and the no are kept");
+  eq([after.state, after.armed_head, after.steps.map((s: any) => [s.act, s.by]), after.done], ["waiting_for_merge", null, [["disarm", "Lee"]], []], "the disarm and the no are kept");
 });
 
 await leg("J13 a change is blamed for a failing live journey only on two separate looks at its own build, after a pass on the build before; every other case says why not", async () => { // plant: sure on the first look; sure for any live build
