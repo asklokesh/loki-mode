@@ -5,7 +5,7 @@
 // moment of each request, and a removed or deactivated member's stops at once.
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { and, eq, inArray, isNotNull, isNull, like, lt, ne, or } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, like, lt, ne, or, sql } from "drizzle-orm";
 import { secretShapedName } from "../../../../loki-ts/src/util/credential_env.ts";
 import type { Db } from "./migrate.ts";
 import { apiTokens, identities, memberships, orgs, ssoProviders, teamMembers, teams, users, orgInvites } from "./schema.ts";
@@ -267,6 +267,16 @@ export function dropMember(db: Db, o: { orgId: string; userId: string; at?: Date
 export function mayTakeIn(db: Db, orgId: string, userId: string): boolean {
   const held = [...db.select({ o: memberships.orgId }).from(memberships).where(eq(memberships.userId, userId)).all(), ...db.select({ o: identities.orgId }).from(identities).where(eq(identities.userId, userId)).all()];
   return held.length === 0 || held.some((h) => h.o === orgId);
+}
+
+/** True when an invite may make this typed address: nobody of any organisation of this Hub holds it, active or not, and no company signs its domain in.
+ *  A known person comes back by a sign-in link or the company sign-in, never by typing an address. */
+export function newToHub(db: Db, email: string): boolean {
+  const at = email.toLowerCase(), domain = at.slice(at.lastIndexOf("@") + 1);
+  return !db.select({ u: memberships.userId }).from(memberships).where(sql`lower(${memberships.userId}) = ${at}`).get()
+    && !db.select({ u: identities.userId }).from(identities).where(sql`lower(${identities.userId}) = ${at} or lower(${identities.email}) = ${at}`).get()
+    // asked through db.all, which a transaction has too (everyDomain reads the client)
+    && !db.all<{ domains: string | null }>(sql`select domains from sso_providers`).some((r) => (parsed<string[]>(r.domains) ?? []).includes(domain));
 }
 
 export interface Assertion { subject: string; email: string; name: string | null; groups: string[] }

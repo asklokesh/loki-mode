@@ -413,6 +413,8 @@ await leg("an invite takes in nobody of another organisation by the address type
   const inv = await api(h, "POST", "/v1/org/invites?org=acme", OWNER, { role: "admin" });
   const other = await take(h, inv.json.path, "Bo", "Bo@beta.example"); eq([other.status, other.json.token], [400, undefined], "refused");
   eq((h.db.$client.query("select org_id from memberships where user_id = 'bo@beta.example'").all() as { org_id: string }[]).map((r) => r.org_id), ["beta"], "no role given");
+  await oidcOn(h, "beta"); await api(h, "PUT", "/v1/org/sign-in?org=beta", OWNER, { domains: ["beta.example"] });
+  eq((await take(h, inv.json.path, "New", "never-seen@beta.example")).status, 400, "nor an unknown address of a domain a company signs in");
   const mine = await take(h, inv.json.path, "Al", "al@acme.example"); eq([mine.status, /already has access/.test(mine.json.error)], [400, true], "already in");
   eq((await take(h, inv.json.path, "Cy", "cy@acme.example")).status, 200, "the invite still works for a new person"); h.stop();
 });

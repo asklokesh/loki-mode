@@ -11,8 +11,8 @@ import { getCookie, setCookie } from "hono/cookie";
 import { SAML, ValidateInResponseTo } from "@node-saml/node-saml";
 import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
-import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, inviterStill, isProvisioned, isRequired, lastTest, mayTakeIn, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, turnOn, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
-import { apiTokens, identities, memberships, orgInvites, orgs, ssoRequests, users } from "../../db/schema.ts";
+import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, inviterStill, isProvisioned, isRequired, lastTest, mayTakeIn, newToHub, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, turnOn, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
+import { apiTokens, memberships, orgInvites, orgs, ssoRequests, users } from "../../db/schema.ts";
 import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, USER_ID } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
@@ -405,10 +405,8 @@ function mountPages(app: Hono, db: Db): void {
       const made = db.transaction((t) => {
         const tx = t as unknown as Db;
         if (tx.select({ u: memberships.userId }).from(memberships).where(and(eq(memberships.orgId, inv.orgId), eq(memberships.userId, email))).get()) throw new TenancyError(`${email} already has access to ${inv.orgId}`);
-        // the address is typed by whoever holds the link, so it takes in no other organisation's person
-        if (!mayTakeIn(tx, inv.orgId, email)) throw new TenancyError(`this invite cannot add ${email}. Ask an admin of ${inv.orgId}`);
-        if (tx.select({ a: identities.active }).from(identities).where(and(eq(identities.orgId, inv.orgId), eq(identities.userId, email))).get()?.a === 0)
-          throw new TenancyError(`this invite cannot add ${email}. Ask an admin of ${inv.orgId}`); // removed here: an admin gives that access back, a link never does
+        // the address is typed by whoever holds the link, so it takes in nobody the Hub already knows
+        if (!newToHub(tx, email)) throw new TenancyError(`this invite cannot add ${email}. Ask an admin of ${inv.orgId} for a sign-in link`);
         // the one update that wins: a second use, or one after a take-back, changes no row
         const won = tx.update(orgInvites).set({ usedAt: now.toISOString(), usedBy: email }).where(and(eq(orgInvites.id, inv.id), isNull(orgInvites.usedAt), isNull(orgInvites.revokedAt), gt(orgInvites.expiresAt, now.toISOString()))).returning().all();
         if (won.length === 0) throw new TenancyError("this invite was already used, taken back, or is too old");
