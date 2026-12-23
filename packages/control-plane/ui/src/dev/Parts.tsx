@@ -1,7 +1,7 @@
 // The parts page: every shared part in every state, with made-up data. Dev build only (served at /parts.html, never built into the Hub). Not used by any page of the Hub.
 // ?only=marks|buttons|menu|fields|tabs|table|overlays|run|numbers|states|frame shows one section. ?view=frame shows the frame with the Work list, ?view=frame&page=needs&open=1 the Needs you list with its panel: these are the pictures compared with the draft.
 import { useEffect, useState, type ReactNode } from "react";
-import { Button, Checkbox, ConfirmDialog, ReorderList, Dialog, Field, Fold, Frame, IconButton, MenuButton, PageHead, PhoneBar, Radio, Segmented, Select, SideBar, SidePanel, Switch, Tabs, TextArea, TextField, ToastHost, TopBar, focusFirstInvalid, toast, type NavEntry } from "../components/Controls";
+import { Button, Checkbox, ConfirmDialog, CopyButton, Tip, ReorderList, Dialog, Field, Fold, Frame, IconButton, MenuButton, PageHead, PhoneBar, Radio, Segmented, Select, SideBar, SidePanel, Switch, Tabs, TextArea, TextField, ToastHost, TopBar, focusFirstInvalid, toast, type NavEntry } from "../components/Controls";
 import { Columns, Bars, Tile, Tiles } from "../components/Chart";
 import { Icon, Sprite } from "../components/Icon";
 import { ChangeView, LogView, PromiseList, StageLine, type ChangeFile, type DiffLine, type LogGroup } from "../components/Run";
@@ -33,7 +33,7 @@ const ENTRIES: NavEntry[] = [
 ];
 const PERSON_MENU = [{ group: "Theme" }, { label: "System", checked: true }, { label: "Light", checked: false }, { label: "Dark", checked: false }, { group: "Density" }, { label: "Comfortable", checked: true }, { label: "Compact", checked: false }, "line" as const, { label: "Keys", icon: "key" as const, hint: "?" }, { label: "Sign out", harm: true }];
 
-const MORE = { current: false, items: [{ label: "Repositories", icon: "repo" as const, href: "#repos" }, { label: "Montrics", icon: "chart" as const, href: "#montrics" }, { label: "Settings", icon: "gear" as const, href: "#settings" }, ...PERSON_MENU.slice(0, 4)] };
+const MORE = { current: false, groups: [{ heading: "Places", items: [{ label: "Repositories", icon: "repo" as const, href: "#repos" }, { label: "Montrics", icon: "chart" as const, href: "#montrics" }, { label: "Settings", icon: "gear" as const, href: "#settings" }, ] }, { heading: "This Hub", items: PERSON_MENU.slice(0, 4) }] };
 const Side = ({ current, onFold }: { current: string; onFold?: () => void }) => (
   <SideBar entries={ENTRIES} current={current} onFold={onFold}
     views={[{ label: "Mine", href: "#work?by=me", icon: "user" }, { label: "Ready to merge", href: "#work/ready", icon: "ready" }, { label: "Running", href: "#work/running", icon: "running" }, { label: "Billing, waiting", href: "#work/needs", icon: "save" }]}
@@ -177,7 +177,7 @@ function All() {
   const [theme, setTheme] = useState(document.documentElement.dataset["theme"] ?? "light"), [density, setDensity] = useState(document.documentElement.dataset["density"] ?? "comfortable");
   const [dialog, setDialog] = useState<"start" | "confirm" | "typed" | null>(new URLSearchParams(location.search).get("show") === "dialog" ? "confirm" : null);
   const [on, setOn] = useState(true), [sel, setSel] = useState("a"), [rad, setRad] = useState("one"), [panel, setPanel] = useState(true), [open, setOpen] = useState(new URLSearchParams(location.search).get("show") === "menu");
-  const [fold, setFold] = useState(false);
+  const [fold, setFold] = useState(false), [sheet, setSheet] = useState(false);
   const set = (k: "theme" | "density", v: string): void => { document.documentElement.dataset[k] = v; if (k === "theme") setTheme(v); else setDensity(v); };
   void open; void setOpen;
   useEffect(() => {
@@ -249,6 +249,14 @@ function All() {
         <div className="box w"><ListRows label="Needs you"><ListGroup label="Questions" count={2} /><ListRow href="#x" icon="ask" tone="warn" title="Which rate should it show: the day of the invoice, or today?" facts="storefront-web · 3h" /><ListRow href="#x" icon="needs" tone="warn" title="Rotate the staging database password with a script" facts="Not proven 3 of 4 · ops-tooling · 3h" /><ListRow icon="merged" tone="f2" title="A row that opens nothing" facts="No arrow, not a link" /></ListRows></div>
       </S>
 
+      <S id="touch" title="Copy, tip, sheet, figures, keyboards" text="Under 620 px a dialog is a sheet. A table of figures keeps its columns.">
+        <CopyButton text="loki/issue-235" /><CopyButton text="loki/issue-235" iconOnly label="Copy the branch" /><Tip text="The time since the last change.">Updated</Tip>
+        <Button onClick={() => setSheet(true)}>Open the sheet</Button>
+        {sheet ? <Dialog title="A sheet" full onClose={() => setSheet(false)} foot={<Button kind="main" onClick={() => setSheet(false)}>Done</Button>}>
+          {(["text", "email", "url", "search", "code", "number", "name", "secret"] as const).map((k) => <TextField key={k} kind={k} label={k} />)}
+        </Dialog> : null}
+        <DataTable figures label="Figures" columns={workColumns(false)} rows={WORK.slice(0, 3)} rowId={(w) => w.id} />
+      </S>
       <S id="overlays" title="Side panel, dialog, toast" text="The panel stands beside a list from 1280 px and is a sheet on a phone. Dialogs trap focus, Escape cancels and focus returns.">
         <div className="row"><Button onClick={() => setDialog("start")}>Dialog</Button><Button onClick={() => setDialog("confirm")}>Confirm a harm act</Button><Button kind="harm" onClick={() => setDialog("typed")}>Type the name</Button>
           <Button onClick={() => toast({ text: "Marked 3 as seen", undo: () => undefined })}>Toast with Undo</Button><Button onClick={() => toast({ text: "The Hub could not reach GitHub", error: true })}>Error toast</Button><Button onClick={() => setPanel(!panel)}>{panel ? "Close" : "Open"} the panel</Button></div>
