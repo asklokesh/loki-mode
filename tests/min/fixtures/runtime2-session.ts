@@ -19,7 +19,7 @@ delete process.env["LOKI_E10_RUN_ID"];
 delete process.env["LOKI_BOX_REQUIRE_ISOLATION"];
 
 const src = (p: string): string => join(root, "loki-ts", "src", p);
-const { runInBox, boxKey, boxRowsFile } = await import(src("runner/box/session_box.ts"));
+const { runInBox, boxKey, boxRowsFile, TIDY, BOX_WORK } = await import(src("runner/box/session_box.ts"));
 const { boxEndMinutes } = await import(src("runner/box/open.ts"));
 const { boxIdFor } = await import(src("runner/box/labels.ts"));
 const { sessionExecutor } = await import(src("engine10/session.ts"));
@@ -235,6 +235,14 @@ try {
     check("executor: kubernetes keeps today's value and says so once", kube1 === "process" && kube2 === "process" && said.filter((l) => l.includes("sessions stay in this process")).length === 1, said.join("|"));
     check("end minutes: 1 to 1440, else 15", boxEndMinutes({ LOKI_BOX_END_MINUTES: "7" }) === 7 && boxEndMinutes({ LOKI_BOX_END_MINUTES: "0" }) === 15 && boxEndMinutes({ LOKI_BOX_END_MINUTES: "1441" }) === 15 && boxEndMinutes({ LOKI_BOX_END_MINUTES: "x" }) === 15 && boxEndMinutes({}) === 15);
     check("route: box-session is in the router table and the registry", TABLE["box-session"]?.fn === "boxSessionMain" && typeof REGISTRY["./../runner/box/session_box.ts"] === "function");
+  }
+  { // Plant: TIDY without .git/info/exclude (the planted file is then ignored, so it stays in the kept image).
+    const dir = repo(join(work, "tidy"));
+    mkdirSync(join(dir, ".git", "info"), { recursive: true });
+    writeFileSync(join(dir, ".git", "info", "exclude"), "planted.py\n");
+    writeFileSync(join(dir, "planted.py"), "x\n");
+    const r = spawnSync("sh", ["-c", TIDY.replaceAll(BOX_WORK, dir), "loki-tidy", git(dir, "rev-parse", "HEAD")], { encoding: "utf8" });
+    check("kept environment: a file a session hid from git is not kept", r.status === 0 && !existsSync(join(dir, "planted.py")) && existsSync(join(dir, "tracked.txt")), r.stderr);
   }
 } finally {
   rmSync(work, { recursive: true, force: true });

@@ -198,6 +198,10 @@ SET_CEILING=1285 # 1285 adds, on purpose, LOKI_CHAT_SLACK_APP_TOKEN (the listeni
 # An agent's session cannot give a service the right to spend. Plant: a2a.ts without the agentSeated line (it then asks the Hub, and says it did not answer).
 a2a_seat="$(rb 'const { a2aCmd } = await import("./src/commands/a2a.ts"); console.log("rc=" + await a2aCmd(["caller-add", "svc", "5"], { LOKI_AGENT_ROLE: "builder" }, { url: "http://127.0.0.1:9" }));')"
 case "$a2a_seat" in *"Only a person names"*"rc=1"*) ok "an agent's session cannot name a service that may start work" ;; *) bad "caller-add in an agent's session gave: $a2a_seat" ;; esac
+# Nor copy the Hub or its keys, bring a copy back, open the Hub to the outside, or keep environments by itself. Plant: any of the four without its agentSeated line.
+hub_seat="$(rb 'const e = { LOKI_AGENT_ROLE: "builder" }, u = { url: "http://127.0.0.1:9" }; const b = await import("./src/commands/backup.ts"), a = await import("./src/commands/away.ts"), n = await import("./src/commands/env.ts"); console.log("rc=" + [await b.backupCmd(["/nonexistent/x"], e, u), await b.restoreCmd(["/nonexistent/x"], e), await a.awayCmd(["--away", "off"], e, u), await n.envCmd(["keep", "on"], e, u)].join(""));' 2>&1)"
+[ "$(grep -c "an agent's session cannot" <<< "$hub_seat")" = 4 ] && case "$hub_seat" in *rc=1111*) true ;; *) false ;; esac \
+    && ok "an agent's session cannot back up, restore, open to the outside or switch on kept environments" || bad "the four Hub commands in an agent's session gave: $hub_seat"
 # The first-hour pages name no renamed or removed command, say Bun is required, and show the result block the terminal prints (endOfRun).
 gone_names="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; console.log(REGISTRY.filter((c) => (c.cls === "FOLD" || c.cls === "REMOVED") && c.name !== "verify-pr").flatMap((c) => [c.name, ...(c.aliases ?? []).filter((a) => !a.startsWith("-"))]).join("|"))')"
 doc_gone="$(cd "$ROOT" && for f in README.md docs/QUICKSTART.md docs/INSTALLATION.md; do grep -noE "loki ($gone_names)([ \`.,)]|$)" "$f" | sed "s|^|$f:|"; done | head -5 | tr '\n' ' ')"

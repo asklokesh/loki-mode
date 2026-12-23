@@ -1,4 +1,5 @@
 // The body of `loki dashboard share --away`: new file, so the carrier's words stay out of commands/control.ts, which passes to it.
+import { agentSeated } from "../util/agent_identity.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 import { ensureControlPlane, type HubCmdDeps } from "./control.ts";
 
@@ -28,6 +29,7 @@ export async function awayCmd(args: string[], env: NodeJS.ProcessEnv, d: HubCmdD
   }
   if (!off && !through) return bad("--away needs --through, or off");
   if (off && (through || address)) return bad("off takes nothing else");
+  if (agentSeated(env)) { err("loki dashboard share: a person does this; an agent's session cannot\n"); return 1; }
   const f = d.fetchImpl ?? fetch;
   try {
     const url = d.url ?? (await ensureControlPlane(env, { cwd: process.cwd() })).url;

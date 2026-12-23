@@ -20,13 +20,14 @@ const TAKE_GROUPS: readonly [string, string][] = [["ready", "Ready"], ["ask", "N
 function StandingTake({ a, onDone }: { a: BacklogAnswer; onDone: (next: BacklogAnswer) => void }) {
   const [per, setPer] = useState(a.take ? String(a.take.per_day) : ""), [groups, setGroups] = useState<string[]>(a.take?.groups ?? ["ready"]);
   const [offer, setOffer] = useState<{ sentence: string; shown: string } | null>(null), [error, setError] = useState<string | null>(null);
-  const n = Number(per), good = Number.isInteger(n) && n > 0;
+  const n = Number(per), picked = groups.join(","), good = Number.isInteger(n) && n > 0 && picked !== "";
   useEffect(() => {
     let live = true;
     setOffer(null);
-    if (good) offerTake(a.repo, n).then((r) => { if (live) setOffer(r.take_offer ?? null); }).catch((e: unknown) => { if (live) setError(said(e)); });
+    setError(null);
+    if (good) offerTake(a.repo, n, picked.split(",")).then((r) => { if (live) setOffer(r.take_offer ?? null); }).catch((e: unknown) => { if (live) setError(said(e)); });
     return () => { live = false; };
-  }, [a.repo, n, good]);
+  }, [a.repo, n, picked, good]);
   const act = (p: Promise<BacklogAnswer>): void => {
     setError(null);
     p.then(onDone).catch((e: unknown) => setError(said(e)));

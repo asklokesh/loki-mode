@@ -190,7 +190,7 @@ async function hubKeeps(): Promise<boolean> {
 }
 
 // Before the box is kept: the checkout goes back to the run's base, what the session made and git does not ignore is removed, and nothing it could have planted in git stays. Installed packages (ignored files) and the index stay.
-const TIDY = `cd ${BOX_WORK} && rm -rf .git/hooks .git/config .git/info/attributes && git init -q && git checkout -q -f --detach "$1" && git clean -ffdq && rm -rf .loki && find .git/objects -type f -delete`;
+export const TIDY = `cd ${BOX_WORK} && rm -rf .git/hooks .git/config .git/info/attributes .git/info/exclude && git init -q && git checkout -q -f --detach "$1" && git clean -ffdq && rm -rf .loki && find .git/objects -type f -delete`;
 
 /** The Hub's list gets what a run kept; a Hub that does not take it changes nothing. */
 async function tellKept(ref: unknown): Promise<void> {

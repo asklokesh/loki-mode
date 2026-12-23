@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { getTalk, getThreads, sayLine, sayYes, type TalkAnswer } from "../lib/talk";
 import { href } from "../lib/router";
 import { Button, TextField } from "./Controls";
-import { Time } from "./Status";
+import { Loading, Time } from "./Status";
 
 const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** How often a thread with a question still open is read again, and how often one with work still open. */
@@ -12,6 +12,7 @@ const ASKING_MS = 3000, WORKING_MS = 15_000;
 
 export function useTalk(active: boolean, onFollow: () => void): { body: ReactNode; foot: ReactNode } {
   const [a, setA] = useState<TalkAnswer | null>(null);
+  const [read, setRead] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -24,7 +25,7 @@ export function useTalk(active: boolean, onFollow: () => void): { body: ReactNod
   useEffect(() => {
     if (!active || a) return;
     let live = true;
-    getThreads().then((t) => (t.threads[0] ? getTalk(t.threads[0].id) : null)).then((x) => { if (live && x) setA((now) => now ?? x); }, (e: unknown) => { if (live) setErr(words(e)); });
+    getThreads().then((t) => (t.threads[0] ? getTalk(t.threads[0].id) : null)).then((x) => { if (live && x) setA((now) => now ?? x); }, (e: unknown) => { if (live) setErr(words(e)); }).finally(() => { if (live) setRead(true); });
     return () => { live = false; };
   }, [active, a]);
   const thread = a?.thread ?? null, asking = a?.lines.at(-1)?.by === "person";
@@ -51,7 +52,7 @@ export function useTalk(active: boolean, onFollow: () => void): { body: ReactNod
           {a.work ? <p><a href={href.work(a.work)} onClick={onFollow}>Open the work</a></p> : null}
           <Button disabled={busy} onClick={() => setA({ thread: null, title: "", lines: [], work: null, say: "", can: a.can })}>New thread</Button>
         </>
-      ) : <p className="lk-note">Ask a question, for example: what waits for me? Or start work: start owner/repo and then what to do.</p>}
+      ) : !read && !a ? <Loading what="Reading your talk with Loki" /> : <p className="lk-note">Ask a question, for example: what waits for me? Or start work: start owner/repo and then what to do.</p>}
       {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
     </div>
   );

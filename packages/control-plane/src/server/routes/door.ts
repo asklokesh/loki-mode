@@ -138,7 +138,7 @@ export function onlyNear(url: string): boolean {
   return isIP(host) ? nearIp(host) : !host.includes(".") || host.endsWith(".local");
 }
 /** The addresses the network listener answers at: a name the owner added first when there is a certificate (it is made for a name), then this machine's addresses and its .local name. */
-function networkAddresses(s: ShareFile): { url: string; kind: "ip" | "name" }[] {
+export function networkAddresses(s: ShareFile): { url: string; kind: "ip" | "name" }[] {
   const secure = !!(s.cert_file && s.key_file), at = (n: string, kind: "ip" | "name") => ({ url: `${secure ? "https" : "http"}://${n}:${s.port}`, kind });
   const own = s.names.map((n) => at(n, "name")), ips = machineAddresses().map((n) => at(n, "ip")), local = s.names.includes(`${shortName()}.local`) ? [] : [at(`${shortName()}.local`, "name")];
   return secure ? [...own, ...ips, ...local] : [...ips, ...own, ...local];

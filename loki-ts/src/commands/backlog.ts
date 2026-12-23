@@ -55,7 +55,7 @@ async function takeCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o: { url
   let r;
   if (off) r = await hub.call("DELETE", `/v1/backlog/take?repo=${encodeURIComponent(repo)}`);
   else {
-    const got = await hub.call("GET", `/v1/backlog?repo=${encodeURIComponent(repo)}&per_day=${perDay}`);
+    const got = await hub.call("GET", `/v1/backlog?repo=${encodeURIComponent(repo)}&per_day=${perDay}&groups=${encodeURIComponent(groups.join(","))}`);
     if (got.status !== 200) return fail(got);
     const offer = got.body["take_offer"] as { sentence: string; shown: string } | undefined;
     if (!offer) { err("loki control backlog take: the standing take is off, or you may not set one here\n"); return 1; }

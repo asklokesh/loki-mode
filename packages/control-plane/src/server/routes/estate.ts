@@ -6,6 +6,7 @@ import type { Context } from "hono";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
 import { open as openWide } from "../../../../../loki-ts/src/wide/machine.ts";
+import { load as loadWide } from "../../../../../loki-ts/src/wide/record.ts";
 import { complies, startOf, type Rule } from "../../../../../loki-ts/src/wide/standing.ts";
 import { TASK_MAX } from "../spawn.ts";
 import { actorLabel } from "../actor.ts";
@@ -148,6 +149,10 @@ export function mount(ctx: RouteCtx): void {
     if (s.repos.length === 0) return c.json({ error: "Every repository read so far meets this rule.", code: "nothing_to_start" }, 409);
     if (b?.["yes"] !== true || b["shown"] !== shownOf(s)) return c.json({ error: "The text changed since it was shown. Read it again.", code: "text_changed" }, 409);
     if (stoppedFor(sqlite, { org })) return c.json({ error: "Everything is stopped, so nothing starts.", code: "stopped" }, 409);
+    // a second press, or a second person, opens no second change while the one of this rule is still going
+    const before = sqlite.query("select wide_id from estate_starts where org_id = ? and rule_id = ? and state = 'started' order by at desc limit 1").get(org, id) as { wide_id: string | null } | null;
+    const going = before?.wide_id ? loadWide({ id: before.wide_id, org: null }) ?? loadWide({ id: before.wide_id, org }) : null;
+    if (going && going.stage !== "done" && going.stage !== "stopped") return c.json({ error: "The change of this rule is still going. Finish or stop it first.", code: "already_started", wide_id: going.id }, 409);
     if (s.words.length > TASK_MAX) return bad(c, `The words name too many repositories for one change: more than ${TASK_MAX} characters.`, "too_long");
     const target = `${rule.key} ${rule.version}`;
     const detail = JSON.stringify({ work: null, run: null, trace_id: traceOfAct(null, `estate.start:${id}:${Date.now()}`) });

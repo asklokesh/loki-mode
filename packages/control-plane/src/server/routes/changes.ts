@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { mergeFor } from "../diffstat.ts";
 import { defaultGh } from "../repos.ts";
 import { stoppedFor } from "../stopper.ts";
+import { headMoved } from "./stations.ts";
 import { switchOn } from "./switches.ts";
 
 type ChangeRow = typeof changes.$inferSelect;
@@ -118,7 +119,7 @@ const clipSay = (s: string): string => s.replace(/[\x00-\x1f\x7f]/g, " ").replac
 export interface WaitingChange { id: string; repo: string; base: string; head: string; pr_url: string | null }
 const PLAIN_ID = /^[\w.-]{1,200}$/;
 /** The base and head the latest run of a change recorded, read from its receipt on this machine; null when that folder is not here. */
-function rangeOfRun(sqlite: Database, source: string, run: string): { base: string; head: string } | null {
+export function rangeOfRun(sqlite: Database, source: string, run: string): { base: string; head: string } | null {
   if (!PLAIN_ID.test(run) || run.includes("..")) return null;
   const at = sqlite.query("select realpath from local_repos where source_id = ?").get(source) as { realpath: string } | null;
   if (!at) return null;
@@ -196,6 +197,7 @@ export function mount(ctx: RouteCtx): void {
       updating.delete(row.changeId);
       const say = sayOfLog(logTail(r.log, 40)) ?? `Not updated: loki stopped${code ? ` with code ${code}` : signal ? ` on ${signal}` : ""} and said nothing. Look at the pull request.`;
       audit(ctx.db, { actor: who, kind: UPDATE_KINDS[1], target: row.changeId, result: stateOfSay(say) === "not_updated" ? "refused" : "ok", org: row.orgId, detail: ids(say) });
+      if (stateOfSay(say) === "updated") headMoved(sqlite, row.orgId ?? ownerOrgId(), row.changeId);
       then?.(say);
     };
     const ran = await (ctx.spawnImpl ?? spawnStart)(argv, may.dir, ended, { LOKI_CONTROL: "0", ...hubEnv(url) }, r.log ? { logFile: r.log } : {});
@@ -227,10 +229,13 @@ export function mount(ctx: RouteCtx): void {
       const tip = read.code === 0 ? read.stdout.trim() : "";
       if (!/^[0-9a-f]{40}$/.test(tip) || tip === range.base) continue;
       if (sqlite.query("select 1 from change_updates where org_id = ? and change_id = ? and base = ?").get(org, row.changeId, tip)) continue;
-      if (stoppedFor(sqlite, { org })) return;
+      if (stoppedFor(sqlite, { org }) || !switchOn(sqlite, org, "keep_up")) return;
+      if (updating.size > 0) return; // one at a time, a person's own update included; the others come with the next passes
       const named = repositories(ctx.repoDir, pr.repo), exact = named.find((x) => x.key.endsWith(`/${pr.repo}`) || x.key === pr.repo), dir = (exact ?? (named.length === 1 ? named[0] : undefined))?.dir;
       if (!dir) continue;
-      sqlite.query("insert into change_updates (org_id, change_id, base, at, result, note) values (?, ?, ?, ?, 'failed', ?)").run(org, row.changeId, tip, new Date().toISOString(), "Not known whether it finished.");
+      // the row is the claim: a second Hub on this store finds it and leaves the change alone
+      const claim = sqlite.query("insert into change_updates (org_id, change_id, base, at, result, note) values (?, ?, ?, ?, 'failed', ?) on conflict do nothing").run(org, row.changeId, tip, new Date().toISOString(), "Not known whether it finished.");
+      if (claim.changes === 0) continue;
       await startOn(row, { ref: pr.ref, dir }, undefined, (say) => {
         const result = stateOfSay(say) !== "not_updated" ? "ok" : /conflict/i.test(say) ? "conflict" : "failed";
         sqlite.query("update change_updates set at = ?, result = ?, note = ? where org_id = ? and change_id = ? and base = ?").run(new Date().toISOString(), result, clipSay(say), org, row.changeId, tip);

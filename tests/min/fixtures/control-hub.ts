@@ -1809,6 +1809,86 @@ await leg("crash: a rejecting timer and a throwing one are one line each and the
   ok(said.includes("planted rejection. The Hub keeps running") && said.includes("planted throw. The Hub keeps running") && !said.includes("    at "), said.slice(0, 400));
 });
 
+// ---- acts without a person (13.28.0). Plants, one per leg: claimTake without its where on taken_today; offer() without the groups in its sentence; heldOf naming the
+// newest ask of any state; runHold reading no work_index; headMoved leaving a pass; estate.ts without loadWide; carrierEnv
+// returning its input.
+const onSwitch = (t: App, name: string): string => {
+  const org = ten.ownerOrg(t.db) ?? "";
+  t.db.$client.query("insert into org_switches (org_id, name, state, by, at) values (?, ?, 'on', 'owner', ?)").run(org, name, ts());
+  return org;
+};
+await leg("standing take: a place is taken before a start, never more than the person's number, and given back when nothing started", async () => {
+  const { claimTake, giveBackTake } = await import(join(CP, "server/routes/backlog.ts"));
+  const t = mk(), sql = t.db.$client;
+  sql.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at) values ('o', 'acme/api', 2, '[\"ready\"]', 1, 'mia', ?)").run(ts());
+  const take = (day: string): boolean => claimTake(sql, "o", "acme/api", day);
+  eq([take("2026-12-01"), take("2026-12-01"), take("2026-12-01")], [true, true, false], "two places a day");
+  giveBackTake(sql, "o", "acme/api", "2026-12-01");
+  eq([take("2026-12-01"), take("2026-12-01"), take("2026-12-02")], [true, false, true], "given back once, and a new day starts again");
+  sql.query("update backlog_take set on_now = 0").run();
+  eq(take("2026-12-03"), false, "a take that is off");
+  t.close();
+});
+await leg("standing take: the sentence a person agrees to names the groups, and a yes to other groups is refused", async () => {
+  const t = mk();
+  onSwitch(t, "take");
+  await put(t, "s1", "w-take", { repo: "acme/api", title: "Paging", verdict: "FAILED" });
+  const offer = async (groups: string) => (await call(t, `/v1/backlog?repo=acme%2Fapi&per_day=2&groups=${groups}`)).json.take_offer;
+  const ready = await offer("ready"), more = await offer("ready,split");
+  ok(ready?.sentence.includes("2 ready issues of acme/api") && more?.sentence.includes("Too big for one run"), `${JSON.stringify(ready)} ${JSON.stringify(more)}`);
+  const wrong = await send(t, "PUT", "/v1/backlog/take", { repo: "acme/api", per_day: 2, groups: ["ready", "split"], yes: true, shown: ready.shown });
+  eq([wrong.status, wrong.json.code], [409, "text_changed"], "the yes was for ready issues only");
+  t.close();
+});
+await leg("stations: the open ask is the one a person passes, the run says it waits, and an update makes an old pass count no more", async () => {
+  const { stationHold, headMoved, runHold } = await import(join(CP, "server/routes/stations.ts"));
+  const t = mk(), sql = t.db.$client, org = onSwitch(t, "stations");
+  await put(t, "st", "w-held", { repo: "acme/api", title: "Paging", verdict: "PARTIAL", sealed: true, notProven: ["no test covers src/a.ts"] });
+  const { runDir } = repoFor(t, "st", "w-held");
+  const head = JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8")).head_sha as string;
+  const change = (sql.query("select change_id id from work_index where latest_run = 'w-held'").get() as { id: string }).id;
+  for (const s of ["one", "two"]) sql.query("insert into stations (id, org_id, name, address, secret_ref, state, by, at) values (?, ?, ?, 'https://s.invalid', null, 'on', 'owner', ?)").run(s, org, s, ts());
+  const ask = (id: string, state: string) => sql.query("insert into station_asks (id, org_id, station_id, change_id, head, state, asked_at) values (?, ?, ?, ?, ?, ?, ?)").run(id, org, id.slice(2), change, head, state, ts());
+  ask("a-one", "asked"); ask("a-two", "pass");
+  eq(stationHold(sql, org, change, head)?.ask, "a-one", "the ask that is open");
+  ok(String(runHold(t.db, "st", "w-held")).includes("waits for one"), "the run says it is held");
+  sql.query("update station_asks set state = 'pass'").run();
+  eq([stationHold(sql, org, change, head), runHold(t.db, "st", "w-held")], [null, null], "both passed");
+  headMoved(sql, org, change);
+  eq(stationHold(sql, org, change, head)?.state, "hold", "a pass for the head before the update");
+  t.close();
+});
+await leg("standing rules: a second press while the change of the rule is going opens no second one", async () => {
+  const { wideRoot } = await import(join(ROOT, "loki-ts/src/wide/record.ts"));
+  const dir = join(T, "estate-twice"); mkdirSync(join(dir, "repo"), { recursive: true });
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, startBin: "/usr/bin/true", ghImpl: (async () => ({ code: 1, stdout: "", stderr: "stub" })) as never });
+  await send(t, "PUT", "/v1/estate", { repo: "acme/api", facts: [{ key: "runtime:node", value: "18", evidence: ".nvmrc" }] });
+  const rule = (await send(t, "PUT", "/v1/estate/rules", { key: "runtime:node", version: "20" })).json.rules[0];
+  const id = "wc-0123456789ab", at = join(wideRoot(null), id); mkdirSync(at, { recursive: true });
+  writeFileSync(join(at, "record.json"), JSON.stringify({ schema: 1, id, org: null, stage: "held", seq: 0, items: [], waves: [] }));
+  t.db.$client.query("insert into estate_starts (id, org_id, rule_id, wide_id, repos, by, at, state) values ('es-1', ?, ?, ?, '[]', 'owner', ?, 'started')").run(ten.ownerOrg(t.db) ?? "", rule.id, id, ts());
+  const r = await post(t, `/v1/estate/rules/${rule.id}/start`, { body: { yes: true, shown: rule.shown } });
+  eq([r.status, r.json.code, r.json.wide_id], [409, "already_started", id], "the second press");
+  rmSync(at, { recursive: true, force: true });
+  t.close();
+});
+await leg("away address: the program that carries the Hub gets no key of a model, the code host or the Hub", async () => {
+  const { carrierEnv } = await import(join(CP, "server/carrier.ts"));
+  const env = carrierEnv({ PATH: "/bin", HOME: "/h", CARRIER_TOKEN: "own", ANTHROPIC_API_KEY: "x", OPENROUTER_API_KEY: "x", GH_TOKEN: "x", LOKI_CONTROL_TOKEN: "x", LOKI_SSO_SECRET: "x" });
+  eq(Object.keys(env).sort(), ["CARRIER_TOKEN", "HOME", "PATH"], "what it is given");
+});
+await leg("restore: a copy comes back stopped, with nothing left beside it", async () => {
+  const { stopCopy } = await import(join(ROOT, "loki-ts/src/commands/backup.ts"));
+  const { openDb } = await import(join(CP, "db/migrate.ts")), { stoppedFor, liftStop } = await import(join(CP, "server/stopper.ts")), { queueSettings } = await import(join(CP, "server/routes/queue.ts"));
+  const file = join(T, "copy.db");
+  openDb(file).sqlite.close();
+  const id = stopCopy(file), { sqlite } = openDb(file);
+  eq([stoppedFor(sqlite, {})?.id, queueSettings(sqlite).halted], [id, true], "stopped and halted");
+  liftStop(sqlite, id, "owner");
+  eq([stoppedFor(sqlite, {}), queueSettings(sqlite).halted], [null, false], "one lift sets it going again");
+  sqlite.close();
+});
+
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
 
 for (const l of out) process.stdout.write(`${l}\n`);

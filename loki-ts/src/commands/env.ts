@@ -10,6 +10,7 @@ import { commitBox, containerDriver, spawnExec } from "../runner/box/container.t
 import { ENV_REPO, envStoreDir, folderStore, type EnvRef } from "../runner/box/env_store.ts";
 import { installId } from "../runner/box/labels.ts";
 import { BOX_WORK } from "../runner/box/session_box.ts";
+import { agentSeated } from "../util/agent_identity.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 import { lokiDir } from "../util/paths.ts";
 import { githubRepoOf } from "../util/receipt_record.ts";
@@ -107,6 +108,7 @@ export async function envCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o:
     return 0;
   }
   if (verb === "keep" && (what === "on" || what === "off")) {
+    if (agentSeated(env)) return fail("a person does this; an agent's session cannot");
     try {
       const res = await fetch(`${o.url}/v1/switches/env_keep`, { method: "PUT", headers: { ...hubHeaders(env, o.url), "content-type": "application/json" }, body: JSON.stringify({ on: what === "on" }) });
       if (!res.ok) return fail(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${res.status}`);

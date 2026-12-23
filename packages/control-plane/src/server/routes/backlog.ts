@@ -1,6 +1,7 @@
 // The sorted backlog of a repository: one press reads every open issue, sorts it, and keeps the sort. The sort starts nothing and posts nothing.
 // A standing take, set by a person, starts up to their number of ready issues a day.
 // New file: no route owns the sorted backlog.
+import type { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import type { Context } from "hono";
 import { pickForTake, sortBacklog, type Group, type Sorted, type SweepItem } from "../../../../../loki-ts/src/features/backlog_sweep.ts";
@@ -24,7 +25,7 @@ const JQ = '{n: length, items: [.[] | select(.pull_request | not) | {number, tit
 const OUTSIDE_PREFIX = "written by someone outside";
 const TICK_MS = 60_000;
 const ONE_JQ = '{title, body: ((.body // "")[0:4000]), state, by: .author_association}';
-type Take = { org_id: string; repo: string; per_day: number; groups: string; last_day: string | null; taken_today: number; last_say: string | null };
+type Take = { org_id: string; repo: string; per_day: number; groups: string; by: string; last_day: string | null; taken_today: number; last_say: string | null };
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
 const today = (at: Date = new Date()): string => at.toLocaleDateString("sv-SE");
 const groupsOf = (v: unknown): Group[] | null => (Array.isArray(v) && v.length > 0 && v.every((g) => GROUPS.some(([k]) => k === g)) ? (v as Group[]) : null);
@@ -44,6 +45,20 @@ async function openIssues(gh: GhRunner, ownerName: string): Promise<SweepItem[] 
   }
 }
 
+/** Takes one of today's places before anything starts, so a crash, a stop or a second Hub never starts more than the person's number. False when none is left or the take is off. */
+export function claimTake(sqlite: Database, org: string, repo: string, day: string): boolean {
+  const r = sqlite.query("select per_day, last_day, taken_today from backlog_take where org_id = ? and repo = ? and on_now = 1").get(org, repo) as { per_day: number; last_day: string | null; taken_today: number } | null;
+  if (!r) return false;
+  const taken = r.last_day === day ? r.taken_today : 0;
+  if (taken >= r.per_day) return false;
+  return sqlite.query("update backlog_take set last_day = ?, taken_today = ? where org_id = ? and repo = ? and on_now = 1 and taken_today = ? and coalesce(last_day, '') = ?")
+    .run(day, taken + 1, org, repo, r.taken_today, r.last_day ?? "").changes === 1;
+}
+/** The place of an issue that did not start is free again. */
+export function giveBackTake(sqlite: Database, org: string, repo: string, day: string): void {
+  sqlite.query("update backlog_take set taken_today = taken_today - 1 where org_id = ? and repo = ? and last_day = ? and taken_today > 0").run(org, repo, day);
+}
+
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const sqlite = db.$client;
@@ -58,13 +73,14 @@ export function mount(ctx: RouteCtx): void {
     return org === (ownerOrg(db) ?? "") && (!a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("org:admin")));
   };
   /** The sentence a person agrees to, and its hash. */
-  const offer = (org: string, repo: string, perDay: number): { sentence: string; shown: string } => {
+  const offer = (org: string, repo: string, perDay: number, groups: readonly Group[]): { sentence: string; shown: string } => {
     const e = expectedFor(db, org, repo, "");
     const range = e.usd ? `${e.usd[0].toFixed(2)} to ${e.usd[1].toFixed(2)} USD` : "an unknown cost";
-    const sentence = `Start up to ${perDay} ready issues of ${repo} a day, written by members, expected ${range} each`;
+    const ready = groups.length === 1 && groups[0] === "ready", names = GROUPS.filter(([k]) => groups.includes(k)).map(([, name]) => name).join(", ");
+    const sentence = `Start up to ${perDay} ${ready ? "ready issues" : "issues"} of ${repo} a day${ready ? "" : ` from these groups: ${names}`}, written by members, expected ${range} each`;
     return { sentence, shown: sha(sentence) };
   };
-  const takeOf = (org: string, repo: string): Take | null => sqlite.query("select org_id, repo, per_day, groups, last_day, taken_today, last_say from backlog_take where org_id = ? and repo = ? and on_now = 1").get(org, repo) as Take | null;
+  const takeOf = (org: string, repo: string): Take | null => sqlite.query("select org_id, repo, per_day, groups, by, last_day, taken_today, last_say from backlog_take where org_id = ? and repo = ? and on_now = 1").get(org, repo) as Take | null;
   const answer = (org: string, repo: string) => {
     const rows = sqlite.query("select issue, title, grp, reason, question, same_as, expected, at from backlog_sort where org_id = ? and repo = ?").all(org, repo) as Row[];
     rows.sort((a, b) => Number(a.issue) - Number(b.issue));
@@ -121,9 +137,8 @@ export function mount(ctx: RouteCtx): void {
     const { org_id: org, repo } = t;
     if (!switchOn(sqlite, org, "take") || stoppedFor(sqlite, { org })) return;
     const day = today();
-    let taken = t.last_day === day ? t.taken_today : 0;
-    const note = (say: string): void => void sqlite.query("update backlog_take set last_day = ?, taken_today = ?, last_say = ? where org_id = ? and repo = ?").run(day, taken, say, org, repo);
-    if (taken >= t.per_day) return;
+    const note = (say: string): void => void sqlite.query("update backlog_take set taken_today = case when last_day = ? then taken_today else 0 end, last_day = ?, last_say = ? where org_id = ? and repo = ?").run(day, day, say, org, repo);
+    if (t.last_day === day && t.taken_today >= t.per_day) return;
     const ownerName = resolveRepo(db, repo)?.ownerName;
     if (!ownerName) return note("This repository is not known on the code host.");
     const last = sqlite.query("select max(at) m from backlog_sort where org_id = ? and repo = ?").get(org, repo) as { m: string | null } | null;
@@ -136,7 +151,6 @@ export function mount(ctx: RouteCtx): void {
     const sorted = sqlite.query("select issue, title, grp, reason, question, same_as from backlog_sort where org_id = ? and repo = ?").all(org, repo) as Sorted[];
     const known = sorted.map((s) => ({ issue: s.issue, title: s.title, body: "", labels: [], by_member: !s.reason.startsWith(OUTSIDE_PREFIX) }));
     for (const p of pickForTake(sorted, known, JSON.parse(t.groups) as Group[], sorted.length, takenOf(repo))) {
-      if (taken >= t.per_day) break;
       // Read again at the moment of the start: it may be closed or changed since the sort.
       const r = await gh(["api", `repos/${ownerName}/issues/${p.issue}`, "--jq", ONE_JQ]);
       if (r.code !== 0) break;
@@ -145,22 +159,24 @@ export function mount(ctx: RouteCtx): void {
       if (issue.state !== "open" || !MEMBERS.has(issue.by)) continue;
       if (stoppedFor(sqlite, { org }) || !takeOf(org, repo)) return;
       const via = `take:${repo}#${p.issue}`;
-      const detail = JSON.stringify({ work: null, run: null, trace_id: traceOfAct(null, via) });
+      if (!claimTake(sqlite, org, repo, day)) break;
+      const detail = JSON.stringify({ by: t.by, work: null, run: null, trace_id: traceOfAct(null, via) });
       const record = (result: string): void => void audit(db, { kind: "backlog.take_start", target: `${repo}#${p.issue}`, result, detail, org: org || undefined });
       record("intent");
       const brief = maskForModel(`Resolve issue #${p.issue} of ${ownerName}: ${String(issue.title)}\n\n${String(issue.body)}`).replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " ").slice(0, 4000);
       const q = enqueueHubBrief(sqlite, { brief, repo: ownerName, via });
       const ok = q.status === 200 || q.status === 201;
       record(ok ? "ok" : "failed");
-      if (ok) taken++;
+      if (!ok) giveBackTake(sqlite, org, repo, day);
     }
-    note(taken === 0 ? "Nothing ready today." : `Took ${taken} of ${t.per_day} today.`);
+    const now = takeOf(org, repo), taken = now?.last_day === day ? now.taken_today : 0;
+    note(taken === 0 ? "Nothing ready today." : `Took ${taken} of ${now?.per_day ?? t.per_day} today.`);
   };
 
   if (ctx.sqlite && !ctx.far) {
     let busy = false;
     const tick = async (): Promise<void> => {
-      for (const t of sqlite.query("select org_id, repo, per_day, groups, last_day, taken_today, last_say from backlog_take where on_now = 1").all() as Take[]) await runTake(t);
+      for (const t of sqlite.query("select org_id, repo, per_day, groups, by, last_day, taken_today, last_say from backlog_take where on_now = 1").all() as Take[]) await runTake(t);
     };
     const timer = setInterval(() => {
       if (busy) return;
@@ -198,7 +214,7 @@ export function mount(ctx: RouteCtx): void {
     const per = b?.per_day, groups = groupsOf(b?.groups);
     if (typeof per !== "number" || !Number.isInteger(per) || per < 1 || !groups) return c.json({ error: "Give per_day as a whole number and at least one group.", code: "bad_body" }, 400);
     const repo = normRepo(known.ownerName);
-    if (b?.yes !== true || b.shown !== offer(org, repo, per).shown) return c.json({ error: "The text changed since it was shown. Read it again.", code: "text_changed" }, 409);
+    if (b?.yes !== true || b.shown !== offer(org, repo, per, groups).shown) return c.json({ error: "The text changed since it was shown. Read it again.", code: "text_changed" }, 409);
     takeRecord("backlog.take_on", repo, org, () => {
       sqlite.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at) values (?, ?, ?, ?, 1, ?, ?) on conflict (org_id, repo) do update set per_day = excluded.per_day, groups = excluded.groups, on_now = 1, by = excluded.by, at = excluded.at").run(org, repo, per, JSON.stringify(groups), actorLabel(), new Date().toISOString());
     });
@@ -223,8 +239,8 @@ export function mount(ctx: RouteCtx): void {
     const repo = nameOf(given);
     if (a && a.kind !== "owner" && a.repos !== null && !a.repos.includes(repo)) return c.json({ error: "There is no such repository.", code: "not_found" }, 404);
     const org = orgOfCaller(), per = Number(c.req.query("per_day") ?? "");
-    const made = answer(org, repo);
-    return c.json(made.can.take && Number.isInteger(per) && per > 0 ? { ...made, take_offer: offer(org, repo, per) } : made);
+    const made = answer(org, repo), groups = groupsOf((c.req.query("groups") ?? "ready").split(","));
+    return c.json(made.can.take && groups && Number.isInteger(per) && per > 0 ? { ...made, take_offer: offer(org, repo, per, groups) } : made);
   });
 
   app.post("/v1/backlog/sort", async (c) => {

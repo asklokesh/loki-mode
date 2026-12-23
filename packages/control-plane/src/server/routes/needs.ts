@@ -25,8 +25,10 @@ import { actorStore, type Actor } from "../actor.ts";
 import { allowedKinds } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { categoryOf, type Category } from "../../../../../loki-ts/src/ship/change.ts";
 import { diffStatFor } from "../diffstat.ts";
+import { rangeOfRun } from "./changes.ts";
 import { ROLE_SCOPES, standingNow } from "../../db/tenancy.ts";
 import { stationHold } from "./stations.ts";
+import { switchOn } from "./switches.ts";
 import type { GoalView } from "./programs.ts";
 import type { QueueEnd } from "./queue.ts";
 import { deliveryFor, deliveryRole, repositories, signsAs } from "./ship.ts";
@@ -451,16 +453,17 @@ function heldOf(ctx: RouteCtx, org: string, n: Need): Need | null {
   const change = n.run ? changeOfWork(ctx, n.id) : null;
   if (!n.run || !change) return null;
   const sqlite = ctx.sqlite ?? ctx.db.$client;
-  const head = diffStatFor(ctx.db, n.run.source_id, n.run.run_id)?.head ?? "";
+  const range = rangeOfRun(sqlite, n.run.source_id, n.run.run_id), head = range?.head ?? "";
   const hold = head ? stationHold(sqlite, org, change, head) : null;
   if (hold) {
     const may = mayAct(currentActor(), "approve");
-    const ask = sqlite.query("select id from station_asks where org_id = ? and change_id = ? and head = ? order by asked_at desc limit 1").get(org, change, head) as { id: string } | null;
-    const pass: NeedAction[] = ask ? [{ id: "pass_anyway", label: "Pass anyway", primary: false, method: "POST", path: `/v1/stations/asks/${encodeURIComponent(ask.id)}/lift`, body: {}, ask: [], confirm: "This change goes on without the answer of the station.", instead: may.ok ? null : may.why }] : [];
+    const pass: NeedAction[] = [{ id: "pass_anyway", label: "Pass anyway", primary: false, method: "POST", path: `/v1/stations/asks/${encodeURIComponent(hold.ask)}/lift`, body: {}, ask: [], confirm: "This change goes on without the answer of the station.", instead: may.ok ? null : may.why }];
     return { ...n, kind: "hold", why: sentence(`Waiting for ${hold.station}${hold.note ? `: ${hold.note}` : ""}`), items: [], actions: [...pass, ...n.actions.filter((a) => a.id === "open" || a.id === "seen")] };
   }
-  const up = sqlite.query("select result, note from change_updates where org_id = ? and change_id = ? order by at desc limit 1").get(org, change) as { result: string; note: string | null } | null;
-  return up?.result === "conflict" ? { ...n, kind: "hold", why: sentence(`Could not be brought up to date: ${(up.note ?? "the files conflict").replace(/^Not updated: /, "")}`), items: [] } : null;
+  if (!switchOn(sqlite, org, "keep_up")) return null;
+  const up = sqlite.query("select base, result, note from change_updates where org_id = ? and change_id = ? order by at desc limit 1").get(org, change) as { base: string; result: string; note: string | null } | null;
+  // a newer run made on that tip has settled it
+  return up?.result === "conflict" && up.base !== range?.base ? { ...n, kind: "hold", why: sentence(`Could not be brought up to date: ${(up.note ?? "the files conflict").replace(/^Not updated: /, "")}`), items: [] } : null;
 }
 const ownerOrgOf = (sqlite: Database): string => (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
 const orgNow = (ctx: RouteCtx): string => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : ownerOrgOf(ctx.sqlite ?? ctx.db.$client); };

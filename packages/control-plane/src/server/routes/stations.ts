@@ -1,22 +1,23 @@
 // Stations: a company's own step in the line. Each is told about a change before a person is asked, answers pass or hold, and a person may pass a hold.
 // New file: no route owns stations and their answers. An ask never ends by a clock; it waits until it is answered or lifted.
 import type { Database } from "bun:sqlite";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Context } from "hono";
 import { addressRefusal, eventOf, sendEvent } from "../../../../../loki-ts/src/integrations/events_out.ts";
 import { askOf, otherHead, verifyAnswer } from "../../../../../loki-ts/src/integrations/station.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { readSecret } from "../../db/people.ts";
+import type { Db } from "../../db/migrate.ts";
 import { ownerOrg } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { liveInfo, loadEvents } from "../runs.ts";
 import { stoppedFor } from "../stopper.ts";
-import { waitingChanges } from "./changes.ts";
+import { rangeOfRun, waitingChanges } from "./changes.ts";
 import { actRefusal, mayAct } from "./decisions.ts";
-import { hubAddress } from "./door.ts";
+import { hubAddress, networkAddresses, readShare } from "./door.ts";
 import type { RouteCtx } from "./index.ts";
 import { switchOn } from "./switches.ts";
 import { hubOwner, keyRef } from "./tools.ts";
@@ -24,14 +25,31 @@ import { hubOwner, keyRef } from "./tools.ts";
 const SWITCH = "stations";
 const EVERY_MS = 5_000, FIRST_PAUSE_MS = 30_000, LONGEST_PAUSE_MS = 3_600_000;
 const NOT_SENT = "The ask has not arrived: ";
+const NO_ADDRESS = `${NOT_SENT}the Hub does not know the address a station answers at; open the Hub once, or give it a public address`;
+const MOVED = "the branch was brought up to date after this station was asked, so its answer is about an older head";
+/** One ask per station, change and head, also when two Hubs share one store. */
+const askId = (org: string, station: string, change: string, head: string): string => `sa_${createHash("sha256").update([org, station, change, head].join("\0")).digest("hex").slice(0, 32)}`;
 interface Station { id: string; org_id: string; name: string; address: string; secret_ref: string | null; state: "on" | "off"; last_test: string | null; last_test_ok: number | null }
 interface Ask { id: string; org_id: string; station_id: string; change_id: string; head: string; state: "asked" | "pass" | "hold" | "lifted"; note: string | null; asked_at: string; answered_at: string | null; trace_id: string | null }
 
 /** The hold that stands on this change at this head, if any station that is on has one. A hold is told before an ask that is still open. */
-export function stationHold(sqlite: Database, org: string, changeId: string, head: string): { station: string; note: string | null; state: "asked" | "hold" } | null {
+export function stationHold(sqlite: Database, org: string, changeId: string, head: string): { ask: string; station: string; note: string | null; state: "asked" | "hold" } | null {
   if (!switchOn(sqlite, org, SWITCH)) return null;
-  return sqlite.query("select s.name as station, a.note as note, a.state as state from station_asks a join stations s on s.id = a.station_id and s.org_id = a.org_id where a.org_id = ? and a.change_id = ? and a.head = ? and s.state = 'on' and a.state in ('asked', 'hold') order by case a.state when 'hold' then 0 else 1 end, a.asked_at limit 1")
-    .get(org, changeId, head) as { station: string; note: string | null; state: "asked" | "hold" } | null;
+  return sqlite.query("select a.id as ask, s.name as station, a.note as note, a.state as state from station_asks a join stations s on s.id = a.station_id and s.org_id = a.org_id where a.org_id = ? and a.change_id = ? and a.head = ? and s.state = 'on' and a.state in ('asked', 'hold') order by case a.state when 'hold' then 0 else 1 end, a.asked_at limit 1")
+    .get(org, changeId, head) as { ask: string; station: string; note: string | null; state: "asked" | "hold" } | null;
+}
+/** Why a yes to this run waits for a station, or null. Every road to a yes asks this, not only the card. */
+export function runHold(db: Db, source: string, run: string): string | null {
+  const w = db.$client.query("select change_id, org_id from work_index where latest_source = ? and latest_run = ?").get(source, run) as { change_id: string | null; org_id: string | null } | null;
+  const org = w?.org_id ?? ownerOrg(db);
+  if (!w?.change_id || !org || !switchOn(db.$client, org, SWITCH)) return null;
+  const head = rangeOfRun(db.$client, source, run)?.head; // the same reading the ask was made from
+  const hold = head ? stationHold(db.$client, org, w.change_id, head) : null;
+  return hold ? `This change waits for ${hold.station}${hold.note ? `: ${hold.note}` : ""}. A person can pass it anyway on Needs you.` : null;
+}
+/** Loki pushed a newer head to this change: an answer about the head before does not count for it, so a person decides. */
+export function headMoved(sqlite: Database, org: string, changeId: string): void {
+  sqlite.query("update station_asks set note = case when state = 'hold' then ? || '. Before that it said: ' || coalesce(note, 'hold') else ? end, state = 'hold', answered_at = ? where org_id = ? and change_id = ? and (state in ('asked', 'pass') or (state = 'hold' and coalesce(note, '') not like ?))").run(MOVED, MOVED, new Date().toISOString(), org, changeId, `${MOVED}%`);
 }
 
 const secretOf = (ref: string | null): string | null => {
@@ -41,7 +59,7 @@ const stationsOf = (sqlite: Database, org: string): Station[] => sqlite.query("s
 const stationOf = (sqlite: Database, org: string, id: string): Station | null => sqlite.query("select id, org_id, name, address, secret_ref, state, last_test, last_test_ok from stations where org_id = ? and id = ?").get(org, id) as Station | null;
 
 /** Sends what has not arrived: one ask per station, change and head, kept and sent again with a growing pause until the station takes it. */
-async function tick(ctx: RouteCtx, sqlite: Database, hub: string, pauses: Map<string, { tries: number; at: number }>): Promise<void> {
+async function tick(ctx: RouteCtx, sqlite: Database, address: () => string, pauses: Map<string, { tries: number; at: number }>): Promise<void> {
   const org = ownerOrg(ctx.db);
   if (!org) return;
   const may = (): boolean => switchOn(sqlite, org, SWITCH) && !stoppedFor(sqlite, { org });
@@ -53,14 +71,16 @@ async function tick(ctx: RouteCtx, sqlite: Database, hub: string, pauses: Map<st
       if (!may()) return;
       const have = sqlite.query("select id, state, note from station_asks where org_id = ? and station_id = ? and change_id = ? and head = ?").get(org, s.id, change.id, change.head) as { id: string; state: string; note: string | null } | null;
       if (have && !(have.state === "asked" && have.note?.startsWith(NOT_SENT))) continue;
-      const id = have?.id ?? randomUUID(), pause = pauses.get(id);
+      const id = have?.id ?? askId(org, s.id, change.id, change.head), hub = address(), pause = pauses.get(id);
       if (pause && Date.now() < pause.at) continue;
       const detail = JSON.stringify({ work: change.id, run: null, trace_id: traceOfAct(null, `station:${org}:${id}`) });
-      if (!audit(ctx.db, { kind: "station.ask", target: s.name, result: "intent", detail, org })) continue;
+      if (!hub && have) continue;
+      if (hub && !audit(ctx.db, { kind: "station.ask", target: s.name, result: "intent", detail, org })) continue;
       if (!have) {
-        sqlite.query("insert into station_asks (id, org_id, station_id, change_id, head, state, note, asked_at, answered_at, lifted_by, trace_id) values (?, ?, ?, ?, ?, 'asked', ?, ?, null, null, ?)")
-          .run(id, org, s.id, change.id, change.head, `${NOT_SENT}it is being sent`, new Date().toISOString(), (JSON.parse(detail) as { trace_id: string }).trace_id);
+        sqlite.query("insert into station_asks (id, org_id, station_id, change_id, head, state, note, asked_at, answered_at, lifted_by, trace_id) values (?, ?, ?, ?, ?, 'asked', ?, ?, null, null, ?) on conflict do nothing")
+          .run(id, org, s.id, change.id, change.head, hub ? `${NOT_SENT}it is being sent` : NO_ADDRESS, new Date().toISOString(), (JSON.parse(detail) as { trace_id: string }).trace_id);
       }
+      if (!hub) continue; // the ask is kept, and goes out once the address is known
       const last = sqlite.query("select last_source_id as source, last_run_id as run from changes where change_id = ?").get(change.id) as { source: string | null; run: string | null } | null;
       const files = last?.source && last.run ? liveInfo(loadEvents(ctx.db, last.source, last.run)).files_touched : [];
       const secret = secretOf(s.secret_ref);
@@ -95,6 +115,10 @@ export function mount(ctx: RouteCtx): void {
   const notWritten = (c: Context) => bad(c, "This could not be written down, so it was not done.", "not_written", 503);
   const body = async (c: Context): Promise<Record<string, unknown> | null> => {
     try { const b = JSON.parse((await c.req.text()) || "{}") as unknown; return b && typeof b === "object" ? (b as Record<string, unknown>) : null; } catch { return null; }
+  };
+  const address = (): string => {
+    const share = readShare(ctx.shareFile);
+    return ctx.publicUrl ?? (share.on ? share.public_url ?? share.away_url : null) ?? (seen || (share.on ? networkAddresses(share)[0]?.url : "") || "");
   };
   const answer = (sqlite: Database, c: Context) => {
     seen = hubAddress(ctx, c).url;
@@ -178,7 +202,7 @@ export function mount(ctx: RouteCtx): void {
     const done = intent("station.test", s.name, org);
     if (!done) return notWritten(c);
     const secret = secretOf(s.secret_ref);
-    const r = secret ? await sendEvent(s.address, secret, eventOf(seen, "station.test", "hub", {})) : { ok: false as const, reason: `the Hub has no secret at ${s.secret_ref}` };
+    const r = secret ? await sendEvent(s.address, secret, eventOf(address(), "station.test", "hub", {})) : { ok: false as const, reason: `the Hub has no secret at ${s.secret_ref}` };
     const said = r.ok ? "The station took the test." : `The test failed: ${r.reason}.`;
     sqlite.query("update stations set last_test = ?, last_test_ok = ? where id = ? and org_id = ?").run(`${new Date().toISOString()}: ${said}`, r.ok ? 1 : 0, s.id, org);
     done(r.ok);
@@ -199,7 +223,7 @@ export function mount(ctx: RouteCtx): void {
     if (a.ask !== ask.id) return bad(c, "invalid signature", "bad_signature", 401);
     if (stoppedFor(sqlite, { org: ask.org_id })) return bad(c, "Work is stopped, so no answer is taken.", "stopped", 409);
     const now = waitingChanges(sqlite, ask.org_id).find((w) => w.id === ask.change_id);
-    if (otherHead(a.head, ask.head) || (now && now.head !== ask.head)) return bad(c, "The change has moved on from the head this ask was about.", "head_moved", 409);
+    if (ask.note?.startsWith(MOVED) || otherHead(a.head, ask.head) || (now && now.head !== ask.head)) return bad(c, "The change has moved on from the head this ask was about.", "head_moved", 409);
     if (ask.state !== "asked" && ask.state !== "hold") return bad(c, "This ask is closed.", "closed", 409);
     const detail = JSON.stringify({ by: s.name, work: ask.change_id, run: null, trace_id: ask.trace_id });
     if (!audit(ctx.db, { kind: "station.answer", target: s.name, result: "intent", detail, org: ask.org_id })) return notWritten(c);
@@ -234,7 +258,7 @@ export function mount(ctx: RouteCtx): void {
   const timer = setInterval(() => {
     if (busy) return;
     busy = true;
-    void tick(ctx, sqlite, seen, pauses)
+    void tick(ctx, sqlite, address, pauses)
       .catch((e) => {
         if (/closed database|database is closed/i.test(String(e))) clearInterval(timer);
       })

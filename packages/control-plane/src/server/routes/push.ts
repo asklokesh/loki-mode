@@ -16,7 +16,7 @@ import { madeHere, readShare } from "./door.ts";
 import type { RouteCtx } from "./index.ts";
 import { needsFor } from "./needs.ts";
 
-const TICK_MS = 15_000;
+const TICK_MS = 15_000, FIRST_PAUSE_MS = 30_000, LONGEST_PAUSE_MS = 3_600_000;
 /** The contact a push service is given for the sender: a public page, nothing about this Hub or its people. */
 const SUBJECT = "https://www.autonomi.dev/";
 const NO_TRUST = "Notices need the Hub on an address with a trusted certificate: use the away address or your own certificate.";
@@ -111,16 +111,24 @@ export function mount(ctx: RouteCtx): void {
     return c.json({ ...(await answer(c, sqlite)), sent, say });
   });
 
+  const pauses = new Map<string, { tries: number; at: number }>();
   const tick = async (sqlite: Database): Promise<void> => {
     const people = sqlite.query("select distinct org_id, person from push_subs").all() as { org_id: string; person: string }[];
     for (const p of people) {
-      if (stoppedFor(sqlite, { org: p.org_id })) continue;
+      const who = `${p.org_id}\0${p.person}`, pause = pauses.get(who);
+      if (stoppedFor(sqlite, { org: p.org_id }) || (pause && Date.now() < pause.at)) continue;
       const needs = await needsFor(ctx, { id: p.person, org: p.org_id });
       const sent = new Set((sqlite.query("select need_id from push_sent where org_id = ? and person = ?").all(p.org_id, p.person) as { need_id: string }[]).map((r) => r.need_id));
       const fresh = needs.filter((n) => !sent.has(n.id));
       if (fresh.length === 0) continue;
       // one notice for what is new: it carries no text, so several would read the same
-      await sendTo(sqlite, mine(sqlite, p.org_id, p.person));
+      const took = await sendTo(sqlite, mine(sqlite, p.org_id, p.person));
+      if (!took.some((d) => d.ok)) { // nobody was told, so it is not written down as told: tried again with a growing pause
+        const tries = (pause?.tries ?? 0) + 1;
+        pauses.set(who, { tries, at: Date.now() + Math.min(FIRST_PAUSE_MS * 2 ** (tries - 1), LONGEST_PAUSE_MS) });
+        continue;
+      }
+      pauses.delete(who);
       const at = new Date().toISOString();
       for (const n of fresh) sqlite.query("insert into push_sent (org_id, person, need_id, at) values (?, ?, ?, ?) on conflict do nothing").run(p.org_id, p.person, n.id, at);
     }

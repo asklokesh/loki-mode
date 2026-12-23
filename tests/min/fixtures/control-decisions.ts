@@ -141,6 +141,23 @@ await leg("ready is refused until every holding item is decided fair (409 not_al
 });
 // E4: the note is a realistic sentence (long, double quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines): accepted, its lines
 // joined with a space. Red if clean() or the note check gains a character allowlist (the note is stored as data, never run).
+// Plant: decisions.ts without its runHold line in the decisions route (the yes is then stored).
+await leg("a change that waits for a company's own station takes no fair (409 held_by_station) and nothing is stored", async () => {
+  const sql = t.db.$client, before = rows(), at = "2026-12-23T00:00:00Z";
+  const org = (sql.query("select id from orgs where owner = 1").get() as { id: string }).id;
+  const w = sql.query("select id, change_id, latest_run from work_index where latest_source = 'srcH' and latest_run in ('hub-r1', 'hub-r4', 'hub-r2') limit 1").get() as { id: string; change_id: string; latest_run: string };
+  sql.query("update work_index set latest_run = 'hub-r1' where id = ?").run(w.id);
+  sql.query("insert into org_switches (org_id, name, state, by, at) values (?, 'stations', 'on', 'owner', ?)").run(org, at);
+  sql.query("insert into stations (id, org_id, name, address, state, by, at) values ('st1', ?, 'Licences', 'https://s.invalid', 'on', 'owner', ?)").run(org, at);
+  sql.query("insert into station_asks (id, org_id, station_id, change_id, head, state, asked_at) values ('sa1', ?, 'st1', ?, ?, 'asked', ?)").run(org, w.change_id, HEAD, at);
+  const receipt = join(REPO, ".loki", "runs", "hub-r1", "receipt.json"), kept = readFileSync(receipt, "utf8"); // the ask is about the base and head the receipt names
+  writeFileSync(receipt, JSON.stringify({ ...JSON.parse(kept), base_sha: HEAD }));
+  const r = await call(t.app, "POST", D, { tok: OWNER, body: { item: itemId, decision: "fair" } });
+  writeFileSync(receipt, kept);
+  sql.query("delete from station_asks").run(); sql.query("delete from stations").run(); sql.query("delete from org_switches where name = 'stations'").run();
+  sql.query("update work_index set latest_run = ? where id = ?").run(w.latest_run, w.id);
+  eq([r.status, r.json.code, rows()], [409, "held_by_station", before], "a yes while the station has not answered");
+});
 await leg("not_fair is stored and returns the exact request the retry route accepts, with the restore-the-test note (not started)", async () => {
   const S = `The assertion was loosened: it's checking "any error" now (see backend/tests/unit/jobs/index.test.ts)... so a wrong status code would still pass.\nSecond line: restore expect(res.status).toBe(404) and keep the new fixture.`;
   const r = await call(t.app, "POST", D, { tok: OWNER, body: { item: "backend/tests/unit/jobs/index.test.ts", decision: "not_fair", note: S } });

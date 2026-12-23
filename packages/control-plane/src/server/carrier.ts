@@ -1,6 +1,14 @@
 // Starts and watches the program the owner names to carry the Hub to an outside address. New file: nothing else starts and watches such a program.
 // The program is the owner's: Loki names none, runs it without a shell and reads only the address it prints.
 
+import { GITHUB_TOKEN_VARS, MODEL_PROVIDER_KEY_VARS, providerAuthName, secretShapedName } from "../../../../loki-ts/src/util/credential_env.ts";
+
+/** What the owner's program is given: their environment, without the Hub's own secrets and the sign-ins of the models and the code host. */
+export function carrierEnv(from: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const not = new Set<string>([...GITHUB_TOKEN_VARS, ...MODEL_PROVIDER_KEY_VARS]);
+  return Object.fromEntries(Object.entries(from).filter(([k, v]) => !not.has(k) && !providerAuthName(k, "claude", {}) && !(k.startsWith("LOKI_") && secretShapedName(k, v))));
+}
+
 export interface Carrier { start(port: number): Promise<{ url: string; pid: number }>; stop(pid: number): void }
 export interface CarrierOpts { /** the address the owner gave: used as it is, nothing is read */ address?: string | null; onStart?: (pid: number) => void; /** the program ended; its last line is data */ onExit?: (pid: number, last: string) => void }
 
@@ -19,9 +27,7 @@ export function commandCarrier(template: string, opts: CarrierOpts = {}): Carrie
       return new Promise((resolve, reject) => {
         const argv = carrierArgv(template, port);
         if (!argv.length) { reject(new Error("the carrier command is empty")); return; }
-        const env = { ...process.env };
-        delete env.LOKI_CONTROL_TOKEN;
-        const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", env });
+        const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: carrierEnv(process.env) });
         const pid = child.pid;
         live.set(pid, child);
         opts.onStart?.(pid);

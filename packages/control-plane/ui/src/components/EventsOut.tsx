@@ -10,7 +10,7 @@ const why = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const columns: Column<SentRow>[] = [
   { key: "type", label: "Event", cell: (r) => r.type.replace(/^dev\.loki\./, "") },
   { key: "subject", label: "About", cell: (r) => <span className="lk-long lk-cut">{r.subject}</span> },
-  { key: "state", label: "State", cell: (r) => { const word = r.state === "sent" ? "Sent" : r.state === "failed" ? "Failed" : "Sending"; const said = r.state === "failed" ? `${word}, ${r.tries} ${r.tries === 1 ? "try" : "tries"}${r.stopped ? ", stopped" : ""}` : word; return r.note ? <Tip text={r.note}>{said}</Tip> : said; } },
+  { key: "state", label: "State", cell: (r) => { const word = r.state === "sent" ? "Sent" : r.state === "failed" ? "Failed" : "Sending"; const said = r.state === "failed" ? `${word}, ${r.tries ?? 1} ${(r.tries ?? 1) === 1 ? "try" : "tries"}${r.stopped ? ", stopped" : ""}` : word; return r.note ? <Tip text={r.note}>{said}</Tip> : said; } },
   { key: "at", label: "When", cell: (r) => <Time at={r.at} /> },
 ];
 
