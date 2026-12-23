@@ -22,7 +22,8 @@ import { itemState, runView } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 import type { Database } from "bun:sqlite";
 import { actorStore, type Actor } from "../actor.ts";
-import { allowedKinds } from "../../../../../loki-ts/src/ship/merge_policy.ts";
+import { allowedKinds, NEVER_ALONE, type AloneKind } from "../../../../../loki-ts/src/ship/merge_policy.ts";
+import { learningIo } from "./improve.ts";
 import { categoryOf, type Category } from "../../../../../loki-ts/src/ship/change.ts";
 import { diffStatFor } from "../diffstat.ts";
 import { rangeOfRun, tipOf } from "./changes.ts";
@@ -37,7 +38,7 @@ import { wideNeeds } from "./wide.ts";
 import { goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
 import { and, eq, inArray } from "drizzle-orm";
 import { within } from "../../db/company.ts";
-import { workAcks, workIndex } from "../../db/schema.ts";
+import { prOutcomes, workAcks, workIndex } from "../../db/schema.ts";
 import { audit } from "../audit.ts";
 import { actorLabel } from "../actor.ts";
 import { refreshRuns, syncWork, waitingRows, type IndexRow } from "../work_index.ts";
@@ -109,7 +110,7 @@ export const GROUP_WORDS: Readonly<Record<NeedGroup, string>> = { harm: "Could c
 export interface NeedJob { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway";
+  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "allow_alone";
   label: string; primary: boolean; method: "POST" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
@@ -232,9 +233,25 @@ export function needsOfDelivery(repo: string, v: DeliveryAsks, as: string | null
   }));
   return [...failing, ...taken, ...batches];
 }
+/** Letting a kind merge alone is an administrator's (routes/improve.ts), and a person's: never an agent's or a service's. */
+const mayAllowAlone = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (!isAgentActor(a) && a.kind === "user" && a.scopes.includes("work:start") && a.scopes.includes("org:admin")); };
+/** The kinds that have earned merging alone and that nobody has allowed or taken back: one card each. Nothing is allowed without the press. */
+export function needsOfAlone(repo: string, kinds: readonly AloneKind[]): Need[] {
+  return kinds.filter((k) => k.record.meets && !k.allowed && !k.taken_back && !NEVER_ALONE.includes(k.category)).map((k): Need => ({
+    id: `alone:${repo}:${k.category}`, kind: "approval", title: `Changes of kind ${k.category} have earned merging without you`, repo, why: k.record.say, at: null, link: `#learning?repo=${encodeURIComponent(repo)}`,
+    run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null, steps: [], app: null, risk: null,
+    actions: [{ id: "allow_alone", label: "Let these merge alone", primary: false, method: "POST", path: "/v1/learning/alone/allow", body: { repo, kind: k.category }, ask: [], confirm: "From now on Loki asks the code host to merge changes of this kind when the rules pass. You can take it back on Learning.", instead: null }],
+  }));
+}
+const alones = new WeakMap<RouteCtx["db"], { repo: string; kinds: AloneKind[] }[]>();
+function aloneNeeds(ctx: RouteCtx): Need[] {
+  const a = currentActor();
+  if (!mayAllowAlone()) return [];
+  return (alones.get(ctx.db) ?? []).filter((x) => !a || a.kind === "owner" || tenantOf(ctx.db, x.repo) === a.orgId).flatMap((x) => needsOfAlone(x.repo, x.kinds));
+}
 /** The delivery views last read. The queue is made without waiting, so GET /v1/needs reads them just before it. */
 const deliveries = new WeakMap<RouteCtx["db"], { repo: string; view: DeliveryAsks }[]>();
-function readDeliveries(ctx: RouteCtx): void {
+async function readDeliveries(ctx: RouteCtx): Promise<void> {
   const out: { repo: string; view: DeliveryAsks }[] = [];
   for (const { key, dir } of repositories(ctx.repoDir, null)) {
     try {
@@ -245,13 +262,24 @@ function readDeliveries(ctx: RouteCtx): void {
     }
   }
   deliveries.set(ctx.db, out);
+  if (!mayAllowAlone()) return;
+  const kinds: { repo: string; kinds: AloneKind[] }[] = [];
+  for (const { key, dir } of repositories(ctx.repoDir, null)) {
+    try {
+      // the state learningIo reads is the whole AloneState of ship/merge_policy.ts
+      kinds.push({ repo: key.split("/").slice(1).join("/"), kinds: (await learningIo.aloneState(dir)).kinds as AloneKind[] });
+    } catch (e) {
+      process.stderr.write(`loki-control: what may merge alone in ${key} not read: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
+  }
+  alones.set(ctx.db, kinds);
 }
 /** The delivery cards this person may act on, of the repositories of their organisation. */
 export function deliveryNeeds(ctx: RouteCtx): Need[] {
-  const may = deliveryRole(), a = currentActor();
-  if (!may.act) return [];
+  const may = deliveryRole(), a = currentActor(), alone = aloneNeeds(ctx);
+  if (!may.act) return alone;
   const as = signsAs();
-  return (deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || tenantOf(ctx.db, d.repo) === a!.orgId).flatMap((d) => needsOfDelivery(d.repo, deliveryFor(d.view, may), as));
+  return [...alone, ...(deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || tenantOf(ctx.db, d.repo) === a!.orgId).flatMap((d) => needsOfDelivery(d.repo, deliveryFor(d.view, may), as))];
 }
 
 /** The repository of each delivery card, for the counts, as jobRepos gives them. */
@@ -328,6 +356,7 @@ function shortOfNeed(n: Need, now: number, due: string | null): string {
   if (n.id.startsWith("delivery:")) return n.kind === "hold" ? "a change was taken back" : "changes wait to go live";
   if (n.id.startsWith("watch:")) return "paused by the watch";
   if (n.id.startsWith("job:")) return "a recurring job needs a look";
+  if (n.id.startsWith("alone:")) return "may merge alone if you allow it";
   if (n.id.startsWith("hole:")) return n.kind === "approval" ? "a fix waits for your go" : "a known hole needs a look";
   if (n.id.endsWith(":plan")) return due ? `builds by itself in ${inTime(Math.max(0, Date.parse(due) - now))}` : "plan waits for your go";
   if (n.kind === "question") return n.goal?.run_id ? "other parts of the goal go on" : "the goal asks you";
@@ -426,6 +455,8 @@ function needOfPiece(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][numbe
     else n = { ...base, kind: x.waiting?.on === "review" ? "approval" : "hold", actions: full };
   }
   n.actions = worded(n.actions);
+  const one = o.canAct ? mergeOne(ctx, x, row) : null;
+  if (one) { const after = n.actions.findIndex((a) => a.id === "open_pr"); n.actions.splice(after < 0 ? n.actions.length : after + 1, 0, one); }
   if (row.harm === "secret") {
     const known = /nothing has left this machine/i.test(x.lines?.next ?? "");
     const go: NeedAction = { id: "open", label: "Open the change", primary: true, method: "LINK", path: base.link, body: null, ask: [], confirm: null, instead: null };
@@ -433,6 +464,18 @@ function needOfPiece(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][numbe
     return { ...n, short: known ? "take the secret out before you push" : "not known whether it was pushed" };
   }
   return n;
+}
+
+/** "Merge it when the rules pass": only for a ready change with a pull request, only for a person, and for one commit, the one Loki finished for this run. No such commit: no button. */
+function mergeOne(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][number], row: IndexRow): NeedAction | null {
+  const a = currentActor();
+  if (row.state !== "ready" || row.harm || x.trust === "not_trusted" || !x.pr?.url || !x.origin_repo || !row.changeId || (a && (isAgentActor(a) || a.kind === "service"))) return null;
+  const sqlite = ctx.sqlite ?? ctx.db.$client, range = rangeOfRun(sqlite, x.latest.source_id, x.latest.run_id);
+  const head = range ? tipOf(sqlite, orgNow(ctx), row.changeId, range).head : "";
+  const read = ctx.db.select({ head: prOutcomes.headSha }).from(prOutcomes).where(eq(prOutcomes.prUrl, x.pr.url)).get()?.head;
+  if (!/^[0-9a-f]{40}$/.test(head) || (read && read !== head)) return null;
+  const parts = x.origin_repo.split("/"), repo = parts.slice(-2).join("/");
+  return { id: "merge_one", label: "Merge it when the rules pass", primary: false, method: "POST", path: "/v1/ship/delivery/merge", body: { repo, change: row.changeId, head }, ask: [], confirm: "The code host merges this pull request as soon as the rules of the branch pass. You can take this back until it merges.", instead: null };
 }
 
 const KIND_WORDS: Readonly<Record<Category, string>> = { docs: "documentation", tests: "test", dependencies: "dependency", schema: "data", "user-interface": "interface", code: "code" };
@@ -493,8 +536,8 @@ export async function needsFor(ctx: RouteCtx, person: { id: string; org: string 
   const none = { req: { query: () => undefined, header: () => undefined, url: "http://127.0.0.1/" }, env: {} } as unknown as Parameters<RouteCtx["peerIsLoopback"]>[0];
   const jobs = ctx.jobs;
   const as: RouteCtx = { ...ctx, peerIsLoopback: () => owner, ...(jobs ? { jobs: { needs: (c) => { try { return jobs.needs(c); } catch { return []; } } } } : {}) };
-  return actorStore.run(actor, () => {
-    readDeliveries(as);
+  return actorStore.run(actor, async () => {
+    await readDeliveries(as);
     return needsQueue(as, none).slots.map((s) => ({ id: s.id, title: s.repeats > 1 ? `${s.repeats} starts stopped` : (s.row?.title ?? s.need?.title ?? "") }));
   });
 }
@@ -507,7 +550,7 @@ export function mount(ctx: RouteCtx): void {
     const canAct = ownerHere(ctx, c), canDistrust = mayDistrust();
     const q = c.req.query();
     if ((q.repo ?? "").length > 200 || (q.person ?? "").length > 200) return c.json({ error: "repo and person are at most 200 characters" }, 400);
-    readDeliveries(ctx);
+    await readDeliveries(ctx);
     const now = Date.now(), queue = needsQueue(ctx, c, { repo: q.repo || undefined, person: q.person || undefined }, now), total = queue.count;
     if (!answer) return c.json({ queue: [], groups: queue.groups, count: total, items: [], changes: [], odd: [], total: 0, next_cursor: null, can: { answer, start }, others: total } satisfies NeedsAnswer);
     let offset = 0;
