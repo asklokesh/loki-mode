@@ -9,6 +9,7 @@
 // installed; the bash cmd_proof (autonomy/loki) hands these subcommands to this
 // file and keeps only releases, passport and chain.
 
+import { readRecord } from "../util/atomic.ts";
 import { cpSync, existsSync, mkdirSync, readdirSync, statSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -111,17 +112,22 @@ type ReceiptRow = { id: string; verdict: string | null; sealed: string | null; c
 function receiptRows(): ReceiptRow[] {
   const dir = join(lokiDir(), "runs");
   let names: string[] = [];
-  try { names = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return []; }
+  try { names = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); }
+  catch (e) { // no runs folder is no receipts; a folder that cannot be read is not
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return [];
+    process.stderr.write(`loki receipt: stopped: ${dir} cannot be read (${code}). Nothing was changed. Check that you own it and can read it, then run this again.\n`);
+    process.exit(2);
+  }
   const rows: ReceiptRow[] = [];
   for (const id of names) {
     const rp = join(dir, id, "receipt.json");
     if (!existsSync(rp)) continue;
-    let d: Record<string, unknown> = {};
-    try { d = obj(JSON.parse(readFileSync(rp, "utf8"))); } catch { /* unreadable: listed with no verdict */ }
+    const read = readRecord(rp), d = read ?? {}; // a receipt that cannot be read is listed as UNCHECKED
     let sealed: string | null = null;
     try { sealed = statSync(rp).mtime.toISOString(); } catch { /* none */ }
     const usd = obj(d["cost"])["usd"];
-    rows.push({ id, verdict: typeof d["verdict"] === "string" ? currentLabel(outcomeOf(d)) : null, sealed, cost_usd: typeof usd === "number" ? usd : null });
+    rows.push({ id, verdict: read === null ? "UNCHECKED" : typeof d["verdict"] === "string" ? currentLabel(outcomeOf(d)) : null, sealed, cost_usd: typeof usd === "number" ? usd : null });
   }
   return rows.sort((x, y) => ((x.sealed ?? "") === (y.sealed ?? "") ? (x.id < y.id ? 1 : -1) : (x.sealed ?? "") < (y.sealed ?? "") ? 1 : -1));
 }
@@ -240,12 +246,8 @@ async function mdProof(id: string | undefined): Promise<number> {
     process.stdout.write(`**Loki receipt \`${runId}\`: TAMPERED** (${v.reasons.join("; ")})\n`);
     return 1;
   }
-  let r: Record<string, unknown> = {};
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(rp, "utf8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not a receipt");
-    r = parsed as Record<string, unknown>;
-  } catch {
+  const r = readRecord(rp);
+  if (r === null) {
     process.stderr.write(`${RED}Receipt unreadable:${NC} ${rp}\n`);
     return 1;
   }
@@ -335,8 +337,7 @@ async function filesProof(argv: readonly string[]): Promise<number> {
     process.stderr.write(`${RED}No proof files:${NC} ${to} already exists and is not an empty folder; refusing to mix files in\n`);
     return 1;
   }
-  let receipt: Record<string, unknown> | null = null;
-  try { receipt = JSON.parse(readFileSync(rp, "utf8")) as Record<string, unknown>; } catch { /* the folder says there is no record */ }
+  const receipt = readRecord(rp); // null: the folder says there is no record
   const folder = buildProofFolder(runDir, receipt, await buildPassport(runDir, process.env, { anyVerdict: true }));
   if (folder.files.length === 0) {
     process.stderr.write(`${RED}No proof files:${NC} ${folder.left.join("; ") || "the run has no sealed record"}\n`);

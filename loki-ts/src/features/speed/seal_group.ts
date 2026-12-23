@@ -37,13 +37,14 @@ export interface GroupSeal { section: ReceiptGroup | undefined; notProven: strin
 export type RecHash = (r: Record<string, unknown>) => string;
 export type VerifyOne = (receiptPath: string, deps?: VerifyDeps) => Promise<{ verdict: string; reasons: string[] }>;
 export const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+import { readJson } from "../../util/atomic.ts";
 export const PASSING = new Set(["VERIFIED", "ALREADY_SATISFIED"]);
 export const sha = (b: Buffer | string): string => createHash("sha256").update(b).digest("hex");
 export const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 export const text = (v: unknown, cap: number): string => (typeof v === "string" ? v.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, cap) : "");
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
 const unitsDir = (runDir: string): string => join(runDir, "group", "units");
-export const readJson = (p: string): unknown => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return undefined; } };
+export { readJson };
 export const dirNames = (d: string): string[] | null => { try { return readdirSync(d).filter((n) => !n.startsWith(".")).sort(); } catch { return null; } }; // dotfiles (.DS_Store) are not units
 /** Reads the group directory under runDir. No group/manifest.json means a single run: inert, so the receipt is byte-identical to today. */
 export function sealGroup(runDir: string, rh: RecHash): GroupSeal {

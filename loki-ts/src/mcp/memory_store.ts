@@ -6,7 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { atomicWriteJson, withFileLockSync } from "../util/atomic.ts";
+import { atomicWriteJson, isRecord, readRecord, readState, withFileLockSync } from "../util/atomic.ts";
 import { LokiToolError, safePathJoin, validatePath } from "./contract.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -23,14 +23,14 @@ export const memoryExists = (): boolean => existsSync(memoryRoot());
 const nowIso = (): string => new Date().toISOString();
 const uid8 = (): string => randomBytes(4).toString("hex");
 
-export function readJson(file: string): Rec | null {
-  try {
-    const v: unknown = JSON.parse(readFileSync(file, "utf8"));
-    return v && typeof v === "object" && !Array.isArray(v) ? (v as Rec) : null;
-  }
-  catch {
-    return null;
-  }
+export const readJson = (file: string): Rec | null => readRecord(file);
+
+/** The record a writer adds to: `fresh` only when there is no file yet. A file that is there and cannot be read is left as it is, never written over. */
+function docOr(file: string, fresh: Rec): Rec {
+  const r = readState(file, isRecord);
+  if (r.why === null) return r.value;
+  if (r.why === "missing") return fresh;
+  throw new LokiToolError("unreadable", `${file} cannot be read as a memory record, so nothing was written to it. It was left as it is`, "Fix the file or move it aside, then run this again.");
 }
 
 /** A path of the store as it may be written: in the project's own store no link inside it leads out of the project. */
@@ -81,14 +81,11 @@ export function ensureStore(): string {
   const base = memoryRoot();
   for (const d of ["episodic", "semantic", "skills", "ledgers", "handoffs", "learnings"])
     mkdirSync(inStore(join(base, d)), { recursive: true });
-  if (!readJson(join(base, "index.json")))
-    writeJson(join(base, "index.json"), { version: "1.1.0", last_updated: nowIso(), topics: [], total_memories: 0, total_tokens_available: 0 });
-  if (!readJson(join(base, "timeline.json")))
-    writeJson(join(base, "timeline.json"), { version: "1.1.0", last_updated: nowIso(), recent_actions: [], key_decisions: [], active_context: { current_focus: null, blocked_by: [], next_up: [] } });
-  if (!readJson(join(base, "semantic", "patterns.json")))
-    writeJson(join(base, "semantic", "patterns.json"), { patterns: [] });
-  if (!readJson(join(base, "semantic", "anti-patterns.json")))
-    writeJson(join(base, "semantic", "anti-patterns.json"), { anti_patterns: [] });
+  const seed = (file: string, data: Rec): void => { if (readState(file).why === "missing") writeJson(file, data); }; // a file that cannot be read is left as it is
+  seed(join(base, "index.json"), { version: "1.1.0", last_updated: nowIso(), topics: [], total_memories: 0, total_tokens_available: 0 });
+  seed(join(base, "timeline.json"), { version: "1.1.0", last_updated: nowIso(), recent_actions: [], key_decisions: [], active_context: { current_focus: null, blocked_by: [], next_up: [] } });
+  seed(join(base, "semantic", "patterns.json"), { patterns: [] });
+  seed(join(base, "semantic", "anti-patterns.json"), { anti_patterns: [] });
   return base;
 }
 
@@ -145,7 +142,7 @@ function savePattern(base: string, pattern: Rec): string {
   const id = String(pattern["id"] || `pattern-${nowIso().replace(/\D/g, "").slice(0, 14)}-${uid8()}`);
   const data: Rec = { ...pattern, id, created_at: pattern["created_at"] ?? nowIso(), _namespace: "default", tenant: pattern["tenant"] || "default" };
   withFileLockSync(file, () => {
-    const cur = readJson(file) ?? { version: "1.1.0", patterns: [] };
+    const cur = docOr(file, { version: "1.1.0", patterns: [] });
     const list: Rec[] = Array.isArray(cur["patterns"]) ? cur["patterns"] : [];
     const i = list.findIndex((p) => p && p["id"] === id);
     if (i >= 0)
@@ -162,7 +159,7 @@ function savePattern(base: string, pattern: Rec): string {
 function updateIndexWithEpisode(base: string, ep: Rec): void {
   const file = join(base, "index.json");
   withFileLockSync(file, () => {
-    const index = readJson(file) ?? { version: "1.1.0", topics: [], total_memories: 0 };
+    const index = docOr(file, { version: "1.1.0", topics: [], total_memories: 0 });
     const ctx: Rec = ep["context"] && typeof ep["context"] === "object" ? ep["context"] : {};
     const phase = lc(ctx["phase"] || ep["phase"] || "general") || "general";
     const goal = String(ctx["goal"] || ep["goal"] || "").slice(0, 200);
@@ -198,7 +195,7 @@ function updateIndexWithEpisode(base: string, ep: Rec): void {
 function updateIndexWithPattern(base: string, pattern: Rec): void {
   const file = join(base, "index.json");
   withFileLockSync(file, () => {
-    const index = readJson(file) ?? { version: "1.0", topics: [], total_memories: 0, total_tokens_available: 0 };
+    const index = docOr(file, { version: "1.0", topics: [], total_memories: 0, total_tokens_available: 0 });
     const category = String(pattern["category"] ?? "general");
     const topics: Rec[] = Array.isArray(index["topics"]) ? index["topics"] : (index["topics"] = []);
     const found = topics.find((t) => t["id"] === category);
@@ -219,7 +216,7 @@ function updateIndexWithPattern(base: string, pattern: Rec): void {
 function updateTimeline(base: string, action: Rec): void {
   const file = join(base, "timeline.json");
   withFileLockSync(file, () => {
-    const tl = readJson(file) ?? { version: "1.1.0", recent_actions: [], key_decisions: [], active_context: {} };
+    const tl = docOr(file, { version: "1.1.0", recent_actions: [], key_decisions: [], active_context: {} });
     const act: Rec = { ...action, timestamp: action["timestamp"] ?? nowIso() };
     tl["recent_actions"] = [act, ...(Array.isArray(tl["recent_actions"]) ? tl["recent_actions"] : [])].slice(0, 100);
     if (act["is_key_decision"])
@@ -269,18 +266,20 @@ export function getStats(base: string): Rec {
   for (const d of listDirs(join(base, "episodic")))
     episodic += listJson(join(base, "episodic", d)).filter((n) => n !== "index.json").length;
   const anti = readJson(join(base, "semantic", "anti-patterns.json"));
+  const unreadable = ["index.json", "semantic/patterns.json", "semantic/anti-patterns.json"].filter((f) => { const why = readState(join(base, f), isRecord).why; return why === "unreadable" || why === "wrong shape"; });
   return {
+    ...(unreadable.length ? { unreadable, note: "these files cannot be read, so their counts are not known" } : {}),
     episodic_count: episodic,
-    semantic_pattern_count: loadPatterns(base).length,
-    anti_pattern_count: Array.isArray(anti?.["anti_patterns"]) ? anti["anti_patterns"].length : 0,
+    semantic_pattern_count: unreadable.includes("semantic/patterns.json") ? null : loadPatterns(base).length,
+    anti_pattern_count: unreadable.includes("semantic/anti-patterns.json") ? null : Array.isArray(anti?.["anti_patterns"]) ? anti["anti_patterns"].length : 0,
     skill_count: (() => { try {
       return readdirSync(join(base, "skills")).filter((n) => n.endsWith(".md")).length;
     }
     catch {
       return 0;
     } })(),
-    total_memories: index["total_memories"] ?? 0,
-    total_tokens: index["total_tokens_available"] ?? 0,
+    total_memories: unreadable.includes("index.json") ? null : index["total_memories"] ?? 0,
+    total_tokens: unreadable.includes("index.json") ? null : index["total_tokens_available"] ?? 0,
     last_updated: index["last_updated"] ?? null,
   };
 }
@@ -753,10 +752,10 @@ function updatePattern(base: string, id: string, fn: (cur: Rec) => Rec): boolean
   writable();
   const file = join(base, "semantic", "patterns.json");
   return withFileLockSync(file, () => {
-    const cur = readJson(file);
-    const list: Rec[] = Array.isArray(cur?.["patterns"]) ? cur["patterns"] : [];
+    const cur = docOr(file, {});
+    const list: Rec[] = Array.isArray(cur["patterns"]) ? cur["patterns"] : [];
     const i = list.findIndex((p) => p && p["id"] === id);
-    if (!cur || i < 0)
+    if (i < 0)
       return false;
     list[i] = fn(list[i]!);
     cur["last_updated"] = nowIso();

@@ -1,10 +1,12 @@
 // loki-ts/src/engine10/cache.ts -- E-18 per-repo cache (ENGINE.md section 13): repomap/testmap keyed by HEAD^{tree} and the producer fingerprint. Reads never throw (missing or corrupt = miss) and write nothing; callers time writes after the PR.
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { homeLokiDir } from "../util/paths.ts"; import { producerFingerprint } from "../util/producer_fingerprint.ts";
 import type { RepoMap } from "./repomap.ts";
 import type { TestMap } from "./types.ts";
+import { readJson } from "../util/atomic.ts";
+export { readJson };
 /** sha256 of the pinned origin URL, or of the absolute repo path when there  is no origin (ENGINE.md section 13). */
 export function repoKey(originUrl: string | null, repoDir: string): string {
   const basis = originUrl && originUrl.trim() !== "" ? originUrl : resolve(repoDir);
@@ -13,17 +15,6 @@ export function repoKey(originUrl: string | null, repoDir: string): string {
 /** ~/.loki/cache/v10 (ENGINE.md section 13). Callers may pass their own root  (tests do, to stay off the real home directory). */
 export function defaultCacheRoot(): string { return resolve(homeLokiDir(), "cache", "v10"); }
 export function repoCacheDir(key: string, cacheRoot: string = defaultCacheRoot()): string { return resolve(cacheRoot, key); }
-// Parses fine but is the wrong shape (e.g. `null`, `{}`, a bare number) is just as much a corrupt cache entry as unparseable text: both are a miss, never a throw. `isValid` lets each caller state its own shape; callers that skip it accept anything JSON.parse produces, same as before.
-export function readJson<T>(path: string, isValid: (v: unknown) => v is T = (_v): _v is T => true): T | null {
-  if (!existsSync(path)) return null;
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-    return isValid(parsed) ? parsed : null;
-  } catch {
-    return null; // a corrupt cache entry is a miss, never a crash
-  }
-}
-// Top-level shape only (array-ness); a deep per-entry check is a later slice if a corrupt array-shaped file shows up.
 function isRepoMap(v: unknown): v is RepoMap {
   return typeof v === "object" && v !== null && Array.isArray((v as RepoMap).files) && Array.isArray((v as RepoMap).entries);
 }

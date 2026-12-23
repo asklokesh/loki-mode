@@ -15,7 +15,7 @@ import { run } from "../util/shell.ts";
 import { noteHarnessRestored, resultTree, safeGit, withTrackedRestored } from "../util/safe_git.ts";
 import { CONNECTION_ENV } from "./session.ts";
 import { acceptanceLines, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, type NamesRead, optionalAsk, type ProductRead, readPromise } from "../util/intent_card.ts";
-import { cardPathEnv, neededServices } from "../util/stack_tools.ts";
+import { cardPathEnv, neededOrUnread } from "../util/stack_tools.ts";
 import { maskCaptured, maskForModel, maskOutbound, redactSecrets } from "../util/redact.ts";
 import { issueRunBrief } from "./types.ts";
 import { declaredPackages, isDependencyManifest, LOCKFILE_RE, repositoryPackages } from "../util/lock_ecosystems.ts";
@@ -53,7 +53,7 @@ export function fallbackLines(plan: unknown, intake: Record<string, unknown> | u
 export function labelAsks(provider: string, intake: Record<string, unknown> | undefined, plan: unknown, repoDir: string, env: NodeJS.ProcessEnv = process.env): { asks: string[]; source: "issue" | "promise" | "plan" | "title"; needs: string[] } {
   if (!issueAcceptanceCapOn(env)) return { asks: [], source: "issue", needs: [] };
   const listed = issueAcceptanceOf(intake), own = listed.length ? listed : issueRunBrief(provider, intake?.["source"], env) ? fallbackLines(plan, intake, env).lines : [];
-  let needs: string[] = []; if (own.length) { try { needs = neededServices(repoDir); } catch { needs = []; } }
+  let needs: string[] = []; if (own.length) needs = neededOrUnread(repoDir);
   return { asks: own.length && needs.length ? [...own, FRESH_INSTALL_ASK] : own, source: listed.length ? "issue" : own.length ? fallbackLines(plan, intake, env).source : "plan", needs };
 }
 /** A tree object of the working tree as it stands (tracked changes and new files, ignores respected), built in a throwaway index so the real index is

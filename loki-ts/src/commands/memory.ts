@@ -3,6 +3,8 @@ import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, 
 import { StringDecoder } from "node:string_decoder";
 import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
+import { readLines } from "../util/atomic.ts";
+import { LokiToolError } from "../mcp/contract.ts";
 import { REGISTRY, suggestWord } from "../cli/registry.ts";
 import { BOLD, GREEN, YELLOW, CYAN, NC } from "../util/colors.ts";
 import { homeLokiDir } from "../util/paths.ts";
@@ -20,43 +22,40 @@ import { captureDisabled, consolidate, ensureStore, getStats, ingestFromSummary,
 
 const LEARNINGS_DIR = resolve(homeLokiDir(), "learnings");
 
-// Count lines containing "description" -- mirrors bash `grep -c '"description"'`.
-function countDescriptionLines(file: string): number {
-  if (!existsSync(file)) return 0;
-  try {
-    const txt = readFileSync(file, "utf-8");
-    let n = 0;
-    for (const line of txt.split("\n")) {
-      if (line.includes('"description"')) n++;
-    }
-    return n;
-  } catch {
-    return 0;
-  }
+/** One learnings file's entries (lines of JSON that carry a description; header lines are skipped), the damaged lines, and whether the file can be read at all. */
+function learned(kind: string): { rows: Rec[]; dropped: number; unreadable: boolean } {
+  const r = readLines(resolve(LEARNINGS_DIR, `${kind}.jsonl`));
+  return { rows: (r.rows as Rec[]).filter((e) => e && typeof e["description"] === "string"), dropped: r.dropped, unreadable: r.why === "unreadable" };
+}
+
+/** The entries of a file that must be readable: one that is not stops the command, it is never shown or exported as empty. */
+function learningEntries(kind: string): Rec[] {
+  const l = learned(kind), file = resolve(LEARNINGS_DIR, `${kind}.jsonl`);
+  if (l.unreadable) throw Object.assign(new Error(file), { code: "it is not readable", path: file });
+  if (l.dropped) process.stderr.write(`loki memory: ${l.dropped} damaged line(s) in ${file} are not counted\n`);
+  return l.rows;
 }
 
 export async function runMemoryList(json = false): Promise<number> {
-  await mkdir(LEARNINGS_DIR, { recursive: true });
-
-  const patterns = countDescriptionLines(resolve(LEARNINGS_DIR, "patterns.jsonl"));
-  const mistakes = countDescriptionLines(resolve(LEARNINGS_DIR, "mistakes.jsonl"));
-  const successes = countDescriptionLines(resolve(LEARNINGS_DIR, "successes.jsonl"));
+  const [patterns, mistakes, successes] = LEARNING_KINDS.map((k) => { const l = learned(k); if (l.dropped) process.stderr.write(`loki memory: ${l.dropped} damaged line(s) in ${k}.jsonl are not counted\n`); return l.unreadable ? null : l.rows.length; }) as [number | null, number | null, number | null];
+  const rc = [patterns, mistakes, successes].includes(null) ? 1 : 0;
+  if (rc) process.stderr.write(`loki memory: some learnings in ${LEARNINGS_DIR} cannot be read. Nothing was changed. Check that you own that folder, then run this again.\n`);
 
   if (json) {
     process.stdout.write(`${JSON.stringify({ patterns, mistakes, successes, learnings_path: LEARNINGS_DIR }, null, 2)}\n`);
-    return 0;
+    return rc;
   }
 
   process.stdout.write(`${BOLD}Cross-Project Learnings${NC}\n`);
   process.stdout.write(`\n`);
-  process.stdout.write(`  Patterns:  ${GREEN}${patterns}${NC}\n`);
-  process.stdout.write(`  Mistakes:  ${YELLOW}${mistakes}${NC}\n`);
-  process.stdout.write(`  Successes: ${CYAN}${successes}${NC}\n`);
+  process.stdout.write(`  Patterns:  ${GREEN}${patterns ?? "cannot be read"}${NC}\n`);
+  process.stdout.write(`  Mistakes:  ${YELLOW}${mistakes ?? "cannot be read"}${NC}\n`);
+  process.stdout.write(`  Successes: ${CYAN}${successes ?? "cannot be read"}${NC}\n`);
   process.stdout.write(`\n`);
   process.stdout.write(`Location: ${LEARNINGS_DIR}\n`);
   process.stdout.write(`\n`);
   process.stdout.write(`Use 'loki memory show <type>' to view entries\n`);
-  return 0;
+  return rc;
 }
 
 export async function runMemoryIndex(rebuild: boolean): Promise<number> {
@@ -80,20 +79,6 @@ function printStoreJson(file: string, none: string): number {
 }
 
 const LEARNING_KINDS = ["patterns", "mistakes", "successes"] as const;
-
-/** One learnings file's entries: lines of JSON that carry a description; header lines are skipped. */
-function learningEntries(kind: string): Rec[] {
-  const file = resolve(LEARNINGS_DIR, `${kind}.jsonl`);
-  if (!existsSync(file)) return [];
-  const out: Rec[] = [];
-  for (const line of readFileSync(file, "utf-8").split("\n")) {
-    try {
-      const e = JSON.parse(line) as Rec;
-      if (e && typeof e["description"] === "string") out.push(e);
-    } catch { /* blank or damaged line */ }
-  }
-  return out;
-}
 
 const learningsHeader = (): string => `${JSON.stringify({ version: "1.0", created: new Date().toISOString().replace(/\.\d+Z$/, "Z") })}\n`;
 
@@ -371,6 +356,18 @@ export function runKnowledge(argv: readonly string[]): number | Promise<number> 
 }
 
 export async function runMemory(argv: readonly string[]): Promise<number> {
+  try {
+    return await memoryCommand(argv);
+  } catch (e) {
+    const { code, path, message } = e as { code?: string; path?: string; message?: string };
+    if (!(e instanceof LokiToolError) && typeof code !== "string") throw e;
+    process.stderr.write(e instanceof LokiToolError ? `loki memory: stopped: ${message}. ${e.hint}\n` : `loki memory: stopped: ${path ?? "a learnings or memory file"} could not be read or written (${code}). What was already saved is kept. Check that you own that folder and file, then run this again.\n`);
+    if (process.env["LOKI_DEBUG"] === "1") process.stderr.write(`${(e as Error).stack}\n`);
+    return 1;
+  }
+}
+
+async function memoryCommand(argv: readonly string[]): Promise<number> {
   if (argv.length === 0) {
     // Bare `loki memory`: the learnings summary followed by this repo's PR lessons.
     const rc = await runMemoryList();

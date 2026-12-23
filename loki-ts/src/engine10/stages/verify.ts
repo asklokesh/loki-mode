@@ -274,8 +274,8 @@ export function ownTests(relevant: TestRef[], named: string[], changed: readonly
 /** TOUCHED-BASE-RED: the titles of the test cases a change added or edited in one test file: a test/it title on an added line, and for each changed line the
  *  nearest test/it title above it in the head file (the case whose body it edits). Read from `git diff -U0 <base> -- <file>` and the working tree. */
 const TEST_TITLE_RE = /\b(?:it|test)(?:\.\w+)*\(\s*(['"`])((?:(?!\1).)+)\1/;
-export function editedTestTitles(repoDir: string, baseSha: string, rel: string): string[] {
-  let d = ""; try { d = safeGit(repoDir, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", baseSha, "--", rel], { timeout: 20000 }); } catch { return []; }
+export function editedTestTitles(repoDir: string, baseSha: string, rel: string): string[] | null /* null: git could not say, so nothing in this file is excused */ {
+  let d = ""; try { d = safeGit(repoDir, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", baseSha, "--", rel], { timeout: 20000 }); } catch { return null; }
   let lines: string[] = []; try { lines = readFileSync(join(repoDir, rel), "utf8").split("\n"); } catch { /* deleted: added lines only */ }
   const out = new Set<string>(); let at = -1;
   for (const l of d.split("\n")) {
@@ -511,15 +511,15 @@ export async function runGoBatches(ctx: RunContext, tests: TestRef[], api: Proje
 }
 /** Selected tests that exercise a symbol the diff declares or changes (check_result.ts changedSymbols) run first, so a stage stopped at its limit
  *  has run the tests most likely to catch this change. Order is otherwise kept. */
-/** The symbols the diff declares or changes in its non-test code files (check_result.ts changedSymbols), 3 characters or more; [] when none or git fails. */
-function diffSymbols(ctx: RunContext, changed: string[]): string[] {
+/** The symbols the diff declares or changes in its non-test code files (check_result.ts changedSymbols), 3 characters or more; [] when none, null when git fails. */
+function diffSymbols(ctx: RunContext, changed: string[]): string[] | null {
   const code = changed.filter((f) => CODE_EXT.test(f) && !isTestFile(f));
   if (code.length === 0) return [];
-  try { return changedSymbols(safeGit(ctx.repoDir, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ctx.baseSha, "--", ...code], { timeout: 20000 }), (p) => readFileSync(join(ctx.repoDir, p), "utf8")).filter((n) => n.length >= 3); } catch { return []; }
+  try { return changedSymbols(safeGit(ctx.repoDir, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ctx.baseSha, "--", ...code], { timeout: 20000 }), (p) => readFileSync(join(ctx.repoDir, p), "utf8")).filter((n) => n.length >= 3); } catch { return null; }
 }
 function changedSymbolsFirst(ctx: RunContext, tests: TestRef[], changed: string[]): TestRef[] {
   if (tests.length < 2) return tests;
-  const names = diffSymbols(ctx, changed);
+  const names = diffSymbols(ctx, changed) ?? [];
   if (names.length === 0) return tests;
   const re = new RegExp(`\\b(?:${names.map((n) => escapeRegex(n)).join("|")})\\b`);
   const hits = tests.filter((t) => { try { return re.test(readFileSync(join(ctx.repoDir, t.path), "utf8")); } catch { return false; } });
@@ -842,7 +842,7 @@ export async function runLintChecks(
   // FC-01: tsc and eslint belong to the package that owns the file: config lookup, cwd and file paths are per package.
   for (const g of groupByPackage(api, ctx.repoDir, changed.filter((f) => /\.(ts|tsx|js|jsx)$/.test(f)))) {
     const sfx = g.root === "." ? "" : `:${g.root}`, co = g.root === "." ? opts : { ...opts, cwd: g.cwd };
-    if (existsSync(join(g.cwd, "tsconfig.json"))) { const c = await runCheck(ctx, `lint:tsc${sfx}`, "npx", ["--no-install", "tsc", "--noEmit", "-p", "."], signal, checks, { ...co, kind: "static" }); if (c.result === "fail" && tscOnlyIgnored(ctx.repoDir, g.cwd, tscOut.get(c) ?? "")) pre.push(c.name); else if (c.result === "fail" && keep && tscLocalKeys(tscOut.get(c) ?? "", g.root, keep, [...keep]) && tscUntouchedLocal(tscOut.get(c) ?? "", g.root, keep, [...keep], await tscOnBase(ctx, g.cwd, signal, co, base ? base() : undefined))) pre.push(c.name); else if (c.result === "fail" && keep && untouched && lintUntouchedOn()) { const syms = diffSymbols(ctx, [...keep]), o = tscOut.get(c) ?? ""; if (tscUntouchedShape(o, g.root, keep, syms) && tscUntouchedOnly(o, g.root, keep, syms, await tscOnBase(ctx, g.cwd, signal, co, base ? base() : undefined))) untouched.push(c.name); } }
+    if (existsSync(join(g.cwd, "tsconfig.json"))) { const c = await runCheck(ctx, `lint:tsc${sfx}`, "npx", ["--no-install", "tsc", "--noEmit", "-p", "."], signal, checks, { ...co, kind: "static" }); if (c.result === "fail" && tscOnlyIgnored(ctx.repoDir, g.cwd, tscOut.get(c) ?? "")) pre.push(c.name); else if (c.result === "fail" && keep && tscLocalKeys(tscOut.get(c) ?? "", g.root, keep, [...keep]) && tscUntouchedLocal(tscOut.get(c) ?? "", g.root, keep, [...keep], await tscOnBase(ctx, g.cwd, signal, co, base ? base() : undefined))) pre.push(c.name); else if (c.result === "fail" && keep && untouched && lintUntouchedOn()) { const syms = diffSymbols(ctx, [...keep]), o = tscOut.get(c) ?? ""; if (syms !== null && tscUntouchedShape(o, g.root, keep, syms) && tscUntouchedOnly(o, g.root, keep, syms, await tscOnBase(ctx, g.cwd, signal, co, base ? base() : undefined))) untouched.push(c.name); } }
     if (ESLINT_CONFIGS.some((f) => existsSync(join(g.cwd, f)))) { const c = await runCheck(ctx, `lint:eslint${sfx}`, "npx", ["--no-install", "eslint", ...g.rel], signal, checks, { ...co, kind: "static" }); if (await excuseLint(ctx, signal, c, "eslint", "npx", ["--no-install", "eslint"], g.cwd, g.rel, co)) pre.push(c.name); }
   }
   return pre;
@@ -1051,7 +1051,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
       }
       return { status: "failed", data: { changed_files: [] }, reason: "empty diff without an already_done marker" };
     }
-    let risk = (() => { try { const r = classifyRisk(live(diffFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created))), process.env, { gate: true }); recordRisk(ctx.repoDir, r); return r; } catch { return null; } })(); // RISKTIER: artifact-based tier, recorded; deferred checks are never a pass
+    let risk = (() => { try { const r = classifyRisk(live(diffFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created))), process.env, { gate: true }); recordRisk(ctx.repoDir, r); return r; } catch { return classifyRisk([], { ...process.env, LOKI_RISK_TIER: "high", LOKI_RISK_OVERRIDE_REASON: "the changed files could not be read, so every check was chosen" }, { gate: true }); } })(); // RISKTIER: artifact-based tier, recorded; deferred checks are never a pass
     const checks: VerifyCheck[] = [];
     const depsNow = await depsFresh(ctx, changed, signal); // known holes: a dependency file changed, so the checks below run on the packages its lockfile names, or not at all
     depsBlocks.set(ctx, depsNow.blocked); const staleDeps = (name: string, cwd: string, cmd: string): DepsBlock | null => depsBlockOf(depsNow.blocked, ctx.repoDir, { name, cwd, cmd });
@@ -1163,7 +1163,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
       if (spec) await ensureBase(spec);
     }
     vs?.lap("base suite for an edited red test");
-    const touchedRed = new Set(checks.filter((c) => { const rel = c.name.slice(c.name.indexOf(":") + 1); return c.result === "fail" && changed.includes(rel) && !wallNames0.has(c.name) && !isHold(c) && envAsIntake(rel) && touchedRedOnBase(ctx.repoDir, ctx.baseSha, { ids: c.ids, errors: headErrors.get(c) }, editedTestTitles(ctx.repoDir, ctx.baseSha, rel)); }).map((c) => c.name)); // TOUCHED-BASE-RED: before decisive, so an edited base-red file does not force a quick verify
+    const touchedRed = new Set(checks.filter((c) => { const rel = c.name.slice(c.name.indexOf(":") + 1); return c.result === "fail" && changed.includes(rel) && !wallNames0.has(c.name) && !isHold(c) && envAsIntake(rel) && ((t) => t !== null && touchedRedOnBase(ctx.repoDir, ctx.baseSha, { ids: c.ids, errors: headErrors.get(c) }, t))(editedTestTitles(ctx.repoDir, ctx.baseSha, rel)); }).map((c) => c.name)); // TOUCHED-BASE-RED: before decisive, so an edited base-red file does not force a quick verify
     // QUICK-PRE-RED-REUSE (select.ts): a no-id failure the previous verify of this run measured red on base with the same errors, with nothing it covers changed since, is that measurement again; before decisive, so it does not stop a round verify short
     const prevV = ctx.outputs().verify as Record<string, unknown> | undefined, reuseCfg = cfgLike, sinceCov = new Set((msTests ?? []).map(testCheckName));
     const reuseNow = (): string[] => (ms ? quickPreRedReuse(prevV, ms.since, checks.filter((c) => c.result === "fail" && !c.ids?.length && noIdOut.has(c) && !isHold(c) && !targets0.has(c.name) && !wallNames0.has(c.name)).flatMap((c) => { const t = tests.find((x) => testCheckName(x) === c.name); return t && !changed.includes(t.path) ? [{ name: c.name, path: t.path, pkgRoot: api?.packageRootOf(t.path) ?? ".", failed: failCount(noIdOut.get(c)!) }] : []; }), sinceCov, reuseCfg) : []);
@@ -1190,8 +1190,8 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     const cfgChanged = [...new Set([...testConfigChanged(ctx.repoDir, ctx.baseSha, changed), ...hiddenConfigChanged(ctx.repoDir, ctx.outputs().intake?.hidden_cfg)])]; // FC-21b: also feeds uncovered_changed; SEAL-CONFTEST-01: ignored configs added or changed since intake count too
     // FireLater#21: a relevant test that is not the task's own (collateral: it only imports or mocks a named file) gets the base comparison any untouched test gets (known red, same error).
     const collateral = new Set((ownByPathOn() ? relevant.filter((t) => !own.includes(t)) : collateralTests(relevant, named)).map(testCheckName)), ownRel = new Set([...relevant.map(testCheckName)].filter((n) => !collateral.has(n)));
-    const symbols = diffSymbols(ctx, changed); // fl24: a failure naming one of these is never excused on differing text. Read whether or not a check failed yet: the full suite below may be the first that does
-    const preRed = await subtractBase(ctx, api, checks, tests, changed, new Set(wallTests.map(testCheckName)), new Set(relevant.map(testCheckName)), signal, cfgChanged.length === 0, zeroGate((ctx.outputs().intake as { zero_baseline?: unknown } | undefined)?.zero_baseline), depNames, ownRel, symbols);
+    const read = diffSymbols(ctx, changed), symbols = read ?? []; // unread: no failure is compared with base below, so none is excused. fl24: a failure naming one of these is never excused on differing text. Read whether or not a check failed yet: the full suite below may be the first that does
+    const preRed = await subtractBase(ctx, api, read === null ? [] : checks, tests, changed, new Set(wallTests.map(testCheckName)), new Set(relevant.map(testCheckName)), signal, cfgChanged.length === 0, zeroGate((ctx.outputs().intake as { zero_baseline?: unknown } | undefined)?.zero_baseline), depNames, ownRel, symbols);
     vs?.lap("base comparison of failing tests");
     // QUICK-PRE-RED-REUSE: what this verify's base rerun measured (untouched, red on base by every failing id, the same errors, not by noise alone), for a later verify of this run; a reused check carries its earlier count
     const preMeasured: Record<string, number> = {};
@@ -1205,7 +1205,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     const noIdCompared: string[] = []; // VERIFY-PLAN V2: a no-id failing test whose identical base command did not fail the same way (the change broke how it starts)
     const noIdGroups: { note: string; names: string[] }[] = []; // UNRUNNABLE-CHECK: which checks each NO-ID line stands for
     { // RW-01 NO-ID: a failing test check with no parsed id, compared with the identical command on base
-      const cand = baseOnDemandOn() ? checks.filter((c) => c.result === "fail" && !c.ids?.length && noIdOut.has(c) && !isHold(c) && !quickReused.includes(c.name) && tests.some((t) => testCheckName(t) === c.name)) : [];
+      const cand = read !== null && baseOnDemandOn() ? checks.filter((c) => c.result === "fail" && !c.ids?.length && noIdOut.has(c) && !isHold(c) && !quickReused.includes(c.name) && tests.some((t) => testCheckName(t) === c.name)) : [];
       const dir = cand.length && !signal.aborted ? bt.get(changed, zg0) : null, byLine = new Map<string, string[]>();
       const sub = (x: string): string => (dir ? x.split(ctx.repoDir).join(dir) : x);
       for (const c of cand) {
@@ -1341,7 +1341,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
       if (baseOnDemandOn() && ctx.runDir) writeBaselineRecord(ctx.repoDir, ctx.runDir); // baseline.json follows what was measured on demand
       for (const n of baseUnmeasured) fullNotProven.add(n);
       const blockedIds = checks.filter((c) => c.result === "fail" && !suites.has(c) && !preRed.names.includes(c.name)).flatMap((c) => c.ids ?? []);
-      const shown = new Set(checks.filter((c) => touchedExcused.includes(c.name)).flatMap((c) => c.ids ?? [])), fa = attributeFullSuite(ctx.repoDir, ctx.baseSha, full, blockedIds, changed, symbols, shown); preRed.names.push(...fa.preExistingChecks); preRed.ids.push(...fa.preExistingIds); attr.introducedChecks.push(...fa.introducedChecks); attr.line = [attr.line, fa.line].filter(Boolean).join("; ") || null; notExcused.push(...whyFullSuiteNotExcused(ctx.repoDir, ctx.baseSha, full, changed, fa.preExistingChecks, blockedIds, shown)); // REPOMEM: same attribution for the full suite
+      const shown = new Set(checks.filter((c) => touchedExcused.includes(c.name)).flatMap((c) => c.ids ?? [])), fa = attributeFullSuite(ctx.repoDir, ctx.baseSha, read === null ? [] : full, blockedIds, changed, symbols, shown); preRed.names.push(...fa.preExistingChecks); preRed.ids.push(...fa.preExistingIds); attr.introducedChecks.push(...fa.introducedChecks); attr.line = [attr.line, fa.line].filter(Boolean).join("; ") || null; notExcused.push(...whyFullSuiteNotExcused(ctx.repoDir, ctx.baseSha, full, changed, fa.preExistingChecks, blockedIds, shown)); // REPOMEM: same attribution for the full suite
       for (const c of full) { // UNSTARTED: a full suite whose every test stopped on the same start error as on the base commit ran nothing on either side: not run here, never the change's
         if (c.result !== "fail" || !c.unstarted || preRed.names.includes(c.name) || baseUnstarted(ctx.repoDir, ctx.baseSha, c.cmd) !== c.unstarted) continue;
         c.result = "not_run"; c.reason = `${UNSTARTED_REASON}: ${c.unstarted}`; const k = checks.find((x) => x.name === c.name && suites.has(x)); if (k) { k.result = "not_run"; k.reason = c.reason; delete k.ids; delete k.first_error; }

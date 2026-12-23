@@ -193,7 +193,7 @@ async function attestFileCmd(path: string, deps: VerifyDeps, rec: ExplainRec, ma
   let note = "";
   if (a.verdict === "VERIFIED") { // S3: the same seal-drift check verify by run id and by receipt make; with no checkout beside the file, say it was not made
     const rp = join(dirname(path), "receipt.json");
-    const drift = (() => { try { return sealDrift(rp, JSON.parse(readFileSync(rp, "utf8"))); } catch { return null; } })();
+    const drift = driftOf(rp);
     if (drift) a = { verdict: drift.verdict, reasons: [drift.reason] };
     else if (!checkoutOf(rp)) note = " (head drift not checked: no checkout beside this file)";
   }
@@ -207,6 +207,11 @@ async function attestFileCmd(path: string, deps: VerifyDeps, rec: ExplainRec, ma
   for (const r of a.reasons) process.stdout.write(`  ${r}\n`);
   if (a.summary) process.stdout.write(`${a.summary}\n`);
   return EXIT_BY_VERDICT[a.verdict];
+}
+/** sealDrift for a receipt on disk. A check that could not run is UNCHECKED with the reason, never "no drift". */
+function driftOf(receiptPath: string): ReturnType<typeof sealDrift> {
+  try { return sealDrift(receiptPath, JSON.parse(readFileSync(receiptPath, "utf8"))); }
+  catch (e) { return { verdict: "UNCHECKED", reason: `the receipt could not be compared with this checkout: ${(e as Error).message.split("\n")[0]}` }; }
 }
 /** The checkout a run's receipt sits in (<repo>/.loki/runs/<id>/receipt.json with <repo>/.git present), or null: where seal drift can be compared. */
 function checkoutOf(receiptPath: string): string | null {
@@ -285,7 +290,7 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
   if (isPath && (basename(receiptPath) === ATTEST_FILE || (basename(receiptPath) !== "receipt.json" && isAttestationFile(receiptPath)))) return attestFileCmd(receiptPath, deps, rec, ma.raw !== null); // C1: an attestation given as the file; that name is always the attestation verifier's, whatever it holds (S2)
   const bad = byRunId ? (runIdGuard(receiptPath, runId) ?? signedRunIdProblem(receiptPath, runId)) : null; // INTEL-1b: an envelope found under a run id must be for that run; a receipt must carry the run id it is found under
   if (bad) return (rec.verdict = "TAMPERED", rec.reasons = [bad], process.stdout.write(`run: ${runId}\nverdict: TAMPERED\n  ${bad}\n`), 1);
-  let result = await verifyReceipt(receiptPath, deps); if (result.verdict === "VERIFIED" || result.verdict === "UNSIGNED") { const d = (() => { try { return sealDrift(receiptPath, JSON.parse(readFileSync(receiptPath, "utf8"))); } catch { return null; } })(); if (d) result = { verdict: d.verdict, reasons: [d.reason] }; } // P12-01
+  let result = await verifyReceipt(receiptPath, deps); if (result.verdict === "VERIFIED" || result.verdict === "UNSIGNED") { const d = driftOf(receiptPath); if (d) result = { verdict: d.verdict, reasons: [d.reason] }; } // P12-01
   if (ma.raw !== null) result = applyMaxAge(result, receiptPath, ma.raw, ma.seconds, (deps.now ?? Date.now)());
   if ((result.verdict === "VERIFIED" || result.verdict === "UNSIGNED") && existsSync(join(dirname(receiptPath), ATTEST_FILE))) { // C1: an attestation beside the receipt is checked; none present changes nothing
     const a = await verifyAttestation(join(dirname(receiptPath), ATTEST_FILE), attestDeps(deps));

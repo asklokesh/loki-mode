@@ -1675,9 +1675,11 @@ export function wallPathProblem(repoDir: string, relPath: string): string | null
   const rel = normalize(relPath);
   if (isAbsolute(rel) || rel.split(sep).includes("..")) return `Wall path outside the repo: ${relPath}`;
   let cur = repoDir;
-  for (const part of dirname(rel) === "." ? [] : dirname(rel).split(sep)) { cur = join(cur, part); try { const st = lstatSync(cur); if (st.isSymbolicLink() || !st.isDirectory()) return `Wall path crosses a symlink or non-directory: ${relPath}`; } catch { return null; } }
-  try { return lstatSync(join(repoDir, rel)).isSymbolicLink() ? `Wall path is a symlink: ${relPath}` : null; } catch { return null; }
+  for (const part of dirname(rel) === "." ? [] : dirname(rel).split(sep)) { cur = join(cur, part); try { const st = lstatSync(cur); if (st.isSymbolicLink() || !st.isDirectory()) return `Wall path crosses a symlink or non-directory: ${relPath}`; } catch (e) { return unreadWall(e, relPath); } }
+  try { return lstatSync(join(repoDir, rel)).isSymbolicLink() ? `Wall path is a symlink: ${relPath}` : null; } catch (e) { return unreadWall(e, relPath); }
 }
+/** A path that is not there yet is safe to write; one that cannot be looked at is not. */
+const unreadWall = (e: unknown, relPath: string): string | null => ((e as NodeJS.ErrnoException).code === "ENOENT" ? null : `Wall path cannot be checked (${(e as NodeJS.ErrnoException).code ?? "error"}): ${relPath}`);
 export interface SealedWallFile { rel: string; bytes: Buffer; runner?: RunnerName }
 /** Reads a unit's sealed Wall as the receipt recorded it: each sealed copy (sealedWallCopy) must hash to receipt.wall.files[].sha256, else a problem (the caller treats it as a failing Wall). Same sources as publishableWall and verify's wallTamperProblem. */
 export function loadSealedWall(runDir: string, unitRepoDir: string): { files: SealedWallFile[]; problems: string[]; receiptMissing?: true } {
