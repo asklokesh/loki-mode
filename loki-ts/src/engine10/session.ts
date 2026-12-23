@@ -1,7 +1,7 @@
 // E-07: SessionRunner. Runs one provider session in its own OS process group so the whole tree can be killed together at limitS (ENGINE.md 10). E-32: the child re-enters via cli.ts's `engine10 session` route.
 import { REPO_ROOT } from "../util/paths.ts";
 import { maskCaptured, maskForModel, maskTokens } from "../util/redact.ts";
-import { readRunning, RUNNING_STALE_S, runningFilePath, runningNow, type RunningCommand } from "../runner/sdk_stream_parser.ts";
+import { coldFields, readRunning, RUNNING_STALE_S, runningFilePath, runningNow, type RunningCommand } from "../runner/sdk_stream_parser.ts";
 import { createWatchdog, sessionKillsS, stallThresholdS } from "../runner/watchdog.ts";
 import { classifyExitCause, hangGuard, SAFE_BUN_FLAGS, setWatchSink } from "../runner/worker_proc.ts"; export { classifyExitCause }; // exit-code table lives with MAX_TURNS_EXIT in worker_proc.ts
 import { limitMarkerTail, neutralizeEngineMarkers, sdkAuthCause } from "../runner/retry_class.ts";
@@ -512,7 +512,7 @@ export function recordCost(cfg: SessionRunnerConfig, opts: SessionRunOptions, st
   const unmeasured = tokensUnmeasured(c); // the predicate writeEfficiencyRecord shares: a session without usage emits no token keys, so the control plane never reads a missing session as 0
   cfg.emit?.("cost", opts.stage, {
     session_id: opts.iterationId, model, ...(answeredBy(dest).length > 0 ? { answered_by: answeredBy(dest) } : {}), usd: c.usd, duration_ms: Math.round(durationS * 1000), ...(ambiguous ? { resume: "ambiguous" } : {}), ...(unmeasured ? {} : { input_tokens: c.input_tokens, output_tokens: c.output_tokens,
-    cache_read_tokens: c.cache_read_tokens, cache_creation_tokens: c.cache_creation_tokens }), ...(pparts ? { prefix_sha: prefixSha(pparts), prefix_parts: pparts } : {}), source: c.unmetered ? UNMETERED : c.source || "not measured", ...(pcost?.estimated ? { estimated: true, cost_basis: pcost.cost_basis } : {}), ...(pcost?.unmeasured_reason ? { unmeasured_reason: pcost.unmeasured_reason, cost_basis: pcost.cost_basis } : {}), ...(effort ? { effort } : {}), ...routedCostFields(dest),
+    cache_read_tokens: c.cache_read_tokens, cache_creation_tokens: c.cache_creation_tokens }), ...(pparts ? { prefix_sha: prefixSha(pparts), prefix_parts: pparts } : {}), source: c.unmetered ? UNMETERED : c.source || "not measured", ...(pcost?.estimated ? { estimated: true, cost_basis: pcost.cost_basis } : {}), ...(pcost?.unmeasured_reason ? { unmeasured_reason: pcost.unmeasured_reason, cost_basis: pcost.cost_basis } : {}), ...(effort ? { effort } : {}), ...routedCostFields(dest), ...coldFields(dest),
   });
 }
 const boundarySaid = new Set<string>(); // the refusals this process has already printed
