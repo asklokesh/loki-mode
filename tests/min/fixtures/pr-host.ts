@@ -73,3 +73,21 @@ check(calls.filter((c) => c.what === "status").length === 1, "P6 the receipt sta
   refuse = true; const no1 = await stage();
   check(no1.status === "completed" && JSON.stringify(no1.data["not_proven"] ?? []).includes("the open pull request kept its old body: the host said no"), "P7b a host that refuses the new text is said in the result", JSON.stringify(no1.data).slice(0, 500));
 }
+
+// A reply that went out while the resolve failed is finished by the next call, on the real GitHub adapter with a stub gh.
+{
+  const G = join(D, "threads"), { githubAdapter } = await import(`${src}/integrations/github.ts`);
+  execFileSync("git", ["init", "-q", G]); execFileSync("git", ["-C", G, "remote", "add", "origin", "https://github.com/acme/calc.git"]);
+  const mine = (body: string) => ({ body, viewerDidAuthor: true }), thread = (id: string, ...more: unknown[]) => ({ id: `T-${id}`, isResolved: false, comments: { nodes: [mine(`<!-- loki-finding:${id} -->`), mine(`<!-- loki-closed:${id} -->`), ...more], pageInfo: { hasNextPage: false } } });
+  const sent: string[] = []; let readable = true;
+  const gh = async (argv: string[]) => {
+    const q = argv.join(" ");
+    if (q.includes("mutation(")) { sent.push(q); return { code: 0, stdout: "{}", stderr: "" }; }
+    return readable ? { code: 0, stderr: "", stdout: JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [thread("a1"), thread("b2", { body: "why?", viewerDidAuthor: false })] } } } } }) } : { code: 1, stdout: "", stderr: "boom" };
+  };
+  const ask = { repoDir: G, pinnedOrigin: "https://github.com/acme/calc.git", change: "7", head: "a".repeat(40), rows: [] };
+  const one = await githubAdapter({ gh }).placeFindings!({ ...ask, closed: [] });
+  check(one.ok && one.value.settled.join() === "a1" && sent.length === 1 && sent[0]!.includes("resolveReviewThread") && sent[0]!.includes("T-a1"), "P8 a replied thread is resolved with no second reply, and one a person wrote in stays open", JSON.stringify([one, sent]));
+  readable = false; const two = await githubAdapter({ gh }).placeFindings!({ ...ask, closed: [{ id: "a1", text: "Closed." }] });
+  check(two.ok && two.value.skipped.length === 1 && /could not be read/.test(two.value.skipped[0]!.why), "P9 an unreadable thread list is returned with its reason", JSON.stringify(two));
+}
