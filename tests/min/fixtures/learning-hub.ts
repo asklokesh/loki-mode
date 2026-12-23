@@ -49,7 +49,7 @@ ten.createOrg(hub.db, { id: "beta" }); ten.addProjectRepos(hub.db, { orgId: "bet
 sqlite.query("insert into local_repos (source_id, realpath, name, discovered_at) values (?, ?, ?, ?)").run("s-api", repoDir, "api", new Date().toISOString());
 const person = (org: string, id: string, role: string): string => {
   ten.createUser(hub.db, { id }); ten.setMembership(hub.db, { orgId: org, userId: id, role });
-  return ten.createToken(hub.db, { orgId: org, name: `t-${id}`, userId: id }).token as string;
+  return ten.createToken(hub.db, { orgId: org, name: `t-${id.slice(0, 40)}`, userId: id }).token as string;
 };
 const api = async (method: string, path: string, tok: string, body?: unknown, headers: Record<string, string> = {}) => {
   const r = await fetch(`http://127.0.0.1:${server.port}${path}`, { method, headers: { authorization: `Bearer ${tok}`, ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -114,7 +114,7 @@ await row("H6 a viewer gets can_act false and every can empty", async () => {
 });
 await row("H7 an allow under the bar answers 409 with the record's sentence", async () => {
   const r = await api("POST", "/v1/learning/alone/allow", OWNER, { repo: "acme/api", kind: "docs" });
-  eq([r.status, r.json], [409, { error: UNDER, code: "refused" }], "answer");
+  eq([r.status, r.json.error, r.json.code], [409, UNDER, "refused"], "answer"); // the four plain parts of every error came with 13.18.0 and are read by the error-words legs
   eq(rows().at(-1)!.result, "refused", "audit row");
 });
 await row("H10 an allow is signed with a name the signed record takes: the signed-in person's own", async () => { // plant: pass the actor's label (user:cy@acme), which no signed line takes
