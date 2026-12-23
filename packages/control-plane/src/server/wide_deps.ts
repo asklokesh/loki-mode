@@ -16,7 +16,7 @@ import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
 import { safeGit } from "../../../../loki-ts/src/util/safe_git.ts";
 import { liveRun, stopOrderOf, stopRunNow } from "../../../../loki-ts/src/util/run_control.ts";
 import { runOwnerAlive } from "../../../../loki-ts/src/util/run_pid.ts";
-import { askModel, closedWords, findRun, GONE, keepRequest, keepsItself, priorStart, removedNames, seldom, startOf } from "../../../../loki-ts/src/wide/local_deps.ts";
+import { askModel, closedWords, findRun, GONE, keepRequest, keepsItself, priorStart, removedNames, seldom, startOf, startOver } from "../../../../loki-ts/src/wide/local_deps.ts";
 import { isGoodLabel } from "../../../../loki-ts/src/wide/counts.ts";
 import { step } from "../../../../loki-ts/src/wide/machine.ts";
 import { allRefs, appendEvent, changeIdOf, load, locked, save, type WideRef } from "../../../../loki-ts/src/wide/record.ts";
@@ -300,9 +300,10 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       if (!row) {
         if (t.request_id === null) return none;
         const rq = requests.get(t.request_id), v = rq ? requests.view(rq) : null;
-        if (v ? v.state === "starting" || v.state === "running" : startOf(rec, t.request_id)?.alive !== false) return none;
+        const over = v ? (v.state === "starting" || v.state === "running" ? null : { why: v.reason }) : startOver(rec, item.repo, t.request_id, t.started_at);
+        if (!over) return none;
         // the process ended and no run began: the reason is all there is to say
-        return { ...none, ended: true, waits: v?.reason ?? "Loki ended before a run began." };
+        return { ...none, ended: true, waits: over.why ?? "Loki ended before a run began." };
       }
       const base = { source_id: row.sourceId, run_id: row.runId };
       const word = row.verdict === null ? null : effectiveVerdict({ verdict: row.verdict, tampered: row.tampered === 1, attested: row.attested === 1, sig_checked: row.sigChecked === 1 });
