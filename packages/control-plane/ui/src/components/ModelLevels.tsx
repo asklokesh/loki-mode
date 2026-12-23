@@ -1,6 +1,6 @@
 // The level table and the Choose for me switch. New file: a part of its own that Settings places.
 import { useCallback, useEffect, useState } from "react";
-import { getLevels, type LevelsAnswer } from "../lib/model_levels";
+import { getChoiceOf, getLevels, type LevelsAnswer } from "../lib/model_levels";
 import { getSwitches, setSwitch } from "../lib/switches";
 import { Button, Switch } from "./Controls";
 import { Empty, ErrorNote, Loading, Tag } from "./Status";
@@ -15,6 +15,18 @@ const COLUMNS: Column<LevelRow>[] = [
   { key: "kept", label: "Held up", cell: (r) => r.kept_text },
   { key: "cost", label: "Cost per kept change", num: true, cell: (r) => (r.enough ? r.cost_per_kept : "") },
 ];
+
+/** The model that built one run and why; nothing when none was picked or choosing is off. */
+export function BuiltBy(p: { runId: string }) {
+  const [say, setSay] = useState("");
+  useEffect(() => {
+    let live = true;
+    setSay("");
+    getChoiceOf(p.runId).then((a) => { if (live) setSay(a.say); }, () => { /* off, or an older Hub: the line is left out */ });
+    return () => { live = false; };
+  }, [p.runId]);
+  return say ? <p className="lk-f3">{say.replace(/^b/, "B")}</p> : null;
+}
 
 export function ModelLevels() {
   const [data, setData] = useState<{ levels: LevelsAnswer; switches: Switches } | null>(null);
@@ -42,7 +54,7 @@ export function ModelLevels() {
             empty={<Empty title="No work by any model in this period" />} />
           <p className="lk-f3">{data.levels.note}</p>
           <p>Choose for me <Switch label="Choose for me" checked={on} disabled={busy || !data.switches.can.set} onChange={choose} /></p>
-          <p className="lk-f3">When on, Loki names the model it would choose for each kind of change here; it does not yet change which model a run uses, and the checker's models are never chosen.</p>
+          <p className="lk-f3">When on, Loki picks the builder's model as work starts here or on a machine joined to this Hub. A model that a person or the project names always wins, and the checker's models are never chosen.</p>
         </>
       )}
     </section>
