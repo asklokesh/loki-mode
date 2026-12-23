@@ -15,7 +15,7 @@ import { currentLabel } from "../engine10/types.ts";
 import { wideOfChange } from "../wide/types.ts";
 import { causeOf, kindOfRun, rowsOf } from "./compute.ts";
 import { settledOf, stayedOf } from "./kept.ts";
-import { stageRows, type PieceTimes, type StageSpan, type StagesAnswer } from "./stages.ts";
+import { stageRows, type PieceTimes, type StageCost, type StageSpan, type StagesAnswer } from "./stages.ts";
 import { lastDays, type Deploy, type Facts, type Piece, type Pr, type Try } from "./types.ts";
 
 /** The pull request a run opened, as the repository record last read it. */
@@ -61,13 +61,26 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
   return { now: iso, pieces: [...groups.values()], deploys, ship_records: lines.length > 0 ? 1 : 0, read_at: { runs: iso, prs: [...outcomes.values()].map((o) => o.read_at).sort().pop() ?? null }, late: [], removed_runs: 0 };
 }
 
-/** Where the time of the pieces delivered in the last `days` went, from this checkout's run logs. Nothing here records when work was asked for, so that
+/** The dollars of one run, one entry per cost event. A session that asked for its own agents says so on its session.started. */
+function costsOf(run: string, events: ReturnType<typeof readEvents>): StageCost[] {
+  const own = new Set(events.filter((e) => e.type === "session.started" && !!e.data["ultracode"]).map((e) => e.data["session_id"]));
+  return events.filter((e) => e.type === "cost").map((e) => {
+    const { session_id, usd, duration_ms, source } = e.data;
+    // an unpriced session is written as a placeholder zero: not a measured figure
+    const measured = typeof usd === "number" && !(source === "cli-invoker-unmetered" && usd === 0);
+    return { run, stage: e.stage ?? "", session: typeof session_id === "string" ? session_id : "", usd: measured ? usd : null, seconds: typeof duration_ms === "number" ? duration_ms / 1000 : null, own_agents: own.has(session_id) };
+  });
+}
+
+/** Where the time and dollars of the pieces delivered in the last `days` went, from this checkout's run logs. Nothing here records when work was asked for, so that
  *  moment stays null and the wait before a start is not measured. Live is the first deploy of the piece at or after the merge that the ship record calls live. */
 export function localStages(repoDir: string, days = 30, now: number = Date.now()): StagesAnswer {
   const facts = localFacts(repoDir, now);
-  const delivered = new Set(rowsOf("delivered", facts, {}, lastDays(days, now)).map((r) => r.piece_id));
+  const period = lastDays(days, now);
+  const delivered = new Set(rowsOf("delivered", facts, {}, period).map((r) => r.piece_id));
   const dirs = new Map(repoRuns(repoDir).map((r) => [r.id, r.dir] as const));
   const pieces: PieceTimes[] = [], spans: StageSpan[] = [], fullSuite: { run: string; seconds: number }[] = [];
+  const costs: StageCost[] = [];
   for (const p of facts.pieces.filter((x) => delivered.has(x.id))) {
     const merged = p.pr?.merged_at ?? null;
     const live = merged === null ? [] : facts.deploys.filter((d) => d.piece_id === p.id && d.status === "live" && Date.parse(d.at) >= Date.parse(merged)).map((d) => d.at).sort();
@@ -77,7 +90,9 @@ export function localStages(repoDir: string, days = 30, now: number = Date.now()
       const dir = dirs.get(t.run_id);
       if (!dir) continue;
       const run = `${t.source_id}/${t.run_id}`;
-      for (const e of readEvents(join(dir, "events.jsonl"))) {
+      const events = readEvents(join(dir, "events.jsonl"));
+      costs.push(...costsOf(run, events));
+      for (const e of events) {
         if ((e.type !== "stage.completed" && e.type !== "stage.failed") || !e.stage) continue;
         const data = e.data as { duration_s?: unknown; checks?: unknown } | undefined;
         if (typeof data?.duration_s === "number") spans.push({ run, stage: e.stage, seconds: data.duration_s });
@@ -88,5 +103,13 @@ export function localStages(repoDir: string, days = 30, now: number = Date.now()
       }
     }
   }
-  return stageRows(pieces, spans, fullSuite);
+  // the money of the period's runs whose piece was not delivered; a run with an unpriced session has no full figure, so it sums what was priced
+  const notDelivered = facts.pieces.filter((x) => !delivered.has(x.id)).flatMap((p) => p.tries)
+    .filter((t) => t.started_at !== null && t.started_at >= period.from && t.started_at < period.to)
+    .map((t) => {
+      const run = `${t.source_id}/${t.run_id}`, dir = dirs.get(t.run_id);
+      const priced = dir ? costsOf(run, readEvents(join(dir, "events.jsonl"))).flatMap((c) => (c.usd === null ? [] : [c.usd])) : [];
+      return { run, usd: priced.length ? priced.reduce((n, usd) => n + usd, 0) : null };
+    });
+  return stageRows(pieces, spans, fullSuite, costs, notDelivered);
 }
