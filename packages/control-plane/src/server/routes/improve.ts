@@ -8,7 +8,7 @@
 // back; allow a kind of change or take that back). The loop, the policy and their sentences are loki-ts's (metrics/improve_loop.ts, ship/merge_policy.ts,
 // metrics/scorecard.ts); here they are held to the caller's organisation, an act is for a person only, and each act leaves one audit row.
 //
-// And it reads reviews by itself (13.29.0): once a change's pull request is merged or closed, what the reviewers wrote is stored as proposed notes
+// And it reads reviews by itself (13.29.0): once a change's pull request is merged or closed (closed without merging too), what the reviewers wrote is stored as proposed notes
 // (loki-ts util/pr_lessons.ts learnFromPr, which starts no model call; a proposed note reaches no run until a person approves it).
 import { readFileSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
@@ -152,8 +152,12 @@ const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\/?$/;
 const READ_MS = 60_000;
 const STARTED = new Date().toISOString();
 
+/** What a look at a closed, unmerged pull request says in its note (the words learnFromPr's reasons use); how the read counts it apart. */
+const CLOSED_WORDS = "was closed without merge";
+
 /** One pass: every merged or closed pull request with a checkout here and no look yet, one at a time. A failed look is tried again when the
- *  pull request's state was read again after it, and once after this Hub starts again: a merged one's state is never read again. A closed, unmerged one is read only where LOKI_LESSONS_REJECTED=1, as learnFromPr requires. */
+ *  pull request's state was read again after it, and once after this Hub starts again: a merged one's state is never read again. A closed, unmerged
+ *  one is read like a merged one, and once more if it is later reopened and merged. */
 export async function readReviews(db: Db, sqlite: Database, started = STARTED): Promise<void> {
   if (!approvalOn()) return; // a note would be read by runs with nobody's yes
   const owner = (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
@@ -162,14 +166,14 @@ export async function readReviews(db: Db, sqlite: Database, started = STARTED): 
   for (const r of rows) {
     const m = PR_URL.exec(r.pr_url);
     if (!m) continue;
-    if (r.state.toLowerCase() === "closed" && process.env["LOKI_LESSONS_REJECTED"] !== "1") continue;
     const org = r.org_id ?? owner, repo = m[1]!, pr = Number(m[2]), key = `${org}\0${repo}\0${pr}`;
     if (seen.has(key)) continue;
     seen.add(key);
     if (org !== owner && tenantOf(db, repo) !== org) continue;
     if (stoppedFor(sqlite, { org })) continue;
-    const look = sqlite.query("select state, at from learn_looks where org_id = ? and repo = ? and pr = ?").get(org, repo, pr) as { state: string; at: string } | null;
-    if (look && (look.state === "read" || (r.checked_at <= look.at && look.at >= started))) continue;
+    const look = sqlite.query("select state, note, at from learn_looks where org_id = ? and repo = ? and pr = ?").get(org, repo, pr) as { state: string; note: string | null; at: string } | null;
+    const mergedSince = r.state.toLowerCase() === "merged" && !!look?.note?.includes(CLOSED_WORDS);
+    if (look && !mergedSince && (look.state === "read" || (r.checked_at <= look.at && look.at >= started))) continue;
     const dir = repoDirsOf(db, repo)[0];
     if (!dir) continue;
     const row = (result: "intent" | "ok" | "failed", say: string): void => {
@@ -180,7 +184,7 @@ export async function readReviews(db: Db, sqlite: Database, started = STARTED): 
     try {
       const got = await learningIo.learn(dir, `${repo}#${pr}`);
       added = got.added;
-      note = got.reason ? cleanQuoted(got.reason, 300) : null;
+      note = got.reason ? cleanQuoted(got.reason, 300) : got.closed ? `${repo}#${pr} ${CLOSED_WORDS}` : null;
     } catch (e) {
       state = "failed";
       note = why(e);
@@ -197,17 +201,20 @@ export interface LearningRead { changes: number; notes_waiting: number; last_at:
 
 /** What GET /v1/learning says about the reviews of one repository. */
 function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | null): { read: LearningRead; review_notes: ReviewNote[] } {
-  let changes = 0, last_at: string | null = null;
+  let changes = 0, closed = 0, last_at: string | null = null;
   try {
-    const got = sqlite.query("select count(*) n, max(at) last_at from learn_looks where org_id = ? and lower(repo) = lower(?) and state = 'read'").get(org, repo) as { n: number; last_at: string | null } | null;
+    // a closed pull request that is not Loki's was skipped, not read: it counts in neither number
+    const got = sqlite.query("select count(*) n, sum(case when instr(coalesce(note, ''), ?) > 0 then 1 else 0 end) closed, max(at) last_at from learn_looks where org_id = ? and lower(repo) = lower(?) and state = 'read' and instr(coalesce(note, ''), 'is not a Loki PR') = 0").get(CLOSED_WORDS, org, repo) as { n: number; closed: number | null; last_at: string | null } | null;
     changes = Number(got?.n ?? 0);
+    closed = Number(got?.closed ?? 0);
     last_at = got?.last_at ?? null;
   } catch { /* a store without the table has read nothing */ }
   const waiting = dir ? loadLessons(dir).filter((l) => l.approval?.state === "proposed" && l.source?.pr.toLowerCase().startsWith(`${repo.toLowerCase()}#`)) : [];
   const onBase = dir && waiting.length ? approvedOnBase(dir) : new Set<string>();
-  const review_notes = waiting.filter((l) => !onBase.has(l.id)).map((l) => ({ id: l.id, text: cleanQuoted(l.text, 4000), pr_url: l.source.pr_url, number: Number(l.source.pr.split("#")[1]), shown: textSha(l.text), from: l.id.startsWith("tb-") ? "taken_back" as const : "review" as const }));
+  const review_notes = waiting.filter((l) => !onBase.has(l.id)).map((l) => ({ id: l.id, text: `${l.kind === "rejected" && !l.id.startsWith("tb-") ? `From pull request ${Number(l.source.pr.split("#")[1])}, which was closed without merging. ` : ""}${cleanQuoted(l.text, 4000)}`, pr_url: l.source.pr_url, number: Number(l.source.pr.split("#")[1]), shown: textSha(l.text), from: l.id.startsWith("tb-") ? "taken_back" as const : "review" as const }));
   const n = review_notes.length;
-  const counted = changes ? `Loki read the review of ${changes} ${changes === 1 ? "change" : "changes"}; ${n} ${n === 1 ? "note waits" : "notes wait"} for you.` : n ? `${n} ${n === 1 ? "note waits" : "notes wait"} for you.` : "Loki has read no review yet.";
+  const waits = `${n} ${n === 1 ? "note waits" : "notes wait"} for you.`;
+  const counted = changes ? `Read ${changes} pull ${changes === 1 ? "request" : "requests"}: ${changes - closed} merged, ${closed} closed without merging. ${waits}` : n ? waits : "Loki has read no review yet.";
   const say = approvalOn() ? counted : "Loki does not read reviews by itself here: LOKI_PR_LESSONS_APPROVAL is off, so a run would read a note nobody approved.";
   return { read: { changes, notes_waiting: n, last_at, say }, review_notes };
 }
