@@ -169,12 +169,37 @@ function WrongCall({ a, mine, onDone }: { a: NeedAction; mine: RiskView["mine"];
         </form>
       ) : null}
       <Said said={msg} />
+      {mine === "too_high" ? <p className="lk-f2">Kept. Loki does not lower a level from a call.</p> : null}
+    </div>
+  );
+}
+
+/** After "too low": the server's offer to always look at a folder. One press shows the expected cost, a second starts the work. */
+function Protect({ p, run }: { p: { glob: string; text: string; shown: string }; run: NeedAction["body"] }) {
+  const [cost, setCost] = useState<string | null>(null), [done, setDone] = useState(false);
+  const { busy, said: msg, act } = useAct(() => {});
+  const ask = () => void act(async () => {
+    const r = await sendJson<{ expected: string }>("POST", "/v1/needs/protect", run);
+    setCost(r.expected);
+    return "";
+  });
+  const start = () => void act(async () => {
+    const r = await sendJson<{ say: string }>("POST", "/v1/needs/protect", { ...run, yes: true, shown: p.shown });
+    return r.say;
+  }).then((ok) => { if (ok) setDone(true); });
+  return (
+    <div className="lk-field">
+      <p className="lk-text">{p.text}</p>
+      {cost ? <p className="lk-f2">{cost}</p> : null}
+      {done ? null : <div className="lk-line">{cost ? <><Button kind="main" disabled={busy} onClick={start}>Yes, start it</Button><Button kind="plain" onClick={() => setCost(null)}>Cancel</Button></> : <Button disabled={busy} onClick={ask}>Always look here</Button>}</div>}
+      <Said said={msg} />
     </div>
   );
 }
 
 /** How closely to read one change: why, where to look first, what was not looked at, the record of its kind, and, under Details, the button that says Loki read it wrong. */
 function Reading({ r, onDone }: { r: RiskView; onDone: () => void }) {
+  const protect = (r as RiskView & { protect?: { glob: string; text: string; shown: string } | null }).protect;
   return (
     <section className="lk-field" data-testid="reading">
       <h3 className="lk-label">How closely to read it</h3>
@@ -188,7 +213,7 @@ function Reading({ r, onDone }: { r: RiskView; onDone: () => void }) {
       ) : null}
       <h3 className="lk-label">Not looked at</h3>
       {r.not_checked.length > 0 ? <ul className="lk-left">{r.not_checked.map((x, i) => <li key={i}><Icon id="dash" tone="f3" /><span>{x}</span><span /></li>)}</ul> : <p className="lk-f2">{NOTHING_LEFT_OUT}</p>}
-      <details><summary>Details</summary><div className="lk-field"><p>{recordSay(r.record)}</p><WrongCall a={r.wrong_call} mine={r.mine} onDone={onDone} /></div></details>
+      <details><summary>Details</summary><div className="lk-field"><p>{recordSay(r.record)}</p><WrongCall a={r.wrong_call} mine={r.mine} onDone={onDone} />{protect && !r.wrong_call.instead ? <Protect key={protect.shown} p={protect} run={r.wrong_call.body} /> : null}</div></details>
     </section>
   );
 }
