@@ -6,7 +6,7 @@ import { createHash, createPublicKey, sign, verify, type KeyObject } from "node:
 import { atomicWriteText } from "./atomic.ts";
 import { sealedWallDir } from "./check_result.ts";
 import { kidOf, loadSigningKey, pubFor } from "./receipt_signer.ts";
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import type { EventEnvelope } from "../engine10/types.ts";
 
@@ -116,6 +116,13 @@ function inCheckout(dir: string): boolean {
   }
 }
 
+const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|go|rs|java|kts?|rb|php|cs|swift|scala|c|cc|cpp|h|hpp|exs?|clj|dart|lua|sh)$/;
+/** True when `repo` holds code, at its top or up to two folders down: a project folder, not a receipt handed over alone. A folder that cannot be listed counts as one. */
+function holdsCode(repo: string, depth = 2): boolean {
+  let entries; try { entries = readdirSync(repo, { withFileTypes: true }); } catch { return true; }
+  return entries.some((e) => !e.name.startsWith(".") && e.name !== "node_modules" && (e.isDirectory() ? depth > 0 && holdsCode(join(repo, e.name), depth - 1) : SOURCE_FILE.test(e.name)));
+}
+
 /** Paths changed since the seal (head_sha..HEAD) that the sealed diff (base_sha..head_sha) also touched. A moved HEAD with no overlap is benign (empty list).
  *  Null when the sealed diff cannot be established (no usable base_sha, repo error, empty sealed diff): the caller then treats any HEAD move as drift. */
 function overlap(repo: string, base: unknown, sealedHead: string, head: string): string[] | null {
@@ -174,8 +181,8 @@ export function sealDrift(given: string, r: Obj, env: NodeJS.ProcessEnv = proces
   if (repo && env["LOKI_VERIFY_ALLOW_HEAD_DRIFT"] !== "1" && typeof r["head_sha"] === "string") {
     let head = "";
     try { head = safeGit(repo, ["rev-parse", "HEAD"]).trim(); } catch { /* head stays empty */ }
-    // A receipt handed over alone, in no checkout, is read as before. In a checkout, a HEAD nobody can read is never "no drift".
-    if (head === "") return inCheckout(repo) ? { verdict: "UNCHECKED", reason: `the checkout could not be read (git did not run or could not answer), so this receipt was not compared with it. Run "git -C ${repo} rev-parse HEAD" to see why, then verify again (LOKI_VERIFY_ALLOW_HEAD_DRIFT=1 accepts)` } : null;
+    // A receipt handed over alone, in no checkout and beside no code, is read as before. In a checkout, or a project folder that lost its .git, a HEAD nobody can read is never "no drift".
+    if (head === "") return inCheckout(repo) || holdsCode(repo) ? { verdict: "UNCHECKED", reason: `the checkout could not be read (git did not run, could not answer, or the folder has no .git), so this receipt was not compared with it. Run "git -C ${repo} rev-parse HEAD" to see why, then verify again (LOKI_VERIFY_ALLOW_HEAD_DRIFT=1 accepts)` } : null;
     if (head !== r["head_sha"] && !onlyWallPublish(repo, r, r["head_sha"], head)) {
       const claims = claimsWallPublish(repo, r, r["head_sha"], head);
       if (claims === null) return { verdict: "UNCHECKED", reason: `head drift: the commits between the sealed head ${r["head_sha"]} and HEAD ${head} could not be read (LOKI_VERIFY_ALLOW_HEAD_DRIFT=1 accepts)` };

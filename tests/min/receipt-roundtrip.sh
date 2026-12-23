@@ -164,6 +164,9 @@ r="$(PATH="$W/nogit:$PATH" verdict --pubkey "$W/pubkey.jwk" "$W/co/.loki/runs/r1
 [ "$r" = "2 UNCHECKED" ] && ok "git cannot run in a checkout: UNCHECKED rc 2 (never VERIFIED)" || bad "verify with a git that cannot run gave: $r"
 r="$(PATH="$W/nogit:$PATH" verdict --pubkey "$W/pubkey.jwk" "$W/alone/.loki/runs/r1/receipt.json")"
 [ "$r" = "0 VERIFIED" ] && ok "receipt handed over in no checkout: VERIFIED as before" || bad "a receipt in no checkout gave: $r"
+mkdir -p "$W/lost"; cp -R "$W/alone/.loki" "$W/lost/"; echo 'export const a = 1;' > "$W/lost/calc.ts"
+r="$(verdict --pubkey "$W/pubkey.jwk" "$W/lost/.loki/runs/r1/receipt.json")"
+[ "$r" = "2 UNCHECKED" ] && ok "a project folder that lost its .git: UNCHECKED rc 2 (never VERIFIED)" || bad "a project folder with no .git gave: $r"
 
 # ---- FR08: proof passport, review queue, merge gate ----
 PP="$T/pp"
