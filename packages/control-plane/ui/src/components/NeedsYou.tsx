@@ -220,6 +220,8 @@ const factsOf = (n: Need): string => [repoName(n.repo), n.short ?? firstSentence
 
 /** What a need is waiting for, drawn in the side panel: its question, its result and what to do now, its items, its promises, its reading and the buttons the server listed. */
 function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /** reads the list again: one of several things in the panel was done */ again: () => void; onClose: () => void }) {
+  // words from the pull request (routes/needs.ts withWritten): drawn as text only
+  const wrote = (n as Need & { wrote?: { say: string; text: string } }).wrote;
   const g = groupOf(n), [icon, tone] = GROUP_MARK[g], goal = n.goal, actions = n.actions ?? [], l = n.lines ?? null, label = l ? proofWord(labelText(l.label)) : undefined;
   // a goal's own question goes into the goal's record, as an answer in chat or `loki answer` does; its run is never started again by hand
   const sendTo = goal ? async (answer: string | { decide: true }) => {
@@ -251,6 +253,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
       {n.steps && n.steps.length > 0 ? <ol className="lk-left">{n.steps.map((t, i) => <li key={i}><span className="lk-f3">{i + 1}</span><span>{t}</span><span /></li>)}</ol> : null}
       {n.members && n.members.length > 1 ? <section className="lk-field"><h3 className="lk-label">The {n.members.length} that stand here</h3><ul className="lk-left">{n.members.map((m) => <li key={m.id}><Icon id="stop" tone="f3" /><span>{firstSentence(m.title, 120)}</span>{m.at ? <Time at={m.at} /> : <span />}</li>)}</ul></section> : null}
       {goal && goal.lines.length > 0 ? <Drop n={n} onDone={finish} /> : null}
+      {wrote ? <section className="lk-field"><h3 className="lk-label">{wrote.say}</h3><p className="lk-text">{wrote.text}</p></section> : null}
       {actions.length > 0 ? <ActionButtons actions={actions} onDone={finish} main /> : null}
       {l?.left_raw ? <details><summary>Details</summary><pre className="lk-code">{l.left_raw}</pre></details> : null}
       <FactList items={[["Repository", repoName(n.repo)], ["Asked by", n.asked_by ? <Person key="p" name={n.asked_by} /> : null], ["Updated", n.at ? <Time key="u" at={n.at} /> : null], ["Changes", n.id.startsWith("delivery:") && n.repo ? <a key="ch" href={n.link}>See which</a> : null], ["Pull request", n.pr_url && safeHttpsHref(n.pr_url) ? <a key="pr" href={safeHttpsHref(n.pr_url)!} target="_blank" rel="noopener noreferrer">Open</a> : null]]} />

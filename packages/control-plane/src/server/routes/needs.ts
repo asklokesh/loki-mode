@@ -11,6 +11,8 @@ import { readShip, shipFile, standings, type ReadLine } from "../../../../../lok
 import { readRecords } from "../../../../../loki-ts/src/ship/deliver.ts";
 import { deliveryAsks, personArms, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { canWrite, openPrItems, openReviewComments } from "../../../../../loki-ts/src/util/pr_lessons.ts";
+import { defaultGh, type GhRunner } from "../repos.ts";
 import { recordDir } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { blockedCard } from "../answer.ts";
 import { isAgentActor } from "../agent_actor.ts";
@@ -68,6 +70,8 @@ export interface Need {
   /** What waits for a yes, one by one; empty when the yes is given elsewhere. */
   items: NeedItem[];
   pr_url: string | null;
+  /** What people with write access wrote on the pull request that Loki has not answered. The words are another person's: shown as text only. */
+  wrote?: Wrote;
   goal: { program_id: string; repo: string; /** the run a part's question came from */ run_id: string | null; /** lines Loki proposes to drop */ lines: string[] } | null;
   /** The engine's four lines for a finished run; null for a run that has not ended and for what is not a run. */
   lines: ResultLines | null;
@@ -104,6 +108,7 @@ export interface Need {
   /** The promises of the change that are proven, of how many; null for what is not a change. */
   promises?: { proven: number; total: number } | null;
 }
+export interface Wrote { say: string; text: string }
 /** The six groups of Needs you, in the order the queue stands in (PLAN 4.1). */
 export const NEED_GROUPS = ["harm", "questions", "yes", "review", "stopped", "old"] as const;
 export type NeedGroup = (typeof NEED_GROUPS)[number];
@@ -542,6 +547,64 @@ function gated(ctx: RouteCtx, cards: Need[]): Need[] {
   });
 }
 
+/** What waits to be answered on one open pull request, read the way `loki address` reads it: review threads, review summaries and plain comments of
+ *  people with write access. Nobody else is counted and none of their words are kept. */
+export async function wroteOf(gh: GhRunner, repo: string, num: number): Promise<Wrote | null> {
+  const read = async (args: string[]): Promise<string> => {
+    const r = await gh(args);
+    if (r.code !== 0) throw new Error(`gh exit ${r.code}`);
+    return r.stdout;
+  };
+  const pr = JSON.parse(await read(["api", `repos/${repo}/pulls/${num}`])) as { state?: string; head?: { sha?: string } };
+  if (pr.state !== "open") return null;
+  const head = String(pr.head?.sha ?? "");
+  const issueComments: Rec[] = [];
+  for (let page = 1; ; page++) {
+    const got = JSON.parse(await read(["api", `repos/${repo}/issues/${num}/comments?per_page=100&page=${page}`])) as Rec[];
+    issueComments.push(...got);
+    if (got.length < 100) break;
+  }
+  const known = new Map<string, boolean>(), can = (login: string): Promise<boolean> => canWrite(gh, repo, login, known);
+  const reviews = await openReviewComments(gh, repo, num, { issueComments, canWrite: can, head });
+  const plain = await openPrItems(gh, repo, num, { pr, issueComments, canWrite: can, head, seen: new Set() });
+  const open = [...reviews.open, ...plain.open.filter((x) => x.kind === "comment")].filter((x) => !x.author.endsWith("[bot]"));
+  const newest = open.at(-1);
+  if (!newest) return null;
+  const people = new Set(open.map((x) => x.author)).size;
+  return { say: `${people === 1 ? "1 person" : `${people} people`} wrote on this pull request since Loki last answered.`, text: `${newest.author}: ${redactSecrets(newest.body).trim()}` };
+}
+
+/** One read of a pull request serves every page for this long. It is made beside the request, so the page never waits for the code host: the line shows on a later read. */
+const WROTE_MS = 2 * 60_000;
+const wrotes = new WeakMap<RouteCtx["db"], Map<string, { at: number; said: Wrote | null }>>();
+/** The line and the button on the cards of changes that wait for a person. Only a run that came from an issue gets them: its retry starts that issue again,
+ *  and a start with open comments answers them (commands/issues_run.ts). The press is the card's own retry route; nothing starts from a comment. */
+function withWritten(ctx: RouteCtx, cards: Need[], canAct: boolean): Need[] {
+  const a = currentActor();
+  if (a && (isAgentActor(a) || a.kind === "service")) return cards;
+  let cache = wrotes.get(ctx.db);
+  if (!cache) wrotes.set(ctx.db, (cache = new Map()));
+  return cards.map((n) => {
+    const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,9})$/.exec(n.pr_url ?? "");
+    if (!m || !n.run || n.kind === "question" || n.group === "harm") return n;
+    const from = ctx.db.$client.query("select issue_ref r from runs where source_id = ? and run_id = ?").get(n.run.source_id, n.run.run_id) as { r: string | null } | null;
+    if (!from?.r) return n;
+    const key = n.pr_url!, had = cache.get(key);
+    if (!had || Date.now() - had.at >= WROTE_MS) {
+      const slot = { at: Date.now(), said: had?.said ?? null };
+      cache.set(key, slot);
+      void wroteOf(ctx.ghImpl ?? defaultGh, m[1]!, Number(m[2])).then(
+        (said) => { slot.said = said; },
+        (e) => { process.stderr.write(`loki-control: comments of ${key} not read: ${e instanceof Error ? e.message : String(e)}\n`); },
+      );
+    }
+    const said = cache.get(key)?.said;
+    if (!said) return n;
+    const go: NeedAction = { id: "start_again", label: "Go on with what they wrote", primary: false, method: "POST", path: `${runPath(n.run)}/retry`, body: {}, ask: [], confirm: null, instead: canAct ? null : THIS_MACHINE };
+    return { ...n, wrote: said, actions: [go, ...n.actions.filter((x) => x.id !== "start_again")] };
+  });
+}
+
 /** The ids and titles GET /v1/needs would give one person, for a notice that leaves the page. A person who may answer nothing gets none. */
 export async function needsFor(ctx: RouteCtx, person: { id: string; org: string }): Promise<{ id: string; title: string }[]> {
   const sqlite = ctx.sqlite ?? ctx.db.$client;
@@ -587,7 +650,7 @@ export function mount(ctx: RouteCtx): void {
         asked_by: ask, owner: ask, stale: s.group === "old", due_at: s.due, ...(row ? { short: s.repeats > 1 ? eight(shortOfRow(row)) : n.short ?? shortOfRow(row), promises: row.waitingOn === "review" || row.waitingOn === "decide" || row.state === "ready" ? { proven: row.proofProven, total: row.proofTotal } : null } : {}),
       });
     }
-    out.splice(0, out.length, ...gated(ctx, out));
+    out.splice(0, out.length, ...withWritten(ctx, gated(ctx, out), canAct));
     // a need with a finished run and a stored reading is a change to look at: the reading is read, never decided here
     const rank = (n: Need): number => (n.risk ? TIER_RANK[n.risk.tier] * 2 + (n.risk.reading === "look" ? 0 : 1) : 99);
     for (const n of out) if (n.run && n.lines !== null) n.risk = riskOf(db, n.run.source_id, n.run.run_id, n.pr_url, actor);
