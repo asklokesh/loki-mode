@@ -461,10 +461,13 @@ if [ -z "$CPU" ]; then bad "B1 restart: the Control Plane did not start: $(head 
         && ok "B1 restart: with LOKI_QUEUE=control job A is leased and job B waits in the store, not in memory" || bad "B1 restart: before the kill: '$before' (ids '$JA' '$JB')"
     P2="$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
     tsrv "$P2" 0; T2="$TQ_PID"
-    after=""; for _ in $(seq 1 250); do after="$(cpstate)"; [ "$after" = "acme/calc#1=done/1 acme/calc#2=done/0" ] && break; sleep 0.1; done
+    after=""; for _ in $(seq 1 250); do after="$(cpstate)"; [ "$after" = "acme/calc#1=done/0 acme/calc#2=done/0" ] && break; sleep 0.1; done
     nb="$(grep -c 'start acme/calc#2$' "$T/calls.log")"
-    [ "$after" = "acme/calc#1=done/1 acme/calc#2=done/0" ] && [ "$nb" = 1 ] \
-        && ok "B1 restart: the restarted server ran job B once, and job A again after its lease expired (attempts 1)" || bad "B1 restart: after: '$after', job B started $nb time(s)"
+    na="$(grep -c 'start acme/calc#1$' "$T/calls.log")"
+    # a lease that expires is counted as a loss, not as an attempt (three losses hold the item for a person)
+    la="$(curl -s -H "Authorization: Bearer tq-hub" "$CPU/v1/queue/items?limit=10" | python3 -I -c 'import json,sys;print(" ".join(str(i["losses"]) for i in sorted(json.load(sys.stdin)["items"], key=lambda i: i["ref"])))')"
+    [ "$after" = "acme/calc#1=done/0 acme/calc#2=done/0" ] && [ "$la" = "1 0" ] && [ "$na" = 2 ] && [ "$nb" = 1 ] \
+        && ok "B1 restart: the restarted server ran job B once, and job A once more after its lease expired (one loss, no attempt)" || bad "B1 restart: after: '$after' losses '$la', job A started $na time(s), job B $nb"
     kill "$T2" 2>/dev/null; wait "$T2" 2>/dev/null
     # a third server never saw job B in memory: its /jobs/<id> answer can only come from the store
     P3="$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"

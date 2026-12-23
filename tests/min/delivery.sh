@@ -120,6 +120,7 @@ import { join } from "node:path";
 const [ROOT, runsDir, runId, changeId, head, mode] = process.argv.slice(2) as string[];
 const { signReceipt, loadSigningKey } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
 const { computeReceiptHash } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
+const { proofBlock } = await import(join(ROOT, "loki-ts/src/util/label_gate.ts"));
 const d = join(runsDir, runId); mkdirSync(d, { recursive: true });
 if (mode === "hand") { writeFileSync(join(d, "receipt.json"), JSON.stringify({ head_sha: head })); writeFileSync(join(d, "events.jsonl"), JSON.stringify({ v: 1, seq: 0, ts: "2026-12-09T09:00:00.000Z", run: runId, type: "run.started", stage: null, data: { change_id: changeId } }) + "\n"); process.exit(0); }
 const lines: string[] = [];
@@ -127,7 +128,9 @@ const add = (type: string, stage: string | null, data: object) => lines.push(JSO
 add("run.started", null, { task_source: "text", provider: "claude", model: "sonnet", change_id: changeId });
 const repo = join(runsDir, "..", "..");
 const tree = execFileSync("git", ["-C", repo, "rev-parse", `${head}^{tree}`], { encoding: "utf8" }).trim();
-const r: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: runId, head_sha: head, tree, base_sha: head, diff_sha256: createHash("sha256").update("").digest("hex"), verdict: "VERIFIED", events_sha256: createHash("sha256").update(lines.join("\n") + "\n").digest("hex"), time: { stages: {} } };
+// the record a VERIFIED receipt carries, made by the product's own function as seal.ts does: one test that was there before, failed without the change and passes with it
+const proof = proofBlock([{ id: "test/app.test.js: greets", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: { text: "assert.equal(greet(), 'hi')", line: 3 }, rests_on: { kept: ["greet"], invented: [] }, kept_lines_ran: ["app.js:1"] }], { defects: [], tree });
+const r: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: runId, head_sha: head, tree, base_sha: head, diff_sha256: createHash("sha256").update("").digest("hex"), verdict: "VERIFIED", proof, events_sha256: createHash("sha256").update(lines.join("\n") + "\n").digest("hex"), time: { stages: {} } };
 r.receipt_sha256 = computeReceiptHash(r);
 const s = signReceipt(runId, r.receipt_sha256 as string);
 r.verification = { jwt: mode === "badsig" ? s.jwt!.slice(0, -6) + "AAAAAA" : s.jwt, kid: s.kid };

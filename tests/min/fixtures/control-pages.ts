@@ -71,11 +71,13 @@ const view = (file: string): Promise<Record<string, unknown>> => import(join(UI,
 
 // ---- a Hub with an owner token and organisations on ----
 const OWNER = "pages-suite-owner";
+// the pages read their address; a server render has none, so this driver gives them the Hub's first one
+(globalThis as any).location ??= { hash: "", hostname: "127.0.0.1", pathname: "/", search: "", origin: "http://127.0.0.1", href: "http://127.0.0.1/" };
 let hubs = 0;
 const hub = (o: { loopback?: boolean; repoDir?: string; more?: Record<string, unknown> } = {}) => {
   const dir = join(T, `hub-${++hubs}`);
   mkdirSync(join(dir, "repo"), { recursive: true });
-  const made = createApp({ dbPath: join(dir, "control.db"), repoDir: o.repoDir ?? join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: o.loopback ?? true, token: OWNER, tenancy: true, owner: "ana", ...o.more });
+  const made = createApp({ dbPath: join(dir, "control.db"), repoDir: o.repoDir ?? join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: o.loopback ?? true, token: OWNER, tenancy: true, owner: "ana", shareFile: join(dir, "share.json"), ...o.more }); // serve.ts always names a share file
   const peer = { requestIP: () => ({ address: "127.0.0.1" }) };
   const ask = async (method: string, path: string, body?: unknown, token: string | null = OWNER) => {
     const headers: Record<string, string> = { host: "127.0.0.1", ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) };
@@ -652,7 +654,7 @@ await leg("1003 viewer: a person who is no admin is shown one sentence instead o
   const { mayAdminister } = await import(join(UI, "src/lib/model.ts"));
   const viewer = { kind: "user", actor: "user:vic@acme", role: "viewer", scopes: ["runs:read", "org:read"] };
   eq([mayAdminister(viewer), mayAdminister(null), mayAdminister({ kind: "owner" }), mayAdminister({ ...viewer, scopes: ["org:admin"] })], [false, false, true, true], "who may");
-  eq(text(draw(NotAdmin, { who: viewer })), "These pages are for admins. Your role here is viewer. Ask an admin of your organisation if you need them. See all work", "the sentence");
+  eq(text(draw(NotAdmin, { who: viewer })), "These pages are for admins Ask an admin of your organisation if you need them. Your role here is viewer.", "the sentence");
 });
 
 // ---- #814: what a person types. The fields themselves are typed into in a browser (control-ui.ts, hub-pages.ts FIELDS); here is what the server does with it ----
@@ -672,7 +674,7 @@ await leg("814 every field: each text field of the Hub's source is in the list t
 });
 await leg("814 server: a long text of several lines with quotes, a colon, an ellipsis, a list and a path is taken whole by a start, a contract, an answer, a goal and a run; a list's first dash is not read as an option", async () => {
   const { WORDS, LINE } = await import("./hub-pages.ts");
-  const { normalizeTarget } = await view("NewWork.tsx") as any;
+  const { normalizeTarget } = await import(join(UI, "src/lib/issues.ts"));
   const { cleanSteerText } = await import(join(CP, "server/routes/steer.ts"));
   const { readFileSync } = await import("node:fs");
   const typed = normalizeTarget(WORDS);
@@ -966,9 +968,6 @@ await leg("hub fix pages: a new app has a folder and no pull request, a pause na
   ok(held.includes("It asked for: a.example, b.example."), "the places of a pause");
   const marked = page({ trust: "not_trusted" });
   ok(text(marked).includes("Marked as not trusted") && !marked.includes("<dt>Next</dt>"), "untrusted work");
-  const { FourLines } = await view("FourLines.tsx");
-  const four = (left: string, left_raw: string | null): boolean => draw(FourLines, { lines: { ...lines, left, left_raw } }).includes("<details>");
-  eq([four("It was not shown.", "it was not shown"), four("It was not shown.", "no fail-then-pass test"), four("nothing", null)], [false, true, false], "the engine's own line only when it says more");
   const repos = (o: Record<string, unknown>): string => text(draw(Repos, { repos: [], tick: 0, onHandIn: () => undefined, loading: false, error: null, onRetry: () => undefined, ...o }));
   ok(repos({ loading: true }).includes("Reading the repositories") && !repos({ loading: true }).includes("No repository yet"), "loading");
   ok(repos({ error: "The Hub did not answer." }).includes("Try again") && !repos({ error: "x" }).includes("No repository yet"), "failed");

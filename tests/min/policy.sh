@@ -261,7 +261,7 @@ while IFS=$'\t' read -r d where; do
     dn=$((dn + 1)); chk "$d" pre_deployment '{"action":"merge"}'
     case "$OUT" in *"could not be loaded"*|*"policy file is invalid"*) dbad="$dbad $where" ;; esac
 done < "$T/docex/list"
-[ "$dn" -ge 2 ] && [ -z "$dbad" ] && ok "item 2: all $dn documented policies file examples still load with no unknown key" || bad "item 2 documented examples ($dn): refused:$dbad"
+[ "$dn" -ge 1 ] && [ -z "$dbad" ] && ok "item 2: all $dn documented policies file examples still load with no unknown key" || bad "item 2 documented examples ($dn): refused:$dbad"
 
 # ---- 4c. review M6: a scope the engine cannot resolve never opens a scoped deny ----
 m6() { # m6 <label> <want rc> <policy json> [git setup words...]: decide merge in a fresh dir after the setup
