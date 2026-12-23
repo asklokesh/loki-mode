@@ -11,6 +11,7 @@
 // Checkbox {label, checked, indeterminate?, onChange, disabled?}, Radio {label, checked, onChange, name}, Switch {label, checked, onChange, disabled?}, Segmented {label, value, options, onChange}.
 // focusFirstInvalid(root): focuses the first aria-invalid field, returns true when there was one (a form's main button stays active and does this when pressed too early).
 // ReorderList {label, items: {id, label}[], onChange(ids)}   a list with a drag handle on each row; with keys Space lifts a row, the arrows move it, Space drops it, Escape puts it back.
+// CopyButton {text: string | () => string, label?, small?, iconOnly?}: the one copy button. Tip {text, children}: a hint that opens on tap and on focus, in place of a title.
 // useMedia(query)   true while the window matches the query (the frame uses it to fold the side bar under 1024 px).
 // Tabs {label, tabs: {id, label, href, count?, hot?, hide?}[], current, inPage?}   underlined links, a Count after the word, a tab with hide is not drawn.
 // Dialog {title, onClose, slim?, foot?, children}   native modal dialog: focus is trapped, Escape closes, focus goes back to the button that opened it. Foot is the actions, main last.
@@ -22,7 +23,8 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type InputHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { Icon, Logo, type IconId } from "./Icon";
-import { Count, StateMark, type WorkState } from "./Status";
+import { Count, Offline, StateMark, type WorkState } from "./Status";
+import { MEDIA, copyText, useBackClose, useKeyboard, useTouch } from "../lib/touch";
 
 export const vars = (v: Record<string, string | number>): CSSProperties => v as CSSProperties;
 const cx = (...c: (string | false | null | undefined)[]): string => c.filter(Boolean).join(" ");
@@ -33,7 +35,7 @@ export interface ButtonProps {
   kind?: ButtonKind; full?: boolean; small?: boolean; icon?: IconId; busy?: boolean; disabled?: boolean; reason?: string; active?: boolean;
   href?: string; onClick?: (e: React.MouseEvent) => void; type?: "button" | "submit"; children?: ReactNode; className?: string; "aria-label"?: string; "aria-haspopup"?: "menu"; "aria-expanded"?: boolean; title?: string; target?: string; rel?: string; id?: string;
 }
-const kindClass = (k: ButtonKind | undefined, full?: boolean, small?: boolean, active?: boolean, icon?: boolean): string => cx("lk-btn", k && k !== "quiet" && `lk-${k}`, k === "harm" && full && "lk-full", small && "lk-small", active && "lk-on", icon && "lk-icon");
+const kindClass = (k: ButtonKind | undefined, full?: boolean, small?: boolean, active?: boolean, icon?: boolean): string => cx("lk-btn", k && k !== "quiet" && `lk-${k}`, k === "harm" && full && "lk-full", small && "lk-small", active && "lk-on", icon && "lk-icon", (small || k === "plain") && "lk-tap");
 export function Button({ kind = "quiet", full, small, icon, busy, disabled, reason, active, href, onClick, type = "button", children, className, ...aria }: ButtonProps) {
   const off = !!disabled || !!busy;
   const cls = cx(kindClass(kind, full, small, active), className);
@@ -49,13 +51,43 @@ export function IconButton({ label, icon, kind = "plain", small, onClick, href, 
   return <button type="button" className={cls} aria-label={label} title={label} aria-disabled={disabled || undefined} aria-busy={busy || undefined} data-testid="icon-button" onClick={(e) => { if (!disabled && !busy) onClick?.(e); }} {...aria}><Icon id={busy ? "running" : icon} spin={!!busy} /></button>;
 }
 export function Fold({ label, open, onToggle, count }: { label: string; open: boolean; onToggle: () => void; count?: number }) {
-  return <button type="button" className="lk-line lk-name" aria-expanded={open} onClick={onToggle} data-testid="fold"><Icon id={open ? "down" : "right"} />{label}{count !== undefined ? <span className="lk-f3">{count}</span> : null}</button>;
+  return <button type="button" className="lk-line lk-name lk-tap" aria-expanded={open} onClick={onToggle} data-testid="fold"><Icon id={open ? "down" : "right"} />{label}{count !== undefined ? <span className="lk-f3">{count}</span> : null}</button>;
+}
+
+export function CopyButton({ text, label = "Copy", small = false, iconOnly = false }: { text: string | (() => string); label?: string; small?: boolean; iconOnly?: boolean }) {
+  const copy = (): void => { void copyText(typeof text === "function" ? text() : text); };
+  return iconOnly ? <IconButton label={label} icon="copy" small={small} onClick={copy} /> : <Button icon="copy" small={small} onClick={copy}>{label}</Button>;
+}
+export function Tip({ text, children }: { text: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false), ref = useRef<HTMLButtonElement>(null), box = useRef<HTMLDivElement>(null), was = useRef(false), id = useId();
+  useLayoutEffect(() => {
+    const el = box.current, a = ref.current;
+    if (!open || !el || !a) return;
+    const r = a.getBoundingClientRect(), h = el.offsetHeight;
+    el.style.setProperty("--x", `${Math.max(8, Math.min(r.left, window.innerWidth - el.offsetWidth - 8))}px`);
+    el.style.setProperty("--y", `${r.bottom + 4 + h > window.innerHeight - 8 ? r.top - h - 4 : r.bottom + 4}px`);
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent): void => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent): void => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setOpen(false); } };
+    document.addEventListener("pointerdown", away, true);
+    document.addEventListener("keydown", esc, true);
+    return () => { document.removeEventListener("pointerdown", away, true); document.removeEventListener("keydown", esc, true); };
+  }, [open]);
+  return (
+    <>
+      <button ref={ref} type="button" className="lk-line lk-tap" aria-describedby={open ? id : undefined} data-testid="tip" onPointerDown={() => { was.current = open; }} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
+        onClick={(e) => { e.stopPropagation(); setOpen(!was.current); was.current = !was.current; }}>{children}</button>
+      {open && ref.current ? createPortal(<div ref={box} id={id} role="tooltip" className="lk-menu lk-base"><p>{text}</p></div>, (ref.current.closest("dialog, main, nav, header, aside") as HTMLElement | null) ?? document.body) : null}
+    </>
+  );
 }
 
 /* ---------- menu ---------- */
 export type MenuItem = { label: string; icon?: IconId; hint?: string; checked?: boolean; harm?: boolean; href?: string; disabled?: boolean; onSelect?: () => void } | { group: string } | "line";
 const isItem = (i: MenuItem): i is Extract<MenuItem, { label: string }> => typeof i === "object" && "label" in i;
-function Menu({ anchor, items, onClose, align = "start", search, matchWidth, label }: { anchor: HTMLElement; items: MenuItem[]; onClose: (back: boolean) => void; align?: "start" | "end"; search?: boolean; matchWidth?: boolean; label?: string }) {
+function Menu({ anchor, items, onClose, align = "start", search, matchWidth, label, sheet }: { sheet?: string; anchor: HTMLElement; items: MenuItem[]; onClose: (back: boolean) => void; align?: "start" | "end"; search?: boolean; matchWidth?: boolean; label?: string }) {
   const box = useRef<HTMLDivElement>(null), typed = useRef({ s: "", t: 0 });
   const [q, setQ] = useState("");
   const withSearch = search ?? items.filter(isItem).length > 12;
@@ -85,7 +117,7 @@ function Menu({ anchor, items, onClose, align = "start", search, matchWidth, lab
     const list = focusables(), at = list.indexOf(document.activeElement as HTMLElement);
     const go = (i: number): void => { e.preventDefault(); list[(i + list.length) % list.length]?.focus(); };
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(true); }
-    else if (e.key === "Tab") onClose(false);
+    else if (e.key === "Tab") { if (matchMedia(MEDIA.phone).matches) go(at + (e.shiftKey ? -1 : 1)); else onClose(false); }
     else if (e.key === "ArrowDown") go(at + 1);
     else if (e.key === "ArrowUp") go(at < 0 ? -1 : at - 1);
     else if (e.key === "Home") go(0);
@@ -98,7 +130,7 @@ function Menu({ anchor, items, onClose, align = "start", search, matchWidth, lab
     }
   };
   const node = (
-    <div ref={box} className="lk-menu lk-base" onKeyDown={key} data-testid="menu">
+    <div ref={box} className={cx("lk-menu lk-sheet lk-base", sheet)} onKeyDown={key} data-testid="menu">
       {withSearch ? <input className="lk-in" type="search" placeholder="Search" aria-label="Search the list" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "ArrowDown") { e.preventDefault(); focusables()[0]?.focus(); } }} /> : null}
       <div role="menu" aria-label={label}>
       {shown.map((it, i) => {
@@ -116,9 +148,11 @@ function Menu({ anchor, items, onClose, align = "start", search, matchWidth, lab
   );
   return createPortal(node, (anchor.closest("dialog, main, nav, header, aside") as HTMLElement | null) ?? document.body);
 }
-export function MenuButton({ label, icon, items, kind = "plain", small, align = "start", ariaLabel, bare, children, search, chevron = !!label && !icon }: { label?: string; icon?: IconId; items: MenuItem[]; kind?: ButtonKind; small?: boolean; align?: "start" | "end"; ariaLabel?: string; bare?: string; children?: ReactNode; search?: boolean; chevron?: boolean }) {
+export function MenuButton({ label, icon, items, kind = "plain", small, align = "start", ariaLabel, bare, children, search, sheet, chevron = !!label && !icon }: { sheet?: string; label?: string; icon?: IconId; items: MenuItem[]; kind?: ButtonKind; small?: boolean; align?: "start" | "end"; ariaLabel?: string; bare?: string; children?: ReactNode; search?: boolean; chevron?: boolean }) {
   const [open, setOpen] = useState(false), ref = useRef<HTMLButtonElement>(null);
   const close = (back: boolean): void => { setOpen(false); if (back) ref.current?.focus(); };
+  const narrow = useMedia(MEDIA.narrow);
+  useBackClose(open && narrow, () => close(true));
   const iconOnly = !label && !children;
   const cls = bare ?? cx(kindClass(kind, false, small, false, iconOnly));
   return (
@@ -126,7 +160,7 @@ export function MenuButton({ label, icon, items, kind = "plain", small, align = 
       <button ref={ref} type="button" className={cls} aria-haspopup="menu" aria-expanded={open} aria-label={ariaLabel ?? (iconOnly ? "More" : undefined)} title={iconOnly ? ariaLabel ?? "More" : undefined} data-testid="menu-button" onClick={() => setOpen(!open)}>
         {icon ? <Icon id={icon} /> : iconOnly ? <Icon id="more" /> : null}{label}{children}{chevron ? <Icon id="down" /> : null}
       </button>
-      {open && ref.current ? <Menu anchor={ref.current} items={items} onClose={close} align={align} search={search} label={ariaLabel ?? label} /> : null}
+      {open && ref.current ? <Menu anchor={ref.current} items={items} onClose={close} align={align} search={search} label={ariaLabel ?? label} sheet={sheet} /> : null}
     </>
   );
 }
@@ -134,6 +168,8 @@ export function Select({ label, value, options, onChange, disabled, placeholder 
   const [open, setOpen] = useState(false), ref = useRef<HTMLButtonElement>(null);
   const cur = options.find((o) => o.value === value);
   const close = (back: boolean): void => { setOpen(false); if (back) ref.current?.focus(); };
+  const narrow = useMedia(MEDIA.narrow);
+  useBackClose(open && narrow, () => close(true));
   return (
     <>
       <button ref={ref} id={id} type="button" className="lk-pick" disabled={disabled} aria-haspopup="menu" aria-expanded={open} aria-label={label} data-testid="select" onClick={() => setOpen(!open)}>
@@ -158,21 +194,36 @@ export function Field({ label, help, error, width, children }: { label: string; 
     </div>
   );
 }
+export type FieldKind = "text" | "email" | "url" | "search" | "code" | "number" | "name" | "secret";
+type KindProps = Pick<InputHTMLAttributes<HTMLInputElement>, "type" | "inputMode" | "autoCapitalize" | "autoCorrect" | "spellCheck" | "enterKeyHint">;
+/** What each kind of field asks of a phone keyboard. */
+const PLAIN: KindProps = { autoCapitalize: "none", autoCorrect: "off", spellCheck: false };
+const KINDS: Record<FieldKind, KindProps> = {
+  text: { type: "text", enterKeyHint: "done" },
+  email: { ...PLAIN, type: "email", inputMode: "email", enterKeyHint: "next" },
+  url: { ...PLAIN, type: "url", inputMode: "url", enterKeyHint: "go" },
+  search: { type: "search", inputMode: "search", autoCapitalize: "none", enterKeyHint: "search" },
+  code: { ...PLAIN, type: "text", enterKeyHint: "done" },
+  number: { type: "text", inputMode: "decimal", enterKeyHint: "done" },
+  name: { type: "text", autoCapitalize: "words", autoCorrect: "off", spellCheck: false, enterKeyHint: "next" },
+  secret: { ...PLAIN, type: "password", enterKeyHint: "done" },
+};
 type FieldPass = { label: string; help?: string; error?: string; width?: "s" | "m" };
-export function TextField({ label, help, error, width, ...input }: FieldPass & Omit<InputHTMLAttributes<HTMLInputElement>, "width" | "className">) {
-  return <Field label={label} help={help} error={error} width={width}>{(p) => <input className="lk-in" {...p} {...input} />}</Field>;
+export function TextField({ label, help, error, width, kind, ...input }: FieldPass & { kind?: FieldKind } & Omit<InputHTMLAttributes<HTMLInputElement>, "width" | "className">) {
+  return <Field label={label} help={help} error={error} width={width}>{(p) => <input className="lk-in" {...p} {...(kind ? KINDS[kind] : {})} {...input} />}</Field>;
 }
-export function TextArea({ label, help, error, width, ...input }: FieldPass & Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "className">) {
-  return <Field label={label} help={help} error={error} width={width}>{(p) => <textarea className="lk-in" rows={3} {...p} {...input} />}</Field>;
+export function TextArea({ label, help, error, width, kind, ...input }: FieldPass & { kind?: FieldKind } & Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "className">) {
+  const { type: _type, ...keys } = kind ? KINDS[kind] : {} as KindProps;
+  return <Field label={label} help={help} error={error} width={width}>{(p) => <textarea className="lk-in" rows={3} {...p} {...keys} {...input} />}</Field>;
 }
 export const focusFirstInvalid = (root: HTMLElement | null): boolean => { const el = root?.querySelector<HTMLElement>("[aria-invalid=true]"); el?.focus(); return !!el; };
 export function Checkbox({ label, checked, indeterminate, onChange, disabled }: { label: string; checked: boolean; indeterminate?: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => { if (ref.current) ref.current.indeterminate = !!indeterminate; }, [indeterminate]);
-  return <label className="lk-check"><input ref={ref} type="checkbox" className="lk-box" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />{label}</label>;
+  return <label className="lk-check lk-tap"><input ref={ref} type="checkbox" className="lk-box" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />{label}</label>;
 }
 export function Radio({ label, checked, onChange, name, disabled }: { label: string; checked: boolean; onChange: () => void; name: string; disabled?: boolean }) {
-  return <label className="lk-check"><input type="radio" className="lk-box" name={name} checked={checked} disabled={disabled} onChange={onChange} />{label}</label>;
+  return <label className="lk-check lk-tap"><input type="radio" className="lk-box" name={name} checked={checked} disabled={disabled} onChange={onChange} />{label}</label>;
 }
 export function Switch({ label, checked, onChange, disabled }: { label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return <button type="button" role="switch" className="lk-switch" aria-checked={checked} aria-label={label} disabled={disabled} data-testid="switch" onClick={() => onChange(!checked)} />;
@@ -225,23 +276,33 @@ export function ReorderList({ label, items, onChange }: { label: string; items: 
 /* ---------- tabs ---------- */
 export interface TabItem { id: string; label: string; href: string; count?: number; hot?: boolean; hide?: boolean }
 export function Tabs({ label, tabs, current, inPage }: { label: string; tabs: TabItem[]; current: string; inPage?: boolean }) {
+  const box = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const nav = box.current, a = nav?.querySelector<HTMLElement>("[aria-current=page]");
+    if (!nav || !a) return;
+    const n = nav.getBoundingClientRect(), r = a.getBoundingClientRect();
+    if (r.left < n.left) nav.scrollLeft -= n.left - r.left;
+    else if (r.right > n.right) nav.scrollLeft += r.right - n.right;
+  }, [current]);
   return (
-    <nav className={cx("lk-tabs", inPage && "lk-in-page")} aria-label={label} data-testid="tabs">
+    <nav ref={box} className={cx("lk-tabs", inPage && "lk-in-page")} aria-label={label} data-testid="tabs">
       {tabs.filter((t) => !t.hide).map((t) => <a key={t.id} href={t.href} aria-current={t.id === current ? "page" : undefined}>{t.label}{t.count !== undefined ? <Count n={t.count} hot={t.hot} /> : null}</a>)}
     </nav>
   );
 }
 
 /* ---------- dialog and side panel ---------- */
-export function Dialog({ title, onClose, slim, foot, children }: { title: string; onClose: () => void; slim?: boolean; foot?: ReactNode; children: ReactNode }) {
+export function Dialog({ title, onClose, slim, full, foot, children }: { title: string; onClose: () => void; slim?: boolean; full?: boolean; foot?: ReactNode; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null), id = useId();
+  const narrow = useMedia(MEDIA.narrow);
+  useBackClose(narrow, onClose);
   useLayoutEffect(() => {
     const d = ref.current, opener = document.activeElement as HTMLElement | null;
     if (d && !d.open) d.showModal();
     return () => { if (d?.open) d.close(); opener?.focus?.(); };
   }, []);
   return (
-    <dialog ref={ref} className={cx("lk-dialog lk-base", slim && "lk-slim")} aria-labelledby={id} data-testid="dialog" onCancel={(e) => { e.preventDefault(); onClose(); }}>
+    <dialog ref={ref} className={cx("lk-dialog lk-sheet lk-base", slim && "lk-slim", full && "lk-full")} aria-labelledby={id} data-testid="dialog" onCancel={(e) => { e.preventDefault(); onClose(); }}>
       <div className="lk-dhead"><h2 id={id}>{title}</h2><IconButton label="Close" icon="x" onClick={onClose} /></div>
       <div className="lk-dbody">{children}</div>
       {foot ? <footer>{foot}</footer> : null}
@@ -261,7 +322,17 @@ export function ConfirmDialog({ title, say, verb, onConfirm, onClose, typeName, 
 /** Where the frame wants a side panel: beside the view, not inside it. Null outside the frame (the parts page), where the panel stands where it is drawn. */
 const PanelPlace = createContext<HTMLElement | null>(null);
 export function SidePanel({ title, onClose, full, foot, children, label = "The open row" }: { title: ReactNode; onClose: () => void; full?: string; foot?: ReactNode; children: ReactNode; label?: string }) {
-  const ref = useRef<HTMLElement>(null), place = useContext(PanelPlace);
+  const ref = useRef<HTMLElement>(null), place = useContext(PanelPlace), id = useId();
+  const narrow = useMedia(MEDIA.narrow), phone = useMedia(MEDIA.phone);
+  useBackClose(narrow, onClose);
+  // on a phone the panel covers the page, so the focus stays in it
+  const keep = (e: React.KeyboardEvent): void => {
+    if (!phone || e.key !== "Tab") return;
+    const all = Array.from(ref.current?.querySelectorAll<HTMLElement>("a[href],button:not([disabled]),input:not([disabled]),textarea,select,summary,[tabindex='0']") ?? []).filter((n) => n.offsetParent !== null);
+    const first = all[0], last = all[all.length - 1], at = document.activeElement;
+    if (e.shiftKey && (at === first || at === ref.current)) { e.preventDefault(); last?.focus(); }
+    else if (!e.shiftKey && at === last) { e.preventDefault(); first?.focus(); }
+  };
   useEffect(() => {
     const was = document.activeElement as HTMLElement | null;
     ref.current?.focus();
@@ -271,8 +342,8 @@ export function SidePanel({ title, onClose, full, foot, children, label = "The o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const node = (
-    <aside ref={ref} className="lk-panel" aria-label={label} tabIndex={-1} data-testid="side-panel">
-      <header><span className="lk-phoneonly"><IconButton label="Back" icon="back" onClick={onClose} /></span><h2 className="lk-cut lk-grow">{title}</h2>
+    <aside ref={ref} className="lk-panel lk-sheet" aria-label={label} aria-labelledby={phone ? id : undefined} onKeyDown={keep} tabIndex={-1} data-testid="side-panel">
+      <header><span className="lk-phoneonly"><IconButton label="Back" icon="back" onClick={onClose} /></span><h2 id={id} className="lk-cut lk-grow">{title}</h2>
         {full ? <IconButton label="Open full page" icon="ext" href={full} /> : null}<span className="lk-phonehide"><IconButton label="Close" icon="x" onClick={onClose} /></span></header>
       <div className="lk-pbody" tabIndex={0}>{children}</div>
       {foot ? <footer>{foot}</footer> : null}
@@ -355,22 +426,24 @@ export function TopBar({ crumbs, onSearch, onStart, canStart = true, quietStart 
   );
 }
 /** The phone bar: three places and More, a sheet with the rest. */
-export function PhoneBar({ entries, current, more }: { entries: readonly NavEntry[]; current: string; more: { items: MenuItem[]; current: boolean } }) {
+export function PhoneBar({ entries, current, more }: { entries: readonly NavEntry[]; current: string; more: { current: boolean; groups: { heading?: string; items: MenuItem[] }[] } }) {
+  const items = more.groups.flatMap((g, i): MenuItem[] => (g.heading ? [{ group: g.heading }, ...g.items] : i ? ["line", ...g.items] : g.items));
   return (
     <nav className="lk-phone" aria-label="Main" data-testid="phone-bar">
       {entries.map((e) => <a key={e.id} className="lk-place" href={e.href} aria-current={current === e.id ? "page" : undefined}><Icon id={e.icon} /><span>{e.label}</span><Waits e={e} /></a>)}
-      <MenuButton bare={cx("lk-place", more.current && "is-current")} items={more.items} ariaLabel="More"><Icon id="more" /><span>More</span></MenuButton>
+      <MenuButton bare={cx("lk-place", more.current && "is-current")} sheet="lk-more" search={false} items={items} ariaLabel="More"><Icon id="more" /><span>More</span></MenuButton>
     </nav>
   );
 }
 /** open: a page about one thing is on screen beside its list (an unmoved page shows it alone on a phone). */
 export function Frame({ folded, open, side, top, phone, children }: { folded?: boolean; open?: boolean; side: ReactNode; top: ReactNode; phone?: ReactNode; children: ReactNode }) {
-  const narrow = useMedia("(max-width:1023px)"), main = useRef<HTMLElement>(null), [place, setPlace] = useState<HTMLElement | null>(null);
+  const narrow = useMedia(MEDIA.narrow), touch = useTouch(), main = useRef<HTMLElement>(null), [place, setPlace] = useState<HTMLElement | null>(null);
+  useKeyboard();
   return (
-    <div className={cx("lk-app lk-base app", (folded || narrow) && "is-folded", open && "open")}>
+    <div className={cx("lk-app lk-base app", (folded || narrow) && "is-folded", open && "open")} data-touch={touch || undefined}>
       <button type="button" className="skip" onClick={() => main.current?.focus()}>Skip to the page</button>
       {side}
-      <div className="lk-body">{top}
+      <div className="lk-body">{top}<Offline />
         <main className="lk-page main" ref={main} tabIndex={-1}><PanelPlace value={place}><div className="lk-view">{children}</div></PanelPlace><div className="lk-aside" ref={setPlace} /></main>
       </div>
       {phone}

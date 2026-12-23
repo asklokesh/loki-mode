@@ -1,4 +1,5 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
+import { useLive } from "./touch";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { answerAsk, authToken, followSignIn, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, ownsHub, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
 import { stageWord } from "./detail";
@@ -157,6 +158,8 @@ export function useViewer(): { me: Viewer | null; theme: Theme; density: Density
     return () => { live = false; };
   }, []);
   useEffect(() => { if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme; }, [theme]);
+  // the browser bar of a phone follows the picked theme; with none picked each tag answers for its own colour scheme
+  useEffect(() => { for (const m of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) m.content = (theme ?? (m.media.includes("dark") ? "dark" : "light")) === "dark" ? "#15181C" : "#F6F7F9"; }, [theme]);
   useEffect(() => { if (density === "compact") document.documentElement.dataset.density = density; else delete document.documentElement.dataset.density; }, [density]);
   const setTheme = useCallback((t: Theme): void => { setT(t); keepTheme(t); void putMe({ theme: t ?? "system" }).catch(() => undefined); }, []);
   const toggleTheme = useCallback((): void => setTheme((theme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark" ? "light" : "dark"), [theme, setTheme]);
@@ -245,7 +248,8 @@ export const goalsSnapshot = (): GoalsState => goalsNow;
 export function resetGoals(): void { goalsNow = goalsInit; goalsAt = 0; goalsBusy = false; goalsSubs.clear(); }
 export function useGoals(tick = 0): GoalsState {
   const [s, setS] = useState<GoalsState>(goalsNow);
-  useEffect(() => { goalsSubs.add(setS); setS(goalsNow); readGoals(); const t = setInterval(() => readGoals(), GOALS_EVERY_MS); return () => { goalsSubs.delete(setS); clearInterval(t); }; }, []);
+  useEffect(() => { goalsSubs.add(setS); setS(goalsNow); return () => { goalsSubs.delete(setS); }; }, []);
+  useLive(() => readGoals(), GOALS_EVERY_MS);
   useEffect(() => { readGoals(); }, [tick]); // a run changing may mean a part changed; the wait above keeps this to one read a minute
   return s;
 }
@@ -373,18 +377,19 @@ export function useDoor(on: boolean): { door: Door | null; restarting: boolean; 
  *  while the tab is in view; a Hub or a credential that does not serve it (403, 404) is asked no more. */
 export function useAsks(on: boolean, code: string | null = null): { asks: PendingAsk[]; ready: boolean; /** this sign-in may not answer */ denied: boolean; answer: (id: string, allow: boolean) => Promise<void>; reload: () => void } {
   const [asks, setAsks] = useState<PendingAsk[]>([]), [n, setN] = useState(0), [ready, setReady] = useState(false), [denied, setDenied] = useState(false);
+  const reading = useRef<() => Promise<void> | void>(() => undefined);
   useEffect(() => {
     if (!on) return;
     let live = true, off = false;
     // on the Hub's own computer the questions are its owner's; on a Hub people sign in to, each person answers their own
     const may = ownsHub().then(async (owner) => owner || (await getDoor().then((d) => d === "restarting" || !d.here)));
-    const read = (): void => { void may.then((yes) => { if (!live) return; if (!yes) { setReady(true); setDenied(true); off = true; } else ask(); }); };
-    const ask = (): void => { if (off || document.visibilityState === "hidden") return; getAsks(code ?? undefined).then((r) => { if (live) { setAsks(r.asks); setReady(true); } }, (e: unknown) => { if (live) setReady(true); if (e instanceof HttpError && (e.status === 403 || e.status === 404)) off = true; if (live && e instanceof HttpError && e.status === 403) setDenied(true); }); };
-    read();
-    const t = setInterval(read, 3000);
-    document.addEventListener("visibilitychange", read);
-    return () => { live = false; clearInterval(t); document.removeEventListener("visibilitychange", read); };
+    const ask = (): Promise<void> => getAsks(code ?? undefined).then((r) => { if (live) { setAsks(r.asks); setReady(true); } }, (e: unknown) => { if (live) setReady(true); if (e instanceof HttpError && (e.status === 403 || e.status === 404)) off = true; if (live && e instanceof HttpError && e.status === 403) setDenied(true); throw e; });
+    reading.current = () => may.then((yes) => { if (!live || off) return undefined; if (!yes) { setReady(true); setDenied(true); off = true; return undefined; } return ask(); });
+    // the first read is useLive's; this one is a reload or a new code
+    if (n > 0) void Promise.resolve(reading.current()).catch(() => undefined);
+    return () => { live = false; };
   }, [on, n, code]);
+  useLive(() => reading.current(), 3000, on);
   const answer = useCallback(async (id: string, allow: boolean, shown?: string): Promise<void> => { await answerAsk(id, allow, shown); setAsks((a) => a.filter((x) => x.id !== id)); setN((x) => x + 1); }, []);
   return { asks, ready, denied, answer, reload: () => setN((x) => x + 1) };
 }

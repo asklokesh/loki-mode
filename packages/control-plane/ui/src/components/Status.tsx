@@ -18,7 +18,9 @@
 //                                             whole: around the app itself, where nothing else is left to work.
 // UnreadableNote                              the Hub's own sentence when it holds records it cannot read; nothing when all read.
 // Pure helpers for tests and tables: ageText, exactText, durText, moneyText, countText.
-import { Component, Fragment, useEffect, useState, type ReactNode } from "react";
+import { CopyButton } from "./Controls";
+import { useLive, useOnline } from "../lib/touch";
+import { Component, Fragment, useState, type ReactNode } from "react";
 import { get } from "../api";
 import { Icon, type IconId, type Tone } from "./Icon";
 
@@ -132,11 +134,17 @@ export function Loading({ what, rows = 3, shape = "rows" }: { what: string; rows
 }
 export const SlowBar = () => <div className="lk-wait" role="presentation" data-testid="slow-bar" />;
 
-const copy = (t: string): void => { try { void navigator.clipboard?.writeText(t); } catch { /* the page has nothing to say about a refused clipboard */ } };
+/** Over every page while there is no connection: what is on screen is as old as the last read. */
+export function Offline() {
+  const { online, readAt } = useOnline();
+  if (online) return null;
+  const at = readAt === null ? "" : ` Shown as read at ${new Date(readAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}.`;
+  return <p className="lk-off" role="status" data-testid="offline">No connection.{at}</p>;
+}
 export function ErrorNote({ what, who, action, details, title = "Something went wrong" }: { what: string; who?: string; action?: ReactNode; details?: string; title?: string }) {
   return (
     <div className="lk-empty lk-err" role="alert" data-testid="error-note"><Icon id="alert" tone="bad" /><h2>{title}</h2><p className="lk-f2">{what}{who ? ` ${who}` : ""}</p>{action}
-      {details ? <details><summary>Details</summary><pre>{details}</pre><button type="button" className="lk-btn lk-small" onClick={() => copy(details)}><Icon id="copy" />Copy details</button></details> : null}</div>
+      {details ? <details><summary className="lk-tap">Details</summary><pre>{details}</pre><CopyButton text={details} label="Copy details" small /></details> : null}</div>
   );
 }
 
@@ -166,12 +174,7 @@ export class ErrorBoundary extends Component<{ at?: string; whole?: boolean; chi
 /** What the lists leave out is never silent: the Hub counts the records it cannot read, and the count is shown over every page until it is none. */
 export function UnreadableNote() {
   const [say, setSay] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    // an older Hub, a page before sign-in or a Hub that is not answering says nothing here; the page itself says what is wrong then
-    const read = (): void => { get<{ sentence?: unknown }>("/v1/unreadable").then((r) => { if (live) setSay(typeof r?.sentence === "string" ? r.sentence : null); }, () => undefined); };
-    read(); const t = setInterval(read, 60_000);
-    return () => { live = false; clearInterval(t); };
-  }, []);
+  // an older Hub, a page before sign-in or a Hub that is not answering says nothing here; the page itself says what is wrong then
+  useLive(() => get<{ sentence?: unknown }>("/v1/unreadable").then((r) => setSay(typeof r?.sentence === "string" ? r.sentence : null)), 60_000);
   return say ? <div className="lk-base" data-testid="unreadable"><Note tone="bad" icon="alert">{say}</Note></div> : null; // first in the toast corner's stack (ToastHost), so no toast lies over it
 }
