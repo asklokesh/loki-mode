@@ -1840,6 +1840,65 @@ await leg("standing take: the sentence a person agrees to names the groups, and 
   eq([wrong.status, wrong.json.code], [409, "text_changed"], "the yes was for ready issues only");
   t.close();
 });
+/** A Hub and its one-minute ticks, run by hand. */
+const ticking = (o: Parameters<typeof mk>[0]): { t: App; tick: () => Promise<void> } => {
+  const real = globalThis.setInterval, fns: (() => void)[] = [];
+  globalThis.setInterval = ((f: () => void, ms?: number) => { if (ms === 60_000) fns.push(f); return real(f, ms); }) as typeof setInterval;
+  try { return { t: mk(o), tick: async () => { for (const f of fns) f(); await Bun.sleep(100); } }; } finally { globalThis.setInterval = real; }
+};
+// Plants, each alone: COMMENT_JQ's bot mark not read; the switch's time not in since; the asked_at of the row not compared; the tenantOf and resolveRepo guard gone.
+await leg("an answer on the issue: a member's own words only, made after the switch, for the question asked now, on an issue of a repository held here", async () => {
+  const asked: string[] = [];
+  let comments: Record<string, unknown>[] = [];
+  const said = (id: number, by: string, at: string, more: Record<string, unknown> = {}) => ({ id, bot: false, url: `https://github.com/acme/api/issues/1#issuecomment-${id}`, body: `words ${id}`, by, login: `p${id}`, at, ...more });
+  const gh = async (args: string[]) => { const p = args.find((x) => x.includes("/comments?")); if (!p) return { code: 1, stdout: "", stderr: "stub" }; asked.push(p); return { code: 0, stdout: JSON.stringify(comments), stderr: "" }; };
+  const { t, tick } = ticking({ gh }), sql = t.db.$client;
+  await put(t, "s1", "w-ask", { repo: "acme/api", issue: "acme/api#1", title: "Which region?", verdict: "SPEC_CONFLICT" });
+  await put(t, "s1", "w-up", { repo: "mia/fork", issue: "upstream/lib#5", title: "Which one?", verdict: "SPEC_CONFLICT" });
+  const early = ts(), org = onSwitch(t, "backlog");
+  // a row for an earlier question of the same run
+  sql.query("insert into issue_answers (org_id, source_id, run_id, issue, comment_id, by_login, asked_at, at, used) values (?, 's1', 'w-ask', 'acme/api#1', '1', 'old', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', 1)").run(org);
+  comments = [said(2, "MEMBER", early), said(3, "MEMBER", "2026-12-02T00:00:00Z", { bot: true }), said(4, "NONE", "2026-12-02T00:00:01Z")];
+  await tick();
+  const row = () => sql.query("select comment_id, by_login, used from issue_answers where run_id = 'w-ask'").get();
+  eq(row(), { comment_id: "1", by_login: "old", used: 1 }, "before the switch, a program and a stranger answer nothing");
+  const seen = (await call(t, "/v1/backlog/answers?run=w-ask")).json;
+  eq([seen.answered, seen.waiting_other], [null, true], "the earlier answer is not shown for this question");
+  comments.push(said(5, "MEMBER", "2026-12-02T00:00:02Z"), said(6, "OWNER", "2026-12-02T00:00:03Z"));
+  await tick();
+  await tick();
+  eq(row(), { comment_id: "5", by_login: "p5", used: 1 }, "the first member's comment, once");
+  eq(sql.query("select result from actions where kind = 'backlog.answer' order by rowid").all().map((r: any) => r.result), ["intent", "ok"], "written down before and after");
+  eq(asked.some((p) => p.includes("upstream/lib")), false, "the members of a repository not held here steer nothing");
+  t.close();
+});
+// Plant: sweepAsk judging a database server's rows by this machine's process ids.
+await leg("ask on a database server: another Hub's running answer is left alone, and one older than any answer takes gives its place back", async () => {
+  const store = await import(join(CP, "ask/store.ts")), { sweepAsk } = await import(join(CP, "server/routes/ask.ts"));
+  const t = mk(), shared = Object.create(t.db, { $client: { value: {} } });
+  const { assistantId } = store.addTurn(t.db, store.createThread(t.db, { provider: "claude", model: null, repo: null }), "how many runs?");
+  store.setRunning(t.db, assistantId, 2_000_000_000, 2_000_000_000);
+  sweepAsk(shared);
+  eq(store.getMessage(t.db, assistantId).status, "running", "a process id of another machine says nothing");
+  t.db.$client.query("update ask_messages set started_at = '2026-01-01T00:00:00.000Z' where id = ?").run(assistantId);
+  sweepAsk(shared);
+  eq([store.getMessage(t.db, assistantId).status, store.activeCount(t.db)], ["interrupted", 0], "its place is free");
+  t.close();
+});
+await leg("set-up: a yes to another list is refused, only what was off is turned on, and the way back leaves what changed since", async () => {
+  const t = mk(), org = ten.ownerOrg(t.db) ?? "", sql = t.db.$client;
+  onSwitch(t, "footprint");
+  const me = (await call(t, "/v1/switches")).json.profiles.find((p: any) => p.key === "me"), names = ["backlog", "keep_up", "saved_env"];
+  eq((await send(t, "POST", "/v1/switches/setup", { profile: "me", names: ["backlog"], yes: true, shown: me.shown })).json.code, "text_changed", "a shorter list than the text");
+  eq((await send(t, "POST", "/v1/switches/setup", { profile: "me", names: [...names, "chat"], yes: true, shown: me.shown })).status, 400, "a part no profile turns on");
+  const done = await send(t, "POST", "/v1/switches/setup", { profile: "me", names, yes: true, shown: me.shown });
+  eq([done.status, done.json.last_setup.names], [200, names], done.text.slice(0, 200));
+  await send(t, "PUT", "/v1/switches/keep_up", { on: false });
+  const id = done.json.last_setup.id, back = await send(t, "POST", "/v1/switches/setup/undo", { id });
+  eq([back.status, (await send(t, "POST", "/v1/switches/setup/undo", { id })).status], [200, 404], "put back once");
+  eq(sql.query("select name, state from org_switches where org_id = ? order by name").all(org), [{ name: "footprint", state: "on" }, { name: "keep_up", state: "off" }], "as they were, and the later choice kept");
+  t.close();
+});
 await leg("stations: the open ask is the one a person passes, the run says it waits, and an update makes an old pass count no more", async () => {
   const { stationHold, headMoved, runHold } = await import(join(CP, "server/routes/stations.ts"));
   const t = mk(), sql = t.db.$client, org = onSwitch(t, "stations");

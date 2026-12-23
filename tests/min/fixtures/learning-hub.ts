@@ -194,6 +194,24 @@ await row("H16 a delivery card names its changes and when they came to wait, ope
   const other = needsOfDelivery("acme/api", view(true), "bo");
   eq([other.length, other[0].actions[0].instead], [1, "The yes to production comes from ana."], "for anybody else");
 });
+// Plant: readReviews without the look.at half of its retry rule (a merged pull request's state is never read again, so a failed look stayed failed for ever).
+await row("a merged change's review is read once; a look that failed is tried again after a restart, not on a clock", async () => {
+  const { changes, prState } = await import(join(CP, "db/schema.ts")), { readReviews } = await import(join(CP, "server/routes/improve.ts"));
+  const prUrl = "https://github.com/acme/api/pull/7", began = new Date(Date.now() - 60_000).toISOString();
+  hub.db.insert(changes).values({ changeId: "chg-review", repo: "acme/api", status: "running", prUrl, runCount: 1, tampered: 0, partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, decisionCount: 0, approvalCount: 0, orgId: "acme" }).run();
+  hub.db.insert(prState).values({ prUrl, state: "merged", checkedAt: "2026-01-01T00:00:00.000Z" }).run();
+  let asked = 0, broken = true;
+  learningIo.learn = async () => { asked++; if (broken) throw new Error("the code host could not be read"); return { added: 2, duplicates: 0, skipped: 0 }; };
+  const look = () => sqlite.query("select state, added from learn_looks where org_id = 'acme' and pr = 7").get();
+  await readReviews(hub.db, sqlite, began);
+  await readReviews(hub.db, sqlite, began);
+  eq([asked, look()], [1, { state: "failed", added: 0 }], "one try, then no clock");
+  broken = false;
+  const again = new Date(Date.now() + 1000).toISOString();
+  await readReviews(hub.db, sqlite, again);
+  await readReviews(hub.db, sqlite, again);
+  eq([asked, look()], [2, { state: "read", added: 2 }], "after a restart, once");
+});
 server.stop(true);
 hub.close();
 process.exit(bad ? 1 : 0);

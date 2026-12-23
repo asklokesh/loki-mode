@@ -150,10 +150,11 @@ const signer = (): string => {
 
 const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\/?$/;
 const READ_MS = 60_000;
+const STARTED = new Date().toISOString();
 
-/** One pass: every merged or closed pull request with a checkout here and no look yet, one at a time. A failed look is tried again only when the
- *  pull request's state was read again after it. A closed, unmerged one is read only where LOKI_LESSONS_REJECTED=1, as learnFromPr requires. */
-export async function readReviews(db: Db, sqlite: Database): Promise<void> {
+/** One pass: every merged or closed pull request with a checkout here and no look yet, one at a time. A failed look is tried again when the
+ *  pull request's state was read again after it, and once after this Hub starts again: a merged one's state is never read again. A closed, unmerged one is read only where LOKI_LESSONS_REJECTED=1, as learnFromPr requires. */
+export async function readReviews(db: Db, sqlite: Database, started = STARTED): Promise<void> {
   if (!approvalOn()) return; // a note would be read by runs with nobody's yes
   const owner = (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
   const rows = sqlite.query("select c.org_id org_id, c.pr_url pr_url, p.state state, p.checked_at checked_at from changes c join pr_state p on p.pr_url = c.pr_url where lower(p.state) in ('merged', 'closed')").all() as { org_id: string | null; pr_url: string; state: string; checked_at: string }[];
@@ -168,7 +169,7 @@ export async function readReviews(db: Db, sqlite: Database): Promise<void> {
     if (org !== owner && tenantOf(db, repo) !== org) continue;
     if (stoppedFor(sqlite, { org })) continue;
     const look = sqlite.query("select state, at from learn_looks where org_id = ? and repo = ? and pr = ?").get(org, repo, pr) as { state: string; at: string } | null;
-    if (look && (look.state === "read" || r.checked_at <= look.at)) continue;
+    if (look && (look.state === "read" || (r.checked_at <= look.at && look.at >= started))) continue;
     const dir = repoDirsOf(db, repo)[0];
     if (!dir) continue;
     const row = (result: "intent" | "ok" | "failed", say: string): void => {

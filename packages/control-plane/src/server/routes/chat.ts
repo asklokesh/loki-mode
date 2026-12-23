@@ -26,7 +26,7 @@ import { actorLabel, actorStore, type Actor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { background } from "../error_words.ts";
-import { askStore, NO_STORE_ADDRESS } from "./ask.ts";
+import { askMs, askStore, NO_STORE_ADDRESS, sweepAsk } from "./ask.ts";
 import { mayAct } from "./decisions.ts";
 import { hubAddress, onlyNear } from "./door.ts";
 import { expectedFor } from "./expected.ts";
@@ -88,12 +88,13 @@ const askLoki = async (hub: MentionHub, m: { id: string; trace: string; text: st
   setPolicy(held, policyFor(db, ownerOrg(db)));
   const refused = endpointRefusal(modelEndpoint("claude", held), held);
   if (refused !== null) { await say(refused, "refused"); return; }
+  sweepAsk(db);
   if (activeCount(db) >= num(process.env.LOKI_ASK_MAX_JOBS, 2)) { await say("Too many questions are being answered right now. Ask again shortly."); return; }
   const { assistantId } = addTurn(db, createThread(db, { provider: "claude", model: null, repo: null }), maskForModel(m.text.slice(0, CLIP)));
   hub.act("ask", id, "queued", trace);
   await runAskJob(db, assistantId, {
     toolsServer: process.env.LOKI_ASK_TOOLS_SERVER || undefined, dbPath: store, bin: process.env.LOKI_ASK_BIN || undefined,
-    timeoutMs: num(process.env.LOKI_ASK_TIMEOUT_S, 600) * 1000, maxUsd: num(process.env.LOKI_ASK_MAX_USD, 1),
+    timeoutMs: askMs(), maxUsd: num(process.env.LOKI_ASK_MAX_USD, 1),
   });
   const done = getMessage(db, assistantId);
   if (done?.status === "done" && done.text?.trim()) { hub.unanswered(null); await say(done.text, "answer"); return; }

@@ -7,7 +7,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Database } from "bun:sqlite";
 import type { Context } from "hono";
-import { activeCount } from "../../ask/store.ts";
 import type { Expected } from "../../../../../loki-ts/src/measures/expected.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
@@ -17,6 +16,7 @@ import { audit } from "../audit.ts";
 import { personKey } from "../auth.ts";
 import { background } from "../error_words.ts";
 import { stoppedFor } from "../stopper.ts";
+import { askGone } from "./ask.ts";
 import { goalOf, mayStart, START, takeMention, type MentionHub } from "./chat.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
@@ -68,11 +68,11 @@ export function mount(ctx: RouteCtx): void {
     }
   };
   /** A question whose answerer is gone (this Hub restarted) is said to be lost, so no thread waits for ever. On a database server another Hub may be
-   *  the answerer, so nothing is said while any question is being answered. */
+   *  the answerer, so nothing is said until the question is older than any answer takes. */
   const sayLost = (o: string, thread: string): void => {
     const last = linesOf(o, thread).at(-1);
     if (!last || last.by !== "person" || answering.has(last.id)) return;
-    if (!(db.$client instanceof Database) && activeCount(db) > 0) return;
+    if (!(db.$client instanceof Database) && !askGone(last.at)) return;
     keep(o, thread, "loki", "I could not answer that: this Hub restarted before the answer was ready. Send your line again.", null, `tl_lost_${last.id}`);
   };
   const answer = (o: string, t: ThreadRow | null, say?: string): TalkAnswer => {

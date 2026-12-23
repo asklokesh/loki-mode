@@ -8,7 +8,7 @@ import { pickForTake, sortBacklog, type Group, type Sorted, type SweepItem } fro
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
-import { isRole, ownerOrg, ROLE_SCOPES, standingNow } from "../../db/tenancy.ts";
+import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf } from "../../db/tenancy.ts";
 import { audit } from "../audit.ts";
 import { currentActor, personKey } from "../auth.ts";
 import { background } from "../error_words.ts";
@@ -26,12 +26,14 @@ const JQ = '{n: length, items: [.[] | select(.pull_request | not) | {number, tit
 const UNREAD = "The code host could not be read.";
 const OUTSIDE_PREFIX = "written by someone outside";
 const TICK_MS = 60_000, FIRST_PAUSE_MS = 60_000, LONGEST_PAUSE_MS = 3_600_000;
-const COMMENT_JQ = '[.[] | {id, url: .html_url, body: ((.body // "")[0:4000]), by: .author_association, login: .user.login, at: .created_at}]';
+/** A program is not a member: a comment made by an app or a bot account is marked, whoever it speaks for. */
+const COMMENT_JQ = '[.[] | {id, bot: (.user.type == "Bot" or .performed_via_github_app != null), url: .html_url, body: ((.body // "")[0:4000]), by: .author_association, login: .user.login, at: .created_at}]';
 const OWN_MARK = "<!-- loki", OFF = "Turn on Backlog in Settings, Connections first.";
 const OTHER_SAY = "A comment on the issue is from somebody outside the repository's members, so Loki did not use it.";
 const WEEK_MS = 7 * 24 * 3_600_000;
-type Comment = { id: number; url: string; body: string; by: string; login: string; at: string };
+type Comment = { id: number; bot?: boolean; url: string; body: string; by: string; login: string; at: string };
 type Waiting = { source: string; run: string; ref: string; origin: string | null; asked: string };
+type Answered = { source: string; issue: string; url: string | null; by_login: string; at: string; used: number; asked: string | null };
 const ONE_JQ = '{title, body: ((.body // "")[0:4000]), state, by: .author_association}';
 type Take = { org_id: string; repo: string; per_day: number; groups: string; by: string; last_day: string | null; taken_today: number; last_say: string | null };
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
@@ -192,7 +194,7 @@ export function mount(ctx: RouteCtx): void {
       let issue: { title: string; body: string; state: string; by: string };
       try { issue = JSON.parse(r.stdout) as typeof issue; } catch { break; }
       if (issue.state !== "open" || !MEMBERS.has(issue.by)) continue;
-      if (stoppedFor(sqlite, { org }) || !takeOf(org, repo)) return;
+      if (stoppedFor(sqlite, { org }) || !switchOn(sqlite, org, "backlog") || !takeOf(org, repo)) return;
       const via = `take:${repo}#${p.issue}`;
       if (!claimTake(sqlite, org, repo, day)) break;
       const detail = JSON.stringify({ by: t.by, work: null, run: null, trace_id: traceOfAct(null, via) });
@@ -229,21 +231,24 @@ export function mount(ctx: RouteCtx): void {
       if (read.length < 100) return all;
     }
   };
-  /** A member's comment answers the question on the road chat uses, once for each question. */
+  /** A member's comment answers the question on the road chat uses, once for each question. A comment from before the switch was turned on answers nothing, and
+   *  only the issues of a repository this organisation holds are read: the members of another one do not steer its work. */
   const answerFromIssues = async (org: string): Promise<void> => {
     if (!switchOn(sqlite, org, "backlog") || stoppedFor(sqlite, { org })) return;
+    const since = (sqlite.query("select at from org_switches where org_id = ? and name = 'backlog'").get(org) as { at: string } | null)?.at ?? "";
     syncWork(db);
     const waiting = sqlite.query("select w.latest_source source, w.latest_run run, w.issue_ref ref, w.origin_repo origin, r.ended_at asked from work_index w join runs r on r.source_id = w.latest_source and r.run_id = w.latest_run where w.org_id = ? and w.waiting_on = 'answer' and w.issue_ref is not null and r.ended_at is not null").all(org) as Waiting[];
     for (const w of waiting) {
       const issue = canonicalIssueRef(w.ref, w.origin), m = issue ? /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(issue) : null;
-      if (!issue || !m) continue;
-      if (sqlite.query("select 1 from issue_answers where org_id = ? and source_id = ? and run_id = ?").get(org, w.source, w.run)) continue;
+      if (!issue || !m || tenantOf(db, m[1]!) !== org || !resolveRepo(db, m[1]!)) continue;
+      // a run goes on under its own name, so a row for an earlier question of it does not answer this one
+      if (sqlite.query("select 1 from issue_answers where org_id = ? and source_id = ? and run_id = ? and asked_at = ?").get(org, w.source, w.run, w.asked)) continue;
       const key = `${org}\0${w.source}\0${w.run}`, pause = pauses.get(key);
       if (pause && Date.now() < pause.at) continue;
-      const comments = await commentsSince(m[1]!, m[2]!, w.asked);
+      const comments = await commentsSince(m[1]!, m[2]!, Date.parse(since) > Date.parse(w.asked) ? since : w.asked);
       if (!comments) { wait(key, UNREAD); continue; }
       pauses.delete(key);
-      const people = comments.filter((x) => !x.body.includes(OWN_MARK));
+      const people = comments.filter((x) => !x.bot && !x.body.includes(OWN_MARK));
       const first = people.find((x) => MEMBERS.has(x.by));
       if (!first) {
         if (people.length > 0) otherWaits.add(key); else otherWaits.delete(key);
@@ -251,8 +256,8 @@ export function mount(ctx: RouteCtx): void {
       }
       otherWaits.delete(key);
       if (stoppedFor(sqlite, { org }) || !switchOn(sqlite, org, "backlog")) return;
-      // written first: the primary key makes a second answer to this question impossible
-      const put = sqlite.query("insert into issue_answers (org_id, source_id, run_id, issue, comment_id, comment_url, by_login, asked_at, at, used) values (?, ?, ?, ?, ?, ?, ?, ?, ?, 1) on conflict do nothing")
+      // written first, as not used: the row makes a second answer to this question impossible, and a Hub that stops halfway never says it was answered
+      const put = sqlite.query("insert into issue_answers (org_id, source_id, run_id, issue, comment_id, comment_url, by_login, asked_at, at, used) values (?, ?, ?, ?, ?, ?, ?, ?, ?, 0) on conflict (org_id, source_id, run_id) do update set issue = excluded.issue, comment_id = excluded.comment_id, comment_url = excluded.comment_url, by_login = excluded.by_login, asked_at = excluded.asked_at, at = excluded.at, used = 0 where issue_answers.asked_at <> excluded.asked_at")
         .run(org, w.source, w.run, issue, first.id, first.url, first.login, w.asked, new Date().toISOString());
       if (put.changes !== 1) continue;
       const record = (result: string, note?: string): void => void audit(db, { kind: "backlog.answer", target: issue, result, detail: JSON.stringify({ by: first.login, comment: first.url, ...(note ? { note } : {}), work: null, run: w.run, trace_id: traceOfAct(null, `backlog.answer:${w.source}/${w.run}`) }), org: org || undefined });
@@ -268,7 +273,7 @@ export function mount(ctx: RouteCtx): void {
         const body = (await res.json().catch(() => null)) as { error?: string; queued?: unknown; queue_error?: string } | null;
         if (res.status !== 200 || body?.queued === null) failed = String(body?.error ?? body?.queue_error ?? `refused (${res.status})`).slice(0, 300);
       } catch (e) { failed = String(e).slice(0, 300); }
-      if (failed) sqlite.query("update issue_answers set used = 0 where org_id = ? and source_id = ? and run_id = ?").run(org, w.source, w.run);
+      if (!failed) sqlite.query("update issue_answers set used = 1 where org_id = ? and source_id = ? and run_id = ? and asked_at = ?").run(org, w.source, w.run, w.asked);
       record(failed ? "failed" : "ok", failed ?? undefined);
     }
   };
@@ -338,7 +343,10 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/backlog/answers", (c) => {
     const run = c.req.query("run") ?? "", org = orgOfCaller(), a = currentActor();
     const work = sqlite.query("select latest_source source, issue_ref ref, origin_repo origin, waiting_on waiting from work_index where org_id = ? and latest_run = ?").get(org, run) as { source: string; ref: string | null; origin: string | null; waiting: string | null } | null;
-    const row = sqlite.query("select source_id source, issue, comment_url url, by_login, at, used from issue_answers where org_id = ? and run_id = ?").get(org, run) as { source: string; issue: string; url: string | null; by_login: string; at: string; used: number } | null;
+    const kept = sqlite.query("select source_id source, issue, comment_url url, by_login, at, used, asked_at asked from issue_answers where org_id = ? and run_id = ?").get(org, run) as Answered | null;
+    // the run may wait on a later question than the one that was answered
+    const asked = work?.waiting === "answer" ? (sqlite.query("select ended_at e from runs where source_id = ? and run_id = ?").get(work.source, run) as { e: string | null } | null)?.e : null;
+    const row = kept && asked && kept.asked !== asked ? null : kept;
     const issue = row?.issue ?? (work?.ref ? canonicalIssueRef(work.ref, work.origin) : null);
     const m = issue ? /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(issue) : null;
     if ((!work && !row) || (a && a.kind !== "owner" && a.repos !== null && m && !a.repos.includes(m[1]!.toLowerCase()))) return c.json({ error: "There is no such run.", code: "not_found" }, 404);

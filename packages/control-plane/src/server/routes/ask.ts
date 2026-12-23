@@ -35,11 +35,17 @@ export function askStore(db: Db): string {
   const url = process.env.LOKI_CONTROL_DB?.trim() ?? "";
   return isPgUrl(url) && pgLabel(url) === (client as { filename?: string }).filename ? url : "";
 }
+/** How long one question may take. */
+export const askMs = (): number => num(process.env.LOKI_ASK_TIMEOUT_S, 600) * 1000;
+/** Longer than any Hub works on one question: what still waits after it lost its answerer. */
+export const askGone = (at: string | null): boolean => Date.now() - Date.parse(at ?? "") > askMs() + 60_000;
+/** Ends the rows whose worker is gone, so they hold no place. On a database server the worker may be another Hub's, whose process id says nothing here: only time does. */
+export const sweepAsk = (db: Db): void => void markInterrupted(db, db.$client instanceof Database ? pidAlive : (_pid, startedAt) => !askGone(startedAt));
 
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   // A restart leaves running rows with dead worker pids; flip them so the UI offers a retry.
-  markInterrupted(db, pidAlive);
+  sweepAsk(db);
   // The read-only tools open the store themselves, so they need its file or its address.
   const unreachable = !(db.$client instanceof Database) && !askStore(db);
   const sse = createSse({ pollMs: num(process.env.LOKI_ASK_STREAM_POLL_MS, 300), heartbeatMs: num(process.env.LOKI_CONTROL_STREAM_HEARTBEAT_MS, 15000), maxStreams: num(process.env.LOKI_CONTROL_STREAM_MAX, 32) });
@@ -87,6 +93,7 @@ export function mount(ctx: RouteCtx): void {
     }
     const dry = buildInvocation({ provider, model, mcpConfigPath: "", jobDir: "", maxUsd: 1 });
     if (!dry.ok) return c.json({ error: dry.error }, 400);
+    sweepAsk(db);
     if (activeCount(db) >= num(process.env.LOKI_ASK_MAX_JOBS, 2)) return c.json({ error: "too many Ask jobs running; try again shortly" }, 429, { "retry-after": "10" });
 
     // #997: Ask sends what it reads to a model, so it is held to the owner's list as a run is
@@ -99,7 +106,7 @@ export function mount(ctx: RouteCtx): void {
     audit(db, { kind: "ask.start", target: threadId, result: "queued", detail: `provider ${provider}; ${question.length} chars` });
     void runAskJob(db, assistantId, {
       toolsServer: process.env.LOKI_ASK_TOOLS_SERVER || undefined, dbPath: askStore(db), bin: process.env.LOKI_ASK_BIN || undefined,
-      timeoutMs: num(process.env.LOKI_ASK_TIMEOUT_S, 600) * 1000, maxUsd: num(process.env.LOKI_ASK_MAX_USD, 1),
+      timeoutMs: askMs(), maxUsd: num(process.env.LOKI_ASK_MAX_USD, 1),
     }).catch((e: unknown) => background("an Ask Loki answer", e)); // runAskJob records its own failures on the row; this is one it did not expect
     return c.json({ thread_id: threadId, message_id: assistantId }, 202);
   });
