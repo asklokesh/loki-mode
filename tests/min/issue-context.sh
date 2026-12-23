@@ -544,7 +544,9 @@ grep -qx 'Next: *Nothing to do\. If you want it built anyway, start over: loki s
 pf_run off PF_MODE=merged LOKI_ISSUE_PREFLIGHT=0
 F="$(cat "$T/pf-off.facts")"
 printf '%s\n' "$F" | cut -c1-200 | sed 's/^/    preflight off: /'
-[ "$(grep -cvE '^(auth|issue view) ' "$T/pf-off.gh")" = "0" ] && ok "preflight: LOKI_ISSUE_PREFLIGHT=0 makes no gh call beyond the issue fetch" || bad "preflight: opt-out still called gh: $(grep -vE '^(auth|issue view) ' "$T/pf-off.gh" | head -3 | tr '\n' ';')"
+# the issue fetch is the issue view and the one read of who wrote the issue (engine10/fetch_issue.ts), which gh issue view does not carry
+pf_more() { grep -vE '^(auth|issue view) ' "$T/pf-off.gh" | grep -vxF 'api repos/acme/calc/issues/7 --jq .author_association'; }
+[ -z "$(pf_more)" ] && ok "preflight: LOKI_ISSUE_PREFLIGHT=0 makes no gh call beyond the issue fetch" || bad "preflight: opt-out still called gh: $(pf_more | head -3 | tr '\n' ';')"
 grep -qx 'already False' <<< "$F" && grep -qx 'event null' <<< "$F" && grep -qx 'file False' <<< "$F" && grep -qx 'receipt_rows ' <<< "$F" \
     && ok "preflight: opt-out writes no report, fires no event, adds no receipt key and does not stop" || bad "preflight: opt-out left a trace"
 [ -f "$T/pf-off.prompt.implement0" ] && ! grep -q 'Issue intake preflight\|Preflight rules' "$T/pf-off.prompt.implement0" "$T/pf-off.prompt.plan0" \

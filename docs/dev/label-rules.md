@@ -58,6 +58,7 @@ held a change that is right (`wrong_holds`).
 | added public function not exercised; public function not exercised | The function is public for the module's own use. |
 | named spec site uncovered; spec site uncovered | The site is an example in the task's text. |
 | review block or UNMET; review block; review open; review note | The reviewer read the diff only and missed code that was there. |
+| review defect | The reviewer is wrong about the code, and no check Loki runs can show it. |
 | review question | Both readings of the issue are fine. |
 | no stronger model allowed | The check that stalled was wrong, and no model could have passed it. |
 | unfinished session | The session lists follow-up work nobody asked for. |

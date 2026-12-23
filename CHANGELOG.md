@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Fixed
+- The verifiable statement examples that ship with the specification read VERIFIED again: they now hold the record of a check that a VERIFIED receipt needs.
+- The enterprise setup page in the wiki has its Policy Engine section and its variable table heading back.
 - An invite adds only an address the Hub does not already know and that no company sign-in covers. Somebody who has been here before comes back by a sign-in link or the company sign-in.
 - An open invite stops working when the person who made it is removed or given a role below the one it offers.
 - Requiring company sign-in now also ends connected computers, so connect them again after signing in.

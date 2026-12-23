@@ -168,6 +168,7 @@ mkdirSync(`${out}/.loki/runs/e10-fr08-r1`, { recursive: true });
 const r = JSON.parse(readFileSync(`${fx}/receipt.json`, "utf8"));
 r.run_id = "e10-fr08-r1"; delete r.log_seal; delete r.verification; delete r.receipt_sha256;
 if (process.env.MK_VERDICT) r.verdict = process.env.MK_VERDICT;
+r.proof = (await import(`${root}/tests/min/fixtures/proof.ts`)).PROOF;
 if (process.env.MK_LEAK) r.evidence = [process.env.MK_LEAK];
 if (process.env.MK_CANARY) { // R1 (#682): the evidence fields seal masks (acceptance rows, the proof tail, the own proof) built by seal's own helpers from output that held a token
   const sl = await import(`${root}/loki-ts/src/engine10/stages/seal.ts`), jwt = "ey" + "JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.ey" + "JzdWIiOiJjYW5hcnkifQ." + "c2lnbmF0dXJlY2FuYXJ5", gh = "gh" + "p_" + "A1b2C3d4E5".repeat(4);
@@ -350,6 +351,7 @@ const fx = `${root}/skills/fixtures/demo-receipt`, runId = `e10-if1-${verdict.to
 mkdirSync(dir, { recursive: true });
 const r = JSON.parse(readFileSync(`${fx}/receipt.json`, "utf8"));
 r.run_id = runId; r.verdict = verdict; r.log_seal = true; delete r.verification; delete r.receipt_sha256;
+r.proof = (await import(`${root}/tests/min/fixtures/proof.ts`)).PROOF;
 r.receipt_sha256 = v.computeReceiptHash(r);
 const sig = sg.signReceipt(runId, r.receipt_sha256); r.verification = { jwt: sig.jwt, kid: sig.kid };
 writeFileSync(`${dir}/receipt.json`, JSON.stringify(r, null, 2));
@@ -803,6 +805,7 @@ r.evidence = [`ran with ${can}`]; r.not_proven = [...(r.not_proven ?? []), can];
 r.events_sha256 = createHash("sha256").update(lines.slice(0, pre.length).join("\n") + "\n").digest("hex");
 if (process.env.C1_LEAKY === "1") { r.checks = [{ name: "run /Users/bob/work/secret.test.ts", result: "fail" }]; }
 if (process.env.C1_VERDICT) r.verdict = process.env.C1_VERDICT;
+r.proof = (await import(`${root}/tests/min/fixtures/proof.ts`)).PROOF;
 if (process.env.C1_NOTRUN === "1") r.checks = r.checks.map((c: Record<string, unknown>) => ({ ...c, result: "not_run" }));
 if (process.env.C1_REVIEW === "1") r.review = { provider: "claude", vendor_differs: false, level: "light", ran: "reviewer (claude-sonnet-5-5)" };
 if (sealed) r.log_seal = true;

@@ -8,6 +8,7 @@ import { join, relative } from "node:path";
 
 const [, self, a1, a2, a3, a4, a5] = process.argv;
 const ROOT = a1 === "--child-lease" || a1 === "--child-append" || a1 === "--child-claim" ? join(self!, "../../../..") : a1!;
+const { PROOF } = await import(join(ROOT, "tests/min/fixtures/proof.ts"));
 const rr = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
 const { processStartTime } = await import(join(ROOT, "loki-ts/src/util/run_pid.ts"));
 const { rawHostId } = await import(join(ROOT, "loki-ts/src/util/outbox.ts"));
@@ -963,7 +964,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     if (s.pr) log.append("pr.opened", "pr", { url: PR });
     const v = s.end === null ? null : (s.end ?? { verdict: "VERIFIED", cost_usd: 1 });
     if (v) log.append("run.completed", null, { ...v, pr_url: s.pr ? PR : null });
-    if (v && !v["cancelled"] && v["verdict"] !== "FAILED") writeFileSync(join(dir, "receipt.json"), JSON.stringify({ verdict: v["verdict"], tree: "f".repeat(40), held_by: s.held ?? [], not_proven: (s.held ?? []).map((h) => h.detail), issue_acceptance: [{ line: "a", status: "met" }] }));
+    if (v && !v["cancelled"] && v["verdict"] !== "FAILED") writeFileSync(join(dir, "receipt.json"), JSON.stringify({ verdict: v["verdict"], proof: PROOF, tree: "f".repeat(40), held_by: s.held ?? [], not_proven: (s.held ?? []).map((h) => h.detail), issue_acceptance: [{ line: "a", status: "met" }] }));
     return dir;
   };
   const work = (name: string, runs: Seed[], oc: [string, Record<string, unknown>][] = []) => { const root = join(T, "work", name); return wr.workOf(ref, runs.map((s) => ({ folder: seedRun(root, s) })), new Map(oc as never)); };
@@ -1007,7 +1008,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const asks = { ...partial, id: "e10-1", at: "2026-11-30T00:00:00Z", pr: false, end: { verdict: "SPEC_CONFLICT" } }, s = wr.nextStep(work("w12", [asks, stopped])); eq([s.kind, s.run_id], ["continue_attempt", "e10-a"], "a newer stopped run"); eq(kind(work("w12n", [asks, { ...stopped, settled: [] }])), "wait", "a newer run with nothing settled");
     eq(kind(work("w12m", [{ ...asks, pr: true }], [became("e10-1", "merged")])), "already_done", "merged without an answer");
     const { dir } = rr.repoRecord(mkRepo("w12", true, "https://github.com/acme/app12.git")), f = seedRun(join(dir, "runs"), asks); rr.appendRun(dir, { ev: "start", run_id: "e10-1", host_id: "h", source_id: "0123456789abcdef", path: "/gone", kind: "user", issue: 7, branch: "loki/e10-1", started_at: asks.at });
-    const was = wr.saveWorkRecord(dir, ref, (x: object) => x, new Date(Date.now() - 60_000)); writeFileSync(join(f, "events.jsonl"), [{ type: "run.resumed", stage: null, data: {} }, { type: "run.completed", stage: null, data: { verdict: "VERIFIED", pr_url: PR } }].map((x, i) => `${JSON.stringify({ v: 1, seq: 90 + i, run: "e10-1", ts: "2026-12-20T00:00:00.000Z", ...x })}\n`).join(""), { flag: "a" }); writeFileSync(join(f, "receipt.json"), JSON.stringify({ verdict: "VERIFIED" }));
+    const was = wr.saveWorkRecord(dir, ref, (x: object) => x, new Date(Date.now() - 60_000)); writeFileSync(join(f, "events.jsonl"), [{ type: "run.resumed", stage: null, data: {} }, { type: "run.completed", stage: null, data: { verdict: "VERIFIED", pr_url: PR } }].map((x, i) => `${JSON.stringify({ v: 1, seq: 90 + i, run: "e10-1", ts: "2026-12-20T00:00:00.000Z", ...x })}\n`).join(""), { flag: "a" }); writeFileSync(join(f, "receipt.json"), JSON.stringify({ verdict: "VERIFIED", proof: PROOF }));
     const w = wr.loadWorkRecord(dir, ref); eq([was.question?.run_id, w.question, w.attempts[0].verdict, wr.nextStep(w).kind], ["e10-1", null, "VERIFIED", "already_done"], "answered");
   });
   await leg("W7 a live claim refuses and names its holder, --fresh included; a dead holder's claim does not; the holder itself goes on", () => {
