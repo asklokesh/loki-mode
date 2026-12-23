@@ -18,6 +18,7 @@ import { budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, type EventType, type RunCo
 import { safeGit } from "../util/safe_git.ts";
 import { closeRecords } from "../util/withheld.ts";
 import { watchParent } from "../util/run_control.ts";
+import { endPlainly } from "../runner/crash.ts";
 import { cancelProve } from "./stages/prove.ts"; import { cancelReviews } from "./stages/xreview.ts";
 export type WorkerEmit = (type: EventType, stage: StageName | null, data: Record<string, unknown>) => void;
 /** The stage driver; `main` below passes machine.ts. */
@@ -68,7 +69,7 @@ export async function main(args: string[]): Promise<number> {
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => { cancelProve(); cancelReviews(); void cancelSessions().finally(() => process.exit(sig === "SIGINT" ? 130 : 143)); }); // Q1 PROVE: a live prove pass gets its teardown, its group killed and its recorded ids stopped first
   // A supervisor that is gone leaves no one to read this worker's events: end the session's group the way a stop does, and exit without another event
   watchParent(() => { cancelProve(); cancelReviews(); void cancelSessions().finally(() => process.exit(143)); });
-  await runWorker(async (rawEmit) => {
+  const work = runWorker(async (rawEmit) => {
     const { emit, over, remaining, cost } = workerEmits(rawEmit, runId, repoDir, lokiRoot, process.env, (b) => { void import("../util/slack_events.ts").then((m) => m.notifyEvent(process.env, "budget", { cost: `$${b.usd_so_far.toFixed(2)} of $${b.cap_usd.toFixed(2)} (${b.threshold_pct}% of cap)`, cap: `$${b.cap_usd.toFixed(2)}`, summary: `Budget: ${b.threshold_pct}% of the $${b.cap_usd.toFixed(2)} cap reached ($${b.usd_so_far.toFixed(2)} spent)` })).catch(() => {}); });
     const base = createSessionRunner({ provider, model, emit: emit as EmitFn, lokiRoot, remaining });
     const failovers: FailoverRecord[] = [];
@@ -121,5 +122,6 @@ export async function main(args: string[]): Promise<number> {
     const { stopped, usageLimit } = await runMachine(ctx, { flow, ...(restored ? { restored } : {}), ...(resize ? { resize } : {}) });
     if (stopped) emit("escalated", null, { stop: stopped, ...(usageLimit ? { usage_limit: { ...usageLimit } } : {}) }); // A-110: the supervisor maps the stop reason to an outcome; USAGE-LIMIT: the limit rides on the stop
   });
+  try { await work; } catch (e) { await cancelSessions().catch(() => {}); return endPlainly(e, "the run"); } // one plain sentence, never a stack; non-zero, so the supervisor never reads it as done
   return 0;
 }

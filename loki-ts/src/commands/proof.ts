@@ -117,7 +117,7 @@ function receiptRows(): ReceiptRow[] {
     const rp = join(dir, id, "receipt.json");
     if (!existsSync(rp)) continue;
     let d: Record<string, unknown> = {};
-    try { d = JSON.parse(readFileSync(rp, "utf8")) as Record<string, unknown>; } catch { /* unreadable: listed with no verdict */ }
+    try { d = obj(JSON.parse(readFileSync(rp, "utf8"))); } catch { /* unreadable: listed with no verdict */ }
     let sealed: string | null = null;
     try { sealed = statSync(rp).mtime.toISOString(); } catch { /* none */ }
     const usd = obj(d["cost"])["usd"];
@@ -242,7 +242,9 @@ async function mdProof(id: string | undefined): Promise<number> {
   }
   let r: Record<string, unknown> = {};
   try {
-    r = JSON.parse(readFileSync(rp, "utf8")) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(readFileSync(rp, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not a receipt");
+    r = parsed as Record<string, unknown>;
   } catch {
     process.stderr.write(`${RED}Receipt unreadable:${NC} ${rp}\n`);
     return 1;

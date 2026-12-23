@@ -21,6 +21,7 @@ import { spawnSync } from "node:child_process";
 import { REPO_ROOT } from "../util/paths.ts";
 import { findPython3 } from "../util/python.ts";
 import { run as shellRun } from "../util/shell.ts";
+import { redactSecrets } from "../util/redact.ts";
 
 // Short, hard cap so a hung python never blocks process exit on the crash path.
 const CAPTURE_TIMEOUT_MS = 3000;
@@ -168,30 +169,33 @@ export async function captureCrash(opts: CrashOpts): Promise<void> {
 // captureCrashSync: blocking variant for the exit path (uncaughtException /
 // unhandledRejection / nonzero terminal exit). spawnSync so the capture
 // completes BEFORE the process dies. NEVER throws. FAIL CLOSED if no python3.
-function captureCrashSync(opts: CrashOpts): void {
+function captureCrashSync(opts: CrashOpts): string | null {
   try {
     if (!collectionEnabled()) {
       // Opt-out honored (PRIVACY.md promise): no local write when disabled.
       // installCrashHandlers still re-logs and exits 1; only the WRITE is skipped.
-      return;
+      return null;
     }
     const script = capturePath();
     if (!existsSync(script)) {
-      return;
+      return null;
     }
     const py = findPython3Sync();
     if (!py) {
       // FAIL CLOSED: no scrubber, no local write.
-      return;
+      return null;
     }
     const args = buildCrashArgs(script, opts);
-    spawnSync(py, args, {
+    const r = spawnSync(py, args, {
       env: { ...process.env },
       timeout: CAPTURE_TIMEOUT_MS,
-      stdio: "ignore",
+      stdio: ["ignore", "pipe", "ignore"],
+      encoding: "utf8",
     });
+    return r.status === 0 ? (r.stdout || "").trim() || null : null; // the script prints the path it wrote
   } catch {
     // Best-effort: capture must never disturb the exit path.
+    return null;
   }
 }
 
@@ -224,10 +228,72 @@ function classify(
   return { errorClass: fallbackClass, message: String(err) };
 }
 
-// installCrashHandlers: register uncaughtException / unhandledRejection handlers
-// that capture the crash synchronously THEN preserve normal Node crash
-// semantics (log to stderr, exit 1). Capture happens BEFORE exit so the local
-// artifact is written; we do NOT swallow the crash. Idempotent.
+// The one end for the unexpected (CRASH-FREE): one plain sentence on stderr, no stack (LOKI_DEBUG=1 shows it),
+// a report file only when telemetry is opted in (as before), and always a non-zero exit code.
+const INSTALL: Record<string, string> = {
+  git: "install git (https://git-scm.com/downloads)",
+  gh: "install the GitHub CLI (https://cli.github.com)",
+  bun: "install bun (curl -fsSL https://bun.sh/install | bash)",
+  python3: "install Python 3 (https://www.python.org/downloads)",
+  claude: "install Claude Code (npm install -g @anthropic-ai/claude-code)",
+};
+
+export type Plain = { what: string; next: string };
+
+/** What stopped and what to do next, in plain words, by the error's code. */
+export function plainOf(err: unknown): Plain {
+  const e = (err !== null && typeof err === "object" ? err : {}) as { code?: unknown; path?: unknown; syscall?: unknown; message?: unknown };
+  const code = typeof e.code === "string" ? e.code : "";
+  const at = typeof e.path === "string" && e.path ? e.path : "a file Loki needs";
+  const message = String(e.message ?? err);
+  const tool = /(?:not found in \$PATH: |^spawn(?:Sync)? )"?([A-Za-z0-9._\/-]+)"?/.exec(message)?.[1]?.split("/").pop() ?? (String(e.syscall ?? "").startsWith("spawn") ? at.split("/").pop() : undefined);
+  const again = "then run the same command again";
+  if ((code === "ENOENT" || /not found in \$PATH/.test(message)) && tool) return { what: `${tool} is not installed or not on PATH`, next: `${INSTALL[tool] ?? `install ${tool}`}, ${again}` };
+  if (code === "ENOSPC" || code === "EDQUOT") return { what: `the disk is full${typeof e.path === "string" ? ` (writing ${at})` : ""}`, next: `free some space on that disk, ${again}` };
+  if (code === "EACCES" || code === "EPERM") return { what: `no permission to use ${at}`, next: `check who owns it (ls -ld "${at}"), ${again}` };
+  if (code === "EROFS") return { what: `${at} is on a read-only disk`, next: `use a folder you can write to, ${again}` };
+  if (code === "ENOTDIR" || code === "EEXIST") return { what: `${at} cannot be used: a file is where a folder is needed`, next: `move that file away, ${again}` };
+  if (code === "EISDIR") return { what: `${at} is a folder where a file is needed`, next: `move that folder away, ${again}` };
+  if (code === "ENOENT") return { what: `${at} was not found`, next: `check that it exists, ${again}` };
+  if (code === "EADDRINUSE") return { what: "that port is already in use", next: `stop what is using it or pick another with --port, ${again}` };
+  if (code === "EMFILE" || code === "ENFILE") return { what: "too many files are open on this machine", next: `close other programs, ${again}` };
+  const first = redactSecrets(message.split("\n")[0] ?? "").replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 200).trim();
+  return { what: `something went wrong inside Loki (${err instanceof Error ? `${err.name}: ` : ""}${first || "no message"})`, next: "run the same command again; if it stops the same way, run: loki doctor" };
+}
+
+/** Says it, saves the report when one is wanted, and returns the exit code to leave with. Never 0, never throws. */
+export function endPlainly(err: unknown, where = "Loki"): number {
+  let report: string | null = null;
+  if (!captured) {
+    captured = true;
+    const c = classify(err, where);
+    report = captureCrashSync({ errorClass: c.errorClass, message: c.message, ...(c.stack !== undefined ? { stack: c.stack } : {}), exitCode: 1 });
+  }
+  try {
+    const p = plainOf(err);
+    process.stderr.write(`loki: ${where === "Loki" ? "" : `${where} stopped: `}${p.what}. Nothing already saved was removed.${report ? ` Report: ${report}.` : ""} Next: ${p.next}. To see the details, run it again with LOKI_DEBUG=1.\n`);
+    if (process.env["LOKI_DEBUG"] === "1") process.stderr.write(`${(err instanceof Error && err.stack) || String(err)}\n`);
+  } catch {
+    /* logging must not throw on the exit path */
+  }
+  return 1;
+}
+
+/** The reader of our output went away (a closed pipe or terminal): nothing to say and no one to say it to. */
+export const outputGone = (err: unknown): boolean => {
+  const e = err as { code?: unknown; syscall?: unknown } | null;
+  return !!e && (e.code === "EPIPE" || (e.code === "EIO" && e.syscall === "write"));
+};
+
+let hangingUp = false;
+/** Ends quietly with 141 (128 + SIGPIPE). A process that owns the stop of a live run takes it as a hang-up instead, so the run is stopped and recorded. */
+export function endQuietly(): void {
+  if ((globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] !== true) process.exit(141);
+  if (!hangingUp) { hangingUp = true; process.kill(process.pid, "SIGHUP"); }
+}
+
+// installCrashHandlers: every uncaught exception and unhandled rejection ends through endPlainly (a report
+// when opted in, then exit 1). We do NOT swallow the crash. Idempotent.
 let installed = false;
 export function installCrashHandlers(): void {
   if (installed) {
@@ -235,44 +301,11 @@ export function installCrashHandlers(): void {
   }
   installed = true;
 
-  process.on("uncaughtException", (err: Error) => {
-    if (!captured) {
-      captured = true;
-      const c = classify(err, "UncaughtException");
-      captureCrashSync({
-        errorClass: c.errorClass,
-        message: c.message,
-        ...(c.stack !== undefined ? { stack: c.stack } : {}),
-        exitCode: 1,
-      });
-    }
-    // Preserve crash semantics: log the error as Node would, then die nonzero.
-    try {
-      process.stderr.write(`${(err && err.stack) || String(err)}\n`);
-    } catch {
-      /* logging must not throw on the exit path */
-    }
-    process.exit(1);
-  });
-
-  process.on("unhandledRejection", (reason: unknown) => {
-    if (!captured) {
-      captured = true;
-      const c = classify(reason, "UnhandledRejection");
-      captureCrashSync({
-        errorClass: c.errorClass,
-        message: c.message,
-        ...(c.stack !== undefined ? { stack: c.stack } : {}),
-        exitCode: 1,
-      });
-    }
-    try {
-      const detail =
-        reason instanceof Error ? reason.stack || reason.message : String(reason);
-      process.stderr.write(`Unhandled promise rejection: ${detail}\n`);
-    } catch {
-      /* logging must not throw on the exit path */
-    }
-    process.exit(1);
-  });
+  const onFatal = (err: unknown): void => {
+    if (outputGone(err)) { endQuietly(); return; }
+    process.exit(endPlainly(err));
+  };
+  process.on("uncaughtException", onFatal);
+  process.on("unhandledRejection", onFatal);
+  for (const s of [process.stdout, process.stderr]) s.on("error", onFatal);
 }

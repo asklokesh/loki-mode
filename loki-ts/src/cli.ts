@@ -12,7 +12,7 @@
 import { runVersion } from "./commands/version.ts";
 import { runProvider } from "./commands/provider.ts";
 import { runKnowledge, runMemory } from "./commands/memory.ts";
-import { installCrashHandlers } from "./runner/crash.ts";
+import { endPlainly, endQuietly, installCrashHandlers, outputGone } from "./runner/crash.ts";
 
 async function dispatch(argv: readonly string[]): Promise<number> {
   const cmd = argv[0];
@@ -557,6 +557,12 @@ if (!["completion", "version", "internal"].includes(Bun.argv[2] ?? "")) { // bin
   const { takeHandedOver } = await import("./util/credential_env.ts"), lost = takeHandedOver(); // #955: what this process may not show in its environment comes over a pipe
   if (lost !== null) process.stderr.write(`loki: ${lost}\n`);
 }
-await followRun(Bun.argv.slice(2));
-const code = await dispatch(Bun.argv.slice(2));
+let code = 0;
+try {
+  await followRun(Bun.argv.slice(2));
+  code = await dispatch(Bun.argv.slice(2));
+} catch (e) {
+  if (!outputGone(e)) process.exit(endPlainly(e));
+  endQuietly();
+}
 process.exit(code);
