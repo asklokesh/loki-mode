@@ -1321,6 +1321,24 @@ nr="$(cd "$CF/norec" && HOME="$CF/home" cf_env "$ROOT/bin/loki" status 2>&1; cd 
 grep -q "^Loki 10 run $CF_RUN: UNCHECKED" <<< "$nr" && grep -q '"outcome":"UNCHECKED"' <<< "$nr" && ! grep -qE ': VERIFIED|"(label|outcome|verdict)":"VERIFIED"|^ +proven ' <<< "$nr" \
     && ok "status with no receipt shows no VERIFIED label" || bad "status with no receipt: $(head -c 400 <<< "$nr")"
 
+# GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE of another repository are dropped by bin/loki; those of this folder's own (a git hook) are kept.
+# Plant: bin/loki, drop the `unset GIT_DIR ...` line.
+GE="$T/gitenv"; mkdir -p "$GE/a" "$GE/b" "$GE/home"
+for ge_r in a b; do git -C "$GE/$ge_r" init -q -b main && git -C "$GE/$ge_r" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "$ge_r"; done
+git -C "$GE/a" worktree add -q -b side "$GE/wt"
+ge_block="$(sed -n '/^if \[ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}" \]; then$/,/^fi$/p' "$ROOT/bin/loki")"
+ge() { # ge <folder> VAR=value...: the three variables as the block leaves them
+    local at="$1"; shift
+    (cd "$at" && env "$@" bash -c 'set -euo pipefail; eval "$1"; printf "%s|%s|%s\n" "${GIT_DIR:-}" "${GIT_WORK_TREE:-}" "${GIT_INDEX_FILE:-}"' _ "$ge_block")
+}
+ge_other="$(ge "$GE/a" GIT_DIR="$GE/b/.git" GIT_WORK_TREE="$GE/b" GIT_INDEX_FILE="$GE/b/.git/index"; ge "$GE/a" GIT_INDEX_FILE="$GE/b/.git/index"; ge "$GE/a" GIT_WORK_TREE="$GE/b")"
+ge_own="$(ge "$GE/a" GIT_DIR=.git GIT_INDEX_FILE="$GE/a/.git/next-index-1.lock")"
+ge_wt="$(ge "$GE/wt" GIT_DIR="$GE/a/.git/worktrees/wt" GIT_INDEX_FILE="$GE/a/.git/worktrees/wt/index")"
+[ "$ge_other" = $'||\n||\n||' ] && [ "$ge_own" = ".git||$GE/a/.git/next-index-1.lock" ] && [ "$ge_wt" = "$GE/a/.git/worktrees/wt||$GE/a/.git/worktrees/wt/index" ] \
+    && ok "git environment: another repository's is dropped, a hook's own is kept" || bad "git environment: other [$ge_other] own [$ge_own] worktree [$ge_wt]"
+ge_v="$(cd "$GE/a" && HOME="$GE/home" LOKI_CONTROL=0 GIT_DIR="$GE/b/.git" "$ROOT/bin/loki" verify 2>&1 | grep '^revision:')"
+[[ "$ge_v" == "revision: $(git -C "$GE/a" rev-parse --short=7 HEAD) "* ]] && ok "loki verify reads this folder under another repository's GIT_DIR" || bad "verify under a foreign GIT_DIR: $ge_v"
+
 # A learnings file that cannot be read is said, never counted as 0: a damaged one with no line left that parses, and one that is a folder. A file that is
 # not there still counts 0. Plant: commands/memory.ts learned() drops the damaged-file rule (Patterns reads 0).
 ML="$T/memlist"; mkdir -p "$ML/home/.loki/learnings/successes.jsonl" "$ML/work"
