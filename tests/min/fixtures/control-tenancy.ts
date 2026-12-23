@@ -261,6 +261,12 @@ await leg("threat: a repository outside a person's organisation answers as one t
   }
   own.close();
 });
+await leg("the learned-facts pages answer on either store (the query times they carry once asked Postgres a parameter it could not type)", async () => {
+  for (const p of ["/v1/knowledge", "/v1/knowledge/facts?q=a", "/v1/knowledge/find?what=text&q=a", "/v1/knowledge/report", "/v1/knowledge/drift"]) {
+    const r = await call(t, "GET", p, { tok: OWNER });
+    eq(r.status, 200, `${p}: ${r.text.slice(0, 200)}`);
+  }
+});
 await leg("threat: a viewer token cannot call a write route; a member can; scopes narrow a token below its role", async () => {
   const w = await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.vic.token, body: { answer: "x" } });
   eq([w.status, w.json.code], [403, "scope_missing"], "viewer answer");
