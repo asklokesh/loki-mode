@@ -25,10 +25,13 @@ export function ModelField({ role, name, value, onChange }: Props & { role: keyo
 export function RunChoices({ value, onChange, roles = ROLES }: Props & { roles?: typeof ROLES }) {
   const [providers, setProviders] = useState<ProviderRow[]>([]);
   useEffect(() => { let alive = true; getProviders().then((p) => { if (alive) setProviders(p.providers.filter((x) => x.installed || (x.in_image && x.auth_present))); }).catch(() => undefined); return () => { alive = false; }; }, []);
+  // ProviderRow in api.ts does not list `cannot` yet
+  const cannot = (providers.find((p) => p.id === value.provider) as (ProviderRow & { cannot?: string[] }) | undefined)?.cannot ?? [];
   return (
     <>
       <label className="lk-field"><span className="lk-label">Provider</span>
         <select className="lk-in" value={value.provider} onChange={(e) => onChange({ ...value, provider: e.target.value })}><option value="">Default</option>{providers.map((p) => <option key={p.id} value={p.id}>{p.id === "loki" ? "loki (Loki's own loop, any model)" : p.id}</option>)}</select>
+        {cannot.length > 0 ? <span className="lk-note">{value.provider} cannot: {cannot.join("; ")}.</span> : null}
       </label>
       {roles.map((r) => <label key={r.key} className="lk-field"><span className="lk-label">{r.label} model</span><ModelField role={r.key} name={`${r.label} model`} value={value} onChange={onChange} /></label>)}
     </>

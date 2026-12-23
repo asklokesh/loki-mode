@@ -90,7 +90,6 @@ LOKI_CONFIG_MAP=(
     "github.pr_label:LOKI_GITHUB_PR_LABEL"
     # notifications
     "notifications.enabled:LOKI_NOTIFY_DESKTOP"
-    "notifications.sound:LOKI_NOTIFICATION_SOUND"
 )
 
 # Annotations for `config example|schema` generation. Maps a nested.path to a
@@ -142,7 +141,6 @@ LOKI_CONFIG_COMMENTS=(
     "github.limit:Max issues to import"
     "github.pr_label:Label for PRs (empty = no label)"
     "notifications.enabled:Enable desktop notifications"
-    "notifications.sound:Play sound with notifications"
 )
 
 #===============================================================================

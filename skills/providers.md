@@ -51,7 +51,7 @@ Loki plans, checks and signs. One of these writes the code:
 | Name | Limits |
 |------|--------|
 | `claude` | the CLI path reports no token usage and no structured output to the adapter; the Agent SDK path reports both |
-| `opencode` | no structured output; no Claude Code Task tool |
+| `opencode` | no structured output; no child sessions |
 | `codex`, `gemini` | one token total for each turn and none for a turn that fails; no dollars; no structured output, no MCP servers, no child sessions |
 | `loki` | no structured output; no child sessions (it does start the MCP servers of the default branch's `.mcp.json`) |
 
@@ -70,8 +70,8 @@ loki: provider 'cline' is no longer supported. Supported providers: claude (Clau
 | Feature | Claude Code | opencode |
 |---------|-------------|----------|
 | **Full Features** | Yes | Model-agnostic |
-| **Task Tool (Subagents)** | Yes | No |
-| **Parallel Agents** | Yes (10+) | No |
+| **Task Tool (Subagents)** | run `loki doctor` | run `loki doctor` |
+| **Parallel Agents** | run `loki doctor` | run `loki doctor` |
 | **MCP Integration** | Yes | Yes |
 | **Context Window** | 200K | Varies by model |
 | **Max Output Tokens** | 128K | Varies by model |

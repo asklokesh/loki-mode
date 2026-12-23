@@ -223,6 +223,6 @@ export function opencodeAdapter(): AgentAdapter {
     name: "opencode",
     provider: "opencode",
     turn: opencodeTurn,
-    capabilities: () => ({ resume: true, usage: "reported", structuredOutput: false, sandboxModes: ["container"], mcp: true, subagents: true, questionEvents: true, contextTokens: null, models: { ids: catalogModelIds("opencode"), any: true } }),
+    capabilities: () => ({ resume: true, usage: "reported", structuredOutput: false, sandboxModes: ["container"], mcp: true, subagents: false, questionEvents: true, contextTokens: null, models: { ids: catalogModelIds("opencode"), any: true } }),
   });
 }

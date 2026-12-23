@@ -1389,4 +1389,11 @@ ml="$(cd "$ML/work" && HOME="$ML/home" LOKI_CONTROL=0 "$ROOT/bin/loki" memory li
 [ "$mlrc" = 1 ] && [ "$(jq -c '[.patterns, .mistakes, .successes]' <<< "$ml" 2>/dev/null)" = "[null,0,null]" ] \
     && ok "memory list: a damaged or unreadable learnings file has no count, a missing one counts 0" || bad "memory list: rc $mlrc: $(head -c 300 <<< "$ml")"
 
+# One list of agents: the guide hands the two capability rows to loki doctor, opencode claims no subagents, and no setting names the removed sound key.
+# Plant: set subagents back to true in runner/provider_opencode.ts.
+[ "$(grep -cE '^\| \*\*(Task Tool \(Subagents\)|Parallel Agents)\*\* \| run `loki doctor` \| run `loki doctor` \|$' "$ROOT/skills/providers.md")" = 2 ] && ok "guide: agent capability rows point at loki doctor" || bad "guide: agent capability rows"
+al="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { agentRows } = await import("./src/commands/doctor.ts"); console.log((await agentRows(async () => null)).find((r) => r.name === "opencode").cannot.includes("start subagents"));' 2>&1)"
+[ "$al" = "true" ] && ok "doctor: opencode cannot start subagents" || bad "doctor opencode cannot: $al"
+if grep -rqE 'LOKI_NOTIFICATION_SOUND|notifications\.sound' "$ROOT/autonomy" "$ROOT/loki-ts/src" "$ROOT/skills" "$ROOT/providers"; then bad "the removed sound setting is still named"; else ok "no file names the removed sound setting"; fi
+
 finish
