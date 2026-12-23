@@ -1640,6 +1640,34 @@ await leg("J11 an undo a person pressed is finished by the next pass when its pr
   const press = await said(() => runDeliverCli(["undo", "7", "2", "--by", "Dana", "--dir", dir]));
   eq([press.code, one().state, one().intent], [0, "taken_back", null], press.err);
 });
+await leg("J11b a person's undo of one step ends only what it undid, and a press that waits can be pressed again", async () => { // plant: stop the record on every undo
+  const { readRecords } = await import(src("ship/deliver.ts"));
+  const { stepRepo, undoStep } = await import(src("ship/deliver_local.ts"));
+  const { rawHostId } = await import(src("util/outbox.ts"));
+  const dir = mkRepo({ targets: [target()] });
+  git(dir, "remote", "add", "origin", "https://github.com/acme/shop.git");
+  const first = head(dir), sha = put(dir, { "more.txt": "more" }), record = place(dir).recordDir;
+  ledger.appendShip(record, { id: ledger.newShipId(new Date()), kind: "deploy", at: new Date().toISOString(), target: "web", environment: "preview", commit: first, by: "Dana", data: { end: "accepted", rehearsal: true, provider: "rehearsal", now: { commit: first, state: "live", healthy: true, url: null }, verified: true } });
+  const step = (n: number, state: string, undo: string) => ({ n, at: "2026-12-21T09:00:00Z", state, act: null, by: null, say: "s", ok: true, undo, undone: false, ids: {}, trace_id: null });
+  const base = { state: "watching", merge_commit: sha, merged_at: "2026-12-21T09:00:00Z", done: [`deploy_preview:web:${sha}`, `deploy_production:web:${sha}`], steps: [step(1, "preview", "take_back_preview")] };
+  const one = () => readRecords(record)[0];
+  const press = () => undoStep(dir, process.env, { change: "7", n: 1, by: "Lee" });
+  const cut = { key: `deploy_staging:web:${sha}`, act: "deploy_staging", at: new Date().toISOString() };
+  await delivery(dir, { ...base, intent: cut });
+  let got = await press();
+  eq([got.ok, one().state, one().ended_at, one().intent?.key, one().steps[0].undone], [true, "watching", null, cut.key, true], got.say);
+  eq(got.say.includes("took preview back"), false, got.say); // the preview holds an older build: nothing was moved
+  await delivery(dir, { ...base, done: [] });
+  got = await press();
+  eq([got.ok, got.say, one().steps.length, one().state], [false, "Nothing of change 7 is in preview any more.", 1, "watching"], "no place");
+  // the pass of a dead press finds the place busy: the press it keeps is nobody's, so a person is not refused
+  ledger.appendShip(record, { id: ledger.newShipId(new Date()), kind: "deploy", at: new Date().toISOString(), target: "web", environment: "preview", commit: sha, by: "Dana", data: { end: "accepted", rehearsal: true, provider: "rehearsal", now: { commit: sha, state: "live", healthy: true, url: null }, verified: true } });
+  ledger.appendShip(record, { id: ledger.newShipId(new Date()), kind: "rollback", at: new Date().toISOString(), target: "web", environment: "preview", commit: sha, by: "Dana", data: { end: "started", pid: process.ppid, rehearsal: true, provider: "rehearsal" } });
+  await delivery(dir, { ...base, intent: { key: "undo:1", act: "take_back", at: new Date().toISOString(), press: { by: "Dana", n: 1, host: rawHostId(), pid: spawnSync("true").pid, start: "gone" } } });
+  await stepRepo(dir);
+  eq([one().intent?.press?.pid, one().steps.length], [0, 1], one().steps.map((s: any) => s.say).join(" | "));
+  eq((await press()).say.includes("right now"), false, "pressed again");
+});
 await leg("J12 a revert branch left empty by a process that died is made again with the revert in it", async () => { // plant: take a branch that is there as made
   const { revertPull } = await import(src("ship/deliver_local.ts"));
   const { readRecords } = await import(src("ship/deliver.ts"));
