@@ -6,7 +6,7 @@ import { getRepoIssues, getWorkCaps, startIssues, type IssueAnswer, type IssuesR
 import { ago, canDo, startQueueLine } from "../lib/model";
 import { Button, Radio, Select, TextField } from "./Controls";
 import { Empty, ErrorNote, Note, Tag, Time } from "./Status";
-import { BulkBar, DataTable, FilterBar, type Column } from "./Table";
+import { BulkBar, DataTable, FilterBar, usePhone, type Column } from "./Table";
 import { usd } from "../lib/pages";
 import { answerText, capWords, costLine, ISSUES_AT_ONCE, issueBlock, keepSelected, outcomeText, PARALLEL_DEFAULT, PARALLEL_MAX, selectable, selectFirst, startBar, startBody, type StartForm } from "../lib/issues";
 
@@ -35,8 +35,9 @@ export function IssuesView(p: IssuesViewProps) {
   const bar = startBar(form, d ? d.prs_checked : true, blocked);
   const chosen = new Set(form.selected.map(String)), free = d ? selectable(d.issues).length : 0;
   const checkouts = d?.checkouts ?? [];
+  const phone = usePhone(); // no two-line rows on a phone: they have no checkbox, and ticking issues is how they are started
   const cols: Column<IssuesResponse["issues"][number]>[] = [
-    { key: "issue", label: "Issue", cell: (i) => <><a className="lk-name lk-cut" href={i.url} target="_blank" rel="noreferrer" title={i.title}>#{i.number} {i.title}</a>{i.last_run ? <span className="lk-f3 lk-xs lk-line">Loki has run on it before</span> : null}</> },
+    { key: "issue", label: "Issue", cell: (i) => <><a className={phone ? "lk-name" : "lk-name lk-cut"} href={i.url} target="_blank" rel="noreferrer" title={i.title}>#{i.number} {i.title}</a>{phone && issueBlock(i) ? <span className="lk-f3 lk-xs lk-line">{issueBlock(i)}</span> : null}{i.last_run ? <span className="lk-f3 lk-xs lk-line">Loki has run on it before</span> : null}</> },
     { key: "labels", label: "Labels", w: 200, from: 1280, cell: (i) => (i.labels.length ? <span className="lk-line">{i.labels.slice(0, 3).map((l) => <Tag key={l}>{l}</Tag>)}</span> : <span className="lk-f3" title="No labels">-</span>) },
     { key: "changed", label: "Changed", w: 112, cell: (i) => (i.updated_at ? <Time at={i.updated_at} now={now} /> : <span className="lk-f3" title="Unknown">-</span>) },
     { key: "can", label: "Can start", w: 240, from: 1400, cell: (i) => issueBlock(i) ?? "Yes" },
@@ -55,13 +56,12 @@ export function IssuesView(p: IssuesViewProps) {
         </BulkBar>
       ) : null}
       <div className="lk-scroll" tabIndex={0} aria-label="Open issues of the repository">
-        <DataTable label="Open issues" columns={cols} rows={d?.issues ?? []} rowId={(i) => String(i.number)} flush
+        <DataTable label="Open issues" columns={phone ? cols.filter((c) => c.key === "issue") : cols} rows={d?.issues ?? []} rowId={(i) => String(i.number)} flush wrap={phone}
           loading={!d && !st.err}
           error={st.err ? <ErrorNote title="The issues did not load" what={st.err} action={<Button onClick={p.onRefresh}>Try again</Button>} /> : undefined}
           empty={<Empty icon="list" title="No open issues">{p.repo} has no open issues on GitHub.</Empty>}
           select={{ ids: chosen, column: true, canSelect: (i) => issueBlock(i) === null && d?.can_start !== false,
-            onChange: (ids) => { if (ids.size > ISSUES_AT_ONCE && ids.size > chosen.size) { p.onAll(); return; } for (const n of new Set([...chosen, ...ids])) if (chosen.has(n) !== ids.has(n)) p.onToggle(Number(n)); } }}
-          summary={(i) => ({ icon: "list", title: `#${i.number} ${i.title}`, facts: issueBlock(i) ?? "Can start", href: i.url })} />
+            onChange: (ids) => { if (ids.size > ISSUES_AT_ONCE && ids.size > chosen.size) { p.onAll(); return; } for (const n of new Set([...chosen, ...ids])) if (chosen.has(n) !== ids.has(n)) p.onToggle(Number(n)); } }} />
       </div>
       {form.selected.length > 0 && d && !st.err ? (
         <section className="lk-sect" aria-label="Start the selected issues">

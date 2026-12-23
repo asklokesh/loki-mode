@@ -93,7 +93,7 @@ function JobPanel({ l, onClose, act }: { l: LineView; onClose: () => void; act: 
       foot={l.actions.map((a) => <Button key={a.id} kind={a.id === "off" || a.id === "put_back" ? "plain" : "quiet"} busy={act.busy === a.id} onClick={() => act.go(a)}>{a.label}</Button>)}>
       <div><h3 className="lk-say">{l.lamp_why}</h3></div>
       <FactList items={[["When", l.when], ["What", l.what], ["Where", l.where], ["It may", l.leave], ["Owner", l.owner], ["Stand-in", l.stand_in], ["Next", l.next_due ? <Time key="n" at={l.next_due} ago={false} /> : l.call ? "When a signed web call arrives." : "Nothing is set to start."],
-        ["Cost", l.usd_total === null ? "Not measured." : `${l.usd_runs} of ${l.runs_total} starts had a known price${l.pace_usd_week === null ? "" : `. ${l.pace_say}`}`]]} />
+        ["Cost", l.usd_total === null ? "Not measured." : <><Money usd={l.usd_total} /> in all. {l.usd_runs} of {l.runs_total} starts had a known price{l.pace_usd_week === null ? "." : `, ${l.pace_say}.`}</>]]} />
       <section className="lk-field"><h3 className="lk-label">Last starts</h3>
         {runs.length === 0 ? <p className="lk-f2">It has not started anything yet.</p> : (
           <ListRows label="Last starts">{runs.map((r) => (
