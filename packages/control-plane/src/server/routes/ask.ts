@@ -5,6 +5,8 @@ import { background } from "../error_words.ts";
 import { Database } from "bun:sqlite";
 import { basename } from "node:path";
 import type { Context } from "hono";
+import { isPgUrl, type Db } from "../../db/migrate.ts";
+import { pgLabel } from "../../db/pg.ts";
 import { localRepos } from "../../db/schema.ts";
 import { buildInvocation, MODEL_RE } from "../../ask/invoke.ts";
 import { activeCount, addTurn, citations, createThread, getMessage, getThread, listEvents, listMessages, listThreads, markInterrupted, pidAlive, TERMINAL, threadBusy } from "../../ask/store.ts";
@@ -25,13 +27,21 @@ const PROVIDERS = VALID_PROVIDERS; // the CLI's own list; opencode is refused by
 const num = (v: string | undefined, d: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
 export const askEnabled = (): boolean => process.env.LOKI_CP_ASK === "1";
 
+export const NO_STORE_ADDRESS = "This Hub cannot answer questions yet: the address of its database server is not in LOKI_CONTROL_DB, so the part that reads the record cannot open it.";
+/** What the read-only tools server opens: the SQLite file, or the database server's address (it holds a password, so it goes by environment only). "" when neither is known. */
+export function askStore(db: Db): string {
+  const client = db.$client as unknown;
+  if (client instanceof Database) return client.filename && client.filename !== ":memory:" ? client.filename : process.env.LOKI_CONTROL_DB ?? "";
+  const url = process.env.LOKI_CONTROL_DB?.trim() ?? "";
+  return isPgUrl(url) && pgLabel(url) === (client as { filename?: string }).filename ? url : "";
+}
 
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   // A restart leaves running rows with dead worker pids; flip them so the UI offers a retry.
-  // Ask's worker and its read-only tools open the SQLite file themselves, and a job is this machine's process: on the shared store Ask is not offered.
-  const shared = !(db.$client instanceof Database);
-  if (!shared) markInterrupted(db, pidAlive);
+  markInterrupted(db, pidAlive);
+  // The read-only tools open the store themselves, so they need its file or its address.
+  const unreachable = !(db.$client instanceof Database) && !askStore(db);
   const sse = createSse({ pollMs: num(process.env.LOKI_ASK_STREAM_POLL_MS, 300), heartbeatMs: num(process.env.LOKI_CONTROL_STREAM_HEARTBEAT_MS, 15000), maxStreams: num(process.env.LOKI_CONTROL_STREAM_MAX, 32) });
   const off = (c: Context) => c.json({ error: "not found" }, 404);
   const allowed = (c: Context) => !!ctx.token || (ctx.peerIsLoopback(c) && isLoopbackHost(c.req.header("host")));
@@ -40,15 +50,11 @@ export function mount(ctx: RouteCtx): void {
     if (origin === undefined) return true;
     try { return new URL(origin).host.toLowerCase() === (c.req.header("host") ?? "").toLowerCase(); } catch { return false; }
   };
-  const dbPath = (): string => {
-    const f = (db as unknown as { $client?: { filename?: string } }).$client?.filename;
-    return f && f !== ":memory:" ? f : process.env.LOKI_CONTROL_DB ?? "";
-  };
   const knownRepo = (name: string): boolean =>
     name === basename(ctx.repoDir) || db.select({ n: localRepos.name }).from(localRepos).all().some((r) => r.n === name);
 
   // Every route: flag first (404), then the access gate (403).
-  const guard = (c: Context): Response | null => (!askEnabled() ? off(c) : shared ? c.json({ error: "Ask Loki works on the local file store only", code: "ask_local_store_only" }, 501) : !allowed(c) ? c.json({ error: "loopback or bearer token required" }, 403) : null);
+  const guard = (c: Context): Response | null => (!askEnabled() ? off(c) : unreachable ? c.json({ error: NO_STORE_ADDRESS, code: "ask_no_store_address" }, 501) : !allowed(c) ? c.json({ error: "loopback or bearer token required" }, 403) : null);
 
   app.post("/v1/ask", async (c) => {
     const g = guard(c);
@@ -92,7 +98,7 @@ export function mount(ctx: RouteCtx): void {
     const { assistantId } = addTurn(db, threadId, question);
     audit(db, { kind: "ask.start", target: threadId, result: "queued", detail: `provider ${provider}; ${question.length} chars` });
     void runAskJob(db, assistantId, {
-      toolsServer: process.env.LOKI_ASK_TOOLS_SERVER || undefined, dbPath: dbPath(), bin: process.env.LOKI_ASK_BIN || undefined,
+      toolsServer: process.env.LOKI_ASK_TOOLS_SERVER || undefined, dbPath: askStore(db), bin: process.env.LOKI_ASK_BIN || undefined,
       timeoutMs: num(process.env.LOKI_ASK_TIMEOUT_S, 600) * 1000, maxUsd: num(process.env.LOKI_ASK_MAX_USD, 1),
     }).catch((e: unknown) => background("an Ask Loki answer", e)); // runAskJob records its own failures on the row; this is one it did not expect
     return c.json({ thread_id: threadId, message_id: assistantId }, 202);

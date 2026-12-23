@@ -1,13 +1,13 @@
 // CP-ASK slice 2: stdio MCP server exposing the read-only Ask tools. Launched by the provider as
 //   bun <repo>/packages/control-plane/src/ask/tools_server.ts      (server name "loki-ask")
-// Env: LOKI_CONTROL_DB = path to control.db (required). Opened read-only, no migrations. No URL or token is used or returned.
-import { Database } from "bun:sqlite";
+// Env: LOKI_CONTROL_DB = path to control.db, or LOKI_CONTROL_DB_URL = the database server's address (one of them). Opened read-only, no migrations.
+// The address and any token are never returned or printed.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { z } from "zod";
 import * as schema from "../db/schema.ts";
-import type { Db } from "../db/migrate.ts";
+import { isPgUrl, openReadOnly, type Db } from "../db/migrate.ts";
 import * as T from "./tools.ts";
 
 export const SERVER_NAME = "loki-ask";
@@ -36,11 +36,33 @@ export function buildServer(db: Db): McpServer {
   return s;
 }
 
-if (import.meta.main) {
+function refuse(sentence: string): never {
+  process.stderr.write(`${sentence}\n`);
+  process.exit(2);
+}
+
+/** A database server's session is read only before the first query, and that is checked; a file is opened read only. */
+function openStore(): ReturnType<typeof openReadOnly> {
+  const url = process.env.LOKI_CONTROL_DB_URL;
   const path = process.env.LOKI_CONTROL_DB;
-  if (!path) { process.stderr.write("LOKI_CONTROL_DB is required\n"); process.exit(2); }
-  const sqlite = new Database(path, { readonly: true });
-  sqlite.exec("PRAGMA busy_timeout = 5000;");
-  const db = drizzle(sqlite, { schema }) as unknown as Db;
+  if (!url) {
+    if (!path || isPgUrl(path)) refuse("LOKI_CONTROL_DB or LOKI_CONTROL_DB_URL is required");
+    const file = openReadOnly(path);
+    file.exec("PRAGMA busy_timeout = 5000;");
+    return file;
+  }
+  if (!isPgUrl(url)) refuse("LOKI_CONTROL_DB_URL is not the address of a database server");
+  try {
+    const server = openReadOnly(url);
+    const row = server.query("show default_transaction_read_only").get() as { default_transaction_read_only?: string } | null;
+    if (row?.default_transaction_read_only !== "on") refuse("The database server did not set this session read only, so nothing is read.");
+    return server;
+  } catch (e) {
+    refuse(`The record could not be opened read only: ${(e as Error).message.split("\n")[0]}`);
+  }
+}
+
+if (import.meta.main) {
+  const db = drizzle(openStore(), { schema }) as unknown as Db;
   await buildServer(db).connect(new StdioServerTransport());
 }

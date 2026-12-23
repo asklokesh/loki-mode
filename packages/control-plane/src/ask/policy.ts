@@ -3,6 +3,7 @@
 import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, parse } from "node:path";
+import { isPgUrl } from "../db/migrate.ts";
 
 /** Name of the TS tools server (packages/control-plane/src/ask/tools_server.ts); its tools surface as mcp__<name>__*. */
 export const MCP_SERVER_NAME = "loki-ask";
@@ -34,9 +35,10 @@ export const DENIED_TOOLS = [
   "Bash", "WebFetch", "WebSearch", "Task", "Read", "Grep", "Glob",
 ].join(",");
 
-/** The mcp.json for one job. The tools server reads control.db directly (read-only), so no CP URL or token exists anywhere in the job. */
+/** The mcp.json for one job (0600, removed with the job). The tools server reads the store directly (read-only), so no CP URL or token exists in the job. A
+ *  database server's address is in this file's env block and nowhere else: not in the prompt, the arguments or the provider's environment. */
 export function buildMcpConfig(serverScript: string, dbPath: string): Record<string, unknown> {
-  const env: Record<string, string> = { LOKI_CONTROL_DB: dbPath };
+  const env: Record<string, string> = isPgUrl(dbPath) ? { LOKI_CONTROL_DB_URL: dbPath } : { LOKI_CONTROL_DB: dbPath };
   return { mcpServers: { [MCP_SERVER_NAME]: { command: "bun", args: [serverScript], env } } };
 }
 

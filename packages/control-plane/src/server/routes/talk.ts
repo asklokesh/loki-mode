@@ -5,8 +5,9 @@
 //   GET  /v1/talk?thread=        one thread of the caller's
 //   GET  /v1/talk/threads        the caller's threads, newest first
 import { createHash, randomUUID } from "node:crypto";
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import type { Context } from "hono";
+import { activeCount } from "../../ask/store.ts";
 import type { Expected } from "../../../../../loki-ts/src/measures/expected.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
@@ -25,6 +26,8 @@ export interface TalkLine { id: string; by: "person" | "loki"; text: string; at:
 export interface TalkAnswer { thread: string | null; title: string; lines: TalkLine[]; work: string | null; say: string; can: { say: boolean; start: boolean } }
 
 const CLIP = 4000;
+/** The questions this process is answering now, by line id. */
+const answering = new Set<string>();
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 interface ThreadRow { id: string; title: string; work: string | null; last_at: string }
 interface LineRow { id: string; by: "person" | "loki"; text: string; at: string; waits: string | null; item_id: string | null }
@@ -64,8 +67,17 @@ export function mount(ctx: RouteCtx): void {
       if (how !== null) keep(o, thread, "loki", `The work ended: ${how}. Its work page is #work/${encodeURIComponent(work)}`, null, `tl_end_${l.id}`);
     }
   };
+  /** A question whose answerer is gone (this Hub restarted) is said to be lost, so no thread waits for ever. On a database server another Hub may be
+   *  the answerer, so nothing is said while any question is being answered. */
+  const sayLost = (o: string, thread: string): void => {
+    const last = linesOf(o, thread).at(-1);
+    if (!last || last.by !== "person" || answering.has(last.id)) return;
+    if (!(db.$client instanceof Database) && activeCount(db) > 0) return;
+    keep(o, thread, "loki", "I could not answer that: this Hub restarted before the answer was ready. Send your line again.", null, `tl_lost_${last.id}`);
+  };
   const answer = (o: string, t: ThreadRow | null, say?: string): TalkAnswer => {
     if (t) sayEnds(o, t.id);
+    if (t) sayLost(o, t.id);
     const lines = t ? linesOf(o, t.id) : [];
     return {
       thread: t?.id ?? null, title: t?.title ?? "", lines, work: t?.work ?? null,
@@ -159,11 +171,20 @@ export function mount(ctx: RouteCtx): void {
       // a sentence that already names the next step stands as it is
       readAt: (said, why) => (said === "I could not answer that." ? ` The reason: ${why.replace(/[.\s]+$/, "")}. Fix that on the computer that runs this Hub and send your line again.` : "") };
     // answered at once; the answer is stored when Ask has it, and the thread is read again until then
-    void takeMention(hub, { id: lineId, trace, text }, currentActor()!, async (said) => keep(o, thread, "loki", redactSecrets(said).slice(0, CLIP)))
-      .catch((e: unknown) => {
-        keep(o, thread, "loki", redactSecrets(`I could not answer that. The reason: ${e instanceof Error ? e.message : String(e)}. Send your line again.`).slice(0, CLIP));
+    let replied = false;
+    const reply = async (said: string): Promise<void> => {
+      replied = true;
+      keep(o, thread, "loki", redactSecrets(said).slice(0, CLIP));
+    };
+    const failed = (why: string): Promise<void> => reply(`I could not answer that. The reason: ${why.replace(/[.\s]+$/, "")}. Send your line again.`);
+    answering.add(lineId);
+    void takeMention(hub, { id: lineId, trace, text }, currentActor()!, reply)
+      .then(() => (replied ? undefined : failed("no answer came back")))
+      .catch(async (e: unknown) => {
         background("a talk question", e);
-      });
+        await failed(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => answering.delete(lineId));
     return c.json(answer(o, t));
   });
 }
