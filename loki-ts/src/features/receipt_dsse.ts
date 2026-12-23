@@ -135,7 +135,8 @@ export async function exportDsseReceipt(a: ExportArgs): Promise<number> {
   if (!a.key) return fail(66, "no signing key found (set LOKI_RECEIPT_SIGNING_KEY_FILE)");
   if (r.verdict !== "VERIFIED") return fail(r.verdict === "TAMPERED" ? 1 : 2, `receipt is ${r.verdict}; refusing to export`);
   const outcome = outcomeOf(parsed);
-  if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") return fail(4, `run outcome is ${outcome}, only VERIFIED or ALREADY_SATISFIED receipts are exported; refusing to export`);
+  const why = readVerdict(parsed).why;
+  if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") return fail(4, `run outcome is ${outcome}${why ? ` (${why})` : ""}, only VERIFIED or ALREADY_SATISFIED receipts are exported; refusing to export`);
   const signer = a.kidOf(createPublicKey(a.key)), rk = (parsed["verification"] as { kid?: unknown } | undefined)?.kid;
   if (rk !== signer) process.stderr.write(`loki verify --export-dsse: note: receipt kid ${String(rk)} differs from the current signing key ${signer}; the envelope keyid is the current key (the retired private key is not available), the receipt attestation stays under the receipt kid\n`);
   try { process.stdout.write(`${JSON.stringify(signEnvelope(parsed, a.key, signer))}\n`); return 0; } catch (e) { return fail(2, (e as Error).message); }
@@ -414,12 +415,14 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   for (const k of REBUILT) if (JSON.stringify(p[k]) !== JSON.stringify(q[k])) return T(`its ${k} does not match what the files beside it show`);
   const g = p["generator"];
   if (!isRec(g) || Object.keys(g).sort().join(",") !== "name,version" || g["name"] !== "loki-mode") return T("its generator is not { name: loki-mode, version }");
-  // M2: no verifier can rebuild the signer's version, so its shape is enforced; a bundle bound at seal is written by the Loki that sealed, so it must
-  // name the loki_version the signed receipt records (seal.ts writes it); any other bundle is reported as made by the Loki it names.
+  // M2: no verifier can rebuild the signer's version, so its shape is enforced. A bundle over the receipt-bound prefix is written at seal or by a later
+  // Loki (proof bundle --attest after an upgrade), so it names the loki_version the signed receipt records (seal.ts writes it) or a later one, never an
+  // earlier one; any other bundle is reported as made by the Loki it names.
   const gv = g["version"], rlv = r["loki_version"];
   if (typeof gv !== "string" || !PLAIN_VERSION.test(gv)) return T(`its generator.version ${JSON.stringify(gv)} is not a plain version string`);
-  if (boundBy === "receipt.events_sha256" && typeof rlv === "string" && gv !== rlv) return T(`its generator.version ${JSON.stringify(gv)} is not the loki_version ${JSON.stringify(rlv)} the signed receipt records`);
-  const madeBy = `made by Loki ${gv}${boundBy === "receipt.events_sha256" && typeof rlv === "string" ? ", the version the signed receipt records" : ""}`;
+  const sealedBy = boundBy === "receipt.events_sha256" && typeof rlv === "string" ? rlv : null;
+  if (sealedBy !== null && gv !== sealedBy && !(PLAIN_VERSION.test(sealedBy) && Bun.semver.order(gv, sealedBy) > 0)) return T(`its generator.version ${JSON.stringify(gv)} is not the loki_version ${JSON.stringify(sealedBy)} the signed receipt records, or a later one`);
+  const madeBy = `made by Loki ${gv}${sealedBy === null ? "" : gv === sealedBy ? ", the version the signed receipt records" : `, later than the ${sealedBy} the signed receipt records`}`;
   const pc = p["controls"] as Rec, qc = q["controls"] as Rec, fws = Array.isArray(pc["frameworks"]) ? (pc["frameworks"] as unknown[]) : [], rows = Array.isArray(pc["rows"]) ? (pc["rows"] as unknown[]) : [];
   const theirs = isRec(pc["mapping"]) && isRec(pc["mapping"]["digest"]) ? pc["mapping"]["digest"]["sha256"] : undefined, ours = ((qc["mapping"] as Rec)["digest"] as Rec)["sha256"];
   if (theirs !== ours) return { verdict: "UNCHECKED", reasons: [`evidence bundle: the evidence checks passed (receipt, event log${isRec(pb) ? ", AI-BOM" : ""}), but its control mapping (${typeof theirs === "string" ? `sha256 ${theirs}` : "no digest"}) is unknown to this verifier (this Loki's is sha256 ${String(ours)}), so its control rows were not checked`.replace(/\(this Loki's is sha256 \)/, `(this verifier has no control mapping: ${"error" in lm ? lm.error : ""})`)] };
