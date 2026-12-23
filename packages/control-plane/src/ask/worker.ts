@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Db } from "../db/migrate.ts";
+import { isPgUrl, type Db } from "../db/migrate.ts";
 import { childEnv } from "../server/spawn.ts";
 import { buildInvocation } from "./invoke.ts";
 import { type AskProvider, finish, markComplete, newState, parseLine } from "./parse.ts";
@@ -15,6 +15,7 @@ import { type AskStatus, appendEvent, finishMessage, getMessage, getThread, list
 export interface WorkerOpts {
   /** Tools server script; resolved from the running bundle or checkout when omitted. */
   toolsServer?: string;
+  /** The store the tools server opens: a SQLite file, or a database server's address. */
   dbPath: string;
   /** Provider binary override (tests, pinned path). */
   bin?: string;
@@ -69,7 +70,7 @@ export async function runAskJob(db: Db, messageId: string, o: WorkerOpts): Promi
     });
     if (!inv.ok) return fail(inv.error);
     const provider = thread.provider as AskProvider;
-    const mcpEnv = provider === "claude" ? {} : { LOKI_CONTROL_DB: o.dbPath }; // opencode takes MCP via its config and inherits env
+    const mcpEnv = provider === "claude" || isPgUrl(o.dbPath) ? {} : { LOKI_CONTROL_DB: o.dbPath }; // opencode takes MCP via its config and inherits env; an address is never given to a provider
     return await new Promise<AskStatus>((resolve) => {
       const [cmd, ...args] = inv.argv;
       let child;

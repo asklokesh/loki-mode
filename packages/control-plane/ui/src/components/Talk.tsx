@@ -16,6 +16,8 @@ export function useTalk(active: boolean, onFollow: () => void, onWork: (text: st
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // the last read of the thread got no answer from the Hub
+  const [quiet, setQuiet] = useState(false);
   const run = (job: () => Promise<TalkAnswer>, done?: () => void): void => {
     setBusy(true);
     setErr(null);
@@ -31,7 +33,7 @@ export function useTalk(active: boolean, onFollow: () => void, onWork: (text: st
   const thread = a?.thread ?? null, asking = a?.lines.at(-1)?.by === "person";
   useEffect(() => {
     if (!active || !thread || (!asking && !a?.work)) return;
-    const timer = setInterval(() => { getTalk(thread).then((x) => setA((now) => (now?.thread === x.thread ? x : now)), () => {}); }, asking ? ASKING_MS : WORKING_MS);
+    const timer = setInterval(() => { getTalk(thread).then((x) => { setQuiet(false); setA((now) => (now?.thread === x.thread ? x : now)); }, () => setQuiet(true)); }, asking ? ASKING_MS : WORKING_MS);
     return () => clearInterval(timer);
   }, [active, thread, asking, a?.work]);
   const plan = a?.lines.filter((l) => l.waits).at(-1);
@@ -52,7 +54,7 @@ export function useTalk(active: boolean, onFollow: () => void, onWork: (text: st
               </li>
             ))}
           </ul>
-          {asking ? <p className="lk-f2" role="status">Loki is reading.</p> : null}
+          {asking ? <p className="lk-f2" role="status">{quiet ? "This Hub did not answer just now. The thread is read again by itself." : "Loki is reading."}</p> : null}
           {a.work ? <p><a href={href.work(a.work)} onClick={onFollow}>Open the work</a></p> : null}
           <div className="lk-block"><Button disabled={busy} onClick={() => setA({ thread: null, title: "", lines: [], work: null, say: "", can: a.can })}>New thread</Button></div>
         </>
