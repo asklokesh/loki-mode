@@ -785,12 +785,15 @@ run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_E10_OPUS_CON
 n="$(fix_sessions)"
 [ "$n" = "1" ] && ok "no progress: one fix round, then fixing stops" || { bad "no progress: $n fix sessions (want 1)"; dump; }
 [ "$(ev 'sum(1 for e in E if e["type"]=="fix.round")')" = "1" ] && ok "no progress: one fix.round event" || bad "no progress: fix.round events: $(ev 'sum(1 for e in E if e["type"]=="fix.round")')"
-[ "$(ev 'sum(1 for e in E if e["type"]=="stage.started" and e["stage"]=="verify")')" = "2" ] && ok "no progress: verify ran twice" || bad "no progress: verify ran $(ev 'sum(1 for e in E if e["type"]=="stage.started" and e["stage"]=="verify")') times (want 2)"
+NPS="$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"]')"
+# 13.21.0: the first verify, the fix round's, and the one full pass before the work is read again
+[ "$NPS" = "['complete', 'round', 'complete']" ] && ok "no progress: one round verify, then the one full pass" || bad "no progress: verify scopes $NPS (want complete, round, complete)"
 [ "$(outcome)" = "STALLED" ] && ok "no progress: run ends STALLED" || bad "no progress: outcome is '$(outcome)', not STALLED"
 # NO-DEFAULT-BUDGET: with no budget the round count is not the bound; two rounds in a row without progress end the loop (plant NB4: drop stillRounds++ and this run never stops fixing).
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_E10_OPUS_CONSULT=0
-[ "$(fix_sessions)" = 2 ] && [ "$(ev 'sum(1 for e in E if e["type"]=="stage.started" and e["stage"]=="verify")')" = 3 ] && [ "$(outcome)" = "STALLED" ] \
-    && ok "no progress, no budget: two fix rounds without progress, then fixing stops; STALLED" || { bad "no progress, no budget: $(fix_sessions) fix sessions, outcome '$(outcome)'"; dump; }
+NPS="$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"]')"
+[ "$(fix_sessions)" = 2 ] && [ "$NPS" = "['complete', 'round', 'round', 'complete']" ] && [ "$(outcome)" = "STALLED" ] \
+    && ok "no progress, no budget: two fix rounds without progress, then fixing stops; STALLED" || { bad "no progress, no budget: $(fix_sessions) fix sessions, outcome '$(outcome)', verify scopes $NPS"; dump; }
 # RELEASE D2 (written, not run: suites deferred to the final pass): a fix round whose session changed no file ends the fix loop at once, with no re-verify of
 # the same tree, and its items are held with that reason (E2E_STUB_FIX=stepback changes nothing without a STEP BACK brief). Plant: machine.ts: drop the
 # one-no-op stop (verify runs 3 times, two fix sessions, and no hold line).
@@ -2210,7 +2213,7 @@ has "jest Validation Error: verify ran the jest check" "$ran" "'not_run'"
 # twostep: round 1 fixes multiply() but adds a failing extra.test.ts, round 2 fixes that. Risk tier medium runs the full suite.
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=twostep LOKI_RISK_TIER=medium LOKI_E10_ONE_ROAD=0 # the plain road: on the work road the stub's kept proof script is the change's own proof
 scopes="$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"]')"
-suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail"))')"
+suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail") and e["data"].get("reused") is not True)')"
 [ "$scopes" = "['complete', 'round', 'round', 'complete']" ] && ok "round verify: each fix round is re-verified on the round scope, and the one full pass runs on the final commit" || { bad "round verify: verify scopes $scopes"; dump; }
 [ "$suites" = "2" ] && ok "round verify: the full suite ran 2 times in a 2-round run (was 3; the full pass reuses the round's suite result)" || bad "round verify: the full suite ran $suites times (want 2)"
 # R2-5 (9186920aa): with the Wall off a code change whose own fail-then-pass trial said no is not VERIFIED.
@@ -2224,7 +2227,7 @@ run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_RISK_TIER=me
 last="$(ev '[e["data"] for e in E if e["type"]=="stage.completed" and e["stage"]=="verify" and e["data"].get("verify_scope")=="round"][-1]')"
 has "round-only end: the stalled round's verify has scope round" "$last" "'verify_scope': 'round'"
 has "round-only end: that verify lists the missing complete verify as NOT PROVEN" "$last" "quick re-verify only"
-suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail"))')"
+suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail") and e["data"].get("reused") is not True)')"
 [ "$(fix_sessions)" = "1" ] && ok "round-only end: one fix round, then STALLED (the same targeted failure settles the stall with a suite rerun)" || { bad "round-only end: $(fix_sessions) fix sessions (want 1)"; dump; }
 [ "$suites" = "2" ] && ok "round-only end: the stall was settled by one harness suite rerun, not a model session" || bad "round-only end: full suite ran $suites times (want 2)"
 [ "$(outcome)" != "VERIFIED" ] && ok "round-only end: not VERIFIED (Outcome $(outcome))" || bad "round-only end: VERIFIED without a complete verify"
@@ -3686,7 +3689,7 @@ if [ -x "$FL_VT_NM/.bin/vitest" ]; then
     FL_OFF="LOKI_E10_NAMED_EXACT=0 LOKI_E10_OWN_BY_PATH=0 LOKI_E10_TOUCHED_BASE_RED=0 LOKI_E10_COLLATERAL_BASELINE=0 LOKI_E10_ID_PKG_RELATIVE=0 LOKI_E10_PROOF_PROJECT_API=0 LOKI_E10_DEFAULT_BUDGETS=1 LOKI_SESSION_MODEL=sonnet" # the FireLater#24 run had budgets (one stall round)
     # shellcheck disable=SC2086
     fl_run $FL_OFF; FL_BEFORE="$(fl_sig)"
-    case "$FL_BEFORE" in STALLED*"|fix=1|quick"|FAILED*"|quick") ok "fl24 monorepo before (every acc-154 knob off): reproduces FireLater#24: base-red page, chart and edited tests block, a fix round chases them, the verify stays quick ($FL_BEFORE)" ;; *) bad "fl24 monorepo before: $FL_BEFORE"; dump ;; esac
+    case "$FL_BEFORE" in STALLED*"|fix=1|complete"|FAILED*"|complete") ok "fl24 monorepo before (every acc-154 knob off): reproduces FireLater#24: base-red page, chart and edited tests block, a fix round chases them, and the one full pass reads the same ($FL_BEFORE)" ;; *) bad "fl24 monorepo before: $FL_BEFORE"; dump ;; esac
     fl_run; FL_AFTER="$(fl_sig)"; FL_NOTES="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
     FL_BLOCK="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(";".join(c["name"] for c in r["checks"] if c["result"]=="fail" and not c.get("pre_red")))' "$RUNDIR/receipt.json" 2>/dev/null)"
     [ "$(outcome)" = "VERIFIED" ] && [ -z "$FL_BLOCK" ] && [ "${FL_AFTER##*|}" = "complete" ] && [ "$(fix_sessions)" = 0 ] && ok "fl24 monorepo after (defaults): VERIFIED with no fix round and a complete verify; no base-red check blocks ($FL_AFTER)" || { bad "fl24 monorepo after: $FL_AFTER blocking='$FL_BLOCK'"; dump; }
@@ -3802,7 +3805,7 @@ if [ -x "$FL_VT_NM/.bin/vitest" ]; then
     [ "$PR_S" = "VERIFIED|fix=0|complete|block1=|indep=|reused=" ] && ok "pre-red untouched after (COLLATERAL-RERUN): VERIFIED with no fix round and one complete verify ($PR_S)" || { bad "pre-red untouched after: $PR_S"; dump; }
     has "pre-red untouched after: the receipt discloses Header as pre-existing" "$PR_N" "file not touched by the change (pre-existing, not blocking): vitest:frontend/src/components/layout/__tests__/Header.test.ts"
     pr_run LOKI_E10_COLLATERAL_RERUN=0 LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"; PR_I="$(pr_ids)"
-    [ "$PR_S" = "NOT_PROVEN|fix=1|complete,complete|block1=Header.test.ts|indep=|reused=Header.test.ts" ] && [ "$PR_I" = "48;0" ] && ok "pre-red untouched reuse (QUICK-PRE-RED-REUSE alone): the re-verify reads no id, reuses the earlier measurement, runs complete and is NOT PROVEN with the old cap, not FAILED ($PR_S ids=$PR_I)" || { bad "pre-red untouched reuse: $PR_S ids=$PR_I"; dump; }
+    [ "$PR_S" = "NOT_PROVEN|fix=1|complete,round,complete|block1=Header.test.ts|indep=|reused=Header.test.ts" ] && [ "$PR_I" = "48;0;48" ] && ok "pre-red untouched reuse (QUICK-PRE-RED-REUSE alone): the round reads no id and reuses the earlier measurement, the one full pass reads all 48, and the run is NOT PROVEN with the old cap, not FAILED ($PR_S ids=$PR_I)" || { bad "pre-red untouched reuse: $PR_S ids=$PR_I"; dump; }
     pr_run LOKI_E10_COLLATERAL_RERUN=0 LOKI_E10_COLLATERAL_BASELINE=0 E2E_STUB_FIX=rank; PR_S="$(pr_sig)"
     case "$PR_S" in VERIFIED*|NOT_PROVEN*|*reused=Header*) bad "pre-red untouched reuse: a fix round that edited a frontend file still reused the earlier measurement ($PR_S)"; dump ;; *"indep=Header.test.ts"*) ok "pre-red untouched reuse: a fix round that edited a file in Header's package gets no reuse; Header stays an independent red ($PR_S)" ;; *) bad "pre-red untouched reuse guard: $PR_S"; dump ;; esac
     pr_safe "$PR_FOOT" 'export const footerText = (): string => "(c) Bob";'"$PR_GREET" LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"
