@@ -3536,7 +3536,7 @@ r.push(v.wallTailOf("token ghp_" + "a".repeat(36) + " in " + d + "/src/x.py", d)
 console.log(r.join(" | "));' 2>&1)"
 XCFT='check-failures.txt | == pytest:tests/a.py ==~FAILED tests/a.py::t - AssertionError: 1 != 2~~== full suite: x ==~boom~ | true | 40 | true | true | undefined | false | redacted'
 VCF="$ROOT/loki-ts/src/engine10/stages/verify.ts"
-[ "$CFT" = "$XCFT" ] && grep -q 'if (ctx.runDir) writeCheckFailureTails(ctx.runDir, checks.filter((c) => c.result === "fail" && !isHold(c) && !preRed.names.includes(c.name) && failTails.has(c)).map((c) => ({ name: c.name, out: failTails.get(c)! })));' "$VCF" \
+[ "$CFT" = "$XCFT" ] && grep -q 'if (ctx.runDir) writeCheckFailureTails(ctx.runDir, checks.filter((c) => c.result === "fail" && !isHold(c) && !wallNames.has(c.name) && !preRed.names.includes(c.name) && failTails.has(c)).map((c) => ({ name: c.name, out: failTails.get(c)! })));' "$VCF" \
     && ok "check-failure-tails: verify keeps the redacted tail of each still-failing check in the run dir (never a held-out or pre-existing one), within 256 KiB in all and 16 KiB per check, and removes the file when nothing fails" \
     || bad "check-failure-tails gave: $CFT (want: $XCFT)"
 # PYTEST-FALLBACK (verify-dev 2026-11-13, Python-Markdown: a unittest repo whose venv has no pytest; every test_*.py ran as pytest and "failed" in 0.05 s with no ids):
