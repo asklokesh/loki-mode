@@ -8,6 +8,8 @@ import { hostText, restHost, sameSecret } from "./git_plain.ts";
 import type { RestChange, RestDialect, Wire } from "./git_plain.ts";
 
 type J = Record<string, unknown>;
+/** Forgejo's dialect has no threads part, so findings are never placed there; this is what a person is told. */
+export const NO_THREADS = "Forgejo has no call to close a thread, so findings stay in the pull request text.";
 const obj = (v: unknown): J => (v && typeof v === "object" && !Array.isArray(v) ? (v as J) : {});
 const arr = (v: unknown): J[] => (Array.isArray(v) ? v.map(obj) : []);
 const unreadable = (what: string): { ok: false; reason: string; retryable: true; unsure: true } => ({ ok: false, reason: `${what} returned an answer Loki could not read`, retryable: true, unsure: true });

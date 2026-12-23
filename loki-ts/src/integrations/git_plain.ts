@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOST_CALLS, HOST_CALL_WORDS, httpFailure, originRefusal, secureUrl, signedBy, unsupported } from "./adapter.ts";
-import type { AdapterResult, BranchRules, HostAsk, HostCall, HostCan, Listed, OpenPrInput, SourceControlAdapter } from "./adapter.ts";
+import type { AdapterResult, BranchRules, ClosedRow, FindingRow, HostAsk, HostCall, HostCan, Listed, OpenPrInput, PlacedFindings, SourceControlAdapter } from "./adapter.ts";
 import { remoteAddress } from "./host_names.ts";
 
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
@@ -104,9 +104,24 @@ export function plainGit(): SourceControlAdapter {
 // from one named value and sent only to that origin over https (or to a loopback stand-in), no redirect followed, an answer cut in the middle read as unsure, a
 // marker that posts once, and the push by plain git. A host file supplies only the shape of its own answers.
 type Wired = { ok: true; json: unknown } | { ok: false; reason: string; retryable: boolean; unsure?: true; auth?: boolean; status?: number };
-export interface Wire { get(path: string): Promise<Wired>; send(method: "POST" | "PUT" | "PATCH", path: string, body: unknown): Promise<Wired>; readonly base: string; readonly slug: string }
+/** top: a read under the host's address itself, for what belongs to no one repository. */
+export interface Wire { top(path: string): Promise<Wired>; get(path: string): Promise<Wired>; send(method: "POST" | "PUT" | "PATCH", path: string, body: unknown): Promise<Wired>; readonly base: string; readonly slug: string }
 export interface RestChange { id: string; head: string | null }
+/** A thread on a change. by: the account that wrote the note; the host's own notices are left out. */
+export interface RestThread { id: string; resolved: boolean; notes: { body: string; by: string }[] }
+/** The calls a host with line threads answers; restHost holds the rules over them. */
+export interface RestThreads {
+  /** The account the key belongs to. */
+  me(w: Wire): Promise<AdapterResult<string>>;
+  list(w: Wire, id: string): Promise<AdapterResult<RestThread[]>>;
+  /** Read what placing on this head needs, once; the answer opens one thread at a line. */
+  placer(w: Wire, id: string, head: string): Promise<AdapterResult<(row: FindingRow) => Promise<AdapterResult>>>;
+  reply(w: Wire, id: string, thread: string, body: string): Promise<AdapterResult>;
+  resolve(w: Wire, id: string, thread: string): Promise<AdapterResult>;
+}
 export interface RestDialect {
+  /** Left out: this host cannot resolve a thread, so restHost offers no placeFindings and findings stay in the pull request text. */
+  threads?: RestThreads;
   system: string; title: string; tokenName: string; pushUser: string; draftPrefix: string; slugOk: RegExp;
   /** The web address of the host's own service, for a remote it owns by its format. */
   ownsHost(host: string): boolean;
@@ -150,6 +165,50 @@ const CHANGE = /^\d{1,9}$/;
 const MARKER = /^[A-Za-z0-9_.:-]{1,100}$/;
 const fail = (reason: string, retryable = false): { ok: false; reason: string; retryable: boolean } => ({ ok: false, reason, retryable });
 
+/** Open findings at their lines, then the threads of the closed ones. A mark already on the change is not posted again. A reply or a resolve goes only to a thread
+ *  whose first note carries Loki's mark and was posted by the account of the key; one somebody else wrote in gets one reply and stays open. A reply already there with
+ *  the thread still open and nobody else in it gets the resolve alone. */
+async function restFindings(t: RestThreads, w: Wire, change: string, head: string, rows: readonly FindingRow[], closed: readonly ClosedRow[]): Promise<AdapterResult<PlacedFindings>> {
+  const placed: string[] = [], settled: string[] = [], skipped: { id: string; why: string }[] = [];
+  if (!rows.length && !closed.length) return { ok: true, value: { placed, settled, skipped } };
+  const seen = await t.list(w, change);
+  if (!seen.ok) {
+    if (rows.length) return fail(`the threads of this change could not be read (${seen.reason}), so no finding was placed`, seen.retryable);
+    return { ok: true, value: { placed, settled, skipped: closed.map((c) => ({ id: c.id, why: seen.reason })) } };
+  }
+  let put: Awaited<ReturnType<RestThreads["placer"]>> | null = null;
+  for (const row of rows) {
+    if (!MARKER.test(`finding-${row.id}`)) { skipped.push({ id: row.id, why: "its id is not in a form Loki will send" }); continue; }
+    const tag = `<!-- loki-finding:${row.id} -->`;
+    if (seen.value.some((th) => th.notes.some((n) => n.body.includes(tag)))) { placed.push(row.id); continue; }
+    put ??= await t.placer(w, change, head);
+    if (!put.ok) { skipped.push({ id: row.id, why: put.reason }); continue; }
+    const r = await put.value({ ...row, text: `${tag}\n${row.text}` });
+    if (r.ok) placed.push(row.id); else skipped.push({ id: row.id, why: r.reason });
+  }
+  if (!closed.length) return { ok: true, value: { placed, settled, skipped } };
+  const me = await t.me(w);
+  if (!me.ok) return { ok: true, value: { placed, settled, skipped: [...skipped, ...closed.map((c) => ({ id: c.id, why: me.reason }))] } };
+  const ours = (n: RestThread["notes"][number] | undefined, mark: string): boolean => n !== undefined && n.by === me.value && n.body.startsWith(mark);
+  for (const c of closed) {
+    if (!MARKER.test(`finding-${c.id}`)) continue;
+    const reply = `<!-- loki-closed:${c.id} -->`;
+    for (const th of seen.value) {
+      if (th.resolved || !ours(th.notes[0], `<!-- loki-finding:${c.id} -->`)) continue;
+      const answered = th.notes.some((n) => ours(n, reply)), others = th.notes.some((n) => !ours(n, "<!-- loki"));
+      if (answered && others) continue;
+      if (!answered) {
+        const sent = await t.reply(w, change, th.id, `${reply}\n${c.text}`);
+        if (!sent.ok) { skipped.push({ id: c.id, why: sent.reason }); continue; }
+      }
+      if (others) continue; // somebody else wrote here: it stays open
+      const done = await t.resolve(w, change, th.id);
+      if (done.ok) settled.push(c.id); else skipped.push({ id: c.id, why: done.reason });
+    }
+  }
+  return { ok: true, value: { placed, settled, skipped } };
+}
+
 export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): SourceControlAdapter {
   /** The calls no REST host answers yet, each with the sentence a person is given. */
   const notYet: Partial<Record<HostCall, string>> = {
@@ -167,10 +226,10 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
     if (!token) return { err: `${d.tokenName} is not set, so ${d.title} cannot be asked` };
     if (!secureUrl(p.base)) return { err: `the address of this ${d.title} server is not https, so no key was sent` };
     const root = d.root(p.slug);
-    const call = async (method: string, path: string, body?: unknown): Promise<Wired> => {
+    const call = async (method: string, path: string, body?: unknown, under = root): Promise<Wired> => {
       let res: Response;
       try {
-        res = await f(`${p.base}${root}${path}`, { method, redirect: "manual", headers: { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }), ...d.headers(token) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+        res = await f(`${p.base}${under}${path}`, { method, redirect: "manual", headers: { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }), ...d.headers(token) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
       } catch (e) { return { ok: false, reason: `the call to ${d.title} failed (${(e as Error)?.name ?? "Error"})`, retryable: true, unsure: true }; }
       if (res.status >= 300 && res.status < 400 || res.type === "opaqueredirect") return { ok: false, reason: `${d.title} answered with a redirect, which Loki does not follow, so nothing was sent there`, retryable: false };
       if (res.status === 401) return { ok: false, reason: `${d.title} refused the key in ${d.tokenName}`, retryable: false, auth: true, status: 401 };
@@ -181,7 +240,7 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
       if (text.trim() === "") return { ok: true, json: null };
       try { return { ok: true, json: JSON.parse(text) as unknown }; } catch { return { ok: false, reason: `the answer from ${d.title} could not be read`, retryable: true, unsure: true }; }
     };
-    return { token, w: { base: p.base, slug: p.slug, get: (path) => call("GET", path), send: (m, path, body) => call(m, path, body) } };
+    return { token, w: { base: p.base, slug: p.slug, top: (path) => call("GET", path, undefined, ""), get: (path) => call("GET", path), send: (m, path, body) => call(m, path, body) } };
   };
   const changeId = (v: string): string | null => (CHANGE.test(v) ? v : null);
   const bad = (what: string): { ok: false; reason: string; retryable: boolean } => fail(`${what} is not in a form Loki will send`);
@@ -234,6 +293,12 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
       const r = await d.post(t.w, id, `${tag}\n${a.body}`);
       return r.ok ? { ok: true, value: { posted: true } } : r;
     },
+    ...(d.threads ? { async placeFindings(a: Parameters<NonNullable<SourceControlAdapter["placeFindings"]>>[0]) {
+      const t = await keyed(a); if (!("w" in t)) return t;
+      const id = changeId(a.change);
+      if (!id || !/^[0-9a-f]{40}$/.test(a.head)) return bad("the change number or the head");
+      return restFindings(d.threads!, t.w, id, a.head, a.rows, a.closed ?? []);
+    } } : {}),
     async setStatus(a) {
       if (!/^[0-9a-f]{40}$/.test(a.sha)) return fail("the head is not a full commit id");
       if (a.context !== undefined && a.context !== "loki/receipt") return unsupported(`Loki posts only its receipt status on ${d.title} yet.`);
