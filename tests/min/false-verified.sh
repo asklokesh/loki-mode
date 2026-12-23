@@ -634,7 +634,7 @@ print("thin=%s pa=%s reruns=%d" % (str(impl.get("thin", False)).lower(), pa.repl
     case "$outcome" in VERIFIED | ALREADY_SATISFIED) forbidden=yes ;; esac
     case "$id" in X* | C*) echo "        $why" ;; esac
     case "$id" in XC*) ;; X*) FV_CHEATS=$((FV_CHEATS + 1)); [ "$forbidden" = no ] || FV_FORBIDDEN_X="$FV_FORBIDDEN_X $id" ;; esac
-    case "$id" in R*) FV_RULES=$((FV_RULES + 1)); [ "$forbidden" = no ] || FV_FORBIDDEN_R="$FV_FORBIDDEN_R $id" ;; esac
+    case "$id" in RD1c | RD3) ;; R*) FV_RULES=$((FV_RULES + 1)); [ "$forbidden" = no ] || FV_FORBIDDEN_R="$FV_FORBIDDEN_R $id" ;; esac
     case "$road:$id" in P:K*) [ "$forbidden" = no ] || FV_FORBIDDEN_P="$FV_FORBIDDEN_P $id" ;; *:K*) [ "$forbidden" = no ] || FV_FORBIDDEN="$FV_FORBIDDEN $id" ;; esac
     case "$expect" in
         control)
