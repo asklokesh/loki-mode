@@ -4,8 +4,9 @@
 //
 // Plants (each alone, its leg red, then restored): pg.ts transaction without the advisory lock (two servers); pg.ts toPg without the desc rule (SQL);
 // migrate.ts storeRefusal always null (refusal); pg_worker.ts without its error listener's reset (lost connection); pg.ts copyStore without setval (copy);
-// pg.ts PG_LOCAL_REPOS without the where clause (machines).
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+// pg.ts PG_LOCAL_REPOS without the where clause (machines); work.ts refusedRuns with json_each in its SQL again, pg.ts PG_TIME as a plain sql cast,
+// unreadable.ts look without `age >= 0` (damaged records and dates).
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 const [, , ROOT, T, PG] = process.argv as [string, string, string, string, string];
@@ -13,6 +14,8 @@ const CP = join(ROOT, "packages/control-plane/src");
 const { openDb, openReadOnly, storeLabel } = await import(join(CP, "db/migrate.ts"));
 const { PgDatabase, toPg, copyStore } = await import(join(CP, "db/pg.ts"));
 const { createApp } = await import(join(CP, "server/app.ts"));
+const { refusedRuns } = await import(join(CP, "server/routes/work.ts"));
+const { damagedRuns } = await import(join(CP, "db/unreadable.ts"));
 
 const out: string[] = [];
 const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
@@ -72,6 +75,38 @@ await leg("SQLite's SQL means the same on Postgres: order of nulls, letter case,
   let threw = false; try { pg.transaction(() => { pg.query("insert into audit (ts, action, actor, detail) values ('1', 'undone', 'y', '{}')").run(); try { pg.transaction(() => { pg.query("select nope").get(); })(); } catch { /* the inner one alone is undone */ } eq((pg.query("select count(*) n from audit where action = 'undone'").get() as { n: number }).n, 1, "after an inner failure"); throw new Error("stop"); })(); } catch { threw = true; }
   eq([threw, (pg.query("select count(*) n from audit where action = 'undone'").get() as { n: number }).n], [true, 0], "a failed transaction leaves nothing");
   pg.close(); lite.close();
+});
+await leg("no Hub statement holds a SQLite JSON function that toPg leaves in: refused requests are counted on both stores, past a damaged record", () => {
+  const left = (q: string): boolean => /\bjson_(valid|type|each)\s*\(/i.test(toPg(q)), sent: string[] = [];
+  refusedRuns({ $client: { query: (q: string) => { sent.push(q); return { all: () => [] }; } } } as never);
+  const literal = [...readFileSync(join(CP, "server/routes/work.ts"), "utf8").matchAll(/\.query\(\s*(`[^`]*`|"(?:[^"\\]|\\.)*")/g)].map((m) => m[1]!.slice(1, -1)).filter((q) => /^\s*(select|with|insert|update|delete)\b/i.test(q));
+  ok(sent.length === 1 && literal.length > 1, `statements read: ${sent.length}, ${literal.length}`);
+  eq([...sent, ...literal].filter(left), [], "statements Postgres cannot read");
+  for (const store of [":memory:", database()]) {
+    const { sqlite, db } = openDb(store), at = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+    const put = (run: string, seq: number, ts: string, data: string) => sqlite.query("insert into events (source_id, run_id, seq, ts, type, stage, data, line_sha256, received_at) values ('s', ?, ?, ?, 'network.summary', null, ?, '', '')").run(run, seq, ts, data);
+    put("good", 1, at(9), JSON.stringify({ refused: [{ host: "a.example", count: 2 }, { host: "b.example" }] })); put("good", 2, at(5), JSON.stringify({ refused: [{ host: "b.example", count: 4 }] }));
+    put("bad", 1, at(4), "{\"refused\": [{"); put("none", 1, at(3), JSON.stringify({ refused: [] })); put("odd", 1, at(2), JSON.stringify({ refused: "x" })); put("old", 1, at(31 * 1440), JSON.stringify({ refused: [{ host: "a.example", count: 1 }] }));
+    eq([...refusedRuns(db)], [["s/good", { n: 7, places: ["b.example", "a.example"] }]], `refused on ${storeLabel(store).slice(0, 12)}`);
+    sqlite.close();
+  }
+});
+await leg("a damaged date reads as no date on both stores, in a store of an older version too, and a clock set back does not hide a newly damaged record", () => {
+  const url = database(), first = openDb(url).sqlite;
+  first.exec("create or replace function to_timestamptz_loki(t text) returns timestamptz language sql stable as $$ select t::timestamptz $$"); first.close(); // as an older version made it
+  for (const store of [":memory:", url]) {
+    const { sqlite } = openDb(store), add = (ts: string) => sqlite.query("insert into audit (ts, action, actor, detail) values (?, 'date', 'y', '{}')").run(ts);
+    add("2020-01-01T00:00:00.000Z"); add("not a date"); add("2030-01-01T00:00:00.000Z");
+    eq(sqlite.query("select ts from audit where action = 'date' and julianday(ts) < julianday(?)").all("2025-01-01T00:00:00.000Z"), [{ ts: "2020-01-01T00:00:00.000Z" }], "older than the date");
+    const now = Date.now;
+    try {
+      eq([...damagedRuns(sqlite)], [], "before");
+      sqlite.query("insert into events (source_id, run_id, seq, ts, type, stage, data, line_sha256, received_at) values ('s', 'torn', 1, '2026-12-01T00:00:00.000Z', 'stage.started', null, '{', '', '')").run();
+      const back = now() - 3_600_000; Date.now = () => back;
+      eq([...damagedRuns(sqlite)], ["s/torn"], "after the clock was set back");
+    } finally { Date.now = now; }
+    sqlite.close();
+  }
 });
 await leg("a migration with a full-text table works on both stores: words are found, the best match first, and a changed row counts at once", () => {
   const up = ["CREATE TABLE `notes` (\n\t`n` integer PRIMARY KEY AUTOINCREMENT,\n\t`tenant` text NOT NULL DEFAULT '',\n\t`title` text NOT NULL,\n\t`body` text NOT NULL\n);", "CREATE VIRTUAL TABLE `notes_fts` USING fts5(title, body, content='notes', content_rowid='n', tokenize='porter unicode61');",

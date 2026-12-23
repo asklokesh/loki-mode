@@ -27,8 +27,8 @@ const looked = new WeakMap<object, { at: number; version: number; seen: number; 
 function look(sqlite: Database): { runs: Set<string>; audit: number } {
   const lite = sqlite instanceof Database;
   const version = lite ? (sqlite.query("pragma data_version").get() as { data_version: number }).data_version : 0;
-  const had = looked.get(sqlite);
-  if (had && had.version === version && had.seen === seen && Date.now() - had.at < (lite ? 60_000 : 30_000)) return had;
+  const had = looked.get(sqlite), age = had ? Date.now() - had.at : 0; // below 0: the clock was set back, so the mark says nothing
+  if (had && had.version === version && had.seen === seen && age >= 0 && age < (lite ? 60_000 : 30_000)) return had;
   const notObject = lite ? "case when json_valid(data) then json_type(data) != 'object' else 1 end" : "coalesce(json_typeof(loki_json(data)), '') <> 'object'";
   const notJson = (col: string): string => (lite ? `not json_valid(${col})` : `loki_json(${col}) is null`);
   const rows = sqlite.query(`select distinct source_id s, run_id r from events where ${notObject}

@@ -101,7 +101,8 @@ const PG_SETUP = (): string[] => [
   `set loki.machine = '${createHash("sha256").update(hostname()).digest("hex").slice(0, 16)}'`,
   "set client_min_messages = warning",
 ];
-const PG_FUNCTIONS = "create or replace function to_timestamptz_loki(t text) returns timestamptz language sql stable as $$ select t::timestamptz $$";
+/** A text cell as a time, null when it is damaged, as SQLite's julianday reads it: one damaged date never ends the clean-up. Made at every start. */
+const PG_TIME = "create or replace function to_timestamptz_loki(t text) returns timestamptz language plpgsql stable as $$ begin return t::timestamptz; exception when others then return null; end $$";
 /** A text cell as JSON, null when it is damaged: a damaged cell never ends a query. Made at every start, so a store of an older version has it too. */
 const PG_JSON = "create or replace function loki_json(t text) returns json language plpgsql immutable as $$ begin return t::json; exception when others then return null; end $$";
 
@@ -194,7 +195,7 @@ export class PgDatabase {
     this.transaction(() => {
       this.raw('create table if not exists __drizzle_migrations (id bigserial primary key, hash text not null, created_at bigint)', []);
       const last = Number((this.raw("select max(created_at) from __drizzle_migrations", []).rows[0]?.[0] as number | null) ?? 0);
-      if (last === 0) this.raw(PG_FUNCTIONS, []);
+      this.raw(PG_TIME, []);
       this.raw(PG_JSON, []);
       for (const e of entries.filter((x) => x.when > last)) {
         for (const s of e.sql.split("--> statement-breakpoint")) if (s.replace(/--[^\n]*/g, "").trim()) this.raw(ddlToPg(s), []);

@@ -240,15 +240,21 @@ export function refusedRuns(db: Db): Map<string, { n: number; places: string[] }
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
   const out = new Map<string, { n: number; places: string[] }>();
   try {
-    const rows = db.$client.query(`select e.source_id s, e.run_id r, json_extract(j.value, '$.host') h, sum(coalesce(json_extract(j.value, '$.count'), 1)) n
-      from events e, json_each(case when json_valid(e.data) and json_type(e.data, '$.refused') = 'array' then json_extract(e.data, '$.refused') else '[]' end) j
-      where e.type = 'network.summary' and e.ts >= ? group by e.source_id, e.run_id, h order by max(e.ts) desc limit 5000`).all(since) as { s: string; r: string; h: string | null; n: number }[];
+    // the list is opened here, not in SQL: SQLite's functions that open a list have no form Postgres reads, and a damaged record says nothing on either store
+    const rows = db.$client.query(`select s, r, f from (select source_id s, run_id r, ts, json_extract(case when json_valid(data) then data end, '$.refused') f
+      from events where type = 'network.summary' and ts >= ?) t where f <> '[]' order by ts desc`).all(since) as { s: string; r: string; f: unknown }[];
     for (const x of rows) {
-      const k = `${x.s}/${x.r}`, v = out.get(k) ?? (out.size < 500 ? { n: 0, places: [] } : null);
-      if (!v) continue;
-      v.n += x.n;
-      if (typeof x.h === "string" && x.h && v.places.length < 20 && !v.places.includes(x.h)) v.places.push(x.h);
-      out.set(k, v);
+      let list: unknown = null;
+      try { list = JSON.parse(String(x.f)); } catch { /* not a list */ }
+      if (!Array.isArray(list)) continue;
+      for (const e of list as ({ host?: unknown; count?: unknown } | null)[]) {
+        if (!e || typeof e !== "object") continue;
+        const k = `${x.s}/${x.r}`, v = out.get(k) ?? (out.size < 500 ? { n: 0, places: [] } : null);
+        if (!v) break;
+        v.n += Number(e.count ?? 1) || 0;
+        if (typeof e.host === "string" && e.host && v.places.length < 20 && !v.places.includes(e.host)) v.places.push(e.host);
+        out.set(k, v);
+      }
     }
   } catch { /* a store without the table reads as nothing refused */ }
   for (const [k, v] of out) if (v.n <= 0) out.delete(k);
