@@ -524,7 +524,7 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
     const ledger = (follow.defects ?? []).map((x) => ({ ...x })); readOn(ledger, read, { repoDir: ctx.repoDir, tree: at });
     const closed = (e: string, i: number): boolean => Array.isArray(open) && !open.includes(i + 1) && !found.some((x) => sameFinding(x.text, e)) && (!byNumber.has(i + 1) || !!ledger.find((x) => x.id === byNumber.get(i + 1)!.id)?.closed);
     const say = (xs: readonly string[]): string[] => xs.map((x) => maskOutbound(reviewNoteBody(x)).slice(0, 300));
-    ctx.emit("review.since" as EventType, null, { closed: say(follow.earlier.filter(closed)), open: say(follow.earlier.filter((e, i) => !closed(e, i))), new: say(handBackReasons(read).filter((x) => !follow.earlier.some((e) => sameFinding(e, x)))) });
+    ctx.emit("review.since", null, { closed: say(follow.earlier.filter(closed)), open: say(follow.earlier.filter((e, i) => !closed(e, i))), new: say(handBackReasons(read).filter((x) => !follow.earlier.some((e) => sameFinding(e, x)))) });
   } catch { /* the review stands without it */ }
   return read;
 }

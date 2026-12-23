@@ -110,6 +110,7 @@ esac
 doc_out="$(run bin/loki doctor --json)"
 doc_ver="$(printf '%s' "$doc_out" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["loki_mode_version"])' 2>/dev/null)"
 [ "$doc_ver" = "$VERSION_NOW" ] && ok "loki doctor --json is valid JSON at $VERSION_NOW" || bad "doctor --json version '$doc_ver' (want $VERSION_NOW)"
+printf '%s' "$doc_out" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if [a["name"] for a in d["agents"]]==["claude","opencode","codex","gemini","loki"] else 1)' 2>/dev/null && ok "doctor --json names the agents Loki can drive" || bad "doctor --json agents rows"
 
 has "loki mcp --help" "$(run bin/loki mcp --help)" "Usage: loki mcp"
 

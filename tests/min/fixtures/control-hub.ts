@@ -1090,10 +1090,17 @@ await leg("HUBQ stop and retry: stop of a remote run cancels its item and the st
   const hb = await postR(t, `/v1/queue/items/${q.json.item_id}/heartbeat`, { body: { lease_token: lease.json.lease_token }, tok: QTOK });
   eq([hb.status, hb.json.code], [409, "lease_lost"], "the worker learns at its heartbeat");
   await put(t, "pod-src", "e10-remote2", { repo: "zeta/svc", issue: "zeta/svc#21", verdict: "FAILED", started: { change_id: "chg-21", max_cost_usd: 4 } }, QTOK);
-  const rt = await postR(t, "/v1/runs/pod-src/e10-remote2/retry", { tok: QTOK });
+  const rt = await postR(t, "/v1/runs/pod-src/e10-remote2/retry", { body: { note: "Keep the public API" }, tok: QTOK });
   eq([rt.status, rt.json.state, rt.json.where, rt.json.from_run], [200, "queued", "queue", "e10-remote2"], `retry ${JSON.stringify(rt.json)}`);
   const ri = (await getR(t, `/v1/queue/items/${rt.json.item_id}`)).json.item;
   eq([ri.change_id, ri.request.budget, ri.request.provider], ["chg-21", "4", "claude"], "same change, the run's own cap and provider");
+  eq(rt.json.note_carried, true, "the note rides on the item");
+  const took = await postR(t, "/v1/queue/lease", { body: { owner: "pod-1", kinds: ["start"], repo: "zeta/svc" }, tok: QTOK });
+  const beat = () => postR(t, `/v1/queue/items/${rt.json.item_id}/heartbeat`, { body: { lease_token: took.json.lease_token }, tok: QTOK });
+  eq((await beat()).json.notes, undefined, "no run yet, so no direction");
+  await put(t, "pod-src", "e10-remote3", { repo: "zeta/svc", issue: "zeta/svc#21", running: true, started: { change_id: "chg-21", started_by: `queue:${rt.json.item_id}` } }, QTOK);
+  const said = [await beat(), await beat()].map((b) => b.json.notes?.map((x: any) => [x.run, x.body]));
+  eq(said, [[["e10-remote3", "Keep the public API"]], [["e10-remote3", "Keep the public API"]]], "one direction for the run the item became, asked twice and written once");
   t.close();
 });
 
@@ -2001,6 +2008,40 @@ await leg("the run view carries the reading order of a run that reported one, an
   const view = async (run: string) => { const j = (await call(t, `/v1/runs/srcOrder/${run}`)).json; return (j.run ?? j).reading_order; };
   const with_ = await view("order-run");
   eq([with_?.rows.length, with_?.more, await view("plain-run")], [3, 2, null], "3 rows and 2 more, then none");
+  t.close();
+});
+
+// 13.35.0: what moved since the last review, where a setting comes from, more than one try, and a note through the queue (in the HUBQ retry leg)
+await leg("the run view carries what moved since the last review, and null for a run with no follow-up review", async () => {
+  const t = mk();
+  const events = runEvents("since-run", { repo: "acme/api", verdict: "VERIFIED" });
+  events.splice(events.length - 1, 0, ev("since-run", 0, "review.since", { closed: ["a"], open: ["b", 3], new: [] }, "implement"));
+  await ingestNow(t, "srcSince", "since-run", events);
+  await ingestNow(t, "srcSince", "plain-since", runEvents("plain-since", { repo: "acme/api", verdict: "VERIFIED" }));
+  const view = async (run: string) => { const j = (await call(t, `/v1/runs/srcSince/${run}`)).json; return (j.run ?? j).review_since; };
+  eq([await view("since-run"), await view("plain-since")], [{ closed: ["a"], open: ["b"], new: [] }, null], "the three lists, then none");
+  t.close();
+});
+
+await leg("GET /v1/config says where each setting comes from and which a pull request cannot set", async () => {
+  const t = mk();
+  writeFileSync(join(T, `app-${n}`, "repo", "loki.yaml"), "knowledge_sources:\n  - docs/a.md\n");
+  const g = (await call(t, "/v1/config")).json;
+  eq(g.sources.find((r: any) => r.key === "knowledge_sources"), { key: "knowledge_sources", from: "loki.yaml", set_by_repo: true }, "set by the repository");
+  eq(g.host_only.includes("receipts.pr_comment"), true, "a pull request cannot set it");
+  t.close();
+});
+
+await leg("a start with tries 2 hands the engine two tries; one or none hands it nothing, and 7 is refused", async () => {
+  const t = mkHub(), s0 = spawned.length;
+  const two = await post(t, "/v1/start", { body: { target: "fix the login bug", repo: "repo", tries: 2 } });
+  eq([two.status, spawned[s0]?.env["LOKI_E10_ATTEMPTS"]], [200, "2"], `two ${two.text.slice(0, 200)}`);
+  spawned[s0]!.exit();
+  const one = await post(t, "/v1/start", { body: { target: "tidy the readme", repo: "repo", tries: 1 } });
+  eq([one.status, "LOKI_E10_ATTEMPTS" in (spawned[s0 + 1]?.env ?? {})], [200, false], `one ${one.text.slice(0, 200)}`);
+  spawned[s0 + 1]!.exit();
+  const seven = await post(t, "/v1/start", { body: { target: "sort the imports", repo: "repo", tries: 7 } });
+  eq([seven.status, spawned.length - s0], [400, 2], "refused, nothing started");
   t.close();
 });
 
