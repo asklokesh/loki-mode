@@ -83,7 +83,8 @@ await leg("O2 the command target fills in the three names, runs no shell, and sa
   const h = await commandDeploy.health(lone);
   const pl = await commandDeploy.plan(lone);
   const rm = await commandDeploy.remove(lone);
-  yes(h.unsupported && !h.ok && pl.unsupported && rm.unsupported && h.note.includes("names no health command"), `unsupported verbs say so: ${h.note}`);
+  yes(h.unsupported && !h.ok && rm.unsupported && h.note.includes("names no health command"), `unsupported verbs say so: ${h.note}`);
+  yes(pl.ok && pl.unlisted === true && !pl.unsupported, `a target with no plan command is planned, and says that nothing is listed (13.18.0): ${JSON.stringify(pl)}`);
 });
 await leg("O11 the health command a target names runs after a deploy and after a rollback, and one that fails is said and holds the build", async () => {
   const env = { ...process.env, LOKI_DEPLOY_HEALTH_ATTEMPTS: "2", LOKI_DEPLOY_HEALTH_INTERVAL: "0" };

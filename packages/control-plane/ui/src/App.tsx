@@ -1,7 +1,7 @@
 // The whole UI: load the runs once, pick the pane from the address, draw it inside the shell. "Search or do anything" opens on K and Cmd or Ctrl K.
 import { useEffect, useRef, useState } from "react";
 import { RepoUnknown, Shell } from "./components/Shell";
-import { afterSignIn, AllowBrowser, ConnectComputer, Join, NoRights, Restarting, SignIn } from "./components/SignIn";
+import { afterSignIn, AllowBrowser, ConnectComputer, Join, LinkIn, NoRights, Restarting, SignIn } from "./components/SignIn";
 import Setup from "./components/Setup";
 import { WorkList } from "./components/WorkList";
 import { WorkDetail, WorkPage } from "./components/WorkDetail";
@@ -25,7 +25,7 @@ import { Holes } from "./components/Holes";
 import { Wide } from "./components/Wide";
 import { GetStarted } from "./components/GetStarted";
 import { StartedLine } from "./components/Started";
-import { getService, getWorkCaps, hasBrowserSignIn, signOut } from "./api";
+import { authToken, getService, getWorkCaps, signOut } from "./api";
 import { useAsks, useData, useDoor, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useTenancy, useViewer } from "./lib/data";
 import { goalTitle, mayAdminister, releaseLine, repoName, runKey, runTitle, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
 import { menuOf, viewLink } from "./lib/nav";
@@ -110,6 +110,7 @@ export function App() {
   useEffect(() => { if (route.hub === "signin" && !d.signedOut && !d.loading && !d.restarting && !why) location.hash = afterSignIn(q["to"]); }, [route.hub, d.signedOut, d.loading, d.restarting, why, q["to"]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (route.hub === "join" && route.code) return <Join token={route.code} />;
+  if (route.hub === "link" && route.code) return <LinkIn token={route.code} />;
   // No answer, 502 and 503 are the Hub starting again: that page comes back by itself and nobody is signed out for it.
   if ((d.restarting && d.runs.length === 0) || door.restarting) return <Restarting />;
   if (d.forbidden) return <NoRights role={me?.role ?? null} org={me?.org_name ?? me?.org ?? null} />;
@@ -162,7 +163,7 @@ export function App() {
   return (
     <Shell menu={menu} title={page} place={place} onSearch={() => setPalOpen(true)} name={me?.name} role={me?.role} org={tenancy.on && me?.org ? { name: me.org_name ?? me.org } : null} known={repoKnown === true} release={release} down={d.down} needs={needs} harm={(queue?.groups?.harm ?? 0) > 0}
       runners={side.runners} views={side.views.map(viewLink)} canStart={canStart} open={(!!route.run || !!route.work || !!route.goal) && !hub} onStart={() => setNewOpen(true)}
-      theme={theme} onTheme={setTheme} density={density} onDensity={setDensity} onKeys={() => setKeysOpen(true)} onSignOut={me?.kind === "user" || hasBrowserSignIn() ? () => void signOut() : undefined}>
+      theme={theme} onTheme={setTheme} density={density} onDensity={setDensity} onKeys={() => setKeysOpen(true)} onSignOut={authToken() ? () => void signOut() : undefined}>
       {main}
       {browserAsk ? <AllowBrowser key={browserAsk.id} ask={browserAsk} onAnswer={asks.answer} /> : null}
       <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={actions} />

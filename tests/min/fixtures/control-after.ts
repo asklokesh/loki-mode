@@ -23,9 +23,9 @@ const props = (a: unknown, o: Record<string, unknown> = {}) => ({ a, error: null
 // Plants (each turns its own leg red): a problem row loses its pull request link (L1); the mark of an unrun alert part reads as real (L2); the button is drawn though update.can is false (U1);
 // a null cost per line is drawn as $0.00 (C1); the yes button is drawn when can_say_yes is false (S1).
 await leg("L1: a problem shows its title in quotes, how often, the server's sentence, the work and its pull request, and Details; off is the same switch", () => {
-  const t = draw(la.LookAfterView, props(look()));
+  const t = draw(la.LookAfterView, props(look())), html = renderToStaticMarkup(createElement(la.LookAfterView as never, props(look()) as never));
   ok(t.includes('"checkout fails", came 3 times.') && t.includes("Stopped: not seen again in 24 hours") && t.includes("Open the work") && t.includes("Open the pull request") && t.includes("Errors before the fix 4"), t);
-  ok(t.includes("Look after this app") && t.includes("not a real one"), "the switch and the mark in words: " + t);
+  ok(/role="switch"[^>]*aria-label="Look after this app"/.test(html) && t.includes("not a real one"), "the switch and the mark in words: " + t);
   ok(!draw(la.LookAfterView, props(look({ problems: [problem({ work: { source_id: "s", run_id: "r1", pr_url: null, label: null } })] }))).includes("Open the pull request"), "no link without a pull request");
 });
 await leg("L2: a job file nobody said yes to is shown in full with one button for that version; not run is never read as real; four states", () => {
@@ -75,7 +75,7 @@ await leg("S1: stand-ins show the order and who takes over; the yes button only 
   const a = (can: boolean, yes: string) => ({ from: "From the policy file of acme/api.", when_stops: "When a model stops, the next one takes over.", can_say_yes: can, error: null, roles: [{ role: "dev", name: "Development", order: [{ model: "m-one", endpoint: null, yes: "not needed" }, { model: "m-two", endpoint: "https://models.example.com/v1", yes }] }] });
   const draws = (x: unknown) => draw(si.StandInsView, { a: x, error: null, onRetry: noop, onYes: noop, onBack: noop });
   const t = draws(a(true, "needed"));
-  ok(t.includes("m-one, used first") && t.includes("m-two, takes over when the first stops, at models.example.com") && t.includes("Yes, code may go there"), t);
+  ok(t.includes("Used first m-one") && t.includes("Takes over when the first stops m-two at models.example.com") && t.includes("Yes, code may go there"), t);
   ok(!draws(a(false, "needed")).includes("Yes, code may go there"), "no dead button");
   const s = draws(a(true, "said")); ok(s.includes("Take the yes back") && !s.includes("Yes, code may go there"), s);
   ok(si.STAND_INS_EMPTY.includes("loki.yaml") && !/nothing steps in/.test(si.STAND_INS_EMPTY), si.STAND_INS_EMPTY);

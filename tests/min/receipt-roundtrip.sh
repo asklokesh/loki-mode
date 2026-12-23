@@ -93,7 +93,7 @@
 #   M1e verifyAttestation: print the bundle's own decision and approval counts, not the disk's under the strongest prefix; the C1-23 downgrade,
 #       honest seal-time and export legs fail.
 #   M2a verifyAttestation: drop the generator.version shape test; C1-24 soc2-compliant reads VERIFIED.
-#   M2b verifyAttestation: drop the seal-bound loki_version equality; C1-24 9.9.9 on a seal-bound bundle reads VERIFIED.
+#   M2b verifyAttestation: drop the seal-bound loki_version test; C1-24 9.9.9 on a seal-bound bundle reads VERIFIED.
 #   M2c buildAttestation: drop the version test; C1-24 unknown version builds.
 #   M3a verifyAttestation: say only "no AI-BOM" again; C1-25 wording and C1-13 fail.
 #   M3b receipt_bundle.ts auditVerifyScript: drop the AI-BOM file test; C1-25 archive without an AI-BOM reads RESULT: OK.
@@ -656,6 +656,8 @@ g337() { sed -n "/^$1 /{s/^$1 //p;q;}" <<< "$r337"; }
 [ "$(g337 S2a)" = "true|true" ] && [ "$(g337 S2b)" = true ] && [ "$(g337 S2c)" = false ] && [ "$(g337 S2d)" = false ] && ok "S2 both stub receipts validate against schemas/statement.schema.json, a receipt with every block unknown validates, one without a block or with an empty reason does not" || bad "S2 schema: $(g337 S2a) / $(g337 S2b) / $(g337 S2c) / $(g337 S2d)"
 S3v="$(g337 S3)"; verdict --pubkey "$ROOT/tests/min/fixtures/receipt-without-proof/pubkey.jwk" "$ROOT/tests/min/fixtures/receipt-without-proof/receipt.json" > "$R337/s3.out"
 [ "$S3v" = "fb3c4c7b59eb951286108df9ee77dad9e2fbe6086542dcf26fba871cda2e5a1f|false" ] && [ "$(cat "$R337/s3.out")" = "4 NOT VERIFIED (run outcome NOT_PROVEN; receipt integrity intact)" ] && ok "S3 the receipt sealed before this change (pinned fixture, file hash pinned) has none of the new blocks: its integrity still checks, and with no proof record it reads NOT PROVEN rc 4" || bad "S3 pinned fixture: $S3v / $(cat "$R337/s3.out")"
+S3w="$(bash "$ROOT/bin/loki" verify --pubkey "$ROOT/tests/min/fixtures/receipt-without-proof/pubkey.jwk" "$ROOT/tests/min/fixtures/receipt-without-proof/receipt.json" 2>&1)"; S3rc=$?
+[ "$S3rc" = 4 ] && grep -qF "why: its receipt holds no record of a check that fails without the change" <<< "$S3w" && ok "S3 loki verify says why a run sealed VERIFIED with no proof record does not count" || bad "S3 no reason given: rc $S3rc: $S3w"
 s4_bad=""
 for k in $(g337 S4keys | tr ',' ' '); do
     r="$(verdict --pubkey "$R337/pub.jwk" "$R337/t-$k/receipt.json")"
@@ -859,6 +861,7 @@ if (edit === "hideunsigned") { st.predicate.unsignedChangeEvents = []; st.predic
 if (edit === "genver") st.predicate.generator.version = "soc2-compliant";
 if (edit === "nodigest") delete st.predicate.controls.mapping.digest;
 if (edit === "genver2") st.predicate.generator.version = "9.9.9";
+if (edit === "genver3") st.predicate.generator.version = "99.0.0";
 // toreceipt: an end-seal bundle re-bound to the receipt prefix, its later decisions moved to the listed events; downgrade: the same with linesSeen
 // lowered to that prefix (a seal-time shape); tolog: a seal-time bundle re-bound to the end seal, linesSeen kept.
 if (edit === "toreceipt" || edit === "downgrade" || edit === "tolog") {
@@ -1156,7 +1159,10 @@ r="$(summ "$(RD sx)/attestation.dsse.json")"
 case "$r" in "evidence bundle: VERIFIED (kid "*", made by Loki $VER, the version the signed receipt records); "*) ok "C1-24 a bundle bound at seal names the Loki version the signed receipt records" ;; *) bad "C1-24 seal-bound made-by: $r" ;; esac
 c1forge sx m2b "$(RD sx)/attestation.dsse.json" "$(RD m2b)/attestation.dsse.json" genver2
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD m2b)/attestation.dsse.json")"
-case "$r" in "1 TAMPERED|evidence bundle: its generator.version \"9.9.9\" is not the loki_version \"$VER\" the signed receipt records"*) ok "C1-24 a seal-bound bundle re-signed with another version: TAMPERED, both versions named" ;; *) bad "C1-24 seal-bound other version gave: $r" ;; esac
+case "$r" in "1 TAMPERED|evidence bundle: its generator.version \"9.9.9\" is not the loki_version \"$VER\" the signed receipt records, or a later one"*) ok "C1-24 a seal-bound bundle re-signed with an earlier version: TAMPERED, both versions named" ;; *) bad "C1-24 seal-bound earlier version gave: $r" ;; esac
+c1forge sx m2d "$(RD sx)/attestation.dsse.json" "$(RD m2d)/attestation.dsse.json" genver3
+r="$(summ "$(RD m2d)/attestation.dsse.json")"
+case "$r" in "evidence bundle: VERIFIED (kid "*", made by Loki 99.0.0, later than the $VER the signed receipt records); "*) ok "C1-24 a bundle over the sealed prefix written by a later Loki verifies and names both versions" ;; *) bad "C1-24 seal-bound later version gave: $r" ;; esac
 rm -rf "$C1/m2c"; cp -R "$C1/sxb" "$C1/m2c"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$C1/sxb/attestation.dsse.json" "$C1/m2c/attestation.dsse.json" "$C1/k.pem" genver2)
 r="$(summ "$C1/m2c/attestation.dsse.json")"
 case "$r" in "evidence bundle: VERIFIED (kid "*", made by Loki 9.9.9); "*) ok "C1-24 a bundle made after the fact by another Loki verifies and says which Loki made it" ;; *) bad "C1-24 after-the-fact made-by: $r" ;; esac
@@ -1436,6 +1442,7 @@ TS
 sfld="$(cd "$ROOT/loki-ts" && bun "$T/spec-fields.ts" "$ROOT" 2>&1)"
 [ "$sfld" = "$(printf 'receipt: \nreceipt-gone: \npull-request: \nlabel: ')" ] && ok "SPEC every field a receipt or a pull request check can carry has a row in the specification, and no row names a field that is gone" || bad "SPEC fields with no row (receipt, pull-request) or rows with no field (receipt-gone): $(tr '\n' '|' <<< "$sfld")"
 grep -q "^Licence: .*the repository's licence" <(tr '\n' ' ' < "$SPEC" | sed 's/Licence:/\nLicence:/') && ok "SPEC the specification says it is under the repository's licence" || bad "SPEC no licence line in the specification"
+grep -qF "holds no record of a check that fails without the change" <(tr -s ' \n' ' ' < "$SPEC") && ok "SPEC a third party is told that a VERIFIED with no proof record is not verified" || bad "SPEC the proof rule is missing from the specification"
 
 # F849: the proof as files (receipt_surface.ts buildProofFolder, proofFilesNote; loki receipt files).
 cat > "$T/proof-files.ts" <<'TS'

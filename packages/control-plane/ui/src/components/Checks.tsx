@@ -296,7 +296,7 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
   if (notHere) empty = <Empty icon="lock" title="Not shown from here">{NOT_HERE}</Empty>;
   else if (asked.length === 0) empty = <Empty icon="repo" title="Which repository?" action={<AddRepo added={added} onAdd={onAdd} onRemove={onRemove} />}>Loki has not worked in a GitHub repository on this machine yet. Name one to see its pull requests here. Nothing is sent anywhere but GitHub.</Empty>;
   else if (all.length === 0) empty = failed.size >= 1 && got.every((g) => !g?.answer) ? null : <Empty icon="pr" title="No open pull request">{`No open pull request${where || " in these repositories"}.${missed}`}</Empty>;
-  else empty = <Empty icon="check" title={show === "needs" ? (settled && some ? clear : "Nothing needs a look so far.") : "No pull request here has this result."} action={<Button onClick={() => set({ show: "all" })}>{all.length === 1 ? "Show the open pull request" : `Show all ${all.length} open pull requests`}</Button>}>{show === "needs" ? "" : missed}</Empty>;
+  else empty = <Empty icon={show === "needs" && settled && some && !unsure && !where && all.every((r) => r.state !== "NONE") ? "check" : "pr"} title={show === "needs" ? (!settled ? "Nothing needs a look so far." : some ? clear : `No pull request here has been checked yet.${missed}`) : "No pull request here has this result."} action={<Button onClick={() => set({ show: "all" })}>{all.length === 1 ? "Show the open pull request" : `Show all ${all.length} open pull requests`}</Button>}>{show === "needs" ? "" : missed}</Empty>;
   const loadingRows = (known === null && !picked && !knownError) || (all.length === 0 && !settled && asked.length > 0);
 
   return (

@@ -12,6 +12,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 :where(.lk-base) ul{list-style:none}
 :where(.lk-base) a{color:var(--ac);text-decoration:none}
 :where(.lk-base) a:hover{text-decoration:underline}
+:where(.lk-base) :is(p,.lk-note) a:not([class]),.lk-base a.lk-link{text-decoration:underline}
 :where(.lk-base) :is(button,input,textarea){font:inherit;color:inherit;letter-spacing:0}
 :where(.lk-base) button{background:none;border:0;padding:0;cursor:pointer;text-align:left}
 :where(.lk-base) :focus{outline:none}
@@ -262,7 +263,9 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-waiting{display:flex;align-items:center;gap:var(--s-2)}
 .lk-pair{font-family:var(--mono);font-size:var(--t-2xl);line-height:var(--l-2xl);font-weight:var(--w-head);letter-spacing:.12em;padding:var(--s-2) var(--s-4);border-radius:var(--r-2);background:var(--bg-sub);border:1px solid var(--line);user-select:all}
 .lk-pair.lk-inline{display:inline-block;font-size:var(--t-lg);line-height:var(--l-lg);padding:0 var(--s-2);letter-spacing:.1em}
-.lk-sect,.lk-part{grid-template-columns:minmax(0,1fr)}
+.lk-sect,.lk-part,.lk-pbody,.lk-field{grid-template-columns:minmax(0,1fr)}
+.lk-pbody,.lk-head,.lk-split>*{min-width:0;overflow-wrap:anywhere}
+pre.lk-code{white-space:pre-wrap;overflow-wrap:anywhere}
 /* a section drawn inside a step that already says its name: no second heading, no second line */
 .lk-sect>.lk-sect{border:0;padding:0} .lk-sect>.lk-each{padding:var(--s-2) 0;gap:var(--s-1)}
 .lk-read.lk-sect,.lk-scroll>:first-child>.lk-sect:first-child{border:0}

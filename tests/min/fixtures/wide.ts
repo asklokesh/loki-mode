@@ -397,4 +397,13 @@ say("R9 a Hub that other machines reach starts nothing: 409 starts_elsewhere", e
 const tried = (rec_.load({ id: wid, org: null }) as Rec | null)?.items.reduce((n, i) => n + i.tries.length, 0); // the Hub also carries on the records the legs above left open, so its own starts say nothing about this one
 say("H2 nothing started before a person said go", tried === 0, tried);
 
+// Power lost before the start wrote its .pid: the request is on disk, no process and no run. On its way for a minute, then ended with a sentence.
+const local = await import(`${src}/wide/local_deps.ts`);
+const lost = create(), lostItem = { repo: "svc-01", folder: join(REPOS, "svc-01") } as any;
+local.keepRequest(lost, rec_.changeIdOf(lost.id, "svc-01"), "req-lost");
+const lostTry = (agoS: number) => local.localDeps().follow(lost, lostItem, { n: 1, request_id: "req-lost", started_at: new Date(Date.now() - agoS * 1000).toISOString() });
+const young = await lostTry(10), old = await lostTry(120);
+say("M7 a start that left no trace is still on its way after ten seconds", young.ended === false && young.waits === null, young);
+say("M7 and after two minutes it is ended and says to start it again", old.ended === true && old.waits === "Loki's start in svc-01 left no trace of a process. Start it again.", old);
+
 process.exit(0);

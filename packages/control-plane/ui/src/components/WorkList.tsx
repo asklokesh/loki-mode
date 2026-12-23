@@ -96,9 +96,9 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   });
 
   const goals = useMemo(() => {
-    if (recurring || ["person", "proof", "age", "q", "hidden"].some((k) => !!query[k])) return [];
-    const s = TAB_STATE[tab as Exclude<Tab, "recurring">];
-    return (goalsState?.data?.programs ?? []).filter((g) => (s === "all" || GOAL_STATE[g.bucket] === s) && (!query["repo"] || g.repo === query["repo"] || g.origin === query["repo"]));
+    if (recurring || ["person", "proof", "age", "hidden"].some((k) => !!query[k])) return [];
+    const s = TAB_STATE[tab as Exclude<Tab, "recurring">], q = (query["q"] ?? "").trim().toLowerCase(); // the search looks in the goal's own words and its repository; the other filters are ones a goal cannot answer
+    return (goalsState?.data?.programs ?? []).filter((g) => (s === "all" || GOAL_STATE[g.bucket] === s) && (!query["repo"] || g.repo === query["repo"] || g.origin === query["repo"]) && (!q || `${g.goal} ${g.origin ?? ""} ${g.repo ?? ""}`.toLowerCase().includes(q)));
   }, [goalsState?.data, tab, query, recurring, filtered]);
   const rows: Row[] = useMemo(() => [
     ...goals.map((g): Row => ({ id: `goal:${g.program_id}:${g.repo ?? ""}`, goal: g })),

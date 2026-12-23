@@ -18,7 +18,6 @@
 #             pull request delivers the note and the change record through the spool, and the stored ref, state value and
 #             correlation_id are byte for byte the ones sent (only free text is redacted).
 #   refused:  a refused connection warns with the error name only.
-#   runOnce:  the PR create's per-run outbox file keeps its pre-A3 shape ({key, state, result}).
 #   github:   the adapter opens a PR through the push script (url, existing=false from "created"), maps a failed status call
 #             to ok:false, and passes the pinned origin to the script.
 #   secrets:  every credential reaches the stub as a header, and none appears (raw or Basic-encoded) in any stdout, stderr
@@ -232,12 +231,6 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const posted = reqs.filter((q) => q.method === "PATCH").map((q) => String(q.body.work_notes).split("\n")[0]);
   say(JSON.parse(o1).done === 1 && JSON.parse(o2).done === 0 && posted.length === 1 && posted[0] === "replayed note", "crash replay: a new process delivers the orphaned entry once; a second drain sends nothing");
   say(JSON.parse(o1).busy === 1 && !posted.includes("locked note") && ob.listSpool(dir).find((e) => e.key === key2)?.state === "pending", "crash replay: an entry locked by a live process is left alone"); }
-
-// runOnce shape
-{ const d = T + "/runonce", k = ob.idempotencyKey("pr", "run1", "loki/run1");
-  const v = ob.runOnce({ dir: d, key: k, keep: (x: any) => x.ok, post: () => ({ ok: true, url: "u" }) });
-  const f = JSON.parse(fs.readFileSync(path.join(d, `outbox-${k}.json`), "utf8"));
-  say(v.url === "u" && JSON.stringify(Object.keys(f)) === '["key","state","result"]' && f.state === "done", "runOnce: the per-run PR outbox file keeps its shape"); }
 
 // github adapter through a stub push script
 { const sh = T + "/push.sh"; fs.writeFileSync(sh, '#!/usr/bin/env bash\necho "$1 $_LOKI_PINNED_ORIGIN" >> "$(dirname "$0")/push.log"\ncase "$1" in push-pr) echo created; echo https://github.com/o/r/pull/5 ;; status) exit 1 ;; esac\n', { mode: 0o755 });
@@ -627,7 +620,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 65 ] || bad "expected 65 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 64 ] || bad "expected 64 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

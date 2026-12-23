@@ -4,7 +4,7 @@
 // address through every state (the Hub sends the person to #signin?why=&to=; "to" is where they land). Built from Status.tsx, Controls.tsx and parts.css only.
 // Renders with no browser globals except where a person acts, so it can be drawn to static markup.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { askToOpen, discoverCompany, endAsk, getInviteInfo, joinWithInvite, keepToken, readAsk, signOut, tokenWorks, type AskRefusal, type Door, type InviteInfo, type OpenAsk, type PendingAsk } from "../api";
+import { askToOpen, discoverCompany, endAsk, getInviteInfo, joinWithInvite, keepToken, readAsk, signInWithLink, signOut, tokenWorks, type AskRefusal, type Door, type InviteInfo, type OpenAsk, type PendingAsk } from "../api";
 import { CopyButton } from "./Admin";
 import { Button, Dialog, TextField } from "./Controls";
 import { Icon, Logo, Sprite } from "./Icon";
@@ -227,6 +227,24 @@ export function Join({ token }: { token: string }) {
         <TextField label="Your email address" type="email" autoComplete="email" value={email} error={said ?? undefined} onChange={(e) => setEmail(e.target.value)} />
         <Button kind="main" type="submit" busy={busy}>Join</Button>
       </form>
+    </Page>
+  );
+}
+
+/** #link/<token>: the page of a sign-in link. Nothing is spent until the button is pressed. */
+export function LinkIn({ token }: { token: string }) {
+  const [said, setSaid] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const go = async (): Promise<void> => {
+    setBusy(true); setSaid(null);
+    const r = await signInWithLink(token);
+    setBusy(false);
+    if ("token" in r) enter(r.token, "#needs"); else setSaid(r.error);
+  };
+  return (
+    <Page title="Sign in to Loki Hub">
+      <p className="lk-f2">This link signs this browser in, once.</p>
+      {said ? <Note tone="bad" icon="alert">{said}</Note> : null}
+      <Button kind="main" busy={busy} onClick={() => void go()}>Sign in</Button>
     </Page>
   );
 }

@@ -68,7 +68,7 @@ export function Shell({ menu, down = false, needs = 0, harm = false, canStart = 
   /** the organisation; its menu shows only when the viewer has others */ org?: { name: string; menu?: MenuItem[] } | null;
   /** the person's saved views of Work, after the three that ship */ views?: readonly ViewLink[];
   /** how many runners are live, for the foot of the side bar; null draws nothing */ runners?: number | null;
-  density?: Density; onDensity?: (d: Density) => void; onKeys?: () => void; /** ends this browser's sign-in (a person's, or the owner's in this browser); the Hub's own token has none */ onSignOut?: () => void;
+  density?: Density; onDensity?: (d: Density) => void; onKeys?: () => void; /** ends this browser's sign-in (a person's, or the owner's, the Hub's own token too) */ onSignOut?: () => void;
   children: ReactNode;
 }) {
   const hash = useHash(), route = parse(hash), narrow = useMedia("(max-width:1023px)");

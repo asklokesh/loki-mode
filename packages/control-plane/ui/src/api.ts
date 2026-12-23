@@ -86,16 +86,20 @@ const base = (): string => (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_C
 const TOKEN_KEY = "loki-control-token";
 
 /** The sign-in of this browser: kept in localStorage, so every tab and window of the browser (and a restart of it) holds the same one. A `#token=` fragment (the token field of the
- *  sign-in page) is taken once, kept and stripped from the address bar. A tab that still holds a token in sessionStorage from an older Hub keeps working with it until
+ *  sign-in page) is taken once and stripped from the address bar. It is kept when this browser holds no sign-in; else it takes the place of the kept one only
+ *  when the Hub no longer takes that one (401), so a link from outside does not replace a live sign-in. A tab that still holds a token in sessionStorage from an older Hub keeps working with it until
  *  moveToken has swapped it for a sign-in of this browser. */
 export function authToken(): string | null {
   try {
+    const kept = (): string | null => localStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(TOKEN_KEY);
     const m = /[#&]token=([^&]+)/.exec(globalThis.location?.hash ?? "");
     if (m?.[1]) {
-      localStorage.setItem(TOKEN_KEY, decodeURIComponent(m[1]));
       globalThis.history?.replaceState(null, "", globalThis.location.pathname + globalThis.location.search);
+      const offered = decodeURIComponent(m[1]), old = kept();
+      if (!old) localStorage.setItem(TOKEN_KEY, offered);
+      else if (old !== offered) void whoamiWith(old).then((status) => { if (status === 401 && kept() === old) { keepToken(offered); globalThis.location.reload(); } });
     }
-    return localStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(TOKEN_KEY);
+    return kept();
   } catch {
     return null;
   }
@@ -415,12 +419,14 @@ export async function probeWhoami(): Promise<{ status: number; body: unknown }> 
     return { status: res.status, body: await res.json().catch(() => null) };
   } catch { return { status: 0, body: null }; }
 }
+/** What GET /v1/whoami says to this very token; 0: no answer. */
+async function whoamiWith(token: string): Promise<number> {
+  try { return (await fetch(`${base()}/v1/whoami`, { headers: { authorization: `Bearer ${token}` } })).status; } catch { return 0; }
+}
 /** Does the Hub take this token? Read with the token itself, so a typo is told before anything is kept. */
 export async function tokenWorks(token: string): Promise<boolean | "restarting"> {
-  try {
-    const res = await fetch(`${base()}/v1/whoami`, { headers: { authorization: `Bearer ${token}` } });
-    return isRestarting(res.status) ? "restarting" : res.ok;
-  } catch { return "restarting"; }
+  const status = await whoamiWith(token);
+  return status === 0 || isRestarting(status) ? "restarting" : status >= 200 && status < 300;
 }
 /** Who is signed in and their own choices: GET /v1/me. name is the person's name, or "Local owner" for the Hub's own token. */
 export interface Viewer { name: string; kind: "owner" | "user" | "service"; role: string; org: string | null; /** what the organisation is called */ org_name?: string | null; density: "comfortable" | "compact"; theme: "system" | "light" | "dark" }
@@ -443,8 +449,6 @@ async function currentSessionId(): Promise<string | null> {
   } catch { /* an older Hub: no list */ }
   return /^lkb_([0-9a-f]+)\./.exec(authToken() ?? "")?.[1] ?? null;
 }
-/** A sign-in made in this browser (not the Hub's own token): the owner's "Sign out" is offered for it too. */
-export const hasBrowserSignIn = (): boolean => (authToken() ?? "").startsWith("lkb_");
 // ---- The door: how a person gets in. These routes answer before any sign-in, so they are called without a token (a stale one must not decide the answer). ----
 /** GET /auth/door: what this Hub offers a person who is not signed in. here: the page is open on the Hub's own computer. ways: how a new browser may be allowed (a window on the
  *  computer, or a tab where the Hub is already open). setup: nobody has set the Hub up yet. company: the company sign-ins; discover: it can find one from a work e-mail address. */
@@ -507,6 +511,12 @@ export async function joinWithInvite(token: string, name: string, email: string)
   const r = await publicCall("POST", `/invite/${encodeURIComponent(token)}`, { name, email });
   if (r.status === 200 && typeof r.body.token === "string") return { token: r.body.token };
   return { error: typeof r.body.error === "string" ? r.body.error : isRestarting(r.status) ? "The Hub did not answer. Try again in a moment." : "This invite could not be used." };
+}
+/** Use a sign-in link: only this press spends it. */
+export async function signInWithLink(token: string): Promise<{ token: string } | { error: string }> {
+  const r = await publicCall("POST", `/link/${encodeURIComponent(token)}`, {});
+  if (r.status === 200 && typeof r.body.token === "string") return { token: r.body.token };
+  return { error: typeof r.body.error === "string" ? r.body.error : isRestarting(r.status) ? "The Hub did not answer. Try again in a moment." : "This link could not be used." };
 }
 /** Ask /health until the Hub answers, then call on. Stops when stop() is called. */
 export function waitForHub(on: () => void, everyMs = 2000): () => void {

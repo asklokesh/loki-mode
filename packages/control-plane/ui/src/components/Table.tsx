@@ -5,11 +5,12 @@
 //   cell's ctx: {selected, slot(icon)}: slot puts the checkbox in the place of the row's icon on hover, focus, once anything is chosen and on touch, for a row that can be chosen (select.canSelect).
 //   select: {ids: Set<string>, onChange(ids), canSelect?(r), column?: boolean}: column true draws a first checkbox column with select all.
 //   groups: [{id, label, note?, count, rows, fold?: {open, onToggle}, action?}]: grouped rows under a head row; rows is then ignored.
-//   hrefOf(r): the row's own address (its first link is used by Enter); onPeek(r): click or o opens it in the panel; openId marks the row that is open there.
+//   hrefOf(r): the row's own address (its first link is used by Enter); onPeek(r): o opens it in the panel; openId marks the row that is open there.
+//   A click on a row calls onPeek, else onOpen, else follows the row's first link.
 //   loading: 8 skeleton rows after 200 ms; error and empty are the Status parts drawn in place of the body. Rows are fixed height; past 200 rows only the rows on screen are drawn.
 //   onNeedMore(): called when the last rows come into view, so a page can ask the server for the next 100 by cursor.
 //   summary(r): {icon, title, facts, right?, href?} the same row as a two-line list row; used under 620 px instead of the table.
-//   Keys (on the scroll area): j and k move, Enter opens, x selects, Shift x selects a range, o opens in the panel. Arrow keys only scroll.
+//   Keys: j and k move (also with no row focused, unless a field, menu or dialog is in use: they step into the first table), Enter opens, x selects, Shift x selects a range, o opens in the panel. Arrow keys only scroll.
 // ListRows / ListRow {href?, onClick?, icon, tone?, spin?, title, facts?, right?}: 60 px on a phone, two lines of name at most, one line of facts split by " · ". ListGroup {label, count?} heads a group.
 // FilterBar {lead?, filters, search?, right?, compact?}: lead (the view menu) is not drawn on a phone; filters: {key, label, options: {value, label}[], value: string[], onChange(values), total?}[] (total above the options says "Showing 200 of 340"); search: {value, onChange, placeholder?}.
 // ViewMenu {label, views: {id, label, href, current?}[], onSave?, onCopy?}: the saved views menu. BulkBar {count, children, onClear, note?}: replaces the toolbar while rows are selected.
@@ -43,6 +44,7 @@ export interface Group<R> { id: string; label: string; note?: string; count: num
 export interface Summary { icon: IconId; tone?: Tone; spin?: boolean; title: string; facts: string; right?: ReactNode; href?: string }
 export interface Selection<R> { ids: Set<string>; onChange: (ids: Set<string>) => void; canSelect?: (r: R) => boolean; column?: boolean }
 const WINDOW_AFTER = 200, OVER = 20;
+const FIELD = "input:not([type=checkbox]),textarea,select,[contenteditable]";
 
 export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf, onPeek, onOpen, openId, select, groups, loading, error, empty, flush, wrap, summary, onNeedMore, panel }: {
   label: string; columns: Column<R>[]; rows: R[]; rowId: (r: R) => string; sort?: { key: string; dir: "asc" | "desc" }; onSort?: (key: string) => void;
@@ -79,7 +81,10 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
     };
     const onKey = (e: KeyboardEvent): void => {
       const t = e.target as HTMLElement;
-      if (e.metaKey || e.ctrlKey || e.altKey || t.closest("input:not([type=checkbox]),textarea,select,[contenteditable]")) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || t.closest(FIELD)) return;
+      // From outside this table only j and k are heard, and only by the first table on the page: a fresh page has no row focused yet.
+      if (!box.contains(t) && ((e.key !== "j" && e.key !== "k") || e.defaultPrevented || t.closest(`[data-testid=data-table],[role=menu],[role=listbox],dialog`)
+        || document.querySelector("dialog[open]") || !wrapRef.current?.contains(document.querySelector("tbody tr[data-row]")))) return;
       const trs = Array.from(box.querySelectorAll<HTMLElement>("tbody tr[data-row]")), cur = t.closest<HTMLElement>("tr[data-row]"), at = cur ? trs.indexOf(cur) : -1;
       const row = cur ? all.find((r) => rowId(r) === cur.dataset.row) : undefined;
       const k = e.key.toLowerCase();
@@ -90,15 +95,16 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
       else if (k === "x" && select && can(row)) { e.preventDefault(); toggle(row, !chosen.has(rowId(row)), e.shiftKey); }
     };
     box.addEventListener("scroll", onScroll, { passive: true });
-    box.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey);
     onScroll();
-    return () => { box.removeEventListener("scroll", onScroll); box.removeEventListener("keydown", onKey); };
+    return () => { box.removeEventListener("scroll", onScroll); document.removeEventListener("keydown", onKey); };
     // the handlers read the latest props on every render
     // eslint-disable-next-line react-hooks/exhaustive-deps
   });
 
+  const act = onPeek ?? onOpen;
   if (phone && summary) {
-    const one = (r: R): ReactNode => { const s = summary(r); return <ListRow key={rowId(r)} href={s.href ?? hrefOf?.(r)} onClick={onPeek && !s.href && !hrefOf ? () => onPeek(r) : undefined} icon={s.icon} tone={s.tone} spin={s.spin} title={s.title} facts={s.facts} right={s.right} />; };
+    const one = (r: R): ReactNode => { const s = summary(r); return <ListRow key={rowId(r)} href={s.href ?? hrefOf?.(r)} onClick={act && !s.href && !hrefOf ? () => act(r) : undefined} icon={s.icon} tone={s.tone} spin={s.spin} title={s.title} facts={s.facts} right={s.right} />; };
     if (loading) return <Skeleton />;
     if (error) return <>{error}</>;
     if (all.length === 0) return <>{empty}</>;
@@ -115,8 +121,8 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
     const id = rowId(r), on = chosen.has(id), canPick = !!select && can(r);
     const ctx: CellCtx = { selected: on, slot: (icon) => (canPick ? <span className="lk-slot">{icon}<input type="checkbox" className="lk-box" checked={on} aria-label={`Select: ${label} row`} onChange={(e) => toggle(r, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey)} onClick={(e) => e.stopPropagation()} /></span> : icon) };
     return (
-      <tr key={id} data-row={id} data-testid="row" tabIndex={-1} className={`${onPeek || hrefOf ? "lk-go" : ""}${on ? " is-sel" : ""}${openId === id ? " is-open" : ""}`}
-        onClick={(e) => { if (onPeek && !(e.target as HTMLElement).closest("a,button,input,label,summary")) onPeek(r); }}>
+      <tr key={id} data-row={id} data-testid="row" tabIndex={-1} className={`${act || hrefOf ? "lk-go" : ""}${on ? " is-sel" : ""}${openId === id ? " is-open" : ""}`}
+        onClick={(e) => { if ((e.target as HTMLElement).closest("a,button,input,label,summary")) return; if (act) act(r); else if (hrefOf) e.currentTarget.querySelector("a")?.click(); }}>
         {pick ? <td>{can(r) ? <input type="checkbox" className="lk-box" checked={on} aria-label={`Select a row of ${label}`} onChange={(e) => toggle(r, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey)} /> : null}</td> : null}
         {cols.map((c) => <td key={c.key} className={c.num ? "lk-num" : undefined}>{c.cell(r, ctx)}</td>)}
       </tr>

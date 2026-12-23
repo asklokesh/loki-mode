@@ -111,6 +111,7 @@ const merged_at = new Date(NOW - 20 * DAY).toISOString();
 let revert = false;
 const gh = (args: string[]) => {
   const path = args[5]!;
+  if (path.endsWith("/pulls/2")) return { ok: true, out: JSON.stringify({ s: "closed", d: false, m: new Date(NOW - 5 * DAY).toISOString(), c: made.head, h: made.head, b: "main" }) };
   if (path.endsWith("/pulls/1")) return { ok: true, out: JSON.stringify({ s: "closed", d: false, m: merged_at, c: made.head, h: made.head, b: "main" }) };
   if (path.includes("/commits?")) return { ok: true, out: JSON.stringify(revert ? [{ s: "f".repeat(40), m: `This reverts commit ${made.head}.` }] : []) };
   return { ok: true, out: "[]" };
@@ -142,10 +143,16 @@ await leg("F5 a refresh that throws keeps the old rows", async () => {
   eq(card(), before, "stored rows");
 });
 await leg("F6 a reverted outcome reaches takeBackOnBad", async () => {
+  // a pull request of its own, merged 5 days ago: the one above was read more than 14 days after its merge, so it is settled and is not read again
+  const url2 = "https://github.com/acme/followed/pull/2", at = new Date(NOW - 6 * DAY).toISOString();
+  mkdirSync(join(record, "runs", "r02"), { recursive: true });
+  writeFileSync(join(record, "runs", "r02", "receipt.json"), JSON.stringify({ base_sha: made.head, head_sha: made.head }));
+  rr.appendRun(record, { ev: "start", run_id: "r02", host_id: "h", source_id: "0000000000000001", path: made.dir, kind: "user", issue: null, branch: "b2", started_at: at });
+  rr.appendRun(record, { ev: "end", run_id: "r02", host_id: "h", ended_at: at, verdict: "VERIFIED", pr_url: url2, pushed: true, worktree: "none", kept_reason: null, copy: "runs/r02" });
   revert = true;
   took.length = 0;
   await followLocal(h.db, { now: NOW + 3 * FOLLOW_EVERY_MS, refresh });
-  eq(took, ["r01 reverted"], "take back");
+  eq(took, ["r02 reverted"], "take back");
 });
 h.close();
 await leg("F7 the far app starts no follower", async () => {

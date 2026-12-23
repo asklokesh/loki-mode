@@ -699,7 +699,7 @@ MH="$(mktemp -d "${TMPDIR:-/tmp}/loki-run.XXXXXXXX")"
 mres="$(HOME="$MH" TMPDIR="$MH" bun --no-env-file "$ROOT/tests/min/fixtures/measures.ts" "$ROOT" 2>&1)"
 rm -rf "$MH"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$mres"
-[ "$(grep -c '^PASS ' <<< "$mres")" = 31 ] || bad "measures: expected 31 legs: $(tail -5 <<< "$mres")"
+[ "$(grep -c '^PASS ' <<< "$mres")" = 40 ] || bad "measures: expected 40 legs: $(tail -5 <<< "$mres")"
 
 # The price first (fixtures/price-first.ts): a quote only when the last ones held, a first run from other projects or no number, and what a run costs while it goes and at the end.
 mkdir -p "$T/price-first/home"
@@ -779,8 +779,8 @@ grep -qx "back-ok" <<<"$dv" && ok "DV2 a taken-back change is not counted as liv
 for k in follow earn hub; do
     f="$ROOT/tests/min/fixtures/learning-$k.ts"
     [ -f "$f" ] || { echo "skipped: learning-$k (no fixture)"; continue; }
-    mkdir -p "$T/home-learning-$k" "$T/learning-$k"
-    if HOME="$T/home-learning-$k" LOKI_CONTROL=0 bun --no-env-file "$f" "$ROOT" "$T/learning-$k" >"$T/out-learning-$k.txt" 2>&1; then ok "learning-$k"; else sed 's/^/    /' "$T/out-learning-$k.txt" | tail -20; bad "learning-$k"; fi
+    mkdir -p "$T/learning-$k/home" # the drivers refuse a HOME outside their own folder
+    if HOME="$T/learning-$k/home" LOKI_CONTROL=0 bun --no-env-file "$f" "$ROOT" "$T/learning-$k" >"$T/out-learning-$k.txt" 2>&1; then ok "learning-$k"; else sed 's/^/    /' "$T/out-learning-$k.txt" | tail -20; bad "learning-$k"; fi
 done
 
 finish
