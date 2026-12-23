@@ -21,7 +21,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | --- | --- | --- | --- | --- | --- |
 | version | loki-ts/src/cli.ts | HIDE | code only | Bun-native, no legacy dependency |  |
 | status | bun route, bash fallthrough | KEEP | test suite | Reads both engines; fold legacy fields into the v10 view |  |
-| stats | loki-ts/src/cli.ts | HIDE | code only | Numbers per run (stats stages: where the time and dollars of a piece go); what became of changes is report scorecard |  |
+| stats | loki-ts/src/cli.ts | HIDE | code only | Numbers per run (stats stages: where the time, dollars and tokens of a piece go); what became of changes is report scorecard |  |
 | doctor | bun route, bash fallthrough | KEEP | test suite | Core onboarding gate |  |
 | provider | bun route, bash fallthrough | FOLD | code only | Provider-agnostic core | loki config set provider NAME |
 | memory | loki-ts/src/cli.ts | HIDE | code only | TypeScript; the Python store code is gone |  |
