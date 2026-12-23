@@ -13,7 +13,7 @@ const short = (e: { usd: [number, number] | null; minutes: [number, number] | nu
 export function Assessment({ repo }: { repo: string }) {
   const [a, setA] = useState<AssessAnswer | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false), phone = usePhone();
+  const [busy, setBusy] = useState(false);
   const run = useCallback((call: (repo: string) => Promise<AssessAnswer>) => {
     setBusy(true);
     setErr(null);
@@ -36,14 +36,14 @@ export function Assessment({ repo }: { repo: string }) {
         {a.can.forget ? <Button busy={busy} onClick={() => run(forgetAssessment)}>Forget</Button> : null}
       </div>
       <h3>Languages</h3>
-      <DataTable figures={phone} label="Languages" rows={s.languages} rowId={(r) => r.name} columns={[
+      <DataTable label="Languages" rows={s.languages} rowId={(r) => r.name} columns={[
         { key: "name", label: "Language", cell: (r) => r.name },
         { key: "files", label: "Files", num: true, cell: (r) => r.files },
         { key: "lines", label: "Lines", num: true, cell: (r) => r.lines },
         { key: "movable", label: "Can be moved", cell: (r) => (r.movable ? "Yes" : "Not yet") },
       ]} />
       <h3>Parts</h3>
-      <DataTable figures={phone} wrap label="Parts" rows={s.parts} rowId={(r) => r.name} columns={[
+      <DataTable wrap label="Parts" rows={s.parts} rowId={(r) => r.name} columns={[
         { key: "name", label: "Part", cell: (r) => r.name },
         { key: "language", label: "Language", cell: (r) => r.language },
         { key: "files", label: "Files", num: true, cell: (r) => r.files },

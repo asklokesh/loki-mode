@@ -118,10 +118,10 @@ export function Tenants({ tenants, onAdd, onRepo }: { tenants: readonly Tenant[]
   const { busy, run } = useDo();
   const id = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
   const cols: Column<Tenant>[] = [
-    { key: "name", label: "Organisation", w: 220, cell: (t) => <span className="lk-line"><b className="lk-name">{t.name}</b>{t.owner ? <Tag>Yours</Tag> : null}</span> },
+    { key: "name", label: "Organisation", w: 180, cell: (t) => <span className="lk-line"><b className="lk-name">{t.name}</b>{t.owner ? <Tag>Yours</Tag> : null}</span> },
     { key: "people", label: "People", w: 90, num: true, cell: (t) => t.people },
     { key: "repos", label: "Repositories", cell: (t) => <span className="lk-cut">{t.repos.length ? `${t.repos.slice(0, 6).join(", ")}${t.repos.length > 6 ? ` and ${t.repos.length - 6} more` : ""}` : t.owner ? "Every repository no other one has" : "None yet"}</span> },
-    { key: "add", label: "", w: 260, cell: (t) => (onRepo && !t.owner ? (
+    { key: "add", label: "", w: 220, cell: (t) => (onRepo && !t.owner ? (
       <form className="lk-line" onSubmit={(e) => { e.preventDefault(); const v = repos[t.id] ?? ""; if (v.trim() && !busy) void run(async () => { await onRepo(t.id, ownerName(v) ?? v.trim()); setRepos({ ...repos, [t.id]: "" }); return "Added. Its work belongs to this organisation now."; }); }}>
         <input className="lk-in" aria-label={`Add a repository to ${t.name}`} placeholder="owner/name" autoCapitalize="none" spellCheck={false} value={repos[t.id] ?? ""} onChange={(e) => setRepos({ ...repos, [t.id]: e.target.value })} />
         <Button small type="submit" disabled={busy || !(repos[t.id] ?? "").trim()}>Add</Button>

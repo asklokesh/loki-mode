@@ -35,8 +35,8 @@ export function mount(ctx: RouteCtx): void {
       .filter((q) => prints.has(q.id) && (!repo || q.repo === repo) && (held?.includes(q.repo) ?? true));
     const rows = items.filter((q) => q.state === "queued").map((q) => {
       const fp = prints.get(q.id)!;
-      const hit = items.filter((l) => l.state === "leased" && l.repo === q.repo).map((l) => ({ behind: l.id, shared: meets(fp, prints.get(l.id)!) })).find((h) => h.shared.length);
-      return { item: q.id, repo: q.repo, title: titleOf(q), behind: hit?.behind ?? null, shared: hit?.shared ?? [], files: fp.files };
+      const hit = items.filter((l) => l.state === "leased" && l.repo === q.repo).map((l) => ({ behind: l.id, title: titleOf(l), shared: meets(fp, prints.get(l.id)!) })).find((h) => h.shared.length);
+      return { item: q.id, repo: q.repo, title: titleOf(q), behind: hit?.behind ?? null, behind_title: hit?.title ?? null, shared: hit?.shared ?? [], files: fp.files };
     });
     const n = rows.filter((r) => r.behind).length;
     const say = org !== owner ? "Planned files are read only for the organisation that owns this Hub."

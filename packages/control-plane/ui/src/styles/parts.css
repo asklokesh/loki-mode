@@ -396,8 +396,8 @@ rect.lk-part{fill:var(--bg-selected);stroke:var(--ac)} rect.lk-beside{fill:var(-
 .lk-panel footer .lk-btn{flex:1}
 .lk-head{flex-direction:column}
 .lk-head h1{font-size:var(--t-xl);line-height:var(--l-xl)}
-.lk-acts{margin:0;width:100%}
-.lk-acts .lk-btn:not(.lk-icon){flex:1;min-width:0;height:auto;min-height:var(--ctl);white-space:normal;overflow-wrap:anywhere}
+.lk-acts{margin:0;width:100%;flex-wrap:wrap}
+.lk-acts .lk-btn:not(.lk-icon){flex:1 0 auto;max-width:100%;height:auto;min-height:var(--ctl);white-space:normal;overflow-wrap:anywhere}
 .lk-tiles>*{padding:var(--s-3)}
 /* large device text: a row of text and buttons wraps, nothing is clipped or scrolls sideways */
 .lk-line,.lk-note,.lk-check,.lk-toast,.lk-dhead,.lk-waiting,.lk-panel header,.lk-panel footer,dialog.lk-dialog.lk-slim footer{flex-wrap:wrap}
