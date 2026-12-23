@@ -27,6 +27,7 @@ interface Row { file: string; size_bytes: number | null; with_keys: number; at: 
 const KEPT = "doors/keys.key";
 const DUMP = "This Hub keeps its data in a database server: copy it with that server's own dump tool";
 
+const onServer = (s: unknown): boolean => s instanceof PgDatabase;
 const hashOf = (file: string): string => {
   const hash = createHash("sha256"), chunk = Buffer.alloc(1 << 20), fd = openSync(file, "r");
   try {
@@ -49,7 +50,7 @@ export function mount(ctx: RouteCtx): void {
   const answer = (c: Context, sqlite: Database): BackupAnswer => {
     const org = orgOfCaller(sqlite);
     const r = sqlite.query("select file, size_bytes, with_keys, at from backups where org_id = ? order by at desc limit 1").get(org) as Row | null;
-    const store = sqlite instanceof (PgDatabase as unknown as typeof Database) ? "database server" : "file";
+    const store = onServer(sqlite) ? "database server" : "file";
     const last = r ? { file: r.file, at: r.at, size_bytes: r.size_bytes, with_keys: r.with_keys === 1 } : null;
     const say = store === "database server" ? `${DUMP}.` : last ? "This Hub has been copied." : "This Hub has not been copied yet.";
     return { last, command: "loki control backup <file>", store, say, can: { backup: store === "file" && near(c) && currentActor()?.kind !== "service" } };
@@ -69,7 +70,7 @@ export function mount(ctx: RouteCtx): void {
     if (org !== (ownerOrg(db) ?? "")) return bad(c, "Only the organisation that runs this Hub copies it.", "owner_only", 403);
     if (!near(c)) return bad(c, "Copy this Hub at its own computer.", "home_only", 403);
     if (currentActor()?.kind === "service") return bad(c, "A person copies this Hub; an agent cannot.", "person_only", 403);
-    if (sqlite instanceof (PgDatabase as unknown as typeof Database)) return bad(c, DUMP, "database_server", 409);
+    if (onServer(sqlite)) return bad(c, DUMP, "database_server", 409);
     let body: { to?: unknown; with_keys?: unknown } = {};
     try { body = JSON.parse(await c.req.text()) as typeof body; } catch { /* refused below */ }
     const to = typeof body?.to === "string" && isAbsolute(body.to) ? resolve(body.to) : "";
