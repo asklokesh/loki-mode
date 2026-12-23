@@ -18,7 +18,7 @@ export interface LaterRuns { went_on: number; started_over: number; unknown: num
 export const calledBack = (session: string): boolean => /-(impl|prv)-[a-z-]+$/.test(session);
 /** One cost event. usd is null when data.usd is not a number. own_agents: the session.started event of the same session_id has data.ultracode set. */
 export interface StageCost { run: string; stage: string; session: string; usd: number | null; seconds: number | null; own_agents: boolean; tokens: TokenSplit | null }
-export type BuildPartKey = "first_build" | "proof" | "hand_back" | "fix" | "other";
+export type BuildPartKey = "first_build" | "proof" | "hand_back" | "fix" | "judging" | "other";
 export interface BuildPart { key: BuildPartKey; name: string; usd: number | null; minutes: number | null; sessions: number; share_pct: number | null; tokens: TokenSplit | null; called_back: number; written_again: number | null }
 /** The tokens of one part of building as a sentence; null when none were measured, or when an older Hub does not send them. */
 export const tokensSay = (p: BuildPart): string | null => {
@@ -33,10 +33,12 @@ const PARTS: readonly [BuildPartKey, string][] = [
   ["proof", "Writing the proof"],
   ["hand_back", "Going back after the proof or the review"],
   ["fix", "Fix rounds"],
+  ["judging", "Review and judging calls"],
   ["other", "Other"],
 ];
 /** Which part of building a session is; null: not a part of building. The id suffixes are the ones phaseOfIteration lists (engine10/stages/implement.ts line 935). */
 export const partOfSession = (stage: string, session: string): BuildPartKey | null => {
+  if (session.startsWith("judge:")) return stage === "implement" || stage === "fix" || stage === "prove" ? "judging" : null;
   if (stage === "prove") return "proof";
   if (stage === "fix") return "fix";
   if (stage !== "implement") return null;
