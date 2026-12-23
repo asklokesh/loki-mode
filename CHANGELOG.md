@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A take-back or a revert that was cut off is finished.** When the machine stopped in the middle of an undo you pressed, the build could stay live while the change read as handled. Loki now looks at what is there and finishes it, or says that it cannot tell.
 - **A build sealed by an older Loki is refused production with the true reason.** The message said that the run had ended NOT PROVEN. It now says that the run was sealed VERIFIED by an older version whose record cannot show the check that proves it, and what to do next.
 - **Loki no longer says that every remark is answered.** It reads reviews that ask for changes, and not reviews that only comment, so a change now reads "No check fails and no review asks for changes."
+- A repository keeps its record on a busy machine. When git was slow to answer, Loki could file the repository under a second name with nothing in it.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.

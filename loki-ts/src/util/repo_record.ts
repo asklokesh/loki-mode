@@ -69,7 +69,8 @@ function stripUserinfo(url: string): string {
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(u) ? u.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1") : u.replace(/^[^/:]*@/, "");
 }
 
-const git = (repoDir: string, args: string[]): string | null => { try { return safeGit(repoDir, args, { timeout: 5000 }).trim(); } catch { return null; } };
+// no time limit: an answer cut off on a busy machine gave the repository a second name with an empty record
+const git = (repoDir: string, args: string[]): string | null => { try { return safeGit(repoDir, args).trim(); } catch { return null; } };
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 const realOr = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
 

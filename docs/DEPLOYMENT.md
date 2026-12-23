@@ -789,9 +789,9 @@ Delivery carries the pull requests Loki opened to production. It is off until a 
 2. Turn delivery on: `loki deliver on --by Dana --target web`. `--until` sets an end and `--limit-usd` a money limit; with no limit, none is set.
 3. Loki then answers review comments and failed checks, keeps the branch up to date, checks the change and its journeys, puts the answer on the
    commit, and arms your host's own merge where the kind has earned it. After the merge it deploys to preview and staging, asks for your yes,
-   deploys to production and watches. When a confirmed journey fails on the live app, it takes the build back and opens a pull request that
-   reverts the change. A failure counts once the journey passed on a commit of the build that is live, so a journey for a feature that is still
-   on its way takes nothing back. The yes to production counts from a person named under `production.approvers`.
+   deploys to production and watches. When a confirmed journey fails on the live app, it puts nothing new live and asks you: the
+   card in Needs you names the journey and the build, and one press takes the change back and opens a pull request that reverts it. An app that
+   does not answer is not a journey that fails; Loki says so and looks again. The yes to production counts from a person named under `production.approvers`.
 
 What stays yours: the merge, until a kind of change is earned (above), and one yes for each batch that goes to production. Your host merges under
 your own branch rule; Loki does not press merge. In that rule, require the status that `loki merge policy rule` prints and pin it to one sender,

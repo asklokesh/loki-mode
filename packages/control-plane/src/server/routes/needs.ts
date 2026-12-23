@@ -215,7 +215,11 @@ export function needsOfDelivery(repo: string, v: DeliveryAsks, as: string | null
       ...(v.can.includes("on") ? [act({ id: "on", label: "Turn delivery on", primary: false, path: "/v1/ship/delivery/on", body: { repo }, confirm: "Delivery goes on for every target, with no money limit and no end date. To set them, turn it on from the repository page." })] : []),
     ],
   }));
-  return [...taken, ...batches];
+  const failing = v.failing.map((f): Need => ({
+    ...base, id: `delivery:failing:${repo}:${f.change}`, kind: "hold", title: `A journey fails on the live app: ${named([f.change])}`, why: f.say, at: f.at, pr_url: f.pr_url,
+    actions: f.step === null ? [] : [act({ id: "take_back", label: "Take this change back", primary: true, path: "/v1/ship/delivery/undo", body: { repo, change: f.change, step: f.step }, confirm: "This takes the change off production." })],
+  }));
+  return [...failing, ...taken, ...batches];
 }
 /** The delivery views last read. The queue is made without waiting, so GET /v1/needs reads them just before it. */
 const deliveries = new WeakMap<RouteCtx["db"], { repo: string; view: DeliveryAsks }[]>();
