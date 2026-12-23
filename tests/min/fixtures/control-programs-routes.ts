@@ -16,6 +16,7 @@
 //   R3 damagedIn returns null: P12 list red.  R4 locate: a damaged record is "not on this machine": P12 red.
 //   R5 askStatus: LOKI_TELEMETRY_DISABLED dropped: P1 red.  R6 reasonIn: the last line as it came: P2 red.
 //   P13 is red until loki-ts/src/commands/status.ts programStatus names a stopped goal (seen red without that line and green with it).
+//   To plant for P15 (night round; not run yet): statusReader reads every stamp as the same: "the record changed" red.  atRest always true: "a goal that runs is asked again" red.
 //   R7 goalCheckouts: namesakes keep one name: P14 red.  R8 steer: always the inbox: P5 red.  R9 stop: one sentence for any number of parts: P6 red.
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -243,10 +244,24 @@ await leg("P9 many folders and many pages: at most four folders are asked at onc
   eq((await call(t, "POST", `/v1/programs/${ps[0]!.id}/stop`)).json.code, "goal_in_two_folders", "the same goal in nine folders: which one is asked, never guessed");
   eq((await call(t, "POST", `/v1/programs/${ps[0]!.id}/stop`, { body: { repo: "f3" } })).status, 200, "named"); eq(ps.map((p) => onDisk(p).wanted === "stopped").indexOf(true), 3, "and only that one");
   await call(t, "GET", "/v1/programs"); eq(asked().filter((l) => l.startsWith("+")).length, 10, "after an action only that folder is asked again");
-  let clock = 0, asks = 0; const rd = P.statusReader(async () => { asks++; return { program: null }; }, () => clock); await rd.read("x"); await Bun.sleep(0); clock = P.STATUS_KEEP_MS - 1; await rd.read("x"); eq(asks, 1, "kept"); clock = P.STATUS_KEEP_MS; await rd.read("x"); eq(asks, 2, "then read again");
+  let clock = 0, asks = 0; const rd = P.statusReader(async () => { asks++; return { program: { state: "running" } }; }, () => clock); await rd.read("x"); await Bun.sleep(0); clock = P.STATUS_KEEP_MS - 1; await rd.read("x"); eq(asks, 1, "kept"); clock = P.STATUS_KEEP_MS; await rd.read("x"); eq(asks, 2, "then read again");
   let late = 0, tick = 0; const ids = ["a", "b", "c"], slow = P.statusReader(async () => { const k = ids[late++]; await Bun.sleep(80); return { program: { k } }; }, () => tick, 30), k = async () => { const a = await slow.read("y"); return a && a.program.k; };
   eq(await k(), null, "a slow folder: no answer yet"); await Bun.sleep(70); tick = P.STATUS_KEEP_MS; eq([await k(), late], ["a", 2], "later the page gets the answer that came, while the folder is asked again"); await Bun.sleep(70); eq(await k(), "b", "then the newer one"); slow.forget("y"); eq(await k(), null, "after an action, never an answer from before it");
   t.close();
+});
+
+await leg("P15 a goal at rest is answered at once and asked again only when its record or a run of it changed; a goal that runs shows its new state on the next look", async () => {
+  const d = folder("rest"), p = goalIn(d); let clock = 1_000_000, asks = 0, state = "stopped";
+  const rd = P.statusReader(async () => { const s = state; asks++; await Bun.sleep(50); return { program: { state: s } }; }, () => clock), look = async () => { const t = performance.now(), a = await rd.read(d); return { state: a.program.state, waited: performance.now() - t >= 40, asks }; };
+  eq(await look(), { state: "stopped", waited: true, asks: 1 }, "the first look waits for the answer");
+  clock += 10_000; eq(await look(), { state: "stopped", waited: false, asks: 1 }, "nothing changed: the kept answer, and no process");
+  edit(p, { wanted: "running", stop_reason: "a change" }); state = "running"; eq(await look(), { state: "running", waited: true, asks: 2 }, "the record changed: the new state on this look");
+  clock += P.STATUS_KEEP_MS; state = "waiting"; eq(await look(), { state: "waiting", waited: true, asks: 3 }, "a goal that runs is asked again with no file changed");
+  clock += P.STATUS_KEEP_MS; state = "finished"; eq(await look(), { state: "finished", waited: true, asks: 4 }, "and one that waits");
+  const run = join(d, ".loki", "runs", "e10-a2"); mkdirSync(run, { recursive: true }); writeFileSync(join(run, "events.jsonl"), "{}\n"); eq(await look(), { state: "finished", waited: true, asks: 5 }, "a part's run wrote an event");
+  clock += P.STATUS_REST_MS; state = "stopped"; eq(await look(), { state: "finished", waited: false, asks: 6 }, "long after: the kept answer at once, asked again behind it"); await Bun.sleep(70); eq(await look(), { state: "stopped", waited: false, asks: 6 }, "and the next look has what came");
+  clock -= 5_000_000; await look(); eq(asks, 7, "a clock set back never keeps an answer for ever"); await Bun.sleep(70);
+  rd.forget(d); eq(await look(), { state: "stopped", waited: true, asks: 8 }, "after an action the next look waits for a new answer");
 });
 
 await leg("P10 program: true reaches `loki start --program`; an issue is refused in plain words; a continued goal goes on in the folder that holds it", async () => {

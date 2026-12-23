@@ -21,7 +21,8 @@
 // process), JSON for the actions, and the owner's scope (auth.ts ROUTE_SCOPES declares them machine).
 import { spawn } from "node:child_process";
 import { closeSync, constants, existsSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeSync } from "node:fs";
-import { basename, join } from "node:path";
+import { hostname } from "node:os";
+import { basename, join, resolve } from "node:path";
 import { inArray } from "drizzle-orm";
 import type { Context } from "hono";
 import { openProgramRecords, setProgramFields } from "../../../../../loki-ts/src/commands/control.ts";
@@ -46,8 +47,9 @@ import { cleanSteerText, directiveHeader, hubSource, inboxState, STEER_BODY_MAX,
 import { originSlug } from "./workspace.ts";
 import type { RouteCtx } from "./index.ts";
 
-// STATUS_WAIT_MS is how long a page waits for a folder: under the 10 s after which Bun.serve drops a request that has not answered (serve.ts).
-export const STATUS_TIMEOUT_MS = 25_000, STATUS_WAIT_MS = 6_000, STATUS_AT_ONCE = 4, STATUS_KEEP_MS = 5_000;
+// STATUS_WAIT_MS is how long a page waits for a folder before it gets the answer from before, or a sentence that the folder is still being read.
+// STATUS_KEEP_MS is how long the answer of a goal that is running or waiting is shared; STATUS_REST_MS is how old the answer of a goal at rest gets before it is asked again behind the page.
+export const STATUS_TIMEOUT_MS = 25_000, STATUS_WAIT_MS = 6_000, STATUS_AT_ONCE = 4, STATUS_KEEP_MS = 5_000, STATUS_REST_MS = 600_000;
 const ID = /^[0-9a-f]{16}$/, MAX_OUT = 16 * 1024 * 1024;
 type Rec = Record<string, unknown>;
 /** name: what the page shows and sends back as `repo`, different for every folder; own: the name the Hub has for the folder itself. */
@@ -155,26 +157,57 @@ export function askStatus(bin: string, dir: string, timeoutMs = STATUS_TIMEOUT_M
   });
 }
 
-/** One reader per Hub: at most STATUS_AT_ONCE folders are asked at a time however many pages are open, a question on its way is shared, and its answer is
- *  kept STATUS_KEEP_MS after it came (so a slow folder is never asked twice at once). A page waits at most waitMs: then it gets the folder's answer from
- *  before (read_at says when that was), or null when there is none yet, and the question goes on for the next page. ask never rejects. forget() is called
- *  after an action, so the next page sees its effect. */
+/** What `loki status` reads of a folder's goals, as one string that differs when any of it did: every file beside the records, whether each open goal's driver
+ *  is alive, and the events and receipt of every part's run (a part that started and has no run id yet may be any run there). Reads and stats only. */
+export function goalStamp(dir: string): string {
+  const box = join(dir, ".loki", "milestones"), out: string[] = [];
+  const mark = (p: string): void => { try { const s = statSync(p); out.push(`${p}:${s.ino}:${s.size}:${s.mtimeMs}`); } catch { out.push(`${p}:-`); } };
+  const names = (p: string): string[] => { try { return readdirSync(p).sort(); } catch { return []; } };
+  for (const n of names(box)) {
+    mark(join(box, n));
+    const rec = /^[0-9a-f]{16}\.json$/.test(n) ? readRecord(join(box, n)) as ProgramRecord | "damaged" | null : null;
+    if (!rec || rec === "damaged") continue;
+    try {
+      const by = rec.opened_by;
+      if (!rec.complete && by?.host === hostname() && by.pid > 1) { let up = true; try { process.kill(by.pid, 0); } catch (e) { up = (e as NodeJS.ErrnoException).code === "EPERM"; } out.push(`${by.pid}:${up}`); }
+      for (const x of rec.waves.flatMap((w) => Object.values(w.parts ?? {}))) {
+        const root = join(x.worktree || dir, ".loki", "runs");
+        for (const r of x.run_id ? [x.run_id] : x.state === "started" ? names(root) : []) { mark(join(root, r, "events.jsonl")); mark(join(root, r, "receipt.json")); }
+        if (x.result?.receipt) mark(resolve(dir, x.result.receipt));
+      }
+    } catch { /* a record of another shape: its own file is in the stamp */ }
+  }
+  return out.join("\n");
+}
+/** Nothing works on this folder's goal: there is none, or it is finished or stopped and its driver is gone. Only a file that changes can change such an answer. */
+const atRest = (a: Answer | null | undefined): boolean => !!a && "program" in a && (a.program === null || ((a.program.state === "finished" || a.program.state === "stopped") && (a.program.opened_by as { alive?: unknown } | undefined)?.alive !== true));
+
+/** One reader per Hub: at most STATUS_AT_ONCE folders are asked at a time however many pages are open, and a question on its way is shared. An answer is kept
+ *  while the folder's stamp is the same: STATUS_KEEP_MS for a goal that runs or waits and for a folder that could not be read; for a goal at rest until
+ *  STATUS_REST_MS, and then the page still gets it at once and the folder is asked behind it. A changed stamp is always asked again and waited for. A page
+ *  waits at most waitMs: then it gets the folder's answer from before (read_at says when that was), or null when there is none yet, and the question goes on
+ *  for the next page. ask never rejects. forget() is called after an action, so the next page sees its effect. */
 type Dated = Answer & { read_at: string };
-export function statusReader(ask: (dir: string) => Promise<Answer>, now: () => number = Date.now, waitMs = STATUS_WAIT_MS): { read: (dir: string) => Promise<Dated | null>; forget: (dir: string) => void } {
-  type Asked = { p: Promise<Dated>; at: number | null; got: Dated | null };
+export function statusReader(ask: (dir: string) => Promise<Answer>, now: () => number = Date.now, waitMs = STATUS_WAIT_MS, stamp: (dir: string) => string = goalStamp): { read: (dir: string) => Promise<Dated | null>; forget: (dir: string) => void } {
+  /** behind: asked only because a goal at rest was asked long ago, so no page waits for it. */
+  type Asked = { p: Promise<Dated>; at: number | null; got: Dated | null; stamp: string; behind: boolean };
   const kept = new Map<string, Asked>(), waiting: (() => void)[] = [];
   let active = 0;
   const turn = async (dir: string): Promise<Answer> => {
     if (active >= STATUS_AT_ONCE) await new Promise<void>((go) => waiting.push(go)); else active++; // a finished one hands its place to the next in line
     try { return await ask(dir); } finally { const next = waiting.shift(); if (next) next(); else active--; }
   };
+  /** An answer that came is old when its folder changed, its time is up, or the clock was set back behind it. */
+  const old = (e: Asked, same: boolean): boolean => { const age = now() - e.at!; return !same || age < 0 || age >= (atRest(e.got) ? STATUS_REST_MS : STATUS_KEEP_MS); };
   return {
     read: async (dir) => {
-      let e = kept.get(dir);
-      if (!e || (e.at !== null && now() - e.at >= STATUS_KEEP_MS)) {
-        const mine: Asked = { at: null, got: e?.got ?? null, p: turn(dir).then((a) => { mine.at = now(); return (mine.got = { ...a, read_at: new Date().toISOString() }); }) };
+      const seen = stamp(dir); // taken before the question, so a change while Loki answers is seen by the next page
+      let e = kept.get(dir); const same = e?.stamp === seen;
+      if (!e || (e.at === null ? e.behind && !same : old(e, same))) {
+        const mine: Asked = { at: null, got: e?.got ?? null, stamp: seen, behind: same && atRest(e?.got), p: turn(dir).then((a) => { mine.at = now(); return (mine.got = { ...a, read_at: new Date().toISOString() }); }) };
         kept.set(dir, e = mine);
       }
+      if (e.behind && e.got) return e.got;
       let timer: ReturnType<typeof setTimeout> | undefined; const late = new Promise<null>((r) => { timer = setTimeout(() => r(null), waitMs); });
       try { return (await Promise.race([e.p, late])) ?? e.got; } finally { clearTimeout(timer); }
     },
