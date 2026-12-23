@@ -44,6 +44,16 @@ else
     _QS_NC=$'\033[0m'
 fi
 
+# _qs_sha256_file <file>: its SHA-256, or nothing when it cannot be read. A small
+# Linux install has sha256sum and no shasum (a Perl tool); macOS has shasum.
+_qs_sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum 2>/dev/null < "$1" | awk '{print $1}'
+    else
+        shasum -a 256 2>/dev/null < "$1" | awk '{print $1}'
+    fi
+}
+
 # _qs_templates_dir: resolve the templates directory. Prefers SKILL_DIR (set by
 # autonomy/loki); falls back to this script's sibling templates/ for tests.
 _qs_templates_dir() {
@@ -449,7 +459,7 @@ _qs_emit_plan() {
     local prd_path="$1" template_name="$2" json_output="${3:-false}" input_kind="${4:-idea}" input_value="${5:-}"
     local source_digest_before="" source_digest_after=""
     if [ "$json_output" = true ] && [ "$input_kind" = "prd" ]; then
-        source_digest_before=$(shasum -a 256 "$prd_path" 2>/dev/null | awk '{print $1}') || return 1
+        source_digest_before=$(_qs_sha256_file "$prd_path") || return 1
         [ -n "$source_digest_before" ] || return 1
     fi
     local plan_json=""
@@ -458,7 +468,7 @@ _qs_emit_plan() {
         return 1
     fi
     if [ "$json_output" = true ] && [ "$input_kind" = "prd" ]; then
-        source_digest_after=$(shasum -a 256 "$prd_path" 2>/dev/null | awk '{print $1}') || return 1
+        source_digest_after=$(_qs_sha256_file "$prd_path") || return 1
         [ "$source_digest_before" = "$source_digest_after" ] || return 1
     fi
     local parsed
@@ -698,7 +708,7 @@ _qs_verify_preview() {
             return 2
         fi
         local current_digest=""
-        current_digest=$(shasum -a 256 "$value" 2>/dev/null | awk '{print $1}') || current_digest=""
+        current_digest=$(_qs_sha256_file "$value") || current_digest=""
         if [ -z "$current_digest" ] || [ "$current_digest" != "$digest" ]; then
             printf 'Preview PRD has changed since the saved preview; run --dry-run --json again.\n' >&2
             return 2
@@ -1186,7 +1196,7 @@ cmd_quickstart() {
                 exit 2
             fi
             local current_digest=""
-            current_digest=$(shasum -a 256 "$positional" 2>/dev/null | awk '{print $1}') || current_digest=""
+            current_digest=$(_qs_sha256_file "$positional") || current_digest=""
             if [ -z "$current_digest" ] || [ "$current_digest" != "$preview_digest" ]; then
                 printf 'Preview PRD has changed since the saved preview; run --dry-run --json again.\n' >&2
                 exit 2
@@ -1586,7 +1596,7 @@ cmd_quickstart() {
             printf 'Preview PRD changed before estimation; run --dry-run --json again.\n' >&2
             return 2
         fi
-        pre_estimate_digest=$(shasum -a 256 "$prd_source" 2>/dev/null | awk '{print $1}') || pre_estimate_digest=""
+        pre_estimate_digest=$(_qs_sha256_file "$prd_source") || pre_estimate_digest=""
         if [ "$pre_estimate_digest" != "$preview_prd_digest" ]; then
             printf 'Preview PRD changed before estimation; run --dry-run --json again.\n' >&2
             return 2
@@ -1619,7 +1629,7 @@ cmd_quickstart() {
             printf 'Preview PRD changed during estimation; started no build.\n' >&2
             return 2
         fi
-        post_estimate_digest=$(shasum -a 256 "$prd_source" 2>/dev/null | awk '{print $1}') || post_estimate_digest=""
+        post_estimate_digest=$(_qs_sha256_file "$prd_source") || post_estimate_digest=""
         if [ "$post_estimate_digest" != "$preview_prd_digest" ]; then
             printf 'Preview PRD changed during estimation; started no build.\n' >&2
             return 2
@@ -1713,7 +1723,7 @@ cmd_quickstart() {
             printf '%sCould not stage the reviewed PRD in the current directory.%s\n' "$_QS_RED" "$_QS_NC" >&2
             return 2
         fi
-        preview_stage_digest=$(shasum -a 256 "$preview_stage" 2>/dev/null | awk '{print $1}') || preview_stage_digest=""
+        preview_stage_digest=$(_qs_sha256_file "$preview_stage") || preview_stage_digest=""
         if [ -z "$preview_stage_digest" ] || { [ -n "$preview_prd_digest" ] && [ "$preview_stage_digest" != "$preview_prd_digest" ]; }; then
             rm -f "$preview_stage"
             printf '%sReviewed PRD changed before publish; started no build.%s\n' "$_QS_RED" "$_QS_NC" >&2
