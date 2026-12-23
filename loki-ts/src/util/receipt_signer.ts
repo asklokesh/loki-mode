@@ -87,6 +87,15 @@ export function loadSigningKey(generate = true): KeyObject | null {
 let lastProblem: string | null = null;
 /** Why the last loadSigningKey returned null, or null when it was only absent. Never holds key bytes. */
 export const signingKeyProblem = (): string | null => lastProblem;
+/** What a person is told beside the outcome of a run whose receipt carries no signature, with how to mend the key; null when it is signed or there is none.
+ *  It changes no label: `loki verify` answers UNSIGNED for such a receipt. */
+export function unsignedNote(receipt: Record<string, unknown> | null): string | null {
+  if (!receipt || (receipt["verification"] as { jwt?: unknown } | undefined)?.jwt) return null;
+  loadSigningKey(false); // why there is no key now; creates none
+  const given = process.env["LOKI_RECEIPT_SIGNING_KEY"]?.trim() ? "LOKI_RECEIPT_SIGNING_KEY" : process.env["LOKI_RECEIPT_SIGNING_KEY_FILE"]?.trim() ? "LOKI_RECEIPT_SIGNING_KEY_FILE" : null;
+  const mend = given ? `set ${given} to a good ed25519 private key` : `move ${join(process.env["HOME"] || homedir(), ".loki", "keys", RECEIPT_SIGNER_BASENAME)} aside, and the next run makes a new key`;
+  return `no: this receipt is not signed, so loki verify will not accept it${lastProblem ? ` (${lastProblem})` : ""}. To mend the key, ${mend}; then run the task again`;
+}
 /** A digest only this machine's signing key can make: it tells whether texts are still what they were, and whoever reads it learns nothing about them. Null with no key. */
 export function keyedDigest(texts: readonly string[]): string | null {
   const key = loadSigningKey();
