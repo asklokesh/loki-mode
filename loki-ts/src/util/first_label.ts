@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { REPO_ROOT } from "./paths.ts";
+import { installRoot } from "./paths.ts";
 
 export interface FirstLabel { started_at: string; since: "the install" | "your first Loki command"; steps: { step: string; at: string }[]; label?: string; seconds?: number }
 export interface ClockEnv { env?: NodeJS.ProcessEnv; now?: number; root?: string }
@@ -40,7 +40,7 @@ function open(o: ClockEnv): { file: string; clock: FirstLabel; now: number } | n
     return clock.label || !Array.isArray(clock.steps) || !(now - Date.parse(clock.started_at) < WINDOW_MS) ? null : { file, clock, now };
   }
   if (USED.some((x) => existsSync(join(home, x)))) return null;
-  const made = installedAt(o.root ?? REPO_ROOT, now);
+  const made = installedAt(o.root ?? installRoot(), now);
   return { file, clock: { started_at: new Date(made ?? now).toISOString(), since: made === null ? "your first Loki command" : "the install", steps: [] }, now };
 }
 

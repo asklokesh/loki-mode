@@ -16,7 +16,7 @@ import { appendFileSync, writeFileSync, mkdirSync, accessSync, constants as fsCo
 import { spawnSync, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { REPO_ROOT } from "../util/paths.ts";
+import { installRoot, REPO_ROOT } from "../util/paths.ts";
 import { agentSdkHome, fetchAgentSdk, fetchedNodeModules, installedClaudeCode, npmOnPath } from "../runner/agent_fetch.ts";
 import { commandExists, run } from "../util/shell.ts";
 import { findPython3, runInline } from "../util/python.ts";
@@ -134,7 +134,7 @@ async function defaultVersion(cmd: string): Promise<string | null> {
 export function sdkSearchRoots(env: Record<string, string | undefined>, root: string = REPO_ROOT): string[] {
   const seam = env["LOKI_SDK_NODE_MODULES"];
   if (seam) return [seam];
-  return [resolve(root, "node_modules"), resolve(root, "loki-ts/node_modules"), resolve(root, ".."), resolve(root, "../.."), fetchedNodeModules(env, root)]; // the last: the copy fetched on first use (#901)
+  return [resolve(root, "node_modules"), resolve(root, "loki-ts/node_modules"), resolve(root, ".."), resolve(root, "../.."), ...(root === REPO_ROOT && installRoot() !== REPO_ROOT ? [resolve(installRoot(), "node_modules"), resolve(installRoot(), ".."), resolve(installRoot(), "../..")] : []), fetchedNodeModules(env, root)]; // the last: the copy fetched on first use (#901)
 }
 
 /** The first executable Agent SDK platform binary under the search roots, or null. */
