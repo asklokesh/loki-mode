@@ -4,6 +4,7 @@
 // time fires once across a restart and across two Hubs on one store. A span the Hub missed is one late firing that says how many were missed.
 // Whatever asks for a start (the clock, a person, a web call) goes through gateOf first: the file as it is on disk now has to be the version a person said yes to.
 // No cap, timeout or count of its own: only what the job's own file wrote (leave.limit_usd as the start's budget) is passed on.
+import { background } from "./error_words.ts";
 import type { Database } from "bun:sqlite";
 import { and, eq } from "drizzle-orm";
 import { audit } from "./audit.ts";
@@ -225,7 +226,7 @@ export function startKeeper(ctx: RouteCtx, o: { tickMs?: number; now?: () => Dat
     last = nowIso;
   };
   const tick = (): Promise<void> => {
-    if (!running) running = once().catch(() => {}).finally(() => { running = null; });
+    if (!running) running = once().catch((e: unknown) => background("running the recurring jobs", e)).finally(() => { running = null; });
     return running;
   };
   void tick();

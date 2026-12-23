@@ -154,11 +154,11 @@ export function foldChange(changeId: string, m: MemberAgg, facts: ChangeFact[]):
 export function changeFacts(db: Db, changeId: string): ChangeFact[] {
   const members = sql`(${events.sourceId}, ${events.runId}) in (select source_id, run_id from runs where change_id = ${changeId})`;
   // A stream event written before a run was joined to its issue's Change names that run's old id; it belongs to the Change the run is in now.
-  const named = sql`(json_extract(${events.data}, '$.change_id') = ${changeId} or json_extract(${events.data}, '$.change_id') in (select run_id from runs where change_id = ${changeId} and run_id != ${changeId}))`;
+  const named = sql`(json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.change_id') = ${changeId} or json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.change_id') in (select run_id from runs where change_id = ${changeId} and run_id != ${changeId}))`;
   const evs = db.select(evCols).from(events).where(and(inArray(events.type, [...CHANGE_TYPES]), sql`(${members} or ${named})`)).orderBy(asc(events.seq)).all();
   if (evs.length === 0) return [];
   // the runs that hold these events, and their seal lines: bounded by the number of change events, not by the number of runs in the Change
-  const holders = sql`(select distinct source_id, run_id from events where type in (${typesIn(CHANGE_TYPES)}) and ((source_id, run_id) in (select source_id, run_id from runs where change_id = ${changeId}) or json_extract(data, '$.change_id') = ${changeId} or json_extract(data, '$.change_id') in (select run_id from runs where change_id = ${changeId} and run_id != ${changeId})))`;
+  const holders = sql`(select distinct source_id, run_id from events where type in (${typesIn(CHANGE_TYPES)}) and ((source_id, run_id) in (select source_id, run_id from runs where change_id = ${changeId}) or json_extract(case when json_valid(data) then data end, '$.change_id') = ${changeId} or json_extract(case when json_valid(data) then data end, '$.change_id') in (select run_id from runs where change_id = ${changeId} and run_id != ${changeId})))`;
   const runMap = new Map(db.select().from(runs).where(sql`(${runs.sourceId}, ${runs.runId}) in ${holders}`).all().map((r) => [key(r.sourceId, r.runId), r]));
   const seals = db.select(evCols).from(events).where(and(inArray(events.type, SEAL_TYPES), sql`(${events.sourceId}, ${events.runId}) in ${holders}`)).all();
   const rekeyed = (id: string): string => db.select({ c: runs.changeId }).from(runs).where(and(eq(runs.runId, id), sql`${runs.changeId} != ${runs.runId}`)).limit(1).get()?.c ?? id;
@@ -237,7 +237,7 @@ export function syncChanges(db: Db, fillRun: (db: Db, sourceId: string, runId: s
   });
   if (full) {
     for (const c of db.selectDistinct({ c: runs.changeId }).from(runs).all()) if (c.c) touched.add(c.c);
-    for (const c of db.select({ c: sql<string | null>`json_extract(${events.data}, '$.change_id')` }).from(events).where(inArray(events.type, [...CHANGE_TYPES])).all()) if (typeof c.c === "string" && c.c !== "") touched.add(c.c);
+    for (const c of db.select({ c: sql<string | null>`json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.change_id')` }).from(events).where(inArray(events.type, [...CHANGE_TYPES])).all()) if (typeof c.c === "string" && c.c !== "") touched.add(c.c);
     for (const c of db.select({ c: changes.changeId }).from(changes).all()) touched.add(c.c);
   } else {
     for (const c of db.selectDistinct({ c: runs.changeId }).from(runs).where(sql`${runs.changeId} is not null and ${runs.changeId} not in (select change_id from changes)`).all()) if (c.c) touched.add(c.c);

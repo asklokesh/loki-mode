@@ -9,6 +9,7 @@ import { runDirsIn, worktreeRuns } from "../../../../loki-ts/src/util/repo_recor
 import { backfill } from "./backfill.ts";
 import { discoveryRefusal } from "./discover.ts";
 import { runSource, shipRun } from "./ship.ts";
+import { background } from "../server/error_words.ts";
 
 /** Repo dirs from the dashboard project registry; never throws, a missing or corrupt registry means none. */
 export function registryRepos(env: NodeJS.ProcessEnv): string[] {
@@ -75,7 +76,7 @@ export async function ingestAndWatch(o: WatchOpts): Promise<Watcher> {
     } finally { busy = false; }
     return sent;
   };
-  const timer = setInterval(() => { void tick(); }, o.intervalMs ?? 1000);
+  const timer = setInterval(() => { void tick().catch((e: unknown) => background("sending new run records to the Hub", e)); }, o.intervalMs ?? 1000);
   (timer as { unref?: () => void }).unref?.();
   return { stop: () => clearInterval(timer), tick };
 }

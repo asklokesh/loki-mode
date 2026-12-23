@@ -1,6 +1,7 @@
 // CP-ASK slice 10: Ask Loki HTTP surface, behind LOKI_CP_ASK=1 (flag off: every /v1/ask* route is 404).
 // Free text goes ONLY to the read-only Ask worker; it never reaches the run-start path (this file has no import from the run-start module).
 // Gate: a bearer token (enforced by tokenGuard on /v1/*) or, without one, a loopback peer and Host. POST needs JSON, a same-host Origin and questions up to 4000 chars.
+import { background } from "../error_words.ts";
 import { Database } from "bun:sqlite";
 import { basename } from "node:path";
 import type { Context } from "hono";
@@ -93,7 +94,7 @@ export function mount(ctx: RouteCtx): void {
     void runAskJob(db, assistantId, {
       toolsServer: process.env.LOKI_ASK_TOOLS_SERVER || undefined, dbPath: dbPath(), bin: process.env.LOKI_ASK_BIN || undefined,
       timeoutMs: num(process.env.LOKI_ASK_TIMEOUT_S, 600) * 1000, maxUsd: num(process.env.LOKI_ASK_MAX_USD, 1),
-    }).catch(() => { /* runAskJob records its own failures on the row */ });
+    }).catch((e: unknown) => background("an Ask Loki answer", e)); // runAskJob records its own failures on the row; this is one it did not expect
     return c.json({ thread_id: threadId, message_id: assistantId }, 202);
   });
 

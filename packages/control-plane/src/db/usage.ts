@@ -13,7 +13,7 @@ export const USAGE_COLS = {
   cacheRead: sql<number>`coalesce(sum(${runs.cacheReadTokens}), 0)`, cacheCreation: sql<number>`coalesce(sum(${runs.cacheCreationTokens}), 0)`,
   sessions: sql<number>`coalesce(sum(${runs.totalSessions}), 0)`, measured: sql<number>`coalesce(sum(${runs.measuredSessions}), 0)`,
   // runs whose run.started (seq 0 of the signed log; the outer columns are written qualified, since drizzle leaves them bare and they would bind to e) says the start was allowed with LOKI_BUDGET_OFFLINE=1 and no usage read
-  unmetered: sql<number>`coalesce(sum(case when exists (select 1 from events e where e.source_id = "runs"."source_id" and e.run_id = "runs"."run_id" and e.seq = 0 and e.type = 'run.started' and json_extract(e.data, '$.budget') = 'unmetered') then 1 else 0 end), 0)`,
+  unmetered: sql<number>`coalesce(sum(case when exists (select 1 from events e where e.source_id = "runs"."source_id" and e.run_id = "runs"."run_id" and e.seq = 0 and e.type = 'run.started' and json_extract(case when json_valid(e.data) then e.data end, '$.budget') = 'unmetered') then 1 else 0 end), 0)`,
 };
 export type UsageAgg = { runs: number; unpriced: number; pricedMicros: number; partialMicros: number; input: number; output: number; cacheRead: number; cacheCreation: number; sessions: number; measured: number; unmetered: number };
 export const ZERO: UsageAgg = { runs: 0, unpriced: 0, pricedMicros: 0, partialMicros: 0, input: 0, output: 0, cacheRead: 0, cacheCreation: 0, sessions: 0, measured: 0, unmetered: 0 };

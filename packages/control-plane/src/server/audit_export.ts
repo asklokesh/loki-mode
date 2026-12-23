@@ -1,6 +1,7 @@
 // The audit records a security team takes out of the Hub (#850): runs, with who or what started each and how it was signed in; what people and services did
 // through the Hub; and policy decisions. New file: audit.ts writes the rows and routes/audit.ts pages them; the export route, `loki audit export` and the
 // stream to a sink (audit_stream.ts) all send these same records.
+import { readCell } from "../db/unreadable.ts";
 import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Database } from "bun:sqlite";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
@@ -45,7 +46,7 @@ const same = (r: Reader): Pick<Source, "happened" | "arrived"> => ({ happened: r
 const decided = (at: string): Reader => reader(`${RUN_ID} || '/' || seq id, ts, org_id org, actor, origin_repo repo, data`,
   "(select e.source_id, e.run_id, e.seq, e.ts, e.received_at, e.data, r.org_id, r.actor, r.origin_repo from events e join runs r on r.source_id = e.source_id and r.run_id = e.run_id where e.type = 'policy.decided') decided where 1 = 1",
   at, `${RUN_ID} || '/' || ${numbered("seq")}`, (r) => {
-    const d = JSON.parse(String(r.data)) as Record<string, unknown>, said = (v: unknown): string | null => (typeof v === "string" ? v : null);
+    const d = readCell(r.data, true) as Record<string, unknown>, said = (v: unknown): string | null => (typeof v === "string" ? v : null);
     return { type: "policy", ts: r.ts, org: r.org, id: r.id, actor: r.actor, action: said(d.action) ?? "policy.decided", target: said(d.subject) ?? said(d.change_id), result: said(d.decision), detail: said(d.reason), repo: r.repo };
   });
 export const SOURCES: readonly Source[] = [

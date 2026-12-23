@@ -40,6 +40,9 @@ const BY_CODE: Readonly<Record<string, Words>> = {
   view_exists: ["You already have a view with that name.", "you", "Pick another name."],
   stream_cap: ["Too many pages are following this at once.", "you", "Close one, then open this again."],
   write_failed: ["The Hub could not save this.", "owner", "Check the disk of the machine that runs the Hub, then try again."],
+  disk_full: ["The disk of the machine that runs the Hub is full, so nothing was saved.", "owner", "Free some space there, then try again."],
+  db_damaged: ["The Hub's database is damaged.", "owner", "Stop the Hub and restore the database from a copy."],
+  record_unreadable: ["A record of this work could not be read.", "owner", "Restore the Hub's database from a copy. Nothing was deleted."],
   internal: ["The Hub hit a problem it did not expect.", "loki", "Try again. If it keeps happening, send the Details to the person who runs this Hub."],
 };
 
@@ -75,4 +78,26 @@ export function errorBody(status: number, body: unknown): Record<string, unknown
   const raw = typeof b.error === "string" ? b.error : undefined, code = typeof b.code === "string" ? b.code : undefined;
   if (raw === undefined && code === undefined) return null;
   return { ...b, ...errorWords(status, code, raw) };
+}
+
+/** The kind of failure of an error the database or the disk raised, as a code of BY_CODE; null for any other. */
+export function failureOf(err: unknown): string | null {
+  const c = String((err as { code?: unknown } | null)?.code ?? "");
+  if (c === "SQLITE_FULL" || c === "ENOSPC" || c === "53100") return "disk_full";
+  if (/^SQLITE_(READONLY|IOERR|CANTOPEN)|^(EROFS|EACCES|EPERM)$/.test(c)) return "write_failed";
+  if (/^SQLITE_(CORRUPT|NOTADB)/.test(c)) return "db_damaged";
+  return null;
+}
+
+const said = new Map<string, number>();
+/** THE one line for work that failed with nobody waiting for it: what stopped, that the Hub goes on, and how to see more. The same line is written once a
+ *  minute at most. The stack stays out unless LOKI_DEBUG=1. */
+export function background(where: string, err: unknown): void {
+  const first = masked(String((err as Error | null)?.message ?? err).split("\n")[0]!.slice(0, 300)), line = `loki control: ${where} failed: ${first}`;
+  const now = Date.now();
+  if (now - (said.get(line) ?? 0) < 60_000) return;
+  if (said.size > 500) said.clear();
+  said.set(line, now);
+  const more = process.env.LOKI_DEBUG === "1" ? `\n${masked(String((err as Error | null)?.stack ?? err))}` : " To see the details, start the Hub again with LOKI_DEBUG=1.";
+  process.stderr.write(`${line}. The Hub keeps running.${more}\n`);
 }

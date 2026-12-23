@@ -6,6 +6,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { readEvents } from "../../../../loki-ts/src/engine10/events.ts";
 import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
+import { background } from "../server/error_words.ts";
 import { redactEnvelope } from "../../../../loki-ts/src/util/redact.ts";
 
 export const BATCH = 200;
@@ -109,7 +110,7 @@ export function startShipLoop(o: Omit<ShipOpts, "timeoutMs">): void {
       const r = await shipRun({ ...o, timeoutMs: 5000 });
       failures = r.ok ? 0 : failures + 1;
       nextAt = r.ok ? 0 : Date.now() + backoffMs(failures);
-    } catch { failures++; } finally { busy = false; }
+    } catch (e) { failures++; background("sending a run to the Hub", e); nextAt = Date.now() + backoffMs(failures); } finally { busy = false; }
   };
   setInterval(() => void tick(), 300).unref();
 }

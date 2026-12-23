@@ -8,6 +8,7 @@
 // through one server process per file on a local disk: SQLite locking over a network volume is not relied on (the v1 bound, plan decision 3).
 // A lease is fenced by a token the server mints and returns once: heartbeat, complete and fail need it and state 'leased', so a worker whose
 // lease expired and was taken by another gets 409 and can change nothing.
+import { readCell } from "../../db/unreadable.ts";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { changeIdFor } from "../../../../../loki-ts/src/engine10/events.ts";
@@ -911,7 +912,7 @@ export function hubStartIssues(ctx: RouteCtx, body: unknown): QueueResult | null
  *  has it in its result, an answer names it), else the start item of its change. Those names come from whoever queued or ran the item, so an item of another
  *  organisation than the run's is never it: the run's answer would go to that organisation's runner, and its stop would end nothing. */
 export function itemOfRun(sqlite: Database, source: string, run: string, change: string | null, open = false): { id: string; kind: string; state: string } | null {
-  return sqlite.query(`select id, kind, state from queue_items where (ref = ? or json_extract(request, '$.resume.run_id') = ? or json_extract(result, '$.run_id') = ? or (change_id = ? and kind = 'start'))
+  return sqlite.query(`select id, kind, state from queue_items where (ref = ? or json_extract(case when json_valid(request) then request end, '$.resume.run_id') = ? or json_extract(case when json_valid(result) then result end, '$.run_id') = ? or (change_id = ? and kind = 'start'))
     and coalesce(org_id, '') = coalesce((select org_id from runs where source_id = ? and run_id = ?), org_id, '')
     and kind in ('start', 'answer')${open ? ` and state in ${OPEN}` : ""} order by created_at desc, rowid desc limit 1`).get(`answer:${run}`, run, run, change, source, run) as { id: string; kind: string; state: string } | null;
 }
@@ -988,7 +989,7 @@ export function hubAnswerItem(sqlite: Database | undefined, queueOn: boolean, a:
   const repo = itemRepo ?? (a.originRepo ? normRepo(a.originRepo.replace(/^https?:\/\/github\.com\//i, "")) : "");
   if (!REPO_RE.test(repo)) return { error: "the run recorded no GitHub repository, so no worker can be chosen for this answer; run loki answer in its folder", code: "no_repo" };
   const text = a.decide ? null : (a.answer ?? "").trim();
-  const waiting = openAnswers(sqlite, a.source, a.run).find((x) => { const rq = JSON.parse(x.request) as { answer?: string; decide?: boolean }; return a.decide ? rq.decide === true : rq.answer === text; });
+  const waiting = openAnswers(sqlite, a.source, a.run).find((x) => { const rq = readCell(x.request, true) as { answer?: string; decide?: boolean }; return a.decide ? rq.decide === true : rq.answer === text; });
   if (waiting) return { item_id: waiting.id, deduped: true };
   const key = `answer:${sha(`${a.source}\n${a.run}\n${text ?? "decide"}${a.again ? `\n${a.again}` : ""}`).slice(0, 32)}`;
   const said = a.decide ? { decide: true } : { answer: text };

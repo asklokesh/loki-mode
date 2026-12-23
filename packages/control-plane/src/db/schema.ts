@@ -1,5 +1,9 @@
 import { sql } from "drizzle-orm";
-import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { customType, index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { readCell } from "./unreadable.ts";
+
+// JSON kept as text, read tolerantly: a damaged cell comes back as UNREADABLE (unreadable.ts) and never throws out of a query.
+const jsonCell = (asObject: boolean) => customType<{ data: unknown; driverData: string }>({ dataType: () => "text", toDriver: (v) => JSON.stringify(v), fromDriver: (s) => readCell(s, asObject) });
 
 export const sources = sqliteTable("sources", {
   id: text("id").primaryKey(),
@@ -14,7 +18,7 @@ export const events = sqliteTable("events", {
   ts: text("ts").notNull(),
   type: text("type").notNull(),
   stage: text("stage"),
-  data: text("data", { mode: "json" }).notNull(),
+  data: jsonCell(true)("data").notNull(),
   lineSha256: text("line_sha256").notNull(),
   receivedAt: text("received_at").notNull(),
 }, (t) => [
@@ -132,7 +136,7 @@ export const audit = sqliteTable("audit", {
   ts: text("ts").notNull(),
   action: text("action").notNull(),
   actor: text("actor").notNull(),
-  detail: text("detail", { mode: "json" }).notNull(),
+  detail: jsonCell(false)("detail").notNull(),
   orgId: text("org_id"), // #991: the tenant whose record was touched
 });
 

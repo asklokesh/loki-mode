@@ -3,6 +3,7 @@ import { LOGIN_KINDS, readRunnerBaseId, SESSIONS } from "../../../../loki-ts/src
 import { changeIdFor, conflictReasonOf, fold, partialCost } from "../../../../loki-ts/src/engine10/events.ts";
 import { currentLabel, labelVersionOf, RETIRED_LABELS, type EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
+import { readableRuns, UNREADABLE, WHY_UNREADABLE } from "../db/unreadable.ts";
 import { events, localRepos, prState, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
 import { adviceFromEvents, displayFactsOf, displayLabel, holdItemId, plainHold, textOnlyPlain, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
@@ -85,7 +86,9 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
     ...runnerColumns(sd), // RELEASE C: the runner and who started it, as run.started recorded them
     traceId: /^[0-9a-f]{32}$/.test(String(sd.trace_id ?? "")) ? String(sd.trace_id) : null, goalId: str(sd.goal_id), labelVersion: labelVersionOf(sd), // read once here, so removing old events cannot move a rate
   };
-  return underReceipt(row, saysVerified(row) ? rereadOf(receiptOf()) : null);
+  const read = underReceipt(row, saysVerified(row) ? rereadOf(receiptOf()) : null);
+  // a run with a damaged event is never shown as a success, whatever its end line says
+  return evs.some((e) => e.data === UNREADABLE) && (SUCCESS_VERDICTS as ReadonlySet<string>).has(read.verdict ?? "") ? { ...read, verdict: "NOT_PROVEN", reread: WHY_UNREADABLE } : read;
 }
 /** A run's receipt.json from its own folder on this machine (diffstat.ts runDirFor), never by a path an event names. */
 const receiptHere = (db: Db, sourceId: string, runId: string): ReceiptRead => { const at = runDirFor(db, sourceId, runId); return at ? runJsonState(at.runDir, "receipt.json") : null; };
@@ -346,6 +349,7 @@ export function listRuns(db: Db, q: ListQuery) {
     q.until ? lt(runs.startedAt, q.until) : undefined,
     q.view ? within(q.view, runs.orgId, runs.originRepo) : undefined,
     runFilterSql({ runner: q.runner, actor: q.actor, model: q.model, localId: q.localId }),
+    readableRuns(db.$client, runs.sourceId, runs.runId),
   );
   const total = db.select({ n: sql<number>`count(*)` }).from(runs).where(where).get()?.n ?? 0;
   const rows = db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.runId)).limit(limit).offset(offset).all();
