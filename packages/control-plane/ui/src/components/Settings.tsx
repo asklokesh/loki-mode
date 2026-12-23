@@ -2,6 +2,7 @@
 // This Hub (version, Restart and Stop in a menu, on the network, browsers signed in, connect a computer, the providers on this machine, who steps in, sign out), People and limits, Connections, Runners, Access, the Audit log,
 // What is real today and Start here (the screen App passes in). Every old address keeps opening its page (#settings/access still opens Access; the audit list moved to
 // #settings/audit). Each repository's project knowledge is on its own page (Repo.tsx, Knowledge tab).
+import { byName } from "../lib/wide";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { dropToken, get, getHealth, getProviders, getService, restartService, sendJson, signOut, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
 import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
@@ -147,7 +148,7 @@ export function NetworkView({ share, busy, restarting, onSwitch, onCert, onNames
       {phone ? (
         <div className="lk-part">
           <p>Open this link on the phone, on the same network. It works once, for ten minutes, and signs the phone in as the owner of this Hub.</p>
-          <p className="lk-line"><code className="lk-grow lk-long">{phone.link}</code><CopyButton text={phone.link} /></p>
+          <p className="lk-line"><code className="lk-grow lk-long">{phone.link}</code><CopyButton text={phone.link} what="the phone link" /></p>
           {phone.made_here ? <p className="lk-f2">The phone warns once, because this computer made the certificate itself. iPhone: Show Details, then visit this website. Android: Advanced, then Proceed.</p> : null}
           {phone.fingerprint ? <p className="lk-f2" style={{ overflowWrap: "anywhere" }}>SHA-256 fingerprint of the certificate: {phone.fingerprint}</p> : null}
         </div>
@@ -155,7 +156,7 @@ export function NetworkView({ share, busy, restarting, onSwitch, onCert, onNames
       {!share.on ? <p className="lk-f2">Only this computer can open this Hub.</p> : (
         <>
           {share.problem ? <ErrorNote title="This Hub does not answer on the network" what={share.problem} who="The switch is on, but other computers cannot open this Hub. Fix it, then switch it off and on again. This computer is not affected." /> : null}
-          {share.addresses.map((a) => <p key={a.url} className="lk-line"><code className="lk-grow lk-long lk-cut">{a.url}</code><CopyButton text={a.url} /></p>)}
+          {share.addresses.map((a) => <p key={a.url} className="lk-line"><code className="lk-grow lk-long lk-cut">{a.url}</code><CopyButton text={a.url} what={`the address ${a.url}`} /></p>)}
           {share.problem ? null : share.encrypted ? <Note tone="ok" icon="lock">{share.made_here ? "The connection is encrypted with a certificate this computer made. A browser on another device warns once." : "The connection is encrypted with your certificate."}</Note>
             : <Note tone="warn" icon="alert">Anyone who can reach this computer on the network sees the sign-in page. They need an invite or your company sign-in to get in. The connection is not encrypted.</Note>}
           <p className="lk-f2">People sign in with: {share.sign_in === "company" ? "Company sign-in" : "Invite links"}.{share.sign_in === "company" ? null : <> <a href={href.settings("access")}>Set up a company sign-in</a></>}</p>
@@ -257,7 +258,7 @@ export function ConnectComputer({ address, reachable }: { address: string; reach
     <section className="lk-sect" aria-label="Connect a computer"><h2>Connect a computer</h2>
       {reachable ? <>
         <p className="lk-f2">On the other computer run:</p>
-        <p className="lk-line"><code className="lk-grow lk-long lk-cut">{cmd}</code><CopyButton text={cmd} /></p>
+        <p className="lk-line"><code className="lk-grow lk-long lk-cut">{cmd}</code><CopyButton text={cmd} what="the command" /></p>
       </> : <p className="lk-f2">Another computer cannot reach this Hub yet. Switch on "Let people on my network open this Hub" above, and the command to run there shows here.</p>}
     </section>
   );
@@ -325,7 +326,7 @@ function Doors() {
             <h2>{label}</h2>
             <p className="lk-line">
               <Switch label={label} checked={on} disabled={busy} onChange={(v) => void run(async () => { const a = await setSwitch(name, v); read.set(a); return a.switches.find((x) => x.name === name)?.say ?? "Saved."; })} />
-              <span>{on ? "On" : "Off"}{sw?.by ? <span className="lk-f3">{`, set by ${sw.by}`}{sw.at ? <> <Time at={sw.at} /></> : null}</span> : null}</span>
+              <span>{on ? "On" : "Off"}{sw?.by ? <span className="lk-f3">{`, set by ${byName(sw.by)}`}{sw.at ? <> <Time at={sw.at} /></> : null}</span> : null}</span>
             </p>
             {name === "chat" && !on ? <p className="lk-f2">Turn the switch on to set it up.</p> : <Fragment key={on ? "on" : "off"}>{part()}</Fragment>}
           </section>

@@ -202,7 +202,7 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
         empty={<Empty icon="user" title={find ? "Nobody matches" : "Nobody is in this organisation yet"} action={find ? <Button onClick={() => setFind("")}>Clear</Button> : <Button kind="main" onClick={() => setInviting(true)}>Invite the first person</Button>}>{find ? "Try fewer letters." : "Invite a person to give them a place here."}</Empty>} />;
   return (
     <>
-      <PageHead title="Your organization" facts={people.data ? <span>{people.data.length} {people.data.length === 1 ? "person" : "people"}</span> : undefined}
+      <PageHead title="Your organisation" facts={people.data ? <span>{people.data.length} {people.data.length === 1 ? "person" : "people"}</span> : undefined}
         actions={<>{orgPicker(who, orgs, org, (id) => setQuery({ org: orgs.find((o) => o.id === id)?.owner ? null : id }))}<Button kind="main" icon="plus" onClick={() => setInviting(true)}>Invite</Button></>} />
       <p className="lk-f2">Who is in this organisation, what each person spent this month and what each may spend. Spent is counted from the runs of this month.</p>
       <TeamPools />

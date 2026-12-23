@@ -3,7 +3,8 @@ import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { forgetDoorKey, getDoor, getPeople, getThread, keepDoorKey, matchPerson, putDoor, testChat, unmatchPerson, type ChatDoorAnswer, type ChatTestAnswer, type DoorKey, type PeopleAnswer, type ThreadAnswer } from "../lib/chat";
 import { Button, Segmented, Select, TextField, toast, CopyButton } from "./Controls";
 import { DataTable, type Column } from "./Table";
-import { ErrorNote, Loading, Note, Time } from "./Status";
+import { ErrorNote, Loading, Note, plainTimes, Time } from "./Status";
+import { byName } from "../lib/wide";
 
 const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -67,7 +68,7 @@ export function ChatDoor() {
   const cols: Column<Person>[] = [
     { key: "chat_user", label: "Chat user", w: 200, cell: (p) => p.chat_user },
     { key: "person", label: "Person", w: 200, cell: (p) => p.person },
-    { key: "by", label: "Matched by", w: 200, cell: (p) => p.by },
+    { key: "by", label: "Matched by", w: 200, cell: (p) => byName(p.by) },
     { key: "undo", label: "", cell: (p) => (a.can.change ? <Button small kind="harm" disabled={busy} onClick={() => run(async () => { setA(await unmatchPerson(p.chat_user, p.adapter)); setD(await getDoor()); })}>Remove</Button> : null) },
   ];
   const parts: ReactNode[] = [
@@ -86,8 +87,8 @@ export function ChatDoor() {
     </>,
     <>
       {change ? <Button busy={busy} onClick={() => run(async () => { setTest(await testChat()); setD(await getDoor()); })}>Test</Button> : null}
-      {test ? <Note tone={test.checks.some((x) => x.result === "fail") ? "bad" : "ok"}>{test.say}</Note> : d.last_test ? <p className="lk-f3">Last test: {d.last_test}</p> : null}
-      {d.address ? <p>The address the chat system sends to: <code className="lk-long">{d.address}</code> <CopyButton text={d.address} small /></p> : null}
+      {test ? <Note tone={test.checks.some((x) => x.result === "fail") ? "bad" : "ok"}>{test.say}</Note> : d.last_test ? <p className="lk-f3">Last test: {plainTimes(d.last_test)}</p> : null}
+      {d.address ? <p>The address the chat system sends to: <code className="lk-long">{d.address}</code> <CopyButton text={d.address} small what="the bot address" /></p> : null}
     </>,
     <>
       {a.people.length ? <DataTable label="Matched chat users" columns={cols} rows={a.people} rowId={(p) => `${p.adapter}:${p.chat_user}`} /> : null}
@@ -103,7 +104,7 @@ export function ChatDoor() {
   ];
   return (
     <section aria-label="Team chat">
-      <Note tone={d.mark.startsWith("real") ? "ok" : undefined}>{d.say}</Note>
+      <Note tone={d.mark.startsWith("real") ? "ok" : undefined}>{plainTimes(d.say)}</Note>
       {failed !== null ? <ErrorNote what="That did not work." who={failed} /> : null}
       <Segmented label="How the chat system reaches this Hub" value={d.mode} options={[{ value: "socket", label: "Socket (no public address needed)" }, { value: "signed", label: "Signed address" }]} onChange={(v) => { if (change && !busy) run(async () => { setTest(null); setD(await putDoor({ mode: v as ChatDoorAnswer["mode"] })); }); }} />
       <ol>{parts.map((part, i) => <li key={i} style={{ marginBottom: 16 }}><p>{d.steps[i] ?? STEPS[i]}</p>{part}</li>)}</ol>

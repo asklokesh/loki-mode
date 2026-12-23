@@ -10,7 +10,7 @@ const said = (e: unknown): string => (e instanceof Error ? e.message : String(e)
 const columnsFor = (grp: string): Column<BacklogRow>[] => [
   { key: "issue", label: "Issue", w: 80, cell: (r) => `#${r.issue}` },
   { key: "title", label: "Title", cell: (r) => r.title },
-  { key: "why", label: grp === "ask" ? "Question" : "Why", cell: (r) => r.question ? <span>{r.question} <CopyButton small text={r.question} /></span> : r.reason },
+  { key: "why", label: grp === "ask" ? "Question" : "Why", cell: (r) => r.question ? <span>{r.question} <CopyButton small text={r.question} what="the question" /></span> : r.reason },
   ...(grp === "ready" ? [{ key: "expected", label: "Expected", cell: (r: BacklogRow) => r.expected?.text ?? "No estimate" }] : []),
 ];
 
@@ -33,7 +33,7 @@ export function BacklogGroups({ repo }: { repo: string }) {
   if (error && !a) return <ErrorNote what={error} />;
   if (!a) return <Loading what="Reading the sorted backlog" />;
   return (
-    <section data-testid="backlog-groups">
+    <div className="lk-pad"><section className="lk-sect" data-testid="backlog-groups">
       <h2>Backlog sort</h2>
       <p className="lk-f2">{a.say}</p>
       {a.can.sort ? <Button busy={busy} onClick={sort}>{a.sorted_at ? "Sort again" : "Sort"}</Button> : null}
@@ -42,8 +42,8 @@ export function BacklogGroups({ repo }: { repo: string }) {
         <div key={g.grp}>
           {phone ? <h3><Fold label={g.name} count={g.rows.length} open={!shut[g.grp]} onToggle={() => setShut((o) => ({ ...o, [g.grp]: !o[g.grp] }))} /></h3> : <h3>{g.name} <span className="lk-f3">{g.rows.length}</span></h3>}
           {phone && shut[g.grp] ? null : <DataTable label={g.name} columns={columnsFor(g.grp)} rows={g.rows} rowId={(r) => r.issue} flush wrap
-            summary={(r) => ({ icon: "list", title: `#${r.issue} ${r.title}`, facts: [r.question ?? r.reason, g.grp === "ready" ? r.expected?.text ?? "No estimate" : null].filter(Boolean).join(" · "), right: r.question ? <CopyButton small text={r.question} /> : undefined })} />}
+            summary={(r) => ({ icon: "list", title: `#${r.issue} ${r.title}`, facts: [r.question ?? r.reason, g.grp === "ready" ? r.expected?.text ?? "No estimate" : null].filter(Boolean).join(" · "), right: r.question ? <CopyButton small text={r.question} what="the question" /> : undefined })} />}
         </div>))}
-    </section>
+    </section></div>
   );
 }

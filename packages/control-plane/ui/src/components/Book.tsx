@@ -1,5 +1,6 @@
 // The product book of one repository: paragraphs with their sources and dates, Edit on each, the proposed edits with Start and Drop, Make again.
 // New file: no component owns the book. Built from the shared parts only (Status, Controls); no style of its own.
+import { byName } from "../lib/wide";
 import { useCallback, useEffect, useState } from "react";
 import { getExpected } from "../lib/expected";
 import { decideEdit, editSection, getBook, makeBook, type BookAnswer } from "../lib/book";
@@ -37,7 +38,7 @@ export function Book({ repo }: { repo: string }) {
 
   if (!book) return err ? <ErrorNote what={err} /> : <Loading what="Reading the book" />;
   return (
-    <section aria-label="Product book">
+    <section className="lk-sect" aria-label="Product book">
       <h2>What this product does</h2>
       {err ? <Note tone="bad">{err}</Note> : null}
       <p className="lk-f2" role="status">{said ?? book.say}</p>
@@ -66,7 +67,7 @@ export function Book({ repo }: { repo: string }) {
       {book.edits.map((e) => (
         <article key={e.id}>
           <p>{e.text}</p>
-          <p className="lk-f2">{e.state}, {e.by}, <Time at={e.at} />{e.work ? `, work ${e.work}` : ""}</p>
+          <p className="lk-f2">{e.state}, {byName(e.by)}, <Time at={e.at} />{e.work ? ", work started" : ""}</p>
           {e.state !== "proposed" ? null : asked?.id === e.id ? (
             <>
               <p>{asked.cost}</p>

@@ -2,21 +2,21 @@
 import { useCallback, useEffect, useState } from "react";
 import { getWaiting, type WaitingAnswer } from "../lib/footprint";
 import { Button } from "./Controls";
-import { Empty, ErrorNote, Loading } from "./Status";
+import { Empty } from "./Status";
 
 export function Waiting({ repo }: { repo?: string }) {
   const [a, setA] = useState<WaitingAnswer | null>(null), [err, setErr] = useState<string | null>(null);
   const load = useCallback(() => { getWaiting(repo).then((x) => { setA(x); setErr(null); }).catch((e: unknown) => setErr((e as Error).message)); }, [repo]);
   useEffect(() => { load(); }, [load]);
 
-  if (err && !a) return <ErrorNote what="The waiting work could not be read." action={<Button onClick={load}>Try again</Button>} details={err} />;
-  if (!a) return <Loading what="Reading the waiting work" />;
+  if (err && !a) return <p className="lk-pad lk-line lk-f2" role="alert">The waiting work could not be read. <Button small onClick={load}>Try again</Button></p>;
+  if (!a || !a.on) return null; // switched off, or not read yet: the work list stays as it is
   const held = a.rows.filter((r) => r.behind);
   return (
-    <section aria-label="Waiting on the same files">
+    <div className="lk-pad"><section className="lk-sect" aria-label="Waiting on the same files">
       <h2>Waiting on the same files</h2>
       <p>{a.say}</p>
-      {!a.on ? null : held.length === 0 ? <Empty icon="list" title="Nothing is waiting">Work that plans to touch the same files as running work is listed here.</Empty> : (
+      {held.length === 0 ? <Empty icon="list" title="Nothing is waiting">Work that plans to touch the same files as running work is listed here.</Empty> : (
         <ul>{held.map((r) => (
           <li className="lk-sect" key={r.item}>
             <strong className="lk-long">{r.title}</strong>
@@ -25,6 +25,6 @@ export function Waiting({ repo }: { repo?: string }) {
           </li>
         ))}</ul>
       )}
-    </section>
+    </section></div>
   );
 }

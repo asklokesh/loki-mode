@@ -53,7 +53,7 @@ export interface LookAfterViewProps { a: LookAfterAnswer | null; error: { status
 /** An address or a path: it wraps anywhere, and on a phone it has its copy button. */
 function Long({ text }: { text: string }) {
   const phone = usePhone();
-  return <span className="lk-mono lk-long">{text}{phone ? <> <CopyButton text={text} small /></> : null}</span>;
+  return <span className="lk-mono lk-long">{text}{phone ? <> <CopyButton text={text} small what={text} /></> : null}</span>;
 }
 
 /** The block, pure in its props. */

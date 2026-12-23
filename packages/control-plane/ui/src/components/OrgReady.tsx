@@ -35,8 +35,8 @@ export function OrgReady({ org }: { org?: string }) {
   if (!data) return failed ? <ErrorNote what={failed} action={<Button onClick={() => { void load(); }}>Try again</Button>} /> : <Loading what="Loading repository readiness" />;
   const columns: Column<OrgReadyRow>[] = [
     { key: "repo", label: "Repository", cell: (r) => r.repo },
-    { key: "state", label: "State", w: 120, cell: (r) => (r.running_since ? <Tag icon="dash" tone="f3">Running</Tag> : <Tag icon={STATE[r.state][1]} tone={STATE[r.state][2]}>{STATE[r.state][0]}</Tag>) },
-    { key: "now", label: "Now", cell: (r) => (r.running_since ? `${r.step ? STEP[r.step] : "Starting"}, ${since(r.running_since)}` : "") },
+    { key: "state", label: "State", w: 160, cell: (r) => (r.running_since ? <Tag icon="dash" tone="f3">Running</Tag> : <Tag icon={STATE[r.state][1]} tone={STATE[r.state][2]}>{STATE[r.state][0]}</Tag>) },
+    ...(data.rows.some((r) => r.running_since) ? [{ key: "now", label: "Now", cell: (r: OrgReadyRow) => (r.running_since ? `${r.step ? STEP[r.step] : "Starting"}, ${since(r.running_since)}` : "") }] : []),
     { key: "error", label: "First error", cell: (r) => (r.running_since ? "" : r.first_error ?? "") },
     { key: "secret", label: "Missing secret", cell: (r) => r.missing_secret ?? "" },
     { key: "recipe", label: "Recipe file", cell: (r) => r.recipe_file ?? "" },
@@ -44,7 +44,7 @@ export function OrgReady({ org }: { org?: string }) {
     ...(data.can.forget ? [{ key: "forget", label: "", w: 100, cell: (r: OrgReadyRow) => <Button small disabled={busy} onClick={() => act(forgetRepo(r.repo))}>Forget</Button> }] : []),
   ];
   return (
-    <section aria-label="Repository readiness">
+    <section className="lk-sect" aria-label="Repository readiness">
       <h2>Repository readiness</h2>
       <p className="lk-f2">{data.say}</p>
       {failed ? <Note tone="bad">{failed}</Note> : null}

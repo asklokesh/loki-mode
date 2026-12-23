@@ -94,6 +94,8 @@ export function Time({ at, now, ago = true }: { at: number | string | Date | nul
   if (at === null || at === undefined || !Number.isFinite(ms(at))) return null;
   return <time dateTime={new Date(ms(at)).toISOString()} title={exactText(at)} data-testid="time">{ageText(at, now, ago)}</time>;
 }
+/** A sentence the server wrote with a raw ISO time or date in it, with the shared time words in its place. */
+export const plainTimes = (text: string): string => text.replace(/\d{4}-\d\d-\d\d(T[\d:.]+(Z|[+-]\d\d:\d\d))?/g, (s) => ageText(s));
 /** Two units at most: 42s, 3m 37s, 2h 05m, 11.1 d. */
 export function durText(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "";

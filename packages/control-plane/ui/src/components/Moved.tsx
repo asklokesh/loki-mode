@@ -5,7 +5,7 @@ import { getNumbers, readNumber, saveNumberSource, testNumberSource, watchNumber
 import { Tile, Tiles } from "./Chart";
 import { Button, TextField } from "./Controls";
 import { usePhone } from "./Table";
-import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
+import { Empty, ErrorNote, Loading, Note, plainTimes, Time } from "./Status";
 
 function useNumbers(repo?: string) {
   const [data, setData] = useState<NumbersAnswer | null>(null);
@@ -31,7 +31,7 @@ export function Moved({ repo }: { repo?: string }) {
     if (await run(() => watchNumber({ source: source.id, repo, query, window_min: Number(minutes), ...(Number.isFinite(liveMs) ? { live_at: new Date(liveMs).toISOString() } : {}) }), true)) setQuery("");
   };
   return (
-    <section data-testid="moved">
+    <div className="lk-pad"><section className="lk-sect" data-testid="moved">
       <h2>Did it move</h2>
       {!data.on ? <Note>{data.say}</Note> : null}
       {error ? <Note tone="bad">{error}</Note> : null}
@@ -54,7 +54,7 @@ export function Moved({ repo }: { repo?: string }) {
           <Button type="submit" busy={busy} disabled={!query || !(Number(minutes) >= 1) || !live}>Watch</Button>
         </form>
       ) : null}
-    </section>
+    </section></div>
   );
 }
 
@@ -67,7 +67,6 @@ export function NumberDoor() {
   };
   return (
     <section data-testid="number-door">
-      <h2>Metrics source</h2>
       {!data.on ? <Note>{data.say}</Note> : null}
       {error ? <Note tone="bad">{error}</Note> : null}
       {said ? <Note>{said}</Note> : null}
@@ -75,7 +74,7 @@ export function NumberDoor() {
       {data.sources.map((s) => (
         <div key={s.id} data-testid="number-source">
           <h3>{s.name}</h3>
-          <p className="lk-f2 lk-sm">{s.address}. {s.key_ref ? `Key on the Hub at ${s.key_ref}.` : "No key."}{s.last_test ? ` ${s.last_test}` : " Not tested."}</p>
+          <p className="lk-f2 lk-sm">{s.address}. {s.key_ref ? `Key on the Hub at ${s.key_ref}.` : "No key."}{s.last_test ? ` ${plainTimes(s.last_test)}` : " Not tested."}</p>
           {data.on && data.can.source ? <Button small busy={busy} onClick={() => void run(() => testNumberSource(s.id), true)}>Test</Button> : null}
         </div>
       ))}

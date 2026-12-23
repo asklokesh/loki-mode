@@ -207,7 +207,7 @@ function Place({ a, env, canDecide, onDecided, first }: { a: App; env: ShipEnvir
       <div className="lk-line"><h2>{cap(env)}</h2><MarkOf word={c.mark} />{c.commit ? <span className="lk-mono lk-f3">{short(c.commit)}</span> : null}</div>
       {c.now ? <p className="lk-f2">{standingLine(c.now)}{c.now.commit && (c.now.state === "live" || c.now.state === "held") ? ` Build ${short(c.now.commit)}, ${c.now.verified ? "shipped with a VERIFIED receipt" : "not proven when it shipped"}, there since ${day(c.now.at)}.` : ""}{c.now.rehearsal ? " This was a rehearsal: nothing left this computer." : ""}</p> : <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The record has lines for this place and no standing."}</p>}
       {c.mark === "Held" ? (canDecide ? <Decide repo={a.repo.repo} target={a.name} environment={env} onDone={onDecided} /> : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm"><Say text={`The person who runs this Hub decides this: \`loki deploy accept --target ${a.name} --environment ${env}\``} /></p></details>) : null}
-      {url && phone ? <div className="lk-line"><span className="lk-long lk-sm">{url}</span><CopyButton text={url} small /></div> : null}
+      {url && phone ? <div className="lk-line"><span className="lk-long lk-sm">{url}</span><CopyButton text={url} small what="the app address" /></div> : null}
       {url ? <div className={phone ? "lk-field" : "lk-line"}><Button small={!phone} full={phone} className="lk-tap" icon="ext" href={url} target="_blank" rel="noopener noreferrer">Open it</Button></div> : null}
       {lines.length ? (
         <details><summary>Record of this place ({lines.length})</summary>

@@ -77,7 +77,7 @@ export function SignIn({ door, why = null, detail = null, to = null }: { door: D
     );
   }
   if (!door) return <Page><Loading what="Opening the sign-in page" rows={2} /></Page>;
-  if (why === "setup" || (door.setup && !door.here && door.company.length === 0)) return <Page title="This Hub is not set up yet"><p className="lk-f2">The person who installed it finishes set-up with the link the install printed. The link works for ten minutes; this prints a new one there:</p><p className="lk-line"><code className="lk-grow">loki dashboard link --setup</code><CopyButton text="loki dashboard link --setup" /></p><OtherWays to="#setup" own={false} /></Page>;
+  if (why === "setup" || (door.setup && !door.here && door.company.length === 0)) return <Page title="This Hub is not set up yet"><p className="lk-f2">The person who installed it finishes set-up with the link the install printed. The link works for ten minutes; this prints a new one there:</p><p className="lk-line"><code className="lk-grow">loki dashboard link --setup</code><CopyButton text="loki dashboard link --setup" what="the command" /></p><OtherWays to="#setup" own={false} /></Page>;
   const note = why === "ended" ? <Note icon="alert">Your sign-in ended. Sign in again to go back to where you were.</Note>
     : why === "link_used" ? <Note icon="alert">This sign-in link was already used or is too old.</Note> : null;
   return door.here ? <Here door={door} to={to} note={note} /> : <Network door={door} to={to} note={note} />;

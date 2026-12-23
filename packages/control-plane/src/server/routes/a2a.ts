@@ -145,7 +145,7 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/a2a/callers", (c) => {
     const a = admin(c); if ("no" in a) return a.no;
     const callers = callersOf(a.org), live = callers.filter((x) => !x.removed).length;
-    return c.json({ callers, say: live ? `${live} service(s) may start work, each inside its limit.` : "No service may start work. A person says yes to each task.", can: { change: true } });
+    return c.json({ callers, say: live ? `${live} ${live === 1 ? "service" : "services"} may start work, each inside its limit.` : "No service may start work. A person says yes to each task.", can: { change: true } });
   });
 
   app.put("/v1/a2a/callers", async (c) => {
@@ -251,7 +251,7 @@ export function mount(ctx: RouteCtx): void {
     const tasks = rows.map((r) => ({ id: r.id, caller: r.caller, text: r.text, state: taskOf(r).status.state as string, work: r.item_id, at: r.at }));
     const org = orgOf(c), change = maySet() && org !== null;
     // no test against another platform exists, so the address carries no real mark
-    return c.json({ card_address: `${baseOf(c)}${CARD_PATH}`, card_mark: "not connected yet", tasks, callers: change ? callersOf(org) : [], say: tasks.length ? `${tasks.length} task(s) from other agents.` : "No other agent has sent a task.", can: { cancel: mayStop(), change } });
+    return c.json({ card_address: `${baseOf(c)}${CARD_PATH}`, card_mark: "not connected yet", tasks, callers: change ? callersOf(org) : [], say: tasks.length ? `${tasks.length} ${tasks.length === 1 ? "task" : "tasks"} from other agents.` : "No other agent has sent a task.", can: { cancel: mayStop(), change } });
   });
 
   app.post("/v1/a2a", async (c) => {

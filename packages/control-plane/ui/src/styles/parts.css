@@ -90,7 +90,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-acts{display:flex;gap:var(--s-2);margin-left:auto;flex:none}
 .lk-facts{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-4);align-items:center;color:var(--fg-2);margin-top:var(--s-2)}
 .lk-sect{padding:var(--s-4) 0;border-top:1px solid var(--line);display:grid;gap:var(--s-2)}
-.lk-sect>h2,.lk-h2{font-size:var(--t-md);line-height:var(--l-md);font-weight:var(--w-head)}
+.lk-sect>h2,.lk-h2,.lk-sect h3:not([class]){font-size:var(--t-md);line-height:var(--l-md);font-weight:var(--w-head)}
 .lk-sect p,.lk-text{max-width:72ch}
 .lk-door,.lk-line:has(>.lk-btn){display:flex;flex-wrap:wrap;gap:var(--s-2)}
 .lk-door>p,.lk-door>div:has(form,.lk-note){flex:1 0 100%}
@@ -270,7 +270,7 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-pbody,.lk-head,.lk-split>*{min-width:0;overflow-wrap:anywhere}
 pre.lk-code{white-space:pre-wrap;overflow-wrap:anywhere}
 /* a named step: no second heading */
-.lk-sect>.lk-sect{border:0;padding:0} .lk-sect>.lk-each{padding:var(--s-2) 0;gap:var(--s-1)}
+.lk-sect>.lk-sect{border:0;padding:0} .lk-sect>.lk-btn{justify-self:start} .lk-sect>.lk-each{padding:var(--s-2) 0;gap:var(--s-1)}
 .lk-read.lk-sect,.lk-scroll>:first-child>.lk-sect:first-child{border:0}
 .lk-sect>.lk-sect>h2{display:none}
 .lk-door-act{display:flex;gap:var(--s-2);flex-wrap:wrap}

@@ -54,9 +54,10 @@ export function Fold({ label, open, onToggle, count }: { label: string; open: bo
   return <button type="button" className="lk-line lk-name lk-tap" aria-expanded={open} onClick={onToggle} data-testid="fold"><Icon id={open ? "down" : "right"} />{label}{count !== undefined ? <span className="lk-f3">{count}</span> : null}</button>;
 }
 
-export function CopyButton({ text, label = "Copy", small = false, iconOnly = false }: { text: string | (() => string); label?: string; small?: boolean; iconOnly?: boolean }) {
+export function CopyButton({ text, label = "Copy", small = false, iconOnly = false, what }: { text: string | (() => string); label?: string; small?: boolean; iconOnly?: boolean; /** what a screen reader hears it copies: "the bot address" */ what?: string }) {
   const copy = (): void => { void copyText(typeof text === "function" ? text() : text); };
-  return iconOnly ? <IconButton label={label} icon="copy" small={small} onClick={copy} /> : <Button icon="copy" small={small} onClick={copy}>{label}</Button>;
+  const named = what ? `${label} ${what}` : undefined;
+  return iconOnly ? <IconButton label={named ?? label} icon="copy" small={small} onClick={copy} /> : <Button icon="copy" small={small} onClick={copy} aria-label={named}>{label}</Button>;
 }
 export function Tip({ text, children }: { text: string; children: ReactNode }) {
   const [open, setOpen] = useState(false), ref = useRef<HTMLButtonElement>(null), box = useRef<HTMLDivElement>(null), was = useRef(false), id = useId();

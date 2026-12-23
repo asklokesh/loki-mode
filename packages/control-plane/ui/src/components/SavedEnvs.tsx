@@ -26,7 +26,7 @@ export function SavedEnvs({ org }: { org?: string }) {
     ...(data.can.forget ? [{ key: "forget", label: "", w: 100, cell: (r: EnvRow) => <Button small disabled={busy} onClick={() => forget(r.repo)}>Forget</Button> }] : []),
   ];
   return (
-    <section aria-label="Saved environments">
+    <section className="lk-sect" aria-label="Saved environments">
       <h2>Saved environments</h2>
       <p className="lk-f2">{data.say}</p>
       {failed ? <Note tone="bad">{failed}</Note> : null}

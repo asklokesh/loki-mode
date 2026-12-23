@@ -1,5 +1,6 @@
 // The playbook shelf and the button that saves a finished piece of work as a playbook. New file: no screen part shows a shared way of doing work.
 // Built from the shared parts only (Status, Table, Controls). Buttons follow the server's `can`.
+import { byName } from "../lib/wide";
 import { useCallback, useEffect, useState } from "react";
 import { expectedCost, getPlaybooks, removePlaybook, restorePlaybook, runPlaybook, savePlaybook, writePlaybook, type PlaybookRow, type PlaybooksAnswer } from "../lib/playbooks";
 import { Button, Dialog, TextArea, TextField, Tip } from "./Controls";
@@ -18,14 +19,14 @@ export function Playbooks({ repo }: { repo?: string }) {
   if (!data) return <Loading what="Reading the playbooks" />;
   const columns: Column<PlaybookRow>[] = [
     { key: "name", label: "Name", cell: (r) => <Tip text={r.body}><span className="lk-long">{r.removed ? `${r.name} (removed)` : r.name}</span></Tip> },
-    { key: "by", label: "Written by", cell: (r) => <span>{r.by}, <Time at={r.at} /></span> },
+    { key: "by", label: "Written by", cell: (r) => <span>{byName(r.by)}, <Time at={r.at} /></span> },
     { key: "runs", label: "Times run", cell: (r) => r.runs },
     { key: "act", label: "", cell: (r) => r.removed
       ? (data.can.write ? <Button small onClick={() => change(restorePlaybook(r.id))}>Restore</Button> : null)
       : <span>{data.can.run ? <Button small kind="main" onClick={() => setRunning(r)}>Run</Button> : null} {data.can.write ? <Button small onClick={() => change(removePlaybook(r.id))}>Remove</Button> : null}</span> },
   ];
   return (
-    <section>
+    <section className="lk-sect">
       <h2>Playbooks</h2>
       {data.can.write ? <Button onClick={() => setWriting(true)}>Write</Button> : null}
       {said ? <Note tone="ok">{said}</Note> : null}

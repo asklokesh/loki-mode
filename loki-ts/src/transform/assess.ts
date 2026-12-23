@@ -23,7 +23,7 @@ type Sized = Omit<Assessment["parts"][number], "expected">;
 
 /** Every part with what moving it is expected to cost, and the total. Also reads an assessment kept before it carried a figure. */
 export function withExpected(a: Omit<Assessment, "parts" | "total"> & { parts: readonly Sized[] }): Assessment {
-  const cannot = (language: string): string => `rough: Loki cannot move ${language} yet`;
+  const cannot = (language: string): string => `This figure is rough, because Loki cannot move ${language} yet.`;
   const parts = a.parts.map((p) => {
     const movable = MOVABLE.has(p.language);
     const e = expectedOf({ here: [], org: [], size: { files: p.files, lines: p.lines, askChars: 0, movable }, model: null });

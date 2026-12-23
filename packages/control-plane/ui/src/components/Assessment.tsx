@@ -6,6 +6,10 @@ import { Button } from "./Controls";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 import { DataTable, usePhone } from "./Table";
 
+/** The two ranges alone, so the column is never cut; the whole sentence with its basis is the total below. */
+const short = (e: { usd: [number, number] | null; minutes: [number, number] | null; text: string } | null | undefined): string =>
+  !e ? "Not known" : !e.usd ? e.text : `$${e.usd[0].toFixed(2)} to $${e.usd[1].toFixed(2)}${e.minutes ? `, ${e.minutes[0]} to ${e.minutes[1]} min` : ""}`;
+
 export function Assessment({ repo }: { repo: string }) {
   const [a, setA] = useState<AssessAnswer | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -39,12 +43,12 @@ export function Assessment({ repo }: { repo: string }) {
         { key: "movable", label: "Can be moved", cell: (r) => (r.movable ? "Yes" : "Not yet") },
       ]} />
       <h3>Parts</h3>
-      <DataTable figures={phone} label="Parts" rows={s.parts} rowId={(r) => r.name} columns={[
+      <DataTable figures={phone} wrap label="Parts" rows={s.parts} rowId={(r) => r.name} columns={[
         { key: "name", label: "Part", cell: (r) => r.name },
         { key: "language", label: "Language", cell: (r) => r.language },
         { key: "files", label: "Files", num: true, cell: (r) => r.files },
         { key: "lines", label: "Lines", num: true, cell: (r) => r.lines },
-        { key: "expected", label: "Expected", cell: (r) => r.expected?.text ?? "Not known" },
+        { key: "expected", label: "Expected", cell: (r) => short(r.expected) },
       ]} />
       {s.total ? <p>In total: {s.total.text}</p> : null}
       <h3>What stands in the way</h3>

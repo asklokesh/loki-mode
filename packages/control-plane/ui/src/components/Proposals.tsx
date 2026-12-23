@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { decideProposal, forgetSourceSecret, getProposals, getSources, putSource, removeSource, testSource, type Proposal, type ProposalsAnswer, type SignalSourceRow, type SourcesAnswer } from "../lib/signals";
 import { Button, Dialog, Select, TextField, toast } from "./Controls";
-import { Empty, ErrorNote, Loading, Note, Tag, Time } from "./Status";
+import { Empty, ErrorNote, Loading, Note, plainTimes, Tag, Time } from "./Status";
+import { href } from "../lib/router";
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** A switch that is off answers 404 with code "off": the part then shows nothing on the work list. */
@@ -51,10 +52,10 @@ export function Proposals() {
   const { data, err, setData, setErr, load } = useProposals();
   const [accepting, setAccepting] = useState<Proposal | null>(null);
   if (err && isOff(err)) return null;
-  if (!data) return err ? <ErrorNote what={err} action={<Button onClick={load}>Try again</Button>} /> : <Loading what="proposals" />;
+  if (!data) return <div className="lk-pad">{err ? <p className="lk-line lk-f2" role="alert">Proposals could not be read. <Button small onClick={load}>Try again</Button></p> : <Loading what="Reading the proposals" />}</div>;
   const decide = (id: string, act: "reject" | "withdraw"): void => { decideProposal(id, { act }).then((d) => { setData(d); setErr(null); }).catch((e: unknown) => setErr(msg(e))); };
   return (
-    <section>
+    <div className="lk-pad"><section className="lk-sect">
       <h2>Proposed from signals</h2>
       <p>{data.say}</p>
       {err ? <Note tone="bad">{err}</Note> : null}
@@ -62,6 +63,7 @@ export function Proposals() {
         <li key={p.id}>
           <strong>{p.title}</strong> <Tag>{p.state}</Tag>
           <div>{p.why}. From {p.sources.join(", ")}. <Time at={p.at} />{p.repo ? ` ${p.repo}` : ""}</div>
+          {p.state === "accepted" && p.work ? <div>{p.work_run ? <a className="lk-link" href={href.work(p.work_run)}>See the work</a> : <a className="lk-link" href="#work">Queued, not started yet. See Work</a>}</div> : null}
           {data.can.decide ? <div className="lk-door">
             {p.state === "proposed" ? <><Button onClick={() => setAccepting(p)}>Accept</Button> <Button onClick={() => decide(p.id, "reject")}>Reject</Button></> : null}
             {p.state === "accepted" || p.state === "rejected" ? <Button onClick={() => decide(p.id, "withdraw")}>Take back</Button> : null}
@@ -69,7 +71,7 @@ export function Proposals() {
         </li>
       ))}</ol> : <Empty title="No proposal yet">Send signals to the address shown in Settings.</Empty>}
       {accepting ? <Accept p={accepting} repos={data.repos} onClose={() => setAccepting(null)} onDone={(d) => { setData(d); setAccepting(null); }} /> : null}
-    </section>
+    </section></div>
   );
 }
 
@@ -85,7 +87,7 @@ function Sources({ repos }: { repos: string[] }) {
   const load = useCallback(() => { getSources().then((d) => { setData(d); setErr(null); }).catch((e: unknown) => setErr(msg(e))); }, []);
   useEffect(load, [load]);
   const run = (p: Promise<SourcesAnswer>, then?: () => void): void => { p.then((d) => { setData(d); setErr(null); then?.(); }).catch((e: unknown) => setErr(msg(e))); };
-  if (!data) return err ? <ErrorNote what={err} action={<Button onClick={load}>Try again</Button>} /> : <Loading what="signal sources" />;
+  if (!data) return err ? <ErrorNote what={err} action={<Button onClick={load}>Try again</Button>} /> : <Loading what="Reading the signal sources" />;
   const remove = (s: SignalSourceRow): void => run(removeSource(s.id), () => toast({ text: `Removed ${s.name}.`, undo: () => run(putSource({ kind: s.kind, name: s.name, secret_ref: s.secret_ref ?? "", ...(s.repo ? { repo: s.repo } : {}), ...(s.label ? { label: s.label } : {}) })) }));
   const add = (): void => run(putSource({ kind, name, ...(secret ? { secret } : { secret_ref: ref }), ...(kind === "github" ? { repo, label } : {}) }), () => { setName(""); setSecret(""); setRef(""); setLabel(""); });
   return (
@@ -94,10 +96,10 @@ function Sources({ repos }: { repos: string[] }) {
       {err ? <Note tone="bad">{err}</Note> : null}
       <ul>{data.sources.filter((s) => !s.removed).map((s) => (
         <li key={s.id}>
-          <strong>{s.name}</strong> <Tag>{s.kind}</Tag> <Tag>{s.mark}</Tag>
+          <strong>{s.name}</strong> <Tag>{s.kind}</Tag> <Tag>{plainTimes(s.mark)}</Tag>
           <div>Paste this address into the sender: <code className="lk-long">{s.address}</code></div>
           <div>Secret: {s.secret_from}{s.secret_from === "from the environment" ? ` (${(s.secret_ref ?? "").replace(/^env:/, "")})` : ""}. Check: {s.check}.{s.repo ? ` Issues of ${s.repo} labelled ${s.label}.` : ""}</div>
-          {s.last_test ? <div>{s.last_test}</div> : null}
+          {s.last_test ? <div>{plainTimes(s.last_test)}</div> : null}
           {data.can.change ? <div className="lk-door"><Button onClick={() => run(testSource(s.id))}>Test</Button> {data.can.add && s.secret_from === "kept here" ? <Button onClick={() => run(forgetSourceSecret(s.id))}>Forget the secret</Button> : null} <Button onClick={() => remove(s)}>Remove</Button></div> : null}
         </li>
       ))}</ul>
@@ -122,8 +124,7 @@ export function SignalDoor() {
   const { data, err, load } = useProposals();
   return (
     <section>
-      <h2>Business signals</h2>
-      {err ? (isOff(err) ? <p>{err}</p> : <ErrorNote what={err} action={<Button onClick={load}>Try again</Button>} />) : !data ? <Loading what="signals" /> : <>
+      {err ? (isOff(err) ? <p>{err}</p> : <ErrorNote what={err} action={<Button onClick={load}>Try again</Button>} />) : !data ? <Loading what="Reading the signals" /> : <>
         <Sources repos={data.repos} />
         <p>Any other sender: send a JSON array or CSV with id, source, customer, text, count and at to <code className="lk-long">{data.address}</code> with an intake token.</p>
         {data.recent.length ? <ul>{data.recent.map((s) => (

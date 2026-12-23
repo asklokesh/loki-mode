@@ -31,7 +31,7 @@ export function Estate() {
     { key: "facts", label: "Versions", cell: (r) => <span>{r.facts.map((f) => <span key={f.key}><Tip text={`From ${f.evidence}`}><span className="lk-long">{f.key} {f.value}</span></Tip><br /></span>)}</span> },
   ];
   return (
-    <section>
+    <section className="lk-sect">
       <h2>Versions</h2>
       <p>{data.say}</p>
       {said ? <Note tone={said.ok ? "ok" : "bad"}>{said.text}</Note> : null}

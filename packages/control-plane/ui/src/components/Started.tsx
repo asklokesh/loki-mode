@@ -23,7 +23,7 @@ export function StartedLine({ onFollow }: { onFollow?: () => void }) {
         </p>
         <IconButton label="Close this line" icon="x" onClick={clearStarted} />
       </div>
-      {s.folder || s.where ? <><Fold label="Details" open={more} onToggle={() => setMore(!more)} />{more ? <><pre className="lk-code">{s.folder ? `folder ${s.folder}` : `in ${s.where}`}</pre><div><CopyButton small text={(s.folder || s.where)!} /></div></> : null}</> : null}
+      {s.folder || s.where ? <><Fold label="Details" open={more} onToggle={() => setMore(!more)} />{more ? <><pre className="lk-code">{s.folder ? `folder ${s.folder}` : `in ${s.where}`}</pre><div><CopyButton small text={(s.folder || s.where)!} what="the folder" /></div></> : null}</> : null}
     </div>
   );
 }

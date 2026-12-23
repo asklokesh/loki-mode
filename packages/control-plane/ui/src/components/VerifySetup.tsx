@@ -39,7 +39,7 @@ export function setupError(e: unknown, host: string): ReactNode {
   // 502 is what gh said. Signing in again is the advice only when the sign-in is the problem: not for a missing permission, a network that is down or a slow GitHub.
   if (/gh auth/.test(text)) return `${text} Do that on the machine that serves this page.`;
   if (/not signed in|sign-in has expired/i.test(text)) return <>{text} Sign in with <code className="lk-mono">gh auth login</code> on the machine that serves this page.</>;
-  if (/may not read this/.test(text)) return `${text} Ask an admin of the organization to allow it.`;
+  if (/may not read this/.test(text)) return `${text} Ask an admin of the organisation to allow it.`;
   return /^GitHub could not/.test(text) ? `${text.replace(/[.\s]+$/, "")}. Try Refresh in a moment.` : text;
 }
 
@@ -80,8 +80,8 @@ export function VerifySetupView({ repo, st, noAction, onNoAction, onRefresh, onO
     const cp = <CopyButton key="copy" text={file} label="Copy the file" />;
     return (
       <>
-        <Checkbox label="My organization allows only its own actions" checked={noAction} onChange={onNoAction} />
-        <p className="lk-f3 lk-xs">Not sure? On GitHub, open your organization's Settings, then Actions, then General. Tick this unless all actions are allowed there.</p>
+        <Checkbox label="My organisation allows only its own actions" checked={noAction} onChange={onNoAction} />
+        <p className="lk-f3 lk-xs">Not sure? On GitHub, open your organisation's Settings, then Actions, then General. Tick this unless all actions are allowed there.</p>
         {noAction ? <p className="lk-text">This longer file uses no one else's actions. {runsOn === "ubuntu-latest"
           ? <>It runs on GitHub's own machines. If you use your own runners, replace <code className="lk-mono">ubuntu-latest</code> with their label everywhere in the file. They need Docker and Node 20 or later.</>
           : <>It runs on your own runners with the label <code className="lk-mono">{runsOn}</code>, which need Docker and Node 20 or later. To use GitHub's own machines, replace that label with <code className="lk-mono">ubuntu-latest</code> everywhere in the file.</>}</p> : null}

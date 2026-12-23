@@ -31,7 +31,7 @@ export function makeBook(repoDir: string, now: Date): { sections: BookSection[];
   try {
     const confirmed = journeysState(repoDir).journeys.filter((j) => j.state === "confirmed");
     if (!confirmed.length) not_read.push("confirmed journeys (none is confirmed for this repository)");
-    for (const j of confirmed) sections.push({ id: `journey-${j.id}`, title: "What a person can do", text: clip(`${j.words}\n\nExpected: ${j.expected}`), sources: [{ path: ".loki/journeys.json", symbol: j.id }], made_at });
+    for (const j of confirmed) sections.push({ id: `journey-${j.id}`, title: "What a person can do", text: clip(`${j.words.replace(/[.\s]+$/, "")}.\n\nExpected: ${j.expected}`), sources: [{ path: ".loki/journeys.json", symbol: j.id }], made_at });
   } catch { not_read.push("confirmed journeys (they could not be read)"); }
   try {
     const kept = readKnowledge(repoDir, instructionRef(repoDir), Number.MAX_SAFE_INTEGER).kept;

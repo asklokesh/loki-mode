@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getEvents, removeEvents, setEvents, testEvents, type EventsAnswer, type SentRow } from "../lib/events";
 import { Button, TextField, CopyButton, Tip } from "./Controls";
-import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
+import { Empty, ErrorNote, Loading, Note, plainTimes, Time } from "./Status";
 import { DataTable, type Column } from "./Table";
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -27,12 +27,11 @@ export function EventsOut() {
   if (!data) return <Loading what="Reading the events address" />;
   return (
     <section aria-label="Events out">
-      <h3>Events out</h3>
       <p>{data.say}</p>
       {data.out ? (
         <p>
-          <span className="lk-long lk-cut">{data.out.address}</span> <CopyButton text={data.out.address} small />
-          {data.out.last_test ? <span className="lk-f3"> Last test {data.out.last_test}</span> : null}
+          <span className="lk-long lk-cut">{data.out.address}</span> <CopyButton text={data.out.address} small what="the events address" />
+          {data.out.last_test ? <span className="lk-f3"> Last test {plainTimes(data.out.last_test)}</span> : null}
           {data.can.set && data.on ? <Button busy={busy} onClick={() => change(testEvents())}>Test</Button> : null}
           {data.can.set ? <Button kind="harm" busy={busy} onClick={() => change(removeEvents())}>Remove</Button> : null}
         </p>

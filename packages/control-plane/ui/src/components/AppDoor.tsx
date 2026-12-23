@@ -116,7 +116,7 @@ function Address({ at, label }: { at: string; label?: string }) {
   const phone = usePhone();
   return (
     <>
-      {phone ? <div className="lk-line"><span className="lk-long lk-sm">{at}</span><CopyButton text={at} small /></div> : null}
+      {phone ? <div className="lk-line"><span className="lk-long lk-sm">{at}</span><CopyButton text={at} small what="the address" /></div> : null}
       <div className={phone ? "lk-field" : "lk-line"}><Button full={phone} className="lk-tap" icon="ext" href={at} target="_blank" rel="noopener noreferrer" aria-label={label}>Open your app</Button></div>
     </>
   );

@@ -34,6 +34,7 @@ const clip = (s: string, n: number): string => s.replace(/[\u0000-\u001f\u007f-\
 const STAND_IN = /^stand-in/i;
 
 interface PRow { id: string; repo: string | null; title: string; why: string; state: string; item_id: string | null; at: string }
+const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 interface Src { id: string; org_id: string; kind: string; name: string; secret_ref: string | null; repo: string | null; label: string | null; last_test: string | null; real_at: string | null; removed_at: string | null }
 const REFUSED = "The post was refused: its signature or shared secret does not match this source.";
 
@@ -75,7 +76,7 @@ export function mount(ctx: RouteCtx): void {
     for (const s of signals) by.set(s.proposal_id, [...(by.get(s.proposal_id) ?? []), s]);
     const proposals = rows.map((p) => {
       const mine = by.get(p.id) ?? [];
-      return { id: p.id, title: p.title, why: p.why, repo: p.repo, signals: mine.length, customers: new Set(mine.flatMap((s) => (s.customer ? [s.customer] : []))).size, sources: [...new Set(mine.map((s) => s.source))], state: p.state, work: p.item_id, at: p.at };
+      return { id: p.id, title: p.title, why: p.why, repo: p.repo, signals: mine.length, customers: new Set(mine.flatMap((s) => (s.customer ? [s.customer] : []))).size, sources: [...new Set(mine.map((s) => s.source))], state: p.state, work: p.item_id, work_run: p.item_id ? (sqlite.query("select run_id from runs where started_by = ? and coalesce(org_id, ?) = ? order by started_at desc limit 1").get(`queue:${p.item_id}`, org, org) as { run_id: string } | null)?.run_id ?? null : null, at: p.at };
     }).sort((a, b) => b.signals - a.signals || b.customers - a.customers || b.at.localeCompare(a.at));
     const a = currentActor(), waiting = proposals.filter((p) => p.state === "proposed").length;
     return c.json({
@@ -109,11 +110,11 @@ export function mount(ctx: RouteCtx): void {
       }
       for (const pid of touched) {
         const n = sqlite.query("select count(*) n, count(distinct customer) m, max(at) at from signals where proposal_id = ?").get(pid) as { n: number; m: number; at: string };
-        sqlite.query("update proposals set why = ?, at = ?, updated_at = ? where id = ?").run(`${n.n} signals from ${n.m} customers say this`, n.at, now, pid);
+        sqlite.query("update proposals set why = ?, at = ?, updated_at = ? where id = ?").run(`${count(n.n, "signal")} from ${count(n.m, "customer")} ${n.n === 1 ? "says" : "say"} this`, n.at, now, pid);
       }
     }).immediate(); // two Hubs may take the same delivery at once
     act("signal.in", `signals:${now}`, org, { added, repeated, proposals: made });
-    return { ok: true, added, repeated, proposals: made, say: `${added} signals taken, ${repeated} already counted, ${made} new proposals.`, can: {} };
+    return { ok: true, added, repeated, proposals: made, say: `${count(added, "signal")} taken, ${repeated} already counted, ${count(made, "new proposal")}.`, can: {} };
   };
 
   ctx.app.post("/v1/signals", async (c) => {

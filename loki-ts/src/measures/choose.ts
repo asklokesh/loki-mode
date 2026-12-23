@@ -20,7 +20,7 @@ export function chooseBuilder(i: ChooseIn): Choice {
     const best = rows
       .filter((r) => r.enough && r.kept > 0 && r.cost_per_kept_usd !== null && runnable.has(resolveClaudeModel(r.model)) && !barred(r.model))
       .sort((a, b) => a.cost_per_kept_usd! - b.cost_per_kept_usd! || b.kept / b.settled - a.kept / a.settled || a.model.localeCompare(b.model))[0];
-    if (best) return { model: best.model, chosen: true, from, because: `lowest cost per kept change (${best.cost_per_kept}), ${best.kept_text} held up in this ${from}` };
+    if (best) return { model: best.model, chosen: true, from, because: `it has the lowest cost per kept change (${best.cost_per_kept}), ${best.kept_text} held up in this ${from}` };
   }
   return { model: i.usual, chosen: false, from: "usual", because: `no model has ${KEPT_MIN} settled changes here yet, so the usual model is used` };
 }

@@ -1,5 +1,6 @@
 // The preview of a piece of work and the changes pointed at in it. New file: no screen part showed input from a preview.
 // Built from the shared parts only (Status, Controls). Buttons follow the server's `can`.
+import { byName } from "../lib/wide";
 import { useCallback, useEffect, useState } from "react";
 import { dropChange, getPreview, makeChange, type PreviewAnswer } from "../lib/preview";
 import { Button, CopyButton } from "./Controls";
@@ -25,7 +26,7 @@ export function PreviewPoint({ workId }: { workId: string }) {
   if (err) return <ErrorNote what="The preview could not be read." details={err} action={<Button onClick={load}>Try again</Button>} />;
   if (!data) return <Loading what="Reading the preview" />;
   return (
-    <section>
+    <section className="lk-sect">
       <h2>Preview</h2>
       <p>{data.say}</p>
       {said ? <Note tone="ok">{said}</Note> : null}
@@ -33,11 +34,11 @@ export function PreviewPoint({ workId }: { workId: string }) {
         ? <Empty title="No preview of this work">To start one on the Hub's machine, run: loki control preview up &lt;dir&gt; --work {workId}</Empty>
         : null}
       {data.previews.filter((p) => p.state === "up").map((p) => (
-        <p key={p.id} className="lk-long"><a href={p.address} target="_blank" rel="noreferrer">{p.address}</a>, started by {p.by}, <Time at={p.at} /> <CopyButton text={p.address} label="Copy the address" small iconOnly /></p>
+        <p key={p.id} className="lk-long"><a href={p.address} target="_blank" rel="noreferrer">{p.address}</a>, started by {byName(p.by)}, <Time at={p.at} /> <CopyButton text={p.address} label="Copy the address" small iconOnly /></p>
       ))}
       {data.points.map((p) => (
         <div key={p.id}>
-          <p>{STATE[p.state] ?? p.state}. Said by {p.by}, <Time at={p.at} />{p.repo ? `, for ${p.repo}` : ""}</p>
+          <p>{STATE[p.state] ?? p.state}. Said by {byName(p.by)}, <Time at={p.at} />{p.repo ? `, for ${p.repo}` : ""}</p>
           <pre>{p.shown}</pre>
           {p.expected ? <p className="lk-f3 lk-sm">{p.expected.text}</p> : null}
           {p.state === "said" && data.can.decide

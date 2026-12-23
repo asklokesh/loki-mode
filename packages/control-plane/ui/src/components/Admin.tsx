@@ -13,7 +13,7 @@ import { Icon } from "./Icon";
 
 /** One line to register or type somewhere: a name, the text in a box that selects on focus, and a Copy button. */
 export function CopyRow({ label, text }: { label: string; text: string }) {
-  return <div className="lk-line"><span className="lk-grow"><TextField kind="code" label={label} readOnly value={text} onFocus={(e) => e.currentTarget.select()} /></span><CopyButton text={text} small /></div>;
+  return <div className="lk-line"><span className="lk-grow"><TextField kind="code" label={label} readOnly value={text} onFocus={(e) => e.currentTarget.select()} /></span><CopyButton text={text} small what={`the ${label.toLowerCase()}`} /></div>;
 }
 
 /** The actions the audit filter "Sign-ins" stands for: a name ending in a dot is a whole group, any other is that action alone. */
