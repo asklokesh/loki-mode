@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Better
+- The result of a finished run says what was done, and lists what is left only when something is.
+- A change that delivery took back says so at the top of its page, with the pull request that reverts it, and offers no button that would put it out again.
+- An app with several deploy targets is shown as one block on a piece of work, with the targets named.
+- The delivery steps name each thing Loki did when it takes a change back, and lines that read the same are shown once.
+- A change on the Delivery tab opens the piece of work in the Hub, with its pull request as a second link.
+- Montrics shows repository names whole, and GitHub is named as GitHub.
+- A repository with no facts yet says what is missing and how to add it.
+- The first section of a repository tab no longer has a line above it.
+
 ## v13.23.0 - Loki delivers: from pull request to live
 
 ### New

@@ -11,7 +11,7 @@ import { PromiseList } from "./Run";
 import { Jobs, useJobs } from "./Lines";
 import { NOT_HERE } from "./Goals";
 import { WideRows } from "./Wide";
-import { goalLine, goalTitle, untitled, workHref, type GoalRow } from "../lib/model";
+import { goalLine, goalTitle, untitled, workHref, type GoalRow, resultSay } from "../lib/model";
 import { inFolder, readGoals, useWorkIndex, type GoalsState } from "../lib/data";
 import { DEFAULT_VIEWS, viewLink } from "../lib/nav";
 import { pulse } from "../lib/pulse";
@@ -226,7 +226,7 @@ function useOpenItem(id: string | null, rows: readonly WorkItem[]): WorkItem | n
 /** The panel of one piece of work: what it came to, what to do now and the promises still open, the facts, and where the full page is. */
 function WorkPanel({ i, onClose }: { i: WorkItem; onClose: () => void }) {
   const s = workState(i), l = i.lines, over = s === "merged" || s === "closed";
-  const result = l ? [l.done, l.left].filter(Boolean).join(" ") : i.reason ?? "";
+  const result = l ? resultSay(l) : i.reason ?? "";
   const todo = i.waiting?.why ?? (l && s !== "merged" && s !== "closed" ? l.next : "");
   const pr = i.pr?.url;
   return (

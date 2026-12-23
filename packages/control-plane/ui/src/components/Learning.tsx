@@ -66,7 +66,7 @@ function ChangeLines({ rows, reverts }: { rows: readonly DeliveryChangeView[]; r
     const pr = safeHttpsHref(c.pr_url), back = safeHttpsHref(reverts.get(c.change) ?? undefined);
     return (
       <li key={c.change}><Icon id={waitsOnPerson(c) ? "half" : over(c) ? "check" : "running"} tone={waitsOnPerson(c) ? "warn" : over(c) ? "ok" : "ac"} />
-        <span>{pr ? <a className="lk-link" href={pr} target="_blank" rel="noopener noreferrer">{c.title}</a> : c.title}<br /><span className="lk-f2 lk-sm">{c.say}{back ? <> <a className="lk-link" href={back} target="_blank" rel="noopener noreferrer">The pull request that reverts it</a></> : null}</span></span><span /></li>
+        <span>{c.run_id ? <a className="lk-link" href={href.work(c.run_id)}>{c.title}</a> : c.title}{pr ? <> <a className="lk-link lk-sm" href={pr} target="_blank" rel="noopener noreferrer" aria-label={`Pull request of ${c.title}`}>Pull request</a></> : null}<br /><span className="lk-f2 lk-sm">{c.say}{back ? <> <a className="lk-link" href={back} target="_blank" rel="noopener noreferrer">The pull request that reverts it</a></> : null}</span></span><span /></li>
     );
   })}</ul>;
 }

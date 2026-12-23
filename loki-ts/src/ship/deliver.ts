@@ -148,14 +148,14 @@ async function hold(r: DeliveryRecord, deps: DeliverDeps, before: string, why: s
 }
 
 /** One transition or one act, written down as a step. */
-async function move(r: DeliveryRecord, deps: DeliverDeps, before: string, to: DeliverStateName, o: { act?: DeliverAct; by?: string | null; ok?: boolean; waits?: string | null; undo?: DeliverUndo | null } = {}): Promise<DeliveryRecord> {
+async function move(r: DeliveryRecord, deps: DeliverDeps, before: string, to: DeliverStateName, o: { act?: DeliverAct; by?: string | null; ok?: boolean; waits?: string | null; undo?: DeliverUndo | null; /** the words of this step, when the record says something wider */ say?: string } = {}): Promise<DeliveryRecord> {
   const changed = r.state !== to;
   const at = deps.now().toISOString();
   r.state = to;
   r.waits = o.waits ?? null;
   if (ended(r)) r.ended_at = at;
   const undo = o.undo !== undefined ? o.undo : changed ? (UNDO_OF_STATE[to] ?? null) : null;
-  const s: DeliverStep = { n: r.steps.length + 1, at, state: to, act: o.act ?? null, by: o.by ?? null, say: stateSay(r), ok: o.ok ?? true, undo, undone: false, ids: r.ids, trace_id: r.trace_id };
+  const s: DeliverStep = { n: r.steps.length + 1, at, state: to, act: o.act ?? null, by: o.by ?? null, say: o.say ?? (to === "waiting_for_merge" && r.steps.at(-1)?.say === stateSay(r) ? SENTENCE.waiting_for_merge : stateSay(r)), ok: o.ok ?? true, undo, undone: false, ids: r.ids, trace_id: r.trace_id };
   r.steps.push(s);
   deps.save(r);
   deps.emit(r, s);
@@ -447,19 +447,19 @@ async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string):
   const places = at.filter((p) => p.environment === "production" || !r.done.includes(`no_staging:${p.target}`));
   const failed = r.steps.filter((s) => !s.ok && (s.act === "take_back" || s.act === "revert")).map((s) => s.say);
   const end = failed.length ? `Loki could not take all of this change back, so a person looks: ${failed.join(" ")}` : null;
-  const part = async <T>(act: DeliverAct, key: string, run: () => Promise<R<T>> | R<T>, to: DeliverStateName): Promise<DeliveryRecord> => {
+  const part = async <T>(act: DeliverAct, key: string, run: () => Promise<R<T>> | R<T>, to: DeliverStateName, say?: string): Promise<DeliveryRecord> => {
     const res = await outside(r, deps, act, key, run);
     if (!res) return r;
     if (!res.ok && (res.unsure || res.retryable)) return hold(r, deps, before, res.reason);
     if (!res.ok) r.done.push(key);
-    return move(r, deps, before, to, { act, ok: res.ok, waits: res.ok ? (to === "taken_back" ? end : TAKING_BACK) : res.reason });
+    return move(r, deps, before, to, { act, ok: res.ok, waits: res.ok ? (to === "taken_back" ? end : TAKING_BACK) : res.reason, ...(res.ok && say && !(to === "taken_back" && end) ? { say } : {}) });
   };
   const place = places.find((p) => !r.done.includes(p.key));
-  if (place) return part("take_back", place.key, () => deps.takeBack(place.environment, place.target, commit, TAKING_BACK), "watching");
-  if (!r.done.includes(`revert:${commit}`)) return part("revert", `revert:${commit}`, () => deps.revert(r), "watching");
-  if (!r.done.includes(`take_kind_back:${r.change}`)) return part("take_kind_back", `take_kind_back:${r.change}`, () => deps.takeKindBack(r, TAKING_BACK), "watching");
+  if (place) return part("take_back", place.key, () => deps.takeBack(place.environment, place.target, commit, TAKING_BACK), "watching", `A journey fails on what is live, so Loki took the build back from ${place.environment} of ${place.target}.`);
+  if (!r.done.includes(`revert:${commit}`)) return part("revert", `revert:${commit}`, () => deps.revert(r), "watching", "Loki opened a pull request that reverts the change.");
+  if (!r.done.includes(`take_kind_back:${r.change}`)) return part("take_kind_back", `take_kind_back:${r.change}`, () => deps.takeKindBack(r, TAKING_BACK), "watching", "Loki took back what this kind of change may do by itself.");
   await deps.tell(r, end ?? SENTENCE.taken_back); // said before the pause: nothing is posted once delivery reads as off
-  return part("pause", `pause:${r.change}`, () => deps.pause(`a journey fails on what is live, so the change of pull request ${r.change} was taken back`), "taken_back");
+  return part("pause", `pause:${r.change}`, () => deps.pause(`a journey fails on what is live, so the change of pull request ${r.change} was taken back`), "taken_back", "The change was taken back and delivery of this repository is paused.");
 }
 
 async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {

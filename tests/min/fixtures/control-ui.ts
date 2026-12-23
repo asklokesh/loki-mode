@@ -2488,5 +2488,36 @@ await leg("montrics page: the old Results addresses open it at their figure, the
   ok0(none.includes("Nothing delivered yet.") && none.includes("loki start"), "the empty state names the first step");
 });
 
+// Display faults seen on the 13.23.0 demo, each from fixed data.
+await leg("fix U1: a result says what is done, and what is left only when something is", async () => {
+  const model = await import(join(ui, "lib/model.ts"));
+  eq([model.resultSay({ done: "all 3 things asked for are proven", left: "nothing" }), model.resultSay({ done: "two of 3 are proven", left: "1 thing" })], ["All 3 things asked for are proven", "Two of 3 are proven. Left: 1 thing"], "result");
+});
+await leg("fix U2: a taken back change says so with the revert link; steps that read the same are one line", async () => {
+  const W = await import(join(ui, "components/WorkDetail.tsx"));
+  const note = renderToStaticMarkup(createElement(W.TakenBackNote, { back: { at: "2026-12-21T00:00:00Z", by: null, journey: true, revert: "https://github.com/acme/api/pull/9" } }));
+  ok0(note.includes("Taken back") && note.includes("a journey failed on the live app") && note.includes('href="https://github.com/acme/api/pull/9"'), note);
+  const step = (n: number, say: string, by: string | null = null) => ({ n, say, by, ok: true, undone: false });
+  eq(W.sameSteps([step(1, "a"), step(2, "a"), step(3, "a", "ana"), step(4, "b"), step(5, "a")]).map((g: unknown[]) => g.length), [2, 1, 1, 1], "groups");
+});
+await leg("fix U3: several targets are one block that says once what the app is, and no button moves a build when the server listed none", async () => {
+  const A = await import(join(ui, "components/AppDoor.tsx"));
+  const h = renderToStaticMarkup(createElement(A.AppDoors, { repo: "acme/api", notThis: true, doors: ["api", "checkout", "lookup"].map((target) => ({ target, open: null, actions: [] })) }));
+  eq([h.split("not this change").length - 1, (h.match(/data-testid="door-target"/g) ?? []).length, h.includes("Put it")], [1, 3, false], "one block");
+});
+await leg("fix U5: a change on the Delivery tab opens its work in the Hub, the pull request beside it; GitHub is named by its title", async () => {
+  const L = await import(join(ui, "components/Learning.tsx")), gh = await Bun.file(join(ROOT, "loki-ts/src/integrations/github.ts")).text();
+  const d = deliveryFixed() as { state: { on: boolean } };
+  d.state.on = true;
+  const h = renderToStaticMarkup(createElement(L.DeliverSwitchView, { data: d, err: null, busy: false, said: null, onRetry: noop, onOn: noop, onOff: noop }));
+  ok0(/href="#work\/r2"[^>]*>Add an export</.test(h) && /href="https:\/\/github.com\/acme\/api\/pull\/7"[^>]*>Pull request</.test(h), h);
+  ok0(gh.includes('title: "GitHub"'), "the GitHub host has no title");
+});
+await leg("fix U7: a split by repository drops the owner all rows share, and never cuts a name", async () => {
+  const m = await import(join(ui, "components/Montrics.tsx"));
+  eq([m.oneOwner(["a/x", "a/y", "(none)"]), m.oneOwner(["a/x", "b/y"])], ["a", null], "owner");
+  eq([renderToStaticMarkup(createElement("p", null, m.splitName("a/x", "a"))), renderToStaticMarkup(createElement("p", null, m.splitName("b/y", null)))], ['<p><span title="a/x">x</span></p>', '<p><span title="b/y">b/<br/>y</span></p>'], "names");
+});
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

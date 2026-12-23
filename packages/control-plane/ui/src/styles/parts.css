@@ -1,6 +1,6 @@
-/* The shared parts of the Hub (components/Controls, Table, Status, Run, Chart). Token values only: no colour, size, corner or shadow is written here.
-   Every class starts with lk- so these rules never meet the old ones. One rule a line. States are aria attributes where there is one, else is-* classes.
-   The page itself first (html, body), then the parts. Frame: lk-app lk-side lk-nav lk-top lk-crumb lk-page lk-head. Controls: lk-btn lk-menu lk-field lk-in lk-pick lk-box lk-switch lk-seg lk-tabs lk-dialog lk-panel lk-toast.
+/* The Hub's parts (components/Controls, Table, Status, Run, Chart). Token values only.
+   Every class starts with lk- so these never meet the old ones. One rule a line. States: aria attributes, else is-* classes.
+   The page (html, body), then the parts. Frame: lk-app lk-side lk-nav lk-top lk-crumb lk-page lk-head. Controls: lk-btn lk-menu lk-field lk-in lk-pick lk-box lk-switch lk-seg lk-tabs lk-dialog lk-panel lk-toast.
    Table: lk-bar lk-token lk-table lk-rows lk-row. Status: lk-mark lk-count lk-tag lk-empty lk-skel lk-note. Run: lk-steps lk-code lk-diff. Numbers: lk-tiles lk-chart. */
 html,body,#root{height:100%}
 body{margin:0;background:var(--bg);overflow:hidden}
@@ -266,7 +266,8 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-sect,.lk-part{grid-template-columns:minmax(0,1fr)}
 /* a section drawn inside a step that already says its name: no second heading, no second line */
 .lk-sect>.lk-sect{border:0;padding:0} .lk-sect>.lk-each{padding:var(--s-2) 0;gap:var(--s-1)}
-.lk-read.lk-sect{border:0}
+.lk-read.lk-sect,.lk-scroll>:first-child>.lk-sect:first-child{border:0}
+.lk-table.lk-wrap td:first-child{overflow-wrap:anywhere}
 .lk-sect>.lk-sect>h2{display:none}
 .lk-door-act{display:flex;gap:var(--s-2);flex-wrap:wrap}
 .lk-menu .lk-in{margin-bottom:var(--s-1);width:calc(100% - var(--s-1))}

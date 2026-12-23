@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { actOnGoal, doAction, getMe, getQuestionState, HttpError, markSeen, NEED_GROUPS, GROUP_WORDS, postDecision, undoSeen, type Need, type NeedAction, type NeedGroup, type NeedsAnswer, type QuestionState, type RiskView } from "../api";
 import { useAct, useNeeds } from "../lib/data";
 import { pulse } from "../lib/pulse";
-import { safeHttpsHref } from "../lib/model";
+import { safeHttpsHref, resultSay } from "../lib/model";
 import { labelText } from "../lib/pages";
 import { href, questionOf, setQuery, useRoute, withQuery } from "../lib/router";
 import { BulkBar, DataTable, FilterBar, type Column, type Group } from "./Table";
@@ -217,7 +217,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
     return { t: `Answer sent. ${r.applies ?? ""}`.trim(), bad: false };
   } : undefined;
   const asked = n.question && (n.run || goal);
-  const result = l ? [l.done, l.left].filter(Boolean).join(" ") : n.why;
+  const result = l ? resultSay(l) : n.why;
   const rec = n.odd?.record ? (n.odd.record === "edited" ? "Edited record" : "Not signed") : null;
   return (
     <SidePanel title={<span className="lk-mark"><Icon id={icon} tone={tone} /><span>{GROUP_WORDS[g]}</span></span>} full={n.link} onClose={onClose}>

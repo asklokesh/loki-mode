@@ -99,6 +99,7 @@ function row(name: string, expected: unknown, got: unknown): void {
   w.may = false;
   const r = await walk(w, fresh(), "waiting_for_merge");
   row("no confirmed journey means not armed", ["waiting_for_merge", false], [r.state, w.acts.includes("arm")]);
+  row("waiting for a merge does not repeat the reason said one step before", true, r.steps.at(-1).say !== r.steps.at(-2).say);
 }
 {
   const w = world();
@@ -135,6 +136,8 @@ function row(name: string, expected: unknown, got: unknown): void {
   w.acts.length = 0;
   r = await walk(w, r, "taken_back");
   row("a journey breaking live takes back in order", ["taken_back", ["take_back", "revert", "take_kind_back", "pause"]], [r.state, w.acts]);
+  const says: string[] = r.steps.slice(-4).map((x: any) => x.say);
+  row("each act of a take-back has its own sentence", [4, true, true], [new Set(says).size, says[0]!.includes("took the build back from production of web"), says.at(-1)!.includes("delivery of this repository is paused")]);
 }
 {
   const w = world();

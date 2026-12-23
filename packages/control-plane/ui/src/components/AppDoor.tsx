@@ -134,8 +134,30 @@ export function AppDoor({ repo, door, onDone = () => undefined, notThis = false 
   );
 }
 
+/** Every target of one repository as one block: what is said about the app is said once, and each target has its name, its address and its buttons. Pure in its props. */
+export function AppDoors({ repo, doors, notThis = false, onDone = () => undefined }: { repo: string; doors: readonly DoorOf[]; notThis?: boolean; onDone?: () => void }) {
+  if (doors.length === 1) return <AppDoor repo={repo} door={doors[0]!} notThis={notThis} onDone={onDone} />;
+  return (
+    <section className="lk-sect" aria-label="Your app">
+      <h2>Your app</h2>
+      {notThis ? <p className="lk-f3 lk-sm">{NOT_THIS}</p> : null}
+      {doors.map((d) => {
+        const at = safeHttpsHref(d.open?.url);
+        return (
+          <div key={d.target} className="lk-field" data-testid="door-target">
+            <p><b>{d.target}</b>{at ? null : <span className="lk-f2"> No running address was recorded.</span>}</p>
+            {at ? <div className="lk-line"><Button icon="ext" href={at} target="_blank" rel="noopener noreferrer" aria-label={`Open your app: ${d.target}`}>Open your app</Button></div> : null}
+            <DoorActions repo={repo} door={d} onDone={onDone} />
+            {notThis ? null : <LookAfter target={d.target} repo={repo} />}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
 /** The doors of one repository, read from the ship record: for a page that has a repository and no list of deploys (a finished run, a finished goal). Nothing is drawn while it loads; a Hub that cannot say shows one sentence and the way to Deploys. */
-export function RepoDoor({ repo, quiet = false, notThis = false }: { repo: string; /** a page that is not about the app says nothing when there is no door */ quiet?: boolean; notThis?: boolean }) {
+export function RepoDoor({ repo, quiet = false, notThis = false, openOnly = false }: { repo: string; /** a page that is not about the app says nothing when there is no door */ quiet?: boolean; notThis?: boolean; /** the change of this page was taken back: the app can be opened, and no build is moved from here */ openOnly?: boolean }) {
   const [found, setFound] = useState<{ repo: string; doors: DoorOf[] } | null | undefined>(undefined), [n, setN] = useState(0);
   useEffect(() => {
     let live = true;
@@ -148,5 +170,6 @@ export function RepoDoor({ repo, quiet = false, notThis = false }: { repo: strin
   }, [repo, n]);
   if (found === undefined) return null;
   if (!found || found.doors.length === 0) return quiet ? null : <section className="lk-sect"><p className="lk-f2">No running address was recorded.</p><div className="lk-line"><Button href="#deploys">Open Deploys</Button></div></section>;
-  return <>{found.doors.map((d) => <AppDoor key={d.target} repo={found.repo} door={d} notThis={notThis} onDone={() => setN((x) => x + 1)} />)}</>;
+  const doors = openOnly ? found.doors.map((d) => ({ ...d, actions: [] })) : found.doors;
+  return <AppDoors repo={found.repo} doors={doors} notThis={notThis} onDone={() => setN((x) => x + 1)} />;
 }
