@@ -89,7 +89,7 @@ export function Columns({ id, aria, series, items, onOpen, column = "Week from",
                     aria-label={`${it.label}: ${sg.text}, ${series[k]?.name ?? ""}. Show the rows`} onFocus={() => setTip(i)} onBlur={() => setTip(null)} onClick={() => onOpen(sg.rows)}
                     onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(sg.rows); } }} />;
                 })}
-                {besideName && it.beside && it.beside.value > 0 ? <rect className="lk-part" role="button" tabIndex={0} x={cx + bw / 2 + 1} y={y(it.beside.value)} width={bw / 3} height={Math.max(1, y(0) - y(it.beside.value))}
+                {besideName && it.beside && it.beside.value > 0 ? <rect className="lk-beside" role="button" tabIndex={0} x={cx + bw / 2 + 1} y={y(it.beside.value)} width={bw / 3} height={Math.max(1, y(0) - y(it.beside.value))}
                   aria-label={`${it.label}: ${it.beside.text}, ${besideName}. Show the rows`} onFocus={() => setTip(i)} onBlur={() => setTip(null)} onClick={() => onOpen(it.beside!.rows)}
                   onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(it.beside!.rows); } }} /> : null}
                 {i % every === 0 ? <text x={cx} y={h - 6} textAnchor="middle">{it.label}</text> : null}
@@ -99,7 +99,7 @@ export function Columns({ id, aria, series, items, onOpen, column = "Week from",
         </svg>
         {tip !== null && items[tip] ? <div className="lk-tip" style={vars({ "--x": `${L + slot * tip + slot / 2}px` })}>{items[tip]!.label}: {items[tip]!.segments.map((s, k) => `${s.text}${series.length > 1 ? ` ${series[k]?.name ?? ""}` : ""}`).join(", ")}{besideName && items[tip]!.beside ? `, ${items[tip]!.beside!.text} ${besideName}` : ""}</div> : null}
       </div>
-      <div className="lk-legend">{series.map((s, k) => <span key={s.name}>{s.hatch === "dots" ? <svg className="lk-hatchsw" aria-hidden="true"><rect width="100%" height="100%" fill={`url(#${hatch})`} /></svg> : <i className={k ? "lk-two" : undefined} />}{s.name}</span>)}{besideName ? <span><svg className="lk-hatchsw" aria-hidden="true"><rect width="100%" height="100%" className="lk-part" /></svg>{besideName} (narrow column)</span> : null}</div>
+      <div className="lk-legend">{series.map((s, k) => <span key={s.name}>{s.hatch === "dots" ? <svg className="lk-hatchsw" aria-hidden="true"><rect width="100%" height="100%" fill={`url(#${hatch})`} /></svg> : <i className={k ? "lk-two" : undefined} />}{s.name}</span>)}{besideName ? <span><svg className="lk-hatchsw" aria-hidden="true"><rect width="100%" height="100%" className="lk-beside" /></svg>{besideName} (narrow column)</span> : null}</div>
       <details className="lk-asTable"><summary>The same as a table</summary>{table}</details>
     </>
   );

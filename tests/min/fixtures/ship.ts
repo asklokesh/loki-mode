@@ -1465,6 +1465,34 @@ await leg("J7 a journey of a feature that is not live yet takes nothing back and
   }
 });
 
+await leg("J8 one look at the live app holds for its minutes, not past a new build; a look that could not tell is not kept; waiting changes take turns", async () => { // plant: ask on each pass; keep a look that could not tell; look at all
+  const { inTurn, liveNowAndThen } = await import(src("ship/deliver_local.ts"));
+  const { newRecord } = await import(src("ship/deliver.ts"));
+  const dir = withJourney(), record = place(dir).recordDir;
+  mkdirSync(join(record, "deliver"), { recursive: true });
+  eq((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, true, "on");
+  let asked = 0, tells = false;
+  const real = async () => (asked++, tells ? { ok: true, value: { may: true, reasons: [] } } : { ok: false, reason: "no answer", retryable: true });
+  const look = liveNowAndThen(dir, process.env, record, real);
+  await look("live"); await look("live");
+  eq(asked, 2, "could not tell: asked again");
+  tells = true;
+  await look("live"); await look("live");
+  eq(asked, 3, "kept");
+  await look("abc");
+  eq(asked, 4, "a commit is always asked");
+  const commit = head(dir);
+  ledger.appendShip(record, { id: ledger.newShipId(new Date()), kind: "deploy", at: new Date().toISOString(), target: "web", environment: "production", commit, by: "Dana", data: { end: "accepted", rehearsal: true, now: { commit, state: "live", healthy: true, url: null }, verified: true } });
+  await look("live");
+  eq(asked, 5, "a new build is asked at once");
+  await liveNowAndThen(dir, { ...process.env, LOKI_JOURNEYS_EVERY: "0" }, record, real)("live");
+  eq(asked, 6, "0 asks each time");
+  const all = Array.from({ length: 23 }, (_, i) => ({ ...newRecord({ repo: "acme/web", change: String(i), pr_url: `https://github.com/acme/web/pull/${i}`, branch: "loki/x", base: "main", title: "t", head: "aaa", run_id: null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, targets: [], now: new Date() }), state: i ? "waiting_for_merge" : "watching" }));
+  const seen = new Set<string>();
+  for (let m = 0; m < 3; m++) { const got = inTurn(all, m * 60_000); eq([got.length, got.some((r: { change: string }) => r.change === "0")], [11, true], `pass ${m}`); for (const r of got) seen.add(r.change); }
+  eq(seen.size, 23, "each had its turn");
+});
+
 server.stop(true);
 __setJudgeCallForTests(null);
 console.log(lines.join("\n"));

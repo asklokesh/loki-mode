@@ -78,7 +78,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", 
   const github = name.includes("/") ? `https://github.com/${name}` : null;
   const facts = (
     <>
-      {work ? <span>{work.length} pieces of work</span> : null}
+      {work ? <span>{work.length} {work.length === 1 ? "piece" : "pieces"} of work</span> : null}
       {d.runners && d.runners.length ? <a href={withQuery(href.hub("runners"), { repo: name, include_gone: "1" })}>{d.runners.length} runner{d.runners.length === 1 ? "" : "s"}{gone ? `, ${gone} gone` : ""}</a> : null}
     </>
   );
@@ -139,6 +139,6 @@ export function Repo({ name, folder = false, onShowWork, onHandIn, tick = 0, tab
   }, [name]);
   useEffect(() => { if (!name) return; let alive = true; getRunners({ repo: name, include_gone: "1" }).then((r) => { if (alive) setD((o) => ({ ...o, runners: r.runners })); }).catch(() => { if (alive) setD((o) => ({ ...o, runners: null })); }); return () => { alive = false; }; }, [name, tick]);
   return <RepoView name={name} d={d} onShowWork={onShowWork} onHandIn={onHandIn} tab={tab} onRetry={() => setAgain((n) => n + 1)}
-    checks={tab === "checks" && !folder ? <><Journeys key={name} repo={name} /><Checks tick={tick} repo={name} /></> : null} knowledge={tab === "knowledge" ? <><Learning key={name} repo={name} /><Knowledge repo={name} /></> : null} delivery={tab !== "delivery" ? null : name.includes("/") && !folder ? <Delivery key={name} repo={name} /> : <Empty icon="ship" title="Nothing to deliver from here">Loki recorded no code host for this folder, so it has no pull requests to take to live.</Empty>} moves={tab === "moves" ? <Moves repo={name} /> : null} wide={tab === "work" && !folder ? <WideForRepo repo={name} /> : null}
+    checks={tab === "checks" && !folder ? <><Journeys key={name} repo={name} /><Checks tick={tick} repo={name} /></> : null} knowledge={tab === "knowledge" ? <>{name.includes("/") && !folder ? <Learning key={name} repo={name} /> : <Empty icon="book" title="Nothing to learn from here yet">Loki learns from what became of its pull requests, and this folder has no code host.</Empty>}<Knowledge repo={name} /></> : null} delivery={tab !== "delivery" ? null : name.includes("/") && !folder ? <Delivery key={name} repo={name} /> : <Empty icon="ship" title="Nothing to deliver from here">Loki recorded no code host for this folder, so it has no pull requests to take to live.</Empty>} moves={tab === "moves" ? <Moves repo={name} /> : null} wide={tab === "work" && !folder ? <WideForRepo repo={name} /> : null}
     issues={folder ? <Empty icon="list" title="No issues to list">Loki recorded no GitHub repository for this folder, so it has no issues to list.</Empty> : issuesCard(name)} />;
 }

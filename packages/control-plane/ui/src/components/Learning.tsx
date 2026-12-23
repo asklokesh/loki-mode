@@ -34,6 +34,9 @@ function NoteRow({ c, act, busy, onAct }: { c: CandidateView; act: boolean; busy
   );
 }
 
+/** A kind with no record at all: said once for all of them, not a row each. A kind that always needs a person says so in its own row. */
+const isNew = (k: AloneKind, log: readonly AloneLine[]): boolean => !k.allowed && !k.can.length && !k.taken_back && k.record.settled === 0 && /settled/.test(k.say) && !log.some((l) => l.category === k.category);
+
 function KindRow({ k, log, act, busy, onAct }: { k: AloneKind; log: AloneLine[]; act: boolean; busy: boolean; onAct: (a: LearningAct, id: string) => void }) {
   return (
     <div className="lk-sect lk-each" data-testid="alone-kind">
@@ -163,7 +166,7 @@ export function LearningView({ data, err, busy, said, onRetry, onAct, delivery =
         {alone ? <>
           <p>{alone.say}</p>
           {act && alone.kinds.some((k) => k.can.includes("allow")) ? <Note>{ALLOW_MEANS}</Note> : null}
-          {alone.kinds.length ? alone.kinds.map((k) => <KindRow key={k.category} k={k} log={alone.log.filter((l) => l.category === k.category)} act={act} busy={busy} onAct={onAct} />) : <Empty title="No kind of change yet" action={again}>Loki merges nothing by itself here.</Empty>}
+          {alone.kinds.length ? <>{alone.kinds.filter((k) => !isNew(k, alone.log)).map((k) => <KindRow key={k.category} k={k} log={alone.log.filter((l) => l.category === k.category)} act={act} busy={busy} onAct={onAct} />)}{(() => { const fresh = alone.kinds.filter((k) => isNew(k, alone.log)).map((k) => k.category); return fresh.length ? <p data-testid="alone-new" className="lk-f2">{fresh.length === 1 ? "This kind has no settled change yet and needs a reviewer" : "These kinds have no settled change yet and need a reviewer"}: {fresh.join(", ")}.</p> : null; })()}</> : <Empty title="No kind of change yet" action={again}>Loki merges nothing by itself here.</Empty>}
         </> : unread(data.alone_say ?? "")}
         {delivery}
       </section>

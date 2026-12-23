@@ -427,6 +427,49 @@ export function passRuns(record: string): boolean {
   }
 }
 
+/** How many minutes one look at the live app holds: the journeys make real requests there, and a pass comes every minute. LOKI_JOURNEYS_EVERY=0 looks at each pass. */
+const JOURNEYS_EVERY = 10;
+/** The journeys on what is live, asked again only when the time is over, or when a build, a target or a journey changed. An answer that could not tell is not kept. */
+export function liveNowAndThen(repoDir: string, env: NodeJS.ProcessEnv, record: string, ask: DeliverDeps["journeys"]): DeliverDeps["journeys"] {
+  const file = join(record, "deliver", "live.seen"); // not .json: those are the changes
+  const raw = (env["LOKI_JOURNEYS_EVERY"] ?? "").trim();
+  const every = (/^\d{1,5}$/.test(raw) ? Number(raw) : JOURNEYS_EVERY) * 60_000;
+  type Kept = Record<string, { key: string; at: number; answer: Awaited<ReturnType<DeliverDeps["journeys"]>> }>;
+  const read = (): Kept => {
+    try {
+      return JSON.parse(readFileSync(file, "utf8")) as Kept;
+    } catch {
+      return {};
+    }
+  };
+  return async (at, first) => {
+    if (at !== "live" || every === 0) return ask(at, first);
+    const slot = first ? "before" : "watch";
+    const p = placeOf(repoDir, env);
+    const builds = deliverState(repoDir, env).targets.map((n) => {
+      const t = p.policy.targets.find((x) => x.name === n);
+      return [n, t ? (thereIn(p, t, t.environments.includes("production") ? "production" : "staging")?.commit ?? null) : null];
+    });
+    const key = JSON.stringify([builds, journeysState(repoDir, env).journeys.map((j) => [j.id, j.sha256, j.state, j.counts])]);
+    const had = read()[slot];
+    const age = had ? Date.now() - had.at : -1;
+    if (had && had.key === key && age >= 0 && age < every) return had.answer;
+    const answer = await ask(at, first);
+    if (answer.ok) writeFileSync(file, JSON.stringify({ ...read(), [slot]: { key, at: Date.now(), answer } }), { mode: 0o600 });
+    return answer;
+  };
+}
+
+/** Changes that only wait for a person's merge are looked at ten in a pass, in turn, so a long list does not use up what the code host allows in an hour. */
+const WAITING_PER_PASS = 10;
+export function inTurn(due: readonly DeliveryRecord[], now: number): DeliveryRecord[] {
+  const waiting = due.filter((r) => r.state === "waiting_for_merge" && !mayBeArmed(r) && r.intent === null);
+  if (waiting.length <= WAITING_PER_PASS) return [...due];
+  const from = (Math.floor(now / 60_000) * WAITING_PER_PASS) % waiting.length;
+  const turn = new Set(Array.from({ length: WAITING_PER_PASS }, (_, i) => waiting[(from + i) % waiting.length]!.change));
+  return due.filter((r) => !waiting.includes(r) || turn.has(r.change));
+}
+
 /** One pass at a time per repository; each record that has not ended gets one step. */
 export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; say: string; steps: PassStep[] }> {
   const record = shipRecordDir(repoDir, env);
@@ -441,13 +484,14 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
   const steps: PassStep[] = [];
   const failed: string[] = [];
   try {
-    const deps = localDeps(repoDir, env);
+    const real = localDeps(repoDir, env);
+    const deps: DeliverDeps = { ...real, journeys: liveNowAndThen(repoDir, env, record, real.journeys) };
     if (deps.state().on) {
       const why = await takeIn(repoDir, env, record);
       if (why) failed.push(`The open pull requests could not be read: ${why}`);
     }
     // the change merged last goes first: it is the build that is there now, so a journey that breaks is laid to it and not to an older change
-    const due = readRecords(record).filter((x) => !ended(x)).sort((a, b) => (b.merged_at ?? "").localeCompare(a.merged_at ?? "") || a.opened_at.localeCompare(b.opened_at)).map((x) => x.change);
+    const due = inTurn(readRecords(record).filter((x) => !ended(x)), Date.now()).sort((a, b) => (b.merged_at ?? "").localeCompare(a.merged_at ?? "") || a.opened_at.localeCompare(b.opened_at)).map((x) => x.change);
     for (const change of due) {
       const r = readRecords(record).find((x) => x.change === change); // read again: a pass is long, and a person may have undone it meanwhile
       if (!r || ended(r)) continue;
@@ -474,7 +518,7 @@ export type DeliveryAsks = Pick<DeliveryView, "repo" | "state" | "say" | "change
 export const WILL: readonly string[] = [
   "Answer review comments and failed checks on the pull requests Loki opened, and keep their branches up to date.",
   "Report on each commit whether it may merge without a reviewer, and ask the code host to merge it when your rules allow that.",
-  "Put a merged and VERIFIED build in preview and then staging, and watch it once it is live.",
+  "Put a merged and VERIFIED build in preview and then staging, and run its journeys on the live app every 10 minutes once it is there.",
   "Take a build back, open a revert pull request and pause delivery when a confirmed journey fails on what is live.",
 ];
 export const STILL_YOURS: readonly string[] = [

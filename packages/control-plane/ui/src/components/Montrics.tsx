@@ -76,11 +76,13 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
   const offered: (readonly [string, string])[] = [...BYS.slice(0, 1), ...(orgs || by === "org" ? [["org", "Organisation"] as const] : []), ...BYS.slice(1), ...(people ? [["person", "People"] as const] : [])];
   const tabs = offered.map(([id, label]) => ({ id, label, href: withQuery("#montrics", { ...here, by: id === "repo" ? null : id }) }));
   const head = tabs.find((t) => t.id === by)?.label ?? "Repository";
-  const link = (f: Figure): React.ReactNode => <button type="button" className="lk-link" aria-label={`${f.name}: ${f.text}. Show the rows`} onClick={() => open(f.rows)}>{f.text}</button>;
+  const link = (f: Figure, text = f.text): React.ReactNode => <button type="button" className="lk-link" title={text === f.text ? undefined : f.text} aria-label={`${f.name}: ${f.text}. Show the rows`} onClick={() => open(f.rows)}>{text}</button>;
+  // under 10 settled changes the server answers a sentence: the cell keeps its count, the title and the label the whole sentence
+  const short = (t: string): string => (/^Not enough yet/.test(t) ? /\d+ of \d+/.exec(t)?.[0] ?? "None yet" : t);
   const cols: Column<SplitRow>[] = [
     { key: "name", label: head, cell: (r) => r.name ?? r.key },
     { key: "delivered", label: "Delivered", num: true, cell: (r) => link(r.delivered) },
-    { key: "kept", label: "Merged as delivered and stood", num: true, cell: (r) => link(r.kept) },
+    { key: "kept", label: "Merged as delivered and stood", num: true, cell: (r) => link(r.kept, short(r.kept.text)) },
     { key: "per", label: "Per delivered piece", num: true, from: 1280, cell: (r) => r.per_delivered },
     { key: "time", label: "Time to delivered", num: true, from: 1280, cell: (r) => r.time },
     { key: "waiting", label: "Waiting now", num: true, cell: (r) => link(r.waiting) },

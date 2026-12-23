@@ -19,6 +19,8 @@ import { runCollect } from "./spawn.ts";
 import { openStops } from "./stopper.ts";
 
 export const FOLLOW_EVERY_MS = 6 * 3_600_000;
+/** The same for a repository whose delivery is on. The delivery step itself sees a merge within a minute; this is the wider read, which asks the code host about every recent pull request. */
+export const FOLLOW_DELIVERING_MS = 15 * 60_000;
 const BY = "loki-control";
 
 // kept in memory: a restarted Hub reads again, which costs only forge reads
@@ -117,7 +119,7 @@ export async function followLocal(db: Db, o: { now?: number; refresh?: typeof re
     process.stderr.write(`loki-control: pull requests of ${name} not read: ${why}\n`);
   };
   for (const r of listedRepos(db, env)) { // the repositories the Hub lists: a temporary or test folder is never followed
-    if (!delivering.has(r.realpath) && now - (last.get(r.sourceId) ?? -Infinity) < FOLLOW_EVERY_MS) continue;
+    if (now - (last.get(r.sourceId) ?? -Infinity) < (delivering.has(r.realpath) ? FOLLOW_DELIVERING_MS : FOLLOW_EVERY_MS)) continue;
     last.set(r.sourceId, now);
     try {
       const key = repoId(r.realpath).key;
