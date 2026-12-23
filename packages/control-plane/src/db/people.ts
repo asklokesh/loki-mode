@@ -17,7 +17,7 @@ export const GIVEN_ROLES = ["admin", "operator", "member", "viewer"] as const;
 type GivenRole = (typeof GIVEN_ROLES)[number];
 const isGiven = (r: unknown): r is GivenRole => (GIVEN_ROLES as readonly unknown[]).includes(r);
 
-export interface Provider { orgId: string; kind: "oidc" | "saml"; issuer: string; clientId: string | null; secretRef: string | null; ssoUrl: string | null; idpCert: string | null; baseUrl: string; defaultRole: GivenRole | null; groupClaim: string; groupRoles: Record<string, GivenRole> }
+export interface Provider { orgId: string; kind: "oidc" | "saml"; issuer: string; clientId: string | null; secretRef: string | null; ssoUrl: string | null; idpCert: string | null; baseUrl: string; defaultRole: GivenRole | null; groupClaim: string; groupRoles: Record<string, GivenRole>; /** the group roles could not be read: no group and no default gives a role */ unreadable?: true }
 
 const refuse = (m: string): never => { throw new TenancyError(m); };
 const isLoopback = (u: URL): boolean => ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname);
@@ -30,11 +30,19 @@ function address(what: string, raw: string): string {
   return raw.replace(/\/+$/, "");
 }
 
+// The JSON cells of one organisation's settings. A cell that is not JSON, or not the shape that was written, is null: it never widens anyone's access.
+const cell = (v: unknown): unknown => { try { return typeof v === "string" ? JSON.parse(v) as unknown : undefined; } catch { return undefined; } };
+const objectCell = (v: unknown): Record<string, unknown> | null => { const o = cell(v); return o && typeof o === "object" && !Array.isArray(o) ? o as Record<string, unknown> : null; };
+const rolesCell = (v: unknown): Record<string, GivenRole> | null => { const o = objectCell(v); return o && Object.values(o).every(isGiven) ? o as Record<string, GivenRole> : null; };
+const domainsCell = (v: unknown): string[] | null => { const d = cell(v); return Array.isArray(d) && d.every((x) => typeof x === "string") ? d : null; };
+
 export function getProvider(db: Db, orgId: string): Provider | null {
   const r = db.select().from(ssoProviders).where(eq(ssoProviders.orgId, orgId)).get();
   if (!r || r.baseUrl === "") return null; // settings kept for a first test (saveDraft) are no provider yet
-  const roles = JSON.parse(r.groupRoles) as Record<string, unknown>;
-  return { ...r, kind: r.kind === "saml" ? "saml" : "oidc", defaultRole: isGiven(r.defaultRole) ? r.defaultRole : null, groupRoles: Object.fromEntries(Object.entries(roles).filter((x): x is [string, GivenRole] => isGiven(x[1]))) };
+  const roles = rolesCell(r.groupRoles), defaultRole = isGiven(r.defaultRole) ? r.defaultRole : null;
+  // no role at all is never written (checkProvider), so it is damage too
+  const unreadable = !roles || (!defaultRole && Object.keys(roles).length === 0);
+  return { ...r, kind: r.kind === "saml" ? "saml" : "oidc", defaultRole, groupRoles: roles ?? {}, ...(unreadable ? { unreadable: true as const } : {}) };
 }
 export const providerOrgs = (db: Db): string[] => db.select({ o: ssoProviders.orgId }).from(ssoProviders).where(ne(ssoProviders.baseUrl, "")).orderBy(ssoProviders.orgId).all().map((r) => r.o);
 export const removeProvider = (db: Db, orgId: string): boolean => db.delete(ssoProviders).where(eq(ssoProviders.orgId, orgId)).returning().all().length > 0;
@@ -69,7 +77,8 @@ const providerFrom = (row: ReturnType<typeof checkProvider>): Provider => ({ ...
 /** Checks and saves one organisation's provider, live at once. Sign-ins that had no end by time get one: a provider now keeps the people. */
 export function setProvider(db: Db, orgId: string, b: ProviderIn, at = new Date()): Provider {
   const row = checkProvider(orgId, b, at);
-  db.insert(ssoProviders).values(row).onConflictDoUpdate({ target: ssoProviders.orgId, set: row }).run();
+  // settings written live replace the ones that waited, and a kept test that cannot be read
+  db.insert(ssoProviders).values(row).onConflictDoUpdate({ target: ssoProviders.orgId, set: { ...row, draft: null, ...(lastTest(db, orgId) ? {} : { lastTest: null }) } }).run();
   limitSessions(db, orgId, at);
   return getProvider(db, orgId)!;
 }
@@ -82,13 +91,34 @@ export function printOf(p: Provider): string {
   return sha256(JSON.stringify([p.kind, p.issuer, p.clientId, p.secretRef, p.ssoUrl, p.idpCert, p.baseUrl, p.defaultRole, p.groupClaim, roles]));
 }
 export interface Tested { at: string; by: string; ok: boolean; email: string | null; name: string | null; groups: string[]; role: string | null; error: string | null; detail: string | null; draft_sha256: string }
-interface Facts { domains: string | null; required: number | null; draft: string | null; last_test: string | null }
-const factsOf = (db: Db, orgId: string): Facts | null => (db.$client.query("select domains, required, draft, last_test from sso_providers where org_id = ?").get(orgId) as Facts | null) ?? null;
-const parsed = <T>(v: string | null | undefined): T | null => { try { return v ? JSON.parse(v) as T : null; } catch { return null; } };
-export const domainsOf = (db: Db, orgId: string): string[] => { const d = parsed<unknown>(factsOf(db, orgId)?.domains); return Array.isArray(d) ? d.filter((x): x is string => typeof x === "string") : []; };
-export const isRequired = (db: Db, orgId: string): boolean => factsOf(db, orgId)?.required === 1;
-export const draftOf = (db: Db, orgId: string): ProviderIn | null => parsed<ProviderIn>(factsOf(db, orgId)?.draft);
-export const lastTest = (db: Db, orgId: string): Tested | null => parsed<Tested>(factsOf(db, orgId)?.last_test);
+interface Facts { base_url: string; domains: unknown; required: unknown; draft: unknown; last_test: unknown }
+const factsOf = (db: Db, orgId: string): Facts | null => (db.$client.query("select base_url, domains, required, draft, last_test from sso_providers where org_id = ?").get(orgId) as Facts | null) ?? null;
+export const domainsOf = (db: Db, orgId: string): string[] => domainsCell(factsOf(db, orgId)?.domains) ?? [];
+/** Anything but a plain "no" holds: a damaged cell never lets people in another way. */
+export const isRequired = (db: Db, orgId: string): boolean => { const f = factsOf(db, orgId); return !!f && f.base_url !== "" && f.required !== 0; };
+/** The draft as it was saved; null when there is none, or when what is stored is no settings any more. */
+export function draftOf(db: Db, orgId: string): ProviderIn | null {
+  const d = objectCell(factsOf(db, orgId)?.draft) as ProviderIn | null;
+  if (!d) return null;
+  try { checkProvider(orgId, d); } catch (e) { if (e instanceof TenancyError || e instanceof TypeError) return null; throw e; }
+  return d;
+}
+export function lastTest(db: Db, orgId: string): Tested | null {
+  const t = objectCell(factsOf(db, orgId)?.last_test);
+  return t && typeof t.ok === "boolean" && typeof t.at === "string" && typeof t.draft_sha256 === "string" && Array.isArray(t.groups) && t.groups.every((g) => typeof g === "string") ? t as unknown as Tested : null;
+}
+/** What of an organisation's sign-in settings cannot be read, in the words of its settings page. */
+export function unreadableSettings(db: Db, orgId: string): string[] {
+  const f = factsOf(db, orgId), stored = (v: unknown): boolean => v !== null && v !== undefined;
+  if (!f) return [];
+  return [
+    ...(getProvider(db, orgId)?.unreadable ? ["the roles of the groups"] : []),
+    ...(domainsCell(f.domains) ? [] : ["the e-mail domains"]),
+    ...(stored(f.draft) && !draftOf(db, orgId) ? ["the settings that wait for a test"] : []),
+    ...(stored(f.last_test) && !lastTest(db, orgId) ? ["the last test"] : []),
+    ...(f.required === 0 || f.required === 1 ? [] : ["whether everyone must use it, so it is required"]),
+  ];
+}
 /** The provider a draft would make, or null when there is no draft. */
 export function draftProvider(db: Db, orgId: string): Provider | null {
   const d = draftOf(db, orgId);
@@ -118,14 +148,15 @@ export function setDomains(db: Db, orgId: string, list: unknown): string[] {
   if (!Array.isArray(list) || list.length > 200) refuse("domains must be a list of e-mail domains, such as acme.com");
   const clean = [...new Set((list as unknown[]).map((d) => (typeof d === "string" ? d.trim().toLowerCase().replace(/^@/, "") : "")))];
   for (const d of clean) if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/.test(d)) refuse(`'${String(d).slice(0, 80)}' is not an e-mail domain; write it like acme.com`);
-  for (const r of db.$client.query("select org_id, domains from sso_providers where org_id <> ?").all(orgId) as { org_id: string; domains: string | null }[]) {
-    const held = parsed<string[]>(r.domains) ?? [], clash = clean.find((d) => held.includes(d));
+  for (const r of db.$client.query("select org_id, domains from sso_providers where org_id <> ?").all(orgId) as { org_id: string; domains: unknown }[]) {
+    const held = domainsCell(r.domains), clash = held && clean.find((d) => held.includes(d));
+    if (!held && clean.length) refuse(`the e-mail domains of the organisation ${r.org_id} could not be read, so no domain can be taken until they are saved again`);
     if (clash) refuse(`${clash} already belongs to another organisation`);
   }
   db.$client.query("update sso_providers set domains = ? where org_id = ?").run(JSON.stringify(clean), orgId);
   return clean;
 }
-const everyDomain = (db: Db): { org: string; domains: string[] }[] => (db.$client.query("select org_id, domains from sso_providers order by org_id").all() as { org_id: string; domains: string | null }[]).map((r) => ({ org: r.org_id, domains: parsed<string[]>(r.domains) ?? [] }));
+const everyDomain = (db: Db): { org: string; domains: string[] }[] => (db.$client.query("select org_id, domains from sso_providers order by org_id").all() as { org_id: string; domains: unknown }[]).map((r) => ({ org: r.org_id, domains: domainsCell(r.domains) ?? [] }));
 /** True when any organisation named a domain: then the sign-in page asks for a work e-mail. */
 export const domainsSet = (db: Db): boolean => everyDomain(db).some((r) => r.domains.length > 0);
 const startUrl = (p: Provider): string => `${p.baseUrl}/auth/login?org=${encodeURIComponent(p.orgId)}`;
@@ -192,6 +223,7 @@ export function readSecret(ref: string | null, env: NodeJS.ProcessEnv = process.
 
 /** The strongest role the groups give, else the default; null when neither gives one. */
 export function roleFor(p: Provider, groups: readonly string[]): GivenRole | null {
+  if (p.unreadable) return null; // a group may have given less than the default, so neither is given
   const given = groups.map((g) => (Object.hasOwn(p.groupRoles, g) ? p.groupRoles[g] : undefined));
   return GIVEN_ROLES.find((r) => given.includes(r)) ?? p.defaultRole;
 }
@@ -204,7 +236,7 @@ const roleNow = (db: Db, orgId: string, userId: string): string | null => db.sel
 /** Gives a provisioned member the role their groups give now. An owner stays one, and without group roles a role an admin set stays. */
 export function settleRole(db: Db, orgId: string, userId: string, groups: readonly string[] = groupsOf(db, orgId, userId)): string | null {
   const p = getProvider(db, orgId), now = roleNow(db, orgId, userId);
-  if (now === "owner" || (now && (!p || Object.keys(p.groupRoles).length === 0))) return now;
+  if (now === "owner" || p?.unreadable || (now && (!p || Object.keys(p.groupRoles).length === 0))) return now;
   const role = p ? roleFor(p, groups) : "viewer";
   if (role) { setMembership(db, { orgId, userId, role }); takeBackInvites(db, orgId, userId); }
   else if (now) endMembership(db, orgId, userId, new Date());
@@ -281,9 +313,11 @@ export function newToHub(db: Db, email: string): boolean {
   return !db.select({ u: memberships.userId }).from(memberships).where(sql`lower(${memberships.userId}) = ${at}`).get()
     && !db.select({ u: identities.userId }).from(identities).where(sql`lower(${identities.userId}) = ${at} or lower(${identities.email}) = ${at}`).get()
     // asked through db.all, which a transaction has too (everyDomain reads the client)
-    && !db.all<{ domains: string | null }>(sql`select domains from sso_providers`).some((r) => (parsed<string[]>(r.domains) ?? []).includes(domain));
+    // a list that cannot be read may name this domain, so no typed address is taken while one is damaged
+    && !db.all<{ domains: unknown }>(sql`select domains from sso_providers`).some((r) => domainsCell(r.domains)?.includes(domain) ?? true);
 }
 
+export const SETTINGS_UNREADABLE = "the sign-in settings of this organisation could not be read, so nobody new is let in; ask an admin to save them again";
 export interface Assertion { subject: string; email: string; name: string | null; groups: string[] }
 /** Lets in the person a provider vouched for, or throws the reason in plain words. The person is known by the provider's own id for them once they have
  *  signed in; the address only decides who they are the first time. */
@@ -307,7 +341,7 @@ export function signIn(db: Db, orgId: string, who: Assertion, at = new Date()): 
     tx.delete(apiTokens).where(and(eq(apiTokens.orgId, orgId), eq(apiTokens.userId, userId), like(apiTokens.name, "signin-%"), isNotNull(apiTokens.expiresAt), lt(apiTokens.expiresAt, stamp))).run();
     return { userId, role, session: createToken(tx, { orgId, name: `signin-${randomBytes(8).toString("hex")}`, userId, expiresMs: SESSION_MS, at }) };
   });
-  if (!done.role || !done.session) return refuse(`${done.userId} is in no group that has a role in this organisation`);
+  if (!done.role || !done.session) return refuse(getProvider(db, orgId)?.unreadable ? SETTINGS_UNREADABLE : `${done.userId} is in no group that has a role in this organisation`);
   return { userId: done.userId, role: done.role, session: done.session };
 }
 

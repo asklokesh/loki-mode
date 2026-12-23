@@ -52,7 +52,7 @@ export function mount(ctx: RouteCtx): void {
 
   const shown = (r: typeof savedViews.$inferSelect, me: string) => {
     let query: unknown = {};
-    try { query = JSON.parse(r.query); } catch { /* kept as an empty filter */ }
+    try { const v: unknown = JSON.parse(r.query); if (v !== null && typeof v === "object" && !Array.isArray(v)) query = v; } catch { /* kept as an empty filter */ }
     return { id: r.id, page: r.page, name: r.name, query, shared: r.shared === 1, mine: r.person === me, by: r.person === me ? null : r.person, updated_at: r.updatedAt };
   };
   app.get("/v1/views", (c) => {

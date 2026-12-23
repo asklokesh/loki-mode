@@ -455,6 +455,32 @@ await leg("company sign-in required ends the computers people connected, and a p
   eq([(await api(h, "GET", "/v1/whoami", pc)).status, (await api(h, "PUT", "/v1/org/sign-in?org=acme", OWNER, { required: true })).status, (await api(h, "GET", "/v1/whoami", pc)).status], [200, 200, 401], "the computer is out once the company sign-in is required");
   h.stop();
 });
+await leg("a damaged cell of the sign-in settings: no 500, no more access than before, required stays, the page says so and saving mends it", async () => {
+  const h = hub(); ORG(h); const roles = { group_roles: { devs: "operator" } };
+  await oidcOn(h, "acme", roles); await api(h, "PUT", "/v1/org/sign-in?org=acme", OWNER, { domains: ["acme.example"] });
+  const sql = h.db.$client, read = () => api(h, "GET", "/v1/org/sign-in?org=acme", OWNER), found = async () => (await (await fetch(`${h.url}/auth/discover`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "a@acme.example" }) })).json() as { url: string | null }).url;
+  const before = await oidcIn(h, { sub: "u-1", email: "mia@acme.example", groups: ["devs"] }); ok(before.token, "signed in before");
+  for (const [col, values] of [["group_roles", ['{"dev', "[]", "5", '"x"', "null", '{"devs":"owner"}']], ["domains", ["{}", "5", '"xacme.example"', "null", "[1"]], ["draft", ["{}", "[]", "5", '"x"', "{"]], ["last_test", ["{}", "[]", "5", '"x"', "{"]]] as [string, string[]][]) {
+    const was = (sql.query(`select ${col} v from sso_providers`).get() as { v: string | null }).v;
+    for (const v of values) {
+      sql.query(`update sso_providers set ${col} = ?, required = 1`).run(v);
+      const w = `${col}=${v}`, r = await read();
+      eq([r.status, r.json.required, typeof r.json.unreadable], [200, true, "string"], `${w}: the page`);
+      ok((await fetch(`${h.url}/auth/login`, { redirect: "manual" })).status < 500, `${w}: login`);
+      eq((await api(h, "POST", "/v1/org/sign-in/test?org=acme", OWNER, {})).status, 200, `${w}: a test can be asked for`);
+      eq(await found() === null, col === "domains", `${w}: discover`);
+    }
+    sql.query(`update sso_providers set ${col} = ?, required = 0`).run(was);
+  }
+  sql.query("update sso_providers set group_roles = substr(group_roles, 1, 5)").run();
+  const fresh = await oidcIn(h, { sub: "u-2", email: "new@acme.example", groups: ["devs"] });
+  eq([fresh.token, fresh.where.startsWith("/#signin?why=not_allowed")], ["", true], "nobody new is let in, by a group or by the default");
+  const known = await oidcIn(h, { sub: "u-1", email: "mia@acme.example", groups: ["devs"] });
+  eq((await api(h, "GET", "/v1/whoami", known.token)).json.role, "operator", "a member keeps the role they have");
+  const saved = await oidcOn(h, "acme", { ...roles, wait: true });
+  eq([saved.status, saved.json.unreadable, saved.json.draft, saved.json.provider.group_roles], [200, null, null, { devs: "operator" }], "saving again mends it");
+  h.stop();
+});
 idpServer.stop(true);
 for (const l of out) console.log(l);
 process.exit(0);

@@ -1705,6 +1705,76 @@ await leg("crash: a damaged cell never takes a page down, its work is left out a
   }
 });
 
+await leg("crash: a stored job of the wrong shape takes no page down, says it cannot be read and never looks healthy", async () => {
+  const t = mk(), sql = (t.db as any).$client;
+  sql.query("insert into lines (id, org_id, repo, name, file, spec, spec_sha256, off, first_read_at, read_at) values ('l1', 'main', 'acme/api', 'nightly', 'loki/jobs/nightly.json', '{}', 'abc', 0, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')").run();
+  for (const spec of ["{}", "[]", "5", '"x"', "null", '{"when":null}', '{"when":{}}', "{"]) {
+    sql.query("update lines set spec = ?").run(spec);
+    for (const p of ["/v1/work", "/v1/needs", "/v1/montrics", "/v1/jobs"]) eq((await call(t, p)).status, 200, `${spec}: ${p}`);
+    const j = (await call(t, "/v1/jobs")).json.jobs[0];
+    eq([j.lamp, j.waits, j.on_by, j.next_due, j.actions.map((x: any) => x.id)], ["red", null, null, null, ["off"]], `${spec}: the job`);
+    ok(String(j.lamp_why).includes("cannot be read"), `${spec}: why: ${j.lamp_why}`);
+  }
+  t.close();
+});
+
+await leg("crash: every stored JSON cell, set to the wrong shape, leaves every page up and nothing reading better than before", async () => {
+  const dir = join(T, "crash-shape"); mkdirSync(join(dir, "repo"), { recursive: true });
+  const app = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, token: OWNER, tenancy: true, queue: true, gh: undefined, ghImpl: (async () => ({ code: 1, stdout: "", stderr: "stub" })) as never });
+  const t = app as App, sql = (t.db as any).$client, now = new Date().toISOString(), later = new Date(Date.now() + 86_400_000).toISOString();
+  const post = async (body: unknown) => t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json", authorization: `Bearer ${OWNER}` }, body: JSON.stringify(body) }), LOOP);
+  await post({ source: "s1", run_id: "cut-1", events: runEvents("cut-1", { repo: "acme/api", issue: "acme/api#1", title: "One", verdict: "VERIFIED", sealed: true }) });
+  await post({ source: "s1", run_id: "cut-2", events: runEvents("cut-2", { repo: "acme/api", issue: "acme/api#2", title: "Two", verdict: "FAILED" }) });
+  /** A row with what is given and an empty value for every other column that wants one. */
+  const add = (table: string, given: Record<string, unknown>) => {
+    const cols = sql.query(`pragma table_info(${table})`).all() as { name: string; type: string; notnull: number; dflt_value: unknown; pk: number }[];
+    const row: Record<string, unknown> = { ...given };
+    for (const c of cols) if (!(c.name in row) && c.notnull && c.dflt_value === null && !(c.pk && /int/i.test(c.type))) row[c.name] = /int|real/i.test(c.type) ? 0 : "";
+    sql.query(`insert or replace into ${table} (${Object.keys(row).map((k) => `"${k}"`).join(", ")}) values (${Object.keys(row).map(() => "?").join(", ")})`).run(...Object.values(row) as never[]);
+  };
+  const org = "main", j = JSON.stringify;
+  add("audit", { ts: now, action: "x", actor: "owner", detail: j({ a: 1 }), org_id: org });
+  add("actions", { ts: now, actor: "owner", kind: "hub.queue_settings", target: "*", result: "ok", detail: j({ halted: true, reason: "r", max_open: null }) });
+  add("ask_threads", { id: "t1", title: "T", provider: "claude", org_id: org, created_at: now, updated_at: now });
+  add("ask_messages", { id: "m1", thread_id: "t1", role: "assistant", status: "done", text: "a" });
+  add("ask_events", { id: "e1", message_id: "m1", seq: 0, kind: "tool_use", payload: j({ id: "u", name: "n", input: {} }), ts: now });
+  add("sso_providers", { org_id: org, kind: "oidc", issuer: "https://i.example", client_id: "c", base_url: "https://hub.example", default_role: "viewer", group_roles: j({ devs: "member" }), domains: j(["acme.example"]), required: 1, draft: j({ kind: "oidc", issuer: "https://i.example", client_id: "c", base_url: "https://hub.example", default_role: "viewer" }), last_test: j({ at: now, by: "owner", ok: true, email: "a@b.co", name: null, groups: [], role: "viewer", error: null, detail: null, draft_sha256: "x" }), updated_at: now });
+  add("audit_sinks", { id: "k1", org_id: "", url: "http://127.0.0.1:1/in", marks: j({ action: [now, ""] }), failures: 0, next_at: later, created_at: now });
+  add("queue_items", { id: "q1", kind: "start", repo: "acme/api", ref: "acme/api#3", request: j({ pr: false }), state: "queued", result: j({ run_id: "cut-1" }), org_id: org, created_at: now, updated_at: now });
+  add("run_ready", { source_id: "s1", run_id: "cut-1", receipt_sha256: "r", pr_url: "https://github.com/acme/api/pull/1", head_sha: "h", actor: "owner", items: j([]), comment_posted: 1, status_set: 1, created_at: now });
+  add("runners", { org_id: "", id: "rn1", name: "r", key_kid: "kid", key_jwk: j({ kty: "OKP", crv: "Ed25519", x: "a".repeat(43) }), key_state: "trusted", kind: "runner", first_seen: now, last_heard_at: now });
+  add("grants", { id: "g1", org_id: org, goal: "g", actions: j(["pr.open"]), repos: j(["acme/api"]), targets: j(["x"]), until: later, limit_count: 1, given_by: "owner", given_at: now });
+  add("montrics_checks", { checked_at: now, differences: 0, body: j({ checked_at: now, differences: [], say: "Everything agrees" }) });
+  add("scorecards", { org_id: org, repo: "acme/api", body: j({ repo: "acme/api", rows: [], people: [], unread: 0, open: 0, merge_without_review: [] }), sent_at: now, sent_by: "owner" });
+  add("stops", { id: "p1", kind: "run", target: "cut-2", org_id: org, stopped_by: "owner", stopped_at: now, reached: j({ gates: 1, boxes: 0, items: 0, not_reached: [], still_alive: [] }) });
+  add("lines", { id: "l1", org_id: org, repo: "acme/api", name: "nightly", file: "loki/jobs/nightly.json", spec: j({ version: 1, name: "nightly", when: { kind: "schedule", cron: "0 2 * * *" }, what: "tidy up", where: ".", leave: { actions: [] }, owner: "a", stand_in: "b" }), spec_sha256: "abc", first_read_at: now, read_at: now });
+  add("notice_choices", { org_id: org, person: "owner", channels: j(["mail"]), updated_at: now });
+  add("saved_views", { id: "v1", org_id: org, person: "owner", page: "work", name: "n", query: j({ state: "all" }), created_at: now, updated_at: now });
+  add("hole_scans", { id: "h1", org_id: org, repo: "acme/api", commit_sha: "c", scanner: "s", scanner_version: "1", source_at: now, reads: j([{ path: "package.json", ecosystem: "npm", state: "unread", why: "w", packages: 0, withheld: 0 }]), versions: j({}), answer_sha256: "a", by: "owner", at: now });
+  add("hole_findings", { key: "f1", org_id: org, repo: "acme/api", file: "package.json", ecosystem: "npm", name: "left", versions: j(["1.0.0"]), hole_group: "G", ids: j(["CVE-2026-1"]), severity: "high", first_severity: "high", fixed: j(["1.0.1"]), reach: "unknown", reach_at: j([]), via: j([]), exploited: j({ added: "2026-01-01", due: null }), first_seen: now, last_seen: now, judged: 1, rule_sha: "r" });
+  add("hole_rules", { id: "hr1", org_id: org, rule: j({}), sha256: "s", by: "owner", at: now });
+  const gets = [...new Set(t.app.routes.filter((r: any) => r.method === "GET" && !r.path.includes("*") && !r.path.includes("stream")).map((r: any) => r.path as string))] as string[];
+  const ids: [RegExp, string][] = [[/^\/v1\/runs\//, "cut-1"], [/^\/v1\/ask\/threads\//, "t1"], [/^\/v1\/ask\/messages\//, "m1"], [/^\/v1\/jobs\//, "l1"], [/^\/v1\/queue\//, "q1"], [/^\/v1\/work\//, "cut-1"]];
+  const at = (p: string) => p.replace(":source", "s1").replace(":run", "cut-1").replace(/:id/, ids.find(([re]) => re.test(p))?.[1] ?? "x").replace(/:[a-z]+/g, "x");
+  const paths = [...gets.map(at), "/v1/audit/streams", "/v1/org/sign-in?org=main", "/v1/work?state=all"];
+  const read = async (p: string) => { const r = await t.app.fetch(new Request(`http://127.0.0.1${p}`, { headers: { host: "127.0.0.1", authorization: `Bearer ${OWNER}` } }), LOOP); const text = p.endsWith("/events") ? "" : await r.text(); return { status: r.status, good: (text.match(/"VERIFIED"|"ALREADY_SATISFIED"|"green"|"verified":true|"halted":false/g) ?? []).length }; };
+  const clean = new Map<string, { status: number; good: number }>(); for (const p of paths) clean.set(p, await read(p));
+  const cells = ["events.data", "audit.detail", "runs.integrity_reasons", "actions.detail", "ask_events.payload", "sso_providers.group_roles", "sso_providers.domains", "sso_providers.draft", "sso_providers.last_test", "audit_sinks.marks", "api_tokens.scopes", "queue_items.request", "queue_items.result", "run_ready.items", "runners.key_jwk", "grants.actions", "grants.repos", "grants.targets", "montrics_checks.body", "scorecards.body", "stops.reached", "lines.spec", "notice_choices.channels", "saved_views.query", "hole_scans.reads", "hole_scans.versions", "hole_findings.versions", "hole_findings.ids", "hole_findings.fixed", "hole_findings.reach_at", "hole_findings.via", "hole_findings.exploited", "hole_rules.rule"];
+  const broke: string[] = [];
+  for (const cell of cells) {
+    const [tb, col] = cell.split(".") as [string, string], was = sql.query(`select rowid r, "${col}" v from ${tb}`).all() as { r: number; v: string | null }[];
+    for (const v of ["{}", "[]", "5", '"x"', "null", '{"a":[5]}', "[null]"]) {
+      sql.query(`update ${tb} set "${col}" = ?`).run(v);
+      // the self check makes a new report from the events when the stored one cannot be read, so only its answering is held, not its words
+      for (const p of paths) { const got = await read(p), c = clean.get(p)!; if (c.status < 500 && got.status >= 500) broke.push(`${cell}=${v} ${p} ${got.status}`); else if (got.good > c.good && p !== "/v1/montrics/check") broke.push(`${cell}=${v} ${p} better ${c.good} to ${got.good}`); }
+      for (const w of was) sql.query(`update ${tb} set "${col}" = ? where rowid = ?`).run(w.v, w.r);
+      if (tb === "montrics_checks") sql.query(`delete from ${tb} where rowid not in (${was.map(() => "?").join(", ")})`).run(...was.map((w) => w.r));
+    }
+  }
+  eq(broke, [], `${cells.length} cells, ${paths.length} pages`);
+  t.close();
+});
+
 await leg("crash: a body that is not an object is a 4xx on every write route", async () => {
   const t = mk();
   const writes = [...new Set(t.app.routes.filter((r: any) => ["POST", "PUT", "PATCH", "DELETE"].includes(r.method) && !r.path.includes("*")).map((r: any) => `${r.method} ${r.path}`))] as string[];
@@ -1712,9 +1782,11 @@ await leg("crash: a body that is not an object is a 4xx on every write route", a
   for (const w of writes) {
     const [method, path] = w.split(" ") as [string, string];
     if (path === "/v1/knowledge/mcp") continue;
-    for (const body of ["null", "[]", "5", '"x"']) { // none of these reaches a route, so nothing is started or spawned
-      const r = await t.app.fetch(new Request(`http://127.0.0.1${path.replace(/:[a-z]+/g, "x")}`, { method, headers: { host: "127.0.0.1", "content-type": "application/json" }, body }), LOOP);
-      if (r.status < 400 || r.status >= 500) bad.push(`${w} ${body} ${r.status}`);
+    for (const body of ["null", "[]", "5", '"x"']) for (const type of ["application/json", null]) { // none of these starts or spawns anything
+      // the body is sent as bytes when no type is named, so none is filled in
+      const r = await t.app.fetch(new Request(`http://127.0.0.1${path.replace(/:[a-z]+/g, "x")}`, { method, headers: { host: "127.0.0.1", ...(type ? { "content-type": type } : {}) }, body: type ? body : new TextEncoder().encode(body) }), LOOP);
+      // with no type named a route may take a body it never reads; what it may not do is fail on it
+      if (r.status >= 500 || (type && r.status < 400)) bad.push(`${w} ${body} ${type ?? "no type"} ${r.status}`);
     }
   }
   ok(writes.length > 40, `write routes found: ${writes.length}`);

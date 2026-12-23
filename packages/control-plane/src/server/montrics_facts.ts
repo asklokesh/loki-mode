@@ -45,8 +45,8 @@ function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Ma
   for (const c of cards) {
     let parts: CardParts;
     try { parts = JSON.parse(c.body) as CardParts; } catch { continue; }
-    for (const r of parts.rows ?? []) {
-      if (!want.has(r.pr_url) || r.outcome?.state !== "merged") continue; // a card's stayed is false for a pull request that never merged; only a merge says anything here
+    for (const r of Array.isArray(parts?.rows) ? parts.rows : []) {
+      if (!r || !want.has(r.pr_url) || r.outcome?.state !== "merged") continue; // a card's stayed is false for a pull request that never merged; only a merge says anything here
       out.set(r.pr_url, { reverted: typeof r.outcome.reverted === "boolean" ? r.outcome.reverted : null, stayed: r.stayed, edited: r.outcome.edit ? settledOf(r.outcome, r.stayed).edited : null });
     }
   }

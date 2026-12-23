@@ -103,6 +103,8 @@ function arrival(ctx: RouteCtx, line: LineRow, p: ProblemRow | null, say: string
   audit(ctx.db, { kind: "job.alert", target: line.id, result: "ok", org: line.org_id, detail: JSON.stringify({ trace_id: trace ?? f?.trace_id ?? null, source: run?.source_id ?? null, run: run?.run_id ?? null, goal: null, work: null, session: null, say: say.slice(0, 400) }) });
 }
 
+const UNREADABLE_JOB = "What the Hub stored about this job cannot be read, so it starts nothing from here. The Hub that has the job's file writes it again when it next reads it.";
+
 export function mount(ctx: RouteCtx): void {
   const sqlite = ctx.sqlite ?? ctx.db.$client;
   const keeper: Keeper = startKeeper(ctx);
@@ -134,16 +136,18 @@ export function mount(ctx: RouteCtx): void {
     const weekly = costs.length && t?.next ? dueIn(t, now) : 0;
     const pace = weekly ? (costs.reduce((a, b) => a + b, 0) / costs.length) * weekly : null;
     const starts = startsOf(sqlite, line.id), ended = spec ? leaveEnded(spec.leave, starts, now) : null, stop = stoppedFor(sqlite, { org: line.org_id });
-    const waits: LineView["waits"] = !undecided(line, sha256) ? null : line.approved_sha256 ? "changed" : line.moved_from ? "moved" : "new";
+    // no file read here and no stored copy that can be read: nothing is known about the job, so it is said, waits for no yes and never looks healthy
+    const lost = spec ? null : UNREADABLE_JOB, unknown = "not known";
+    const waits: LineView["waits"] = lost || !undecided(line, sha256) ? null : line.approved_sha256 ? "changed" : line.moved_from ? "moved" : "new";
     const r0 = found[0] ?? null, last = r0 ? { label: labelOf(r0), /* a run that says it failed did, with or without a signature */ failed: outcomeClass({ verdict: r0.verdict, tampered: r0.tampered, attested: 1, sigChecked: 1 }) === "failed" } : null;
-    const lamp = lampOf(line, spec, t, f, last, now, keeper.tickMs, { newestDue: newestDue(sqlite, line.id, org, now), waits, ended, stopped: stop ? `Loki is stopped by ${stop.by}, so nothing starts until the stop is lifted.` : null });
+    const lamp: Lamp = lost ? { lamp: "red", why: lost } : lampOf(line, spec, t, f, last, now, keeper.tickMs, { newestDue: newestDue(sqlite, line.id, org, now), waits, ended, stopped: stop ? `Loki is stopped by ${stop.by}, so nothing starts until the stop is lifted.` : null });
     const off = line.off === 1, me = { id: line.id, sha256 }, cannot = ctx.queue || atHome(c) ? null : NOT_HERE;
     const look: NeedAction[] = lamp.failed && r0 ? [{ id: "open", label: "Look at the run", primary: true, method: "LINK", path: `#run/${encodeURIComponent(r0.source_id)}/${encodeURIComponent(r0.run_id)}`, body: null, ask: [], confirm: null, instead: null }] : [];
-    const actions: NeedAction[] = !mayAct() ? look : waits ? [act("on", "Turn on", me, true, cannot), act("off", "Leave it off", me)] : off ? [act("on", "Turn on", me, true, cannot)] : ended || stop ? [act("off", "Turn off", me)] : [...look, act("run_once", "Run once now", me, false, cannot), act("off", "Turn off", me)];
-    const starting = !off && !waits && !ended && !stop;
+    const actions: NeedAction[] = !mayAct() ? look : waits ? [act("on", "Turn on", me, true, cannot), act("off", "Leave it off", me)] : lost ? (off ? [] : [act("off", "Turn off", me)]) : off ? [act("on", "Turn on", me, true, cannot)] : ended || stop ? [act("off", "Turn off", me)] : [...look, act("run_once", "Run once now", me, false, cannot), act("off", "Turn off", me)];
+    const starting = !lost && !off && !waits && !ended && !stop;
     return {
-      id: line.id, name: line.name, repo: line.repo, file, sha256, when: t?.describe() ?? "Not a kind of start this Hub knows.", what: spec?.what ?? "", where: !spec || spec.where === "." ? "this repository" : spec.where,
-      leave: leaveSentence(spec?.leave), owner: spec?.owner || "Nobody owns this job yet. Name an owner and a stand-in in its file.", stand_in: spec?.stand_in ?? "", off, off_by: off ? line.off_by : null, off_at: off ? line.off_at : null, waits, on_by: starting ? line.approved_by : null,
+      id: line.id, name: line.name, repo: line.repo, file, sha256, when: t?.describe() ?? (lost ? unknown : "Not a kind of start this Hub knows."), what: spec?.what ?? "", where: !spec ? unknown : spec.where === "." ? "this repository" : spec.where,
+      leave: lost ? unknown : leaveSentence(spec?.leave), owner: spec?.owner || (lost ? unknown : "Nobody owns this job yet. Name an owner and a stand-in in its file."), stand_in: spec?.stand_in ?? "", off, off_by: off ? line.off_by : null, off_at: off ? line.off_at : null, waits, on_by: starting ? line.approved_by : null,
       next_due: starting && t?.next ? t.next(now.toISOString()) : null, lamp: lamp.lamp, lamp_word: LAMP_WORD[lamp.lamp], lamp_why: lamp.why, runs, runs_total: starts,
       usd_total: total.n ? total.sum : null, usd_runs: total.n, pace_usd_week: pace, pace_say: pace !== null ? `about ${money(pace)} a week at this pace` : "not measured",
       call: spec?.when.kind === "webhook" || spec?.when.kind === "alertmanager" ? `${new URL(c.req.url).origin}/v1/jobs/${line.id}/fire` : null, moved_from: line.moved_from, trace_id: f[0]?.trace_id ?? null, actions, failed: lamp.failed === true,
@@ -310,7 +314,8 @@ export function mount(ctx: RouteCtx): void {
     const spec = fileOf(line).spec;
     const kind = spec?.when.kind;
     if (!known && kind !== "alertmanager") return needsSignIn();
-    if (!spec || (kind !== "webhook" && kind !== "alertmanager")) return c.json({ error: "This job does not start from a web call.", code: "not_a_web_job" }, 400);
+    if (!spec) return c.json({ error: UNREADABLE_JOB, code: "job_unreadable" }, 409);
+    if ((kind !== "webhook" && kind !== "alertmanager")) return c.json({ error: "This job does not start from a web call.", code: "not_a_web_job" }, 400);
     // a secret that cannot be read is no secret: the sender then does not match, and the call starts nothing
     const t = trigger(spec.when, { secret: (name) => { try { return secretStore(process.env).read(name)?.trim() || null; } catch { return null; } } });
     if (!t?.accept) return c.json({ error: "This job cannot take a web call.", code: "not_a_web_job" }, 400);
