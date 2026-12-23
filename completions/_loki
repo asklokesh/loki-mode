@@ -62,9 +62,6 @@ function _loki {
                 sandbox)
                     _loki_sandbox
                     ;;
-                notify)
-                    _loki_notify
-                    ;;
                 enterprise)
                     _loki_enterprise
                     ;;
@@ -467,19 +464,6 @@ function _loki_sandbox {
         'help:Sandbox help'
     )
     _describe -t cmds 'sandbox subcommand' cmds
-}
-
-function _loki_notify {
-    local -a cmds
-    cmds=(
-        'test:Test all channels'
-        'slack:Send to Slack'
-        'discord:Send to Discord'
-        'webhook:Send to webhook'
-        'status:Show configuration'
-        'help:Notify help'
-    )
-    _describe -t cmds 'notify subcommand' cmds
 }
 
 function _loki_enterprise {

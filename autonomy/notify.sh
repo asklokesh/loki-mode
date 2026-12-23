@@ -3,7 +3,7 @@
 # Loki Mode - Multi-Channel Notification System
 # Version: 1.0.0
 #
-# Supports: Slack, Discord (generic webhooks are sent signed by `loki notify webhook`)
+# Supports: Slack, Discord (signed generic webhooks are sent by a run; see loki-ts/src/util/notify.ts)
 # Environment Variables:
 #   LOKI_SLACK_WEBHOOK    - Slack incoming webhook URL
 #   LOKI_DISCORD_WEBHOOK  - Discord webhook URL

@@ -23,7 +23,7 @@ import { NAMED_SITE_LINE, namedSites, namedSitesEnabled, type ContinueRecord, as
 import { INTERRUPTED_BRIEF, interruptedSession, planChain, readSessionId } from "../../runner/session_resume.ts"; import { FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, runNames } from "../../util/intent_card.ts";
 import { routerEnabled } from "../../runner/router/flag.ts";
 import { buildModelNow, buildPin, envOverride, redoOnNext } from "../../runner/router/policy.ts";
-import { bareRun, defaultBudgetsOn, noProgressRounds, type ImplementExit, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult, type TestMap, type TestRef, taskBlock, type EventType } from "../types.ts";
+import { bareRun, defaultBudgetsOn, noProgressRounds, type ImplementExit, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult, type TestMap, type TestRef, taskBlock } from "../types.ts";
 import { safeGit } from "../../util/safe_git.ts"; import { maskForModel } from "../../util/redact.ts"; import { runPickedChoice, sha256 } from "./seal.ts";
 import { adviceBlock, assumptionOf, consultEnabled, judge, neverStopActive, runConsult, type NeverStopRecord } from "../../features/opus_consult.ts"; import { currentDiff } from "../../runner/session_resume.ts";
 import { assumptionsBlock, rankedRemedyBlock, rankedRemedyEnabled } from "../../features/spec_ambiguity.ts";
@@ -363,7 +363,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   const keptProof = async (paths: readonly string[], before: string | null, last: ProofRerun | null): Promise<boolean> => { // true: the earlier result of this same tree stands, and no second run is made
     const after = await worktreeTree(ctx.repoDir);
     if (!sameTreeAsMeasured(paths, before, after) || !passedWhole(last)) return false;
-    ctx.emit("proof.kept" as string as EventType, "implement", { round: d.proofRounds.length, reason: "same tree", tree: after!.slice(0, 12) });
+    ctx.emit("proof.kept", "implement", { round: d.proofRounds.length, reason: "same tree", tree: after!.slice(0, 12) });
     return true;
   };
   const provers: string[] = [], transcripts = (): string[] => provers.flatMap((id) => transcriptsOf(readSessionId(ctx.repoDir, id)));

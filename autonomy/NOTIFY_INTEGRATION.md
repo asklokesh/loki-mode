@@ -14,14 +14,11 @@ This document describes how to integrate multi-channel notifications (Slack, Dis
 ## Quick Start
 
 ```bash
-# Test notifications
-loki notify test
+# Send a test notice through each channel that is set
+loki control notify test
 
-# Check status
-loki notify status
-
-# Send to specific channel
-loki notify slack "Build complete"
+# Name the channels
+loki doctor
 ```
 
 ## Environment Variables
@@ -264,12 +261,6 @@ Custom webhooks receive POST requests with this JSON structure:
 # Set up webhook (example with Slack)
 export LOKI_SLACK_WEBHOOK="https://hooks.slack.com/services/..."
 
-# Test notification
-loki notify test "Hello from Loki Mode!"
-
-# Check status
-loki notify status
-
-# Send to specific channel
-loki notify slack "Build deployed to production"
+# Send a test notice through each channel that is set
+loki control notify test
 ```

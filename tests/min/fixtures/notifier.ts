@@ -83,4 +83,18 @@ const sn = s.noticeFor("blocked", { result: { run_id: "r9", label: "BLOCKED", le
 say("a link keeps the page of the Hub it opens and drops any other fragment", n.cleanLink("http://127.0.0.1:47821/?token=abc#needs/answer") === "http://127.0.0.1:47821/#needs/answer" && n.cleanLink("http://127.0.0.1:47821/#open=abc123") === "http://127.0.0.1:47821/");
 say("slack_events builds a notice with the label as its title and the Hub page as its link", /NEEDS ANSWER/.test(sn.title) && sn.link === "http://127.0.0.1:47821/needs" && sn.lines.length === 4);
 
+// a Hub stand-in: a finished notice the Hub sends is not sent a second time from the run; a Hub with no channel leaves the direct sends
+let asked = 0, status = 200;
+const hubStand = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) { if (new URL(req.url).pathname !== "/v1/notices/send") return new Response("ok"); asked++; return status === 200 ? Response.json({ records: [{ channel: "slack", outcome: "delivered", note: "by the Hub", at: new Date().toISOString(), stand_in: true }] }) : new Response("{}", { status }); } });
+const viaEnv = { ...env, LOKI_CONTROL: "1", LOKI_CONTROL_URL: `http://127.0.0.1:${hubStand.port}` } as NodeJS.ProcessEnv;
+const ids = { source_id: null, run_id: "r1", goal: null, work: null, session: null, trace_id: null }, opened = { ...notice, id: "n_2", kind: "pr_opened" as const };
+hits.length = 0; const before = mails.length;
+const viaHub = await n.sendNotice(opened, viaEnv, ids);
+say("a pull request notice the Hub sent is not sent again by the run", asked === 1 && viaHub.length === 1 && hits.length === 0 && mails.length === before);
+status = 409;
+const direct = await n.sendNotice(opened, viaEnv, ids);
+say("a Hub with no channel leaves the direct sends as they were", asked === 2 && direct.length === 4);
+hubStand.stop(true);
+say("no notice on the screen without a terminal, or when it is turned off", n.NOTIFIERS.desktop?.address(env) === null && n.NOTIFIERS.desktop?.address({ ...env, LOKI_NOTIFY_DESKTOP: "0" }) === null);
+
 http.stop(true); smtp.close(); rmSync(home, { recursive: true, force: true });

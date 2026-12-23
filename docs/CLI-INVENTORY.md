@@ -8,10 +8,10 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 
 - KEEP: 12
 - HIDE: 53
-- FOLD: 48
-- REMOVED: 45
+- FOLD: 47
+- REMOVED: 46
 - Total rows: 158
-- Registry paths (commands and nested subcommands): 381
+- Registry paths (commands and nested subcommands): 380
 
 ## Commands
 
@@ -93,7 +93,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | share | autonomy/loki | FOLD | code only | Engine-neutral | loki receipt share |
 | assets | autonomy/loki | REMOVED |  | Engine-neutral | Use: loki chat |
 | export | autonomy/loki | FOLD | code only | Duplicates report export | loki verify <run> --sarif |
-| notify | autonomy/loki | FOLD | code only | Engine-neutral | loki status |
+| notify | autonomy/loki | REMOVED |  | Removed | Notices of a run need no command; loki doctor names the channels, loki control notify test sends a test notice |
 | tour | autonomy/loki | HIDE | code only | Onboarding: step 3 of the first-hour page (#923) |  |
 | wow | autonomy/loki | FOLD | code only | Onboarding: loki tour --live | loki start outside a repo |
 | try | autonomy/loki | REMOVED |  | Onboarding: never touches your checkout | Use: loki start <repo url> --no-pr from a fresh clone |

@@ -1948,6 +1948,60 @@ await leg("restore: a copy comes back stopped, with nothing left beside it", asy
   sqlite.close();
 });
 
+// 13.33.0: ready means one thing, the chat thread hears the end of queued work, several merges on one press, the reading order on the card
+await leg("ready needs every counted line proven, and at least one", async () => {
+  const { stateOf } = await import(join(CP, "server/work_index.ts"));
+  const of = (proven: number, total: number) => stateOf({ bucket: "needs", waiting: { on: "review" } } as never, undefined, { label: "verified", proven, total }, false).state;
+  eq([of(0, 0), of(2, 2), of(1, 2)], ["waiting", "ready", "waiting"], "0 of 0, 2 of 2, 1 of 2");
+});
+/** Events of a run that ended now: a line in chat hears only work that ended in the last days. */
+const ingestNow = async (t: App, source: string, run: string, events: ReturnType<typeof runEvents>) => {
+  const at = new Date().toISOString();
+  const r = await send(t, "POST", "/v1/ingest", { source, run_id: run, events: events.map((e, seq) => ({ ...e, seq, ts: at })) });
+  eq(r.status, 200, `ingest ${run} ${r.text}`);
+};
+await leg("work asked for in chat that went through the queue says its end once, after two passes", async () => {
+  const env = process.env, kept = [env.LOKI_CHAT_ADAPTER, env.LOKI_CHAT_SLACK_SIGNING_SECRET, env.LOKI_CHAT_STAND_IN_URL];
+  const { startStandInChat } = await import(join(ROOT, "loki-ts/src/integrations/chat_stand_in.ts"));
+  env.LOKI_CHAT_ADAPTER = "stand-in"; env.LOKI_CHAT_SLACK_SIGNING_SECRET = "made-up-for-this-suite";
+  const chat = startStandInChat(env); env.LOKI_CHAT_STAND_IN_URL = chat.url;
+  const t = mk();
+  try {
+    eq((await send(t, "PUT", "/v1/switches/chat", { on: true })).status, 200, "chat on");
+    await ingestNow(t, "srcChat", "chat-run", runEvents("chat-run", { repo: "acme/api", verdict: "VERIFIED", task: "fix the page", started: { change_id: "chg-chat-end" } }));
+    const sql = t.db.$client, org = ten.ownerOrg(t.db) ?? "";
+    sql.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_queued', ?, 'stand-in', 'C0PUBLIC', '1.1', 'U1', 'owner', 'start', 'start acme/api fix the page', 'chg-chat-end', 'qi-1', 't', ?)").run(org, new Date().toISOString());
+    await Bun.sleep(11_000);
+    eq((sql.query("select count(*) n from chat_lines where id = 'chl_queued:end:say'").get() as { n: number }).n, 1, "one end line");
+    eq(chat.posts.length, 1, "one post");
+  } finally {
+    chat.stop(); t.close();
+    [env.LOKI_CHAT_ADAPTER, env.LOKI_CHAT_SLACK_SIGNING_SECRET, env.LOKI_CHAT_STAND_IN_URL] = kept;
+    for (const k of ["LOKI_CHAT_ADAPTER", "LOKI_CHAT_SLACK_SIGNING_SECRET", "LOKI_CHAT_STAND_IN_URL"]) if (env[k] === "undefined") delete env[k];
+  }
+});
+await leg("several merges on one press: each refusal is named and the others go on; an agent credential is refused", async () => {
+  const { mintAgentToken } = await import(join(ROOT, "loki-ts/src/util/agent_identity.ts"));
+  const t = mk({ token: OWNER, tenancy: true });
+  const body = { repo: "acme/api", yes: true, items: ["a", "b", "c"].map((c) => ({ change: `chg-${c}`, head: c.repeat(40) })) };
+  const agent = mintAgentToken(ten.ownerTokenSha256(OWNER), { v: 1, run: "r1", session: "s1", role: "builder", for: "ann", exp: Math.floor(Date.now() / 1000) + 600 });
+  eq((await send(t, "POST", "/v1/ship/delivery/merge-many", body, agent)).status, 403, "agent");
+  const r = await send(t, "POST", "/v1/ship/delivery/merge-many", body, OWNER);
+  eq([r.json.ok, r.json.merged, r.json.left?.map((x: { change: string }) => x.change)], [false, [], ["chg-a", "chg-b", "chg-c"]], r.text);
+  t.close();
+});
+await leg("the run view carries the reading order of a run that reported one, and null for one that did not", async () => {
+  const t = mk(), row = (path: string) => ({ path, added: 3, deleted: 1, why: "no test reads it" });
+  const events = runEvents("order-run", { repo: "acme/api", verdict: "VERIFIED" });
+  events.splice(events.length - 1, 0, ev("order-run", 0, "reading.order", { rows: [row("src/a.ts"), row("src/b.ts"), row("src/c.ts")], more: 2 }, "pr"));
+  await ingestNow(t, "srcOrder", "order-run", events);
+  await ingestNow(t, "srcOrder", "plain-run", runEvents("plain-run", { repo: "acme/api", verdict: "VERIFIED" }));
+  const view = async (run: string) => { const j = (await call(t, `/v1/runs/srcOrder/${run}`)).json; return (j.run ?? j).reading_order; };
+  const with_ = await view("order-run");
+  eq([with_?.rows.length, with_?.more, await view("plain-run")], [3, 2, null], "3 rows and 2 more, then none");
+  t.close();
+});
+
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
 
 for (const l of out) process.stdout.write(`${l}\n`);
