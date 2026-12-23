@@ -27,6 +27,9 @@ import { Knowledge } from "../../../../loki-ts/src/knowledge/knowledge.ts";
 import { knowledgeDir, KnowledgeStore } from "../../../../loki-ts/src/knowledge/store.ts";
 import { ownerOrg } from "../db/tenancy.ts";
 import { actorLabel } from "./actor.ts";
+import { readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
+import { otherHostFor } from "../../../../loki-ts/src/integrations/other_hosts.ts";
+import { remoteAddress } from "../../../../loki-ts/src/integrations/host_names.ts";
 
 type RepoRow = { sourceId: string; realpath: string; name: string };
 /** The top folder of a git checkout of its own: a .git directory, or a .git file of a submodule or of a worktree whose main folder is gone. A linked worktree whose
@@ -191,7 +194,8 @@ export function registeredOwnerName(db: Db, name: string): string | null {
   return null;
 }
 
-// PR state for the Spend merge rate and the Delivered merged mark. GitHub is read with gh (fixed argv, no shell), one `pr list` per repo, cached in pr_state.
+// PR state for the Spend merge rate and the Delivered merged mark, cached in pr_state. GitHub is read with gh (fixed argv, no shell), one `pr list` per repo;
+// another code host is read through its adapter, at the origin of a checkout on this machine.
 // The route answers from the cache at once and refreshes stale rows in the background, so a page never waits on GitHub. A failed lookup stores nothing.
 const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/([A-Za-z0-9._-]{1,100})\/pull\/([0-9]{1,7})(?:[/?#].*)?$/;
 /** One pull request under every URL variant (/files, ?diff=split, a fragment, owner or name case): its canonical URL (owner and name lower
@@ -241,6 +245,53 @@ async function refreshPrState(db: Db, gh: GhRunner, want: string[], failed: Map<
       if (v.code === 0) { try { const j = JSON.parse(v.stdout) as { state?: unknown; mergedAt?: unknown; isDraft?: unknown }; kind = prKind(j.state, j.mergedAt); mergedAt = j.mergedAt; draft = j.isDraft; } catch { kind = null; } }
       if (kind) save(url, kind, mergedAt, draft); else failed.set(url, now());
     }
+  }
+}
+
+/** The number of the change this web address names, when it is an https address on the host of this origin and under its path; else null. No network. */
+function changeAt(origin: string, url: string): string | null {
+  const a = remoteAddress(origin);
+  let u: URL;
+  try { u = new URL(url.trim()); } catch { return null; }
+  if (!a || u.protocol !== "https:" || u.username || u.password || u.search || u.hash || u.host.toLowerCase() !== a.host) return null;
+  const path = u.pathname.replace(/\/+$/, ""), under = `/${a.path.replace(/^\/+|\/+$/g, "")}/`;
+  if (!path.toLowerCase().startsWith(under.toLowerCase())) return null;
+  return /\/(?:-\/merge_requests|pulls|pull)\/(\d{1,9})$/.exec(path)?.[1] ?? null;
+}
+
+/** refreshPrState for pull requests that are not on github.com. The host is the one of the checkout's origin, so the key goes there only; the address gives
+ *  the number, and only when it lies under that origin. One list per checkout gives the open ones, any other gets one mergeState. No host, checkout or key:
+ *  nothing is stored and the address waits like a failed gh read. */
+async function refreshHostPrState(db: Db, want: { url: string; folder: string }[], failed: Map<string, number>, now: () => number): Promise<void> {
+  const byFolder = new Map<string, string[]>();
+  for (const w of want) (byFolder.get(w.folder) ?? byFolder.set(w.folder, []).get(w.folder)!).push(w.url);
+  const save = (url: string, kind: PrKind, draft: boolean | null): void => {
+    const row = { prUrl: url, state: kind, mergedAt: null, checkedAt: new Date(now()).toISOString(), draft: draft === null ? null : Number(draft) };
+    db.insert(prState).values(row).onConflictDoUpdate({ target: prState.prUrl, set: row }).run();
+    failed.delete(url);
+  };
+  for (const [folder, urls] of byFolder) {
+    const miss = (u: string): void => { failed.set(u, now()); };
+    try {
+      const origin = readOriginUrl(folder), host = origin ? otherHostFor(origin, process.env) : null;
+      const asks = urls.map((url) => ({ url, change: origin ? changeAt(origin, url) : null }));
+      for (const a of asks) if (!host || !a.change) miss(a.url);
+      const named = asks.filter((a) => a.change);
+      if (!origin || !host || named.length === 0) continue;
+      const ask = { repoDir: folder, pinnedOrigin: origin, env: process.env };
+      const l = await host.listChanges(ask);
+      if (!l.ok) { for (const a of named) miss(a.url); continue; }
+      const open = new Map(l.value.map((c) => [c.change, c.draft]));
+      let views = 0;
+      for (const a of named) {
+        const draft = open.get(a.change!);
+        if (draft !== undefined) { save(a.url, "open", draft); continue; }
+        if (views++ >= PR_VIEW_MAX) { miss(a.url); continue; }
+        const v = await host.mergeState({ ...ask, change: a.change! });
+        const kind = v.ok && ["open", "merged", "closed"].includes(v.value.state) ? v.value.state : null;
+        if (kind) save(a.url, kind, null); else miss(a.url);
+      }
+    } catch { for (const u of urls) miss(u); }
   }
 }
 
@@ -310,7 +361,7 @@ export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEn
   return written;
 }
 
-/** What GitHub said about the pull requests this Hub holds. read() answers from the cache at once and starts one background pass for those never read or too old
+/** What the code host said about the pull requests this Hub holds. read() answers from the cache at once and starts one background pass for those never read or too old
  *  (one pass at a time, PR_TTL_MS apart, a failed one again after a minute); checking says a pass is on its way. GET /v1/work and GET /v1/pr-state share one reader. */
 export interface PrReader { read: () => { states: Record<string, { state: PrKind; merged_at: string | null; checked_at: string; draft: boolean | null }>; checking: boolean } }
 export function prReader(db: Db, gh: GhRunner = defaultGh, now: () => number = Date.now): PrReader {
@@ -318,15 +369,19 @@ export function prReader(db: Db, gh: GhRunner = defaultGh, now: () => number = D
   let inflight: Promise<void> | null = null, observing: Promise<void> | null = null, lastObserve = 0;
   const cursor = { after: "" };
   return { read: () => {
-    // The pull requests the work list shows: ones GitHub was never asked about first, then open ones, then the rest, newest first, so a store with more
+    // The pull requests the work list shows: ones never asked about first, then open ones, then the rest, newest first, so a store with more
     // than PR_MAX_URLS pull requests is read in the end and a merged one is not asked about again.
     const age = sql`max(${runs.startedAt})`, rank = sql`case when max(${prState.state}) is null then 0 when max(${prState.state}) = 'open' then 1 else 2 end`;
-    const urls = db.select({ u: runs.prUrl }).from(runs).leftJoin(prState, eq(prState.prUrl, runs.prUrl)).where(sql`${runs.prUrl} like 'https://github.com/%/pull/%'`)
-      .groupBy(runs.prUrl).orderBy(rank, desc(age)).limit(PR_MAX_URLS).all().map((r) => r.u!).filter((u) => PR_URL.test(u));
+    // An address on another host is listed only when this machine has a checkout of its run's source: that checkout names the host that is asked.
+    const listed = db.select({ u: runs.prUrl, folder: sql<string | null>`max(${localRepos.realpath})` }).from(runs).leftJoin(prState, eq(prState.prUrl, runs.prUrl)).leftJoin(localRepos, eq(localRepos.sourceId, runs.sourceId))
+      .where(sql`${runs.prUrl} like 'https://github.com/%/pull/%' or (${runs.prUrl} like 'https://%' and ${runs.prUrl} not like 'https://github.com/%' and ${localRepos.realpath} is not null)`)
+      .groupBy(runs.prUrl).orderBy(rank, desc(age)).limit(PR_MAX_URLS).all().filter((r) => !r.u!.startsWith("https://github.com/") || PR_URL.test(r.u!));
+    const urls = listed.map((r) => r.u!), folders = new Map(listed.filter((r) => !PR_URL.test(r.u!)).map((r) => [r.u!, r.folder!]));
     const cached = new Map(db.select().from(prState).all().map((r) => [r.prUrl, r]));
     const t = now();
     const want = urls.filter((u) => { const r = cached.get(u); return (!r || prStale(r.state, r.checkedAt, t)) && !(failed.has(u) && t - failed.get(u)! < PR_RETRY_MS); });
-    if (want.length > 0 && !inflight) inflight = refreshPrState(db, gh, want, failed, now).catch(() => { for (const u of want) failed.set(u, now()); }).finally(() => { inflight = null; });
+    const onGh = want.filter((u) => !folders.has(u)), elsewhere = want.flatMap((u) => (folders.has(u) ? [{ url: u, folder: folders.get(u)! }] : []));
+    if (want.length > 0 && !inflight) inflight = refreshPrState(db, gh, onGh, failed, now).then(() => refreshHostPrState(db, elsewhere, failed, now)).catch(() => { for (const u of want) failed.set(u, now()); }).finally(() => { inflight = null; });
     // C2: the pipeline watch rides the same background pass, never this request (a failure is one stderr line inside observeDeploys or here)
     if (!observing && t - lastObserve >= DELIVERY_RETRY_MS && existsSync(deliverySettingsPath())) {
       lastObserve = t;
