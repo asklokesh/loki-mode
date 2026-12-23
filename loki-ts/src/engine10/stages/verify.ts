@@ -190,19 +190,22 @@ export function collateralTests(relevant: TestRef[], named: string[]): TestRef[]
 export const noTestFallbackOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_NO_TEST_FALLBACK"] ?? "").trim()) /* on by default since 11.141.3 (dev2 2-seed A3.2), =0 opts out */;
 /** G6 LOW-TIER-FULL-SUITE (LOKI_E10_LOW_TIER_FULL_SUITE, default on; =0/off/false/no restores the old rule): a low-tier verify also runs the repo's full test command before the seal, so a change that breaks another part of the repo cannot seal VERIFIED and surface only in the post-seal deep worker. */
 export const lowTierFullSuiteOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_LOW_TIER_FULL_SUITE"] ?? "").trim());
-/** G6 relief, FULL-SUITE-FINAL-ONLY (LOKI_E10_FULL_SUITE_FINAL_ONLY, default on; =0/off/false/no opts out). Low tier only. */
+/** G6 relief, FULL-SUITE-FINAL-ONLY (LOKI_E10_FULL_SUITE_FINAL_ONLY, default on; =0/off/false/no opts out). Low and medium tier. */
 export const fullSuiteFinalOnlyOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_FULL_SUITE_FINAL_ONLY"] ?? "").trim());
+/** FULL-SUITE-FINAL-ONLY at medium tier (LOKI_E10_FULL_SUITE_FINAL_ONLY_MEDIUM, default on; =0/off/false/no opts out). */
+export const mediumFinalOnlyOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_FULL_SUITE_FINAL_ONLY_MEDIUM"] ?? "").trim());
 /** G6 relief, FULL-SUITE-REUSE (LOKI_E10_FULL_SUITE_REUSE, default on; =0/off/false/no opts out). Every risk tier; above low only when the run lists its sessions (fullSuiteKey). */
 export const fullSuiteReuseOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_FULL_SUITE_REUSE"] ?? "").trim());
 /** FULL-SUITE-FINAL-ONLY: the NOT PROVEN line of a verify that deferred its full suite. Every verify not_proven line caps (seal.ts capVerify), so a verify
  *  that deferred can never back VERIFIED; the text matches no closure.ts NO_CAP pattern, so held_by lists it. */
 export const FULL_SUITE_DEFERRED_NOTE = "full suite deferred: a targeted check is red, so the full suite runs on the final candidate (LOKI_E10_FULL_SUITE_FINAL_ONLY)";
-/** FULL-SUITE-FINAL-ONLY: true when a low-tier verify defers its full suite because a check that will certainly feed a fix round is red: a check with result
+/** FULL-SUITE-FINAL-ONLY: true when a low-tier or medium-tier verify defers its full suite because a check that will certainly feed a fix round is red: a check with result
  *  fail, not excused as red on base (touchedRed), that is a blocking, Wall or task-named check (`keep`) or a test file the change touched. This is verify's
  *  `decisive` without its `qs !== null` term, so only a verify before the first fix round changes (a later red one is already quick). Never with the
- *  no-test fallback (ntf), on a stall re-run (settle), at medium or high tier, or with LOKI_E10_LOW_TIER_FULL_SUITE off (the suite would not run anyway). */
+ *  no-test fallback (ntf), on a stall re-run (settle), at high or unknown tier, at medium tier with LOKI_E10_FULL_SUITE_FINAL_ONLY_MEDIUM off, or at low tier
+ *  with LOKI_E10_LOW_TIER_FULL_SUITE off (the suite would not run anyway). */
 export function deferFullSuite(i: { tier: string | undefined; ntf: boolean; settle: boolean; checks: readonly Pick<VerifyCheck, "name" | "result">[]; touchedRed: ReadonlySet<string>; keep: ReadonlySet<string>; changed: readonly string[] }, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (i.tier !== "low" || i.ntf || i.settle || !fullSuiteFinalOnlyOn(env) || !lowTierFullSuiteOn(env)) return false;
+  if (i.tier === "high" || i.tier === undefined || i.ntf || i.settle || !fullSuiteFinalOnlyOn(env) || (i.tier === "low" && !lowTierFullSuiteOn(env)) || (i.tier === "medium" && !mediumFinalOnlyOn(env))) return false;
   return i.checks.some((c) => c.result === "fail" && !i.touchedRed.has(c.name) && (i.keep.has(c.name) || i.changed.includes(c.name.slice(c.name.indexOf(":") + 1))));
 }
 /** FULL-SUITE-REUSE: one suite's last run, carried in verify's output (full_suite_runs) across quick and deferred verifies. `check` is the whole result as the
@@ -1310,7 +1313,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     // NTF LOKI_E10_NO_TEST_FALLBACK (default on, =0 opts out): a low-tier verify that executed no test at all (ink: lint:tsc only; tera: cargo maps no test file) runs the repo's own
     // test command for the packages that own the changed files, through the same full-suite path and its base attribution. Nothing executable there stays NOT PROVEN ("no tests executed").
     const ntf = noTestFallbackOn() && risk?.tier === "low" && !checks.some((c) => !c.name.startsWith("lint:") && (c.result === "pass" || c.result === "fail"));
-    // G6 relief (FULL-SUITE-FINAL-ONLY at low tier only; FULL-SUITE-REUSE at every tier): defer the suite while a check that feeds the fix round is red, and reuse the
+    // G6 relief (FULL-SUITE-FINAL-ONLY at low and medium tier; FULL-SUITE-REUSE at every tier): defer the suite while a check that feeds the fix round is red, and reuse the
     // previous verify's result for a suite whose key (fullSuiteKey: the diff's content, dependencies, command, environment and the sessions run so far) is
     // unchanged. Above the low tier only when the run's sessions can be listed. full_suite_runs is carried across quick and deferred verifies.
     const deferSuite = !!risk && complete && !signal.aborted && deferFullSuite({ tier: risk.tier, ntf, settle, checks, touchedRed, keep, changed });
