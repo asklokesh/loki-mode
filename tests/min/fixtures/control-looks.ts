@@ -85,6 +85,18 @@ await leg("one row never has two running looks", async () => {
   const put = (id: string) => sql.query("insert into looks (id, org_id, kind, ref, repo, commit_sha, state, \"by\", at) values (?, 'acme', 'proposal', 'p9', 'acme/web', 'c', 'running', 'ada', 'x') on conflict do nothing").run(id).changes;
   eq([put("look-a"), put("look-b")], [1, 0], "rows written");
 });
+await leg("a queuing Hub with no checkout hands the look to a runner and keeps its answer and cost", async () => {
+  const q = createApp({ dbPath: join(T, "control.db"), repoDir: repo, answerDir: join(T, "a"), loopbackOnly: false, token: "looks-owner", tenancy: true, owner: "owner", queue: true });
+  const s2 = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: q.app.fetch });
+  const call = async (method: string, path: string, tok: string, body?: unknown) => (await (await fetch(`http://127.0.0.1:${s2.port}${path}`, { method, headers: { authorization: `Bearer ${tok}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) })).json()) as any;
+  eq((await call("POST", "/v1/looks", A, { kind: "proposal", id: "p2" })).look.why, "Waiting for a runner that has this repository.", "waits");
+  eq((await call("POST", "/v1/queue/lease", "looks-owner", { owner: "old", repo: "acme/web" })).item, null, "an older runner");
+  const got = await call("POST", "/v1/queue/lease", "looks-owner", { owner: "new", kinds: ["look"], repo: "acme/web" });
+  await call("POST", `/v1/queue/items/${got.item.id}/complete`, "looks-owner", { lease_token: got.lease_token, lease_epoch: got.lease_epoch, result: { answer: "Real, a.txt line 1.", why: null, usd: 0.05, commit: "abc" } });
+  const l = (await call("GET", "/v1/looks?kind=proposal&id=p2", A)).looks.p2;
+  eq([l.state, l.answer, l.usd], ["done", "Real, a.txt line 1.", 0.05], "look");
+  s2.stop(true); q.close();
+});
 console.log(out.join("\n"));
 s.stop(true); app.close();
 process.exit(0);

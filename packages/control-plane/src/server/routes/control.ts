@@ -151,12 +151,16 @@ export function mount(ctx: RouteCtx): void {
     if (a.repo && verifyRunPid(a.runDir, a.run).ok) return done(409, "refused", { error: "this run is still running; stop it first", code: "still_running" });
     // body: empty, or {note}: what the person wants the new run to do differently (send back), delivered as a Hub direction (routes/steer.ts)
     let note: string | null = null;
+    let asked: unknown; // body {tries}: a retry makes one try unless it says more
     const text = await a.c.req.text();
     if (text.length > 20_000) return done(400, "refused", { error: "body too large", code: "body_too_large" });
     if (text.trim() !== "") {
       let b: unknown;
       try { b = JSON.parse(text); } catch { return done(400, "refused", { error: "invalid JSON", code: "invalid_json" }); }
       if (b !== null && (typeof b !== "object" || Array.isArray(b))) return done(400, "refused", { error: "the body must be a JSON object or empty", code: "bad_body" });
+      asked = (b as { tries?: unknown } | null)?.tries ?? undefined;
+      const said = runFlags({ tries: asked });
+      if (!said.ok) return done(400, "refused", { error: said.error, code: "bad_options" });
       const n = (b as { note?: unknown } | null)?.note;
       if (n !== undefined && n !== null && n !== "") {
         const cl = cleanSteerText(n);
@@ -171,7 +175,14 @@ export function mount(ctx: RouteCtx): void {
     const task = ev.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data.task;
     const ref = row.issueRef ? ISSUE_REF.exec(row.issueRef.trim()) : null;
     const carry = carriedOpts(requests.optsOf(a.run), started);
-    const fl = runFlags({ provider: carry.opts.provider, model: carry.opts.model, roles: carry.opts.roles });
+    // how many tries the first start asked for: the Hub's own record of it, else the queue item the run came from
+    const item = ctx.queue && ctx.sqlite ? itemOfRun(ctx.sqlite, a.source, a.run, null) : null;
+    const itemRequest = item ? (ctx.sqlite!.query("select request from queue_items where id = ?").get(item.id) as { request: string | null } | null)?.request : null;
+    const before = Number(requests.optsOf(a.run)?.tries ?? (itemRequest ? (JSON.parse(itemRequest) as { tries?: unknown }).tries : undefined) ?? 1);
+    const tries = Number(asked ?? 1);
+    if (tries > 1) carry.opts.tries = tries;
+    const said = (n: number) => ({ tries: n, tries_before: before, ...(n === 1 && before > 1 ? { tries_note: `This start makes one try. The first start asked for ${before}.` } : {}) });
+    const fl = runFlags({ provider: carry.opts.provider, model: carry.opts.model, roles: carry.opts.roles, tries: carry.opts.tries });
     const shownCarry = { from: carry.from, ...carry.opts };
     const hub = hubEnv(a.c.req.url);
     // HUB-QUEUE: the retry as a start item for a worker (routes/queue.ts): the same issue, the carried options, the change of the run it retries
@@ -179,7 +190,8 @@ export function mount(ctx: RouteCtx): void {
       const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : null;
       const queued = enqueueHubStart(ctx.sqlite!, { ref: row.issueRef!, opts: carry.opts, via: "retry", from_run: a.run, changeId: change, note });
       const joined = queued.body.deduped === true; // the item that was already open keeps its own request
-      const x = hubQueuedAnswer(ctx.sqlite!, queued, { where: "queue", carried: shownCarry, note_carried: note !== null && !joined && queued.status < 300, ...(note !== null && joined ? { note_reason: "this issue was already queued, so the note was not added; send it as a direction once the run has begun" } : {}), from_run: a.run });
+      const kept = (queued.body.item as { request?: { tries?: number } | null } | undefined)?.request?.tries; // an item already open keeps its own number
+      const x = hubQueuedAnswer(ctx.sqlite!, queued, { where: "queue", ...said(joined ? kept ?? 1 : tries), carried: shownCarry, note_carried: note !== null && !joined && queued.status < 300, ...(note !== null && joined ? { note_reason: "this issue was already queued, so the note was not added; send it as a direction once the run has begun" } : {}), from_run: a.run });
       return done(x.status as 200 | 400 | 409, x.status === 200 ? "queued" : "refused", x.body);
     };
     if (ref && hubQueues(ctx, true)) return viaQueue();
@@ -197,12 +209,12 @@ export function mount(ctx: RouteCtx): void {
         if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
         if (!fl.ok) return done(400, "refused", { error: fl.error, code: "retry_unplannable" });
         const r = requests.open({ kind: "run.retry", target: row.issueRef, cwd: plan.cwd, recordDir: rec, issues: [n], opts: carry.opts, note });
-        return launch(r, [...plan.argv, ...fl.flags], plan.cwd, done, { ...plan.env, ...fl.env, ...hub }, [issueKey(key, n)], { where: "managed", carried: shownCarry, note_carried: note !== null, from_run: a.run });
+        return launch(r, [...plan.argv, ...fl.flags], plan.cwd, done, { ...plan.env, ...fl.env, ...hub }, [issueKey(key, n)], { where: "managed", ...said(tries), carried: shownCarry, note_carried: note !== null, from_run: a.run });
       }
       const plan = planStart({ target: row.issueRef!.trim(), repo: a.repo, ...carry.opts }, [a.repo], bin);
       if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
       const r = requests.open({ kind: "run.retry", target: row.issueRef, cwd: plan.cwd, recordDir: key ? recordOf(key) : null, issues: [n], opts: carry.opts, note });
-      return launch(r, plan.argv, plan.cwd, done, { ...plan.env, ...hub }, startKeys(row.issueRef!, a.repo), { where: "checkout", carried: shownCarry, note_carried: note !== null, from_run: a.run });
+      return launch(r, plan.argv, plan.cwd, done, { ...plan.env, ...hub }, startKeys(row.issueRef!, a.repo), { where: "checkout", ...said(tries), carried: shownCarry, note_carried: note !== null, from_run: a.run });
     }
     const brief = typeof task === "string" ? ownWords(task).trim() : ""; // what the person wrote: a run that went on with a pull request had what was left open added to it
     if (!brief) return done(400, "refused", { error: "retry is not possible for this run: no issue ref or task text was recorded", code: "retry_unplannable" });
@@ -216,7 +228,7 @@ export function mount(ctx: RouteCtx): void {
     const plan = planStart({ target: brief, repo: at, ...carry.opts }, [at], bin);
     if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
     const r = requests.open({ kind: "run.retry", target: null, cwd: plan.cwd, opts: carry.opts, note });
-    return launch(r, plan.argv, plan.cwd, done, { ...plan.env, LOKI_CHANGE_ID: change, ...hub }, startKeys(brief, at), { where: "checkout", carried: shownCarry, change_id: change, note_carried: note !== null, from_run: a.run });
+    return launch(r, plan.argv, plan.cwd, done, { ...plan.env, LOKI_CHANGE_ID: change, ...hub }, startKeys(brief, at), { where: "checkout", ...said(tries), carried: shownCarry, change_id: change, note_carried: note !== null, from_run: a.run });
   }, { folderOptional: true });
 
   // resume = `loki answer <run>`: the BLOCKED run resumes in place under the same run id (loki-ts/src/features/blocked_answer.ts). A run that is alive and

@@ -44,7 +44,7 @@ export function LookFirst({ kind, id, about }: { kind: LookKind; id: string; abo
       {!unread && look === undefined ? <div className="lk-f3 lk-sm" role="status">Reading the last look.</div> : null}
       {look ? <div className="lk-field">
         <div className="lk-f3 lk-sm">{look.by} asked <Time at={look.at} />.{look.commit ? ` Read the checkout at commit ${look.commit.slice(0, 12)}, with what is not committed there.` : ""}</div>
-        {look.state === "running" ? <div>Looking...</div> : <>
+        {look.state === "running" ? <div>{look.why ?? "Looking..."}</div> : <>
           {look.answer ? <div style={{ whiteSpace: "pre-wrap" }}>{look.answer}</div> : null}
           {look.state === "failed" ? <Note tone="bad">{look.why ?? "It could not look."}</Note> : null}
           <div className="lk-f3 lk-sm">{typeof look.usd === "number" ? `Cost $${look.usd.toFixed(2)}` : "Cost not measured"}</div>
