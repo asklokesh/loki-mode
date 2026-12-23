@@ -4,6 +4,7 @@
 // Built from the shared parts only (Status, Table, Controls); no style of its own.
 import { useCallback, useEffect, useState } from "react";
 import { get, sendJson } from "../api";
+import { day } from "../lib/model";
 import { Button, Dialog, PageHead, Segmented, Select, Switch, TextArea, TextField } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { repoTabs } from "./Repos";
@@ -13,7 +14,7 @@ import { Count, Empty, ErrorNote, FactList, Loading, Note, Tag, Time } from "./S
 
 type Sev = "critical" | "high" | "moderate" | "low" | "unknown";
 export interface HoleAction { id: string; label: string; path: string; body: Record<string, unknown> | null; ask?: { name: string; label: string; required?: boolean }[] }
-export interface HoleRow { key: string; repo: string; name: string; versions?: string[]; file: string; ecosystem: string; ids: string[]; severity: Sev; state: string; say: string; reach?: string; due_at?: string | null; group?: string | null; actions?: HoleAction[] }
+export interface HoleRow { key: string; repo: string; name: string; versions?: string[]; file: string; ecosystem: string; ids: string[]; severity: Sev; state: string; say: string; reach?: string; due_at?: string | null; group?: string | null; actions?: HoleAction[]; decided_before?: { repo: string; kind: string; reason: string | null; until: string | null; by: string; at: string } | null }
 export interface HoleCounts { open: number; past_fix_by: number; gone: number; came_back: number; waiting: number; not_judged: number }
 export interface RepoRead { repo: string; scanned_at: string | null; not_read: { path: string }[]; names_not_asked_about: number }
 export interface HolesAnswer { holes: HoleRow[]; counts: HoleCounts; repos: RepoRead[]; can?: { decide: boolean; fix: boolean; scan: boolean } }
@@ -45,6 +46,14 @@ export function lede(c: HoleCounts): string {
   if (c.came_back) parts.push(`${c.came_back} came back`);
   if (c.waiting) parts.push(`${c.waiting} wait${c.waiting === 1 ? "s" : ""} on a person`);
   return `${parts.join(", ")}.`;
+}
+
+/** The line for a decision made on the same hole in another repository; "" when there is none. The repository, name and reason are shown as text only. Pure. */
+export function beforeSay(r: Pick<HoleRow, "decided_before">): string {
+  const d = r.decided_before;
+  if (!d) return "";
+  const what = d.kind === "accept_until" ? `accepted until ${day(d.until)}` : "does not apply";
+  return `Decided before in ${d.repo}: ${what}, by ${d.by}, ${day(d.at)}${d.reason ? `. Reason: ${d.reason}` : ""}`;
 }
 
 function stepSay(g: HoleGroup): string {
@@ -124,7 +133,7 @@ export function Holes({ repo }: { repo?: string }) {
     { key: "sev", label: "How dangerous", w: 130, cell: (r) => sevMark(r.severity) },
     { key: "pkg", label: "Package", cell: (r) => <><strong>{r.name}</strong>{r.versions?.length ? <span className="lk-f3"> {r.versions.join(", ")}</span> : null}{repo ? null : <div className="lk-f3">{r.repo}</div>}</> },
     { key: "ids", label: "Hole", from: 1280, cell: (r) => <span className="lk-f2">{r.ids.slice(0, 2).join(", ")}{r.ids.length > 2 ? ` and ${r.ids.length - 2} more` : ""}</span> },
-    { key: "state", label: "Where it stands", cell: (r) => <><Tag>{r.state}</Tag><div className="lk-f3">{r.say}{r.due_at ? <> Fix by <Time at={r.due_at} ago={false} />.</> : null}</div></> },
+    { key: "state", label: "Where it stands", cell: (r) => <><Tag>{r.state}</Tag><div className="lk-f3">{r.say}{r.due_at ? <> Fix by <Time at={r.due_at} ago={false} />.</> : null}</div>{r.decided_before ? <div className="lk-f3">{beforeSay(r)}</div> : null}</> },
     { key: "act", label: "Actions", w: 210, cell: (r) => <>{(r.actions ?? []).filter((x) => x.id === "decide_hole").map((x) => <Button key={x.label} small onClick={() => setDeciding({ row: r, kind: x })}>{x.label}</Button>)}</> },
   ];
   const gcols: Column<HoleGroup>[] = [
@@ -158,7 +167,7 @@ export function Holes({ repo }: { repo?: string }) {
       {read ? <FactList items={[["Open", <Count key="o" n={a.counts.open} />], ["Past the date", <Count key="p" n={a.counts.past_fix_by} hot={a.counts.past_fix_by > 0} />], ["Fixed", <Count key="g" n={a.counts.gone} />], ["Came back", <Count key="c" n={a.counts.came_back} hot={a.counts.came_back > 0} />], ["Not judged", <Count key="n" n={a.counts.not_judged} />]]} /> : null}
       <Segmented label="Show" value={f} options={FILTERS.map(([value, label]) => ({ value, label }))} onChange={setF} />
       <DataTable<HoleRow> label="Known holes" columns={cols} rows={rows} rowId={(r) => r.key} flush wrap
-        summary={(r) => ({ icon: SEV[r.severity]?.[1] ?? "dash", tone: SEV[r.severity]?.[2], title: `${r.name} ${(r.versions ?? []).join(", ")}`.trim(), facts: `${r.state} · ${r.say}` })}
+        summary={(r) => ({ icon: SEV[r.severity]?.[1] ?? "dash", tone: SEV[r.severity]?.[2], title: `${r.name} ${(r.versions ?? []).join(", ")}`.trim(), facts: [r.state, r.say, beforeSay(r)].filter(Boolean).join(" · ") })}
         empty={!read ? <Empty icon="list" title="Not scanned yet">Press Scan now, and Loki reads the package files of {repo ? "this repository" : "your repositories"}.</Empty> : <Empty icon="check" title={all.length ? "Nothing here" : "No known hole"}>{all.length ? "No hole is in this state." : "Nothing was found in what was read. Scan now reads again."}</Empty>} />
       <FindingsImported repo={repo} />
       {groups.length ? <>
