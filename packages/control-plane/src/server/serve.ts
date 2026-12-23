@@ -7,7 +7,7 @@ import { createApp } from "./app.ts";
 import { storeLabel } from "../db/migrate.ts";
 import { background, failureOf } from "./error_words.ts";
 import { queueOn } from "./routes/queue.ts";
-import { readShare } from "./routes/door.ts";
+import { freshCert, readShare } from "./routes/door.ts";
 import { bindRefusal, isLoopbackHost, tenancyOn } from "./auth.ts";
 import { hubTokenFile, keptToken } from "../../../../loki-ts/src/util/credential_env.ts";
 import { hubOwner } from "../../../../loki-ts/src/util/run_identity.ts";
@@ -101,11 +101,13 @@ try {
 }
 console.log(`loki-control listening on ${s.url}`);
 // Sharing on: a second listener on every address, served by a second app of this process. That app takes neither the owner token nor a browser's
-// sign-in made here, and answers only a Host that names this machine (routes/door.ts farHosts). The local listener above is as it was.
+// sign-in made here (a phone signs in with a link of its own, over https), and answers only a Host that names this machine (routes/door.ts farHosts). The local listener above is as it was.
 const share = loopbackBind ? readShare(shareFile) : null;
 if (share?.on) {
   try {
-    const far = start({ far: { names: share.names, public_url: share.public_url, shared: { db, sqlite: db.$client } }, startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), loopbackOnly: false });
+    // only a certificate this computer made; one the owner gave is left as it is. When it cannot be made again the one that is there goes on
+    try { freshCert(shareFile!, share); } catch (e) { console.error(`loki-control: the certificate was not made again: ${(e as Error).message.split("\n")[0]}`); }
+    const far = start({ far: { names: share.names, public_url: share.public_url, secure: !!(share.cert_file && share.key_file), shared: { db, sqlite: db.$client } }, startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), loopbackOnly: false });
     const { cert_file: cert, key_file: key } = share, gone = [cert, key].find((f) => f && !existsSync(f));
     if (gone) throw new Error(`The certificate file ${gone} is not there any more.`); // never http where the owner asked for https; the Hub of this computer still starts
     const secure = cert && key ? tlsPair(cert, key) : undefined;

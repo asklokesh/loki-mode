@@ -123,9 +123,11 @@ export interface RouteCtx {
   service?: ServiceCtl;
   /** the version this process started as and the one on disk now (the /health fields), and E3 the newest published release (null: not known or the check is off). */
   versions?: () => { version: string; installed_version: string; latest_version: string | null };
-  /** routes/door.ts: this app is the loopback one (browsers of this machine ask here) / the second app other machines reach (owner token and lkb_ never accepted) */
+  /** routes/door.ts: this app is the loopback one (browsers of this machine ask here) / the second app other machines reach (the owner token is never accepted, and of the browsers only a phone that came by a link) */
   loopback?: boolean;
   far?: boolean;
+  /** on the second app: whether a request came over https (auth.ts cameSecure) */
+  secure?: (c: Context) => boolean;
   /** the name the owner's actions are recorded under, and where share.json is (serve.ts); the tests' seams for the process lookup and the window of the operating system */
   owner?: string;
   shareFile?: string | null;

@@ -132,21 +132,31 @@ function SignOut({ who }: { who: WhoAmI | null }) {
 }
 
 // ---- On the network ----
-export interface Share { on: boolean; /** why nothing answers on the network although the switch is on */ problem?: string | null; port: number; addresses: { url: string; kind: "ip" | "name" }[]; names: string[]; encrypted: boolean; cert: { subject: string; ends_at: string } | null; sign_in: "invite" | "company"; public_url: string | null }
-export interface NetworkViewProps { share: Share; busy: boolean; restarting: boolean; onSwitch: (on: boolean) => void; onCert: (c: { cert_file: string; key_file: string } | null) => void; onNames: (names: string[]) => void; onInvite: () => void }
+export interface Share { on: boolean; /** why nothing answers on the network although the switch is on */ problem?: string | null; port: number; addresses: { url: string; kind: "ip" | "name" }[]; names: string[]; encrypted: boolean; /** this computer made the certificate */ made_here?: boolean; cert: { subject: string; ends_at: string } | null; sign_in: "invite" | "company"; public_url: string | null }
+export interface NetworkViewProps { share: Share; busy: boolean; restarting: boolean; onSwitch: (on: boolean) => void; onCert: (c: { cert_file: string; key_file: string } | null) => void; onNames: (names: string[]) => void; onInvite: () => void; /** opens the Hub to a phone over https and makes its link */ onPhone?: () => void; phone?: PhoneLink | null }
+export interface PhoneLink { url: string; link: string; others: string[]; made_here: boolean; fingerprint: string | null }
 /** The card "On the network": one switch, and when it is on each address to give out, what the connection is, how people sign in and the two folds. */
-export function NetworkView({ share, busy, restarting, onSwitch, onCert, onNames, onInvite }: NetworkViewProps) {
+export function NetworkView({ share, busy, restarting, onSwitch, onCert, onNames, onInvite, onPhone, phone }: NetworkViewProps) {
   const [cert, setCert] = useState(false), [names, setNames] = useState(false);
   const [files, setFiles] = useState({ cert_file: "", key_file: "" }), [typed, setTyped] = useState(share.names.join(", "));
   if (restarting) return <section className="lk-sect" aria-label="On the network"><h2>On the network</h2><Loading what="Loki Hub is restarting" rows={2} /><p className="lk-f2">Loki Hub is restarting. This page reads again when it answers.</p></section>;
   return (
     <section className="lk-sect" aria-label="On the network"><h2>On the network</h2>
       <p className="lk-line"><Switch label="Let people on my network open this Hub" checked={share.on} disabled={busy} onChange={onSwitch} /><span>Let people on my network open this Hub</span></p>
+      {onPhone ? <div><Button busy={busy} onClick={onPhone}>Use it on my phone</Button></div> : null}
+      {phone ? (
+        <div className="lk-part">
+          <p>Open this link on the phone, on the same network. It works once, for ten minutes, and signs the phone in as the owner of this Hub.</p>
+          <p className="lk-line"><code className="lk-grow" style={{ overflowWrap: "anywhere" }}>{phone.link}</code><CopyButton text={phone.link} what="the link" /></p>
+          {phone.made_here ? <p className="lk-f2">The phone warns once, because this computer made the certificate itself. iPhone: Show Details, then visit this website. Android: Advanced, then Proceed.</p> : null}
+          {phone.fingerprint ? <p className="lk-f2" style={{ overflowWrap: "anywhere" }}>SHA-256 fingerprint of the certificate: {phone.fingerprint}</p> : null}
+        </div>
+      ) : null}
       {!share.on ? <p className="lk-f2">Only this computer can open this Hub.</p> : (
         <>
           {share.problem ? <ErrorNote title="This Hub does not answer on the network" what={share.problem} who="The switch is on, but other computers cannot open this Hub. Fix it, then switch it off and on again. This computer is not affected." /> : null}
           {share.addresses.map((a) => <p key={a.url} className="lk-line"><code className="lk-grow lk-cut">{a.url}</code><CopyButton text={a.url} what={a.url} /></p>)}
-          {share.problem ? null : share.encrypted ? <Note tone="ok" icon="lock">The connection is encrypted with your certificate.</Note>
+          {share.problem ? null : share.encrypted ? <Note tone="ok" icon="lock">{share.made_here ? "The connection is encrypted with a certificate this computer made. A browser on another device warns once." : "The connection is encrypted with your certificate."}</Note>
             : <Note tone="warn" icon="alert">Anyone who can reach this computer on the network sees the sign-in page. They need an invite or your company sign-in to get in. The connection is not encrypted.</Note>}
           <p className="lk-f2">People sign in with: {share.sign_in === "company" ? "Company sign-in" : "Invite links"}.{share.sign_in === "company" ? null : <> <a href={href.settings("access")}>Set up a company sign-in</a></>}</p>
           <div className="lk-acts"><Button icon="plus" onClick={onInvite}>Invite people</Button></div>
@@ -175,15 +185,16 @@ export function NetworkView({ share, busy, restarting, onSwitch, onCert, onNames
 const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 /** The card, loaded. Only the owner at the Hub's own computer may change it; the server refuses everybody else and the card then says so. After the switch the Hub restarts: this reads again every second until it answers. */
 function Network({ share: s, onShare, owner }: { share: ReturnType<typeof useRead<Share>>; onShare: (v: Share) => void; owner: boolean }) {
-  const [restarting, setRestarting] = useState(false), [inviting, setInviting] = useState(false), alive = useRef(true);
+  const [restarting, setRestarting] = useState(false), [inviting, setInviting] = useState(false), [phone, setPhone] = useState<PhoneLink | null>(null), alive = useRef(true);
   const { busy, run } = useDo();
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   if (!owner) return <section className="lk-sect" aria-label="On the network"><h2>On the network</h2><NotAllowed>Only the person who runs this Hub can change this, on its own computer.</NotAllowed></section>;
-  if (s.err && !ownComputer()) return <section className="lk-sect" aria-label="On the network"><h2>On the network</h2><p className="lk-f2">This Hub runs on a server. The address people open it on is set where it is installed.</p></section>;
+  if (s.err && s.err.status !== 403 && !ownComputer()) return <section className="lk-sect" aria-label="On the network"><h2>On the network</h2><p className="lk-f2">This Hub runs on a server. The address people open it on is set where it is installed.</p></section>;
   if (s.err) return s.err.status === 401 || s.err.status === 403 || s.err.status === 404 ? <section className="lk-sect" aria-label="On the network"><h2>On the network</h2><NotAllowed>Only the person who runs this Hub can change this, on its own computer.</NotAllowed></section>
     : <section className="lk-sect"><ErrorNote what="This Hub's network settings could not be read." who={plainScope(s.err.message ?? "")} action={<Button onClick={s.again}>Try again</Button>} details={s.err.message} /></section>;
   if (!s.data) return <section className="lk-sect"><Loading what="Reading the network settings" rows={2} /></section>;
-  const put = (body: Record<string, unknown>, said: string): void => void run(async () => {
+  const put = (body: Record<string, unknown>, said: string, then?: () => Promise<void>): void => void run(async () => {
+    setPhone(null);
     const r = await sendJson<{ ok: boolean; restarting: boolean }>("PUT", "/v1/share", body);
     if (r.restarting) {
       setRestarting(true);
@@ -191,20 +202,22 @@ function Network({ share: s, onShare, owner }: { share: ReturnType<typeof useRea
       while (alive.current) { try { onShare(await get<Share>("/v1/share")); break; } catch { await pause(1000); } }
       if (alive.current) setRestarting(false);
     } else onShare(await get<Share>("/v1/share"));
+    await then?.();
     return said;
   });
   return <>
     <NetworkView share={s.data} busy={busy} restarting={restarting}
       onSwitch={(on) => put({ on }, on ? "This Hub can be opened from your network." : "Only this computer can open this Hub now.")}
       onCert={(cert) => put({ cert }, cert ? "This Hub uses your certificate." : "The certificate is not used any more.")}
-      onNames={(names) => put({ names }, "The names are saved.")} onInvite={() => setInviting(true)} />
+      onNames={(names) => put({ names }, "The names are saved.")} onInvite={() => setInviting(true)} phone={phone}
+      onPhone={() => put({ on: true, phone: true }, "The link for the phone is ready.", async () => setPhone(await sendJson<PhoneLink>("POST", "/v1/share/link", {})))} />
     {inviting ? <InviteHere onClose={() => setInviting(false)} /> : null}
   </>;
 }
 
 // ---- Browsers signed in ----
 export interface SessionRow { id: string; kind: "browser" | "sign_in" | "computer"; label: string; how: string; created_at: string; last_used_at: string | null; current: boolean }
-const HOW: Record<string, string> = { link: "Opened by loki dashboard", allowed_tab: "Allowed from another browser", allowed_screen: "Allowed on this computer", moved: "Signed in before", invite: "Invite link", company: "Company sign-in", setup: "First set-up", computer: "Connected with a code" };
+const HOW: Record<string, string> = { link: "Opened by loki dashboard", allowed_tab: "Allowed from another browser", allowed_screen: "Allowed on this computer", moved: "Signed in before", phone: "A link for a phone", invite: "Invite link", company: "Company sign-in", setup: "First set-up", computer: "Connected with a code" };
 export const howText = (how: string): string => HOW[how] ?? (how ? `${how[0]!.toUpperCase()}${how.slice(1).replace(/_/g, " ")}` : "Not known");
 export interface SessionsViewProps {
   /** a person's own sign-ins, not every one of the Hub */ mine?: boolean; rows: SessionRow[] | null; busy: boolean; confirm: boolean; onOut: (s: SessionRow) => void; onAll: () => void; onConfirm: (open: boolean) => void }

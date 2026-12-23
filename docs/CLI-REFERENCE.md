@@ -65,6 +65,14 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki control signals` | Signals from other systems and the proposals made from them |
 | `loki control book` | The book of a repository: make, show, edit a section, start or drop an edit |
 | `loki control a2a` | Work other agents ask this Hub for: the card, the tasks, cancel one, and the services that may start work inside a limit |
+| `loki control env` | Saved set-up environments: save, list, open, forget |
+| `loki control train` | Work waiting behind other work that touches the same files |
+| `loki control backlog` | Sort a repository's open issues into groups and show them |
+| `loki control preview` | A running preview of an app: up, list, down |
+| `loki control estate` | What your repositories are built on: scan, show, add or remove a standing rule |
+| `loki control teams` | Monthly money pools per team: show, set, remove |
+| `loki control numbers` | A number read before and after a change: add a source, watch, read, list |
+| `loki control events` | Send this Hub's events to another system: set, test, tail, off |
 | `loki control share` | Open this Hub to your network (a sign-in page at a second address), close it again, or show where it is open |
 | `loki control service` | Keep the Hub running all the time: install or remove a LaunchAgent (macOS) or a systemd user service (Linux), and print the set-up link |
 | `loki control link` | Print a new one-time owner link for this computer's Hub, for set-up or when nothing else lets you in |

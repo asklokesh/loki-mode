@@ -957,7 +957,7 @@ export const orgInvites = sqliteTable("org_invites", {
 }, (t) => [index("org_invites_org").on(t.orgId)]);
 
 // A browser of this machine signed in to the Hub (server/auth.ts lkb_). The browser keeps lkb_<id>.<secret> in its own storage; only the sha256 of the secret is
-// kept here. how: link | allowed_tab | allowed_screen | moved. local 1: valid from a loopback peer only. A revoked row is kept for the list.
+// kept here. how: link | allowed_tab | allowed_screen | moved | phone. local 1: valid from a loopback peer only. A revoked row is kept for the list.
 export const hubBrowsers = sqliteTable("hub_browsers", {
   id: text("id").primaryKey(),
   secretSha256: text("secret_sha256").notNull(),

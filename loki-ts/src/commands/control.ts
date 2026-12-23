@@ -67,13 +67,14 @@ Commands:
                                  restarts (--json: one JSON object)
   tenancy <command> [--db PATH]  Organisations, users, roles and API tokens in the control plane store
                                  (\`loki control tenancy help\` lists the commands; LOKI_TENANCY=0 turns them off)
-  share [--port N] [--name HOST]... [--cert FILE --key FILE] | off | status
+  share [--phone] [--port N] [--name HOST]... [--cert FILE --key FILE] | off | status
                                  Open this Hub to your network (a second address, a sign-in page for everyone who is not on this computer),
-                                 print the addresses, or close it again (also: loki dashboard share)
+                                 print the addresses, or close it again; --phone: over https, with a one-time link that signs your phone in
+                                 as the owner (also: loki dashboard share)
   service install [--share] | uninstall | status
                                  Keep the Hub running all the time: a LaunchAgent on macOS, a systemd user service on Linux. Prints the
                                  set-up link (also: loki dashboard service)
-  link [--setup]                 Print a new one-time owner link for this computer's Hub: for set-up, and when nothing else lets you in
+  link [--setup] | --phone       Print a new one-time owner link for this computer's Hub: for set-up, for a phone, and when nothing else lets you in
   connect ADDRESS | off          Make this computer use the Hub at ADDRESS as you: shows a code, you press Connect in the Hub (also: loki dashboard connect)
   unattended <install|uninstall|status|resume>
                                  Opt-in login helper: open programs that should be running continue after a reboot, logout or
@@ -1484,21 +1485,21 @@ function writePrivate(file: string, text: string): void {
   renameSync(tmp, file);
 }
 
-interface ShareState { on: boolean; problem?: string | null; port?: number; addresses?: { url: string; kind?: string }[]; encrypted?: boolean }
+interface ShareState { on: boolean; problem?: string | null; port?: number; addresses?: { url: string; kind?: string }[]; encrypted?: boolean; /** this computer made the certificate */ made_here?: boolean; public_url?: string | null }
 
 async function readShare(url: string, env: NodeJS.ProcessEnv, f: typeof fetch = fetch): Promise<ShareState | null> {
   try {
     const res = await f(`${url}/v1/share`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(5000) });
     if (!res.ok) return null;
     const j = (await res.json()) as Partial<ShareState>;
-    return typeof j.on === "boolean" ? { on: j.on, problem: typeof j.problem === "string" ? j.problem : null, port: j.port, addresses: Array.isArray(j.addresses) ? j.addresses : [], encrypted: !!j.encrypted } : null;
+    return typeof j.on === "boolean" ? { on: j.on, problem: typeof j.problem === "string" ? j.problem : null, port: j.port, addresses: Array.isArray(j.addresses) ? j.addresses : [], encrypted: !!j.encrypted, made_here: !!j.made_here, public_url: typeof j.public_url === "string" ? j.public_url : null } : null;
   } catch { return null; }
 }
 
 /** What `loki dashboard share` and `share status` print when the switch is on. */
 export function shareText(s: ShareState): string {
   const at = (s.addresses ?? []).map((a) => `  ${a.url}\n`).join("");
-  return `Loki Hub is open to your network.\n${at}People who open it see a sign-in page. Invite them in Settings, People.\n${s.encrypted ? "The connection is encrypted with your certificate." : "The connection is not encrypted. Add a certificate: loki dashboard share --cert FILE --key FILE"}\nTurn it off: loki dashboard share off\n`;
+  return `Loki Hub is open to your network.\n${at}People who open it see a sign-in page. Invite them in Settings, People.\n${s.made_here ? "The connection is encrypted with a certificate this computer made, so a browser warns once." : s.encrypted ? "The connection is encrypted with your certificate." : "The connection is not encrypted. Add a certificate: loki dashboard share --cert FILE --key FILE"}\nTurn it off: loki dashboard share off\n`;
 }
 
 /** The lines `loki dashboard` and `loki control status` add when the switch is on; empty when it is off or the Hub does not say. */
@@ -1544,12 +1545,49 @@ async function hubSaid(res: Response): Promise<string> {
   return `The Hub answered HTTP ${res.status}${why ? `: ${why}` : ""}`;
 }
 
-const SHARE_USAGE = `Usage: loki dashboard share [--port N] [--name HOST]... [--cert FILE --key FILE]
+/** Makes the one-time link for a phone at this computer's Hub and says how to open it. */
+async function sayPhone(url: string, env: NodeJS.ProcessEnv, d: HubCmdDeps, what: string): Promise<number> {
+  let p: { url: string; link: string; others?: string[]; made_here?: boolean; fingerprint?: string | null };
+  try {
+    const res = await (d.fetchImpl ?? fetch)(`${url}/v1/share/link`, { method: "POST", headers: { ...hubHeaders(env, url), "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) { hubErr(d)(`loki dashboard ${what}: ${await hubSaid(res)}\n`); return 1; }
+    p = (await res.json()) as typeof p;
+  } catch (e) { hubErr(d)(`loki dashboard ${what}: the Hub did not answer (${(e as Error).message})\n`); return 1; }
+  hubOut(d)(`Open this link on your phone, on the same network as this computer:
+  ${p.link}
+It works once, for ten minutes, and signs the phone in as the owner of this Hub, so do not share it. Send it to the phone (AirDrop, a note) or type it.
+${p.others?.length ? `If the phone cannot open ${p.url}, use the same link with one of these in front:\n${p.others.map((o) => `  ${o}\n`).join("")}` : ""}${p.made_here ? `The phone warns once that the connection is not private, because this computer made the certificate itself.
+  iPhone (Safari): Show Details, then visit this website, then Visit Website.
+  Android (Chrome): Advanced, then Proceed to ${new URL(p.url).hostname}.
+` : ""}${p.fingerprint ? `SHA-256 fingerprint of the certificate, to compare on the phone:\n  ${p.fingerprint}\n` : ""}Then on the phone: More, Settings, Connections, Chat, to paste the chat keys.
+A new link: loki dashboard link --phone. End the phone's sign-in: Settings, This Hub. Turn sharing off: loki dashboard share off
+`);
+  return 0;
+}
+
+/** Changes this computer's network switch and waits for the Hub to come back; what the switch is then, or null with the reason said. */
+async function putShare(url: string, body: Record<string, unknown>, env: NodeJS.ProcessEnv, d: HubCmdDeps, what: string): Promise<ShareState | null> {
+  const err = hubErr(d), f = d.fetchImpl ?? fetch, before = await healthPid(url, f);
+  let restarting = false;
+  try {
+    const res = await f(`${url}/v1/share`, { method: "PUT", headers: { ...hubHeaders(env, url), "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) { err(`loki dashboard ${what}: ${await hubSaid(res)}\n`); return null; }
+    restarting = !!((await res.json().catch(() => ({}))) as { restarting?: unknown }).restarting;
+  } catch (e) { err(`loki dashboard ${what}: the Hub did not answer (${(e as Error).message})\n`); return null; }
+  if (restarting && !(await hubCameBack(url, before, d))) { err(`loki dashboard ${what}: the Hub did not come back within ${Math.round((d.waitMs ?? 60_000) / 1000)} seconds. See ~/.loki/control/serve.log; start it again with: loki dashboard\n`); return null; }
+  const s = await readShare(url, env, f);
+  if (!s) err(`loki dashboard ${what}: the Hub came back but does not report its network switch\n`);
+  return s;
+}
+
+const SHARE_USAGE = `Usage: loki dashboard share [--phone] [--port N] [--name HOST]... [--cert FILE --key FILE]
        loki dashboard share off
        loki dashboard share status
 
 Opens this Hub to other computers on your network. It keeps answering on this computer as before; the network gets a second address with a sign-in
 page, and nobody gets in without an invite or your company sign-in.
+  --phone          for your own phone: over https, with a certificate this computer makes when you gave none, and a one-time link that
+                   signs the phone in as the owner (a new link: loki dashboard link --phone)
   --port N         the network port (default 47822)
   --name HOST      another name people use for this computer (repeat it for more)
   --cert FILE      a certificate (PEM) so the connection is encrypted; give --key with it
@@ -1564,10 +1602,11 @@ export async function shareCmd(args: string[], env: NodeJS.ProcessEnv, d: HubCmd
   if (args.includes("--help") || args.includes("-h") || args[0] === "help") { out(SHARE_USAGE); return 0; }
   const mode = args[0] === "off" || args[0] === "status" ? args[0] : "on", rest = mode === "on" ? args : args.slice(1);
   const bad = (m: string): number => { err(`loki dashboard share: ${m}\n${SHARE_USAGE}`); return 2; };
-  let port: number | undefined, cert: string | undefined, key: string | undefined; const names: string[] = [];
+  let port: number | undefined, cert: string | undefined, key: string | undefined, phone = false; const names: string[] = [];
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!, v = rest[i + 1];
     if (mode !== "on") return bad(`unexpected argument '${a}'`);
+    if (a === "--phone") { phone = true; continue; }
     if (!["--port", "--name", "--cert", "--key"].includes(a)) return bad(`unexpected argument '${a}'`);
     if (v === undefined || v.startsWith("--")) return bad(`${a} needs a value`);
     i++;
@@ -1585,17 +1624,8 @@ export async function shareCmd(args: string[], env: NodeJS.ProcessEnv, d: HubCmd
     out(s.on && s.problem ? `The switch is on, but this Hub does not answer on the network. ${s.problem}\nUse another port: loki dashboard share --port N\n` : s.on ? shareText(s) : "Only this computer can open this Hub.\nOpen it to your network: loki dashboard share\n");
     return 0;
   }
-  const before = await healthPid(url, f);
-  const body = mode === "off" ? { on: false } : { on: true, ...(port !== undefined ? { port } : {}), ...(names.length ? { names } : {}), ...(cert !== undefined ? { cert: { cert_file: cert, key_file: key } } : {}) };
-  let restarting = false;
-  try {
-    const res = await f(`${url}/v1/share`, { method: "PUT", headers: { ...hubHeaders(env, url), "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
-    if (!res.ok) { err(`loki dashboard share: ${await hubSaid(res)}\n`); return 1; }
-    restarting = !!((await res.json().catch(() => ({}))) as { restarting?: unknown }).restarting;
-  } catch (e) { err(`loki dashboard share: the Hub did not answer (${(e as Error).message})\n`); return 1; }
-  if (restarting && !(await hubCameBack(url, before, d))) { err(`loki dashboard share: the Hub did not come back within ${Math.round((d.waitMs ?? 60_000) / 1000)} seconds. See ~/.loki/control/serve.log; start it again with: loki dashboard\n`); return 1; }
-  const s = await readShare(url, env, f);
-  if (!s) { err("loki dashboard share: the Hub came back but does not report its network switch\n"); return 1; }
+  const s = await putShare(url, mode === "off" ? { on: false } : { on: true, ...(phone ? { phone } : {}), ...(port !== undefined ? { port } : {}), ...(names.length ? { names } : {}), ...(cert !== undefined ? { cert: { cert_file: cert, key_file: key } } : {}) }, env, d, "share");
+  if (!s) return 1;
   if (mode === "off") {
     if (s.on) { err("loki dashboard share: the switch is still on. Try again, or see ~/.loki/control/serve.log\n"); return 1; }
     out("Only this computer can open this Hub now.\n");
@@ -1603,6 +1633,7 @@ export async function shareCmd(args: string[], env: NodeJS.ProcessEnv, d: HubCmd
   }
   if (!s.on) { err("loki dashboard share: the switch did not stay on. See ~/.loki/control/serve.log\n"); return 1; }
   if (!s.addresses?.length) { err(`loki dashboard share: it is on, but this Hub does not answer on the network. ${s.problem ?? "This computer has no network address now."} To use another port: loki dashboard share --port N\n`); return 1; }
+  if (phone) { out("Loki Hub is open to your network over https.\n"); return sayPhone(url, env, d, "share"); }
   out(shareText(s));
   return 0;
 }
@@ -1705,15 +1736,22 @@ export async function serviceCmd(args: string[], env: NodeJS.ProcessEnv, d: HubC
   return 0;
 }
 
-/** `loki dashboard link [--setup]`: a new one-time owner link for this computer's Hub, for set-up and for the day nothing else lets you in. */
+/** `loki dashboard link [--setup] | --phone`: a new one-time owner link for this computer's Hub, for set-up and for the day nothing else lets you in. */
 export async function linkCmd(args: string[], env: NodeJS.ProcessEnv, d: HubCmdDeps = {}): Promise<number> {
-  const out = hubOut(d), err = hubErr(d), usage = "Usage: loki dashboard link [--setup]\n\nPrints a new one-time link that signs a browser in as the owner of this computer's Hub. Open it on this computer; it works once, for ten minutes.\nFor a Hub on a server, set LOKI_CONTROL_URL and LOKI_CONTROL_TOKEN first.\n  --setup   land on the set-up page\n";
+  const out = hubOut(d), err = hubErr(d), usage = "Usage: loki dashboard link [--setup]\n       loki dashboard link --phone\n\nPrints a new one-time link that signs a browser in as the owner of this computer's Hub. Open it on this computer; it works once, for ten minutes.\nFor a Hub on a server, set LOKI_CONTROL_URL and LOKI_CONTROL_TOKEN first.\n  --setup   land on the set-up page\n  --phone   a link for your phone on the same network, once the Hub is open to it: loki dashboard share --phone\n";
   if (args.includes("--help") || args.includes("-h")) { out(usage); return 0; }
-  const bad = args.find((a) => a !== "--setup");
+  const phone = args.includes("--phone"), bad = args.find((a) => a !== (phone ? "--phone" : "--setup"));
   if (bad !== undefined) { err(`loki dashboard link: unexpected argument '${bad}'\n${usage}`); return 2; }
   const server = env.LOKI_CONTROL_URL || (env.LOKI_CONTROL_TOKEN ? env.LOKI_CONTROL_PUBLIC_URL : undefined); // a Hub on a server, with LOKI_CONTROL_TOKEN set: asked from outside, or inside its own container, where only the public address is set
   const url = d.url ?? (server ? hubUrl(env, server) : await thisComputersHub(env, d, "link"));
   if (!url) return 1;
+  if (phone) {
+    if (server) { err(`loki dashboard link: the Hub at ${url}/ is not this computer's; its ordinary link opens on a phone too: loki dashboard link\n`); return 2; }
+    const s = await readShare(url, env, d.fetchImpl);
+    if (!s?.on || !(s.encrypted || s.public_url?.startsWith("https://"))) { err("loki dashboard link: this Hub is not open to your phone over https yet. Open it with: loki dashboard share --phone\n"); return 1; }
+    // the sharing stays as it is; only a certificate this computer made is made again when it is old or an address changed
+    return (await putShare(url, { phone: true }, env, d, "link")) ? sayPhone(url, env, d, "link") : 1;
+  }
   const link = signInLink(`${url}/${args.includes("--setup") ? "#setup" : ""}`, env);
   if (!link.includes("/open/")) { err(`loki dashboard link: this computer has no owner token for the Hub at ${url}/. Run this as the person who started the Hub.\n`); return 1; }
   out(isLoopbackHttp(url) ? `${link}\nOpen it on this computer. It works once, for ten minutes.\n${fromYourDesk(link, env, d.platform ?? process.platform)}` : `${link}\nIt works once, for ten minutes, and signs in whoever opens it as the owner, so do not share it.\n`);

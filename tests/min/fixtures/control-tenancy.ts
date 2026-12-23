@@ -552,7 +552,7 @@ await leg("every /v1 route this server registers declares a scope (ROUTE_SCOPES)
   eq(auth.requiredScope("GET", "/v1/runs/a/b/events"), "runs:read", "per-run read");
   eq(auth.requiredScope("HEAD", "/v1/runs"), "runs:read", "HEAD is GET");
   eq(auth.requiredScope("GET", "/v1/unknown"), null, "unknown is undeclared");
-  eq([["POST", "/v1/sessions"], ["GET", "/v1/share"], ["PUT", "/v1/share"], ["POST", "/v1/jobs"], ["GET", "/v1/open/asks"], ["POST", "/v1/open/asks/x"]].map(([m, p]) => auth.requiredScope(m, p)), Array(6).fill("machine"), "the owner's alone on a loopback Hub");
+  eq([["POST", "/v1/sessions"], ["GET", "/v1/share"], ["PUT", "/v1/share"], ["POST", "/v1/share/link"], ["POST", "/v1/jobs"], ["GET", "/v1/open/asks"], ["POST", "/v1/open/asks/x"]].map(([m, p]) => auth.requiredScope(m, p)), Array(7).fill("machine"), "the owner's alone on a loopback Hub");
   eq([auth.requiredScope("GET", "/v1/open/asks", true), auth.requiredScope("POST", "/v1/open/asks/x", true), auth.requiredScope("PUT", "/v1/connections/a/b/key"), auth.requiredScope("DELETE", "/v1/connections/a/b/key")], ["org:read", "org:read", "org:admin", "org:admin"], "a person answers on a shared Hub; keys are an admin's");
 });
 await leg("org routes: whoami names the actor, org, role and scopes; members for any role; tokens only for admin, without hashes", async () => {
@@ -971,6 +971,39 @@ await leg("the network app takes neither the Hub's token nor a browser's sign-in
   eq(await say(ada.token, c.id, { allow: true, code: c.code }), 404, "a few wrong codes end the ask");
   eq([(await f("POST", "/v1/org/invites", { tok: got.json.token, body: { role: "viewer" } })).status, (await f("POST", "/v1/org/invites", { tok: ten.createToken(t.db, { orgId: "acme", name: "narrow", userId: "ada", scopes: ["org:admin"] }).token, body: { role: "admin" } })).status], [403, 403], "neither a computer nor a narrowed token makes a sign-in for anybody");
   eq([(await f("GET", "/v1/whoami", { tok: got.json.token })).status, (await f("GET", "/v1/sessions", { tok: ids.ada.token })).json.sessions.some((x: { kind: string }) => x.kind === "computer")], [200, true], "the computer acts as the person, and the list shows it");
+});
+await leg("a phone signs in as the owner through the network app: one link, once, over https, ten minutes; it hands over a chat key and ends like any browser", async () => {
+  const { t, dir } = door(), far = (secure: boolean, public_url: string | null = null) => createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: false, token: OWNER, owner: "me", tenancy: true, far: { names: ["hub.example.com"], public_url, secure, shared: { db: t.db, sqlite: t.db.$client } } });
+  const f = far(true), at = (a: App, m: string, p: string, o: Parameters<typeof hit>[3] = {}) => hit(a, m, p, { host: "hub.example.com:47822", peer: "10.1.2.3", ...o }), mk = (now?: number) => new URL(auth.phoneLink("https://hub.example.com:47822", OWNER, now)).pathname;
+  const plain = far(false), link = mk();
+  eq([(await at(plain, "GET", link)).status, (await at(f, "HEAD", link)).status, (await at(f, "GET", link, { headers: { "sec-purpose": "prefetch" } })).status, (await hit(t, "GET", link)).status], [403, 403, 403, 302], "refused over http, by a look ahead and on this computer's own listener, and still not used up");
+  const one = await at(f, "GET", link), lkb = LKB.exec(one.text)?.[0] ?? "", two = await at(f, "GET", link);
+  ok(one.status === 200 && lkb && !one.text.includes(OWNER), `first use ${one.status}`);
+  eq([two.status, two.text.includes("already used"), LKB.test(two.text)], [403, true, false], "the second use is refused in a plain sentence");
+  eq([(await at(far(true), "GET", link)).status, (await at(f, "GET", mk(Date.now() - 660_000))).status, (await at(f, "GET", new URL(auth.openLink("https://x", OWNER)).pathname)).status, (await at(f, "GET", new URL(auth.phoneLink("https://x", "u".repeat(64))).pathname)).status], [403, 403, 403, 403], "used after a restart, too old, this computer's own link, another Hub's link");
+  eq([(await at(f, "GET", "/v1/whoami", { tok: lkb })).json.kind, (await at(plain, "GET", "/v1/whoami", { tok: lkb })).status, (await at(f, "GET", "/v1/whoami", { tok: OWNER })).status], ["owner", 401, 401], "the owner over https, nobody over http; the Hub's token still not");
+  const named = far(false, "https://hub.example.com"), viaProxy = { host: "hub.example.com", headers: { "x-forwarded-proto": "https" } };
+  eq([(await at(named, "GET", "/v1/whoami", { tok: lkb, ...viaProxy })).status, (await at(named, "GET", "/v1/whoami", { tok: lkb })).status], [200, 401], "a named https address counts, a request beside it does not");
+  // who may make a link: the owner, here, with the network open over https
+  const ids = tenants(t.db), make = (o: Parameters<typeof hit>[3]) => hit(t, "POST", "/v1/share/link", { body: {}, ...o });
+  eq([(await make({ tok: ids.ada.token })).status, (await make({ tok: OWNER, peer: "10.1.2.3" })).status, (await make({ tok: OWNER })).status, (await at(f, "POST", "/v1/share/link", { tok: lkb, body: {} })).status, (await at(f, "PUT", "/v1/share", { tok: lkb, body: { on: false } })).status], [403, 403, 409, 403, 403], "a person, another computer, the network closed, the phone itself");
+  eq((await at(f, "PUT", "/v1/switches/chat", { tok: lkb, body: { on: true } })).status, 200, "the phone sets a switch");
+  const key = (a: App, o: Parameters<typeof hit>[3] = {}) => at(a, "PUT", "/v1/chat/door/key/token_ref", { body: { value: "nope" }, ...o });
+  eq([(await key(f, { tok: lkb })).json.code, (await key(f, { tok: ids.ada.token })).status, (await key(plain, { tok: lkb })).status], ["wrong_key", 403, 401], "a key is read from the phone (this one has the wrong shape), not from another person, not over http");
+  const row = (await hit(t, "GET", "/v1/sessions", { tok: OWNER })).json.sessions.find((x: { how: string }) => x.how === "phone");
+  eq([(await hit(t, "DELETE", `/v1/sessions/${row?.id}`, { tok: OWNER })).status, (await at(f, "GET", "/v1/whoami", { tok: lkb })).status], [200, 401], "it is in the list, and ending it there ends it");
+  eq((t.db.$client.query("select kind from actions where kind like 'open.phone%'").all() as { kind: string }[]).map((x) => x.kind), ["open.phone"], "its use is in the audit log");
+  const g = far(true); for (let i = 0; i < 10; i++) await at(g, "GET", "/open/aaaa-aaaa");
+  eq([(await at(g, "GET", mk())).status, (await at(g, "GET", mk(), { peer: "10.1.2.4" })).status], [429, 200], "ten wrong links stop that device, and no other");
+});
+await leg("the certificate this computer makes: a key only its owner reads, every address and name, made again when one is new; one the person gave is left alone", async () => {
+  const d = await import(join(ROOT, "packages/control-plane/src/server/routes/door.ts")), dir = join(T, `cert-${++n}`), file = join(dir, "share.json"); mkdirSync(dir, { recursive: true });
+  const fs = await import("node:fs"), { X509Certificate } = await import("node:crypto"), s = { on: true, port: 1, names: ["hub.lan", "10.9.8.7"], cert_file: join(dir, "loki-made-cert.pem"), key_file: join(dir, "loki-made-key.pem"), public_url: null };
+  eq([d.freshCert(file, s), d.freshCert(file, s), fs.statSync(s.key_file).mode & 0o777], [true, false, 0o600], "made once");
+  const x = new X509Certificate(fs.readFileSync(s.cert_file)), days = (Date.parse(x.validTo) - Date.parse(x.validFrom)) / 86_400_000;
+  ok(/DNS:hub\.lan/.test(x.subjectAltName ?? "") && /IP Address:10\.9\.8\.7/.test(x.subjectAltName ?? "") && days <= 397, `names ${x.subjectAltName}, ${days} days`);
+  eq([d.freshCert(file, { ...s, names: [...s.names, "new.lan"] }), d.freshCert(file, { ...s, cert_file: join(dir, "own.pem") }), fs.existsSync(join(dir, "own.pem"))], [true, false, false], "a new name makes it again; another certificate is not touched");
+  eq([d.onlyNear("https://192.168.1.20:47822"), d.onlyNear("https://mac.local"), d.onlyNear("https://hub.example.com")], [true, true, false], "an address of this network is no address for a chat system");
 });
 await leg("sessions: the owner's browsers are listed, one ends, and DELETE /v1/sessions ends every one, the current too; a person ends their own sign-ins only", async () => {
   const { t } = door(), mint = async () => LKB.exec((await hit(t, "GET", new URL(auth.openLink("http://127.0.0.1:47821", OWNER)).pathname)).text)![0], a = await mint(), b = await mint();

@@ -23,8 +23,9 @@ export function isLoopbackHost(host: string | undefined | null): boolean {
 }
 
 /** True when the real socket peer (not the spoofable Host header) is loopback. An unknown peer fails closed. */
+const peerIp = (c: Context): string | undefined => (c.env as { requestIP?: (r: Request) => { address?: string } | null } | undefined)?.requestIP?.(c.req.raw)?.address;
 export function peerIsLoopback(c: Context): boolean {
-  const ip = (c.env as { requestIP?: (r: Request) => { address?: string } | null } | undefined)?.requestIP?.(c.req.raw)?.address;
+  const ip = peerIp(c);
   return typeof ip === "string" && /^(127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/.test(ip);
 }
 
@@ -149,7 +150,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["DELETE", "/v1/org/sign-in", "machine"],
   // sessions (routes/door.ts): a person lists, ends one or ends every one of their own sign-ins; the owner's browsers are listed there too. Making one (POST) is the owner token's alone.
   ["GET", "/v1/sessions", "org:read"], ["DELETE", "/v1/sessions", "org:read"], ["DELETE", "/v1/sessions/:id", "org:read"],
-  ["POST", "/v1/sessions", "machine"], ["GET", "/v1/share", "machine"], ["PUT", "/v1/share", "machine"],
+  ["POST", "/v1/sessions", "machine"], ["GET", "/v1/share", "machine"], ["PUT", "/v1/share", "machine"], ["POST", "/v1/share/link", "machine"],
   // who may come in (routes/door.ts): on a loopback Hub the owner answers; REMOTE_SCOPES opens these to people on a Hub they sign in to
   ["GET", "/v1/open/asks", "machine"], ["POST", "/v1/open/asks/:id", "machine"],
   // #1028, #1029: the company of the token's organisation. The handler asks for a role in it (routes/company.ts)
@@ -485,13 +486,14 @@ const SIGNAL_CALL = /^\/v1\/signals\/in\/[^/]+\/[^/]+\/?$/;
  *  organisation (else the same 404 an unknown run gets). Anything else is a 401 with no reason. No token given: only an app held in this process and
  *  bound to no port (a test) is made that way; serve.ts always gives one. */
 export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: boolean; /** other machines reach this Hub: REMOTE_SCOPES hold */ remote?: boolean;
-  /** the owner token and a browser's lkb_ are never accepted (the app other machines reach); run tokens and agent credentials still check against the owner's hash */ ownerOff?: boolean; now?: () => Date }): MiddlewareHandler {
+  /** the owner token and the lkb_ of a browser of this machine are never accepted (the app other machines reach); run tokens and agent credentials still check against the owner's hash */ ownerOff?: boolean;
+  /** with ownerOff: whether a request came over https, the only way a phone's lkb_ (phoneRoute) is taken there */ secure?: (c: Context) => boolean; now?: () => Date }): MiddlewareHandler {
   const ownerSha = ownerTokenSha256(o.token), owner: Actor = { kind: "owner", label: o.owner };
   const actorOf = (header: string | undefined, c: Context): Actor | null => {
     if (!o.token && !o.tenancy) return currentActor() ?? owner;
     if (o.token && !o.ownerOff && tokenMatches(header, o.token)) return owner;
     const bearer = /^Bearer (.+)$/i.exec(header ?? "")?.[1] ?? "", at = o.now?.() ?? new Date();
-    if (!o.ownerOff && bearer.startsWith(BROWSER_PREFIX)) return browserLive(o.db, bearer, peerIsLoopback(c), at) ? { ...owner, browser: BROWSER_RE.exec(bearer)![1]! } : null;
+    if (bearer.startsWith(BROWSER_PREFIX)) return (!o.ownerOff || o.secure?.(c)) && browserLive(o.db, bearer, !o.ownerOff && peerIsLoopback(c), at) ? { ...owner, browser: BROWSER_RE.exec(bearer)![1]! } : null;
     return runActorOf(bearer, ownerSha, at) ?? agentActorOf(bearer, ownerSha, at) ?? (o.tenancy && bearer.startsWith(TOKEN_PREFIX) ? resolveToken(o.db, bearer, at) : null);
   };
   return async (c, next) => {
@@ -540,7 +542,7 @@ export function browserLabel(ua: string | undefined | null): string {
   return app && os ? `${app} on ${os}` : app || os || "A browser";
 }
 /** Makes a browser's sign-in and returns its text, once. Only the sha256 of the secret is kept. */
-export function mintBrowser(db: Db, o: { label: string; how: "link" | "allowed_tab" | "allowed_screen" | "moved"; local?: boolean; at?: Date; /** a link's own id, so the link is used up for good */ id?: string }): { id: string; token: string } {
+export function mintBrowser(db: Db, o: { label: string; how: "link" | "allowed_tab" | "allowed_screen" | "moved" | "phone"; local?: boolean; at?: Date; /** a link's own id, so the link is used up for good */ id?: string }): { id: string; token: string } {
   const at = (o.at ?? new Date()).toISOString(), id = o.id ?? randomBytes(6).toString("hex"), secret = randomBytes(32).toString("base64url");
   db.insert(hubBrowsers).values({ id, secretSha256: sha256hex(secret), label: o.label.slice(0, 80) || "A browser", how: o.how, local: o.local === false ? 0 : 1, createdAt: at, lastUsedAt: null, revokedAt: null }).run();
   return { id, token: `${BROWSER_PREFIX}${id}.${secret}` };
@@ -579,5 +581,47 @@ export function openRoute(token: string, db: Db, owner: string, local = true): (
     const b = mintBrowser(db, { label: browserLabel(c.req.header("user-agent")), how: "link", local, id });
     audit(db, { actor: owner, kind: "open.link", target: b.id, result: "ok", detail: browserLabel(c.req.header("user-agent")) });
     return signedInPage(c, b.token, to);
+  };
+}
+
+// ---- a phone signs in as the owner through the network listener (routes/door.ts POST /v1/share/link makes the link; app.ts mounts phoneRoute on the second app only) ----
+/** True when a request to the network listener came over https: the listener's own certificate, or the https public address its owner named (a proxy ends TLS there). */
+export const cameSecure = (far: { secure?: boolean; public_url: string | null }): ((c: Context) => boolean) => {
+  const named = far.public_url?.startsWith("https://") ? new URL(far.public_url).host : null;
+  return (c) => !!far.secure || (named !== null && (c.req.header("host") ?? "").toLowerCase() === named && (c.req.header("x-forwarded-proto") ?? "https") === "https");
+};
+const CODE_LETTERS = "abcdefghijkmnpqrstuvwxyz23456789"; // 32, without l, o, 0 and 1: a person may type the link
+const letters = (b: Buffer): string => [...b].map((x) => CODE_LETTERS[x & 31]).join("");
+const phoneMac = (token: string, body: string): string => letters(createHmac("sha256", token).update(`loki-phone:${body}`).digest().subarray(0, 16));
+const LINK_ZERO = 1_700_000_000; // seconds: six letters count from here for 34 years
+/** A link that signs one phone in, once, within ten minutes, through the network listener. Short, because no picture code can be drawn and a person may type it; its code is 80 bits of the token's own. */
+export function phoneLink(base: string, token: string, now = Date.now()): string {
+  const ends = Math.floor((now + OPEN_LINK_MS) / 1000) - LINK_ZERO, body = `${Array.from({ length: 6 }, (_, i) => CODE_LETTERS[Math.floor(ends / 32 ** (5 - i)) % 32]).join("")}${letters(randomBytes(6))}`;
+  return `${base.replace(/\/+$/, "")}/open/${`${body}${phoneMac(token, body)}`.match(/.{4}/g)!.join("-")}`;
+}
+const LINK_TRIES = 10;
+/** GET /open/:code on the network listener. It takes a phoneLink only, over https only, and gives a browser sign-in of the owner that ends in Settings, never the owner token. */
+export function phoneRoute(token: string, db: Db, owner: string, secure: (c: Context) => boolean): (c: Context) => Response {
+  const wrong = new Map<string, { n: number; until: number }>();
+  const say = (c: Context, status: 403 | 429, text: string): Response => c.html(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><title>Loki Hub</title><p style="font:18px/1.5 system-ui;max-width:32em;margin:3em auto;padding:0 1em">${text}</p></html>`, status, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
+  return (c) => {
+    if (!secure(c)) return say(c, 403, "This link works over https only. On the computer that runs this Hub, run: loki dashboard share --phone");
+    // a look ahead (a preview, a prefetch) does not use the link up
+    if (c.req.method !== "GET" || /prefetch|preview/i.test(`${c.req.header("sec-purpose") ?? ""} ${c.req.header("purpose") ?? ""}`)) return say(c, 403, "Open this link in the browser of the phone.");
+    const now = Date.now(), from = peerIp(c) ?? "", had = wrong.get(from), tries = had && had.until > now ? had.n : 0;
+    if (tries >= LINK_TRIES) return say(c, 429, "Too many links that do not work were opened from this device. Wait ten minutes, then make a new one.");
+    const code = (c.req.param("code") ?? "").toLowerCase().replace(/-/g, ""), body = code.slice(0, -16), mac = code.slice(-16);
+    const ends = ([...body.slice(0, 6)].reduce((n, x) => n * 32 + CODE_LETTERS.indexOf(x), 0) + LINK_ZERO) * 1000, id = sha256hex(`phone:${body}`).slice(0, 12);
+    const real = digestEqual(sha256hex(mac), sha256hex(phoneMac(token, body)));
+    if (!real || ends < now || db.select({ id: hubBrowsers.id }).from(hubBrowsers).where(eq(hubBrowsers.id, id)).get()) {
+      if (!real) {
+        if (wrong.size > 1000) for (const [k, v] of wrong) if (v.until <= now) wrong.delete(k);
+        wrong.set(from, { n: tries + 1, until: had && had.until > now ? had.until : now + OPEN_LINK_MS });
+      }
+      return say(c, 403, "This link does not work: it was already used, it is older than ten minutes, or a part of it is missing. On the computer that runs this Hub, make a new one: loki dashboard link --phone");
+    }
+    const label = browserLabel(c.req.header("user-agent")), b = mintBrowser(db, { label, how: "phone", local: false, id });
+    audit(db, { actor: owner, kind: "open.phone", target: b.id, result: "ok", detail: `${label} from ${from}` });
+    return signedInPage(c, b.token, "");
   };
 }
