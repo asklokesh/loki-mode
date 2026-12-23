@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"; import { dirname, join } from "node:path";
 import { proveTable } from "./prove.ts";
 import { type EventType, type PushArgs, type PushRefusal, type RunContext, type Stage, type StageResult, type Verdict, pushArgv, RETIRED_LABELS } from "../types.ts";
-import { aiMarkerLine, draftReason, faultSection, holesSection, noteLines, prBody, provenByTests, readingOrder, readPrTemplate, receiptProof, type PrBodySection, signedLine } from "../pr_body.ts"; import { SECTION } from "../../util/reviewer_brief.ts"; import { fragmentNoticeLine } from "../../project_model/conventions.ts"; import { evidenceSection } from "../../features/visual_evidence.ts"; import { beforeAfterBlock } from "../../integrations/before_after.ts";
+import { aiMarkerLine, draftReason, faultSection, holesSection, noteLines, prBody, provenByTests, readingOrder, readingRows, readPrTemplate, receiptProof, type PrBodySection, signedLine } from "../pr_body.ts"; import { SECTION } from "../../util/reviewer_brief.ts"; import { fragmentNoticeLine } from "../../project_model/conventions.ts"; import { evidenceSection } from "../../features/visual_evidence.ts"; import { beforeAfterBlock } from "../../integrations/before_after.ts";
 import { displayFactsOf, displayLabel, fourLines, labelOf, leftLine, noLocalPaths, quoteSafe, readMergeState, RESULT_BEGIN, runResultOf, withResultBlock, type ItemAdvice, type LastCheck, type RunResult } from "../hold_labels.ts"; import { findingKey, openFindings } from "../../util/label_gate.ts"; import { endOfRunAdvice } from "../../features/opus_consult.ts";
 import { specPrLine } from "../../util/spec_file.ts";
 import { criticalRules, globToRegExp, isGeneratedSource } from "../../util/check_result.ts"; import { LOCKFILE_RE } from "../../util/lock_ecosystems.ts"; import { isTestFile } from "../../util/test_file_text.ts";
@@ -387,8 +387,8 @@ export function applyLokiLabel(a: { label: string; url: string; runDir: string; 
   const missed = [...(put("pr", m[2]!) ? [] : ["the pull request"]), ...(issue === null || put("issue", issue) ? [] : ["the issue"])];
   return missed.length ? `label "${want.name}" not set on ${missed.join(" and ")}` : null;
 }
-/** The reading order of the pushed change, from the diff against the run's base and the rules the repository protects paths by; null when git cannot say. */
-function orderSection(repoDir: string, base: string, head: string, notProven: readonly string[]): PrBodySection | null {
+/** What the reading order is made from, for the pull request text and the run's event alike: the diff against the run's base and the rules the repository protects paths by; null when git cannot say. */
+function readingInputs(repoDir: string, base: string, head: string, notProven: readonly string[]): Parameters<typeof readingOrder> | null {
   try {
     const out = safeGit(repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "--numstat", "-z", base, head, "--", ".", ":(exclude).loki"]);
     const files = out.split("\0").filter(Boolean).map((l) => {
@@ -396,12 +396,12 @@ function orderSection(repoDir: string, base: string, head: string, notProven: re
       return { path: path.join("\t"), added: Number(added) || 0, deleted: Number(deleted) || 0 };
     });
     const rules = criticalRules(repoDir, base).map((r) => globToRegExp(r.glob)), paths = files.map((f) => f.path);
-    return readingOrder(files, {
+    return [files, {
       not_proven: notProven,
       protected: paths.filter((p) => rules.some((r) => r.test(p))),
       tests: paths.filter((p) => isTestFile(p)),
       generated: paths.filter((p) => LOCKFILE_RE.test(p) || isGeneratedSource(p)),
-    });
+    }];
   } catch {
     return null;
   }
@@ -550,7 +550,10 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const assumed = heldRun ? "" : assumedSection((ctx.outputs().intake as { assumptions?: unknown } | undefined)?.assumptions, planEv?.data["understand"] as { outcome?: unknown; failure?: unknown } | undefined, rerun, { notProven }); // RELEASE A: never again for a choice the open items name (the same function writes HANDOFF.md); a held run asks its question instead
   const scanLead = scanNote && !scanGap ? `**Check this before you merge**: ${quoteSafe(scanNote)}. This pull request is a draft for that reason.\n\n` : scanNote ? `**The security scan did not finish before this branch was pushed** (${quoteSafe(scanNote.replace(/^not run: security scan \(|\)$/g, ""))}). Check the diff for secrets before you merge.\n\n` : "";
   const rest = displayLabel({ ...displayFactsOf(atPr, sealedReceipt, capHit ? "BUDGET_STOP" : verdict, merge), ...known }).rest;
-  const order = baseOf ? orderSection(ctx.repoDir, baseOf, ctx.headSha ?? "HEAD", notProven) : null;
+  const reading = baseOf ? readingInputs(ctx.repoDir, baseOf, ctx.headSha ?? "HEAD", notProven) : null;
+  const order = reading ? readingOrder(...reading) : null;
+  const orderRows = reading ? readingRows(...reading) : [];
+  if (orderRows.length) { ctx.emit("reading.order" as string as EventType, "pr", { rows: orderRows.slice(0, 12), more: Math.max(0, orderRows.length - 12) }); } // display only: the same 12 and the same count as the pull request text
   writeFileSync(bodyFile, noLocalPaths(resultBody({ runId: ctx.runId, verdict, result, receipt: sealedReceipt, outputs: ctx.outputs(), rest, assumed, lead: scanLead + mg.bodyLead, links: question + link + stackSection(process.env, base, link !== "", ctx.repoDir), evidence: evidenceSection(seal.receipt_path) + beforeAfter, notes: [goesOn, scopeGate.line.trim(), specPrLine(process.env).trim()],
     sha: seal.receipt_sha256 ?? null, signed: typeof seal.signed === "boolean" ? seal.signed : null, route: typeof seal.route_line === "string" ? seal.route_line : null, template: readPrTemplate(ctx.repoDir), marker: aiMarkerLine({ runId: ctx.runId, provider: ctx.provider, model: ctx.model }), repoDir: ctx.repoDir, order }), ctx.repoDir), "utf8");
   const title = prTitle(verdict === "VERIFIED" && result.label !== verdict ? "NOT_PROVEN" : verdict, ctx.runDir, String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), failing, result.label); // PR-FIRST-1 prefix, FireLater#21 wording, FAILED-PR check label
