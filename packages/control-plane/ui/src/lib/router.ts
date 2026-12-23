@@ -112,7 +112,10 @@ export const href = {
 export function setQuery(q: Readonly<Record<string, string | null | undefined>>): void {
   const next = withQuery(location.hash || "#", q);
   if (next === location.hash) return;
-  history.pushState(history.state, "", next);
+  // typed words replace the entry, so back does not walk through them; a tab, filter, sort or opened row is one step back
+  const was = parseQuery(location.hash.split("?").slice(1).join("?")), now = parseQuery(next.split("?").slice(1).join("?"));
+  const typed = [...new Set([...Object.keys(was), ...Object.keys(now)])].every((k) => k === "q" || was[k] === now[k]);
+  history[typed ? "replaceState" : "pushState"](history.state, "", next);
   dispatchEvent(new HashChangeEvent("hashchange"));
 }
 export function useRoute(): Route {

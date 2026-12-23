@@ -93,7 +93,7 @@ export function PaletteDialog({ onClose, actions, search = useWorkHits }: { onCl
   return (
     <Dialog title="Search or do anything" onClose={onClose}>
       <div onKeyDown={onKey} data-testid="palette">
-        <input ref={inp} className="lk-in" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Type what you want to do, or search work" autoComplete="off" aria-label="Search or do anything" data-testid="palette-input" />
+        <input ref={inp} className="lk-in" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Type what you want to do, or search work" type="search" enterKeyHint="search" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} aria-label="Search or do anything" data-testid="palette-input" />
         <div ref={res} aria-label="Results" role="listbox" data-testid="palette-results">
           {failed ? <Empty icon="alert" title="The search did not answer">Try again.</Empty> : null}
           {pending && hits.length === 0 && items.length === 0 ? <Loading what="Searching work" rows={2} /> : null}
