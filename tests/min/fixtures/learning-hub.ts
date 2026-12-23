@@ -140,6 +140,7 @@ await row("H9 the five routes each have a scope row", async () => {
     ["GET", "/v1/learning", "runs:read"],
     ["POST", "/v1/learning/lessons/:id/try", "work:start"],
     ["POST", "/v1/learning/lessons/:id/take-back", "work:start"],
+    ["POST", "/v1/learning/reviews/:id/approve", "work:start"],
     ["POST", "/v1/learning/alone/allow", "org:admin"],
     ["POST", "/v1/learning/alone/take-back", "work:start"],
   ], "rows");

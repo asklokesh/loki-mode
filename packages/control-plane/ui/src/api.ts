@@ -338,6 +338,8 @@ export interface PeopleRecord { since: string | null; merged: number; reverted: 
 export type Learning = { repo: string; local: true; /** null with its _say: that part could not be read */ loop: LoopView | null; loop_say?: string; alone: AloneState | null; alone_say?: string; people: PeopleRecord | null; people_say?: string; can_act: boolean } | { repo: string; local: false; say: string };
 export const getLearning = (repo: string): Promise<Learning> => get<Learning>(`/v1/learning?repo=${encodeURIComponent(repo)}`);
 export interface LearningDone { ok: true; say: string }
+/** A person's yes to a note from a review; shown is the hash of the words that were on the page. */
+export const approveReviewNote = (repo: string, id: string, shown: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/approve`, { repo, shown });
 export const tryLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/try`, { repo });
 export const takeBackLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/take-back`, { repo });
 export const allowAlone = (repo: string, kind: string): Promise<LearningDone> => postJson<LearningDone>("/v1/learning/alone/allow", { repo, kind });

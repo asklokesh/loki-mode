@@ -33,7 +33,7 @@ import { cardParts, peopleRecord, type CardParts } from "../../../../../loki-ts/
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { allowAlone, aloneState, takeBackAlone } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
-import { approvalOn, approvedOnBase, learnFromPr, loadLessons, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
+import { approvalOn, approvedOnBase, approveLesson, learnFromPr, loadLessons, textSha, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
 import { stoppedFor } from "../stopper.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -191,7 +191,7 @@ export async function readReviews(db: Db, sqlite: Database): Promise<void> {
 }
 
 /** A note from a review that no run reads yet. The words are the reviewer's: data, shown as text. */
-export interface ReviewNote { id: string; text: string; pr_url: string; number: number }
+export interface ReviewNote { id: string; text: string; pr_url: string; number: number; /** the hash of the words shown: a yes counts only for them */ shown: string }
 export interface LearningRead { changes: number; notes_waiting: number; last_at: string | null; say: string }
 
 /** What GET /v1/learning says about the reviews of one repository. */
@@ -204,7 +204,7 @@ function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | nu
   } catch { /* a store without the table has read nothing */ }
   const waiting = dir ? loadLessons(dir).filter((l) => l.approval?.state === "proposed" && l.source?.pr.toLowerCase().startsWith(`${repo.toLowerCase()}#`)) : [];
   const onBase = dir && waiting.length ? approvedOnBase(dir) : new Set<string>();
-  const review_notes = waiting.filter((l) => !onBase.has(l.id)).map((l) => ({ id: l.id, text: cleanQuoted(l.text, 4000), pr_url: l.source.pr_url, number: Number(l.source.pr.split("#")[1]) }));
+  const review_notes = waiting.filter((l) => !onBase.has(l.id)).map((l) => ({ id: l.id, text: cleanQuoted(l.text, 4000), pr_url: l.source.pr_url, number: Number(l.source.pr.split("#")[1]), shown: textSha(l.text) }));
   const n = review_notes.length;
   const counted = changes ? `Loki read the review of ${changes} ${changes === 1 ? "change" : "changes"}; ${n} ${n === 1 ? "note waits" : "notes wait"} for you.` : n ? `${n} ${n === 1 ? "note waits" : "notes wait"} for you.` : "Loki has read no review yet.";
   const say = approvalOn() ? counted : "Loki does not read reviews by itself here: LOKI_PR_LESSONS_APPROVAL is off, so a run would read a note nobody approved.";
@@ -295,6 +295,16 @@ function mountLearning(ctx: RouteCtx): void {
   };
   ctx.app.post("/v1/learning/lessons/:id/try", (c) => act(c, "learning.lesson.try", () => c.req.param("id"), (dir, id, by) => byName(id, learningIo.decide(dir, id, "try", by))));
   ctx.app.post("/v1/learning/lessons/:id/take-back", (c) => act(c, "learning.lesson.take_back", () => c.req.param("id"), (dir, id, by) => byName(id, learningIo.decide(dir, id, "take_back", by))));
+  // a review's note: a person's yes to the words shown, bound to them; an edited note is read again first
+  ctx.app.post("/v1/learning/reviews/:id/approve", (c) => {
+    let shown = "";
+    return act(c, "learning.review.approve", (body) => { shown = typeof body["shown"] === "string" ? body["shown"] : ""; return c.req.param("id"); }, async (dir, id) => {
+      const l = loadLessons(dir).find((x) => x.id === id);
+      if (!l || l.approval?.state !== "proposed") return { ok: false, say: "This note does not wait any more. Read the page again." };
+      if (!shown || l.approval.text_sha256 !== shown || textSha(l.text) !== shown) return { ok: false, say: "This note changed since you read it. Read it again." };
+      return approveLesson(dir, id) ? { ok: true, say: "Approved. Later runs of this repository read this note." } : { ok: false, say: "This note is not here any more. Read the page again." };
+    });
+  });
   ctx.app.post("/v1/learning/alone/allow", (c) => act(c, "learning.alone.allow", kindOf, (dir, kind, by) => learningIo.allowAlone(dir, kind, by)));
   ctx.app.post("/v1/learning/alone/take-back", (c) => act(c, "learning.alone.take_back", kindOf, (dir, kind, by) => learningIo.takeBackAlone(dir, kind, { by, why: "in the Hub" })));
 }
