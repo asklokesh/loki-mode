@@ -173,10 +173,10 @@ function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly 
   const top = rows.reduce<StageRow | null>((best, r) => (r.usd !== null && (best === null || r.usd > best.usd!) ? r : best), null);
   let money_say = "Dollars were not measured for these runs.";
   if (usd_total !== null && top) {
-    money_say = `${usd_total.toFixed(2)} dollars went to work that was delivered, ${top.usd_share_pct ?? 0} percent of it to ${top.name}.`;
-    if (usd_not_delivered !== null && usd_not_delivered > 0) money_say += ` ${usd_not_delivered.toFixed(2)} dollars more went to runs of work that is not merged.`;
+    money_say = `$${usd_total.toFixed(2)} went to work that was delivered, ${top.usd_share_pct ?? 0} percent of it to ${top.name}.`;
+    if (usd_not_delivered !== null && usd_not_delivered > 0) money_say += ` $${usd_not_delivered.toFixed(2)} more went to runs of work that is not merged.`;
     if (tries !== null && tries > 1.5) money_say += ` A delivered piece took ${tries} runs.`;
-    if (own_agents) money_say += ` ${own_agents.sessions} first ${own_agents.sessions === 1 ? "build started its" : "builds started their"} own agents and cost ${own_agents.usd.toFixed(2)}; the other ${own_agents.other_sessions} cost ${own_agents.other_usd.toFixed(2)}.`;
+    if (own_agents) money_say += ` ${own_agents.sessions} first ${own_agents.sessions === 1 ? "build started its" : "builds started their"} own agents and cost $${own_agents.usd.toFixed(2)}; the other ${own_agents.other_sessions} cost $${own_agents.other_usd.toFixed(2)}.`;
   }
   return { usd_total, usd_not_delivered, tries, own_agents, money_say };
 }

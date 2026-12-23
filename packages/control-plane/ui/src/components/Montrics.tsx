@@ -159,7 +159,7 @@ function Target({ target, changed }: { target: TargetView; changed: () => void }
 }
 
 const measured = <T,>(v: T | null | undefined, text: (v: T) => string): string => (v === null || v === undefined ? "not measured" : text(v));
-const dollars = (usd: number | null | undefined): string => measured(usd, (n) => `${n.toFixed(2)} dollars`);
+const dollars = (usd: number | null | undefined): string => measured(usd, (n) => `$${n.toFixed(2)}`);
 const PART_COLUMNS: Column<BuildPart>[] = [
   { key: "name", label: "Part of building", cell: (p) => p.name },
   { key: "usd", label: "Dollars", num: true, cell: (p) => measured(p.usd, (n) => n.toFixed(2)) },
@@ -180,6 +180,7 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
     getStages(q).then((x) => { if (live) { setGot(x); setErr(null); } }, (e: Error) => { if (live) setErr(e.message); });
     return () => { live = false; };
   }, [key, readAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  const parts = got?.rows.find((r) => r.parts?.length)?.parts;
   return (
     <section className="lk-sect" data-testid="montrics-stages">
       <h2>Where does the time go?</h2>
@@ -188,18 +189,18 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
         <div className="lk-hbars">
           {got.rows.map((r) => (
             <div key={r.key}>
-              <p className="lk-sm"><span className="lk-name">{r.name}</span> <span className="lk-f2">{r.n === 0 ? "not measured" : r.text}{r.whose === "Loki" ? `, ${dollars(r.usd)}` : null}{r.n === 0 || r.share_pct === null ? null : `, ${r.share_pct} percent of the time`}</span>{r.longest ? <b> (longest)</b> : null}</p>
+              <p className="lk-sm"><span className="lk-name">{r.name}</span> <span className="lk-f2">{r.n === 0 ? "not measured" : r.text}{r.usd == null ? null : `, ${dollars(r.usd)}`}{r.n === 0 || r.share_pct === null ? null : `, ${r.share_pct < 1 ? "under 1" : r.share_pct} percent of the time`}</span>{r.longest ? <b> (longest)</b> : null}</p>
               <span className="lk-track" aria-hidden="true"><span className="lk-fill" style={vars({ "--w": r.n === 0 ? 0 : r.share_pct ?? 0 })} /></span>
               {r.note ? <p className="lk-f3 lk-sm">{r.note}</p> : null}
-              {r.parts?.length ? <>
-                <Fold label="Parts of building" open={open} onToggle={() => setOpen(!open)} count={r.parts.length} />
-                {open ? <DataTable label="Parts of building" columns={PART_COLUMNS} rows={r.parts} rowId={(p) => p.key} figures /> : null}
-              </> : null}
               {r.longest && r.do ? <p className="lk-sm">{r.do.href ? <a className="lk-tap" href={r.do.href}>{r.do.say}</a> : r.do.say}</p> : null}
             </div>
           ))}
         </div>
-        <p className="lk-sm">{got.money_say}</p>
+        <p>{got.money_say}</p>
+        {parts?.length ? <>
+          <Fold label="Parts of building" open={open} onToggle={() => setOpen(!open)} count={parts.length} />
+          {open ? <DataTable label="Parts of building" columns={PART_COLUMNS} rows={parts} rowId={(p) => p.key} figures flush wrap /> : null}
+        </> : null}
       </>}
     </section>
   );
