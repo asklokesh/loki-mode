@@ -17928,8 +17928,8 @@ cmd_own() {
         echo -e "${GREEN}Wrote ${_handoff}${NC} (a copy of ${src})."
         exit 0
     fi
-    _run="$(sed -n 's/^  "runId": "\([A-Za-z0-9][A-Za-z0-9._-]*\)".*/\1/p' "${src%HANDOFF.md}handoff.json" 2>/dev/null | head -n 1)"
-    _kept="$(sed -n 's/.*"folder":"\([A-Za-z0-9][A-Za-z0-9._-]*\)".*/\1/p' "${LOKI_DIR:-.loki}/runs/$_run/withheld.json" 2>/dev/null | head -n 1)"
+    _run="$(sed -n 's/^  "runId": "\([A-Za-z0-9][A-Za-z0-9._-]*\)".*/\1/p' "${src%HANDOFF.md}handoff.json" 2>/dev/null | head -n 1)" || _run=""
+    _kept="$(sed -n 's/.*"folder":"\([A-Za-z0-9][A-Za-z0-9._-]*\)".*/\1/p' "${LOKI_DIR:-.loki}/runs/$_run/withheld.json" 2>/dev/null | head -n 1)" || _kept=""
     if [ -n "$_run" ] && [ -n "$_kept" ] && [ -f "$HOME/.loki/blind/runs/$_kept/HANDOFF.md" ]; then
         src="$HOME/.loki/blind/runs/$_kept/HANDOFF.md"
     fi
