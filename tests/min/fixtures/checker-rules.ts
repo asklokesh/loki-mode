@@ -173,5 +173,15 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   // The command a step recorded is masked as what a run printed is: a key cut at the end of a line too. Plant: maskForModel in ranCommands.
   const cut = ["sh", "-c", "curl -H x ghp_AbCd1234"], kept = JSON.stringify(pr.tallyProof(`LOKI-PROOF t RAN 1: 0 ${b64(r.dir)} ${b64(cut.map((a) => `${a}\0`).join(""))} \nLOKI-PROOF t PROVED 1: m | exit 0 | cmd: m| `, "t", r.dir)["1"].cmds);
   expect("EX11 a cut key in a recorded command is masked", kept.includes("REDACTED") && !kept.includes("AbCd1234"), kept);
+  // A step that runs a function of the proof script is read with the function's body. Plant: tallyProof without functionBodies (EX12 reads unmet).
+  const inFn = (script: string): string => {
+    const out = `LOKI-PROOF t RAN 1: 0 ${b64(r.dir)} ${b64("m1\0")} \nLOKI-PROOF t PROVED 1: m | exit 0 | cmd: m1 | `;
+    return pr.ruleStatus(["multiply(-2, 3) returns -6"], { exit: 0, seconds: 1, proved: 1, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: pr.tallyProof(out, "t", r.dir, pr.scriptFunctions(script)), facts: { repo: r.dir, base: r.base } })[0].status;
+  };
+  const call = "bun -e 'process.exit(multiply(-2,3)===-6?0:1)'";
+  const own = [inFn(`m1() { ${call}; }\n`), inFn(`ask() {\n  ${call}\n}\nm1() {\n  ask\n}\n`)];
+  expect("EX12 a step that runs a function of the proof script asks what the function and the functions it runs hold", own.join() === "met,met", own);
+  const not = [inFn(`m1() { grep -q multiply calc.ts; }\n`), inFn(`m1() {\n  # multiply -2 3 -6\n  true # multiply -2 3 -6\n}\n`), inFn(`ask() { ${call}; }\nm1() { true; }\n`)];
+  expect("EX13 a function that does not hold the example, holds it in a comment only, or does not run the one that does, asks nothing", not.join() === "unmet,unmet,unmet", not);
 }
 console.log("RULES-DONE");
