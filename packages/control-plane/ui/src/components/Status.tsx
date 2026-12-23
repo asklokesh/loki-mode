@@ -31,6 +31,9 @@ export function StateMark({ state, sub }: { state: WorkState; sub?: string }) {
 }
 
 export type ProofLabel = "Verified" | "Tested" | "Not proven" | "Failed" | "Not checked yet" | "Did not start";
+/** The one reading of a label word for the Proof mark: the work index's words and every label a run or receipt carries. Every screen takes it from here. */
+const PROOF_WORDS: Record<string, ProofLabel> = { VERIFIED: "Verified", TESTED: "Tested", NOT_PROVEN: "Not proven", FAILED: "Failed", TAMPERED: "Failed", NOT_CHECKED: "Not checked yet" };
+export const proofWord = (label: string | null | undefined): ProofLabel | undefined => PROOF_WORDS[String(label ?? "").toUpperCase().replace(/ /g, "_")];
 const PROOF: Record<ProofLabel, { icon: IconId; tone: Tone; why: string }> = {
   Verified: { icon: "check", tone: "ok", why: "Every promise has a test that Loki ran itself" },
   Tested: { icon: "check", tone: "f2", why: "The tests pass, but the same session wrote them" },

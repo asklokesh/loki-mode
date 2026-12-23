@@ -11,7 +11,7 @@ import { href, questionOf, setQuery, useRoute, withQuery } from "../lib/router";
 import { BulkBar, DataTable, FilterBar, type Column, type Group } from "./Table";
 import { Button, MenuButton, SidePanel, Tabs, TextArea, TextField, toast, Select } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
-import { FactList, Empty, ErrorNote, Note, Person, Proof, RepoName, Tag, Time, type ProofLabel } from "./Status";
+import { FactList, Empty, ErrorNote, Note, Person, Proof, RepoName, Tag, Time, proofWord } from "./Status";
 import { PromiseList } from "./Run";
 import { PausedPlaces } from "./PausedPlaces";
 import { firstSentence, QuestionCard } from "./QuestionCard";
@@ -192,7 +192,6 @@ function Reading({ r, onDone }: { r: RiskView; onDone: () => void }) {
 
 // ---- The rows ----
 const GROUP_MARK: Record<NeedGroup, [IconId, Tone]> = { harm: ["alert", "bad"], questions: ["ask", "warn"], yes: ["clock", "warn"], review: ["pr", "f2"], stopped: ["stop", "f2"], old: ["stop", "f3"] };
-const PROOF_OF: Record<string, ProofLabel> = { VERIFIED: "Verified", TESTED: "Tested", "NOT PROVEN": "Not proven", FAILED: "Failed" };
 /** The group an older server leaves out: what the need is, the way the server's own order reads it. */
 const groupOf = (n: Need): NeedGroup => n.group ?? (n.odd ? "harm" : n.kind === "question" ? "questions" : n.kind === "hold" ? "yes" : "review");
 const titleOf = (n: Need): string => firstSentence(n.id.startsWith("deploy:") ? `Deploy: ${n.title}` : n.about ?? n.title, 160);
@@ -201,7 +200,7 @@ const canSee = (n: Need): boolean => (groupOf(n) === "stopped" || groupOf(n) ===
 const firstLabel = (n: Need): string => n.actions?.find((a) => !a.instead)?.label ?? (n.kind === "question" ? "Answer" : "Open");
 
 function Why({ n }: { n: Need }) {
-  const label = n.lines ? PROOF_OF[labelText(n.lines.label)] : undefined, p = n.promises;
+  const label = n.lines ? proofWord(labelText(n.lines.label)) : undefined, p = n.promises;
   if (groupOf(n) === "review" && label) return <span className="lk-line">{p && p.total ? <Proof label={label} n={p.proven} total={p.total} /> : <Proof label={label} />}{n.risk?.tier === "high" ? <Tag icon="alert" tone="bad">High risk</Tag> : null}</span>;
   return <span className="lk-cut" title={n.short ?? n.why}>{n.short ?? firstSentence(n.why, 90)}</span>;
 }
@@ -209,7 +208,7 @@ const factsOf = (n: Need): string => [repoName(n.repo), n.short ?? firstSentence
 
 /** What a need is waiting for, drawn in the side panel: its question, its result and what to do now, its items, its promises, its reading and the buttons the server listed. */
 function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /** reads the list again: one of several things in the panel was done */ again: () => void; onClose: () => void }) {
-  const g = groupOf(n), [icon, tone] = GROUP_MARK[g], goal = n.goal, actions = n.actions ?? [], l = n.lines ?? null, label = l ? PROOF_OF[labelText(l.label)] : undefined;
+  const g = groupOf(n), [icon, tone] = GROUP_MARK[g], goal = n.goal, actions = n.actions ?? [], l = n.lines ?? null, label = l ? proofWord(labelText(l.label)) : undefined;
   // a goal's own question goes into the goal's record, as an answer in chat or `loki answer` does; its run is never started again by hand
   const sendTo = goal ? async (answer: string | { decide: true }) => {
     const body = goal.run_id ? { run_id: goal.run_id, ...(typeof answer === "string" ? { text: answer } : answer) } : { text: typeof answer === "string" ? answer : "You decide." };

@@ -21,7 +21,7 @@ import { RunCost } from "./RunCost";
 import { RepoDoor } from "./AppDoor";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 import { Button, ConfirmDialog, Fold, MenuButton, PageHead, TextArea, Tabs, vars, type MenuItem, type TabItem } from "./Controls";
-import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Proof, Time, durText, type ProofLabel as ProofWord, type WorkState } from "./Status";
+import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Proof, Time, durText, type ProofLabel as ProofWord, type WorkState, Tag, proofWord } from "./Status";
 import { ListRow, ListRows, DataTable, type Column } from "./Table";
 import { ChangeView, LogView, StageLine, TraceTimeline, type ChangeFile, type DiffLine, type LogGroup, type Step, type StepState } from "./Run";
 import { Icon, type IconId } from "./Icon";
@@ -134,7 +134,7 @@ export function WorkDetail({ row, source, run, section, tick, onGone, workView =
   if (!r) return <div className="lk-pad" data-testid="detail-wait">{err && !fresh ? <ErrorNote what={err} who="The Hub admin can look at the run." /> : <Loading what={fresh ? "Loki has just started this. Its first steps show here in a moment." : "Reading this work"} />}</div>;
   const base = workView ? (s: RunSection): string => href.work(workView.work.change_id ?? workView.work.id, s) : undefined;
   return <RunPage r={r} d={d} err={err} section={section} onGone={onGone} events={events} eventsCut={eventsCut} previews={previews} checks={checks} work={work} checking={workView?.checking ?? false} decisions={dec}
-    shipped={r.pr_url ? <DeliverySteps delivery={delivery} /> : null} takenBack={takenBackOf(delivery)} deliveryPending={delivery.pending} result={result ?? null} resultKnown={result !== undefined} onChanged={() => setAgain((n) => n + 1)} caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} newer={workView?.newer} onSeen={workView?.onSeen} />;
+    shipped={r.pr_url ? <DeliverySteps delivery={delivery} /> : null} takenBack={takenBackOf(delivery)} deliveryPending={delivery.pending} delivering={delivery.change?.state === "waiting_for_yes" ? delivery.change.say : null} result={result ?? null} resultKnown={result !== undefined} onChanged={() => setAgain((n) => n + 1)} caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} newer={workView?.newer} onSeen={workView?.onSeen} />;
 }
 
 /** The work page (#work/<change_id>): reads the piece of work (GET /v1/work/:id) on every tick and draws its latest attempt in full with WorkDetail,
@@ -197,14 +197,13 @@ function fileOfRaw(raw: string, plain: string): string | null {
   return f && /[/.]/.test(f) && !plain.includes(f) ? f : null;
 }
 
-const PROOF_WORD: Record<string, ProofWord> = { verified: "Verified", tested: "Tested", not_proven: "Not proven", failed: "Failed", not_checked: "Not checked yet" };
 const copyText = (t: string): void => { try { void navigator.clipboard?.writeText(t); } catch { /* the page has nothing to say about a refused clipboard */ } };
 /** What came of an action: a short note in place, bad when it failed. */
 const Say = ({ said }: { said: { t: string; bad: boolean } | null }) => (said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null);
 
 /** The proof mark of the head: the server's reading of the work, else the run's own label and its promise count. */
 function proofOf(r: RunRow, work: WorkItem | null, running: boolean, proven: number, total: number): { label: ProofWord; n: number; total: number } {
-  if (work?.proof) return { label: PROOF_WORD[work.proof.label] ?? "Not checked yet", n: work.proof.proven, total: work.proof.total };
+  if (work?.proof) return { label: proofWord(work.proof.label) ?? "Not checked yet", n: work.proof.proven, total: work.proof.total };
   const w = String(labelOf(r) ?? "").toUpperCase().replace(/_/g, " ");
   if (running || !w) return { label: "Not checked yet", n: 0, total: 0 };
   if (w === "VERIFIED") return { label: "Verified", n: proven, total };
@@ -221,7 +220,7 @@ function stateOf(r: RunRow, work: WorkItem | null, doing: string | null, running
   const ps = r.pr_state?.state;
   if (ps === "merged") return "merged";
   if (ps === "closed") return "closed";
-  if (who === "you") return "waiting";
+  if (who === "you" || (ps === "open" && !/^(VERIFIED|TESTED)$/.test(String(labelOf(r) ?? "").toUpperCase()))) return "waiting"; // an open pull request is never "Closed"
   if (ps === "open" && /^(VERIFIED|TESTED)$/.test(String(labelOf(r) ?? "").toUpperCase())) return "ready";
   return "closed";
 }
@@ -273,10 +272,10 @@ const Raw = ({ children }: { children: string }) => <pre className="lk-code lk-p
 /** caps: what this Hub can do (canDo draws a control that cannot succeed as disabled, with the reason). base: tab addresses (the work page keeps
  *  them on #work/<id>). workPage: this is the latest attempt of the work page, so the newer-attempt banner is never drawn and the earlier attempts
  *  and total cost are. onStarted: a start from this page began a run (the work page reads the work again and shows the new attempt in place). */
-export function RunPage({ r, d, err, section, onGone, events = null, eventsCut = false, previews = [], checks = null, work = null, checking = false, decisions = null, result = null, resultKnown = true, onChanged = () => undefined, caps = null, base, workPage = false, onStarted, newer: arrived = false, onSeen, shipped = null, takenBack = null, deliveryPending = false }: {
+export function RunPage({ r, d, err, section, onGone, events = null, eventsCut = false, previews = [], checks = null, work = null, checking = false, decisions = null, result = null, resultKnown = true, onChanged = () => undefined, caps = null, base, workPage = false, onStarted, newer: arrived = false, onSeen, shipped = null, takenBack = null, deliveryPending = false, delivering = null }: {
   r: RunDetail | RunRow; d: RunDetail | null; err: string | null; section: RunSection; onGone: () => void;
   events?: RunEvent[] | null; eventsCut?: boolean; previews?: readonly Preview[]; checks?: RunChecks | null; work?: WorkItem | null; checking?: boolean; decisions?: RunDecisions | null; result?: Result | null; resultKnown?: boolean; onChanged?: () => void;
-  caps?: WorkCaps | null; base?: (s: RunSection) => string; workPage?: boolean; onStarted?: () => void; newer?: boolean; onSeen?: WorkView["onSeen"]; /** what Loki did with this pull request (DeliverySteps) */ shipped?: ReactNode; /** delivery took this change back */ takenBack?: TakenBack | null; /** not read yet, so no button that moves a build is drawn */ deliveryPending?: boolean;
+  caps?: WorkCaps | null; base?: (s: RunSection) => string; workPage?: boolean; onStarted?: () => void; newer?: boolean; onSeen?: WorkView["onSeen"]; /** what Loki did with this pull request (DeliverySteps) */ shipped?: ReactNode; /** delivery took this change back */ takenBack?: TakenBack | null; /** not read yet, so no button that moves a build is drawn */ deliveryPending?: boolean; /** delivery waits for a person, in its own words */ delivering?: string | null;
 }) {
   const [decAbsent, setDecAbsent] = useState(false);
   const sw = useStartWatch();
@@ -465,14 +464,14 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       {running && !halted && !paused ? <p className="lk-f2">Nothing to do. Loki is working on it.</p> : null}
       {halted ? <p>{work?.queue?.why ?? work?.waiting?.why ?? "No process works on it now."}</p> : null}
       {paused ? <><p>{odd?.say}</p><PausedPlaces source={r.source_id} run={r.run_id} places={odd?.places} /></> : null}
-      {!running && !q && lines && !distrusted && !(deliveryPending && r.pr_state?.state === "merged") ? <p>{takenBack ? (takenBack.revert ? "Read the pull request that reverts it and merge it. Then start the work again when the fault is understood." : "The change is not live any more. Start the work again when the fault is understood.") : lines.next}</p> : null}
+      {!running && !q && lines && !distrusted && !(deliveryPending && r.pr_state?.state === "merged") ? <p>{takenBack ? (takenBack.revert ? "Read the pull request that reverts it and merge it. Then start the work again when the fault is understood." : "The change is not live any more. Start the work again when the fault is understood.") : delivering ? <>{delivering} <a className="lk-link" href="#needs">See Needs you</a></> : lines.next}</p> : null}
       {!running && !lines && !q ? <p className="lk-f2">Nothing to do.</p> : null}
       {q && !edited && !running ? <QuestionCard card={q} source={r.source_id} run={r.run_id} /> : <Buttons actions={hereActions} onChanged={onChanged} openHref={to("overview")} sw={sw} onRetry={retry} mainOk={!headMain} />}
       {!q && !edited && !running && holding > 0 && !actions.some((a) => a.primary && !a.instead) ? <div className="lk-line"><Button kind={prFirst ? "quiet" : "main"} href={to("overview")}>{`See the ${holding === 1 ? "thing" : `${holding} things`} to check`}</Button></div> : null}
       {sw.view ? <Note tone={sw.view.phase === "refused" || sw.view.phase === "exited" ? "bad" : "ok"}>{sw.view.text}</Note> : null}
       {!running && d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={prFirst} changeId={r.change_id ?? d.change_id ?? null} /> : null}
       {!running ? <PreviewCard previews={previews} /> : null}
-      {!running && r.ended_at && r.origin_repo && !edited && !distrusted && !deliveryPending ? <RepoDoor repo={r.origin_repo} quiet notThis openOnly={!!takenBack} /> : null}
+      {!running && r.ended_at && r.origin_repo && !edited && !distrusted && !deliveryPending ? <RepoDoor repo={r.origin_repo} quiet notThis openOnly={!!takenBack} noBack={r.pr_state?.state !== "merged"} /> : null}
       {!running && !edited && !distrusted && !app ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
       {!running && app ? <p className="lk-f2">This is {app.name}, an app that lives {app.folder ? "in a folder on the machine that runs this Hub" : "on the machine that runs this Hub"}. Its proof is in Record.</p> : null}
     </>
@@ -564,7 +563,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
 
   return (
     <>
-      <DetailPage title={title} state={state} proof={<Proof label={pf.label} n={pf.n} total={pf.total} over={state === "merged" || state === "closed"} />} facts={facts} actions={head} notes={notes} sections={sections} rail={rail}
+      <DetailPage title={title} state={takenBack ? undefined : state} proof={<>{takenBack ? <Tag icon="alert" tone="bad">Taken back</Tag> : null}<Proof label={pf.label} n={pf.n} total={pf.total} over={!!takenBack || state === "merged" || state === "closed"} /></>} facts={facts} actions={head} notes={notes} sections={sections} rail={rail}
         tabs={tabs} current={at.tab} tabsLabel="Sections of this work">
         {at.tab === "open" ? promisesTab : at.tab === "change" ? changeTab : at.tab === "activity" ? activityTab : recordTab}
         {sw.view && at.tab !== "open" ? <Note tone={sw.view.phase === "refused" || sw.view.phase === "exited" ? "bad" : "ok"}>{sw.view.text}</Note> : null}
@@ -593,6 +592,9 @@ export function sameSteps<S extends { say: string; by: string | null; ok: boolea
   }, []);
 }
 
+/** A step that took something back is never a green tick, though the act itself went through. */
+export const stepMark = (s: { ok: boolean; act: string | null }): { id: "check" | "half" | "alert"; tone: "ok" | "warn" | "bad" } =>
+  s.act === "take_back" || s.act === "revert" || s.act === "take_kind_back" || s.act === "pause" ? { id: "alert", tone: "bad" } : s.ok ? { id: "check", tone: "ok" } : { id: "half", tone: "warn" };
 /** What the page of a change delivery took back says first. */
 export interface TakenBack { at: string; by: string | null; journey: boolean; revert: string | null }
 export function TakenBackNote({ back }: { back: TakenBack }) {
@@ -611,7 +613,7 @@ export function DeliveryStepsView({ change, repo, busy = false, said = null, onR
         const s = g[0]!, undo = [...g].reverse().find((x) => x.can_undo && x.undo);
         return (
           <li key={s.n}>
-            <Icon id={s.ok ? "check" : "half"} tone={s.ok ? "ok" : "warn"} />
+            <Icon {...stepMark(s)} />
             <span><span className="lk-f3 lk-sm"><Time at={s.at} /> </span>{s.say} <span className="lk-f3 lk-sm">{s.by ?? "Loki"}{s.undone ? ", undone" : ""}</span>
               {g.length > 1 ? <details><summary className="lk-f3 lk-sm">{g.length - 1} more {g.length === 2 ? "time" : "times"}</summary>{g.slice(1).map((x) => <span key={x.n} className="lk-f3 lk-sm"><Time at={x.at} /> </span>)}</details> : null}</span>
             {undo ? <Button small busy={busy} aria-label={`Undo: ${s.say}`} onClick={() => setAsked(undo.n)}>Undo</Button> : <span />}

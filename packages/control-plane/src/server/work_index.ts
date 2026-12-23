@@ -14,11 +14,11 @@ import { actorStore } from "./actor.ts";
 import { riskOf } from "./risk_reading.ts";
 import { hubVersion } from "./repos.ts";
 import { resultLines } from "./result_lines.ts";
-import { readReceipts, titleOf } from "./runs.ts";
+import { DISPLAY_TYPES, displayFor, readReceipts, titleOf } from "./runs.ts";
 import { goalOfChange } from "./routes/programs.ts";
 import { derive, eventsOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
 
-export const INDEX_VERSION = "1";
+export const INDEX_VERSION = "2"; // 2: the proof word is the display label (TESTED), so stored rows are made again
 export const STATES = ["queued", "running", "waiting", "ready", "merged", "closed"] as const;
 export type WorkState = (typeof STATES)[number];
 export const CLOSED_BECAUSE = ["stopped", "done", "given_up", "pr_closed", "seen"] as const;
@@ -67,9 +67,12 @@ function build(db: Db, rows: Row[], isRun?: IsRun): { put: Put[]; members: Map<s
   const items = d.items, members = new Map<string, Row[]>(items.map((i) => [i.id, i.list]));
   const intake = eventsOf(db, items.flatMap((i) => i.list), and(eq(events.type, "stage.completed"), eq(events.stage, "intake")));
   const proofEvs = eventsOf(db, items.map((i) => i.latest), inArray(events.type, ["stage.completed", "proof.rerun"]));
+  const shownEvs = eventsOf(db, items.map((i) => i.latest), inArray(events.type, DISPLAY_TYPES));
   const put = items.map((it): Put => {
     const l = it.latest, prUrl = d.prOf(it.list)?.prUrl, pr = prUrl ? d.prs.get(prUrl)?.state : undefined, verdict = d.verdictOf(l);
-    const proof = proofOf(verdict, !!l.endedAt, proofEvs.get(keyOf(l)) ?? []);
+    // the word is the one the list, the page and Needs you all show: a NOT PROVEN receipt may read TESTED (runs.ts displayFor)
+    const word = verdict === "NOT_PROVEN" && l.endedAt ? displayFor(db, l.sourceId, l.runId, verdict, shownEvs.get(keyOf(l)) ?? []).display_label || verdict : verdict;
+    const proof = proofOf(word, !!l.endedAt, proofEvs.get(keyOf(l)) ?? []);
     const stopped = /^(STOPPED|CANCELLED)/.test(verdict) || d.outcomeOf(l)?.["ended"] === "stopped";
     const { state, because } = stateOf(it, pr, proof, stopped);
     const repo = it.list.map((r) => r.originRepo).find((o) => !!o) ?? null, open = state === "waiting" || state === "ready";

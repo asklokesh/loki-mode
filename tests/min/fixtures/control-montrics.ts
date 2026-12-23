@@ -349,3 +349,9 @@ for (const [who, token] of askers) {
   console.log(`TIME GET /v1/montrics on 10000 runs: ${ms} ms first answer, ${Math.round(performance.now() - t1)} ms with the facts kept`);
   say("M5 the page answers a store of 10,000 runs under its 300 ms target (the time is printed above)", page.status === 200 && ms < 300, { status: page.status, ms });
 }
+// patch 13.23.1: the sentence over the tiles and the Needs you tile are one number
+{
+  const { oneWait } = await import(`${root}/packages/control-plane/ui/src/components/Montrics.tsx`), text = "Loki delivered 4 pieces. 17 wait on people; the oldest has waited 29 hours. 5 were not delivered.";
+  const all = oneWait(text, 23, false), some = oneWait(text, 23, true), none = oneWait("Nothing waits on people.", 2, false);
+  say("patch 13.23.1: one number waits on people on Montrics", all.includes("23 wait on people; the oldest") && some.includes("17 wait on people in this choice") && none === "2 wait on people.", [all, some, none]);
+}

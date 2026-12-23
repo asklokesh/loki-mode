@@ -17,7 +17,7 @@ import { PlanStep } from "./PlanStep";
 import { cardOf, firstSentence, hasMore } from "./QuestionCard";
 import { choiceOptions, NO_CHOICE, RunChoices, type RunChoice } from "./RunChoices";
 import { DataTable, type Column, type Group } from "./Table";
-import { Empty, ErrorNote, FactList, Loading, Note, Proof, Tag, type ProofLabel, type WorkState } from "./Status";
+import { Empty, ErrorNote, FactList, Loading, Note, Proof, Tag, type WorkState, proofWord } from "./Status";
 import { useFrame } from "./Shell";
 import { dollarText } from "../lib/issues";
 
@@ -146,8 +146,7 @@ const resultOf = (p: GoalPart): string | null => { const l = p.run?.label ?? p.l
 const brokenProof = (g: Goal, l: GoalLine): boolean => l.state === "proven" && !!l.proven_by && tampered(partOf(g, l.proven_by.part, l.proven_by.receipt));
 const tampered = (p: GoalPart | undefined): boolean => /^TAMPERED/i.test(p ? resultOf(p) ?? "" : "");
 /** The Proof mark of a result label (the one display mapper, lib/model.ts labelWord); a label with no mark of its own is a Tag with its words. */
-const PROOF_OF: Record<string, ProofLabel> = { VERIFIED: "Verified", TESTED: "Tested", "NOT PROVEN": "Not proven", FAILED: "Failed", TAMPERED: "Failed" };
-const ResultMark = ({ label }: { label: string }) => { const p = PROOF_OF[labelWord(label)]; return p ? <Proof label={p} /> : <Tag>{labelText(label)}</Tag>; };
+const ResultMark = ({ label }: { label: string }) => { const p = proofWord(labelWord(label)); return p ? <Proof label={p} /> : <Tag>{labelText(label)}</Tag>; };
 /** What came of an act, as a note; focus goes to it when the sender asks, so a screen reader hears it. */
 const Told = ({ t, bad, hold }: { t: string; bad: boolean; hold?: RefObject<HTMLDivElement | null> }) => <div ref={hold} tabIndex={-1}><Note tone={bad ? "bad" : "ok"}>{t}</Note></div>;
 /** One section of the goal's page. */

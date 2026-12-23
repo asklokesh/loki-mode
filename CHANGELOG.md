@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A link that carries a token no longer replaces the sign-in your browser already has.
 - **One run, one label.** A run that was sealed VERIFIED while a reviewer's finding was still open, or without a record of a check that proves the change, said NOT PROVEN on its result lines and Verified in the lists of the Hub. It now says NOT PROVEN everywhere: Work, Needs you, the runs list and its filters, the counts, Montrics, changes, the audit export and `loki stats --outcomes`. Runs the Hub already holds are put right the first time this version starts. A label is only ever lowered, and the run's own log and receipt stay as they were.
 - A run sent from another machine keeps the label it was sent with, because its receipt is not on the Hub's machine.
+- Allowing a kind of change to merge without a reviewer now asks first, and says what it allows and how to take it back.
+- Montrics gives one number for what waits on people, in its opening sentence and on the Needs you tile.
+- On a phone, the pull request link and the text under the update button stay on the screen, and a long file path no longer runs under its label.
+- The actions of Known holes are no longer cut off on a wide screen.
+- A TESTED run reads Tested everywhere: the Work list, its filter, the piece of work and Needs you.
+- A piece of work with an open pull request no longer reads Closed.
+- A change that waits for a yes says so on its page, instead of saying there is nothing to do.
+- A change that is not merged has no take back button.
+- A change that was taken back is headed Taken back, and the steps that took it back are no longer ticked as successes.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.
