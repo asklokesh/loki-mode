@@ -235,6 +235,20 @@ await leg("E4b a build sealed by an older Loki is refused production with the tr
   has(refused, `production needs a VERIFIED build: run ${id} was sealed VERIFIED by an older version of Loki, and its record cannot show the check that proves it, so it does not count as VERIFIED now. Nothing seals the same commit again: make the next change with loki start, and deploy the build that it seals VERIFIED`, "why and what next");
   eq(refused.some((x: string) => x.includes("ended NOT PROVEN")), false, "it did not end so");
 });
+await leg("E4c the deploy gate of loki deploy says why an older VERIFIED does not count", async () => { // plant: drop the why line from the gate's sentence
+  const { authorizingReceipt } = await import(src("ship/gate.ts"));
+  const dir = mkRepo(), base = head(dir);
+  put(dir, { "more.txt": "more" });
+  const raw = spawnSync("git", ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "-O/dev/null", base, head(dir), "--", ".", ":(exclude).loki"], { cwd: dir }).stdout;
+  const id = seal(dir, { more: { proof: undefined, diff_sha256: createHash("sha256").update(raw).digest("hex") } });
+  const argv1 = process.argv[1]!;
+  process.argv[1] = src("cli.ts"); // the gate asks loki verify of the program it runs in (runSelf), which here is this fixture
+  let got: ReturnType<typeof authorizingReceipt>;
+  try { got = authorizingReceipt(dir); } finally { process.argv[1] = argv1; }
+  eq(got.kind, "refused", JSON.stringify(got));
+  has([(got as { reason: string }).reason], `receipt ${id} is intact but its run did not verify`, "which receipt");
+  has([(got as { reason: string }).reason], "its receipt holds no record of a check that fails without the change", "and why");
+});
 await leg("E5 a preview of a build with no receipt is labelled unproven in the statement and in what is printed", async () => {
   const dir = mkRepo();
   const r = await move(dir, "preview");
