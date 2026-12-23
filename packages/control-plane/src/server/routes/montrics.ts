@@ -3,7 +3,7 @@
 // A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
 import { eq } from "drizzle-orm";
 import type { Context } from "hono";
-import { costPerKeptText, csvOf, figure, levelsAnswer, rowsOf, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
+import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
 import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
 import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
@@ -171,7 +171,8 @@ export function mount(ctx: RouteCtx): void {
     const a = ask(ctx, c);
     if (a instanceof Response) return a;
     const never = Object.values(checkerModels(process.env, "claude", "")).map((m) => m.model).filter(Boolean);
-    return c.json(levelsAnswer(a.f, a.scope, a.p, address(a.scope, a.p), never));
+    const answer = levelsAnswer(a.f, a.scope, a.p, address(a.scope, a.p), never), kind = c.req.query("kind");
+    return c.json(kind ? { ...answer, rows: answer.rows.filter((r) => kindName(r.kind) === kindName(kind)) } : answer);
   });
   app.get("/v1/montrics/rows", (c) => {
     const id = measureOf(c);

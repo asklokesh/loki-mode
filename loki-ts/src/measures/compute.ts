@@ -1,5 +1,6 @@
 // Every figure is made here from the rows of its measure (defs.ts): n is always the length of rowsOf, so a number and the list behind it cannot differ.
 // Pure: facts in, numbers and words out. No database and no fetch.
+import { CATEGORIES, categoryOf } from "../ship/change.ts";
 import { chooseBuilder } from "./choose.ts";
 import { CHANGE_PCT_MIN, DAY_MS, MEASURES, PCT_MIN, pieceAt, SIX, STAY_DAYS } from "./defs.ts";
 import { costPerKept, KEPT_MIN, keptText } from "./kept.ts";
@@ -257,30 +258,48 @@ export function split(f: Facts, s: Scope, p: Period, by: "repo" | "team" | "mode
   return out.sort((a, b) => b.not_delivered.n + b.waiting.n - (a.not_delivered.n + a.waiting.n) || a.key.localeCompare(b.key));
 }
 
-/** The level table: what each model's settled changes did, on the rows split makes. The facts carry no kind of change per piece, so a model has one row. */
+/** The level table: what each model's settled changes did, on the rows split makes, for all changes and per kind of change. */
 export interface LevelRow { model: string; kind: string; settled: number; kept: number; kept_text: string; cost_per_kept: string; cost_per_kept_usd: number | null; enough: boolean }
 export const ALL_CHANGES = "all changes";
-export function levels(f: Facts, s: Scope, p: Period, address: Address): LevelRow[] {
+export const KIND_NOT_KNOWN = "kind not known";
+/** A kind as a person reads it. */
+export const kindName = (kind: string): string => kind.replace("user-interface", "user interface");
+/** The kind of the change a run made, from the changed paths its verify stage stored; null when it stored none. */
+export function kindOfRun(verifyData: readonly Record<string, unknown>[]): string | null {
+  const stored = verifyData.findLast((d) => Array.isArray(d["changed_files"]))?.["changed_files"] as unknown[] | undefined;
+  const paths = (stored ?? []).map(String).filter((f) => f && !f.startsWith(".loki/"));
+  return paths.length ? categoryOf(paths) : null;
+}
+
+function levelRows(f: Facts, s: Scope, p: Period, address: Address, kind: string): LevelRow[] {
   return split(f, s, p, "model", address).map((r) => {
     const sc: Scope = { ...s, model: r.key }, settled = rowsOf("settled", f, sc, p).length, kept = rowsOf("kept", f, sc, p).length, enough = settled >= KEPT_MIN;
-    return { model: r.name, kind: ALL_CHANGES, settled, kept, kept_text: enough ? keptText(kept, settled) : `not enough yet (${settled} of ${KEPT_MIN})`, cost_per_kept: costPerKeptText(f, sc, p), cost_per_kept_usd: enough ? costPerKeptUsd(f, sc, p) : null, enough };
+    return { model: r.name, kind, settled, kept, kept_text: enough ? keptText(kept, settled) : `not enough yet (${settled} of ${KEPT_MIN})`, cost_per_kept: costPerKeptText(f, sc, p), cost_per_kept_usd: enough ? costPerKeptUsd(f, sc, p) : null, enough };
   });
+}
+
+/** One "all changes" row per model. byKind adds, after those, a row per model and kind; without it the rows are what a run start chooses from. */
+export function levels(f: Facts, s: Scope, p: Period, address: Address, byKind = false): LevelRow[] {
+  const all = levelRows(f, s, p, address, ALL_CHANGES);
+  if (!byKind) return all;
+  const kinds = [...CATEGORIES, KIND_NOT_KNOWN].flatMap((k) => {
+    const pieces = f.pieces.filter((x) => (x.kind ?? KIND_NOT_KNOWN) === k);
+    return pieces.length ? levelRows({ ...f, pieces }, s, p, address, k) : [];
+  });
+  return [...all, ...kinds];
 }
 export interface LevelsAnswer { rows: (LevelRow & { would_choose: boolean; because: string | null })[]; note: string; say: string }
 /** The one answer GET /v1/montrics/levels gives and `loki metrics --by model` prints. */
 export function levelsAnswer(f: Facts, s: Scope, p: Period, address: Address, never: readonly string[]): LevelsAnswer {
-  const all = levels(f, s, p, address);
+  const every = levels(f, s, p, address, true), all = every.filter((r) => r.kind === ALL_CHANGES);
   // the same decider a run start asks (choose.ts), so the table and the run agree; every model in the table has run, and the checker's are barred
   const named = all.filter((r) => r.model !== NONE_NAME.model);
-  const picks = new Map([...new Set(all.map((r) => r.kind))].map((k) => {
-    const of = named.filter((r) => r.kind === k);
-    return [k, chooseBuilder({ on: true, pinned: null, usual: "", runnable: of.map((r) => r.model), never, repoRows: s.repo ? of : [], orgRows: s.repo ? [] : of })] as const;
-  }));
-  const rows = all.map((r) => { const pick = picks.get(r.kind), chosen = !!pick?.chosen && pick.model === r.model; return { ...r, would_choose: chosen, because: chosen ? pick.because : null }; });
+  const pick = chooseBuilder({ on: true, pinned: null, usual: "", runnable: named.map((r) => r.model), never, repoRows: s.repo ? named : [], orgRows: s.repo ? [] : named });
+  const rows = every.map((r) => { const chosen = r.kind === ALL_CHANGES && pick.chosen && pick.model === r.model; return { ...r, would_choose: chosen, because: chosen ? pick.because : null }; });
   const chosen = rows.filter((r) => r.would_choose);
   const say = chosen.length ? chosen.map((r) => `For ${r.kind} Loki would choose ${r.model}: ${r.because}.`).join(" ")
     : rows.length ? "Loki would not choose a model yet: no model it may choose has enough settled changes with a known cost." : "No work by any model in this period.";
-  return { rows, note: `Changes are not recorded by kind, so each model has one row for ${ALL_CHANGES}. ${splitNote("model")}`, say };
+  return { rows, note: `A model is still chosen across all kinds of change. ${splitNote("model")}`, say };
 }
 
 const WHOSE_OF_LAYER: Readonly<Record<string, Whose>> = { task: "the task", environment: "the setup", tool: "the setup", model: "the change", harness: "Loki", routing: "Loki", unknown: "not known" };

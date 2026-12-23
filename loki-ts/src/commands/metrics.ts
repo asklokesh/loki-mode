@@ -2,14 +2,14 @@
 // figures from this checkout's own runs (measures/local.ts) and says which numbers need the Hub. It adds nothing up itself: every line is a Figure's text
 // and note, made by measures/compute.ts from the one table in measures/defs.ts.
 import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
-import { costPerKeptText, csvOf, figure, levelsAnswer, rowsOf, type LevelsAnswer } from "../measures/compute.ts";
+import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, type LevelsAnswer } from "../measures/compute.ts";
 import { SIX } from "../measures/defs.ts";
 import { localFacts } from "../measures/local.ts";
 import { lastDays, type Figure, type MeasureId, type Period, type Scope } from "../measures/types.ts";
 
 const DAY = 86_400_000;
 const HELP = [
-  "Usage: loki metrics [--from <day>] [--to <day>] [--days <n>] [--repo <owner/name>] [--json] [--csv] [--by model]",
+  "Usage: loki metrics [--from <day>] [--to <day>] [--days <n>] [--repo <owner/name>] [--json] [--csv] [--by model [--kind <kind>]]",
   "",
   "The six numbers of Montrics: delivered, merged as delivered and still standing, waiting on people, not delivered, time to delivered and spent.",
   "Times are UTC. With a Hub set (LOKI_CONTROL_URL) they are the Hub's; with none they are counted from this checkout's own runs and",
@@ -20,6 +20,7 @@ const HELP = [
   "  --json          The page as JSON",
   "  --csv           The figures as CSV",
   "  --by model      What each model's settled changes did, and which one Loki would choose",
+  "  --kind <kind>   With --by model: only this kind (all changes, docs, tests, dependencies, schema, user interface, code, kind not known)",
   "",
   "loki metrics prometheus prints the Hub's Prometheus text (GET /v1/metrics).",
 ].join("\n");
@@ -28,15 +29,16 @@ const NEEDS_HUB: readonly MeasureId[] = ["delivered", "kept", "time_to_delivered
 const FROM_RECORD: ReadonlySet<MeasureId> = new Set(["delivered", "kept"]);
 const isDay = (v: string | undefined): v is string => v !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(`${v}T00:00:00Z`));
 
-interface Opts { period: Period; scope: Scope; json: boolean; csv: boolean; byModel: boolean }
+interface Opts { period: Period; scope: Scope; json: boolean; csv: boolean; byModel: boolean; kind?: string }
 function parse(argv: readonly string[], now: number): Opts | string {
-  let from: string | undefined, to: string | undefined, days = 30, json = false, csv = false, byModel = false;
+  let from: string | undefined, to: string | undefined, days = 30, json = false, csv = false, byModel = false, kind: string | undefined;
   const scope: Scope = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!, next = (): string | undefined => argv[++i];
     if (a === "--json") json = true;
     else if (a === "--csv") csv = true;
     else if (a === "--by") { if (next() !== "model") return "--by takes: model"; byModel = true; }
+    else if (a === "--kind") { const v = next(); if (!v) return "--kind needs a value"; kind = v; }
     else if (a === "--from") from = next();
     else if (a === "--to") to = next();
     else if (a === "--repo") { const v = next(); if (!v) return "--repo needs a value"; scope.repo = v; }
@@ -44,19 +46,22 @@ function parse(argv: readonly string[], now: number): Opts | string {
     else return `Unknown option: ${a} (see: loki metrics --help)`;
   }
   if ((from !== undefined && !isDay(from)) || (to !== undefined && !isDay(to))) return "--from and --to need a day as YYYY-MM-DD";
-  if (!from && !to) return { period: lastDays(days, now), scope, json, csv, byModel };
+  if (kind && !byModel) return "--kind works with --by model";
+  if (!from && !to) return { period: lastDays(days, now), scope, json, csv, byModel, kind };
   const end = to ? Date.parse(`${to}T00:00:00Z`) + DAY : now;
   const start = from ? Date.parse(`${from}T00:00:00Z`) : end - days * DAY;
   if (start >= end) return "--from must be before --to";
-  return { period: { from: new Date(start).toISOString(), to: new Date(end).toISOString() }, scope, json, csv, byModel };
+  return { period: { from: new Date(start).toISOString(), to: new Date(end).toISOString() }, scope, json, csv, byModel, kind };
 }
 
 const lines = (figs: readonly Figure[]): string[] => figs.flatMap((g) => [`${g.name}: ${g.text}`, ...(g.note ? [`  ${g.note}`] : [])]);
 
+/** Filtered here too, so a Hub that does not know ?kind= still answers only what was asked. */
+const ofKind = (a: LevelsAnswer, kind: string | undefined): LevelsAnswer => (kind ? { ...a, rows: a.rows.filter((r) => kindName(r.kind) === kindName(kind)) } : a);
 const levelLines = (a: LevelsAnswer): string[] => [
   a.say,
   "",
-  ...a.rows.map((r) => `${r.model}, ${r.kind}: ${r.kept_text}${r.enough ? `; cost per kept change ${r.cost_per_kept}` : ""}${r.would_choose ? "; Loki would choose it" : ""}`),
+  ...a.rows.map((r) => `${r.model}, ${kindName(r.kind)}: ${r.kept_text}${r.enough ? `; cost per kept change ${r.cost_per_kept}` : ""}${r.would_choose ? "; Loki would choose it" : ""}`),
   "",
   a.note,
 ];
@@ -80,12 +85,12 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
     } catch (e) { err(`loki metrics prometheus: the Hub could not be read (${e instanceof Error ? e.message : String(e)})`); return 1; }
   }
   if (url) {
-    const base = url.replace(/\/+$/, ""), q = new URLSearchParams({ from: o.period.from, to: o.period.to, ...(o.scope.repo ? { repo: o.scope.repo } : {}) });
+    const base = url.replace(/\/+$/, ""), q = new URLSearchParams({ from: o.period.from, to: o.period.to, ...(o.scope.repo ? { repo: o.scope.repo } : {}), ...(o.kind ? { kind: o.kind } : {}) });
     try {
       if (o.byModel) {
         const r = await fetchImpl(`${base}/v1/montrics/levels?${q}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(15000) });
         if (!r.ok) { err(`loki metrics: the Hub answered ${r.status}${connectAgain(env, url, r.status)}`); return 1; }
-        const a = (await r.json()) as LevelsAnswer;
+        const a = ofKind((await r.json()) as LevelsAnswer, o.kind);
         if (o.json) out(JSON.stringify(a, null, 2));
         else levelLines(a).forEach(out);
         return 0;
@@ -111,7 +116,7 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
     if (facts.read_at.prs === null && facts.pieces.some((x) => x.pr !== null)) { err("loki metrics: the outcome of no pull request was read here, so the levels need the Hub"); return 1; }
     const { checkerModels } = await import("../runner/router/policy.ts");
     const never = Object.values(checkerModels(env, "claude", "")).map((x) => x.model).filter(Boolean);
-    const a = levelsAnswer(facts, o.scope, o.period, address, never);
+    const a = ofKind(levelsAnswer(facts, o.scope, o.period, address, never), o.kind);
     if (o.json) out(JSON.stringify(a, null, 2));
     else levelLines(a).forEach(out);
     return 0;
