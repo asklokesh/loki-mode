@@ -80,7 +80,7 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff 
   // a limit that would be left out is never a yes to spending without one
   const wrongLimit = badLimit || (limit.trim() !== "" && onAsk(limit, "", "").limit_usd === undefined);
   const flip = press ? <p className="lk-line"><Switch label="Deliver the changes of this repository" checked={on} disabled={busy || (!on && wrongLimit)} onChange={(v) => (v ? onOn(onAsk(limit, until, targets)) : onOff())} /><span>Deliver the changes of this repository{on ? <span className="lk-f2 lk-sm"> (switch it off to stop)</span> : null}</span></p>
-    : /An administrator can do this/.test(data.say) ? null : <NotAllowed>You can read this. An administrator turns delivery on; a person who may start work can turn it off.</NotAllowed>;
+    : /An administrator can turn it on/.test(data.say) ? null : <NotAllowed>You can read this. An administrator turns delivery on; a person who may start work can turn it off.</NotAllowed>;
   const means = <>{list("Loki will:", data.will)}{list("Still yours:", data.still_yours)}</>;
   const facts = (
     <>

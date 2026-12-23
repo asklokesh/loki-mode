@@ -268,12 +268,23 @@ export function deliverState(repoDir: string, env: NodeJS.ProcessEnv = process.e
   return { on: true, by: s.last.by, targets, until, limit_usd: typeof d["limit_usd"] === "number" ? d["limit_usd"] : null, spent_usd: spent, ...(spends.some((l) => typeof l.data["usd"] !== "number") ? { unmeasured: true as const } : {}) };
 }
 
+/** The day on the clock of this machine, as the person who reads it counts days. */
+const dayOf = (at: string): string => {
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? at.slice(0, 10) : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+/** A person answered for a change that was taken back: they said the call was wrong, or turned delivery on again after it. */
+export function answeredFor(repoDir: string, env: NodeJS.ProcessEnv = process.env): (change: string, at: string) => boolean {
+  const said = (deliverSwitch(repoDir, env)?.lines ?? []).filter((l) => l.kind === "deliver" && l.trusted && l.by !== null);
+  return (change, at) => said.some((l) => (l.data["act"] === "wrong_call" && l.data["change"] === change) || (l.data["act"] === "on" && l.at > at));
+}
+
 export function deliverSay(repoDir: string, env: NodeJS.ProcessEnv = process.env): string {
   const s = deliverSwitch(repoDir, env);
   if (!s) return "Whether delivery is on for this repository could not be read, so it is off.";
   const l = s.last;
   if (!l) return "Delivery was never turned on for this repository.";
-  const day = l.at.slice(0, 10);
+  const day = dayOf(l.at);
   if (l.data["act"] === "pause") return `Delivery is off: Loki paused it on ${day} because ${String(l.data["why"] ?? "").replace(/\s+/g, " ").trim().slice(0, 200).replace(/\.$/, "") || "no reason was written"}.`;
   if (l.data["act"] === "off") return `Delivery is off, turned off by ${l.by} on ${day}.`;
   const until = textOr(l.data["until"]);

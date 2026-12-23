@@ -223,6 +223,15 @@ for (const [what, change] of [["a remark", { open_remarks: 1 }], ["a red check",
 }
 {
   const w = world();
+  const firsts: unknown[] = [];
+  const real = w.deps.journeys;
+  w.deps.journeys = async (at: string, first?: boolean) => (at === "live" && firsts.push(first === true), real(at));
+  let r = await watched(w);
+  r = await line.step(r, w.deps);
+  row("only the look before a production deploy may find the place empty", ["watching", true, false], [r.state, firsts[0], firsts.at(-1)]);
+}
+{
+  const w = world();
   let r = fresh();
   r.targets = [];
   r = await walk(w, r, "armed");

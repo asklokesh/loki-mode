@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
 import { applyUndo } from "../commands/undo_apply.ts";
 import { readEvents } from "../engine10/events.ts";
-import { STATUS_NAME, deliverLine, deliverOff, deliverSay, deliverState, mergeAnswer, takeBackAlone, type DeliverState } from "./merge_policy.ts";
+import { STATUS_NAME, answeredFor, deliverLine, deliverOff, deliverSay, deliverState, mergeAnswer, takeBackAlone, type DeliverState } from "./merge_policy.ts";
 import { codeHost } from "../integrations/code_hosts.ts";
 import { unsupported, type AdapterResult } from "../integrations/adapter.ts";
 import { appendDeliveryEvent, originRepo } from "../integrations/delivery.ts";
@@ -24,7 +24,7 @@ import { actAt, goesBackTo, linesFor, moveTo, placeOf, rollBack, verifiedReceipt
 import type { TargetSpec } from "./targets.ts";
 import { shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
 import { ended, mayBeArmed, newRecord, readRecords, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
-import { checkJourneys, journeysAnswer, journeysState } from "./journeys.ts";
+import { NONE_CONFIRMED, checkJourneys, journeysAnswer, journeysState, passedIn } from "./journeys.ts";
 
 const no = (reason: string, unsure = false): { ok: false; reason: string; retryable: boolean; unsure?: true } => ({ ok: false, reason, retryable: true, ...(unsure ? { unsure: true as const } : {}) });
 /** Refused for good: asking again changes nothing. */
@@ -91,8 +91,10 @@ export async function withAppAt<T>(repoDir: string, commit: string, env: NodeJS.
   }
 }
 
-/** Runs the journeys on what is live in each target. A check that could not tell is never read as a failure, and a failure never as cannot tell. */
-async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv): Promise<AdapterResult<{ may: boolean; reasons: string[] }>> {
+/** Runs the journeys on what is live in each target. A check that could not tell is never read as a failure, and a failure never as cannot tell. A failure counts
+ *  only for a journey that passed on a commit the live build holds: one of a feature that is still on its way takes nothing back.
+ *  first: asked before a production deploy, so an empty place and a feature that is not there yet do not hold it. */
+async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = false): Promise<AdapterResult<{ may: boolean; reasons: string[] }>> {
   const p = placeOf(repoDir, env);
   const targets = deliverState(repoDir, env).targets.flatMap((n) => p.policy.targets.find((t) => t.name === n) ?? []);
   if (!targets.length) return no("no target of delivery is in the policy file", true);
@@ -100,16 +102,29 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv): Promise<Ad
   let unsure: string | null = null;
   for (const t of targets) {
     const where: Environment = t.environments.includes("production") ? "production" : "staging";
-    const url = liveUrl(t, where, thereIn(p, t, where)?.url ?? null);
+    const there = thereIn(p, t, where);
+    if (first && where === "production" && (there === undefined || there.state === "empty")) continue; // the first build of this target: a person's yes decides
+    const url = liveUrl(t, where, there?.url ?? null);
     if (!url) {
       unsure = `${t.name} has no live address`;
       continue;
     }
-    const answer = await checkJourneys(repoDir, { at: "live", url, target: t.name }, env);
+    const build = there?.commit ?? null;
+    const answer = await checkJourneys(repoDir, { at: "live", url, target: t.name, build }, env);
+    if (answer.reasons.length === 1 && answer.reasons[0] === NONE_CONFIRMED) {
+      unsure = `No journey counts here, so Loki cannot tell whether ${t.name} works. Confirm one with: loki journeys confirm ID --by NAME`;
+      continue;
+    }
+    // a squash leaves another commit on the base than the one the journeys ran on, and the record knows both
+    const merged = readRecords(shipRecordDir(repoDir, env));
+    const inBuild = (c: string): boolean => build !== null && (holds(repoDir, build, c) === true || merged.some((r) => r.head === c && r.merge_commit !== null && holds(repoDir, build, r.merge_commit) === true));
     const counting = journeysState(repoDir, env).journeys.filter((j) => j.state === "confirmed" && j.counts && !j.flaky);
-    const bad = counting.filter((j) => j.live?.ok === false);
+    const failed = counting.filter((j) => j.live?.ok === false);
+    const bad = failed.filter((j) => passedIn(repoDir, j.id, inBuild, env));
+    const early = failed.filter((j) => !bad.includes(j));
     if (bad.length) failing.push(...bad.map((j) => `${j.words}: fails: ${j.live!.say}`));
-    else if (!answer.may || counting.some((j) => !j.live || j.live.ok === null)) unsure = answer.reasons[0] ?? `the journeys on ${t.name} could not all be told`;
+    else if (early.length && !first) unsure = `${early[0]!.words}: fails on ${t.name}, and it never passed on a build that is there, so Loki cannot tell whether something broke`;
+    else if (answer.reasons.length > early.length) unsure = answer.reasons.find((x) => x !== NONE_CONFIRMED && !early.some((j) => x.startsWith(`${j.words}: fails`))) ?? `the journeys on ${t.name} could not all be told`;
   }
   if (failing.length) return yes({ may: false, reasons: failing });
   return unsure ? no(unsure, true) : yes({ may: true, reasons: [] });
@@ -281,8 +296,8 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
         return no(said(e), true);
       }
     },
-    journeys: async (at) => {
-      if (at === "live") return journeysLive(repoDir, env);
+    journeys: async (at, first) => {
+      if (at === "live") return journeysLive(repoDir, env, first);
       if (journeysState(repoDir, env).confirmed === 0) {
         const none = journeysAnswer(repoDir, at, env); // nothing to run, so the app is not started
         return yes({ may: none.may, reasons: none.reasons });
@@ -452,7 +467,9 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
 }
 
 export interface DeliveryChangeView { change: string; pr_url: string; title: string; state: DeliverStateName; say: string; waits: string | null; run_id: string | null; trace_id: string | null; steps: (DeliverStep & { can_undo: boolean })[] }
-export interface DeliveryView { repo: string; state: DeliverState; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string }; host: { can_arm: boolean; say: string }; changes: DeliveryChangeView[]; batches: { target: string; commit: string; changes: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null }[]; can: ("on" | "off")[] }
+export interface DeliveryView { repo: string; state: DeliverState; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string }; host: { can_arm: boolean; say: string }; changes: DeliveryChangeView[]; batches: { target: string; commit: string; changes: string[]; /** the people whose yes counts, by name */ approvers: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null; /** a person said what they think of it */ answered: boolean }[]; can: ("on" | "off")[] }
+/** What delivery asks of a person, read from this machine alone: no code host and no cost of past runs. */
+export type DeliveryAsks = Pick<DeliveryView, "repo" | "state" | "say" | "changes" | "batches" | "taken_back" | "can">;
 
 export const WILL: readonly string[] = [
   "Answer review comments and failed checks on the pull requests Loki opened, and keep their branches up to date.",
@@ -467,6 +484,7 @@ export const STILL_YOURS: readonly string[] = [
   "Turning delivery off at any time.",
 ];
 
+const money = (usd: number): string => usd.toFixed(2);
 async function priceOf(repoDir: string, env: NodeJS.ProcessEnv): Promise<DeliveryView["price"]> {
   let usd: number[] = [];
   try {
@@ -475,14 +493,14 @@ async function priceOf(repoDir: string, env: NodeJS.ProcessEnv): Promise<Deliver
   } catch { /* no past run can be read: not measured */ }
   if (!usd.length) return { per_change_usd: null, say: "Cost per change: not measured here yet." };
   const mid = Math.round(((usd[Math.floor((usd.length - 1) / 2)]! + usd[Math.ceil((usd.length - 1) / 2)]!) / 2) * 100) / 100;
-  return { per_change_usd: mid, say: `A change here has cost ${mid} USD in model calls (the middle of ${usd.length}).` };
+  const of = usd.length === 1 ? "that is the one past change with a known cost" : `half of the ${usd.length} past changes with a known cost took less, half took more`;
+  return { per_change_usd: mid, say: `A change here has cost about ${money(mid)} USD in model calls: ${of}.` };
 }
 
 /** The one view the command and the Hub both show. */
 export async function deliveryOf(repoDir: string, env: NodeJS.ProcessEnv = process.env): Promise<DeliveryView> {
-  const record = shipRecordDir(repoDir, env);
-  const state = deliverState(repoDir, env);
-  const records = readRecords(record).sort((a, b) => b.opened_at.localeCompare(a.opened_at));
+  const asks = deliveryAsks(repoDir, env);
+  const state = asks.state;
   const pinnedOrigin = originOf(repoDir);
   let host = { can_arm: false, say: "This repository has no code host Loki can ask to merge." };
   try {
@@ -495,6 +513,22 @@ export async function deliveryOf(repoDir: string, env: NodeJS.ProcessEnv = proce
     const j = journeysState(repoDir, env);
     journeys = { confirmed: j.confirmed, shown_to_fail: j.shown_to_fail, say: j.say };
   } catch { /* the sentence above stands */ }
+  return {
+    ...asks,
+    will: [...WILL],
+    still_yours: [...STILL_YOURS],
+    price: await priceOf(repoDir, env),
+    limit_say: state.limit_usd === null ? "not set" : `${money(state.limit_usd)} USD, of which ${money(state.spent_usd)} USD is spent`,
+    journeys,
+    host,
+  };
+}
+
+export function deliveryAsks(repoDir: string, env: NodeJS.ProcessEnv = process.env): DeliveryAsks {
+  const record = shipRecordDir(repoDir, env);
+  const state = deliverState(repoDir, env);
+  const records = readRecords(record).sort((a, b) => b.opened_at.localeCompare(a.opened_at));
+  const answered = answeredFor(repoDir, env);
   let batches: DeliveryView["batches"] = [];
   const waiting = records.filter((r) => r.state === "waiting_for_yes");
   if (waiting.length) {
@@ -504,7 +538,7 @@ export async function deliveryOf(repoDir: string, env: NodeJS.ProcessEnv = proce
       const there = thereIn(p, t, "staging");
       if (there?.state !== "live" || !there.healthy || !there.commit) return [];
       const changes = waiting.filter((r) => r.targets.includes(t.name) && r.merge_commit !== null && !r.done.includes(`deploy_production:${t.name}:${r.merge_commit}`) && carries(repoDir, there, r.merge_commit)).map((r) => r.change);
-      return changes.length ? [{ target: t.name, commit: there.commit, changes, say: `${changes.length} change(s) are on staging of ${t.name} and wait for a yes.` }] : [];
+      return changes.length ? [{ target: t.name, commit: there.commit, changes, approvers: p.policy.approvers.map((x) => x.name), say: changes.length === 1 ? `1 change is on staging of ${t.name} and waits for a yes.` : `${changes.length} changes are on staging of ${t.name} and wait for a yes.` }] : [];
     });
   }
   const revertUrl = (change: string): string | null => {
@@ -518,15 +552,9 @@ export async function deliveryOf(repoDir: string, env: NodeJS.ProcessEnv = proce
     repo: repoId(repoDir).key,
     state,
     say: deliverSay(repoDir, env),
-    will: [...WILL],
-    still_yours: [...STILL_YOURS],
-    price: await priceOf(repoDir, env),
-    limit_say: state.limit_usd === null ? "not set" : `${state.limit_usd} USD, of which ${state.spent_usd} USD is spent`,
-    journeys,
-    host,
     changes: records.map((r) => ({ change: r.change, pr_url: r.pr_url, title: r.title, state: r.state, say: stateSay(r), waits: r.waits, run_id: r.run_id, trace_id: r.trace_id, steps: r.steps.map((s) => ({ ...s, can_undo: !s.undone && undoOf(r, s.n) !== null })) })),
     batches,
-    taken_back: records.filter((r) => r.state === "taken_back").map((r) => ({ change: r.change, pr_url: r.pr_url, at: r.ended_at ?? r.opened_at, say: stateSay(r), revert_url: revertUrl(r.change) })),
+    taken_back: records.filter((r) => r.state === "taken_back").map((r) => ({ change: r.change, pr_url: r.pr_url, at: r.ended_at ?? r.opened_at, say: stateSay(r), revert_url: revertUrl(r.change), answered: !!r.steps.at(-1)?.by /* a person took it back themselves */ || answered(r.change, r.ended_at ?? r.opened_at) })),
     can: state.on ? ["off"] : ["on"],
   };
 }

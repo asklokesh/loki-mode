@@ -1420,6 +1420,50 @@ await leg("J5 a take-back never moves another build and never goes back to one t
   const mine = { host: rawHostId(), pid: process.pid, start: processStartTime(process.pid) ?? "", at: Date.now() };
   eq([held(""), held(JSON.stringify({ ...mine, start: "another start" })), held(JSON.stringify(mine))], [false, false, true], "empty, reused, held");
 });
+await leg("J6 the first build of a target is not held by journeys on a production that is still empty; once a build is there the journeys count, and a change is asked about until a person answers", async () => { // plant: check the journeys whatever is there; keep the card after a wrong call
+  const { deliveryAsks, localDeps } = await import(src("ship/deliver_local.ts"));
+  const { newRecord, writeRecord } = await import(src("ship/deliver.ts"));
+  const dir = mkRepo({ targets: [target()] });
+  const commit = head(dir);
+  eq((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, true, "on");
+  const before = await localDeps(dir).journeys("live", true);
+  eq([before.ok, before.value?.may, (await localDeps(dir).journeys("live")).ok], [true, true, false], "empty: the first deploy goes on, the watch cannot tell");
+  const record = place(dir).recordDir;
+  ledger.appendShip(record, { id: ledger.newShipId(new Date()), kind: "deploy", at: new Date().toISOString(), target: "web", environment: "production", commit, by: "Dana", data: { end: "accepted", rehearsal: true, now: { commit, state: "live", healthy: true, url: null }, verified: true } });
+  eq((await localDeps(dir).journeys("live", true)).ok, false, "a build is there, so its journeys are asked");
+  const r = newRecord({ repo: "o/n", change: "7", pr_url: "https://example.test/pull/7", branch: "loki/x", base: "main", title: "A change", head: commit, run_id: null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, targets: ["web"], now: new Date() });
+  writeRecord(record, { ...r, state: "taken_back", ended_at: new Date(Date.now() + 1000).toISOString() });
+  const answered = (): unknown => deliveryAsks(dir).taken_back[0]?.answered;
+  const asked = answered();
+  merge.deliverLine(dir, "Dana", { act: "wrong_call", change: "7" });
+  eq([asked, answered()], [false, true], "answered");
+});
+await leg("J7 a journey of a feature that is not live yet takes nothing back and does not hold its own deploy; once its build is live, a failure counts", async () => { // plant: count every failure
+  const { localDeps } = await import(src("ship/deliver_local.ts"));
+  let has = false;
+  const app = (up: () => boolean) => Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (up() ? new Response("page /hello") : new Response("no", { status: 404 })) });
+  const live = app(() => has), next = app(() => true);
+  try {
+    const dir = withJourney();
+    writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [target({ url: { production: `http://127.0.0.1:${live.port}` } })] } }));
+    await journeys.confirmJourney(dir, "hello", "Dana");
+    eq((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, true, "on");
+    const first = head(dir);
+    const second = put(dir, { "more.txt": "more" });
+    const went = (commit: string): void => void ledger.appendShip(place(dir).recordDir, { id: ledger.newShipId(new Date()), kind: "deploy", at: new Date().toISOString(), target: "web", environment: "production", commit, by: "Dana", data: { end: "accepted", rehearsal: true, now: { commit, state: "live", healthy: true, url: null }, verified: true } });
+    went(first);
+    eq((await journeys.checkJourneys(dir, { at: second, url: `http://127.0.0.1:${next.port}`, prove: true })).may, true, "it passes on the second build");
+    const ask = async (before: boolean) => { const r = await localDeps(dir).journeys("live", before); return r.ok ? r.value.may : null; };
+    eq([await ask(false), await ask(true)], [null, true], "the first build is live: cannot tell, and no hold");
+    went(second);
+    eq([await ask(false), await ask(true)], [false, false], "the second build is live and fails");
+    has = true;
+    eq(await ask(false), true, "and passes");
+  } finally {
+    live.stop(true);
+    next.stop(true);
+  }
+});
 
 server.stop(true);
 __setJudgeCallForTests(null);

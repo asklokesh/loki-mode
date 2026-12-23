@@ -108,7 +108,7 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       if (!CHANGE.test(a.change)) return fail("the change number is not in a form Loki will send");
       const r = await gh(["pr", "checks", a.change, "--repo", t.slug, "--json", "name,bucket"], t.env); // exits 8 while checks are pending and 1 when one failed; the list is still printed
       let rows: unknown; try { rows = JSON.parse(r.stdout.slice(0, 500_000)); } catch { rows = null; }
-      if (!Array.isArray(rows)) return /no checks reported/i.test(r.stderr) ? { ok: true, value: { state: "none" } } : { ok: false, reason: `gh pr checks gave no readable list (gh exit ${r.code})`, retryable: true, unsure: true };
+      if (!Array.isArray(rows)) return /no checks reported/i.test(r.stderr) ? { ok: true, value: { state: "none" } } : { ok: false, reason: `the checks of this pull request could not be read from GitHub (gh exit ${r.code})`, retryable: true, unsure: true };
       const b = (rows as { name?: unknown; bucket?: unknown }[]).filter((x) => a.ignore === undefined || x.name !== a.ignore).map((x) => String(x.bucket ?? "").toLowerCase());
       return { ok: true, value: { state: b.length === 0 ? "none" : b.some((x) => x === "fail" || x === "cancel") ? "red" : b.some((x) => x === "pending") ? "pending" : "green" } };
     },

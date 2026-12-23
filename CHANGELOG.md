@@ -17,9 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Taking it back.** When a confirmed journey fails on the live app after a change went live, Loki takes the build back, opens a pull request that reverts it and takes the kind's permission away. A step can be undone by hand, and you can say that taking a change back was a wrong call.
 - **Two numbers on Montrics:** acts by a person per delivered change, and the time from opened to live.
 
+### Fixed
+- In the Hub, Montrics and the longer tabs of a repository scroll again.
+- Needs you draws a slow answer in place of dropping it.
+
 ### What changes on upgrade
 - Where delivery is on, `loki merge pr` merges only what the merge policy allows without a reviewer, and `loki issues watch` leaves that repository's pull requests to delivery.
-- Where delivery is off, both work as before.
+- A kind of change that you allowed to merge without a reviewer goes back to a person until a journey is confirmed, was seen to fail once and passes on that commit. This holds with delivery off too.
+- Where delivery is off, `loki issues watch` works as before.
+- Where delivery is on, one card for each batch takes the place of the Hub's "Put it in staging" and "Put it live". The yes on it counts only from a person named under `production.approvers` in `.loki/policies.json`.
 - A change to a journey file always needs a person.
 
 ### Removed
@@ -30,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Loki does not propose journeys: `loki journeys propose` says so.
 - A code host other than GitHub cannot be armed.
 - Production does not move without a yes.
+- GitHub's older branch protection is not read, only rulesets. Without a ruleset that requires the status "Loki merge policy", a person merges.
 - Loki does not press merge: your code host merges under your branch rule.
 
 ## v13.22.0 - Loki follows what became of its changes, and counts by it

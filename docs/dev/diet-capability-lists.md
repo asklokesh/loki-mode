@@ -132,6 +132,8 @@ to be run, so it is not done here.
 | `backlog` | FOLD | bash | Run matching issues in parallel | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `workspace` | HIDE | bash | Multi-repo workspace runs | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `wide` | HIDE | bun | One change in every repository it applies to: scope, pilot, the approved way, waves, undo | kept (new in 13.17.0; the Hub page and this command share one record) |
+| `journeys` | HIDE | bash | The journeys of this repository that a person confirmed: list, propose, confirm, remove, check | kept (new in 13.23.0; the Hub and this command share one record) |
+| `deliver` | HIDE | bash | Carry this repository's changes from pull request to live: on, off, status, step, undo, wrong-call | kept (new in 13.23.0; the Hub and this command share one record) |
 | `state` | FOLD | bash | Legacy state store | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `agent` | FOLD | bash | Legacy agent types | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `agents` | HIDE | bash | User-configurable child agents (.loki/agents) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |

@@ -33,7 +33,7 @@ import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { listRuns, readOutcomes, recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { deliveredHeadOf, outcomesOn, refreshOutcomes } from "../../../../../loki-ts/src/util/receipt_record.ts";
 import { deliveredFact, readRecords } from "../../../../../loki-ts/src/ship/deliver.ts";
-import { deliveryOf, type DeliveryView } from "../../../../../loki-ts/src/ship/deliver_local.ts";
+import { deliveryOf, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
 import { journeysState, type JourneysState } from "../../../../../loki-ts/src/ship/journeys.ts";
 import { deliverState } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
@@ -107,7 +107,7 @@ const sentences = (lines: readonly string[]): string => lines.map((l) => l.repla
 export function deploySay(r: { exit: number | null; stdout: string; stderr: string }): { ok: boolean; say: string } {
   const lines = (t: string): string[] => t.split("\n").map((l) => l.trim()).filter(Boolean);
   if (r.exit === 0) return { ok: true, say: sentences(lines(r.stdout).filter((l) => !l.startsWith("statement:"))) };
-  const err = lines(r.stderr), reasons = err.filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
+  const err = lines(r.stderr.replace(/^loki deploy(?: [a-z]+)?: /gm, "")), reasons = err.filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
   const say = sentences(reasons.length ? reasons : err) || sentences(lines(r.stdout).filter((l) => !l.startsWith("statement:"))) || "The command did not finish.";
   return { ok: false, say };
 }
@@ -253,7 +253,7 @@ const jobShown = (file: { file: string; sha256: string; line: LineSpec }, target
 
 /** The one seam between the delivery routes and the engine, so a test can stand in for it. */
 export const deliveryIo = { run: runCollect, deliveryOf, journeysState };
-const ADMIN_SAY = "An administrator can do this.";
+const ADMIN_SAY = "Only an administrator can do this.";
 const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
 const CHANGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const JOURNEY_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -265,17 +265,25 @@ export function deliveryRole(): { person: boolean; act: boolean; admin: boolean;
   return { person, act: has("work:start"), admin: has("org:admin"), write: has("runs:write") };
 }
 
+/** The name this caller's acts are signed with. The account of this machine is the owner; anybody else is signed under their own name or not at all (null). */
+export function signsAs(): string | null {
+  const a = currentActor();
+  const name = a?.kind === "user" && a.userId ? a.userId : actorLabel();
+  if (!personOf(name).startsWith("error:")) return name;
+  return a?.kind === "user" ? null : userInfo().username;
+}
+
 /** The view as this caller may act on it. */
-export function deliveryFor(v: DeliveryView, may: { act: boolean; admin: boolean }): DeliveryView {
+export function deliveryFor<V extends DeliveryAsks>(v: V, may: { act: boolean; admin: boolean }): V {
   const can = may.act ? v.can.filter((w) => w !== "on" || may.admin) : [];
-  const say = may.act && !may.admin && v.can.includes("on") ? `${v.say} ${ADMIN_SAY}` : v.say;
+  const say = may.act && !may.admin && v.can.includes("on") ? `${v.say} An administrator can turn it on.` : v.say;
   return { ...v, say, can, changes: may.act ? v.changes : v.changes.map((x) => ({ ...x, steps: x.steps.map((s) => ({ ...s, can_undo: false })) })) };
 }
 function journeysFor(v: JourneysState, may: { act: boolean; admin: boolean }): JourneysState {
   const journeys = v.journeys.map((j) => {
     if (!may.act) return { ...j, can: [] };
     if (may.admin || !j.can.some((w) => w !== "check")) return j;
-    return { ...j, can: j.can.filter((w) => w === "check"), say: `${j.say} ${ADMIN_SAY}` };
+    return { ...j, can: j.can.filter((w) => w === "check"), say: `${j.say} An administrator confirms or removes it.` };
   });
   return { ...v, journeys, can: may.act ? v.can : [] };
 }
@@ -332,10 +340,8 @@ function mountDelivery(ctx: RouteCtx): void {
       if (!inOrg(repo)) return no(404, "repo_not_found", "repository not found");
       const org = tenantOf(ctx.db, repo), dir = repoDirsOf(ctx.db, repo)[0];
       if (!dir) return no(409, "repo_not_local", "This repository is not on this machine, so the Hub cannot reach it.", org);
-      const a = currentActor()!, name = a.kind === "user" && a.userId ? a.userId : actorLabel(), usable = !personOf(name).startsWith("error:");
-      // the account of this machine is the owner; anybody else is signed under their own name or not at all
-      if (!usable && a.kind === "user") return no(409, "name_unusable", "Your sign-in name cannot be written in the signed record, so nothing was done. Ask an administrator for a name of letters, digits, spaces and . _ @ + -", org);
-      const by = usable ? name : userInfo().username;
+      const by = signsAs();
+      if (by === null) return no(409, "name_unusable", "Your sign-in name cannot be written in the signed record, so nothing was done. Ask an administrator for a name of letters, digits, spaces and . _ @ + -", org);
       const list = commands(b, by);
       if (typeof list === "string") return no(400, "bad_request", list, org);
       const said: string[] = [];

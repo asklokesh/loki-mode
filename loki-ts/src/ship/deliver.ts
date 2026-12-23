@@ -29,7 +29,8 @@ export interface DeliverDeps {
   rules(r: DeliveryRecord): Promise<R<{ requires_status: boolean; auto_merge: boolean; say: string }>>;
   answer(r: DeliveryRecord): Promise<R<{ head: string | null; usd: number | null; left: number }>>;
   sealed(commit: string): Promise<R<{ verified: boolean; why: string | null }>>;
-  journeys(at: string): Promise<R<{ may: boolean; reasons: string[] }>>;
+  /** first: asked before a production deploy, so a place that holds no build yet has nothing that could fail. */
+  journeys(at: string, first?: boolean): Promise<R<{ may: boolean; reasons: string[] }>>;
   mergeAnswer(r: DeliveryRecord, head: string): Promise<R<{ may: boolean; category: string; reasons: string[] }>>;
   arm(r: DeliveryRecord, head: string): Promise<R>;
   disarm(r: DeliveryRecord): Promise<R>;
@@ -402,7 +403,7 @@ function watch(r: DeliveryRecord, deps: DeliverDeps): void {
 async function goLive(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const commit = r.merge_commit;
   if (commit === null) return hold(r, deps, before, "The merged commit could not be read.");
-  const now = await deps.journeys("live");
+  const now = await deps.journeys("live", true);
   if (!now.ok) return hold(r, deps, before, now.reason);
   if (!now.value.may) return hold(r, deps, before, "What is live now fails a journey, so nothing new goes live yet.");
   const keyOf = (target: string): string => `deploy_production:${target}:${commit}`;
@@ -458,7 +459,7 @@ async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string):
   if (!r.done.includes(`revert:${commit}`)) return part("revert", `revert:${commit}`, () => deps.revert(r), "watching");
   if (!r.done.includes(`take_kind_back:${r.change}`)) return part("take_kind_back", `take_kind_back:${r.change}`, () => deps.takeKindBack(r, TAKING_BACK), "watching");
   await deps.tell(r, end ?? SENTENCE.taken_back); // said before the pause: nothing is posted once delivery reads as off
-  return part("pause", `pause:${r.change}`, () => deps.pause(TAKING_BACK), "taken_back");
+  return part("pause", `pause:${r.change}`, () => deps.pause(`a journey fails on what is live, so the change of pull request ${r.change} was taken back`), "taken_back");
 }
 
 async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {

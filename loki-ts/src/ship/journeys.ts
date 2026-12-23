@@ -16,7 +16,7 @@ const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const NOT_PROPOSING = "Not built yet: proposing journeys. Write the journey and its check by hand, then confirm it.";
 const UNREADABLE = "The journeys of this repository could not be read, so nothing merges without a reviewer.";
-const NONE_CONFIRMED = "No journey is confirmed for this repository, so a person merges every change.";
+export const NONE_CONFIRMED = "No journey is confirmed for this repository, so a person merges every change.";
 
 export interface Journey { id: string; words: string; expected: string; wrong: string[]; kind: "http" | "browser"; routes: string[]; check: string; sha256: string }
 export interface JourneysFile { v: 1; journeys: Journey[] }
@@ -27,7 +27,7 @@ export interface JourneysState { repo: string; journeys: JourneyView[]; confirme
 export interface JourneysAnswer { confirmed: number; shown_to_fail: number; passing: number; may: boolean; reasons: string[] }
 
 /** What was seen of one journey's check, kept outside the repository; it holds only for the check file it was made with. */
-interface Stored { sha256: string; flaky: boolean; shown_to_fail: JourneyResult | null; at: Record<string, JourneyResult & { target?: string }> }
+interface Stored { sha256: string; flaky: boolean; shown_to_fail: JourneyResult | null; at: Record<string, JourneyResult & { target?: string }>; /** the builds it passed on while they were live */ lived?: string[] }
 
 const sha256 = (s: string | Buffer): string => createHash("sha256").update(s).digest("hex");
 const clean = (s: string): string => s.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 200);
@@ -205,8 +205,15 @@ export function journeysAnswer(repoDir: string, at: string, env: NodeJS.ProcessE
   return out;
 }
 
+/** The journey passed on a commit that is in the build asked about. One that never did may be of a feature that is not there yet, so its failure says nothing of the build. */
+export function passedIn(repoDir: string, id: string, inBuild: (commit: string) => boolean, env: NodeJS.ProcessEnv = process.env): boolean {
+  const s = storedOf(readResults(repoDir, env), id, checkSha(repoDir, id));
+  const passed = Object.entries(s?.at ?? {}).flatMap(([at, r]) => (r.ok === true && COMMIT.test(at) ? [at] : []));
+  return [...(s?.lived ?? []), ...passed].some(inBuild);
+}
+
 /** Runs the check of each confirmed journey against `url` and keeps what was seen. An agent session stores nothing: it could name any address. */
-export async function checkJourneys(repoDir: string, a: { at: string; url: string; target?: string; prove?: boolean }, env: NodeJS.ProcessEnv = process.env): Promise<JourneysAnswer> {
+export async function checkJourneys(repoDir: string, a: { at: string; url: string; target?: string; /** with at live: the build that is there */ build?: string | null; prove?: boolean }, env: NodeJS.ProcessEnv = process.env): Promise<JourneysAnswer> {
   if (sessionProblem(env) || (a.at !== "live" && !COMMIT.test(a.at))) return journeysAnswer(repoDir, a.at, env);
   const lines = signedLines(repoDir, env);
   const commit = a.at === "live" ? null : a.at;
@@ -253,6 +260,7 @@ export async function checkJourneys(repoDir: string, a: { at: string; url: strin
     s.flaky = s.flaky || flaky;
     s.shown_to_fail = shown ?? s.shown_to_fail;
     s.at[a.at] = a.at === "live" ? { ...result, target: a.target ?? "" } : result;
+    if (a.at === "live" && a.build && result.ok === true) s.lived = [...new Set([...(s.lived ?? []), a.build])];
     writeResults(repoDir, env, { ...all, [j.id]: s });
   }
   return journeysAnswer(repoDir, a.at, env);

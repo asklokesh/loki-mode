@@ -20,8 +20,6 @@ import { useFrame } from "./Shell";
 const BUSY_SAY = "Another run is working in this repository. This one starts when it ends.";
 const BUSY_EVERY_S = 20, BUSY_FOR_MS = 30 * 60 * 1000; // the server's retry_after_s (20), for up to 30 minutes
 const s = (n: number): string => (n === 1 ? "" : "s");
-/** Where the whole of it is: a delivery card opens the Delivery tab, which names the changes and holds the switch; any other opens the server's address. */
-const linkOf = (n: Need): string => (n.id.startsWith("delivery:") && n.repo ? href.repo(repoName(n.repo), "delivery") : n.link);
 const bare = (t: string): string => t.toLowerCase().replace(/^(a|the) /, "").replace(/[.\s]+$/, "");
 const keyOf = (n: Need): string => `${n.id} ${n.goal?.repo ?? ""}`.trim();
 const repoName = (r: string | null): string => (r ?? "").replace(/^github\.com\//, "");
@@ -222,7 +220,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
   const result = l ? [l.done, l.left].filter(Boolean).join(" ") : n.why;
   const rec = n.odd?.record ? (n.odd.record === "edited" ? "Edited record" : "Not signed") : null;
   return (
-    <SidePanel title={<span className="lk-mark"><Icon id={icon} tone={tone} /><span>{GROUP_WORDS[g]}</span></span>} full={linkOf(n)} onClose={onClose}>
+    <SidePanel title={<span className="lk-mark"><Icon id={icon} tone={tone} /><span>{GROUP_WORDS[g]}</span></span>} full={n.link} onClose={onClose}>
       <div>
         <h3 className="lk-say">{titleOf(n)}</h3>
         <p className="lk-facts">{label ? <Proof label={label} {...(n.promises?.total ? { n: n.promises.proven, total: n.promises.total } : {})} /> : null}{n.risk ? <Tag icon={n.risk.tier === "high" ? "alert" : undefined} tone={n.risk.tier === "high" ? "bad" : undefined}>{TIER_WORD[n.risk.tier]}</Tag> : null}{rec ? <Tag icon="alert" tone="warn">{rec}</Tag> : null}{n.repo ? <span>{repoName(n.repo)}</span> : null}{n.at ? <Time at={n.at} /> : null}</p>
@@ -244,7 +242,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
       {goal && goal.lines.length > 0 ? <Drop n={n} onDone={finish} /> : null}
       {actions.length > 0 ? <ActionButtons actions={actions} onDone={finish} main /> : null}
       {l?.left_raw ? <details><summary>Details</summary><pre className="lk-code">{l.left_raw}</pre></details> : null}
-      <FactList items={[["Repository", repoName(n.repo)], ["Asked by", n.asked_by ? <Person key="p" name={n.asked_by} /> : null], ["Updated", n.at ? <Time key="u" at={n.at} /> : null], ["Changes", n.id.startsWith("delivery:") && n.repo ? <a key="ch" href={linkOf(n)}>See which</a> : null], ["Pull request", n.pr_url && safeHttpsHref(n.pr_url) ? <a key="pr" href={safeHttpsHref(n.pr_url)!} target="_blank" rel="noopener noreferrer">Open</a> : null]]} />
+      <FactList items={[["Repository", repoName(n.repo)], ["Asked by", n.asked_by ? <Person key="p" name={n.asked_by} /> : null], ["Updated", n.at ? <Time key="u" at={n.at} /> : null], ["Changes", n.id.startsWith("delivery:") && n.repo ? <a key="ch" href={n.link}>See which</a> : null], ["Pull request", n.pr_url && safeHttpsHref(n.pr_url) ? <a key="pr" href={safeHttpsHref(n.pr_url)!} target="_blank" rel="noopener noreferrer">Open</a> : null]]} />
     </SidePanel>
   );
 }
@@ -283,7 +281,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
     };
   }).filter((g) => g.count > 0 || g.rows.length > 0);
   const columns: Column<Need>[] = [
-    { key: "what", label: "What", cell: (n, ctx) => { const [i, t] = GROUP_MARK[groupOf(n)]; return <span className="lk-line">{ctx.slot(<Icon id={i} tone={t} />)}<a className="lk-name lk-cut" href={linkOf(n)} title={titleOf(n)}>{titleOf(n)}</a>{n.goal ? <Tag>Long goal</Tag> : null}{n.repeats && n.repeats > 1 ? <Tag>{n.repeats} times</Tag> : null}</span>; } },
+    { key: "what", label: "What", cell: (n, ctx) => { const [i, t] = GROUP_MARK[groupOf(n)]; return <span className="lk-line">{ctx.slot(<Icon id={i} tone={t} />)}<a className="lk-name lk-cut" href={n.link} title={titleOf(n)}>{titleOf(n)}</a>{n.goal ? <Tag>Long goal</Tag> : null}{n.repeats && n.repeats > 1 ? <Tag>{n.repeats} times</Tag> : null}</span>; } },
     { key: "why", label: "Why", w: 264, from: 1280, cell: (n) => <Why n={n} /> },
     { key: "repo", label: "Repository", w: 148, from: 1280, cell: (n) => <RepoName repo={n.repo} /> },
     { key: "by", label: "Asked by", w: 112, from: 1400, cell: (n) => (n.asked_by ? <Person name={n.asked_by} /> : "") },

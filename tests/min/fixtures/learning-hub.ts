@@ -185,6 +185,15 @@ await row("H15 a recorded yes stays a yes when the step after it fails, its row 
   eq([odd.status, odd.json.code, ran.length], [409, "name_unusable", before], "odd name");
   Object.assign(deliveryIo, { run });
 });
+await row("H16 a delivery card names its changes and when they came to wait, opens the Delivery tab, is a button for a named approver only, and goes when a person answered", async () => { // plant: always draw the button
+  const { needsOfDelivery } = await import(join(CP, "server/routes/needs.ts"));
+  const change = { change: "1", pr_url: "https://github.com/acme/api/pull/1", title: "Add an export.", state: "waiting_for_yes", steps: [{ n: 1, state: "waiting_for_yes", at: "2026-12-22T09:00:00Z" }] };
+  const view = (answered: boolean) => ({ changes: [change], batches: [{ target: "web", commit: "a".repeat(40), changes: ["1"], approvers: ["ana"], say: "" }], taken_back: [{ change: "1", pr_url: change.pr_url, at: "2026-12-22T09:00:00Z", say: "The change was taken back.", revert_url: null, answered }], can: ["off"] });
+  const [taken, batch] = needsOfDelivery("acme/api", view(false), "ana");
+  eq([taken.title, batch.why, batch.at, batch.link, batch.actions[0].instead], ["Taken back: Add an export", "Put it live? Add an export.", "2026-12-22T09:00:00Z", "#repo/acme%2Fapi/delivery", null], "for the approver");
+  const other = needsOfDelivery("acme/api", view(true), "bo");
+  eq([other.length, other[0].actions[0].instead], [1, "The yes to production comes from ana."], "for anybody else");
+});
 server.stop(true);
 hub.close();
 process.exit(bad ? 1 : 0);
