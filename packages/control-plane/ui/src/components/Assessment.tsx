@@ -44,7 +44,9 @@ export function Assessment({ repo }: { repo: string }) {
         { key: "language", label: "Language", cell: (r) => r.language },
         { key: "files", label: "Files", num: true, cell: (r) => r.files },
         { key: "lines", label: "Lines", num: true, cell: (r) => r.lines },
+        { key: "expected", label: "Expected", cell: (r) => r.expected.text },
       ]} />
+      <p>In total: {s.total.text}</p>
       <h3>What stands in the way</h3>
       {s.in_the_way.length === 0 ? <p>Nothing was found.</p> : <ul>{s.in_the_way.map((x) => <li key={x}>{x}</li>)}</ul>}
       <h3>Rough order</h3>

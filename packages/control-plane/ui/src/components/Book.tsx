@@ -1,7 +1,7 @@
 // The product book of one repository: paragraphs with their sources and dates, Edit on each, the proposed edits with Start and Drop, Make again.
 // New file: no component owns the book. Built from the shared parts only (Status, Controls); no style of its own.
 import { useCallback, useEffect, useState } from "react";
-import { previewContract } from "../api";
+import { getExpected } from "../lib/expected";
 import { decideEdit, editSection, getBook, makeBook, type BookAnswer } from "../lib/book";
 import { Button, TextArea } from "./Controls";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
@@ -31,11 +31,7 @@ export function Book({ repo }: { repo: string }) {
 
   const ask = (id: string): Promise<void> => run(async () => {
     const b = await decideEdit(id, "start");
-    let cost = "The expected cost is not known here.";
-    try {
-      const e = (await previewContract(b.brief ?? "", repo.split("/").pop())).estimate;
-      if (e) cost = `Expected cost: ${e.usd_low.toFixed(2)} to ${e.usd_high.toFixed(2)} USD.`;
-    } catch (e) { cost = `The expected cost could not be read: ${why(e)}`; }
+    const cost = await getExpected(repo, b.brief ?? "").then((r) => r.say, why);
     setAsked({ id, cost });
   });
 

@@ -1,5 +1,6 @@
 // The shape and calls of the assessment of a repository (routes/assess.ts). New file: no lib owns this route.
 import { sendJson } from "../api";
+import type { Expected } from "./expected";
 import { hubGet } from "./pages";
 
 export interface AssessAnswer {
@@ -8,7 +9,8 @@ export interface AssessAnswer {
     commit: string;
     at: string;
     languages: { name: string; files: number; lines: number; movable: boolean }[];
-    parts: { name: string; files: number; lines: number; language: string }[];
+    parts: { name: string; files: number; lines: number; language: string; expected: Expected }[];
+    total: Expected;
     in_the_way: string[];
     order: { part: string; why: string }[];
     not_read: string[];

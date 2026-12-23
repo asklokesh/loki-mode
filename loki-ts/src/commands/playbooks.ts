@@ -63,8 +63,8 @@ export async function playbooksCmd(rest: readonly string[], env: NodeJS.ProcessE
   const at = `/v1/playbooks/${encodeURIComponent(found.id)}`;
   if (act === "remove") return change("DELETE", at, {});
   if (act === "restore") return change("POST", `${at}/restore`, {});
-  const cost = await hub.call("POST", "/v1/start/check", { target: flags["goal"], repo: flags["repo"] });
-  out(cost.status === 200 ? `${String(cost.body["output"] ?? "")}\n` : `The expected cost could not be read: ${String(cost.body["error"] ?? `HTTP ${cost.status}`)}\n`);
+  const cost = await hub.call("GET", `/v1/expected?repo=${encodeURIComponent(flags["repo"] ?? "")}&text=${encodeURIComponent(flags["goal"] ?? "")}`);
+  out(`${String(cost.body["say"] ?? cost.body["error"] ?? `HTTP ${cost.status}`)}\n`);
   if (!flags["yes"]) { err("loki control playbooks run: Look at the expected cost first, then add --yes.\n"); return 2; }
   return change("POST", `${at}/run`, { repo: flags["repo"], goal: flags["goal"], yes: true });
 }

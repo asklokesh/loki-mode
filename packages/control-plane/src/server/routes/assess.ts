@@ -4,7 +4,7 @@
 //   DELETE /v1/assess?repo=   forgets it
 import { existsSync } from "node:fs";
 import type { Context } from "hono";
-import { assess, type Assessment } from "../../../../../loki-ts/src/transform/assess.ts";
+import { assess, type Assessment, withExpected } from "../../../../../loki-ts/src/transform/assess.ts";
 import { takeInventory } from "../../../../../loki-ts/src/transform/inventory.ts";
 import { commitOf, repoProblem, withCheckout } from "../../../../../loki-ts/src/transform/tree.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
@@ -36,7 +36,7 @@ export function mount(ctx: RouteCtx): void {
   };
   const answer = (repo: string, org: string, say?: string) => {
     const row = sqlite.query("select body from assessments where org_id = ? and repo = ?").get(org, repo) as { body: string } | null;
-    const assessment = row ? (JSON.parse(row.body) as Assessment) : null;
+    const assessment = row ? withExpected(JSON.parse(row.body) as Assessment) : null;
     const a = currentActor(), may = !a || a.kind === "owner" || a.scopes.includes("runs:write");
     const has = checkout(repo) !== null;
     return {

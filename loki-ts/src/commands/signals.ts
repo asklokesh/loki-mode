@@ -49,9 +49,8 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
       const list = await hub.call("GET", "/v1/proposals");
       const p = ((list.body["proposals"] ?? []) as Row[]).find((x) => x.id === arg);
       if (!p) return fail(list.status === 200 ? "No such proposal." : said(list.body, list.status));
-      const c = await hub.call("POST", "/v1/contract", { input: p.title, repo });
-      const e = c.body["estimate"] as { usd_low: number; usd_high: number } | null | undefined;
-      out(e ? `Expected cost: ${e.usd_low.toFixed(2)} to ${e.usd_high.toFixed(2)} USD.` : "No expected cost is known for this repository yet.");
+      const c = await hub.call("GET", `/v1/expected?repo=${encodeURIComponent(repo)}&text=${encodeURIComponent(p.title)}`);
+      out(c.status === 200 ? String(c.body["say"]) : said(c.body, c.status));
       return fail("Nothing was started. Add --yes to start it.");
     }
   }

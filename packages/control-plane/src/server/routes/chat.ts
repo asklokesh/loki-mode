@@ -25,10 +25,9 @@ import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { background } from "../error_words.ts";
-import { resolveRepo } from "../repos.ts";
-import { planStart, runCheck } from "../spawn.ts";
 import { askEnabled } from "./ask.ts";
 import { mayAct } from "./decisions.ts";
+import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubBrief } from "./queue.ts";
 import { switchOn } from "./switches.ts";
@@ -85,17 +84,8 @@ export function mount(ctx: RouteCtx): void {
 
   /** The repository a start names, when it is one of the owner organisation's; else null. */
   const ownRepo = (repo: string): boolean => tenantOf(db, repo) === ownerOrg(db);
-  /** What the existing start check says about this start; no cost is computed here. */
-  const checkLine = async (repo: string, goal: string): Promise<string> => {
-    const unknown = "The start check cannot run on this Hub for that repository, so the cost is not known before the start.";
-    const dir = resolveRepo(db, repo)?.dir;
-    if (!dir) return unknown;
-    const plan = planStart({ target: goal, repo: dir }, [dir], ctx.startBin);
-    if (!plan.ok) return unknown;
-    const r = await (ctx.checkImpl ?? runCheck)([...plan.argv, "--dry-run"], plan.cwd, plan.env);
-    const line = r.output.split("\n").find((l) => l.startsWith("dry-run:"));
-    return r.exit === 0 && line ? `The start check says: ${line.slice("dry-run:".length).replace(/, spec .*$/, "").trim()}.` : unknown;
-  };
+  /** The expected cost and time of this start (routes/expected.ts). */
+  const checkLine = async (repo: string, goal: string): Promise<string> => expectedFor(db, ownerOrg(db), repo, goal).text;
   const planFor = async (a: ChatAdapter, m: ChatMention, id: string, match: RegExpExecArray): Promise<void> => {
     const repo = match[1]!, goal = (match[3] ?? (match[2] ? `Fix issue ${repo}${match[2]}` : "")).trim();
     if (!goal) { await say(a, m, id, "Say what to do: start owner/name and then the goal."); return; }

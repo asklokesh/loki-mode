@@ -1,13 +1,15 @@
 // transform/assess.ts: the reading a budget owner gets before modernizing. New file: inventory.ts owns reading the units; nothing owns this reading of them.
-// Pure, from takeInventory's result only: nothing is run, no model, and no money or time figure is made up.
+// Pure, from takeInventory's result only: nothing is run, no model. Cost and time come from measures/expected.ts, by size, with the assumptions named.
 import { basename, dirname, extname } from "node:path";
+import { type Expected, expectedOf, sumExpected } from "../measures/expected.ts";
 import { type Inventory, languageOf } from "./inventory.ts";
 
 export interface Assessment {
   commit: string;
   at: string;
   languages: { name: string; files: number; lines: number; movable: boolean }[];
-  parts: { name: string; files: number; lines: number; language: string }[];
+  parts: { name: string; files: number; lines: number; language: string; expected: Expected }[];
+  total: Expected;
   in_the_way: string[];
   order: { part: string; why: string }[];
   not_read: string[];
@@ -16,6 +18,21 @@ export interface Assessment {
 /** What `loki modernize` can switch between old and new code today (slices.ts). */
 const MOVABLE: ReadonlySet<string> = new Set(["Python", "Perl", "Ruby", "JavaScript", "Shell"]);
 export const ORDER_IS_ROUGH = "The order is rough: it only counts how many other parts each part uses.";
+
+type Sized = Omit<Assessment["parts"][number], "expected">;
+
+/** Every part with what moving it is expected to cost, and the total. Also reads an assessment kept before it carried a figure. */
+export function withExpected(a: Omit<Assessment, "parts" | "total"> & { parts: readonly Sized[] }): Assessment {
+  const cannot = (language: string): string => `rough: Loki cannot move ${language} yet`;
+  const parts = a.parts.map((p) => {
+    const movable = MOVABLE.has(p.language);
+    const e = expectedOf({ here: [], org: [], size: { files: p.files, lines: p.lines, askChars: 0, movable }, model: null });
+    return { ...p, expected: movable ? e : { ...e, text: `${e.text} ${cannot(p.language)}` } };
+  });
+  const sum = sumExpected(parts.map((p) => p.expected));
+  const stuck = [...new Set(parts.filter((p) => !MOVABLE.has(p.language)).map((p) => p.language))];
+  return { ...a, parts, total: stuck.length ? { ...sum, text: `${sum.text} ${cannot(stuck.join(", "))}` } : sum };
+}
 
 const many = (n: number, one: string, more = `${one}s`): string => `${n} ${n === 1 ? one : more}`;
 
@@ -53,7 +70,7 @@ export function assess(inv: Inventory): Assessment {
     .sort((a, b) => a.used - b.used || a.u.lines - b.u.lines)
     .map(({ u, used }) => ({ part: nameOf(u.files), why: used === 0 ? "it uses no other part" : `it uses ${many(used, "other part")}` }));
 
-  return { commit: inv.commit, at: inv.at, languages, parts, in_the_way, order, not_read: inv.not_read };
+  return withExpected({ commit: inv.commit, at: inv.at, languages, parts, in_the_way, order, not_read: inv.not_read });
 }
 
 /** The rows the inventory's own text does not have. */
@@ -62,6 +79,9 @@ export function assessmentText(a: Assessment): string {
   return [
     "Languages by size:",
     ...some(a.languages.map((l) => `${l.name}: ${many(l.files, "file")}, ${many(l.lines, "line")}${l.movable ? "" : ", loki modernize cannot move it yet"}`)),
+    `Expected for each part (${a.parts.length}):`,
+    ...some(a.parts.map((p) => `${p.name}: ${p.expected.text}`)),
+    `In total: ${a.total.text}`,
     `In the way: ${a.in_the_way.length}`,
     ...some(a.in_the_way),
     `Order to move them in (${a.order.length} parts). ${ORDER_IS_ROUGH}`,
