@@ -150,11 +150,11 @@ loki memory search "authentication"
 
 ### How do notifications work?
 
-Configure webhooks for Slack, Discord, or custom endpoints:
+Set a channel once (webhook, email, Slack or Teams) and runs tell you when they need an answer or finish. A run in a terminal also shows the notice on your own screen (`LOKI_NOTIFY_DESKTOP=0` turns that off). See [[Notifications]].
 
 ```bash
-export LOKI_SLACK_WEBHOOK="https://hooks.slack.com/..."
-loki notify test
+export LOKI_SLACK_WEBHOOK_URL="https://hooks.slack.com/..."
+loki control notify test
 ```
 
 ### What enterprise features are available?
@@ -273,7 +273,7 @@ Loki Mode runs locally and doesn't send your code to external servers (except th
 ### What about API keys?
 
 - Claude: Uses your authenticated CLI
-- Webhooks: Stored in config (use env vars for secrets)
+- Notice channels: addresses and keys are read from environment variables
 - Tokens: SHA256 hashed, never stored plain
 
 ### Should I use sandbox mode?

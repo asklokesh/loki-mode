@@ -864,51 +864,15 @@ loki backlog owner/repo --all | --label X | --issues 1,2,3 [--concurrency N] [--
 - Stops launching new runs once `budgets.per_day_usd` is spent (tracked in `~/.loki/backlog-spend.json`).
 - Configured by `loki.yaml` (repo root, then `~/.loki/loki.yaml`); see `docs/loki.yaml.example` and `schemas/loki-yaml.schema.json`. Check it with `loki config validate`.
 
-### `loki notify`
+### `loki control notify test`
 
-Send notifications via Slack, Discord, or webhooks.
-
-```bash
-loki notify [SUBCOMMAND] [MESSAGE]
-```
-
-**Subcommands:**
-
-| Command | Description |
-|---------|-------------|
-| `test [MESSAGE]` | Test all configured channels |
-| `slack MESSAGE` | Send to Slack |
-| `discord MESSAGE` | Send to Discord |
-| `webhook MESSAGE` | Send to webhook |
-| `status` | Show notification config |
-
-**Examples:**
+Send one test notice through each channel that is set. Runs send their own notices, so there is nothing else to run. Channels and settings: [[Notifications]].
 
 ```bash
-# Check notification config
-loki notify status
-
-# Test all channels
-loki notify test "Hello from Loki!"
-
-# Send to Slack
-loki notify slack "Build complete - all tests passing"
-
-# Send to Discord
-loki notify discord "Deployment successful"
-
-# Send to custom webhook
-loki notify webhook "Session finished"
+loki control notify test [--channel NAME] [--json]
 ```
 
-**Environment Variables:**
-
-```bash
-LOKI_SLACK_WEBHOOK=https://hooks.slack.com/services/...
-LOKI_DISCORD_WEBHOOK=https://discord.com/api/webhooks/...
-LOKI_WEBHOOK_URL=https://your-server.com/webhook
-LOKI_WEBHOOK_SECRET=a-long-random-string   # required: webhooks are signed, no secret means nothing is sent
-```
+Exit 0 only when at least one notice arrived and none failed.
 
 ---
 
@@ -1661,7 +1625,7 @@ loki quick "improve test coverage to 80%"
 
 ```bash
 # Set a $5 budget, get Slack notifications
-LOKI_SLACK_WEBHOOK=https://hooks.slack.com/services/xxx \
+LOKI_SLACK_WEBHOOK_URL=https://hooks.slack.com/services/xxx \
 loki start ./prd.md --budget 5.00
 ```
 
@@ -1715,8 +1679,10 @@ loki start ./prd.md --provider opencode --model openrouter/deepseek/deepseek-v3.
 | `LOKI_GITHUB_LIMIT` | 100 | Max issues to import |
 | `LOKI_GITHUB_REPO` | (auto) | Override repo detection |
 | `LOKI_GITHUB_PR_LABEL` | (none) | Label for created PRs |
-| `LOKI_SLACK_WEBHOOK` | (none) | Slack webhook URL |
-| `LOKI_DISCORD_WEBHOOK` | (none) | Discord webhook URL |
+| `LOKI_SLACK_WEBHOOK_URL` | (none) | Slack webhook URL |
+| `LOKI_TEAMS_WEBHOOK_URL` | (none) | Teams webhook URL |
+| `LOKI_SMTP_URL`, `LOKI_NOTIFY_EMAIL_TO` | (none) | Mail server and recipients of email notices |
+| `LOKI_NOTIFY_DESKTOP` | (on) | `0` turns off the notice on your own screen |
 | `LOKI_WEBHOOK_URL` | (none) | Custom webhook URL |
 | `LOKI_WEBHOOK_SECRET` | (none) | HMAC-SHA256 key for the `X-Loki-Signature` header; without it nothing is sent |
 | `LOKI_COMPLETION_PROMISE` | (none) | Explicit stop condition text |
