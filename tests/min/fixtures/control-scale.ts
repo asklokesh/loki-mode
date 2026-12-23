@@ -443,7 +443,8 @@ const blocked = (a: App, run: string, repo: string): Promise<Answer> => shipRun(
 {
   const { localRepos } = await import(`${cp}/db/schema.ts`);
   const answers = join(scratch, "two-answers");
-  const { a, tokens } = hub({ answerDir: answers, loopbackOnly: true });
+  const went: { argv: string[]; cwd: string; exit: (code: number) => void }[] = [];
+  const { a, tokens } = hub({ answerDir: answers, loopbackOnly: true, startBin: "loki", spawnImpl: async (argv: string[], cwd: string, exit: (code: number) => void) => { went.push({ argv, cwd, exit }); return { pid: 4_000_000 + went.length }; } });
   const checkout = join(scratch, "red-checkout");
   mkdirSync(join(checkout, ".loki", "runs", "e10-ask"), { recursive: true });
   process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1";
@@ -467,6 +468,17 @@ const blocked = (a: App, run: string, repo: string): Promise<Answer> => shipRun(
   const same = [await call(a, "POST", "/v1/runs/src-red-api/e10-same/answer", tokens.ann!, { answer: "Use tabs" }), await call(a, "POST", "/v1/runs/src-red-api/e10-same/answer", tokens.bob!, { answer: "Use tabs" }), await call(a, "POST", "/v1/runs/src-red-api/e10-same/answer", tokens.ann!, { decide: true })];
   const mind = await call(a, "POST", "/v1/runs/src-red-api/e10-same/answer", tokens.bob!, { decide: true });
   say("A4 the same words from two people are one answer, and a person may change their own", same.map((r) => r.status).join() === "200,200,409" && mind.status === 200, [same, mind]);
+  // Plant: app.ts without continueHere (nothing goes on); control.ts continueHere without stoppedFor (a stopped Hub goes on).
+  const { continueHere } = await import(`${cp}/server/routes/control.ts`), { stopNow } = await import(`${cp}/server/stopper.ts`), chat = { by: "UADA", from: "chat" };
+  const typed = went.length;
+  await blocked(a, "e10-chat", "red/api");
+  const told = await call(a, "POST", "/v1/runs/src-red-api/e10-chat/answer", "owner-token", { answer: "Use tabs", ...chat }), twice = await continueHere(a.db.$client, "src-red-api", "e10-chat", null);
+  say("A5 an answer from team chat makes a run on this machine go on, once", typed === 0 && told.body.resumed === true && went.length === 1 && went[0]!.argv.join(" ") === "loki answer e10-chat" && went[0]!.cwd.endsWith("red-checkout") && twice?.ok === false && twice.code === "start_busy", [typed, told, twice, went]);
+  went[0]?.exit(0);
+  await blocked(a, "e10-held", "red/api");
+  await stopNow(a.db.$client, { kind: "all", target: "*", org: null, reason: null, by: "suite", driver: null });
+  const held = await call(a, "POST", "/v1/runs/src-red-api/e10-held/answer", "owner-token", { answer: "Use tabs", ...chat }), gone = await continueHere(a.db.$client, "src-elsewhere", "e10-none", null);
+  say("A6 a stopped Hub keeps the answer and does not go on, and a run of another machine is left alone", held.body.resumed === false && /stopped/.test(held.body.resume_error ?? "") && went.length === 1 && gone === null, [held, gone]);
   delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES;
   a.close();
 }

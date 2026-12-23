@@ -148,6 +148,7 @@ export class Entry {
     if (r?.status !== 200 || r.body["queued"] === null) { await this.o.say(t.place, t.thread, `The answer was not taken: ${plain(String(r?.body["error"] ?? r?.body["queue_error"] ?? "the Hub did not answer"))}`); return "failed"; }
     t.waiting = null;
     this.keep();
+    if (r.body["resumed"] === false) { await this.o.say(t.place, t.thread, `Your answer is kept, but the run did not go on: ${plain(String(r.body["resume_error"] ?? "the Hub gave no reason"))}`); return "answered"; }
     await this.o.say(t.place, t.thread, decide ? "Loki decides and goes on." : "Thank you. Loki goes on with that answer.");
     return "answered";
   }

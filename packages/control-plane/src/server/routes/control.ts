@@ -10,6 +10,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { and, eq } from "drizzle-orm";
+import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { verifyRunPid } from "../../../../../loki-ts/src/util/run_pid.ts";
 import { runs } from "../../db/schema.ts";
@@ -19,14 +20,15 @@ import { startClash, startKeys } from "./start.ts";
 import { listRuns as listRecordRuns, parseRemote } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { blockedQuestion, defaultAnswerDir } from "../answer.ts";
 import { audit } from "../audit.ts";
-import { actorLabel } from "../actor.ts";
+import { actorLabel, actorStore, type Actor } from "../actor.ts";
+import { stoppedFor } from "../stopper.ts";
 import { loadEvents } from "../runs.ts";
 import { noNewStart } from "../result_lines.ts";
 import { ownWords } from "../../../../../loki-ts/src/util/work_record.ts";
 import { cleanSteerText, deliverDirection } from "./steer.ts";
 import { answersOf, askedOf, markTaken } from "../answers.ts";
 import type { RouteCtx } from "./index.ts";
-import { enqueueHubStart, hubCancelRun, hubQueuedAnswer, hubQueues, stopOf } from "./queue.ts";
+import { enqueueHubStart, hubCancelRun, hubQueuedAnswer, hubQueues, itemOfRun, queueSettings, stopOf } from "./queue.ts";
 import { readRunControl, stopRunNow, writeRunControl } from "../../../../../loki-ts/src/util/run_control.ts";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -53,6 +55,17 @@ export function carriedOpts(hub: RunOpts | null, started: Record<string, unknown
   const o = keep({ provider: typeof started.provider === "string" ? started.provider : undefined, budget: cap });
   return { opts: o, from: Object.keys(o).length ? "run" : "none" };
 }
+
+type GoesOn = { ok: true } | { ok: false; error: string; code: string };
+/** Held by the app that spawns, as the starts of a conversation are (start.ts startsHere). */
+const GO_ON = new WeakMap<Database, (source: string, run: string, url?: string) => Promise<GoesOn | null>>();
+/** An answered run goes on in its folder on this machine, through the checks of the Hub's own resume button, for an answer that was given where there is no such button (team chat, a
+ *  comment on the issue). actor: the person or service it goes on for; null: the Hub itself. Null: not a run for this machine (its folder is not here, a runner has it, or this Hub
+ *  starts nothing here). A second call while it goes on starts nothing. */
+export const continueHere = async (sqlite: Database, source: string, run: string, actor: Actor | null, url?: string): Promise<GoesOn | null> => {
+  const go = GO_ON.get(sqlite);
+  return !go ? null : actor ? actorStore.run(actor, () => go(source, run, url)) : go(source, run, url);
+};
 
 export function mount(ctx: RouteCtx): void {
   const { act, db } = ctx;
@@ -88,18 +101,24 @@ export function mount(ctx: RouteCtx): void {
   // HUB-QUEUE: on a non-loopback Hub with the work queue on and a token, stop and retry are also registered there, as queue actions only: owner
   // token (tokenGuard; `machine` in auth.ts), no browser Origin, JSON. resume stays unregistered there (it runs loki answer on this machine).
   const remote = ctx.queue && ctx.sqlite && ctx.token && ctx.act !== ctx.app ? ctx.app : null;
-  const guarded = (kind: Kind, handler: (a: { source: string; run: string; repo: string; runDir: string; c: Context }, done: Done) => Promise<Response> | Response, o: { folderOptional?: boolean } = {}) =>
+  type At = { source: string; run: string; repo: string; runDir: string };
+  /** The folder of the run an action is for, and how its answer is recorded; or the refusal. */
+  const placed = (kind: Kind, source: string, id: string, folderOptional: boolean, reply: (body: Record<string, unknown>, status: Parameters<Done>[0]) => Response): { at: At; done: Done } | Response => {
+    const target = `${source}/${id}`;
+    const done: Done = (status, result, body, detail) => { audit(db, { kind: `run.${kind}`, target, result, detail: detail ?? (typeof body.code === "string" ? `${body.code}: ${String(body.error ?? "")}`.slice(0, 500) : undefined) }); return reply(body, status); };
+    if (!ID.test(source) || !ID.test(id) || source.includes("..") || id.includes("..")) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" }, "invalid id");
+    // local_repos, else the record index (a run in a Loki-managed worktree): repos.ts runFolderOf
+    const repo = runFolderOf(db, source, id) ?? "";
+    if (!repo && !folderOptional) return done(404, "refused", { error: notLocalSentence(kind, id), code: "repo_not_local" });
+    const runsRoot = join(repo, ".loki", "runs"), runDir = repo ? resolve(runsRoot, id) : "";
+    if (repo && !runDir.startsWith(runsRoot + sep)) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" }, "path escape");
+    return { at: { source, run: id, repo, runDir }, done };
+  };
+  const guarded = (kind: Kind, handler: (a: At & { c: Context }, done: Done) => Promise<Response> | Response, o: { folderOptional?: boolean } = {}) =>
     [act, ...(remote && kind !== "resume" ? [remote] : [])].forEach((router) => router.post(`/v1/runs/:source/:run/${kind}`, async (c) => {
       if (router === act ? !ctx.local(c) : c.req.header("origin") !== undefined || !(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: router === act ? "loopback JSON requests only" : "JSON requests without a browser origin only", code: "loopback_only" }, 403);
-      const source = c.req.param("source"), id = c.req.param("run"), target = `${source}/${id}`;
-      const done: Done = (status, result, body, detail) => { audit(db, { kind: `run.${kind}`, target, result, detail: detail ?? (typeof body.code === "string" ? `${body.code}: ${String(body.error ?? "")}`.slice(0, 500) : undefined) }); return c.json(body, status); };
-      if (!ID.test(source) || !ID.test(id) || source.includes("..") || id.includes("..")) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" }, "invalid id");
-      // local_repos, else the record index (a run in a Loki-managed worktree): repos.ts runFolderOf
-      const repo = runFolderOf(db, source, id) ?? "";
-      if (!repo && !o.folderOptional) return done(404, "refused", { error: notLocalSentence(kind, id), code: "repo_not_local" });
-      const runsRoot = join(repo, ".loki", "runs"), runDir = repo ? resolve(runsRoot, id) : "";
-      if (repo && !runDir.startsWith(runsRoot + sep)) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" }, "path escape");
-      return handler({ source, run: id, repo, runDir, c }, done);
+      const p = placed(kind, c.req.param("source"), c.req.param("run"), !!o.folderOptional, (body, status) => c.json(body, status));
+      return p instanceof Response ? p : handler({ ...p.at, c }, p.done);
     }));
 
   guarded("stop", async (a, done) => {
@@ -200,7 +219,7 @@ export function mount(ctx: RouteCtx): void {
 
   // resume = `loki answer <run>`: the BLOCKED run resumes in place under the same run id (loki-ts/src/features/blocked_answer.ts). A run that is alive and
   // paused (by a person, or by the watch: util/drift_watch.ts) is told to go on.
-  guarded("resume", (a, done) => {
+  const goOn = (a: At & { url: string | undefined }, done: Done): Promise<Response> | Response => {
     if (verifyRunPid(a.runDir, a.run).ok && readRunControl(a.runDir) === "pause") { writeRunControl(a.runDir, "resume"); return done(200, "ok", { ok: true, was: "paused" }, "a paused run goes on"); }
     if (verifyRunPid(a.runDir, a.run).ok) return done(409, "refused", { error: "this run is still running", code: "still_running" });
     const row = db.select().from(runs).where(and(eq(runs.sourceId, a.source), eq(runs.runId, a.run))).get();
@@ -211,6 +230,21 @@ export function mount(ctx: RouteCtx): void {
     if (!existsSync(join(answerDir, a.source, `${a.run}.answer.txt`))) return done(409, "refused", { error: "no answer recorded for this run; answer it first", code: "no_answer" });
     if (asked) markTaken(db, asked);
     const r = requests.open({ kind: "run.resume", target: a.run, cwd: a.repo });
-    return launch(r, [bin, "answer", a.run], a.repo, done, hubEnv(a.c.req.url), [`cwd:${a.repo}`]);
-  });
+    return launch(r, [bin, "answer", a.run], a.repo, done, hubEnv(a.url), [`cwd:${a.repo}`]);
+  };
+  guarded("resume", (a, done) => goOn({ ...a, url: a.c.req.url }, done));
+  if (ctx.sqlite && ctx.act === ctx.app && !ctx.far) {
+    const sqlite = ctx.sqlite;
+    GO_ON.set(sqlite, async (source, run, url) => {
+      if (!runFolderOf(db, source, run) || (ctx.queue && itemOfRun(sqlite, source, run, null))) return null;
+      const org = (sqlite.query("select org_id from runs where source_id = ? and run_id = ?").get(source, run) as { org_id: string | null } | null)?.org_id ?? null;
+      const p = placed("resume", source, run, false, (body, status) => Response.json(body, { status }));
+      if (p instanceof Response) return { ok: false, error: "this run cannot be found in its folder", code: "repo_not_local" };
+      const r = stoppedFor(sqlite, { org, run }) || queueSettings(sqlite).halted
+        ? p.done(409, "refused", { error: "everything here is stopped, so the run goes on only after a person lifts the stop and answers it again in the Hub", code: "stopped" })
+        : await goOn({ ...p.at, url }, p.done);
+      const b = (await r.json()) as { ok?: unknown; error?: unknown; code?: unknown };
+      return b.ok === true ? { ok: true } : { ok: false, error: String(b.error ?? "the run did not go on"), code: String(b.code ?? "refused") };
+    });
+  }
 }
