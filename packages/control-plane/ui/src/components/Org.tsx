@@ -14,6 +14,8 @@ import { Button, ConfirmDialog, Dialog, PageHead, Segmented, Select, SidePanel, 
 import { Icon } from "./Icon";
 import { OrgReady } from "./OrgReady";
 import { Playbooks } from "./Playbooks";
+import { SavedEnvs } from "./SavedEnvs";
+import { TeamPools } from "./TeamPools";
 import { DataTable, type Column } from "./Table";
 import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Tag, Time } from "./Status";
 
@@ -204,11 +206,13 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
       <PageHead title="Your organization" facts={people.data ? <span>{people.data.length} {people.data.length === 1 ? "person" : "people"}</span> : undefined}
         actions={<>{orgPicker(who, orgs, org, (id) => setQuery({ org: orgs.find((o) => o.id === id)?.owner ? null : id }))}<Button kind="main" icon="plus" onClick={() => setInviting(true)}>Invite</Button></>} />
       <p className="lk-f2">Who is in this organisation, what each person spent this month and what each may spend. Spent is counted from the runs of this month.</p>
+      <TeamPools />
       <div className="lk-bar"><span className="lk-local"><Icon id="search" /><input className="lk-in" type="search" placeholder="Search people" aria-label="Search people" value={find} onChange={(e) => setFind(e.target.value)} /></span></div>
       {body}
       {invites.data ? <Invites org={org} invites={invites.data} again={invites.again} /> : null}
       <PeopleNames who={who} />
       <OrgReady org={org} />
+      <SavedEnvs org={org} />
       <Playbooks />
       {inviting ? <InviteDialog org={org} company={company.data} onClose={() => setInviting(false)} onDone={reload} /> : null}
       {openRow ? <PersonPanel key={openRow.user_id} m={openRow} cap={capOf(openRow, caps.data ?? [])} each={each} leave={leaveOf(openRow, grants.data ?? [])} onClose={() => setQuery({ org, open: null })} acts={acts} company={company.data} qs={qs} /> : null}

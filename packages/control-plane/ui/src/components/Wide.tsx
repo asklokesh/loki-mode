@@ -14,6 +14,7 @@ import {
 import { Button, Checkbox, Fold, PageHead, Select, SidePanel, TextArea, TextField, vars } from "./Controls";
 import { Empty, ErrorNote, FactList, Loading, Note, Proof, Tag, Time, proofWord } from "./Status";
 import { DataTable, FilterBar, type Column } from "./Table";
+import { Estate } from "./Estate";
 
 // ---- reading: one read that keeps its last answer while a newer one runs or fails, so nothing vanishes under the reader ----
 interface Read<T> { data: T | null; error: string | null; status: number; loading: boolean; at: number; reload: () => void }
@@ -684,6 +685,7 @@ function List(): ReactElement {
       ) : r.data.wide.length === 0 ? (
         <Empty icon="work" title={all ? "No wide change has been asked for yet." : "No wide change is open."}>Press Start and tick "In every repository it applies to".</Empty>
       ) : <WideTable rows={r.data.wide} />}
+      <Estate />
     </section>
   );
 }

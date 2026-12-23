@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getRepoIssues, getWorkCaps, startIssues, type IssueAnswer, type IssuesResponse, type WorkCaps } from "../api";
 import { ago, canDo, startQueueLine } from "../lib/model";
 import { Button, Radio, Select, TextField } from "./Controls";
+import { BacklogGroups } from "./BacklogGroups";
 import { Empty, ErrorNote, Note, Tag, Time } from "./Status";
 import { BulkBar, DataTable, FilterBar, usePhone, type Column } from "./Table";
 import { usd } from "../lib/pages";
@@ -56,6 +57,7 @@ export function IssuesView(p: IssuesViewProps) {
         </BulkBar>
       ) : null}
       <div className="lk-scroll" tabIndex={0} aria-label="Open issues of the repository">
+        <BacklogGroups repo={p.repo} />
         <DataTable label="Open issues" columns={phone ? cols.filter((c) => c.key === "issue") : cols} rows={d?.issues ?? []} rowId={(i) => String(i.number)} flush wrap={phone}
           loading={!d && !st.err}
           error={st.err ? <ErrorNote title="The issues did not load" what={st.err} action={<Button onClick={p.onRefresh}>Try again</Button>} /> : undefined}

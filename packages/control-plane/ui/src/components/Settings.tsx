@@ -22,6 +22,8 @@ import { ModelLevels } from "./ModelLevels";
 import { ToolDoor } from "./ToolDoor";
 import { SignalDoor } from "./Proposals";
 import { A2aDoor } from "./A2aDoor";
+import { NumberDoor } from "./Moved";
+import { EventsOut } from "./EventsOut";
 
 /** The service's facts, pure: what a person wants first (version, since when), then the process ids under Details. */
 export function ServiceFacts({ info }: { info: ServiceInfo }) {
@@ -286,9 +288,15 @@ const DOORS: readonly [string, string, () => ReactNode][] = [
   ["tools", "Company tools", () => <ToolDoor />],
   ["signals", "Signals", () => <SignalDoor />],
   ["a2a", "Other agents", () => <A2aDoor />],
+  ["saved_env", "Saved environments", () => null],
+  ["footprint", "Overlapping work", () => null],
+  ["backlog", "Backlog sorting", () => null],
+  ["preview", "Preview pointing", () => null],
+  ["numbers", "Numbers after release", () => <NumberDoor />],
+  ["events_out", "Events out", () => <EventsOut />],
 ];
 
-/** The five outside doors, each under its organisation switch. A viewer who may not set one reads a single line about it. */
+/** The doors and features under an organisation switch, one section each. A viewer who may not set one reads a single line about it. */
 function Doors() {
   const read = useRead(getSwitches, []), { busy, run } = useDo();
   if (read.err) return <ErrorNote what="The switches could not be read." who={plainScope(read.err.message ?? "")} action={<Button onClick={read.again}>Try again</Button>} />;
