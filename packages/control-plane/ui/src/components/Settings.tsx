@@ -34,8 +34,8 @@ export function ServiceFacts({ info }: { info: ServiceInfo }) {
   );
 }
 
-/** The state of a provider, in the plan's three words. The server sees only a key in its own environment, so "Not signed in" means no key was seen. */
-export const providerState = (p: ProviderRow): { word: string; icon: "check" | "dash" | "x" } => (!p.installed && !p.in_image ? { word: "Not installed", icon: "x" } : p.auth_present || p.in_image ? { word: "Ready", icon: "check" } : { word: "Not signed in", icon: "dash" });
+/** The state of a provider, in the plan's three words. The server sees only a key in its own environment, so it says only that no key was seen. */
+export const providerState = (p: ProviderRow): { word: string; icon: "check" | "dash" | "x" } => (!p.installed && !p.in_image ? { word: "Not installed", icon: "x" } : p.auth_present || p.in_image ? { word: "Ready", icon: "check" } : { word: "No key seen", icon: "dash" });
 
 /** The providers on this machine, pure; null rows: still being read (asking each command its version takes seconds). */
 export function ProvidersTable({ rows, open = null, onPeek = () => {} }: { rows: ProviderRow[] | null; open?: string | null; onPeek?: (r: ProviderRow) => void }) {
@@ -256,7 +256,7 @@ function Providers({ who }: { who: WhoAmI | null }) {
       {one ? (
         <SidePanel title={one.id} onClose={() => setQuery({ open: null })} label={`${one.id}, models`}>
           <FactList rail items={[["State", providerState(one).word], ["Version", one.version ?? "Not known"], ["Where", one.in_image ? "In the sandbox image" : one.installed ? "On this machine" : "Not installed"], ["Planning", one.tiers.planning ?? ""], ["Development", one.tiers.development ?? ""], ["Fast", one.tiers.fast ?? ""]]} />
-          <p className="lk-f2 lk-sm">This page sees only a key set in this Hub's environment. A provider signed in through its own login needs no key here, and reads as not signed in until a run shows it works.</p>
+          <p className="lk-f2 lk-sm">This page sees only a key set in this Hub's environment. A provider signed in through its own login needs no key here, and reads "No key seen" here.</p>
         </SidePanel>
       ) : null}
     </>
