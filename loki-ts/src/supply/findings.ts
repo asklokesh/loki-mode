@@ -13,8 +13,8 @@ import type { Hole, PkgRef, ScanAnswer, Severity } from "./scanner.ts";
  *  first seen. judged false: the last scan could not say whether it is still there. back: how often it was listed again after gone. */
 export interface Finding { key: string; repo: string; file: string; ecosystem: Ecosystem; name: string; versions: string[]; group: string; ids: string[]; severity: Severity; first_severity: Severity; score: string | null; fixed: string[]; reach: Reach; reach_at: string[]; direct: boolean | null; dev: boolean | null; via: string[]; exploited: ExploitedEntry | null; first_seen: string; last_seen: string; judged: boolean; gone_at: string | null; gone_commit: string | null; back: number; due_at: string | null; rule_sha: string | null }
 
-export interface Rule { fix_by_days: Partial<Record<Severity | "exploited", number>>; open_at_once: number | null; use_list_date: boolean; rescan_hours: number | null; hold_new_at: Severity | null; private_prefixes: string[]; send_unknown: boolean; /** safe fixes Loki starts by itself each day; null: none */ fix_safe_a_day: number | null }
-export const DEFAULT_RULE: Rule = { fix_by_days: {}, open_at_once: null, use_list_date: false, rescan_hours: 24, hold_new_at: null, private_prefixes: [], send_unknown: false, fix_safe_a_day: null };
+export interface Rule { fix_by_days: Partial<Record<Severity | "exploited", number>>; open_at_once: number | null; use_list_date: boolean; rescan_hours: number | null; hold_new_at: Severity | null; private_prefixes: string[]; send_unknown: boolean; /** safe fixes Loki starts by itself each day; null: none */ fix_safe_a_day: number | null; /** the rule asks for the first scan of a repository nobody scanned */ scan_new: boolean }
+export const DEFAULT_RULE: Rule = { fix_by_days: {}, open_at_once: null, use_list_date: false, rescan_hours: 24, hold_new_at: null, private_prefixes: [], send_unknown: false, fix_safe_a_day: null, scan_new: false };
 
 /** How versions are ordered. The default is lock_read.ts; a caller may hand in another (the fixture does). */
 export interface Order { cmp(e: Ecosystem, a: string, b: string): number | null; breaking(e: Ecosystem, from: string, to: string): boolean | null }
@@ -34,7 +34,7 @@ const one = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, "
 /** The one hash of a rule: Finding.rule_sha and the Hub's stored rule both come from here. Key order and prefix order do not change it. */
 export function ruleSha(rule: Rule): string {
   const days = Object.entries(rule.fix_by_days).filter(([, v]) => typeof v === "number").sort(([a], [b]) => lt(a, b));
-  return hash({ days, open_at_once: rule.open_at_once, use_list_date: rule.use_list_date, rescan_hours: rule.rescan_hours, hold_new_at: rule.hold_new_at, private_prefixes: sortUniq(rule.private_prefixes), send_unknown: rule.send_unknown, ...(rule.fix_safe_a_day == null ? {} : { fix_safe_a_day: rule.fix_safe_a_day }) }, 64);
+  return hash({ days, open_at_once: rule.open_at_once, use_list_date: rule.use_list_date, rescan_hours: rule.rescan_hours, hold_new_at: rule.hold_new_at, private_prefixes: sortUniq(rule.private_prefixes), send_unknown: rule.send_unknown, ...(rule.fix_safe_a_day == null ? {} : { fix_safe_a_day: rule.fix_safe_a_day }), ...(rule.scan_new ? { scan_new: true } : {}) }, 64);
 }
 
 /** When a finding must be fixed under a rule: the earliest of the days for its danger (from first sight), the days for a hole in active use (from the later

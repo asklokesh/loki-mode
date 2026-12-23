@@ -14,6 +14,7 @@ import type { HoleScanner, PkgRef, ScanAnswer, ScanFailureKind } from "../supply
 import { exploitedList } from "../supply/exploited.ts";
 import type { ExploitedEntry } from "../supply/exploited.ts";
 import { reachOf } from "../supply/reach.ts";
+import { estateOf } from "../wide/estate.ts";
 import type { Reach } from "../supply/reach.ts";
 import { candidateVersions, holeCounts, order, plan, reconcile, reportRows, stateOf } from "../supply/findings.ts";
 import type { DecisionKind, Finding, Joined, Rule, ScanRecord, StepKind } from "../supply/findings.ts";
@@ -112,6 +113,18 @@ export function hubOf(url: string, env: NodeJS.ProcessEnv, fetchImpl: typeof fet
 }
 const said = (h: HolesHub, r: { status: number; body: Record<string, unknown> }): string => r.status === 0 ? `nothing answered at ${h.url}` : r.status === 404 ? `the Hub at ${h.url} does not know holes yet` : typeof r.body["error"] === "string" ? String(r.body["error"]) : `HTTP ${r.status}`;
 
+/** The versions of the same checkout go to the Hub with its scan, under the name the scan was taken for. A put that is not taken never fails the scan. */
+async function putVersions(hub: HolesHub, repoDir: string, repo: string): Promise<string> {
+  try {
+    const r = await hub.call("PUT", "/v1/estate", { repo, facts: estateOf(repoDir) });
+    if (r.status === 200) return "kept";
+    const why = r.status === 0 ? `nothing answered at ${hub.url}` : typeof r.body["error"] === "string" ? r.body["error"] : `HTTP ${r.status}`;
+    return `not kept: ${why}`;
+  } catch (e) {
+    return `not kept: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
 /** The worker's `scan` item: the scan runs in the checkout the worker holds and is put to the Hub, which reconciles it. The item completes with what was
  *  found; a scan that could not run fails with its kind so the Hub can tell a lasting cause (sign-in, setting, quota, blocked) from a passing one. */
 export async function scanItem(hub: HolesHub, repoDir: string, repo: string | null, env: NodeJS.ProcessEnv, o: { scanner?: HoleScanner; list?: ReturnType<typeof exploitedList> } = {}): Promise<{ ok: true; result: Record<string, unknown> } | { ok: false; error: string; kind: string }> {
@@ -122,7 +135,8 @@ export async function scanItem(hub: HolesHub, repoDir: string, repo: string | nu
   if (!s.ok) return { ok: false, error: s.why, kind: s.kind };
   const put = await hub.call("PUT", "/v1/holes/scans", s.record);
   if (put.status !== 200) return { ok: false, error: `the Hub did not take the scan: ${said(hub, put)}`, kind: put.status === 0 ? "network" : "blocked" };
-  return { ok: true, result: { repo: s.record.repo, commit: s.record.commit, found: put.body["found"] ?? [], gone: put.body["gone"] ?? [], back: put.body["back"] ?? [], not_read: s.unread.length } };
+  const versions = await putVersions(hub, repoDir, s.record.repo);
+  return { ok: true, result: { versions, repo: s.record.repo, commit: s.record.commit, found: put.body["found"] ?? [], gone: put.body["gone"] ?? [], back: put.body["back"] ?? [], not_read: s.unread.length } };
 }
 
 // -- local rows ---------------------------------------------------------------------------------------------------
@@ -178,7 +192,9 @@ export async function holesCmd(rest: string[], env: NodeJS.ProcessEnv, d: HolesD
     let hubSaid = "kept in this folder only (no Hub answered)";
     if (hub) {
       const put = await hub.call("PUT", "/v1/holes/scans", s.record);
-      hubSaid = put.status === 200 ? `sent to the Hub at ${hub.url}` : put.status === 0 ? hubSaid : `kept here; the Hub did not take it: ${said(hub, put)}`;
+      const versions = put.status === 200 ? await putVersions(hub, repoDir, s.record.repo) : null;
+      const also = versions === "kept" ? ", with the versions of this folder" : `. Versions ${versions}`;
+      hubSaid = put.status === 200 ? `sent to the Hub at ${hub.url}${also}` : put.status === 0 ? hubSaid : `kept here; the Hub did not take it: ${said(hub, put)}`;
     }
     const k = readKept(repoDir)!, rows = rowsOf(k, now), c = holeCounts(rows, now);
     if (json) { out(`${JSON.stringify({ repo: k.repo, commit: k.commit, at: k.at, found: r.found, gone: r.gone, back: r.back, not_judged: r.not_judged, not_read: s.unread, not_asked: s.not_asked, counts: c })}\n`); return 0; }

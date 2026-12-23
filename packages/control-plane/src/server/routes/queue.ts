@@ -379,7 +379,7 @@ export function hasLeaseEpoch(sqlite: Database): boolean {
 /** Every lease a stopped process left behind gets one more life from now, so a restart does not hand a live worker's item to another. Returns the count. */
 export function standStill(sqlite: Database, now: Date, lifeSeconds = 300): number {
   const until = new Date(now.getTime() + lifeSeconds * 1000).toISOString();
-  return sqlite.query("update queue_items set lease_expires_at = ? where state = 'leased'").run(until).changes;
+  return sqlite.query("update queue_items set lease_expires_at = ? where state = 'leased' and lease_expires_at is not null").run(until).changes;
 }
 
 /** A given lease_epoch that is not the row's is a worker from an older lease: 409 stale_epoch. Not given: as before. */

@@ -1924,6 +1924,37 @@ const waking = (name: string, gh: unknown): { t: App; tick: () => Promise<void>;
     end: () => { Date.now = clock; t.close(); },
   };
 };
+// Plants, each alone: runTake asking the queue with the queue off; heldHere not read; dropUntaken gone.
+await leg("standing take with the queue off: one start on this machine, the next waits for it, and an untaken item of an older version holds nothing back", async () => {
+  const gh = async (args: string[]) => {
+    const n = /^repos\/acme\/api\/issues\/([12])$/i.exec(args[1] ?? "")?.[1];
+    return n ? { code: 0, stdout: JSON.stringify({ title: `Fix ${n}`, body: "b", state: "open", by: "MEMBER" }), stderr: "" } : { code: 1, stdout: "", stderr: "stub" };
+  };
+  const dir = join(T, "take-here"), repo = join(dir, "repo"), begun: Record<string, string>[] = [], fns: (() => void)[] = [], real = globalThis.setInterval;
+  mkdirSync(repo, { recursive: true });
+  git(repo, "init", "-q"); git(repo, "remote", "add", "origin", "https://github.com/acme/api.git");
+  const open = () => createApp({ dbPath: join(dir, "control.db"), repoDir: repo, answerDir: join(dir, "answers"), loopbackOnly: true, startBin: BIN, ghImpl: gh as never,
+    spawnImpl: (async (_a: string[], _c: string, _x: unknown, e: Record<string, string>) => { begun.push(e); return { pid: 4_000_000 + begun.length }; }) as never });
+  const first = open(), sql0 = first.db.$client;
+  await put(first, "s1", "w-take-here", { repo: "acme/api", title: "Paging", verdict: "FAILED" });
+  const org = onSwitch(first, "backlog");
+  (await import(join(CP, "server/routes/queue.ts"))).enqueueHubBrief(sql0, { brief: "old", repo: "acme/api", via: "take:acme/api#1" });
+  first.close();
+  globalThis.setInterval = ((f: () => void, ms?: number) => { if (ms === 60_000) fns.push(f); return real(f, ms); }) as typeof setInterval;
+  let t: App;
+  try { t = open(); } finally { globalThis.setInterval = real; }
+  const sql = t.db.$client, tick = async () => { for (const f of fns) f(); await Bun.sleep(500); };
+  try {
+    eq(sql.query("select state from queue_items").all(), [{ state: "cancelled" }], "the old item never runs");
+    for (const n of [1, 2]) sql.query("insert into backlog_sort (org_id, repo, issue, title, grp, reason, question, same_as, expected, sweep_id, at) values (?, 'acme/api', ?, 'x', 'ready', '', null, null, null, 's', ?)").run(org, n, new Date().toISOString());
+    sql.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at) values (?, 'acme/api', 2, '[\"ready\"]', 1, 'owner', ?)").run(org, ts());
+    await tick();
+    await tick();
+    const item = sql.query("select id, state from queue_items where state != 'cancelled'").all() as { id: string; state: string }[];
+    eq([begun.length, item.length, item[0]?.state, begun[0]?.LOKI_STARTED_BY], [1, 1, "leased", `queue:${item[0]?.id}`], "issue 1 starts once on this machine, and issue 2 waits for it");
+    eq((sql.query("select taken_today n from backlog_take").get() as { n: number }).n, 1, "only the start that was made is counted");
+  } finally { t.close(); }
+});
 // Plants, each alone: answer_comments not read in may(); the comment_acts row not written; UNMARKED gone; claimTake's answer not read.
 await leg("words on Loki's pull request: off unless asked, once for the same words, never Loki's own, never past the number a day", async () => {
   let body = "please rename it";
@@ -2103,6 +2134,52 @@ await leg("standing rules: a second press while the change of the rule is going 
   const r = await post(t, `/v1/estate/rules/${rule.id}/start`, { body: { yes: true, shown: rule.shown } });
   eq([r.status, r.json.code, r.json.wide_id], [409, "already_started", id], "the second press");
   rmSync(at, { recursive: true, force: true });
+  t.close();
+});
+await leg("standing rules by themselves: a repository that falls below a started rule gets one change, never a second, and none without the switch, the start or the right", async () => {
+  const { estateTick } = await import(join(CP, "server/routes/estate.ts")), { wideRoot } = await import(join(ROOT, "loki-ts/src/wide/record.ts"));
+  const { recordAction } = await import(join(CP, "server/audit.ts"));
+  const dir = join(T, "estate-alone"); mkdirSync(join(dir, "repo"), { recursive: true });
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, startBin: "/usr/bin/true", ghImpl: (async () => ({ code: 1, stdout: "", stderr: "stub" })) as never });
+  const sql = t.db.$client, org = ten.ownerOrg(t.db) ?? "", made: string[] = [];
+  const old = (repo: string) => send(t, "PUT", "/v1/estate", { repo, facts: [{ key: "runtime:node", value: "18", evidence: ".nvmrc" }] });
+  const set = async (on: boolean) => eq((await send(t, "PUT", "/v1/switches/estate", { on })).status, 200, `the switch ${on}`);
+  const own = () => sql.query("select wide_id, state, repos from estate_starts where id <> 'es-person' order by rowid").all() as { wide_id: string | null; state: string; repos: string }[];
+  try {
+    await old("acme/api"); await old("acme/web");
+    const rule = (await send(t, "PUT", "/v1/estate/rules", { key: "runtime:node", version: "20" })).json.rules[0];
+    await set(true); estateTick(sql); eq(own(), [], "a rule nobody started opens nothing");
+    sql.query("insert into estate_starts (id, org_id, rule_id, wide_id, repos, by, at, state) values ('es-person', ?, ?, null, '[\"acme/api\"]', 'owner', ?, 'started')").run(org, rule.id, ts());
+    await set(false); estateTick(sql); eq(own(), [], "the switch is off");
+    await set(true); eq((await post(t, "/v1/stop", { body: { scope: "all" } })).status, 200, "a stop");
+    estateTick(sql); eq(own(), [], "a stop is open");
+    sql.query("update stops set lifted_at = ?").run(ts());
+    sql.query("insert into project_repos (org_id, project_id, repo) values ('red', 'p', 'red/moved')").run();
+    await old("red/moved");
+    eq(sql.query("select org_id from estate_rows where repo = 'red/moved'").all(), [{ org_id: "red" }], "the versions of a repository stand in its own organisation");
+    sql.query("update estate_rows set org_id = ? where repo = 'red/moved'").run(org); // as it stood before the repository moved
+    estateTick(sql); const first = own(); made.push(...first.flatMap((r) => r.wide_id ?? []));
+    eq(first.map((r) => [r.state, r.repos]), [["started", '["acme/web"]']], "one change, for the one that fell, and none for a repository that left the organisation");
+    sql.query("delete from estate_rows where repo = 'red/moved'").run();
+    estateTick(sql); eq(own().length, 1, "a second tick opens none");
+    const at = join(wideRoot(null), made[0]!, "record.json");
+    writeFileSync(at, JSON.stringify({ ...JSON.parse(readFileSync(at, "utf8")), stage: "stopped" }));
+    estateTick(sql); eq(own().length, 1, "stopped and still below: it is a person's");
+    await old("acme/late");
+    recordAction(sql, { actor: "suite", kind: "switch.estate_by", target: "estate", result: "ok", detail: "u-gone", org });
+    estateTick(sql); eq(own().map((r) => r.state), ["started", "refused"], "the person who turned it on left");
+    eq((await call(t, "/v1/estate")).json.rules[0].alone, "Loki did not open a change: the person who turned this on may no longer start work here. It waits for you.", "the row says so");
+    sql.query("update estate_starts set state = 'claimed' where state = 'refused'").run();
+    eq((await call(t, "/v1/estate")).json.rules[0].alone, "Loki began to open a change and broke off. Look in Needs you; when no change stands there, start it here.", "a claim a crash left is said");
+    sql.query("update estate_starts set state = 'refused' where state = 'claimed'").run();
+    const shown = (await call(t, "/v1/estate")).json.rules[0].shown;
+    const r = await post(t, `/v1/estate/rules/${rule.id}/start`, { body: { yes: true, shown } });
+    eq(r.status, 200, `a person's Start: ${r.text}`);
+    const last = own().at(-1)!; if (last.wide_id) made.push(last.wide_id);
+    eq([last.state, last.repos], ["started", '["acme/api","acme/late","acme/web"]'], "every repository that is below");
+  } finally {
+    for (const id of made) rmSync(join(wideRoot(null), id), { recursive: true, force: true });
+  }
   t.close();
 });
 await leg("versions by themselves: a checkout never read is read, one read an hour ago is not, and a repository below a rule since its start is named and starts nothing", async () => {

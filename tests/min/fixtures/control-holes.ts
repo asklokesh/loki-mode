@@ -65,6 +65,22 @@ await leg("a scan is stored and found; a second with the hole absent shows it go
   const l = await api(h, "GET", "/v1/holes", A);
   eq(l.json.holes[0].state, "came back", "state"); eq(l.json.counts.came_back, 1, "counted once");
 });
+await leg("a rule that asks for first scans queues one for each repository of its organisation that nobody scanned, once", async () => {
+  const f = hub(true), { holesTick } = await import(join(CP, "server/routes/holes.ts")), sql = f.db.$client;
+  try {
+    const admin = person(f, "acme", "s-admin", "admin"), rule = (o: object) => api(f, "PUT", "/v1/holes/rule", admin, o);
+    const asked = () => (sql.query("select repo from queue_items where kind = 'scan' order by repo").all() as { repo: string }[]).map((r) => r.repo);
+    await rule({}); holesTick(sql); eq(asked(), [], "a rule without the field queues nothing");
+    await rule({ scan_new: true });
+    const { stopNow, liftStop } = await import(join(CP, "server/stopper.ts")), stop = await stopNow(sql, { kind: "org", target: "acme", org: "acme", reason: null, by: "suite", driver: null });
+    holesTick(sql); eq(asked(), [], "a stop queues none"); liftStop(sql, (sql.query("select id from stops").get() as { id: string }).id, "suite"); ok(stop, "stopped");
+    ten.setMembership(f.db, { orgId: "acme", userId: "s-admin", role: "viewer" }); holesTick(sql); eq(asked(), [], "a lost right queues none");
+    ten.setMembership(f.db, { orgId: "acme", userId: "s-admin", role: "admin" }); holesTick(sql); eq(asked(), ["acme/api", "acme/web"], "one each, and none of the other organisation");
+    const rows = (await api(f, "GET", "/v1/holes", admin)).json.repos;
+    ok(rows.length === 2 && rows.every((r: any) => /^First scan asked by the rule .* set\.$/.test(r.rule_say)), "the row says who asked");
+    sql.query("update queue_items set state = 'failed'").run(); holesTick(sql); eq(asked().length, 2, "no second first scan after one that failed");
+  } finally { f.stop(); }
+});
 await leg("two organisations: a person of one never gets a row of the other", async () => {
   await api(h, "PUT", "/v1/holes/scans", B, scan("beta/app", "bbbb111", { holes: [{ ...ONE, group: "CVE-2026-2002" }] }));
   const la = await api(h, "GET", "/v1/holes", A), lb = await api(h, "GET", "/v1/holes", B);
@@ -279,6 +295,28 @@ await leg("chat answers and starts only for a matched person with the right to, 
 // An ordinary Hub: on this machine only, its queue off. Plants: the claim without "item_id is null" (two starts); why() without stoppedFor (a stopped Hub starts); prior() answering
 // false always (a line left by a stopped Hub starts a second time); sayEnds in chat.ts without its "not exists" (the end is said twice); newestOf reading only kind 'start', or
 // without "at <= ?" (a yes starts a plan it was not said to).
+// Plants, each alone: startFixes or holesPass asking ctx.queue alone; heldHere not read in holesFixPass.
+await leg("with the queue off a fix and a scan run on this machine, one repository's run at a time", async () => {
+  const dir = join(T, "fix-here"), repo = join(dir, "repo"); mkdirSync(repo, { recursive: true });
+  for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/main/fix.git"]]) Bun.spawnSync(["git", "-C", repo, ...a]);
+  const begun: { argv: string[]; env: Record<string, string> }[] = [];
+  const app = createApp({ dbPath: join(dir, "control.db"), repoDir: repo, answerDir: join(dir, "a"), loopbackOnly: true, token: OWNER, tenancy: true, queue: false, owner: "owner",
+    spawnImpl: (async (argv: string[], _cwd: string, _onExit: unknown, e: Record<string, string> = {}) => { begun.push({ argv, env: e }); return { pid: 4_000_000 + begun.length }; }) as never });
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.app.fetch }), l = { ...app, url: `http://127.0.0.1:${s.port}`, stop: () => { s.stop(true); app.close(); } };
+  const { holesTick } = await import(join(CP, "server/routes/holes.ts")), sql = l.db.$client, later = (h: number) => new Date(Date.now() + h * 3_600_000);
+  try {
+    eq((await api(l, "PUT", "/v1/holes/scans", OWNER, scan("main/fix", "bbbb111", { holes: [ONE] }))).status, 200, "a scan");
+    const g = (await api(l, "GET", "/v1/holes/groups", OWNER)).json.groups[0];
+    eq(g.actions.length, 1, "Fix is offered");
+    const r = (await api(l, "POST", "/v1/holes/fix", OWNER, { groups: [g.key] })).json;
+    const item = sql.query("select id from queue_items").get() as { id: string };
+    eq([r.started.length, begun.length, begun[0]?.env.LOKI_STARTED_BY], [1, 1, `queue:${item.id}`], "started here");
+    eq((await api(l, "GET", "/v1/holes/groups", OWNER)).json.groups[0].running, true, "and shown as running");
+    holesTick(sql, later(24 * 30)); await Bun.sleep(100);
+    holesTick(sql, later(24 * 30)); await Bun.sleep(100);
+    eq(begun.slice(1).map((b) => b.argv.slice(1).join(" ")), ["control holes scan main/fix"], "one rescan by this machine's own command, once in its time");
+  } finally { l.stop(); }
+});
 await leg("with the queue off a yes in chat or in Talk starts the work on this machine once, under the person who said it, and the thread hears the end", async () => {
   const env = process.env, home = env.HOME, dir = join(T, "local"), repo = join(dir, "repo"); mkdirSync(repo, { recursive: true }); env.HOME = dir;
   for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/main/site.git"]]) Bun.spawnSync(["git", "-C", repo, ...a]);
@@ -390,6 +428,31 @@ await leg("a watched number reads itself once, a window after delivery put its c
     up = false; const two = await watch("second"); noteLive(sql, mainOrg(), "main/itself", ago(6));
     await numbersTick(sql); const after = asked; eq(row(two).state, "failed", "a source that fails");
     await numbersTick(sql); eq(asked, after, "a failed read is a person's");
+  } finally { src.stop(true); }
+});
+await leg("a number watched for every change gets one new row for each later live time, until a person stops it", async () => {
+  const { numbersTick, noteLive } = await import(join(CP, "server/routes/numbers.ts")), sql = q.db.$client, org = mainOrg();
+  let asked = 0;
+  const src = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => (asked++, Response.json({ status: "success", data: { resultType: "scalar", result: [0, "4"] } })) });
+  try {
+    await door(OWNER, "numbers");
+    const source = (await api(q, "PUT", "/v1/numbers/sources", OWNER, { name: "each", address: `http://127.0.0.1:${src.port}/` })).json.sources.find((s: { name: string }) => s.name === "each").id;
+    const rows = (query: string) => sql.query("select id, state, live_at, every_change from watched_numbers where query = ? order by rowid").all(query) as { id: string; state: string; live_at: string | null; every_change: number }[];
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString(), live = (at: string) => noteLive(sql, org, "main/each", at);
+    await api(q, "PUT", "/v1/numbers", OWNER, { source, repo: "main/each", query: "plain_once", window_min: 5 });
+    await api(q, "PUT", "/v1/numbers", OWNER, { source, repo: "main/each", query: "each_time", window_min: 5, every_change: true });
+    const first = ago(30), second = ago(20), third = ago(10);
+    live(first); live(second);
+    eq([rows("plain_once").length, rows("each_time").map((r) => [r.live_at, r.every_change])], [1, [[first, 0], [second, 1]]], "a second change while the first still waits");
+    live(second); live(first); eq(rows("each_time").length, 2, "the same time and an earlier one make none");
+    const set = (state: string) => sql.query("update org_switches set state = ? where org_id = ? and name = 'numbers'").run(state, org);
+    set("off"); await numbersTick(sql); eq(asked, 0, "the switch is off");
+    set("on"); for (let i = 0; i < 4; i++) await numbersTick(sql);
+    eq([rows("each_time").map((r) => r.state), asked], [["read", "read"], 6], "each row is read once");
+    const last = rows("each_time")[1]!.id, at = `/v1/numbers/${last}/every`;
+    eq((await api(q, "POST", at, svc(q, org, "m-every"), { on: false })).status, 403, "a service");
+    eq((await api(q, "POST", at, OWNER, { on: false })).status, 200, "a person stops it");
+    live(third); eq(rows("each_time").length, 2, "the chain ended");
   } finally { src.stop(true); }
 });
 await leg("what happened while events out was off is not sent when it comes on", async () => {

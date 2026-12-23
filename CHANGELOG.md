@@ -5,6 +5,59 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.39.1 - Work Loki starts by itself also runs on a Hub on one computer
+
+### Fixed
+- **Standing takes, repairs, safe fixes and scans on one computer:** a Hub on one computer has no work queue, and work that Loki starts by itself went into one all the same. The Hub said "Took 1 of 1 today" and nothing ran. Such work now runs on the computer of the Hub, with nothing to set up. The same holds for the presses under Signals, the book, playbooks, previews, known holes and "Start a repair".
+- The Hub no longer says that it took an issue when nothing could run it.
+
+### Changed: please read
+- On one computer, work that Loki starts by itself runs one at a time in each repository, because two runs in one folder would disturb each other. The next issue waits and is not counted for the day.
+- A repair that finds other work running in its repository does not start by itself later. The change says so, and "Start a repair" starts it.
+- Work an older version put in the queue of such a Hub, and that never ran, is cancelled when the Hub starts. A standing take that is on may then take the same issue again. A queue that runners have used is left as it is.
+- The repair and the first scan under the rule no longer need a queue. A Hub that other machines reach still needs `LOKI_QUEUE=control` and a runner, and says so.
+- Labels are given by the same rules as before.
+
+### Removed or replaced
+- Eight separate refusals that said the queue of this Hub is off. One road starts work, through the queue or on the computer of the Hub.
+
+### Not in this version
+- Work handed over by another agent, "Send back" and jobs of another organisation still need the queue.
+
+## v13.39.0 - You are told, you answer in one place, and rules keep watch over every repository
+
+### New
+- **Told when production was touched:** when Loki takes a change back from a live place, the people who chose a channel in the Hub are told once, with what Loki did about a repair.
+- **"Start a repair" on a change that was taken back:** one press starts a piece of work that looks for the cause and proposes a fix as a new pull request. It is on the card in Needs you and on the Delivery tab, also when the switch for repairs is off and when a person took the change back. A change gets one repair.
+- **Notes in Needs you:** a note that waits for your yes stands in Needs you, for every repository, with "Yes, later runs may read it" and "No, drop it".
+- **A version rule opens its change by itself:** a new switch, "Version rules", under Settings. When repositories fall below a rule, Loki opens the change for them, and it waits for your go before anything is built. It is off until you turn it on, and the first start of a rule stays yours.
+- **A first scan under the rule:** the rule for known holes has a new switch, "Also scan repositories nobody has scanned yet". It is off until you turn it on. A scan sends the names and versions of a repository's packages to the advisory source. Names with a private prefix are never sent.
+- **Versions come with each scan:** a runner that scans a checkout for known holes sends its versions to the Hub in the same step.
+- **A number for every change:** tick "Watch it for every change that goes live here" and Loki reads the number after each change of that repository that goes live through delivery.
+
+### Changed: please read
+- The repair and the first scan under the rule need the work queue: a Hub started with `LOKI_QUEUE=control`, and a runner. Without it the button is not shown, and the pass says that the repair could not start.
+- The button "Approve this note" now reads "Yes, later runs may read it". A note you drop is removed and no run reads it.
+- A version rule names a repository as fallen once. After a start that named it, it is not named again. Your own Start still covers every repository below the rule.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge or deploy more by itself.
+
+### Fixed
+- Where the work queue is off, Loki said that a repair was started, and nothing ran.
+- Versions sent with the owner's token went to the owner's organisation also when the repository belongs to another one.
+- A version rule no longer names a repository that left its organisation.
+- Two Hubs on one store could start the same repair twice.
+- On a phone, the row of a version rule is short again. What Loki did stands under the table.
+
+### Removed or replaced
+- Opening the page of each repository to find the notes that wait.
+- `loki control estate scan` on a machine whose runner scans the checkout for known holes.
+- Adding the same watched number again after each change.
+
+### Not in this version
+- A notice when a person takes a change back. It is sent only for what Loki took back itself.
+- Going on from comments and checks on code hosts other than GitHub.
+- A watched number that says which way is better.
+
 ## v13.38.0 - Loki repairs, updates and learns with less asking
 
 ### New

@@ -12,7 +12,7 @@ import { estateOf } from "../../../../../loki-ts/src/wide/estate.ts";
 import { open as openWide } from "../../../../../loki-ts/src/wide/machine.ts";
 import { load as loadWide } from "../../../../../loki-ts/src/wide/record.ts";
 import { complies, startOf, type Rule } from "../../../../../loki-ts/src/wide/standing.ts";
-import { ownerOrg, tenantOf } from "../../db/tenancy.ts";
+import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf } from "../../db/tenancy.ts";
 import { listedRepos } from "../repos.ts";
 import { TASK_MAX } from "../spawn.ts";
 import { actorLabel } from "../actor.ts";
@@ -24,6 +24,7 @@ import { hubDeps } from "../wide_deps.ts";
 import type { RouteCtx } from "./index.ts";
 import { mutationAllowed } from "./memory.ts";
 import { normRepo } from "./queue.ts";
+import { switchOn } from "./switches.ts";
 
 const KEY = /^(runtime|library|image):\S+$/;
 const clip = (v: unknown, n: number): string => (typeof v === "string" ? v.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, n) : "");
@@ -57,6 +58,11 @@ const mounted = new WeakMap<object, Reading>();
 export function estateTick(sqlite: Database, now: Date = new Date()): void {
   const m = mounted.get(sqlite);
   if (!m) return;
+  readDue(m, sqlite, now);
+  openByRule(m.ctx, sqlite);
+}
+
+function readDue(m: Reading, sqlite: Database, now: Date): void {
   const last = sqlite.query("select max(at) as at from estate_rows where org_id = ? and repo = ?");
   let due: { dir: string; org: string; repo: string; key: string; at: number } | null = null;
   for (const r of listedRepos(m.ctx.db)) {
@@ -79,6 +85,108 @@ export function estateTick(sqlite: Database, now: Date = new Date()): void {
     if (m.said.has(due.key)) return;
     m.said.add(due.key);
     process.stderr.write(`loki-control: versions of ${due.repo} not read, what was read before stays: ${e instanceof Error ? e.message : String(e)}\n`);
+  }
+}
+
+// ---- the change of a rule: opened by a person's Start, or by the rule itself once a person has started it and turned the switch on ----
+/** The words are masked: they become the text of a run. */
+const startFor = (rule: Rule, no: readonly string[]): { words: string; repos: string[] } => {
+  const s = startOf(rule, no);
+  return { words: maskForModel(s.words), repos: s.repos };
+};
+const rulesOf = (sqlite: Database, org: string) => sqlite.query("select id, kind, key, version, by from standing_rules where org_id = ? and removed_at is null order by key").all(org) as (Rule & { by: string })[];
+/** How a row of estate_starts names a start the rule made itself. */
+const BY_RULE = "the rule, turned on by ";
+const RIGHT_LOST = "Loki did not open a change: the person who turned this on may no longer start work here. It waits for you.";
+/** Once a rule has been started: the repositories below it that no start of this rule ever named. A rule opens a change for a repository once. */
+function fellOf(sqlite: Database, org: string, rule: string, no: readonly string[]): string[] {
+  const rows = sqlite.query("select repos, state from estate_starts where org_id = ? and rule_id = ?").all(org, rule) as { repos: string; state: string }[];
+  if (!rows.some((r) => r.state === "started")) return [];
+  const named = new Set(rows.flatMap((r) => JSON.parse(r.repos) as string[]));
+  return no.filter((repo) => !named.has(repo));
+}
+const changeOf = (org: string, id: string | null) => (id ? loadWide({ id, org: null }) ?? loadWide({ id, org }) : null);
+/** The change of this rule that is still going, if one is. */
+function goingOf(sqlite: Database, org: string, rule: string): string | null {
+  const before = sqlite.query("select wide_id from estate_starts where org_id = ? and rule_id = ? and state = 'started' order by at desc, rowid desc limit 1").get(org, rule) as { wide_id: string | null } | null;
+  const going = changeOf(org, before?.wide_id ?? null);
+  return going && going.stage !== "done" && going.stage !== "stopped" ? going.id : null;
+}
+function keepStart(sqlite: Database, org: string, rule: string, repos: readonly string[], by: string, state: "claimed" | "failed" | "refused", note: string | null): string {
+  const id = `es-${randomBytes(8).toString("hex")}`;
+  sqlite.query("insert into estate_starts (id, org_id, rule_id, wide_id, repos, by, at, state, note) values (?, ?, ?, null, ?, ?, ?, ?, ?)").run(id, org, rule, JSON.stringify(repos), by, new Date().toISOString(), state, note);
+  return id;
+}
+function recordStart(ctx: RouteCtx, org: string, rule: Rule, result: "intent" | "ok" | "failed" | "refused"): void {
+  const detail = JSON.stringify({ work: null, run: null, trace_id: traceOfAct(null, `estate.start:${rule.id}:${Date.now()}`) });
+  audit(ctx.db, { kind: "estate.start", target: `${rule.key} ${rule.version}`, result, detail, org: org || undefined });
+}
+type Opening = { org: string; rule: Rule; s: { words: string; repos: string[] }; by: string; person: string; asker: { org: string; userId: string | null } | null };
+/** The claim row is written before the change is opened, so a crash can lose a start and never makes two. */
+function openChange(ctx: RouteCtx, sqlite: Database, o: Opening): { wide: string } | { going: string } | { long: string } {
+  // the look and the claim are one step, so a second Hub on this store finds the row
+  const claim = sqlite.transaction((): { row: string } | { going: string } | { long: string } => {
+    const going = goingOf(sqlite, o.org, o.rule.id);
+    if (going) return { going };
+    if (o.by.startsWith(BY_RULE) && fellOf(sqlite, o.org, o.rule.id, o.s.repos).length < o.s.repos.length) return { going: o.rule.id };
+    if (o.s.words.length > TASK_MAX) return { long: `The words name too many repositories for one change: more than ${TASK_MAX} characters.` };
+    return { row: keepStart(sqlite, o.org, o.rule.id, o.s.repos, o.by, "claimed", null) };
+  }).immediate();
+  if (!("row" in claim)) return claim;
+  const row = claim.row;
+  recordStart(ctx, o.org, o.rule, "intent");
+  let wide: string;
+  try {
+    const deps = hubDeps(ctx);
+    // The driver of routes/wide.ts takes it from here.
+    wide = openWide({ text: o.s.words, by: { kind: "person", id: o.person }, org: o.asker?.org ?? null, asker: o.asker?.userId ?? null, only: o.s.repos, signs: [], plan: {}, at: deps.now(), example: null }, deps).id;
+  } catch (e) {
+    sqlite.query("update estate_starts set state = 'failed', note = ? where id = ?").run(maskForModel(e instanceof Error ? e.message : String(e)).slice(0, 300), row);
+    recordStart(ctx, o.org, o.rule, "failed");
+    throw e;
+  }
+  sqlite.query("update estate_starts set state = 'started', wide_id = ? where id = ?").run(wide, row);
+  recordStart(ctx, o.org, o.rule, "ok");
+  return { wide };
+}
+
+/** May the person who turned the switch on still start work in every one of these repositories? The Hub's own owner may, in the owner's organisation. */
+function mayStill(ctx: RouteCtx, sqlite: Database, org: string, person: string | null, repos: readonly string[]): boolean {
+  if (!person) return false;
+  if (person === "owner") return org === (ownerOrg(ctx.db) ?? "");
+  const role = (sqlite.query("select role from memberships where org_id = ? and user_id = ?").get(org, person) as { role: string } | null)?.role;
+  if (!role || !isRole(role) || !ROLE_SCOPES[role].includes("work:start")) return false;
+  const held = standingNow(ctx.db, org, person).repos;
+  return held === null || repos.every((r) => held.includes(r.toLowerCase()));
+}
+
+/** At most one rule a tick. The switch, the stop, the person's right and the change still going are all read again before the change is opened. */
+function openByRule(ctx: RouteCtx, sqlite: Database): void {
+  // a Hub that other machines reach starts no run, so a change it opened by itself could never be built here
+  if (ctx.act !== ctx.app) return;
+  const distrusted = (repo: string): boolean =>
+    !!sqlite.query("select 1 x from run_trust t join runs r on r.source_id = t.source_id and r.run_id = t.run_id where t.state = 'not_trusted' and lower(r.origin_repo) = ? limit 1").get(repo.toLowerCase());
+  for (const { org } of sqlite.query("select distinct org_id as org from standing_rules where removed_at is null").all() as { org: string }[]) {
+    if (!switchOn(sqlite, org, "estate") || stoppedFor(sqlite, { org })) continue;
+    for (const rule of rulesOf(sqlite, org)) {
+      // the first start of a rule is a person's
+      if (!sqlite.query("select 1 x from estate_starts where org_id = ? and rule_id = ? and state = 'started' and substr(by, 1, ?) <> ? limit 1").get(org, rule.id, BY_RULE.length, BY_RULE)) continue;
+      const facts = sqlite.query("select repo, value from estate_rows where org_id = ? and key = ? order by repo").all(org, rule.key) as { repo: string; value: string }[];
+      const fell = fellOf(sqlite, org, rule.id, facts.filter((f) => complies(f.value, rule.version) === "no").map((f) => f.repo)).filter((repo) => (tenantOf(ctx.db, repo) ?? "") === org && !distrusted(repo));
+      if (fell.length === 0 || goingOf(sqlite, org, rule.id)) continue;
+      const set = sqlite.query("select by from org_switches where org_id = ? and name = 'estate'").get(org) as { by: string };
+      const person = (sqlite.query("select detail from actions where kind = 'switch.estate_by' and org_id = ? order by id desc limit 1").get(org) as { detail: string | null } | null)?.detail?.replace(/, away$/, "") ?? null;
+      const s = startFor(rule, fell), by = `${BY_RULE}${set.by}`;
+      if (!mayStill(ctx, sqlite, org, person, s.repos)) {
+        keepStart(sqlite, org, rule.id, s.repos, by, "refused", RIGHT_LOST);
+        recordStart(ctx, org, rule, "refused");
+        return;
+      }
+      const owner = person === "owner";
+      const got = openChange(ctx, sqlite, { org, rule, s, by, person: set.by, asker: owner ? null : { org, userId: person } });
+      if ("long" in got) keepStart(sqlite, org, rule.id, s.repos, by, "failed", got.long.replace(/\.$/, ""));
+      return;
+    }
   }
 }
 
@@ -110,12 +218,18 @@ export function mount(ctx: RouteCtx): void {
     const a = currentActor();
     return !a || a.kind === "owner" || (a.kind === "user" && !isAgentActor(a) && a.scopes.includes("work:start"));
   };
-  /** The words are masked: they become the text of a run. */
-  const startFor = (rule: Rule, no: readonly string[]): { words: string; repos: string[] } => {
-    const s = startOf(rule, no);
-    return { words: maskForModel(s.words), repos: s.repos };
+  /** What the rule did by itself, when its newest start was its own. The second sentence of an open change stands only while it can wait for a go. */
+  const aloneOf = (org: string, row: { wide_id: string | null; state: string; by: string; note: string | null; repos: string }): string | null => {
+    if (!row.by.startsWith(BY_RULE)) return null;
+    if (row.state === "refused") return row.note;
+    if (row.state === "claimed") return "Loki began to open a change and broke off. Look in Needs you; when no change stands there, start it here.";
+    if (row.state === "failed") return `The change could not be opened: ${(row.note ?? "").replace(/\.$/, "")}.`;
+    const n = (JSON.parse(row.repos) as string[]).filter(sees).length;
+    if (row.state !== "started" || n === 0) return null;
+    const stage = changeOf(org, row.wide_id)?.stage;
+    const waits = stage === "scoping" || stage === "scope_waiting" || stage === "way_waiting";
+    return `Loki opened the change for ${n} ${n === 1 ? "repository" : "repositories"} that fell below this rule.${waits ? " It waits for your go in Needs you." : ""}`;
   };
-  const rulesOf = (sqlite: Database, org: string) => sqlite.query("select id, kind, key, version, by from standing_rules where org_id = ? and removed_at is null order by key").all(org) as (Rule & { by: string })[];
   const answer = (sqlite: Database) => {
     const org = orgOfCaller(sqlite);
     const found = (sqlite.query("select repo, key, value, evidence, at from estate_rows where org_id = ? order by repo, key").all(org) as Row[]).filter((r) => sees(r.repo));
@@ -131,12 +245,11 @@ export function mount(ctx: RouteCtx): void {
       const judged = rows.map((x) => ({ repo: x.repo, is: complies(x.facts.find((f) => f.key === r.key)?.value ?? null, r.version) }));
       const no = judged.filter((j) => j.is === "no").map((j) => j.repo);
       const s = startFor(r, no);
-      const started = sqlite.query("select wide_id, state, at, by, note from estate_starts where org_id = ? and rule_id = ? order by at desc limit 1").get(org, r.id) as { wide_id: string | null; state: string; at: string; by: string; note: string | null } | null;
+      const newest = sqlite.query("select wide_id, state, at, by, note, repos from estate_starts where org_id = ? and rule_id = ? order by at desc, rowid desc limit 1").get(org, r.id) as { wide_id: string | null; state: string; at: string; by: string; note: string | null; repos: string } | null;
+      const started = newest ? { wide_id: newest.wide_id, state: newest.state, at: newest.at, by: newest.by, note: newest.note } : null;
       const can = { start: no.length > 0 && mayStart() };
-      const last = sqlite.query("select repos from estate_starts where org_id = ? and rule_id = ? and state = 'started' order by at desc limit 1").get(org, r.id) as { repos: string } | null;
-      const then = last ? (JSON.parse(last.repos) as string[]) : null;
-      const fell = then ? no.filter((repo) => !then.includes(repo)) : [];
-      return { id: r.id, key: r.key, version: r.version, by: r.by, yes: judged.filter((j) => j.is === "yes").length, no: no.length, not_read: judged.filter((j) => j.is === "not read").length, ask: s.words, repos: s.repos, shown: shownOf(s), started, can, fell };
+      const fell = fellOf(sqlite, org, r.id, no), alone = newest ? aloneOf(org, newest) : null;
+      return { id: r.id, key: r.key, version: r.version, by: r.by, yes: judged.filter((j) => j.is === "yes").length, no: no.length, not_read: judged.filter((j) => j.is === "not read").length, ask: s.words, repos: s.repos, shown: shownOf(s), started, can, fell, alone };
     });
     const say = rows.length === 0
       ? "No repository has been read yet."
@@ -164,7 +277,9 @@ export function mount(ctx: RouteCtx): void {
     const facts = b?.["facts"];
     if (!repo || !Array.isArray(facts)) return bad(c, "Name the repository and its facts.");
     if (!sees(repo)) return bad(c, "That repository is not one you can write.", "not_found", 404);
-    const kept = store(sqlite, orgOfCaller(sqlite), repo, facts, new Date().toISOString());
+    // the owner's own runner scans repositories of other organisations too: their versions stand where their holes stand
+    const a = currentActor(), org = !a || a.kind === "owner" ? tenantOf(db, repo) ?? orgOfCaller(sqlite) : orgOfCaller(sqlite);
+    const kept = store(sqlite, org, repo, facts, new Date().toISOString());
     return c.json({ ...answer(sqlite), say: kept === 0 ? `Nothing about versions was read in ${repo}.` : `${kept} facts kept for ${repo}.` });
   });
 
@@ -201,28 +316,11 @@ export function mount(ctx: RouteCtx): void {
     if (b?.["yes"] !== true || b["shown"] !== shownOf(s)) return c.json({ error: "The text changed since it was shown. Read it again.", code: "text_changed" }, 409);
     if (stoppedFor(sqlite, { org })) return c.json({ error: "Everything is stopped, so nothing starts.", code: "stopped" }, 409);
     // a second press, or a second person, opens no second change while the one of this rule is still going
-    const before = sqlite.query("select wide_id from estate_starts where org_id = ? and rule_id = ? and state = 'started' order by at desc limit 1").get(org, id) as { wide_id: string | null } | null;
-    const going = before?.wide_id ? loadWide({ id: before.wide_id, org: null }) ?? loadWide({ id: before.wide_id, org }) : null;
-    if (going && going.stage !== "done" && going.stage !== "stopped") return c.json({ error: "The change of this rule is still going. Finish or stop it first.", code: "already_started", wide_id: going.id }, 409);
-    if (s.words.length > TASK_MAX) return bad(c, `The words name too many repositories for one change: more than ${TASK_MAX} characters.`, "too_long");
-    const target = `${rule.key} ${rule.version}`;
-    const detail = JSON.stringify({ work: null, run: null, trace_id: traceOfAct(null, `estate.start:${id}:${Date.now()}`) });
-    const record = (result: "intent" | "ok" | "failed"): void => { audit(db, { kind: "estate.start", target, result, detail, org: org || undefined }); };
-    const keep = (wide: string | null, state: "started" | "failed", note: string | null): void => void sqlite.query("insert into estate_starts (id, org_id, rule_id, wide_id, repos, by, at, state, note) values (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(`es-${randomBytes(8).toString("hex")}`, org, id, wide, JSON.stringify(s.repos), actorLabel(), new Date().toISOString(), state, note);
-    record("intent");
-    let wide: string;
-    try {
-      const deps = hubDeps(ctx);
-      const owner = !a || a.kind === "owner";
-      // The driver of routes/wide.ts takes it from here.
-      wide = openWide({ text: s.words, by: { kind: "person", id: a?.label ?? actorLabel() }, org: owner ? null : a.orgId, asker: owner ? null : a.userId, only: s.repos, signs: [], plan: {}, at: deps.now(), example: null }, deps).id;
-    } catch (e) {
-      keep(null, "failed", maskForModel(e instanceof Error ? e.message : String(e)).slice(0, 300));
-      record("failed");
-      throw e;
-    }
-    keep(wide, "started", null);
-    record("ok");
+    const owner = !a || a.kind === "owner";
+    const got = openChange(ctx, sqlite, { org, rule, s, by: actorLabel(), person: a?.label ?? actorLabel(), asker: owner ? null : { org: a.orgId, userId: a.userId ?? null } });
+    if ("going" in got) return c.json({ error: "The change of this rule is still going. Finish or stop it first.", code: "already_started", wide_id: got.going }, 409);
+    if ("long" in got) return bad(c, got.long, "too_long");
+    const wide = got.wide;
     return c.json({ ...answer(sqlite), wide_id: wide, say: `The change is open for ${s.repos.length} ${s.repos.length === 1 ? "repository" : "repositories"}.` });
   });
 

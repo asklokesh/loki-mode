@@ -1190,6 +1190,14 @@ leg("KH6 accept without an end date is refused", needs.rc === 2, needs);
 calls = [];
 const item = await h.scanItem({ url: "http://stand-in", call: async (m: string, p: string) => { calls.push(`${m} ${p}`); return { status: 404, body: {} }; } }, repo, "o/r", env);
 leg("KH7 a scan item whose scanner cannot answer puts nothing to the Hub and fails with its kind", item.ok === false && !calls.some((c) => c.startsWith("PUT")), { item, calls });
+const scanned = async (refuse: string): Promise<{ r: { ok: boolean; result?: { versions?: string } }; puts: string[] }> => {
+  const puts: string[] = [], call = async (m: string, p: string, b?: { repo?: string }) => { if (m === "PUT") puts.push(`${p} ${b?.repo}`); return m === "PUT" && p !== refuse ? { status: 200, body: {} } : { status: 404, body: { error: "not here" } }; };
+  const side = { holes: [], reads: [] }, scanner = { name: "standin", describe: () => ({ reads: "", sends: "", needs: "" }), scan: async () => ({ ok: true, value: { scanner: "standin", source_at: null, head: side, base: null, versions: {} } }) };
+  return { r: await h.scanItem({ url: "http://stand-in", call }, repo, "o/r", env, { scanner }), puts };
+};
+const both = await scanned(""), noVersions = await scanned("/v1/estate"), noScan = await scanned("/v1/holes/scans");
+leg("KH10 a scan item puts the versions of the checkout once, after its scan and under the same name", both.r.ok && both.r.result?.versions === "kept" && both.puts.join() === "/v1/holes/scans o/r,/v1/estate o/r", both);
+leg("KH11 versions the Hub does not take leave the scan complete, and a scan it does not take sends none", noVersions.r.ok && noVersions.r.result?.versions === "not kept: not here" && !noScan.r.ok && noScan.puts.join() === "/v1/holes/scans o/r", { noVersions, noScan });
 leg("KH8 no holes block gives no section", pb.holesSection(null) === "" && pb.holesSection({ supply: {} }) === "");
 const sec = pb.holesSection({ supply: { holes: { scanner: "standin", source_at: "2026-12-01T00:00:00Z", asked: ["CVE-2020-1"], gone: ["CVE-2020-1|npm|left-pad|package-lock.json"], stays: [], came: [], accepted: [], not_listed_before: [], unasked: [], moved_breaking: [], version_down: [], reads: { base: [], head: [{ path: "yarn.lock", state: "partial" }] }, only_dependency_files: true, stands: true, lowers: "none", why: "" } } });
 leg("KH9 the section names what is gone and what was not read in full", /Gone after this change: left-pad/.test(sec) && /Not read in full: yarn\.lock/.test(sec) && /scan stands/.test(sec), sec);
@@ -1197,7 +1205,7 @@ console.log(out.join("\n"));
 TS
 kh_res="$(HOME="$T/holes/home" bun --no-env-file "$T/holes/leg.ts" "$ROOT" "$T/holes" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$kh_res"
-[ "$(grep -c '^PASS ' <<< "$kh_res")" = 9 ] || bad "known holes: expected 9 legs: $(tail -6 <<< "$kh_res")"
+[ "$(grep -c '^PASS ' <<< "$kh_res")" = 11 ] || bad "known holes: expected 11 legs: $(tail -6 <<< "$kh_res")"
 # ---- known holes legs end ----
 
 # ---- delivery and journeys (13.23.0) ----

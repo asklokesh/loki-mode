@@ -1,9 +1,9 @@
 // Did the number move: the watched numbers of a repository with their one line, and the metrics source in Settings. New file: no part shows a
 // number about a live change.
 import { useCallback, useEffect, useState } from "react";
-import { getNumbers, readNumber, saveNumberSource, testNumberSource, watchNumber, type NumbersAnswer } from "../lib/numbers";
+import { getNumbers, readNumber, saveNumberSource, setEveryChange, testNumberSource, watchNumber, type NumbersAnswer } from "../lib/numbers";
 import { Tile, Tiles } from "./Chart";
-import { Button, TextField } from "./Controls";
+import { Button, Checkbox, TextField } from "./Controls";
 import { usePhone } from "./Table";
 import { Empty, Loading, Note, plainTimes, Time, Unread } from "./Status";
 
@@ -39,13 +39,13 @@ function SayLive({ busy, read }: { busy: boolean; read: (liveAt: string) => void
 
 export function Moved({ repo }: { repo?: string }) {
   const { data, error, said, busy, run } = useNumbers(repo), phone = usePhone();
-  const [query, setQuery] = useState(""), [minutes, setMinutes] = useState("60"), [live, setLive] = useState("");
+  const [query, setQuery] = useState(""), [minutes, setMinutes] = useState("60"), [live, setLive] = useState(""), [every, setEvery] = useState(false);
   if (!data) return error ? <div className="lk-pad"><Unread what="The watched numbers could not be read." details={error} retry={() => void run(() => getNumbers(repo))} /></div> : <Loading what="Loading numbers" />;
   const source = data.sources[0];
   const liveMs = Date.parse(live);
   const add = async (): Promise<void> => {
     if (!repo || !source) return;
-    if (await run(() => watchNumber({ source: source.id, repo, query, window_min: Number(minutes), ...(Number.isFinite(liveMs) ? { live_at: new Date(liveMs).toISOString() } : {}) }), true)) setQuery("");
+    if (await run(() => watchNumber({ source: source.id, repo, query, window_min: Number(minutes), every_change: every, ...(Number.isFinite(liveMs) ? { live_at: new Date(liveMs).toISOString() } : {}) }), true)) { setQuery(""); setEvery(false); }
   };
   return (
     <div className="lk-pad"><section className="lk-sect" data-testid="moved">
@@ -60,6 +60,7 @@ export function Moved({ repo }: { repo?: string }) {
           <span>{w.reads_at ? w.line.replace(w.reads_at, clock(w.reads_at)) : w.line}</span>
           {repo ? null : <span className="lk-f3 lk-long">{w.repo}</span>}
           <span className="lk-f3"><Time at={w.at} /></span>
+          {data.can.watch && w.every_change ? <Button small busy={busy} onClick={() => void run(() => setEveryChange(w.id, false, repo), true)}>Stop watching every change</Button> : null}
           {data.on && data.can.watch && w.state !== "watching" ? <Button small busy={busy} onClick={() => void run(() => readNumber(w.id, repo), true)}>Read again</Button> : null}
           {data.on && data.can.watch && w.state === "watching" && !w.live ? <SayLive busy={busy} read={(at) => void run(() => readNumber(w.id, repo, at), true)} /> : null}
         </div>
@@ -69,6 +70,7 @@ export function Moved({ repo }: { repo?: string }) {
           <TextField label="Number to watch" value={query} onChange={(e) => setQuery(e.target.value)} help="A query of your metrics source that answers one value. $window stands for the window." />
           <TextField label="Window in minutes" inputMode="numeric" value={minutes} onChange={(e) => setMinutes(e.target.value)} />
           <TextField label="Went live at" type="datetime-local" value={live} onChange={(e) => setLive(e.target.value)} help="Leave empty when the change goes live through delivery." />
+          <Checkbox label="Watch it for every change that goes live here" checked={every} onChange={setEvery} />
           <Button type="submit" busy={busy} disabled={!query || !(Number(minutes) >= 1)}>Watch</Button>
         </form>
       ) : null}

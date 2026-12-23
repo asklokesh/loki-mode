@@ -19,7 +19,8 @@ import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { mayAct } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
-import { enqueueHubBrief, normRepo } from "./queue.ts";
+import { normRepo } from "./queue.ts";
+import { canStart, startBrief } from "./start.ts";
 import { repositories } from "./ship.ts";
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -66,7 +67,7 @@ export function mount(ctx: RouteCtx): void {
     return {
       repo, sections, edits,
       say: say ?? (sections.length ? `The book of ${repo} has ${sections.length} paragraphs.` : `No book has been made for ${repo} yet.`),
-      can: { make: mayWrite(), edit: mayWrite(), start: mayStart() && !!ctx.queue },
+      can: { make: mayWrite(), edit: mayWrite(), start: mayStart() && canStart(sqlite(), !!ctx.queue) },
     };
   };
 
@@ -131,12 +132,14 @@ export function mount(ctx: RouteCtx): void {
     const brief = briefOf(e, s);
     // without yes, nothing starts: the caller shows the expected cost of this brief first
     if (b.yes !== true) return c.json({ ...answer(e.org_id, e.repo, "Nothing started. Look at the expected cost, then start."), brief });
-    if (!ctx.queue || !ctx.sqlite) return bad(c, "The queue of this Hub is off, so work cannot start from here.", "no_queue", 409);
-    const r = enqueueHubBrief(ctx.sqlite, { brief, repo: e.repo, via: `book:${e.id}` });
+    if (!ctx.sqlite || !canStart(ctx.sqlite, !!ctx.queue)) return bad(c, "The queue of this Hub is off, so work cannot start from here.", "no_queue", 409);
+    const r = startBrief(ctx.sqlite, !!ctx.queue, { brief, repo: e.repo, via: `book:${e.id}` });
     if (r.status !== 200 && r.status !== 201) return c.json({ ...r.body, say: String(r.body.error ?? "The work was not queued.") }, r.status as 400);
+    const no = await r.begun;
+    if (no) return bad(c, no, "not_started", 409);
     const item = (r.body.item as { id?: string } | undefined)?.id ?? null;
     sqlite().query("update book_edits set state = 'started', item_id = ? where id = ?").run(item, e.id);
     note("book.start", e.id, `make the edit of ${e.section} true`, item, e.org_id);
-    return c.json(answer(e.org_id, e.repo, "Started. The work is in the queue."));
+    return c.json(answer(e.org_id, e.repo, ctx.queue ? "Started. The work is in the queue." : "Started. The work runs on the computer that runs this Hub."));
   });
 }

@@ -29,17 +29,20 @@ import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
 import { covers, within, type View } from "../../db/company.ts";
 import { dbOf, type Db } from "../../db/migrate.ts";
 import { changes, holeDecisions, holeFindings, holeRules, holeScans, prOutcomes, prState } from "../../db/schema.ts";
-import { isRole, standingNow, tenantOf } from "../../db/tenancy.ts";
+import { isRole, orgRepos, standingNow, tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit, recordAction } from "../audit.ts";
 import { askedView, currentActor, personKey, viewOf } from "../auth.ts";
+import { listedRepos } from "../repos.ts";
 import { spawnStart } from "../spawn.ts";
 import { stoppedFor } from "../stopper.ts";
 import { mayAct } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 import type { Need, NeedAction } from "./needs.ts";
-import { enqueue, enqueueHubBrief, normRepo } from "./queue.ts";
+import { enqueue, normRepo } from "./queue.ts";
+import { canStart, heldHere, startBrief, startsHere } from "./start.ts";
 import { ownView } from "./work.ts";
+import { originSlug } from "./workspace.ts";
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SEVERITIES: readonly string[] = ["critical", "high", "moderate", "low", "unknown"];
@@ -76,6 +79,12 @@ function ruleOf(db: Db, org: string): { rule: Rule | null; sha256: string | null
   if (!r) return { rule: null, sha256: null, by: null, at: null };
   try { return { rule: readRule(JSON.parse(r.rule)) ?? null, sha256: r.sha256, by: r.by, at: r.at }; } catch { return { rule: null, sha256: null, by: null, at: null }; }
 }
+/** The key of the person who set the newest rule: what a start by itself is held to. */
+function setterOf(db: Db, org: string): string | null {
+  const stored = db.select({ rule: holeRules.rule }).from(holeRules).where(eq(holeRules.orgId, org)).orderBy(desc(holeRules.at), desc(holeRules.id)).get();
+  const by = stored ? (readCell(stored.rule, false) as { fix_by?: unknown } | null)?.fix_by : null;
+  return typeof by === "string" ? by : null;
+}
 /** A rule from outside, or null when it is not one. Missing fields take the defaults; a wrong type is not repaired. */
 export function readRule(x: unknown): Rule | null {
   if (!x || typeof x !== "object" || Array.isArray(x)) return null;
@@ -98,7 +107,9 @@ export function readRule(x: unknown): Rule | null {
   if (prefixes === null || useList === null || send === null) return null;
   const auto = o.fix_safe_a_day ?? null;
   if (auto !== null && !(typeof auto === "number" && Number.isInteger(auto) && auto >= 1)) return null;
-  return { fix_by_days: days, open_at_once: open === null ? null : Math.floor(open), use_list_date: useList, rescan_hours: hours, hold_new_at: hold, private_prefixes: prefixes, send_unknown: send, fix_safe_a_day: auto };
+  const fresh = o.scan_new === undefined ? d.scan_new : o.scan_new;
+  if (typeof fresh !== "boolean") return null;
+  return { fix_by_days: days, open_at_once: open === null ? null : Math.floor(open), use_list_date: useList, rescan_hours: hours, hold_new_at: hold, private_prefixes: prefixes, send_unknown: send, fix_safe_a_day: auto, scan_new: fresh };
 }
 
 // ---- everything the rows need, read once ----
@@ -242,10 +253,11 @@ const packageOf = (x: { file: string; ecosystem: string; name: string }): string
 /** Starts one fix run for each group named: a brief start item of the queue, the same way a person's own brief starts. A breaking group needs a person's go on every one of
  *  its findings; a group with something that comes with it needs their accept. Every refusal says why in one sentence. Held to the caller's view.
  *  auto: the rule's own start, held to one organisation; claimed on each finding before the run is queued. */
-export function startFixes(ctx: RouteCtx, a: { by: string; groups: string[]; auto?: { org: string; who: string; person: string; now: Date } }): { started: { key: string; item_id: string | null; run: string | null }[]; refused: { key: string; why: string }[] } {
+export function startFixes(ctx: RouteCtx, a: { by: string; groups: string[]; auto?: { org: string; who: string; person: string; now: Date } }): { started: { key: string; item_id: string | null; run: string | null }[]; refused: { key: string; why: string }[]; begun: Promise<unknown> } {
   const started: { key: string; item_id: string | null; run: string | null }[] = [], refused: { key: string; why: string }[] = [];
   const sqlite = ctx.sqlite, db = ctx.db, now = new Date().toISOString();
-  if (!ctx.queue || !sqlite) return { started, refused: a.groups.map((key) => ({ key, why: "The queue of this Hub is off, so a fix cannot start from here." })) };
+  const late: Promise<void>[] = [];
+  if (!sqlite || !canStart(sqlite, !!ctx.queue)) return { started, refused: a.groups.map((key) => ({ key, why: "The queue of this Hub is off, so a fix cannot start from here." })), begun: Promise.resolve() };
   const { rows } = holeRows(db, sqlite, a.auto ? { orgs: [a.auto.org], repos: null } : ownView(), now);
   const rules = new Map<string, Rule | null>();
   const rule = (org: string): Rule | null => { if (!rules.has(org)) rules.set(org, ruleOf(db, org).rule); return rules.get(org)!; };
@@ -264,30 +276,37 @@ export function startFixes(ctx: RouteCtx, a: { by: string; groups: string[]; aut
     const b = fixBrief(g, FIX_BRIEF_MAX);
     if (b.brief === "") { refused.push({ key, why: "None of its steps moves a package." }); continue; }
     const auto = a.auto;
-    const mark = (r: HoleRow, set: { groupKey: string | null; itemId?: string; changeId?: null }): void => void db.update(holeFindings).set(set).where(and(eq(holeFindings.orgId, org), eq(holeFindings.key, r.f.key))).run();
+    const mark = (r: HoleRow, set: { groupKey: string | null; itemId?: string | null; changeId?: null }): void => void db.update(holeFindings).set(set).where(and(eq(holeFindings.orgId, org), eq(holeFindings.key, r.f.key))).run();
     if (auto) {
       // claimed before the start: a crash here loses a start and never makes two
       for (const r of mine) mark(r, { groupKey: JSON.stringify({ rule: auto.who }) });
       recordAction(sqlite, { kind: "holes.fix", target: g.repo, result: "intent", detail: `${a.by} starts ${key}`, org, ts: auto.now.toISOString() });
     }
-    const q = enqueueHubBrief(sqlite, { brief: maskForModel(b.brief), repo: g.repo, via: "holes", ...(auto ? { by: auto.person } : {}) });
-    if (q.status !== 200 && q.status !== 201) {
-      const why = clean(String(q.body.error ?? "The queue refused it."), 300);
+    const q = startBrief(sqlite, !!ctx.queue, { brief: maskForModel(b.brief), repo: g.repo, via: "holes", ...(auto ? { by: auto.person } : {}) });
+    const failed = (error: string): void => {
+      const why = clean(error, 300);
       if (auto) {
         // nothing was started, so this claim goes and an earlier one stays: what the rule tried before is not tried again. The day's count keeps the try
         for (const r of mine) mark(r, { groupKey: r.claim ? JSON.stringify(r.claim) : null });
         audit(db, { kind: "holes.fix", target: g.repo, result: "failed", detail: `${a.by} could not start ${key}: ${why}`, org: org || undefined });
       }
       refused.push({ key, why });
-      continue;
-    }
+    };
+    if (q.status !== 200 && q.status !== 201) { failed(String(q.body.error ?? "The queue refused it.")); continue; }
     const item = (q.body.item as { id?: string } | undefined)?.id ?? null;
     // a person's own start keeps the rule's claim: the rule does not come back to what it tried
     if (item) for (const r of mine) mark(r, { groupKey: auto ? JSON.stringify({ rule: auto.who, item }) : r.claim ? JSON.stringify(r.claim) : key, itemId: item, changeId: null });
     audit(db, { kind: "holes.fix", target: g.repo, result: "ok", detail: `${a.by} started ${key} (${b.steps.length} steps, ${b.waiting.length} waiting)`, org: org || undefined });
-    started.push({ key, item_id: item, run: null });
+    const one = { key, item_id: item, run: null };
+    started.push(one);
+    if (q.begun) late.push(q.begun.then((no) => {
+      if (no === null) return;
+      started.splice(started.indexOf(one), 1);
+      for (const r of mine) mark(r, { groupKey: r.claim ? JSON.stringify(r.claim) : null, itemId: null });
+      failed(no);
+    }));
   }
-  return { started, refused };
+  return { started, refused, begun: Promise.all(late) };
 }
 
 // ---- safe fixes the rule starts by itself ----
@@ -305,7 +324,8 @@ const distrusted = (sqlite: Database, repo: string): boolean =>
 /** For each organisation whose rule names a number a day: its safe steps that bring nothing new and hold a hole the rule never tried, until that number is reached today (UTC).
  *  The rule, the stop and the person's right are read again before each start. */
 function holesFixPass(ctx: RouteCtx, now: Date): void {
-  if (!ctx.queue || !ctx.sqlite) return;
+  if (!ctx.sqlite || !canStart(ctx.sqlite, !!ctx.queue)) return;
+  const road = ctx.queue ? null : startsHere(ctx.sqlite);
   const { db, sqlite } = ctx, at = now.toISOString();
   for (const org of [...new Set(db.select({ org: holeRules.orgId }).from(holeRules).all().map((r) => r.org))]) {
     if (!ruleOf(db, org).rule?.fix_safe_a_day) continue;
@@ -315,9 +335,8 @@ function holesFixPass(ctx: RouteCtx, now: Date): void {
       if (!most || !set.by || stoppedFor(sqlite, { org })) break;
       const used = (sqlite.query("select count(*) n from actions where kind = 'holes.fix' and result = 'intent' and org_id = ? and ts like ? and detail like 'the rule of %'").get(org, `${at.slice(0, 10)}%`) as { n: number }).n;
       if (used >= most) break;
-      const stored = db.select({ rule: holeRules.rule }).from(holeRules).where(eq(holeRules.orgId, org)).orderBy(desc(holeRules.at), desc(holeRules.id)).get();
-      const by = stored ? (readCell(stored.rule, false) as { fix_by?: unknown } | null)?.fix_by : null;
-      if (typeof by !== "string") break;
+      const by = setterOf(db, org);
+      if (by === null) break;
       const { rows } = holeRows(db, sqlite, { orgs: [org], repos: null }, at);
       const cap = set.rule?.open_at_once ?? null;
       if (cap !== null && new Set(rows.filter((r) => r.j.running).map((r) => r.item ?? r.group?.key)).size >= cap) break;
@@ -325,7 +344,7 @@ function holesFixPass(ctx: RouteCtx, now: Date): void {
         const g = r.group;
         // a repository that moved to another organisation since its scan is not this rule's any more
         if (!g || (tenantOf(db, g.repo) ?? "") !== org || g.repo.startsWith("checkout.local/")) return false;
-        if (g.kind !== "safe" || tried.has(g.key) || lostRight(db, sqlite, org, by, g.repo) || distrusted(sqlite, g.repo)) return false;
+        if (g.kind !== "safe" || tried.has(g.key) || (road && (road.why(g.repo) !== null || heldHere(sqlite, false, g.repo))) || lostRight(db, sqlite, org, by, g.repo) || distrusted(sqlite, g.repo)) return false;
         const packages = new Set(ripe(rows.filter((x) => x.group?.key === g.key)).map((x) => packageOf(x.f)));
         return packages.size > 0 && !g.steps.some((s) => packages.has(packageOf(s)) && s.comes.length > 0);
       });
@@ -337,23 +356,67 @@ function holesFixPass(ctx: RouteCtx, now: Date): void {
 }
 
 // ---- the freshness pass ----
-/** One bounded step: a repository somebody scanned once whose last scan is older than its organisation's rescan hours gets a scan item. Never a repository nobody scanned,
- *  never one whose last try failed for a lasting reason (a person fixes that), never one that has a scan item open. queued: the repositories. ran: always empty here; only the queue runs a scan on this side. */
+/** The first scans a rule asked for, one claim row each. It stays, so the rule asks for the first scan of a repository once. */
+const ruleAsks = (sqlite: Database): { repo: string; org: string; detail: string; ts: string }[] =>
+  sqlite.query("select target repo, coalesce(org_id, '') org, detail, ts from actions where kind = 'holes.scan' and result = 'intent' and detail like 'the rule of %'").all() as { repo: string; org: string; detail: string; ts: string }[];
+/** The repositories of an organisation that a runner can scan: those listed for it and the checkouts on this machine that have an origin. */
+function reposOf(db: Db, org: string): string[] {
+  const here = listedRepos(db).map((r) => originSlug(r.realpath) ?? "");
+  const all = [...orgRepos(db, org), ...here].map((r) => normRepo(r)).filter((r) => REPO.test(r) && !r.startsWith("checkout.local/") && (tenantOf(db, r) ?? "") === org);
+  return [...new Set(all)].sort();
+}
+
+/** One bounded step: a repository somebody scanned once whose last scan is older than its organisation's rescan hours gets a scan item. A repository nobody scanned gets one
+ *  only where the organisation's rule asks for first scans. With the queue off the scan runs on this machine (ran). Never one whose last try failed for a lasting reason (a person fixes that), never one that has a scan item open. queued: scan items. ran: scans started here. */
 export function holesPass(ctx: RouteCtx, now: Date): { queued: string[]; ran: string[] } {
   const queued: string[] = [], ran: string[] = [];
-  if (!ctx.queue || !ctx.sqlite) return { queued, ran };
+  const road = ctx.queue || !ctx.sqlite ? null : startsHere(ctx.sqlite);
+  if (!ctx.sqlite || (!ctx.queue && !road)) return { queued, ran };
   const { db, sqlite } = ctx, tried = newestScans(db, undefined).tried;
+  const asked = scansHere.get(sqlite) ?? new Map<string, number>();
+  scansHere.set(sqlite, asked);
+  const here = (repo: string): void => {
+    asked.set(repo, now.getTime());
+    ran.push(repo);
+    void scanHere(ctx, repo).then((r) => { if ("error" in r) process.stderr.write(`loki-control: scan of ${repo} did not start: ${r.error}\n`); });
+  };
   for (const s of [...tried.values()].sort((x, y) => x.at.localeCompare(y.at))) {
-    if (queued.length >= PASS_STEP) break;
+    if (queued.length + ran.length >= PASS_STEP) break;
     if (s.failureKind !== null && LASTING.includes(s.failureKind)) continue;
     const rule = ruleOf(db, s.orgId).rule ?? DEFAULT_RULE, hours = rule.rescan_hours;
     if (hours === null || now.getTime() - Date.parse(s.at) < hours * 3_600_000) continue;
+    if (road) {
+      // asked once in its rescan time: the scan records its try only when it ends
+      if (now.getTime() - (asked.get(s.repo) ?? -Infinity) >= hours * 3_600_000 && road.why(s.repo) === null) here(s.repo);
+      continue;
+    }
     if (openScan(sqlite, s.repo)) continue;
     const r = enqueue(sqlite, { kind: "scan", ref: `scan:${s.repo}`, repo: s.repo, request: { via: "pass" }, dedupe_key: `scan:${s.repo}:${now.getTime()}` }, { org: s.orgId || null });
     if (r.status === 201 || r.status === 200) queued.push(s.repo);
   }
+  const known = new Set([...[...tried.values()].map((s) => s.repo), ...ruleAsks(sqlite).map((x) => x.repo)].map((r) => r.toLowerCase()));
+  for (const org of [...new Set(db.select({ org: holeRules.orgId }).from(holeRules).all().map((r) => r.org))]) {
+    if (!ruleOf(db, org).rule?.scan_new) continue;
+    for (const repo of reposOf(db, org)) {
+      if (queued.length + ran.length >= PASS_STEP) break;
+      if (known.has(repo) || openScan(sqlite, repo) || (road && road.why(repo) !== null)) continue;
+      // the rule, the stop and the person's right are read again before each start
+      const set = ruleOf(db, org), by = setterOf(db, org);
+      if (!set.rule?.scan_new || !set.by || by === null || stoppedFor(sqlite, { org })) break;
+      if (lostRight(db, sqlite, org, by, repo) || distrusted(sqlite, repo)) continue;
+      // the claim stands before the start: a crash can lose a first scan and never asks for two
+      recordAction(sqlite, { kind: "holes.scan", target: repo, result: "intent", detail: `the rule of ${set.by}`, org, ts: now.toISOString() });
+      known.add(repo);
+      if (road) { here(repo); continue; }
+      const r = enqueue(sqlite, { kind: "scan", ref: `scan:${repo}`, repo, request: { via: "rule" }, dedupe_key: `scan:first:${org}:${repo}` /* one item, also when two Hubs on this store ask at once */ }, { org: org || null });
+      if (r.status === 201 || r.status === 200) queued.push(repo);
+    }
+  }
   return { queued, ran };
 }
+/** A scan by this machine's own command, for a Hub whose queue is off. */
+const scanHere = (ctx: RouteCtx, repo: string) => (ctx.spawnImpl ?? spawnStart)([ctx.startBin ?? "loki", "control", "holes", "scan", repo], ctx.repoDir);
+const scansHere = new WeakMap<Database, Map<string, number>>();
 const openScan = (sqlite: Database, repo: string): string | null =>
   (sqlite.query("select id from queue_items where kind = 'scan' and repo = ? and state in ('queued', 'leased') limit 1").get(repo) as { id: string } | null)?.id ?? null;
 
@@ -499,16 +562,21 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/holes", (c) => {
     const l = listing(c);
     if (l instanceof Response) return l;
-    const canDecide = mayDecide(), canWork = mayWork(), queue = !!ctx.queue;
+    const canDecide = mayDecide(), canWork = mayWork(), queue = canStart(sqlite(), !!ctx.queue);
     const ordered = [...l.shown].sort((x, y) => (x.f.gone_at === null ? 0 : 1) - (y.f.gone_at === null ? 0 : 1) || y.f.back - x.f.back || (x.f.due_at ?? "9").localeCompare(y.f.due_at ?? "9") || x.f.key.localeCompare(y.f.key));
     const decided = l.rows.filter((r) => r.decisions.length > 0); // few of many: every row is held against these alone
+    // who the rule's first scan was asked by; a repository the rule asked about and nobody has scanned yet has a row of its own
+    const asks = new Map(ruleAsks(sqlite()).filter((x) => (tenantOf(db, x.repo) ?? "") === x.org && (!l.view || covers(l.view, x.org, x.repo))).map((x) => [`${x.org}|${x.repo}`, x]));
+    const askedSay = (k: string): string | null => { const x = asks.get(k); return x ? `First scan asked by the rule ${x.detail.slice("the rule of ".length)} set.` : null; };
+    const waiting = [...asks].filter(([k]) => !l.scans.tried.has(k)).map(([k, x]) => ({ repo: x.repo, org: x.org, scanned_at: null, last_try_at: null, failure_kind: null, scanner: null, scanner_version: null, commit: null, not_read: [], names_not_asked_about: 0, asked: 0, rule_say: askedSay(k) }));
     const repos = [...l.scans.tried].map(([k, t]) => {
       const a = l.scans.answered.get(k);
       return { repo: t.repo, org: t.orgId, scanned_at: a?.scan.at ?? null, last_try_at: t.at, failure_kind: t.failureKind, scanner: a?.scan.scanner ?? null, scanner_version: a?.scan.scannerVersion ?? null, commit: a?.scan.commitSha ?? null,
-        not_read: (a?.reads ?? []).filter((r) => r.state !== "read"), names_not_asked_about: a?.scan.withheld ?? 0, asked: a?.scan.asked ?? 0 };
-    }).filter((r) => !l.repo || r.repo === l.repo).sort((a, b) => a.repo.localeCompare(b.repo));
+        not_read: (a?.reads ?? []).filter((r) => r.state !== "read"), names_not_asked_about: a?.scan.withheld ?? 0, asked: a?.scan.asked ?? 0, rule_say: askedSay(k) };
+    });
+    const listed = [...repos, ...waiting].filter((r) => !l.repo || r.repo === l.repo).sort((a, b) => a.repo.localeCompare(b.repo));
     return c.json({
-      at: l.at, counts: holeCounts(l.shown.map((r) => ({ f: r.f, state: r.state })), l.at), repos, can: { decide: canDecide, fix: canWork && queue, scan: canWork },
+      at: l.at, counts: holeCounts(l.shown.map((r) => ({ f: r.f, state: r.state })), l.at), repos: listed, can: { decide: canDecide, fix: canWork && queue, scan: canWork },
       holes: ordered.map((r) => { const before = decidedBefore(decided, r, l.at); return ({ key: r.f.key, repo: r.f.repo, file: r.f.file, ecosystem: r.f.ecosystem, name: r.f.name, versions: r.f.versions, group: r.f.group, ids: r.f.ids, severity: r.f.severity, score: r.f.score, fixed: r.f.fixed,
         reach: r.f.reach, reach_at: r.f.reach_at, direct: r.f.direct, dev: r.f.dev, via: r.f.via, exploited: r.f.exploited, first_seen: r.f.first_seen, last_seen: r.f.last_seen, due_at: r.f.due_at, gone_at: r.f.gone_at, came_back: r.f.back,
         state: r.state, say: r.say, note: r.note, fix_group: r.group?.key ?? null, step: r.j.step, decision: r.j.decision, decided_before: before, pr_url: r.j.change?.pr_url ?? null, ...actionsOf(r, canDecide, canWork, queue, before) }); }),
@@ -517,7 +585,7 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/holes/groups", (c) => {
     const l = listing(c);
     if (l instanceof Response) return l;
-    const canDecide = mayDecide(), canWork = mayWork(), queue = !!ctx.queue, seenKey = new Set<string>(), groups: unknown[] = [];
+    const canDecide = mayDecide(), canWork = mayWork(), queue = canStart(sqlite(), !!ctx.queue), seenKey = new Set<string>(), groups: unknown[] = [];
     for (const r of l.shown) {
       const g = r.group;
       if (!g || seenKey.has(g.key)) continue;
@@ -550,7 +618,7 @@ export function mount(ctx: RouteCtx): void {
       return c.json({ ok: true, queued: true, item_id: (r.body.item as { id: string }).id, deduped: false });
     }
     if (!ctx.local(c)) return bad(c, "This Hub does not queue work. Run loki control holes scan on the machine that has the repository.", "not_queueable", 409);
-    const done = await (ctx.spawnImpl ?? spawnStart)([ctx.startBin ?? "loki", "control", "holes", "scan", repo], ctx.repoDir);
+    const done = await scanHere(ctx, repo);
     return "error" in done ? bad(c, done.error, "spawn_failed", 503) : c.json({ ok: true, queued: false, started: true, pid: done.pid });
   });
 
@@ -559,7 +627,8 @@ export function mount(ctx: RouteCtx): void {
     const b = await json(c);
     if (!b || !Array.isArray(b.groups) || b.groups.length === 0 || !b.groups.every((g) => typeof g === "string" && g.length > 0 && g.length <= 300)) return bad(c, "groups is the list of fix group keys", "bad_groups");
     const r = startFixes(ctx, { by: actorLabel(), groups: b.groups as string[] });
-    return c.json({ ok: r.started.length > 0 || r.refused.length === 0, ...r });
+    await r.begun;
+    return c.json({ ok: r.started.length > 0 || r.refused.length === 0, started: r.started, refused: r.refused });
   });
 
   // one decision, by a person: an agent's or a service's credential is refused
@@ -591,9 +660,9 @@ export function mount(ctx: RouteCtx): void {
     const may = mayAct(currentActor(), "publish");
     if (!may.ok) { audit(db, { kind: "holes.rule", target: "hub", result: "refused", detail: `${actorLabel()}: ${may.code}` }); return bad(c, "An admin of the organisation sets the rule, and it is a person, not a token.", may.code, 403); }
     const b = await json(c), rule = readRule(b && typeof b.rule === "object" ? b.rule : b);
-    if (!rule) return bad(c, "the rule is fix_by_days (by danger or exploited, in days), open_at_once, use_list_date, rescan_hours, hold_new_at, private_prefixes, send_unknown and fix_safe_a_day (a whole number of 1 or more, or null)", "bad_rule");
+    if (!rule) return bad(c, "the rule is fix_by_days (by danger or exploited, in days), open_at_once, use_list_date, rescan_hours, hold_new_at, private_prefixes, send_unknown, fix_safe_a_day (a whole number of 1 or more, or null) and scan_new (true or false)", "bad_rule");
     const org = ruleOrg(), sha256 = ruleSha(rule), at = new Date().toISOString(), by = actorLabel();
-    db.insert(holeRules).values({ id: `hr-${randomBytes(8).toString("hex")}`, orgId: org, rule: JSON.stringify(rule.fix_safe_a_day === null ? rule : { ...rule, fix_by: personKey(currentActor()) }), sha256, by, at }).run();
+    db.insert(holeRules).values({ id: `hr-${randomBytes(8).toString("hex")}`, orgId: org, rule: JSON.stringify(rule.fix_safe_a_day === null && !rule.scan_new ? rule : { ...rule, fix_by: personKey(currentActor()) }), sha256, by, at }).run();
     audit(db, { kind: "holes.rule", target: org || "hub", result: "ok", detail: `${by} set rule ${sha256.slice(0, 12)}`, org: org || undefined });
     return c.json({ ok: true, rule, sha256, by, at });
   });
@@ -635,7 +704,7 @@ export function mount(ctx: RouteCtx): void {
     })();
     audit(db, { kind: "finding.import", target: repo, result: "ok", detail: trail(`import findings: ${added} new, ${closed} closed`, null, id), org: org || undefined });
     const say = `${added} new, ${again} seen again, ${closed} closed, ${not_read.length} not read.`;
-    return c.json({ ok: true, import_id: id, added, seen_again: again, closed, not_read, say, can: { fix: canDrop() && !!ctx.queue, drop: canDrop() } });
+    return c.json({ ok: true, import_id: id, added, seen_again: again, closed, not_read, say, can: { fix: canDrop() && canStart(sqlite(), !!ctx.queue), drop: canDrop() } });
   });
 
   app.get("/v1/holes/imported", (c) => {
@@ -648,7 +717,7 @@ export function mount(ctx: RouteCtx): void {
     return c.json({
       rows: rows.map((r) => ({ key: r.key, repo: r.repo, tool: r.tool, rule: r.rule, file: r.file, line: r.line, severity: r.severity, text: r.text, state: r.state, first_seen: r.first_seen, last_seen: r.last_seen, work: r.item_id })),
       counts, say: rows.length ? `${rows.length} imported finding${rows.length === 1 ? "" : "s"}, ${counts["open"] ?? 0} open.` : "No findings have been imported.",
-      can: { fix: canDrop() && !!ctx.queue, drop: canDrop() },
+      can: { fix: canDrop() && canStart(sqlite(), !!ctx.queue), drop: canDrop() },
     });
   });
 
@@ -657,7 +726,7 @@ export function mount(ctx: RouteCtx): void {
     if (!mayWork()) return bad(c, NO_WORK, "role_cannot", 403);
     const b = await json(c);
     if (!b || b.yes !== true || !Array.isArray(b.keys) || b.keys.length === 0 || !b.keys.every((k) => typeof k === "string")) return bad(c, "keys is the list of findings, and yes: true says you have seen the expected cost", "bad_body");
-    if (!ctx.queue) return bad(c, "The queue of this Hub is off, so a fix cannot start from here.", "not_queueable", 409);
+    if (!canStart(sqlite(), !!ctx.queue)) return bad(c, "The queue of this Hub is off, so a fix cannot start from here.", "not_queueable", 409);
     const s = sqlite(), want = new Set(b.keys as string[]), mine = importedRows(s, ownView()).filter((r) => want.has(r.key));
     const byRepo = new Map<string, SRow[]>();
     const refused: { key: string; why: string }[] = [...want].filter((k) => !mine.some((r) => r.key === k)).map((key) => ({ key, why: "No such finding in what you may see." }));
@@ -670,8 +739,9 @@ export function mount(ctx: RouteCtx): void {
       const { brief, taken } = findingBrief(rows), first = taken[0];
       for (const r of rows.slice(taken.length)) refused.push({ key: r.key, why: "It does not fit in one fix. Start it after this one." });
       if (!first) continue;
-      const q = enqueueHubBrief(s, { brief, repo: first.repo, via: `finding:${first.key}` });
-      if (q.status !== 200 && q.status !== 201) { for (const r of taken) refused.push({ key: r.key, why: clean(String(q.body.error ?? "The queue refused it."), 300) }); continue; }
+      const q = startBrief(s, !!ctx.queue, { brief, repo: first.repo, via: `finding:${first.key}` });
+      const no = q.status === 200 || q.status === 201 ? await q.begun : String(q.body.error ?? "The queue refused it.");
+      if (no) { for (const r of taken) refused.push({ key: r.key, why: clean(no, 300) }); continue; }
       const item = (q.body.item as { id?: string } | undefined)?.id ?? null;
       for (const r of taken) s.query('update scan_findings set state = \'fixing\', item_id = ?, "by" = ? where key = ?').run(item, by, r.key);
       audit(db, { kind: "finding.fix", target: first.repo, result: "ok", detail: trail(`fix ${taken.length} findings`, item, `finding:${first.key}`), org: first.org_id || undefined });
@@ -692,7 +762,7 @@ export function mount(ctx: RouteCtx): void {
     if (row.state === "closed") return bad(c, "The scanner no longer lists it, so it is closed.", "closed", 409);
     s.query('update scan_findings set state = ?, "by" = ? where key = ?').run(state, actorLabel(), row.key);
     audit(db, { kind: "finding.drop", target: row.repo, result: state === "dropped" ? "ok" : "undone", detail: trail(state === "dropped" ? "drop a finding" : "bring a finding back", row.item_id, row.key), org: row.org_id || undefined });
-    return c.json({ ok: true, key: row.key, state, say: state === "dropped" ? "Dropped. You can bring it back." : "Brought back.", can: { fix: !!ctx.queue, drop: true } });
+    return c.json({ ok: true, key: row.key, state, say: state === "dropped" ? "Dropped. You can bring it back." : "Brought back.", can: { fix: canStart(sqlite(), !!ctx.queue), drop: true } });
   });
 
   // one row per hole

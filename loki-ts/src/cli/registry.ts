@@ -608,6 +608,13 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("The goals list shown at once from the last read, with its age", "GET /v1/programs", codeOnly("not run")),
   feat("Text that follows the text size of a phone or browser", "the Hub", codeOnly("not run")),
   feat("A cost that was not measured said the same way on every page", "the Hub", codeOnly("not run")),
+  feat("A notice when a change was taken back from production", "PUT /v1/notices/choice", codeOnly("stand-ins only, not run")),
+  feat("A repair of a taken back change started by a person", "POST /v1/ship/delivery/repair", codeOnly("stand-ins only, not run")),
+  feat("Notes that wait shown in Needs you, with a yes and a no", "GET /v1/needs; POST /v1/learning/reviews/:id/drop", codeOnly("not run")),
+  feat("A version rule opens its change by itself when a repository falls below it", "the switch estate", codeOnly("not run")),
+  feat("The first scan of a new repository asked for by the rule for known holes", "PUT /v1/holes/rule with scan_new", codeOnly("stand-ins only, not run")),
+  feat("The versions of a checkout sent with its scan for known holes", "loki control holes scan", codeOnly("stand-ins only, not run")),
+  feat("A number read after every change that goes live", "POST /v1/numbers/:id/every", codeOnly("stand-ins only, not run")),
   // ---- Hub parts ----
   hub("Runs, labels, acceptance lines, proof, cost and signed receipts", "live", "GET /v1/runs, /v1/runs/:source/:run", CONTROL_UI),
   hub("Live progress of a run", "live", "GET /v1/runs/:source/:run/events, /v1/runs/:source/:run/stream", CONTROL_UI),

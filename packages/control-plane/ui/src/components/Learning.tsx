@@ -2,7 +2,7 @@
 // Drawn on the Knowledge tab of one repository, and Delivery on its Delivery tab. The sentences, counts and buttons are the server's: a button shows only when `can` offers it and can_act is true.
 // Text that came from outside (note words, reasons, names) is drawn as text nodes, a link only when it is https.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { allowAlone, deliveryOff, deliveryOn, getDelivery, getLearning, HttpError, takeBackAlone, takeBackLesson, tryLesson, approveReviewNote, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally } from "../api";
+import { allowAlone, deliveryOff, deliveryOn, getDelivery, getLearning, HttpError, startRepair, takeBackAlone, takeBackLesson, tryLesson, approveReviewNote, dropReviewNote, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally } from "../api";
 import { useAct, type Said as SaidLine } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
 import { href } from "../lib/router";
@@ -66,21 +66,28 @@ export function onAsk(limit: string, until: string, targets: string): DeliveryOn
 const over = (c: DeliveryChangeView): boolean => c.state === "stayed" || c.state === "stopped";
 type Repair = NonNullable<DeliveryView["taken_back"][number]["repair"]>;
 /** A change with a repair started waits on no one. */
-const waitsOnPerson = (c: DeliveryChangeView, repair?: Repair): boolean => !!c.waits || c.state === "waiting_for_yes" || c.state === "waiting_for_merge" || (c.state === "taken_back" && repair?.say !== "Loki started a repair for this change.");
+const waitsOnPerson = (c: DeliveryChangeView, repair?: Repair): boolean => !!c.waits || c.state === "waiting_for_yes" || c.state === "waiting_for_merge" || (c.state === "taken_back" && !repair?.say.startsWith("Loki started a repair for this change"));
 
-function ChangeLines({ rows, reverts, repairs }: { rows: readonly DeliveryChangeView[]; reverts: ReadonlyMap<string, string | null>; repairs: ReadonlyMap<string, Repair> }) {
+/** The press for a change that was taken back, also by a person: such a change has no card in Needs you. */
+function RepairPress({ busy, onRepair }: { busy: boolean; onRepair: () => void }) {
+  const [asked, setAsked] = useState(false);
+  return <><br /><Button small className="lk-tap" busy={busy} onClick={() => setAsked(true)}>Start a repair</Button>
+    {asked ? <ConfirmDialog title="Start a repair?" say="Loki starts one piece of work that looks for the cause and proposes a fix as a new pull request. It costs one run." verb="Start a repair" busy={busy} onClose={() => setAsked(false)} onConfirm={() => { setAsked(false); onRepair(); }} /> : null}</>;
+}
+
+function ChangeLines({ rows, reverts, repairs, can, busy, onRepair }: { rows: readonly DeliveryChangeView[]; reverts: ReadonlyMap<string, string | null>; repairs: ReadonlyMap<string, Repair>; /** the changes this viewer may start a repair for */ can: ReadonlySet<string>; busy: boolean; onRepair?: ((change: string) => void) | undefined }) {
   return <ul className="lk-left">{rows.map((c) => {
     const pr = safeHttpsHref(c.pr_url), back = safeHttpsHref(reverts.get(c.change) ?? undefined), repair = repairs.get(c.change);
     return (
       <li key={c.change}><Icon id={waitsOnPerson(c, repair) ? "half" : over(c) ? "check" : "running"} tone={waitsOnPerson(c, repair) ? "warn" : over(c) ? "ok" : "ac"} />
-        <span>{c.run_id ? <a className="lk-link" href={href.work(c.run_id)}>{c.title}</a> : c.title}{pr ? <> <a className="lk-link lk-sm" href={pr} target="_blank" rel="noopener noreferrer" aria-label={`Pull request of ${c.title}`}>Pull request</a></> : null}<br /><span className="lk-f2 lk-sm">{c.say}{back ? <> <a className="lk-link" href={back} target="_blank" rel="noopener noreferrer">The pull request that reverts it</a></> : null}</span>{repair ? <><br /><span className="lk-f2 lk-sm">{repair.say}{repair.work ? <> <a className="lk-link" href={href.work(repair.work)}>Open the repair</a></> : null}</span></> : null}</span><span /></li>
+        <span>{c.run_id ? <a className="lk-link" href={href.work(c.run_id)}>{c.title}</a> : c.title}{pr ? <> <a className="lk-link lk-sm" href={pr} target="_blank" rel="noopener noreferrer" aria-label={`Pull request of ${c.title}`}>Pull request</a></> : null}<br /><span className="lk-f2 lk-sm">{c.say}{back ? <> <a className="lk-link" href={back} target="_blank" rel="noopener noreferrer">The pull request that reverts it</a></> : null}</span>{repair ? <><br /><span className="lk-f2 lk-sm">{repair.say}{repair.work ? <> <a className="lk-link" href={href.work(repair.work)}>Open the repair</a></> : null}</span></> : null}{onRepair && can.has(c.change) ? <RepairPress busy={busy} onRepair={() => onRepair(c.change)} /> : null}</span><span /></li>
     );
   })}</ul>;
 }
 
 /** Delivery of one repository (its Delivery tab), pure in its props: what it is doing now, what it spent and the switch come first while it is on; what the press will mean comes first while it is
  *  off. The switch is drawn only when `can` offers the press, and the sentences are the server's. */
-export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff }: { data: DeliveryView | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onOn: (ask: DeliveryOnAsk) => void; onOff: () => void }) {
+export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff, onRepair }: { data: DeliveryView | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onOn: (ask: DeliveryOnAsk) => void; onOff: () => void; onRepair?: (change: string) => void }) {
   const [limit, setLimit] = useState(""), [badLimit, setBadLimit] = useState(false), [until, setUntil] = useState(""), [targets, setTargets] = useState("");
   const wrap = (body: ReactNode): ReactNode => <section className="lk-pad"><section className="lk-sect" data-testid="delivery" aria-label="Delivery"><h2>Delivery</h2>{body}</section></section>;
   if (err?.status === 403 || err?.status === 404) return wrap(<NotAllowed>You are not allowed to read whether changes are delivered here. Ask an admin of this Hub.</NotAllowed>);
@@ -103,12 +110,13 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff 
   );
   const reverts = new Map(data.taken_back.map((t) => [t.change, t.revert_url]));
   const repairs = new Map(data.taken_back.flatMap((t) => (t.repair ? [[t.change, t.repair] as const] : [])));
+  const can = new Set(data.taken_back.filter((t) => t.can_repair === true).map((t) => t.change));
   const now = data.changes.filter((c) => !over(c)), past = data.changes.filter(over);
   const work = (
     <>
       {data.batches.map((b) => <Note key={`${b.target} ${b.commit}`}>{b.say}{data.can.length ? <>{" "}<a className="lk-link" href={`#needs?open=${encodeURIComponent(`delivery:${data.repo.replace(/^github\.com\//, "")}:${b.target}:${b.commit}`)}`}>Say yes or look first</a></> : null}</Note>)}
-      {now.length ? <><h3 className="lk-h2">Changes</h3><ChangeLines rows={now} reverts={reverts} repairs={repairs} /></> : on ? <Empty small title="No change is being delivered now" action={<Button onClick={onRetry}>Read again</Button>}>The next pull request Loki opens here shows up in this place.</Empty> : null}
-      {past.length ? <details><summary className="lk-tap">Finished ({past.length})</summary><ChangeLines rows={past} reverts={reverts} repairs={repairs} /></details> : null}
+      {now.length ? <><h3 className="lk-h2">Changes</h3><ChangeLines rows={now} reverts={reverts} repairs={repairs} can={can} busy={busy} onRepair={onRepair} /></> : on ? <Empty small title="No change is being delivered now" action={<Button onClick={onRetry}>Read again</Button>}>The next pull request Loki opens here shows up in this place.</Empty> : null}
+      {past.length ? <details><summary className="lk-tap">Finished ({past.length})</summary><ChangeLines rows={past} reverts={reverts} repairs={repairs} can={can} busy={busy} onRepair={onRepair} /></details> : null}
     </>
   );
   return wrap(
@@ -143,33 +151,38 @@ export function Delivery({ repo }: { repo: string }) {
     return () => { live = false; };
   }, [repo, again]);
   const { busy, said, act } = useAct(retry);
-  return <DeliverSwitchView data={data} err={err} busy={busy} said={said} onRetry={retry} onOn={(a) => { if (!busy) void act(() => deliveryOn(repo, a)); }} onOff={() => { if (!busy) void act(() => deliveryOff(repo)); }} />;
+  return <DeliverSwitchView data={data} err={err} busy={busy} said={said} onRetry={retry} onOn={(a) => { if (!busy) void act(() => deliveryOn(repo, a)); }} onOff={() => { if (!busy) void act(() => deliveryOff(repo)); }} onRepair={(change) => { if (!busy) void act(() => startRepair(repo, change)); }} />;
 }
 
 /** What GET /v1/learning adds about the reviews it read by itself. */
 type Reviews = { read?: { say: string }; review_notes?: { id: string; text: string; pr_url: string; number: number; shown?: string; from?: "review" | "taken_back" | "closed" }[] };
 
-function ReviewNoteRow({ n, busy, onApprove }: { n: NonNullable<Reviews["review_notes"]>[number]; busy: boolean; onApprove?: ((id: string, shown: string) => void) | undefined }) {
+function ReviewNoteRow({ n, busy, onApprove, onDrop }: { n: NonNullable<Reviews["review_notes"]>[number]; busy: boolean; onApprove?: ((id: string, shown: string) => void) | undefined; onDrop?: ((id: string, shown: string) => void) | undefined }) {
+  const [asked, setAsked] = useState(false);
   const h = safeHttpsHref(n.pr_url);
   const origin = n.from === "taken_back" ? `From #${n.number}, which was merged and then taken back` : `From the review of #${n.number}${n.from === "closed" ? ", which was closed without merging" : ""}`;
   return (
     <div className="lk-sect lk-each" data-testid="review-note">
       <p>&ldquo;{n.text}&rdquo;</p>
       <p className="lk-f2 lk-sm">{h ? <a className="lk-link lk-tap" href={h} target="_blank" rel="noopener noreferrer">{origin}</a> : origin} · Proposed: no run reads it until a person approves it.</p>
-      {onApprove && n.shown ? <p className="lk-line"><Button small busy={busy} onClick={() => onApprove(n.id, n.shown!)}>Approve this note</Button></p> : null}
+      {(onApprove || onDrop) && n.shown ? <p className="lk-line">
+        {onApprove ? <Button small busy={busy} onClick={() => onApprove(n.id, n.shown!)}>Yes, later runs may read it</Button> : null}
+        {onDrop ? <Button small busy={busy} onClick={() => setAsked(true)}>No, drop it</Button> : null}
+      </p> : null}
+      {asked && onDrop && n.shown ? <ConfirmDialog title="Drop this note?" say="The note is removed. Runs never read it." verb="No, drop it" busy={busy} onClose={() => setAsked(false)} onConfirm={() => { setAsked(false); onDrop(n.id, n.shown!); }} /> : null}
     </div>
   );
 }
 
 /** The three sections, pure in their props. */
-export function LearningView({ data, err, busy, said, onRetry, onAct, onApprove, delivery = null }: { data: (Answer & Reviews) | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: LearningAct, id: string) => void; onApprove?: (id: string, shown: string) => void; /** the way to the Delivery tab */ delivery?: ReactNode }) {
+export function LearningView({ data, err, busy, said, onRetry, onAct, onApprove, onDrop, delivery = null }: { data: (Answer & Reviews) | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: LearningAct, id: string) => void; onApprove?: (id: string, shown: string) => void; onDrop?: (id: string, shown: string) => void; /** the way to the Delivery tab */ delivery?: ReactNode }) {
   const wrap = (body: ReactNode): ReactNode => <section className="lk-pad" data-testid="learning">{body}</section>;
   if (err?.status === 403 || err?.status === 404) return wrap(<NotAllowed>You are not allowed to read what Loki learned here. Ask an admin of this Hub.</NotAllowed>);
   if (err && !data) return wrap(<ErrorNote title="What Loki learned could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} />);
   if (!data) return wrap(<Loading what="Reading what Loki learned here" rows={3} />);
   const readSay = data.read ? <p role="status">{data.read.say}</p> : null;
   const notes = data.review_notes ?? [];
-  const reviewRows = notes.map((n) => <ReviewNoteRow key={n.id} n={n} busy={busy} onApprove={data.local && data.can_act ? onApprove : undefined} />);
+  const reviewRows = notes.map((n) => <ReviewNoteRow key={n.id} n={n} busy={busy} onApprove={data.local && data.can_act ? onApprove : undefined} onDrop={data.local && data.can_act ? onDrop : undefined} />);
   if (!data.local) return wrap(<>{readSay}<p className="lk-f2">{data.say}</p></>);
   const { loop, alone, people, can_act: act } = data;
   const again = <Button onClick={onRetry}>Read again</Button>;
@@ -220,5 +233,5 @@ export function Learning({ repo }: { repo: string }) {
   }, [repo, again]);
   // useAct shows the server's sentence, calls pulse() and, on success, reads again
   const { busy, said, act } = useAct(retry);
-  return <LearningView delivery={<p className="lk-f2 lk-sm">Loki can also take a change to live by itself. <a className="lk-link" href={href.repo(repo, "delivery")}>Open Delivery</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => (await CALL[a](repo, id)).say); }} onApprove={(id, shown) => { if (!busy) void act(async () => (await approveReviewNote(repo, id, shown)).say); }} />;
+  return <LearningView delivery={<p className="lk-f2 lk-sm">Loki can also take a change to live by itself. <a className="lk-link" href={href.repo(repo, "delivery")}>Open Delivery</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => (await CALL[a](repo, id)).say); }} onApprove={(id, shown) => { if (!busy) void act(async () => (await approveReviewNote(repo, id, shown)).say); }} onDrop={(id, shown) => { if (!busy) void act(async () => (await dropReviewNote(repo, id, shown)).say); }} />;
 }
