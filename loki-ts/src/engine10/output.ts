@@ -1,5 +1,6 @@
 // E-13: live stage lines, the 60s heartbeat line, and the end of a run (endOfRun). Pure formatting: callers feed in already-folded numbers (events.ts fold(), section 5), this module never reads events.jsonl itself. Null is never rendered as 0 (section 5, section 10): a missing cost reads "not measured", a partially-priced run reads "partial: $X for N of M sessions" (E-69), and a priced-but-zero-usage session is never shown as a real $0.00.
 import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
+import { COST_KEY, STAGE_OF, stageRows, type StageKey } from "../measures/stages.ts";
 import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens, shortenNameList } from "../util/term_width.ts"; import { plainHold } from "./hold_labels.ts"; import { faultOf } from "./receipt_story.ts";
 export { formatClock, formatDuration, formatTokens }; // one owner: util/term_width.ts
 import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
@@ -219,6 +220,39 @@ export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; mode
   const row = (name: string, text: string): string => `${labelCol(name)}${plainLine(text, 600)}`, pad = " ".repeat(LABEL_WIDTH);
   return [row("Outcome", r.label === "CANCELLED" ? "Stopped" : labelWords(r.label)), ...(o.unsigned ? [row("Signed", o.unsigned)] : []), ...fourLines(r).flatMap(([name, text]) => [row(name, text), ...(name === "Left" && r.left.length > 1 ? [...r.left.slice(0, HOLD_LINES).map((i) => `${pad}${plainLine(leftAsk(i), 300)}`), ...(r.left.length > HOLD_LINES ? [`${pad}and ${r.left.length - HOLD_LINES} more`] : [])] : [])]),
     ...(r.pr_url ? [`${row("PR", r.pr_url)}${o.draft ? " (draft)" : ""}`] : []), row("Cost", o.cost ?? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`)), ...(o.models ? [row("Models", o.models)] : []), ...(o.dashboard ? [row("Dashboard", o.dashboard)] : []), ...(o.more ? [row("Details", o.more)] : [])];
+}
+/** The one line a run ends with: which part of it took longest, and what that part cost. null when no stage ended.
+ *  Dollars print only when every cost event carries them (the unmetered invoker's zero is not a measurement), so a partial sum is never shown as the run's. */
+export function longestPartLine(events: readonly EventEnvelope[]): string | null {
+  const seconds = new Map<StageKey, number>();
+  const usd = new Map<StageKey, number>();
+  const ultra = new Set<string>();
+  const firstBuild = new Set<string>();
+  let costs = 0;
+  let unpriced = 0;
+  for (const e of events) {
+    const d = e.data;
+    const stage = e.stage ?? "";
+    const session = typeof d["session_id"] === "string" ? d["session_id"] : "";
+    if ((e.type === "stage.completed" || e.type === "stage.failed") && typeof d["duration_s"] === "number") {
+      const key = Object.hasOwn(STAGE_OF, stage) ? STAGE_OF[stage]! : "build";
+      seconds.set(key, (seconds.get(key) ?? 0) + d["duration_s"]);
+    } else if (e.type === "cost") {
+      costs++;
+      if (typeof d["usd"] !== "number" || d["source"] === "cli-invoker-unmetered") unpriced++;
+      else usd.set(COST_KEY(stage), (usd.get(COST_KEY(stage)) ?? 0) + d["usd"]);
+      if (stage === "implement" && session.endsWith("-impl")) firstBuild.add(session);
+    } else if (e.type === "session.started" && d["ultracode"]) ultra.add(session);
+  }
+  const top = [...seconds].sort((a, b) => b[1] - a[1])[0];
+  const all = [...seconds.values()].reduce((n, s) => n + s, 0);
+  if (!top || all <= 0) return null;
+  const name = stageRows([], [], []).rows.find((r) => r.key === top[0])!.name;
+  const minutes = (s: number): string => (s / 60).toFixed(s < 60 ? 1 : 0);
+  const usdAll = [...usd.values()].reduce((n, v) => n + v, 0);
+  const money = costs > 0 && unpriced === 0 ? `, ${(usd.get(top[0]) ?? 0).toFixed(2)} of ${usdAll.toFixed(2)} dollars` : "";
+  const own = [...firstBuild].some((id) => ultra.has(id)) ? " The first build started its own agents." : "";
+  return `Longest part: ${name}, ${minutes(top[1])} min of ${minutes(all)} (${Math.round((top[1] / all) * 100)} percent)${money}.${own}`;
 }
 export const NO_MODEL_COST = "$0.00 (no model was used)";
 /** What the run cost, in the words of the Cost row. */
