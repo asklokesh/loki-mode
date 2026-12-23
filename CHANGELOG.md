@@ -5,6 +5,36 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.36.0 - Loki goes on when people write, and every page says the same
+
+### New
+- **Going on by itself when people write:** a standing take has a new box, "Also go on when people write on Loki's pull requests, inside the same number a day." It is off until you tick it. With it, a comment from somebody with write access sends Loki on with their words, in your name, and it counts toward the number a day you agreed to. The take says what it did, such as "Went on with pull request 41 after 2 people wrote." GitHub only.
+- **Closed findings are closed on the pull request too:** a finding a later run closed gets a reply that names the commit, and its thread is resolved. A thread a person wrote in gets the reply and stays open. The pull request text has a folded part, "Since the last review", with what was closed, what is still open and what is new.
+- **Several tries on a shared Hub:** a start with more than one try can now go through the work queue. It waits for a runner that can make several tries, and the start box says so.
+- **Look into it first, on a runner:** when the Hub's machine does not have the repository, a runner that has it does the look. The page says when it waits for one.
+- **The second reader's cost:** Montrics shows what the second reader's early reads cost as a part of building, and one line for looks before a yes, which belong to no run. `loki stats stages` counts the reads too.
+- **Known holes on a phone:** a hole's row opens with its text and all its buttons. Where the same hole was decided in another repository, "Decide the same" takes that decision and its reason over, under your name.
+- **What an agent cannot do:** the start box says it under the agent you choose, with the same list as `loki doctor`.
+
+### Changed: please read
+- Work, Needs you, the page of a change, the repository page and the export show one label for a run. Where this Hub holds no key to check the signature, they all say "Verified, signature not checked here". In the API the label is now plain `VERIFIED` with `sig` beside it, which is `checked` or `not_checked`. A program that reads the label from the API should read `sig` as well.
+- A run whose record was changed after sealing reads "Failed" on every page. The Work list called it "Not proven" before.
+- A retry makes one try unless you ask for more, and says so when the first start asked for several.
+- Every comment Loki writes on a pull request now carries its hidden mark, so Loki never takes its own words for a request.
+- opencode no longer says it can start subagents, because Loki does not use them there.
+- Labels are given by the same rules as before. Loki still never merges by itself.
+
+### Fixed
+- The parts of building in Montrics add up to the building row.
+
+### Removed or replaced
+- The setting `notifications.sound` and `LOKI_NOTIFICATION_SOUND`. Nothing read them.
+- The refusal of more than one try through the work queue.
+
+### Not in this version
+- Comments and threads on code hosts other than GitHub.
+- Looks on a runner started with `--any-repo`.
+
 ## v13.35.0 - Look before you say yes, and what moved since the last review
 
 ### New
