@@ -221,7 +221,7 @@ function repairTakenBack(db: Db, r: Delivering, s: DeliverStep & { change: strin
   const known = !!rec.run_id && !!sqlite.query("select 1 x from runs where run_id = ?").get(rec.run_id);
   if (!known && sqlite.query("select 1 x from actions where kind = 'delivery.repair' and result = 'ok' and lower(substr(target, 1, ?)) = lower(?) and org_id = ?").get(r.repo.length + 1, `${r.repo}#`, org)) return row("refused", REPAIR_NOT_KNOWN);
   const person = (sqlite.query("select detail from actions where kind = 'switch.repair_by' and org_id = ? order by id desc limit 1").get(org) as { detail: string | null } | null)?.detail?.replace(/, away$/, "") ?? null;
-  const lost = queue === false && !startsHere(sqlite) ? "the queue of this Hub is off" : repairRightLost(db, org, person, r.repo) ?? (heldHere(sqlite, queue !== false, r.repo) ? "other work of this repository is running, so press Repair when it has ended" : null);
+  const lost = queue === false && !startsHere(sqlite) ? "the queue of this Hub is off" : repairRightLost(db, org, person, r.repo) ?? (heldHere(sqlite, queue !== false, r.repo) ? "other work of this repository is running, so press Start a repair when it has ended" : null);
   if (lost) return row("failed", `The repair could not start: ${lost}.`);
   startRepair(db, { dir: r.dir, org, repo: r.repo, change: s.change, say: s.say, by: null, person, env, queue });
 }

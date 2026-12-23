@@ -5,8 +5,7 @@ import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import type { StartPlan } from "../spawn.ts";
 import { isLoopbackHost } from "../auth.ts";
-import { audit } from "../audit.ts";
-import { recordAction } from "../audit.ts";
+import { audit, recordAction } from "../audit.ts";
 import { basename, join, resolve } from "node:path";
 import { parseRemote, writeBatch } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { processStartTime } from "../../../../../loki-ts/src/util/run_pid.ts";
@@ -128,8 +127,10 @@ export async function settleHere(sqlite: Database): Promise<void> {
   }
 }
 /** An older version queued work of the Hub's own on a Hub whose queue is off, where nothing takes it. Such an item never runs and no longer counts as taken: it
- *  is cancelled, its via renamed so no reader takes it for a start, and what waited for it may be started again. */
+ *  is cancelled, its via renamed so no reader takes it for a start, and what waited for it may be started again. A queue that runners used is never touched. */
 function dropUntaken(sqlite: Database): void {
+  // where a runner ever took an item the queue is somebody's, off by a wrong start perhaps: it is left as it stands
+  if (sqlite.query("select 1 x from queue_items where leased_at is not null and ifnull(lease_owner, '') <> ? union select 1 from runner_runs").get(HERE_OWNER)) return;
   const now = new Date().toISOString();
   const left = sqlite.query("select id, org_id org, json_extract(request, '$.via') via from queue_items where kind = 'start' and state = 'queued' and leased_at is null and json_valid(request)").all() as { id: string; org: string | null; via: string | null }[];
   for (const q of left) {
