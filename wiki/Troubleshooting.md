@@ -252,34 +252,14 @@ curl: (7) Failed to connect to localhost port 47821
 
 ### Notifications Not Sending
 
-**Symptom:** No Slack/Discord messages appearing.
+**Symptom:** No notice arrives.
 
 **Solutions:**
 
-1. **Check configuration:**
-   ```bash
-   loki notify status
-   ```
-
-2. **Test manually:**
-   ```bash
-   loki notify test "Test message"
-   ```
-
-3. **Verify webhook URL:**
-   ```bash
-   echo $LOKI_SLACK_WEBHOOK
-   ```
-
-4. **Check webhook is active** in Slack/Discord settings.
-
-### Wrong Channel
-
-**Solution:**
-```bash
-export LOKI_NOTIFY_CHANNELS=slack  # Only Slack
-loki notify test
-```
+1. `loki doctor --parts` lists the notice channels, and `loki control notify test` sends a test notice and says what became of it on each one.
+2. Check the channel's settings, listed in [[Notifications]]. A webhook also needs `LOKI_WEBHOOK_SECRET`.
+3. In the Hub, check your own choice under Settings, Connections, "Where you are told".
+4. No notice on your screen: the run must be in a terminal, outside CI, on macOS or Linux with a display, and `LOKI_NOTIFY_DESKTOP` must not be `0`.
 
 ---
 
