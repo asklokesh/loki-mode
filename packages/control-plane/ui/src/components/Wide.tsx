@@ -12,7 +12,7 @@ import {
   beforeGo, boardSentence, changeScope, changeWay, daysOpen, eventSentence, getWide, getWideDiff, getWideEvents, getWideItems, isOver, lastTry, leftSentence, LEFT_WORD, letGo, listWide, lookAgain, markReady, PLACE_ORDER, PLACE_WORD, prOf, progressParts, scopeSentence,
   stageSentence, whyGroups, STAGE_WORD, stateWord, stopWide, undoWide, whoName, type AfterEnd, type ItemQuery, type UndoLine, type WideEvent, type WideItem, type WideView, plural } from "../lib/wide";
 import { Button, Checkbox, Fold, PageHead, Select, SidePanel, TextArea, TextField, vars } from "./Controls";
-import { Empty, ErrorNote, FactList, Loading, Note, Proof, Tag, Time, type ProofLabel } from "./Status";
+import { Empty, ErrorNote, FactList, Loading, Note, Proof, Tag, Time, proofWord } from "./Status";
 import { DataTable, FilterBar, type Column } from "./Table";
 
 // ---- reading: one read that keeps its last answer while a newer one runs or fails, so nothing vanishes under the reader ----
@@ -120,9 +120,8 @@ function RunLink({ t }: { t: ReturnType<typeof lastTry> }): ReactElement | null 
   return t?.source_id && t.run_id ? <a href={href.run(t.source_id, t.run_id)}>See the run</a> : null;
 }
 
-const PROOF_OF: Record<string, ProofLabel> = { VERIFIED: "Verified", TESTED: "Tested", "NOT PROVEN": "Not proven", FAILED: "Failed" };
 function LabelMark({ label }: { label: string }): ReactElement {
-  const w = labelText(label), p = PROOF_OF[w];
+  const w = labelText(label), p = proofWord(w);
   return p ? <Proof label={p} compact /> : <Tag icon={w === "RUNNING" ? "running" : undefined}>{w.toLowerCase()}</Tag>;
 }
 function Label({ i }: { i: WideItem }): ReactElement {

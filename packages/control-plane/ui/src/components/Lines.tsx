@@ -3,7 +3,7 @@
 // label and cost, and the buttons the server listed. Nothing is counted here: the words, the pace and every cost are the server's, and a cost it could not measure reads "No price".
 import { useCallback, useEffect, useState } from "react";
 import { doAction, getLines, HttpError, type LineRun, type LinesAnswer, type LineView, type NeedAction } from "../api";
-import { ageText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Proof, Time, type ProofLabel } from "./Status";
+import { ageText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Proof, Time, proofWord } from "./Status";
 import { Button, ConfirmDialog, Dialog, Fold, Select, SidePanel, Switch, TextArea, TextField, toast } from "./Controls";
 import { DataTable, usePhone, type Column } from "./Table";
 import { ListRow, ListRows } from "./Table";
@@ -13,7 +13,6 @@ import { pulse } from "../lib/pulse";
 
 export const JOBS_NOT_ALLOWED = "Your sign-in may not read the recurring jobs of this Hub. Ask the person who runs it.";
 const CAUSE: Record<LineRun["cause"], string> = { schedule: "on schedule", webhook: "from a signed call", once: "started by hand" };
-const PROOF_OF: Record<string, ProofLabel> = { VERIFIED: "Verified", TESTED: "Tested", NOT_PROVEN: "Not proven", FAILED: "Failed" };
 const EVERY_MS = 60_000;
 const said = (e: unknown): string => (e instanceof Error && e.message ? e.message : "It did not work.");
 
@@ -33,7 +32,7 @@ function Last({ l }: { l: LineView }) {
   if (!r) return <span className="lk-f3">{l.lamp === "off" ? "Off" : "Never started"}</span>;
   if (r.state === "refused") return <Proof label="Did not start" />;
   if (r.state === "skipped_off") return <span className="lk-f3">Skipped, it was off</span>;
-  const p = r.label ? PROOF_OF[r.label] : undefined;
+  const p = r.label ? proofWord(r.label) : undefined;
   return p ? <span className="lk-line"><Proof label={p} /><span className="lk-f3"><Time at={r.fired_at ?? r.due_at} /></span></span> : <span className="lk-line"><span>Started</span><span className="lk-f3"><Time at={r.fired_at ?? r.due_at} /></span></span>;
 }
 const nextOf = (l: LineView): string => (l.next_due ? ageText(l.next_due, Date.now(), false) : l.call ? "On a signed call" : "Not scheduled");

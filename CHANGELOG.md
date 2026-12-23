@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Montrics gives one number for what waits on people, in its opening sentence and on the Needs you tile.
 - On a phone, the pull request link and the text under the update button stay on the screen, and a long file path no longer runs under its label.
 - The actions of Known holes are no longer cut off on a wide screen.
+- A TESTED run reads Tested everywhere: the Work list, its filter, the piece of work and Needs you.
+- A piece of work with an open pull request no longer reads Closed.
+- A change that waits for a yes says so on its page, instead of saying there is nothing to do.
+- A change that is not merged has no take back button.
+- A change that was taken back is headed Taken back, and the steps that took it back are no longer ticked as successes.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.

@@ -4,7 +4,7 @@
 // A title opens the full page (#work/<id>); a click on the rest of a row or the key o opens the panel; j and k, x and Enter are the table's own (Table.tsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ackWork, getViews, getWorkCsv, getWorkItem, saveView, type PieceState, type ProofLabel, type SavedView, type WorkIndexQuery, type WorkItem, type WorkSort } from "../api";
-import { ageText, countText, durText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Person, Proof, RepoName, StateMark, stateIcon, STATE_WORD, Tag, Time, type ProofLabel as ProofWord, type WorkState } from "./Status";
+import { ageText, countText, durText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Person, Proof, RepoName, StateMark, stateIcon, STATE_WORD, Tag, Time, type WorkState, proofWord } from "./Status";
 import { BulkBar, ColumnsMenu, DataTable, FilterBar, ViewMenu, usePhone, type Column, type FilterDef } from "./Table";
 import { Button, Checkbox, Dialog, SidePanel, Tabs, TextField, toast, type TabItem } from "./Controls";
 import { PromiseList } from "./Run";
@@ -21,7 +21,6 @@ type Tab = (typeof WORK_STATES)[number];
 const TAB_STATE: Record<Exclude<Tab, "recurring">, PieceState | "all"> = { all: "all", queued: "queued", running: "running", needs: "waiting", ready: "ready", delivered: "merged", history: "closed" };
 const TAB_WORD: Record<Tab, string> = { all: "All", queued: "Queued", running: "Running", needs: "Waiting", ready: "Ready to merge", delivered: "Merged", history: "Closed", recurring: "Recurring" };
 const GOAL_STATE: Record<GoalRow["bucket"], PieceState> = { needs: "waiting", running: "running", delivered: "merged", history: "closed" };
-const PROOF_WORD: Record<ProofLabel, ProofWord> = { verified: "Verified", tested: "Tested", not_proven: "Not proven", failed: "Failed", not_checked: "Not checked yet" };
 const AGES: readonly [string, string][] = [["1", "Last day"], ["7", "Last 7 days"], ["30", "Last 30 days"]];
 const SORT_OF: Record<string, WorkSort> = { state: "age", updated: "updated", started: "started", cost: "cost", attempts: "attempts" };
 const COL_OF: Record<WorkSort, string> = { age: "state", updated: "updated", started: "started", cost: "cost", attempts: "attempts", risk: "state" };
@@ -39,7 +38,7 @@ const CLOSED_WORD: Record<string, string> = { stopped: "stopped", given_up: "gav
 
 type Row = { id: string; item?: WorkItem; goal?: GoalRow };
 const proofOf = (i: WorkItem, over: boolean) => (i.proof && (i.proof.total > 0 || i.proof.label !== "not_checked")
-  ? <Proof label={PROOF_WORD[i.proof.label]} n={i.proof.proven} total={i.proof.total} over={over} /> : <Proof label="Not checked yet" compact />);
+  ? <Proof label={proofWord(i.proof.label)!} n={i.proof.proven} total={i.proof.total} over={over} /> : <Proof label="Not checked yet" compact />);
 
 async function saveCsv(q: WorkIndexQuery): Promise<void> {
   const url = URL.createObjectURL(new Blob([await getWorkCsv(q)], { type: "text/csv" }));
@@ -131,7 +130,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const filters: FilterDef[] = [
     { key: "repo", label: "Repository", options: (facets.current?.repos ?? []).map((v) => ({ value: v.value, label: v.value })), value: query["repo"] ? [query["repo"]] : [], onChange: (v) => put({ repo: v[0] ?? null }) },
     { key: "person", label: "Person", options: [{ value: "me", label: "Me" }, ...(facets.current?.people ?? []).map((v) => ({ value: v.value, label: v.value }))], value: query["person"] ? [query["person"]] : [], onChange: (v) => put({ person: v[0] ?? null }) },
-    { key: "proof", label: "Proof", options: (Object.keys(PROOF_WORD) as ProofLabel[]).map((v) => ({ value: v, label: PROOF_WORD[v] })), value: query["proof"] ? [query["proof"]] : [], onChange: (v) => put({ proof: v[0] ?? null }) },
+    { key: "proof", label: "Proof", options: (["verified", "tested", "not_proven", "failed", "not_checked"] as ProofLabel[]).map((v) => ({ value: v, label: proofWord(v)! })), value: query["proof"] ? [query["proof"]] : [], onChange: (v) => put({ proof: v[0] ?? null }) },
     { key: "age", label: "Age", options: AGES.map(([value, label]) => ({ value, label })), value: age ? [age] : [], onChange: (v) => put({ age: v[0] ?? null }) },
     ...((w.data?.hidden.count ?? 0) > 0 || query["hidden"] ? [{ key: "hidden", label: "Type", options: [{ value: "1", label: `Show command lines too${w.data?.hidden.count ? ` (${w.data.hidden.count})` : ""}` }], value: query["hidden"] ? ["1"] : [], onChange: (v: string[]) => put({ hidden: v[0] ?? null }) } satisfies FilterDef] : []),
   ];

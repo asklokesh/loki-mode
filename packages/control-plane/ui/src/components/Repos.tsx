@@ -11,7 +11,6 @@ import { DataTable, FilterBar, type Column, type FilterDef } from "./Table";
 import { ownerName } from "./VerifySetup";
 import { ReposAddMany } from "./ReposAddMany";
 
-export const PROOF_WORD: Record<ProofLabel, ProofWord> = { verified: "Verified", tested: "Tested", not_proven: "Not proven", failed: "Failed", not_checked: "Not checked yet" };
 export const DAY30 = 30 * 86_400_000;
 
 /** Every piece of work the index holds for the question, page by page (the server sorts and counts; this joins its pages). */

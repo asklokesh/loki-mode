@@ -158,6 +158,11 @@ await leg("S13 providers: what each provider was used for and when it last answe
   eq([red.claude, red.opencode?.models, red.opencode?.is_default, red.codex], [{ runs: 2, last_answered_at: "2026-12-22T11:00:00Z", models: [{ model: "m1", runs: 2 }], is_default: true }, [], false, undefined], "the organisation's own runs");
   eq([all.claude?.runs, all.claude?.last_answered_at], [3, "2026-12-22T12:00:00Z"], "the owner sees every run");
 });
+await leg("patch 13.23.1: a change that is not merged has no take back button, a taken back one has none at all", async () => {
+  const { doorsShown } = await import(join(ROOT, "packages/control-plane/ui/src/components/AppDoor.tsx"));
+  const doors = [{ target: "web", open: null, actions: [{ id: "put_live" }, { id: "take_back" }] }], ids = (o: boolean, n: boolean) => doorsShown(doors, o, n)[0]!.actions.map((a: { id: string }) => a.id);
+  eq([ids(false, true), ids(false, false), ids(true, false)], [["put_live"], ["put_live", "take_back"], []], "buttons");
+});
 void hub.stop(true);
 console.log(lines.join("\n"));
 app.close();

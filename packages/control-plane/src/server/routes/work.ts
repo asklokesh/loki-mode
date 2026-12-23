@@ -681,7 +681,8 @@ export function mount(ctx: RouteCtx): void {
     if (asked instanceof Response) return asked;
     const w = pieceFor(db, id, asked.view);
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
-    return c.json({ work: w, checking: readPrs(c), caps: capsOf(c, w.latest) });
+    const row = db.select().from(workIndex).where(eq(workIndex.id, w.id)).get(); // the page shows the state and the proof the lists show
+    return c.json({ work: row ? { ...w, ...indexed(row) } : w, checking: readPrs(c), caps: capsOf(c, w.latest) });
   });
   // The four lines of a finished run as the engine words them, whose turn it is, anything odd about it, and the buttons this viewer may press for it.
   app.get("/v1/runs/:source/:run/result", (c) => {

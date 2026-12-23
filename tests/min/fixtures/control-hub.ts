@@ -1645,6 +1645,27 @@ await leg("one run has one word: a receipt sealed VERIFIED with a finding open r
   }
 });
 
+await leg("patch 13.23.1: a TESTED run reads Tested in the work list, its index and its page, and with its pull request open the page is not Closed", async () => {
+  const t = mk();
+  const url = PRU(4101), np = ["reviewer finding still open after the fix: QUESTION: does the issue ask for rounding?"];
+  const list = [["run.started", null, { provider: "claude", model: "haiku", task_source: "issue", issue_ref: "acme/api#4101", origin_repo: "acme/api" }], ["stage.completed", "intake", { title: "Round the total", task: "Round the total" }], ["stage.completed", "seal", { issue_acceptance: [{ status: "met", line: "rounds the total" }], not_proven: np }],
+    ["receipt.sealed", null, { receipt_sha256: "a".repeat(64), verdict: "NOT_PROVEN", not_proven: np }], ["run.completed", null, { verdict: "NOT_PROVEN", not_proven: np, pr_url: url }]] as const;
+  const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "s1", run_id: "w-tested", events: list.map(([type, stage, data], seq) => ({ v: 1, seq, ts: "2026-12-10T00:00:00Z", run: "w-tested", type, stage, data })) }) }), LOOP);
+  ok(r.status === 200, `ingest: ${r.status}`);
+  setPr(t, url, "open");
+  const w = (await call(t, "/v1/work")).json.work[0], indexed = (await call(t, "/v1/work?state=all")).json.work[0], page = (await call(t, `/v1/work/${encodeURIComponent(w.change_id)}`)).json.work;
+  eq([w.label, indexed.proof.label, page.proof?.label, page.state !== undefined && page.state !== "closed"], ["TESTED", "tested", "tested", true], `one word (state ${page.state})`);
+  t.close();
+});
+
+await leg("patch 13.23.1: one reading of the proof word, a step that took something back is no green tick, and allowing a kind says what it allows and how to take it back", async () => {
+  const ui = join(ROOT, "packages/control-plane/ui/src/components");
+  const { proofWord } = await import(join(ui, "Status.tsx")), { stepMark } = await import(join(ui, "WorkDetail.tsx")), { allowSay } = await import(join(ui, "Learning.tsx"));
+  eq([proofWord("TESTED"), proofWord("tested"), proofWord("NOT PROVEN"), proofWord("not_checked")], ["Tested", "Tested", "Not proven", "Not checked yet"], "proof word");
+  eq(["take_back", "revert", "pause", "arm"].map((act) => stepMark({ ok: true, act }).tone), ["bad", "bad", "bad", "ok"], "step tones");
+  ok(allowSay("tests").includes("without a reviewer") && allowSay("tests").includes("press Take back"), allowSay("tests"));
+});
+
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
 
 for (const l of out) process.stdout.write(`${l}\n`);

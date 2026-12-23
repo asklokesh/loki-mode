@@ -156,8 +156,10 @@ export function AppDoors({ repo, doors, notThis = false, onDone = () => undefine
   );
 }
 
+/** The buttons of each door a page may draw: none for a change that was taken back, and no take back for one that is not merged. */
+export const doorsShown = (doors: readonly DoorOf[], openOnly: boolean, noBack: boolean): DoorOf[] => doors.map((d) => ({ ...d, actions: openOnly ? [] : noBack ? d.actions.filter((a) => a.id !== "take_back") : d.actions }));
 /** The doors of one repository, read from the ship record: for a page that has a repository and no list of deploys (a finished run, a finished goal). Nothing is drawn while it loads; a Hub that cannot say shows one sentence and the way to Deploys. */
-export function RepoDoor({ repo, quiet = false, notThis = false, openOnly = false }: { repo: string; /** a page that is not about the app says nothing when there is no door */ quiet?: boolean; notThis?: boolean; /** the change of this page was taken back: the app can be opened, and no build is moved from here */ openOnly?: boolean }) {
+export function RepoDoor({ repo, quiet = false, notThis = false, openOnly = false, noBack = false }: { repo: string; /** a page that is not about the app says nothing when there is no door */ quiet?: boolean; notThis?: boolean; /** the change of this page is not merged: there is nothing of it to take back */ noBack?: boolean; /** the change of this page was taken back: the app can be opened, and no build is moved from here */ openOnly?: boolean }) {
   const [found, setFound] = useState<{ repo: string; doors: DoorOf[] } | null | undefined>(undefined), [n, setN] = useState(0);
   useEffect(() => {
     let live = true;
@@ -170,6 +172,6 @@ export function RepoDoor({ repo, quiet = false, notThis = false, openOnly = fals
   }, [repo, n]);
   if (found === undefined) return null;
   if (!found || found.doors.length === 0) return quiet ? null : <section className="lk-sect"><p className="lk-f2">No running address was recorded.</p><div className="lk-line"><Button href="#deploys">Open Deploys</Button></div></section>;
-  const doors = openOnly ? found.doors.map((d) => ({ ...d, actions: [] })) : found.doors;
+  const doors = doorsShown(found.doors, openOnly, noBack);
   return <AppDoors repo={found.repo} doors={doors} notThis={notThis} onDone={() => setN((x) => x + 1)} />;
 }
