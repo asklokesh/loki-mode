@@ -2815,6 +2815,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 const root = process.argv[2]!, T = process.argv[3]!;
 const hl = await import(root + "/loki-ts/src/engine10/hold_labels.ts"), dp = await import(root + "/loki-ts/src/engine10/stages/deep.ts");
+const { PROOF } = await import(root + "/tests/min/fixtures/proof.ts");
 const res = (name: string, pass: boolean, got = "") => console.log((pass ? "OK " : "NO ") + name + (pass || !got ? "" : ` (got: ${got.slice(0, 300).replace(/\n/g, " | ")})`));
 // 1. The FireLater#101 last check: two suites red on the base too, app boot and http probe not run, secret-like lines only on the base.
 const checks = [
@@ -2823,7 +2824,7 @@ const checks = [
   { name: "app boot", result: "not_run", reason: "no start command" }, { name: "http probe", result: "not_run", reason: "app did not boot" },
   { name: "security scan", result: "pass", base_matches: [".github/workflows/ci.yml:70", ".github/workflows/ci.yml:72", ".github/workflows/ci.yml:73"] },
 ];
-const ev = [{ type: "session.started", data: {} }, { type: "run.completed", ts: "2026-12-09T00:00:00Z", data: { verdict: "VERIFIED", pr_url: "https://github.com/acme/fixture/pull/9" } }], good = { verdict: "VERIFIED", issue_acceptance: [{ line: "a", status: "met" }] };
+const ev = [{ type: "session.started", data: {} }, { type: "run.completed", ts: "2026-12-09T00:00:00Z", data: { verdict: "VERIFIED", pr_url: "https://github.com/acme/fixture/pull/9" } }], good = { verdict: "VERIFIED", proof: PROOF, issue_acceptance: [{ line: "a", status: "met" }] };
 const resultOf = (last: unknown, receipt: object = good, from = "acme/fixture#7") => hl.runResultOf({ runId: "e10-d765", events: from ? [{ type: "run.started", data: { issue_ref: from } }, ...ev] : ev, receipt, last }), text = (r: never) => hl.fourLines(r).map(([a, b]: string[]) => `${a}: ${b}`).join(" | ");
 const quiet = resultOf({ checks }), notes = hl.lastCheckNotes({ checks });
 res("DEEP-765: failures and secret-like lines the base already had change nothing: VERIFIED, nothing left, success", quiet.label === "VERIFIED" && quiet.left.length === 0 && hl.labelOf(quiet.label).state === "success", JSON.stringify(quiet));
@@ -2926,6 +2927,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 const root = process.argv[2]!, T = process.argv[3]!;
 const hl = await import(root + "/loki-ts/src/engine10/hold_labels.ts"), dp = await import(root + "/loki-ts/src/engine10/stages/deep.ts"), fl = await import(root + "/loki-ts/src/engine10/failures.ts");
+const { PROOF } = await import(root + "/tests/min/fixtures/proof.ts");
 const res = (name: string, pass: boolean, got = "") => console.log((pass ? "OK " : "NO ") + name + (pass || !got ? "" : ` (got: ${got.slice(0, 400).replace(/\n/g, " | ")})`));
 const R = join(T, "dblame-repo"); rmSync(R, { recursive: true, force: true }); mkdirSync(R, { recursive: true });
 const g = (...a: string[]) => spawnSync("git", ["-C", R, "-c", "user.name=s", "-c", "user.email=s@example.invalid", "-c", "commit.gpgSign=false", ...a], { encoding: "utf8" });
@@ -2936,7 +2938,7 @@ const profile = (suites: unknown[]) => { mkdirSync(join(R, ".loki/state"), { rec
 profile([rec("full suite: api", "(cd api && npm test)", true, 1, ["a1", "a2"]), rec("full suite: web", "(cd web && npm test)", true, 0, []), rec("full suite: frontend", "(cd frontend && npm test)", false, null, []), rec("full suite: ui", "(cd ui && npm test)", true, 1, ["u1"])]);
 const fail = (n: string, ids: string[], extra: Record<string, unknown> = {}) => ({ name: `full suite: ${n}`, cmd: `(cd ${n} && npm test)`, result: "fail", duration_s: 1, ids, ...extra });
 const scan = { name: "security scan", cmd: "secret-scan.sh", result: "pass", duration_s: 0 }, boot = { name: "app boot", cmd: "app-runner.sh", result: "not_run", duration_s: 0, reason: "no runnable app detected" };
-const ev = [{ type: "session.started", data: {} }, { type: "run.completed", ts: "2026-12-10T00:00:00Z", data: { verdict: "VERIFIED", pr_url: "https://github.com/acme/fixture/pull/9" } }], shown = (checks: unknown) => { const r = hl.runResultOf({ runId: "e10-dblm", events: ev, receipt: { verdict: "VERIFIED" }, last: { checks } }); return { label: r.label, left: r.left.map((i: { what: string; cause: string }) => `${i.cause}: ${i.what}`).join("|"), notes: hl.lastCheckNotes({ checks }).join("|") }; };
+const ev = [{ type: "session.started", data: {} }, { type: "run.completed", ts: "2026-12-10T00:00:00Z", data: { verdict: "VERIFIED", pr_url: "https://github.com/acme/fixture/pull/9" } }], shown = (checks: unknown) => { const r = hl.runResultOf({ runId: "e10-dblm", events: ev, receipt: { verdict: "VERIFIED", proof: PROOF }, last: { checks } }); return { label: r.label, left: r.left.map((i: { what: string; cause: string }) => `${i.cause}: ${i.what}`).join("|"), notes: hl.lastCheckNotes({ checks }).join("|") }; };
 const leg = (checks: Record<string, unknown>[]) => { const names = new Set(checks.filter((c) => String(c.name).startsWith("full suite: ")).map((c) => String(c.name))); const st = dp.blameDeepChecks(R, base, checks as never, names); return { st, ...shown(checks) }; };
 const l1 = leg([fail("api", ["a1", "a2"], { base_red: true }), scan]);
 res("DEEP-BLAME 1: a suite failing on base and head is a note: the label stays and nothing is left", l1.st === "success" && l1.label === "VERIFIED" && l1.left === "" && l1.notes.includes("already failing without this change: full suite: api"), JSON.stringify(l1));
@@ -2978,10 +2980,10 @@ done <<< "$out"
 # for VERIFIED and for items a named person accepted, failure for the rest. Planted defects: receiptStatusOf ignores acceptedBy (a protected branch never merges);
 # isWaiting always false (green before the last check ends); pushArgv drops the context; the push script accepts any context.
 RS="$(cd "$ROOT/loki-ts" && bun -e '
-import { pushArgv } from "./src/engine10/types.ts"; import { receiptStatusOf } from "./src/engine10/stages/pr.ts"; import { runResultOf } from "./src/engine10/hold_labels.ts";
+import { pushArgv } from "./src/engine10/types.ts"; import { receiptStatusOf } from "./src/engine10/stages/pr.ts"; import { runResultOf } from "./src/engine10/hold_labels.ts"; import { PROOF } from "../tests/min/fixtures/proof.ts";
 const fs = await import("node:fs"), sh = fs.readFileSync("../autonomy/lib/engine10-push.sh", "utf8"), S = "a".repeat(40);
 const ev = (v) => [{ type: "session.started", data: {} }, { type: "run.completed", ts: "t", data: { verdict: v, pr_url: "https://github.com/o/r/pull/9" } }], acc = [{ line: "a", status: "met" }];
-const of = (v, held, last) => runResultOf({ runId: "e10-x", events: ev(v), receipt: { verdict: v, issue_acceptance: acc, held_by: held }, last }), say = (r, by) => { const s = receiptStatusOf(r, by); return `${s.state}: ${s.description}`; };
+const of = (v, held, last) => runResultOf({ runId: "e10-x", events: ev(v), receipt: { verdict: v, proof: PROOF, issue_acceptance: acc, held_by: held }, last }), say = (r, by) => { const s = receiptStatusOf(r, by); return `${s.state}: ${s.description}`; };
 const ready = of("NOT_PROVEN", [{ kind: "check not run", detail: "vitest:a.test.ts", cause: "environment" }]);
 console.log([pushArgv({ cmd: "status", sha: S, state: "success", description: "d", context: "loki/receipt" }).join(" ") === `status ${S} success d loki/receipt` && sh.includes("= loki/receipt ] || die \"bad context") && !sh.includes("loki/deep-verify | loki/receipt) ;;"),
   say(of("VERIFIED", [], "running")), say(of("VERIFIED", [])), say(ready), say(ready, "maria"), say(of("FAILED", [{ kind: "check fails", detail: "bun:a.test.ts" }])), say(of("FAILED", []), "maria").split(":")[0]].join("\n"));' 2>&1)"
@@ -2999,7 +3001,7 @@ failure" ] && ok "receipt status: one status that follows the result, green for 
 # turned its leg red on the final commit): see the F2 list at the top of this file.
 F2="$(cd "$ROOT/loki-ts" && FX="$ROOT/tests/min/fixtures/display-label-run.json" bun -e '
 const h = await import("./src/engine10/hold_labels.ts"), o = await import("./src/engine10/output.ts"), p = await import("./src/engine10/stages/pr.ts");
-const fx = JSON.parse(require("node:fs").readFileSync(process.env.FX, "utf8")), C = (x) => structuredClone(x);
+const fx = JSON.parse(require("node:fs").readFileSync(process.env.FX, "utf8")), C = (x) => structuredClone(x), { PROOF } = await import("../tests/min/fixtures/proof.ts");
 const dlOf = (rc, ev = fx.events, extra = {}) => h.displayLabel({ ...h.displayFactsOf(ev, rc, "NOT_PROVEN"), ...extra });
 const base = { pr: { url: "https://github.com/o/r/pull/106", draft: true }, verdict: "NOT_PROVEN", outcome: "NOT_PROVEN", receipt: { sha: "ab".repeat(32), signed: true }, notProven: fx.receipt.not_proven, flaky: [], cost: { usd: 2.05, provider: "claude", tokens: 4258143 }, wallS: 815, stages: [{ label: "implement", seconds: 707 }] };
 const done = [...fx.events, { type: "session.started", data: {} }, { type: "run.completed", ts: "2026-12-09T20:00:00Z", data: { verdict: "NOT_PROVEN", pr_url: base.pr.url, cost_usd: 2.05 } }], r101 = h.runResultOf({ runId: "e10-f2", events: done, receipt: fx.receipt }), real = dlOf(fx.receipt), term = o.endOfRun(r101).join("\n");
@@ -3014,7 +3016,7 @@ console.log("unmet=" + line(dlOf(unmet)) + " fails=" + line(dlOf(fails)) + " six
 console.log("merge=" + line(dlOf(fx.receipt, fx.events, { branchMerges: false })) + " unknown=" + line(dlOf(fx.receipt, fx.events, { branchMerges: null })) + " scope=" + line(dlOf(fx.receipt, fx.events, { prScopeOk: false })));
 const ot = o.endOfRun(h.runResultOf({ runId: "e10-f2", events: done, receipt: open }));
 console.log("open=" + line(dlOf(open)) + " listed=" + ot.some((l) => /^ {12}a reviewer finding is still open: the escalation timer can fire twice(?:\. .*\?)?$/.test(l)) + " notOnCount=" + !ot.some((l) => l.includes("hold nothing") && l.includes("escalation timer")));
-const verR = h.runResultOf({ runId: "e10-f2v", events: [{ type: "session.started", data: {} }, { type: "run.completed", ts: "t", data: { verdict: "VERIFIED", pr_url: base.pr.url } }], receipt: { verdict: "VERIFIED", run_id: "e10-f2v", issue_acceptance: [{ line: "a", status: "met" }] } });
+const verR = h.runResultOf({ runId: "e10-f2v", events: [{ type: "session.started", data: {} }, { type: "run.completed", ts: "t", data: { verdict: "VERIFIED", pr_url: base.pr.url } }], receipt: { verdict: "VERIFIED", proof: PROOF, run_id: "e10-f2v", issue_acceptance: [{ line: "a", status: "met" }] } });
 console.log("verified=" + (o.endOfRun(verR)[0] === "Outcome:    VERIFIED" && verR.left.length === 0) + " title=" + p.prTitle("VERIFIED", "/nonexistent", "add search", [], "VERIFIED") + " label=" + p.lokiLabelFor("VERIFIED").name);
 const rn = "reviewer note, not handed back and not a hold: the README example is long (disclosed, does not cap: INFO)";
 const fl = o.endOfRun(h.runResultOf({ runId: "e10-f2f", events: [{ type: "session.started", data: {} }, { type: "run.completed", ts: "t", data: { verdict: "FAILED", not_proven: ["not run: vitest:a.test.ts", rn] } }], receipt: { verdict: "FAILED", run_id: "e10-f2f", not_proven: ["not run: vitest:a.test.ts", rn], checks: [] } }));
@@ -3093,13 +3095,13 @@ F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_REA
 cat > "$T/o765.ts" <<'TS'
 const root = process.argv[2]!, fs = await import("node:fs"), cp = await import("node:child_process");
 const o = await import(root + "/loki-ts/src/engine10/output.ts"), s = await import(root + "/loki-ts/src/util/run_summary.ts"), h = await import(root + "/loki-ts/src/engine10/hold_labels.ts");
-const sl = await import(root + "/loki-ts/src/util/slack_events.ts"), lv = await import(root + "/loki-ts/src/e10ext/liveline.ts");
+const sl = await import(root + "/loki-ts/src/util/slack_events.ts"), lv = await import(root + "/loki-ts/src/e10ext/liveline.ts"), { PROOF } = await import(root + "/tests/min/fixtures/proof.ts");
 const res = (name: string, pass: boolean, detail = ""): void => console.log(`${pass ? "OK" : "NO"} ${name}${pass ? "" : ` :: ${detail}`}`);
 const fx = JSON.parse(fs.readFileSync(root + "/tests/min/fixtures/display-label-run.json", "utf8")), C = <X>(x: X): X => structuredClone(x);
 // layout
 const base = { pr: { url: "https://github.com/o/r/pull/106", draft: false }, verdict: "VERIFIED", outcome: "VERIFIED", receipt: { sha: "ab".repeat(32), signed: true }, notProven: ["one reviewer"], flaky: [], cost: { usd: 2.05, provider: "claude", tokens: 4258143, stageShares: "implement 80%, verify 20%" }, wallS: 815, stages: [{ label: "implement", seconds: 707 }] };
 const U = "http://127.0.0.1:47821/#/runs/abc/e10-x";
-const okRun = h.runResultOf({ runId: "e10-x", events: [], receipt: { verdict: "VERIFIED", run_id: "e10-x" } }), endPlain = o.endOfRun(okRun, { cost: "$1.00" }), endDash = o.endOfRun(okRun, { cost: "$1.00", dashboard: U });
+const okRun = h.runResultOf({ runId: "e10-x", events: [], receipt: { verdict: "VERIFIED", proof: PROOF, run_id: "e10-x" } }), endPlain = o.endOfRun(okRun, { cost: "$1.00" }), endDash = o.endOfRun(okRun, { cost: "$1.00", dashboard: U });
 res("layout: the dashboard is one row of its own under the Cost row; with none running the end is untouched", endDash.filter((l: string) => l === `Dashboard:  ${U}`).length === 1 && endDash.indexOf(`Dashboard:  ${U}`) === endDash.findIndex((l: string) => l.startsWith("Cost:")) + 1 && JSON.stringify(endDash.filter((l: string) => !l.startsWith("Dashboard:"))) === JSON.stringify(endPlain) && JSON.stringify(o.endOfRun(okRun, { cost: "$1.00", dashboard: null })) === JSON.stringify(endPlain), endDash.join(" | "));
 // count: 88 pre red lines on the FireLater#101 run, read by the terminal (receipt) and by the Control Plane's source (events only)
 const pre = Array.from({ length: 88 }, (_, i) => `pre red: oncall escalation ${i}`), rc = C(fx.receipt), ev = C(fx.events);
@@ -3109,7 +3111,7 @@ const fin = (events: unknown[]) => [...events, { type: "session.started", data: 
 res("count: 88 disclosure lines on the FireLater#101 run add no row and no item to the result: it reads as the same run without them", JSON.stringify(r88.left.map((i: { id: string }) => i.id)) === JSON.stringify(r0.left.map((i: { id: string }) => i.id)) && r88.left.length === 1 && !o.endOfRun(r88).some((l: string) => /pre red|disclos/i.test(l)) && JSON.stringify(h.fourLines(r88)) === JSON.stringify(h.fourLines(r0)), `${r88.left.length} items, ${o.endOfRun(r88).length} rows`);
 // capped: a sealed NOT PROVEN run with a cap.hit event reads the same whatever outcome the caller holds
 const capEv = [...C(fx.events), { v: 1, seq: 98, ts: "2026-12-09T19:39:00Z", run: "r", type: "cap.hit", stage: "implement", data: {} }, { v: 1, seq: 99, ts: "2026-12-09T19:39:01Z", run: "r", type: "run.completed", stage: null, data: { verdict: "NOT_PROVEN" } }];
-const capR = h.runResultOf({ runId: "e10-x", events: capEv, receipt: fx.receipt }), capV = h.runResultOf({ runId: "e10-x", events: capEv.map((e: { type: string; data: Record<string, unknown> }) => (e.type === "run.completed" ? { ...e, data: { verdict: "VERIFIED" } } : e)), receipt: { ...fx.receipt, verdict: "VERIFIED" } });
+const capR = h.runResultOf({ runId: "e10-x", events: capEv, receipt: fx.receipt }), capV = h.runResultOf({ runId: "e10-x", events: capEv.map((e: { type: string; data: Record<string, unknown> }) => (e.type === "run.completed" ? { ...e, data: { verdict: "VERIFIED" } } : e)), receipt: { ...fx.receipt, verdict: "VERIFIED", proof: PROOF } });
 res("capped: a sealed run that hit its cap names the limit it reached among what is left; a VERIFIED one names none", capR.left.some((i: { kind: string }) => i.kind === "time limit" || i.kind === "cost limit") && !capV.left.some((i: { kind: string }) => i.kind === "time limit" || i.kind === "cost limit"), JSON.stringify([capR.label, capR.left.map((i: { kind: string }) => i.kind), capV.label, capV.left.map((i: { kind: string }) => i.kind)]));
 // slack
 const rr = h.runResultOf({ runId: "e10-x", events: [...fx.events, { type: "session.started", data: {} }, { type: "run.completed", ts: "t", data: { verdict: "NOT_PROVEN", pr_url: "https://github.com/o/r/pull/106" } }], receipt: fx.receipt }), four = h.fourLines(rr).map(([n, t]: string[]) => `${n}: ${t}`);
