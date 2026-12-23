@@ -717,6 +717,11 @@ cnr_run "$CNR_B" 2 estimated
 cnr4="$(cnr_cli cost --json | jq -c '[.project_total_usd == 2, .runs_without_cost == 1]' 2>/dev/null)"
 [ "$cnr4" = "[true,true]" ] && [[ "$(cnr_cli cost)" == *'$2.00 (cost not recorded for 1 of 2 runs)'* ]] && ok "CNR4 the total is what is known, and says how many runs have no figure" || bad "CNR4: $cnr4"
 
+mkdir -p "$CNR/repo/.loki/runs/e10-20261203T000000Z-cccc" "$CNR/repo/.loki/runs/e10-20261204T000000Z-dddd"
+printf '{"verd' > "$CNR/repo/.loki/runs/e10-20261203T000000Z-cccc/receipt.json"; printf '[]\n' > "$CNR/repo/.loki/runs/e10-20261204T000000Z-dddd/receipt.json"
+cnr5="$(cnr_cli cost --json | jq -c '[.runs_count, .runs_without_cost, ([.runs[] | select(.final_verdict == "cannot be read")] | length), .project_total_usd]' 2>/dev/null)"
+[ "$cnr5" = "[4,3,2,2.0]" ] || [ "$cnr5" = "[4,3,2,2]" ] && [[ "$(cnr_cli cost)" == *'$2.00 (cost not recorded for 3 of 4 runs)'* ]] && ok "CNR5 a receipt that cannot be read is counted as a run with no cost" || bad "CNR5: $cnr5"
+
 # Montrics measures (loki-ts/src/measures): the auditors' hand case (19 pieces, 25 tries, 3 unpriced, one issue tried three times, two spellings of one
 # repository) read through the one definition table; docs/montrics.md must equal what MEASURES prints. Pure: no Hub, a throwaway HOME.
 MH="$(mktemp -d "${TMPDIR:-/tmp}/loki-run.XXXXXXXX")"

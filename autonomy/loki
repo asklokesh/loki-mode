@@ -14386,12 +14386,14 @@ for name in sorted(run_at):
     rp = os.path.join(run_at[name], "receipt.json")
     if not os.path.isfile(rp):
         continue
+    d = sealed = None
     try:
-        d = json.load(open(rp))
         sealed = datetime.fromtimestamp(os.path.getmtime(rp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        d = json.load(open(rp))
     except Exception:
-        continue
-    if not isinstance(d, dict):
+        pass
+    if not isinstance(d, dict): # an unreadable receipt is still a run: counted, with no cost
+        runs.append({"run_id": name, "generated_at": sealed, "model": None, "cost_usd": None, "final_verdict": "cannot be read"})
         continue
     run_cost = _receipt_usd(d)
     run_cost_num = None
