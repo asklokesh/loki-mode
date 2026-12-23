@@ -14,6 +14,8 @@ import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts"
 import { namedChangeIds, refoldSafely } from "./changes.ts";
 import { tenantOf } from "../db/tenancy.ts";
 import { PUBLISH_ARGV } from "./spawn.ts";
+import { remoteAddress } from "../../../../loki-ts/src/integrations/host_names.ts";
+import { readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
 import { clipWords, taskTitle } from "../../../../loki-ts/src/util/term_width.ts"; import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts"; import { checksSaid, sessionWords, type CheckSaid } from "../../../../loki-ts/src/util/withheld.ts"; import { currentActor } from "./actor.ts";
 import { within, type View } from "../db/company.ts";
 
@@ -385,14 +387,24 @@ const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
 /** The receipt line seal writes when the pull request was not opened ("PR not opened: <why>"). Not an item that holds the label: a delivery fact. */
 export const PR_NOT_OPENED = "PR not opened: ";
 const GITHUB_PR = /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}\/pull\/[1-9][0-9]{0,9}$/;
+/** The number of the change this web address names, when it is an https address on the host of this origin and under its path; else null. No network. */
+export function changeAt(origin: string, url: string): string | null {
+  const a = remoteAddress(origin);
+  let u: URL;
+  try { u = new URL(url.trim()); } catch { return null; }
+  if (!a || u.protocol !== "https:" || u.username || u.password || u.search || u.hash || u.host.toLowerCase() !== a.host) return null;
+  const path = u.pathname.replace(/\/+$/, ""), under = `/${a.path.replace(/^\/+|\/+$/g, "")}/`;
+  if (!path.toLowerCase().startsWith(under.toLowerCase())) return null;
+  return /\/(?:-\/merge_requests|pulls|pull)\/(\d{1,9})$/.exec(path)?.[1] ?? null;
+}
 /** Hub delivery: the branch the work is on (run.started data.branch), why no pull request was opened (the receipt's PR not opened line, prefix
  *  dropped), the command that publishes the run (PUBLISH_ARGV, the one place it is spelled), and the pull request a later publish opened:
  *  `loki start --resume` writes published-pr.json in the run directory and never appends to the signed log, so the run's own pr_url stays null and
- *  pr_url here is that record's link (a github.com pull request URL only). Nothing here is guessed: absent is null. */
-export function deliveryOf(evs: readonly EventEnvelope[], notProven: readonly string[], runId: string, prUrl: string | null, published: Record<string, unknown> | null = null) {
+ *  pr_url here is that record's link: a github.com pull request URL, or one `mine` accepts for the run's checkout. Nothing here is guessed: absent is null. */
+export function deliveryOf(evs: readonly EventEnvelope[], notProven: readonly string[], runId: string, prUrl: string | null, published: Record<string, unknown> | null = null, mine?: (url: string) => boolean) {
   const b = str(evs.find((e) => e.type === "run.started")?.data?.["branch"]);
   const line = notProven.find((l) => l.startsWith(PR_NOT_OPENED));
-  const pub = published && published["run_id"] === runId && typeof published["url"] === "string" && GITHUB_PR.test(published["url"] as string) ? { url: published["url"] as string, draft: published["draft"] === true, at: str(published["at"]) } : null;
+  const pub = published && published["run_id"] === runId && typeof published["url"] === "string" && (GITHUB_PR.test(published["url"] as string) || mine?.(published["url"] as string) === true) ? { url: published["url"] as string, draft: published["draft"] === true, at: str(published["at"]) } : null;
   return { branch: b && BRANCH_NAME.test(b) && !b.includes("..") ? b : null, pr_url: prUrl ?? pub?.url ?? null, published: pub, not_opened: line ? line.slice(PR_NOT_OPENED.length).trim().slice(0, 1000) || null : null, publish_command: PUBLISH_ARGV("loki", runId).join(" ") };
 }
 
@@ -501,6 +513,10 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     reading_order: readingOrderView(evs),
     review_since: reviewSinceView(evs),
     merge: mergeFor(db, sourceId, runId), // Hub: does the branch merge into its target (merge-state.json, else the receipt's pr_base), null unknown
-    delivery: deliveryOf(evs, notProven, runId, r.prUrl ?? null, r.prUrl ? null : (() => { const loc = runDirFor(db, sourceId, runId); return loc ? readRunJson(loc.runDir, "published-pr.json") : null; })()),
+    delivery: (() => {
+      const loc = r.prUrl ? null : runDirFor(db, sourceId, runId);
+      const published = loc ? readRunJson(loc.runDir, "published-pr.json") : null;
+      return deliveryOf(evs, notProven, runId, r.prUrl ?? null, published, (u) => changeAt((loc && readOriginUrl(loc.repoReal)) || "", u) !== null);
+    })(),
   };
 }
