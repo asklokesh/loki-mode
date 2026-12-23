@@ -16,7 +16,7 @@ import { githubRepoOf } from "../util/receipt_record.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
 
-const USAGE = "Usage: loki control env save <dir> [--repo owner/name] | list | open <owner/name> | forget <owner/name>\n";
+const USAGE = "Usage: loki control env save <dir> [--repo owner/name] | list | open <owner/name> | forget <owner/name> | keep on|off\n";
 const out = (s: string): void => { process.stdout.write(`${s}\n`); };
 const fail = (s: string): number => { process.stderr.write(`loki control env: ${s}\n`); return 1; };
 
@@ -102,7 +102,16 @@ export async function envCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o:
     try { names = readdirSync(root); } catch { /* nothing saved yet */ }
     const rows = names.filter((n) => n.includes("__")).map((n) => store.age(n.replace("__", "/"))).filter((r): r is EnvRef => r !== null);
     if (rows.length === 0) out("No environment is saved on this machine.");
-    for (const r of rows) out(`${r.repo}  ${r.commit.slice(0, 12)}  ${r.at}`);
+    for (const r of rows) out(`${r.repo}  ${r.commit.slice(0, 12)}  ${r.at}  kept by ${r.kept_by === "run" ? "a run" : "a person"}`);
+    if (rows.length > 0) out(`Total size: ${(rows.reduce((a, r) => a + (r.size_bytes ?? 0), 0) / 1e9).toFixed(2)} GB`);
+    return 0;
+  }
+  if (verb === "keep" && (what === "on" || what === "off")) {
+    try {
+      const res = await fetch(`${o.url}/v1/switches/env_keep`, { method: "PUT", headers: { ...hubHeaders(env, o.url), "content-type": "application/json" }, body: JSON.stringify({ on: what === "on" }) });
+      if (!res.ok) return fail(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${res.status}`);
+    } catch { return fail("the Hub did not answer"); }
+    out(what === "on" ? "Keeping environments by itself is on." : "Keeping environments by itself is off.");
     return 0;
   }
   if (verb === "save" && what) {
