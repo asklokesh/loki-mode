@@ -168,13 +168,13 @@ const fail = (reason: string, retryable = false): { ok: false; reason: string; r
 /** Open findings at their lines, then the threads of the closed ones. A mark already on the change is not posted again. A reply or a resolve goes only to a thread
  *  whose first note carries Loki's mark and was posted by the account of the key; one somebody else wrote in gets one reply and stays open. A reply already there with
  *  the thread still open and nobody else in it gets the resolve alone. */
-async function restFindings(t: RestThreads, w: Wire, change: string, head: string, rows: readonly FindingRow[], closed: readonly ClosedRow[]): Promise<AdapterResult<PlacedFindings>> {
+async function restFindings(t: RestThreads, w: Wire, change: string, head: string, rows: readonly FindingRow[], closed: readonly ClosedRow[] | undefined): Promise<AdapterResult<PlacedFindings>> {
   const placed: string[] = [], settled: string[] = [], skipped: { id: string; why: string }[] = [];
-  if (!rows.length && !closed.length) return { ok: true, value: { placed, settled, skipped } };
+  if (!rows.length && !closed) return { ok: true, value: { placed, settled, skipped } };
   const seen = await t.list(w, change);
   if (!seen.ok) {
     if (rows.length) return fail(`the threads of this change could not be read (${seen.reason}), so no finding was placed`, seen.retryable);
-    return { ok: true, value: { placed, settled, skipped: closed.map((c) => ({ id: c.id, why: seen.reason })) } };
+    return { ok: true, value: { placed, settled, skipped: (closed ?? []).map((c) => ({ id: c.id, why: seen.reason })) } };
   }
   let put: Awaited<ReturnType<RestThreads["placer"]>> | null = null;
   for (const row of rows) {
@@ -186,25 +186,28 @@ async function restFindings(t: RestThreads, w: Wire, change: string, head: strin
     const r = await put.value({ ...row, text: `${tag}\n${row.text}` });
     if (r.ok) placed.push(row.id); else skipped.push({ id: row.id, why: r.reason });
   }
-  if (!closed.length) return { ok: true, value: { placed, settled, skipped } };
+  // open threads of a finding that is not open now, and that has a closing text to post or already holds one
+  const open = new Set(rows.map((r) => r.id)), left = !closed ? [] : seen.value.flatMap((th) => {
+    const id = /^<!-- loki-finding:([A-Za-z0-9_.:-]{1,100}) -->/.exec(th.notes[0]?.body ?? "")?.[1];
+    if (th.resolved || !id || open.has(id)) return [];
+    const c = closed.find((x) => x.id === id);
+    return c || th.notes.some((n) => n.body.startsWith(`<!-- loki-closed:${id} -->`)) ? [{ th, id, c }] : [];
+  });
+  if (!left.length) return { ok: true, value: { placed, settled, skipped } };
   const me = await t.me(w);
-  if (!me.ok) return { ok: true, value: { placed, settled, skipped: [...skipped, ...closed.map((c) => ({ id: c.id, why: me.reason }))] } };
+  if (!me.ok) return { ok: true, value: { placed, settled, skipped: [...skipped, ...left.map((x) => ({ id: x.id, why: me.reason }))] } };
   const ours = (n: RestThread["notes"][number] | undefined, mark: string): boolean => n !== undefined && n.by === me.value && n.body.startsWith(mark);
-  for (const c of closed) {
-    if (!MARKER.test(`finding-${c.id}`)) continue;
-    const reply = `<!-- loki-closed:${c.id} -->`;
-    for (const th of seen.value) {
-      if (th.resolved || !ours(th.notes[0], `<!-- loki-finding:${c.id} -->`)) continue;
-      const answered = th.notes.some((n) => ours(n, reply)), others = th.notes.some((n) => !ours(n, "<!-- loki"));
-      if (answered && others) continue;
-      if (!answered) {
-        const sent = await t.reply(w, change, th.id, `${reply}\n${c.text}`);
-        if (!sent.ok) { skipped.push({ id: c.id, why: sent.reason }); continue; }
-      }
-      if (others) continue; // somebody else wrote here: it stays open
-      const done = await t.resolve(w, change, th.id);
-      if (done.ok) settled.push(c.id); else skipped.push({ id: c.id, why: done.reason });
+  for (const { th, id, c } of left) {
+    if (!ours(th.notes[0], `<!-- loki-finding:${id} -->`)) continue;
+    const reply = `<!-- loki-closed:${id} -->`, answered = th.notes.some((n) => ours(n, reply)), others = th.notes.some((n) => !ours(n, "<!-- loki"));
+    if (!answered) {
+      if (!c) continue;
+      const sent = await t.reply(w, change, th.id, `${reply}\n${c.text}`);
+      if (!sent.ok) { skipped.push({ id, why: sent.reason }); continue; }
     }
+    if (others) continue; // somebody else wrote here: it stays open
+    const done = await t.resolve(w, change, th.id);
+    if (done.ok) settled.push(id); else skipped.push({ id, why: done.reason });
   }
   return { ok: true, value: { placed, settled, skipped } };
 }
@@ -297,7 +300,7 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
       const t = await keyed(a); if (!("w" in t)) return t;
       const id = changeId(a.change);
       if (!id || !/^[0-9a-f]{40}$/.test(a.head)) return bad("the change number or the head");
-      return restFindings(d.threads!, t.w, id, a.head, a.rows, a.closed ?? []);
+      return restFindings(d.threads!, t.w, id, a.head, a.rows, a.closed);
     } } : {}),
     async setStatus(a) {
       if (!/^[0-9a-f]{40}$/.test(a.sha)) return fail("the head is not a full commit id");

@@ -635,8 +635,8 @@ export type PieceState = "queued" | "running" | "waiting" | "ready" | "merged" |
 export const PIECE_STATES: readonly PieceState[] = ["queued", "running", "waiting", "ready", "merged", "closed"];
 export type ClosedBecause = "stopped" | "done" | "given_up" | "pr_closed" | "seen";
 export type ProofLabel = "verified" | "tested" | "not_proven" | "failed" | "not_checked";
-/** sig: whether this Hub checked the signature of the run. */
-export interface WorkProof { label: ProofLabel; proven: number; total: number; sig?: "checked" | "not_checked" }
+/** sig: whether this Hub checked the signature of the run. missing: on a row whose promises are all met and which is still no pass, what the run names as missing; null when it names nothing, absent on every other row. */
+export interface WorkProof { label: ProofLabel; proven: number; total: number; sig?: "checked" | "not_checked"; missing?: string | null }
 export type WorkCounts = Record<WorkBucket, number> & { held_deploys?: number; odd?: number };
 /** The pieces of work of a period and what they came to: the one count of what was verified. cost_per_verified_usd is what all finished, fully priced work cost over the pieces of it that were verified, cost_per_verified_n says how many. */
 export interface WorkResults { since: string | null; pieces: number; ended: number; running: number; verified: number; /** say VERIFIED, with a signature this Hub did not check: not counted as verified */ unchecked: number; spend_usd: number; unpriced: number; cost_per_verified_usd: number | null; cost_per_verified_n: number }
@@ -823,7 +823,7 @@ export interface IssuesResponse { repo: string; key: string; prs_checked: boolea
 const unreachable = (e: unknown, what: string): unknown => (e instanceof TypeError ? new Error(`Could not reach the Loki service. Check that it is running (loki dashboard). ${what}`) : e);
 export const getRepoIssues = (repo: string): Promise<IssuesResponse> => get<IssuesResponse>(`/v1/repos/issues?repo=${encodeURIComponent(repo)}`).catch((e: unknown) => { throw unreachable(e, "Then refresh."); });
 /** POST /v1/repos/start-issues body. checkout (a 16-hex source id) only with where "checkout". per_run_usd is each run's own cap; absent means no cost cap. */
-export interface StartIssuesBody { repo: string; numbers: number[]; where: "managed" | "checkout"; checkout?: string; per_run_usd?: number; parallel: number }
+export interface StartIssuesBody { repo: string; numbers: number[]; where: "managed" | "checkout"; checkout?: string; per_run_usd?: number; parallel: number; /** tries for each issue; absent: one */ tries?: number }
 /** One issue's answer; a leased issue also names the run that holds it (run_id) and its lease's end (until). */
 export interface IssueAnswer { number: number; status: "started" | "skipped" | "refused" | "queued"; reason: string | null; code: "in_flight" | "leased" | "covered_by_pr" | null | string; run_id?: string; until?: string }
 /** ok true (200): at least one issue started. ok false (409): nothing started, and issues says why for each. */
@@ -889,6 +889,7 @@ export interface Need {
   group?: NeedGroup; cause_key?: string | null; repeats?: number; members?: { id: string; title: string; at: string | null }[];
   asked_by?: string | null; owner?: string | null; stale?: boolean; due_at?: string | null; /** why it waits, in a few words */ short?: string; promises?: { proven: number; total: number } | null;
   /** what people with write access wrote on the pull request that Loki has not answered; their words, shown as text only */ wrote?: { say: string; text: string };
+  /** a standing take starts this again with no press: the sentence that says so */ by_itself?: string | null;
 }
 export type NeedGroup = "harm" | "questions" | "yes" | "review" | "stopped" | "old";
 export const NEED_GROUPS: readonly NeedGroup[] = ["harm", "questions", "yes", "review", "stopped", "old"];

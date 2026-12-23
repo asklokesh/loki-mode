@@ -4,7 +4,7 @@
 // A title opens the full page (#work/<id>); a click on the rest of a row or the key o opens the panel; j and k, x and Enter are the table's own (Table.tsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ackWork, getViews, getWorkCsv, getWorkItem, saveView, type PieceState, type ProofLabel, type SavedView, type WorkIndexQuery, type WorkItem, type WorkSort } from "../api";
-import { ageText, countText, durText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Person, Proof, RepoName, StateMark, stateIcon, STATE_WORD, Tag, Time, type WorkState, proofWord, metWords, missingOn } from "./Status";
+import { ageText, countText, durText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Person, Proof, RepoName, StateMark, stateIcon, STATE_WORD, Tag, Time, type WorkState, proofWord, metWords } from "./Status";
 import { BulkBar, ColumnsMenu, DataTable, FilterBar, ViewMenu, usePhone, type Column, type FilterDef } from "./Table";
 import { Button, Checkbox, Dialog, SidePanel, Tabs, TextField, toast, type TabItem } from "./Controls";
 import { copyText } from "../lib/touch";
@@ -48,7 +48,7 @@ export const goalsOn = (programs: readonly GoalRow[], state: PieceState | "all",
 /** A goal as a phone's row says it. */
 export const goalSummary = (g: GoalRow) => ({ ...stateIcon(piece(GOAL_STATE[g.bucket])), title: goalTitle(g.goal), facts: `Long goal · ${shortRepo(g.origin ?? g.repo)} · ${goalLine(g)}`, href: href.goal(g.program_id) });
 const proofOf = (i: WorkItem, over: boolean) => (i.proof && (i.proof.total > 0 || i.proof.label !== "not_checked")
-  ? <Proof label={proofWord(i.proof.label)!} n={i.proof.proven} total={i.proof.total} over={over} unchecked={sigUnchecked(i.proof)} missing={missingOn(i.proof)} /> : <Proof label="Not checked yet" compact />);
+  ? <Proof label={proofWord(i.proof.label)!} n={i.proof.proven} total={i.proof.total} over={over} unchecked={sigUnchecked(i.proof)} missing={i.proof.missing} /> : <Proof label="Not checked yet" compact />);
 
 async function saveCsv(q: WorkIndexQuery): Promise<void> {
   const url = URL.createObjectURL(new Blob([await getWorkCsv(q)], { type: "text/csv" }));
@@ -126,7 +126,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
       return <span className="lk-line"><a className="lk-name lk-cut lk-long" href={workHref(i)}>{t}</a>{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{n ? <span className="lk-f3">{n}</span> : null}{why ? <span className="lk-f3 lk-cut">{why}</span> : null}</span>;
     } },
     ...(show("repo") ? [{ key: "repo", label: "Repository", w: 148, from: from(1280), cell: (r: Row) => <RepoName repo={r.goal ? r.goal.origin ?? r.goal.repo : r.item!.origin_repo} /> }] : []),
-    ...(show("proof") ? [{ key: "proof", label: "Proof", w: rows.some((r) => sigUnchecked(r.item?.proof) || missingOn(r.item?.proof) !== undefined) ? 336 : 200, from: from(1280), cell: (r: Row) => (r.item ? proofOf(r.item, ["merged", "closed"].includes(workState(r.item))) : null) }] : []),
+    ...(show("proof") ? [{ key: "proof", label: "Proof", w: rows.some((r) => sigUnchecked(r.item?.proof) || r.item?.proof?.missing !== undefined) ? 336 : 200, from: from(1280), cell: (r: Row) => (r.item ? proofOf(r.item, ["merged", "closed"].includes(workState(r.item))) : null) }] : []),
     ...(show("by") ? [{ key: "by", label: "Asked by", w: 100, from: from(1400), cell: (r: Row) => (r.item?.asked_by ? <Person name={r.item.asked_by} /> : null) }] : []),
     { key: "updated", label: "Updated", w: 104, num: true, sortable: true, cell: (r) => (r.item ? <Time at={r.item.updated_at ?? r.item.latest.started_at} /> : null) },
     ...(show("cost") ? [{ key: "cost", label: "Cost", w: 96, num: true, sortable: true, from: from(1400), cell: (r: Row) => (r.item ? <Money usd={r.item.cost_usd_total} /> : null) }] : []),
@@ -187,7 +187,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const phoneRows = (r: Row) => {
     if (r.goal) return goalSummary(r.goal);
     const i = r.item!, s = workState(i);
-    const word = proofWord(i.proof?.label), said = metWords(word, i.proof?.proven ?? 0, i.proof?.total ?? 0, missingOn(i.proof));
+    const word = proofWord(i.proof?.label), said = metWords(word, i.proof?.proven ?? 0, i.proof?.total ?? 0, i.proof?.missing);
     return { ...stateIcon(piece(s)), title: titleOf(i), facts: [STATE_WORD[s], sigUnchecked(i.proof) ? "Verified, signature not checked here" : "", said ? `${word}: ${said}` : "", shortRepo(i.origin_repo), i.updated_at ? ageText(i.updated_at, Date.now(), false) : ""].filter(Boolean).join(" · "), href: workHref(i) };
   };
   return (

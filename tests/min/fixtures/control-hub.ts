@@ -1853,17 +1853,23 @@ await leg("standing take: a place is taken before a start, never more than the p
   eq([take("2026-12-01"), take("2026-12-01"), take("2026-12-02")], [true, false, true], "given back once, and a new day starts again");
   sql.query("update backlog_take set on_now = 0").run();
   eq(take("2026-12-03"), false, "a take that is off");
+  const { enqueueHubBrief } = await import(join(CP, "server/routes/queue.ts"));
+  enqueueHubBrief(sql, { brief: "Rename the export", repo: "acme/api", via: "backlog", by: "mia" });
+  eq(JSON.parse((sql.query("select request r from queue_items").get() as { r: string }).r).by, "mia", "the start carries the person who set the take");
   t.close();
 });
 await leg("standing take: the sentence a person agrees to names the groups, and a yes to other groups is refused", async () => {
   const t = mk();
   onSwitch(t, "backlog");
   await put(t, "s1", "w-take", { repo: "acme/api", title: "Paging", verdict: "FAILED" });
-  const offer = async (groups: string) => (await call(t, `/v1/backlog?repo=acme%2Fapi&per_day=2&groups=${groups}`)).json.take_offer;
+  const offer = async (groups: string, more = "") => (await call(t, `/v1/backlog?repo=acme%2Fapi&per_day=2&groups=${groups}${more}`)).json.take_offer;
   const ready = await offer("ready"), more = await offer("ready,split");
   ok(ready?.sentence.includes("2 ready issues of acme/api") && more?.sentence.includes("Too big for one run"), `${JSON.stringify(ready)} ${JSON.stringify(more)}`);
   const wrong = await send(t, "PUT", "/v1/backlog/take", { repo: "acme/api", per_day: 2, groups: ["ready", "split"], yes: true, shown: ready.shown });
   eq([wrong.status, wrong.json.code], [409, "text_changed"], "the yes was for ready issues only");
+  const each = await Promise.all(["", "&comments=1", "&itself=1", "&comments=1&itself=1"].map(async (more) => (await offer("ready", more)).shown));
+  eq(new Set(each).size, 4, "each box changes what is agreed to");
+  eq((await send(t, "PUT", "/v1/backlog/take", { repo: "acme/api", per_day: 2, groups: ["ready"], yes: true, shown: each[1], comments: true, itself: true })).json.code, "text_changed", "the yes was for people's words only");
   t.close();
 });
 /** A Hub and its one-minute ticks, run by hand. */
@@ -1898,6 +1904,21 @@ await leg("an answer on the issue: a member's own words only, made after the swi
   eq(asked.some((p) => p.includes("upstream/lib")), false, "the members of a repository not held here steer nothing");
   t.close();
 });
+/** A Hub with a queue, its one-minute ticks run by hand, and a clock that moves on with each: a pull request is read at most every 2 minutes. */
+const waking = (name: string, gh: unknown): { t: App; tick: () => Promise<void>; items: () => number; end: () => void } => {
+  const real = globalThis.setInterval, clock = Date.now, fns: (() => void)[] = [], dir = join(T, name);
+  mkdirSync(join(dir, "repo"), { recursive: true });
+  globalThis.setInterval = ((f: () => void, ms?: number) => { if (ms === 60_000) fns.push(f); return real(f, ms); }) as typeof setInterval;
+  let t: App;
+  try { t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, queue: true, ghImpl: gh as never }); } finally { globalThis.setInterval = real; }
+  let ahead = 0;
+  Date.now = () => clock() + ahead;
+  return {
+    t, tick: async () => { ahead += 180_000; for (const f of fns) f(); await Bun.sleep(300); },
+    items: () => (t.db.$client.query("select count(*) n from queue_items").get() as { n: number }).n,
+    end: () => { Date.now = clock; t.close(); },
+  };
+};
 // Plants, each alone: answer_comments not read in may(); the comment_acts row not written; UNMARKED gone; claimTake's answer not read.
 await leg("words on Loki's pull request: off unless asked, once for the same words, never Loki's own, never past the number a day", async () => {
   let body = "please rename it";
@@ -1910,17 +1931,9 @@ await leg("words on Loki's pull request: off unless asked, once for the same wor
     if (args.includes("--paginate")) return said([]);
     return { code: 1, stdout: "", stderr: "stub" };
   };
-  const real = globalThis.setInterval, fns: (() => void)[] = [], dir = join(T, "words");
-  mkdirSync(join(dir, "repo"), { recursive: true });
-  globalThis.setInterval = ((f: () => void, ms?: number) => { if (ms === 60_000) fns.push(f); return real(f, ms); }) as typeof setInterval;
-  let t: App;
-  try { t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, queue: true, ghImpl: gh as never }); } finally { globalThis.setInterval = real; }
-  const clock = Date.now;
-  let ahead = 0;
-  Date.now = () => clock() + ahead; // each pull request is read at most every 2 minutes
+  const { t, tick, items, end } = waking("words", gh);
   try {
-    const sql = t.db.$client, tick = async () => { ahead += 180_000; for (const f of fns) f(); await Bun.sleep(300); };
-    const items = () => (sql.query("select count(*) n from queue_items").get() as { n: number }).n;
+    const sql = t.db.$client, say = () => (sql.query("select last_say s from backlog_take").get() as { s: string | null }).s;
     await put(t, "s1", "w-pr", { repo: "acme/api", issue: "acme/api#1", title: "Rename", verdict: "FAILED" });
     sql.query("update runs set pr_url = ? where run_id = 'w-pr'").run(PRU(41));
     const org = onSwitch(t, "backlog");
@@ -1938,6 +1951,10 @@ await leg("words on Loki's pull request: off unless asked, once for the same wor
     sql.query("update queue_items set state = 'done'").run();
     await tick();
     eq(items(), 1, "one comment, one item, and a second tick starts none");
+    sql.query("update backlog_take set per_day = 2").run();
+    await tick();
+    eq([items(), say()], [1, "Did not go on with pull request 41: these words were answered once already. Write what is different."], "the same words again start none, and the take says so");
+    sql.query("update backlog_take set per_day = 1").run();
     body = "and the test too";
     await tick();
     eq(items(), 1, "a full day starts none");
@@ -1953,8 +1970,63 @@ await leg("words on Loki's pull request: off unless asked, once for the same wor
     await tick();
     eq(items(), 3, "words written while a runner worked are not lost");
   } finally {
-    Date.now = clock;
-    t.close();
+    end();
+  }
+});
+// Plants, each alone: the bits not read apart; the pending checks not read; the failed names or the head not kept in comment_acts; the base branch not read; closedNothing always false.
+await leg("a take that goes on by itself: once for a red head, never on a pending check, on the same failure, on a failure of the main branch, or after a try that closed nothing", async () => {
+  let head = "a".repeat(40), checks = [{ name: "build", bucket: "pending" }], base: string[] = [];
+  const gh = async (args: string[]) => {
+    const p = args[1] ?? "", said = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
+    if (args[0] === "pr" && p === "checks") return said(checks);
+    if (p === "repos/acme/api/pulls/41") return said(args.some((x) => x.includes(".base.ref")) ? { state: "open", head, base: "main" } : { state: "open", head: { sha: head }, created_at: "2026-01-01T00:00:00Z", body: "" });
+    if (p.startsWith("repos/acme/api/commits/main/check-runs")) return said(base);
+    if (p === "repos/acme/api/commits/main/status") return said([]);
+    if (args.includes("graphql")) return said({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
+    if (args.includes("--paginate") || p.startsWith("repos/acme/api/issues/41/comments")) return said([]);
+    return { code: 1, stdout: "", stderr: "stub" };
+  };
+  const { t, tick, items, end } = waking("itself", gh);
+  try {
+    const sql = t.db.$client, say = () => (sql.query("select last_say s from backlog_take").get() as { s: string | null }).s;
+    const over = () => void sql.query("update queue_items set state = 'done'").run(), bits = (n: number) => void sql.query("update backlog_take set answer_comments = ?").run(n);
+    const R = { repo: "acme/api", issue: "acme/api#1", title: "Rename", verdict: "FAILED", pr: PRU(41) };
+    await put(t, "s1", "w-one", { ...R, notProven: ["the export drops a line", "the full test run passes"] });
+    const org = onSwitch(t, "backlog");
+    sql.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at, answer_comments) values (?, 'acme/api', 9, '[\"ready\"]', 1, 'owner', ?, 3)").run(org, ts());
+    await tick();
+    eq(items(), 0, "a pending check starts none, and not Loki's turn either");
+    checks = [{ name: "build", bucket: "fail" }, { name: "loki/label", bucket: "fail" }];
+    bits(1);
+    await tick();
+    eq(items(), 0, "a take for people's words only never starts on a red check");
+    bits(3);
+    await tick();
+    eq([items(), say()], [1, "Went on with pull request 41 after 1 check of the repository failed."], "one red head, one item");
+    over();
+    await tick();
+    eq(items(), 1, "the same head starts none again");
+    head = "b".repeat(40);
+    await tick();
+    eq([items(), say()], [1, "Pull request 41 waits for you: the same checks still fail after Loki's last try."], "a new head with the same failure");
+    checks = [{ name: "lint", bucket: "fail" }];
+    base = ["lint"];
+    await tick();
+    eq([items(), say()], [1, "Pull request 41 waits for you: these checks fail on the main branch as well."], "not Loki's to repair");
+    base = [];
+    sql.query("update backlog_take set per_day = 1").run();
+    await tick();
+    eq(items(), 1, "a full day starts none");
+    sql.query("update backlog_take set per_day = 9").run();
+    checks = [{ name: "lint", bucket: "pass" }];
+    await put(t, "s1", "w-two", { ...R, notProven: ["the export drops a line", "the full test run passes"] });
+    await tick();
+    eq([items(), say()], [1, "Pull request 41 waits for you: the last try closed nothing more."], "a try that left as many open");
+    await put(t, "s1", "w-three", { ...R, notProven: ["the full test run passes"] });
+    await tick();
+    eq([items(), String(say()).startsWith("Went on with pull request 41: the next step was Loki's own, ")], [2, true], "a try that left fewer open is followed by one more");
+  } finally {
+    end();
   }
 });
 // Plant: sweepAsk judging a database server's rows by this machine's process ids.

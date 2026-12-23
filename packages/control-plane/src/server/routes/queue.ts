@@ -987,7 +987,7 @@ export function hubStartIssues(ctx: RouteCtx, body: unknown): QueueResult | null
   const ownerName = known?.ownerName ?? (/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/.test(repo) ? repo : null);
   if (!ownerName) return bad("repo must be owner/name of a GitHub repository");
   const issues = m.b.numbers.map((n) => {
-    const r = enqueueHubStart(ctx.sqlite!, { ref: `${ownerName}#${n}`, opts: m.b.per_run_usd === null ? {} : { budget: m.b.per_run_usd }, via: "start-issues" });
+    const r = enqueueHubStart(ctx.sqlite!, { ref: `${ownerName}#${n}`, opts: { ...(m.b.per_run_usd === null ? {} : { budget: m.b.per_run_usd }), tries: (body as { tries?: unknown }).tries }, via: "start-issues" });
     return r.status === 200 || r.status === 201
       ? { number: n, status: "queued", reason: r.body.deduped ? "already in the queue" : null, code: r.body.deduped ? "deduped" : null, item_id: (r.body.item as QueueItemOut).id }
       : { number: n, status: "refused", reason: String(r.body.error ?? "not queued"), code: String(r.body.code ?? "refused") };

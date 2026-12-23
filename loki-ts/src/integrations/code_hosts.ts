@@ -4,6 +4,7 @@ import { HOST_CALLS } from "./adapter.ts";
 import type { HostCall, SourceControlAdapter } from "./adapter.ts";
 import { githubAdapter, realGh } from "./github.ts";
 import { NO_LIST, plainGit } from "./git_plain.ts";
+import { NO_THREADS } from "./forgejo.ts";
 import { ghHost, loginCommand } from "../util/code_host.ts";
 import { OTHER_HOSTS, otherHostFor } from "./other_hosts.ts";
 import { runCodeHostConformance } from "./code_host_conformance.ts";
@@ -44,7 +45,7 @@ export async function codeHostTest(name: string, _cwd: string, env: NodeJS.Proce
   const other = OTHER_HOSTS.find((h) => h.system === name);
   if (other) {
     const key = other.secretNames?.find((n) => (env[n] ?? "").trim() !== "");
-    return key ? { ok: true, note: `a key is set in ${key}. ${other.system} itself was not called here, so its calls are run only against a stand-in.` } : { ok: false, note: `no key is set. Set ${other.secretNames?.[0] ?? "its key"} in the environment.` };
+    return key ? { ok: true, note: `a key is set in ${key}. ${other.system} itself was not called here, so its calls are run only against a stand-in.${other.system === "forgejo" ? ` ${NO_THREADS}` : ""}` } : { ok: false, note: `no key is set. Set ${other.secretNames?.[0] ?? "its key"} in the environment.` };
   }
   if (name !== "git") return { ok: false, note: `there is no code host named ${name}` };
   const rows = await runCodeHostConformance("git", env);

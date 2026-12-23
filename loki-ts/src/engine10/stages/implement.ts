@@ -23,7 +23,7 @@ import { NAMED_SITE_LINE, namedSites, namedSitesEnabled, type ContinueRecord, as
 import { INTERRUPTED_BRIEF, interruptedSession, planChain, readSessionId } from "../../runner/session_resume.ts"; import { FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, runNames } from "../../util/intent_card.ts";
 import { routerEnabled } from "../../runner/router/flag.ts";
 import { buildModelNow, buildPin, envOverride, redoOnNext } from "../../runner/router/policy.ts";
-import { bareRun, defaultBudgetsOn, noProgressRounds, type EventType, type ImplementExit, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult, type TestMap, type TestRef, taskBlock } from "../types.ts";
+import { bareRun, defaultBudgetsOn, noProgressRounds, type ImplementExit, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult, type TestMap, type TestRef, taskBlock } from "../types.ts";
 import { safeGit } from "../../util/safe_git.ts"; import { maskForModel } from "../../util/redact.ts"; import { runPickedChoice, sha256 } from "./seal.ts";
 import { adviceBlock, assumptionOf, consultEnabled, judge, neverStopActive, runConsult, type NeverStopRecord } from "../../features/opus_consult.ts"; import { currentDiff } from "../../runner/session_resume.ts";
 import { assumptionsBlock, rankedRemedyBlock, rankedRemedyEnabled } from "../../features/spec_ambiguity.ts";
@@ -83,7 +83,7 @@ export function reviewUsd(repoDir: string, xr: { cost_iteration?: string } | nul
 function discardRead(ctx: RunContext, xr: { cost_iteration?: string } | null, costs: string[]): void {
   if (!xr?.cost_iteration) return;
   costs.push(xr.cost_iteration);
-  try { ctx.emit("review.discarded" as EventType, "implement", { cost_iteration: xr.cost_iteration }); } catch { /* the split is a record only */ }
+  try { ctx.emit("review.discarded", "implement", { cost_iteration: xr.cost_iteration }); } catch { /* the split is a record only */ }
 }
 /** The one resume text of a proof-loop round: the independent reviewer's whole findings first, then Loki's unmet acceptance lines. "" when both are empty. */
 export function combinedHandBack(found: string[], unmetText: string): string {

@@ -215,7 +215,7 @@ function proofMark(n: Need) {
   if (!n.lines) return null;
   const p = n.lines.label === "TAMPERED" ? undefined : n.proof;
   const label = proofWord(p ? p.label : labelText(n.lines.label)), count = p ?? n.promises;
-  return label ? <Proof label={label} {...(count?.total ? { n: count.proven, total: count.total } : {})} unchecked={sigUnchecked(p)} /> : null;
+  return label ? <Proof label={label} {...(count?.total ? { n: count.proven, total: count.total } : {})} unchecked={sigUnchecked(p)} missing={n.proof?.missing} /> : null;
 }
 
 function Why({ n }: { n: Need }) {
@@ -225,8 +225,7 @@ function Why({ n }: { n: Need }) {
   return !n.short && said !== n.why ? <Tip text={n.why}>{line}</Tip> : line;
 }
 /** The server's sentence on a card Loki takes itself. */
-const selfOf = (n: Need): string | null => (n as Need & { by_itself?: string | null }).by_itself ?? null;
-const factsOf = (n: Need): string => [repoName(n.repo), selfOf(n) ?? n.short ?? firstSentence(n.why, 60)].filter(Boolean).join(" \u00b7 ");
+const factsOf = (n: Need): string => [repoName(n.repo), n.by_itself ?? n.short ?? firstSentence(n.why, 60)].filter(Boolean).join(" \u00b7 ");
 
 /** What a need is waiting for, drawn in the side panel: its question, its result and what to do now, its items, its promises, its reading and the buttons the server listed. */
 function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /** reads the list again: one of several things in the panel was done */ again: () => void; onClose: () => void }) {
@@ -245,7 +244,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
     <SidePanel held title={<span className="lk-mark"><Icon id={icon} tone={tone} /><span>{GROUP_WORDS[g]}</span></span>} full={n.link} onClose={onClose}>
       <div>
         <h3 className="lk-say lk-long">{titleOf(n)}</h3>
-        {selfOf(n) ? <p className="lk-sm lk-long">{selfOf(n)}</p> : null}
+        {n.by_itself ? <p className="lk-sm lk-long">{n.by_itself}</p> : null}
         <p className="lk-facts">{proofMark(n)}{n.risk ? <Tag icon={n.risk.tier === "high" ? "alert" : undefined} tone={n.risk.tier === "high" ? "bad" : undefined}>{TIER_WORD[n.risk.tier]}</Tag> : null}{rec ? <Tag icon="alert" tone="warn">{rec}</Tag> : null}{n.repo ? <span>{repoName(n.repo)}</span> : null}{n.at ? <Time at={n.at} /> : null}</p>
       </div>
       {asked ? <section className="lk-field"><h3 className="lk-label">The work is paused until you answer</h3><QuestionCard card={n.question!} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={finish} /></section> : (
@@ -400,7 +399,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
   }).filter((g) => g.count > 0 || g.rows.length > 0);
   groups.unshift(...heads);
   const columns: Column<Need>[] = [
-    { key: "what", label: "What", cell: (n, ctx) => { const [i, t] = GROUP_MARK[groupOf(n)], row = <span className="lk-line">{ctx.slot(<Icon id={i} tone={t} />)}<a className="lk-name lk-cut lk-long" href={n.link}>{titleOf(n)}</a>{n.goal ? <Tag>Long goal</Tag> : null}{n.repeats && n.repeats > 1 ? <Tag>{n.repeats} times</Tag> : null}</span>; return selfOf(n) ? <div>{row}<div className="lk-f3 lk-sm lk-long">{selfOf(n)}</div></div> : row; } },
+    { key: "what", label: "What", cell: (n, ctx) => { const [i, t] = GROUP_MARK[groupOf(n)], row = <span className="lk-line">{ctx.slot(<Icon id={i} tone={t} />)}<a className="lk-name lk-cut lk-long" href={n.link}>{titleOf(n)}</a>{n.goal ? <Tag>Long goal</Tag> : null}{n.repeats && n.repeats > 1 ? <Tag>{n.repeats} times</Tag> : null}</span>; return n.by_itself ? <div>{row}<div className="lk-f3 lk-sm lk-long">{n.by_itself}</div></div> : row; } },
     { key: "why", label: "Why", w: 264, from: 1280, cell: (n) => <Why n={n} /> },
     { key: "repo", label: "Repository", w: 148, from: 1280, cell: (n) => <RepoName repo={n.repo} /> },
     { key: "by", label: "Asked by", w: 112, from: 1400, cell: (n) => (n.asked_by ? <Person name={n.asked_by} /> : "") },

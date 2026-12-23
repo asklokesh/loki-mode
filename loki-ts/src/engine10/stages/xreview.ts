@@ -22,7 +22,7 @@ import { isClaudeModel, labelSessionModel, noteRoleModel, PROVIDER_DEFAULT_MODEL
 import { cleanQuoted, maskOutbound } from "../../util/redact.ts";
 import { askedLineOf, placeOf, type FindingPlace } from "../quoted.ts";
 export type { FindingPlace } from "../quoted.ts";
-import { backstopS, type EventType, type RunContext, type Verdict, type Wanted } from "../types.ts";
+import { backstopS, type RunContext, type Verdict, type Wanted } from "../types.ts";
 import { carriedFindings, defectId, findingKey, storedDefects, type Defect, type Verified } from "../../util/label_gate.ts";
 export type ReviewLevel = "pass" | "flag" | "block" | "not_run";
 /** E10 label trust (#717): the kind a reviewer gives each reason. DEFECT, UNMET and a reason with no kind (or a kind this build does not know: fail-safe) hold the label: a DEFECT or a reason with no kind through the ledger of reviewer findings (defectsOf, util/label_gate.ts openDefects), UNMET through its two readers rule in seal.ts. LIMIT (a coverage limit, something it could not check), INFO (an observation that states no defect) and QUESTION are recorded as notes and never hold. */
@@ -533,7 +533,7 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
 function emitReviewCost(ctx: RunContext, costId: string, early: boolean): void {
   let usd: unknown;
   try { usd = (JSON.parse(readFileSync(join(ctx.repoDir, ".loki", "metrics", `result-cost-${costId}.json`), "utf8")) as { total_cost_usd?: unknown }).total_cost_usd; } catch { /* no file: the price was not measured */ }
-  try { ctx.emit("review.cost" as EventType, null, { cost_iteration: costId, early, ...(typeof usd === "number" && Number.isFinite(usd) && usd >= 0 ? { usd } : {}) }); } catch { /* the split is a record only */ }
+  try { ctx.emit("review.cost", null, { cost_iteration: costId, early, ...(typeof usd === "number" && Number.isFinite(usd) && usd >= 0 ? { usd } : {}) }); } catch { /* the split is a record only */ }
 }
 /** The same finding as the ledger sees it (label_gate.ts findingKey): the note of a receipt and the whole reason it came from read the same. */
 export const sameFinding = (a: string, b: string): boolean => findingKey(reviewNoteBody(a)) === findingKey(reviewNoteBody(b));

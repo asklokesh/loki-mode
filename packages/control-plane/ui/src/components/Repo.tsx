@@ -16,7 +16,7 @@ import { Journeys } from "./Journeys";
 import { IssuesCard } from "./RepoIssues";
 import { DAY30, readAllWork } from "./Repos";
 import { useFrame } from "./Shell";
-import { Empty, ErrorNote, Money, Note, Proof, StateMark, Time, proofWord, missingOn } from "./Status";
+import { Empty, ErrorNote, Money, Note, Proof, StateMark, Time, proofWord } from "./Status";
 import { DataTable, type Column } from "./Table";
 import { VerifySetup } from "./VerifySetup";
 import { Holes } from "./Holes";
@@ -61,7 +61,7 @@ function knowledgeCard(d: RepoData): ReactNode {
 const columnsOf = (items: readonly WorkItem[]): Column<WorkItem>[] => [
   { key: "work", label: "Work", cell: (w) => <><a className="lk-name lk-cut lk-long" href={workHref(w)}>{workTitle(w)}</a>{w.issue_ref ? <span className="lk-f3 lk-xs lk-line">{w.issue_ref}</span> : null}</> },
   { key: "state", label: "Now", w: 152, cell: (w) => (w.state ? <StateMark state={w.state} /> : <span className="lk-f3">-</span>) },
-  { key: "proof", label: "Proof", w: items.some((w) => sigUnchecked(w.proof) || missingOn(w.proof) !== undefined) ? 336 : 200, from: 1280, cell: (w) => (w.proof ? <Proof label={proofWord(w.proof.label)!} n={w.proof.proven} total={w.proof.total} over={w.state === "merged" || w.state === "closed"} unchecked={sigUnchecked(w.proof)} missing={missingOn(w.proof)} /> : <span className="lk-f3">-</span>) },
+  { key: "proof", label: "Proof", w: items.some((w) => sigUnchecked(w.proof) || w.proof?.missing !== undefined) ? 336 : 200, from: 1280, cell: (w) => (w.proof ? <Proof label={proofWord(w.proof.label)!} n={w.proof.proven} total={w.proof.total} over={w.state === "merged" || w.state === "closed"} unchecked={sigUnchecked(w.proof)} missing={w.proof.missing} /> : <span className="lk-f3">-</span>) },
   { key: "attempts", label: "Attempts", w: 96, num: true, from: 1280, cell: (w) => w.attempts },
   { key: "spent", label: "Spent", w: 104, num: true, cell: (w) => <Money usd={w.cost_usd_total} missing="not measured" /> },
   { key: "last", label: "Last attempt", w: 120, cell: (w) => <Time at={w.latest.started_at} /> },

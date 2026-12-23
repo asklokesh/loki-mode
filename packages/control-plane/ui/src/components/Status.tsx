@@ -51,8 +51,6 @@ const PROOF: Record<ProofLabel, { icon: IconId; tone: Tone; why: string }> = {
   "Not checked yet": { icon: "dash", tone: "f3", why: "Checking happens at the end" },
   "Did not start": { icon: "x", tone: "bad", why: "The last start did not happen" },
 };
-/** What the server says is missing on a row whose promises are all met (work_index.ts proofMissing): null when the run names nothing, undefined on every other row. */
-export const missingOn = (p: object | null | undefined): string | null | undefined => (p as { missing?: string | null } | null | undefined)?.missing;
 /** The sentence after the word, when every promise is met and the word is still not a pass; "" otherwise. The server's export words it the same (work_index.ts). */
 export function metWords(label: ProofLabel | undefined, n: number, total: number, missing: string | null | undefined): string {
   if (missing === undefined || (label !== "Not proven" && label !== "Failed") || total <= 0 || n < total) return "";

@@ -42,6 +42,7 @@ import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
 import { endpointRefusal, setPolicy } from "../../../../../loki-ts/src/util/company_endpoints.ts";
 import { policyFor } from "../../db/endpoints.ts";
 import { stoppedFor } from "../stopper.ts";
+import { closedNothing } from "./backlog.ts";
 import { wideNeeds } from "./wide.ts";
 import { goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
 import { and, eq, inArray } from "drizzle-orm";
@@ -49,7 +50,7 @@ import { within } from "../../db/company.ts";
 import { prOutcomes, workAcks, workIndex } from "../../db/schema.ts";
 import { audit } from "../audit.ts";
 import { actorLabel } from "../actor.ts";
-import { proofSaid, refreshRuns, sigOf, syncWork, waitingRows, type IndexRow, type SigState } from "../work_index.ts";
+import { proofMissing, proofSaid, refreshRuns, sigOf, syncWork, waitingRows, type IndexRow, type SigState } from "../work_index.ts";
 import { goalInRepo } from "./programs.ts";
 import { holeNeeds } from "./holes.ts";
 import { actRefusal, mayAct } from "./decisions.ts";
@@ -378,7 +379,7 @@ export function groupOfNeed(n: Need): NeedGroup {
   return "yes";
 }
 /** Why a piece waits, in a few words, from what the index holds. */
-function shortOfRow(r: IndexRow, sig: SigState): string {
+function shortOfRow(r: IndexRow, sig: SigState, missing?: string | null): string {
   if (r.harm === "record") return "record changed after it was signed";
   if (r.harm === "refused") return "asked for places it may not reach";
   if (r.harm === "secret") return "secret in the change";
@@ -386,9 +387,9 @@ function shortOfRow(r: IndexRow, sig: SigState): string {
     case "answer": return "work is paused until you answer";
     case "decide": return "items need your yes";
     case "review": case "look": {
-      const said = [proofSaid(r.proofLabel, r.proofProven, r.proofTotal, sig), r.risk ? TIER_WORDS[r.risk] : null].filter(Boolean).join(" · ");
-      // shortText cuts at a comma, which would drop that the signature was not checked
-      return r.proofLabel === "verified" && sig === "not_checked" ? said : shortText(said);
+      const said = [proofSaid(r.proofLabel, r.proofProven, r.proofTotal, sig, missing), r.risk ? TIER_WORDS[r.risk] : null].filter(Boolean).join(" · ");
+      // shortText cuts at a comma, which would drop that the signature was not checked, or what is still missing
+      return missing !== undefined || (r.proofLabel === "verified" && sig === "not_checked") ? said : shortText(said);
     }
     case "start_again": return "stopped, Loki can go on";
     case "next_step": return "ended with a next step";
@@ -506,11 +507,7 @@ function byItself(ctx: RouteCtx, slots: readonly NeedSlot[]): Map<string, string
     if (t.last_say?.startsWith(`Pull request ${pr[2]} waits for you`) || t.last_say?.startsWith("Not started")) continue;
     if (sqlite.query("select 1 from comment_acts where org_id = ? and pr_url = ? and words_sha = ?").get(org, run!.pr, createHash("sha256").update(`turn:${row.latestRun}`).digest("hex"))) continue;
     // a try that closed nothing more than the one before it is not followed by another
-    const before = sqlite.query("select a.source_id s, a.run_id r from work_runs a join runs n on n.source_id = a.source_id and n.run_id = a.run_id where a.work_id = (select work_id from work_runs where source_id = ?1 and run_id = ?2) and not (a.source_id = ?1 and a.run_id = ?2) order by n.started_at desc limit 1").get(row.latestSource, row.latestRun) as { s: string; r: string } | null;
-    if (before) {
-      const was = resultLines(db, before.s, before.r, "open")?.left_count;
-      if (was === undefined || x.lines.left_count >= was) continue;
-    }
+    if (closedNothing(db, row.latestSource, row.latestRun, x.lines.left_count)) continue;
     const held = { ...process.env };
     setPolicy(held, policyFor(db, org));
     if (endpointRefusal(modelEndpoint(run!.provider ?? "claude", held), held) !== null) continue;
@@ -732,12 +729,12 @@ export function mount(ctx: RouteCtx): void {
       if (!n) continue;
       // its button stays, as a plain one: the press is not needed
       if (s.self) Object.assign(n, { by_itself: s.self, actions: n.actions.map((a) => (a.id === "start_again" ? { ...a, primary: false } : a)) });
-      const row = s.row, ask = row?.askedBy ?? null, sig: SigState = row ? sigOf(db, row.latestSource, row.latestRun) : "not_checked";
+      const row = s.row, ask = row?.askedBy ?? null, sig: SigState = row ? sigOf(db, row.latestSource, row.latestRun) : "not_checked", missing = row ? proofMissing(db, row) : undefined;
       out.push({
         ...n, group: s.group, cause_key: s.cause ? `${(s.repo ?? "").toLowerCase()}|${s.cause}` : null, repeats: s.repeats, ...(s.repeats > 1 ? { members: s.members, title: `${s.repeats} starts stopped`, short: shortText(shortOfRow(row!, sig)) } : {}),
-        asked_by: ask, owner: ask, stale: s.group === "old", due_at: s.due, ...(row ? { short: s.repeats > 1 ? shortText(shortOfRow(row, sig)) : n.short ?? shortOfRow(row, sig),
+        asked_by: ask, owner: ask, stale: s.group === "old", due_at: s.due, ...(row ? { short: s.repeats > 1 ? shortText(shortOfRow(row, sig)) : n.short ?? shortOfRow(row, sig, missing),
           // the proof the list of work shows; a card without the run's lines carries none
-          ...(n.lines && s.repeats < 2 ? { proof: { label: row.proofLabel, proven: row.proofProven, total: row.proofTotal, sig } } : {}), promises: row.waitingOn === "review" || row.waitingOn === "decide" || row.state === "ready" ? { proven: row.proofProven, total: row.proofTotal } : null } : {}),
+          ...(n.lines && s.repeats < 2 ? { proof: { label: row.proofLabel, proven: row.proofProven, total: row.proofTotal, sig, ...(missing !== undefined ? { missing } : {}) } } : {}), promises: row.waitingOn === "review" || row.waitingOn === "decide" || row.state === "ready" ? { proven: row.proofProven, total: row.proofTotal } : null } : {}),
       });
     }
     out.splice(0, out.length, ...withWritten(ctx, gated(ctx, out), canAct));
