@@ -206,7 +206,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
               summary={phoneRows} onNeedMore={() => { if (w.hasMore && !w.loading) w.more(); }} />
             {w.hasMore ? <div ref={sentinel} aria-hidden="true" data-testid="more-sentinel" /> : null}
             {w.loading && w.data ? <p className="lk-f3 lk-sm" role="status">Loading</p> : null}
-            {w.data && !w.hasMore && w.data.total > 0 ? <p className="lk-f3 lk-sm">{countText(w.data.total)} in all</p> : null}
+            {w.data && !w.hasMore && w.data.total > 0 ? <p className="lk-pad lk-f3 lk-sm">{countText(w.data.total)} in all</p> : null}
           </div>
           {openItem && !phone ? <WorkPanel i={openItem} onClose={() => put({ open: null }, true)} /> : null}
         </>
