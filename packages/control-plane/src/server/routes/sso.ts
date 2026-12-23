@@ -16,7 +16,7 @@ import { apiTokens, memberships, orgInvites, orgs, ssoRequests, users } from "..
 import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, USER_ID } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
-import { cameTo, hubAddress } from "./door.ts";
+import { cameTo, hubAddress, mayMakeSignIn } from "./door.ts";
 import { checkCaps, listCaps, setCap, spent } from "../../db/caps.ts";
 import { heldTo, holdTo } from "../../db/company.ts";
 import { listEndpoints, policyFor, setCheckerCount, setEndpoint } from "../../db/endpoints.ts";
@@ -116,6 +116,7 @@ async function samlAnswer(p: Provider, response: string, started: Started): Prom
 // The link carries the secret; the store keeps only its sha256. One use (the update that sets used_at wins), a role at or below the inviter's own, and
 // an end the inviter chooses and sees. Taken back by the person who made it or any admin of the organisation. Every step is in the audit list.
 const RANK: Record<string, number> = { viewer: 1, member: 2, operator: 3, admin: 4, owner: 5 };
+const LIMITED = "a connected computer, or a token limited to less than its role, makes no invite or sign-in link; use your own sign-in";
 const DEFAULT_INVITE_HOURS = 72, MAX_INVITE_HOURS = 720;
 const sha = (v: string): string => createHash("sha256").update(v).digest("hex");
 const INVITE = /^([0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/;
@@ -288,6 +289,7 @@ export function mount(ctx: RouteCtx): void {
     if (!b) return c.json({ error: "a JSON object is required", code: "bad_body" }, 400);
     const role = typeof b.role === "string" ? b.role : "", hours = b.expires_hours === undefined ? DEFAULT_INVITE_HOURS : b.expires_hours;
     const refuse = (why: string, status: 400 | 403 | 409): Response => { audit(db, { kind: "invite.create", target: org, result: "refused", detail: why, org }); return c.json({ error: why, code: "refused" }, status); };
+    if (!mayMakeSignIn(db, a)) return refuse(LIMITED, 403);
     const no = inviteRefusal(db, org); if (no) return refuse(no, 409);
     if (!(GIVEN_ROLES as readonly string[]).includes(role)) return refuse(`role must be one of ${GIVEN_ROLES.join(", ")}`, 400);
     if ((RANK[role] ?? 9) > (RANK[a && a.kind !== "owner" ? a.role : "owner"] ?? 0)) return refuse(`you cannot invite someone as ${role}: that is more than your own role`, 403);
@@ -315,6 +317,7 @@ export function mount(ctx: RouteCtx): void {
   app.post("/v1/org/members/:user/link", async (c) => {
     const org = orgAsked(c), user = c.req.param("user"), b = (await json(c)) ?? {}, hours = b.expires_hours === undefined ? DEFAULT_INVITE_HOURS : b.expires_hours;
     const refuse = (why: string, status: 400 | 403 | 409): Response => { audit(db, { kind: "link.create", target: user, result: "refused", detail: why, org }); return c.json({ error: why, code: "refused" }, status); };
+    if (!mayMakeSignIn(db, currentActor())) return refuse(LIMITED, 403);
     const m = db.select().from(memberships).where(and(eq(memberships.orgId, org), eq(memberships.userId, user))).get();
     if (!m) return refuse(`${user} is not a member of ${org}`, 400);
     if (isRequired(db, org)) return refuse("Company sign-in is required here, so people come in through it and there are no sign-in links.", 409);

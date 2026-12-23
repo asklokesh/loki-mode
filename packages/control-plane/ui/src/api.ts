@@ -492,8 +492,9 @@ export async function readAsk(id: string, secret: string): Promise<{ state: "wai
 }
 /** What the Hub holds for the person to answer: a browser asking to open the Hub, or a computer asking to use it as them. */
 export interface PendingAsk { id: string; kind: "browser" | "computer"; code: string; program: string; name: string; asked_at: string }
-export const getAsks = (): Promise<{ asks: PendingAsk[] }> => get("/v1/open/asks");
-export const answerAsk = (id: string, allow: boolean): Promise<unknown> => sendJson("POST", `/v1/open/asks/${encodeURIComponent(id)}`, { allow });
+/** code: the one of the computer being connected; a person is shown that ask alone, the owner every browser's. */
+export const getAsks = (code?: string): Promise<{ asks: PendingAsk[] }> => get(`/v1/open/asks${code ? `?code=${encodeURIComponent(code)}` : ""}`);
+export const answerAsk = (id: string, allow: boolean, code?: string): Promise<unknown> => sendJson("POST", `/v1/open/asks/${encodeURIComponent(id)}`, { allow, ...(code ? { code } : {}) });
 /** An invite, as the link names it. */
 export interface InviteInfo { state: "open" | "used" | "taken back" | "ended"; org: string; org_name: string; role: string; ends_at: string; by: string }
 export async function getInviteInfo(token: string): Promise<InviteInfo | "restarting" | null> {

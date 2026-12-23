@@ -933,11 +933,20 @@ await leg("the network app takes neither the Hub's token nor a browser's sign-in
   eq([(await f("GET", "/v1/whoami", { tok: ids.ada.token, host: "evil.example" })).status, (await f("GET", "/auth/door", { host: "10.9.9.9" })).status, (await f("GET", "/auth/door")).json.shared], [403, 403, true], "an unknown Host is refused");
   eq([(await f("GET", `/open/${new URL(auth.openLink("http://x", OWNER)).pathname.slice(6)}`)).status === 302, (await f("POST", "/open/ask", { body: { kind: "browser", name: "x" } })).json.code, (await f("GET", "/v1/share", { tok: ids.ada.token })).status], [false, "not_this_machine", 403], "no link, no browser ask, no share switch here");
   const a = await f("POST", "/open/ask", { body: { kind: "computer", name: "Ann's laptop" } });
-  eq([a.status, (await f("GET", "/v1/open/asks", { tok: ids.ada.token })).json.asks.length], [200, 1], "a computer asks; a signed-in person sees it");
+  const ada = ten.createToken(t.db, { orgId: "acme", name: "signin-ada", userId: "ada", expiresMs: 3_600_000 }), asksFor = async (tok: string, code?: string) => ((await f("GET", `/v1/open/asks${code ? `?code=${code}` : ""}`, { tok })).json.asks ?? []).length;
+  eq([a.status, await asksFor(ada.token, a.json.code), await asksFor(ada.token), await asksFor(ids.bob.token, a.json.code)], [200, 1, 0, 0], "a computer asks; a signed-in person sees it by its code only");
   const two = await f("POST", "/open/ask", { body: { kind: "computer", name: "Bo's laptop" } }); eq([two.status, two.json.code !== a.json.code, (await f("GET", "/auth/door")).json.setup, audits().length], [200, true, false, 0], "a second computer waits beside it; no set-up is offered here; a question from the network fills no audit log");
-  eq([(await f("GET", "/v1/open/asks", { tok: ids.svc.token })).status, (await f("POST", `/v1/open/asks/${a.json.id}`, { tok: ids.ada.token, body: { allow: true } })).status], [403, 200], "a service token may not answer; a person may");
+  eq([(await f("GET", "/v1/open/asks", { tok: ids.svc.token })).status, (await f("POST", `/v1/open/asks/${a.json.id}`, { tok: ids.ada.token, body: { allow: true, code: a.json.code } })).status], [403, 403], "neither a service token nor a person's API token answers");
+  const bo = ten.createToken(t.db, { orgId: "beta", name: "signin-bob", userId: "bob" }).token, say = async (tok: string, id: string, body: unknown) => (await f("POST", `/v1/open/asks/${id}`, { tok, body })).status;
+  eq([await say(bo, a.json.id, { allow: true }), await say(bo, a.json.id, { allow: false, code: "AAA-AAA" })], [404, 404], "without its code an ask is neither allowed nor refused");
+  eq(await say(ada.token, a.json.id, { allow: true, code: a.json.code }), 200, "a sign-in with the code answers");
   const got = await f("GET", `/open/ask/${a.json.id}`, { headers: { "x-ask-secret": a.json.secret } });
   ok(got.json.state === "allowed" && /^lkt_/.test(got.json.token), `computer token ${got.text}`);
+  eq([(t.db.$client.query("select expires_at e from api_tokens where name like 'computer-%'").get() as { e: string | null }).e, await say(got.json.token, two.json.id, { allow: true, code: two.json.code })], [ada.expires_at, 403], "the computer ends when the approving sign-in does, and lets no further computer in");
+  const c = (await f("POST", "/open/ask", { body: { kind: "computer", name: "Cy" } })).json;
+  for (let i = 0; i < 5; i++) await say(bo, c.id, { allow: true, code: "AAA-AAA" });
+  eq(await say(ada.token, c.id, { allow: true, code: c.code }), 404, "a few wrong codes end the ask");
+  eq([(await f("POST", "/v1/org/invites", { tok: got.json.token, body: { role: "viewer" } })).status, (await f("POST", "/v1/org/invites", { tok: ten.createToken(t.db, { orgId: "acme", name: "narrow", userId: "ada", scopes: ["org:admin"] }).token, body: { role: "admin" } })).status], [403, 403], "neither a computer nor a narrowed token makes a sign-in for anybody");
   eq([(await f("GET", "/v1/whoami", { tok: got.json.token })).status, (await f("GET", "/v1/sessions", { tok: ids.ada.token })).json.sessions.some((x: { kind: string }) => x.kind === "computer")], [200, true], "the computer acts as the person, and the list shows it");
 });
 await leg("sessions: the owner's browsers are listed, one ends, and DELETE /v1/sessions ends every one, the current too; a person ends their own sign-ins only", async () => {
