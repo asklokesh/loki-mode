@@ -15,7 +15,7 @@ import { currentLabel } from "../engine10/types.ts";
 import { wideOfChange } from "../wide/types.ts";
 import { causeOf, kindOfRun, rowsOf } from "./compute.ts";
 import { settledOf, stayedOf } from "./kept.ts";
-import { stageRows, type PieceTimes, type StageCost, type StageSpan, type StagesAnswer } from "./stages.ts";
+import { stageRows, type PieceTimes, type RunStep, type StageCost, type StageSpan, type StagesAnswer } from "./stages.ts";
 import { lastDays, type Deploy, type Facts, type Piece, type Pr, type Try } from "./types.ts";
 
 /** The pull request a run opened, as the repository record last read it. */
@@ -61,18 +61,30 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
   return { now: iso, pieces: [...groups.values()], deploys, ship_records: lines.length > 0 ? 1 : 0, read_at: { runs: iso, prs: [...outcomes.values()].map((o) => o.read_at).sort().pop() ?? null }, late: [], removed_runs: 0 };
 }
 
-/** The dollars of one run, one entry per cost event. A session that asked for its own agents says so on its session.started. */
+/** The dollars and tokens of one run, one entry per cost event. A session that asked for its own agents says so on its session.started. */
 function costsOf(run: string, events: ReturnType<typeof readEvents>): StageCost[] {
   const own = new Set(events.filter((e) => e.type === "session.started" && !!e.data["ultracode"]).map((e) => e.data["session_id"]));
   return events.filter((e) => e.type === "cost").map((e) => {
-    const { session_id, usd, duration_ms, source } = e.data;
+    const { session_id, usd, duration_ms, source, input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens } = e.data;
+    // one of the four missing means the split was not measured
+    const tokens = typeof input_tokens === "number" && typeof cache_read_tokens === "number" && typeof cache_creation_tokens === "number" && typeof output_tokens === "number"
+      ? { fresh: input_tokens, read: cache_read_tokens, written: cache_creation_tokens, out: output_tokens }
+      : null;
     // an unpriced session is written as a placeholder zero: not a measured figure
     const measured = typeof usd === "number" && !(source === "cli-invoker-unmetered" && usd === 0);
-    return { run, stage: e.stage ?? "", session: typeof session_id === "string" ? session_id : "", usd: measured ? usd : null, seconds: typeof duration_ms === "number" ? duration_ms / 1000 : null, own_agents: own.has(session_id) };
+    return { run, stage: e.stage ?? "", session: typeof session_id === "string" ? session_id : "", usd: measured ? usd : null, seconds: typeof duration_ms === "number" ? duration_ms / 1000 : null, own_agents: own.has(session_id), tokens };
   });
 }
 
-/** Where the time and dollars of the pieces delivered in the last `days` went, from this checkout's run logs. Nothing here records when work was asked for, so that
+/** How each run began, one entry per work.step event of its log. */
+function stepsOf(run: string, events: ReturnType<typeof readEvents>): RunStep[] {
+  return events.filter((e) => e.type === "work.step").flatMap((e) => {
+    const { step } = e.data;
+    return typeof step === "string" ? [{ run, step }] : [];
+  });
+}
+
+/** Where the time, dollars and tokens of the pieces delivered in the last `days` went, from this checkout's run logs. Nothing here records when work was asked for, so that
  *  moment stays null and the wait before a start is not measured. Live is the first deploy of the piece at or after the merge that the ship record calls live. */
 export function localStages(repoDir: string, days = 30, now: number = Date.now()): StagesAnswer {
   const facts = localFacts(repoDir, now);
@@ -81,6 +93,7 @@ export function localStages(repoDir: string, days = 30, now: number = Date.now()
   const dirs = new Map(repoRuns(repoDir).map((r) => [r.id, r.dir] as const));
   const pieces: PieceTimes[] = [], spans: StageSpan[] = [], fullSuite: { run: string; seconds: number }[] = [];
   const costs: StageCost[] = [];
+  const steps: RunStep[] = [];
   for (const p of facts.pieces.filter((x) => delivered.has(x.id))) {
     const merged = p.pr?.merged_at ?? null;
     const live = merged === null ? [] : facts.deploys.filter((d) => d.piece_id === p.id && d.status === "live" && Date.parse(d.at) >= Date.parse(merged)).map((d) => d.at).sort();
@@ -92,6 +105,7 @@ export function localStages(repoDir: string, days = 30, now: number = Date.now()
       const run = `${t.source_id}/${t.run_id}`;
       const events = readEvents(join(dir, "events.jsonl"));
       costs.push(...costsOf(run, events));
+      steps.push(...stepsOf(run, events));
       for (const e of events) {
         if ((e.type !== "stage.completed" && e.type !== "stage.failed") || !e.stage) continue;
         const data = e.data as { duration_s?: unknown; checks?: unknown } | undefined;
@@ -111,5 +125,5 @@ export function localStages(repoDir: string, days = 30, now: number = Date.now()
       const priced = dir ? costsOf(run, readEvents(join(dir, "events.jsonl"))).flatMap((c) => (c.usd === null ? [] : [c.usd])) : [];
       return { run, usd: priced.length ? priced.reduce((n, usd) => n + usd, 0) : null };
     });
-  return stageRows(pieces, spans, fullSuite, costs, notDelivered);
+  return stageRows(pieces, spans, fullSuite, costs, notDelivered, steps);
 }

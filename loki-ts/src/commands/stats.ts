@@ -7,7 +7,7 @@ import { lokiDir } from "../util/paths.ts";
 import { repoRuns } from "../util/repo_record.ts";
 import { BOLD, NC } from "../util/colors.ts";
 import { localStages } from "../measures/local.ts";
-import type { StagesAnswer } from "../measures/stages.ts";
+import { tokensSay, type StagesAnswer } from "../measures/stages.ts";
 import { readEvents } from "../engine10/events.ts";
 import { labelVersionOf, labelVersionWords } from "../engine10/types.ts";
 import { contextRecallMedian } from "../util/context_pack.ts";
@@ -98,7 +98,11 @@ function renderStages(a: StagesAnswer): string {
   const lines = [a.say, ""];
   for (const r of a.rows) {
     lines.push(`  ${padRight(r.name, 46)}${padRight(r.text, 16)}${padRight(r.whose === "Loki" ? dollars(r.usd) : "", 18)}${padRight(r.share_pct === null ? "" : `${r.share_pct}%`, 6)}n=${r.n}`);
-    for (const b of r.parts ?? []) lines.push(`    ${padRight(b.name, 44)}${padRight(b.minutes === null ? nm : `${b.minutes} min`, 16)}${padRight(dollars(b.usd), 18)}${padRight(b.share_pct === null ? "" : `${b.share_pct}%`, 6)}sessions=${b.sessions}`);
+    for (const b of r.parts ?? []) {
+      lines.push(`    ${padRight(b.name, 44)}${padRight(b.minutes === null ? nm : `${b.minutes} min`, 16)}${padRight(dollars(b.usd), 18)}${padRight(b.share_pct === null ? "" : `${b.share_pct}%`, 6)}sessions=${b.sessions}`);
+      const tokens = tokensSay(b);
+      if (tokens) lines.push(`      ${tokens}`);
+    }
     if (r.note) lines.push(`    ${r.note}`);
     if (r.longest && r.do) lines.push(`    ${r.do.say}`);
   }
@@ -119,7 +123,7 @@ const STATS_HELP = [
   "",
   "Usage: loki stats stages | --outcomes | --metering [options]",
   "",
-  "  stages          Where the time and dollars of the work delivered in the last 30 days went, one line per part,",
+  "  stages          Where the time, dollars and tokens of the work delivered in the last 30 days went, one line per part,",
   "                  from this repository's runs on this computer (no Hub needed); takes --json",
   "",
   "Options:",
