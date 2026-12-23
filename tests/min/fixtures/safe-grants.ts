@@ -24,7 +24,7 @@ app.use("*", (c, next) => {
   const actor = who === "owner" ? { kind: "owner", label: "owner:test" } : who === "user" ? { kind: "user", label: "user:ann", orgId: "o1", tokenId: "", userId: "u1", role: "admin", scopes: [], repos: null, company: null } : who === "stranger" ? { kind: "user", label: "user:bo", orgId: "o2", tokenId: "", userId: "u2", role: "admin", scopes: [], repos: null, company: null } : { kind: "service", label: who, orgId: "", tokenId: "", userId: null, role: "viewer", scopes: [], ...(who.startsWith("run:") ? { item: who.slice(4) } : {}), repos: null, company: null };
   return actorStore.run(actor, next);
 });
-mount({ app, act: app, db: { $client: sqlite }, sqlite, repoDir: process.cwd() });
+mount({ app, act: app, db: { $client: sqlite }, sqlite, repoDir: process.cwd(), peerIsLoopback: () => true });
 const call = async (method: string, path: string, body?: unknown, who = "owner") => {
   const r = await app.request(path, { method, headers: { "content-type": "application/json", "x-actor": who }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
   return { status: r.status, j: (await r.json()) as Record<string, any> };

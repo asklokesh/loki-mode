@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Montrics gives one number for what waits on people, in its opening sentence and on the Needs you tile.
 - On a phone, the pull request link and the text under the update button stay on the screen, and a long file path no longer runs under its label.
 - The actions of Known holes are no longer cut off on a wide screen.
+- A person who sees only some of an organisation's repositories can open Known holes for those repositories. The page refused them before.
+- `loki verify` no longer passes the check for known holes when the advisory service did not answer. It says it could not tell. With the check turned off it says skipped.
+- `loki dashboard share --help` and `loki dashboard link --help` show their help with the Hub turned off.
 - A TESTED run reads Tested everywhere: the Work list, its filter, the piece of work and Needs you.
 - A piece of work with an open pull request no longer reads Closed.
 - A change that waits for a yes says so on its page, instead of saying there is nothing to do.

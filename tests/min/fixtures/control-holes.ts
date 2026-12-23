@@ -80,6 +80,9 @@ await leg("a person held to one repository never gets another repository's rows"
   ok(l.json.holes.length > 0 && l.json.holes.every((x: { repo: string }) => x.repo === "acme/web"), "only acme/web");
   ok(l.json.repos.every((r: { repo: string }) => r.repo === "acme/web"), "the repository list is held too");
   eq((await api(h, "PUT", "/v1/holes/scans", tok, scan("acme/api", "eeee111"))).status, 403, "and cannot send a scan for the other");
+  for (const path of ["/v1/holes/groups", "/v1/holes/report"]) { const r = await api(h, "GET", path, tok); eq(r.status, 200, path); ok(!r.text.includes("acme/api"), `${path} is held too`); }
+  const other = (await api(h, "GET", "/v1/holes?repo=acme/api", A)).json.holes[0].key as string;
+  eq((await api(h, "POST", `/v1/holes/${encodeURIComponent(other)}/decide`, tok, { kind: "does_not_apply", reason: "x" })).status, 404, "nor decide on its hole");
 });
 await leg("a decision is a person's: a service token is refused, a person's is stored and counted", async () => {
   const key = (await api(h, "GET", "/v1/holes?repo=acme/web", A)).json.holes[0].key as string;
@@ -95,8 +98,10 @@ await leg("a decision is a person's: a service token is refused, a person's is s
 await leg("the rule: an admin sets it, a viewer reads it, a viewer cannot set it; the newest counts", async () => {
   const viewer = person(h, "acme", "rae", "viewer");
   eq((await api(h, "PUT", "/v1/holes/rule", viewer, { rule: { fix_by_days: { high: 7 } } })).status, 403, "viewer cannot set");
-  eq((await api(h, "PUT", "/v1/holes/rule", A, { rule: { fix_by_days: { high: 7 } } })).status, 200, "admin sets");
-  eq((await api(h, "PUT", "/v1/holes/rule", A, { rule: { fix_by_days: { high: "soon" } } })).status, 400, "a wrong type is refused");
+  eq((await api(h, "PUT", "/v1/holes/rule", A, { rule: { fix_by_days: { high: 7 } } })).status, 403, "a service token cannot set");
+  const admin = person(h, "acme", "ada", "admin");
+  eq((await api(h, "PUT", "/v1/holes/rule", admin, { rule: { fix_by_days: { high: 7 } } })).status, 200, "admin sets");
+  eq((await api(h, "PUT", "/v1/holes/rule", admin, { rule: { fix_by_days: { high: "soon" } } })).status, 400, "a wrong type is refused");
   const g = await api(h, "GET", "/v1/holes/rule", viewer);
   eq([g.json.set, g.json.rule.fix_by_days], [true, { high: 7 }], "read back");
   eq((await api(h, "GET", "/v1/holes/rule", B)).json.set, false, "another organisation has none");
@@ -109,7 +114,7 @@ await leg("the report is JSON or CSV with its own sha256, and a cell never reads
 });
 await leg("with the queue off a fix cannot start, and the answer says so", async () => {
   const g = (await api(h, "GET", "/v1/holes/groups", A)).json.groups[0];
-  const r = await api(h, "POST", "/v1/holes/fix", A, { groups: [g.key] });
+  const r = await api(h, "POST", "/v1/holes/fix", person(h, "acme", "fay", "admin"), { groups: [g.key] });
   eq(r.json.started.length, 0, "nothing started"); ok(/queue/i.test(r.json.refused[0].why), "why");
 });
 await leg("Needs you holds a card for a hole that came back, only for those who may see its repository", async () => {
@@ -120,10 +125,12 @@ h.stop();
 
 const q = hub(true), QA = svc(q, "acme", "q-admin");
 await leg("a scan on request is a queue item of kind scan that the default lease does not take; a second click finds the open one", async () => {
-  const r = await api(q, "POST", "/v1/holes/scan", QA, { repo: "acme/api" });
+  eq((await api(q, "POST", "/v1/holes/scan", QA, { repo: "acme/api" })).status, 403, "a service token starts nothing");
+  const QP = person(q, "acme", "sol", "admin");
+  const r = await api(q, "POST", "/v1/holes/scan", QP, { repo: "acme/api" });
   eq([r.status, r.json.queued], [200, true], "queued");
-  eq((await api(q, "POST", "/v1/holes/scan", QA, { repo: "acme/api" })).json.item_id, r.json.item_id, "the open one");
-  eq((await api(q, "POST", "/v1/holes/scan", QA, { repo: "beta/app" })).status, 403, "another organisation's repository");
+  eq((await api(q, "POST", "/v1/holes/scan", QP, { repo: "acme/api" })).json.item_id, r.json.item_id, "the open one");
+  eq((await api(q, "POST", "/v1/holes/scan", QP, { repo: "beta/app" })).status, 403, "another organisation's repository");
   const lease = await api(q, "POST", "/v1/queue/lease", OWNER, { owner: "w1" });
   ok(!JSON.stringify(lease.json).includes("scan:acme/api"), "an older worker never receives it");
 });
@@ -131,7 +138,7 @@ await leg("a breaking group does not start without a person's go; with it, a bri
   await api(q, "PUT", "/v1/holes/scans", QA, scan("acme/api", "ffff111", { holes: [{ group: "CVE-2026-4004", name: "big-lib", version: "1.4.0", fixed: ["2.0.0"] }] }));
   const g = (await api(q, "GET", "/v1/holes/groups", QA)).json.groups.find((x: { kind: string }) => x.kind === "breaking");
   if (!g) throw new Error("no breaking group planned");
-  const r1 = await api(q, "POST", "/v1/holes/fix", QA, { groups: [g.key] });
+  const r1 = await api(q, "POST", "/v1/holes/fix", person(q, "acme", "kit", "admin"), { groups: [g.key] });
   ok(/go/.test(r1.json.refused[0].why), "refused for the go");
   const p = person(q, "acme", "gus", "admin");
   eq((await api(q, "POST", `/v1/holes/${encodeURIComponent(g.key)}/decide`, p, { kind: "go_breaking" })).status, 200, "go");
