@@ -1,10 +1,11 @@
 // Sends a notice to a browser that is closed, by the open Web Push standard. The notice has no body, so nothing about the work passes through
 // the push service of the browser. New file: nothing else sends to a closed browser.
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import type { webcrypto } from "node:crypto";
 import { join } from "node:path";
 import { addressRefusal } from "../../../../loki-ts/src/integrations/events_out.ts";
 
-export interface VapidKeys { publicKey: string; privateKey: JsonWebKey }
+export interface VapidKeys { publicKey: string; privateKey: webcrypto.JsonWebKey }
 
 const b64 = (b: ArrayBuffer | Uint8Array | string): string => Buffer.from(b as Uint8Array).toString("base64url");
 const EC = { name: "ECDSA", namedCurve: "P-256" } as const;
@@ -24,7 +25,7 @@ export async function vapidKeys(dir: string): Promise<VapidKeys> {
   const pair = await crypto.subtle.generateKey(EC, true, ["sign", "verify"]);
   const made: VapidKeys = {
     publicKey: b64(await crypto.subtle.exportKey("raw", pair.publicKey)),
-    privateKey: await crypto.subtle.exportKey("jwk", pair.privateKey),
+    privateKey: (await crypto.subtle.exportKey("jwk", pair.privateKey)) as webcrypto.JsonWebKey,
   };
   mkdirSync(dir, { recursive: true });
   try {
