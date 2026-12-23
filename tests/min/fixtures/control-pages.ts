@@ -487,10 +487,14 @@ await leg("1016 scorecard: Montrics, where the scorecard is since 13.8.0, shows 
     return { t: text(draw(MontricsView, { page, asked: askedOf({}), q: questionOf(askedOf({})), onOpen: () => undefined, onBy: () => undefined, onFilter: () => undefined, said: null, share: () => undefined, csv: () => undefined })), f };
   };
   const { t } = draws([piece("a", true, 2), piece("b", true, 2), piece("c", false, 5)]);
-  for (const w of ["Not enough yet: 2 of 3 settled (10 are needed)", "$9.00", "$3.00"]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  for (const w of ["Not enough yet: 2 of 3 settled (10 are needed)", "$9.00", "Cost per delivered piece Too few to say failed work included"]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  // under five pieces no cost per piece is said; with six it is
+  const enough = draws(["a", "b", "c", "d", "e", "f"].map((id) => piece(id, true, 3))).t;
+  ok(enough.includes("$3.00"), `six pieces at $3.00 each: ${enough}`);
   ok(!t.includes("%"), "a share of three is no percent");
   const thin = draws([piece("a", null, null, "2026-12-15T00:00:00Z")]);
-  ok(thin.t.includes("Not enough yet: no change has settled") && thin.t.includes("Not measured") && !/NaN|(?:^|\s)0%/.test(thin.t) && !thin.t.slice(0, thin.t.indexOf("Activity:")).includes("$0.00"), `nothing invented: ${thin.t}`);
+  ok(thin.t.includes("Not enough yet: no change has settled") && thin.t.includes("Not measured") && !/NaN|(?:^|\s)0%/.test(thin.t) && !thin.t.slice(0, thin.t.indexOf("Are we delivering")).includes("$0.00") && thin.t.includes("10-26 Not measured"), `nothing invented: ${thin.t}`);
+  ok(thin.t.includes("1 started on 1 piece of work in 1 repository, asked for by 0 people."), `one is said as one: ${thin.t.slice(-400)}`);
   eq(weeks(thin.f, {}).filter((w: any) => w.spent_usd !== 0).map((w: any) => [w.from.slice(0, 10), w.spent_usd]), [["2026-10-26", null]], "the one week with a session, whose cost nobody measured");
   const [one] = split(thin.f, {}, p, "repo", () => "");
   eq([one.spent.value, one.spent.text, one.per_delivered], [null, "Not measured", "Not measured"], "a row of the split");
