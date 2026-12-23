@@ -601,11 +601,13 @@ function endItem(o: { events: readonly EventEnvelope[]; ended: RunEnded; started
   if (why.startsWith("provider ")) return item("provider", why.startsWith("provider credit") ? "your AI provider account has no credit left" : "your AI provider refused the sign-in", "environment");
   return why ? item(o.ended === "not_started" ? "not started" : "stopped early", o.ended === "not_started" ? "it stopped before any work began" : "it stopped before it finished", "environment", firstSentence(why, 200)) : null;
 }
-/** The last build session ended with an error: that is named as what is left, so the change is not blamed for a model that did not answer. */
+/** The last build session ended with an error, or hung and was ended by Loki: that is named as what is left, so the change is not blamed for a model that did not answer. */
 function deadSessionItem(events: readonly EventEnvelope[]): (DisplayItem & { cause: Cause | null }) | null {
   const d = currentAttempt(events).findLast((e) => e.type === "session.ended" && (e.stage === "implement" || e.stage === "fix"))?.data;
-  if (d?.["exit"] !== "error") return null;
-  const said = d["error_line"] ?? d["provider_error"], what = typeof said === "string" && said ? `the model session ended with an error: ${said}` : `the model session ended with an error (${String(d["cause"] ?? "no exit code")}) and gave no readable answer`;
+  const hung = d?.["reason"] === "stalled"; // session.ts writes it for both watchdog stops; the session.looping event tells the busy one apart
+  if (!d || (!hung && d["exit"] !== "error")) return null;
+  const busy = hung && events.some((e) => e.type === "session.looping" && e.data["session_id"] === d["session_id"]);
+  const said = d["error_line"] ?? d["provider_error"], what = hung ? `the model session ${busy ? "went on without changing any file" : "stopped responding"}, and Loki ended it` : typeof said === "string" && said ? `the model session ended with an error: ${said}` : `the model session ended with an error (${String(d["cause"] ?? "no exit code")}) and gave no readable answer`;
   return { kind: "model session failed", class: "work", what, file: null, todo: "", raw: `model session failed: ${what}`, cause: "environment" };
 }
 const stopOf = (events: readonly EventEnvelope[]): string | null => { const x = currentAttempt(events).findLast((e) => e.type === "escalated")?.data["stop"]; return typeof x === "string" ? x : null; };
