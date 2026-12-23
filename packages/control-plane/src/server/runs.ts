@@ -3,7 +3,7 @@ import { LOGIN_KINDS, readRunnerBaseId, SESSIONS } from "../../../../loki-ts/src
 import { changeIdFor, conflictReasonOf, fold, partialCost } from "../../../../loki-ts/src/engine10/events.ts";
 import { currentLabel, labelVersionOf, RETIRED_LABELS, type EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
-import { events, prState, runs } from "../db/schema.ts";
+import { events, localRepos, prState, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
 import { adviceFromEvents, displayFactsOf, displayLabel, holdItemId, plainHold, textOnlyPlain, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor, mergeFor, readRunJson, runDirFor } from "./diffstat.ts";
@@ -13,7 +13,7 @@ import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts"
 import { namedChangeIds, refoldSafely } from "./changes.ts";
 import { tenantOf } from "../db/tenancy.ts";
 import { PUBLISH_ARGV } from "./spawn.ts";
-import { clipWords, taskTitle } from "../../../../loki-ts/src/util/term_width.ts"; import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts"; import { checksSaid, type CheckSaid } from "../../../../loki-ts/src/util/withheld.ts"; import { currentActor } from "./actor.ts";
+import { clipWords, taskTitle } from "../../../../loki-ts/src/util/term_width.ts"; import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts"; import { checksSaid, sessionWords, type CheckSaid } from "../../../../loki-ts/src/util/withheld.ts"; import { currentActor } from "./actor.ts";
 import { within, type View } from "../db/company.ts";
 
 const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
@@ -29,8 +29,25 @@ const sizeOf = (evs: EventEnvelope[]): string | null =>
 /** L002: event types counted per run. fix_rounds = fix.round lines; escalations = escalated (the worker stopped the run with a stop reason) plus route.escalated (the router climbed to a stronger model). */
 export const ESCALATION_EVENTS: ReadonlySet<string> = new Set(["escalated", "route.escalated"]);
 
-/** The runs-projection row for one run's events, without the ingest-owned conflict flag. The one event-to-row mapping: rebuildRun stores it and `loki stats --outcomes` reads local runs through it. */
-export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string) {
+type Sealed = Pick<typeof runs.$inferSelect, "verdict" | "tampered" | "attested">;
+type Receipt = Record<string, unknown>;
+/** Only a VERIFIED that would be shown as one is read again: a changed log reads TAMPERED and an unsigned one UNVERIFIED whatever its receipt says. */
+const saysVerified = (r: Sealed): boolean => r.verdict === "VERIFIED" && r.tampered === 0 && r.attested === 1;
+/** What the receipt of a run sealed VERIFIED reads as under today's rule, by the engine's own reader (hold_labels.ts displayFactsOf): "" when it stands, else why
+ *  not. Null for no receipt, or one that names no verdict: nothing is known then and nothing is guessed. */
+function rereadOf(receipt: Receipt | null): string | null {
+  if (!receipt || typeof receipt["verdict"] !== "string" || receipt["verdict"] === "") return null;
+  const f = displayFactsOf([], receipt, "NOT_PROVEN");
+  return f.verdict === "VERIFIED" ? "" : f.reread ?? `sealed VERIFIED; its receipt says ${f.verdict}`;
+}
+/** THE one place a stored label is lowered: the row of a run sealed VERIFIED whose receipt no longer reads so says NOT_PROVEN. It is done in the row, so a list, a
+ *  filter, a count or a plain SQL query gives the same word without knowing of it. It never raises a label, and the run's log and receipt stay as they are. */
+export const underReceipt = <T extends Sealed>(row: T, reread: string | null): T & { reread: string | null } =>
+  !saysVerified(row) ? { ...row, reread: null } : { ...row, verdict: reread ? "NOT_PROVEN" : row.verdict, reread };
+
+/** The runs-projection row for one run's events, without the ingest-owned conflict flag. The one event-to-row mapping: rebuildRun stores it and `loki stats --outcomes` reads local runs through it.
+ *  receiptOf: the run's receipt.json where the caller can reach it; asked only for a run sealed VERIFIED. */
+export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string, receiptOf: () => Receipt | null = () => null) {
   const sealed = sealedPrefix(evs); // the verdict comes from the authenticated prefix; lines after the sealing line are unauthenticated
   const f = fold(sealed);
   const keys = pubkeysFromEnv();
@@ -46,7 +63,7 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
   // run's child sessions, the reviewer among them, from .loki/metrics/child-sessions.jsonl). The events alone hold only the stage sessions, and this
   // server cannot read the repo's ledger, so a finished run reads the recorded total and a live run the events. A tampered log keeps the old reading.
   const doneUsd = !tampered && typeof done.cost_usd === "number" && Number.isFinite(done.cost_usd) && done.cost_usd >= 0 ? done.cost_usd : null;
-  return {
+  const row = {
     sourceId, runId,
     originRepo: str(sd.origin_repo), issueRef: str(sd.issue_ref), taskSource: str(sd.task_source),
     provider: str(sd.provider), model: str(sd.model), groupId: str(sd.group_id), unitId: str(sd.unit_id),
@@ -66,7 +83,10 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
     ...runnerColumns(sd), // RELEASE C: the runner and who started it, as run.started recorded them
     traceId: /^[0-9a-f]{32}$/.test(String(sd.trace_id ?? "")) ? String(sd.trace_id) : null, goalId: str(sd.goal_id), labelVersion: labelVersionOf(sd), // read once here, so removing old events cannot move a rate
   };
+  return underReceipt(row, saysVerified(row) ? rereadOf(receiptOf()) : null);
 }
+/** A run's receipt.json from its own folder on this machine (diffstat.ts runDirFor), never by a path an event names. */
+const receiptHere = (db: Db, sourceId: string, runId: string): Receipt | null => { const at = runDirFor(db, sourceId, runId); return at ? readRunJson(at.runDir, "receipt.json") : null; };
 /** RELEASE C: the runner columns of a run from its run.started data (e10ext/runner_report.ts recordedRunner); every field checked and capped, null when
  *  absent or malformed, so an older Loki's run reads all null and a hand-edited log cannot put an invalid id in the column. */
 const RUNNER_ID_RE = /^rn_[A-Za-z0-9_-]{16,40}(\.(queue|ci))?$/, WHERE_KINDS = new Set(["machine", "container", "pod", "ci"]);
@@ -101,8 +121,9 @@ export function statementOf(evs: readonly { type: string; data: Record<string, u
 /** Upserts one run's projection row from its stored events; false when it has none. Returns the change ids its events touch (A1). */
 function upsertRun(db: Db, sourceId: string, runId: string, evs: EventEnvelope[] = loadEvents(db, sourceId, runId)): string[] | null {
   if (evs.length === 0) return null;
-  const prior = db.select({ c: runs.changeId }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get()?.c;
-  const projected = projectRun(evs, sourceId, runId);
+  const had = db.select({ c: runs.changeId, reread: runs.reread }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get(), prior = had?.c;
+  let projected = projectRun(evs, sourceId, runId, () => receiptHere(db, sourceId, runId));
+  if (projected.reread === null && had?.reread) projected = underReceipt(projected, had.reread); // the folder is gone since: what was read stays known
   const row = { ...projected, orgId: tenantOf(db, projected.originRepo) };
   // conflict is owned by ingest, so it is left out of the update set and survives a rebuild
   db.insert(runs).values(row).onConflictDoUpdate({ target: [runs.sourceId, runs.runId], set: row }).run();
@@ -118,6 +139,24 @@ export function rebuildRun(db: Db, sourceId: string, runId: string): void {
 }
 /** syncChanges' fill step: the runs row again from its events, without re-folding Changes (the sync folds them all after). */
 export const fillRun = (db: Db, sourceId: string, runId: string): boolean => upsertRun(db, sourceId, runId) !== null;
+
+/** Reads the receipt of every run stored as VERIFIED that was not read yet, once: the runs an older Hub stored, and those whose folder this machine did not have
+ *  before. A run whose receipt is not here keeps its word and is looked for again at the next start, by one file open. Returns the runs whose label was lowered. */
+export function readReceipts(db: Db): { s: string; r: string }[] {
+  const lowered: { s: string; r: string }[] = [];
+  const open = db.select({ s: runs.sourceId, r: runs.runId, c: runs.changeId, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested }).from(runs).innerJoin(localRepos, eq(localRepos.sourceId, runs.sourceId))
+    .where(and(eq(runs.verdict, "VERIFIED"), eq(runs.tampered, 0), eq(runs.attested, 1), sql`${runs.reread} is null`)).all();
+  for (const x of open) {
+    const read = rereadOf(receiptHere(db, x.s, x.r));
+    if (read === null) continue;
+    const { verdict, reread } = underReceipt({ verdict: x.verdict, tampered: x.tampered, attested: x.attested }, read);
+    db.update(runs).set({ verdict, reread }).where(and(eq(runs.sourceId, x.s), eq(runs.runId, x.r))).run();
+    if (!reread) continue;
+    refoldSafely(db, x.c ?? x.r);
+    lowered.push({ s: x.s, r: x.r });
+  }
+  return lowered;
+}
 
 const reasonsOf = (j: string | null): string[] => { try { const x = JSON.parse(j ?? "[]"); return Array.isArray(x) ? x.filter((s): s is string => typeof s === "string") : []; } catch { return []; } };
 
@@ -180,8 +219,19 @@ export function fullTitleOf(d: Record<string, unknown> | undefined | null): stri
 /** #760 F2: the event types the display label reads (hold_labels.ts displayFactsOf). */
 export const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed", "pr.opened", "run.completed", "run.resumed", "log.sealed"];
 /** What the display label is read from: the run's lines up to the seal of its end, so a line added afterwards never lifts a label. The advice on an item moves no label. */
-export const displayFacts = (evs: readonly EventEnvelope[]): ReturnType<typeof displayFactsOf> => ({ ...displayFactsOf(sealedPrefix(evs), null, "NOT_PROVEN"), advice: adviceFromEvents(evs) });
-/** #760 F2: the display label of a finished run, from its events only (this server never reads a receipt by a path an event names). Only a NOT PROVEN
+const displayFacts = (evs: readonly EventEnvelope[], receipt: Receipt | null = null): ReturnType<typeof displayFactsOf> => ({ ...displayFactsOf(sealedPrefix(evs), receipt, "NOT_PROVEN"), advice: adviceFromEvents(evs) });
+/** displayFacts for a stored run. The lines of a run whose label was lowered by its receipt (underReceipt) still say VERIFIED, so what holds it is read from that receipt, or, when it is gone, from what the row kept. */
+export function displayFactsFor(db: Db, sourceId: string, runId: string, evs: readonly EventEnvelope[]): ReturnType<typeof displayFactsOf> {
+  const f = displayFacts(evs);
+  if (f.verdict !== "VERIFIED") return f;
+  const why = db.select({ reread: runs.reread }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get()?.reread;
+  if (!why) return f;
+  const receipt = receiptHere(db, sourceId, runId), read = receipt ? displayFacts(evs, receipt) : f;
+  return read.verdict === "VERIFIED" ? { ...f, ...loweredFacts(why) } : read;
+}
+/** The facts of a lowered run whose receipt can no longer be read. */
+export const loweredFacts = (why: string): { verdict: string; reread: string } => ({ verdict: "NOT_PROVEN", reread: why });
+/** #760 F2: the display label of a finished run, from its events, and from its receipt where that lowered the label. Only a NOT PROVEN
  *  verdict is looked at: one indexed query per NOT PROVEN row of a page (at most 200 a request, whatever the total). Display only: no filter, bucket or
  *  gate reads it. A failure gives the verdict itself, never an error. */
 export function displayFor(db: Db, sourceId: string, runId: string, verdict: string | null, evs?: EventEnvelope[]): { display_label: string | null; display_reason: string | null; holds: { kind: string; raw: string }[] | null } {
@@ -189,7 +239,7 @@ export function displayFor(db: Db, sourceId: string, runId: string, verdict: str
   try {
     const list = evs ?? db.select().from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), inArray(events.type, DISPLAY_TYPES))).orderBy(asc(events.seq)).all()
       .map((r) => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope);
-    const facts = displayFacts(list), d = displayLabel(facts);
+    const facts = displayFactsFor(db, sourceId, runId, list), d = displayLabel(facts);
     // Hub: the items that hold the label, read the way the decisions and checks routes read them (holdingItems), so the work list and the run page
     // group and count the same items. Kind and raw line only (the raw line capped), the list needs nothing else.
     const sealed = sealedPrefix(list).findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined;
@@ -396,7 +446,8 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
   const stop = stopReason(evs, r.verdict), card = blockedCard(evs, r.verdict);
   const notProven = Array.isArray(done?.not_proven) ? (done.not_proven as string[]).filter((x): x is string => typeof x === "string") : [];
   const heldByKinds = (Array.isArray(sealed?.held_by) ? (sealed!.held_by as unknown[]) : Array.isArray((done as Record<string, unknown> | undefined)?.held_by) ? ((done as Record<string, unknown>).held_by as unknown[]) : []).map((h) => String((h as { kind?: unknown } | null)?.kind ?? ""));
-  const plainLines = notProven.map((l) => plainHold(l, { verdict: r.verdict, heldByKinds }));
+  const lowered = r.reread ? new Set(displayFactsFor(db, sourceId, runId, evs).notProven) : null; // a finding the receipt keeps open is an item of its own, so the old line that told of it holds nothing
+  const plainLines = notProven.map((l) => plainHold(l, { verdict: r.verdict, heldByKinds })).map((p): PlainHold => (lowered && !lowered.has(sessionWords(p.raw)) ? { ...p, holds: "no" } : p));
   // The acceptance lines and their state, newest first: the seal's final table, else the last proof run Loki did itself, else the lines as intake read them (all waiting).
   const sealAcc = evs.findLast((e) => e.type === "stage.completed" && e.stage === "seal")?.data as Record<string, unknown> | undefined;
   const proofEv = evs.findLast((e) => e.type === "proof.rerun")?.data as Record<string, unknown> | undefined;

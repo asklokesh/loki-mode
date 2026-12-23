@@ -18,7 +18,7 @@ import { ensureOwnerTenant, tenantMoveLine } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
 import { errorBody } from "./error_words.ts";
 import { streamTick } from "./audit_stream.ts";
-import { syncWork } from "./work_index.ts";
+import { readReceiptsAgain, syncWork } from "./work_index.ts";
 import { backfill } from "../shipper/backfill.ts";
 import { applyRetention, removeRun } from "../db/prune.ts";
 import { START_WATCH_MS, type runCheck, type spawnStart } from "./spawn.ts";
@@ -66,8 +66,17 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     following = true;
     void followLocal(db, { bin: opts.startBin }).catch((err: unknown) => { process.stderr.write(`loki-control: pull requests not followed: ${err instanceof Error ? err.message : String(err)}\n`); }).finally(() => { following = false; });
   };
+  // the receipts of runs an older Hub stored are read at the start, and again only when this machine has another folder than at the last look
+  let folders: string | null = null;
+  const receipts = (): void => {
+    if (far) return;
+    const now = JSON.stringify(sqlite.query("select source_id, realpath from local_repos order by source_id").all());
+    if (now === folders) return;
+    try { if (readReceiptsAgain(db) > 0) forgetFacts(db); folders = now; } catch (err) { process.stderr.write(`loki-control: stored receipts not read: ${err instanceof Error ? err.message : String(err)}\n`); }
+  };
   const reconciler = setInterval(() => {
     keep();
+    receipts();
     follow();
     try { reconcileDeadRuns(db); } catch { /* best effort */ }
     void accTick();
@@ -245,6 +254,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   });
   // Local discovery fills local_repos (never /v1/ingest). GET /v1/repos (names only, loopback guard) is mounted by routes/index.ts.
   if (!far) syncLocalRepos(db, repoDir);
+  receipts();
   registerRoutes({ app, act, db, repoDir, token: opts.token, loopback: !!opts.loopbackOnly && !far, far, owner: opts.owner ?? "owner", shareFile: opts.shareFile ?? null, shareState: opts.shareState, publicUrl: opts.far?.public_url ?? opts.publicUrl ?? null, door: opts.door, tenancy: !!opts.tenancy, queue: !!opts.queue, sqlite, peerIsLoopback, local, startBin: opts.startBin, spawnImpl: opts.spawnImpl, checkImpl: opts.checkImpl, ghImpl: opts.ghImpl, answerDir, requestsDir: opts.requestsDir !== undefined ? opts.requestsDir : dbFile ? join(dirname(dbFile), "requests") : null, startWatchMs: opts.startWatchMs ?? (opts.spawnImpl ? 0 : START_WATCH_MS), service: opts.service, versions: () => ({ version: startVersion, installed_version: readInstalled(), latest_version: opts.latestVersion?.() ?? null }) });
   // :id is `source:run` (run ids never contain a colon), or a run id alone: the newest run of that id the caller may see
   app.get("/v1/runs/:id", (c) => {

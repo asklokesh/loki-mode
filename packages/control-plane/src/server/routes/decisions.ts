@@ -33,7 +33,7 @@ import type { Db } from "../../db/migrate.ts";
 import { isLoopbackHost, runInOrg } from "../auth.ts";
 import { defaultGh, notLocalSentence, runFolderOf, type GhRunner } from "../repos.ts";
 import { noNewStart } from "../result_lines.ts";
-import { holdingItems, loadEvents, runDetail, type HoldingItem, displayFacts } from "../runs.ts";
+import { holdingItems, loadEvents, runDetail, type HoldingItem, displayFactsFor } from "../runs.ts";
 import { PUBLISH_ARGV, runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -117,7 +117,7 @@ export function runView(db: RouteCtx["db"], source: string, run: string): RunVie
   const lastSeal = evs.findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined;
   const receipt = typeof lastSeal?.["receipt_sha256"] === "string" && SHA256.test(lastSeal["receipt_sha256"] as string) ? (lastSeal["receipt_sha256"] as string) : null;
   let dl: ReturnType<typeof displayLabel> | null = null;
-  try { dl = displayLabel(displayFacts(evs)); } catch { dl = null; }
+  try { dl = displayLabel(displayFactsFor(db, source, run, evs)); } catch { dl = null; }
   const items = holdingItems(d.not_proven_plain, dl?.items ?? []);
   return { source, run, label: d.display_label ?? null, receipt, ended: !!d.ended_at, prUrl: d.pr_url ?? null, prDraft: d.pr_draft ?? null, originRepo: d.origin_repo ?? null, items };
 }

@@ -12,8 +12,9 @@ import { hasTable, type Db } from "../db/migrate.ts";
 import { events, runs, workIndex, workRuns } from "../db/schema.ts";
 import { actorStore } from "./actor.ts";
 import { riskOf } from "./risk_reading.ts";
+import { hubVersion } from "./repos.ts";
 import { resultLines } from "./result_lines.ts";
-import { titleOf } from "./runs.ts";
+import { readReceipts, titleOf } from "./runs.ts";
 import { goalOfChange } from "./routes/programs.ts";
 import { derive, eventsOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
 
@@ -140,6 +141,16 @@ export function refreshRuns(db: Db, keys: readonly { s: string; r: string }[]): 
     upsert(db, put, members);
   })();
 }
+
+/** Reads the receipts not read yet (runs.ts readReceipts) and derives the pieces of the runs whose label was lowered. Another version of Loki may read a receipt otherwise, so its first
+ *  start reads each stored VERIFIED once more. All or nothing, so no start can leave the runs and the index apart. Returns how many were lowered. */
+export const readReceiptsAgain = (db: Db): number => actorStore.exit(() => db.$client.transaction(() => {
+  const by = hubVersion();
+  if (meta(db, "receipts_read_by") !== by) { db.update(runs).set({ reread: null }).where(eq(runs.reread, "")).run(); setMeta(db, "receipts_read_by", by); }
+  const low = readReceipts(db);
+  refreshRuns(db, low);
+  return low.length;
+})());
 
 /** Fills the whole index from every run. Done once for a store that had none, and when a version of the index changes. */
 export function rebuildWork(db: Db): void {

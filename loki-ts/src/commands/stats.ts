@@ -7,6 +7,7 @@ import { lokiDir } from "../util/paths.ts";
 import { repoRuns } from "../util/repo_record.ts";
 import { BOLD, NC } from "../util/colors.ts";
 import { readEvents } from "../engine10/events.ts";
+import { readReceiptJson } from "../engine10/hold_labels.ts";
 import { labelVersionOf, labelVersionWords } from "../engine10/types.ts";
 import { contextRecallMedian } from "../util/context_pack.ts";
 import { sizingAgreement } from "../engine10/sizing.ts";
@@ -34,7 +35,7 @@ function localRuns(found: readonly { id: string; dir: string }[], since: string 
   for (const { id, dir } of found) {
     const evs = readEvents(join(dir, "events.jsonl"));
     if (evs.length === 0) continue;
-    const row = projectRun(evs, "local", id);
+    const row = projectRun(evs, "local", id, () => readReceiptJson(join(dir, "receipt.json")));
     if (since === null || (row.startedAt !== null && row.startedAt >= since)) out.push({ ...row, labelVersion: labelVersionOf(evs.find((e) => e.type === "run.started")?.data) });
   }
   return out;

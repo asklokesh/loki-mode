@@ -288,6 +288,13 @@
       "when": 1797939600000,
       "tag": "0040_door",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1797943200000,
+      "tag": "0041_receipt_reread",
+      "breakpoints": true
     }
   ]
 }
