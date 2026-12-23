@@ -59,6 +59,12 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki control runners` | Experimental: the receipt keys Hub runners reported (keys), and the owner's trust or revocation of one (trust, revoke <runner-id> <kid>); a loki start --program --hub part counts only under a trusted key |
 | `loki control grants` | What a goal may do without asking again: list the grants, give one, take one back (a person only) |
 | `loki control holes` | Known holes in the dependency files: scan this folder, list what is kept, ask the Hub for a fix, record a person's decision, set the rule, make the report |
+| `loki control chat` | Who in chat is which person, and whether the chat door answers |
+| `loki control playbooks` | Saved ways of doing a piece of work: list, save from a run, write, run, remove, restore |
+| `loki control tools` | The company tools runs may call: list, add, allow or refuse, test, call, past calls, remove |
+| `loki control signals` | Signals from other systems and the proposals made from them |
+| `loki control book` | The book of a repository: make, show, edit a section, start or drop an edit |
+| `loki control a2a` | Work other agents ask this Hub for: the card, the tasks, cancel one |
 | `loki control share` | Open this Hub to your network (a sign-in page at a second address), close it again, or show where it is open |
 | `loki control service` | Keep the Hub running all the time: install or remove a LaunchAgent (macOS) or a systemd user service (Linux), and print the set-up link |
 | `loki control link` | Print a new one-time owner link for this computer's Hub, for set-up or when nothing else lets you in |

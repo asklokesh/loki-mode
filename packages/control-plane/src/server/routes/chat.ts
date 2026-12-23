@@ -39,6 +39,11 @@ const markOf = (a: ChatAdapter | null): "stand-in" | "real" | "not run" => (!a ?
 const RULE = "Loki answers only in public channels and only a matched person, and starts work only when that person may start work here and then replies yes in the thread.";
 const CLIP = 4000;
 const START = /^start\s+([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(#\d+)?(?:\s+([\s\S]+))?$/i;
+/** The goal a start names: the words, the issue, or the issue and then the words. */
+const goalOf = (m: RegExpExecArray): string => {
+  const words = (m[3] ?? "").trim(), issue = m[2] ? `Fix issue ${m[1]!}${m[2]}` : "";
+  return [issue, words].filter(Boolean).join(": ");
+};
 const num = (v: string | undefined, d: number): number => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
 
 interface Line { id: string; org_id: string; adapter: string; channel: string; thread: string; chat_user: string; person: string | null; kind: string; text: string; work: string | null; item_id: string | null; trace_id: string; at: string }
@@ -112,7 +117,7 @@ export function mount(ctx: RouteCtx): void {
     return r.exit === 0 && line ? `The start check says: ${line.slice("dry-run:".length).replace(/, spec .*$/, "").trim()}.` : unknown;
   };
   const planFor = async (a: ChatAdapter, m: ChatMention, id: string, match: RegExpExecArray): Promise<void> => {
-    const repo = match[1]!, goal = (match[3] ?? (match[2] ? `Fix issue ${repo}${match[2]}` : "")).trim();
+    const repo = match[1]!, goal = goalOf(match);
     if (!goal) { await say(a, m, id, "Say what to do: start owner/name and then the goal."); return; }
     if (!ownRepo(repo)) { act("refused", id, "repo_not_in_org", traceOfAct(null, id)); await say(a, m, id, "That repository is not one you may start work in, so nothing was started.", "refused"); return; }
     const posted = await say(a, m, id, `Plan: start work on ${repo}: ${goal.slice(0, 500)}\n${await checkLine(repo, goal)}\nReply yes in this thread to start. Only you can say yes.`);
@@ -127,7 +132,7 @@ export function mount(ctx: RouteCtx): void {
     if (!waiting || !match) { await say(a, m, id, "Nothing of yours waits for a yes in this thread."); return; }
     if (!ctx.queue) { await say(a, m, id, "The queue of this Hub is off, so work cannot start from chat."); return; }
     if (sql().query("update chat_lines set item_id = 'starting' where id = ? and item_id is null").run(waiting.id).changes === 0) return;
-    const repo = match[1]!, goal = (match[3] ?? `Fix issue ${repo}${match[2] ?? ""}`).trim();
+    const repo = match[1]!, goal = goalOf(match);
     const r = enqueueHubBrief(sql(), { brief: maskForModel(goal), repo, via: `chat:${waiting.id}` });
     const item = r.body.item as { id: string; change_id?: string | null } | undefined;
     if (!item) {

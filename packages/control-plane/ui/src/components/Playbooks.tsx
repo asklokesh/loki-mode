@@ -51,7 +51,7 @@ function Write({ onClose, onSaved }: { onClose: () => void; onSaved: (a: Playboo
 
 function Start({ playbook, repo, onClose, onStarted }: { playbook: PlaybookRow; repo?: string; onClose: () => void; onStarted: (say: string) => void }) {
   const [where, setWhere] = useState(repo ?? ""), [goal, setGoal] = useState(""), [cost, setCost] = useState<string | null>(null), [err, setErr] = useState<string | null>(null), [busy, setBusy] = useState(false);
-  const look = () => { setBusy(true); setErr(null); expectedCost(where, goal).then((r) => setCost(r.output), (e) => setCost(`The expected cost could not be read: ${why(e)}`)).finally(() => setBusy(false)); };
+  const look = () => { setBusy(true); setErr(null); expectedCost(where, `${goal}\n\n${playbook.body}`).then((r) => setCost(r.output), (e) => setCost(`The expected cost could not be read: ${why(e)}`)).finally(() => setBusy(false)); };
   const start = () => { setBusy(true); runPlaybook(playbook.id, where, goal).then((r) => onStarted(r.say), (e) => { setErr(why(e)); setBusy(false); }); };
   return (
     <Dialog title={`Run ${playbook.name}`} onClose={onClose} foot={cost === null
