@@ -301,6 +301,113 @@ function journeysFor(v: JourneysState, may: { act: boolean; admin: boolean }): J
 
 type Body = Record<string, unknown>;
 type Need3 = "admin" | "act" | "write";
+type Acted = { ok: boolean; code?: string; say: string };
+type Held = { code: string; say: string };
+
+/** The one audit row writer of a delivery act. */
+const actRows = (db: RouteCtx["db"], kind: string, repo: string, subject: string | undefined) => (result: "intent" | "ok" | "failed" | "refused", say: string, org?: string | null, ids: Body = {}): void => {
+  const id = (k: string): unknown => ids[k] ?? null;
+  audit(db, { kind, target: `${repo || "-"}${subject ? `#${cleanQuoted(subject, 100)}` : ""}`, result, org, detail: JSON.stringify({ trace_id: id("trace_id"), run: id("run"), goal: id("goal"), work: id("work"), session: id("session"), say }) });
+};
+
+/** Runs the loki commands of one act in the repository's folder. A gated act has its intent row already and gets an ok or failed row here. */
+async function runActs(ctx: RouteCtx, row: ReturnType<typeof actRows>, list: string[][], dir: string, repo: string, org: string | null, gated: boolean): Promise<Acted> {
+  const said: string[] = [];
+  let ids: Body = {};
+  for (const argv of list) {
+    const ran = await deliveryIo.run([ctx.startBin ?? "loki", ...argv], dir, 0);
+    const got = argv[0] === "deploy" ? deploySay(ran) : cliAnswer(ran);
+    said.push(got.say);
+    const steps = auditSteps(ctx.db, repo, org, got as Body);
+    ids = { ...ids, ...(got as Body), ...(steps[0] ? { ...steps[0].ids, trace_id: steps[0].trace_id } : {}) };
+    // the first command is the person's act; one that follows it only goes on with it, and the next pass does that too
+    if (!got.ok && said.length === 1) {
+      row(gated ? "failed" : "refused", got.say, org, ids);
+      return { ok: false, code: "refused", say: got.say };
+    }
+  }
+  const say = said.join(" ");
+  row("ok", say, org, ids);
+  return { ok: true, say };
+}
+
+const signed = (tool: "deliver" | "journeys", by: string, ...verb: string[]): string[] => [tool, ...verb, "--by", by, "--json"];
+
+/** The newest piece of work of this change in this repository, of the caller's organisation. */
+const pieceOf = (ctx: RouteCtx, change: string, repo: string, org: string | null) => ctx.db.select().from(workIndex).where(and(eq(workIndex.changeId, change), eq(workIndex.originRepo, repo), org ? or(eq(workIndex.orgId, org), isNull(workIndex.orgId)) : isNull(workIndex.orgId))).orderBy(desc(workIndex.updatedAt)).limit(1).get();
+const pullOf = (ctx: RouteCtx, change: string): string | null => ctx.db.select({ url: changes.prUrl }).from(changes).where(eq(changes.changeId, change)).get()?.url ?? null;
+/** The code host knows a change by the number of its pull request, the Hub by the id of the piece of work: the number at the end of the address the run
+ *  recorded, and only when that address is of this repository. */
+const numberOf = (ctx: RouteCtx, change: string, repo: string, org: string | null): string | null => {
+  if (!WORK_ID.test(change) || !pieceOf(ctx, change, repo, org)) return null;
+  const url = pullOf(ctx, change) ?? "";
+  return url.toLowerCase().includes(`/${repo.toLowerCase()}/`) ? (/\/(\d{1,9})$/.exec(url)?.[1] ?? null) : null;
+};
+const NO_PULL = "The Hub knows no pull request of this change in this repository.";
+const NOT_READY: Held = { code: "not_ready", say: "This change is not ready to merge: its label is not VERIFIED with every line shown." };
+
+/** A yes to merge is for one commit: the change is ready, nothing is stopped, and the commit is the one its run sealed (or that run's Wall child of it) and
+ *  the last one the Hub read for the pull request. A push the Hub has not read yet is refused by `loki deliver arm`, which asks the code host first.
+ *  With no commit asked for, the one the run sealed is taken. */
+async function mayMerge(ctx: RouteCtx, change: string, repo: string, org: string | null, asked: string | null): Promise<Held | { head: string }> {
+  const sqlite = ctx.sqlite ?? (ctx.db as unknown as { $client: Database }).$client;
+  syncWork(ctx.db);
+  const piece = pieceOf(ctx, change, repo, org);
+  if (piece?.state !== "ready" || piece.harm || piece.proofTotal < 1) return NOT_READY;
+  if (queueSettings(sqlite).halted || stoppedFor(sqlite, { org, run: piece.latestRun })) return { code: "stopped", say: "Everything is stopped, so nothing is merged. A person lifts the stop first." };
+  // the run's own folder, and the receipt this Hub recorded for it: a receipt written over later names no commit here
+  const folder = runFolderOf(ctx.db, piece.latestSource, piece.latestRun), receipt = runView(ctx.db, piece.latestSource, piece.latestRun)?.receipt ?? null;
+  const sealed = folder && receipt ? sealedHeadOf(folder, piece.latestRun, receipt) : null;
+  if (!folder || !sealed || "error" in sealed) return { code: "receipt_unverifiable", say: "The commit Loki checked cannot be confirmed on this machine, so nothing is merged. Review the pull request and merge it there." };
+  const head = asked ?? sealed.head;
+  const read = ctx.db.select({ head: prOutcomes.headSha }).from(prOutcomes).where(eq(prOutcomes.prUrl, pullOf(ctx, change) ?? "")).get()?.head;
+  if ((read && read !== head) || !(await headCovered(folder, piece.latestRun, sealed, head))) return { code: "head_moved", say: "This pull request has commits that Loki did not check, so it is not merged by this press. Look at them, or let Loki run on it again." };
+  return { head };
+}
+
+export interface MergeAsk { change: string; head: string; shown: string }
+export interface MergeDoor {
+  offer(change: string, repo: string, org: string | null): Promise<MergeAsk | Held>;
+  arm(ask: MergeAsk, repo: string, org: string | null, by: string): Promise<Acted>;
+}
+/** The one way a person's yes merges a ready change, for the route and for chat. The caller has already checked that a person who may act said it.
+ *  change: the id of the piece of work, or the number of its pull request. */
+export function mergeDoor(ctx: RouteCtx): MergeDoor {
+  const held = (repo: string, org: string | null): boolean => org === null || tenantOf(ctx.db, repo) === org;
+  const workOf = (change: string, repo: string, org: string | null): string => {
+    if (!/^\d{1,9}$/.test(change)) return change;
+    syncWork(ctx.db);
+    if (pieceOf(ctx, change, repo, org)) return change;
+    const end = `/${repo}/pull/${change}`.toLowerCase();
+    return ctx.db.select({ id: changes.changeId, url: changes.prUrl }).from(changes).all().find((r) => r.url?.toLowerCase().endsWith(end) && pieceOf(ctx, r.id, repo, org))?.id ?? change;
+  };
+  return {
+    async offer(change, repo, org) {
+      if (!REPO_NAME.test(repo) || !held(repo, org)) return NOT_READY;
+      const id = workOf(change, repo, org), may = await mayMerge(ctx, id, repo, org, null);
+      if ("code" in may) return may;
+      if (numberOf(ctx, id, repo, org) === null) return { code: "no_pull_request", say: NO_PULL };
+      return { change, head: may.head, shown: `Merge ${change} at commit ${may.head.slice(0, 7)} when the rules of its branch pass. A branch with no rules merges at once.` };
+    },
+    async arm(ask, repo, org, by) {
+      const row = actRows(ctx.db, "delivery.merge_one", repo, ask.change);
+      const no = (h: Held): Acted => {
+        row("refused", h.say, org);
+        return { ok: false, ...h };
+      };
+      if (!REPO_NAME.test(repo) || !held(repo, org)) return no(NOT_READY);
+      const dir = repoDirsOf(ctx.db, repo)[0];
+      if (!dir) return no({ code: "repo_not_local", say: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it." });
+      const id = workOf(ask.change, repo, org), may = await mayMerge(ctx, id, repo, org, ask.head);
+      if ("code" in may) return no(may);
+      const number = numberOf(ctx, id, repo, org);
+      if (number === null) return no({ code: "no_pull_request", say: NO_PULL });
+      row("intent", "", org);
+      return runActs(ctx, row, [signed("deliver", by, "arm", number, "--head", may.head)], dir, repo, org, true);
+    },
+  };
+}
+
 /** The GET and POST routes of delivery and journeys. A POST is a person's: each runs the command the terminal runs, in the repository's folder, and leaves one audit row. */
 function mountDelivery(ctx: RouteCtx): void {
   const inOrg = (repo: string): boolean => {
@@ -326,7 +433,7 @@ function mountDelivery(ctx: RouteCtx): void {
 
   /** commands: the loki commands to run one after another for this body, or the sentence that says what is wrong with it.
    *  gate: a reason this body may not be acted on now; with a gate the act leaves an intent row before it and an ok or failed row after it. */
-  const post = (path: string, kind: string, need: Need3, commands: (b: Body, by: string, org: string | null) => string[][] | string, gate?: (b: Body, repo: string, org: string | null) => Promise<{ code: string; say: string } | null>): void => {
+  const post = (path: string, kind: string, need: Need3, commands: (b: Body, by: string, org: string | null) => string[][] | string, gate?: (b: Body, repo: string, org: string | null) => Promise<Held | null>, own?: (b: Body, repo: string, org: string | null, by: string) => Promise<Acted>): void => {
     ctx.app.post(path, async (c) => {
       let b: Body = {};
       try {
@@ -335,10 +442,7 @@ function mountDelivery(ctx: RouteCtx): void {
       } catch { /* no body: no repository, refused below */ }
       const repo = typeof b["repo"] === "string" && REPO_NAME.test(b["repo"]) ? b["repo"] : "";
       const subject = ["change", "id", "target"].map((k) => b[k]).find((x) => typeof x === "string") as string | undefined;
-      const row = (result: "intent" | "ok" | "failed" | "refused", say: string, org?: string | null, ids: Body = {}): void => {
-        const id = (k: string): unknown => ids[k] ?? null;
-        audit(ctx.db, { kind, target: `${repo || "-"}${subject ? `#${cleanQuoted(subject, 100)}` : ""}`, result, org, detail: JSON.stringify({ trace_id: id("trace_id"), run: id("run"), goal: id("goal"), work: id("work"), session: id("session"), say }) });
-      };
+      const row = actRows(ctx.db, kind, repo, subject);
       const no = (status: 400 | 403 | 404 | 409, code: string, say: string, org?: string | null): Response => {
         row("refused", say, org);
         return c.json({ ok: false, say, error: say, code }, status);
@@ -361,28 +465,11 @@ function mountDelivery(ctx: RouteCtx): void {
         if (held) return no(409, held.code, held.say, org);
         row("intent", "", org);
       }
-      const said: string[] = [];
-      let ids: Body = {};
-      for (const argv of list) {
-        const ran = await deliveryIo.run([ctx.startBin ?? "loki", ...argv], dir, 0);
-        const got = argv[0] === "deploy" ? deploySay(ran) : cliAnswer(ran);
-        said.push(got.say);
-        const steps = auditSteps(ctx.db, repo, org, got as Body);
-        ids = { ...ids, ...(got as Body), ...(steps[0] ? { ...steps[0].ids, trace_id: steps[0].trace_id } : {}) };
-        // the first command is the person's act; one that follows it only goes on with it, and the next pass does that too
-        if (!got.ok && said.length === 1) {
-          if (!gate) return no(409, "refused", got.say, org);
-          row("failed", got.say, org, ids);
-          return c.json({ ok: false, say: got.say, error: got.say, code: "refused" }, 409);
-        }
-      }
-      const say = said.join(" ");
-      row("ok", say, org, ids);
-      return c.json({ ok: true, say });
+      const done = own ? await own(b, repo, org, by) : await runActs(ctx, row, list, dir, repo, org, !!gate);
+      return done.ok ? c.json({ ok: true, say: done.say }) : c.json({ ok: false, say: done.say, error: done.say, code: done.code }, 409);
     });
   };
   const text = (b: Body, k: string): string => (typeof b[k] === "string" ? (b[k] as string) : "");
-  const signed = (tool: "deliver" | "journeys", by: string, ...verb: string[]): string[] => [tool, ...verb, "--by", by, "--json"];
   post("/v1/ship/delivery/on", "delivery.on", "admin", (b, by) => {
     const targets = b["targets"] ?? [], until = b["until"] ?? null, limit = b["limit_usd"] ?? null;
     if (!Array.isArray(targets) || !targets.every((t) => typeof t === "string" && TARGET.test(t))) return "Name the targets.";
@@ -395,41 +482,14 @@ function mountDelivery(ctx: RouteCtx): void {
     const change = text(b, "change"), step = b["step"];
     return CHANGE.test(change) && Number.isInteger(step) && (step as number) >= 0 ? [signed("deliver", by, "undo", change, String(step))] : "Name the change and the step.";
   });
-  /** The newest piece of work of this change in this repository, of the caller's organisation. */
-  const pieceOf = (change: string, repo: string, org: string | null) => ctx.db.select().from(workIndex).where(and(eq(workIndex.changeId, change), eq(workIndex.originRepo, repo), org ? or(eq(workIndex.orgId, org), isNull(workIndex.orgId)) : isNull(workIndex.orgId))).orderBy(desc(workIndex.updatedAt)).limit(1).get();
-  const pullOf = (change: string): string | null => ctx.db.select({ url: changes.prUrl }).from(changes).where(eq(changes.changeId, change)).get()?.url ?? null;
-  /** The code host knows a change by the number of its pull request, the Hub by the id of the piece of work: the number at the end of the address the run
-   *  recorded, and only when that address is of this repository. */
-  const numberOf = (b: Body, org: string | null): string | null => {
-    const change = text(b, "change"), repo = text(b, "repo");
-    if (!WORK_ID.test(change) || !pieceOf(change, repo, org)) return null;
-    const url = pullOf(change) ?? "";
-    return url.toLowerCase().includes(`/${repo.toLowerCase()}/`) ? (/\/(\d{1,9})$/.exec(url)?.[1] ?? null) : null;
-  };
-  const NO_PULL = "The Hub knows no pull request of this change in this repository.";
-  /** A yes to merge is for one commit: the change is ready, nothing is stopped, and the commit is the one its run sealed (or that run's Wall child of it) and
-   *  the last one the Hub read for the pull request. A push the Hub has not read yet is refused by `loki deliver arm`, which asks the code host first. */
-  const mayMerge = async (b: Body, repo: string, org: string | null): Promise<{ code: string; say: string } | null> => {
-    const sqlite = ctx.sqlite ?? (ctx.db as unknown as { $client: Database }).$client;
-    syncWork(ctx.db);
-    const piece = pieceOf(text(b, "change"), repo, org);
-    if (piece?.state !== "ready" || piece.harm || piece.proofTotal < 1) return { code: "not_ready", say: "This change is not ready to merge: its label is not VERIFIED with every line shown." };
-    if (queueSettings(sqlite).halted || stoppedFor(sqlite, { org, run: piece.latestRun })) return { code: "stopped", say: "Everything is stopped, so nothing is merged. A person lifts the stop first." };
-    // the run's own folder, and the receipt this Hub recorded for it: a receipt written over later names no commit here
-    const folder = runFolderOf(ctx.db, piece.latestSource, piece.latestRun), receipt = runView(ctx.db, piece.latestSource, piece.latestRun)?.receipt ?? null;
-    const sealed = folder && receipt ? sealedHeadOf(folder, piece.latestRun, receipt) : null;
-    if (!folder || !sealed || "error" in sealed) return { code: "receipt_unverifiable", say: "The commit Loki checked cannot be confirmed on this machine, so nothing is merged. Review the pull request and merge it there." };
-    const read = ctx.db.select({ head: prOutcomes.headSha }).from(prOutcomes).where(eq(prOutcomes.prUrl, pullOf(text(b, "change")) ?? "")).get()?.head;
-    if ((read && read !== text(b, "head")) || !(await headCovered(folder, piece.latestRun, sealed, text(b, "head")))) return { code: "head_moved", say: "This pull request has commits that Loki did not check, so it is not merged by this press. Look at them, or let Loki run on it again." };
-    return null;
-  };
-  post("/v1/ship/delivery/merge", "delivery.merge_one", "act", (b, by, org) => {
-    const change = numberOf(b, org), head = text(b, "head");
-    if (change === null) return NO_PULL;
-    return /^[0-9a-f]{40}$/.test(head) ? [signed("deliver", by, "arm", change, "--head", head)] : "Name the commit the yes is for, as 40 hex characters.";
-  }, mayMerge);
+  const door = mergeDoor(ctx);
+  const pullNumber = (b: Body, org: string | null): string | null => numberOf(ctx, text(b, "change"), text(b, "repo"), org);
+  post("/v1/ship/delivery/merge", "delivery.merge_one", "act", (b, _by, org) => {
+    if (pullNumber(b, org) === null) return NO_PULL;
+    return /^[0-9a-f]{40}$/.test(text(b, "head")) ? [] : "Name the commit the yes is for, as 40 hex characters.";
+  }, undefined, (b, repo, org, by) => door.arm({ change: text(b, "change"), head: text(b, "head"), shown: "" }, repo, org, by));
   post("/v1/ship/delivery/unmerge", "delivery.unmerge_one", "act", (b, by, org) => {
-    const change = numberOf(b, org);
+    const change = pullNumber(b, org);
     return change === null ? NO_PULL : [signed("deliver", by, "disarm", change)];
   }, async () => null);
   post("/v1/ship/delivery/yes", "delivery.yes", "write", (b, by) => {
