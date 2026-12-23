@@ -25,7 +25,7 @@ export const USAGE = `Usage:
   loki modernize rollback <slice> --target T [--yes T] [...]     the old code runs again on that target
   loki modernize unit --repo <owner/name> --ref <ref> --unit <slice or file> [--mid <id>] [--target <target>]
   loki modernize edge record --old <address> --port N             a service in any language: keep what it answers, through 127.0.0.1:N, until Ctrl-C
-  loki modernize edge replay --new <address>                     send the recorded requests to the new service and show what differs
+  loki modernize edge replay --new <address>                     really send the recorded requests, POST too, to the new service and show what differs; use a test address
   loki modernize edge show                                       the recording of this folder and its last replay
 
 <target> is what the new code should be, in your words: "python3", "a Go service", "TypeScript on Node 22".

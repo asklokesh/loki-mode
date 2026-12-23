@@ -33,7 +33,7 @@ export function folderStore(dir: string, exec: Exec = spawnExec): EnvStore {
     name: "folder",
     age,
     async save(repo, commit, image) {
-      const at = folder(repo), tar = join(at, "image.tar"), part = join(at, "image.tar.part");
+      const at = folder(repo), tar = join(at, "image.tar"), part = join(at, `image.tar.${process.pid}.part`);
       mkdirSync(at, { recursive: true, mode: 0o700 });
       const r = await exec(["docker", "save", "-o", part, image]);
       if (r.code !== 0) {
