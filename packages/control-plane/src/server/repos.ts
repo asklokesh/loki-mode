@@ -469,6 +469,14 @@ function checkoutsOf(dir: string | null): { id: string; name: string; last_seen:
   }
   return out.sort((a, b) => (b.last_seen ?? "").localeCompare(a.last_seen ?? ""));
 }
+/** The folder on this machine a start in owner/name runs in: the checkout a person last used Loki in, else a folder this Hub knows whose own origin is that repository.
+ *  Never one of Loki's own copies; null when there is none. */
+export function startFolder(db: Db, repoDir: string, repo: string): string | null {
+  const want = repo.toLowerCase().replace(/\.git$/, ""), name = repo.replace(/\.git$/i, "").split("/").pop() ?? "";
+  const is = (dir: string): boolean => { try { return !!realDir(dir) && !managedWorktree(dir) && repoId(dir).key.toLowerCase().endsWith(`/${want}`); } catch { return false; } };
+  const used = checkoutsOf(resolveRepo(db, want)?.dir ?? null)[0];
+  return used?.path ?? [repoDir, ...repoPathsByName(db, name), ...registryRepos()].find(is) ?? null;
+}
 /** The folder work a person gave in words is started again in, or null when this machine cannot go on with it: the folder it ran in, or, when it ran in a copy of
  *  Loki's own, the checkout the person last used Loki in. Only the record of the machine it ran on knows its pull request (loki-ts issues_run.ts takeStep). */
 export function wordsFolder(db: Db, source: string, run: string, originRepo: string | null): string | null {

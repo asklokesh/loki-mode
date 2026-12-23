@@ -1,18 +1,26 @@
 // CPE-07: POST /v1/runs (and the /v1/start alias) starts a run. Registered on the loopback-only router, so a non-loopback bind never has it.
 // Hub multi-issue start: POST /v1/repos/start-issues (plan 2026-12-09 section 10), on the same router and behind the same guards, in the same order.
 import { randomBytes } from "node:crypto";
+import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import type { StartPlan } from "../spawn.ts";
 import { isLoopbackHost } from "../auth.ts";
 import { audit } from "../audit.ts";
-import { basename, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { parseRemote, writeBatch } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { processStartTime } from "../../../../../loki-ts/src/util/run_pid.ts";
+import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
+import { keepRequest, keepsItself, priorStart } from "../../../../../loki-ts/src/wide/local_deps.ts";
+import { checkCaps } from "../../db/caps.ts";
+import { ownerOrg, tenantOf } from "../../db/tenancy.ts";
+import { currentActor } from "../actor.ts";
+import { stoppedFor } from "../stopper.ts";
+import { syncWork } from "../work_index.ts";
 import { checkMany, hubEnv, makeAppFolder, planMany, planStart, registryRepos, runCheck, spawnStart, START_BODY_MAX, spawnWatched, startAnswer, StartRequests, type RunOpts } from "../spawn.ts";
-import { addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo } from "../repos.ts";
+import { addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo, startFolder } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
 import { goalFolder } from "./programs.ts";
-import { hubStart, hubStartIssues, type QueueResult } from "./queue.ts";
+import { hubStart, hubStartIssues, queueSettings, type QueueResult } from "./queue.ts";
 
 const ISSUE_TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 export { issueKey };
@@ -49,6 +57,31 @@ export function originOk(origin: string | undefined | null): boolean {
   } catch { return false; }
 }
 
+/** Work asked for in a conversation (routes/chat.ts, routes/talk.ts) on a Hub with no queue. work is the change id it runs under, made from the line that asked: the
+ *  same line is the same work, also after a restart. at: when that line was written. */
+export interface HereWork { work: string; repo: string; at: string }
+export const hereWork = (line: string): string => `here-${line}`;
+/** The road a yes in a conversation takes on this machine: the Start form's own, after what the person who asks may do. */
+export interface StartsHere {
+  /** why this person may not start work in this repository here and now, as a sentence with the next step; null when they may */
+  why(repo: string): string | null;
+  /** The caller has claimed the line first and calls this in the same breath. Not ok: nothing runs, so the line may wait again. A throw says nothing either way: the claim stays, and ended() finds out. */
+  start(w: HereWork & { goal: string; trace: string; url?: string }): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** how it ended, once it did; null while it starts or runs */
+  ended(w: HereWork): Promise<string | null>;
+}
+/** Held by the app that spawns (the loopback one), so the second app of the process shares its registry of starts in flight. */
+const HERE = new WeakMap<Database, StartsHere>();
+/** Null: this Hub starts nothing on its own machine, because other machines reach it by its own address. */
+export const startsHere = (sqlite: Database): StartsHere | null => HERE.get(sqlite) ?? null;
+export const NO_ROAD = "The queue of this Hub is off and it starts no work on its own machine, so nothing was started. Start the Hub with LOKI_QUEUE=control and a runner.";
+
+/** Why a yes in a conversation could start nothing in this repository on a Hub whose queue is off; null when it can. */
+export const hereRefusal = (sqlite: Database, repo: string): string | null => { const h = startsHere(sqlite); return h ? h.why(repo) : NO_ROAD; };
+
+type Planned = { plan: Extract<StartPlan, { ok: true }>; target: string | undefined; body: unknown };
+type Said = { status: 200 | 400 | 409 | 500; body: Record<string, unknown> };
+
 export function mount(ctx: RouteCtx): void {
   const { act, db, repoDir, local } = ctx;
   // one registry for every Hub start (this file, control.ts retry and resume, and the issues list's "starting now" mark): routes/index.ts makes it
@@ -66,51 +99,118 @@ export function mount(ctx: RouteCtx): void {
     audit(db, { kind, target: typeof (body as { target?: unknown; repo?: unknown } | null)?.target === "string" ? (body as { target: string }).target : String((body as { repo?: unknown } | null)?.repo ?? ""), result: r.status === 200 ? "queued" : "refused", detail: JSON.stringify(r.body).slice(0, 500) });
     return c.json(r.body, r.status);
   };
-  const prepare = async (c: Context, kind: string): Promise<{ plan: Extract<StartPlan, { ok: true }>; target: string | undefined; body: unknown } | Response> => {
+  const prepare = async (c: Context, kind: string): Promise<Planned | Response> => {
     if (!local(c)) return c.json({ error: "loopback JSON requests only" }, 403);
     if (!originOk(c.req.header("origin"))) return c.json({ error: "origin not allowed" }, 403);
     const text = await c.req.text();
     if (text.length > START_BODY_MAX) return c.json({ error: "body too large" }, 413);
     let body: unknown;
     try { body = JSON.parse(text); } catch { return c.json({ error: "invalid JSON" }, 400); }
+    const p = planHere(body, kind);
+    return "plan" in p ? p : c.json(p.body, p.status);
+  };
+  /** The plan of one start on this machine, whichever road asks: the repository is one this Hub knows, the folder one a run may start in, and every option valid. */
+  const planHere = (body: unknown, kind: string, folder?: string): Planned | Said => {
     const target = typeof (body as { target?: unknown } | null)?.target === "string" ? (body as { target: string }).target : undefined;
     // The dashboard sends the repository's name as it shows it (the GitHub name). When no known folder has that name, the name is resolved through the
     // checkouts Loki has seen and the origins their runs recorded; one match becomes the path, several stay ambiguous, none is refused as before.
-    const b = body as { repo?: unknown; program?: unknown } | null, known = [repoDir, ...registryRepos()];
+    const b = body as { repo?: unknown; program?: unknown } | null, known = [repoDir, ...registryRepos(), ...(folder ? [folder] : [])];
     // a goal that is continued goes on in the folder that holds its record, also when two folders share that name (the Goals page then sends x/good) or the Hub has not listed it yet
     if (b?.program === true && typeof b.repo === "string" && b.repo !== "" && target) { const at = goalFolder(db, repoDir, b.repo, target); if (at) { known.push(at); b.repo = at; } }
     if (b && typeof b.repo === "string" && b.repo !== "" && !b.repo.includes("/") && !known.some((k) => basename(resolve(k)) === b.repo)) {
       const hits = repoPathsByName(db, b.repo);
       if (hits.length === 1) { known.push(hits[0]!); b.repo = hits[0]!; }
-      else if (hits.length > 1) { audit(db, { kind, target, result: "refused", detail: `${hits.length} checkouts match ${b.repo}` }); return c.json({ error: `${hits.length} checkouts on this machine belong to ${b.repo}; start the run from the one you mean with loki start` }, 400); }
+      else if (hits.length > 1) { audit(db, { kind, target, result: "refused", detail: `${hits.length} checkouts match ${b.repo}` }); return { status: 400, body: { error: `${hits.length} checkouts on this machine belong to ${b.repo}; start the run from the one you mean with loki start` } }; }
     }
     const plan = planStart(body, known, ctx.startBin);
-    if (!plan.ok) { audit(db, { kind, target, result: "refused", detail: plan.error }); return c.json({ error: plan.error }, plan.status ?? 400); }
+    if (!plan.ok) { audit(db, { kind, target, result: "refused", detail: plan.error }); return { status: plan.status ?? 400, body: { error: plan.error } }; }
     return { plan, target, body };
+  };
+  /** One start on this machine, from its plan to the first true answer: the registry of starts in flight, the folder of a new app, the request and its log, the spawn and the audit row.
+   *  POST /v1/start and a yes in a conversation both come through here. kept: the start is written down before its process exists, so a restart of this Hub finds it. */
+  const begin = async (p: Planned, url: string | undefined, kept?: { work: string; starts: string | null; env: Record<string, string>; opened: (id: string) => void }): Promise<Said> => {
+    const { plan, target } = p;
+    const keys = startKeys(target, plan.cwd), free = () => { for (const k of keys) inflight.delete(k); };
+    if (startClash(keys, inflight)) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return { status: 409, body: { error: keys.length > 1 ? "a run of this repository is already starting or running from this folder, or this issue is already starting from this Hub" : "a run is already starting or running in this repo", code: "start_busy", retry_after_s: 20 } }; }
+    for (const k of keys) inflight.add(k); // before the folder is made, so two presses at once cannot both start in it
+    if (plan.newApp) {
+      const made = await makeAppFolder(plan.cwd);
+      if (!made.ok) { free(); audit(db, { kind: "run.start", target, result: "refused", detail: made.error }); return { status: 409, body: { error: made.error } }; }
+      rememberRepo(db, plan.cwd);
+    }
+    const issueM = target ? ISSUE_TARGET.exec(target.trim()) : null;
+    const b = p.body as RunOpts;
+    const req = requests.open({ kind: "run.start", target: target ?? null, cwd: plan.cwd, issues: issueM ? [Number(issueM[2])] : [], opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles } });
+    const at = kept?.starts ? { starts: kept.starts } : null, lost = kept && at ? keepRequest(at, kept.work, req.id) : null;
+    if (lost !== null) { free(); audit(db, { kind: "run.start", target, result: "error", detail: lost }); return { status: 500, body: { error: lost } }; }
+    kept?.opened(req.id);
+    const spawnImpl = at && !ctx.spawnImpl ? ((argv: string[], ...rest) => spawnStart(keepsItself(at, req.id, argv), ...rest)) as typeof spawnStart : watch.spawnImpl;
+    const r = await spawnWatched({ ...watch, spawnImpl }, req, plan.argv, plan.cwd, { ...plan.env, ...hubEnv(url), ...kept?.env }, free);
+    if ("error" in r) { free(); audit(db, { kind: "run.start", target, result: "error", detail: r.error }); return { status: 500, body: { error: r.error } }; }
+    const a = startAnswer(r.view, plan.newApp ? { folder: plan.cwd, app: plan.newApp } : {});
+    audit(db, { kind: "run.start", target, result: r.view.state === "refused" ? "refused" : "started", detail: `pid ${r.view.pid}; request ${req.id}; ${r.view.command}${r.view.state === "refused" ? `; ${r.view.reason ?? ""}` : ""}`.slice(0, 2000) });
+    return a;
   };
   const handler = async (c: Context) => {
     const q = await queued(c, "run.start", (b) => ((b as RunOpts | null)?.program === true || typeof (b as { new_app?: unknown } | null)?.new_app === "string" ? null : hubStart(ctx, b))); // a new app is made in a folder on this machine, so it never goes to the queue; HUB-QUEUE: a start for the work queue (routes/queue.ts); null: spawn here. A queue item is one run, so a long goal never goes there
     if (q) return q;
     const p = await prepare(c, "run.start");
     if (p instanceof Response) return p;
-    const { plan, target } = p;
-    const keys = startKeys(target, plan.cwd), free = () => { for (const k of keys) inflight.delete(k); };
-    if (startClash(keys, inflight)) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return c.json({ error: keys.length > 1 ? "a run of this repository is already starting or running from this folder, or this issue is already starting from this Hub" : "a run is already starting or running in this repo", code: "start_busy", retry_after_s: 20 }, 409); }
-    for (const k of keys) inflight.add(k); // before the folder is made, so two presses at once cannot both start in it
-    if (plan.newApp) {
-      const made = await makeAppFolder(plan.cwd);
-      if (!made.ok) { free(); audit(db, { kind: "run.start", target, result: "refused", detail: made.error }); return c.json({ error: made.error }, 409); }
-      rememberRepo(db, plan.cwd);
-    }
-    const issueM = target ? ISSUE_TARGET.exec(target.trim()) : null;
-    const b = p.body as RunOpts;
-    const req = requests.open({ kind: "run.start", target: target ?? null, cwd: plan.cwd, issues: issueM ? [Number(issueM[2])] : [], opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles } });
-    const r = await spawnWatched(watch, req, plan.argv, plan.cwd, { ...plan.env, ...hubEnv(c.req.url) }, free);
-    if ("error" in r) { free(); audit(db, { kind: "run.start", target, result: "error", detail: r.error }); return c.json({ error: r.error }, 500); }
-    const a = startAnswer(r.view, plan.newApp ? { folder: plan.cwd, app: plan.newApp } : {});
-    audit(db, { kind: "run.start", target, result: r.view.state === "refused" ? "refused" : "started", detail: `pid ${r.view.pid}; request ${req.id}; ${r.view.command}${r.view.state === "refused" ? `; ${r.view.reason ?? ""}` : ""}`.slice(0, 2000) });
-    return c.json(a.body, a.status);
+    const r = await begin(p, c.req.url);
+    return c.json(r.body, r.status);
   };
+  if (ctx.sqlite && ctx.act === ctx.app && !ctx.far) {
+    const sqlite = ctx.sqlite, starts = requests.dir ? join(requests.dir, "here") : null;
+    /** The work this process starts or started: null until its request is open. */
+    const mine = new Map<string, string | null>();
+    // a line's own work id is never used again, so any start kept under it is this one; the day leaves room for a chat system whose clock differs
+    const since = (at: string): string => new Date((Date.parse(at) || 0) - 86_400_000).toISOString();
+    const prior = async (w: HereWork): Promise<boolean> => starts !== null && await priorStart({ starts }, w.work, since(w.at), startFolder(db, repoDir, w.repo)) !== null;
+    const why = (repo: string): string | null => {
+      const org = ownerOrg(db), a = currentActor();
+      if (tenantOf(db, repo) !== org || (a && a.kind !== "owner" && (a.orgId !== org || (a.repos !== null && !a.repos.includes(repo.toLowerCase()))))) return "With its queue off this Hub starts work only in the repositories of its own organisation, and this is not one of those you may start work in.";
+      if (stoppedFor(sqlite, { org }) || queueSettings(sqlite).halted) return "Everything on this Hub is stopped, so nothing starts until a person lifts the stop.";
+      // the run asks again before it spends, under the same person, and may then spend no more than what is left
+      const cap = checkCaps(db, { person: a?.kind === "user" ? a.userId : null, repo }).stop;
+      if (cap) return `${cap}.`;
+      return startFolder(db, repoDir, repo) ? null : `${repo} has no folder on the computer that runs this Hub, so add it under Repositories in the Hub first and then ask again.`;
+    };
+    HERE.set(sqlite, {
+      why,
+      async start(w) {
+        mine.set(w.work, null);
+        try {
+          if (await prior(w)) return { ok: true }; // begun just before this Hub was restarted: taken up, never started a second time
+          const no = why(w.repo), a = currentActor();
+          if (no) return { ok: false, error: no };
+          const folder = startFolder(db, repoDir, w.repo)!, p = planHere({ target: maskForModel(w.goal), repo: folder }, "run.start", folder);
+          const env = { LOKI_CHANGE_ID: w.work, LOKI_TRACE_ID: w.trace, ...(a?.kind === "user" && a.userId ? { LOKI_ACTOR: a.userId } : {}) };
+          const r = "plan" in p ? await begin(p, w.url, { work: w.work, starts, env, opened: (id) => { mine.set(w.work, id); } }) : p;
+          return r.body.ok === true ? { ok: true } : { ok: false, error: String(r.body.error ?? "the start was refused") };
+        } finally { if (mine.get(w.work) === null) mine.delete(w.work); }
+      },
+      async ended(w) {
+        const id = mine.get(w.work);
+        if (id === null) return null;
+        syncWork(db);
+        const row = sqlite.query("select w.bucket bucket, w.state state, w.closed_because because, w.proof_label proof, r.ended_at ended, r.pr_url pr from work_index w left join runs r on r.source_id = w.latest_source and r.run_id = w.latest_run where w.org_id = ? and w.change_id = ? order by w.updated_at desc limit 1")
+          .get(ownerOrg(db) ?? "", w.work) as { bucket: string; state: string; because: string | null; proof: string; ended: string | null; pr: string | null } | null;
+        if (row) {
+          const over = row.bucket === "delivered" || row.bucket === "history";
+          if (!over && !(row.bucket === "needs" && row.ended)) return null;
+          return `${over ? `The work ended: ${(row.because ?? row.state).replace(/_/g, " ")}.` : `The work ended and waits for a person. Its proof: ${row.proof.replace(/_/g, " ")}.`}${row.pr ? ` Pull request: ${row.pr}` : ""}`;
+        }
+        const none = (reason: string | null): string => `No run began${reason ? `: ${reason.replace(/[.\s]+$/, "")}` : ", because this Hub was stopped while it was starting"}. Send your start line again to try once more.`;
+        const rq = id ? requests.get(id) : undefined;
+        if (rq) {
+          requests.look(rq);
+          const v = requests.view(rq);
+          return v.runs.length || v.state === "starting" || v.state === "running" ? null : none(v.reason ?? "Loki ended before it");
+        }
+        return await prior(w) ? null : none(null);
+      },
+    });
+  }
   // Check first: the same plan with --dry-run (flags validated, preflight run, provider, model and cap printed; no model call, nothing started).
   // An owner/repo#N target takes the route-only preview of bin/loki, which prints the route and does not read the issue or validate role values.
   act.post("/v1/start/check", async (c: Context) => {

@@ -44,11 +44,13 @@ interface Req { pid: number | null; folder: string; code: number | null; log: st
 const requests = new Map<string, Req>();
 const folderBusy = (folder: string): boolean => [...requests.values()].some((r) => r.folder === folder && r.pid !== null && r.code === null);
 
-const startsDir = (rec: Pick<WideRecord, "id" | "org">): string => join(wideDir({ id: rec.id, org: rec.org }), "starts");
+/** Whose starts are kept: a wide change's, beside its record, or those of a folder named here (the Hub's starts from a conversation). */
+export type StartsOf = Pick<WideRecord, "id" | "org"> | { starts: string };
+const startsDir = (rec: StartsOf): string => ("starts" in rec ? rec.starts : join(wideDir({ id: rec.id, org: rec.org }), "starts"));
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** Names the start of a try (its request) under the change id, BEFORE any process exists, so whoever goes on after a kill knows which process to look for.
  *  Null: kept; else why not, and then nothing may be started. */
-export function keepRequest(rec: Pick<WideRecord, "id" | "org">, changeId: string, requestId: string): string | null {
+export function keepRequest(rec: StartsOf, changeId: string, requestId: string): string | null {
   try {
     mkdirSync(startsDir(rec), { recursive: true, mode: 0o700 });
     writeFileSync(join(startsDir(rec), `${changeId}.req`), `${requestId} ${new Date().toISOString()}`, { mode: 0o600 });
@@ -57,13 +59,13 @@ export function keepRequest(rec: Pick<WideRecord, "id" | "org">, changeId: strin
 }
 /** The command of a start, begun by a shell that first writes down its own process (number and start time) and then becomes that command. The process keeps
  *  itself on record, so a kill of whoever started it, at any moment, leaves nothing unknown. A process that cannot be written down never becomes a run. */
-export function keepsItself(rec: Pick<WideRecord, "id" | "org">, requestId: string, argv: readonly string[]): string[] {
+export function keepsItself(rec: StartsOf, requestId: string, argv: readonly string[]): string[] {
   const script = 'command -v "$1" >/dev/null 2>&1 || { echo "loki: could not start: $1 is not there" >&2; exit 127; }; ' +
     '(umask 077; printf \'{"pid":%s,"start":"%s"}\' "$$" "$(LC_ALL=C ps -o lstart= -p $$)" > "$0.tmp" && mv -f "$0.tmp" "$0") || { echo "loki: could not write down this start, so no run began" >&2; exit 73; }; exec "$@"';
   return ["/bin/sh", "-c", script, join(startsDir(rec), `${requestId}.pid`), ...argv];
 }
 /** The process of a start as it was kept: whether it is still that process, and its number; null when nothing was kept. */
-export function startOf(rec: Pick<WideRecord, "id" | "org">, requestId: string): { alive: boolean; pid: number } | null {
+export function startOf(rec: StartsOf, requestId: string): { alive: boolean; pid: number } | null {
   try {
     const k = JSON.parse(readFileSync(join(startsDir(rec), `${requestId}.pid`), "utf8")) as { pid?: unknown; start?: unknown };
     if (typeof k.pid !== "number" || typeof k.start !== "string") return null;
@@ -81,7 +83,7 @@ export function startOver(rec: Pick<WideRecord, "id" | "org">, repo: string, req
 }
 /** The start that was made for this try and never got onto the record, because a kill came first: its request, when its process is still alive or its run is
  *  there. It is taken up and never made a second time. Only a start named after the try was written down counts: an earlier one was another run. */
-export async function priorStart(rec: Pick<WideRecord, "id" | "org">, changeId: string, since: string | undefined, folder: string | null, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+export async function priorStart(rec: StartsOf, changeId: string, since: string | undefined, folder: string | null, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
   if (since === undefined) return null;
   for (;;) {
     let id = "", at = NaN;

@@ -21,6 +21,7 @@ import { goalOf, mayStart, START, takeMention, type MentionHub } from "./chat.ts
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubBrief } from "./queue.ts";
+import { hereRefusal, hereWork, NO_ROAD, startsHere } from "./start.ts";
 
 export interface TalkLine { id: string; by: "person" | "loki"; text: string; at: string; waits: { shown: string; text: string; repo: string; expected: Expected | null } | null; item_id: string | null }
 export interface TalkAnswer { thread: string | null; title: string; lines: TalkLine[]; work: string | null; say: string; can: { say: boolean; start: boolean } }
@@ -95,18 +96,20 @@ export function mount(ctx: RouteCtx): void {
       keep(o, thread, "loki", "That repository is not one you may start work in, so nothing was started.");
       return;
     }
+    const no = ctx.queue ? null : hereRefusal(sql(), repo);
+    if (no) { act("refused", thread, "not_here", traceOfAct(null, thread), o); keep(o, thread, "loki", `Nothing was started. ${no}`); return; }
     const expected = expectedFor(db, o, repo, goal);
     const text = redactSecrets(`Start work on ${repo}: ${goal.slice(0, 500)}\n${expected.text}`).slice(0, CLIP);
     keep(o, thread, "loki", text, { shown: sha(text), text: goal, repo, expected });
   };
 
-  const start = (c: Context, o: string, t: ThreadRow, shown: unknown): Response => {
+  const start = (c: Context, o: string, t: ThreadRow, shown: unknown): Response | Promise<Response> => {
     if (!mayStart()) return c.json({ error: "You may not start work on this Hub.", code: "role_cannot" }, 403);
     // only the newest plan: an older one a later line replaced is never started
     const waiting = linesOf(o, t.id).filter((l) => l.waits).at(-1);
     if (!waiting?.waits || waiting.item_id !== null) return c.json({ error: "Nothing waits for a yes in this thread.", code: "nothing_waits" }, 409);
     if (shown !== sha(waiting.text)) return c.json({ error: "What you were shown has changed. Read it again.", code: "text_changed" }, 409);
-    if (!ctx.queue) return c.json({ error: "The queue of this Hub is off, so work cannot start from here.", code: "queue_off" }, 409);
+    if (!ctx.queue) return startHere(c, o, t, waiting);
     if (sql().query("update talk_lines set item_id = 'starting' where id = ? and org_id = ? and item_id is null").run(waiting.id, o).changes === 0) return c.json(answer(o, t));
     const trace = traceOfAct(null, waiting.id);
     act("start", waiting.id, "intent", trace, o);
@@ -126,11 +129,40 @@ export function mount(ctx: RouteCtx): void {
     return c.json(answer(o, threadOf(o, me(), t.id), "Started."));
   };
 
-  app.get("/v1/talk", (c) => {
+  /** A yes with the queue off: the Start form's own road on this machine (routes/start.ts), with the line claimed under the name of its work, as in chat. */
+  const startHere = async (c: Context, o: string, t: ThreadRow, line: TalkLine): Promise<Response> => {
+    const road = startsHere(sql()), work = hereWork(line.id), trace = traceOfAct(null, line.id), again = (say?: string): Response => c.json(answer(o, threadOf(o, me(), t.id), say));
+    if (!road) return c.json({ error: NO_ROAD, code: "queue_off" }, 409);
+    if (sql().query("update talk_lines set item_id = ? where id = ? and org_id = ? and item_id is null").run(work, line.id, o).changes === 0) return again();
+    act("start", line.id, "intent", trace, o);
+    const r = await road.start({ work, repo: line.waits!.repo, at: line.at, goal: line.waits!.text, trace, url: c.req.url });
+    if (!r.ok) {
+      sql().query("update talk_lines set item_id = null where id = ? and org_id = ? and item_id = ?").run(line.id, o, work);
+      act("start", line.id, "failed", trace, o);
+      keep(o, t.id, "loki", redactSecrets(`Nothing was started: ${r.error}`).slice(0, CLIP));
+      return again("Nothing was started.");
+    }
+    sql().query("update talk_threads set work = ? where id = ? and org_id = ?").run(work, t.id, o);
+    act("start", line.id, "ok", trace, o, work);
+    keep(o, t.id, "loki", `Started. The work runs on the computer that runs this Hub: #work/${encodeURIComponent(work)}`);
+    return again("Started.");
+  };
+  /** How work started here ended, said once like the end of queued work (sayEnds). */
+  const sayEndsHere = async (o: string, thread: string): Promise<void> => {
+    const road = startsHere(sql()), lines = road ? linesOf(o, thread) : [];
+    for (const l of lines) {
+      if (!l.waits || l.item_id !== hereWork(l.id) || lines.some((x) => x.id === `tl_end_${l.id}`)) continue;
+      const how = await road!.ended({ work: l.item_id, repo: l.waits.repo, at: l.at });
+      if (how !== null) keep(o, thread, "loki", redactSecrets(`${how} Its work page is #work/${encodeURIComponent(l.item_id)}`).slice(0, CLIP), null, `tl_end_${l.id}`);
+    }
+  };
+
+  app.get("/v1/talk", async (c) => {
     const g = personOnly(c);
     if (g) return g;
     const o = org(), id = c.req.query("thread") ?? "";
     const t = id ? threadOf(o, me(), id) : null;
+    if (t) await sayEndsHere(o, t.id);
     return id && !t ? c.json({ error: "no such thread", code: "no_thread" }, 404) : c.json(answer(o, t));
   });
 
