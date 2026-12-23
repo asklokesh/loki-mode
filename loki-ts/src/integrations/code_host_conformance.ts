@@ -58,6 +58,12 @@ export async function codeHostConformance(rig: Rig): Promise<Row[]> {
   const c1 = await a.comment(msg), c2 = await a.comment(msg); keep([c1, c2]); note("comment", c1);
   row("post the receipt comment twice and find one", can.comment === true ? c1.ok && c1.value.posted && c2.ok && !c2.value.posted : c1.ok === false && c2.ok === false && c1.unsupported === true, "the second comment was posted again or the answer was not unsupported");
 
+  if (a.placeFindings) { // optional: a host without it is asked nothing
+    const ask = { ...base, change, head: rig.sha, rows: [{ id: "conf1", path: "body.md", line: 1, text: "a finding" }] };
+    const f1 = await a.placeFindings(ask), f2 = await a.placeFindings(ask); keep([f1, f2]);
+    row("place a finding twice and find one", f1.ok && f2.ok && f1.value.placed.join() === "conf1" && f2.value.placed.join() === "conf1", "the finding was not placed once");
+  }
+
   const st = await a.setStatus({ repoDir: rig.repoDir, sha: rig.sha, state: "success", description: "ok", pinnedOrigin: rig.pinnedOrigin, env }); keep(st); note("setStatus", st);
   row("set a status on the head", can.setStatus === true ? st.ok : !st.ok && st.unsupported === true, st.ok ? "a host that cannot set a status said it did" : st.reason);
 

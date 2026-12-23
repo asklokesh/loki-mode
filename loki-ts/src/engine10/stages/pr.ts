@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"; import { dirname, join } from "node:path";
 import { proveTable } from "./prove.ts";
 import { type EventType, type PushArgs, type PushRefusal, type RunContext, type Stage, type StageResult, type Verdict, pushArgv, RETIRED_LABELS } from "../types.ts";
-import { aiMarkerLine, draftReason, faultSection, holesSection, noteLines, prBody, provenByTests, readingOrder, readingRows, readPrTemplate, receiptProof, type PrBodySection, signedLine } from "../pr_body.ts"; import { SECTION } from "../../util/reviewer_brief.ts"; import { fragmentNoticeLine } from "../../project_model/conventions.ts"; import { evidenceSection } from "../../features/visual_evidence.ts"; import { beforeAfterBlock } from "../../integrations/before_after.ts";
+import { aiMarkerLine, draftReason, faultSection, findingRows, holesSection, noteLines, prBody, provenByTests, readingOrder, readingRows, readPrTemplate, receiptProof, type PrBodySection, signedLine } from "../pr_body.ts"; import { SECTION } from "../../util/reviewer_brief.ts"; import { fragmentNoticeLine } from "../../project_model/conventions.ts"; import { evidenceSection } from "../../features/visual_evidence.ts"; import { beforeAfterBlock } from "../../integrations/before_after.ts";
 import { displayFactsOf, displayLabel, fourLines, labelOf, leftLine, noLocalPaths, quoteSafe, readMergeState, RESULT_BEGIN, runResultOf, withResultBlock, type ItemAdvice, type LastCheck, type RunResult } from "../hold_labels.ts"; import { findingKey, openFindings } from "../../util/label_gate.ts"; import { endOfRunAdvice } from "../../features/opus_consult.ts";
 import { specPrLine } from "../../util/spec_file.ts";
 import { criticalRules, globToRegExp, isGeneratedSource } from "../../util/check_result.ts"; import { LOCKFILE_RE } from "../../util/lock_ecosystems.ts"; import { isTestFile } from "../../util/test_file_text.ts";
@@ -586,6 +586,14 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const statusHost = otherHostFor(pinnedOrigin), statusCan = statusHost && !localOk ? await statusHost.can(pinnedOrigin, hostEnv(statusHost, env)) : null; // another host: the status goes through its adapter when it can say so
   if (!localOk && (!statusHost || statusCan?.setStatus === true) && SHA_RE.test(headSha) && stillHeld()) { // the result as a commit status on this head, so a branch rule can require it; a later push by anyone has none
     if (!(await runReceiptStatusLedgered({ repoDir: ctx.repoDir, sha: headSha, ...receiptStatusOf(result), pinnedOrigin, scriptPath, env }, { run: ctx.runId, runDir: ctx.runDir, check: () => fenceNote }))) notProvenOut.push("commit status loki/receipt not set"); // non-fatal: the pull request is open
+  }
+  // The open findings at their lines, on the head this run pushed. A FAILED run's backstop commit can move lines, so it is placed only on the sealed head.
+  const rows = findingRows(sealedReceipt), change = /\/(\d+)\/?$/.exec(url)?.[1];
+  if (rows.length && change && !localOk && (verdict !== "FAILED" || sealedReceipt?.["head_sha"] === pushedSha) && stillHeld()) {
+    const host = statusHost ?? (await import("../../integrations/github.ts")).githubAdapter(); // a host without the call changes nothing
+    const at = await host.placeFindings?.({ repoDir: ctx.repoDir, pinnedOrigin, env: statusHost ? hostEnv(statusHost, env) : env, change, head: pushedSha, rows: rows.map((r) => ({ ...r, text: noLocalPaths(r.text, ctx.repoDir) })) });
+    const miss = !at ? null : !at.ok ? at.reason : at.value.skipped.length ? `${at.value.skipped.length} of ${rows.length} findings were not placed at a line and stay in the pull request text` : null;
+    if (miss) process.stderr.write(`loki: ${miss}\n`);
   }
   const commentOn = receiptCommentOn(ctx.repoDir, baseOf ?? ctx.baseSha);
   const passport = await buildPassport(ctx.runDir, process.env, { anyVerdict: true, inFlight: true }); // the run is still publishing: no run.completed yet

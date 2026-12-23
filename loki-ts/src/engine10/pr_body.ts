@@ -5,6 +5,8 @@ import { applyPrTemplate, type ReceiptProof } from "../util/reviewer_brief.ts";
 import { proofCardOf } from "../util/receipt_surface.ts";
 import { clipWords } from "../util/term_width.ts";
 import { openFindings } from "../util/label_gate.ts";
+import { maskOutbound } from "../util/redact.ts";
+import type { FindingRow } from "../integrations/adapter.ts";
 import { faultDetails, faultDid, faultOf } from "./receipt_story.ts";
 // MARK-1 AI marking helpers (clean, cleanMarked, aiTrailers, aiMarkerLine) live in util/reviewer_brief.ts, outside the engine10 line budget (D29, D33).
 export { clean, cleanMarked, aiTrailers, aiMarkerLine, type AiMarkInput, applyPrTemplate, readPrTemplate, receiptProof, type ReceiptProof } from "../util/reviewer_brief.ts";
@@ -61,6 +63,11 @@ export function noteLines(rest: readonly string[], more: readonly string[] = [])
 /** The part of the reviewer section for a receipt that a reviewer's finding holds: what Loki did with each open finding, and the whole finding with its id in a details block. "" when no finding is open. */
 export function faultSection(receipt: Record<string, unknown> | null): string {
   return !receipt ? "" : openFindings(receipt).map((d) => ({ ...d, text: quoteSafe(d.text), by: quoteSafe(d.by) })).map((d) => [`A reviewer found a fault and it is still open: ${(() => { const f = faultOf(d.text); return `${f.place ? `${f.place}: ` : ""}${f.first}`; })()}`, faultDid(d), faultDetails(d)].filter(Boolean).join("\n\n")).join("\n\n");
+}
+/** The open findings of a receipt that name a file and a line, as rows the code host puts at that line. One with no line stays in the pull request text only.
+ *  A finding carries no replacement text, so no row offers a fix to apply. Pure; reads the ledger and writes nothing. */
+export function findingRows(receipt: Record<string, unknown> | null): FindingRow[] {
+  return !receipt ? [] : openFindings(receipt).flatMap((d) => (d.place?.line ? [{ id: d.id, path: d.place.path, line: d.place.line, text: `A reviewer found a fault and it is still open.\n\n${quoteSafe(maskOutbound(d.text))}` }] : []));
 }
 /** "signed" means one thing on every surface: the run's record carries a signature that `loki verify` checks. */
 export const signedLine = (runId: string, sha: string | null, signed: boolean | null): string => sha === null ? "This run left no signed record." : `The record of this run is ${signed === false ? "not signed (no signing key was found where it ran)" : "signed"}: sha256:${sha.slice(0, 16)}. Check it with \`loki verify ${runId}\`.`;

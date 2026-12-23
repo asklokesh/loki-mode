@@ -97,6 +97,22 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       const r = await gh(["pr", "comment", a.change, "--repo", t.slug, "--body", `${tag}\n${a.body}`], t.env);
       return r.code === 0 ? { ok: true, value: { posted: true } } : fail(`gh pr comment failed (gh exit ${r.code})`, r.code !== 1);
     },
+    async placeFindings(a) {
+      const t = target(a); if ("err" in t) return fail(t.err);
+      if (!CHANGE.test(a.change) || !COMMIT.test(a.head)) return fail("the change number or the head is not in a form Loki will send");
+      const comments = `repos/${t.slug}/pulls/${a.change}/comments`;
+      const seen = await gh(["api", "--paginate", comments, "--jq", ".[].body"], t.env);
+      if (seen.code !== 0) return { ok: false, reason: `the comments of this pull request could not be read (gh exit ${seen.code}), so no finding was placed`, retryable: true, unsure: true };
+      const placed: string[] = [], skipped: { id: string; why: string }[] = [];
+      for (const row of a.rows) {
+        if (!MARKER.test(`finding-${row.id}`)) { skipped.push({ id: row.id, why: "its id is not in a form Loki will send" }); continue; }
+        const tag = `<!-- loki:finding-${row.id} -->`;
+        if (seen.stdout.includes(tag)) { placed.push(row.id); continue; }
+        const r = await gh(["api", "-X", "POST", comments, "-f", `body=${tag}\n${row.text}`, "-f", `commit_id=${a.head}`, "-f", `path=${row.path}`, "-F", `line=${Math.trunc(row.line)}`, "-f", "side=RIGHT"], t.env);
+        if (r.code === 0) placed.push(row.id); else skipped.push({ id: row.id, why: /HTTP 422/.test(r.stderr) ? "the code host refused this line" : `gh exit ${r.code}` });
+      }
+      return { ok: true, value: { placed, skipped } };
+    },
     async setStatus(a): Promise<AdapterResult> {
       if (a.context !== undefined) {
         const t = target(a); if ("err" in t) return fail(t.err);
