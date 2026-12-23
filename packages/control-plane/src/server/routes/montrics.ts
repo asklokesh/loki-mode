@@ -3,10 +3,10 @@
 // A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
 import { and, eq, inArray } from "drizzle-orm";
 import type { Context } from "hono";
-import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
+import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, scoped, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
 import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
-import { stageRows, type PieceTimes, type StageSpan } from "../../../../../loki-ts/src/measures/stages.ts";
+import { stageRows, type PieceTimes, type StageCost, type StageSpan } from "../../../../../loki-ts/src/measures/stages.ts";
 import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import type { View } from "../../db/company.ts";
 import type { Db } from "../../db/migrate.ts";
@@ -132,7 +132,7 @@ function page(db: Db, a: Asked) {
   };
 }
 
-/** Where the time of the pieces delivered in the period went. Read only; the events read are those of the runs of pieces the caller's view already holds. */
+/** Where the time and dollars of the pieces delivered in the period went. Read only; the events read are those of the runs of pieces the caller's view already holds. */
 function stagesOf(db: Db, a: Asked) {
   const pieces: PieceTimes[] = [...piecesOf(a, rowsOf("delivered", a.f, a.scope, a.p).map((r) => r.piece_id ?? "")).values()].map((x) => ({
     id: x.id,
@@ -143,20 +143,43 @@ function stagesOf(db: Db, a: Asked) {
     live_at: (a.f.delivered ?? []).filter((d) => d.piece_id === x.id && d.live_at !== null).map((d) => d.live_at!).sort()[0] ?? null,
     runs: x.tries.map((t) => `${t.source_id}/${t.run_id}`),
   }));
-  const want = new Set(pieces.flatMap((x) => x.runs));
+  const delivered = new Set(pieces.map((x) => x.id));
+  // runs started in the period and scope whose work is not delivered; a piece merged in another period is not "not merged"
+  const open = scoped(a.f, a.scope).pieces
+    .filter((x) => !delivered.has(x.id) && !x.pr?.merged_at)
+    .flatMap((x) => x.tries.filter((t) => t.started_at !== null && t.started_at >= a.p.from && t.started_at < a.p.to))
+    .map((t) => `${t.source_id}/${t.run_id}`);
+  const want = new Set([...pieces.flatMap((x) => x.runs), ...open]);
   const ids = [...new Set([...want].map((k) => k.slice(k.indexOf("/") + 1)))];
   const spans: StageSpan[] = [], fullSuite: { run: string; seconds: number }[] = [];
+  const spent: (Omit<StageCost, "own_agents">)[] = [], ownAgents = new Set<string>();
   for (let i = 0; i < ids.length; i += 500) {
-    const found = db.select({ s: events.sourceId, r: events.runId, stage: events.stage, d: events.data }).from(events).where(and(inArray(events.type, ["stage.completed", "stage.failed"]), inArray(events.runId, ids.slice(i, i + 500)))).all();
+    const found = db.select({ s: events.sourceId, r: events.runId, type: events.type, stage: events.stage, d: events.data }).from(events).where(and(inArray(events.type, ["stage.completed", "stage.failed", "cost", "session.started"]), inArray(events.runId, ids.slice(i, i + 500)))).all();
     for (const e of found) {
-      const run = `${e.s}/${e.r}`, d = e.d as { duration_s?: unknown; checks?: unknown };
-      if (!want.has(run) || e.stage === null) continue;
+      const run = `${e.s}/${e.r}`, d = e.d as { duration_s?: unknown; checks?: unknown; session_id?: unknown; usd?: unknown; duration_ms?: unknown; source?: unknown; ultracode?: unknown };
+      if (!want.has(run)) continue;
+      const session = typeof d.session_id === "string" ? d.session_id : "";
+      if (e.type === "session.started") {
+        if (session && d.ultracode) ownAgents.add(`${run} ${session}`);
+        continue;
+      }
+      if (e.type === "cost") {
+        // the placeholder zero of an unmetered invoker is not a measured session
+        const usd = typeof d.usd === "number" && !(d.source === "cli-invoker-unmetered" && d.usd === 0) ? d.usd : null;
+        spent.push({ run, stage: e.stage ?? "", session, usd, seconds: typeof d.duration_ms === "number" ? d.duration_ms / 1000 : null });
+        continue;
+      }
+      if (e.stage === null) continue;
       if (typeof d.duration_s === "number") spans.push({ run, stage: e.stage, seconds: d.duration_s });
       if ((e.stage !== "verify" && e.stage !== "deep") || !Array.isArray(d.checks)) continue;
       for (const c of d.checks as { name?: unknown; duration_s?: unknown; reused?: unknown }[]) if (typeof c?.name === "string" && c.name.startsWith("full suite") && !c.reused && typeof c.duration_s === "number") fullSuite.push({ run, seconds: c.duration_s });
     }
   }
-  return { ...stageRows(pieces, spans, fullSuite), period: a.p, scope: a.scope, read_at: a.f.read_at };
+  const costs: StageCost[] = spent.map((x) => ({ ...x, own_agents: ownAgents.has(`${x.run} ${x.session}`) }));
+  const usdOf = new Map<string, number>();
+  for (const x of costs) if (x.usd !== null) usdOf.set(x.run, (usdOf.get(x.run) ?? 0) + x.usd);
+  const notDelivered = [...new Set(open)].map((run) => ({ run, usd: usdOf.get(run) ?? null }));
+  return { ...stageRows(pieces, spans, fullSuite, costs, notDelivered), period: a.p, scope: a.scope, read_at: a.f.read_at };
 }
 
 /** One CSV cell: quoted when it needs it, and a leading = + - or @ defused so a spreadsheet never runs it as a formula. */
