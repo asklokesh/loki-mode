@@ -5,6 +5,51 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.28.0 - Talk to Loki in the Hub, reach it away from home, and work that starts and lands with fewer presses
+
+### New: each part is on a page you already have
+- **Talk to Loki:** the New work sheet has a Talk tab. Ask a question, or type "start owner/repo" and what you want; Loki shows the expected cost and time and starts on your yes. It tells you in the same thread how the work ended. A question can be turned into work with one press. There is nothing to connect, on a computer or a phone.
+- **Away from home:** `loki dashboard share --away --through '<command>'` starts a carrier program you name and puts the Hub on the address it gives. A phone opens a one-time link made at the computer once, then stays signed in at that address. Settings shows the address and its state.
+- **Notices on your device:** turn on "Notices on this device" in Settings and your phone or computer shows "Loki needs you" when something waits for you. A tap opens Needs you. The notice carries no text of your work.
+- **Environments keep themselves:** with "Keep environments by itself" on, the first run in a box that installed a repository keeps that environment and later runs start from it. Files that look like secrets are not kept unless git tracks them. When the default branch moved, the kept one is replaced after the run. The run page says where the run started from and the seconds.
+- **A standing take:** tell Loki to start up to a number of ready issues of a repository each day. It takes only issues written by members, oldest first, and the backlog page says what it took today.
+- **A rule that starts its change:** a standing rule of your estate has "Start this change", which opens the change across the repositories that do not comply.
+- **Changes stay up to date:** with the switch on, a change that waits for you is brought up to date when its base moves, once per move, and the page says when.
+- **Accept alike changes together:** Needs you groups approvals by owner and kind, such as "4 dependency changes", with one yes for the group after you have seen every title.
+- **Your own step in the line:** name an address and Loki tells it about each change before you are asked to accept. It answers pass or hold with a note when it is ready; a hold shows in Needs you and a person who may approve can pass it anyway. When Loki updates the branch, your step is asked again by itself.
+- **Events are sent again:** an event that did not arrive is sent again until it does or you stop it.
+- **A faster first open:** the Hub loads the frame and the page you asked for, then the rest in the background.
+- **Copy and move the Hub:** `loki control backup <file>` writes the whole Hub to one file and `loki control restore <file>` brings it back, on this computer or another.
+
+### Changed: please read
+- The switches for these parts are in Settings, Connections, each in a section of its own. Keeping environments by itself is on People and limits.
+- An empty section in Settings is one line instead of a tall block, and on a phone only the newest message shows, above the bottom bar.
+- The Hub adds new tables the first time it starts on this version, on SQLite and on Postgres.
+- Keeping environments by itself, the standing take, keeping changes up to date and your own steps are off until an administrator turns each one on. A take has no default number: it is the number you give.
+- Keeping environments uses disk: one image per repository, replaced and never added. The People and limits page shows the total size. An environment kept by a runner that holds only a run token is not in that list.
+- With changes kept up to date, the code host runs its checks again each time the base of a waiting change moves.
+- The away address is set only at the computer that runs the Hub. From that address no settings can be changed: keys, people, switches, connections, your own steps, network and carrier stay at home. You can still start, answer, approve and stop work, and set a standing take.
+- A backup leaves the values of kept keys out unless you ask for them with `--with-keys`; after a restore the Hub says which keys to paste again. Everyone signs in again, tokens are made anew, and the Hub comes back stopped until you lift the stop. A restore moves the present data aside and never deletes it.
+- A group yes counts only for the titles that were shown; a change that moved since is left out and named.
+- `loki backup` and `loki restore`, removed earlier, now point at the new commands.
+
+### Removed or replaced
+- The seven set-up steps are no longer the only way to talk to Loki; team chat stays as it is.
+- `loki control env save` is no longer the only way an environment is kept.
+- The copied words of a standing rule are replaced by a Start button.
+- The Update button is replaced by Loki doing it, where the switch is on.
+- The single script that carried every page is replaced by a part per page.
+
+### Not in this version
+- Notices need the Hub on an address whose certificate the device trusts: the away address or a certificate of your own. They do not work with the certificate this computer makes for itself.
+- A new sign-in from outside your network still needs a link made at the computer. Passkeys come later.
+- Loki names no carrier and starts none by itself; if the carrier's address changes, the phone opens the new link once.
+- A standing take asks no question on an issue, and a rule does not start again by itself when a repository drifts.
+- Changes are not yet landed side by side.
+- A station is asked before a person accepts, not before a deploy.
+- A Hub on a database server is copied with that server's own tools.
+- The Hub does not open without a network.
+
 ## v13.27.1 - Hub pages easier to read, on a phone and on a computer
 
 ### On a phone
