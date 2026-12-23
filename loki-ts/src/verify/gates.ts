@@ -279,7 +279,9 @@ export async function dependencyGate(c: Change, f: Findings): Promise<void> {
   try { hp = await holeProof({ repoDir: c.tree, base: c.mergeBase, task: null, changed: c.names, install: { needed: false, fresh: true, ok: true }, rule: null, env: process.env }); }
   catch (e) { return row("inconclusive", `the scan for known holes could not run: ${String((e as Error).message).slice(0, 160)}`); }
   if (hp === null) return row("skipped", "no dependency file changed");
-  if (hp.scanner === "") return row("inconclusive", hp.why);
+  if (hp.scanner === "none") return row("skipped", "the check for known holes is turned off");
+  // a scan that did not answer has nothing to compare: never a pass
+  if (hp.scanner === "" || /no hole was judged/.test(hp.why)) return row("inconclusive", hp.why);
   const unread = [...hp.reads.base, ...hp.reads.head].filter((r) => r.state !== "read" || r.withheld > 0);
   const tail = ` (${hp.gone.length} go, ${hp.stays.length} stay, ${hp.came.length} come${unread.length ? `; ${new Set(unread.map((r) => r.path)).size} file(s) not read in full` : ""})`;
   for (const k of hp.came) { const [group = "", eco = "", name = "", file = ""] = k.split("|"); f.finding("High", "dependencies", "deterministic:known-holes", file, `${group} in ${eco} ${name} is new with this change.`); }
