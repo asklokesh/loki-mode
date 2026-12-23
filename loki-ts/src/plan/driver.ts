@@ -156,18 +156,23 @@ export function receiptKid(rj: Record<string, unknown>): string | null {
     const sig = (rj["signatures"] as { keyid?: unknown }[] | undefined)?.[0]?.keyid; return typeof sig === "string" ? sig : null;
   } catch { return null; }
 }
-/** Fleet lane 5: what a remote program needs before anything runs: a Hub whose work queue answers (the one `loki queue` uses: LOKI_CONTROL_URL or the
- *  recorded instance, with LOKI_CONTROL_TOKEN), and an origin a worker on another machine can fetch from and push to. The queue's repository for the
- *  part items is the GitHub owner/repo of origin, else origin.local/<16 hex of the origin URL> (a worker leases those with --any-repo). */
-async function remoteSetup(repoDir: string, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<{ hub: import("../commands/queue.ts").Cp; origin: string; repo: string } | { error: string }> {
-  const origin = (() => { try { return safeGit(repoDir, ["remote", "get-url", "origin"]).trim(); } catch { return ""; } })();
+/** Where a worker fetches the checkout at `dir` from, and the queue's name for that repository: the GitHub owner/repo of origin, else origin.local/<16 hex of the origin URL> (a worker leases those with --any-repo). */
+export async function remotePlace(dir: string): Promise<{ origin: string; repo: string } | { error: string }> {
+  const origin = (() => { try { return safeGit(dir, ["remote", "get-url", "origin"]).trim(); } catch { return ""; } })();
   if (!origin) return { error: "this checkout has no origin remote, so a worker on another machine has nothing to fetch a part from" };
   const { partOriginOk } = await import("../../../packages/control-plane/src/server/routes/queue.ts"), { redactSecrets } = await import("../util/redact.ts");
   if (!partOriginOk(origin)) return { error: `origin ${redactSecrets(origin).replace(/\/\/[^/@]*@/, "//")} is not a URL a worker can fetch (https, ssh or an absolute path, with no credential in it)` };
+  const gh = (await import("../util/engine_origin.ts")).githubRepoFromUrl(origin)?.toLowerCase().replace(/\.git$/, "");
+  return { origin, repo: gh ?? `origin.local/${createHash("sha256").update(origin).digest("hex").slice(0, 16)}` };
+}
+/** Fleet lane 5: what a remote program needs before anything runs: a Hub whose work queue answers (the one `loki queue` uses: LOKI_CONTROL_URL or the
+ *  recorded instance, with LOKI_CONTROL_TOKEN), and an origin a worker on another machine can fetch from and push to. */
+async function remoteSetup(repoDir: string, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<{ hub: import("../commands/queue.ts").Cp; origin: string; repo: string } | { error: string }> {
+  const place = await remotePlace(repoDir);
+  if ("error" in place) return place;
   const hub = await (await import("../commands/queue.ts")).controlPlane(env, fetchImpl);
   if (typeof hub === "string") return { error: `no Hub work queue answers (${hub})` };
-  const gh = (await import("../util/engine_origin.ts")).githubRepoFromUrl(origin)?.toLowerCase().replace(/\.git$/, "");
-  return { hub, origin, repo: gh ?? `origin.local/${createHash("sha256").update(origin).digest("hex").slice(0, 16)}` };
+  return { hub, ...place };
 }
 const lineText = (l: R.AcceptanceLine, ref: (r: string) => string): string => lineProven(l) ? `proven by ${l.proven_by!.part} (${ref(l.proven_by!.receipt)})${l.proven_on ? ` on tree ${l.proven_on.tree.slice(0, 12)}` : ""}${l.proven_across ? ` with ${Object.entries(l.proven_across).map(([k, t]) => `${k} at tree ${t.slice(0, 12)}`).join(", ")} side by side` : ""}`
   : l.state === "proven" ? `open (shown green by ${l.proven_by!.part} on its own repository's tree only; it counts once it passes with ${(l.needs ?? []).join(", ")} side by side)` : l.state === "dropped" ? `dropped: ${l.reason}` : "open";
@@ -556,7 +561,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const given = Object.fromEntries(lines.map((l) => [l.id, l.text]));
       const want = lines.map((l) => lineTag(l.id, l.text)), got = issueAcceptance(`${title}\n\n${base}`);
       if (lines.length && JSON.stringify(got) !== JSON.stringify(want)) { rg.finishPart(o.repoDir, p!, x.id, { run_id: null, verdict: `NOT RUN (its ${want.length} goal lines would reach the run as ${got.length}${got.length < want.length ? ": intake cut the list" : ""})`, rc: 1, head_sha: null, receipt: null }, progRef); return null; } // B3: word for word, or the part does not run
-      if (hub) return x.repo && x.repo !== "." ? notRun(x, x.run_id ?? freshRunId(), `remote parts run only in the home repository; part ${x.id} changes ${x.repo}`) : remoteAttempt(x, title, () => withPack(x, lines, title, base, home.intWt), given); // fleet lane 5: where the attempt runs changes; nothing after it does. Lane 10: never run here instead
+      if (hub) return x.repo && x.repo !== "." ? notRun(x, x.run_id ?? freshRunId(), `part ${x.id} changes ${x.repo}, and remote parts run only in this checkout; start the goal again without remote parts (--fresh), or give ${x.repo} its own goal`) : remoteAttempt(x, title, () => withPack(x, lines, title, base, home.intWt), given); // fleet lane 5: where the attempt runs changes; nothing after it does. Lane 10: never run here instead
       const c = cOf(x), tip = c.tipOf(), runId = freshRunId(), wtPath = join(c.mb.record, "worktrees", runId);
       Object.assign(x, { attempt: (x.attempt ?? 0) + 1, branch: `loki/${runId}`, base_sha: tip, merge: null, touched: [], given });
       rg.startPart(p!, x.id, { run_id: runId, worktree: wtPath }); // before the spawn, so a kill finds the attempt again
@@ -679,7 +684,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           if (waits.length) continue; // a dependency is still running or planned
           if (live().some((y) => scopesOverlap(x.write_scope ?? [], y.write_scope ?? []))) continue; // overlapping scopes stay serial
           const bn = boundary(x.id); if (bn) { stopNote = bn; if (bn.kind === "cancel") await stopParts(); break; }
-          if (x.repo && x.repo !== "." && !hub) { const cx = await ctxOf(x.repo); if ("question" in cx) { history(x, `held: ${cx.question}`); rg.writeProgram(p!.path, p!.rec); stopNote = { part: x.id, kind: "wait", held: true, line: `held: ${cx.question}` }; break; } } // fleet lane 10
+          if (x.repo && x.repo !== ".") { const cx = await ctxOf(x.repo); if ("question" in cx) { history(x, `held: ${cx.question}`); rg.writeProgram(p!.path, p!.rec); stopNote = { part: x.id, kind: "wait", held: true, line: `held: ${cx.question}` }; break; } } // fleet lane 10
           running.set(x.id, attempt(x).finally(() => running.delete(x.id)));
           peak = Math.max(peak, running.size);
         }

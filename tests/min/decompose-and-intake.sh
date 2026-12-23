@@ -4142,4 +4142,17 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "plan-wait driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# ---- A part in another repository with remote parts (plan/driver.ts): source rows, and remotePlace on a real checkout ----
+D="$ROOT/loki-ts/src/plan/driver.ts"
+# red when: the old refusal is put back in attempt()
+if grep -q 'remote parts run only in the home repository' "$D"; then bad "parts-there: the old refusal is back"; else ok "parts-there: the old refusal is gone"; fi
+# red when: the refusal stops saying what to do
+if grep -q 'start the goal again without remote parts (--fresh), or give ${x.repo} its own goal' "$D"; then ok "parts-there: a refused part says what to do"; else bad "parts-there: a refused part does not say what to do"; fi
+# red when: the test of hub returns before ctxOf(x.repo) in runRound
+if grep -q 'if (x.repo && x.repo !== ".") { const cx = await ctxOf(x.repo);' "$D"; then ok "parts-there: a part of another repository is joined with a Hub too"; else bad "parts-there: runRound does not join a part's repository with a Hub"; fi
+mkdir -p "$T/parts-there"
+# red when: remotePlace names a repository by anything but the hash of its origin (a path origin) or its GitHub owner/repo
+res="$(cd "$T/parts-there" && git init -q a && git -C a remote add origin "$T/parts-there/a.git" && git init -q b && git -C b remote add origin https://github.com/Acme/Api.git && env HOME="$T/parts-there" bun --no-env-file --config=/dev/null -e 'const d = await import(process.argv[1]); const { createHash } = await import("node:crypto"); const a = await d.remotePlace(process.argv[2] + "/a"), b = await d.remotePlace(process.argv[2] + "/b"); console.log([a.origin === process.argv[2] + "/a.git" && a.repo === "origin.local/" + createHash("sha256").update(a.origin).digest("hex").slice(0, 16), b.repo].join(" "))' "$D" "$T/parts-there" 2>&1)"
+if [ "$res" = "true acme/api" ]; then ok "parts-there: remotePlace gives the origin and the queue name"; else bad "parts-there: remotePlace gave $res"; fi
+
 finish
