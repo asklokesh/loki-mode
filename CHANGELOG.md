@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A test that was already failing before the change, and that the change does not touch, no longer counts against a run after a fix round puts a file back. Such a run used to stop after three rounds.
 - The last full check of a run keeps what the run had found out: that no stronger model is allowed, that a fix round changed nothing, and which failures were there before the change. The result and its next step are right again.
 - A command removed from Loki, typed with its flags inside one pair of quotes (`loki "trust --help"`), says it was removed and what to use. It used to start a run.
+- A step of a proof that hung and was stopped counts as a check that could not run, so Loki no longer pays for a second session to write one.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.
