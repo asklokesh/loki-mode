@@ -2078,6 +2078,15 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await o.close(); await p.close();
         } finally { srv.stop(true); t.close?.(); }
       });
+      await leg("jobs: a row opened from #work?view=jobs opens that job, and one that waits for a yes reads as waiting with its switch off", async () => {
+        const p = await open(`${standIn.url}#work?view=jobs`, 1280, "light", "text=old-nightly");
+        const waits = p.locator('tr:has-text("old-nightly")');
+        eq([await waits.getByRole("switch").getAttribute("aria-checked"), (await waits.innerText()).includes("Waits for your yes")], ["false", true], "the job that waits");
+        eq(await p.getByRole("switch", { name: "nightly-tidy is on" }).getAttribute("aria-checked"), "true", "a job that is on");
+        await p.click("text=release-notes"); await p.waitForTimeout(400);
+        eq(await p.evaluate(() => [location.hash.includes("view=jobs"), location.hash.includes("open=release-notes"), [...document.querySelectorAll("aside")].some((a) => a.textContent!.includes("release-notes"))]), [true, true, true], "the job opens beside the list of jobs");
+        await p.close();
+      });
       await leg("the note on unreadable records and an error toast can both be read, at 1280 and at 375 wide", async () => {
         const p = await b.newPage({ viewport: { width: 1280, height: 900 } }); p.setDefaultTimeout(10_000);
         const say = "3 records on this Hub cannot be read, so the lists leave them out. Restore the database from a backup, or see loki control status.";
