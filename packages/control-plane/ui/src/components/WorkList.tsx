@@ -20,7 +20,8 @@ import { href, setQuery, useRoute, WORK_STATES, withQuery } from "../lib/router"
 type Tab = (typeof WORK_STATES)[number];
 const TAB_STATE: Record<Exclude<Tab, "recurring">, PieceState | "all"> = { all: "all", queued: "queued", running: "running", needs: "waiting", ready: "ready", delivered: "merged", history: "closed" };
 const TAB_WORD: Record<Tab, string> = { all: "All", queued: "Queued", running: "Running", needs: "Waiting", ready: "Ready to merge", delivered: "Merged", history: "Closed", recurring: "Recurring" };
-const GOAL_STATE: Record<GoalRow["bucket"], PieceState> = { needs: "waiting", running: "running", delivered: "merged", history: "closed" };
+// a finished goal is closed, not merged: nothing here has read that its pull request was merged
+const GOAL_STATE: Record<GoalRow["bucket"], PieceState> = { needs: "waiting", running: "running", delivered: "closed", history: "closed" };
 const AGES: readonly [string, string][] = [["1", "Last day"], ["7", "Last 7 days"], ["30", "Last 30 days"]];
 const SORT_OF: Record<string, WorkSort> = { state: "age", updated: "updated", started: "started", cost: "cost", attempts: "attempts" };
 const COL_OF: Record<WorkSort, string> = { age: "state", updated: "updated", started: "started", cost: "cost", attempts: "attempts", risk: "state" };
@@ -37,6 +38,13 @@ const issueNo = (i: WorkItem): string => { const m = /#(\d+)$/.exec(i.issue_ref 
 const CLOSED_WORD: Record<string, string> = { stopped: "stopped", given_up: "gave up", pr_closed: "pull request closed", seen: "marked as seen" };
 
 type Row = { id: string; item?: WorkItem; goal?: GoalRow };
+/** The goals one tab holds: the search looks in the goal's own words and its repository. */
+export const goalsOn = (programs: readonly GoalRow[], state: PieceState | "all", q = "", repo?: string | null): GoalRow[] => {
+  const w = q.trim().toLowerCase();
+  return programs.filter((g) => (state === "all" || GOAL_STATE[g.bucket] === state) && (!repo || g.repo === repo || g.origin === repo) && (!w || `${g.goal} ${g.origin ?? ""} ${g.repo ?? ""}`.toLowerCase().includes(w)));
+};
+/** A goal as a phone's row says it. */
+export const goalSummary = (g: GoalRow) => ({ ...stateIcon(piece(GOAL_STATE[g.bucket])), title: goalTitle(g.goal), facts: `Long goal · ${shortRepo(g.origin ?? g.repo)} · ${goalLine(g)}`, href: href.goal(g.program_id) });
 const proofOf = (i: WorkItem, over: boolean) => (i.proof && (i.proof.total > 0 || i.proof.label !== "not_checked")
   ? <Proof label={proofWord(i.proof.label)!} n={i.proof.proven} total={i.proof.total} over={over} /> : <Proof label="Not checked yet" compact />);
 
@@ -90,20 +98,19 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const open = query["open"] ?? null;
   const filtered = LOOK_KEYS.some((k) => !!query[k]);
   const states = w.data?.states;
+  // the other filters are ones a goal cannot answer
+  const goalsFor = (state: PieceState | "all"): GoalRow[] => (["person", "proof", "age", "hidden"].some((k) => !!query[k]) ? [] : goalsOn(goalsState?.data?.programs ?? [], state, query["q"], query["repo"]));
   const tabs: TabItem[] = WORK_STATES.map((t) => {
-    const n = t === "recurring" ? jobs.a?.jobs.length : states?.[t === "all" ? "all" : (TAB_STATE[t] as PieceState)];
+    const s = t === "recurring" || !states ? undefined : states[t === "all" ? "all" : (TAB_STATE[t] as PieceState)];
+    const n = t === "recurring" ? jobs.a?.jobs.length : s === undefined ? undefined : s + goalsFor(TAB_STATE[t]).length; // the server's counts leave the long goals out
     return { id: t, label: TAB_WORD[t], href: href.state(t, Object.fromEntries(Object.entries(query).filter(([k]) => k !== "open" && k !== "view"))), count: n, hide: t !== "all" && t !== "recurring" && t !== tab && n === 0 };
   });
 
-  const goals = useMemo(() => {
-    if (recurring || ["person", "proof", "age", "hidden"].some((k) => !!query[k])) return [];
-    const s = TAB_STATE[tab as Exclude<Tab, "recurring">], q = (query["q"] ?? "").trim().toLowerCase(); // the search looks in the goal's own words and its repository; the other filters are ones a goal cannot answer
-    return (goalsState?.data?.programs ?? []).filter((g) => (s === "all" || GOAL_STATE[g.bucket] === s) && (!query["repo"] || g.repo === query["repo"] || g.origin === query["repo"]) && (!q || `${g.goal} ${g.origin ?? ""} ${g.repo ?? ""}`.toLowerCase().includes(q)));
-  }, [goalsState?.data, tab, query, recurring, filtered]);
+  const goals = recurring ? [] : goalsFor(TAB_STATE[tab as Exclude<Tab, "recurring">]);
   const rows: Row[] = useMemo(() => [
     ...goals.map((g): Row => ({ id: `goal:${g.program_id}:${g.repo ?? ""}`, goal: g })),
     ...w.rows.map((i): Row => ({ id: i.id, item: inFolder(i, i.latest.source_id, folders) })),
-  ], [goals, w.rows, folders]);
+  ], [goalsState?.data, tab, query, recurring, w.rows, folders]); // eslint-disable-line react-hooks/exhaustive-deps
   const openItem = useOpenItem(open, w.rows);
 
   const colsOn = query["cols"] ? new Set(query["cols"].split(",")) : null, show = (k: string): boolean => (colsOn ? colsOn.has(k) : DEFAULT_ON.includes(k));
@@ -176,7 +183,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   }, [w.hasMore, w.loading, w.rows.length]);
 
   const phoneRows = (r: Row) => {
-    if (r.goal) return { ...stateIcon(piece(GOAL_STATE[r.goal.bucket])), title: goalTitle(r.goal.goal), facts: `Long goal · ${shortRepo(r.goal.origin ?? r.goal.repo)} · ${goalLine(r.goal)}`, href: href.goal(r.goal.program_id) };
+    if (r.goal) return goalSummary(r.goal);
     const i = r.item!, s = workState(i);
     return { ...stateIcon(piece(s)), title: titleOf(i), facts: [STATE_WORD[s], shortRepo(i.origin_repo), i.updated_at ? ageText(i.updated_at, Date.now(), false) : ""].filter(Boolean).join(" · "), href: workHref(i) };
   };

@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
 import { actOnGoal, getPrState, getRunDetail, giveGrant, HttpError, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type PrStates, type QuestionCard as Card } from "../api";
 import { useAct, useStartWatch } from "../lib/data";
-import { duration, goalWait, labelWord, type GoalRow } from "../lib/model";
+import { duration, goalWait, labelWord, safeHttpsHref, type GoalRow } from "../lib/model";
 import { hubGet, labelText, usd } from "../lib/pages";
 import { href, useRoute } from "../lib/router";
 import { GitHubCard } from "./GitHubCard";
@@ -411,6 +411,23 @@ export const planHeld = (g: Goal): boolean => isStopped(g) && g.wanted === "held
 export const showsPlan = (g: Goal): boolean => g.state !== "finished" && (!isStopped(g) || planHeld(g));
 /** The State mark of a goal that has one of the six states; a goal that finished, stopped or is not known is marked by a Tag (stateTag). */
 const stateOf = (g: Goal): WorkState | null => (g.state === "finished" || stopping(g) || isStopped(g) ? null : goalWait(g) ? "waiting" : g.state === "running" ? "running" : g.state === "waiting" ? "waiting" : null);
+/** What the goal's Details hold: the record, in the machine's own words, and each part's receipt. Pure; drawn only while Details are open. */
+export function GoalRecord({ g, codeOnly }: { g: Goal; codeOnly: boolean }) {
+  const o = g.opened_by, kept = g.parts.filter((p) => p.receipt), wrote = g.parts.filter((p) => p.note), still = isStopped(g);
+  return (
+    <>
+      <FactList items={[
+        ["Preview", codeOnly ? NEW_LINE : ""], ["Cost so far", costOf(g)], ["Time", g.elapsed_s === null ? "no part has started yet" : `${duration(g.elapsed_s)} since the first part started`],
+        ["Rounds", `${g.wave} planned; a round is a set of parts planned together`], ["From people", g.answers ? `${g.answers} answer${s(g.answers)} or direction${s(g.answers)} given` : "no answer or direction given yet"],
+        ["Started by", `${o.this_host ? "this computer" : "another computer"} (${o.host}), process ${o.pid}${o.alive === true ? ", working now" : o.alive === false ? ", no longer running" : ""}`],
+        ["Record", g.record], ["Next, from the command line", g.next], ["Recorded reason", g.stop_reason && g.state !== "finished" ? g.stop_reason : ""],
+        ["Continue it from a terminal", still ? "loki start --program with the same goal, in its folder" : ""],
+      ]} />
+      {kept.length ? <div><h3 className="lk-label">Receipts</h3><ul className="lk-left" aria-label="Receipts">{kept.map((p) => <li key={partId(p)}><Icon id="file" tone="f3" /><span className="lk-cut" title={`${p.title}: ${p.receipt}`}>{p.title}: <code>{p.receipt}</code></span><span /></li>)}</ul></div> : null}
+      {wrote.length ? <div><h3 className="lk-label">What Loki wrote about the parts</h3><ul className="lk-left" aria-label="What Loki wrote about the parts">{wrote.map((p) => <li key={partId(p)}><Icon id="file" tone="f3" /><span>{p.title}: <code>{p.note}</code></span><span /></li>)}</ul></div> : null}
+    </>
+  );
+}
 function Detail({ g, prs, going, back, notes, codeOnly, ...acts }: { g: Goal; prs: PrStates | null; going: boolean; back: Back; notes?: ReactNode; codeOnly: boolean } & Acts) {
   // What a stop does, in the route's words, for as long as it is true; the focus goes there, because the button that had it is gone. The same when a goal goes on.
   const [effect, setEffect] = useState<{ t: string; ending: boolean } | null>(null), now = useRef<HTMLParagraphElement>(null), ending = stopping(g), still = isStopped(g), did = useRef<"stop" | "go" | null>(null);
@@ -420,7 +437,7 @@ function Detail({ g, prs, going, back, notes, codeOnly, ...acts }: { g: Goal; pr
   }, [effect, still, going]);
   const heldPlan = planHeld(g), lead: Lead = g.plan_waits && showsPlan(g) ? "plan" : still ? "continue" : goalWait(g)?.kind === "question" ? "answer" : null;
   const [more, setMore] = useState(false);
-  const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), rest = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, kept = g.parts.filter((p) => p.receipt), wrote = g.parts.filter((p) => p.note), mark = stateOf(g);
+  const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), rest = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, mark = stateOf(g), pr = safeHttpsHref(g.pull_request?.url);
   useFrame({ title, repo: g.repo });
   const next = <p ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>;
   return (
@@ -445,22 +462,12 @@ function Detail({ g, prs, going, back, notes, codeOnly, ...acts }: { g: Goal; pr
         {still || ending || g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host) ? null : <StepIn g={g} {...acts} onStop={(t) => { const then: Goal = { ...g, wanted: "stopped" }; did.current = "stop"; setEffect({ t, ending: stopping(then) }); acts.onStopped?.(g); }} />}
         <section className="lk-sect" aria-label="Details" data-testid="goal-details">
           <Fold label="Details" open={more} onToggle={() => setMore(!more)} />
-          {more ? <>
-            <FactList items={[
-              ["Preview", codeOnly ? NEW_LINE : ""], ["Cost so far", costOf(g)], ["Time", g.elapsed_s === null ? "no part has started yet" : `${duration(g.elapsed_s)} since the first part started`],
-              ["Rounds", `${g.wave} planned; a round is a set of parts planned together`], ["From people", g.answers ? `${g.answers} answer${s(g.answers)} or direction${s(g.answers)} given` : "no answer or direction given yet"],
-              ["Started by", `${o.this_host ? "this computer" : "another computer"} (${o.host}), process ${o.pid}${o.alive === true ? ", working now" : o.alive === false ? ", no longer running" : ""}`],
-              ["Record", g.record], ["Next, from the command line", g.next], ["Recorded reason", g.stop_reason && g.state !== "finished" ? g.stop_reason : ""],
-              ["Continue it from a terminal", still ? "loki start --program with the same goal, in its folder" : ""],
-            ]} />
-            {kept.length ? <div><h3 className="lk-label">Receipts</h3><ul className="lk-left" aria-label="Receipts">{kept.map((p) => <li key={partId(p)}><Icon id="file" tone="f3" /><span className="lk-cut">{p.title}: <code>{p.receipt}</code></span><span /></li>)}</ul></div> : null}
-            {wrote.length ? <div><h3 className="lk-label">What Loki wrote about the parts</h3><ul className="lk-left" aria-label="What Loki wrote about the parts">{wrote.map((p) => <li key={partId(p)}><Icon id="file" tone="f3" /><span>{p.title}: <code>{p.note}</code></span><span /></li>)}</ul></div> : null}
-          </> : null}
+          {more ? <GoalRecord g={g} codeOnly={codeOnly} /> : null}
         </section>
       </div>
       <aside className="lk-rail" aria-label="About the goal" data-testid="goal-rail">
         <FactList rail items={[
-          ["Repository", g.repo], ["Pull request", g.pull_request ? <a href={g.pull_request.url} target="_blank" rel="noreferrer">{g.pull_request.draft ? "Draft" : "Open"}</a> : ""],
+          ["Repository", g.repo], ["Pull request", g.pull_request && pr ? <a href={pr} target="_blank" rel="noreferrer">{g.pull_request.draft ? "Draft" : "Open"}</a> : ""],
           ["Cost", costOf(g)], ["Time", g.elapsed_s === null ? "" : duration(g.elapsed_s)], ["Rounds", g.wave ? String(g.wave) : ""],
           ["Started by", `${o.this_host ? "this computer" : o.host}`],
           ["Runs", g.change_id && g.parts.some((p) => p.run) ? <a href={href.work(g.change_id)}>All of its runs</a> : ""],
