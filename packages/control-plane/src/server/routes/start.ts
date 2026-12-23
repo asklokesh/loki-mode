@@ -5,6 +5,8 @@ import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import type { StartPlan } from "../spawn.ts";
 import { isLoopbackHost } from "../auth.ts";
+import { askedOf } from "../answers.ts";
+import { dbOf } from "../../db/migrate.ts";
 import { audit } from "../audit.ts";
 import { basename, join, resolve } from "node:path";
 import { parseRemote, writeBatch } from "../../../../../loki-ts/src/util/repo_record.ts";
@@ -59,7 +61,7 @@ export function originOk(origin: string | undefined | null): boolean {
 
 /** Work asked for in a conversation (routes/chat.ts, routes/talk.ts) on a Hub with no queue. work is the change id it runs under, made from the line that asked: the
  *  same line is the same work, also after a restart. at: when that line was written. */
-export interface HereWork { work: string; repo: string; at: string }
+export interface HereWork { work: string; repo: string; at: string; /** owner/name#N when the issue itself is started, not words about it */ issue?: string }
 export const hereWork = (line: string): string => `here-${line}`;
 /** The road a yes in a conversation takes on this machine: the Start form's own, after what the person who asks may do. */
 export interface StartsHere {
@@ -80,16 +82,17 @@ export const NO_ROAD = "The queue of this Hub is off and it starts no work on it
 export const hereRefusal = (sqlite: Database, repo: string): string | null => { const h = startsHere(sqlite); return h ? h.why(repo) : NO_ROAD; };
 
 /** How a piece of work ended, by its change id. ended is when the newest run ended; merged is true when the work index says the piece is merged. */
-export interface WorkEnd { say: string; ended: string | null; merged: boolean }
+export interface WorkEnd { say: string; ended: string | null; merged: boolean; /** delivered or in history */ over: boolean; /** the question the newest run is stopped on; the work is not over */ asks: { source: string; run: string; question: string } | null }
 /** Undefined: the index has no piece with this change id. Null: it has one and it still runs. */
 function endOf(sqlite: Database, org: string, change: string): WorkEnd | null | undefined {
-  const row = sqlite.query("select w.bucket bucket, w.state state, w.closed_because because, w.proof_label proof, r.ended_at ended, r.pr_url pr from work_index w left join runs r on r.source_id = w.latest_source and r.run_id = w.latest_run where w.org_id = ? and w.change_id = ? order by w.updated_at desc limit 1")
-    .get(org, change) as { bucket: string; state: string; because: string | null; proof: string; ended: string | null; pr: string | null } | null;
+  const row = sqlite.query("select w.bucket bucket, w.state state, w.closed_because because, w.proof_label proof, r.ended_at ended, r.pr_url pr, w.latest_source source, w.latest_run run from work_index w left join runs r on r.source_id = w.latest_source and r.run_id = w.latest_run where w.org_id = ? and w.change_id = ? order by w.updated_at desc limit 1")
+    .get(org, change) as { bucket: string; state: string; because: string | null; proof: string; ended: string | null; pr: string | null; source: string; run: string } | null;
   if (!row) return undefined;
   const over = row.bucket === "delivered" || row.bucket === "history";
   if (!over && !(row.bucket === "needs" && row.ended)) return null;
-  const say = `${over ? `The work ended: ${(row.because ?? row.state).replace(/_/g, " ")}.` : `The work ended and waits for a person. Its proof: ${row.proof.replace(/_/g, " ")}.`}${row.pr ? ` Pull request: ${row.pr}` : ""}`;
-  return { say, ended: row.ended, merged: row.state === "merged" };
+  const asks = over ? null : askedOf(dbOf(sqlite), row.source, row.run);
+  const say = `${asks ? "Loki has a question before it can go on." : over ? `The work ended: ${(row.because ?? row.state).replace(/_/g, " ")}.` : `The work ended and waits for a person. Its proof: ${row.proof.replace(/_/g, " ")}.`}${row.pr ? ` Pull request: ${row.pr}` : ""}`;
+  return { say, ended: row.ended, merged: row.state === "merged", over, asks };
 }
 /** Null while the piece runs or is not in the index. It reads the index as it stands: the caller brings it up to date (syncWork). */
 export const workEndSay = (sqlite: Database, org: string, change: string): WorkEnd | null => endOf(sqlite, org, change) ?? null;
@@ -198,7 +201,7 @@ export function mount(ctx: RouteCtx): void {
           if (await prior(w)) return { ok: true }; // begun just before this Hub was restarted: taken up, never started a second time
           const no = why(w.repo), a = currentActor();
           if (no) return { ok: false, error: no };
-          const folder = startFolder(db, repoDir, w.repo)!, p = planHere({ target: maskForModel(w.goal), repo: folder }, "run.start", folder);
+          const folder = startFolder(db, repoDir, w.repo)!, p = planHere({ target: w.issue ?? maskForModel(w.goal), repo: folder }, "run.start", folder);
           const env = { LOKI_CHANGE_ID: w.work, LOKI_TRACE_ID: w.trace, ...(a?.kind === "user" && a.userId ? { LOKI_ACTOR: a.userId } : {}) };
           const r = "plan" in p ? await begin(p, w.url, { work: w.work, starts, env, opened: (id) => { mine.set(w.work, id); } }) : p;
           return r.body.ok === true ? { ok: true } : { ok: false, error: String(r.body.error ?? "the start was refused") };
