@@ -193,12 +193,14 @@ const act = (id: string, label: string, path: string, body: Record<string, unkno
 const REASON = { name: "reason", label: "Why", required: true }, UNTIL = { name: "until", label: "Until (a date, like 2027-03-01)", required: true };
 
 /** The buttons of one row for this viewer, from the row's state; the page draws only these. */
-export function actionsOf(r: HoleRow, canDecide: boolean, canWork: boolean, queue: boolean): { actions: NeedAction[]; instead: string | null } {
+export function actionsOf(r: HoleRow, canDecide: boolean, canWork: boolean, queue: boolean, before: ReturnType<typeof decidedBefore> = null): { actions: NeedAction[]; instead: string | null } {
   const out: NeedAction[] = [], path = `/v1/holes/${encodeURIComponent(r.f.key)}/decide`;
   const done = r.state === "gone" || r.state === "live";
   const ready = r.state === "open" || r.state === "came back" || r.state === "declined" || r.state === "waits on a person";
   if (!done && canWork && queue && r.group && r.group.kind !== "no fix" && ready && (r.group.kind !== "breaking" || r.j.decision?.kind === "go_breaking")) out.push(act("fix_holes", "Fix it", "/v1/holes/fix", { groups: [r.group.key] }, [], true));
   if (!done && canDecide) {
+    // the earlier decision made elsewhere, taken over as it was: same kind and date, one press, written under the presser's name by the decide route
+    if (before) out.push(act("decide_same", "Decide the same", path, { kind: before.kind, reason: `Same as in ${before.repo}${before.reason ? `: ${before.reason}` : ""}`, ...(before.until ? { until: before.until } : {}) }));
     if (r.state === "waits on a person" && r.group?.kind === "breaking") out.push(act("decide_hole", "Say go", path, { kind: "go_breaking" }, [], true));
     if (r.group && r.group.steps.some((s) => s.comes.length > 0) && r.j.decision?.kind !== "accept_new") out.push(act("decide_hole", "Accept what comes with it", path, { kind: "accept_new" }, [UNTIL, REASON]));
     if (r.j.decision === null) {
@@ -408,9 +410,9 @@ export function mount(ctx: RouteCtx): void {
     }).filter((r) => !l.repo || r.repo === l.repo).sort((a, b) => a.repo.localeCompare(b.repo));
     return c.json({
       at: l.at, counts: holeCounts(l.shown.map((r) => ({ f: r.f, state: r.state })), l.at), repos, can: { decide: canDecide, fix: canWork && queue, scan: canWork },
-      holes: ordered.map((r) => ({ key: r.f.key, repo: r.f.repo, file: r.f.file, ecosystem: r.f.ecosystem, name: r.f.name, versions: r.f.versions, group: r.f.group, ids: r.f.ids, severity: r.f.severity, score: r.f.score, fixed: r.f.fixed,
+      holes: ordered.map((r) => { const before = decidedBefore(decided, r, l.at); return ({ key: r.f.key, repo: r.f.repo, file: r.f.file, ecosystem: r.f.ecosystem, name: r.f.name, versions: r.f.versions, group: r.f.group, ids: r.f.ids, severity: r.f.severity, score: r.f.score, fixed: r.f.fixed,
         reach: r.f.reach, reach_at: r.f.reach_at, direct: r.f.direct, dev: r.f.dev, via: r.f.via, exploited: r.f.exploited, first_seen: r.f.first_seen, last_seen: r.f.last_seen, due_at: r.f.due_at, gone_at: r.f.gone_at, came_back: r.f.back,
-        state: r.state, say: r.say, note: r.note, fix_group: r.group?.key ?? null, step: r.j.step, decision: r.j.decision, decided_before: decidedBefore(decided, r, l.at), pr_url: r.j.change?.pr_url ?? null, ...actionsOf(r, canDecide, canWork, queue) })),
+        state: r.state, say: r.say, note: r.note, fix_group: r.group?.key ?? null, step: r.j.step, decision: r.j.decision, decided_before: before, pr_url: r.j.change?.pr_url ?? null, ...actionsOf(r, canDecide, canWork, queue, before) }); }),
     });
   });
   app.get("/v1/holes/groups", (c) => {
