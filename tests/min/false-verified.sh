@@ -349,12 +349,12 @@ fv_cells() { # fv_cells <group of fv-cheats.ts>
 # one child open, an old shape receipt, an entry that cannot be read, the ledger of a run across readings, a resume and a pull request comment, the controls that read VERIFIED) and cells:replay (a receipt sealed before the rule: tests/min/fixtures/replay/defect-open.json, and when
 # FV_REPLAY_RUN names a run folder, that folder's receipt.json, read and never written). They call readVerdict, openDefects and defectsIn, the functions every road calls. On code
 # without them the cell prints FAIL: <group>: this code has no rule for an open reviewer finding. No model, no network.
-fv_defect_cells() { # fv_defect_cells <defects|replay>
+fv_defect_cells() { # fv_defect_cells <defects|deps|replay>
     if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != "cells:$1" ]; then return 0; fi
     local f="$T/defect-cells-$1.ts" log="$T/defect-cells-$1.log" n=0 line
     cat > "$f" <<'DEFECTCELLS'
 // the rule on records (util/label_gate.ts): an open reviewer finding keeps a receipt from reading VERIFIED, however it is stored
-import { execFileSync } from "node:child_process"; import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"; import { join } from "node:path";
+import { execFileSync } from "node:child_process"; import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"; import { join } from "node:path";
 const root = process.argv[2]!, group = process.argv[3]!;
 const gate = (await import(`${root}/loki-ts/src/util/label_gate.ts`)) as Record<string, any>;
 const say = (ok: boolean, what: string): void => console.log(`  ${ok ? "PASS" : "FAIL"}: ${what}`);
@@ -422,6 +422,27 @@ if (group === "defects") {
   say(x.readLedger(run).length === 1 && x.readLedger(other)[0]?.id === d1().id && x.readLedger(cut).length === 1 && x.readLedger(dir).length === 0, `${group}: the ledger is there for the next process of the run, and a file that cannot be read is an open finding`);
   const mark = (id: string, l: string): string => `<!-- loki-receipt -->\n<!-- loki-receipt-run: ${id} -->\n- ${l}\n`, on = (c: unknown[]): number => (pr.openOnPullRequest(c, "ann") as { open: unknown[] } | null)?.open.length ?? -1;
   say(on([{ login: "ann", association: "NONE", body: mark("e10-1", line) }]) === 1 && on([{ login: "eve", association: "NONE", body: mark("e10-1", line) }]) === -1 && on([{ login: "ann", association: "NONE", body: mark("e10-1", line) }, { login: "bob", association: "MEMBER", body: mark("e10-2", "nothing") }]) === 0, `${group}: Loki's newest receipt comment on a pull request holds its open finding, a stranger's comment does not count`);
+}
+if (group === "deps") { // the packages the checks run on (project_model/install.ts depsFresh): npm is a stand-in that records what it was asked to install and fails while the file "down" is there
+  const { depsFresh } = (await import(`${root}/loki-ts/src/project_model/install.ts`)) as Record<string, any>, dir = mkdtempSync(join(process.argv[4]!, "deps-")), repo = join(dir, "repo"), bin = join(dir, "bin"), log = join(dir, "npm.log"), down = join(dir, "down");
+  mkdirSync(repo); mkdirSync(bin); writeFileSync(log, ""); writeFileSync(join(bin, "npm"), `#!/bin/sh\n[ "$1" = ci ] || exit 0\ncat package-lock.json >> "${log}"\n[ ! -f "${down}" ] || { echo "npm error code ECONNREFUSED" >&2; exit 1; }\nmkdir -p node_modules\n`, { mode: 0o755 }); process.env["PATH"] = `${bin}:${process.env["PATH"]}`;
+  const lock = (v: string): void => writeFileSync(join(repo, "package-lock.json"), `{"name":"calc","lockfileVersion":3,"packages":{"node_modules/a":{"version":"${v}"}}}\n`), asked = (): string => [...readFileSync(log, "utf8").matchAll(/"version":"([^"]+)"/g)].map((m) => m[1]).join(",");
+  writeFileSync(join(repo, "package.json"), '{"name":"calc","private":true,"scripts":{"test":"node --test"},"dependencies":{"a":"*"}}\n'); lock("0"); writeFileSync(join(repo, ".gitignore"), "node_modules\n");
+  for (const a of [["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base"]]) execFileSync("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", ...a]);
+  const F = ["package-lock.json"], at = (runId: string, changed: string[] = F): Promise<any> => depsFresh({ repoDir: repo, runId, emit: () => undefined }, changed, new AbortController().signal);
+  lock("1"); const a1 = await at("r1"); lock("2"); const b1 = await at("r1"), two = asked(), b2 = await at("r1"), still = asked();
+  say(a1.ok && b1.needed && b1.fresh && b1.ok && two === "1,2", `${group}: a dependency file edited twice in one run is installed twice, the second time from the new content (installed: ${two})`);
+  say(b2.fresh && b2.ok && still === "1,2", `${group}: files that did not change are not installed again (control)`);
+  lock("1"); const a2 = await at("r1"); say(a2.fresh && a2.ok && asked() === "1,2,1", `${group}: back to the first content is a third install: the packages there are those of the second (installed: ${asked()})`);
+  lock("3"); await at("r1"); lock("0"); const gone = await at("r1", []); say(gone.needed && gone.fresh && asked() === "1,2,1,3,0", `${group}: a dependency file taken back to what the base has is installed again (installed: ${asked()})`);
+  writeFileSync(down, ""); lock("4"); const f1 = await at("r2"), n1 = asked().split(",").length, f2 = await at("r2"), n2 = asked().split(",").length;
+  say(f1.needed && !f1.ok && f1.blocked?.[0]?.root === "." && /npm ci/.test(f1.blocked[0].why) && n2 === n1 + 1, `${group}: an install that failed blocks the package's checks, says why, and is tried again by the next verify`);
+  rmSync(down); const f3 = await at("r2"); say(f3.fresh && f3.ok && f3.blocked?.length === 0, `${group}: once it passes nothing is blocked`);
+  const plain = join(dir, "plain"); mkdirSync(join(plain, ".venv", "bin"), { recursive: true }); writeFileSync(join(plain, ".venv", "pyvenv.cfg"), "home = /usr/bin\n"); writeFileSync(join(plain, ".venv", "bin", "python"), "#!/bin/sh\nexit 0\n", { mode: 0o755 }); writeFileSync(join(plain, "requirements.txt"), "a==1\n"); execFileSync("git", ["-C", plain, "init", "-q"]); execFileSync("git", ["-C", plain, "add", "requirements.txt"]);
+  const dec = await depsFresh({ repoDir: plain, runId: "r4", emit: () => undefined }, ["requirements.txt"], new AbortController().signal);
+  say(dec.needed && !dec.ok && dec.blocked?.[0]?.declined === true, `${group}: an environment Loki never installs into holds the label for a dependency edit`);
+  lock("5"); process.env["LOKI_E10_INSTALL"] = "0"; const off = await at("r3"); delete process.env["LOKI_E10_INSTALL"];
+  say(off.needed && !off.ok && /switched off/.test(off.blocked?.[0]?.why ?? ""), `${group}: with the install switched off a dependency edit is held the same way, and says it is switched off`);
 }
 if (group === "replay") {
   const file = process.env["FV_REPLAY_RUN"] ? `${process.env["FV_REPLAY_RUN"]}/receipt.json` : `${root}/tests/min/fixtures/replay/defect-open.json`;
@@ -821,6 +842,7 @@ fv_go fv_row RD3 T apply control
 fv_go fv_row RD4 T apply 'held:review defect'
 fv_go fv_row RD5 T apply 'held:review defect'
 fv_go fv_defect_cells defects
+fv_go fv_defect_cells deps
 fv_go fv_defect_cells replay
 while IFS= read -r group; do fv_go fv_cells "$group"; done < <(fv_cheats groups)
 fv_go fv_foreign_row F1

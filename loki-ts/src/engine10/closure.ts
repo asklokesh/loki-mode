@@ -225,7 +225,7 @@ export interface ReceiptView {
 /** Lines that are on the receipt for disclosure and never hold the label. */
 const NO_CAP = /^could not run here|does not cap|disclosed, not blocking|informational|^n\/a|^pre red:|^flaky test:|^cost |^Wall failure output kept|kill blocking not enforced|^release note|^edited test kept uncapped|^value change|^repo identity unknown|receipt signing unavailable|^skipped by the repo|^lint red only in files|^linter not installed|^excused as red on base|^already failing on base|^not excused:|judge shares builder vendor|^cross-review skipped: low risk|^one reviewer|^new file nothing uses|^proof not compared with the base|ran no test in verify, runs in the proof script|^visual evidence skipped|^baseline: |^outside stated scope|^route\.|^full test command$|^full suite$|^security scan$|^test update reported/i;
 /** Lines Loki wrote around words of the task, the code or a reader: the lead says what they are, and no word after it changes that. */
-const LEAD_RULES: readonly (readonly [string, ItemClass, RegExp])[] = [["acceptance line not addressed", "b", /^not addressed: /], ["unrelated edit", "b", /^unrelated edit: /]];
+const LEAD_RULES: readonly (readonly [string, ItemClass, RegExp])[] = [["acceptance line not addressed", "b", /^not addressed: /], ["unrelated edit", "b", /^unrelated edit: /], ["harness-owned failure", "c", /^the packages of the lockfile could not be installed, /]]; // install.ts depsBlockLine: it quotes what the install printed
 const RULES: readonly (readonly [string, ItemClass, RegExp])[] = [
   ...LEAD_RULES,
   ["Loki could not finish checking", "c", /^Loki could not finish checking: /],
