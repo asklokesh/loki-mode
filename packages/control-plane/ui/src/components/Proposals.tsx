@@ -55,7 +55,8 @@ export function LookFirst({ kind, id, about }: { kind: LookKind; id: string; abo
 }
 
 function Accept({ p, repos, onClose, onDone }: { p: Proposal; repos: string[]; onClose: () => void; onDone: (d: ProposalsAnswer) => void }) {
-  const [repo, setRepo] = useState(p.repo ?? repos[0] ?? "");
+  // the proposal's own repository, else the only one; else a person chooses
+  const [repo, setRepo] = useState(p.repo && (!repos.length || repos.includes(p.repo)) ? p.repo : repos.length === 1 ? repos[0]! : "");
   const [cost, setCost] = useState<string | null>(null);
   const [shown, setShown] = useState<{ brief: string; seen: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -76,7 +77,8 @@ function Accept({ p, repos, onClose, onDone }: { p: Proposal; repos: string[]; o
   return (
     <Dialog title="Accept this proposal" onClose={onClose} foot={cost ? <Button kind="main" busy={busy} onClick={() => void start()}>Yes, start it</Button> : <Button kind="main" busy={busy} disabled={!repo} onClick={() => void check()}>See the expected cost</Button>}>
       <p>{p.title}</p>
-      {repos.length ? <Field label="Repository">{(f) => <Select id={f.id} label="Repository" value={repo} onChange={pick} options={repos.map((r) => ({ value: r, label: r }))} />}</Field> : <TextField label="Repository (owner/name)" kind="code" value={repo} onChange={(e) => pick(e.target.value)} />}
+      {p.repo ? <p>These signals came from a source that is about {p.repo}.</p> : null}
+      {repos.length ? <Field label="Repository">{(f) => <Select id={f.id} label="Repository" value={repo} placeholder="Choose a repository" onChange={pick} options={[{ value: "", label: "Choose a repository" }, ...repos.map((r) => ({ value: r, label: r }))]} />}</Field> : <TextField label="Repository (owner/name)" kind="code" value={repo} onChange={(e) => pick(e.target.value)} />}
       {cost && shown ? <pre style={{ whiteSpace: "pre-wrap" }}>{shown.brief}</pre> : null}
       {cost ? <Note tone="ok">{cost}</Note> : null}
       {err ? <Note tone="bad">{err}</Note> : null}
@@ -100,6 +102,7 @@ export function Proposals() {
           <strong>{p.title}</strong> <Tag>{p.state.charAt(0).toUpperCase() + p.state.slice(1)}</Tag>
           <div>{p.why.replace(/\.?\s*$/, ".")} {p.sources.length ? `From ${p.sources.join(", ")}. ` : ""}<Time at={p.at} />{p.repo ? ` ${p.repo}` : ""}</div>
           {p.state === "accepted" && p.work ? <div>{p.work_run ? <a className="lk-link" href={href.work(p.work_run)}>See the work</a> : <a className="lk-link" href="#work">Queued, not started yet. See Work</a>}</div> : null}
+          {p.end ? <div style={{ overflowWrap: "anywhere" }}>{p.end}</div> : null}
           {data.can.decide ? <div className="lk-door">
             {p.state === "proposed" ? <><Button onClick={() => setAccepting(p)}>Accept</Button> <Button onClick={() => decide(p.id, "reject")}>Reject</Button></> : null}
             {p.state === "accepted" || p.state === "rejected" ? <Button onClick={() => decide(p.id, "withdraw")}>Take back</Button> : null}
@@ -119,14 +122,14 @@ function Sources({ repos }: { repos: string[] }) {
   const [name, setName] = useState("");
   const [secret, setSecret] = useState("");
   const [ref, setRef] = useState("");
-  const [repo, setRepo] = useState(repos[0] ?? "");
+  const [repo, setRepo] = useState("");
   const [label, setLabel] = useState("");
   const load = useCallback(() => { getSources().then((d) => { setData(d); setErr(null); }).catch((e: unknown) => setErr(msg(e))); }, []);
   useEffect(load, [load]);
   const run = (p: Promise<SourcesAnswer>, then?: () => void): void => { p.then((d) => { setData(d); setErr(null); then?.(); }).catch((e: unknown) => setErr(msg(e))); };
   if (!data) return err ? <Unread what="The signal sources could not be read." details={err} retry={load} /> : <Loading what="Reading the signal sources" />;
   const remove = (s: SignalSourceRow): void => run(removeSource(s.id), () => toast({ text: `Removed ${s.name}.`, undo: () => run(putSource({ kind: s.kind, name: s.name, secret_ref: s.secret_ref ?? "", ...(s.repo ? { repo: s.repo } : {}), ...(s.label ? { label: s.label } : {}) })) }));
-  const add = (): void => run(putSource({ kind, name, ...(secret ? { secret } : { secret_ref: ref }), ...(kind === "github" ? { repo, label } : {}) }), () => { setName(""); setSecret(""); setRef(""); setLabel(""); });
+  const add = (): void => run(putSource({ kind, name, ...(secret ? { secret } : { secret_ref: ref }), ...(repo ? { repo } : {}), ...(kind === "github" ? { label } : {}) }), () => { setName(""); setSecret(""); setRef(""); setRepo(""); setLabel(""); });
   return (
     <>
       <p>{data.say}</p>
@@ -135,7 +138,7 @@ function Sources({ repos }: { repos: string[] }) {
         <li key={s.id} className="lk-block">
           <strong>{s.name}</strong> <Tag>{s.kind}</Tag> <Tag>{plainTimes(s.mark)}</Tag>
           <div>Paste this address into the sender: <code className="lk-long">{s.address}</code></div>
-          <div>Secret: {s.secret_from}{s.secret_from === "from the environment" ? ` (${(s.secret_ref ?? "").replace(/^env:/, "")})` : ""}. Check: {s.check}.{s.repo ? ` Issues of ${s.repo} labelled ${s.label}.` : ""}</div>
+          <div>Secret: {s.secret_from}{s.secret_from === "from the environment" ? ` (${(s.secret_ref ?? "").replace(/^env:/, "")})` : ""}. Check: {s.check}.{s.repo ? (s.kind === "github" ? ` Issues of ${s.repo} labelled ${s.label}.` : ` About ${s.repo}.`) : ""}</div>
           {s.last_test ? <div>{plainTimes(s.last_test)}</div> : null}
           {data.can.change ? <div className="lk-door"><Button onClick={() => run(testSource(s.id))}>Test</Button> {data.can.add && s.secret_from === "kept here" ? <Button onClick={() => run(forgetSourceSecret(s.id))}>Forget the secret</Button> : null} <Button onClick={() => remove(s)}>Remove</Button></div> : null}
         </li>
@@ -147,10 +150,8 @@ function Sources({ repos }: { repos: string[] }) {
         <details><summary>Read the secret from an environment variable instead</summary>
           <TextField label="Environment variable" kind="code" value={ref} disabled={!!secret} onChange={(e) => setRef(e.target.value)} help="Its name, never the secret itself." />
         </details>
-        {kind === "github" ? <>
-          <Field label="Repository">{(f) => <Select id={f.id} label="Repository" value={repo || null} onChange={setRepo} options={repos.map((r) => ({ value: r, label: r }))} />}</Field>
-          <TextField label="Label" kind="code" value={label} onChange={(e) => setLabel(e.target.value)} />
-        </> : null}
+        <Field label={kind === "github" ? "Repository" : "Repository these signals are about (optional)"}>{(f) => <Select id={f.id} label={kind === "github" ? "Repository" : "Repository these signals are about (optional)"} value={repo} placeholder="Choose a repository" onChange={setRepo} options={[{ value: "", label: kind === "github" ? "Choose a repository" : "No repository" }, ...repos.map((r) => ({ value: r, label: r }))]} />}</Field>
+        {kind === "github" ? <TextField label="Label" kind="code" value={label} onChange={(e) => setLabel(e.target.value)} /> : null}
         <Button kind="main" disabled={!kind || !name || (!secret && !ref) || (kind === "github" && (!repo || !label))} onClick={add}>Add source</Button>
       </div> : null}
     </>
