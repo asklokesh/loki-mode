@@ -2,18 +2,14 @@
 // The sending itself is loki-ts util/notify.ts (sendOnce: one channel at a time, the first that delivers ends it). Here: who is told, the unique row rule
 // (a channel that took a question once is not asked again), every try kept, and the sentence behind an old link.
 // The notice text is data: nothing in it picks a person, a channel or an address.
-import { and, desc, eq, gte, inArray } from "drizzle-orm";
-import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
-import { cleanLink, NOTIFIERS, noticeOrder, questionKey, sendOnce, type Notice, type NoticeIds, type NoticeRecord } from "../../../../loki-ts/src/util/notify.ts";
+import { and, desc, eq, inArray } from "drizzle-orm";
+import { NOTIFIERS, noticeOrder, questionKey, sendOnce, type Notice, type NoticeIds, type NoticeRecord } from "../../../../loki-ts/src/util/notify.ts";
 import type { Db } from "../db/migrate.ts";
 import { choicesOf, deliveriesOf, recordDelivery } from "../db/connections.ts";
-import { runAnswers, workIndex } from "../db/schema.ts";
+import { runAnswers } from "../db/schema.ts";
 import { listMembers, ownerOrg } from "../db/tenancy.ts";
 import { answerStands, askedOf } from "./answers.ts";
-import { needsYouLink } from "../shipper/discover.ts";
-import { actorStore } from "./actor.ts";
 import { audit } from "./audit.ts";
-import { syncWork } from "./work_index.ts";
 
 /** Everyone who has no choice yet is this one person, told in the Hub's order. */
 export const EVERYONE = "everyone";
@@ -84,52 +80,6 @@ export async function sendForQuestion(db: Db, notice: Notice, ids: NoticeIds, or
       return tries;
     }));
     return { records: [...new Map(all.flat().map((r) => [r.channel, r])).values()] };
-  });
-}
-
-const READY_WINDOW_MS = 24 * 60 * 60 * 1000;
-const READY_WAIT_MS = 30_000;
-
-/** Tells once that a piece turned ready to merge. The key carries the run, so a state that goes away and comes back is not told again. Answers how many pieces a
- *  notice was sent for. It never fails its caller. The state is only read; nothing here decides a label. */
-export async function tellReady(db: Db, env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  try {
-    if (noticeOrder(env).length === 0) return 0;
-    syncWork(db);
-    const since = new Date(Date.now() - READY_WINDOW_MS).toISOString();
-    const rows = db.select().from(workIndex).where(and(eq(workIndex.state, "ready"), gte(workIndex.stateSince, since))).all();
-    const link = cleanLink(await needsYouLink(env).catch(() => null));
-    let told = 0;
-    for (const row of rows) {
-      if (row.harm || row.proofLabel !== "verified" || row.proofTotal < 1 || row.proofProven < row.proofTotal) continue;
-      const notice: Notice = { id: `ready:${row.id}:${row.latestRun}`, kind: "finished", title: `Ready to merge: ${redactSecrets(row.title).slice(0, 80)}`, link,
-        lines: [["Label", `VERIFIED, ${row.proofProven} of ${row.proofTotal} lines shown`], ["What you can do", "Review and merge it. Where Loki listens in chat, you can also write to it: merge owner/name#number"]] };
-      // any earlier try ends it: a send with an unknown outcome may have arrived, so it is not repeated on the next pass
-      if (deliveriesOf(db, row.orgId ?? ownerOrg(db) ?? "", { question_key: questionKey(notice), limit: 1 }).length > 0) continue;
-      const sent = await sendForQuestion(db, notice, { source_id: row.latestSource, run_id: row.latestRun, goal: null, work: null, session: null, trace_id: null }, row.orgId, env).catch(() => null);
-      if (sent && "records" in sent && sent.records.some((r) => r.outcome === "delivered")) told++;
-    }
-    return told;
-  } catch {
-    return 0;
-  }
-}
-
-const soon = new WeakMap<Db, { waiting: boolean; running: Promise<unknown> }>();
-/** What ingest calls: at most one pass waits and at most one runs, and a pass starts 30 seconds after the first call. */
-export function tellReadySoon(db: Db, env: NodeJS.ProcessEnv = process.env): void {
-  const s = soon.get(db) ?? { waiting: false, running: Promise.resolve() };
-  soon.set(db, s);
-  if (s.waiting) return;
-  s.waiting = true;
-  // outside the caller's actor: the pass is the Hub's own, not the machine's that sent the events
-  actorStore.exit(() => {
-    setTimeout(() => {
-      s.running = s.running.then(() => {
-        s.waiting = false;
-        return tellReady(db, env);
-      }).catch(() => undefined);
-    }, READY_WAIT_MS).unref();
   });
 }
 

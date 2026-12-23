@@ -765,7 +765,6 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("One press says merge this one for the commit that was checked, and takes it back before it merges", "Needs you in the Hub; loki deliver arm, disarm; POST /v1/ship/delivery/merge, /v1/ship/delivery/unmerge", codeOnly("not run; no real code host")),
   feat("A kind of change that has earned merging alone is offered to an administrator", "Needs you in the Hub", codeOnly("not run")),
   feat("The notice of a finished change says its proof and longest part and links to it on the Hub; a run ends naming its longest part", "loki start; chat notices", codeOnly("not run")),
-  feat("A change that turns ready to merge is told once to the people of its organisation, even when no run is ending", "chat notices", codeOnly("not run; no real chat workspace")),
   feat("A matched person merges a ready change from a chat thread: the line merge owner/repo#N, then a plain yes", "loki control chat; merge owner/repo#N in a public thread", codeOnly("not run; no real chat workspace or code host")),
   feat("A turn that changed no file does not run a proof that passed whole again, and a run ends saying what it kept", "loki start", codeOnly("not run")),
   feat("Tokens by kind for each part of building, and how many later runs went on or started over", "loki stats stages; Montrics in the Hub", codeOnly("not run")),

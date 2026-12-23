@@ -14,7 +14,6 @@
 //   A11 two organisations with the same words each have their own row
 //   A12 a caller's link and chat blocks are not passed on, and what looks like a key is taken out
 //   A13 an old link says answered as soon as the answer is there, also while the run has not gone on with it yet
-//   A14 a change that turned ready is told once; one that holds a harm is not told, and the title is masked before it is cut
 // Usage: HOME=<throwaway> bun answer-once.ts <repo root> <temp dir>
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:net";
@@ -211,20 +210,6 @@ const asked13 = askedOf(db, "src1", "r-blue");
 db.$client.query("insert into run_answers (org_id, source_id, run_id, question_sha256, answer, decide, actor, created_at, state) values ('blue', 'src1', 'r-blue', ?, 'Postgres', 0, 'bob', ?, 'open')").run(createHash("sha256").update(`0\n${asked13?.question}`).digest("hex"), new Date().toISOString());
 const s13 = await call("GET", "/v1/notices/question?source=src1&run=r-blue", tok.bob);
 say("A13 an old link says answered while the run has not gone on yet", s13.body.state === "answered" && s13.body.by === "bob", [s13, asked13]);
-
-// A14: the index row is written by hand, so what is read is the notice alone
-const { tellReady } = await import(`${cp}/server/notices.ts`);
-await tellReady(db); // the first pass builds the index
-const ready = (id: string, title: string, harm: string | null): void => {
-  const at = new Date().toISOString();
-  db.insert(sch.workIndex).values({ id, orgId: "main", originRepo: "o/r", state: "ready", bucket: "needs", proofLabel: "verified", proofProven: 3, proofTotal: 3, title, latestSource: "src1", latestRun: `run-${id}`, updatedAt: at, stateSince: at, harm }).run();
-};
-ready("w-good", `${"x".repeat(60)} ${key12}`, null);
-ready("w-harm", "Holds a harm", "secret");
-hits.length = 0;
-const told14 = [await tellReady(db), await tellReady(db)];
-const sent14 = hits.map((h) => h.body).join(" ");
-say("A14 a ready change is told once, one that holds a harm never, and a key cut by the length of the title is still taken out", JSON.stringify(told14) === "[1,0]" && /Ready to merge/.test(sent14) && !/Holds a harm/.test(sent14) && !sent14.includes(key12.slice(0, 15)), [told14, sent14]);
 
 http.stop(true);
 smtp.close();
