@@ -90,11 +90,6 @@ _loki_completion() {
             COMPREPLY=( $(compgen -W "${sandbox_cmds}" -- "$cur") )
             ;;
 
-        notify)
-            local notify_cmds="test slack discord webhook status help"
-            COMPREPLY=( $(compgen -W "${notify_cmds}" -- "$cur") )
-            ;;
-
         enterprise)
             local enterprise_cmds="status token audit help"
             COMPREPLY=( $(compgen -W "${enterprise_cmds}" -- "$cur") )
