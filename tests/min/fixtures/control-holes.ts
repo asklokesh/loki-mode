@@ -124,6 +124,26 @@ await leg("Needs you holds a card for a hole that came back, only for those who 
 h.stop();
 
 const q = hub(true), QA = svc(q, "acme", "q-admin");
+await leg("the rule starts safe fixes by itself: none without the number, the number a day, never a breaking one, never the same twice", async () => {
+  const f = hub(true), { holesTick } = await import(join(CP, "server/routes/holes.ts"));
+  const tok = svc(f, "acme", "f-admin"), boss = person(f, "acme", "asha", "admin");
+  const hole = (i: number, fixed: string) => ({ group: `CVE-2026-400${i}`, name: `pkg-${i}`, version: "1.0.0", fixed: [fixed] });
+  // the safe steps of one repository are one group, so three safe groups are three repositories; the fourth is a breaking step
+  ten.addProjectRepos(f.db, { orgId: "acme", repos: ["acme/three", "acme/four"] });
+  for (const [i, repo, fixed] of [[1, "acme/api", "1.0.1"], [2, "acme/web", "1.0.1"], [3, "acme/three", "1.0.1"], [4, "acme/four", "2.0.0"]] as const) await api(f, "PUT", "/v1/holes/scans", tok, scan(repo, `ffff11${i}`, { holes: [hole(i, fixed)] }));
+  const items = () => (f.db.$client.query("select id from queue_items where kind = 'start'").all() as unknown[]).length;
+  const done = () => f.db.$client.query("update queue_items set state = 'done' where kind = 'start'").run();
+  const day = (d: number) => new Date(Date.now() + d * 86_400_000);
+  const set = (rule: unknown) => api(f, "PUT", "/v1/holes/rule", boss, { rule });
+  await set({}); holesTick(f.db.$client, day(0)); eq(items(), 0, "a rule without the field starts nothing");
+  await set({ fix_safe_a_day: 2, open_at_once: 1 }); holesTick(f.db.$client, day(0)); eq(items(), 1, "open_at_once still refuses");
+  await set({ fix_safe_a_day: 2 }); holesTick(f.db.$client, day(0)); eq(items(), 2, "two a day");
+  done(); holesTick(f.db.$client, day(1)); eq(items(), 3, "the third the next day, and no breaking one");
+  done(); holesTick(f.db.$client, day(2)); eq(items(), 3, "nothing is started twice");
+  const rows = (await api(f, "GET", "/v1/holes", tok)).json.holes as { name: string; say: string }[];
+  eq(rows.filter((r) => r.say.startsWith("Waits for you: the fix Loki started did not clear it.")).length, 3, "the waiting sentence");
+  f.stop();
+});
 await leg("a scan on request is a queue item of kind scan that the default lease does not take; a second click finds the open one", async () => {
   eq((await api(q, "POST", "/v1/holes/scan", QA, { repo: "acme/api" })).status, 403, "a service token starts nothing");
   const QP = person(q, "acme", "sol", "admin");

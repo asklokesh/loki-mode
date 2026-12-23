@@ -20,7 +20,7 @@ export interface RepoRead { repo: string; scanned_at: string | null; not_read: {
 export interface HolesAnswer { holes: HoleRow[]; counts: HoleCounts; repos: RepoRead[]; can?: { decide: boolean; fix: boolean; scan: boolean } }
 export interface HoleStep { name: string; from: string; to: string | null; clears: string[]; stays: string[]; comes: string[] }
 export interface HoleGroup { key: string; repo: string; kind: "safe" | "breaking" | "no fix"; steps: HoleStep[]; say?: string; actions?: HoleAction[] }
-export interface HoleRule { fix_by_days: Record<string, number>; open_at_once: number | null; use_list_date: boolean; rescan_hours: number | null; hold_new_at: Sev | null; private_prefixes: string[]; send_unknown: boolean }
+export interface HoleRule { fix_by_days: Record<string, number>; open_at_once: number | null; use_list_date: boolean; rescan_hours: number | null; hold_new_at: Sev | null; private_prefixes: string[]; send_unknown: boolean; fix_safe_a_day?: number | null }
 
 const SEV: Record<Sev, [string, IconId, Tone]> = { critical: ["Critical", "alert", "bad"], high: ["High", "alert", "bad"], moderate: ["Moderate", "half", "warn"], low: ["Low", "dash", "f3"], unknown: ["Not rated", "dash", "f3"] };
 const KIND: Record<HoleGroup["kind"], string> = { safe: "Safe step", breaking: "Breaking step", "no fix": "No fix yet" };
@@ -111,6 +111,7 @@ function RuleForm({ rule, onSaved }: { rule: HoleRule; onSaved: (r: HoleRule) =>
       <p>Days to fix a hole once it is found, by how dangerous it is. Empty means no date.</p>
       {(["exploited", "critical", "high", "moderate", "low"] as const).map((k) => <TextField key={k} width="s" label={k === "exploited" ? "Known to be used in attacks" : SEV[k][0]} inputMode="numeric" value={days(k)} onChange={(e) => setDays(k, e.target.value)} />)}
       <Select label="A new hole at or above" value={v.hold_new_at ?? ""} placeholder="Never holds a label" onChange={(x) => setV({ ...v, hold_new_at: (x || null) as Sev | null })} options={[{ value: "", label: "Never holds a label" }, ...(["critical", "high", "moderate", "low"] as const).map((k) => ({ value: k, label: SEV[k][0] }))]} />
+      <TextField width="s" label="Safe fixes Loki starts by itself each day" help="Empty means none. A safe fix moves a package to a version that breaks nothing known and brings nothing new. Breaking steps still wait for your go." inputMode="numeric" value={v.fix_safe_a_day ?? ""} onChange={(e) => setV({ ...v, fix_safe_a_day: Number(e.target.value) >= 1 ? Math.floor(Number(e.target.value)) : null })} />
       <Switch label="Count days from the date the advisory was listed" checked={v.use_list_date} onChange={(b) => setV({ ...v, use_list_date: b })} />
       <Switch label="Ask the advisory source about packages it does not know by name" checked={v.send_unknown} onChange={(b) => setV({ ...v, send_unknown: b })} />
       <TextArea label="Private package prefixes, one per line or comma" help="Names that start with these are never sent out." value={prefixes} onChange={(e) => { setPrefixes(e.target.value); setV({ ...v, private_prefixes: e.target.value.split(/[\n,]/).map((t) => t.trim()).filter(Boolean) }); }} />
