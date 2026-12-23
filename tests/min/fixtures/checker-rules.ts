@@ -154,5 +154,21 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   const long = `/* ${"x".repeat(300)} */ process.exit(multiply(-2,3)===-6?0:1)`;
   const met = run(long), unmet = run('process.exit(typeof multiply(1,1)==="number"?0:1)');
   expect("EX6 the whole command is read, past the 200 characters of the printed one, and the description of a check asks nothing", met.status === "met" && unmet.status === "unmet" && /asks for what it states\. Write one that calls multiply with -2, 3 and compares with -6\./.test(unmet.reason ?? ""), [met, unmet]);
+  // A test run names no file: the tracked test files that hold the name are read, each alone. Plants: no git grep (EX7 reads unmet); comments kept (EX8 reads met); the files joined (EX10 reads met).
+  const said = (tests: Files, ...argv: string[]) => {
+    const t = repo({ "calc.js": "exports.multiply = () => 0;\n", ...tests }, { "calc.js": "exports.multiply = (a, b) => a * b;\n" });
+    const out = `LOKI-PROOF t RAN 1: 0 ${b64(t.dir)} ${b64(argv.map((a) => `${a}\0`).join(""))} \nLOKI-PROOF t PROVED 1: m | exit 0 | cmd: ${argv.join(" ")}| `;
+    return pr.ruleStatus(["multiply(-2, 3) returns -6"], { exit: 0, seconds: 1, proved: 1, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: pr.tallyProof(out, "t", t.dir), facts: { repo: t.dir, base: t.base } })[0].status;
+  };
+  const asking = { "test/calc.test.js": "assert.equal(multiply(-2, 3), -6);\n" };
+  const runs = [said(asking, "npm", "test"), said(asking, "node", "test/calc.test.js")];
+  expect("EX7 an untouched test that asks the example counts for `npm test` as it does when the file is named", runs.join() === "met,met", runs);
+  const comment = said({ "test/calc.test.js": "assert.ok(multiply);\n" }, "sh", "-c", "npm test # multiply -2 3 -6");
+  expect("EX8 what a shell comment of the command says is not asked", comment === "unmet", comment);
+  const other = said(asking, "bun", "-e", 'process.exit(typeof multiply(1,1)==="number"?0:1)');
+  expect("EX9 a command that runs no tests is not answered by a test file it did not run", other === "unmet", other);
+  const split = said({ "test/a.test.js": "multiply(-2, 1);\n", "test/b.test.js": "multiply(3, -6);\n" }, "npm", "test");
+  const under = said({ ...asking, "other/a.test.js": "add(1, 1);\n" }, "pytest", "other/");
+  expect("EX10 the example is not put together out of two files, and a test run of one folder does not read another's", split === "unmet" && under === "unmet", [split, under]);
 }
 console.log("RULES-DONE");

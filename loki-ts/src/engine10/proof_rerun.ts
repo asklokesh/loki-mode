@@ -1396,23 +1396,43 @@ export function asksExample(x: Example, text: string): boolean {
     const n = Number(lit), left = have.get(n) ?? 0; have.set(n, left - 1); return left > 0;
   });
 }
-/** The text of one check: its command, plus each test-side file of the repository the command names, or, when it names none, the test-side files the change
- *  touches. Comment lines of a file ask nothing. A Wall file (loki_wall_*) is not the check's. */
-function checkTexts(cmds: readonly string[], facts?: { repo: string; base: string }): string[] {
-  if (!facts) return [...cmds];
+/** A command without its shell comments: a `#` that starts a word outside quotes, to the end of its line. What a comment says, the command does not ask. */
+function noShellComments(cmd: string): string {
+  return cmd.split("\n").map((l) => { let q = ""; for (let i = 0; i < l.length; i++) { const c = l[i]!; if (c === "\\" && q !== "'") { i++; continue; } if (q) { if (c === q) q = ""; continue; } if (c === '"' || c === "'") q = c; else if (c === "#" && (i === 0 || /[\s;&|(]/.test(l[i - 1]!))) return l.slice(0, i); } return l; }).join("\n");
+}
+/** A command that runs the repository's tests without having to name a test file. */
+const TEST_RUN = /(?:^|[\s;&|('"\/])(?:(?:npm|pnpm|yarn|bun)(?:\s+run)?\s+(?:test|t)|(?:go|cargo|make|mvn|gradle|gradlew|rails|mix|dotnet|swift|deno)\s+test|node\s+--test|python3?\s+-m\s+(?:pytest|unittest)|pytest|jest|vitest|mocha|rspec|phpunit)(?![\w-])/;
+/** How many tracked test-side files that hold the example's name are read for one command that names none. */
+const NAMED_TEST_CAP = 40;
+/** The texts of the checks: each command without its shell comments, plus each test-side file of the repository it names, or, when it names none, the test-side files
+ *  the change touches. A command that runs tests and names none also gets, one text each (so the example is not put together out of several files), the tracked test
+ *  files that hold the example's name, under the folder it ran in or names. Comment lines of a file ask nothing. A Wall file (loki_wall_*) is not the check's. */
+function checkTexts(cmds: readonly string[], name: string, facts?: { repo: string; base: string }): string[] {
+  if (!facts) return cmds.map(noShellComments);
   const side = (rel: string): boolean => !!rel && !rel.startsWith("..") && !rel.startsWith(".loki/") && !basename(rel).startsWith("loki_wall_") && isTestSidePath(rel);
   const read = (rel: string): string => { try { const p = join(facts.repo, rel); return statSync(p).isFile() && statSync(p).size < 512_000 ? readFileSync(p, "utf8").replace(/\/\*[^]*?\*\/|^\s*(?:\/\/|#|\*).*$|\s\/\/ .*$/gm, "") : ""; } catch { return ""; } };
+  const isDir = (rel: string): boolean => { try { return statSync(join(facts.repo, rel)).isDirectory(); } catch { return false; } };
   let touched: string[] | null = null;
-  return cmds.map((cmd) => {
-    let at = ""; const named: string[] = [], words = cmd.split(/[\s;&|()]+/).map((w) => w.replace(/^["'`]+|["'`]+$/g, "").split("::")[0]!);
-    for (const [i, w] of words.entries()) { if (words[i - 1] === "cd") { at = isAbsolute(w) ? relative(facts.repo, w) : join(at, w); continue; } const rel = w && !isAbsolute(w) ? join(at, w) : relative(facts.repo, w || "."); if (side(rel) && read(rel)) named.push(rel); }
+  return cmds.flatMap((raw) => {
+    const cmd = noShellComments(raw);
+    let at = ""; const named: string[] = [], dirs: string[] = [], words = cmd.split(/[\s;&|()]+/).map((w) => w.replace(/^["'`]+|["'`]+$/g, "").split("::")[0]!);
+    for (const [i, w] of words.entries()) {
+      if (words[i - 1] === "cd") { at = isAbsolute(w) ? relative(facts.repo, w) : join(at, w); continue; }
+      const rel = w && !isAbsolute(w) ? join(at, w) : relative(facts.repo, w || ".");
+      if (side(rel) && read(rel)) named.push(rel);
+      else if (w && !w.startsWith("-") && !/^(?:npm|pnpm|yarn|bun|run|go|cargo|make|mvn|gradle|gradlew|rails|mix|dotnet|swift|deno)$/.test(words[i - 1] ?? "") && rel !== "." && !rel.startsWith("..") && isDir(rel)) dirs.push(rel);
+    }
     const files = named.length ? named : (touched ??= [["diff", "--name-only", "-z", "--no-renames", facts.base, "--"], ["ls-files", "-o", "-z", "--exclude-standard"]].flatMap((a) => (gitOut(facts.repo, a) ?? "").split("\0")).filter(side));
-    return [cmd, ...files.map(read)].join("\n");
+    const texts = [[cmd, ...files.map(read)].join("\n")];
+    if (named.length || !TEST_RUN.test(cmd)) return texts;
+    const under = dirs.length ? dirs : at && at !== "." ? [at] : [];
+    const holding = (gitOut(facts.repo, ["grep", "-l", "-z", "-w", "-F", "-e", name, "--", ...under]) ?? "").split("\0").filter((f) => side(f) && isTestFile(f)).slice(0, NAMED_TEST_CAP);
+    return [...texts, ...holding.map((f) => `${cmd}\n${read(f)}`)];
   });
 }
 /** The reason a line with an example is not met, or null: no example, or a counted passing check asks it. */
 function exampleUnasked(line: string, cmds: readonly string[], facts?: { repo: string; base: string }): string | null {
-  const x = exampleOf(line); if (!x || checkTexts(cmds, facts).some((t) => asksExample(x, t))) return null;
+  const x = exampleOf(line); if (!x || checkTexts(cmds, x.name.split(".").pop()!, facts).some((t) => asksExample(x, t))) return null;
   return `no passing check of this line asks for what it states. Write one that calls ${x.name} with ${x.args.join(", ") || "no arguments"} and compares with ${x.answer}.`;
 }
 /** The fixed rule: an acceptance line is met when Loki's own run has at least one passing check for its number and no failing one, and (when `base` is
