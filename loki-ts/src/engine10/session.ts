@@ -31,12 +31,20 @@ import { exitKind, routedCostFields, routerMarkers } from "../runner/router/sess
 import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions, SpendNowData } from "./types.ts";
 import { ARGV_PROMPT_MAX, armTimer, hangSampleS, hangWatchS, SESSION_MODE_ENV } from "./types.ts";
 import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { BOUNDED_SHELL, BOUNDS_LOG_ENV, boundsHit, commandBoundsEnv, bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, BOX_KILL_GRACE_MS, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { modelEndpoint, BARE_SESSION_ENV, containerAccess, containerNeeded, engine10StaticPrefix, IN_SESSION_CONTAINER_ENV, isolationTier, parseIsolation, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
+import { maskOutbound } from "../util/redact.ts";
 import { allowFor, appendFence, conflictNamed, createdOf, markCreated, fenceEnabled, fenceTask, HARNESS_OUTPUTS_ENV, healRecord, mergeDenials, restoreFenced, snapshotFenced } from "../util/config_fence.ts"; // E1: config and lockfile write fence
 import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/provider_guard.ts"; // PARITY-ENFORCE: non-Claude guardrails
 import { recordStashBaseline, recoverRunWork } from "../util/base_guard.ts"; // WORK-RECOVERY: a session's set-aside work goes back on the tree when it ends
 import { calculateCostFromRecords, partialStreamCost, partialUsagePath, readEfficiencyDir, recordPartialStreamCost } from "../runner/budget.ts"; import { childBudgetLimit, parseCapUsd } from "../e10ext/budget_cap.ts";
 const STDERR_TAIL_BYTES = 64 * 1024; // E-61: kept for stage.failed diagnostics, tail only
 /** The harness stop a stage session reported on its output tail ("[sdk-loop stop: <rule> limit N at turn T, K new tokens]", written by providers.ts), or null. */
+/** The last line of what a failed session's provider printed that says an error, redacted and cut short; null when none does. */
+export function errorLineOf(stderr: string, printed: string): string | null {
+  const said = (t: string): string | undefined => t.slice(-4096).split("\n").findLast((l) => /\b(API Error|error|failed|refused|denied|overloaded|timed? ?out|not found|rate limit|quota)\b/i.test(l));
+  const l = said(stderr) ?? said(printed);
+  return l ? maskOutbound(l.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim()).slice(0, 160) : null;
+}
+
 export function capStopOf(summary: string | undefined): string | null { const m = /\[sdk-loop stop: ([^\]\n]{1,160})\]/.exec(summary ?? ""); return m ? m[1]! : null; }
 export const HEARTBEAT_MS_DEFAULT = 30_000; // E-68 (augmentiq #52 P0): a provider call emits progress at least every 30s
 /** CH-02: stages Opus marks for the advisor. Wall is never marked (Rule of Two). */
@@ -666,7 +674,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
           }
           const durationS = (Date.now() - start) / 1000, authCause = code === 0 ? null : sdkAuthCause(logText); // FC-AUTH-CAUSE-ONLY-IN-IMPL-LOG: the provider text rides the event so the Reason line can name it
           cfg.emit?.("session.ended", opts.stage, {
-            session_id: sessionId, agent_id: seat.agentId, role: seat.role, acts_for: seat.forPerson, exit: exitKind(guard.ok ? code : 1, killed, markers), cause: classifyExitCause(code, killed, killCause ?? undefined), ...(containerRefused.get(child)?.length ? { network_refused: containerRefused.get(child) } : {}), ...((hit) => (hit.length > 0 ? { bounds_hit: hit } : {}))(boundsHit(env[BOUNDS_LOG_ENV])), ...(authCause !== null ? { provider_error: authCause } : {}), duration_s: durationS, ...(killCause === "stalled" ? { reason: "stalled" } : {}), ...(ultra ? ultracodeEnded(readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.nested, existsSync(resultCostPath(join(opts.cwd ?? process.cwd(), ".loki"), opts.iterationId))) : {}),
+            session_id: sessionId, agent_id: seat.agentId, role: seat.role, acts_for: seat.forPerson, exit: exitKind(guard.ok ? code : 1, killed, markers), cause: classifyExitCause(code, killed, killCause ?? undefined), ...(containerRefused.get(child)?.length ? { network_refused: containerRefused.get(child) } : {}), ...((hit) => (hit.length > 0 ? { bounds_hit: hit } : {}))(boundsHit(env[BOUNDS_LOG_ENV])), ...(authCause !== null ? { provider_error: authCause } : {}), ...((line) => (line ? { error_line: line } : {}))(code === 0 || killed || blind ? null : errorLineOf(stderrTail.toString("utf8"), stdout + logText)), duration_s: durationS, ...(killCause === "stalled" ? { reason: "stalled" } : {}), ...(ultra ? ultracodeEnded(readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.nested, existsSync(resultCostPath(join(opts.cwd ?? process.cwd(), ".loki"), opts.iterationId))) : {}),
           });
           const longest = longestCommands(ranNow, readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.commands); if (longest.length > 0) cfg.emit?.("session.commands", opts.stage, { session_id: sessionId, commands: longest.map(said) });
           if (outer.sessionEnded.length > 0) { // the outside record of this session: what the proxy logged, what the stream reported, what Loki's guards refused

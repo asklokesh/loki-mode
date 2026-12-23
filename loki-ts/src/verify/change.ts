@@ -1,6 +1,7 @@
 // `loki verify [<base>]`: the change in this folder, merge-base(base, HEAD)..HEAD, checked by programs and written down as one verdict with its evidence
 // (.loki/verify/evidence.json and report.md). Exit: 0 VERIFIED, 1 CONCERNS, 2 BLOCKED, 3 it could not be completed, 64 usage. New file: it replaces
 // the shell verifier; engine10/verify_cmd.ts checks the signed receipt of a run, which is another question.
+import { plainOf } from "../runner/crash.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -441,7 +442,7 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
     writeFileSync(join(o.out, "report.md"), reportOf(evidence, path));
   }
   catch (e) {
-    err(`failed to emit evidence document: ${(e as Error).message}`);
+    err(`failed to emit evidence document: ${plainOf(e).what}. Nothing already saved was removed. Next: ${plainOf(e).next}.`);
     return EXIT.ERROR;
   }
   if (o.json) process.stdout.write(`${JSON.stringify(evidence, null, 2)}\n`);

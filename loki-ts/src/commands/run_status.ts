@@ -10,7 +10,7 @@ import type { EventEnvelope } from "../engine10/types.ts";
 import { fourLines, labelOf, type RunResult } from "../engine10/hold_labels.ts";
 import { STAGE_ORDER, controlRunLink, resultOfRun, statusNextStep, workItemBlockers, workItemId, workItemState, type WorkItemState } from "../util/run_outputs.ts";
 import { liveRun, liveRuns, readRunControl, stopRunNow, writeRunControl, type RunControlAction } from "../util/run_control.ts";
-import { readRunPid, runOwnerAlive } from "../util/run_pid.ts";
+import { readAliveBeat, readRunPid, runOwnerAlive } from "../util/run_pid.ts";
 import { isRunId } from "./undo.ts";
 import { registeredCheckouts, runsOfFolders } from "../util/repo_record.ts";
 import { cardWithIssueLines, INTENT_ANSWER_FILE, issueAcceptanceOf, renderIntent } from "../util/intent_card.ts";
@@ -68,7 +68,8 @@ export function projectUsd(soFar: number | null, completedStages: number, runDon
   return completedStages > 0 ? soFar / (completedStages / STAGE_ORDER.length) : null;
 }
 
-/** Pure: the status record for one run's events. */
+export const STOPPED_UNEXPECTEDLY = "stopped unexpectedly";
+/** The status record for one run's events (and whether its recorded process still runs). */
 export function summarize(runId: string, events: EventEnvelope[], root: string, nowMs: number): Omit<ModernStatus, "control_plane_url" | "control_plane_run_url"> {
   const f = fold(events), usdNow = (f.run.completed ? endedCostUsd : runCostUsd)(events, false, dirname(root));
   const done = f.run.completed !== null;
@@ -84,7 +85,8 @@ export function summarize(runId: string, events: EventEnvelope[], root: string, 
   const pr = events.findLast((e) => e.type === "pr.opened")?.data.url ?? f.run.completed?.data.pr_url ?? (events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data.continued_from as { pr_url?: unknown } | undefined)?.pr_url; // a run that goes on with a pull request works on it from the start
   const sealed = events.findLast((e) => e.type === "receipt.sealed")?.data.path;
   const receipt = join(root, runId, "receipt.json");
-  const state = workItemState(events, nowMs);
+  const dir = join(root, runId), gone = !done && !runOwnerAlive(dir) && (readRunPid(dir) !== null || readAliveBeat(dir) !== null); // the recorded process is dead, or left without an end: the run is not going on, whatever its last event says
+  const state = gone ? "stalled" : workItemState(events, nowMs);
   return {
     engine: "loki10",
     run_id: runId,
@@ -93,11 +95,11 @@ export function summarize(runId: string, events: EventEnvelope[], root: string, 
     work_item_id: workItemId(events),
     blockers: workItemBlockers(events),
     stage: !done && open.size ? [...open].sort().join("+") : null,
-    elapsed_s: Math.max(0, (endMs - startMs) / 1000),
+    elapsed_s: Math.max(0, ((gone && events.length ? lastTs(events) : endMs) - startMs) / 1000),
     cost_usd: usdNow,
     usd_so_far: usdNow,
     usd_projected: projectUsd(usdNow, STAGE_ORDER.filter((n) => f.completed.includes(n)).length, done),
-    outcome: state === "cancelled" ? "cancelled" : f.run.verdict ?? (done ? "completed" : state === "stalled" ? "stalled (no events for 30m+)" : "running"),
+    outcome: gone ? STOPPED_UNEXPECTEDLY : state === "cancelled" ? "cancelled" : f.run.verdict ?? (done ? "completed" : state === "stalled" ? "stalled (no events for 30m+)" : "running"),
     pr_url: typeof pr === "string" && pr ? pr : null,
     last_event_ago_s: events.length && Number.isFinite(lastTs(events)) ? Math.max(0, Math.round((nowMs - lastTs(events)) / 1000)) : null,
     last_event_seq: events.length ? events[events.length - 1]!.seq : null,
@@ -122,7 +124,7 @@ export function pickRun(root: string, _nowMs: number): { id: string; events: Eve
 export function render(s: ModernStatus, r: RunResult | null = null, toProve: readonly { line: string; status?: string }[] = [], decided: readonly string[] = []): string {
   const cost = s.cost_usd === null ? "cost not measured" : `$${s.cost_usd.toFixed(2)}`;
   const lines = [
-    r ? `Loki 10 run ${s.run_id}: ${labelOf(r.label).words}` : `Loki 10 run ${s.run_id}: ${s.state}${s.outcome !== null && s.outcome !== s.state && /^[A-Z_]+$/.test(s.outcome) ? ` (${s.outcome})` : ""}${s.stage ? `, ${s.stage}` : ""}`,
+    r ? `Loki 10 run ${s.run_id}: ${labelOf(r.label).words}` : `Loki 10 run ${s.run_id}: ${s.outcome === STOPPED_UNEXPECTEDLY ? s.outcome : s.state}${s.outcome !== null && s.outcome !== s.state && /^[A-Z_]+$/.test(s.outcome) ? ` (${s.outcome})` : ""}${s.stage ? `, ${s.stage}` : ""}`,
     ...(r ? fourLines(r).map(([name, text]) => `  ${name}: ${text}`) : []),
     `  ${s.ref ?? "text task"}, ${formatDuration(s.elapsed_s ?? 0)} elapsed, ${cost}`,
     `  PR: ${s.pr_url ?? "none"}, receipt: ${s.receipt_path ?? "not sealed yet"}`,

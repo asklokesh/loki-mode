@@ -193,7 +193,7 @@ for n in $(rb 'import { SETTINGS } from "./src/cli/registry.ts"; console.log(SET
 done
 [ -z "$set_unread" ] && ok "every supported setting is read by code" || bad "settings listed but read by no code:$set_unread"
 set_count="$(cd "$ROOT/loki-ts" && bun scripts/gen-command-lists.ts settings-count 2>&1 | sed -n 's/^LOKI_ names read by the code: \([0-9]*\);.*/\1/p')"
-SET_CEILING=1277 # 1277 adds, on purpose, the names of known holes (LOKI_HOLE_SCANNER, _COMMAND, _STANDIN, LOKI_OSV_URL, LOKI_EXPLOITED_LIST, _STANDIN, _URL), of code hosts and pushing (LOKI_CODE_HOSTS, LOKI_FORGEJO_TOKEN, LOKI_GITLAB_TOKEN, LOKI_PUSH_TOKEN), of the served Hub (LOKI_CONTROL_TLS_CERT, _KEY, LOKI_CONTROL_SHARE_FILE, LOKI_CONTROL_FROM_SOURCE, LOKI_SSO_SECRET), of one change in many repositories (LOKI_WIDE_ID, _ITEM, _LAUNCHER, _WAY_SHA256), of the hang watch (LOKI_E10_HANG_SAMPLE_S, _WATCH_S), LOKI_E10_ASKED_READER and LOKI_JOURNEYS_EVERY, less the three LOKI_EARNED_MERGE names; before that 1241, the names 13.11.0 and 13.12.0 came with (jobs that repeat: LOKI_JOB, LOKI_JOB_FIRING, LOKI_JOBS_TICK_MS, LOKI_LINE, LOKI_WORK_ID; notices by mail and Teams: LOKI_SMTP_URL, LOKI_TEAMS_WEBHOOK_URL, LOKI_NOTIFY_*; LOKI_PARTS_ROOT), less the three label settings 13.13.0 took out, the name of a followed run (LOKI_FOLLOWED_FROM) and the names of the plan wait (LOKI_PLAN_WAIT) and of the secret stores (LOKI_SECRET_ and its five endings); scripts/ is counted too (the verify limits live there); lowered when names are deleted (the legacy shim went in 12.0.0); a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
+SET_CEILING=1278 # 1278 adds, on purpose, LOKI_DEBUG (the details behind a plain "something stopped" line); 1277 adds, on purpose, the names of known holes (LOKI_HOLE_SCANNER, _COMMAND, _STANDIN, LOKI_OSV_URL, LOKI_EXPLOITED_LIST, _STANDIN, _URL), of code hosts and pushing (LOKI_CODE_HOSTS, LOKI_FORGEJO_TOKEN, LOKI_GITLAB_TOKEN, LOKI_PUSH_TOKEN), of the served Hub (LOKI_CONTROL_TLS_CERT, _KEY, LOKI_CONTROL_SHARE_FILE, LOKI_CONTROL_FROM_SOURCE, LOKI_SSO_SECRET), of one change in many repositories (LOKI_WIDE_ID, _ITEM, _LAUNCHER, _WAY_SHA256), of the hang watch (LOKI_E10_HANG_SAMPLE_S, _WATCH_S), LOKI_E10_ASKED_READER and LOKI_JOURNEYS_EVERY, less the three LOKI_EARNED_MERGE names; before that 1241, the names 13.11.0 and 13.12.0 came with (jobs that repeat: LOKI_JOB, LOKI_JOB_FIRING, LOKI_JOBS_TICK_MS, LOKI_LINE, LOKI_WORK_ID; notices by mail and Teams: LOKI_SMTP_URL, LOKI_TEAMS_WEBHOOK_URL, LOKI_NOTIFY_*; LOKI_PARTS_ROOT), less the three label settings 13.13.0 took out, the name of a followed run (LOKI_FOLLOWED_FROM) and the names of the plan wait (LOKI_PLAN_WAIT) and of the secret stores (LOKI_SECRET_ and its five endings); scripts/ is counted too (the verify limits live there); lowered when names are deleted (the legacy shim went in 12.0.0); a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
 [ -n "$set_count" ] && [ "$set_count" -le "$SET_CEILING" ] && ok "the code reads $set_count LOKI_ names (ceiling $SET_CEILING)" || bad "the code reads ${set_count:-?} LOKI_ names, above the ceiling $SET_CEILING: register the new one in SETTINGS or lower the others"
 # The first-hour pages name no renamed or removed command, say Bun is required, and show the result block the terminal prints (endOfRun).
 gone_names="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; console.log(REGISTRY.filter((c) => (c.cls === "FOLD" || c.cls === "REMOVED") && c.name !== "verify-pr").flatMap((c) => [c.name, ...(c.aliases ?? []).filter((a) => !a.startsWith("-"))]).join("|"))')"
@@ -1191,5 +1191,124 @@ done
 dl_out="$(dl "$ROOT/bin/loki" deliver status --json)"
 printf '%s' "$dl_out" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d["ok"] and d["state"]["on"] is False and d["can"]==["on"] else 1)' && ok "loki deliver status --json says off where no line exists" || bad "loki deliver status --json gave: $dl_out"
 # ---- delivery and journeys end ----
+
+# ---- CRASH-FUZZ (13.23.3): broken states x commands on the stand-in, no network. Every cell ends in words: never a stack frame, a Traceback, a raw
+# error code, or a non-zero exit that says nothing, and no VERIFIED where the clean state does not say VERIFIED. A new crash adds one state or one
+# command to these lists. Plant: remove the excepthook line in autonomy/loki (_PY_BOOT), or the endPlainly call in loki-ts/src/runner/crash.ts.
+CF="$T/fuzz"; mkdir -p "$CF/home" "$CF/base" "$CF/nogit-bin" "$CF/out"
+cf_env() { env -u LOKI_DIR LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$ROOT/tests/min/fixtures/e2e/bin/claude" "$@"; }
+( cd "$CF/base" && git init -q -b main && git config user.name t && git config user.email t@example.com \
+  && printf 'export const add = (a: number, b: number) => a + b;\n' > calc.ts \
+  && printf 'import { expect, test } from "bun:test";\nimport { add } from "./calc.ts";\ntest("add", () => expect(add(1, 2)).toBe(3));\n' > calc.test.ts \
+  && printf '{"name":"c","type":"module"}\n' > package.json && git add -A && git commit -qm base \
+  && HOME="$CF/home" cf_env "$ROOT/bin/loki" start "add a multiply function to calc.ts" > "$CF/start.log" 2>&1 )
+CF_RUN="$(ls "$CF/base/.loki/runs" 2>/dev/null | grep -m1 '^e10-')"
+grep -q '^Outcome:' "$CF/start.log" && [ -n "$CF_RUN" ] && ok "CRASH-FUZZ: the base run is there to break" || bad "CRASH-FUZZ: no base run: $(tail -3 "$CF/start.log")"
+# PATH without git: every program of the usual places but git and gh
+for cf_d in $(printf '%s' "$PATH" | tr ':' ' '); do
+    for cf_p in "$cf_d"/*; do
+        cf_n="${cf_p##*/}"
+        case "$cf_n" in git | git-* | gh) continue ;; esac
+        [ -x "$cf_p" ] && [ ! -e "$CF/nogit-bin/$cf_n" ] && ln -s "$cf_p" "$CF/nogit-bin/$cf_n" 2>/dev/null
+    done
+done
+CF_STATES="clean nogit plaindir empty nocommit detached lokifile lokiro homero homemissing homefile cut tailcut emptied array string object null binary dead nogitbin"
+cf_json() { find "$1/.loki" -type f \( -name '*.json' -o -name '*.jsonl' \) 2>/dev/null; }
+cf_state() { # $1 state: makes $CF/$1/repo and $CF/$1/home
+    local d="$CF/$1" f n
+    mkdir -p "$d/home"
+    case "$1" in
+        plaindir) mkdir -p "$d/repo" && printf 'x\n' > "$d/repo/a.txt" ;;
+        empty) mkdir -p "$d/repo" ;;
+        nocommit) mkdir -p "$d/repo" && git init -q "$d/repo" ;;
+        *) cp -R "$CF/base" "$d/repo" && cp -R "$CF/home/." "$d/home/" ;;
+    esac
+    case "$1" in
+        nogit) rm -rf -- "$d/repo/.git" ;;
+        detached) git -C "$d/repo" checkout -q --detach ;;
+        lokifile) rm -rf -- "$d/repo/.loki" && printf 'x\n' > "$d/repo/.loki" ;;
+        lokiro) chmod -R a-w "$d/repo/.loki" ;;
+        homero) chmod -R a-w "$d/home" ;;
+        homemissing) rm -rf -- "$d/home" ;;
+        homefile) rm -rf -- "$d/home" && printf 'x\n' > "$d/home" ;;
+        dead) f="$d/repo/.loki/runs/$CF_RUN/events.jsonl"; grep -v '"type":"run.completed"' "$f" > "$f.n"; mv "$f.n" "$f" ;;
+        cut | tailcut | emptied | array | string | object | null | binary)
+            cf_json "$d/repo" | while IFS= read -r f; do
+                case "$1" in
+                    cut) n=$(wc -c < "$f"); head -c $((n / 2)) "$f" > "$f.n" ;;
+                    tailcut) n=$(wc -c < "$f"); head -c $((n > 7 ? n - 7 : 0)) "$f" > "$f.n" ;;
+                    emptied) : > "$f.n" ;;
+                    array) printf '[]\n' > "$f.n" ;;
+                    string) printf '"x"\n' > "$f.n" ;;
+                    object) printf '{}\n' > "$f.n" ;;
+                    null) printf 'null\n' > "$f.n" ;;
+                    binary) printf '\377\376{\n' > "$f.n" ;;
+                esac
+                mv "$f.n" "$f"
+            done ;;
+    esac
+}
+cf_cells() { # $1 state: each command of the list in that state; one line per bad cell in $CF/out/$1
+    local d="$CF/$1" cmd rc out why path="$PATH" at="$CF/$1/repo"
+    [ "$1" = nogitbin ] && path="$CF/nogit-bin"
+    while IFS= read -r cmd; do
+        [ -n "$cmd" ] || continue
+        out="$(cd "$at" && HOME="$d/home" PATH="$path" cf_env perl -e 'alarm shift; exec @ARGV' 90 "$ROOT/bin/loki" ${cmd//RUN/$CF_RUN} 2>&1 </dev/null)"; rc=$?
+        why=""
+        grep -qE '^ +at .*(\(|:[0-9]+:[0-9]+)|Traceback \(most recent|(^|[^A-Za-z_])(ENOENT|EACCES|ENOTDIR|EISDIR|EROFS|EPIPE|EPERM)[:,]|line [0-9]+: .*: (unbound variable|command not found|Permission denied|No such file)' <<< "$out" && why="raw error"
+        [ "$rc" != 0 ] && [ -z "$out" ] && why="exit $rc with no words"
+        [ "$rc" -ge 142 ] && why="did not end (exit $rc)"
+        [ "$1" != clean ] && [[ "$cmd" == *verify* ]] && grep -qE '^ *verdict: VERIFIED' <<< "$out" && ! grep -qxF "$cmd" "$CF/clean-verified" && why="VERIFIED where the clean state is not"
+        [ "$1" = clean ] && grep -qE '^ *verdict: VERIFIED' <<< "$out" && printf '%s\n' "$cmd" >> "$CF/clean-verified"
+        [ -z "$why" ] || printf '%s | %s | %s: %s\n' "$1" "$cmd" "$why" "$(head -3 <<< "$out" | tr '\n' ' ' | cut -c1-200)"
+    done > "$CF/out/$1" <<CMDS
+$(case "$1" in clean | lokifile | lokiro | homefile | homero | binary | nogitbin) echo doctor ;; esac)
+status
+status --json
+status RUN
+receipt list
+receipt show RUN
+receipt show RUN --json
+receipt md RUN
+receipt verify RUN
+verify RUN
+verify
+review
+review --staged
+review --risk
+report cost
+cost --json
+report scorecard
+report release-notes HEAD~1..HEAD
+memory
+memory list
+config show
+own
+intent
+stop
+pause
+resume
+cancel
+export json
+help
+version
+CMDS
+}
+: > "$CF/clean-verified"
+cf_state clean; cf_cells clean
+cf_i=0
+for cf_s in $CF_STATES; do
+    [ "$cf_s" = clean ] && continue
+    ( cf_state "$cf_s"; cf_cells "$cf_s" ) &
+    cf_i=$((cf_i + 1)); [ $((cf_i % 10)) = 0 ] && wait
+done
+wait
+chmod -R u+w "$CF" 2>/dev/null
+cf_n=0; for cf_s in $CF_STATES; do [ -f "$CF/out/$cf_s" ] && cf_n=$((cf_n + 1)); done
+[ "$cf_n" = 21 ] && ok "CRASH-FUZZ: all 21 states were run" || bad "CRASH-FUZZ: $cf_n of 21 states ran"
+cf_bad="$(cat "$CF"/out/*)"
+[ -z "$cf_bad" ] && ok "CRASH-FUZZ: every command in every broken state ends in words" || bad "CRASH-FUZZ: $(printf '%s\n' "$cf_bad" | wc -l | tr -d ' ') bad cell(s):
+$cf_bad"
+# ---- CRASH-FUZZ end ----
 
 finish
