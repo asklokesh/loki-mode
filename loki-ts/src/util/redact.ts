@@ -20,6 +20,7 @@ const GLUED_ASSIGNMENT = new RegExp(String.raw`((?<![A-Za-z0-9_.-])[_.-]*(?:[A-Z
  *  and a bare 6-char digit-bearing identifier is rare), 4 inside quotes (a quote marks a literal). Placeholders (${VAR}, <value>, {{x}}, [REDACTED]), calls (createPrivateKey({) and IDENT
  *  values stay readable. */
 const CAMEL_ASSIGNMENT = new RegExp(String.raw`((?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*(?:[a-z0-9](?:Password|Secret|Token)|[Pp]rivate[_-]?[Kk]ey)["']?\s*[:=]\s*)((?:"(?!\[REDACTED|<|\$\{|\{\{)(?:\\.|[^"\\\n]){4,}")|(?:'(?!\[REDACTED|<|\$\{|\{\{)(?:\\.|[^'\\\n]){4,}')|(?!${IDENT}|["'\[$<{]|[\w.$]+[({])(?:(?=[^\s"',;&]*[0-9])[^\s"',;&]{6,}|[^\s"',;&]{8,}))`, "g");
+const BEARER_RULE: [RegExp, string] = [/(Bearer\s+)[A-Za-z0-9._~+/=-]{20,}/g, "$1[REDACTED]"];
 const RULES: [RegExp, string | ((...a: string[]) => string)][] = [
   [/sk-ant-[A-Za-z0-9_-]{20,}/g, "[REDACTED:ANTHROPIC_KEY]"],
   [/lka_[A-Za-z0-9._-]{20,}/g, "[REDACTED:LOKI_AGENT_TOKEN]"],
@@ -49,7 +50,7 @@ const RULES: [RegExp, string | ((...a: string[]) => string)][] = [
   [/\bhooks\.slack\.com\/services\/[A-Z0-9]+\/[A-Z0-9]+\/[A-Za-z0-9]{16,}/g, "hooks.slack.com/services/[REDACTED:SLACK_WEBHOOK]"],
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[REDACTED:PRIVATE_KEY]"],
   [/sk-[A-Za-z0-9_-]{20,}/g, "[REDACTED:OPENAI_KEY]"],
-  [/(Bearer\s+)[A-Za-z0-9._~+/=-]{20,}/g, "$1[REDACTED]"],
+  BEARER_RULE,
   [/(\b[a-z][a-z0-9+.-]{0,63}:\/\/)[^\s/?#@]+@/gi, "$1[REDACTED]@"], // TEN-SECURITY-26: a bounded scheme keeps this linear; unbounded, every word start in a long a--a run rescanned it (quadratic)
   [ASSIGNMENT, (_m: string, pre: string, val: string) => (val[0] === '"' || val[0] === "'" ? `${pre}${val[0]}[REDACTED]${val[0]}` : `${pre}[REDACTED]`)],
   [GLUED_ASSIGNMENT, "$1[REDACTED]"],
@@ -123,12 +124,12 @@ export const maskForModel = (s: string): string => {
   return cur;
 };
 /** What a run's own commands printed, masked where it is first read (engine10/proof_rerun.ts runProofScript), so no stored copy of it holds a token: each
- *  token known by its shape and every cut shape, to a fixpoint (the proof helper cuts with tail -c and cut -c before Loki reads). maskForModel leaves the cut key
+ *  token known by its shape, a whole Bearer value of any shape, and every cut shape, to a fixpoint (the proof helper cuts with tail -c and cut -c before Loki reads). maskForModel leaves the cut key
  *  shapes and maskOutbound adds the name rules, which in test output match the code. A marker is never empty, so "printed something" reads as before. */
 export const maskCaptured = (s: string): string => {
   let cur = s;
   for (let i = 0; i < MAX_PASSES; i++) {
-    const next = [...SHAPE_RULES, ...CUT_RULES].reduce((a, [re, to]) => a.replace(re, to as string), cur);
+    const next = [...SHAPE_RULES, BEARER_RULE, ...CUT_RULES].reduce((a, [re, to]) => a.replace(re, to as string), cur);
     if (next === cur) return cur;
     cur = next;
   }

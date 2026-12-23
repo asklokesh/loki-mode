@@ -1108,6 +1108,8 @@ for (const [i, said] of outs.entries()) for (const [at, v] of Object.entries({ s
   const cmd = "exit 0 | cmd: node cli.js login " + v + "| ok";
   same(name + " kind", [pr.realStep(cmd), pr.stepKind(cmd), pr.httpStep("status 200 | " + v)], [pr.realStep(rd.maskCaptured(cmd)), pr.stepKind(rd.maskCaptured(cmd)), pr.httpStep(rd.maskCaptured("status 200 | " + v))]);
 }
+const BV = "Zq9" + "x7Kp2".repeat(6);
+same("bearer value in the middle of a line", rd.maskCaptured("sent Bearer " + BV + " and got 401"), "sent Bearer [REDACTED] and got 401");
 same("run token kept", pr.maskKept(head + "PROVED 1: a", tok), head + "PROVED 1: a");
 same("key cut short", pr.proofChecks(pr.maskKept(head + "FAILED 1: x | -----BEGIN RSA " + "PRIVATE KEY----- abc\n" + head + "PROVED 2: y", tok), tok).length, 2);
 console.log(bad.length ? "fail " + bad.length + ": " + bad.slice(0, 6).join(" ; ") : "cells=" + n + " fail=0");
