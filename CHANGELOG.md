@@ -5,6 +5,42 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.23.2 - Safer sign-in links, undo that ends only what it undid, and Hub fixes
+
+### Changed: please read
+- **A sign-in link now opens a page with a Sign in button.** Opening the link signs nobody in by itself, so a chat preview or a mail scanner no longer uses it up.
+
+### Fixed: Hub access
+- A Hub link that carries a token no longer takes the place of a sign-in your browser already has, unless that sign-in has stopped working.
+- Sign out is in the person menu whenever the browser is signed in, with the owner's token too.
+
+### Fixed: runs and receipts
+- The task brief that Loki saves in the run's folder no longer keeps a secret typed into the task.
+- `loki receipt bundle --attest` works after an upgrade for a run that an earlier version sealed. It used to refuse such a run as TAMPERED.
+- `loki verify` and `loki deploy` say why a run that an older version marked VERIFIED does not count now.
+- In a change over many repositories, a repository no longer reads as running for ever when power was lost just as it started. After a minute it is ended and says to start it again.
+
+### Fixed: delivery
+- Taking back the preview or the staging of a change that has moved further on no longer ends its delivery: a change that is live stays watched.
+- An undo no longer makes Loki forget an act of its own whose end it does not know yet.
+- An undo of a place the change is no longer in is refused and says so, and one that moved nothing no longer says that the place was taken back.
+- An undo that waits for its next try no longer keeps you from pressing again.
+
+### Fixed: Hub screens
+- A row that could be opened only with the keyboard now opens with a click or a tap, on Montrics too, and `j` and `k` work as soon as a list opens.
+- Pull request checks no longer shows a tick when nothing was checked.
+- When Stop everything is refused, the dialog stays open with your reason and says why.
+- A running piece of work says again when its spend passes twice the quote.
+- Searching Work finds long goals.
+- A recurring job shows its total cost.
+- A provider with no key reads "No key seen" in place of "Not signed in".
+- You can tick open issues on a phone, and side panels no longer scroll sideways there.
+- Links in paragraphs are underlined, and To check no longer shows a second main button for the same fix.
+
+### Docs
+- The Montrics reference describes two more numbers: acts by a person per delivered change, and the time from an open pull request to live.
+- The statement specification says that a VERIFIED receipt with no record of a check that fails without the change does not count as verified.
+
 ## v13.23.1 - Safer delivery, truer labels, tighter Hub access
 
 ### Changed: please read
