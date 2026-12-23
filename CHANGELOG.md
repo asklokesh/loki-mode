@@ -5,6 +5,59 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.23.1 - Safer delivery, truer labels, tighter Hub access
+
+### Changed: please read
+- **Loki no longer takes a change back by itself when a journey fails on the live app.** The failure did not say which change caused it. Loki now names the journey and the build that is live, puts nothing new live, and asks you in Needs you: one press takes the change back.
+- **Runs sealed VERIFIED by a version before 13.21.0 now read NOT PROVEN in the Hub too,** because their record cannot show a check that fails without the change. Such a build is refused production, with that reason and what to do next.
+- **A connected computer lasts as long as the sign-in that let it in.** With company sign-in that is 12 hours, so connect the computer again each day. Requiring company sign-in also ends the computers that are already connected.
+
+### Fixed: delivery
+- Taking a kind of change back also stops a merge that was already on its way.
+- A merge that a person disarmed on GitHub stays disarmed.
+- A live app that does not answer for a moment is no longer read as a journey that fails.
+- Somebody else's commit on a Loki branch always needs a person, and the pull request names it with its author.
+- An undo that was cut off is finished, or Loki says that it cannot tell.
+- A change says "No check fails and no review asks for changes" in place of saying that every remark is answered.
+
+### Fixed: labels
+- One run has one label everywhere: Work, Needs you, the runs list, Montrics, the audit export, the receipt commands and the badge. A label is only ever lowered.
+- The checks run on the packages the lockfile names. Loki installs again each time a dependency file changes, and when an install fails it does not run the tests of that package on older ones.
+- A reviewer's finding on a pull request stays open until a signed receipt names it as closed, and a finding whose fix was later taken back is open again.
+- A receipt that is very long is read whole, and one that cannot be read no longer leaves a run marked Verified.
+
+### Fixed: runs
+- A test that was already failing before the change, and that the change does not touch, no longer counts against a run after a fix round puts a file back. Such a run used to stop after three rounds.
+- The last full check of a run keeps what the run had found out, so the result and its next step are right.
+- A step of a proof that hung no longer costs a second session.
+- A command removed from Loki, typed with its flags inside one pair of quotes, says what to use in its place. It used to start a run.
+- `loki tour` and `loki demo` show their sample as VERIFIED, and as TAMPERED once a byte of it is changed.
+- A repository keeps its record on a busy machine.
+- `loki verify` says inconclusive when the service that lists known holes did not answer. It used to say that there was no new hole.
+- `loki dashboard share` and `loki dashboard link` answer `--help` and a wrong flag also when the Hub is off.
+
+### Fixed: Hub access
+- An invite adds only an address the Hub does not already know and that no company sign-in covers. It stops working when the person who made it is removed or given a lower role.
+- A computer's request is answered from your own sign-in, on the page that shows its code. Connected computers and limited tokens cannot connect others or make invites.
+- A person held to some repositories can open Known holes for those repositories.
+
+### Fixed: Hub screens
+- A piece of work with an open pull request no longer reads Closed, a change that waits for a yes says so, and one that was taken back is headed Taken back.
+- A change that is not merged has no take back button.
+- Allowing a kind of change to merge without a reviewer asks first.
+- Montrics and Needs you give one number for what waits on people.
+- On a phone, links and long file paths stay on the screen, and the actions of Known holes are no longer cut off on a wide one.
+
+### Better
+- The result of a finished run says what was done, and lists what is left only when something is.
+- A change that delivery took back says so at the top of its page, with the pull request that reverts it, and offers no button that would put it out again.
+- An app with several deploy targets is shown as one block on a piece of work, with the targets named.
+- The delivery steps name each thing Loki did when it takes a change back, and lines that read the same are shown once.
+- A change on the Delivery tab opens the piece of work in the Hub, with its pull request as a second link.
+- Montrics shows repository names whole, and GitHub is named as GitHub.
+- A repository with no facts yet says what is missing and how to add it.
+- The first section of a repository tab no longer has a line above it.
+
 ## v13.23.0 - Loki delivers: from pull request to live
 
 ### New
