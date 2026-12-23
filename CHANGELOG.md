@@ -5,6 +5,34 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.25.0 - Connect Slack from Settings, let Loki pick the model, and see the expected cost before every yes
+
+### New: the parts from the last version now do the whole job
+- **Slack from Settings:** the page shows the steps in order, gives you the app description to copy, and takes the keys right there. It works on a computer with no public address. Turn on chat, match your chat user to your name, invite the bot to a public channel, and ask or start work in a thread.
+- **Choose for me picks the model:** when an administrator turns it on, a run uses the cheapest model whose changes held up in that repository, then in the organization. The run page says "built by X because Y". A model you or your project pinned always wins, and the model that checks the work never changes.
+- **Expected cost and time before a yes:** a range with its reason: how many of Loki's own runs it comes from, or the size and price it assumed. It works from another computer too, and in chat, playbooks, findings, signals, the product book and A2A.
+- **Modernization with a price:** the assessment gives a cost and time range per part and in total, marked rough for languages Loki cannot move yet.
+- **Company tools inside a run:** a session that builds can use the tools an administrator allowed. The key stays with the Hub, and the checker is never given a tool.
+- **Signals from Zendesk, Intercom, PostHog and labeled GitHub issues:** each post is checked by that service's own signature, beside the plain JSON and CSV address.
+- **Other platforms:** the A2A card is at its standard address, a task's state can be streamed, and an outside agent can ask to be told at an https address.
+- **A whole organization:** the scan installs dependencies first, then builds and tests with no network. Each repository shows how long it has run and has a stop button.
+
+### Changed: please read
+- The Hub adds new tables the first time it starts on this version, on SQLite and on Postgres.
+- Everything here stays off until an administrator turns it on in Settings.
+- A question from a chat user who is not matched to a person is refused in one line, since it reads code and spends money.
+- A service that calls over A2A can start work only after an administrator names it and sets its spending limit.
+- Only the owner of the Hub can hand over a key, name a secret or add a signal source, and only on this computer or over https.
+- A yes to a plan in chat counts as a plain "yes" or as a mention of Loki, not of somebody else.
+- Stop everything now also ends organization scans.
+
+### Not in this version
+- An outside system reads "not connected yet" until its Test succeeds against the real service.
+- Choose for me and the expected range treat all changes as one kind.
+- Company tools are for runs started through the Hub, and not for a run inside a container.
+- On a Hub that keeps its data in Postgres, starting work from chat is there but questions are not answered in the thread.
+- Loki does not move Java, PHP, COBOL or C yet.
+
 ## v13.24.0 - Bring a whole organization to Loki, ask from team chat, share playbooks, and seven more first parts
 
 ### New: each part is on a page you already have
