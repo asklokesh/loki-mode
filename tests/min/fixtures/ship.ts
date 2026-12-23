@@ -29,7 +29,7 @@ const db = await import(src("ship/database.ts"));
 const neonAdapter = await import(src("ship/adapters/neon.ts"));
 const merge = await import(src("ship/merge_policy.ts"));
 const ship = await import(src("ship/after_ship.ts"));
-const { runDeployCli, runMergePolicyCli } = await import(src("ship/cli.ts"));
+const { runDeliverCli, runDeployCli, runMergePolicyCli } = await import(src("ship/cli.ts"));
 const { runDeploy } = await import(src("ship/deploy.ts"));
 const { pipelineDeploy } = await import(src("ship/pipeline.ts"));
 const { __setJudgeCallForTests } = await import(src("features/opus_consult.ts"));
@@ -1594,6 +1594,59 @@ await leg("J9 taking a kind back reaches a merge that is armed already: the comm
   eq([r.ok, no >= 0, off > no], [true, true, true], `${r.say} ${calls.join(" / ")}`);
   const now = readRecords(record)[0];
   eq([now.state, now.armed_head, now.done], ["waiting_for_merge", null, []], "the record");
+});
+
+await leg("J11 an undo a person pressed is finished by the next pass when its process died: production goes back once, and a revert the host has is not opened again", async () => { // plant: write the record only after the act
+  const { readRecords } = await import(src("ship/deliver.ts"));
+  const { stepRepo, undoStep } = await import(src("ship/deliver_local.ts"));
+  const dir = mkRepo({ targets: [target()] });
+  git(dir, "remote", "add", "origin", "https://github.com/acme/shop.git");
+  const first = head(dir), second = put(dir, { "more.txt": "more" }), record = place(dir).recordDir;
+  for (const commit of [first, second]) ledger.appendShip(record, { id: ledger.newShipId(new Date()), kind: "deploy", at: new Date().toISOString(), target: "web", environment: "production", commit, by: "Dana", data: { end: "accepted", rehearsal: true, provider: "rehearsal", now: { commit, state: "live", healthy: true, url: null }, verified: true } });
+  const step = (n: number, state: string, undo: string) => ({ n, at: "2026-12-21T09:00:00Z", state, act: null, by: null, say: "s", ok: true, undo, undone: false, ids: {}, trace_id: null });
+  const died = (act: string, n: number, pid = spawnSync("true").pid, start = "gone") => ({ key: `undo:${n}`, act, at: new Date().toISOString(), press: { by: "Dana", n, host: rawHostId(), pid, start } });
+  const { rawHostId } = await import(src("util/outbox.ts"));
+  const base = { state: "watching", merge_commit: second, merged_at: "2026-12-21T09:00:00Z", done: [`deploy_production:web:${second}`], steps: [step(1, "merged", "revert"), step(2, "live", "take_back_production")] };
+  const one = () => readRecords(record)[0];
+  // the process is there: nothing touches it
+  const { processStartTime } = await import(src("util/run_pid.ts"));
+  await delivery(dir, { ...base, intent: died("take_back", 2, process.pid, processStartTime(process.pid) ?? "") });
+  await stepRepo(dir);
+  eq([now(dir, "production").commit, (await undoStep(dir, process.env, { change: "7", n: 2, by: "Lee" })).ok], [second, false], "still running");
+  await delivery(dir, { ...base, intent: died("take_back", 2) });
+  await stepRepo(dir);
+  eq([one().state, one().intent, one().steps.at(-1).by, now(dir, "production").commit], ["taken_back", null, "Dana", first], one().steps.at(-1).say);
+  const lines = ledger.readShip(record).length;
+  await stepRepo(dir);
+  eq(ledger.readShip(record).length, lines, "once");
+  // a revert: the host cannot be read, then it has the pull request
+  await delivery(dir, { ...base, intent: died("revert", 1) });
+  await stepRepo(dir);
+  eq([one().intent?.act, one().steps.length], ["revert", 2], "cannot tell: it waits");
+  writeFileSync(join(record, "deliver", "7.revert-url"), "https://github.com/acme/shop/pull/8");
+  await delivery(dir, { ...base, intent: died("revert", 1) });
+  await stepRepo(dir);
+  eq([one().intent, one().steps.at(-1).act, one().steps.at(-1).ok], [null, "revert", true], one().steps.at(-1).say);
+  has([one().steps.at(-1).say], "pull/8", "which one");
+  await delivery(dir, base);
+  const press = await said(() => runDeliverCli(["undo", "7", "2", "--by", "Dana", "--dir", dir]));
+  eq([press.code, one().state, one().intent], [0, "taken_back", null], press.err);
+});
+await leg("J12 a revert branch left empty by a process that died is made again with the revert in it", async () => { // plant: take a branch that is there as made
+  const { revertPull } = await import(src("ship/deliver_local.ts"));
+  const { readRecords } = await import(src("ship/deliver.ts"));
+  const dir = mkRepo({ targets: [target()] });
+  git(dir, "branch", "-M", "main");
+  const bare = `${dir}.git`;
+  git(dir, "init", "-q", "--bare", bare);
+  git(dir, "remote", "add", "origin", bare);
+  const sha = put(dir, { "more.txt": "more" });
+  git(dir, "push", "-q", "origin", "main");
+  git(dir, "fetch", "-q", "origin");
+  git(dir, "branch", "loki/undo-deliver-7", sha);
+  await delivery(dir, { state: "watching", head: null, merge_commit: sha, merged_at: "2026-12-21T09:00:00Z" });
+  const got = await revertPull(dir, readRecords(place(dir).recordDir)[0], process.env);
+  eq(git(dir, "diff", "--name-status", `${sha}..loki/undo-deliver-7`), "D\tmore.txt", JSON.stringify(got));
 });
 
 server.stop(true);

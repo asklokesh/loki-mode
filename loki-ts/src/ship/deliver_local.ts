@@ -23,7 +23,7 @@ import { liveUrl } from "./after_deploy.ts";
 import { actAt, goesBackTo, linesFor, moveTo, placeOf, rollBack, verifiedReceipt, yesLine, type Place } from "./environments.ts";
 import type { TargetSpec } from "./targets.ts";
 import { shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
-import { ended, liveFails, mayBeArmed, mayKey, newRecord, readRecords, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
+import { ended, endUnknown, liveFails, mayBeArmed, mayKey, newRecord, readRecords, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
 import { NONE_CONFIRMED, checkJourneys, journeysAnswer, journeysState, passedIn } from "./journeys.ts";
 
 const no = (reason: string, unsure = false): { ok: false; reason: string; retryable: boolean; unsure?: true } => ({ ok: false, reason, retryable: true, ...(unsure ? { unsure: true as const } : {}) });
@@ -178,7 +178,11 @@ export async function revertPull(repoDir: string, r: DeliveryRecord, env: NodeJS
     const id = `deliver-${r.change}`;
     const branch = `loki/undo-${id}`;
     const dir = ensureSub(shipRecordDir(repoDir, env), "deliver");
-    if (tryGit(repoDir, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`) === null) {
+    const made = tryGit(repoDir, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`);
+    // a branch that adds nothing is what a process left that died before it wrote the revert
+    const empty = made !== null && tryGit(repoDir, "rev-list", "--count", `origin/${r.base}..${branch}`) === "0";
+    if (empty) git(repoDir, "update-ref", "-d", `refs/heads/${branch}`, made!);
+    if (made === null || empty) {
       const out: string[] = [];
       const code = await applyUndo(
         { run_id: id, verdict: "UNCHECKED" as never, base_sha: parents[0]!, head_sha: r.merge_commit, branch: r.branch, branch_local: false, remote_branches: [], default_branch: `origin/${r.base}`, pr_url: r.pr_url, commits: shas.map((sha) => ({ sha, subject: r.title, state: "on-default" as const })), excluded_other_runs: 0, branch_extra_commits: 0, actions: [`revert ${r.pr_url}`], warnings: [] },
@@ -197,6 +201,24 @@ export async function revertPull(repoDir: string, r: DeliveryRecord, env: NodeJS
     return no(said(e));
   }
 }
+
+/** The revert pull request that is open for a change, from what was kept here or from the host. */
+async function revertOpen(repoDir: string, r: DeliveryRecord, env: NodeJS.ProcessEnv): Promise<AdapterResult<{ pr_url: string } | null>> {
+  const kept = revertUrl(shipRecordDir(repoDir, env), r.change);
+  if (kept) return yes({ pr_url: kept });
+  const pinnedOrigin = originOf(repoDir);
+  const open = await codeHost(pinnedOrigin, env).listChanges({ repoDir, pinnedOrigin, env, branchPrefix: "loki/undo-" });
+  if (!open.ok) return open;
+  const url = open.value.find((c) => c.head === `loki/undo-deliver-${r.change}` && !c.fork)?.url;
+  return yes(url ? { pr_url: url } : null);
+}
+const revertUrl = (record: string, change: string): string | null => {
+  try {
+    return readFileSync(join(record, "deliver", `${change}.revert-url`), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+};
 
 /** What the address runs that were kept under `root` since `before` cost; null when one of them has no measured cost. */
 function addressCost(root: string, before: ReadonlySet<string>): number | null {
@@ -242,6 +264,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     save: (r) => {
       const kept = readRecords(record).find((x) => x.change === r.change);
       // a person's undo or off wrote a step meanwhile: theirs stands, unless the merge may be armed, which has to stay known until it is disarmed
+      if (!mayBeArmed(r) && kept?.intent?.press && !r.intent?.press) throw new Error("a person is undoing a step of this delivery, so this step was dropped");
       if (!mayBeArmed(r) && kept?.steps.some((s, i) => r.steps[i]?.at !== s.at || r.steps[i]?.by !== s.by)) throw new Error("a person changed this delivery meanwhile, so this step was dropped");
       writeRecord(record, r);
     },
@@ -388,6 +411,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
       return carries(repoDir, s, commit) ? true : holds(repoDir, s.commit, commit) === false ? false : null;
     },
     revert: async (r) => (on() ? revertPull(repoDir, r, env) : no(OFF)),
+    reverted: (r) => revertOpen(repoDir, r, env),
     takeKindBack: async (r, why) => {
       if (!r.category) return done;
       const got = await takeBackAlone(repoDir, r.category, { by: null, why, pr_url: r.pr_url }, env);
@@ -440,6 +464,87 @@ export async function needReviewer(repoDir: string, category: string, by: string
     }
   }
   return failed;
+}
+
+/** The process of a person's undo is still there. */
+const pressLive = (i: NonNullable<DeliveryRecord["intent"]>): boolean => !!i.press && holderLive(i.press.host, i.press.pid, i.press.start, !(Date.now() - Date.parse(i.at) < 3_600_000));
+const UNDO_ACT = { disarm: "disarm", revert: "revert", take_back_preview: "take_back", take_back_staging: "take_back", take_back_production: "take_back" } as const;
+/** A person's own undo of one step. It only takes back, so it also works while delivery is off. The press is written down before the act: when this process dies the next
+ *  pass finishes it (finish), and that pass acts again only when a look shows that it did not happen. */
+export async function undoStep(repoDir: string, env: NodeJS.ProcessEnv, a: { change: string; n: number; by: string; finish?: boolean }): Promise<{ ok: boolean; say: string; record: DeliveryRecord | null }> {
+  const record = shipRecordDir(repoDir, env);
+  const refuse = (say: string): { ok: boolean; say: string; record: null } => ({ ok: false, say, record: null });
+  const r = readRecords(record).find((x) => x.change === a.change);
+  if (!r) return refuse(`There is no delivery of change ${a.change} here.`);
+  const undo = undoOf(r, a.n);
+  const target = r.steps.find((s) => s.n === a.n);
+  const was = r.intent;
+  if (was && pressLive(was)) return refuse(`${was.press!.by} is undoing a step of change ${a.change} right now. Try again when that has ended.`);
+  if (!undo || !target || target.undone) {
+    if (a.finish) writeRecord(record, { ...r, intent: null }); // what was pressed cannot be undone any more
+    return refuse(`Step ${a.n} of change ${a.change} cannot be undone.`);
+  }
+  if (!a.finish && was !== null && passRuns(record)) return refuse(`Loki is in the middle of an act on change ${a.change} (${was.act.replace(/_/g, " ")}). Try again when it has ended, or turn delivery off first.`);
+  const act = UNDO_ACT[undo], where = act === "take_back" ? (undo.slice("take_back_".length) as Environment) : null, commit = r.merge_commit;
+  if (where && commit === null) return refuse(`The merged commit of change ${a.change} is not known, so nothing was moved.`);
+  const places = where ? r.targets.filter((x) => r.done.includes(`deploy_${where}:${x}:${commit}`) && !r.done.includes(`no_${where}:${x}`)) : [];
+  const deps = localDeps(repoDir, env);
+  const wait = (why: string): { ok: boolean; say: string; record: DeliveryRecord } => {
+    r.waits = why;
+    writeRecord(record, r);
+    return { ok: false, say: why, record: r };
+  };
+  let open: { pr_url: string } | null = null;
+  if (a.finish && where && places.some((t) => deps.there(where, t, commit!) === null)) return wait(endUnknown(act));
+  if (a.finish && act === "revert") {
+    const seen = await deps.reverted(r);
+    if (!seen.ok) return wait(seen.reason);
+    open = seen.value;
+  }
+  r.intent = { key: `undo:${a.n}`, act, at: new Date().toISOString(), press: { by: a.by, n: a.n, host: rawHostId(), pid: process.pid, start: processStartTime(process.pid) ?? "" } };
+  writeRecord(record, r);
+  let ok = true, again = false, say = "";
+  try {
+    if (act === "disarm") {
+      const got = await deps.disarm(r);
+      ok = got.ok;
+      again = !got.ok && got.retryable;
+      say = got.ok ? `${a.by} disarmed the merge.` : got.reason;
+    } else if (act === "revert") {
+      const got: AdapterResult<{ pr_url: string }> = open ? yes(open) : await revertPull(repoDir, r, env);
+      ok = got.ok;
+      again = !got.ok && got.retryable;
+      say = got.ok ? `${a.by} opened a revert pull request: ${got.value.pr_url}` : got.reason;
+    } else {
+      const heard: string[] = [];
+      for (const t of places) {
+        const m = await takeBackBuild(repoDir, env, { target: t, environment: where!, commit: commit!, by: a.by, reason: "undone by a person" });
+        ok &&= m.ok;
+        again ||= !m.ok && m.retryable && !m.unsure;
+        heard.push(m.ok ? m.value.say : m.reason);
+      }
+      say = `${ok ? `${a.by} took ${where} back.` : `${where} could not be taken back.`} ${heard.join("; ")}`;
+    }
+  } catch (e) {
+    r.intent = was?.press ? null : was;
+    writeRecord(record, r);
+    throw e;
+  }
+  if (a.finish && !ok && again) return wait(say); // the press stays, and the next pass tries again
+  const state: DeliverStateName = !ok ? r.state : undo === "take_back_production" ? "taken_back" : "stopped";
+  const s: DeliverStep = { n: r.steps.length + 1, at: new Date().toISOString(), state, act, by: a.by, say, ok, undo: null, undone: false, ids: r.ids, trace_id: r.trace_id };
+  r.steps.push(s);
+  r.intent = ok || was?.press ? null : was;
+  if (ok) {
+    target.undone = true;
+    r.state = state;
+    r.waits = say;
+    r.armed_head = null;
+    r.ended_at = s.at;
+  }
+  writeRecord(record, r);
+  deps.emit(r, s);
+  return { ok, say, record: r };
 }
 
 export type PassStep = DeliverStep & { change: string; pr_url: string };
@@ -538,15 +643,25 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
       const why = await takeIn(repoDir, env, record);
       if (why) failed.push(`The open pull requests could not be read: ${why}`);
     }
+    const named = (after: DeliveryRecord, before: number): PassStep[] => after.steps.slice(before).map((s) => ({ ...s, change: after.change, pr_url: after.pr_url }));
+    for (const r of readRecords(record)) {
+      if (!r.intent?.press || pressLive(r.intent)) continue; // a person's undo whose process died is finished first
+      try {
+        const got = await undoStep(repoDir, env, { change: r.change, n: r.intent.press.n, by: r.intent.press.by, finish: true });
+        if (got.record) steps.push(...named(got.record, r.steps.length));
+      } catch (e) {
+        failed.push(`${basename(r.pr_url)}: ${said(e)}`);
+      }
+    }
     // the change merged last goes first: it is the one that speaks about what is live
     const due = inTurn(readRecords(record).filter((x) => !ended(x)), Date.now()).sort((a, b) => (b.merged_at ?? "").localeCompare(a.merged_at ?? "") || a.opened_at.localeCompare(b.opened_at)).map((x) => x.change);
     for (const change of due) {
       const r = readRecords(record).find((x) => x.change === change); // read again: a pass is long, and a person may have undone it meanwhile
-      if (!r || ended(r)) continue;
+      if (!r || ended(r) || r.intent?.press) continue;
       const before = r.steps.length;
       try {
         const after = await step(r, deps);
-        steps.push(...after.steps.slice(before).map((s) => ({ ...s, change: after.change, pr_url: after.pr_url })));
+        steps.push(...named(after, before));
       } catch (e) {
         failed.push(`${basename(r.pr_url)}: ${said(e)}`);
       }
@@ -633,20 +748,13 @@ export function deliveryAsks(repoDir: string, env: NodeJS.ProcessEnv = process.e
       return changes.length ? [{ target: t.name, commit: there.commit, changes, approvers: p.policy.approvers.map((x) => x.name), say: changes.length === 1 ? `1 change is on staging of ${t.name} and waits for a yes.` : `${changes.length} changes are on staging of ${t.name} and wait for a yes.` }] : [];
     });
   }
-  const revertUrl = (change: string): string | null => {
-    try {
-      return readFileSync(join(record, "deliver", `${change}.revert-url`), "utf8").trim() || null;
-    } catch {
-      return null;
-    }
-  };
   return {
     repo: repoId(repoDir).key,
     state,
     say: deliverSay(repoDir, env),
     changes: records.map((r) => ({ change: r.change, pr_url: r.pr_url, title: r.title, state: r.state, say: stateSay(r), waits: r.waits, run_id: r.run_id, trace_id: r.trace_id, steps: r.steps.map((s) => ({ ...s, can_undo: !s.undone && undoOf(r, s.n) !== null })) })),
     batches,
-    taken_back: records.filter((r) => r.state === "taken_back").map((r) => ({ change: r.change, pr_url: r.pr_url, at: r.ended_at ?? r.opened_at, say: stateSay(r), revert_url: revertUrl(r.change), answered: !!r.steps.at(-1)?.by /* a person took it back themselves */ || answered(r.change, r.ended_at ?? r.opened_at) })),
+    taken_back: records.filter((r) => r.state === "taken_back").map((r) => ({ change: r.change, pr_url: r.pr_url, at: r.ended_at ?? r.opened_at, say: stateSay(r), revert_url: revertUrl(record, r.change), answered: !!r.steps.at(-1)?.by /* a person took it back themselves */ || answered(r.change, r.ended_at ?? r.opened_at) })),
     failing: records.flatMap((r) => { const f = liveFails(r); return f ? [{ change: r.change, pr_url: r.pr_url, ...f, merged_at: r.merged_at ?? "" }] : []; }).sort((a, b) => b.merged_at.localeCompare(a.merged_at)).slice(0, 1).map(({ merged_at: _, ...f }) => f),
     can: state.on ? ["off"] : ["on"],
   };

@@ -14,7 +14,8 @@ export type DeliverAct = "answer" | "post_answer" | "arm" | "disarm" | "deploy_p
 export type DeliverUndo = "disarm" | "revert" | "take_back_preview" | "take_back_staging" | "take_back_production";
 /** by null: Loki. */
 export interface DeliverStep { n: number; at: string; state: DeliverStateName; act: DeliverAct | null; by: string | null; say: string; ok: boolean; undo: DeliverUndo | null; undone: boolean; ids: ActIds; trace_id: string | null }
-export interface DeliverIntent { key: string; act: DeliverAct; at: string }
+/** press: a person's own undo of step n, and the process that does it. Loki finishes it when that process died. */
+export interface DeliverIntent { key: string; act: DeliverAct; at: string; press?: { by: string; n: number; host: string; pid: number; start: string } }
 export interface DeliveryRecord { v: 1; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; done: string[]; spent_usd: number; answers: number; steps: DeliverStep[] }
 type R<T = undefined> = AdapterResult<T>;
 export interface DeliverDeps {
@@ -45,6 +46,8 @@ export interface DeliverDeps {
   /** What the signed record says is in the place: true, this build runs there; false, it does not; null, not known. */
   there(environment: Environment, target: string, commit: string): boolean | null;
   revert(r: DeliveryRecord): Promise<R<{ pr_url: string }>>;
+  /** The pull request that reverts this change, or null when the host has none. */
+  reverted(r: DeliveryRecord): Promise<R<{ pr_url: string } | null>>;
   takeKindBack(r: DeliveryRecord, why: string): Promise<R>;
   pause(why: string): R;
   /** usd null: a run was made and its cost could not be measured. */
@@ -136,6 +139,7 @@ const DAY_MS = 86_400_000;
 const OFF = "Delivery is off for this repository.";
 const CLOSED = "The pull request was closed, so Loki stopped.";
 const TAKING_BACK = "A journey fails on what is live, so Loki takes this change back and proposes a revert.";
+const REVERT_OPEN = "Loki opened a pull request that reverts the change.";
 /** Kept as a line of its own, so a reader of the record can tell this hold from another. */
 export const LIVE_FAILS = "Something people do with the app fails on what is live.";
 /** What a person can press to take this change out of production, or null. */
@@ -206,9 +210,11 @@ async function switchedOff(r: DeliveryRecord, deps: DeliverDeps, before: string)
   return move(r, deps, before, "stopped", { act: "disarm", waits: OFF });
 }
 
-/** A process died inside an act: never repeat it. */
+/** Said of an act whose end nothing shows. */
+export const endUnknown = (act: DeliverAct): string => `An act was started and its end is not known: ${act.replace(/_/g, " ")}. A person looks.`;
+/** A process died inside an act: it is done again only when a look shows that it did not happen. */
 async function afterKill(r: DeliveryRecord, deps: DeliverDeps, before: string, intent: DeliverIntent): Promise<DeliveryRecord> {
-  const unknown = `An act was started and its end is not known: ${intent.act.replace(/_/g, " ")}. A person looks.`;
+  const unknown = endUnknown(intent.act);
   if (intent.act !== "answer" && intent.act !== "post_answer" && intent.act !== "arm" && intent.act !== "disarm") return afterMerge(r, deps, before, intent, unknown);
   const was = r.armed_head;
   if (intent.act === "arm") r.armed_head = r.head;
@@ -252,7 +258,8 @@ async function afterKill(r: DeliveryRecord, deps: DeliverDeps, before: string, i
   return move(r, deps, before, "opened");
 }
 
-/** The same after the merge: only the signed record says where a build is. A part of a take-back that is not known is passed, so the pause is always reached. */
+/** The same after the merge: only the signed record says where a build is, and only the host whether a revert is open. A part of a take-back counts as done when the look
+ *  shows it; when it shows that nothing happened the part is done again, and when it shows neither, the record holds. */
 async function afterMerge(r: DeliveryRecord, deps: DeliverDeps, before: string, intent: DeliverIntent, unknown: string): Promise<DeliveryRecord> {
   const commit = r.merge_commit;
   if (intent.act === "take_kind_back" || intent.act === "pause") {
@@ -262,11 +269,21 @@ async function afterMerge(r: DeliveryRecord, deps: DeliverDeps, before: string, 
   const environments: Environment[] = ["preview", "staging", "production"];
   const places = environments.flatMap((environment) => r.targets.map((target) => ({ environment, target })));
   const back = places.find((p) => intent.key === `take_back:${p.environment}:${p.target}:${commit}`);
-  if (intent.act === "revert" || intent.act === "take_back") {
-    const gone = back !== undefined && commit !== null && deps.there(back.environment, back.target, commit) === false;
-    r.done.push(intent.key);
+  if (intent.act === "revert") {
+    const open = await deps.reverted(r);
+    if (!open.ok) return hold(r, deps, before, open.reason);
     r.intent = null;
-    return move(r, deps, before, "watching", { act: intent.act, ok: gone, waits: gone ? TAKING_BACK : unknown });
+    if (open.value === null) return takeItBack(r, deps, before);
+    r.done.push(intent.key);
+    return move(r, deps, before, "watching", { act: "revert", waits: TAKING_BACK, say: REVERT_OPEN });
+  }
+  if (intent.act === "take_back") {
+    const there = back === undefined || commit === null ? null : deps.there(back.environment, back.target, commit);
+    if (there === null) return hold(r, deps, before, unknown);
+    r.intent = null;
+    if (there) return watching(r, deps, before); // it did not happen: a take-back with a part done goes on, and one with none done asks a person
+    r.done.push(intent.key);
+    return move(r, deps, before, "watching", { act: "take_back", waits: TAKING_BACK });
   }
   const put = places.find((p) => intent.key === `deploy_${p.environment}:${p.target}:${commit}`);
   if (put === undefined || commit === null || deps.there(put.environment, put.target, commit) !== true) return hold(r, deps, before, unknown);
@@ -512,7 +529,7 @@ async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string):
   };
   const place = places.find((p) => !r.done.includes(p.key));
   if (place) return part("take_back", place.key, () => deps.takeBack(place.environment, place.target, commit, TAKING_BACK), "watching", `A journey fails on what is live, so Loki took the build back from ${place.environment} of ${place.target}.`);
-  if (!r.done.includes(`revert:${commit}`)) return part("revert", `revert:${commit}`, () => deps.revert(r), "watching", "Loki opened a pull request that reverts the change.");
+  if (!r.done.includes(`revert:${commit}`)) return part("revert", `revert:${commit}`, () => deps.revert(r), "watching", REVERT_OPEN);
   if (!r.done.includes(`take_kind_back:${r.change}`)) return part("take_kind_back", `take_kind_back:${r.change}`, () => deps.takeKindBack(r, TAKING_BACK), "watching", "Loki took back what this kind of change may do by itself.");
   await deps.tell(r, end ?? SENTENCE.taken_back); // said before the pause: nothing is posted once delivery reads as off
   return part("pause", `pause:${r.change}`, () => deps.pause(`a journey fails on what is live, so the change of pull request ${r.change} was taken back`), "taken_back", "The change was taken back and delivery of this repository is paused.");
@@ -544,6 +561,7 @@ async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): P
 export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<DeliveryRecord> {
   const r = structuredClone(record);
   if (ended(r)) return r;
+  if (r.intent?.press && deps.state().on) return r; // a person's own undo, finished by undoStep
   const before = stateSay(r);
   if (!deps.state().on) return switchedOff(r, deps, before);
   if (r.intent !== null) return afterKill(r, deps, before, r.intent);

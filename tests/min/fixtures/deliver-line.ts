@@ -15,7 +15,7 @@ function world() {
   const w = {
     on: true, offAfter: Infinity, asked: 0, limit: null as number | null, spent: 0, now: Date.parse("2026-01-01T00:00:00Z"),
     look: { state: "open", head: "aaa", merge_commit: null as string | null, merged_by: null as string | null, checks: "green", behind: false, open_remarks: 0, armed: false },
-    unreadable: false, live: true, may: true, yes: null as string | null, die: false as boolean | string, unmeasured: false, there: null as boolean | null, newest: true, told: [] as string[], cut: null as string | null, acts: [] as string[], saved: null as any,
+    unreadable: false, live: true, may: true, yes: null as string | null, die: false as boolean | string, unmeasured: false, there: null as boolean | null, newest: true, open: null as string | null, told: [] as string[], cut: null as string | null, acts: [] as string[], saved: null as any,
     deps: null as any,
   };
   const act = (name: string) => {
@@ -41,6 +41,7 @@ function world() {
     yes: () => ok(w.yes === null ? null : { by: w.yes }),
     takeBack: async () => { act("take_back"); if (w.cut === "take_back") return refused; w.live = true; return ok({ say: "" }); },
     revert: async () => { act("revert"); return ok({ pr_url: "https://example.test/pr/2" }); },
+    reverted: async () => (w.unreadable ? unsure : ok(w.open === null ? null : { pr_url: w.open })),
     takeKindBack: async () => { act("take_kind_back"); return ok(undefined); },
     pause: () => { act("pause"); return ok(undefined); },
     there: () => w.there,
@@ -339,4 +340,54 @@ for (const [what, change] of [["a remark", { open_remarks: 1 }], ["a red check",
   w.live = true;
   r = await line.step(r, w.deps);
   row("and it goes away when the journey passes again", ["watching", null], [r.state, r.waits]);
+}
+// a process that died between the intent and the act of a take-back that had begun
+{
+  const w = world();
+  let r = await begun(w);
+  w.die = "take_back";
+  await line.step(r, w.deps).catch(() => {});
+  w.die = false;
+  r = await line.step(w.saved, w.deps);
+  row("a take-back that was cut off and shows neither holds", ["watching", "take_back", ["take_back"], true], [r.state, r.intent?.act, w.acts, r.waits.includes("its end is not known: take back")]);
+  w.there = true;
+  r = await line.step(r, w.deps);
+  row("a take-back that did not happen is done by the next pass", [["take_back", "take_back"], null], [w.acts, r.intent]);
+  r = await walk(w, r, "taken_back");
+  row("and the rest follows", ["take_back", "take_back", "revert", "take_kind_back", "pause"], w.acts);
+}
+{
+  const w = world();
+  let r = await begun(w);
+  w.die = "take_back";
+  await line.step(r, w.deps).catch(() => {});
+  w.die = false;
+  w.there = false;
+  r = await line.step(w.saved, w.deps);
+  row("a take-back that did happen is recorded and not repeated", [["take_back"], true, true], [w.acts, r.done.includes("take_back:production:web:ccc"), r.steps.at(-1).ok]);
+}
+for (const open of [null, "https://example.test/pr/2"]) {
+  const w = world();
+  let r = await line.step(await begun(w), w.deps);
+  w.acts.length = 0;
+  w.die = "revert";
+  await line.step(r, w.deps).catch(() => {});
+  w.die = false;
+  w.unreadable = true;
+  r = await line.step(w.saved, w.deps);
+  const held = [r.intent?.act, w.acts.length];
+  w.unreadable = false;
+  w.open = open;
+  r = await line.step(r, w.deps);
+  row(open ? "a revert the host has is recorded and not repeated" : "a revert the host does not have is done by the next pass", [["revert", 1], open ? 1 : 2, true, true], [held, w.acts.length, r.done.includes("revert:ccc"), r.steps.at(-1).ok]);
+}
+{
+  const w = world();
+  let r = await watched(w);
+  w.live = false;
+  w.there = true;
+  w.acts.length = 0;
+  r.intent = { key: "take_back:production:web:ccc", act: "take_back", at: "2026-01-01T00:00:00Z" }; // by an older Loki, by itself
+  r = await line.step(r, w.deps);
+  row("a take-back an older Loki was about to start by itself is asked of a person", [[], "watching", true], [w.acts, r.state, line.liveFails(r) !== null]);
 }

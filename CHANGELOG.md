@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Loki no longer takes a change back by itself when a journey fails on the live app.** The failure did not say which change caused it, so a healthy change could be taken back for a fault of another one. Loki now names the journey and the build that is live, puts nothing new live, and leaves the decision to you: one press on the change, or `loki deliver undo`, takes it back.
 - **A live app that does not answer for a moment is no longer read as a journey that fails.** Loki says that it cannot tell, and looks again.
 - **Somebody else's commit on a Loki branch now always needs a person.** When Loki added its own commit on top of one by somebody else, the whole branch could merge without a reviewer. Now each commit has to be covered by a VERIFIED run, and the pull request names the first one that is not, with its author.
+- **A take-back or a revert that was cut off is finished.** When the machine stopped in the middle of an undo you pressed, the build could stay live while the change read as handled. Loki now looks at what is there and finishes it, or says that it cannot tell.
 
 ### Better
 - The result of a finished run says what was done, and lists what is left only when something is.
