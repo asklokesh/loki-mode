@@ -11,6 +11,7 @@
 //   onNeedMore(): called when the last rows come into view, so a page can ask the server for the next 100 by cursor.
 //   summary(r): {icon, title, facts, right?, href?} the same row as a two-line list row; used under 620 px instead of the table.
 //   Keys: j and k move (also with no row focused, unless a field, menu or dialog is in use: they step into the first table), Enter opens, x selects, Shift x selects a range, o opens in the panel. Arrow keys only scroll.
+// Under 620 px a row that select can choose keeps a box beside it, so choosing in bulk works on a phone.
 // ListRows / ListRow {href?, onClick?, icon, tone?, spin?, title, facts?, right?}: 60 px on a phone, two lines of name at most, one line of facts split by " · ". ListGroup {label, count?} heads a group.
 // FilterBar {lead?, filters, search?, right?, compact?}: lead (the view menu) is not drawn on a phone; filters: {key, label, options: {value, label}[], value: string[], onChange(values), total?}[] (total above the options says "Showing 200 of 340"); search: {value, onChange, placeholder?}.
 // ViewMenu {label, views: {id, label, href, current?}[], onSave?, onCopy?}: the saved views menu. BulkBar {count, children, onClear, note?}: replaces the toolbar while rows are selected.
@@ -104,7 +105,11 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
 
   const act = onPeek ?? onOpen;
   if (phone && summary) {
-    const one = (r: R): ReactNode => { const s = summary(r); return <ListRow key={rowId(r)} href={s.href ?? hrefOf?.(r)} onClick={act && !s.href && !hrefOf ? () => act(r) : undefined} icon={s.icon} tone={s.tone} spin={s.spin} title={s.title} facts={s.facts} right={s.right} />; };
+    const one = (r: R): ReactNode => {
+      const s = summary(r), id = rowId(r), line = <ListRow key={id} href={s.href ?? hrefOf?.(r)} onClick={act && !s.href && !hrefOf ? () => act(r) : undefined} icon={s.icon} tone={s.tone} spin={s.spin} title={s.title} facts={s.facts} right={s.right} />;
+      // a row that can be chosen has its box beside it, never inside its link
+      return select && can(r) ? <div key={id} className="lk-pickrow"><label><input type="checkbox" className="lk-box" checked={chosen.has(id)} aria-label={`Select ${s.title}`} onChange={(e) => toggle(r, e.target.checked)} /></label>{line}</div> : line;
+    };
     if (loading) return <Skeleton />;
     if (error) return <>{error}</>;
     if (all.length === 0) return <>{empty}</>;
@@ -124,7 +129,7 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
       <tr key={id} data-row={id} data-testid="row" tabIndex={-1} className={`${act || hrefOf ? "lk-go" : ""}${on ? " is-sel" : ""}${openId === id ? " is-open" : ""}`}
         onClick={(e) => { if ((e.target as HTMLElement).closest("a,button,input,label,summary")) return; if (act) act(r); else if (hrefOf) e.currentTarget.querySelector("a")?.click(); }}>
         {pick ? <td>{can(r) ? <input type="checkbox" className="lk-box" checked={on} aria-label={`Select a row of ${label}`} onChange={(e) => toggle(r, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey)} /> : null}</td> : null}
-        {cols.map((c) => <td key={c.key} className={c.num ? "lk-num" : undefined}>{c.cell(r, ctx)}</td>)}
+        {cols.map((c) => { const v = c.cell(r, ctx); return <td key={c.key} className={c.num ? "lk-num" : undefined} title={typeof v === "string" ? v : undefined}>{v}</td>; })}
       </tr>
     );
   };
@@ -143,7 +148,7 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
   return (
     <div ref={wrapRef} data-testid="data-table">
       <table className={`lk-table${flush ? " lk-flush" : ""}${wrap ? " lk-wrap" : ""}${chosen.size ? " is-picking" : ""}`} aria-label={label} aria-rowcount={all.length}>
-        <colgroup>{pick ? <col width="52" /> : null}{cols.map((c) => <col key={c.key} width={c.w} />)}</colgroup>
+        <colgroup>{pick ? <col width="52" /> : null}{cols.map((c) => <col key={c.key} width={phone ? undefined : c.w} />)}</colgroup>
         <thead className={groups ? "lk-sr" : undefined}><tr>
           {pick ? <th scope="col"><input type="checkbox" className="lk-box" aria-label="Select all rows" checked={allIds.length > 0 && nSel === allIds.length} ref={(el) => { if (el) el.indeterminate = nSel > 0 && nSel < allIds.length; }} onChange={(e) => select?.onChange(e.target.checked ? new Set(allIds) : new Set())} /></th> : null}
           {cols.map((c) => (
@@ -201,7 +206,7 @@ export function ViewMenu({ label, views, onSave, onCopy }: { label: string; view
   return <MenuButton kind="plain" icon="save" label={label} items={items} chevron />;
 }
 export function BulkBar({ count, children, onClear, note }: { count: number; children: ReactNode; onClear: () => void; note?: string }) {
-  return <div className="lk-bar lk-bulk" data-testid="bulk-bar"><b className="lk-name">{count} selected</b>{children}<Button kind="plain" onClick={onClear}>Clear</Button>{note ? <span className="lk-sm lk-f2 lk-cut">{note}</span> : null}</div>;
+  return <div className="lk-bar lk-bulk" data-testid="bulk-bar"><b className="lk-name">{count} selected</b>{children}<Button kind="plain" onClick={onClear}>Clear</Button>{note ? <span className="lk-sm lk-f2 lk-cut" title={note}>{note}</span> : null}</div>;
 }
 export function ColumnsMenu({ columns, onToggle }: { columns: { key: string; label: string; on: boolean }[]; onToggle: (key: string) => void }) {
   return <MenuButton kind="plain" icon="cols" label="Columns" items={columns.map((c) => ({ label: c.label, checked: c.on, onSelect: () => onToggle(c.key) }))} />;

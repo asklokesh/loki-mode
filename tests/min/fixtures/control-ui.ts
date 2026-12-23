@@ -2147,6 +2147,16 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.close();
         }
       });
+      // Plant: Table.tsx draws the phone rows without the box (the way it was until 13.23.2): no .lk-pickrow, and this leg goes red.
+      await leg("frame D19: on a phone a row of Work and of Needs you has a box beside its link; ticking it opens the bulk bar, which fits the phone, and Clear closes it", async () => {
+        for (const hash of ["#all", "#needs"]) {
+          const p = await open(`${W}${hash}`, 375, "light", "[data-testid=list-row]");
+          const box = p.locator('.lk-pickrow input[type="checkbox"]').first(); await box.check({ timeout: 5000 });
+          await p.waitForSelector('[data-testid=bulk-bar]:has-text("1 selected")');
+          eq(await p.evaluate(() => [document.querySelectorAll("[data-testid=list-row] input").length, document.documentElement.scrollWidth - innerWidth, [...document.querySelectorAll<HTMLElement>(".lk-bulk")].filter((x) => x.scrollWidth > x.clientWidth + 1).length]), [0, 0, 0], `${hash}: the box is outside the link, and nothing scrolls sideways`);
+          await p.click('[data-testid=bulk-bar] button:text-is("Clear")'); await p.waitForFunction(() => !document.querySelector("[data-testid=bulk-bar]")); eq(await box.isChecked(), false, `${hash}: cleared`); await p.close();
+        }
+      });
       await leg("frame D8 (goals H6): axe-core finds nothing on the frame's pages, with goals in them, at desktop and 375 px, in light and dark", async () => {
         const bad: string[] = [], crooked: string[] = [];
         // Since 13.18.0 every page is drawn from the same parts: a page is drawn when it has its heading and no loading block is left. A page of the stand-in that asks for more than that says so in hub-pages.ts PAGES.
