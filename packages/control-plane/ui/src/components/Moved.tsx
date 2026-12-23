@@ -20,6 +20,23 @@ function useNumbers(repo?: string) {
   return { data, error, said, busy, run };
 }
 
+/** The clock time Loki reads at, in this browser's own time; the day too when it is not today. */
+function clock(iso: string): string {
+  const d = new Date(iso), time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? time : `${time} on ${d.toLocaleDateString([], { day: "numeric", month: "short" })}`;
+}
+
+/** For a number with no live time: a person says when it went live, and it is read. */
+function SayLive({ busy, read }: { busy: boolean; read: (liveAt: string) => void }) {
+  const [at, setAt] = useState(""), ms = Date.parse(at);
+  return (
+    <>
+      <TextField label="Went live at" type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} />
+      <Button small busy={busy} disabled={!Number.isFinite(ms)} onClick={() => read(new Date(ms).toISOString())}>Read</Button>
+    </>
+  );
+}
+
 export function Moved({ repo }: { repo?: string }) {
   const { data, error, said, busy, run } = useNumbers(repo), phone = usePhone();
   const [query, setQuery] = useState(""), [minutes, setMinutes] = useState("60"), [live, setLive] = useState("");
@@ -40,18 +57,19 @@ export function Moved({ repo }: { repo?: string }) {
       {data.watched.map((w) => (
         <div key={w.id} className="lk-line" data-testid="watched-number">
           {phone && w.before !== null && w.after !== null ? <Tiles flat><Tile label="Before" value={w.before} /><Tile label="After" value={w.after} /></Tiles> : null}
-          <span>{w.line}</span>
+          <span>{w.reads_at ? w.line.replace(w.reads_at, clock(w.reads_at)) : w.line}</span>
           {repo ? null : <span className="lk-f3 lk-long">{w.repo}</span>}
           <span className="lk-f3"><Time at={w.at} /></span>
-          {data.on && data.can.watch ? <Button small busy={busy} onClick={() => void run(() => readNumber(w.id, repo), true)}>Read again</Button> : null}
+          {data.on && data.can.watch && w.state !== "watching" ? <Button small busy={busy} onClick={() => void run(() => readNumber(w.id, repo), true)}>Read again</Button> : null}
+          {data.on && data.can.watch && w.state === "watching" && !w.live ? <SayLive busy={busy} read={(at) => void run(() => readNumber(w.id, repo, at), true)} /> : null}
         </div>
       ))}
       {data.on && repo && source && data.can.watch ? (
         <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); void add(); }}>
           <TextField label="Number to watch" value={query} onChange={(e) => setQuery(e.target.value)} help="A query of your metrics source that answers one value. $window stands for the window." />
           <TextField label="Window in minutes" inputMode="numeric" value={minutes} onChange={(e) => setMinutes(e.target.value)} />
-          <TextField label="Went live at" type="datetime-local" value={live} onChange={(e) => setLive(e.target.value)} />
-          <Button type="submit" busy={busy} disabled={!query || !(Number(minutes) >= 1) || !live}>Watch</Button>
+          <TextField label="Went live at" type="datetime-local" value={live} onChange={(e) => setLive(e.target.value)} help="Leave empty when the change goes live through delivery." />
+          <Button type="submit" busy={busy} disabled={!query || !(Number(minutes) >= 1)}>Watch</Button>
         </form>
       ) : null}
     </section></div>

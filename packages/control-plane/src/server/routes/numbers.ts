@@ -6,6 +6,7 @@
 //   POST /v1/numbers/sources/:id/test one read of the query "1"
 //   PUT  /v1/numbers                  watch a number for a repository
 //   POST /v1/numbers/:id/read         read the window before the change went live and the same window ending now
+// numbersTick does the first read by itself, one window after the change went live; noteLive takes that time from delivery.
 import { randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
@@ -32,10 +33,75 @@ const testOf = (s: string | null): Test | null => { try { return s ? (JSON.parse
 const num = (v: string | null): number | null => (v === null || v === "" ? null : Number(v));
 const plain = (v: unknown): string => (typeof v === "string" ? v.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ").trim() : "");
 const loopback = (host: string): boolean => host === "localhost" || host === "[::1]" || /^127\./.test(host);
+const hidden = (text: string, key: string | null): string => maskForModel(key ? text.split(key).join("[hidden]") : text).slice(0, 300);
+const sourceIn = (sqlite: Database, org: string, id: string): Source | null => sqlite.query("select * from number_sources where org_id = ? and id = ? and removed_at is null").get(org, id) as Source | null;
+const keyOf = (s: Source): { key: string | null } | { no: string } => {
+  try { return { key: readSecret(s.key_ref) ?? null }; } catch { return { no: `The Hub has no secret at ${s.key_ref}.` }; }
+};
+const record = (db: RouteCtx["db"], kind: string, target: string, result: string, org: string, trace: string, work: string | null = null): void => {
+  audit(db, { kind, target, result, org, detail: JSON.stringify({ by: actorLabel(), work, run: null, trace_id: trace }) });
+};
+
+/** One read of a watched number, for a person's press and for the pass: the window before it went live and the same window ending now. */
+async function readRow(db: RouteCtx["db"], sqlite: Database, w: Watched, s: Source, key: string | null, liveAt: string): Promise<{ failed: boolean; say: string }> {
+  record(db, "number.read", w.id, "intent", w.org_id, w.trace_id, w.work);
+  const src = httpSource();
+  const before = await src.read(s.address, key, w.query, liveAt, w.window_min);
+  const after = await src.read(s.address, key, w.query, new Date().toISOString(), w.window_min);
+  const bad = !before.ok ? before.reason : !after.ok ? after.reason : null;
+  const early = Date.now() - Date.parse(liveAt) < w.window_min * 60_000 ? "read before a whole window had passed since it went live" : null;
+  const b0 = before.ok ? before.value.value : null, a0 = after.ok ? after.value.value : null;
+  sqlite.query("update watched_numbers set live_at = ?, before_value = ?, after_value = ?, state = ?, note = ? where org_id = ? and id = ?")
+    .run(liveAt, b0 === null ? null : String(b0), a0 === null ? null : String(a0), bad ? "failed" : "read", bad ? hidden(bad, key) : early, w.org_id, w.id);
+  record(db, "number.read", w.id, bad ? "failed" : "ok", w.org_id, w.trace_id, w.work);
+  return { failed: bad !== null, say: bad ? `The read failed: ${hidden(bad, key)}` : `${movedLine(w.query, b0, a0)}.${early ? ` It was ${early}.` : ""}` };
+}
+
+/** Whether Loki may read for this organisation now. The row's sentence and the pass ask the same question. */
+const readsFor = (db: RouteCtx["db"], sqlite: Database, org: string): boolean => org === (ownerOrg(db) ?? "") && switchOn(sqlite, org, "numbers") && !stoppedFor(sqlite, { org });
+
+const mounted = new WeakMap<object, RouteCtx>();
+const reading = new Set<string>();
+
+/** Reads every watched number whose window has passed since it went live, once: each end leaves "watching", and "Read again" is a person's. */
+export async function numbersTick(sqlite: Database, now: Date = new Date()): Promise<void> {
+  const ctx = mounted.get(sqlite);
+  if (!ctx) return;
+  const due = (sqlite.query("select * from watched_numbers where state = 'watching' and live_at is not null").all() as Watched[])
+    .filter((w) => !reading.has(w.id) && Date.parse(w.live_at!) + w.window_min * 60_000 <= now.getTime());
+  for (const w of due) reading.add(w.id);
+  const fail = (w: Watched, why: string): void => {
+    sqlite.query("update watched_numbers set state = 'failed', note = ? where org_id = ? and id = ? and state = 'watching'").run(why, w.org_id, w.id);
+    record(ctx.db, "number.read", w.id, "failed", w.org_id, w.trace_id, w.work);
+  };
+  for (const w of due) {
+    try {
+      // asked again before each read: a person may have pressed, stopped or switched off while an earlier one was read
+      const still = sqlite.query("select 1 x from watched_numbers where org_id = ? and id = ? and state = 'watching'").get(w.org_id, w.id);
+      if (!still || !readsFor(ctx.db, sqlite, w.org_id)) continue;
+      const s = sourceIn(sqlite, w.org_id, w.source_id);
+      if (!s) { fail(w, "its number source was removed"); continue; }
+      const k = keyOf(s);
+      if ("no" in k) { fail(w, k.no); continue; }
+      await readRow(ctx.db, sqlite, w, s, k.key, w.live_at!);
+    } catch (err) {
+      fail(w, hidden(err instanceof Error ? err.message : String(err), null));
+    } finally {
+      reading.delete(w.id);
+    }
+  }
+}
+
+/** Delivery put a change of this repository live at this time: the numbers that wait for one take it. A time that stands is kept. */
+export function noteLive(sqlite: Database, org: string, repo: string, at: string): void {
+  const ms = Date.parse(at);
+  if (Number.isFinite(ms)) sqlite.query("update watched_numbers set live_at = ? where org_id = ? and repo = ? and state = 'watching' and live_at is null").run(new Date(ms).toISOString(), org, normRepo(repo));
+}
 
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const sql = (): Database => ctx.sqlite!;
+  if (ctx.sqlite) mounted.set(ctx.sqlite, ctx);
   const orgNow = (): string => {
     const a = currentActor();
     if (a && a.kind !== "owner") return a.orgId;
@@ -53,14 +119,6 @@ export function mount(ctx: RouteCtx): void {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
     try { const v: unknown = JSON.parse(await c.req.text()); return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null; } catch { return null; }
   };
-  const record = (kind: string, target: string, result: string, org: string, trace: string, work: string | null = null): void => {
-    audit(db, { kind, target, result, org, detail: JSON.stringify({ by: actorLabel(), work, run: null, trace_id: trace }) });
-  };
-  const sourceOf = (org: string, id: string): Source | null => sql().query("select * from number_sources where org_id = ? and id = ? and removed_at is null").get(org, id) as Source | null;
-  const keyOf = (s: Source): { key: string | null } | { no: string } => {
-    try { return { key: readSecret(s.key_ref) ?? null }; } catch { return { no: `The Hub has no secret at ${s.key_ref}.` }; }
-  };
-  const hidden = (text: string, key: string | null): string => maskForModel(key ? text.split(key).join("[hidden]") : text).slice(0, 300);
 
   const answer = (c: Context, say?: string) => {
     const org = orgNow(), repo = c.req.query("repo");
@@ -70,9 +128,19 @@ export function mount(ctx: RouteCtx): void {
     const sources = sql().query("select * from number_sources where org_id = ? and removed_at is null order by name").all(org) as Source[];
     const found = sql().query(`select * from watched_numbers where org_id = ?${repo ? " and repo = ?" : ""} order by at desc`).all(...(repo ? [org, normRepo(repo)] : [org])) as Watched[];
     const rows = held === null ? found : found.filter((w) => w.repo !== null && held.includes(w.repo));
+    const reads = readsFor(db, sql(), org);
+    // A read by itself is named only where the pass will make it.
+    const readsAt = (w: Watched): string | null => (w.state === "watching" && w.live_at && reads && sourceIn(sql(), org, w.source_id) ? new Date(Date.parse(w.live_at) + w.window_min * 60_000).toISOString() : null);
+    const waits = (w: Watched): string => {
+      const at = readsAt(w);
+      if (at) return `Loki reads ${w.query} by itself at ${at}, one window after the change went live.`;
+      if (!w.live_at && reads) return `Loki reads ${w.query} when the change goes live through delivery. You can also say when it went live.`;
+      return `${w.query} has not been read yet`;
+    };
     const watched = rows.map((w) => ({
+      reads_at: readsAt(w), live: w.live_at !== null,
       id: w.id, repo: w.repo, work: w.work, query: w.query, state: w.state, before: num(w.before_value), after: num(w.after_value), at: w.at,
-      line: w.state === "read" ? `${movedLine(w.query, num(w.before_value), num(w.after_value))}${w.note ? `, ${w.note}` : ""}` : w.state === "failed" ? `${w.query} could not be read: ${w.note ?? "no reason was given"}` : `${w.query} has not been read yet`,
+      line: w.state === "read" ? `${movedLine(w.query, num(w.before_value), num(w.after_value))}${w.note ? `, ${w.note}` : ""}` : w.state === "failed" ? `${w.query} could not be read: ${w.note ?? "no reason was given"}` : waits(w),
     }));
     const marks = sources.map((s) => testOf(s.last_test)?.mark);
     const on = switchOn(sql(), org, "numbers");
@@ -100,30 +168,30 @@ export function mount(ctx: RouteCtx): void {
     if ((k.ref || loopback(url.hostname)) && !hubOwner(sql())) return no(c, "Only the owner of this Hub names one of its secrets or a source on this machine.", "owner_only", 403);
     if (k.ref && url.protocol === "http:" && !loopback(url.hostname)) return no(c, "a key is sent over https only, except to this machine", "bad_address", 400);
     const org = orgNow(), at = new Date().toISOString(), trace = traceOfAct(b["trace_id"], `number.source:${org}:${name}:${at}`);
-    record("number.source", name, "intent", org, trace);
+    record(db, "number.source", name, "intent", org, trace);
     const have = sql().query("select * from number_sources where org_id = ? and name = ?").get(org, name) as Source | null;
     // a kept test belongs to the address it was made against
     if (have) sql().query("update number_sources set address = ?, key_ref = ?, removed_at = null, last_test = ? where org_id = ? and id = ?").run(url.href, k.ref, have.address === url.href ? have.last_test : null, org, have.id);
     else sql().query("insert into number_sources (id, org_id, name, address, key_ref, by, at, removed_at, last_test) values (?, ?, ?, ?, ?, ?, ?, null, null)").run(randomBytes(8).toString("hex"), org, name, url.href, k.ref, actorLabel(), at);
-    record("number.source", name, "ok", org, trace);
+    record(db, "number.source", name, "ok", org, trace);
     return answer(c, `Saved ${name} at ${url.host}. ${k.ref ? `The key stays on the Hub at ${k.ref}.` : "No key is sent."}`);
   });
 
   app.post("/v1/numbers/sources/:id/test", async (c) => {
     const x = off(c) ?? notOwner(c) ?? stopped(c);
     if (x) return x;
-    const org = orgNow(), s = sourceOf(org, c.req.param("id"));
+    const org = orgNow(), s = sourceIn(sql(), org, c.req.param("id"));
     if (!s) return no(c, "no such number source", "not_found", 404);
     const k = keyOf(s);
     if ("no" in k) return no(c, k.no, "no_secret", 409);
     const trace = traceOfAct(null, `number.test:${s.id}:${Date.now()}`);
-    record("number.test", s.name, "intent", org, trace);
+    record(db, "number.test", s.name, "intent", org, trace);
     const r = await httpSource().read(s.address, k.key, "1", new Date().toISOString(), 1);
     const good = r.ok && r.value.value === 1;
     const mark = !good ? "not run" as const : loopback(new URL(s.address).hostname) ? "stand-in" as const : "real" as const;
     const say = good ? `${s.name} answered.` : `The test failed: ${hidden(r.ok ? "the query 1 did not answer 1" : r.reason, k.key)}`;
     sql().query("update number_sources set last_test = ? where org_id = ? and id = ?").run(JSON.stringify({ say, mark } satisfies Test), org, s.id);
-    record("number.test", s.name, good ? "ok" : "failed", org, trace);
+    record(db, "number.test", s.name, good ? "ok" : "failed", org, trace);
     return answer(c, say);
   });
 
@@ -138,10 +206,10 @@ export function mount(ctx: RouteCtx): void {
     const live = b["live_at"] === undefined || b["live_at"] === null ? null : Date.parse(String(b["live_at"]));
     if (live !== null && !Number.isFinite(live)) return no(c, "live_at is a date and time", "bad_body", 400);
     const id = randomBytes(8).toString("hex"), trace = traceOfAct(b["trace_id"], id), work = plain(b["work"]) || null;
-    record("number.watch", id, "intent", org, trace, work);
+    record(db, "number.watch", id, "intent", org, trace, work);
     sql().query("insert into watched_numbers (id, org_id, source_id, repo, work, proposal_id, query, window_min, live_at, before_value, after_value, state, note, by, trace_id, at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, null, null, 'watching', null, ?, ?, ?)")
       .run(id, org, s.id, repo, work, plain(b["proposal_id"]) || null, query, windowMin, live === null ? null : new Date(live).toISOString(), actorLabel(), trace, new Date().toISOString());
-    record("number.watch", id, "ok", org, trace, work);
+    record(db, "number.watch", id, "ok", org, trace, work);
     return answer(c, `Watching ${query} on ${repo}.`);
   });
 
@@ -151,7 +219,7 @@ export function mount(ctx: RouteCtx): void {
     const b = await body(c), org = orgNow();
     const w = sql().query("select * from watched_numbers where org_id = ? and id = ?").get(org, c.req.param("id")) as Watched | null;
     if (!w) return no(c, "no such watched number", "not_found", 404);
-    const s = sourceOf(org, w.source_id);
+    const s = sourceIn(sql(), org, w.source_id);
     if (!s) return no(c, "its number source was removed", "not_found", 404);
     const given = b?.["live_at"] === undefined ? null : Date.parse(String(b["live_at"]));
     if (given !== null && !Number.isFinite(given)) return no(c, "live_at is a date and time", "bad_body", 400);
@@ -160,16 +228,6 @@ export function mount(ctx: RouteCtx): void {
     if (Date.parse(liveAt) > Date.now()) return no(c, "The change is not live yet, so there is no number after it.", "not_live", 409);
     const k = keyOf(s);
     if ("no" in k) return no(c, k.no, "no_secret", 409);
-    record("number.read", w.id, "intent", org, w.trace_id, w.work);
-    const src = httpSource();
-    const before = await src.read(s.address, k.key, w.query, liveAt, w.window_min);
-    const after = await src.read(s.address, k.key, w.query, new Date().toISOString(), w.window_min);
-    const bad = !before.ok ? before.reason : !after.ok ? after.reason : null;
-    const early = Date.now() - Date.parse(liveAt) < w.window_min * 60_000 ? "read before a whole window had passed since it went live" : null;
-    const b0 = before.ok ? before.value.value : null, a0 = after.ok ? after.value.value : null;
-    sql().query("update watched_numbers set live_at = ?, before_value = ?, after_value = ?, state = ?, note = ? where org_id = ? and id = ?")
-      .run(liveAt, b0 === null ? null : String(b0), a0 === null ? null : String(a0), bad ? "failed" : "read", bad ? hidden(bad, k.key) : early, org, w.id);
-    record("number.read", w.id, bad ? "failed" : "ok", org, w.trace_id, w.work);
-    return answer(c, bad ? `The read failed: ${hidden(bad, k.key)}` : `${movedLine(w.query, b0, a0)}.${early ? ` It was ${early}.` : ""}`);
+    return answer(c, (await readRow(db, sql(), w, s, k.key, liveAt)).say);
   });
 }
