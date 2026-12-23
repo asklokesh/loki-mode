@@ -1,10 +1,13 @@
+// `loki onboard org <owner>` reports which repositories of an owner build and start their tests (runner/org_scan.ts).
 // `loki onboard pr` (ADR-0007, Defaults, consent and opt-outs): prepares ONE pull request that turns on what Loki needs the repository's
 // consent for, written out so a reviewer sees every default: loki.yaml (knowledge.write true, the receipt and draft defaults), a CODEOWNERS
 // line for /.loki-knowledge/, and the loki/** ruleset guidance in the body. Nothing happens unless the user runs it. It writes through the
 // GitHub API on a branch of its own (never loki/, which is the run index), so the local checkout is not touched.
-// New file: no command owns repository onboarding; the bash `loki onboard` is the codebase tour and keeps working unchanged.
+// New file: no command owns repository onboarding.
 import { spawnSync } from "node:child_process";
 import { githubRepoOf } from "../util/receipt_record.ts";
+import { hubHeaders, namedHub } from "../util/credential_env.ts";
+import { recipeFile, scanOwner, type OrgRow } from "../runner/org_scan.ts";
 
 export const ONBOARD_BRANCH = "loki-onboard";
 export const ONBOARD_TITLE = "Set up Loki for this repository";
@@ -86,5 +89,45 @@ export function runOnboardPr(argv: readonly string[], o: { repoDir?: string; env
   const pr = gh(["pr", "create", "--repo", repo, "--head", ONBOARD_BRANCH, "--base", base, "--title", ONBOARD_TITLE, "--body-file", "-"], body);
   if (!pr.ok) { err(`loki onboard pr: the branch ${ONBOARD_BRANCH} is ready but the pull request was not opened (${pr.err || "no answer"}). Open it from that branch.\n`); return 1; }
   out(`Opened the onboarding pull request: ${pr.out.split("\n").pop()}\n`);
+  return 0;
+}
+
+const ORG_USAGE = "Usage: loki onboard org <owner> [--json] [--only a,b]\n  Clones each repository of the owner shallow, builds it and starts its tests in a container with no network and no token.\n  Prints one line per repository and the counts, writes each recipe under .loki/onboard/, and sends the rows to the Hub when one is set.\n";
+const STATE_WORD: Record<OrgRow["state"], string> = { ready: "ready", not_yet: "not yet", not_read: "not read" };
+
+export async function runOnboardOrg(argv: readonly string[], o: { env?: NodeJS.ProcessEnv; out?: (s: string) => void; err?: (s: string) => void } = {}): Promise<number> {
+  const out = o.out ?? ((s: string) => { process.stdout.write(s); }), err = o.err ?? ((s: string) => { process.stderr.write(s); });
+  const env = o.env ?? process.env;
+  let owner = "", json = false;
+  const only: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--help" || a === "-h") { out(ORG_USAGE); return 0; }
+    else if (a === "--json") json = true;
+    else if (a === "--only" && argv[i + 1]) only.push(...argv[++i]!.split(",").map((n) => n.trim()).filter(Boolean));
+    else if (!a.startsWith("-") && !owner) owner = a;
+    else { err(`loki onboard org: unknown argument ${a}\n`); return 1; }
+  }
+  if (!owner) { err(ORG_USAGE); return 1; }
+  let rows: OrgRow[];
+  try {
+    rows = await scanOwner(owner, { env, only, onRow: (r) => { if (!json) out(`${r.repo}  ${STATE_WORD[r.state]}${r.first_error ? `  ${r.first_error}` : ""}\n`); } });
+  } catch (e) {
+    err(`loki onboard org: ${e instanceof Error ? e.message : String(e)}\n`);
+    return 1;
+  }
+  const count = (s: OrgRow["state"]): number => rows.filter((r) => r.state === s).length;
+  if (json) out(`${JSON.stringify(rows.map((r) => ({ ...r, recipe_file: r.recipe ? recipeFile(r.repo) : null })), null, 2)}\n`);
+  else out(`${count("ready")} ready, ${count("not_yet")} not yet, ${count("not_read")} not read, of ${rows.length}.\n`);
+  const url = namedHub(env);
+  if (!url) return 0;
+  const name = owner.split("/").pop()!;
+  try {
+    const res = await fetch(`${url}/v1/org/ready`, { method: "PUT", headers: { ...hubHeaders(env, url), "content-type": "application/json" }, body: JSON.stringify({ owner: name, partial: only.length > 0, rows }) });
+    if (!res.ok) { err(`loki onboard org: the Hub did not take the rows (HTTP ${res.status}).\n`); return 1; }
+  } catch {
+    err("loki onboard org: the Hub did not answer, so the rows are only printed here.\n");
+    return 1;
+  }
   return 0;
 }
