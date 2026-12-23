@@ -13,6 +13,7 @@ import { Button, MenuButton, SidePanel, TextField, Tabs, type MenuItem } from ".
 import { DataTable, FilterBar, type Column, type Group } from "./Table";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { LookAfter } from "./LookAfter";
+import { Moved } from "./Moved";
 import { changeName, changesOf, ChangeView, Chip, stamp, StandChip, standingOf, type Change } from "./ProgramMoves";
 import { useFrame, Say } from "./Shell";
 import { Empty, ErrorNote, Loading, Note, NotAllowed, Time } from "./Status";
@@ -360,6 +361,6 @@ export function Deploys() {
   // the held count is part of Needs you: the rest of the page reads it again
   const decided = useCallback((): void => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }, []);
   const onOpen = useCallback((id: string | null, at?: ShipEnvironment | null): void => setQuery({ open: id, at: id ? at ?? null : null }), []);
-  return <DeploysView repos={repos && filter ? repos.filter((r) => repoName(r.repo) === repoName(filter)) /* a link names it with the host or without */ : repos} err={err} onRetry={retry} canDecide={canDecide} onDecided={decided}
+  return <DeploysView repos={repos && filter ? repos.filter((r) => repoName(r.repo) === repoName(filter)) /* a link names it with the host or without */ : repos} err={err} onRetry={retry} canDecide={canDecide} onDecided={decided} after={<Moved repo={filter ?? undefined} />}
     tab={route.tab === "history" ? "history" : "now"} open={route.query?.["open"] ?? null} at={route.query?.["at"] ?? null} onOpen={onOpen} />;
 }

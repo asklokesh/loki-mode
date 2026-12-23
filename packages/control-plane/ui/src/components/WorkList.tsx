@@ -11,6 +11,7 @@ import { PromiseList } from "./Run";
 import { Jobs, useJobs } from "./Lines";
 import { NOT_HERE } from "./Goals";
 import { WideRows } from "./Wide";
+import { Waiting } from "./Waiting";
 import { goalLine, goalTitle, untitled, workHref, type GoalRow, resultSay } from "../lib/model";
 import { inFolder, readGoals, useWorkIndex, type GoalsState } from "../lib/data";
 import { DEFAULT_VIEWS, viewLink } from "../lib/nav";
@@ -195,6 +196,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
           {bar}
           <GoalsNotes g={goalsState} />
           <WideRows />
+          <Waiting repo={query["repo"]} />
           {w.error && w.data ? <Note tone="bad" icon="alert">Could not refresh: {w.error} <Button small onClick={w.retry}>Try again</Button></Note> : null}
           <div className="lk-scroll" tabIndex={0} aria-label="List of work" aria-busy={w.loading}>
             <DataTable<Row> label="Work" columns={columns} rows={rows} rowId={(r) => r.id} sort={{ key: COL_OF[sort], dir }} onSort={sortBy} hrefOf={(r) => (r.goal ? href.goal(r.goal.program_id) : workHref(r.item!))}
