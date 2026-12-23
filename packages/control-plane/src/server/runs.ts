@@ -432,12 +432,12 @@ export function readingOrderView(evs: readonly { type: string; data: Record<stri
   });
   return rows.length ? { rows, more: count(d?.["more"]) ? d["more"] : 0 } : null;
 }
-/** What moved since the last review, from the newest review.since event (engine10/stages/xreview.ts). Display only; a list of another shape reads as empty, and null when the run recorded none. */
-export function reviewSinceView(evs: readonly { type: string; data: Record<string, unknown> }[]): { closed: string[]; open: string[]; new: string[] } | null {
+/** What moved since the last review, from the newest review.since event (engine10/stages/xreview.ts), and how many threads on the pull request the run closed (the newest pr.findings event). Display only; a list of another shape reads as empty, and null when the run recorded none of them. */
+export function reviewSinceView(evs: readonly { type: string; data: Record<string, unknown> }[]): { closed: string[]; open: string[]; new: string[]; settled: number } | null {
   const d = evs.findLast((e) => e.type === "review.since")?.data;
   const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x.trim()) : []);
-  const out = { closed: list(d?.["closed"]), open: list(d?.["open"]), new: list(d?.["new"]) };
-  return out.closed.length || out.open.length || out.new.length ? out : null;
+  const out = { closed: list(d?.["closed"]), open: list(d?.["open"]), new: list(d?.["new"]), settled: list(evs.findLast((e) => e.type === "pr.findings")?.data["settled"]).length };
+  return out.closed.length || out.open.length || out.new.length || out.settled ? out : null;
 }
 /** What the independent checks of a run on this machine ran and printed, for a person: the owner of this Hub or somebody signed in. An agent's credential, a run's
  *  token and an API token get nothing, because a build session may hold one and must not see it (util/withheld.ts). The file's place is the owner's only. */

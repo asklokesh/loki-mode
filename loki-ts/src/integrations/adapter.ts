@@ -67,7 +67,10 @@ export interface HostAsk { repoDir: string; pinnedOrigin: string; env?: NodeJS.P
 export interface Listed { name: string; address: string | null; folder: string | null; archived: boolean; fork: boolean; empty: boolean; size_kb: number | null }
 /** One open finding at its place in the changed file. */
 export interface FindingRow { id: string; path: string; line: number; text: string }
-export interface PlacedFindings { placed: string[]; skipped: { id: string; why: string }[] }
+/** settled: the findings whose thread this call closed. */
+export interface PlacedFindings { placed: string[]; settled: string[]; skipped: { id: string; why: string }[] }
+/** One finding a later check closed, with the reply its thread gets. */
+export interface ClosedRow { id: string; text: string }
 /** What the host itself asks of a change before it merges into one branch. auto_merge: the host may be told to merge once those are met. */
 export interface BranchRules { branch: string; required_statuses: string[]; pull_request: boolean; required_reviews: number; auto_merge: boolean }
 export interface SourceControlAdapter {
@@ -93,8 +96,9 @@ export interface SourceControlAdapter {
   /** posted false: a comment with this marker was already there. */
   comment(a: HostAsk & { change: string; marker: string; body: string }): Promise<AdapterResult<{ posted: boolean }>>;
   /** Optional, and not one of HOST_CALLS: each row becomes a comment at its line of the change, read at head. A row carries its id as a hidden mark, and one
-   *  whose mark is already on the change is not posted again (it counts as placed). A line the host refuses is skipped, with why. */
-  placeFindings?(a: HostAsk & { change: string; head: string; rows: readonly FindingRow[] }): Promise<AdapterResult<PlacedFindings>>;
+   *  whose mark is already on the change is not posted again (it counts as placed). A line the host refuses is skipped, with why. closed: each thread that
+   *  starts with Loki's own mark, posted by the account Loki posts with, gets one reply and is resolved; a thread somebody else wrote in gets the reply and stays open. */
+  placeFindings?(a: HostAsk & { change: string; head: string; rows: readonly FindingRow[]; closed?: readonly ClosedRow[] }): Promise<AdapterResult<PlacedFindings>>;
   /** A commit status on a head sha: the loki/receipt status, or the one named by context. */
   setStatus(a: { repoDir: string; sha: string; state: "success" | "failure"; description: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv; context?: string }): Promise<AdapterResult>;
   /** ignore: the name of a status that is Loki's own answer, which is not a check of the change. */

@@ -4,9 +4,9 @@ import { plainHold, namesAndMore, quoteSafe, resultBlock, type RunResult } from 
 import { applyPrTemplate, type ReceiptProof } from "../util/reviewer_brief.ts";
 import { proofCardOf } from "../util/receipt_surface.ts";
 import { clipWords } from "../util/term_width.ts";
-import { openFindings } from "../util/label_gate.ts";
+import { closedFindings, openFindings } from "../util/label_gate.ts";
 import { maskOutbound } from "../util/redact.ts";
-import type { FindingRow } from "../integrations/adapter.ts";
+import type { ClosedRow, FindingRow } from "../integrations/adapter.ts";
 import { faultDetails, faultDid, faultOf } from "./receipt_story.ts";
 // MARK-1 AI marking helpers (clean, cleanMarked, aiTrailers, aiMarkerLine) live in util/reviewer_brief.ts, outside the engine10 line budget (D29, D33).
 export { clean, cleanMarked, aiTrailers, aiMarkerLine, type AiMarkInput, applyPrTemplate, readPrTemplate, receiptProof, type ReceiptProof } from "../util/reviewer_brief.ts";
@@ -68,6 +68,17 @@ export function faultSection(receipt: Record<string, unknown> | null): string {
  *  A finding carries no replacement text, so no row offers a fix to apply. Pure; reads the ledger and writes nothing. */
 export function findingRows(receipt: Record<string, unknown> | null): FindingRow[] {
   return !receipt ? [] : openFindings(receipt).flatMap((d) => (d.place?.line ? [{ id: d.id, path: d.place.path, line: d.place.line, text: `A reviewer found a fault. It was open when this commit was checked.\n\n${quoteSafe(maskOutbound(d.text))}` }] : []));
+}
+/** The findings a receipt names as closed, as the reply each one's thread gets. The commit is the one that was checked. */
+export function closedFindingRows(receipt: Record<string, unknown> | null): ClosedRow[] {
+  const sha = typeof receipt?.["head_sha"] === "string" && /^[0-9a-f]{7,}$/.test(receipt["head_sha"]) ? ` in ${receipt["head_sha"].slice(0, 7)}` : "";
+  return !receipt ? [] : closedFindings(receipt).map((d) => ({ id: d.id, text: `Closed${sha}: a later check of this change no longer finds it.` }));
+}
+/** "Since the last review", from the newest review.since event; null when the run recorded no earlier review or nothing in it. */
+export function sinceSection(events: readonly { type: string; data: Record<string, unknown> }[]): PrBodySection | null {
+  const d = events.findLast((e) => e.type === "review.since")?.data;
+  const lines = ([["closed", "Closed"], ["open", "Still open"], ["new", "New"]] as const).flatMap(([key, word]) => (Array.isArray(d?.[key]) ? (d[key] as unknown[]) : []).filter((x): x is string => typeof x === "string" && !!x.trim()).map((x) => `- ${word}: ${quoteSafe(clipWords(maskOutbound(x), 200))}`));
+  return lines.length ? { name: "Since the last review", text: lines.join("\n") } : null;
 }
 /** "signed" means one thing on every surface: the run's record carries a signature that `loki verify` checks. */
 export const signedLine = (runId: string, sha: string | null, signed: boolean | null): string => sha === null ? "This run left no signed record." : `The record of this run is ${signed === false ? "not signed (no signing key was found where it ran)" : "signed"}: sha256:${sha.slice(0, 16)}. Check it with \`loki verify ${runId}\`.`;

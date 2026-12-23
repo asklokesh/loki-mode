@@ -268,7 +268,7 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
 // ---- the stand-in forge (checks only) ----
 interface Change { id: string; branch: string; base: string; title: string; draft: boolean; state: "open" | "merged" | "closed"; head: string | null; armed: string | null; merge_commit: string | null; merged_by: string | null }
 interface ForgeFile {
-  next: number; changes: Change[]; comments: { change: string; marker: string; body: string }[];
+  next: number; changes: Change[]; comments: { change: string; marker: string; body: string; /** the mark of the comment this one answers */ to?: string; resolved?: boolean }[];
   statuses: { sha: string; context: string; state: string; description: string }[]; reviews: { change: string; by: string; state: "approved" | "changes" | "comment"; body: string }[];
   issues: { number: number; title: string; body: string; state: string }[]; checks: Record<string, "green" | "pending" | "red" | "none">;
   rules: Record<string, BranchRules>;
@@ -382,7 +382,16 @@ export function standInForge(dir: string): StandInForge {
         if (!f.comments.some((c) => c.change === a.change && c.marker === marker)) f.comments.push({ change: a.change, marker, body: `${row.path}:${row.line}\n${row.text}` });
       }
       write(f);
-      return { ok: true, value: { placed: a.rows.map((row) => row.id), skipped: [] } };
+      const settled: string[] = [];
+      for (const c of a.closed ?? []) {
+        const mark = `finding-${c.id}`, reply = `closed-${c.id}`, th = f.comments.find((x) => x.change === a.change && x.marker === mark);
+        const said = f.comments.filter((x) => x.change === a.change && x.to === mark);
+        if (!th || th.resolved || said.some((x) => x.marker === reply)) continue;
+        f.comments.push({ change: a.change, marker: reply, to: mark, body: c.text });
+        if (!said.length) { th.resolved = true; settled.push(c.id); } // somebody else wrote here: it stays open
+      }
+      write(f);
+      return { ok: true, value: { placed: a.rows.map((row) => row.id), settled, skipped: [] } };
     },
     async setStatus(a) {
       const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
