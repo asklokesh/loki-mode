@@ -3,7 +3,8 @@
 // A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
 import { eq } from "drizzle-orm";
 import type { Context } from "hono";
-import { costPerKeptText, csvOf, figure, rowsOf, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
+import { costPerKeptText, csvOf, figure, levelsAnswer, rowsOf, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
+import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
 import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
 import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import type { View } from "../../db/company.ts";
@@ -165,6 +166,12 @@ export function mount(ctx: RouteCtx): void {
     if (by === "person" && !a.names) return err(c, 403, "People's names are off for this organisation. An admin turns them on in the Montrics settings.", "names_off");
     const rows = split(a.f, a.scope, a.p, by as By, address(a.scope, a.p));
     return c.json({ by, rows, note: splitNote(by) });
+  });
+  app.get("/v1/montrics/levels", (c) => {
+    const a = ask(ctx, c);
+    if (a instanceof Response) return a;
+    const never = Object.values(checkerModels(process.env, "claude", "")).map((m) => m.model).filter(Boolean);
+    return c.json(levelsAnswer(a.f, a.scope, a.p, address(a.scope, a.p), never));
   });
   app.get("/v1/montrics/rows", (c) => {
     const id = measureOf(c);
