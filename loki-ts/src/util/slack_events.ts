@@ -62,10 +62,10 @@ function cardOf(page: string, event: SlackEvent, f: SlackFields): string | null 
   const id = f.events?.find((e) => e.type === "run.started" && typeof e.data["change_id"] === "string")?.data["change_id"];
   return id && (event === "pr_opened" || event === "finished") ? cleanLink(`${page.replace(/#.*$/, "")}#work/${String(id)}`) : page;
 }
-/** Never throws; no channel set means no call. A failure prints one plain sentence with no address in it. */
+/** Never throws; with no channel set only the events the Hub may send go on. A failure prints one plain sentence with no address in it. */
 export async function notifyEvent(env: NodeJS.ProcessEnv, event: SlackEvent, f: SlackFields): Promise<void> {
   const send = async () => {
-    if (!anyChannelSet(env) && event !== "blocked") return; // a question may still be sent by the Hub, which holds the people's own choices
+    if (!anyChannelSet(env) && event !== "blocked" && event !== "pr_opened" && event !== "finished") return; // these may still be sent by the Hub, which holds the people's own choices
     const page = needsPerson(event, f) ? cleanLink(await (await import("../../../packages/control-plane/src/shipper/discover.ts")).needsYouLink(env).catch(() => null)) : null;
     const needs = page && cardOf(page, event, f);
     const notice = noticeFor(event, needs ? { ...f, needs } : f);
@@ -74,8 +74,8 @@ export async function notifyEvent(env: NodeJS.ProcessEnv, event: SlackEvent, f: 
     const ids: NoticeIds = { source_id: source, run_id: r0, goal: e("LOKI_GOAL_ID"), work: e("LOKI_WORK_ID"), session: e("LOKI_SESSION_ID"), trace_id: e("LOKI_TRACE_ID") };
     for (const r of await sendNotice(notice, env, ids)) if (r.outcome !== "delivered") process.stderr.write(`loki: ${r.channel} notice ${r.outcome}: ${r.note}\n`);
   };
-  // a little longer than one notice may take, so a channel that stays silent is still named above; a question tries its channels in turn, at the Hub and then here
-  await Promise.race([send(), new Promise<void>((r) => setTimeout(r, (event === "blocked" ? 2 * askTimeoutMs(env) : notifyTimeoutMs(env)) + 250).unref())]);
+  // a little longer than one notice may take, so a channel that stays silent is still named above; a question, an opened pull request and a finished run try channels in turn, at the Hub and then here
+  await Promise.race([send(), new Promise<void>((r) => setTimeout(r, (event === "blocked" || event === "pr_opened" || event === "finished" ? 2 * askTimeoutMs(env) : notifyTimeoutMs(env)) + 250).unref())]);
 }
 
 export const STUCK_MIN_DEFAULT = 15;
