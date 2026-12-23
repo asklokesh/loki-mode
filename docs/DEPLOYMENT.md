@@ -274,7 +274,7 @@ thread roots and review summaries; a new inline comment starts a new item). The 
 fetch first, so keep that checkout on the default branch and up to date.
 
 On the Hub, the card of a waiting GitHub pull request says how many people with write access wrote on it since Loki last answered, and shows the newest words.
-**Go on with what they wrote** starts the same issue again, and Loki answers the open comments. Nothing starts from a comment alone. Runs that did not come from an
+**Act on the comments** starts the same issue again, and Loki answers the open comments. Nothing starts from a comment alone. Runs that did not come from an
 issue, and pull requests on other code hosts, get no such line.
 
 On a proposal and on an open imported finding, **Look into this first** starts one read-only model session in the repository's checkout on the Hub's machine.

@@ -36,18 +36,18 @@ export function LookFirst({ kind, id, about }: { kind: LookKind; id: string; abo
     startLook(kind, id).then((r) => setLook(r.look)).catch((e: unknown) => setErr(msg(e))).finally(() => setBusy(false));
   };
   return (
-    <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-      <Button small className="lk-tap" busy={busy} disabled={running} aria-label={`Look into this first: ${about}`} onClick={press}>Look into this first</Button>
-      <div className="lk-f3">This starts one read-only model session in the repository. Its cost shows with the answer.</div>
+    <div className="lk-field" style={{ overflowWrap: "anywhere" }}>
+      <div><Button small className="lk-tap" busy={busy} disabled={running} aria-label={`${look ? "Look again" : "Look into this first"}: ${about}`} onClick={press}>{look ? "Look again" : "Look into this first"}</Button></div>
+      <div className="lk-f3 lk-sm">One read-only model session in the repository. Its cost shows with the answer.</div>
       {err ? <Note tone="bad">{err}</Note> : null}
       {unread ? <Unread what="The last look could not be read." details={unread} retry={load} /> : null}
-      {unread || look ? null : <div className="lk-f3" role="status">{look === undefined ? "Reading the last look." : "Nobody has looked yet."}</div>}
-      {look ? <div>
-        <div className="lk-f3">{look.by} asked <Time at={look.at} />.{look.commit ? ` Read the checkout at commit ${look.commit.slice(0, 12)}, with what is not committed there.` : ""}</div>
+      {!unread && look === undefined ? <div className="lk-f3 lk-sm" role="status">Reading the last look.</div> : null}
+      {look ? <div className="lk-field">
+        <div className="lk-f3 lk-sm">{look.by} asked <Time at={look.at} />.{look.commit ? ` Read the checkout at commit ${look.commit.slice(0, 12)}, with what is not committed there.` : ""}</div>
         {look.state === "running" ? <div>Looking...</div> : <>
           {look.answer ? <div style={{ whiteSpace: "pre-wrap" }}>{look.answer}</div> : null}
           {look.state === "failed" ? <Note tone="bad">{look.why ?? "It could not look."}</Note> : null}
-          <div className="lk-f3">{typeof look.usd === "number" ? `Cost $${look.usd.toFixed(4)}` : "cost not measured"}</div>
+          <div className="lk-f3 lk-sm">{typeof look.usd === "number" ? `Cost $${look.usd.toFixed(2)}` : "Cost not measured"}</div>
         </>}
       </div> : null}
     </div>
@@ -98,7 +98,7 @@ export function Proposals() {
       {data.proposals.length ? <ol className="lk-blocks">{data.proposals.map((p) => (
         <li key={p.id} className="lk-block">
           <strong>{p.title}</strong> <Tag>{p.state.charAt(0).toUpperCase() + p.state.slice(1)}</Tag>
-          <div>{p.why}. From {p.sources.join(", ")}. <Time at={p.at} />{p.repo ? ` ${p.repo}` : ""}</div>
+          <div>{p.why.replace(/\.?\s*$/, ".")} {p.sources.length ? `From ${p.sources.join(", ")}. ` : ""}<Time at={p.at} />{p.repo ? ` ${p.repo}` : ""}</div>
           {p.state === "accepted" && p.work ? <div>{p.work_run ? <a className="lk-link" href={href.work(p.work_run)}>See the work</a> : <a className="lk-link" href="#work">Queued, not started yet. See Work</a>}</div> : null}
           {data.can.decide ? <div className="lk-door">
             {p.state === "proposed" ? <><Button onClick={() => setAccepting(p)}>Accept</Button> <Button onClick={() => decide(p.id, "reject")}>Reject</Button></> : null}

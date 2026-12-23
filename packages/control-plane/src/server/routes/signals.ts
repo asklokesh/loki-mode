@@ -84,7 +84,7 @@ export function mount(ctx: RouteCtx): void {
       recent: signals.slice(0, RECENT).map((s) => ({ id: s.id, source: s.source, customer: s.customer, text: s.text, at: s.at, mark: s.stand_in ? "stand-in" : "real" })),
       address: `${new URL(c.req.url).origin}/v1/signals`,
       mark: !signals.length ? "not run" : signals.every((s) => s.stand_in) ? "stand-in" : "real",
-      say: say ?? (proposals.length ? `${proposals.length} proposals, ${waiting} waiting for a person.` : "No signal has been received yet."),
+      say: say ?? (proposals.length ? `${proposals.length} proposal${proposals.length === 1 ? "" : "s"}, ${waiting} waiting for a person.` : "No signal has been received yet."),
       can: { decide: !a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("work:start")) },
       ...more,
     });

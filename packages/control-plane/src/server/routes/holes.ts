@@ -546,7 +546,7 @@ export function mount(ctx: RouteCtx): void {
     for (const r of rows) counts[r.state] = (counts[r.state] ?? 0) + 1;
     return c.json({
       rows: rows.map((r) => ({ key: r.key, repo: r.repo, tool: r.tool, rule: r.rule, file: r.file, line: r.line, severity: r.severity, text: r.text, state: r.state, first_seen: r.first_seen, last_seen: r.last_seen, work: r.item_id })),
-      counts, say: rows.length ? `${rows.length} imported findings, ${counts["open"] ?? 0} open.` : "No findings have been imported.",
+      counts, say: rows.length ? `${rows.length} imported finding${rows.length === 1 ? "" : "s"}, ${counts["open"] ?? 0} open.` : "No findings have been imported.",
       can: { fix: canDrop() && !!ctx.queue, drop: canDrop() },
     });
   });

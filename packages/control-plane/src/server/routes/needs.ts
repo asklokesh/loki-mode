@@ -623,7 +623,7 @@ export function withWritten(ctx: RouteCtx, cards: Need[], canAct: boolean): Need
     }
     const said = cache.get(key)?.said;
     if (!said) return n;
-    const go: NeedAction = { id: "start_again", label: "Go on with what they wrote", primary: false, method: "POST", path: `${runPath(n.run)}/retry`, body: {}, ask: [], confirm: null, instead: canAct ? null : THIS_MACHINE };
+    const go: NeedAction = { id: "start_again", label: "Act on the comments", primary: false, method: "POST", path: `${runPath(n.run)}/retry`, body: {}, ask: [], confirm: null, instead: canAct ? null : THIS_MACHINE };
     return { ...n, wrote: said, actions: [go, ...n.actions.filter((x) => x.id !== "start_again")] };
   });
 }
