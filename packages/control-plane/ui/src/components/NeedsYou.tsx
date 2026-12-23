@@ -175,7 +175,7 @@ function WrongCall({ a, mine, onDone }: { a: NeedAction; mine: RiskView["mine"];
 }
 
 /** After "too low": the server's offer to always look at a folder. One press shows the expected cost, a second starts the work. */
-function Protect({ p, run }: { p: { glob: string; text: string; shown: string }; run: NeedAction["body"] }) {
+function Protect({ p, run }: { p: NonNullable<RiskView["protect"]>; run: NeedAction["body"] }) {
   const [cost, setCost] = useState<string | null>(null), [done, setDone] = useState(false);
   const { busy, said: msg, act } = useAct(() => {});
   const ask = () => void act(async () => {
@@ -199,7 +199,6 @@ function Protect({ p, run }: { p: { glob: string; text: string; shown: string };
 
 /** How closely to read one change: why, where to look first, what was not looked at, the record of its kind, and, under Details, the button that says Loki read it wrong. */
 function Reading({ r, onDone }: { r: RiskView; onDone: () => void }) {
-  const protect = (r as RiskView & { protect?: { glob: string; text: string; shown: string } | null }).protect;
   return (
     <section className="lk-field" data-testid="reading">
       <h3 className="lk-label">How closely to read it</h3>
@@ -213,7 +212,7 @@ function Reading({ r, onDone }: { r: RiskView; onDone: () => void }) {
       ) : null}
       <h3 className="lk-label">Not looked at</h3>
       {r.not_checked.length > 0 ? <ul className="lk-left">{r.not_checked.map((x, i) => <li key={i}><Icon id="dash" tone="f3" /><span>{x}</span><span /></li>)}</ul> : <p className="lk-f2">{NOTHING_LEFT_OUT}</p>}
-      <details><summary>Details</summary><div className="lk-field"><p>{recordSay(r.record)}</p><WrongCall a={r.wrong_call} mine={r.mine} onDone={onDone} />{protect && !r.wrong_call.instead ? <Protect key={protect.shown} p={protect} run={r.wrong_call.body} /> : null}</div></details>
+      <details><summary>Details</summary><div className="lk-field"><p>{recordSay(r.record)}</p><WrongCall a={r.wrong_call} mine={r.mine} onDone={onDone} />{r.protect && !r.wrong_call.instead ? <Protect key={r.protect.shown} p={r.protect} run={r.wrong_call.body} /> : null}</div></details>
     </section>
   );
 }

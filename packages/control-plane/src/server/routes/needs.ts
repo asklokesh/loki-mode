@@ -9,12 +9,11 @@ import type { QuestionCard } from "../../../../../loki-ts/src/engine10/events.ts
 import { readShip, standings, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { readRecords } from "../../../../../loki-ts/src/ship/deliver.ts";
 import { deliveryAsks, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
-import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { recordDir } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { blockedCard } from "../answer.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { repoOfRun, riskOf, sayWrong, type RiskView } from "../risk_reading.ts";
-import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
 import { expectedFor } from "./expected.ts";
 import { enqueueHubBrief } from "./queue.ts";
 import { clean } from "./decisions.ts";

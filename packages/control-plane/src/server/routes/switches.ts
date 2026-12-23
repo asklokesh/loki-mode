@@ -31,7 +31,7 @@ const SAY: Record<SwitchName, string> = {
   events_out: "This Hub may send events to the address you set.",
   keep_up: "Loki may update its open changes by itself when the main branch moves.",
   stations: "A company's own step may be asked about each open change and may hold it.",
-  ask: "People signed in to this Hub may ask Loki questions about the record; it reads and changes nothing.",
+  ask: "The owner of this Hub may ask Loki questions about the record; it reads and changes nothing.",
 };
 
 type GroupKey = "starts" | "builds" | "lands" | "leaves";

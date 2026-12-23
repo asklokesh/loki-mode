@@ -1548,7 +1548,7 @@ f="$(pr_facts)"; set -- $f
 # file's content, an added untracked file, a deleted file, a dependency entry, the suite's environment and any new model session (reuse runs at every tier, so
 # a session that changed an ignored file never reuses a result), and (a deliberate deviation from the spec's per-package scope) with a changed
 # file in another package too: a package suite reads its dependencies' sources and a relative import across packages declares nothing, so every changed
-# path is in every suite's key. depStamp ignores a runner cache and moves with an added or reinstalled package. deferFullSuite defers at low tier only on a
+# path is in every suite's key. depStamp ignores a runner cache and moves with an added or reinstalled package. deferFullSuite defers at low and medium tier only on a
 # red that feeds the fix round. reusableRun (K3, K3b, 7i): equal key and a pass or fail record reuses, marked on the check; another key, a stopped
 # previous verify or a not_run record never does; a quick verify carries the record forward; the reused check is a copy. runFullSuite pushes a reused
 # result without running the suite and adds no NOT PROVEN line (7i2). Seal's label rule caps a verify that carries the deferred line (7h).
@@ -1569,7 +1569,8 @@ const ds = [JSON.stringify(s1) === JSON.stringify(s2), JSON.stringify(s2) !== JS
 const lowIn = (o) => ({ tier: "low", ntf: false, settle: false, checks: [{ name: "bun:calc.test.ts", result: "fail" }], touchedRed: new Set(), keep: new Set(["bun:calc.test.ts"]), changed: ["calc.ts"], ...o });
 const df = [v.deferFullSuite(lowIn({})), v.deferFullSuite(lowIn({ checks: [{ name: "lint:eslint", result: "fail" }] })), v.deferFullSuite(lowIn({ keep: new Set(), checks: [{ name: "bun:t/x.test.ts", result: "fail" }], changed: ["calc.ts", "t/x.test.ts"] })),
   v.deferFullSuite(lowIn({ touchedRed: new Set(["bun:calc.test.ts"]) })), v.deferFullSuite(lowIn({ tier: "medium" })), v.deferFullSuite(lowIn({ ntf: true })), v.deferFullSuite(lowIn({ settle: true })),
-  v.deferFullSuite(lowIn({}), { LOKI_E10_FULL_SUITE_FINAL_ONLY: "0" }), v.deferFullSuite(lowIn({ checks: [{ name: "bun:calc.test.ts", result: "pass" }] }))].join(",");
+  v.deferFullSuite(lowIn({}), { LOKI_E10_FULL_SUITE_FINAL_ONLY: "0" }), v.deferFullSuite(lowIn({ checks: [{ name: "bun:calc.test.ts", result: "pass" }] })),
+  v.deferFullSuite(lowIn({ tier: "medium" }), { LOKI_E10_FULL_SUITE_FINAL_ONLY_MEDIUM: "0" }), v.deferFullSuite(lowIn({ tier: "high" })), v.deferFullSuite(lowIn({ tier: undefined }))].join(",");
 const S = { name: B.name, cmd: B.cmd, cwd: "." }, rec = (key, result) => ({ ...S, key, check: { name: B.name, cmd: B.cmd, result, duration_s: 40, ...(result === "fail" ? { ids: ["t > a"] } : {}) } });
 const r0 = v.reusableRun({ full_suite_runs: [rec(k0, "pass")] }, S, k0), rf = v.reusableRun({ full_suite_runs: [rec(k0, "fail")] }, S, k0);
 const carried = v.nextSuiteRuns([rec(k0, "pass")], []), replaced = v.nextSuiteRuns([rec(k0, "pass")], [rec("k9", "fail")]);
@@ -1584,8 +1585,8 @@ const rf2 = [full.length === 1 && full[0].reused === true && full[0].result === 
 const o = { implement: { exit: "done" }, verify: { checks: [{ name: "bun:calc.test.ts", result: "pass", n: 2 }], verify_scope: "complete", full_suite_deferred: true, not_proven: [v.FULL_SUITE_DEFERRED_NOTE] } };
 const lab = se.verdictOf(o, [{ name: "bun:calc.test.ts", cmd: "bun test calc.test.ts", result: "pass", duration_s: 1, provenance: "agent_authored", n: 2 }], false, o.verify.not_proven.length > 0, false, true);
 console.log([k1, ds, df, ru, rf2, lab].join(" | "));' 2>&1)"
-[ "$G6R" = "true | true,true,true | true,false,true,false,false,false,false,false,false | true,true,true,true,true,true,true,true,true,true | true,true,true | NOT_PROVEN" ] \
-    && ok "G6 relief unit: the reuse key moves with any changed content, file, deletion or dependency entry (every changed path in every suite's key); a runner cache does not move the stamp; the suite is deferred at low tier only on a red that feeds the fix round; a result is reused only on an equal key, from a pass or fail, after an unstopped verify, as a copy marked on the check, and a quick verify carries it; runFullSuite pushes it without a NOT PROVEN line; a deferred verify caps the label" \
+[ "$G6R" = "true | true,true,true | true,false,true,false,true,false,false,false,false,false,false,false | true,true,true,true,true,true,true,true,true,true | true,true,true | NOT_PROVEN" ] \
+    && ok "G6 relief unit: the reuse key moves with any changed content, file, deletion or dependency entry (every changed path in every suite's key); a runner cache does not move the stamp; the suite is deferred at low and medium tier, never at high, only on a red that feeds the fix round; a result is reused only on an equal key, from a pass or fail, after an unstopped verify, as a copy marked on the check, and a quick verify carries it; runFullSuite pushes it without a NOT PROVEN line; a deferred verify caps the label" \
     || bad "G6 relief unit gave: $G6R"
 # K2 (engine, low tier): implement leaves the task's test red (wrong), the fix round makes it green (fixit). With FULL-SUITE-FINAL-ONLY on the suite runs once
 # (on the final candidate), with it off twice; the first verify's not_proven names the deferred line and the receipt does not. Plant 7h (no deferred line)
