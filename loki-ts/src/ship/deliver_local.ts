@@ -22,7 +22,7 @@ import { safeGit } from "../util/safe_git.ts";
 import { liveUrl } from "./after_deploy.ts";
 import { actAt, goesBackTo, linesFor, moveTo, placeOf, rollBack, verifiedReceipt, yesLine, type Place } from "./environments.ts";
 import type { TargetSpec } from "./targets.ts";
-import { liveBefore, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
+import { liveBefore, readShip, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
 import { JOURNEYS_EVERY, ended, endUnknown, liveFails, mayBeArmed, mayKey, newRecord, readRecords, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord, type JourneysAsked, type LiveFail } from "./deliver.ts";
 import { NONE_CONFIRMED, checkJourneys, journeysAnswer, journeysState, livedOn, passedIn } from "./journeys.ts";
 
@@ -253,6 +253,50 @@ function addressCost(root: string, before: ReadonlySet<string>): number | null {
   return usd;
 }
 
+// ---------- merge one: a person's yes for one change at one commit ----------
+
+const BY_PERSON = "by_person";
+const UNCHECKED = "This pull request has commits that Loki did not check, so it is not merged by this press. Look at them, or let Loki run on it again.";
+/** The commit a person armed this change for and has not taken back, or null. */
+function personArm(record: string, change: string): string | null {
+  const line = readShip(record).findLast((l) => l.kind === "deliver" && l.trusted && l.data["about"] === BY_PERSON && l.data["change"] === change);
+  return line?.data["act"] === "arm" && typeof line.data["head"] === "string" ? line.data["head"] : null;
+}
+
+/** The code host is asked to merge this one change at this one commit when the branch's rules pass. Delivery need not be on; Loki never merges itself. */
+export async function armByPerson(repoDir: string, change: string, head: string, by: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; say: string }> {
+  const refused = (say: string) => ({ ok: false, say });
+  const { stopMarkerPath } = await import("../commands/control.ts");
+  if (existsSync(stopMarkerPath(env))) return refused("Stop everything is in force on this machine, so nothing was armed. Lift it with: loki control unattended resume");
+  const pinnedOrigin = originOf(repoDir);
+  const host = codeHost(pinnedOrigin, env);
+  const can = (await host.can(pinnedOrigin, env))["armMerge"];
+  if (can !== true || typeof host.armMerge !== "function") return refused(String(can ?? "This repository has no code host Loki can ask to merge."));
+  const ask = { repoDir, pinnedOrigin, env, change };
+  const seen = await host.mergeState(ask);
+  if (!seen.ok) return refused(seen.reason);
+  if (seen.value.state !== "open") return refused(`This pull request is ${seen.value.state}, so there is nothing to arm.`);
+  if (seen.value.head !== head) return refused(UNCHECKED);
+  const got = await host.armMerge({ ...ask, head });
+  // an answer that was cut off may still have armed it, so the line is kept and a later push still takes it back
+  if (got.ok ? got.value.armed : "unsure" in got && got.unsure) deliverLine(repoDir, by, { act: "arm", change, head, about: BY_PERSON }, env);
+  if (!got.ok) return refused(got.reason);
+  if (!got.value.armed) return refused("the host did not arm the merge");
+  const watched = deliverState(repoDir, env).on && readRecords(shipRecordDir(repoDir, env)).some((r) => r.change === change && !ended(r));
+  return { ok: true, say: `The code host merges change ${change} at ${head.slice(0, 12)} when the rules of the branch pass. ${watched ? "If delivery sees a later push before then, it takes this back." : "A later push is checked by the rules of the branch, not by Loki."}` };
+}
+
+/** Takes the arm back. Nothing but the host itself can refuse this. */
+export async function disarmByPerson(repoDir: string, change: string, by: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; say: string }> {
+  const pinnedOrigin = originOf(repoDir);
+  const host = codeHost(pinnedOrigin, env);
+  if (typeof host.disarmMerge !== "function") return { ok: false, say: `${host.title ?? host.system} cannot disarm a merge.` };
+  const got = await host.disarmMerge({ repoDir, pinnedOrigin, env, change });
+  if (!got.ok) return { ok: false, say: got.reason };
+  deliverLine(repoDir, by, { act: "disarm", change, about: BY_PERSON }, env);
+  return { ok: true, say: `Taken back: the code host will not merge change ${change} by itself.` };
+}
+
 export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env): DeliverDeps {
   const pinnedOrigin = originOf(repoDir);
   const host = codeHost(pinnedOrigin, env);
@@ -273,7 +317,16 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     const last = new Map<string, string>();
     for (const v of reviews.ok ? reviews.value : []) if (v.state !== "comment") last.set(v.by, v.state);
     const behind = m.value.state === "open" && m.value.head !== null && tryGit(repoDir, "merge-base", "--is-ancestor", `origin/${base}`, m.value.head) === null;
-    return yes({ state: m.value.state, head: m.value.head, merge_commit: m.value.merge_commit ?? null, merged_by: r.armed_head !== null ? null : (m.value.merged_by ?? null) /* an armed merge is the host's: GitHub names the account that armed it */, checks: checks.ok ? checks.value.state : "none", behind, open_remarks: [...last.values()].filter((s) => s === "changes").length, armed: m.value.armed === true, base });
+    let armed = m.value.armed === true;
+    // a person's yes is for one commit, and the host does not promise to drop it on a later push: a pass that sees a moved head takes it back
+    const theirs = personArm(record, r.change);
+    if (armed && r.armed_head === null && theirs !== null && m.value.head !== null && m.value.head !== theirs) {
+      const back = typeof host.disarmMerge === "function" ? await host.disarmMerge({ ...ask, change: r.change }) : null;
+      if (!back?.ok) return back ?? unsupported(`${host.title ?? host.system} cannot disarm a merge.`);
+      deliverLine(repoDir, "Loki", { act: "disarm", change: r.change, head: m.value.head, about: BY_PERSON }, env);
+      armed = false;
+    }
+    return yes({ state: m.value.state, head: m.value.head, merge_commit: m.value.merge_commit ?? null, merged_by: r.armed_head !== null ? null : (m.value.merged_by ?? null) /* an armed merge is the host's: GitHub names the account that armed it */, checks: checks.ok ? checks.value.state : "none", behind, open_remarks: [...last.values()].filter((s) => s === "changes").length, armed, base });
   };
   return {
     now: () => new Date(),

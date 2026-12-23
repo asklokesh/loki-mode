@@ -10,7 +10,7 @@ import { openBrowser } from "../commands/control.ts";
 import { judgeModel, judgeOff } from "../features/opus_consult.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
 import { liveUrl, type AfterDeploy } from "./after_deploy.ts";
-import { deliveryOf, localDeps, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt } from "./deliver_local.ts";
+import { deliveryOf, localDeps, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmByPerson } from "./deliver_local.ts";
 import { ended, mayBeArmed, readRecords, step } from "./deliver.ts";
 import { checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
@@ -584,6 +584,8 @@ const DELIVER_HELP = `loki deliver: take the pull requests Loki opened to merged
   loki deliver off --by NAME [--why TEXT]             Turns it off and disarms every armed merge
   loki deliver status [--json]
   loki deliver step [--json]                          One pass: at most one act per change
+  loki deliver arm CHANGE --head SHA --by NAME        Merge this change at that commit when the branch's rules pass
+  loki deliver disarm CHANGE --by NAME                Take that back, until it has merged
   loki deliver undo CHANGE N --by NAME                Undo step N of a change
   loki deliver wrong-call CHANGE --by NAME            Say Loki should not have done what it did
 `;
@@ -706,7 +708,7 @@ async function deliverUndoCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Pro
 }
 
 export async function runDeliverCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  const a = argsOf(argv, ["--by", "--target", "--until", "--limit-usd", "--why", "--dir"]);
+  const a = argsOf(argv, ["--by", "--target", "--until", "--limit-usd", "--why", "--head", "--dir"]);
   const verb = a.words[0] ?? "status";
   if (a.bad) return usage(a.bad, "deliver");
   if (a.has("--help") || a.has("-h") || verb === "help") {
@@ -728,6 +730,14 @@ export async function runDeliverCli(argv: readonly string[], env: NodeJS.Process
     if (verb === "on") return await deliverOnCmd(dir, a, env);
     if (verb === "off") return await deliverOffCmd(dir, a, env);
     if (verb === "undo") return await deliverUndoCmd(dir, a, env);
+    if (verb === "arm" || verb === "disarm") {
+      need(a.get("--by"), "--by");
+      const by = person(a, env);
+      const change = need(a.words[1] ?? null, "the change");
+      const got = verb === "arm" ? await armByPerson(dir, change, need(a.get("--head"), "--head"), by, env) : await disarmByPerson(dir, change, by, env);
+      if (got.ok) await sendShip([placeOf(dir, env).recordDir], env);
+      return answerWith(a, got.ok, got.say);
+    }
     if (verb !== "wrong-call") return usage(`unknown: deliver ${verb}`, "deliver");
     const by = person(a, env);
     const change = need(a.words[1] ?? null, "the change");
