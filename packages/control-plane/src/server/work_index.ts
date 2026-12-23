@@ -20,7 +20,7 @@ import { goalOfChange } from "./routes/programs.ts";
 import { folderSources } from "./routes/workspace.ts";
 import { derive, eventsOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
 
-export const INDEX_VERSION = "2"; // 2: the proof word is the display label (TESTED), so stored rows are made again
+export const INDEX_VERSION = "3"; // 3: ready needs a counted line, as the merge does, so stored rows are made again
 export const STATES = ["queued", "running", "waiting", "ready", "merged", "closed"] as const;
 export type WorkState = (typeof STATES)[number];
 export const CLOSED_BECAUSE = ["stopped", "done", "given_up", "pr_closed", "seen"] as const;
@@ -53,7 +53,7 @@ export function stateOf(it: Pick<Item, "bucket" | "waiting" | "ack" | "doing" | 
     case "delivered": return prState === "merged" ? { state: "merged", because: null } : { state: "closed", because: "done" };
     case "history": return { state: "closed", because: it.ack ? "seen" : prState === "closed" ? "pr_closed" : stopped ? "stopped" : "given_up" };
     case "running": return { state: it.doing === "WAITING" ? "queued" : "running", because: null };
-    case "needs": return { state: it.waiting?.on === "review" && proof.label === "verified" && proof.proven >= proof.total ? "ready" : "waiting", because: null };
+    case "needs": return { state: it.waiting?.on === "review" && proof.label === "verified" && proof.total > 0 && proof.proven >= proof.total ? "ready" : "waiting", because: null };
   }
 }
 
