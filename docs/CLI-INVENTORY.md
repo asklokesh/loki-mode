@@ -9,9 +9,9 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 - KEEP: 12
 - HIDE: 53
 - FOLD: 48
-- REMOVED: 41
-- Total rows: 154
-- Registry paths (commands and nested subcommands): 355
+- REMOVED: 45
+- Total rows: 158
+- Registry paths (commands and nested subcommands): 359
 
 ## Commands
 
@@ -171,6 +171,10 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | demo | autonomy/loki | FOLD | code only | Legacy engine demo | loki start outside a repo |
 | run | autonomy/loki | FOLD | code only | Alias; use start | loki start |
 | trust-metrics | autonomy/loki | REMOVED |  | Nothing writes its sources since the legacy loop was removed | Use: loki status --json |
+| trust | autonomy/loki | REMOVED |  | One policy decides what may merge without a reviewer | Use: loki merge policy, which shows the record of each kind of change |
+| legacy | autonomy/loki | REMOVED |  | There is one engine since 11.0.0 | There is one engine now; use: loki start "<goal>" |
+| bench | autonomy/loki | REMOVED |  | It ended in a refusal | Use: loki report scorecard |
+| syslog | autonomy/loki | REMOVED |  | It printed success without sending | Use: loki audit stream add NAME --to syslog+tls://HOST:PORT |
 | serve | autonomy/loki | FOLD | code only | Alias; use api start | loki control serve |
 | open | autonomy/loki | REMOVED |  | Alias; use dashboard open | Use: loki control serve |
 
