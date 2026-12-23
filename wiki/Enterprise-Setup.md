@@ -63,7 +63,37 @@ export LOKI_TRACE_FILE="$HOME/loki-traces"
 
 **What you get:** a span for the run, one per stage, session, model call, tool and check. A span the collector could not take is kept and sent at the next `loki start`. The Hub also shows a run's trace with no collector. Names, times, cost and labels only, never a task, a file path or a command's text. Details: docs/environment-variables.md.
 
-----------|---------|-------------|
+### Policy Engine
+
+Create a `.loki/policies.yaml` file in your project:
+
+```yaml
+policies:
+  pre_execution:
+    - name: project-boundary
+      rule: "file_path must start with project_dir"
+      action: deny
+
+  data:
+    - name: secret-scan
+      type: secret_detection
+      action: deny
+```
+
+No env var needed -- the engine auto-detects the policy file.
+
+**Verify:**
+```bash
+# Print the decision the policy engine makes for an action (pr, deploy, merge, ...)
+loki policy check pr
+```
+
+## Environment Variable Reference
+
+### Core
+
+| Variable | Default | Description |
+|----------|---------|-------------|
 | `LOKI_TRACE_ENDPOINT` | -- | OTLP/HTTP address of your trace collector |
 | `LOKI_TRACE_HEADERS` | -- | Its login headers, kept out of every session |
 | `LOKI_TRACE_FILE` | -- | A folder that gets the same spans as OTLP JSON lines |
