@@ -16,11 +16,11 @@ type Sev = "critical" | "high" | "moderate" | "low" | "unknown";
 export interface HoleAction { id: string; label: string; path: string; body: Record<string, unknown> | null; ask?: { name: string; label: string; required?: boolean }[] }
 export interface HoleRow { instead?: string | null; key: string; repo: string; name: string; versions?: string[]; file: string; ecosystem: string; ids: string[]; severity: Sev; state: string; say: string; reach?: string; due_at?: string | null; group?: string | null; fix_group?: string | null; actions?: HoleAction[]; decided_before?: { repo: string; kind: string; reason: string | null; until: string | null; by: string; at: string } | null }
 export interface HoleCounts { open: number; past_fix_by: number; gone: number; came_back: number; waiting: number; not_judged: number }
-export interface RepoRead { repo: string; scanned_at: string | null; not_read: { path: string }[]; names_not_asked_about: number }
+export interface RepoRead { repo: string; scanned_at: string | null; not_read: { path: string }[]; names_not_asked_about: number; rule_say?: string | null }
 export interface HolesAnswer { holes: HoleRow[]; counts: HoleCounts; repos: RepoRead[]; can?: { decide: boolean; fix: boolean; scan: boolean } }
 export interface HoleStep { name: string; from: string; to: string | null; clears: string[]; stays: string[]; comes: string[] }
 export interface HoleGroup { key: string; repo: string; kind: "safe" | "breaking" | "no fix"; steps: HoleStep[]; say?: string; actions?: HoleAction[] }
-export interface HoleRule { fix_by_days: Record<string, number>; open_at_once: number | null; use_list_date: boolean; rescan_hours: number | null; hold_new_at: Sev | null; private_prefixes: string[]; send_unknown: boolean; fix_safe_a_day?: number | null }
+export interface HoleRule { fix_by_days: Record<string, number>; open_at_once: number | null; use_list_date: boolean; rescan_hours: number | null; hold_new_at: Sev | null; private_prefixes: string[]; send_unknown: boolean; fix_safe_a_day?: number | null; scan_new?: boolean }
 
 const SEV: Record<Sev, [string, IconId, Tone]> = { critical: ["Critical", "alert", "bad"], high: ["High", "alert", "bad"], moderate: ["Moderate", "half", "warn"], low: ["Low", "dash", "f3"], unknown: ["Not rated", "dash", "f3"] };
 const KIND: Record<HoleGroup["kind"], string> = { safe: "Safe step", breaking: "Breaking step", "no fix": "No fix yet" };
@@ -114,6 +114,8 @@ function RuleForm({ rule, onSaved }: { rule: HoleRule; onSaved: (r: HoleRule) =>
       <TextField width="s" label="Safe fixes Loki starts by itself each day" help="Empty means none. A safe fix moves a package to a version that breaks nothing known and brings nothing new. Breaking steps still wait for your go." inputMode="numeric" value={v.fix_safe_a_day ?? ""} onChange={(e) => setV({ ...v, fix_safe_a_day: Number(e.target.value) >= 1 ? Math.floor(Number(e.target.value)) : null })} />
       <p className="lk-line" style={{ flexWrap: "nowrap" }}><Switch label="Count days from the date the advisory was listed" checked={v.use_list_date} onChange={(b) => setV({ ...v, use_list_date: b })} /><span>Count days from the date the advisory was listed</span></p>
       <p className="lk-line" style={{ flexWrap: "nowrap" }}><Switch label="Ask the advisory source about packages it does not know by name" checked={v.send_unknown} onChange={(b) => setV({ ...v, send_unknown: b })} /><span>Ask the advisory source about packages it does not know by name</span></p>
+      <p className="lk-line" style={{ flexWrap: "nowrap" }}><Switch label="Also scan repositories nobody has scanned yet" checked={v.scan_new === true} onChange={(b) => setV({ ...v, scan_new: b })} /><span>Also scan repositories nobody has scanned yet</span></p>
+      <p className="lk-f3">A scan sends the names and versions of a repository's packages to the advisory source. Names with a private prefix are never sent.</p>
       <TextArea label="Private package prefixes, one per line or comma" help="Names that start with these are never sent out." value={prefixes} onChange={(e) => { setPrefixes(e.target.value); setV({ ...v, private_prefixes: e.target.value.split(/[\n,]/).map((t) => t.trim()).filter(Boolean) }); }} />
       <div><Button kind="main" busy={busy} onClick={save}>Save the rule</Button></div>
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
@@ -180,7 +182,7 @@ export function Holes({ repo }: { repo?: string }) {
         <Note key={r.repo} tone="warn" icon="alert">
           {r.repo}: {r.scanned_at ? <>not scanned since <Time at={r.scanned_at} /></> : "never scanned"}
           {r.not_read.length ? `. ${r.not_read.length} file${s(r.not_read.length)} not read (${r.not_read.slice(0, 2).map((x) => x.path).join(", ")})` : ""}
-          {r.names_not_asked_about ? `. ${r.names_not_asked_about} name${s(r.names_not_asked_about)} not asked about` : ""}.
+          {r.names_not_asked_about ? `. ${r.names_not_asked_about} name${s(r.names_not_asked_about)} not asked about` : ""}.{r.rule_say ? ` ${r.rule_say}` : ""}
         </Note>
       ))}
       {read ? <FactList items={[["Open", <Count key="o" n={a.counts.open} />], ["Past the date", <Count key="p" n={a.counts.past_fix_by} hot={a.counts.past_fix_by > 0} />], ["Fixed", <Count key="g" n={a.counts.gone} />], ["Came back", <Count key="c" n={a.counts.came_back} hot={a.counts.came_back > 0} />], ["Not judged", <Count key="n" n={a.counts.not_judged} />]]} /> : null}

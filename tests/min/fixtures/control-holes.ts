@@ -65,6 +65,22 @@ await leg("a scan is stored and found; a second with the hole absent shows it go
   const l = await api(h, "GET", "/v1/holes", A);
   eq(l.json.holes[0].state, "came back", "state"); eq(l.json.counts.came_back, 1, "counted once");
 });
+await leg("a rule that asks for first scans queues one for each repository of its organisation that nobody scanned, once", async () => {
+  const f = hub(true), { holesTick } = await import(join(CP, "server/routes/holes.ts")), sql = f.db.$client;
+  try {
+    const admin = person(f, "acme", "s-admin", "admin"), rule = (o: object) => api(f, "PUT", "/v1/holes/rule", admin, o);
+    const asked = () => (sql.query("select repo from queue_items where kind = 'scan' order by repo").all() as { repo: string }[]).map((r) => r.repo);
+    await rule({}); holesTick(sql); eq(asked(), [], "a rule without the field queues nothing");
+    await rule({ scan_new: true });
+    const { stopNow, liftStop } = await import(join(CP, "server/stopper.ts")), stop = await stopNow(sql, { kind: "org", target: "acme", org: "acme", reason: null, by: "suite", driver: null });
+    holesTick(sql); eq(asked(), [], "a stop queues none"); liftStop(sql, (sql.query("select id from stops").get() as { id: string }).id, "suite"); ok(stop, "stopped");
+    ten.setMembership(f.db, { orgId: "acme", userId: "s-admin", role: "viewer" }); holesTick(sql); eq(asked(), [], "a lost right queues none");
+    ten.setMembership(f.db, { orgId: "acme", userId: "s-admin", role: "admin" }); holesTick(sql); eq(asked(), ["acme/api", "acme/web"], "one each, and none of the other organisation");
+    const rows = (await api(f, "GET", "/v1/holes", admin)).json.repos;
+    ok(rows.length === 2 && rows.every((r: any) => /^First scan asked by the rule .* set\.$/.test(r.rule_say)), "the row says who asked");
+    sql.query("update queue_items set state = 'failed'").run(); holesTick(sql); eq(asked().length, 2, "no second first scan after one that failed");
+  } finally { f.stop(); }
+});
 await leg("two organisations: a person of one never gets a row of the other", async () => {
   await api(h, "PUT", "/v1/holes/scans", B, scan("beta/app", "bbbb111", { holes: [{ ...ONE, group: "CVE-2026-2002" }] }));
   const la = await api(h, "GET", "/v1/holes", A), lb = await api(h, "GET", "/v1/holes", B);
