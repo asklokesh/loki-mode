@@ -1250,12 +1250,12 @@ cf_cells() { # $1 state: each command of the list in that state; one line per ba
         [ -n "$cmd" ] || continue
         out="$(cd "$at" && HOME="$d/home" PATH="$path" cf_env perl -e 'alarm shift; exec @ARGV' 90 "$ROOT/bin/loki" ${cmd//RUN/$CF_RUN} 2>&1 </dev/null)"; rc=$?
         why=""
-        printf '%s\n' "$out" | grep -qE '^ +at .*(\(|:[0-9]+:[0-9]+)|Traceback \(most recent|(^|[^A-Za-z_])(ENOENT|EACCES|ENOTDIR|EISDIR|EROFS|EPIPE|EPERM)[:,]|line [0-9]+: .*: (unbound variable|command not found|Permission denied|No such file)' && why="raw error"
+        grep -qE '^ +at .*(\(|:[0-9]+:[0-9]+)|Traceback \(most recent|(^|[^A-Za-z_])(ENOENT|EACCES|ENOTDIR|EISDIR|EROFS|EPIPE|EPERM)[:,]|line [0-9]+: .*: (unbound variable|command not found|Permission denied|No such file)' <<< "$out" && why="raw error"
         [ "$rc" != 0 ] && [ -z "$out" ] && why="exit $rc with no words"
         [ "$rc" -ge 142 ] && why="did not end (exit $rc)"
-        [ "$1" != clean ] && printf '%s\n' "$cmd" | grep -q verify && printf '%s\n' "$out" | grep -qE '^ *verdict: VERIFIED' && ! grep -qxF "$cmd" "$CF/clean-verified" && why="VERIFIED where the clean state is not"
-        [ "$1" = clean ] && printf '%s\n' "$out" | grep -qE '^ *verdict: VERIFIED' && printf '%s\n' "$cmd" >> "$CF/clean-verified"
-        [ -z "$why" ] || printf '%s | %s | %s: %s\n' "$1" "$cmd" "$why" "$(printf '%s' "$out" | head -3 | tr '\n' ' ' | cut -c1-200)"
+        [ "$1" != clean ] && [[ "$cmd" == *verify* ]] && grep -qE '^ *verdict: VERIFIED' <<< "$out" && ! grep -qxF "$cmd" "$CF/clean-verified" && why="VERIFIED where the clean state is not"
+        [ "$1" = clean ] && grep -qE '^ *verdict: VERIFIED' <<< "$out" && printf '%s\n' "$cmd" >> "$CF/clean-verified"
+        [ -z "$why" ] || printf '%s | %s | %s: %s\n' "$1" "$cmd" "$why" "$(head -3 <<< "$out" | tr '\n' ' ' | cut -c1-200)"
     done > "$CF/out/$1" <<CMDS
 $(case "$1" in clean | lokifile | lokiro | homefile | homero | binary | nogitbin) echo doctor ;; esac)
 status
