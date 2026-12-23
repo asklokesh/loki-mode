@@ -22,7 +22,7 @@ import { isClaudeModel, labelSessionModel, noteRoleModel, PROVIDER_DEFAULT_MODEL
 import { cleanQuoted, maskOutbound } from "../../util/redact.ts";
 import { askedLineOf, placeOf, type FindingPlace } from "../quoted.ts";
 export type { FindingPlace } from "../quoted.ts";
-import { backstopS, type RunContext, type Verdict, type Wanted } from "../types.ts";
+import { backstopS, type EventType, type RunContext, type Verdict, type Wanted } from "../types.ts";
 import { carriedFindings, defectId, findingKey, storedDefects, type Defect, type Verified } from "../../util/label_gate.ts";
 export type ReviewLevel = "pass" | "flag" | "block" | "not_run";
 /** E10 label trust (#717): the kind a reviewer gives each reason. DEFECT, UNMET and a reason with no kind (or a kind this build does not know: fail-safe) hold the label: a DEFECT or a reason with no kind through the ledger of reviewer findings (defectsOf, util/label_gate.ts openDefects), UNMET through its two readers rule in seal.ts. LIMIT (a coverage limit, something it could not check), INFO (an observation that states no defect) and QUESTION are recorded as notes and never hold. */
@@ -519,7 +519,14 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   const src = { written, changed: changedAll, diff: d.stdout, file: (p: string) => worktreeFile(ctx.repoDir, p), asks: reviewAcceptance(ctx) }, placed = withPlaces(fin, src);
   let at = head; try { at = safeGit(ctx.repoDir, ["rev-parse", `${head}^{tree}`]).trim() || head; } catch { /* the head itself names the tree the read saw */ }
   const open = placed.still_open, found = defectsOf(placed, { tree: at, src }), again = (t: string): boolean => found.some((d) => sameFinding(d.text, t)), dropped = byNumber.size > 0 && modelReviewRan(placed) && Array.isArray(open) ? [...byNumber].filter(([n, k]) => !open.includes(n) && !again(k.text)).map(([, k]) => k.id) : null; // only a model read that gave a STILL OPEN line closes anything: none, a timeout or no line leaves every finding open, and so does a read that leaves one off the line and states it again
-  return { ...placed, defects: found, ...(dropped ? { dropped_ids: dropped, kept_ids: [...byNumber.values()].map((k) => k.id).filter((id) => !dropped.includes(id)) } : {}) };
+  const read = { ...placed, defects: found, ...(dropped ? { dropped_ids: dropped, kept_ids: [...byNumber.values()].map((k) => k.id).filter((id) => !dropped.includes(id)) } : {}) };
+  if (follow && (follow.n ?? 0) < 200 && modelReviewRan(read)) try { // display only (not the 200s, which read a part of the findings): what moved since the last review, on copies of the ledger; an earlier problem is closed only when the read left it off and the ledger would close it too
+    const ledger = (follow.defects ?? []).map((x) => ({ ...x })); readOn(ledger, read, { repoDir: ctx.repoDir, tree: at });
+    const closed = (e: string, i: number): boolean => Array.isArray(open) && !open.includes(i + 1) && !found.some((x) => sameFinding(x.text, e)) && (!byNumber.has(i + 1) || !!ledger.find((x) => x.id === byNumber.get(i + 1)!.id)?.closed);
+    const say = (xs: readonly string[]): string[] => xs.map((x) => maskOutbound(reviewNoteBody(x)).slice(0, 300));
+    ctx.emit("review.since" as EventType, null, { closed: say(follow.earlier.filter(closed)), open: say(follow.earlier.filter((e, i) => !closed(e, i))), new: say(handBackReasons(read).filter((x) => !follow.earlier.some((e) => sameFinding(e, x)))) });
+  } catch { /* the review stands without it */ }
+  return read;
 }
 /** The same finding as the ledger sees it (label_gate.ts findingKey): the note of a receipt and the whole reason it came from read the same. */
 export const sameFinding = (a: string, b: string): boolean => findingKey(reviewNoteBody(a)) === findingKey(reviewNoteBody(b));

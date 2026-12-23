@@ -3,8 +3,10 @@ import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type
 
 /** Which files to read first and why, from the run's reading.order event (GET /v1/runs/:source/:run); null when the run recorded none. */
 export interface ReadingOrder { rows: { path: string; added: number; deleted: number; why: string }[]; more: number }
+/** What moved since the last review, from the run's review.since event; null when no follow-up review ran. */
+export interface ReviewSince { closed: string[]; open: string[]; new: string[] }
 declare module "../api" {
-  interface RunDetail { reading_order?: ReadingOrder | null }
+  interface RunDetail { reading_order?: ReadingOrder | null; review_since?: ReviewSince | null }
 }
 
 export type ListView = "needs" | "running" | "delivered" | "history" | "all";

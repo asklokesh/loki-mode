@@ -432,6 +432,13 @@ export function readingOrderView(evs: readonly { type: string; data: Record<stri
   });
   return rows.length ? { rows, more: count(d?.["more"]) ? d["more"] : 0 } : null;
 }
+/** What moved since the last review, from the newest review.since event (engine10/stages/xreview.ts). Display only; a list of another shape reads as empty, and null when the run recorded none. */
+export function reviewSinceView(evs: readonly { type: string; data: Record<string, unknown> }[]): { closed: string[]; open: string[]; new: string[] } | null {
+  const d = evs.findLast((e) => e.type === "review.since")?.data;
+  const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x.trim()) : []);
+  const out = { closed: list(d?.["closed"]), open: list(d?.["open"]), new: list(d?.["new"]) };
+  return out.closed.length || out.open.length || out.new.length ? out : null;
+}
 /** What the independent checks of a run on this machine ran and printed, for a person: the owner of this Hub or somebody signed in. An agent's credential, a run's
  *  token and an API token get nothing, because a build session may hold one and must not see it (util/withheld.ts). The file's place is the owner's only. */
 function saidToPerson(db: Db, sourceId: string, runId: string): { checks_said?: CheckSaid[] } {
@@ -488,6 +495,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof, ...(promise ? { promise } : {}), ...(splitNote ? { split_note: splitNote } : {}),
     ...(() => { const cf = continuedFrom(intakeAcc); return cf ? { continued_from: cf } : {}; })(), // Hub: a continued attempt's carry-over (key only when recorded)
     reading_order: readingOrderView(evs),
+    review_since: reviewSinceView(evs),
     merge: mergeFor(db, sourceId, runId), // Hub: does the branch merge into its target (merge-state.json, else the receipt's pr_base), null unknown
     delivery: deliveryOf(evs, notProven, runId, r.prUrl ?? null, r.prUrl ? null : (() => { const loc = runDirFor(db, sourceId, runId); return loc ? readRunJson(loc.runDir, "published-pr.json") : null; })()),
   };
