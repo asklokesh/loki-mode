@@ -830,6 +830,7 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_TRACE_LINK", type: "string", unset: "no link is shown", desc: "A https address with {trace_id} in it, where the Hub links a run's trace.", group: "hub" },
   { name: "LOKI_WATCH", type: "bool", unset: "on: a session's counts are read after it ends", desc: "Set to 0 to stop the watch that counts refused hosts, denied commands and credential reads for each session.", group: "safety" },
   { name: "LOKI_WATCH_PAUSE_AT", type: "string", unset: "no hard rule", desc: "Pause a run when a count reaches a value, as name=count pairs separated by commas, for example refused_requests=3,credential_reads=1.", group: "safety" },
+  { name: "LOKI_DEBUG", type: "bool", unset: "off", desc: "Set to 1 to see the technical details (the stack) behind a line that says something stopped.", group: "support" },
   { name: "LOKI_NO_UPDATE_CHECK", type: "bool", unset: "on", desc: "Set to 1 to skip the check for a newer release.", group: "support" },
   { name: "LOKI_NO_COMPLETIONS", type: "bool", unset: "completions are installed on the first terminal run", desc: "Set to 1 to skip installing shell completions.", group: "support" },
   { name: "LOKI_TS_ENTRY", type: "path", unset: "the bundled program", desc: "Run a different built loki.js, for a custom build or a test.", group: "support" },

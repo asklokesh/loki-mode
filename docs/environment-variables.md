@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 80 are the settings Loki supports. The code reads 1277 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 81 are the settings Loki supports. The code reads 1278 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -110,6 +110,7 @@ These 80 are the settings Loki supports. The code reads 1277 `LOKI_` names in al
 | `LOKI_VPR_DISK` | - | 1g | Size of that container's work folder. |
 | `LOKI_VPR_TIMEOUT` | - | 900 | Seconds one test run in that container may take, from 1 to 3600. |
 | `LOKI_VPR_IMAGE` | - | the pinned image Loki pulls once | A container image already on the machine, in place of that one. |
+| `LOKI_DEBUG` | - | off | Set to 1 to see the technical details (the stack) behind a line that says something stopped. |
 | `LOKI_NO_UPDATE_CHECK` | - | on | Set to 1 to skip the check for a newer release. |
 | `LOKI_NO_COMPLETIONS` | - | completions are installed on the first terminal run | Set to 1 to skip installing shell completions. |
 | `LOKI_TS_ENTRY` | - | the bundled program | Run a different built loki.js, for a custom build or a test. |

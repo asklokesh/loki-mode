@@ -40,7 +40,7 @@ fi
 
 # The one way an inline python script of this file runs: a failure it did not catch is one plain line, never a Traceback
 # (LOKI_DEBUG=1 shows it). Same arguments as python3: [-I] -c <code> [args...], or [-I] [-] [args...] with the code on stdin.
-_LOKI_PY_BOOT='import os, sys
+_PY_BOOT='import os, sys
 def _plain(t, e, tb):
     if os.environ.get("LOKI_DEBUG"):
         return sys.__excepthook__(t, e, tb)
@@ -58,9 +58,9 @@ exec(compile(src, "<loki>", "exec"), {"__name__": "__main__", "__builtins__": __
 _loki_py() {
     if [ "${1:-}" = "-I" ]; then
         shift
-        python3 -I -c "$_LOKI_PY_BOOT" "$@"
+        python3 -I -c "$_PY_BOOT" "$@"
     else
-        python3 -c "$_LOKI_PY_BOOT" "$@"
+        python3 -c "$_PY_BOOT" "$@"
     fi
 }
 
