@@ -188,7 +188,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
     if (r.goal) return goalSummary(r.goal);
     const i = r.item!, s = workState(i);
     const word = proofWord(i.proof?.label), said = metWords(word, i.proof?.proven ?? 0, i.proof?.total ?? 0, i.proof?.missing);
-    return { ...stateIcon(piece(s)), title: titleOf(i), facts: [STATE_WORD[s], sigUnchecked(i.proof) ? "Verified, signature not checked here" : "", said ? `${word}: ${said.length > 90 ? `${said.slice(0, 90).replace(/\s+\S*$/, "")}...` : said.replace(/\.$/, "")}` : "", shortRepo(i.origin_repo), i.updated_at ? ageText(i.updated_at, Date.now(), false) : ""].filter(Boolean).join(" · "), href: workHref(i) };
+    return { ...stateIcon(piece(s)), title: titleOf(i), facts: [STATE_WORD[s], i.latest.started?.self ? "Started by Loki" : "", sigUnchecked(i.proof) ? "Verified, signature not checked here" : "", said ? `${word}: ${said.length > 90 ? `${said.slice(0, 90).replace(/\s+\S*$/, "")}...` : said.replace(/\.$/, "")}` : "", shortRepo(i.origin_repo), i.updated_at ? ageText(i.updated_at, Date.now(), false) : ""].filter(Boolean).join(" · "), href: workHref(i) };
   };
   return (
     <>
