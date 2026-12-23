@@ -22,10 +22,10 @@ import { captureDisabled, consolidate, ensureStore, getStats, ingestFromSummary,
 
 const LEARNINGS_DIR = resolve(homeLokiDir(), "learnings");
 
-/** One learnings file's entries (lines of JSON that carry a description; header lines are skipped), the damaged lines, and whether the file can be read at all. */
+/** One learnings file's entries (lines of JSON that carry a description; header lines are skipped), the damaged lines, and whether the file can be read at all (a damaged file with no line left that parses cannot). */
 function learned(kind: string): { rows: Rec[]; dropped: number; unreadable: boolean } {
   const r = readLines(resolve(LEARNINGS_DIR, `${kind}.jsonl`));
-  return { rows: (r.rows as Rec[]).filter((e) => e && typeof e["description"] === "string"), dropped: r.dropped, unreadable: r.why === "unreadable" };
+  return { rows: (r.rows as Rec[]).filter((e) => e && typeof e["description"] === "string"), dropped: r.dropped, unreadable: r.why === "unreadable" || (r.dropped > 0 && r.rows.length === 0) };
 }
 
 /** The entries of a file that must be readable: one that is not stops the command, it is never shown or exported as empty. */
@@ -39,7 +39,7 @@ function learningEntries(kind: string): Rec[] {
 export async function runMemoryList(json = false): Promise<number> {
   const [patterns, mistakes, successes] = LEARNING_KINDS.map((k) => { const l = learned(k); if (l.dropped) process.stderr.write(`loki memory: ${l.dropped} damaged line(s) in ${k}.jsonl are not counted\n`); return l.unreadable ? null : l.rows.length; }) as [number | null, number | null, number | null];
   const rc = [patterns, mistakes, successes].includes(null) ? 1 : 0;
-  if (rc) process.stderr.write(`loki memory: some learnings in ${LEARNINGS_DIR} cannot be read. Nothing was changed. Check that you own that folder, then run this again.\n`);
+  if (rc) process.stderr.write(`loki memory: some learnings in ${LEARNINGS_DIR} cannot be read. Nothing was changed. Check that you own that folder and that its files are not damaged, then run this again.\n`);
 
   if (json) {
     process.stdout.write(`${JSON.stringify({ patterns, mistakes, successes, learnings_path: LEARNINGS_DIR }, null, 2)}\n`);
