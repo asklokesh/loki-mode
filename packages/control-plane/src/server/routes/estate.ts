@@ -1,19 +1,27 @@
 // The estate: the versions each repository declares (put by the command from a checkout) and the rules a person wrote about them.
 // New file: no route owns what version each repository is on.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
-import { askOf, complies, type Rule } from "../../../../../loki-ts/src/wide/standing.ts";
+import { open as openWide } from "../../../../../loki-ts/src/wide/machine.ts";
+import { complies, startOf, type Rule } from "../../../../../loki-ts/src/wide/standing.ts";
+import { TASK_MAX } from "../spawn.ts";
 import { actorLabel } from "../actor.ts";
+import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
+import { stoppedFor } from "../stopper.ts";
+import { hubDeps } from "../wide_deps.ts";
 import type { RouteCtx } from "./index.ts";
+import { mutationAllowed } from "./memory.ts";
 import { normRepo } from "./queue.ts";
 
 const KEY = /^(runtime|library|image):\S+$/;
 const clip = (v: unknown, n: number): string => (typeof v === "string" ? v.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, n) : "");
+/** The text a yes to a start counts for: the words and the repositories. */
+const shownOf = (s: { words: string; repos: string[] }): string => createHash("sha256").update(`${s.words}\n${s.repos.join("\n")}`).digest("hex");
 type Row = { repo: string; key: string; value: string; evidence: string; at: string };
 
 export function mount(ctx: RouteCtx): void {
@@ -39,6 +47,16 @@ export function mount(ctx: RouteCtx): void {
     } catch { return null; }
   };
 
+  const mayStart = (): boolean => {
+    const a = currentActor();
+    return !a || a.kind === "owner" || (a.kind === "user" && !isAgentActor(a) && a.scopes.includes("work:start"));
+  };
+  /** The words are masked: they become the text of a run. */
+  const startFor = (rule: Rule, no: readonly string[]): { words: string; repos: string[] } => {
+    const s = startOf(rule, no);
+    return { words: maskForModel(s.words), repos: s.repos };
+  };
+  const rulesOf = (sqlite: Database, org: string) => sqlite.query("select id, kind, key, version, by from standing_rules where org_id = ? and removed_at is null order by key").all(org) as (Rule & { by: string })[];
   const answer = (sqlite: Database) => {
     const org = orgOfCaller(sqlite);
     const found = (sqlite.query("select repo, key, value, evidence, at from estate_rows where org_id = ? order by repo, key").all(org) as Row[]).filter((r) => sees(r.repo));
@@ -49,11 +67,14 @@ export function mount(ctx: RouteCtx): void {
       byRepo.set(r.repo, row);
     }
     const rows = [...byRepo.values()];
-    const standing = sqlite.query("select id, kind, key, version, by from standing_rules where org_id = ? and removed_at is null order by key").all(org) as (Rule & { by: string })[];
+    const standing = rulesOf(sqlite, org);
     const rules = standing.map((r) => {
       const judged = rows.map((x) => ({ repo: x.repo, is: complies(x.facts.find((f) => f.key === r.key)?.value ?? null, r.version) }));
       const no = judged.filter((j) => j.is === "no").map((j) => j.repo);
-      return { id: r.id, key: r.key, version: r.version, by: r.by, yes: judged.filter((j) => j.is === "yes").length, no: no.length, not_read: judged.filter((j) => j.is === "not read").length, ask: maskForModel(askOf(r, no)) };
+      const s = startFor(r, no);
+      const started = sqlite.query("select wide_id, state, at, by, note from estate_starts where org_id = ? and rule_id = ? order by at desc limit 1").get(org, r.id) as { wide_id: string | null; state: string; at: string; by: string; note: string | null } | null;
+      const can = { start: no.length > 0 && mayStart() };
+      return { id: r.id, key: r.key, version: r.version, by: r.by, yes: judged.filter((j) => j.is === "yes").length, no: no.length, not_read: judged.filter((j) => j.is === "not read").length, ask: s.words, repos: s.repos, shown: shownOf(s), started, can };
     });
     const say = rows.length === 0
       ? "No repository has been read yet."
@@ -110,6 +131,43 @@ export function mount(ctx: RouteCtx): void {
       sqlite.query("insert into standing_rules (id, org_id, kind, key, version, by, at, removed_at) values (?, ?, 'at_least', ?, ?, ?, ?, null)").run(`sr-${randomBytes(8).toString("hex")}`, org, key, version, actorLabel(), now);
     })());
     return c.json({ ...answer(sqlite), say: `The rule ${key} at least ${version} now stands.` });
+  });
+
+  app.post("/v1/estate/rules/:id/start", async (c) => {
+    const sqlite = ctx.sqlite;
+    if (!sqlite) return noStore(c);
+    const a = currentActor();
+    if (!mayStart()) return bad(c, "A person with the right to start work does this.", "person_only", 403);
+    if (ctx.act === ctx.app && !mutationAllowed(c)) return bad(c, "loopback JSON requests only", "loopback_only", 403);
+    const org = orgOfCaller(sqlite), id = c.req.param("id");
+    const rule = rulesOf(sqlite, org).find((r) => r.id === id);
+    if (!rule) return bad(c, "There is no such rule.", "not_found", 404);
+    const b = await json(c);
+    const facts = sqlite.query("select repo, value from estate_rows where org_id = ? and key = ? order by repo").all(org, rule.key) as { repo: string; value: string }[];
+    const s = startFor(rule, facts.filter((f) => sees(f.repo) && complies(f.value, rule.version) === "no").map((f) => f.repo));
+    if (s.repos.length === 0) return c.json({ error: "Every repository read so far meets this rule.", code: "nothing_to_start" }, 409);
+    if (b?.["yes"] !== true || b["shown"] !== shownOf(s)) return c.json({ error: "The text changed since it was shown. Read it again.", code: "text_changed" }, 409);
+    if (stoppedFor(sqlite, { org })) return c.json({ error: "Everything is stopped, so nothing starts.", code: "stopped" }, 409);
+    if (s.words.length > TASK_MAX) return bad(c, `The words name too many repositories for one change: more than ${TASK_MAX} characters.`, "too_long");
+    const target = `${rule.key} ${rule.version}`;
+    const detail = JSON.stringify({ work: null, run: null, trace_id: traceOfAct(null, `estate.start:${id}:${Date.now()}`) });
+    const record = (result: "intent" | "ok" | "failed"): void => { audit(db, { kind: "estate.start", target, result, detail, org: org || undefined }); };
+    const keep = (wide: string | null, state: "started" | "failed", note: string | null): void => void sqlite.query("insert into estate_starts (id, org_id, rule_id, wide_id, repos, by, at, state, note) values (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(`es-${randomBytes(8).toString("hex")}`, org, id, wide, JSON.stringify(s.repos), actorLabel(), new Date().toISOString(), state, note);
+    record("intent");
+    let wide: string;
+    try {
+      const deps = hubDeps(ctx);
+      const owner = !a || a.kind === "owner";
+      // The driver of routes/wide.ts takes it from here.
+      wide = openWide({ text: s.words, by: { kind: "person", id: a?.label ?? actorLabel() }, org: owner ? null : a.orgId, asker: owner ? null : a.userId, only: s.repos, signs: [], plan: {}, at: deps.now(), example: null }, deps).id;
+    } catch (e) {
+      keep(null, "failed", maskForModel(e instanceof Error ? e.message : String(e)).slice(0, 300));
+      record("failed");
+      throw e;
+    }
+    keep(wide, "started", null);
+    record("ok");
+    return c.json({ ...answer(sqlite), wide_id: wide, say: `The change is open for ${s.repos.length} ${s.repos.length === 1 ? "repository" : "repositories"}.` });
   });
 
   act.delete("/v1/estate/rules/:id", (c) => {
