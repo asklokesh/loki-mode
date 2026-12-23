@@ -425,11 +425,6 @@ export function builtBy(s: Pick<RunStatement, "adapter" | "adapter_version" | "m
 }
 /** The models line the run's pull request carries (who took over when a model stopped, a checker that is not Loki's own), or null when the run recorded none. */
 export const modelsLine = (events: readonly { type: string; data: Record<string, unknown> }[] | null): string | null => { const l = [...(events ?? [])].reverse().find((e) => e.type === "receipt.sealed")?.data?.["route_line"]; return typeof l === "string" && l !== "" ? l : null; };
-/** Total spend of a piece of work: the server's sum, or "not measured" when it sent none (never $0 for a price nobody measured). */
-export const workMoney = (usd: number | null | undefined, tokens: number | null = null): string => {
-  const said = moneyText(usd, { tokens });
-  return said === "not measured" ? said : `${said} in all`;
-};
 /** A piece of work's title. Work whose run has read no task yet has none (the server sends the run's id then): that is said in words, the id stands in the line below. */
 export const untitled = (i: Pick<WorkItem, "title" | "issue_ref" | "latest">): boolean => !i.issue_ref && (!i.title || i.title === i.latest.run_id);
 export const workTitle = (i: Pick<WorkItem, "title" | "issue_ref" | "latest">): string => (untitled(i) ? (i.latest.ended_at ? "Ended before its task was read" : "Reading its task") : i.title || i.issue_ref!);

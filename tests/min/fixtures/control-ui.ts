@@ -66,10 +66,11 @@ await leg("stage table folds unknown stages into the one before", () => {
   eq(model.stageIndex("something_new", 3), 3, "unknown");
   eq(model.stageNow([{ stage: "intake" }, { stage: "plan" }, { stage: "mystery" }], null), 1, "furthest");
 });
-await leg("unpriced cost reads unpriced, never $0", () => {
-  eq(model.money({ cost_usd: null, partial_usd: null }), "unpriced", "null");
-  eq(model.money({ cost_usd: null, partial_usd: 1.5 }), "$1.50+", "partial");
-  eq(model.money({ cost_usd: 0, partial_usd: null }), "$0.00", "measured zero");
+await leg("a cost nobody measured reads not measured, never $0", () => {
+  eq(model.money({ cost_usd: null, partial_usd: null }), "not measured", "null");
+  eq(model.money({ cost_usd: null, partial_usd: 1.5 }), "$1.50 so far, not all measured", "partial");
+  eq(model.money({ cost_usd: 0, partial_usd: null, input_tokens: 900, output_tokens: 100 }), "$0.00", "measured zero");
+  eq(model.money({ cost_usd: 0, partial_usd: null }), "not measured", "a zero with no token count");
 });
 // E2: red if unpricedWhy returns null for an unpriced run, guesses a dollar figure, or spentPhrase goes back to `${money(r)} spent` ("unpriced spent").
 await leg("an unpriced run says why in plain words and shows the tokens it used, never a price", () => {

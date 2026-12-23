@@ -27,7 +27,7 @@ const UNREAD = "The code host could not be read.";
 const OUTSIDE_PREFIX = "written by someone outside";
 const TICK_MS = 60_000, FIRST_PAUSE_MS = 60_000, LONGEST_PAUSE_MS = 3_600_000;
 const COMMENT_JQ = '[.[] | {id, url: .html_url, body: ((.body // "")[0:4000]), by: .author_association, login: .user.login, at: .created_at}]';
-const LOKI_MARK = "<!-- loki", OFF = "Turn on Backlog in Settings, Connections first.";
+const OWN_MARK = "<!-- loki", OFF = "Turn on Backlog in Settings, Connections first.";
 const OTHER_SAY = "A comment on the issue is from somebody outside the repository's members, so Loki did not use it.";
 const WEEK_MS = 7 * 24 * 3_600_000;
 type Comment = { id: number; url: string; body: string; by: string; login: string; at: string };
@@ -243,7 +243,7 @@ export function mount(ctx: RouteCtx): void {
       const comments = await commentsSince(m[1]!, m[2]!, w.asked);
       if (!comments) { wait(key, UNREAD); continue; }
       pauses.delete(key);
-      const people = comments.filter((x) => !x.body.includes(LOKI_MARK));
+      const people = comments.filter((x) => !x.body.includes(OWN_MARK));
       const first = people.find((x) => MEMBERS.has(x.by));
       if (!first) {
         if (people.length > 0) otherWaits.add(key); else otherWaits.delete(key);

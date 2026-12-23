@@ -1,6 +1,6 @@
 // Recurring jobs (lines in the code): work that starts by itself, one file each (loki/jobs/<name>.json in the repository), read from GET /v1/jobs and drawn as the Recurring tab of Work:
 // the one table, and a panel for a job that says it in sentences (when, what, where, what it may do, who owns it), how it is doing with the server's reason, its last starts with
-// label and cost, and the buttons the server listed. Nothing is counted here: the words, the pace and every cost are the server's, and a cost it could not measure reads "No price".
+// label and cost, and the buttons the server listed. Nothing is counted here: the words, the pace and every cost are the server's, and a cost it could not measure reads "not measured".
 import { useCallback, useEffect, useState } from "react";
 import { doAction, getLines, HttpError, type LineRun, type LinesAnswer, type LineView, type NeedAction } from "../api";
 import { ageText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Proof, Time, proofWord } from "./Status";

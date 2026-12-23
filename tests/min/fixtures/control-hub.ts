@@ -1831,7 +1831,7 @@ await leg("standing take: a place is taken before a start, never more than the p
 });
 await leg("standing take: the sentence a person agrees to names the groups, and a yes to other groups is refused", async () => {
   const t = mk();
-  onSwitch(t, "take");
+  onSwitch(t, "backlog");
   await put(t, "s1", "w-take", { repo: "acme/api", title: "Paging", verdict: "FAILED" });
   const offer = async (groups: string) => (await call(t, `/v1/backlog?repo=acme%2Fapi&per_day=2&groups=${groups}`)).json.take_offer;
   const ready = await offer("ready"), more = await offer("ready,split");

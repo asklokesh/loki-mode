@@ -873,7 +873,7 @@ function Cost({ r, d, folded, events, cut, running }: { r: RunRow; d: RunDetail 
       <p className="lk-f2 lk-sm">
         {c && c.proof !== null ? `The proof session cost ${usd(c.proof)}; it runs inside Build. ` : ""}
         {c && c.other !== null && !cut ? `${usd(c.other)} of the total is not carried by any step's cost record. ` : ""}
-        {`${running ? "Spent so far" : "Total"} ${money(r) === "unpriced" ? "has no dollar price" : money(r)}${r.model ? ` on ${r.model}` : ""}${modelsLine(events) ? `. ${modelsLine(events)}` : ""}.`}{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}
+        {`${running ? "Spent so far" : "Total"} ${money(r) === "not measured" ? "is not measured" : money(r)}${r.model ? ` on ${r.model}` : ""}${modelsLine(events) ? `. ${modelsLine(events)}` : ""}.`}{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}
         {!c ? " Cost per step is read from the run's events, which have not loaded." : cut ? " This run has more events than the page reads, so the step costs may be incomplete." : ""}
       </p>
       {(() => { const sp = [...(events ?? [])].reverse().find((e) => e.type === "stage.completed" && e.stage === "implement")?.data?.["cost_split"] as { phases?: { phase: string; sessions: number; usd: number | null }[] } | undefined; // IMPLEMENT-COST: Build split by why each session ran
@@ -900,7 +900,7 @@ function Attempts({ work, current }: { work: WorkItem; current: RunRow }) {
   ];
   return (
     <>
-      <p className="lk-f2 lk-sm">{work.attempts} run{work.attempts === 1 ? "" : "s"}, {typeof work.cost_usd_total === "number" ? `${usd(work.cost_usd_total)} in all` : "not every run was priced"}.{work.runs.length < work.attempts ? ` The newest ${work.runs.length} are shown.` : ""}</p>
+      <p className="lk-f2 lk-sm">{work.attempts} run{work.attempts === 1 ? "" : "s"}, {typeof work.cost_usd_total === "number" ? `${usd(work.cost_usd_total)} in all` : "the total is not measured"}.{work.runs.length < work.attempts ? ` The newest ${work.runs.length} are shown.` : ""}</p>
       <DataTable label="Attempts of this work" columns={cols} rows={work.runs} rowId={(a) => `${a.source_id}/${a.run_id}`} flush />
     </>
   );

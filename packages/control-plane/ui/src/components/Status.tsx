@@ -6,7 +6,7 @@
 // Count {n, hot?, short?, say?}               a number on grey for tabs and the badge; say is read out after it ("need you"); short writes 10k above 9,999 and keeps the exact number on hover. hot is the red badge (a harm item waits).
 // Tag {children, icon?, tone?}                grey text with a thin edge: "Long goal", "Recurring", "High risk".
 // Time {at, now?, ago?}                       a <time datetime>: "just now", 5m, 3h, 2d (then " ago" unless ago is false), then 12 Dec or 12 Dec 2025; hover gives local time with zone and UTC. at: ms, ISO text or Date.
-// Money {usd, missing?, tile?}                $0.62 in a table, $12.4k in a tile above $10,000 (exact on hover); null writes missing (default "No price", never $0.00).
+// Money {usd, missing?, tile?}                $0.62 in a table, $12.4k in a tile above $10,000 (exact on hover); null writes missing (default "not measured", never $0.00).
 // Person {name, id?}                          a round letter and the first name.
 // Note {tone?: "warn"|"bad"|"ok", icon?, children}    the one tinted note or banner of a page.
 // Empty {icon?, title, children?, action?, center?, small?}   nothing here: icon, title, one sentence, one button. small inside a section: one grey line. Never a command line.
@@ -110,7 +110,7 @@ export function moneyText(usd: number, tile = false): string {
   if (tile && Math.abs(usd) >= 10_000) return `$${(usd / 1000).toFixed(1)}k`;
   return `${usd < 0 ? "-" : ""}$${Math.abs(usd).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
-export function Money({ usd, missing = "No price", tile = false }: { usd: number | null | undefined; missing?: string; tile?: boolean }) {
+export function Money({ usd, missing = "not measured", tile = false }: { usd: number | null | undefined; missing?: string; tile?: boolean }) {
   if (usd === null || usd === undefined || !Number.isFinite(usd)) return <span className="lk-f3" data-testid="money" title="The provider gave no price">{missing}</span>;
   const t = moneyText(usd, tile);
   return <span data-testid="money" title={tile && t !== moneyText(usd) ? moneyText(usd) : undefined}>{t}</span>;

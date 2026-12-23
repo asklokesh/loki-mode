@@ -31,7 +31,7 @@ export interface BoxSessionPlan { run: string; attempt: string; org: string; ses
   hide?: string[];
   /** owner/name, for the saved environment; read from the checkout's origin when absent. */
   repo?: string;
-  /** Keep this run's environment (the Hub's switch env_keep); asked of the Hub when absent. */
+  /** Keep this run's environment (the Hub's switch saved_env); asked of the Hub when absent. */
   keep?: boolean }
 export interface BoxRow { v: 1; type: "env.restored" | "env.fallback" | "env.kept" | "env.keep_failed" | "box.created" | "box.probed" | "box.renewed" | "box.ended" | "checkpoint.saved" | "checkpoint.held"; run: string; session: string; at: string; data: Record<string, unknown> }
 /** head: the commit whose files are now in the work folder (the last bundle's, else the last checkpoint's); null when none came back. */

@@ -26,6 +26,7 @@ import { actorLabel, actorStore, type Actor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { background } from "../error_words.ts";
+import { askStore, NO_STORE_ADDRESS } from "./ask.ts";
 import { mayAct } from "./decisions.ts";
 import { hubAddress, onlyNear } from "./door.ts";
 import { expectedFor } from "./expected.ts";
@@ -80,7 +81,8 @@ type Reply = (text: string, kind?: "say" | "answer" | "refused") => Promise<unkn
 const askLoki = async (hub: MentionHub, m: { id: string; trace: string; text: string }, say: Reply): Promise<void> => {
   const { db, sqlite } = hub, { id, trace } = m;
   // the switch of the chat door is the leave to ask here; LOKI_CP_ASK is the setting of the Ask page alone
-  if (!(db.$client instanceof Database)) { await say("This Hub keeps its record on a shared database, and questions are answered only on a Hub with a local one."); return; }
+  const store = askStore(db);
+  if (!store && !(db.$client instanceof Database)) { await say(NO_STORE_ADDRESS); return; }
   if (queueSettings(sqlite).halted) { await say("Everything on this Hub is stopped, so I do not answer until a person lifts the stop.", "refused"); return; }
   const held = { ...process.env };
   setPolicy(held, policyFor(db, ownerOrg(db)));
@@ -89,9 +91,8 @@ const askLoki = async (hub: MentionHub, m: { id: string; trace: string; text: st
   if (activeCount(db) >= num(process.env.LOKI_ASK_MAX_JOBS, 2)) { await say("Too many questions are being answered right now. Ask again shortly."); return; }
   const { assistantId } = addTurn(db, createThread(db, { provider: "claude", model: null, repo: null }), maskForModel(m.text.slice(0, CLIP)));
   hub.act("ask", id, "queued", trace);
-  const file = db.$client.filename;
   await runAskJob(db, assistantId, {
-    toolsServer: process.env.LOKI_ASK_TOOLS_SERVER || undefined, dbPath: file && file !== ":memory:" ? file : process.env.LOKI_CONTROL_DB ?? "", bin: process.env.LOKI_ASK_BIN || undefined,
+    toolsServer: process.env.LOKI_ASK_TOOLS_SERVER || undefined, dbPath: store, bin: process.env.LOKI_ASK_BIN || undefined,
     timeoutMs: num(process.env.LOKI_ASK_TIMEOUT_S, 600) * 1000, maxUsd: num(process.env.LOKI_ASK_MAX_USD, 1),
   });
   const done = getMessage(db, assistantId);

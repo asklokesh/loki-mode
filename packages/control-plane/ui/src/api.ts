@@ -35,7 +35,7 @@ export interface RunRow {
   pr_url: string | null;
   pr_draft: boolean | null;
   pr_state?: PrStateEntry | null; // what GitHub said about pr_url when the Hub last read it; null: not read yet
-  cost_usd: number | null; // null when any session was unpriced: show "unpriced", never 0
+  cost_usd: number | null; // null when any session was unpriced: show "not measured", never 0
   partial_usd: number | null;
   measured_sessions: number;
   total_sessions: number;
@@ -394,7 +394,7 @@ export async function resumeRun(source: string, run: string): Promise<{ ok: bool
 
 // ---- Changes (lane A1, GET /v1/changes and /v1/changes/:id; owner only when tenancy is on) and the overview's counts (GET /v1/stats) ----
 /** One Change as GET /v1/changes/:id returns it. verdict is the effective verdict of its last finished run; tampered is true when ANY of its runs is tampered.
- *  cost_usd is null when any run is unpriced: show "unknown", never a sum. decision_count and approval_count count only events in a signed, untampered log. */
+ *  cost_usd is null when any run is unpriced: show "not measured", never a sum. decision_count and approval_count count only events in a signed, untampered log. */
 export interface ChangeRow {
   change_id: string; request_ref: string | null; repo: string | null; status: string; pr_url: string | null;
   pr_state: { state: string; merged_at: string | null; checked_at: string } | null; verdict: string | null; last_run: { source_id: string; run_id: string } | null;

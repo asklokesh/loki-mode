@@ -56,7 +56,7 @@ const LABEL: Record<SwitchName, string> = {
   tools: "Company tools",
   signals: "Signals",
   a2a: "Other agents",
-  saved_env: "Saved environments",
+  saved_env: "Environments",
   footprint: "Overlapping work",
   backlog: "Backlog",
   preview: "Preview pointing",
