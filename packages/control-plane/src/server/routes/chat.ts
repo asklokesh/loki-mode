@@ -33,6 +33,7 @@ import { hubAddress, onlyNear } from "./door.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubBrief, queueSettings } from "./queue.ts";
+import { deliveryRole, mergeDoor, signsAs } from "./ship.ts";
 import { hereRefusal, hereWork, NO_ROAD, startsHere } from "./start.ts";
 import { switchOn } from "./switches.ts";
 import { doorKey, hubOwner, keepKey, keyGate, keyKept, keyRef, keyValue } from "./tools.ts";
@@ -44,8 +45,11 @@ const SECRETS = [["signing_ref", CHAT_SECRET_ENV], ["token_ref", CHAT_TOKEN_ENV]
 /** How often the listening connection is matched to the switch and the door row; and how long after a failed opening before the next. */
 const SYNC_MS = 5000, RETRY_MS = 60_000;
 interface Door { adapter: string; mode: "socket" | "signed"; signing_ref: string | null; token_ref: string | null; app_token_ref: string | null; bot_name: string | null; bot_id: string | null; last_test: string | null; real_at: string | null; by: string; at: string }
-const RULE = "Loki answers only in public channels and only a matched person, and starts work only when that person may start work here and then replies yes in the thread.";
+const RULE = "Loki answers only in public channels and only a matched person, and starts work only when that person may start work here and then replies yes in the thread. It merges only a change that is VERIFIED with every line shown, for the commit it checked, when that person replies yes.";
 const CLIP = 4000;
+export const MERGE = /^merge\s+([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)\s*$/i;
+const KEPT_MERGE = /^merge (\S+)#(\d+) @([0-9a-f]{40})$/;
+const NO_PULL = "The Hub knows no pull request of this change in this repository.";
 export const START = /^start\s+([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(#\d+)?(?:\s+([\s\S]+))?$/i;
 /** The goal a start names: the words, the issue, or the issue and then the words. */
 export const goalOf = (m: RegExpExecArray): string => {
@@ -111,8 +115,12 @@ const askLoki = async (hub: MentionHub, m: { id: string; trace: string; text: st
 
 /** One mention of a matched person, from any door: a yes, a start or a question. From here on every check, cap and audit row is that person's.
  *  A door without `start` only brings questions. */
-export async function takeMention(hub: MentionHub, m: { id: string; trace: string; text: string }, who: Actor, reply: Reply, start?: { yes: () => Promise<void>; plan: (match: RegExpExecArray) => Promise<void> }): Promise<void> {
+export async function takeMention(hub: MentionHub, m: { id: string; trace: string; text: string }, who: Actor, reply: Reply, start?: { yes: () => Promise<void>; plan: (match: RegExpExecArray) => Promise<void>; merge?: (match: RegExpExecArray) => Promise<void>; yesMerges?: () => boolean }): Promise<void> {
   await actorStore.run(who, async () => {
+    const merge = start?.merge ? MERGE.exec(m.text) : null;
+    // a merge and its yes are checked by the handler itself, with the test the Hub's merge route applies
+    if (merge) { await start!.merge!(merge); return; }
+    if (start?.yesMerges && /^yes[.!]?$/i.test(m.text) && start.yesMerges()) { await start.yes(); return; }
     const match = start ? START.exec(m.text) : null, yes = !!start && /^yes[.!]?$/i.test(m.text), starting = !!start && (!!match || yes || /^start\b/i.test(m.text));
     if (starting ? !mayStart() : !mayAsk(hub.sqlite)) {
       hub.act("refused", m.id, "role_cannot", m.trace);
@@ -197,11 +205,55 @@ export function mount(ctx: RouteCtx): void {
     // only a start whose plan the person could read waits for a yes
     if (posted) sql().query("update chat_lines set kind = 'start' where id = ? and org_id = ?").run(id, org());
   };
-  const startPlanned = async (a: ChatAdapter, m: ChatMention, id: string): Promise<void> => {
-    const waiting = sql().query("select * from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and chat_user = ? and kind = 'start' order by at desc, id desc limit 1")
+  /** The newest line of this chat user in the thread that is not itself a yes. A yes acts on it or on nothing. */
+  const newestOf = (a: ChatAdapter, m: ChatMention): Line | null =>
+    sql().query("select * from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and chat_user = ? and lower(rtrim(text, '.!')) != 'yes' order by at desc, id desc limit 1")
       .get(org(), a.name, m.channel, m.thread, m.chatUser) as Line | null;
-    // only the newest plan: a later yes must not start one it replaced
-    const match = waiting && waiting.item_id === null ? START.exec(waiting.text) : null;
+  /** The piece of work behind a pull request number of this repository, of the owner organisation; null when the Hub knows none. */
+  const changeOf = (repo: string, number: string): string | null => {
+    const rows = sql().query("select w.change_id change, c.pr_url url from work_index w join changes c on c.change_id = w.change_id where (w.org_id = ? or w.org_id is null) and w.origin_repo = ? and c.pr_url like ? order by w.updated_at desc")
+      .all(org(), repo, `%/${number}`) as { change: string; url: string }[];
+    return rows.find((r) => r.url.toLowerCase().includes(`/${repo.toLowerCase()}/`))?.change ?? null;
+  };
+  const refuseMerge = async (a: ChatAdapter, m: ChatMention, id: string, code: string, text: string): Promise<void> => {
+    act("refused", id, code, traceOfAct(null, id));
+    await say(a, m, id, text, "refused");
+  };
+  /** Who may merge in chat is who may merge on the Hub's route. */
+  const mayNotMerge = (): [string, string] | null => {
+    const may = deliveryRole();
+    if (!may.person) return ["person_only", "only a person can do this; a run, an agent or a service cannot"];
+    return may.act ? null : ["role_missing", "A person who may start work on this Hub can do this."];
+  };
+  const offerMerge = async (a: ChatAdapter, m: ChatMention, id: string, match: RegExpExecArray): Promise<void> => {
+    const no = mayNotMerge();
+    if (no) { await refuseMerge(a, m, id, ...no); return; }
+    const repo = match[1]!, number = match[2]!, change = ownRepo(repo) ? changeOf(repo, number) : null;
+    if (!change) { await refuseMerge(a, m, id, "no_pull", NO_PULL); return; }
+    const offer = await mergeDoor(ctx).offer(change, repo, org());
+    if ("code" in offer) { await refuseMerge(a, m, id, offer.code, offer.say); return; }
+    const posted = await say(a, m, id, `${offer.shown}\nReply yes in this thread to merge. Only you can say yes.`);
+    // only a merge whose offer the person could read waits for a yes
+    if (posted) sql().query("update chat_lines set kind = 'merge', text = ?, work = ? where id = ? and org_id = ?").run(`merge ${repo}#${number} @${offer.head}`, change, id, org());
+  };
+  const mergePlanned = async (a: ChatAdapter, m: ChatMention, id: string, waiting: Line, kept: RegExpExecArray): Promise<void> => {
+    const no = mayNotMerge();
+    if (no) { await refuseMerge(a, m, id, ...no); return; }
+    if (sql().query("update chat_lines set item_id = 'arming' where id = ? and org_id = ? and item_id is null").run(waiting.id, org()).changes === 0) return;
+    const repo = kept[1]!, change = ownRepo(repo) ? changeOf(repo, kept[2]!) : null, by = signsAs();
+    if (!change) { await refuseMerge(a, m, id, "no_pull", NO_PULL); return; }
+    if (by === null) { await refuseMerge(a, m, id, "name_unusable", "Your sign-in name cannot be written in the signed record, so nothing was done. Ask an administrator for a name of letters, digits, spaces and . _ @ + -"); return; }
+    const r = await mergeDoor(ctx).arm({ change, head: kept[3]!, shown: "" }, repo, org(), by);
+    if (!r.ok) { await refuseMerge(a, m, id, r.code ?? "refused", r.say); return; }
+    act("merge", waiting.id, "armed", waiting.trace_id, change);
+    await say(a, m, id, r.say);
+  };
+  const startPlanned = async (a: ChatAdapter, m: ChatMention, id: string): Promise<void> => {
+    // only the newest line: a later yes must not start or merge one it replaced
+    const waiting = newestOf(a, m);
+    const kept = waiting?.kind === "merge" && waiting.item_id === null ? KEPT_MERGE.exec(waiting.text) : null;
+    if (kept) { await mergePlanned(a, m, id, waiting!, kept); return; }
+    const match = waiting?.kind === "start" && waiting.item_id === null ? START.exec(waiting.text) : null;
     if (!waiting || !match) { await say(a, m, id, "Nothing of yours waits for a yes in this thread."); return; }
     if (!ctx.queue) { await startHere(a, m, id, waiting, match); return; }
     if (sql().query("update chat_lines set item_id = 'starting' where id = ? and item_id is null").run(waiting.id).changes === 0) return;
@@ -221,7 +273,7 @@ export function mount(ctx: RouteCtx): void {
   };
   /** The lines of the thread belong to the work they led to. */
   const tie = (a: ChatAdapter, m: Pick<ChatMention, "channel" | "thread">, waiting: string, work: string, item: string): void => {
-    sql().query("update chat_lines set work = ?, item_id = ? where org_id = ? and adapter = ? and channel = ? and thread = ? and (id = ? or (item_id is null and kind != 'start'))").run(work, item, org(), a.name, m.channel, m.thread, waiting);
+    sql().query("update chat_lines set work = ?, item_id = ? where org_id = ? and adapter = ? and channel = ? and thread = ? and (id = ? or (item_id is null and kind not in ('start', 'merge')))").run(work, item, org(), a.name, m.channel, m.thread, waiting);
   };
   const pageOf = (work: string): string => (ctx.publicUrl ? `${ctx.publicUrl.replace(/\/+$/, "")}/#work/${encodeURIComponent(work)}` : `${work} on the Work page of the Hub`);
   /** A yes with the queue off: the work starts on this machine by the Start form's own road (routes/start.ts). The line is claimed with the name of its work, which is
@@ -266,7 +318,7 @@ export function mount(ctx: RouteCtx): void {
     if (doorOf(a.name)?.bot_id === m.chatUser) return;
     const id = `chl_${createHash("sha256").update(JSON.stringify([a.name, m.channel, m.thread, m.chatUser, m.at, m.text])).digest("hex").slice(0, 24)}`;
     const trace = traceOfAct(null, id);
-    const yes = /^yes[.!]?$/i.test(m.text), starting = yes || START.test(m.text) || /^start\b/i.test(m.text);
+    const yes = /^yes[.!]?$/i.test(m.text), starting = yes || MERGE.test(m.text) || START.test(m.text) || /^start\b/i.test(m.text);
     // a yes people say to each other, in a thread Loki has no line in, is not for Loki and is not kept
     if (yes && !sql().query("select id from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? limit 1").get(org(), a.name, m.channel, m.thread)) return;
     const isPublic = m.isPublic || (await a.publicChannel?.(m.channel, doorEnv(a))) === true;
@@ -286,7 +338,7 @@ export function mount(ctx: RouteCtx): void {
     }
     // from here on every check, cap and audit row is that person's
     const hub: MentionHub = { db, sqlite: sql(), act: (kind, target, result, traceId) => act(kind, target, result, traceId), unanswered: (why) => { noAnswer = why; }, from: "chat", readAt: " The Hub shows the reason in Settings, Connections, Chat." };
-    await takeMention(hub, { id, trace, text: m.text }, who, (text, kind) => say(a, m, id, text, kind), { yes: () => startPlanned(a, m, id), plan: (match) => planFor(a, m, id, match) });
+    await takeMention(hub, { id, trace, text: m.text }, who, (text, kind) => say(a, m, id, text, kind), { yes: () => startPlanned(a, m, id), plan: (match) => planFor(a, m, id, match), merge: (match) => offerMerge(a, m, id, match), yesMerges: () => newestOf(a, m)?.kind === "merge" });
   };
   /** Records an event before anything is done with it; false for one already seen, however it came in. */
   const fresh = (adapter: string, eventId: string): boolean =>
