@@ -1061,11 +1061,11 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const text = "only a finished run labelled TESTED with a sealed receipt can be marked ready";
     answer = () => json({ error: text, code: "not_ready_for_review" }, 409);
     let m = ""; await api.markReady("s", "r").catch((e: Error) => { m = e.message; });
-    eq(m, text, "the refusal message");
+    eq(m, `${text}. Reload the page to see where it stands.`, "the refusal message");
     if (!view(dec(), { msg: { t: m, bad: true } }).includes(text)) throw new Error("the refusal is not on the page");
     answer = () => json({ error: "the run has no GitHub pull request", code: "no_pull_request" }, 409);
     m = ""; await api.markReady("s", "r").catch((e: Error) => { m = e.message; });
-    eq(m, "the run has no GitHub pull request", "no pull request refusal");
+    eq(m, "the run has no GitHub pull request. Reload the page to see where it stands.", "no pull request refusal");
   });
   await leg("hub wiring: the running view's steer box posts { text } to steer and {} to stop-after-step, shows the 2000 cap, and only what the server allows", async () => {
     sent = []; answer = (s) => json(s.method === "GET" ? { feed: [], can_steer: true, why_not: null, can_stop_after_step: true } : { ok: true, id: "x", rev: 1, status: "received", feed: "" }, s.method === "GET" ? 200 : 202);
@@ -1321,7 +1321,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       eq(m, "per_run_usd must be a positive USD amount per run such as 5 or 5.50, or left empty for no cost cap", "a 400 throws the server's sentence");
       answer = () => json({ error: "a run is already starting" }, 409);
       m = ""; await api.startIssues({ repo: "acme/api", numbers: [11], where: "managed", per_run_usd: 5, parallel: 3 }).catch((e: Error) => { m = e.message; });
-      eq(m, "a run is already starting", "a 409 without issues throws");
+      eq(m, "a run is already starting. Reload the page to see where it stands.", "a 409 without issues throws");
       eq(li.answerText({ number: 1, status: "skipped", reason: null, code: "covered_by_pr" }), "Skipped: an open Loki pull request already covers it", "a reason from the code when none is sent");
     });
     await leg("repo issues U1 (repo change): the card is keyed by its repository, so another repository's page is a new card", () => {

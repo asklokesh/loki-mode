@@ -37,6 +37,7 @@ const BY_CODE: Readonly<Record<string, Words>> = {
   queue_off: ["This Hub does not hand work to runners.", "owner", "Turn the work queue on, or start from the machine that runs the Hub."], no_queue: ["This Hub does not hand work to runners.", "owner", "Turn the work queue on, or start from the machine that runs the Hub."],
   queue_quota: ["The organisation has reached its limit of open work.", "admin", "Wait for some to finish, or ask an admin to raise the limit."],
   job_changed: ["This changed while you were looking.", "you", "Reload and look again before you say yes."], contract_changed: ["This changed while you were looking.", "you", "Reload and look again before you say yes."],
+  refused: ["Loki did not do this.", "you", "Read the reason under Details, then try again."],
   view_exists: ["You already have a view with that name.", "you", "Pick another name."],
   stream_cap: ["Too many pages are following this at once.", "you", "Close one, then open this again."],
   write_failed: ["The Hub could not save this.", "owner", "Check the disk of the machine that runs the Hub, then try again."],
@@ -48,7 +49,7 @@ function byStatus(status: number): Words {
   if (status === 401) return NOT_SIGNED_IN;
   if (status === 403) return ["The Hub refused this.", "admin", "Ask an admin of your organisation, or the person who runs this Hub."];
   if (status === 404) return GONE;
-  if (status === 409) return ["This changed while you were looking.", "you", "Reload and try again."];
+  if (status === 409) return ["This cannot be done as things stand now.", "you", "Reload the page to see where it stands, then try again."];
   if (status === 413) return BY_CODE.body_too_large!;
   if (status === 429) return ["Too many requests came at once.", "you", "Wait a moment and try again."];
   if (status >= 500) return BY_CODE.internal!;

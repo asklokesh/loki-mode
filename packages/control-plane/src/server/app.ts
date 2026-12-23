@@ -197,7 +197,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (scoped && !opts.queue && (!sqlite.query("select 1 from local_repos where source_id = ?").get(source))) return c.json({ error: "a token can answer only a run of a repository on the Control Plane's machine", code: "source_not_local" }, 403);
     const d = runDetail(db, source, run);
     if (!d) return c.json({ error: "run not found", code: "run_not_found" }, 404);
-    if (!d.blocked_question) return c.json({ error: "run is not blocked on a question" }, 409);
+    if (!d.blocked_question) return c.json({ error: "This run is not waiting on a question any more. Reload the page to see where it stands." }, 409);
     const by = scoped ? { by: actor.label, from: "hub" as const } : stopOf(body); // #956: chat and the tracker name the person who answered
     c.set("answeredBy" as never, by as never);
     const decide = body?.decide === true; // #746 Let Loki decide: a structured flag, never answer text

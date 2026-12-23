@@ -187,12 +187,21 @@ export async function explainHttp(status: number, serverMessage?: string, code?:
   return "The control service could not complete this request. Reload this page and try again.";
 }
 
-/** Throws HttpError for a non-ok response, reading an {error, code, repo} body when there is one. */
+/** A refusal (409) always says what to do next: one whose sentence names no step gets the general one. The CLI's own refusal of a start (cli_refused) is
+ *  left as it came, for the start form words it (lib/issues.ts plainRefusal). */
+export function refusalSentence(m: string): string {
+  const said = m.trim();
+  if (/\b(again|instead|first|then|pick|choose|change it|check the|open|ask|wait|sign in|reload|press|look|send|remove|add|turn it|answer it|use|run loki)\b|run `/i.test(said)) return said;
+  return `${/[.!?]$/.test(said) ? said : `${said}.`} Reload the page to see where it stands.`;
+}
+
+/** Throws HttpError for a non-ok response, reading an {error, code, repo} body when there is one; a route that answers with say or message alone is read too. */
 export async function failIfNotOk(res: Response): Promise<void> {
   if (res.ok) return;
   const j = (await res.clone().json().catch(() => ({}))) as Record<string, unknown>;
   const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-  throw new HttpError(res.status, await explainHttp(res.status, str(j.error), str(j.code), str(j.repo)), str(j.code), partsOf(j));
+  const said = str(j.error) ?? str(j.say) ?? str(j.message), code = str(j.code), sentence = await explainHttp(res.status, said, code, str(j.repo));
+  throw new HttpError(res.status, res.status === 409 && said && code !== "cli_refused" ? refusalSentence(sentence) : sentence, code, partsOf(j));
 }
 
 export async function get<T>(path: string): Promise<T> {

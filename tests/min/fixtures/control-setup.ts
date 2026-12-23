@@ -56,6 +56,12 @@ await leg("a #token= link signs a signed-out browser in; over a live kept sign-i
     status = 401; ok((await open("second")) === "second" && reloads === 1, "a dead kept token blocks the link");
   } finally { [g.localStorage, g.sessionStorage, g.location, g.history, g.fetch] = was; }
 });
+await leg("a refused request reaches the person as a sentence with a next step, also from a route that answers with say alone", async () => {
+  const api = await import(join(ui, "api.ts"));
+  const said = async (body: unknown): Promise<string> => (await api.failIfNotOk(new Response(JSON.stringify(body), { status: 409 })).then(() => null, (e: unknown) => (e as Error).message)) ?? "no error";
+  for (const [body, want] of [[{ ok: false, say: "An update of this pull request is running now." }, "An update of this pull request is running now. Reload the page to see where it stands."],
+    [{ success: false, message: "Run x is not paused" }, "Run x is not paused. Reload the page to see where it stands."], [{ error: "this run is still running; stop it first", code: "still_running" }, "this run is still running; stop it first"], [{ error: "the CLI said no", code: "cli_refused" }, "the CLI said no"]] as const) { const got = await said(body); ok(got === want, `got "${got}" want "${want}"`); }
+});
 await leg("U1 not set up: the sentence, what it can run, the three steps in order, the file byte for byte, and GitHub's page with the file filled in", () => {
   const h = card();
   for (const x of [h, card({ fit: null })]) { has(x, 'It can run vitest, jest, pytest and bun tests. With other tests it says "No proof".', "which GitHub may charge for on private repositories"); ok(words(x).indexOf("It can run vitest") < words(x).indexOf("Add this file"), "what it can run comes after the steps"); }
