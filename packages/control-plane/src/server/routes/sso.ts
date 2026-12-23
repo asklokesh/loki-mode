@@ -426,23 +426,10 @@ function mountPages(app: Hono, db: Db): void {
     }
   });
   // ---- a sign-in link for a member who is already in (the way back): one use, taken back like an invite ----
-  // Opening it only shows a page: a chat preview or a mail scanner that fetches the address spends nothing. The button on that page posts, and that signs in.
-  /** The link's row and person while it can still be used, else why not. */
-  const linkOf = (token: string): { inv: Invite; user: string } | { why: "invite_used" | "not_allowed"; detail: string } => {
-    const inv = inviteOf(db, token, true), user = inv ? forUser(db, inv.id) : null;
-    if (!inv || !user || inviteState(inv, Date.now()) !== "open") return { why: "invite_used", detail: "" };
-    return isRequired(db, inv.orgId) ? { why: "not_allowed", detail: "Company sign-in is required here, so there are no sign-in links." } : { inv, user };
-  };
   app.get("/link/:token", (c) => {
-    const at = linkOf(c.req.param("token"));
-    return "why" in at ? back(c, at.why, at.detail) : c.redirect(`/#link/${encodeURIComponent(c.req.param("token"))}`, 302);
-  });
-  app.post("/link/:token", async (c) => {
-    const head = { "cache-control": "no-store", "referrer-policy": "no-referrer" }, no400 = (error: string, code: string): Response => c.json({ error, code }, 400, head);
-    if (!(await readJson(c))) return no400("Open the link and press Sign in.", "bad_input");
-    const at = linkOf(c.req.param("token")), now = new Date();
-    if ("why" in at) return no400(at.detail || "This link was already used, taken back, or is too old.", at.why);
-    const { inv, user } = at;
+    const inv = inviteOf(db, c.req.param("token"), true), now = new Date(), user = inv ? forUser(db, inv.id) : null;
+    if (!inv || !user || inviteState(inv, now.getTime()) !== "open") return back(c, "invite_used");
+    if (isRequired(db, inv.orgId)) return back(c, "not_allowed", "Company sign-in is required here, so there are no sign-in links.");
     try {
       const made = db.transaction((t) => {
         const tx = t as unknown as Db;
@@ -452,11 +439,11 @@ function mountPages(app: Hono, db: Db): void {
         return openSession(tx, inv.orgId, user, "link", now);
       });
       audit(db, { actor: `user:${user}@${inv.orgId}`, kind: "link.use", target: inv.id, result: "ok", detail: `role ${inv.role}`, org: inv.orgId });
-      return c.json({ token: made.token }, 200, head);
+      return signedInPage(c, made.token, "");
     } catch (e) {
       if (!(e instanceof TenancyError)) throw e;
       audit(db, { actor: "service:invite", kind: "link.use", target: inv.id, result: "refused", detail: e.message, org: inv.orgId });
-      return no400(`You are not in: ${e.message}.`, "refused");
+      return back(c, /no longer has access/.test(e.message) ? "ended" : "invite_used", e.message);
     }
   });
   // ---- the way in, found by the work e-mail address: by domain only, and the answer has one shape for every address ----

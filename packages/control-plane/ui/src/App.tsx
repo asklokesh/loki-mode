@@ -1,7 +1,7 @@
 // The whole UI: load the runs once, pick the pane from the address, draw it inside the shell. "Search or do anything" opens on K and Cmd or Ctrl K.
 import { useEffect, useRef, useState } from "react";
 import { RepoUnknown, Shell } from "./components/Shell";
-import { afterSignIn, AllowBrowser, ConnectComputer, Join, LinkIn, NoRights, Restarting, SignIn } from "./components/SignIn";
+import { afterSignIn, AllowBrowser, ConnectComputer, Join, NoRights, Restarting, SignIn } from "./components/SignIn";
 import Setup from "./components/Setup";
 import { WorkList } from "./components/WorkList";
 import { WorkDetail, WorkPage } from "./components/WorkDetail";
@@ -110,7 +110,6 @@ export function App() {
   useEffect(() => { if (route.hub === "signin" && !d.signedOut && !d.loading && !d.restarting && !why) location.hash = afterSignIn(q["to"]); }, [route.hub, d.signedOut, d.loading, d.restarting, why, q["to"]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (route.hub === "join" && route.code) return <Join token={route.code} />;
-  if (route.hub === "link" && route.code) return <LinkIn token={route.code} />;
   // No answer, 502 and 503 are the Hub starting again: that page comes back by itself and nobody is signed out for it.
   if ((d.restarting && d.runs.length === 0) || door.restarting) return <Restarting />;
   if (d.forbidden) return <NoRights role={me?.role ?? null} org={me?.org_name ?? me?.org ?? null} />;
