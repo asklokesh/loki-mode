@@ -83,6 +83,7 @@ const attempts: { repo: string; n: number; registered: boolean }[] = [];
 const startLog: { repo: string; libGood: boolean }[] = [];
 const failFirst = new Set<string>();                       // repositories whose first try ends FAILED
 const stopped: string[] = [], undone: string[] = [];
+const merged = new Set<string>();                          // repositories whose pull request the owners merged
 let killAfterRun: string | null = null, dieBeforeRun: string | null = null, frozen = false, wave1Wait = false;
 let tick = 0;
 const T0 = Date.parse("2026-12-22T09:00:00Z");
@@ -117,7 +118,7 @@ function makeDeps(ask: Deps["ask"], opts: { keepRunning?: boolean } = {}): Deps 
       const r = runs.get(key(rec_.changeIdOf(rec.id, item.repo), t.n));
       if (!r) return { ended: false, source_id: null, run_id: null, label: null, pr_url: null, pr_state: null, cost_usd: null, waits: null };
       if (opts.keepRunning && r.repo !== "oldlog") return { ended: false, source_id: "src", run_id: `run-${r.repo}-${r.n}`, label: null, pr_url: null, pr_state: null, cost_usd: null, waits: null };
-      return { ended: true, source_id: "src", run_id: `run-${r.repo}-${r.n}`, label: r.label, pr_url: `https://example.invalid/${r.repo}/pull/${r.n}`, pr_state: "open", cost_usd: 0.5, waits: null };
+      return { ended: true, source_id: "src", run_id: `run-${r.repo}-${r.n}`, label: r.label, pr_url: `https://example.invalid/${r.repo}/pull/${r.n}`, pr_state: merged.has(r.repo) ? "merged" : "open", cost_usd: 0.5, waits: null };
     },
     stop: async (_rec, item) => { stopped.push(item.repo); },
     story: async (_rec, item, t) => ({ repo: item.repo, run_id: `run-${item.repo}-${t.n}`, label: t.label, did: ["changed oldlog.write( to log.info("], tripped: item.repo.startsWith("svc-") ? ["the logger needs a level as its first argument"] : [] }),
@@ -195,6 +196,9 @@ const approve = await machine.act(rec, { act: "way", approve: true }, ana, deps,
 say("M5 the way is approved under the person's name", approve.ok && rec.way!.approved_by?.id === "ana" && !!rec.way!.approved_at, [approve, rec.way?.approved_by]);
 const late = await machine.act(rec, { act: "way", text: "something else" }, ana, deps, null);
 say("R7 the way cannot be edited after approval", !late.ok && late.status === 409, late);
+await settle(rec, deps);
+say("M2 the users wait until the library is merged, and no run of theirs has started", rec.stage === "held" && rec.held?.kind === "waits_merge" && rec.held.repos.join() === "oldlog" && rec.items.every((i) => i.wave === 0 || i.tries.length === 0), [rec.stage, rec.held]);
+merged.add("oldlog");                                      // its owners merge it
 await settle(rec, deps);
 say("M6 a wave with one FAILED holds and names it", rec.stage === "held" && rec.held?.repos.includes(wave1[0]!) === true, [rec.stage, rec.held]);
 const undecided = await machine.act(rec, { act: "go" }, ana, deps, null);
@@ -338,7 +342,7 @@ try {
 const empty = join(co, "empty-home");
 mkdirSync(empty, { recursive: true });
 const none = cli(["wide", TEXT], empty);
-say("R6 with nothing connected the command says how to connect and exits not 0", none.rc !== 0 && /Connect repositories first: loki knowledge add/.test(none.out), none);
+say("R6 with nothing connected the command says how to connect and exits not 0", none.rc !== 0 && /Add repositories first: loki knowledge add/.test(none.out), none);
 say("R6 and wrote nothing", !existsSync(join(empty, ".loki", "wide")), 0);
 
 // ===== the Hub =====
@@ -378,9 +382,12 @@ const refusedGo = await call("POST", `/v1/wide/${wid}/scope`, "owner-token", { g
 say("R2 go with a repository unsure is 400 unsure_left and names them", refusedGo.status === 400 && refusedGo.body?.code === "unsure_left" && (refusedGo.body?.repos ?? []).length > 0, refusedGo);
 const blank = await call("POST", "/v1/wide", "owner-token", { text: "   " });
 say("R7 an empty change is refused", blank.status === 400, blank);
-const unconnected = createApp({ dbPath: join(scratch, "bare.db"), token: "owner-token", loopbackOnly: true, owner: "me", repoDir: join(REPOS, "svc-01"), startBin: "loki", spawnImpl, answerDir: join(scratch, "answers") }) as any;
+const companyHome = process.env["HOME"];                 // a Hub that knows no repository has a HOME that knows none either
+process.env["HOME"] = empty;
+const unconnected = createApp({ dbPath: join(scratch, "bare.db"), token: "owner-token", loopbackOnly: true, owner: "me", repoDir: empty, startBin: "loki", spawnImpl, answerDir: join(scratch, "answers") }) as any; // its own folder is no repository, so it knows none
 const nothing = await call("POST", "/v1/wide", "owner-token", { text: TEXT }, unconnected);
 say("R6 with nothing connected the route answers 409 nothing_connected with the sentence", nothing.status === 409 && nothing.body?.code === "nothing_connected" && /Add repositories first: open Repositories and press Add many/.test(nothing.body?.error ?? ""), nothing);
+process.env["HOME"] = companyHome;
 const edited = await call("POST", `/v1/wide/${wid}/scope`, "owner-token", { text: "another sentence" });
 const after2 = rec_.load({ id: wid, org: null }) as Rec | null;
 say("R7 the text of a change is not an input of any route", after2?.text === TEXT && edited.status !== 500, [edited.status, after2?.text]);

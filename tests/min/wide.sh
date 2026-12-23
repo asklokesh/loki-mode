@@ -58,19 +58,25 @@ case "$out" in *"PASS "*) ;; *) bad "fixture printed no leg" ;; esac
 
 # The command line on the same company, with no Hub and no model (LOKI_JUDGE=off): the signs of the sentence itself are searched, so every repository with a hit is
 # unsure and nothing starts. One loki per call, a throwaway HOME, no control plane.
+# The legs above left a Hub store with finished runs in the company's HOME, so these legs write a second company: a machine with no Hub and no finished run.
+CO="$T/company-cli"
+bash "$ROOT/tests/fixtures/wide/make_company.sh" "$CO" >/dev/null 2>&1 || bad "company: the second one, for the command line legs, was not written"
 wl() { HOME="$CO/home" LOKI_CONTROL=0 LOKI_JUDGE=off LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" wide "$@"; }
-sources="$(HOME="$CO/home" LOKI_CONTROL=0 LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" knowledge list --json 2>/dev/null | grep -c '"kind": *"code"')"
-[ "$sources" = 40 ] && ok "F1: one add of the folder connected all 40 (not forty single adds)" || bad "F1: $sources code sources after one add of the folder, not 40"
 made="$(wl "replace every call of oldlog.write( with log.info(" --no-wait 2>&1)"; wrc=$?
 wid="$(printf '%s\n' "$made" | grep -o 'wc-[0-9a-f]\{12\}' | head -1)"
 [ "$wrc" = 0 ] && [ -n "$wid" ] && ok "F7: a change was made from the command line with no Hub: $wid" || bad "F7: loki wide gave exit $wrc: $(printf '%s' "$made" | tail -2 | tr '\n' ' ')"
 if [ -n "$wid" ]; then
     js="$(wl show "$wid" --json 2>&1)"
     head="$(printf '%s' "$js" | bun -e 'const j=JSON.parse(await Bun.stdin.text());process.stdout.write(typeof j.headline==="string"?j.headline:"")' 2>/dev/null)"
+    sources="$(printf '%s' "$js" | bun -e 'const j=JSON.parse(await Bun.stdin.text());process.stdout.write(String(j.counts.sources))' 2>/dev/null)"
+    [ "$sources" = 40 ] && ok "F1: one add of the folder connected all 40 (not forty single adds)" || bad "F1: $sources sources after one add of the folder, not 40"
     [ -n "$head" ] && ok "F7: show --json carries one headline" || bad "F7: show --json has no headline"
     txt="$(wl show "$wid" 2>&1)"
     case "$txt" in *"$head"*) ok "F7: the printed show holds the same headline as --json" ;; *) bad "F7: printed headline differs from the json one: $head" ;; esac
     case "$head" in *"not searched again yet"*) ok "F7: before a look the headline says it was not searched again" ;; *) bad "F7: headline before a look: $head" ;; esac
+    # With no model nothing is in scope, and a plan is printed only for what is: a person puts two in first.
+    wl scope "$wid" --in oldlog --in svc-01 --why "the old call is in its code" >/dev/null 2>&1
+    txt="$(wl show "$wid" 2>&1)"
     case "$txt" in *"No figure yet"*) ok "F4: no finished run on this machine: the plan says no figure yet" ;; *) bad "F4: the plan words are missing: $(printf '%s' "$txt" | grep -i 'plan' | head -2)" ;; esac
     case "$txt" in *"nobody is told until you approve the way"*) ok "F4: the plan says the first ones are drafts and nobody is told" ;; *) bad "F4: the draft sentence is missing" ;; esac
     lk="$(wl look "$wid" 2>&1)"; lrc=$?
@@ -78,7 +84,7 @@ if [ -n "$wid" ]; then
     after="$(wl show "$wid" --json 2>&1 | bun -e 'const j=JSON.parse(await Bun.stdin.text());process.stdout.write(`${j.left?j.left.places:"none"}|${j.headline}`)' 2>/dev/null)"
     case "$after" in none*|*"not searched again yet"*) bad "F7: after look the record still has no search: $after" ;; *) ok "F7: after look the record holds where the old way is: ${after%%|*} places" ;; esac
     r="$(wl ready "$wid" 2>&1)"; rrc=$?
-    [ "$rrc" = 0 ] && case "$r" in *"No pull request was marked ready"*) ok "F6: ready with nothing verified marks nothing and says so" ;; *) bad "F6: ready said: $r" ;; esac || bad "F6: ready exit $rrc: $r"
+    [ "$rrc" = 1 ] && case "$r" in *"marked ready once the way is approved"*) ok "F6: ready before the way is approved is refused and says why" ;; *) bad "F6: ready said: $r" ;; esac || bad "F6: ready exit $rrc: $r"
     r="$(LOKI_AGENT_ROLE=builder LOKI_AGENT_ID=run/s1 wl ready "$wid" 2>&1)"; rrc=$?
     [ "$rrc" = 4 ] && ok "F6: ready by an agent seat is refused (exit 4)" || bad "F6: an agent seat got exit $rrc from ready"
     r="$(LOKI_AGENT_ROLE=builder LOKI_AGENT_ID=run/s1 wl go "$wid" --others 2>&1)"; rrc=$?
