@@ -7,7 +7,7 @@ import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
 import { actOnGoal, getPrState, getRunDetail, giveGrant, HttpError, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type PrStates, type QuestionCard as Card } from "../api";
 import { useAct, useStartWatch } from "../lib/data";
 import { useLive } from "../lib/touch";
-import { duration, goalWait, labelWord, safeHttpsHref, type GoalRow } from "../lib/model";
+import { duration, goalWait, safeHttpsHref, type GoalRow } from "../lib/model";
 import { hubGet, labelText, usd } from "../lib/pages";
 import { href, useRoute } from "../lib/router";
 import { GitHubCard } from "./GitHubCard";
@@ -146,8 +146,8 @@ const resultOf = (p: GoalPart): string | null => { const l = p.run?.label ?? p.l
 /** A line counted as proven whose proof the Hub found changed after it was sealed. */
 const brokenProof = (g: Goal, l: GoalLine): boolean => l.state === "proven" && !!l.proven_by && tampered(partOf(g, l.proven_by.part, l.proven_by.receipt));
 const tampered = (p: GoalPart | undefined): boolean => /^TAMPERED/i.test(p ? resultOf(p) ?? "" : "");
-/** The Proof mark of a result label (the one display mapper, lib/model.ts labelWord); a label with no mark of its own is a Tag with its words. */
-const ResultMark = ({ label }: { label: string }) => { const p = proofWord(labelWord(label)); return p ? <Proof label={p} /> : <Tag>{labelText(label)}</Tag>; };
+/** The Proof mark of a result label (the one display mapper, lib/model.ts through labelText); a label with no mark of its own is a Tag with its words. */
+const ResultMark = ({ label }: { label: string }) => { const p = proofWord(labelText(label)); return p ? <Proof label={p} /> : <Tag>{labelText(label)}</Tag>; };
 /** What came of an act, as a note; focus goes to it when the sender asks, so a screen reader hears it. */
 const Told = ({ t, bad, hold }: { t: string; bad: boolean; hold?: RefObject<HTMLDivElement | null> }) => <div ref={hold} tabIndex={-1}><Note tone={bad ? "bad" : "ok"}>{t}</Note></div>;
 /** One section of the goal's page. */

@@ -37,17 +37,7 @@ const COMMENT_JQ = '[.[] | {id, bot: (.user.type == "Bot" or .performed_via_gith
 const OWN_MARK = "<!-- loki", OFF = "Turn on Backlog in Settings, Connections first.";
 const OTHER_SAY = "A comment on the issue is from somebody outside the repository's members, so Loki did not use it.";
 const WEEK_MS = 7 * 24 * 3_600_000, WROTE_EVERY_MS = 2 * 60_000;
-/** Words Loki posts on a pull request with no "<!-- loki" mark (workspace/comment.ts outside a run, `loki ci --github-comment`): they never count, or Loki could start itself. */
-const UNMARKED = /^Loki workspace `|## Loki CI Quality Report|^Loki CI report generation failed/;
 type Ran = { source: string; run: string; issue: string; pr: string; provider: string | null };
-/** The code host with Loki's unmarked words emptied in the plain comments of a pull request; the comment stays, so a full page still reads as full. */
-const withoutOwn = (gh: GhRunner): GhRunner => async (args) => {
-  const r = await gh(args);
-  if (r.code !== 0 || !args.some((x) => /\/issues\/\d+\/comments/.test(x))) return r;
-  let list: unknown;
-  try { list = JSON.parse(r.stdout); } catch { return r; }
-  return Array.isArray(list) ? { ...r, stdout: JSON.stringify(list.map((c) => (UNMARKED.test(String((c as { body?: unknown } | null)?.body ?? "")) ? { ...c, body: "" } : c))) } : r;
-};
 type Comment = { id: number; bot?: boolean; url: string; body: string; by: string; login: string; at: string };
 type Waiting = { source: string; run: string; ref: string; origin: string | null; asked: string };
 type Answered = { source: string; issue: string; url: string | null; by_login: string; at: string; used: number; asked: string | null };
@@ -260,7 +250,7 @@ export function mount(ctx: RouteCtx): void {
       if (!may()) return;
       readAt.set(key, Date.now());
       let wrote: Awaited<ReturnType<typeof wroteOf>>;
-      try { wrote = await wroteOf(withoutOwn(gh), m[1]!, Number(m[2])); } catch { wait(key, UNREAD); continue; }
+      try { wrote = await wroteOf(gh, m[1]!, Number(m[2])); } catch { wait(key, UNREAD); continue; }
       if (!wrote) continue;
       const t = may();
       if (!t) return;

@@ -25,7 +25,7 @@ const sortedKeys = (...sets: Array<Iterable<string>>): string[] => [...new Set(s
 
 export function render(wsName: string, runId: string, repo: string, ev: Evidence, links?: Record<string, PrLink>): string {
   const heads = ev.heads ?? {}, outcomes = ev.outcomes ?? {};
-  const lines = [`Loki workspace \`${wsName}\` run \`${runId}\``, "", `Integration: **${verdict(ev)}** (exit code ${ev.exit_code === null || ev.exit_code === undefined ? "None" : ev.exit_code})`, "", "| Repo | Outcome | Head SHA |", "| --- | --- | --- |"];
+  const lines = ["<!-- loki-workspace -->", `Loki workspace \`${wsName}\` run \`${runId}\``, "", `Integration: **${verdict(ev)}** (exit code ${ev.exit_code === null || ev.exit_code === undefined ? "None" : ev.exit_code})`, "", "| Repo | Outcome | Head SHA |", "| --- | --- | --- |"];
   for (const r of sortedKeys(Object.keys(heads), Object.keys(outcomes))) {
     const o = outcomes[r] ?? "unknown";
     lines.push(`| ${r}${r === repo ? " (this PR)" : ""} | ${o === "ok" ? "ok" : String(o).replace(/\|/g, "/")} | ${heads[r] || "none"} |`);

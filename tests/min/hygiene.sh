@@ -563,4 +563,13 @@ vn_n="$(printf '%s\n' "$vn_listed" | sed '/^$/d' | wc -l | tr -d ' ')"
 [ -z "$vn_gone" ] && ok "every listed file still names a vendor" || bad "a listed file no longer names a vendor, remove it from the list and lower the count: $(printf '%s' "$vn_gone" | tr '\n' ' ')"
 [[ "$vn_count" =~ ^[0-9]+$ ]] && [ "$vn_n" -le "$vn_count" ] && ok "the list holds $vn_n files, no more than its first line ($vn_count)" || bad "the list holds $vn_n files, more than its first line says ($vn_count)"
 
+# ---- Every test file parses: a file cut short by a merge runs none of its rows and looks like a file with no rows.
+# Planted defect: delete the last line of tests/min/fixtures/control-hub.ts.
+echo "TEST: every test file parses"
+(cd "$ROOT" && bun -e '
+const T = { ts: new Bun.Transpiler({ loader: "ts" }), tsx: new Bun.Transpiler({ loader: "tsx" }) }; let n = 0, bad = "";
+for (const f of new Bun.Glob("tests/min/**/*.{ts,tsx}").scanSync(".")) { n++; try { T[f.endsWith("x") ? "tsx" : "ts"].transformSync(await Bun.file(f).text()); } catch { bad += ` ${f}`; } }
+console.log(bad || (n > 100 ? "ok" : `only ${n} files read`));') > "$T/parse.txt" 2>&1
+[ "$(cat "$T/parse.txt")" = ok ] && ok "every test file parses" || bad "a test file does not parse: $(head -c 300 "$T/parse.txt")"
+
 finish

@@ -27,7 +27,7 @@ def verdict(ev):
 
 def render(ws_name, run_id, repo, ev, links=None):
     heads = ev.get("heads") or {}
-    lines = ["Loki workspace `%s` run `%s`" % (ws_name, run_id), "",
+    lines = ["<!-- loki-workspace -->", "Loki workspace `%s` run `%s`" % (ws_name, run_id), "",
              "Integration: **%s** (exit code %s)" % (verdict(ev), ev.get("exit_code")), "",
              "| Repo | Outcome | Head SHA |", "| --- | --- | --- |"]
     outcomes = ev.get("outcomes") or {}

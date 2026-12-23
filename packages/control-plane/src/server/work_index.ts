@@ -20,7 +20,7 @@ import { goalOfChange } from "./routes/programs.ts";
 import { folderSources } from "./routes/workspace.ts";
 import { derive, eventsOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
 
-export const INDEX_VERSION = "3"; // 3: ready needs a counted line, as the merge does, so stored rows are made again
+export const INDEX_VERSION = "4"; // 4: a changed record reads Failed on every page, so stored rows are made again
 export const STATES = ["queued", "running", "waiting", "ready", "merged", "closed"] as const;
 export type WorkState = (typeof STATES)[number];
 export const CLOSED_BECAUSE = ["stopped", "done", "given_up", "pr_closed", "seen"] as const;
@@ -41,7 +41,7 @@ const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ?
 export const PROOF_WORDS: Readonly<Record<string, string>> = { verified: "Verified", tested: "Tested", not_proven: "Not proven", failed: "Failed", not_checked: "Not checked yet" };
 export function proofLabel(verdict: string, ended: boolean): ProofLabel {
   const v = verdict.toUpperCase();
-  return !ended ? "not_checked" : /^(VERIFIED|ALREADY_SATISFIED)/.test(v) ? "verified" : v.startsWith("TESTED") ? "tested" : v.startsWith("FAILED") ? "failed" : /^(NOT_PROVEN|SPEC_CONFLICT|UNVERIFIED|TAMPERED)/.test(v) ? "not_proven" : "not_checked";
+  return !ended ? "not_checked" : /^(VERIFIED|ALREADY_SATISFIED)/.test(v) ? "verified" : v.startsWith("TESTED") ? "tested" : /^(FAILED|TAMPERED)/.test(v) ? "failed" : /^(NOT_PROVEN|SPEC_CONFLICT|UNVERIFIED)/.test(v) ? "not_proven" : "not_checked";
 }
 /** Whether this Hub checked the signature of a run's record. */
 export type SigState = "checked" | "not_checked";

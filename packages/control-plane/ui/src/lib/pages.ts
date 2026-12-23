@@ -15,7 +15,7 @@ export async function hubGet<T>(path: string): Promise<T> {
 export interface DoctorCheck { name: string; status: "pass" | "warn" | "fail"; detail: string }
 
 /** The words on a chip: one of the four labels through the one display mapper (lib/model.ts labelWord), RUNNING, or "no label". */
-export const labelText = (label: string | null | undefined): string => labelWord(label) || "NO LABEL";
+export const labelText = (label: string | null | undefined): string => (/^VERIFIED \(SIGNATURE NOT CHECKED\)$/i.test(label ?? "") ? "VERIFIED, SIGNATURE NOT CHECKED HERE" : labelWord(label) || "NO LABEL");
 
 export const usd = (n: number): string => moneyText(n);
 /** The caption under Pieces of work: only the counts that are not zero, as the server counted them. */

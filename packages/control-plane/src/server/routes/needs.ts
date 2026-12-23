@@ -567,6 +567,8 @@ function gated(ctx: RouteCtx, cards: Need[]): Need[] {
   });
 }
 
+/** What Loki wrote on a pull request before those texts carried its mark. */
+const OLD_OWN = /^Loki workspace `|## Loki CI Quality Report|^Loki CI report generation failed/;
 /** What waits to be answered on one open pull request, read the way `loki address` reads it: review threads, review summaries and plain comments of
  *  people with write access. Nobody else is counted and none of their words are kept. */
 export async function wroteOf(gh: GhRunner, repo: string, num: number): Promise<Wrote | null> {
@@ -581,7 +583,7 @@ export async function wroteOf(gh: GhRunner, repo: string, num: number): Promise<
   const issueComments: Rec[] = [];
   for (let page = 1; ; page++) {
     const got = JSON.parse(await read(["api", `repos/${repo}/issues/${num}/comments?per_page=100&page=${page}`])) as Rec[];
-    issueComments.push(...got);
+    issueComments.push(...got.filter((c) => !OLD_OWN.test(String(c["body"] ?? ""))));
     if (got.length < 100) break;
   }
   const known = new Map<string, boolean>(), can = (login: string): Promise<boolean> => canWrite(gh, repo, login, known);
