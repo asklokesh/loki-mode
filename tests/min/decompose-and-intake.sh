@@ -2657,6 +2657,14 @@ loki_cmd 2 "the next step ran" sh -c 'echo second'
 EOF
 PB11="$(LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 pb_hung)"
 case "$PB11" in "1|the tool answers|0|1|unmet|lead|"*"|1|brief") ok "hung step: a step the watch stopped is one not_run (named), never a failed check; the next step still ran; its line reads unmet with the reason could not run: it stopped working" ;; *) bad "a hung step gave: $PB11" ;; esac
+# The same hang inside loki_watch inside loki_cmd is the same step that could not run, not a failed check.
+pb_script <<EOF
+loki_cmd 1 "the tool answers" loki_watch sh -c 'exec "\$0" -e "setInterval(() => {}, 1000)"' "$(command -v bun)"
+loki_cmd 1 "the folder is there" test -d "\$R"
+loki_cmd 2 "the next step ran" sh -c 'echo second'
+EOF
+PB12="$(LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 pb_hung)"
+case "$PB12" in "1|the tool answers|0|1|unmet|lead|"*"|1|brief") ok "hung step: a command loki_watch stopped inside loki_cmd is one not_run, never a failed check" ;; *) bad "a hung step inside loki_watch gave: $PB12" ;; esac
 # HUNG-NOT-SLOW: loki_watch gives a session's own command the same watch: a command that works ends with its own exit code and output, one that stopped working is stopped (its group only)
 # and ends with exit 125 and one line naming what it waited on. Plant: loki_watch without the 125 return (the hung leg reads 0).
 ROOT="$ROOT" PBRUN="$PBRUN" bun --no-env-file --config=/dev/null -e 'const p = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"); await Bun.write(process.env.PBRUN + "/watch-check.sh", p.PROOF_HELPER_SH);'

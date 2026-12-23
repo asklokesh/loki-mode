@@ -255,6 +255,8 @@ loki_watch() {
   of="$(mktemp "\${TMPDIR:-/tmp}/lpw.XXXXXX")" || { "$@"; return $?; }
   _lrun "$of" "$@"
   cat "$of" 2>/dev/null; rm -f "$of"
+  # Inside a loki_cmd step the stop is told to that step, which then could not run; its 125 would otherwise read as a failed check.
+  if [ -n "$_LR_HUNG" ] && [ -n "\${_LR_MARK:-}" ]; then printf '%s\\n%s\\n' "$_LR_HUNG" "$_LR_WAIT" > "$_LR_MARK" 2>/dev/null; fi
   if [ -n "$_LR_HUNG" ]; then echo "loki_watch: could not run: it stopped working (no output, no processor time and no child process at work for $_LR_HUNG s); it was waiting on \${_LR_WAIT:-nothing Loki could see}" >&2; return 125; fi
   return "$_LR_RC"
 }
@@ -270,7 +272,10 @@ loki_cmd() {
   t0="$(date +%s)"; _lstep "start $n $t0 $(printf '%s' "$what" | tr '\\n' ' ')"
   # LOKI_STEP_MAX_S (a positive number of seconds) limits this one command: its own process group is stopped when the time is up. Unset: no limit.
   if of="$(mktemp "\${TMPDIR:-/tmp}/lpo.XXXXXX")"; then
-    _lrun "$of" "$@"; rc="$_LR_RC"; out="$(cat "$of" 2>/dev/null)"; rm -f "$of"
+    export _LR_MARK="$of.hung"; _lrun "$of" "$@"; rc="$_LR_RC"; out="$(cat "$of" 2>/dev/null)"; rm -f "$of"
+    # A loki_watch inside the command stopped a part that had stopped working, and the command did not pass: the step could not run, as when this watch stops it.
+    if [ -z "$_LR_HUNG" ] && [ "$rc" != 0 ] && [ -f "$_LR_MARK" ]; then { read -r _LR_HUNG; read -r _LR_WAIT; } < "$_LR_MARK"; fi
+    rm -f "$_LR_MARK"; unset _LR_MARK
   else
     _LR_LATE=""; _LR_HUNG=""; out="$("$@" 2>&1)"; rc=$?
   fi
@@ -1083,7 +1088,7 @@ export function ownProofOf(head: ProofCheck[], control: ProofCheck[], without: P
  *  counts, one more run on the change without what it made up beside itself (withoutMadeUp). `builds`: the build commands of the packages that own those files, tried only when
  *  no step fails without them. Null when it is off or there is nothing to run. Never throws, never touches the working tree. */
 export async function proofWithoutChange(repoDir: string, runDir: string, baseSha: string | undefined, head: ProofRerun | null, revert: readonly { path: string; added: boolean }[], builds: readonly { cmd: string; cwd: string }[], signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env, opts: { readersCount?: boolean; judge?: StepJudge; stubs?: readonly { path: string; text: string }[]; madeUp?: readonly { path: string; text: string }[] } = {}): Promise<OwnProof | null> {
-  if (!ownProofOn(env) || !proofRerunOn(env) || !baseSha || !head || head.refused || head.exit !== 0 || head.failed > 0 || !head.checks?.some((c) => c.ok && c.real) || revert.length === 0 || (!opts.judge && !revert.some((f) => !f.added))) return null;
+  if (!ownProofOn(env) || !proofRerunOn(env) || !baseSha || !head || head.refused || head.exit !== 0 || head.failed > 0 || head.not_run_hung || !head.checks?.some((c) => c.ok && c.real) || revert.length === 0 || (!opts.judge && !revert.some((f) => !f.added))) return null;
   let text = ""; try { text = readFileSync(withheldFile(runDir, PROOF_SCRIPT), "utf8"); } catch { return null; }
   const no = (why: string, seconds = 0): OwnProof => ({ ok: false, steps: [], cmds: [], why, seconds, checks_without: 0, checks_control: 0 });
   let total = 0;
