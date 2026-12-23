@@ -479,6 +479,8 @@ if command -v helm >/dev/null 2>&1; then
     check "helm lint: a values file valid before the profiles (profile: prod, airgap: true, string switches)" helm lint "$H" -f "$T/old-values.yaml"
     t="$(helm template rel "$H" -f "$T/old-values.yaml" --set-string config.airgap=true --set-string image.digest=latest 2>&1)"
     case "$t" in *LOKI_AIRGAP*|*LOKI_TENANCY*|*@latest*|*"Error"*) bad "old-typed values switched a profile setting on or failed to render" ;; *) ok "old-typed values switch no profile setting on (string config.airgap, tenancy, malformed digest ignored)" ;; esac
+    t="$(helm template rel "$H" --set config.maxWorkers=4 --set config.logLevel=INFO --set config.dashboardAllowedHosts=a.example -s templates/configmap.yaml 2>&1)"
+    case "$t" in *LOKI_MAX_WORKERS*|*LOKI_LOG_LEVEL*|*LOKI_DASHBOARD_HOST*|*LOKI_DASHBOARD_ALLOWED_HOSTS*|*Error*) bad "an old values file fails to render or still sets an unread name" ;; *) ok "an old values file renders and the ConfigMap sets no unread name" ;; esac
     if helm template rel "$H" --set secrets.controlToken=E3PINNED > "$T/def.yaml" 2>"$T/def.err"; then
         d="$(cat "$T/def.yaml")"
         case "$d" in *writable-*|*LOKI_TENANCY*|*LOKI_AIRGAP*|*"from:"*|*"@sha256:"*) bad "default render carries a profile setting" ;; *) ok "default render carries no profile setting (writable dirs, tenancy, air-gap switches, ingress from, digest; seccomp RuntimeDefault is the default since #828)" ;; esac
@@ -656,6 +658,12 @@ AIR
 else
     echo "  SKIP: install profile render legs: helm is not installed (the static legs above still ran)"
 fi
+
+un=""
+for n in $(sed -nE 's/^ +(- )?(LOKI_[A-Z0-9_]+)[:=].*/\2/p' "$ROOT/deploy/helm/autonomi/templates/configmap.yaml" "$ROOT/deploy/docker-compose/docker-compose.yml"); do
+    grep -rqw --exclude-dir=node_modules "$n" "$ROOT/loki-ts/src" "$ROOT/packages/control-plane/src" "$ROOT/autonomy" "$ROOT/bin" || un="$un $n"
+done
+[ -z "$un" ] && ok "every LOKI_ name the ConfigMap and the compose file set is named by the code" || bad "set in a container and named by no code:$un"
 
 # --- lane IMAGE: the Hub chart (deploy/helm/control-plane) ---
 if command -v helm >/dev/null 2>&1; then
