@@ -39,7 +39,7 @@ import {
   REVIEW_ALLOWLIST_NO_GIT,
   REVIEW_GUARD_DENYLIST,
 } from "../providers/claude_flags.ts";
-import { mcpConfigPath } from "../providers/mcp_config.ts";
+import { mcpConfigPath, toolDoorServers } from "../providers/mcp_config.ts";
 import { BARE_SYSTEM_PROMPT, LEAN_PREFIX } from "../features/lean_prefix.ts";
 import { adapterEventsOf, consumeSdkStream, createTurnMeter, meterOn, type StopRules, type StreamMsg } from "./sdk_stream_parser.ts";
 import { writeSessionId } from "./session_resume.ts";
@@ -1386,6 +1386,7 @@ export async function sdkTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
         // T3(b) parity: MCP tools + effort + USD budget + fallback model.
         ...(extra.tools ? { tools: extra.tools } : {}),
         ...(extra.mcpServers ? { mcpServers: extra.mcpServers } : {}),
+        ...(toolDoorServers() ? { mcpServers: toolDoorServers()! } : {}), // the company tools, for an implement or fix session of a run that has a door
         ...(extra.strictMcpConfig ? { strictMcpConfig: true } : {}),
         ...(extra.settingSources ? { settingSources: extra.settingSources } : {}),
         ...(extra.effort ? { effort: extra.effort } : {}),

@@ -30,6 +30,7 @@ import { AppProof } from "./AppProof";
 import { Rounds } from "./Rounds";
 import { ChatThread } from "./ChatDoor";
 import { SavePlaybook } from "./Playbooks";
+import { BuiltBy } from "./ModelLevels";
 import { ToolCalls } from "./ToolDoor";
 
 /** RELEASE B2: the sentence for a promise list before its lines are checked (Loki's own run proves them in Verify and the label is computed from them) and the words for what can check each line. */
@@ -550,6 +551,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       <Section title="Log">{events ? <LogView groups={logGroups} running={running} name="Log of this run" /> : <Loading what="Reading the log" rows={3} />}{eventsCut ? <p className="lk-f2 lk-sm">This run has more events than the page reads, so the oldest lines are not shown.</p> : null}</Section>
       {stages.length > 0 || running ? <Section title="Where the time went"><TraceTimeline source={r.source_id} run={r.run_id} tick={r.last_seq} /></Section> : null}
       {work ? <ChatThread workId={work.id} /> : null}
+      <BuiltBy runId={r.run_id} />
       <ToolCalls runId={r.run_id} />
     </>
   );

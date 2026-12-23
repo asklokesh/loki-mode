@@ -192,6 +192,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   delete env["LOKI_SCRATCH"]; delete env["LOKI_SCRATCH_SINCE"]; delete env["LOKI_E10_TASK_MEMORY_DIR"]; delete env["LOKI_E10_TASK_CARD"]; delete env["LOKI_E10_CARD_BASE"]; delete env["LOKI_E10_CARD_RUN_DIR"]; // Q1 RUN-SCRATCH: never inherited, so a user's own value can never relax the host guard; TASK MEMORY: only the implement stage's sessionEnv names a memory directory
   delete env[OWN_FOLDER_ENV]; delete env[CLOSED_PATHS_ENV];
   if (opts.sessionEnv) for (const [k, v] of Object.entries(opts.sessionEnv)) env[k] = v;
+  if (opts.stage !== "implement" && opts.stage !== "fix") delete env["LOKI_TOOL_DOOR_URL"]; // only a building session may reach the company tools
   const closed = env[OWN_FOLDER_ENV] ? [] : closedToSessions();
   if (closed.length > 0) env[CLOSED_PATHS_ENV] = JSON.stringify(closed);
   if (ultracodeDecision(opts, cfg)?.on) env[ULTRACODE_SESSION_ENV] = "1"; else delete env[ULTRACODE_SESSION_ENV]; // ULTRACODE: the one decision; an inherited or sessionEnv value never decides it

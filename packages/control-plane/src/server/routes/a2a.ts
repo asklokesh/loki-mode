@@ -86,7 +86,7 @@ export function mount(ctx: RouteCtx): void {
   };
 
   /** The expected cost and time of this ask (routes/expected.ts). */
-  const quoteOf = async (_c: Context, brief: string, repo: string): Promise<string> => expectedFor(db, mine().org ?? tenantOf(db, repo) ?? "", repo, brief).text;
+  const quoteOf = (brief: string, repo: string): string => expectedFor(db, (mine().org ?? tenantOf(db, repo)) || null, repo, brief).text;
 
   const baseOf = (c: Context): string => (ctx.publicUrl ?? new URL(c.req.url).origin).replace(/\/+$/, "");
   const card = (c: Context): Response => off(c) ?? c.json(cardOf(baseOf(c), ctx.versions?.().version ?? "unknown", SERVES));
@@ -346,7 +346,7 @@ export function mount(ctx: RouteCtx): void {
     const taskId = `a2a-${createHash("sha256").update(`${org}|${caller}|${m.messageId}`).digest("hex").slice(0, 24)}`;
     const had = rowOf(taskId);
     if (had) return done({ task: taskOf(had) });
-    const quote = `${await quoteOf(c, maskForModel(text), repo)}\nAnswer yes on this task to start it.`;
+    const quote = `${quoteOf(maskForModel(text), repo)}\nAnswer yes on this task to start it.`;
     const now = new Date().toISOString(), context = typeof m.contextId === "string" ? m.contextId.slice(0, 200) : `ctx-${randomBytes(8).toString("hex")}`;
     sqlite.query("insert into a2a_tasks (id, org_id, context_id, caller, text, repo, state, quote, trace_id, at, updated_at) values (?, ?, ?, ?, ?, ?, 'TASK_STATE_INPUT_REQUIRED', ?, ?, ?, ?) on conflict (id) do nothing")
       .run(taskId, org, context, caller, text, repo, quote, traceOfAct(undefined, taskId), now, now);

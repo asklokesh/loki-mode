@@ -116,7 +116,7 @@ export function planText(plan: Plan): string {
     lines.push(`  ${s.id}: ${s.files.join(", ")} (${s.lines} lines, ${how}${s.uses.length ? `, uses ${s.uses.join(", ")}` : ""})`);
   }
   // units in a language Loki reads and does not move are told by the assessment (assess.ts), not listed one by one here
-  const rest = plan.left.filter((l) => !l.files.every((f) => /\.(java|php|cob|cbl|cpy|c|h)$/i.test(f)));
+  const rest = plan.left.filter((l) => !l.why.startsWith("Loki has no way yet to switch"));
   if (rest.length > 0) lines.push(`Left as it is: ${rest.length} unit(s)`);
   for (const l of rest.slice(0, 20)) lines.push(`  ${l.files.join(", ")}: ${l.why}`);
   if (rest.length > 20) lines.push(`  and ${rest.length - 20} more (plan.json)`);

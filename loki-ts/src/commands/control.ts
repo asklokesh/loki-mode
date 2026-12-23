@@ -89,16 +89,19 @@ Commands:
                                  (\`loki control holes help\`)
   holes import <file.sarif> --repo R | imported | fix-imported KEY... --yes
                                  Findings of other scanners: bring them in, list them, start fixes
-  chat people | test | status    Who in chat is which person, and whether the chat door answers
+  chat people | test | status | door | manifest
+                                 Who in chat is which person, how the chat door is connected, and whether it answers
   playbooks list | save <run> [--name NAME] | write <name> <file> | run <name> --repo R --goal G --yes | remove <name> | restore <name>
                                  Saved ways of doing a piece of work
   tools list | add <name> <address> [--key-ref NAME] | rule <name> <tool> allow|refuse | test <name> | call <name> <tool> --args JSON | calls [--run ID] | remove <name>
                                  The company's tools that runs may call
   signals send <file.json|file.csv> | list | accept ID --repo R --yes | reject ID | withdraw ID
+  signals sources | source-add KIND NAME --secret ENV [--repo R --label L] | source-test ID | source-remove ID
                                  Signals from other systems and the proposals made from them
   book make | show | edit <section> <file> | start ID --yes | drop ID   [--repo R]
                                  The book of a repository
-  a2a card | tasks | cancel ID   Work other agents ask this Hub for
+  a2a card | tasks | cancel ID | callers | caller-add NAME USD | caller-remove NAME
+                                 Work other agents ask this Hub for, and the services that may start work inside a limit
   runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>
                                  The receipt keys Hub runners reported (runner, key id, claimed, trusted or revoked); trust or revoke one
                                  with the owner token. A program run with --hub counts a remote part only under a trusted key

@@ -848,11 +848,11 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   const checkoutYaml = (process.env[ISOLATED_ENV] ?? "") !== "" ? join((await import("../util/run_outputs.ts")).policyRootDir(repoDir), "loki.yaml") : ""; // a run in a worktree of its own: the person's file is in the checkout, committed or not
   const resolved = resolveModelPolicy({ env: process.env, adapter: provider, runModel: resolveModel(provider), repoDir, ...(checkoutYaml && existsSync(checkoutYaml) ? { file: checkoutYaml } : {}) });
   if ("error" in resolved) { process.stderr.write(`loki: ${resolved.error}\n`); noteRefusal("other"); return 2; }
-  const pick = await (await import("../runner/router/choose_start.ts")).chooseAtStart({ env: process.env, provider, repoDir, runModel: resolveModel(provider), policy: resolved }), policy = pick.policy, startOn = { ...startSettings(resolved, process.env, resolveModel(provider)), ...pick.env };
-  for (const [k, v] of Object.entries(startOn)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
-  if (startOn["LOKI_SESSION_MODEL_SOURCE"]) modelWhy = pick.choice?.chosen ? pick.choice.because : `${policy.file} model_policy`;
   const preset = process.env[irm.PRESET_RUN_ENV] ?? ""; delete process.env[irm.PRESET_RUN_ENV]; delete process.env[irm.RECORD_END_ENV]; // Builder 2: read once, never inherited further
   const runId = irm.RUN_ID_RE.test(preset) && (process.env[ISOLATED_ENV] ?? "") !== "" ? preset : irm.freshRunId(); // a managed parent named the worktree and branch after this id
+  const pick = await (await import("../runner/router/choose_start.ts")).chooseAtStart({ env: process.env, provider, repoDir, runId, runModel: resolveModel(provider), policy: resolved }), policy = pick.policy, startOn = { ...startSettings(resolved, process.env, resolveModel(provider)), ...pick.env };
+  for (const [k, v] of Object.entries(startOn)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  if (startOn["LOKI_SESSION_MODEL_SOURCE"]) modelWhy = pick.choice?.chosen ? pick.choice.because : `${policy.file} model_policy`;
   const runDir = join(repoDir, ".loki", "runs", runId);
   const cap = resolveCap(maxCost, repoDir); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; } { const bs = await budgetStart(repoDir, runId, cap, process.env, { provider }); if (bs !== null) return bs; } // B3: budgets as policy, before any session; nothing declared = untouched
   const trackerRef = briefWords ? null : parseTrackerRef(task), isIssue = !briefWords && (ISSUE_RE.test(task) || trackerRef !== null), model = resolveModel(provider), env: NodeJS.ProcessEnv = { ...process.env };

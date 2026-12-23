@@ -1067,6 +1067,7 @@ export const orgReady = sqliteTable("org_ready", {
   recipe: text("recipe"),
   scanId: text("scan_id").notNull(),
   at: text("at").notNull(),
+  missingSecret: text("missing_secret"),
 }, (t) => [primaryKey({ columns: [t.orgId, t.repo] })]);
 export const chatPeople = sqliteTable("chat_people", {
   orgId: text("org_id").notNull(),
@@ -1129,6 +1130,7 @@ export const toolServers = sqliteTable("tool_servers", {
   at: text("at").notNull(),
   removedAt: text("removed_at"),
   lastTest: text("last_test"),
+  realAt: text("real_at"),
 }, (t) => [uniqueIndex("tool_servers_name").on(t.orgId, t.name)]);
 export const toolRules = sqliteTable("tool_rules", {
   serverId: text("server_id").notNull(),
@@ -1220,3 +1222,69 @@ export const a2aTasks = sqliteTable("a2a_tasks", {
   at: text("at").notNull(),
   updatedAt: text("updated_at").notNull(),
 });
+// ---- Doors to outside systems and the scan state (drizzle/0043_no_limits.sql), read and written with raw SQL as above.
+export const chatDoors = sqliteTable("chat_doors", {
+  orgId: text("org_id").notNull(),
+  adapter: text("adapter").notNull(),
+  mode: text("mode").notNull(),
+  signingRef: text("signing_ref"),
+  tokenRef: text("token_ref"),
+  appTokenRef: text("app_token_ref"),
+  botName: text("bot_name"),
+  botId: text("bot_id"),
+  lastTest: text("last_test"),
+  realAt: text("real_at"),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.adapter] })]);
+export const chatSeen = sqliteTable("chat_seen", {
+  orgId: text("org_id").notNull(),
+  adapter: text("adapter").notNull(),
+  eventId: text("event_id").notNull(),
+  at: text("at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.adapter, t.eventId] })]);
+export const signalSources = sqliteTable("signal_sources", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  kind: text("kind").notNull(),
+  name: text("name").notNull(),
+  secretRef: text("secret_ref"),
+  repo: text("repo"),
+  label: text("label"),
+  lastTest: text("last_test"),
+  realAt: text("real_at"),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+  removedAt: text("removed_at"),
+}, (t) => [uniqueIndex("signal_sources_name").on(t.orgId, t.name)]);
+export const a2aCallers = sqliteTable("a2a_callers", {
+  orgId: text("org_id").notNull(),
+  caller: text("caller").notNull(),
+  limitUsd: text("limit_usd").notNull(),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+  removedAt: text("removed_at"),
+}, (t) => [primaryKey({ columns: [t.orgId, t.caller] })]);
+export const a2aPushes = sqliteTable("a2a_pushes", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  taskId: text("task_id").notNull(),
+  url: text("url").notNull(),
+  tokenRef: text("token_ref"),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+  lastSent: text("last_sent"),
+  lastResult: text("last_result"),
+}, (t) => [index("a2a_pushes_task").on(t.taskId)]);
+export const orgScans = sqliteTable("org_scans", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  owner: text("owner").notNull(),
+  repo: text("repo").notNull(),
+  state: text("state").notNull(),
+  step: text("step"),
+  pid: integer("pid"),
+  startedAt: text("started_at").notNull(),
+  endedAt: text("ended_at"),
+  note: text("note"),
+}, (t) => [index("org_scans_owner").on(t.orgId, t.owner)]);

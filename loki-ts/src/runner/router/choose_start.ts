@@ -18,7 +18,7 @@ function pinOf(env: Env, adapter: string, policy: ModelPolicy): { model: string;
   return byPerson ? { model, by: "person" } : null;
 }
 
-export async function chooseAtStart(o: { env: Env; provider: string; repoDir: string; runModel: string; policy: ModelPolicy }): Promise<Chosen> {
+export async function chooseAtStart(o: { env: Env; provider: string; repoDir: string; runId: string; runModel: string; policy: ModelPolicy }): Promise<Chosen> {
   const { provider, policy, runModel } = o, env = o.env as NodeJS.ProcessEnv;
   const unchanged: Chosen = { policy, env: {}, choice: null };
   if (env["LOKI_CONTROL"] === "0" && !env["LOKI_CONTROL_URL"]) return unchanged;
@@ -31,12 +31,9 @@ export async function chooseAtStart(o: { env: Env; provider: string; repoDir: st
     const choice: Choice = { model: usual, chosen: false, from: "usual", because };
     return { policy: { ...policy, chosen: choice }, env: {}, choice };
   };
-  // the run id is known here only where a parent named it (a run in a worktree of its own, which is how Hub work runs)
-  const { PRESET_RUN_ENV, RUN_ID_RE } = await import("../../commands/issues_run.ts");
-  const preset = env[PRESET_RUN_ENV] ?? "";
   const body = {
     repo: githubRepoFromUrl(readOriginUrl(o.repoDir)) ?? "",
-    run: RUN_ID_RE.test(preset) ? preset : "",
+    run: o.runId,
     usual,
     pinned,
     runnable: catalogModelIds(provider).filter((m) => catalogTierRank(m, provider) !== null && withinCeiling(o.env, m)),

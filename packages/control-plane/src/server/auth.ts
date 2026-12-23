@@ -377,6 +377,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/assess", "runs:read"], ["POST", "/v1/assess", "runs:write"], ["DELETE", "/v1/assess", "runs:write"],
   ["GET", "/v1/book", "runs:read"], ["POST", "/v1/book/make", "runs:write"], ["PUT", "/v1/book/sections/:id", "runs:write"], ["POST", "/v1/book/edits/:id/decide", "work:start"],
   ["GET", "/v1/a2a/card", "runs:read"], ["POST", "/v1/a2a", "work:start"], ["GET", "/v1/a2a/tasks", "org:read"],
+  ["GET", "/v1/a2a/callers", "org:admin"], ["PUT", "/v1/a2a/callers", "org:admin"], ["DELETE", "/v1/a2a/callers/:caller", "org:admin"],
+  ["GET", "/v1/expected", "runs:read"], ["POST", "/v1/choose", "runs:ingest"], ["GET", "/v1/choose/of", "runs:read"],
+  ["GET", "/v1/chat/door", "org:read"], ["PUT", "/v1/chat/door", "org:admin"], ["GET", "/v1/tools/allowed", "runs:ingest"], ["POST", "/v1/org/ready/stop", "org:admin"],
+  ["GET", "/v1/signals/sources", "org:read"], ["PUT", "/v1/signals/sources", "org:admin"], ["DELETE", "/v1/signals/sources/:id", "org:admin"], ["POST", "/v1/signals/sources/:id/test", "org:admin"],
 ];
 /** #860: on a Hub other machines reach, a start is work handed to runners (routes/queue.ts), not a process of this machine, so an operator may ask for one
  *  for their organisation's repositories. On a loopback Hub the same routes spawn here and stay the owner's. */
@@ -440,7 +444,7 @@ export function runInOrg(db: Db, source: string, run: string, who: ScopedActor, 
 
 /** The routes that look only at what a person held to teams or repositories may see (each filters by viewOf or runInOrg). Any other route spans the
  *  organisation, so it refuses them: a route that is not here is closed to them until someone makes it filter. */
-const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check))?$/, /^\/v1\/needs(\/seen)?$/, /^\/v1\/wide(\/.*)?$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/me$/, /^\/v1\/views(\/[^/]+)?$/, /^\/v1\/sessions(\/[^/]+)?$/, /^\/v1\/open\/asks(\/[^/]+)?$/, /^\/v1\/org\/endpoints$/, /^\/v1\/holes(\/(groups|report|scans|scan|fix|[^/]+\/decide))?$/];
+const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check|levels))?$/, /^\/v1\/expected$/, /^\/v1\/needs(\/seen)?$/, /^\/v1\/wide(\/.*)?$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/me$/, /^\/v1\/views(\/[^/]+)?$/, /^\/v1\/sessions(\/[^/]+)?$/, /^\/v1\/open\/asks(\/[^/]+)?$/, /^\/v1\/org\/endpoints$/, /^\/v1\/holes(\/(groups|report|scans|scan|fix|[^/]+\/decide))?$/];
 
 /** True when the store holds any API token. A store whose tenancy tables cannot be read holds none. */
 export const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };
@@ -463,6 +467,8 @@ function scopeRefusal(c: Context, actor: ScopedActor, remote: boolean): Response
 const JOB_CALL = /^\/v1\/jobs\/[^/]+\/fire\/?$/;
 /** The inbound address of a chat adapter. */
 const CHAT_CALL = /^\/v1\/chat\/in\/[^/]+\/?$/;
+/** The address one signal source posts to. */
+const SIGNAL_CALL = /^\/v1\/signals\/in\/[^/]+\/[^/]+\/?$/;
 /** The /v1 guard, the one place a request gets its actor; register it with app.use("/v1/*", ...) so Hono's decoded route matching decides coverage, never
  *  the raw URL. The owner token passes as `owner` (the name serve.ts gives it). A run token (#792) reaches only the routes its scope declares. With
  *  tenancy on, an lkt_ token resolves to a scoped actor, which needs the route's declared scope, and a route naming one run needs that run to be in its
@@ -486,6 +492,8 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     if (!actor && c.req.method === "POST" && JOB_CALL.test(c.req.path)) return next();
     // a chat system carries no token but signs its body: routes/chat.ts answers 404 while the switch is off and refuses a wrong or missing signature before it reads the body as data
     if (!actor && c.req.method === "POST" && CHAT_CALL.test(c.req.path)) return next();
+    // a signal source proves itself the same way, with its own signature or shared secret (routes/signals.ts)
+    if (!actor && c.req.method === "POST" && SIGNAL_CALL.test(c.req.path)) return next();
     if (!actor) return c.json({ error: "this Loki Hub needs you to sign in", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     if (actor.kind !== "owner") {
       const no = scopeRefusal(c, actor, !!o.remote); if (no) return no;
