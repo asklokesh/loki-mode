@@ -3,6 +3,7 @@
 // one the default of providers/model_catalog.json applies. A role runs on the first model of its list; only the build moves along it.
 // The supervisor decides it once, before anything runs, and carries it to every worker in MODEL_POLICY_ENV, so an edit of loki.yaml by a build session changes nothing.
 import { createHash } from "node:crypto";
+import { builtByLine, type Choice } from "../../measures/choose.ts";
 import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { catalogTierRank, chooseSessionModel, claudeModelsNamedElsewhere, PROVIDER_DEFAULT_MODEL, resolveClaudeModel, resolveLabelModel, roleModel, unknownClaudeModel, type Role } from "../../util/claude_model.ts";
@@ -48,7 +49,12 @@ export interface ModelPolicy {
   checker: Record<CheckerRole, CheckerModel>;
   /** The models the policy file lists for each role, in its order: who steps in when one of them stops. Absent with no file. */
   order?: Partial<Record<PolicyRole, string[]>>;
+  /** Set at the start of a run on a Hub where Loki may choose the model (choose_start.ts): what was picked and why. */
+  chosen?: Choice | null;
 }
+
+/** True when the person's LOKI_MAX_TIER, if any, allows this model. */
+export const withinCeiling = (env: Env, model: string): boolean => { const cap = ceilingOf(env); return cap === null || tierOf(model) <= cap; };
 
 /** The names that pin a whole run to one model, in the order the session runner reads them. */
 export function envOverride(env: Env): string | null {
@@ -376,13 +382,21 @@ export function escalationCosts(events: readonly CostEvent[]): EscalationCost[] 
   return moves.map((m, i) => ({ ...m, usd_before: costOf(i), usd_after: costOf(i + 1) }));
 }
 /** The policy as the run's statement carries it, with every escalation. */
-export type PolicyStatement = Omit<ModelPolicy, "what_next"> & { what_next: string; escalations: EscalationCost[]; stand_ins: StandInChange[] };
-export const policyStatement = (p: ModelPolicy, judge: string | null, events: readonly CostEvent[]): PolicyStatement => ({ ...p, what_next: p.what_next ?? judge ?? "none: the rule decides", escalations: escalationCosts(events), stand_ins: standInsOf(events) });
+export type PolicyStatement = Omit<ModelPolicy, "what_next" | "chosen"> & { chosen: Choice | null; what_next: string; escalations: EscalationCost[]; stand_ins: StandInChange[] };
+export const policyStatement = (p: ModelPolicy, judge: string | null, events: readonly CostEvent[]): PolicyStatement => ({ ...p, chosen: p.chosen ?? null, what_next: p.what_next ?? judge ?? "none: the rule decides", escalations: escalationCosts(events), stand_ins: standInsOf(events) });
 const money = (v: number | null): string => (v === null ? "not measured" : `$${v.toFixed(2)}`);
 export const escalationLine = (e: EscalationCost): string => `${e.from} (${money(e.usd_before)}) to ${e.to} (${money(e.usd_after)}): ${e.reason}`;
+/** Who built it and why. A chosen model that stopped answering did not build it all, and the line says who took over. */
+function choiceLine(s: PolicyStatement): string | null {
+  const c = s.chosen;
+  if (!c) return null;
+  const over = (s.stand_ins ?? []).find((x) => x.role === "build" && x.to !== null && !x.waits_for_yes && sameModel(x.from, c.model));
+  return builtByLine(over ? { ...c, model: over.to!, because: `${c.model}, picked first, stopped answering` } : c);
+}
 /** The statement's lines for a person. */
 export const policyStatementLines = (s: PolicyStatement): string[] => [
   `- Models: build ${s.build.join(", then ")} (${s.basis})`,
+  ...(s.chosen ? [`- ${choiceLine(s)!.replace(/^b/, "B")}`] : []),
   `- ${checkerLine(s.checker).replace(/^c/, "C")}`,
   `- Escalations: ${s.escalations.length === 0 ? "none" : s.escalations.map(escalationLine).join("; ")}`,
   ...((s.stand_ins ?? []).length ? [`- Stand-ins: ${s.stand_ins.map(standInLine).join(" ")}`] : []),
@@ -393,6 +407,7 @@ export function policyPrLine(s: PolicyStatement): string | null {
   const other = CHECKER_ROLES.some((r) => s.checker[r].how !== "pinned");
   // A stand-in that is also the checker's model checked its own work, which a reader of the change has to know.
   const own = [...new Set((s.stand_ins ?? []).flatMap((c) => (c.to && !c.waits_for_yes && CHECKER_ROLES.some((r) => sameModel(s.checker[r].model, c.to!)) ? [c.to] : [])))];
-  const parts = [...(moved.length ? [`Models: ${moved.join("; ")}`] : []), ...(s.stand_ins ?? []).map((c) => standInLine(c).replace(/\.$/, "")), ...own.map((m) => `${m} then both built and checked this change`), ...(other ? [checkerLine(s.checker).replace(/^c/, "C")] : [])];
+  const by = choiceLine(s);
+  const parts = [...(by ? [by.replace(/^b/, "B")] : []), ...(moved.length ? [`Models: ${moved.join("; ")}`] : []), ...(s.stand_ins ?? []).map((c) => standInLine(c).replace(/\.$/, "")), ...own.map((m) => `${m} then both built and checked this change`), ...(other ? [checkerLine(s.checker).replace(/^c/, "C")] : [])];
   return parts.length ? parts.join(". ") : null;
 }

@@ -1,0 +1,61 @@
+// The one place a run start asks its Hub which model builds. New file: policy.ts is what a person allows and reaches no network, and supervisor.ts only calls.
+// With no Hub, or with choosing turned off there, the policy comes back as it was.
+import { catalogModelIds, catalogTierRank, roleModel } from "../../util/claude_model.ts";
+import { hubHeaders, namedHub } from "../../util/credential_env.ts";
+import { githubRepoFromUrl, readOriginUrl } from "../../util/engine_origin.ts";
+import type { Choice } from "../../measures/choose.ts";
+import { sameModel, startSettings, withinCeiling, type ModelPolicy } from "./policy.ts";
+
+type Env = Record<string, string | undefined>;
+export interface Chosen { policy: ModelPolicy; env: Env; choice: Choice | null }
+
+/** The model a person or the project named for this run, or null when the start model is Loki's own default. */
+function pinOf(env: Env, adapter: string, policy: ModelPolicy): { model: string; by: "person" | "project" } | null {
+  const model = policy.build[0]!;
+  if (policy.source === "file") return { model, by: "project" };
+  const source = env["LOKI_SESSION_MODEL_SOURCE"];
+  const byPerson = policy.source === "named" || source === "explicit" || source === "provider" || (env["LOKI_DEFAULT_SESSION_MODEL"] ?? "").trim() !== "" || roleModel("dev", env as NodeJS.ProcessEnv, adapter) !== undefined;
+  return byPerson ? { model, by: "person" } : null;
+}
+
+export async function chooseAtStart(o: { env: Env; provider: string; repoDir: string; runModel: string; policy: ModelPolicy }): Promise<Chosen> {
+  const { provider, policy, runModel } = o, env = o.env as NodeJS.ProcessEnv;
+  const unchanged: Chosen = { policy, env: {}, choice: null };
+  if (env["LOKI_CONTROL"] === "0" && !env["LOKI_CONTROL_URL"]) return unchanged;
+  let url: string | null = namedHub(env);
+  if (!url) { try { url = await (await import("../../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env); } catch { url = null; } }
+  if (!url) return unchanged;
+  const usual = policy.build[0]!;
+  const pinned = pinOf(o.env, provider, policy);
+  const stay = (because: string): Chosen => {
+    const choice: Choice = { model: usual, chosen: false, from: "usual", because };
+    return { policy: { ...policy, chosen: choice }, env: {}, choice };
+  };
+  // the run id is known here only where a parent named it (a run in a worktree of its own, which is how Hub work runs)
+  const { PRESET_RUN_ENV, RUN_ID_RE } = await import("../../commands/issues_run.ts");
+  const preset = env[PRESET_RUN_ENV] ?? "";
+  const body = {
+    repo: githubRepoFromUrl(readOriginUrl(o.repoDir)) ?? "",
+    run: RUN_ID_RE.test(preset) ? preset : "",
+    usual,
+    pinned,
+    runnable: catalogModelIds(provider).filter((m) => catalogTierRank(m, provider) !== null && withinCeiling(o.env, m)),
+  };
+  let choice: Choice;
+  try {
+    // the limit every start question to a Hub has (e10ext/budget_cap.ts askHub); asked once
+    const r = await fetch(`${url.replace(/\/+$/, "")}/v1/choose`, { method: "POST", headers: { ...hubHeaders(env, url), "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) });
+    if (r.status === 404) return unchanged; // an older Hub
+    if (!r.ok) return stay(`the Hub answered ${r.status}, so the usual model is used`);
+    choice = ((await r.json()) as { choice: Choice }).choice;
+  } catch {
+    return stay("the Hub did not answer, so the usual model is used");
+  }
+  if (!choice || typeof choice.model !== "string") return stay("the Hub's answer could not be read, so the usual model is used");
+  if (choice.from === "off") return unchanged;
+  if (!choice.chosen || sameModel(choice.model, usual)) return { policy: { ...policy, chosen: choice }, env: {}, choice };
+  // the chosen model first and the usual one next, so the path for a model that stalls or stops answering falls back to it and writes that down
+  const build = [choice.model, usual, ...policy.build.slice(1).filter((m) => !sameModel(m, choice.model) && !sameModel(m, usual))];
+  const next: ModelPolicy = { ...policy, build, chosen: choice };
+  return { policy: next, env: startSettings({ ...next, source: "file" }, o.env, runModel), choice };
+}

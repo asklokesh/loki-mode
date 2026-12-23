@@ -1,5 +1,6 @@
 // Every figure is made here from the rows of its measure (defs.ts): n is always the length of rowsOf, so a number and the list behind it cannot differ.
 // Pure: facts in, numbers and words out. No database and no fetch.
+import { chooseBuilder } from "./choose.ts";
 import { CHANGE_PCT_MIN, DAY_MS, MEASURES, PCT_MIN, pieceAt, SIX, STAY_DAYS } from "./defs.ts";
 import { costPerKept, KEPT_MIN, keptText } from "./kept.ts";
 import type { Deploy, Facts, Figure, MeasureId, Period, Piece, Row, Scope, Whose } from "./types.ts";
@@ -98,12 +99,17 @@ export function costPerDelivered(f: Facts, s: Scope, p: Period): string {
   return usdText(spent === null ? null : spent / delivered);
 }
 
-/** "Cost per such change": the money of every try of the settled changes over the ones merged as delivered and still standing. */
-export function costPerKeptText(f: Facts, s: Scope, p: Period): string {
+/** The money of every try of the settled changes over the ones merged as delivered and still standing; null when nothing was kept or the money is not fully known. */
+function costPerKeptUsd(f: Facts, s: Scope, p: Period): number | null {
   const sf = scoped(f, s), settled = MEASURES.settled.rows(sf, s, p);
-  if (settled.length < KEPT_MIN) return "Not enough yet";
   const usd = settled.some((r) => !r.priced || r.usd === null) ? null : microsOf(settled) / 1e6;
-  const per = costPerKept(usd, MEASURES.kept.rows(sf, s, p).length);
+  return costPerKept(usd, MEASURES.kept.rows(sf, s, p).length);
+}
+
+/** "Cost per such change", in words. */
+export function costPerKeptText(f: Facts, s: Scope, p: Period): string {
+  if (rowsOf("settled", f, s, p).length < KEPT_MIN) return "Not enough yet";
+  const per = costPerKeptUsd(f, s, p);
   return per === null ? "Not measured" : usdText(per);
 }
 
@@ -252,27 +258,25 @@ export function split(f: Facts, s: Scope, p: Period, by: "repo" | "team" | "mode
 }
 
 /** The level table: what each model's settled changes did, on the rows split makes. The facts carry no kind of change per piece, so a model has one row. */
-export interface LevelRow { model: string; kind: string; settled: number; kept: number; kept_text: string; cost_per_kept: string; enough: boolean }
+export interface LevelRow { model: string; kind: string; settled: number; kept: number; kept_text: string; cost_per_kept: string; cost_per_kept_usd: number | null; enough: boolean }
 export const ALL_CHANGES = "all changes";
 export function levels(f: Facts, s: Scope, p: Period, address: Address): LevelRow[] {
   return split(f, s, p, "model", address).map((r) => {
     const sc: Scope = { ...s, model: r.key }, settled = rowsOf("settled", f, sc, p).length, kept = rowsOf("kept", f, sc, p).length, enough = settled >= KEPT_MIN;
-    return { model: r.name, kind: ALL_CHANGES, settled, kept, kept_text: enough ? keptText(kept, settled) : `not enough yet (${settled} of ${KEPT_MIN})`, cost_per_kept: costPerKeptText(f, sc, p), enough };
+    return { model: r.name, kind: ALL_CHANGES, settled, kept, kept_text: enough ? keptText(kept, settled) : `not enough yet (${settled} of ${KEPT_MIN})`, cost_per_kept: costPerKeptText(f, sc, p), cost_per_kept_usd: enough ? costPerKeptUsd(f, sc, p) : null, enough };
   });
-}
-/** The cheapest model with enough settled changes of which some held up, among the rows of one kind. The checker's models (never) are not chosen. */
-export function wouldChoose(rows: readonly LevelRow[], never: readonly string[]): { model: string; because: string } | null {
-  const barred = (m: string): boolean => m === NONE_NAME.model || never.some((n) => n.toLowerCase().includes(m.toLowerCase()) || m.toLowerCase().includes(n.toLowerCase()));
-  const price = (r: LevelRow): number => (r.cost_per_kept.startsWith("$") ? Number(r.cost_per_kept.replace(/[$,]/g, "")) : NaN);
-  const best = rows.filter((r) => r.enough && r.kept > 0 && !barred(r.model) && Number.isFinite(price(r))).sort((a, b) => price(a) - price(b) || b.kept / b.settled - a.kept / a.settled || a.model.localeCompare(b.model))[0];
-  return best ? { model: best.model, because: `lowest cost per kept change (${best.cost_per_kept}), ${best.kept_text} held up` } : null;
 }
 export interface LevelsAnswer { rows: (LevelRow & { would_choose: boolean; because: string | null })[]; note: string; say: string }
 /** The one answer GET /v1/montrics/levels gives and `loki metrics --by model` prints. */
 export function levelsAnswer(f: Facts, s: Scope, p: Period, address: Address, never: readonly string[]): LevelsAnswer {
   const all = levels(f, s, p, address);
-  const picks = new Map([...new Set(all.map((r) => r.kind))].map((k) => [k, wouldChoose(all.filter((r) => r.kind === k), never)] as const));
-  const rows = all.map((r) => { const pick = picks.get(r.kind), chosen = pick?.model === r.model; return { ...r, would_choose: chosen, because: chosen ? pick.because : null }; });
+  // the same decider a run start asks (choose.ts), so the table and the run agree; every model in the table has run, and the checker's are barred
+  const named = all.filter((r) => r.model !== NONE_NAME.model);
+  const picks = new Map([...new Set(all.map((r) => r.kind))].map((k) => {
+    const of = named.filter((r) => r.kind === k);
+    return [k, chooseBuilder({ on: true, pinned: null, usual: "", runnable: of.map((r) => r.model), never, repoRows: s.repo ? of : [], orgRows: s.repo ? [] : of })] as const;
+  }));
+  const rows = all.map((r) => { const pick = picks.get(r.kind), chosen = !!pick?.chosen && pick.model === r.model; return { ...r, would_choose: chosen, because: chosen ? pick.because : null }; });
   const chosen = rows.filter((r) => r.would_choose);
   const say = chosen.length ? chosen.map((r) => `For ${r.kind} Loki would choose ${r.model}: ${r.because}.`).join(" ")
     : rows.length ? "Loki would not choose a model yet: no model it may choose has enough settled changes with a known cost." : "No work by any model in this period.";
