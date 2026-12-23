@@ -58,8 +58,8 @@ TypeScript lines deleted 1,835 (`state/manager.ts`, `state/index.ts`), bash line
 
 ## 13.43
 
-| File | Lines | Action | Reason |
+| File (was in autonomy/lib) | Lines | Action | Reason |
 |---|---|---|---|
-| `autonomy/lib/workspace.py` | 1,029 | deleted | `git grep -nE "workspace\.py\|workspace_comment\|outcome_contract"` finds no line that runs or imports it. |
-| `autonomy/lib/workspace_comment.py` | 120 | deleted | Only `workspace.py` imported it. |
-| `autonomy/lib/outcome_contract.py` | 128 | deleted | Its last importer, `tools/proof-passport.py`, is gone. |
+| `workspace.py` | 1,029 | deleted | `git grep -nE "workspace\.py\|workspace_comment\|outcome_contract"` finds no line that runs or imports it. |
+| `workspace_comment.py` | 120 | deleted | Only `workspace.py` imported it. |
+| `outcome_contract.py` | 128 | deleted | Its last importer, `proof-passport.py`, is gone. |
