@@ -5,6 +5,29 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.34.0 - The command that merges it, and costs that add up
+
+### New
+- **The merge command at the end of a run:** a run that ends VERIFIED with every line shown now prints the one command that asks your code host to merge it at the commit Loki checked: `loki deliver arm <number> --head <commit> --by "$USER"`.
+- **A decision made before:** when a person already decided that a known hole does not apply, or accepted it until a date, the same hole in another repository shows that decision, who made it and why.
+- **Costs that add up:** the short model calls that judge a plan, a change or a result now count in the cost of the step they belong to, on Montrics and in `loki stats stages`. Inside building they have a row of their own, "Review and judging calls". Steps that had such calls show a little more than before.
+- **Which agents you can plug in:** the provider guide lists every agent that works today and how to choose one.
+
+### Changed: please read
+- `loki deliver arm` now refuses a pull request that Loki built when its last run did not end VERIFIED, when the pull request moved past the commit Loki checked, or while Loki is still working on it. Before, it checked only that the commit was the one you typed. A pull request Loki never ran is armed as before, and the answer says Loki did not check it. You can always merge on the code host yourself.
+- On a phone, "Parts of building" shows each part as a row with its numbers under it. On a wide screen its last column is no longer cut off.
+- The short reason beside a waiting piece of work no longer stops in the middle of a sentence.
+- Labels are given by the same rules as before. Nothing in this version makes VERIFIED easier to reach.
+- Loki still never merges by itself.
+
+### Removed or replaced
+- Four rows of "What is real today" that said the same thing twice, and one that was false: Send back does carry your note to the new run on the same machine.
+- The ending of a ready run that told you to merge and gave no command.
+- Sentences in the provider guide that called an agent removed when it can be plugged in.
+
+### Not in this version
+- A note of Send back is not yet carried when the Hub's queue runs the work on another machine.
+
 ## v13.33.0 - You hear when it is done, and merge what is ready in one press
 
 ### New
