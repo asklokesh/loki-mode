@@ -222,7 +222,7 @@ export function fullTitleOf(d: Record<string, unknown> | undefined | null): stri
 }
 // A run with no run.completed yet is running: add its live fields (stage, files) from the stored events.
 /** #760 F2: the event types the display label reads (hold_labels.ts displayFactsOf). */
-export const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed", "pr.opened", "run.completed", "run.resumed", "log.sealed"];
+export const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed", "pr.opened", "run.completed", "run.resumed", "log.sealed", "reading.order"];
 /** What the display label is read from: the run's lines up to the seal of its end, so a line added afterwards never lifts a label. The advice on an item moves no label. */
 const displayFacts = (evs: readonly EventEnvelope[], receipt: Receipt | null = null): ReturnType<typeof displayFactsOf> => ({ ...displayFactsOf(sealedPrefix(evs), receipt, "NOT_PROVEN"), advice: adviceFromEvents(evs) });
 /** displayFacts for a stored run. The lines of a run whose label was lowered by its receipt (underReceipt) still say VERIFIED, so what holds it is read from that receipt, or, when it is gone, from what the row kept. */
@@ -422,6 +422,16 @@ export function splitNoteView(evs: readonly { type: string; stage?: string | nul
   const n = evs.findLast((e) => (e.type === "stage.completed" || e.type === "stage.skipped" || e.type === "stage.failed") && e.stage === "plan")?.data["split_note"];
   return typeof n === "string" && n.trim() ? n.slice(0, 300) : null;
 }
+/** The order to read a change in, from the newest reading.order event (engine10/stages/pr.ts). Display only; a row of another shape is left out, and null when the run recorded none. */
+export function readingOrderView(evs: readonly { type: string; data: Record<string, unknown> }[]): { rows: { path: string; added: number; deleted: number; why: string }[]; more: number } | null {
+  const d = evs.findLast((e) => e.type === "reading.order")?.data;
+  const count = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0;
+  const rows = (Array.isArray(d?.["rows"]) ? (d["rows"] as unknown[]) : []).flatMap((x) => {
+    const r = x as { path?: unknown; added?: unknown; deleted?: unknown; why?: unknown } | null;
+    return typeof r?.path === "string" && r.path && count(r.added) && count(r.deleted) && typeof r.why === "string" ? [{ path: r.path, added: r.added, deleted: r.deleted, why: r.why }] : [];
+  });
+  return rows.length ? { rows, more: count(d?.["more"]) ? d["more"] : 0 } : null;
+}
 /** What the independent checks of a run on this machine ran and printed, for a person: the owner of this Hub or somebody signed in. An agent's credential, a run's
  *  token and an API token get nothing, because a build session may hold one and must not see it (util/withheld.ts). The file's place is the owner's only. */
 function saidToPerson(db: Db, sourceId: string, runId: string): { checks_said?: CheckSaid[] } {
@@ -477,6 +487,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     ...(intakeAcc?.["source"] === "text" && typeof intakeAcc["task"] === "string" && intakeAcc["task"].trim() ? { asked: intakeAcc["task"].slice(0, 20_000) } : {}), // CLEAN-TITLE: a free-text run's whole request, shown under its title ("What was asked")
     acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof, ...(promise ? { promise } : {}), ...(splitNote ? { split_note: splitNote } : {}),
     ...(() => { const cf = continuedFrom(intakeAcc); return cf ? { continued_from: cf } : {}; })(), // Hub: a continued attempt's carry-over (key only when recorded)
+    reading_order: readingOrderView(evs),
     merge: mergeFor(db, sourceId, runId), // Hub: does the branch merge into its target (merge-state.json, else the receipt's pr_base), null unknown
     delivery: deliveryOf(evs, notProven, runId, r.prUrl ?? null, r.prUrl ? null : (() => { const loc = runDirFor(db, sourceId, runId); return loc ? readRunJson(loc.runDir, "published-pr.json") : null; })()),
   };
