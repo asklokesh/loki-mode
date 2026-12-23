@@ -1,27 +1,59 @@
 // The Hub's A2A door (specification 1.0.0, JSON-RPC binding; types in loki-ts/src/integrations/a2a.ts). New file: no route speaks to another platform's agent.
-//   GET  /v1/a2a/card   the agent card
-//   POST /v1/a2a        SendMessage, GetTask, CancelTask
+//   GET  /.well-known/agent-card.json  the agent card, no sign-in (also GET /v1/a2a/card)
+//   POST /v1/a2a        SendMessage, SendStreamingMessage, GetTask, CancelTask, SubscribeToTask, Create/Get/List/DeleteTaskPushNotificationConfig
 //   GET  /v1/a2a/tasks  the tasks, for the Hub's page
-// Behind the switch "a2a" and the Hub's own sign-in. The caller's text is data. Nothing starts before a plain yes on the same task from a person's token.
+//   GET, PUT /v1/a2a/callers, DELETE /v1/a2a/callers/:caller  the services that may start work, each inside a spending limit
+// Behind the switch "a2a" and, except the card, the Hub's own sign-in. The caller's text is data. Nothing starts before a plain yes on the same task from
+// a person's token, or from a service an administrator named, inside its limit.
 import { createHash, randomBytes } from "node:crypto";
+import { request } from "node:https";
+import { isIP } from "node:net";
 import type { Context } from "hono";
-import { cardOf, RPC, type Message, type Task, type TaskState } from "../../../../../loki-ts/src/integrations/a2a.ts";
+import { CARD_PATH, cardOf, RPC, safePushAddress, type Message, type StreamResponse, type Task, type TaskState } from "../../../../../loki-ts/src/integrations/a2a.ts";
+import { MEASURES } from "../../../../../loki-ts/src/measures/defs.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
 import { dbOf } from "../../db/migrate.ts";
+import { readSecret } from "../../db/people.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
-import { currentActor } from "../auth.ts";
+import { currentActor, viewOf } from "../auth.ts";
+import { factsOf } from "../montrics_facts.ts";
+import { mayAct } from "./decisions.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
 import { briefTextOk, cancel, enqueueHubBrief, normRepo } from "./queue.ts";
 import { switchOn } from "./switches.ts";
+import { keyRef } from "./tools.ts";
 
 interface Row { id: string; org_id: string; context_id: string | null; caller: string; text: string; repo: string | null; state: string; quote: string | null; item_id: string | null; result: string | null; trace_id: string; at: string; updated_at: string }
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const YES = /^yes[.!]?$/i;
 const ENDED: readonly TaskState[] = ["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"];
+const SERVES = { streaming: true, pushNotifications: true };
+const ALL_TIME = { from: "1970-01-01T00:00:00.000Z", to: "9999-12-31T23:59:59.999Z" };
+const PUSH_METHOD = /^(Create|Get|List|Delete)TaskPushNotificationConfigs?$/;
+
+interface Caller { caller: string; limit_usd: string; removed_at: string | null }
+interface Push { id: string; org_id: string; task_id: string; url: string; token_ref: string | null }
+const usd = (n: number): string => `$${n.toFixed(2)}`;
+/** The one secret a caller's push may carry: an administrator stores it on the Hub under this name. A caller can name no other secret. */
+const pushSecretName = (org: string, caller: string): string => `A2A_PUSH_${createHash("sha256").update(`${org}|${caller}`).digest("hex").slice(0, 12).toUpperCase()}_TOKEN`;
+
+/** One POST to the address safePushAddress resolved; the TLS name and the Host header stay the registered host. No redirect is followed. */
+async function post(url: string, auth: string | null, body: StreamResponse): Promise<string> {
+  const safe = await safePushAddress(url);
+  if (!safe.ok) return `refused: ${safe.why}`;
+  const u = new URL(url), host = u.hostname.replace(/^\[|\]$/g, ""), data = JSON.stringify(body);
+  return new Promise((done) => {
+    const req = request({ host: safe.ip, port: u.port || 443, path: `${u.pathname}${u.search}`, method: "POST", ...(isIP(host) ? {} : { servername: host }),
+      headers: { host: u.host, "content-type": "application/a2a+json", "content-length": String(Buffer.byteLength(data)), ...(auth ? { authorization: auth } : {}) } },
+      (res) => { res.resume(); done(`HTTP ${res.statusCode}`); });
+    req.on("error", (e) => done(`failed: ${e.message.slice(0, 200)}`));
+    req.end(data);
+  });
+}
 
 export function mount(ctx: RouteCtx): void {
   const sqlite = ctx.sqlite;
@@ -32,7 +64,7 @@ export function mount(ctx: RouteCtx): void {
   const off = (c: Context): Response | null => (switchOn(sqlite, mine().org, "a2a") ? null : c.json({ error: "A2A is off. An administrator turns it on.", code: "off" }, 404));
   const visible = (r: Row): boolean => { const m = mine(); return (m.org === null || r.org_id === m.org) && (m.repos === null || (r.repo !== null && m.repos.includes(r.repo))); };
   const rowOf = (id: unknown): Row | null => { const r = typeof id === "string" ? (sqlite.query("select * from a2a_tasks where id = ?").get(id) as Row | null) : null; return r && visible(r) ? r : null; };
-  const note = (kind: string, r: Row, result: string): void => { audit(db, { kind, target: r.id, result, detail: JSON.stringify({ goal: null, work: r.item_id, run: null, session: null, trace_id: r.trace_id }), org: r.org_id }); };
+  const note = (kind: string, r: Row, result: string, more: Record<string, string> = {}): void => { audit(db, { kind, target: r.id, result, detail: JSON.stringify({ goal: null, work: r.item_id, run: null, session: null, trace_id: r.trace_id, ...more }), org: r.org_id }); };
   const set = (id: string, state: string, result: string | null = null): void => { sqlite.query("update a2a_tasks set state = ?, result = coalesce(?, result), updated_at = ? where id = ?").run(state, result, new Date().toISOString(), id); };
 
   /** The task as the protocol says it: a started one follows its queue item. */
@@ -56,16 +88,164 @@ export function mount(ctx: RouteCtx): void {
   /** The expected cost and time of this ask (routes/expected.ts). */
   const quoteOf = async (_c: Context, brief: string, repo: string): Promise<string> => expectedFor(db, mine().org ?? tenantOf(db, repo) ?? "", repo, brief).text;
 
-  app.get("/v1/a2a/card", (c) => {
-    const no = off(c); if (no) return no;
-    return c.json(cardOf(ctx.publicUrl ?? new URL(c.req.url).origin, ctx.versions?.().version ?? "unknown"));
+  const baseOf = (c: Context): string => (ctx.publicUrl ?? new URL(c.req.url).origin).replace(/\/+$/, "");
+  const card = (c: Context): Response => off(c) ?? c.json(cardOf(baseOf(c), ctx.versions?.().version ?? "unknown", SERVES));
+  app.get(CARD_PATH, card);
+  app.get("/v1/a2a/card", card);
+
+  const liveCaller = (org: string): Caller | null => sqlite.query("select caller, limit_usd, removed_at from a2a_callers where org_id = ? and caller = ? and removed_at is null").get(org, actorLabel()) as Caller | null;
+
+  /** What a caller's started work has spent, by the spent measure, and what is still held for its open work: a yes counts before any money is reported. */
+  const spentBy = (org: string, caller: string): { spent: number; held: number } => {
+    const work = sqlite.query("select q.trace_id trace, q.state state, t.text text, t.repo repo from a2a_tasks t join queue_items q on q.id = t.item_id where t.org_id = ? and t.caller = ?").all(org, caller) as { trace: string | null; state: string; text: string; repo: string | null }[];
+    const ids = new Set(work.map((w) => w.trace).filter((t): t is string => !!t)), facts = factsOf(db, undefined);
+    const pieces = facts.pieces.map((x) => ({ ...x, tries: x.tries.filter((t) => !!t.trace_id && ids.has(t.trace_id)) })).filter((x) => x.tries.length > 0);
+    const by = new Map<string, number>();
+    let spent = 0;
+    for (const row of MEASURES.spent.rows({ ...facts, pieces }, {}, ALL_TIME)) {
+      spent += row.usd ?? 0;
+      if (row.trace_id) by.set(row.trace_id, (by.get(row.trace_id) ?? 0) + (row.usd ?? 0));
+    }
+    let held = 0;
+    for (const w of work) if (w.state === "queued" || w.state === "leased") held += Math.max(0, (expectedFor(db, org || null, w.repo, w.text).usd?.[1] ?? 0) - (by.get(w.trace ?? "") ?? 0));
+    return { spent, held };
+  };
+
+  /** The sentence that refuses a service's yes, or null when the new work fits its limit. No cost range is a refusal: a limit cannot be kept without one. */
+  const overLimit = (r: Row, limit: string): string | null => {
+    const e = expectedFor(db, r.org_id || null, r.repo, r.text);
+    if (!e.usd) return `This start is refused because no expected cost range can be worked out, so the limit of $${limit} cannot be kept: ${e.text}`;
+    const got = spentBy(r.org_id, r.caller);
+    if (got.spent + got.held + e.usd[1] <= Number(limit)) return null;
+    return `This start is refused: ${r.caller} has spent ${usd(got.spent)}${got.held ? ` with ${usd(got.held)} held for its open work` : ""}, this work is expected to cost up to ${usd(e.usd[1])}, and its limit is $${limit}.`;
+  };
+
+  const orgOf = (c: Context): string | null => {
+    const view = viewOf(currentActor(), c.req.query("org") || undefined);
+    return view === null ? null : view?.orgs[0] ?? tenantOf(db, null) ?? "";
+  };
+  const maySet = (): boolean => { const a = currentActor(); return !a || (a.kind !== "service" && mayAct(a, "publish").ok); };
+  const callersOf = (org: string) => (sqlite.query("select caller, limit_usd, removed_at from a2a_callers where org_id = ? order by caller").all(org) as Caller[])
+    .map((x) => ({ caller: x.caller, limit_usd: x.limit_usd, spent_usd: spentBy(org, x.caller).spent.toFixed(2), removed: x.removed_at !== null }));
+  /** Off, not a person who administers, or no such organisation; else the organisation. */
+  const admin = (c: Context): { org: string } | { no: Response } => {
+    const no = off(c); if (no) return { no };
+    if (!maySet()) return { no: c.json({ error: "An admin of the organisation names who may start work, and it is a person, not a token.", code: "person_only" }, 403) };
+    const org = orgOf(c);
+    return org === null ? { no: c.json({ error: "no such organisation in your company", code: "org_not_found" }, 404) } : { org };
+  };
+  const callerAct = (kind: string, org: string, caller: string, limit: string | null): void => { audit(db, { kind, target: caller, result: "ok", detail: JSON.stringify({ goal: null, work: null, run: null, session: null, trace_id: traceOfAct(undefined, `${kind}|${org}|${caller}|${Date.now()}`), limit_usd: limit }), org: org || undefined }); };
+
+  app.get("/v1/a2a/callers", (c) => {
+    const a = admin(c); if ("no" in a) return a.no;
+    const callers = callersOf(a.org), live = callers.filter((x) => !x.removed).length;
+    return c.json({ callers, say: live ? `${live} service(s) may start work, each inside its limit.` : "No service may start work. A person says yes to each task.", can: { change: true } });
   });
+
+  app.put("/v1/a2a/callers", async (c) => {
+    const a = admin(c); if ("no" in a) return a.no;
+    const b = (await c.req.json().catch(() => null)) as { caller?: unknown; limit_usd?: unknown } | null;
+    const caller = typeof b?.caller === "string" ? b.caller.trim() : "", limit = typeof b?.limit_usd === "number" ? String(b.limit_usd) : typeof b?.limit_usd === "string" ? b.limit_usd.trim() : "";
+    if (!caller || !/^\d+(\.\d+)?$/.test(limit)) return c.json({ error: "give the service's name as caller and its limit in dollars as limit_usd", code: "bad_body" }, 400);
+    sqlite.query("insert into a2a_callers (org_id, caller, limit_usd, by, at, removed_at) values (?, ?, ?, ?, ?, null) on conflict (org_id, caller) do update set limit_usd = excluded.limit_usd, by = excluded.by, at = excluded.at, removed_at = null")
+      .run(a.org, caller, limit, actorLabel(), new Date().toISOString());
+    callerAct("a2a.caller.set", a.org, caller, limit);
+    return c.json({ callers: callersOf(a.org), say: `${caller} may start work up to $${limit} in all.`, can: { change: true } });
+  });
+
+  app.delete("/v1/a2a/callers/:caller", (c) => {
+    const a = admin(c); if ("no" in a) return a.no;
+    const caller = c.req.param("caller");
+    if (sqlite.query("update a2a_callers set removed_at = ?, by = ? where org_id = ? and caller = ? and removed_at is null").run(new Date().toISOString(), actorLabel(), a.org, caller).changes === 0) return c.json({ error: "no such caller", code: "no_caller" }, 404);
+    callerAct("a2a.caller.remove", a.org, caller, null);
+    return c.json({ callers: callersOf(a.org), say: `${caller} may no longer start work.`, can: { change: true } });
+  });
+
+  /** The task's state as an event stream, read from the same row and work state the poll reads. It closes when the task has ended or the caller goes away. */
+  const stream = (c: Context, taskId: string, rpcId: string | number | null): Response => {
+    const enc = new TextEncoder();
+    let timer: ReturnType<typeof setInterval> | undefined, last: TaskState | null = null, closed = false;
+    const stop = (): void => { closed = true; clearInterval(timer); };
+    const body = new ReadableStream<Uint8Array>({
+      start(ctl) {
+        const send = (result: StreamResponse): void => ctl.enqueue(enc.encode(`data: ${JSON.stringify({ jsonrpc: "2.0", id: rpcId, result })}\n\n`));
+        const end = (): void => { if (closed) return; stop(); try { ctl.close(); } catch { /* the caller went away */ } };
+        const tick = (): void => {
+          if (closed) return;
+          try {
+            const r = sqlite.query("select * from a2a_tasks where id = ?").get(taskId) as Row | null;
+            if (!r) return end();
+            const t = taskOf(r), contextId = t.contextId ?? t.id;
+            if (last === null) send({ task: t });
+            else if (t.status.state !== last) {
+              for (const artifact of t.artifacts ?? []) send({ artifactUpdate: { taskId: t.id, contextId, artifact } });
+              send({ statusUpdate: { taskId: t.id, contextId, status: t.status } });
+            }
+            last = t.status.state;
+            if (ENDED.includes(last)) end();
+          } catch { end(); }
+        };
+        c.req.raw.signal?.addEventListener("abort", end);
+        tick();
+        if (!closed) timer = setInterval(tick, 1000);
+      },
+      cancel: stop,
+    });
+    return new Response(body, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", "x-accel-buffering": "no" } });
+  };
+
+  /** One POST for each state a registered task moves to. last_sent holds the state already sent, so two passes never send it twice. */
+  const pushChanges = (): void => {
+    for (const x of sqlite.query("select id, org_id, task_id, url, token_ref from a2a_pushes where last_sent is null or last_sent not in (select value from json_each(?))").all(JSON.stringify(ENDED)) as Push[]) {
+      if (!switchOn(sqlite, x.org_id || null, "a2a")) continue;
+      const r = sqlite.query("select * from a2a_tasks where id = ?").get(x.task_id) as Row | null;
+      if (!r) continue;
+      const t = taskOf(r);
+      if (sqlite.query("update a2a_pushes set last_sent = ? where id = ? and last_sent is not ?").run(t.status.state, x.id, t.status.state).changes === 0) continue;
+      let secret: string | undefined, missing = "";
+      try { secret = readSecret(x.token_ref); } catch (e) { missing = `failed: ${e instanceof Error ? e.message : String(e)}`; }
+      void (missing ? Promise.resolve(missing) : post(x.url, secret ? `Bearer ${secret}` : null, { task: t })).then((got) => {
+        sqlite.query("update a2a_pushes set last_result = ? where id = ?").run(got, x.id);
+        note("a2a.push", r, got);
+      }).catch(() => { /* the Hub closed while the address was answering */ });
+    }
+  };
+  // one sender for one store: the second app of a process shares it
+  if (!ctx.far) setInterval(() => { try { pushChanges(); } catch { /* the store is closed or not migrated yet */ } }, 1000).unref();
+
+  /** The push configuration as the protocol says it; the credential is given back as the secret's name, never its value. */
+  const configOf = (x: Push) => ({ id: x.id, taskId: x.task_id, url: x.url, ...(x.token_ref ? { authentication: { scheme: "Bearer", credentials: x.token_ref.replace(/^env:/, "") } } : {}) });
+
+  /** Stores one push configuration for a task of this caller, or says why not. */
+  const addPush = async (r: Row, config: Record<string, unknown>): Promise<{ config: ReturnType<typeof configOf> } | { no: string }> => {
+    const url = config["url"], auth = config["authentication"] as { scheme?: unknown; credentials?: unknown } | undefined;
+    if (typeof url !== "string") return { no: "the push configuration needs url" };
+    if (config["token"]) return { no: "a token value is not stored here; name a secret in authentication.credentials" };
+    let ref: string | null = null;
+    if (auth !== undefined) {
+      const name = pushSecretName(r.org_id, r.caller);
+      if (String(auth.scheme).toLowerCase() !== "bearer" || auth.credentials !== name) return { no: `authentication is scheme Bearer with credentials ${name}, the name of the secret an administrator stores on this Hub for you` };
+      const got = keyRef(name);
+      if ("no" in got) return { no: got.no };
+      ref = got.ref;
+    }
+    const safe = await safePushAddress(url);
+    if (!safe.ok) return { no: safe.why };
+    const given = typeof config["id"] === "string" ? config["id"].slice(0, 100) : "";
+    const key = !given ? `a2ap-${randomBytes(8).toString("hex")}` : given.startsWith(`${r.id}-`) ? given : `${r.id}-${given}`;
+    sqlite.query("insert into a2a_pushes (id, org_id, task_id, url, token_ref, by, at, last_sent) values (?, ?, ?, ?, ?, ?, ?, ?) on conflict (id) do update set url = excluded.url, token_ref = excluded.token_ref, by = excluded.by, at = excluded.at")
+      .run(key, r.org_id, r.id, url, ref, actorLabel(), new Date().toISOString(), taskOf(r).status.state);
+    note("a2a.push.set", r, "registered");
+    return { config: configOf({ id: key, org_id: r.org_id, task_id: r.id, url, token_ref: ref }) };
+  };
 
   app.get("/v1/a2a/tasks", (c) => {
     const no = off(c); if (no) return no;
     const rows = (sqlite.query("select * from a2a_tasks order by at desc").all() as Row[]).filter(visible);
     const tasks = rows.map((r) => ({ id: r.id, caller: r.caller, text: r.text, state: taskOf(r).status.state as string, work: r.item_id, at: r.at }));
-    return c.json({ card_address: `${(ctx.publicUrl ?? new URL(c.req.url).origin).replace(/\/+$/, "")}/v1/a2a/card`, tasks, say: tasks.length ? `${tasks.length} task(s) from other agents.` : "No other agent has sent a task.", can: { cancel: !agent() } });
+    const org = orgOf(c), change = maySet() && org !== null;
+    // no test against another platform exists, so the address carries no real mark
+    return c.json({ card_address: `${baseOf(c)}${CARD_PATH}`, card_mark: "not connected yet", tasks, callers: change ? callersOf(org) : [], say: tasks.length ? `${tasks.length} task(s) from other agents.` : "No other agent has sent a task.", can: { cancel: !agent(), change } });
   });
 
   app.post("/v1/a2a", async (c) => {
@@ -74,16 +254,44 @@ export function mount(ctx: RouteCtx): void {
     try { q = (await c.req.json()) as typeof q; } catch { return c.json({ jsonrpc: "2.0", id: null, error: { code: RPC.parse, message: "the body is not JSON" } }); }
     const id = q?.id ?? null;
     const fail = (code: number, message: string) => c.json({ jsonrpc: "2.0", id, error: { code, message } });
-    const done = (result: unknown) => c.json({ jsonrpc: "2.0", id, result });
+    const done = (result: unknown) => {
+      const task = (result as { task?: Task }).task;
+      return q.method === "SendStreamingMessage" && task ? stream(c, task.id, id) : c.json({ jsonrpc: "2.0", id, result });
+    };
     const personOnly = () => c.json({ error: "only a person can start or cancel a task", code: "person_only" }, 403);
     if (!q || q.jsonrpc !== "2.0" || typeof q.method !== "string") return fail(RPC.request, "not a JSON-RPC 2.0 request");
     const p = q.params ?? {};
 
     if (q.method === "GetTask") { const r = rowOf(p["id"]); return r ? done(taskOf(r)) : fail(RPC.notFound, "no such task"); }
 
-    if (q.method === "CancelTask") {
-      if (agent()) return personOnly();
+    if (q.method === "SubscribeToTask") {
       const r = rowOf(p["id"]);
+      if (!r) return fail(RPC.notFound, "no such task");
+      if (ENDED.includes(taskOf(r).status.state)) return fail(RPC.unsupported, "the task has ended");
+      return stream(c, r.id, id);
+    }
+
+    if (PUSH_METHOD.test(q.method)) {
+      const r = rowOf(p["taskId"]);
+      if (!r || r.caller !== actorLabel()) return fail(RPC.notFound, "no such task of yours");
+      if (q.method === "CreateTaskPushNotificationConfig") {
+        const got = await addPush(r, p);
+        return "no" in got ? fail(RPC.params, got.no) : done(got.config);
+      }
+      const all = sqlite.query("select id, org_id, task_id, url, token_ref from a2a_pushes where task_id = ? order by at").all(r.id) as Push[];
+      if (q.method === "ListTaskPushNotificationConfigs") return done({ configs: all.map(configOf) });
+      const one = all.find((x) => x.id === p["id"]);
+      if (!one) return fail(RPC.notFound, "no such push configuration");
+      if (q.method === "GetTaskPushNotificationConfig") return done(configOf(one));
+      if (q.method !== "DeleteTaskPushNotificationConfig") return fail(RPC.method, "no such method");
+      sqlite.query("delete from a2a_pushes where id = ?").run(one.id);
+      note("a2a.push.delete", r, "deleted");
+      return done({});
+    }
+
+    if (q.method === "CancelTask") {
+      const r = rowOf(p["id"]);
+      if (agent() && (!r || r.caller !== actorLabel() || !liveCaller(r.org_id))) return personOnly();
       if (!r) return fail(RPC.notFound, "no such task");
       const t = taskOf(r);
       if (t.status.state === "TASK_STATE_CANCELED") return done(t);
@@ -97,7 +305,7 @@ export function mount(ctx: RouteCtx): void {
       return done(taskOf(rowOf(r.id)!));
     }
 
-    if (q.method !== "SendMessage") return fail(RPC.method, "this agent answers SendMessage, GetTask and CancelTask");
+    if (q.method !== "SendMessage" && q.method !== "SendStreamingMessage") return fail(RPC.method, "this agent does not answer that method");
     const m = p["message"] as Partial<Message> | undefined;
     if (!m || typeof m.messageId !== "string" || m.role !== "ROLE_USER" || !Array.isArray(m.parts)) return fail(RPC.params, "message needs messageId, role ROLE_USER and parts");
     const text = m.parts.map((x) => (typeof x?.text === "string" ? x.text : "")).join("\n").trim();
@@ -106,19 +314,26 @@ export function mount(ctx: RouteCtx): void {
       const r = rowOf(m.taskId);
       if (!r) return fail(RPC.notFound, "no such task");
       if (r.state !== "TASK_STATE_INPUT_REQUIRED" || !YES.test(text)) return done({ task: taskOf(r) });
-      if (agent()) return personOnly();
+      const named = agent() ? liveCaller(r.org_id) : null;
+      if (agent() && !named) return personOnly();
       if (r.caller !== actorLabel()) return fail(RPC.unsupported, "only the caller of this task can say yes to it");
+      const limit: Record<string, string> = named ? { caller: named.caller, limit_usd: named.limit_usd } : {};
+      const refused = named ? overLimit(r, named.limit_usd) : null;
+      if (refused) {
+        note("a2a.start", r, "refused", limit);
+        return fail(RPC.unsupported, refused);
+      }
       // one yes wins: a repeat finds the task no longer waiting
       if (sqlite.query("update a2a_tasks set state = 'TASK_STATE_SUBMITTED' where id = ? and state = 'TASK_STATE_INPUT_REQUIRED'").run(r.id).changes === 0) return done({ task: taskOf(rowOf(r.id)!) });
       const got = enqueueHubBrief(sqlite, { brief: maskForModel(r.text), repo: r.repo!, via: `a2a:${r.id}` });
       const item = (got.body["item"] as { id?: string } | undefined)?.id;
       if (!item) {
         set(r.id, "TASK_STATE_INPUT_REQUIRED");
-        note("a2a.start", r, "refused");
+        note("a2a.start", r, "refused", limit);
         return fail(RPC.unsupported, String(got.body["error"] ?? "the work was not queued"));
       }
       sqlite.query("update a2a_tasks set item_id = ?, updated_at = ? where id = ?").run(item, new Date().toISOString(), r.id);
-      note("a2a.start", { ...r, item_id: item }, "queued");
+      note("a2a.start", { ...r, item_id: item }, "queued", limit);
       return done({ task: taskOf(rowOf(r.id)!) });
     }
 
@@ -138,6 +353,11 @@ export function mount(ctx: RouteCtx): void {
     const r = rowOf(taskId);
     if (!r) return fail(RPC.internal, "the task was not stored");
     note("a2a.task", r, "waiting");
+    const push = (p["configuration"] as { taskPushNotificationConfig?: Record<string, unknown> } | undefined)?.taskPushNotificationConfig;
+    if (push) {
+      const got = await addPush(r, push);
+      if ("no" in got) return fail(RPC.params, `the task ${r.id} waits for a yes, but its push address was refused: ${got.no}`);
+    }
     return done({ task: taskOf(r) });
   });
 }
