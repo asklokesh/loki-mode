@@ -26,7 +26,7 @@
 #   api.ts postDecision drops the note (H1); CheckItems.tsx canReady ignores all_fair (H2); api.ts postSteer sends { message } (H3); api.ts
 #   previewContract spreads options into the body, which the contract route refuses (H4); previewContract always sends repo (H5); Runners.tsx
 #   canForget ignores the gone state (H6).
-#   New work repository (after commit ebbca65aa): data.ts startChoices sends the origin name as the value (R1); NewWork.tsx initialRepo keeps a
+#   New work repository (after commit ebbca65aa): data.ts startChoices sends the origin name as the value (R1); StartBox.tsx initialRepo keeps a
 #   requested repository with no checkout (R2). Each turned the "New work's default repository" leg red.
 #   Release B promise list and stage reasons (legs written, not run; the founder deferred suites to the final pass): runs.ts promiseView: read only
 #   stage.completed for the plan (the skipped row reads null) (B-P1); drop the intake-promise judge-event fallback (the cut row reads null) (B-P2);
@@ -61,7 +61,7 @@ if grep -rqE "fonts.googleapis|cdn\." "$T/dist" 2>/dev/null; then bad "the build
 # ---- The look of the Hub (ui-rule.md rule 8): the style guard and the word guard. Static: they read the source, so no browser and no server. ----
 # Every ceiling is what holds today; lane Z lowers it as pages move to the parts, and never raises it. The font sizes computed on a page (at most six) and the visible
 # text of a rendered page need a browser: they are legs of fixtures/control-ui.ts (lane T), not of this file.
-# Planted defects (each reverted): a hex colour or `border-radius:12px` in styles/parts.css (style guard); `box-shadow:0 4px 8px var(--fg)` in styles/old.css; a `style={{ color: "red" }}`
+# Planted defects (each reverted): a hex colour or `border-radius:12px` in styles/parts.css (style guard); `box-shadow:0 4px 8px var(--fg)` in styles/parts.css; a `style={{ color: "red" }}`
 # added to a component (inline ceiling); the words "Roll back" added to a button (word guard); styles.css put back (the one stylesheet is gone).
 mkdir -p "$T/guard"
 cat > "$T/guard/guard.ts" <<'GUARD'
@@ -75,7 +75,8 @@ const strip = (t: string): string => t.replace(/\/\*[\s\S]*?\*\//g, "");
 const out: string[] = [];
 const check = (name: string, got: number, ceil: number, what: string): void => { out.push(`${got <= ceil ? "PASS" : "FAIL"} ${name}: ${got} of at most ${ceil}${got <= ceil ? "" : " " + what}`); };
 // 1. the stylesheet of the old look is gone; the tokens are the one place a colour, a corner, a shadow and a font size are written
-out.push(`${existsSync(join(src, "styles.css")) ? "FAIL" : "PASS"} style guard: styles.css is gone (tokens.css, parts.css and old.css hold the style)`);
+out.push(`${existsSync(join(src, "styles.css")) ? "FAIL" : "PASS"} style guard: styles.css is gone (tokens.css and parts.css hold the style)`);
+out.push(`${existsSync(join(src, "styles", "old.css")) ? "FAIL" : "PASS"} style guard: old.css is gone (13.18.0), and does not come back`);
 const loose = sheets.filter((f) => !f.endsWith("tokens.css")).map((f) => [rel(f), strip(readFileSync(f, "utf8"))] as const);
 const hits = (re: RegExp): string[] => loose.flatMap(([n, t]) => [...t.matchAll(re)].map((m) => `${n}: ${m[0].slice(0, 50)}`));
 const show = (l: string[]): string => l.slice(0, 3).join(" | ");
@@ -95,15 +96,10 @@ for (const f of code) for (const m of readFileSync(f, "utf8").matchAll(/style=\{
 check("style guard: inline style={{ in a component", inline, 178, "(a page's own style; lane Z takes it to 0)");
 // 3. the size of the style: what it is today cannot grow back (the end state of 6.4 is tokens.css plus parts.css at 520 lines and 40,000 bytes)
 const sz = (re: RegExp): { lines: number; bytes: number } => sheets.filter((f) => re.test(f)).reduce((a, f) => { const t = readFileSync(f, "utf8"); return { lines: a.lines + t.split("\n").length - 1, bytes: a.bytes + Buffer.byteLength(t) }; }, { lines: 0, bytes: 0 });
-const old = sz(/old\.css$/), tp = sz(/(tokens|parts)\.css$/);
-check("style guard: stylesheets (the frame is drawn by the shared parts, so it has none of its own)", sheets.length, 4, sheets.map(rel).join(" "));
-check("style guard: lines of old.css (it only shrinks)", old.lines, 527, "");
-check("style guard: bytes of old.css", old.bytes, 42420, "");
+const tp = sz(/(tokens|parts)\.css$/);
+check("style guard: stylesheets (the frame is drawn by the shared parts, so it has none of its own)", sheets.length, 3, sheets.map(rel).join(" "));
 check("style guard: lines of tokens.css and parts.css (the end state is 520)", tp.lines, 520, "");
 check("style guard: bytes of tokens.css and parts.css (the end state is 40,000)", tp.bytes, 40000, "");
-const oldCss = readFileSync(join(src, "styles", "old.css"), "utf8");
-const classes = new Set([...strip(oldCss).replace(/\{[^}]*\}/g, "{}").matchAll(/\.([A-Za-z_][\w-]*)/g)].map((m) => m[1]));
-check("style guard: class names in old.css (the end state is at most 140 in all)", classes.size, 226, "");
 // 4. the word guard: the plain words of 5.4, counted on the lines of the source that are not comments; Record and the log (TraceTimeline, and its part in Run) keep the engine's words, and the parts page is in no build
 const lines = code.filter((f) => !/(Record|TraceTimeline|Run)\.tsx$/.test(f) && !rel(f).startsWith("dev/")).flatMap((f) => readFileSync(f, "utf8").split("\n")).filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l));
 const count = (w: string): number => lines.filter((l) => l.toLowerCase().includes(w.toLowerCase())).length;
@@ -535,8 +531,8 @@ console.log([j(r.promiseView([{ type: "stage.skipped", stage: "plan", data: { pr
   j(r.promiseView([{ type: "stage.started", stage: "plan", data: {} }, { type: "judge", stage: "plan", data: { key: "understand", size: "normal", promise: [{ line: "Expired sessions are deleted", check: "unclassified" }] } }])),
   j(r.promiseView([{ type: "stage.started", stage: "plan", data: {} }, { type: "judge", stage: "plan", data: { key: "understand", size: "normal" } }]))].join("|"));
 ' 2>&1)"
-[ "$PRV" = '{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"},{"line":"y","check":"unclassified"}]}|{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"}]}|{"none":"LOKI_JUDGE is off, so no model wrote the list"}|null|Skipped: Contract (small task: implementer plans; 2 promised lines written before the build).|{"source":"judge","lines":[{"line":"Expired sessions are deleted","check":"unclassified"}]}|null' ] \
-    && ok "Release B Hub: a run without its own list shows the promise the plan stage recorded (an unknown check reads unclassified), the judge event of a cut plan stage (intake-promise for a run recorded before Release A, understand after it; an understand event with no promise, as for an issue with its own list, is null), or why no list was written; nothing recorded is null; a skipped Contract stage shows the plan's own reason" \
+[ "$PRV" = '{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"},{"line":"y","check":"unclassified"}]}|{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"}]}|{"none":"LOKI_JUDGE is off, so no model wrote the list"}|null|Skipped: Plan (small task: implementer plans; 2 promised lines written before the build).|{"source":"judge","lines":[{"line":"Expired sessions are deleted","check":"unclassified"}]}|null' ] \
+    && ok "Release B Hub: a run without its own list shows the promise the plan stage recorded (an unknown check reads unclassified), the judge event of a cut plan stage (intake-promise for a run recorded before Release A, understand after it; an understand event with no promise, as for an issue with its own list, is null), or why no list was written; nothing recorded is null; a skipped Plan stage shows the plan's own reason" \
     || bad "Release B Hub gave: $PRV"
 
 # ---- Release 11.250.0 Hub fixtures (verify in the Hub): each driver prints PASS/FAIL lines; a driver that does not exist yet is skipped with a line ----
@@ -588,16 +584,17 @@ const { NeedsView } = await import(ui + "/src/components/NeedsYou.tsx"), { Shell
 const act = (id: string, label: string, method: string, path: string) => ({ id, label, primary: id !== "seen", method, path, body: null, ask: [], confirm: null, instead: null });
 const need = (o: object) => ({ id: "w1", kind: "hold", title: "Fix login", repo: "acme/api", why: "Waiting.", at: null, link: "#work/w1", run: { source_id: "s", run_id: "r" }, question: null, items: [], pr_url: null, goal: null, steps: [], app: null, ...o });
 const a = (items: object[]) => ({ items, total: items.length, next_cursor: null, can: { answer: true }, others: 0 });
-const view = (items: object[]) => renderToStaticMarkup(h(NeedsView, { a: a(items), error: null, loading: false, onRetry() {}, onDone() {} }));
+(globalThis as any).location = { hash: "#needs?open=w1", hostname: "127.0.0.1", pathname: "/", search: "" }; // since 13.18.0 a need is a row, and its steps, app and buttons are in the panel the address opens
+const view = (items: object[]) => { const x = renderToStaticMarkup(h(NeedsView, { a: a(items), error: null, loading: false, onRetry() {}, onDone() {} })); return x.slice(x.indexOf("class=\"lk-panel")); };
 const steps = view([need({ steps: ["Open a terminal.", "Run claude auth login."], actions: [act("start_again", "Start it again", "POST", "/v1/runs/s/r/retry"), act("seen", "Mark as seen", "POST", "/v1/work/w1/ack")] })]);
 const app = view([need({ app: { name: "todo-app", folder: "/apps/todo-app" }, actions: [act("open", "Open its page", "LINK", "#work/w1")] })]);
 const rec = view([need({ lines: null, odd: { kind: "edited", say: "x", record: "edited" } })]);
 const none = (can: boolean) => renderToStaticMarkup(h(Shell, { menu: "needs", title: "Needs you", open: false, onStart() {}, onToggleTheme() {}, theme: null, canStart: can }, null));
 const css = await Bun.file(ui + "/src/styles/parts.css").text(), data = await Bun.file(ui + "/src/lib/data.ts").text();
 console.log([
-  /<ol class="steps"><li>Open a terminal.<\/li><li>Run claude auth login.<\/li><\/ol>[\s\S]*Start it again[\s\S]*Mark as seen/.test(steps),
-  />todo-app<\/strong>[\s\S]*\/apps\/todo-app[\s\S]*Open its page/.test(app),
-  />NEEDS A LOOK<\/span><span[^>]*>Edited record<\/span>/.test(rec),
+  /<ol[^>]*>[\s\S]*Open a terminal\.[\s\S]*Run claude auth login\.[\s\S]*<\/ol>[\s\S]*Start it again[\s\S]*Mark as seen/.test(steps),
+  />todo-app<[\s\S]*\/apps\/todo-app[\s\S]*Open its page/.test(app),
+  /Could cause harm[\s\S]*>Edited record</.test(rec),
   /aria-label="Start"/.test(none(true)) && !/aria-label="Start"/.test(none(false)),
   /setSaid\(\{ t: await f\(\), bad: false \}\);\s*pulse\(\);/.test(data),
   /\.lk-phone \.lk-count\{[^}]*left:50%;margin-left:14px/.test(css),
