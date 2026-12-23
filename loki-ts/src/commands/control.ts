@@ -30,7 +30,7 @@ import { hubOwner } from "../util/run_identity.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 
-const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "holes", "chat", "playbooks", "tools", "signals", "book", "a2a", "share", "service", "link", "connect", "help"] as const;
+const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "holes", "chat", "playbooks", "tools", "signals", "book", "a2a", "env", "train", "backlog", "preview", "estate", "teams", "numbers", "events", "share", "service", "link", "connect", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
 /** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
@@ -102,6 +102,21 @@ Commands:
                                  The book of a repository
   a2a card | tasks | cancel ID | callers | caller-add NAME USD | caller-remove NAME
                                  Work other agents ask this Hub for, and the services that may start work inside a limit
+  env save <dir> [--repo R] | list | open <repo> | forget <repo>
+                                 Saved set-up environments, one per repository
+  train list [--repo R]          Work waiting behind other work that touches the same files
+  backlog sort <repo> | show <repo>
+                                 The open issues of a repository, sorted into groups
+  preview up <dir> [--cmd C] [--work ID] | list | down <id>
+                                 A running preview of an app to look at and point at
+  estate scan <dir>... | show | rule add <key> <version> | rule remove <id>
+                                 What your repositories are built on, and the standing rules they are held to
+  teams pools | pool set <team> <usd> --owner P | pool remove <team>
+                                 A monthly money pool per team
+  numbers source add <name> <address> [--key-ref N] | watch <repo> <query> [--work ID] [--window MIN] | read <id> | list
+                                 A number read before and after a change
+  events out set <address> [--secret-ref N] | test | tail | off
+                                 Send this Hub's events to another system
   runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>
                                  The receipt keys Hub runners reported (runner, key id, claimed, trusted or revoked); trust or revoke one
                                  with the owner token. A program run with --hub counts a remote part only under a trusted key
@@ -2087,6 +2102,14 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     case "signals": return (await import("./signals.ts")).signalsCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "book": return (await import("./book.ts")).bookCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "a2a": return (await import("./a2a.ts")).a2aCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "env": return (await import("./env.ts")).envCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "train": return (await import("./train.ts")).trainCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "backlog": return (await import("./backlog.ts")).backlogCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "preview": return (await import("./preview.ts")).previewCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "estate": return (await import("./estate.ts")).estateCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "teams": return (await import("./teams.ts")).teamsCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "numbers": return (await import("./numbers.ts")).numbersCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "events": return (await import("./events.ts")).eventsCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "backfill": {
       if (missingValue(rest, "--repo")) { process.stderr.write("loki control backfill: --repo needs a value\nUsage: loki control backfill [--repo DIR | DIR]\n"); return 2; }
       const dir = resolve(flag(rest, "--repo") ?? rest.find((a) => !a.startsWith("-")) ?? process.cwd());
