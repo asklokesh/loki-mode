@@ -35,6 +35,7 @@ const { pipelineDeploy } = await import(src("ship/pipeline.ts"));
 const { __setJudgeCallForTests } = await import(src("features/opus_consult.ts"));
 const { signReceipt, loadSigningKey } = await import(src("util/receipt_signer.ts"));
 const { computeReceiptHash } = await import(src("engine10/verify_cmd.ts"));
+const { proofBlock } = await import(src("util/label_gate.ts"));
 
 // a stub gh, first on PATH before anything runs: the real one is never reached
 const STUB = join(T, "ship-bin");
@@ -125,8 +126,10 @@ const put = (dir: string, files: Record<string, string>, message = "change"): st
   git(dir, "commit", "-qm", message);
   return git(dir, "rev-parse", "HEAD");
 };
-/** A run whose receipt sealed HEAD, as `loki verify` reads it. */
-const seal = (dir: string, o: { verdict?: string; asked?: string; badsig?: boolean; more?: Record<string, unknown> } = {}): string => {
+/** The proof record of a run whose own test failed before the change and passes with it, written by the product's own function. */
+const provenBy = (tree: string): unknown => proofBlock([{ id: "own", reading: "own-test", author: "change", before: "assertion", standin: "not needed", after: "pass", statement: { text: "make the page better", line: 1 }, rests_on: { kept: ["app.js"], invented: [] }, kept_lines_ran: null }], { defects: [], tree });
+/** A run whose receipt sealed HEAD, as `loki verify` reads it. base: what the run was measured from, the commit before when not said. */
+const seal = (dir: string, o: { verdict?: string; asked?: string; badsig?: boolean; base?: string; more?: Record<string, unknown> } = {}): string => {
   const id = `e10-20261221T09000${n % 10}Z-${Math.random().toString(16).slice(2, 6)}`;
   const d = join(dir, ".loki", "runs", id);
   mkdirSync(d, { recursive: true });
@@ -135,7 +138,9 @@ const seal = (dir: string, o: { verdict?: string; asked?: string; badsig?: boole
   add("run.started", null, { task_source: "text", provider: "claude", model: "sonnet", change_id: `chg-${n}` });
   add("stage.completed", "intake", { title: o.asked ?? "", task: o.asked ?? "make the page better" });
   const verdict = o.verdict ?? "VERIFIED";
-  const r: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: id, head_sha: git(dir, "rev-parse", "HEAD"), tree: git(dir, "rev-parse", "HEAD^{tree}"), verdict, events_sha256: createHash("sha256").update(`${ev.join("\n")}\n`).digest("hex"), time: { stages: {} }, ...o.more };
+  const tree = git(dir, "rev-parse", "HEAD^{tree}");
+  const before = o.base ?? spawnSync("git", ["rev-parse", "-q", "--verify", "HEAD^"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+  const r: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: id, ...(before ? { base_sha: before } : {}), head_sha: git(dir, "rev-parse", "HEAD"), tree, proof: provenBy(tree), verdict, events_sha256: createHash("sha256").update(`${ev.join("\n")}\n`).digest("hex"), time: { stages: {} }, ...o.more };
   r["receipt_sha256"] = computeReceiptHash(r);
   const s = signReceipt(id, r["receipt_sha256"] as string);
   r["verification"] = { jwt: o.badsig ? `${s.jwt!.slice(0, -6)}AAAAAA` : s.jwt, kid: s.kid };
