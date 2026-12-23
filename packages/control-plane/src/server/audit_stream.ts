@@ -35,18 +35,33 @@ export function putSink(sqlite: Database, id: string, b: SinkIn, now = new Date(
   const no = secret && secretPlaceRefusal(secret); if (no) refuse(`secret: ${no}`);
   if (header && (!secret || !/^[A-Za-z0-9-]{1,64}$/.test(header))) refuse("an auth header needs a header name and a secret");
   const since = b.since === undefined ? now.toISOString() : typeof b.since === "string" && !Number.isNaN(Date.parse(b.since)) ? new Date(Date.parse(b.since)).toISOString() : refuse("since must be an ISO date");
-  const had = sqlite.query("select marks from audit_sinks where id = ?").get(id) as { marks: string } | null; // changed settings go on from where the stream was, unless a time is given
-  const marks = had && b.since === undefined ? had.marks : JSON.stringify(Object.fromEntries(SOURCES.map((s) => [s.name, [since, ""]])));
+  const had = sqlite.query("select marks, created_at from audit_sinks where id = ?").get(id) as { marks: string; created_at: string } | null; // changed settings go on from where the stream was, unless a time is given
+  // a place that cannot be read is replaced by the day the stream was added: records are sent again rather than passed by
+  const from = had && b.since === undefined ? had.created_at : since;
+  const marks = had && b.since === undefined && marksOf(had.marks) ? had.marks : JSON.stringify(Object.fromEntries(SOURCES.map((s) => [s.name, [from, ""]])));
   sqlite.transaction(() => {
     sqlite.query("delete from audit_sinks where id = ?").run(id);
     sqlite.query("insert into audit_sinks (id, org_id, url, secret_ref, auth_header, marks, failures, next_at, created_at) values (?, ?, ?, ?, ?, ?, 0, ?, ?)").run(id, org, raw, secret, header, marks, now.toISOString(), now.toISOString());
   }).immediate();
 }
 export const removeSink = (sqlite: Database, id: string): boolean => sqlite.query("delete from audit_sinks where id = ?").run(id).changes > 0;
+const MARKS_LOST = "the place this stream had reached could not be read from the Hub's database, so nothing is sent there; add the stream again to send from the day it was added";
+/** How far each kind of record was sent, or null when the stored cell is not that: sending from a guessed place would skip records or repeat them. */
+function marksOf(raw: unknown): Record<string, Mark> | null {
+  try {
+    const m = JSON.parse(String(raw)) as Record<string, unknown> | null;
+    if (!m || typeof m !== "object" || Array.isArray(m)) return null;
+    const known = SOURCES.filter((s) => Object.hasOwn(m, s.name));
+    return known.length && known.every((s) => { const x = m[s.name]; return Array.isArray(x) && x.length === 2 && x.every((v) => typeof v === "string"); }) ? m as Record<string, Mark> : null;
+  } catch { return null; }
+}
 /** The sinks for a person to read; an organisation sees its own. */
 export function listSinks(sqlite: Database, org?: string) {
   return (sqlite.query("select * from audit_sinks order by id").all() as Row[]).filter((r) => org === undefined || r.org_id === org)
-    .map((r) => ({ id: r.id, org: r.org_id || null, url: r.url, secret: r.secret_ref, auth_header: r.auth_header, last_ok_at: r.last_ok_at, failures: r.failures, last_error: r.last_error, next_try_at: r.failures ? r.next_at : null }));
+    .map((r) => {
+      const lost = !marksOf(r.marks), failures = lost ? Math.max(1, r.failures) : r.failures;
+      return { id: r.id, org: r.org_id || null, url: r.url, secret: r.secret_ref, auth_header: r.auth_header, last_ok_at: r.last_ok_at, failures, last_error: lost ? MARKS_LOST : r.last_error, next_try_at: failures ? r.next_at : null };
+    });
 }
 
 // ---- sending ----
@@ -89,7 +104,11 @@ export async function streamTick(sqlite: Database, o: { now?: Date; send?: Send 
     const now = clock();
     // taken for a minute, so another Hub on this database passes it by; a Hub that dies here gives it back then
     if (sqlite.query("update audit_sinks set next_at = ? where id = ? and next_at <= ?").run(new Date(now.getTime() + CLAIM_MS).toISOString(), id, now.toISOString()).changes !== 1) continue;
-    const sink = sqlite.query("select * from audit_sinks where id = ?").get(id) as Row, marks = JSON.parse(sink.marks) as Record<string, Mark>, until = new Date(now.getTime() - SETTLE_MS).toISOString();
+    const sink = sqlite.query("select * from audit_sinks where id = ?").get(id) as Row, marks = marksOf(sink.marks), until = new Date(now.getTime() - SETTLE_MS).toISOString();
+    if (!marks) {
+      sqlite.query("update audit_sinks set failures = ?, last_error = ?, next_at = ? where id = ?").run(sink.failures + 1, MARKS_LOST, new Date(now.getTime() + pause(sink.failures + 1)).toISOString(), id);
+      continue;
+    }
     let error: string | null = null, sent = 0;
     for (const s of SOURCES) {
       for (;;) {

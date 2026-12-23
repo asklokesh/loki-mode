@@ -64,6 +64,23 @@ await leg("a stream sends each record once to a webhook, signed; what is not tak
   up = true; await stream.streamTick(sq, { now: new Date(later + 60_000) }); eq(ids().slice(3), ["run.start s/late", "run.end s/late", "deploy s/late/1"], "taken after the pause, whole"); eq((await call(t, "GET", "/v1/audit/streams")).json.streams[0].failures, 0, "well again");
   ok(!JSON.stringify([sq.query("select * from audit_sinks").all(), got]).includes("made-for-this-run"), "the key is in no row and no message"); hook.stop(true); t.close();
 });
+await leg("a stream whose place cannot be read says so, sends nothing, and holds no other stream back; adding it again sends from the day it was added", async () => {
+  const t = mk(), sq = t.db.$client, got: string[] = []; orgs(t);
+  const hook = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) { got.push(new URL(r.url).pathname); await r.text(); return new Response("ok"); } }), url = (p: string) => ({ url: `http://127.0.0.1:${hook.port}/${p}`, since: "2026-01-01" });
+  for (const id of ["a", "b"]) stream.putSink(sq, id, url(id));
+  await ship(t, "r1", "acme/api", "2026-12-20T00:00:00.000Z");
+  for (const bad of ['{"run', "{}", "[]", "5", '"x"', "null", '{"run.end":5}']) {
+    sq.query("update audit_sinks set marks = ?, failures = 0, last_error = null, next_at = '2000' where id = 'a'").run(bad);
+    ok(stream.listSinks(sq)[0].failures > 0, `${bad}: not listed as healthy before a pass`);
+    got.length = 0; await stream.streamTick(sq, { now: new Date(Date.now() + 10_000) });
+    const a = stream.listSinks(sq)[0];
+    eq([a.failures, /could not be read/.test(a.last_error ?? ""), got.includes("/a"), Date.parse(a.next_try_at!) > Date.now() + 10_000], [1, true, false, true], `${bad}: said, nothing sent, backed off`);
+  }
+  ok(stream.listSinks(sq)[1].last_ok_at !== null, "the other stream still sends");
+  stream.putSink(sq, "a", { url: url("a").url }); got.length = 0; await stream.streamTick(sq, { now: new Date(Date.now() + 10_000) });
+  eq([got.includes("/a"), stream.listSinks(sq)[0].failures], [true, 0], "added again");
+  hook.stop(true); t.close();
+});
 await leg("a stream of one organisation sends only its records; two Hubs on one store send a batch once; the key can go in a header a collector asks for", async () => {
   const t = mk(), sq = t.db.$client, seen: string[] = []; orgs(t); process.env.AUDIT_SUITE_KEY = "Splunk made-for-this-run"; let header = "";
   const hook = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) { header = r.headers.get("authorization") ?? ""; await Bun.sleep(50); for (const x of (await r.json() as { records: { id: string; org: string; action: string }[] }).records) seen.push(`${x.org} ${x.action}`); return new Response("ok"); } });
