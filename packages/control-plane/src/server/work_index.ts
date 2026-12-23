@@ -195,7 +195,7 @@ export function syncWork(db: Db): void {
 // ---- asking it ----
 export interface IndexQuery {
   state?: string; sort?: string; dir?: string; limit?: number; cursor?: string; repo?: string; person?: string; proof?: string; q?: string; since?: string; include_hidden?: boolean;
-  view?: View; /** only these pieces */ ids?: readonly string[]; /** only these waits */ waiting?: readonly string[];
+  view?: View; /** only these pieces */ ids?: readonly string[]; /** the pieces a long goal's own row stands for: left out unless one holds a harm */ folded?: readonly string[]; /** only these waits */ waiting?: readonly string[];
 }
 export const INDEX_PAGE = 100, INDEX_PAGE_MAX = 200;
 const like = (s: string): string => `%${s.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
@@ -216,6 +216,7 @@ function where(db: Db, q: IndexQuery, withState: boolean): SQL | undefined {
     q.q?.trim() ? sql`${workIndex.search} like ${like(q.q.trim())} escape '\\'` : undefined,
     q.ids ? (q.ids.length ? inArray(workIndex.id, [...q.ids]) : sql`1 = 0`) : undefined,
     q.waiting ? inArray(workIndex.waitingOn, [...q.waiting]) : undefined,
+    q.folded?.length ? sql`not (${inArray(workIndex.id, [...q.folded])} and ${workIndex.harm} is null)` : undefined,
   );
 }
 /** The column a sort orders by, and whether the answer to "newest first" is the largest value of it. */
@@ -258,7 +259,7 @@ export function queryIndex(db: Db, q: IndexQuery): IndexAnswer {
 }
 
 /** Every piece that waits on a person (waiting or ready to merge), in the reader's scope, held to a repository and a person when asked: what Needs you orders over the whole queue. */
-export const waitingRows = (db: Db, q: Pick<IndexQuery, "view" | "repo" | "person">): IndexRow[] =>
+export const waitingRows = (db: Db, q: Pick<IndexQuery, "view" | "repo" | "person" | "folded">): IndexRow[] =>
   db.select().from(workIndex).where(and(inArray(workIndex.state, ["waiting", "ready"]), where(db, q, false))).all();
 
 /** Every row the same filters keep, in the order asked, without paging: what an export holds. */

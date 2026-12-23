@@ -25,7 +25,7 @@ import type { QueueEnd } from "./queue.ts";
 import { deliveryFor, deliveryRole, repositories, signsAs } from "./ship.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { wideNeeds } from "./wide.ts";
-import { goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
+import { goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
 import { and, eq, inArray } from "drizzle-orm";
 import { within } from "../../db/company.ts";
 import { workAcks, workIndex } from "../../db/schema.ts";
@@ -341,7 +341,8 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
   const damaged = damagedWork(db.$client); // left out and counted by GET /v1/unreadable
   // the pieces of work, from the index; a paused run is the watch's own hold, below
   const one = new Map<string, NeedSlot>();
-  for (const r of waitingRows(db, { view, repo: f.repo, person: f.person }).filter((x) => x.waitingOn !== "paused" && !damaged.has(x.id)).sort((a, b) => b.stateSince.localeCompare(a.stateSince) || a.id.localeCompare(b.id))) {
+  const folded = f.person ? [] : goalPieces(goalsSeenBy(ctx, c)); // the goal's cards below stand for its parts
+  for (const r of waitingRows(db, { view, repo: f.repo, person: f.person, folded }).filter((x) => x.waitingOn !== "paused" && !damaged.has(x.id)).sort((a, b) => b.stateSince.localeCompare(a.stateSince) || a.id.localeCompare(b.id))) {
     const old = now - Date.parse(r.stateSince) > OLD_MS, group: NeedGroup = old && !r.harm ? "old" : groupOfPiece(r);
     const slot: NeedSlot = { id: r.id, group, at: r.stateSince, due: r.dueAt, risk: r.riskRank, repo: r.originRepo, by: r.askedBy, cause: r.cause, repeats: 1, members: [{ id: r.id, title: r.title, at: r.stateSince }], row: r, need: null };
     const key = group === "stopped" && r.cause ? `${group}|${(r.originRepo ?? "").toLowerCase()}|${r.cause}` : null, held = key ? one.get(key) : undefined;

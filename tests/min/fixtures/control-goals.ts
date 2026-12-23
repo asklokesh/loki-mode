@@ -191,6 +191,27 @@ else await leg("G17 the real route's answer has every field the fixed data here 
   } finally { process.env["HOME"] = was; rmSync(t, { recursive: true, force: true }); }
 });
 
+if (existsSync(ROUTES)) await leg("G18 a goal's stopped part is one card with its goal: Needs you, Work and the list by state count it once", async () => {
+  const t = realpathSync(mkdtempSync(join(tmpdir(), "loki-control-goals-one-"))), was = process.env["HOME"];
+  try {
+    process.env["HOME"] = join(t, "home"); const web = join(t, "web"), bin = join(t, "loki"), LK = join(ROOT, "loki-ts/src"); for (const d of [join(t, "home/.loki/dashboard"), web, join(t, "hub")]) mkdirSync(d, { recursive: true });
+    for (const d of [web, join(t, "hub")]) execFileSync("git", ["init", "-q", d]); writeFileSync(join(t, "home/.loki/dashboard/projects.json"), JSON.stringify({ projects: { web: { path: web } } })); writeFileSync(bin, `#!/bin/sh\nexec bun --no-env-file --config=/dev/null "${join(LK, "cli.ts")}" "$@"\n`, { mode: 0o755 });
+    const rg = await import(join(LK, "plan/record.ts")), { createApp } = await import(join(CP, "src/server/app.ts")), p = rg.openProgram(web, "Let teams share one account.");
+    rg.addAcceptance(p, 1, [{ text: "An owner can remove a person" }]); rg.addProgramWave(p, [{ id: "p1", title: "Let an owner remove a person", slice: "x" }]); rg.startPart(p, "p1", { run_id: "e10-p1", worktree: null });
+    Object.assign(rg.findPart(p.rec, "p1"), { state: "held", result: { verdict: "NOT_PROVEN", rc: 1, head_sha: null, receipt: ".loki/runs/e10-p1/receipt.json" } }); p.rec.wanted = "held"; rg.writeProgram(p.path, p.rec);
+    const app = createApp({ dbPath: join(t, "control.db"), repoDir: join(t, "hub"), answerDir: join(t, "answers"), loopbackOnly: true, startBin: bin }), id = p.rec.spec_sha256.slice(0, 16);
+    const call = async (path: string, body?: O): Promise<O> => { const a = await app.app.fetch(new Request(`http://127.0.0.1${path}`, { method: body ? "POST" : "GET", headers: { host: "127.0.0.1", "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }), { requestIP: () => ({ address: "127.0.0.1" }) }); ok(a.status === 200, `${path}: ${a.status}`); return (await a.json()) as O; };
+    const ev = (seq: number, type: string, data: O): O => ({ v: 1, seq, ts: new Date().toISOString(), run: "e10-p1", type, stage: null, data });
+    await call("/v1/ingest", { source: "s1", run_id: "e10-p1", events: [ev(0, "run.started", { provider: "claude", model: "haiku", task_source: "text", change_id: `program-${id}` }), ev(1, "run.completed", { verdict: "NOT_PROVEN" })] });
+    eq((((await call("/v1/programs"))["programs"] as O[])[0]!)["bucket"], "needs", "the goal waits on a person");
+    const needs = await call("/v1/needs"), list = await call("/v1/work"), byState = await call("/v1/work?state=all");
+    eq((needs["items"] as O[]).map((n) => n["id"]), [`goal:${id}`], "one card, the goal's");
+    eq([needs["total"], (list["counts"] as O)["needs"]], [1, 1], "Needs you and Work");
+    eq([(byState["work"] as O[]).length, (byState["states"] as O)["all"], (byState["states"] as O)["waiting"]], [0, 0, 0], "the list by state leaves the part to the goal's row");
+    app.close();
+  } finally { process.env["HOME"] = was; rmSync(t, { recursive: true, force: true }); }
+});
+
 // ---- the whole UI in a real browser ----
 const { chromium } = await import(join(CP, "node_modules/playwright-core/index.mjs"));
 const launch = async () => { for (const o of [{ channel: "chrome" }, {}]) { try { return await chromium.launch({ ...o, timeout: 20_000 }); } catch { /* try the next one */ } } return null; };
