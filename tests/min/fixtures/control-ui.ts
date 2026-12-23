@@ -2630,6 +2630,8 @@ await leg("learning U1 to U4 and U7: the kept number leads with its sentence and
   const h = view(learnAnswer());
   for (const t of ["What Loki learned here", "What Loki may do alone here", "What people&#x27;s own changes show", "Run the linter first (c1)", "Loki never applies it", "taken back", "People, not Loki", ">Try it<", ">Allow<", "your branch rule merges it", "https://github.com/acme/api/pull/4"]) ok0(h.includes(t), `the tab lacks: ${t}`);
   for (const [why, a] of [["can is empty", learnAnswer([])], ["can_act is false", learnAnswer(null, false)]] as const) ok0(!/>(Try it|Take it back|Allow|Take back)</.test(view(a)), `a button while ${why}`);
+  const noted = view({ ...learnAnswer(), review_notes: [{ id: "tb-1", text: "Look again", pr_url: "https://github.com/acme/api/pull/405", number: 405, shown: "x", from: "taken_back" }] });
+  ok0(noted.includes(">From #405, which was merged and then taken back</a>") && !noted.includes("From the review of #405"), "a note from a change that was taken back says so"); // plant: ReviewNoteRow ignores n.from
   ok0(view(null).includes('data-testid="loading"'), "loading");
   ok0(view(null, { status: 500, message: "The store is locked." }).includes("The store is locked.") && view(null, { status: 500, message: "x" }).includes(">Try again<"), "error with the retry button");
   ok0(view(null, { status: 403, message: "no" }).includes('data-testid="not-allowed"'), "not allowed here");

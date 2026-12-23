@@ -236,7 +236,7 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-rows .lk-row>.lk-i:not(.lk-ok,.lk-warn,.lk-bad,.lk-ac){color:var(--fg-3)}
 .lk-rows .lk-pickrow{display:flex;align-items:stretch}
 .lk-pickrow label{display:flex;align-items:center;padding:0 var(--s-3);border-bottom:1px solid var(--line)}
-.lk-rows h2{font-size:var(--t-xs);line-height:var(--l-xs);font-weight:var(--w-head);color:var(--fg-2);background:var(--bg-sub);padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line)}
+.lk-rows h2{font-size:var(--t-xs);line-height:var(--l-xs);font-weight:var(--w-head);color:var(--fg-2);background:var(--bg-sub);padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line)} .lk-rows>.lk-line{background:var(--bg-sub);border-bottom:1px solid var(--line);padding-right:var(--s-3)} .lk-rows>.lk-line>h2{background:none;border:0}
 /* panel, menu, dialog, toast */
 .lk-panel{position:absolute;right:0;top:0;bottom:0;width:var(--panel);max-width:100%;background:var(--bg-raised);border-left:1px solid var(--line);display:flex;flex-direction:column;z-index:3;animation:lk-come var(--slow) var(--ease)}
 .lk-panel header{display:flex;align-items:center;gap:var(--s-1);min-height:var(--top);padding:0 var(--s-3) 0 var(--s-5);border-bottom:1px solid var(--line);flex:none}
@@ -275,7 +275,7 @@ pre.lk-code{white-space:pre-wrap;overflow-wrap:anywhere}
 .lk-sect>.lk-sect>h2{display:none}
 .lk-door-act{display:flex;gap:var(--s-2);flex-wrap:wrap} .lk-blocks,.lk-block{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-2);min-width:0} .lk-blocks.lk-blocks{gap:var(--s-4);margin:0;padding:0} .lk-blocks>.lk-btn,.lk-block>:is(.lk-btn,.lk-tag){justify-self:start} .lk-rows>.lk-block{padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .lk-menu .lk-in{margin-bottom:var(--s-1);width:calc(100% - var(--s-1))}
-dialog.lk-dialog{position:fixed;inset:12dvh 0 auto 0;margin:0 auto;width:640px;max-width:calc(100% - 24px);max-height:76dvh;display:none;flex-direction:column;background:var(--bg-raised);color:var(--fg);border:0;padding:0;border-radius:var(--r-3);box-shadow:var(--shadow);animation:lk-come var(--slow) var(--ease)}
+dialog.lk-dialog{position:fixed;inset:12dvh 0 auto 0;margin:0 auto;width:640px;max-width:calc(100% - 24px);max-height:76dvh;display:none;white-space:normal;flex-direction:column;background:var(--bg-raised);color:var(--fg);border:0;padding:0;border-radius:var(--r-3);box-shadow:var(--shadow);animation:lk-come var(--slow) var(--ease)}
 dialog.lk-dialog[open]{display:flex}
 dialog.lk-dialog.lk-slim{width:480px}
 dialog::backdrop{background:var(--scrim)}

@@ -144,14 +144,15 @@ export function Delivery({ repo }: { repo: string }) {
 }
 
 /** What GET /v1/learning adds about the reviews it read by itself. */
-type Reviews = { read?: { say: string }; review_notes?: { id: string; text: string; pr_url: string; number: number; shown?: string }[] };
+type Reviews = { read?: { say: string }; review_notes?: { id: string; text: string; pr_url: string; number: number; shown?: string; from?: "review" | "taken_back" }[] };
 
 function ReviewNoteRow({ n, busy, onApprove }: { n: NonNullable<Reviews["review_notes"]>[number]; busy: boolean; onApprove?: ((id: string, shown: string) => void) | undefined }) {
   const h = safeHttpsHref(n.pr_url);
+  const origin = n.from === "taken_back" ? `From #${n.number}, which was merged and then taken back` : `From the review of #${n.number}`;
   return (
     <div className="lk-sect lk-each" data-testid="review-note">
       <p>&ldquo;{n.text}&rdquo;</p>
-      <p className="lk-f2 lk-sm">{h ? <a className="lk-link lk-tap" href={h} target="_blank" rel="noopener noreferrer">From the review of #{n.number}</a> : <>From the review of #{n.number}</>} · Proposed: no run reads it until a person approves it.</p>
+      <p className="lk-f2 lk-sm">{h ? <a className="lk-link lk-tap" href={h} target="_blank" rel="noopener noreferrer">{origin}</a> : origin} · Proposed: no run reads it until a person approves it.</p>
       {onApprove && n.shown ? <p className="lk-line"><Button small busy={busy} onClick={() => onApprove(n.id, n.shown!)}>Approve this note</Button></p> : null}
     </div>
   );
