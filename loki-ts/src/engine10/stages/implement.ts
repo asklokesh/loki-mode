@@ -23,7 +23,7 @@ import { NAMED_SITE_LINE, namedSites, namedSitesEnabled, type ContinueRecord, as
 import { INTERRUPTED_BRIEF, interruptedSession, planChain, readSessionId } from "../../runner/session_resume.ts"; import { FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, runNames } from "../../util/intent_card.ts";
 import { routerEnabled } from "../../runner/router/flag.ts";
 import { buildModelNow, buildPin, envOverride, redoOnNext } from "../../runner/router/policy.ts";
-import { bareRun, defaultBudgetsOn, noProgressRounds, type ImplementExit, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult, type TestMap, type TestRef, taskBlock } from "../types.ts";
+import { bareRun, defaultBudgetsOn, noProgressRounds, type EventType, type ImplementExit, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult, type TestMap, type TestRef, taskBlock } from "../types.ts";
 import { safeGit } from "../../util/safe_git.ts"; import { maskForModel } from "../../util/redact.ts"; import { runPickedChoice, sha256 } from "./seal.ts";
 import { adviceBlock, assumptionOf, consultEnabled, judge, neverStopActive, runConsult, type NeverStopRecord } from "../../features/opus_consult.ts"; import { currentDiff } from "../../runner/session_resume.ts";
 import { assumptionsBlock, rankedRemedyBlock, rankedRemedyEnabled } from "../../features/spec_ambiguity.ts";
@@ -78,6 +78,12 @@ export const QUESTION_HOLD_LEAD = "QUESTION: ";
 export function reviewUsd(repoDir: string, xr: { cost_iteration?: string } | null | undefined): { usd?: number } {
   if (!xr?.cost_iteration) return {};
   try { const v = (JSON.parse(readFileSync(join(repoDir, ".loki", "metrics", `result-cost-${xr.cost_iteration}.json`), "utf8")) as { total_cost_usd?: unknown }).total_cost_usd; return typeof v === "number" && Number.isFinite(v) && v >= 0 ? { usd: v } : {}; } catch { return {}; }
+}
+/** An early read thrown away: its cost stays in the run's, and review.discarded says which read it was. */
+function discardRead(ctx: RunContext, xr: { cost_iteration?: string } | null, costs: string[]): void {
+  if (!xr?.cost_iteration) return;
+  costs.push(xr.cost_iteration);
+  try { ctx.emit("review.discarded" as EventType, "implement", { cost_iteration: xr.cost_iteration }); } catch { /* the split is a record only */ }
 }
 /** The one resume text of a proof-loop round: the independent reviewer's whole findings first, then Loki's unmet acceptance lines. "" when both are empty. */
 export function combinedHandBack(found: string[], unmetText: string): string {
@@ -487,7 +493,7 @@ export async function sealExistingThin(ctx: RunContext, signal: AbortSignal, app
     return found;
   };
   const review = async (tree: string, costTag = ""): Promise<string[]> => record(await crossReview(ctx, "VERIFIED", tree, signal, true, undefined, costTag), tree);
-  const early: EarlyReviewDeps | undefined = reviewBesideProofOn() ? { read: (tree) => crossReview(ctx, "VERIFIED", tree, signal, true), use: (xr, tree) => record(xr, tree, true), discard: (xr) => { if (xr?.cost_iteration) discardedCosts.push(xr.cost_iteration); } } : undefined;
+  const early: EarlyReviewDeps | undefined = reviewBesideProofOn() ? { read: (tree) => crossReview(ctx, "VERIFIED", tree, signal, true), use: (xr, tree) => record(xr, tree, true), discard: (xr) => discardRead(ctx, xr, discardedCosts) } : undefined;
   const proofRounds: ThinProofDeps["proofRounds"] = [];
   const rec = await thinProof(ctx, signal, { scratch, issue: task, cardLine: card?.line ?? null, knownText: known?.text ?? null, ...(card?.pathAppend.length ? { pathAppend: card.pathAppend } : {}), limitS: implementStage.limitS, proofRounds, review, ...(early ? { early } : {}), mayHand: () => false, author: null, reply: () => "" });
   const endTree = (await worktreeTree(ctx.repoDir)) ?? "", read = lastRead as { level: string; findings: number; tree: string; read: ReviewRead } | null;
@@ -685,7 +691,7 @@ export const implementStage: Stage = {
       reviewedEarly = true;
       return reviewRecord(await crossReview(ctx, "VERIFIED", tree, signal, true, undefined, costTag), tree);
     };
-    const earlyDeps: EarlyReviewDeps | undefined = reviewBesideProofOn() ? { read: (tree) => crossReview(ctx, "VERIFIED", tree, signal, true), use: (xr, tree) => reviewRecord(xr, tree, true), discard: (xr) => { if (xr?.cost_iteration) discardedCosts.push(xr.cost_iteration); } } : undefined;
+    const earlyDeps: EarlyReviewDeps | undefined = reviewBesideProofOn() ? { read: (tree) => crossReview(ctx, "VERIFIED", tree, signal, true), use: (xr, tree) => reviewRecord(xr, tree, true), discard: (xr) => discardRead(ctx, xr, discardedCosts) } : undefined;
     // A follow-up review of what the last fix turn changed (reviewedTree..tree); the earlier findings are named so the reviewer says which are still open. It ends when it finds nothing (lastFound is then empty).
     const fullOf = new Map<string, string>(), keepFull = (xs: readonly string[]): void => { for (const x of xs) fullOf.set(x.slice(0, 300), x); }; // DELIVER-ENG: review_state.still_open keeps 300 characters (what seal reads); the whole finding is kept beside it
     const rounds = reviewRounds(ctx.runDir, ctx.repoDir, ctx.baseSha); startRounds(ctx.runDir); // ROUNDS: each turn after a review waits here for the next read of it, the closing one included

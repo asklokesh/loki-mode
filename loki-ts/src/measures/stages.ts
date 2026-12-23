@@ -23,9 +23,9 @@ export interface LaterRuns { went_on: number; started_over: number; unknown: num
 /** A session resumed after another ran: -impl-pf, -impl-rv, -prv-r, -prv-rn. */
 export const calledBack = (session: string): boolean => /-(impl|prv)-[a-z-]+$/.test(session);
 /** One cost event. usd is null when data.usd is not a number. own_agents: the session.started event of the same session_id has data.ultracode set. */
-export interface StageCost { run: string; stage: string; session: string; usd: number | null; seconds: number | null; own_agents: boolean; tokens: TokenSplit | null }
+export interface StageCost { run: string; stage: string; session: string; usd: number | null; seconds: number | null; own_agents: boolean; tokens: TokenSplit | null; discarded?: boolean }
 export type BuildPartKey = "first_build" | "proof" | "hand_back" | "fix" | "judging" | "reader" | "other";
-export interface BuildPart { key: BuildPartKey; name: string; usd: number | null; minutes: number | null; sessions: number; share_pct: number | null; tokens: TokenSplit | null; called_back: number; written_again: number | null }
+export interface BuildPart { key: BuildPartKey; name: string; usd: number | null; minutes: number | null; sessions: number; share_pct: number | null; tokens: TokenSplit | null; called_back: number; written_again: number | null; note?: string }
 /** The tokens of one part of building as a sentence; null when none were measured, or when an older Hub does not send them. */
 export const tokensSay = (p: BuildPart): string | null => {
   if (!p.tokens) return null;
@@ -45,7 +45,7 @@ const PARTS: readonly [BuildPartKey, string][] = [
 ];
 /** Which part of building a session is; null: not a part of building. The id suffixes are the ones phaseOfIteration lists (engine10/stages/implement.ts line 935). */
 export const partOfSession = (stage: string, session: string): BuildPartKey | null => {
-  if (session.startsWith("reader:")) return "reader"; // one review.early event: a child call, so no cost event names it
+  if (session.startsWith("reader:")) return "reader"; // one read (readerReads): a child call, so no cost event names it
   if (session.startsWith("judge:")) return stage === "implement" || stage === "fix" || stage === "prove" ? "judging" : null;
   if (stage === "prove") return "proof";
   if (stage === "fix") return "fix";
@@ -53,6 +53,29 @@ export const partOfSession = (stage: string, session: string): BuildPartKey | nu
   if (session.endsWith("-impl")) return "first_build";
   return session.includes("-impl-pf") || session.endsWith("-rv") ? "hand_back" : "other";
 };
+/** The second reader's reads of one run, for the Hub and `loki metrics` alike. A run with any review.cost event is read from those alone (an early read is a part of
+ *  building, the final one is the review row); an older run is read from review.early, where a read that did not run and names no price is no row. */
+export function readerReads(run: string, events: readonly { type: string; stage: string | null; seq: number; data: Record<string, unknown> }[]): StageCost[] {
+  const costed = events.filter((e) => e.type === "review.cost");
+  const thrown = new Set(events.filter((e) => e.type === "review.discarded").flatMap((d) => {
+    const of = costed.filter((e) => e.seq < d.seq && e.data["cost_iteration"] === d.data["cost_iteration"]).sort((a, b) => b.seq - a.seq)[0];
+    return of ? [of.seq] : [];
+  }));
+  const reads = costed.length ? costed : events.filter((e) => e.type === "review.early" && (typeof e.data["usd"] === "number" || e.data["level"] !== "not_run"));
+  return reads.map((e) => {
+    const usd = e.data["usd"];
+    const stage = e.type === "review.cost" ? (e.data["early"] ? "implement" : "xreview") : (e.stage ?? "");
+    return { run, stage, session: `reader:${e.seq}`, usd: typeof usd === "number" ? usd : null, seconds: null, own_agents: false, tokens: null, ...(thrown.has(e.seq) ? { discarded: true } : {}) };
+  });
+}
+/** What a part says about reads thrown away; null when none was. */
+function thrownSay(name: string, reads: readonly StageCost[], usd: number | null): string | null {
+  const thrown = reads.filter((c) => c.discarded).length;
+  if (thrown === 0) return null;
+  const unpriced = reads.filter((c) => c.usd === null).length;
+  const cost = usd === null ? "not measured" : `$${usd.toFixed(2)}${unpriced ? ` for ${reads.length - unpriced} of them, ${unpriced} not measured` : ""}`;
+  return `${name}: ${reads.length}, ${cost}. ${thrown} of them ${thrown === 1 ? "was" : "were"} thrown away because the change moved on.`;
+}
 /** The row a cost event's dollars are counted in. A proof session runs inside the implement stage, so its dollars are building. */
 export const COST_KEY = (stage: string): StageKey => (stage === "prove" || !Object.hasOwn(STAGE_OF, stage) ? "build" : STAGE_OF[stage]!);
 
@@ -239,6 +262,10 @@ function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly 
       parts.push({ key, name, usd: cents(usd), minutes: seconds === null ? null : Math.round(seconds / 6) / 10, sessions: new Set(mine.map((c) => `${c.run} ${c.session}`)).size, share_pct: percent(usd, raw), tokens: tokensOf(mine), called_back: new Set(again.map((c) => `${c.run} ${c.session}`)).size, written_again: tokensOf(again)?.written ?? null });
     }
     toTheCent(parts, r.usd, (key) => totalOf(own.filter((c) => inPart(c, key)).map((c) => c.usd)));
+    for (const p of parts) {
+      const note = thrownSay(p.name, own.filter((c) => inPart(c, p.key)), p.usd);
+      if (note) p.note = note;
+    }
     r.parts = parts.length ? parts : null;
   }
   const usd_not_delivered = cents(totalOf(notDelivered.map((c) => c.usd)));

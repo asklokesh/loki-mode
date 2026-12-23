@@ -6,7 +6,7 @@ import type { Context } from "hono";
 import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, scoped, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
 import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
-import { stageRows, type Looks, type PieceTimes, type RunStep, type StageCost, type StageSpan, type TokenSplit } from "../../../../../loki-ts/src/measures/stages.ts";
+import { readerReads, stageRows, type Looks, type PieceTimes, type RunStep, type StageCost, type StageSpan, type TokenSplit } from "../../../../../loki-ts/src/measures/stages.ts";
 import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import { within, type View } from "../../db/company.ts";
 import type { Db } from "../../db/migrate.ts";
@@ -153,8 +153,9 @@ function stagesOf(db: Db, a: Asked) {
   const ids = [...new Set([...want].map((k) => k.slice(k.indexOf("/") + 1)))];
   const spans: StageSpan[] = [], fullSuite: { run: string; seconds: number }[] = [];
   const spent: (Omit<StageCost, "own_agents">)[] = [], ownAgents = new Set<string>(), steps: RunStep[] = [];
+  const reads = new Map<string, Parameters<typeof readerReads>[1][number][]>();
   for (let i = 0; i < ids.length; i += 500) {
-    const found = db.select({ s: events.sourceId, r: events.runId, type: events.type, stage: events.stage, seq: events.seq, d: events.data }).from(events).where(and(inArray(events.type, ["stage.completed", "stage.failed", "cost", "session.started", "work.step", "judge", "review.early"]), inArray(events.runId, ids.slice(i, i + 500)))).all();
+    const found = db.select({ s: events.sourceId, r: events.runId, type: events.type, stage: events.stage, seq: events.seq, d: events.data }).from(events).where(and(inArray(events.type, ["stage.completed", "stage.failed", "cost", "session.started", "work.step", "judge", "review.early", "review.cost", "review.discarded"]), inArray(events.runId, ids.slice(i, i + 500)))).all();
     for (const e of found) {
       const run = `${e.s}/${e.r}`, d = e.d as { duration_s?: unknown; checks?: unknown; session_id?: unknown; usd?: unknown; duration_ms?: unknown; source?: unknown; ultracode?: unknown; input_tokens?: unknown; cache_read_tokens?: unknown; cache_creation_tokens?: unknown; output_tokens?: unknown; step?: unknown; key?: unknown; level?: unknown };
       if (!want.has(run)) continue;
@@ -176,10 +177,10 @@ function stagesOf(db: Db, a: Asked) {
         spent.push({ run, stage: e.stage ?? "", session, usd, seconds: typeof d.duration_ms === "number" ? d.duration_ms / 1000 : null, tokens });
         continue;
       }
-      if (e.type === "review.early") {
-        // the second reader's dollars; a read that did not run and names no price is no row
-        const usd = typeof d.usd === "number" ? d.usd : null;
-        if (usd !== null || d.level !== "not_run") spent.push({ run, stage: e.stage ?? "", session: `reader:${e.seq}`, usd, seconds: null, tokens: null });
+      if (e.type.startsWith("review.")) {
+        const have = reads.get(run) ?? [];
+        have.push({ type: e.type, stage: e.stage, seq: e.seq, data: d });
+        reads.set(run, have);
         continue;
       }
       if (e.type === "judge") {
@@ -193,6 +194,7 @@ function stagesOf(db: Db, a: Asked) {
       for (const c of d.checks as { name?: unknown; duration_s?: unknown; reused?: unknown }[]) if (typeof c?.name === "string" && c.name.startsWith("full suite") && !c.reused && typeof c.duration_s === "number") fullSuite.push({ run, seconds: c.duration_s });
     }
   }
+  for (const [run, of] of reads) spent.push(...readerReads(run, of));
   const costs: StageCost[] = spent.map((x) => ({ ...x, own_agents: ownAgents.has(`${x.run} ${x.session}`) }));
   const usdOf = new Map<string, number>();
   for (const x of costs) if (x.usd !== null) usdOf.set(x.run, (usdOf.get(x.run) ?? 0) + x.usd);
