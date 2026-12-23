@@ -9,7 +9,7 @@ import { goalIdOf, SERVICE_DOWN } from "../lib/model";
 import type { Density, Said as SaidOf, Theme } from "../lib/data";
 import { Button, Frame, PhoneBar, SideBar, ToastHost, TopBar, useMedia, type MenuItem, type NavEntry } from "./Controls";
 import { Icon, Sprite } from "./Icon";
-import { Empty, ErrorBoundary, Note } from "./Status";
+import { Empty, ErrorBoundary, Note, UnreadableNote } from "./Status";
 
 export { Loading } from "./Status";
 
@@ -107,7 +107,7 @@ export function Shell({ menu, down = false, needs = 0, harm = false, canStart = 
       <Sprite />
       {down ? <p className="lk-note lk-bad lk-down" role="status"><Icon id="alert" tone="bad" /><span><Say text={SERVICE_DOWN} /></span></p> : null}
       <ErrorBoundary at={hash}><FrameTold value={setTold}>{children}</FrameTold></ErrorBoundary>
-      <ToastHost />
+      <ToastHost><UnreadableNote /></ToastHost>
     </Frame>
   );
 }

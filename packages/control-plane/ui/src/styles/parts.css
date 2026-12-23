@@ -136,7 +136,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-tabs a[aria-current]{color:var(--fg);border-bottom-color:var(--ac)}
 .lk-tabs a:focus-visible{outline-offset:-2px}
 .lk-tabs.lk-in-page{padding:0;margin-top:var(--s-2)}
-/* toolbar, fields, selects */
+/* bar, fields, selects */
 .lk-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1);min-height:48px;padding:0 var(--s-5) 0 var(--s-3);flex:none}
 .lk-bar.lk-even{padding-left:var(--s-5)}
 .lk-in{height:var(--ctl);border:1px solid var(--line-strong);border-radius:var(--r-2);background:var(--bg);padding:0 var(--s-2);width:100%;color:var(--fg)}
@@ -266,7 +266,7 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-sect,.lk-part,.lk-pbody,.lk-field{grid-template-columns:minmax(0,1fr)}
 .lk-pbody,.lk-head,.lk-split>*{min-width:0;overflow-wrap:anywhere}
 pre.lk-code{white-space:pre-wrap;overflow-wrap:anywhere}
-/* a section drawn inside a step that already says its name: no second heading, no second line */
+/* a section inside a step that names it: no second heading or line */
 .lk-sect>.lk-sect{border:0;padding:0} .lk-sect>.lk-each{padding:var(--s-2) 0;gap:var(--s-1)}
 .lk-read.lk-sect,.lk-scroll>:first-child>.lk-sect:first-child{border:0}
 .lk-sect>.lk-sect>h2{display:none}

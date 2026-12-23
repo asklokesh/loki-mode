@@ -293,10 +293,11 @@ export function toast(t: Omit<ToastItem, "id">): void {
   emit();
   if (!t.error) setTimeout(() => dismissToast(id), 6000);
 }
-export function ToastHost() {
+export function ToastHost({ children }: { children?: ReactNode }) {
   const items = useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, () => list, () => list);
   return (
     <div className="lk-toasts" role="status" aria-live="polite" data-testid="toasts">
+      {children}
       {items.map((t) => (
         <div key={t.id} className="lk-toast lk-base" data-testid="toast">{t.error ? <Icon id="alert" tone="bad" /> : null}<span>{t.text}</span>
           {t.undo ? <Button kind="plain" small onClick={() => { t.undo?.(); dismissToast(t.id); }}>Undo</Button> : null}<IconButton label="Close" icon="x" small onClick={() => dismissToast(t.id)} /></div>

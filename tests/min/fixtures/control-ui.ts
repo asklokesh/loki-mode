@@ -2078,6 +2078,24 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await o.close(); await p.close();
         } finally { srv.stop(true); t.close?.(); }
       });
+      await leg("the note on unreadable records and an error toast can both be read, at 1280 and at 375 wide", async () => {
+        const p = await b.newPage({ viewport: { width: 1280, height: 900 } }); p.setDefaultTimeout(10_000);
+        const say = "3 records on this Hub cannot be read, so the lists leave them out. Restore the database from a backup, or see loki control status.";
+        await p.route("**/v1/unreadable", (r: { fulfill: (o: unknown) => Promise<void> }) => r.fulfill({ json: { sentence: say } }));
+        await p.route("**/v1/jobs/x/off", (r: { fulfill: (o: unknown) => Promise<void> }) => r.fulfill({ status: 500, json: { error: "The job could not be turned off." } }));
+        await p.goto(`${standIn.url}#work?view=jobs`); await p.waitForSelector("[data-testid=unreadable]");
+        await p.getByRole("switch", { name: "nightly-tidy is on" }).click(); await p.waitForSelector("[data-testid=toast]");
+        for (const width of [1280, 375]) {
+          await p.setViewportSize({ width, height: width < 620 ? 812 : 900 }); await p.waitForTimeout(400);
+          const at = await p.evaluate(() => {
+            const seen = (q: string) => { const el = document.querySelector(q)!, r = el.getBoundingClientRect(), top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { in: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, top: el.contains(top), r }; };
+            const n = seen("[data-testid=unreadable]"), t = seen("[data-testid=toast]");
+            return [n.in && n.top, t.in && t.top, n.r.bottom <= t.r.top || t.r.bottom <= n.r.top];
+          });
+          eq(at, [true, true, true], `${width}: note seen, toast seen, apart`);
+        }
+        await p.close();
+      });
       await leg("frame D2c: a folder with no remote is on the Repositories page, its own page holds its work, All work narrows to it, and nothing says Loki did not work there; a recorded repository with no run is listed too", async () => {
         const p = await open(`${W}#repo/plain-folder`, 1280, "light", "tr[data-row]");
         const text = (): Promise<string> => p.evaluate(() => document.body.innerText);
