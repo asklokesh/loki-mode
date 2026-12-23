@@ -920,10 +920,14 @@ export async function claudeTurn(call: AdapterTurn): Promise<AdapterTurnResult> 
 }
 
 /** The argv of the read-only reviewer (engine10/stages/xreview.ts, commands/review_eval.ts): the shared read-only inspect allowlist and mutation denylist
- *  (FC-XREVIEW-BLIND-TOOLS: a blanket Bash deny left it reviewing blind). */
-export function reviewArgv(prompt: string, env: NodeJS.ProcessEnv = process.env, model?: string): string[] {
-  return [env["LOKI_CLAUDE_CLI"]?.trim() || "claude", "-p", maskForModel(prompt), ...(model ? ["--model", model] : []), "--allowedTools", REVIEW_ALLOWLIST_NO_GIT, "--disallowedTools", REVIEW_GUARD_DENYLIST, "--permission-mode", "dontAsk",
-    ...leanReviewerFlags({ env, settingSources: "", tools: "Read,Grep,Glob,Bash" }), "--output-format", "json"];
+ *  (FC-XREVIEW-BLIND-TOOLS: a blanket Bash deny left it reviewing blind).
+ *  only: an absolute folder, for a prompt that holds an outside sender's text and an answer other people read. The reader then opens files under that folder
+ *  alone, never a credential store or an untracked secret file, and has no shell. */
+export function reviewArgv(prompt: string, env: NodeJS.ProcessEnv = process.env, model?: string, only?: string): string[] {
+  const allow = only === undefined ? REVIEW_ALLOWLIST_NO_GIT : `Read(/${only}/**)`;
+  const deny = only === undefined ? REVIEW_GUARD_DENYLIST : [REVIEW_GUARD_DENYLIST, "Bash", ...credentialDenyRules(only, undefined, env), ...untrackedSecretFiles(only).map((p) => `Read(/${p})`)].join(",");
+  return [env["LOKI_CLAUDE_CLI"]?.trim() || "claude", "-p", maskForModel(prompt), ...(model ? ["--model", model] : []), "--allowedTools", allow, "--disallowedTools", deny, "--permission-mode", "dontAsk",
+    ...leanReviewerFlags({ env, settingSources: "", tools: only === undefined ? "Read,Grep,Glob,Bash" : "Read,Grep,Glob" }), "--output-format", "json"];
 }
 /** The argv of doctor's round trip: one tiny prompt through the provider's own CLI. null for a provider with none. */
 export function roundTripArgv(provider: string, prompt: string): string[] | null {

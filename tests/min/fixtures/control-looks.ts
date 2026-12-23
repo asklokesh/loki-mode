@@ -2,22 +2,24 @@
 // New file: no fixture drove a look. A stand-in command takes the reader's place (LOKI_CLAUDE_CLI), so no model is called.
 // Usage: bun control-looks.ts <repo root> <temp dir>
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!, CP = join(ROOT, "packages/control-plane/src");
 const reader = join(T, "reader.sh");
-writeFileSync(reader, '#!/bin/sh\ncase "$*" in *--help*) exit 0;; esac\nsleep 1\nprintf \'{"result":"It is real, src/a.ts line 1.","total_cost_usd":0.25}\'\n');
+writeFileSync(reader, '#!/bin/sh\ncase "$*" in *--help*) exit 0;; esac\nprintf "%s" "$*" > "$LOOK_ARGS"\nsleep 1\nprintf \'{"result":"It is real, src/a.ts line 1.","total_cost_usd":0.25}\'\n');
 chmodSync(reader, 0o755);
 process.env.LOKI_CLAUDE_CLI = reader;
+process.env.LOOK_ARGS = join(T, "args");
 const { createApp } = await import(join(CP, "server/app.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
+const { endLooks } = await import(join(CP, "server/routes/looks.ts"));
 
 const out: string[] = [];
 const leg = (name: string, f: () => Promise<void>) => f().then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 
-const repo = join(T, "api");
-mkdirSync(repo, { recursive: true });
+mkdirSync(join(T, "api"), { recursive: true });
+const repo = realpathSync(join(T, "api"));
 const git = (...a: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...a]);
 git("init", "-q"); writeFileSync(join(repo, "a.txt"), "a\n"); git("add", "a.txt"); git("commit", "-qm", "a");
 git("remote", "add", "origin", "https://example.invalid/acme/api.git");
@@ -60,11 +62,28 @@ await leg("the end stores answer and cost", async () => {
   const l = (await api("GET", "/v1/looks?kind=proposal&id=p1", A)).json.looks.p1;
   eq([l.state, l.answer, l.usd], ["done", "It is real, src/a.ts line 1.", 0.25], "look");
 });
+await leg("the reader is held to the checkout, has no shell and may not open a credential store", async () => {
+  const args = readFileSync(join(T, "args"), "utf8");
+  eq([args.includes(`--allowedTools Read(/${repo}/**) `), args.includes(",Bash,"), args.includes("Bash(cat:*)"), args.includes("/.ssh")], [true, true, false, true], "arguments");
+});
+await leg("a stop ends the reader and the row says so", async () => {
+  eq((await press(A)).json.look.state, "running", "pressed again");
+  await Bun.sleep(400);
+  eq(endLooks(sql, "beta"), [], "another organisation");
+  eq(endLooks(sql, "acme"), [], "not reached");
+  await Bun.sleep(400);
+  const l = (await api("GET", "/v1/looks?kind=proposal&id=p1", A)).json.looks.p1;
+  eq([l.state, l.why], ["failed", "It was stopped before it was finished."], "look");
+});
 await leg("another organisation reads nothing", async () => { eq((await api("GET", "/v1/looks?kind=proposal&id=p1", B)).json.looks, {}, "looks"); });
 await leg("a restart fails a running row", async () => {
   sql.query("insert into looks (id, org_id, kind, ref, repo, commit_sha, state, \"by\", at) values ('look-old', 'acme', 'proposal', 'p2', 'acme/web', 'c', 'running', 'ada', 'x')").run();
   make().close();
   eq(sql.query("select state, why from looks where id = 'look-old'").get(), { state: "failed", why: "The Hub restarted while it looked." }, "row");
+});
+await leg("one row never has two running looks", async () => {
+  const put = (id: string) => sql.query("insert into looks (id, org_id, kind, ref, repo, commit_sha, state, \"by\", at) values (?, 'acme', 'proposal', 'p9', 'acme/web', 'c', 'running', 'ada', 'x') on conflict do nothing").run(id).changes;
+  eq([put("look-a"), put("look-b")], [1, 0], "rows written");
 });
 console.log(out.join("\n"));
 s.stop(true); app.close();

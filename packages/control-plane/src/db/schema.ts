@@ -1192,7 +1192,9 @@ export const looks = sqliteTable("looks", {
   by: text("by").notNull(),
   at: text("at").notNull(),
   endedAt: text("ended_at"),
-}, (t) => [index("looks_row").on(t.orgId, t.kind, t.ref)]);
+  /** The reader's process on the machine of the Hub that started it. */
+  pid: integer("pid"),
+}, (t) => [index("looks_row").on(t.orgId, t.kind, t.ref), uniqueIndex("looks_running").on(t.orgId, t.kind, t.ref).where(sql`${t.state} = 'running'`)]);
 export const assessments = sqliteTable("assessments", {
   orgId: text("org_id").notNull(),
   repo: text("repo").notNull(),

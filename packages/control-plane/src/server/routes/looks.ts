@@ -1,10 +1,11 @@
 // One read-only look into a repository before a person says yes. New file: no route owns a read-only model session in a checkout.
-//   POST /v1/looks {kind: "proposal" | "finding", id}   a person only; starts the run reviewer's read-only reader in this machine's checkout and keeps the answer
+//   POST /v1/looks {kind: "proposal" | "finding", id}   a person only; starts the run reviewer's reader in this machine's checkout, held to that folder and without a shell, and keeps the answer
 //   GET  /v1/looks?kind=&id=  (id may repeat)           the newest look of each id
 // A look writes one row in its own table. No run, receipt, decision or finding state is read or written by it.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import type { Database } from "bun:sqlite";
+import { basename } from "node:path";
+import { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { modelEndpoint, reviewArgv } from "../../../../../loki-ts/src/runner/providers.ts";
 import { ensureClaudeHelpCache } from "../../../../../loki-ts/src/providers/claude_flags.ts";
@@ -20,6 +21,7 @@ import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import { stoppedFor } from "../stopper.ts";
+import { askGone } from "./ask.ts";
 import { checkoutOf, heldRepo } from "./assess.ts";
 import { mayAct } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
@@ -36,22 +38,37 @@ const RESTARTED = "The Hub restarted while it looked.";
 const STOPPED = "It was stopped before it was finished.";
 
 /** The readers this process runs now, by look id. A reader leads its own process group, so the group is what ends. */
-const live = new Map<string, { sqlite: Database; org: string; pid: number; stopped: boolean }>();
+interface Going { sqlite: Database; org: string; pid: number; stopped: boolean }
+const live = new Map<string, Going>();
 
+/** Ends one reader with what it started; returns why it could not be reached. */
+function endGroup(pid: number): string | null {
+  if (pid <= 1) return null;
+  try {
+    process.kill(-pid, "SIGTERM");
+    return null;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ESRCH" ? null : (e as Error).message;
+  }
+}
 /** Stop everything ends the looks too; org null is every organisation. Returns what could not be reached. */
 export function endLooks(sqlite: Database, org: string | null): string[] {
   const missed: string[] = [];
   for (const [id, g] of live) {
     if (g.sqlite !== sqlite || (org !== null && g.org !== org)) continue;
     g.stopped = true;
-    if (g.pid <= 1) continue;
-    try {
-      process.kill(-g.pid, "SIGTERM");
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ESRCH") missed.push(`the look ${id}: ${(e as Error).message}`);
-    }
+    const why = endGroup(g.pid);
+    if (why) missed.push(`the look ${id}: ${why}`);
   }
   return missed;
+}
+
+/** What a recorded process is on this machine now: no reader, a reader whose Hub still runs, or one whose Hub is gone (its parent is the first process). */
+function readerAt(pid: number): "none" | "held" | "orphan" {
+  const said = spawnSync("ps", ["-ww", "-p", String(pid), "-o", "ppid=", "-o", "pgid=", "-o", "command="], { encoding: "utf8" }).stdout ?? "";
+  const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/m.exec(said);
+  if (!m || Number(m[2]) !== pid || !m[3]!.includes(basename(process.env.LOKI_CLAUDE_CLI?.trim() || "claude"))) return "none";
+  return m[1] === "1" ? "orphan" : "held";
 }
 
 const prompt = (kind: Kind, fields: Subject["fields"]): string =>
@@ -62,9 +79,19 @@ const view = (r: Look) => ({ id: r.id, kind: r.kind, ref: r.ref, repo: r.repo, c
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const sqlite = ctx.sqlite ?? db.$client;
-  for (const r of sqlite.query("select id from looks where state = 'running'").all() as { id: string }[]) {
-    if (!live.has(r.id)) sqlite.query("update looks set state = 'failed', why = ?, ended_at = ? where id = ?").run(RESTARTED, new Date().toISOString(), r.id);
-  }
+  /** A look whose Hub is gone is said to be lost and its reader is ended, so nothing goes on unseen and the row can be asked again. Another Hub's look is
+   *  left alone: on this machine its reader says so, on a database server only time does. */
+  const sayLost = (): void => {
+    for (const r of sqlite.query("select id, pid, at from looks where state = 'running'").all() as { id: string; pid: number | null; at: string }[]) {
+      if (live.has(r.id)) continue;
+      const now = r.pid === null ? "none" : readerAt(r.pid);
+      if (now === "held") continue;
+      if (now === "orphan") endGroup(r.pid!);
+      else if (!(db.$client instanceof Database) && !askGone(r.at)) continue;
+      sqlite.query("update looks set state = 'failed', why = ?, ended_at = ? where id = ? and state = 'running'").run(RESTARTED, new Date().toISOString(), r.id);
+    }
+  };
+  sayLost();
   const bad = (c: Context, error: string, code: string, status: 400 | 403 | 404 | 409) => c.json({ error, code }, status);
   /** The row, read by the server from its own tables and held to the caller's organisation; null when there is none for this caller. */
   const subject = (kind: Kind, id: string): Subject | null => {
@@ -82,7 +109,8 @@ export function mount(ctx: RouteCtx): void {
 
   const end = (id: string, state: "done" | "failed", answer: string | null, why: string | null, usd: number | null): void => {
     live.delete(id);
-    sqlite.query("update looks set state = ?, answer = ?, why = ?, usd = ?, ended_at = ? where id = ? and state = 'running'").run(state, answer, why, usd, new Date().toISOString(), id);
+    // another Hub of this store may have taken this look for lost: what the reader said still counts
+    sqlite.query("update looks set state = ?, answer = ?, why = ?, usd = ?, ended_at = ? where id = ? and (state = 'running' or why = ?)").run(state, answer, why, usd, new Date().toISOString(), id, RESTARTED);
   };
 
   /** Starts the reader in the checkout and keeps what it says. It only reads: nothing is fetched, checked out, stashed or cleaned there. */
@@ -91,14 +119,29 @@ export function mount(ctx: RouteCtx): void {
     const env = { ...process.env, ...(await claudeCallOverlay()) }; // the reader gets no project secret
     const g = live.get(id);
     if (!g || g.stopped) return end(id, "failed", null, STOPPED, null);
-    const argv = reviewArgv(text, process.env);
+    const argv = reviewArgv(text, process.env, undefined, dir); // the text is from outside and others read the answer: this folder only, no shell
     const child = spawn(argv[0]!, argv.slice(1), { cwd: dir, env, shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     g.pid = child.pid ?? 0;
+    // a stop pressed on another Hub of this store is only in the store
+    const watch = setInterval(() => {
+      try {
+        if (g.stopped || !stoppedFor(sqlite, { org: g.org })) return;
+        g.stopped = true;
+        endGroup(g.pid);
+      } catch {
+        clearInterval(watch);
+      }
+    }, 1000);
+    watch.unref?.();
     const out: Buffer[] = [];
     child.stdout.on("data", (b: Buffer) => out.push(b));
     child.stderr.resume();
-    child.on("error", () => end(id, "failed", null, "The claude command line could not be started on this machine.", null));
+    child.on("error", () => {
+      clearInterval(watch);
+      end(id, "failed", null, "The claude command line could not be started on this machine.", null);
+    });
     child.on("close", (code) => {
+      clearInterval(watch);
       type Said = { result?: unknown; total_cost_usd?: unknown; is_error?: unknown } | null;
       let said = null as Said;
       try { said = JSON.parse(Buffer.concat(out).toString("utf8")) as Said; } catch { /* no result */ }
@@ -108,6 +151,7 @@ export function mount(ctx: RouteCtx): void {
       if (said?.is_error === true || typeof said?.result !== "string" || said.result.trim() === "") return end(id, "failed", null, "The reader ended without an answer.", usd);
       end(id, "done", redactSecrets(said.result), null, usd);
     });
+    if (g.pid > 1) sqlite.query("update looks set pid = ? where id = ?").run(g.pid, id);
   };
 
   app.post("/v1/looks", async (c) => {
@@ -122,6 +166,7 @@ export function mount(ctx: RouteCtx): void {
     if (!s.repo) return bad(c, `This ${kind} names no repository, so there is nothing to read.`, "no_repo", 409);
     const h = heldRepo(db, c, s.repo);
     if (h instanceof Response) return h;
+    sayLost();
     const before = newest(kind, b.id, s.org);
     if (before?.state === "running") return c.json({ look: view(before) });
     const dir = checkoutOf(db, h.repo);
@@ -134,11 +179,12 @@ export function mount(ctx: RouteCtx): void {
     const refused = endpointRefusal(modelEndpoint("claude", held), held);
     if (refused !== null) return bad(c, refused, "endpoint_refused", 409);
     const id = `look-${randomBytes(8).toString("hex")}`;
-    sqlite.query('insert into looks (id, org_id, kind, ref, repo, commit_sha, state, answer, why, usd, "by", at, ended_at) values (?, ?, ?, ?, ?, ?, \'running\', null, null, null, ?, ?, null)')
+    const kept = sqlite.query('insert into looks (id, org_id, kind, ref, repo, commit_sha, state, answer, why, usd, "by", at, ended_at) values (?, ?, ?, ?, ?, ?, \'running\', null, null, null, ?, ?, null) on conflict do nothing')
       .run(id, s.org, kind, b.id, h.repo, commitOf(dir, "HEAD") ?? "", actorLabel(), new Date().toISOString());
+    if (Number(kept.changes) === 0) return c.json({ look: view(newest(kind, b.id, s.org)!) }); // another Hub of this store took the same press a moment earlier
     live.set(id, { sqlite, org: s.org, pid: 0, stopped: false });
     audit(db, { kind: "look.start", target: h.repo, result: "ok", detail: JSON.stringify({ look: id, of: kind, trace_id: traceOfAct(undefined, id) }), org: s.org || undefined });
-    void read(id, dir, prompt(kind, s.fields)).catch(() => end(id, "failed", null, "The claude command line could not be started on this machine.", null));
+    void read(id, dir, prompt(kind, s.fields)).catch((e: unknown) => end(id, "failed", null, `The reader could not be started: ${redactSecrets(e instanceof Error ? e.message : String(e))}`, null));
     return c.json({ look: view(newest(kind, b.id, s.org)!) });
   });
 

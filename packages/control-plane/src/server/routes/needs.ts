@@ -11,7 +11,7 @@ import { readShip, shipFile, standings, type ReadLine } from "../../../../../lok
 import { readRecords } from "../../../../../loki-ts/src/ship/deliver.ts";
 import { deliveryAsks, personArms, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
-import { canWrite, openPrItems, openReviewComments } from "../../../../../loki-ts/src/util/pr_lessons.ts";
+import { canWrite, openPrItems, openReviewComments, seenOnThisMachine } from "../../../../../loki-ts/src/util/pr_lessons.ts";
 import { defaultGh, type GhRunner } from "../repos.ts";
 import { recordDir } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { blockedCard } from "../answer.ts";
@@ -565,10 +565,14 @@ export async function wroteOf(gh: GhRunner, repo: string, num: number): Promise<
     if (got.length < 100) break;
   }
   const known = new Map<string, boolean>(), can = (login: string): Promise<boolean> => canWrite(gh, repo, login, known);
-  const reviews = await openReviewComments(gh, repo, num, { issueComments, canWrite: can, head });
-  const plain = await openPrItems(gh, repo, num, { pr, issueComments, canWrite: can, head, seen: new Set() });
-  const open = [...reviews.open, ...plain.open.filter((x) => x.kind === "comment")].filter((x) => !x.author.endsWith("[bot]"));
-  const newest = open.at(-1);
+  const seen = seenOnThisMachine(repo, num); // what Loki judged to ask for nothing: a start would not answer it either
+  // the checks and their logs are nobody's words, so they are not read here
+  const words: GhRunner = async (args) => (args[0] === "run" || (args[1] ?? "").includes("/commits/") ? { code: 1, stdout: "", stderr: "" } : gh(args));
+  const reviews = await openReviewComments(gh, repo, num, { issueComments, canWrite: can, head, seen });
+  const plain = await openPrItems(words, repo, num, { pr, issueComments, canWrite: can, head, seen });
+  // a comment on the issue (icomment:) was not written on the pull request
+  const open = [...reviews.open, ...plain.open.filter((x) => x.kind === "comment" && x.key?.startsWith("comment:"))].filter((x) => !x.author.endsWith("[bot]"));
+  const newest = open.sort((x, y) => (x.at ?? "").localeCompare(y.at ?? "")).at(-1);
   if (!newest) return null;
   const people = new Set(open.map((x) => x.author)).size;
   return { say: `${people === 1 ? "1 person" : `${people} people`} wrote on this pull request since Loki last answered.`, text: `${newest.author}: ${redactSecrets(newest.body).trim()}` };
@@ -579,7 +583,7 @@ const WROTE_MS = 2 * 60_000;
 const wrotes = new WeakMap<RouteCtx["db"], Map<string, { at: number; said: Wrote | null }>>();
 /** The line and the button on the cards of changes that wait for a person. Only a run that came from an issue gets them: its retry starts that issue again,
  *  and a start with open comments answers them (commands/issues_run.ts). The press is the card's own retry route; nothing starts from a comment. */
-function withWritten(ctx: RouteCtx, cards: Need[], canAct: boolean): Need[] {
+export function withWritten(ctx: RouteCtx, cards: Need[], canAct: boolean): Need[] {
   const a = currentActor();
   if (a && (isAgentActor(a) || a.kind === "service")) return cards;
   let cache = wrotes.get(ctx.db);
@@ -588,7 +592,10 @@ function withWritten(ctx: RouteCtx, cards: Need[], canAct: boolean): Need[] {
     const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,9})$/.exec(n.pr_url ?? "");
     if (!m || !n.run || n.kind === "question" || n.group === "harm") return n;
     const from = ctx.db.$client.query("select issue_ref r from runs where source_id = ? and run_id = ?").get(n.run.source_id, n.run.run_id) as { r: string | null } | null;
-    if (!from?.r) return n;
+    // only a GitHub issue of the pull request's own repository leads a start back to that pull request
+    if (from?.r?.trim().replace(/#[1-9]\d*$/, "").toLowerCase() !== m[1]!.toLowerCase()) return n;
+    // the run named this pull request itself and it is read with this Hub's own sign-in: only a repository this person may see is read for them
+    if (a && a.kind !== "owner" && (tenantOf(ctx.db, m[1]!) !== a.orgId || (a.repos !== null && !a.repos.includes(m[1]!.toLowerCase())))) return n;
     const key = n.pr_url!, had = cache.get(key);
     if (!had || Date.now() - had.at >= WROTE_MS) {
       const slot = { at: Date.now(), said: had?.said ?? null };

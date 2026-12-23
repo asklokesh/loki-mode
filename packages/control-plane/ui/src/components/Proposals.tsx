@@ -21,10 +21,13 @@ function useProposals() {
 
 /** "Look into this first": one read-only model session in the repository, and its kept answer. The answer is text from a model, shown as text. */
 export function LookFirst({ kind, id, about }: { kind: LookKind; id: string; about: string }): ReactNode {
-  const [look, setLook] = useState<Look | null>(null);
+  const [look, setLook] = useState<Look | null | undefined>(undefined); // undefined: not read yet
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const load = useCallback(() => { getLook(kind, id).then(setLook).catch(() => undefined); }, [kind, id]);
+  const [unread, setUnread] = useState<string | null>(null);
+  const load = useCallback(() => {
+    getLook(kind, id).then((l) => { setLook(l); setUnread(null); }).catch((e: unknown) => setUnread(msg(e)));
+  }, [kind, id]);
   useEffect(load, [load]);
   const running = look?.state === "running";
   useLive(load, 30_000, running);
@@ -37,12 +40,14 @@ export function LookFirst({ kind, id, about }: { kind: LookKind; id: string; abo
       <Button small className="lk-tap" busy={busy} disabled={running} aria-label={`Look into this first: ${about}`} onClick={press}>Look into this first</Button>
       <div className="lk-f3">This starts one read-only model session in the repository. Its cost shows with the answer.</div>
       {err ? <Note tone="bad">{err}</Note> : null}
+      {unread ? <Unread what="The last look could not be read." details={unread} retry={load} /> : null}
+      {unread || look ? null : <div className="lk-f3" role="status">{look === undefined ? "Reading the last look." : "Nobody has looked yet."}</div>}
       {look ? <div>
         <div className="lk-f3">{look.by} asked <Time at={look.at} />.{look.commit ? ` Read the checkout at commit ${look.commit.slice(0, 12)}, with what is not committed there.` : ""}</div>
         {look.state === "running" ? <div>Looking...</div> : <>
           {look.answer ? <div style={{ whiteSpace: "pre-wrap" }}>{look.answer}</div> : null}
           {look.state === "failed" ? <Note tone="bad">{look.why ?? "It could not look."}</Note> : null}
-          <div className="lk-f3">{look.usd === null ? "cost not measured" : `Cost $${look.usd.toFixed(4)}`}</div>
+          <div className="lk-f3">{typeof look.usd === "number" ? `Cost $${look.usd.toFixed(4)}` : "cost not measured"}</div>
         </>}
       </div> : null}
     </div>
