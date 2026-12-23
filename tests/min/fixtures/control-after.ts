@@ -71,6 +71,14 @@ await leg("C1: the quote says its source and runs; the server's sentence stands 
   ok(done.includes("$3.20") && done.includes("$5.10 over 2 tries") && !done.includes("Per finished line") && !done.includes("$0.00"), done);
   ok(draw(rc.RunCostView, { a: { ok: true, running: true, spent_usd: 1, minutes: 3, quoted: null, pace: { usd: 1, say: "Has cost $1.00 in 3 minutes." }, bought: null }, error: null, onRetry: noop }).includes("Has cost $1.00 in 3 minutes."), "pace while it goes");
 });
+await leg("R1: under a taken back change the repair's sentence is text, its work is linked, and only a started repair stops the change waiting on a person", async () => {
+  const ln = await import(join(ui, "src/components/Learning.tsx"));
+  const view = (repair: unknown) => renderToStaticMarkup(createElement(ln.DeliverSwitchView as never, { data: { repo: "github.com/acme/api", state: { on: false, targets: [], limit_usd: null, spent_usd: 0 }, say: "Delivery is paused.", will: [], still_yours: [], price: { say: "" }, limit_say: "none", journeys: { say: "" }, host: { say: "" }, batches: [], failing: [], can: [], changes: [{ change: "9", title: "add totals", pr_url: "https://github.com/acme/api/pull/9", run_id: null, state: "taken_back", say: "The change was taken back.", waits: null, steps: [] }], taken_back: [{ change: "9", revert_url: null, repair }] }, err: null, busy: false, said: null, onRetry: noop, onOn: noop, onOff: noop } as never));
+  const started = view({ say: "Loki started a repair for this change.", work: "r2" }), refused = view({ say: "Loki did not start a repair: this change was already a repair. It waits for you.", work: null }), none = view(null);
+  ok(plain(started).includes("Loki started a repair for this change.") && started.includes('href="#work/r2"'), plain(started));
+  ok(plain(refused).includes("It waits for you.") && !refused.includes("Open the repair"), plain(refused));
+  ok(started !== none && /half/.test(refused) && /half/.test(none) && !/half/.test(started), "a started repair waits on no one");
+});
 await leg("S1: stand-ins show the order and who takes over; the yes button only when can_say_yes, its undo when said; the work page can say who took over", async () => {
   const a = (can: boolean, yes: string) => ({ from: "From the policy file of acme/api.", when_stops: "When a model stops, the next one takes over.", can_say_yes: can, error: null, roles: [{ role: "dev", name: "Development", order: [{ model: "m-one", endpoint: null, yes: "not needed" }, { model: "m-two", endpoint: "https://models.example.com/v1", yes }] }] });
   const draws = (x: unknown) => draw(si.StandInsView, { a: x, error: null, onRetry: noop, onYes: noop, onBack: noop });

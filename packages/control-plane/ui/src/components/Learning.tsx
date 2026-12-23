@@ -64,14 +64,17 @@ export function onAsk(limit: string, until: string, targets: string): DeliveryOn
   return { ...(t.length ? { targets: t } : {}), ...(until ? { until } : {}), ...(limit.trim() && Number.isFinite(n) && n > 0 ? { limit_usd: n } : {}) };
 }
 const over = (c: DeliveryChangeView): boolean => c.state === "stayed" || c.state === "stopped";
-const waitsOnPerson = (c: DeliveryChangeView): boolean => !!c.waits || c.state === "waiting_for_yes" || c.state === "waiting_for_merge" || c.state === "taken_back";
+type Repair = { say: string; work: string | null };
+type TakenBack = DeliveryView["taken_back"][number] & { repair?: Repair | null };
+/** A change with a repair started waits on no one. */
+const waitsOnPerson = (c: DeliveryChangeView, repair?: Repair): boolean => !!c.waits || c.state === "waiting_for_yes" || c.state === "waiting_for_merge" || (c.state === "taken_back" && repair?.say !== "Loki started a repair for this change.");
 
-function ChangeLines({ rows, reverts }: { rows: readonly DeliveryChangeView[]; reverts: ReadonlyMap<string, string | null> }) {
+function ChangeLines({ rows, reverts, repairs }: { rows: readonly DeliveryChangeView[]; reverts: ReadonlyMap<string, string | null>; repairs: ReadonlyMap<string, Repair> }) {
   return <ul className="lk-left">{rows.map((c) => {
-    const pr = safeHttpsHref(c.pr_url), back = safeHttpsHref(reverts.get(c.change) ?? undefined);
+    const pr = safeHttpsHref(c.pr_url), back = safeHttpsHref(reverts.get(c.change) ?? undefined), repair = repairs.get(c.change);
     return (
-      <li key={c.change}><Icon id={waitsOnPerson(c) ? "half" : over(c) ? "check" : "running"} tone={waitsOnPerson(c) ? "warn" : over(c) ? "ok" : "ac"} />
-        <span>{c.run_id ? <a className="lk-link" href={href.work(c.run_id)}>{c.title}</a> : c.title}{pr ? <> <a className="lk-link lk-sm" href={pr} target="_blank" rel="noopener noreferrer" aria-label={`Pull request of ${c.title}`}>Pull request</a></> : null}<br /><span className="lk-f2 lk-sm">{c.say}{back ? <> <a className="lk-link" href={back} target="_blank" rel="noopener noreferrer">The pull request that reverts it</a></> : null}</span></span><span /></li>
+      <li key={c.change}><Icon id={waitsOnPerson(c, repair) ? "half" : over(c) ? "check" : "running"} tone={waitsOnPerson(c, repair) ? "warn" : over(c) ? "ok" : "ac"} />
+        <span>{c.run_id ? <a className="lk-link" href={href.work(c.run_id)}>{c.title}</a> : c.title}{pr ? <> <a className="lk-link lk-sm" href={pr} target="_blank" rel="noopener noreferrer" aria-label={`Pull request of ${c.title}`}>Pull request</a></> : null}<br /><span className="lk-f2 lk-sm">{c.say}{back ? <> <a className="lk-link" href={back} target="_blank" rel="noopener noreferrer">The pull request that reverts it</a></> : null}</span>{repair ? <><br /><span className="lk-f2 lk-sm">{repair.say}{repair.work ? <> <a className="lk-link" href={href.work(repair.work)}>Open the repair</a></> : null}</span></> : null}</span><span /></li>
     );
   })}</ul>;
 }
@@ -100,12 +103,13 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff 
     </>
   );
   const reverts = new Map(data.taken_back.map((t) => [t.change, t.revert_url]));
+  const repairs = new Map((data.taken_back as TakenBack[]).flatMap((t) => (t.repair ? [[t.change, t.repair] as const] : [])));
   const now = data.changes.filter((c) => !over(c)), past = data.changes.filter(over);
   const work = (
     <>
       {data.batches.map((b) => <Note key={`${b.target} ${b.commit}`}>{b.say}{data.can.length ? <>{" "}<a className="lk-link" href={`#needs?open=${encodeURIComponent(`delivery:${data.repo.replace(/^github\.com\//, "")}:${b.target}:${b.commit}`)}`}>Say yes or look first</a></> : null}</Note>)}
-      {now.length ? <><h3 className="lk-h2">Changes</h3><ChangeLines rows={now} reverts={reverts} /></> : on ? <Empty small title="No change is being delivered now" action={<Button onClick={onRetry}>Read again</Button>}>The next pull request Loki opens here shows up in this place.</Empty> : null}
-      {past.length ? <details><summary className="lk-tap">Finished ({past.length})</summary><ChangeLines rows={past} reverts={reverts} /></details> : null}
+      {now.length ? <><h3 className="lk-h2">Changes</h3><ChangeLines rows={now} reverts={reverts} repairs={repairs} /></> : on ? <Empty small title="No change is being delivered now" action={<Button onClick={onRetry}>Read again</Button>}>The next pull request Loki opens here shows up in this place.</Empty> : null}
+      {past.length ? <details><summary className="lk-tap">Finished ({past.length})</summary><ChangeLines rows={past} reverts={reverts} repairs={repairs} /></details> : null}
     </>
   );
   return wrap(

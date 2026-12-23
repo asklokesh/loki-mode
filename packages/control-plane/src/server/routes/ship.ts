@@ -19,7 +19,7 @@ import { tenantOf } from "../../db/tenancy.ts";
 import { audit } from "../audit.ts";
 import { changes, prOutcomes, workIndex } from "../../db/schema.ts";
 import { stoppedFor } from "../stopper.ts";
-import { queueSettings } from "./queue.ts";
+import { itemView, queueSettings } from "./queue.ts";
 import { headCovered, sealedHeadOf } from "../../../../../loki-ts/src/util/sealed_head.ts";
 import { runCollect, spawnStart, StartRequests, type StartRequest } from "../spawn.ts";
 import { runView } from "./decisions.ts";
@@ -408,7 +408,7 @@ function mountDelivery(ctx: RouteCtx): void {
     const a = currentActor();
     return !a || a.kind === "owner" || (!!a.orgId && tenantOf(ctx.db, repo) === a.orgId);
   };
-  const read = <T>(path: string, of: (dir: string) => T | Promise<T>): void => {
+  const read = <T>(path: string, of: (dir: string, repo: string) => T | Promise<T>): void => {
     ctx.app.get(path, async (c) => {
       const repo = c.req.query("repo") ?? "";
       if (!REPO_NAME.test(repo)) return c.json({ error: "name the repository as owner/name", code: "repo_required" }, 400);
@@ -416,13 +416,28 @@ function mountDelivery(ctx: RouteCtx): void {
       const dir = repoDirsOf(ctx.db, repo)[0];
       if (!dir) return c.json({ error: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", code: "repo_not_local" }, 409);
       try {
-        return c.json((await of(dir)) as object);
+        return c.json((await of(dir, repo)) as object);
       } catch (e) {
         return c.json({ error: `That could not be read: ${cleanQuoted(e instanceof Error ? e.message : String(e), 300)}`, code: "unreadable" }, 409);
       }
     });
   };
-  read("/v1/ship/delivery", async (dir) => deliveryFor(await deliveryIo.deliveryOf(dir), deliveryRole()));
+  /** Under each change that was taken back, what Loki did about a repair (the newest delivery.repair row of follow.ts that says something). */
+  const withRepairs = <V extends DeliveryAsks>(v: V, repo: string): V => {
+    const sqlite = ctx.db.$client, org = tenantOf(ctx.db, repo) ?? tenantOf(ctx.db, null) ?? "";
+    const repairOf = (change: string): { say: string; work: string | null } | null => {
+      const rows = sqlite.query("select detail from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ? order by id desc").all(`${repo}#${change}`, org) as { detail: string }[];
+      for (const row of rows) {
+        const d = JSON.parse(row.detail) as { say: string; item: string | null };
+        if (!d.say) continue;
+        const item = d.item ? sqlite.query("select * from queue_items where id = ?").get(d.item) as Parameters<typeof itemView>[1] | null : null;
+        return { say: d.say, work: item ? itemView(sqlite, item).run_id : null };
+      }
+      return null;
+    };
+    return { ...v, taken_back: v.taken_back.map((t) => ({ ...t, repair: repairOf(t.change) })) };
+  };
+  read("/v1/ship/delivery", async (dir, repo) => withRepairs(deliveryFor(await deliveryIo.deliveryOf(dir), deliveryRole()), repo));
   read("/v1/ship/journeys", (dir) => journeysFor(deliveryIo.journeysState(dir), deliveryRole()));
 
   /** commands: the loki commands to run one after another for this body, or the sentence that says what is wrong with it.
