@@ -147,11 +147,11 @@ export function Delivery({ repo }: { repo: string }) {
 }
 
 /** What GET /v1/learning adds about the reviews it read by itself. */
-type Reviews = { read?: { say: string }; review_notes?: { id: string; text: string; pr_url: string; number: number; shown?: string; from?: "review" | "taken_back" }[] };
+type Reviews = { read?: { say: string }; review_notes?: { id: string; text: string; pr_url: string; number: number; shown?: string; from?: "review" | "taken_back" | "closed" }[] };
 
 function ReviewNoteRow({ n, busy, onApprove }: { n: NonNullable<Reviews["review_notes"]>[number]; busy: boolean; onApprove?: ((id: string, shown: string) => void) | undefined }) {
   const h = safeHttpsHref(n.pr_url);
-  const origin = n.from === "taken_back" ? `From #${n.number}, which was merged and then taken back` : `From the review of #${n.number}`;
+  const origin = n.from === "taken_back" ? `From #${n.number}, which was merged and then taken back` : `From the review of #${n.number}${n.from === "closed" ? ", which was closed without merging" : ""}`;
   return (
     <div className="lk-sect lk-each" data-testid="review-note">
       <p>&ldquo;{n.text}&rdquo;</p>

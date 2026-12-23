@@ -15,6 +15,7 @@ import type { Context } from "hono";
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
+import type { Db } from "../../db/migrate.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { audit } from "../audit.ts";
 import { changes, prOutcomes, workIndex } from "../../db/schema.ts";
@@ -402,6 +403,22 @@ export function mergeDoor(ctx: RouteCtx): MergeDoor {
   };
 }
 
+/** Under each change that was taken back, what Loki did about a repair (the newest delivery.repair row of follow.ts that says something). */
+export function withRepairs<V extends DeliveryAsks>(db: Db, v: V, repo: string): V & { taken_back: (V["taken_back"][number] & { repair: { say: string; work: string | null } | null })[] } {
+  const sqlite = db.$client, org = tenantOf(db, repo) ?? tenantOf(db, null) ?? "";
+  const repairOf = (change: string): { say: string; work: string | null } | null => {
+    const rows = sqlite.query("select detail from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ? order by id desc").all(`${repo}#${change}`, org) as { detail: string }[];
+    for (const row of rows) {
+      const d = JSON.parse(row.detail) as { say: string; item: string | null };
+      if (!d.say) continue;
+      const item = d.item ? sqlite.query("select * from queue_items where id = ?").get(d.item) as Parameters<typeof itemView>[1] | null : null;
+      return { say: d.say, work: item ? itemView(sqlite, item).run_id : null };
+    }
+    return null;
+  };
+  return { ...v, taken_back: v.taken_back.map((t) => ({ ...t, repair: repairOf(t.change) })) };
+}
+
 /** The GET and POST routes of delivery and journeys. A POST is a person's: each runs the command the terminal runs, in the repository's folder, and leaves one audit row. */
 function mountDelivery(ctx: RouteCtx): void {
   const inOrg = (repo: string): boolean => {
@@ -422,22 +439,7 @@ function mountDelivery(ctx: RouteCtx): void {
       }
     });
   };
-  /** Under each change that was taken back, what Loki did about a repair (the newest delivery.repair row of follow.ts that says something). */
-  const withRepairs = <V extends DeliveryAsks>(v: V, repo: string): V => {
-    const sqlite = ctx.db.$client, org = tenantOf(ctx.db, repo) ?? tenantOf(ctx.db, null) ?? "";
-    const repairOf = (change: string): { say: string; work: string | null } | null => {
-      const rows = sqlite.query("select detail from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ? order by id desc").all(`${repo}#${change}`, org) as { detail: string }[];
-      for (const row of rows) {
-        const d = JSON.parse(row.detail) as { say: string; item: string | null };
-        if (!d.say) continue;
-        const item = d.item ? sqlite.query("select * from queue_items where id = ?").get(d.item) as Parameters<typeof itemView>[1] | null : null;
-        return { say: d.say, work: item ? itemView(sqlite, item).run_id : null };
-      }
-      return null;
-    };
-    return { ...v, taken_back: v.taken_back.map((t) => ({ ...t, repair: repairOf(t.change) })) };
-  };
-  read("/v1/ship/delivery", async (dir, repo) => withRepairs(deliveryFor(await deliveryIo.deliveryOf(dir), deliveryRole()), repo));
+  read("/v1/ship/delivery", async (dir, repo) => withRepairs(ctx.db, deliveryFor(await deliveryIo.deliveryOf(dir), deliveryRole()), repo));
   read("/v1/ship/journeys", (dir) => journeysFor(deliveryIo.journeysState(dir), deliveryRole()));
 
   /** commands: the loki commands to run one after another for this body, or the sentence that says what is wrong with it.

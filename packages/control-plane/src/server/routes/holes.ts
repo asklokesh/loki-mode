@@ -147,9 +147,9 @@ export function holeRows(db: Db, sqlite: Database, view: View | undefined, now: 
   const changeRows = new Map<string, typeof changes.$inferSelect>();
   for (const c of chunks(ids)) for (const r of db.select().from(changes).where(inArray(changes.changeId, c)).all()) changeRows.set(r.changeId, r);
   const urls = [...new Set([...changeRows.values()].flatMap((c) => (c.prUrl ? [c.prUrl] : [])))];
-  const prs = new Map<string, string>(), outcomes = new Map<string, typeof prOutcomes.$inferSelect>();
+  const prs = new Map<string, string>(), mergedAt = new Map<string, string>(), outcomes = new Map<string, typeof prOutcomes.$inferSelect>();
   for (const c of chunks(urls)) {
-    for (const r of db.select().from(prState).where(inArray(prState.prUrl, c)).all()) prs.set(r.prUrl, r.state);
+    for (const r of db.select().from(prState).where(inArray(prState.prUrl, c)).all()) { prs.set(r.prUrl, r.state); if (r.mergedAt) mergedAt.set(r.prUrl, r.mergedAt); }
     for (const r of db.select().from(prOutcomes).where(inArray(prOutcomes.prUrl, c)).all()) outcomes.set(r.prUrl, r);
   }
   // a fix that was started and has not finished
@@ -160,7 +160,10 @@ export function holeRows(db: Db, sqlite: Database, view: View | undefined, now: 
   const rows: HoleRow[] = [];
   for (const r of found) {
     const f = toFinding(r), all = decisions.get(`${r.orgId}|${r.key}`) ?? [], newest = all[all.length - 1] ?? null;
-    const c = r.changeId ? changeRows.get(r.changeId) : undefined, o = c?.prUrl ? outcomes.get(c.prUrl) : undefined;
+    const made = r.changeId ? changeRows.get(r.changeId) : undefined, madeOut = made?.prUrl ? outcomes.get(made.prUrl) : undefined;
+    // a fix merged before a scan that still lists the hole did not clear it, so it answers for the row no more
+    const mergeTime = made?.prUrl ? Date.parse(mergedAt.get(made.prUrl) ?? madeOut?.mergedAt ?? "") : NaN;
+    const missed = f.gone_at === null && f.judged && mergeTime < Date.parse(f.last_seen), c = missed ? undefined : made, o = missed ? undefined : madeOut;
     const prs0 = c?.prUrl ? prs.get(c.prUrl) ?? o?.state ?? null : null;
     const reverted = o ? (o.override === "reverted" || (o.override !== "not_reverted" && o.revert === "reverted") ? true : o.override === "not_reverted" || o.revert === "none" ? false : null) : null;
     const g = groupOf.get(r.key) ?? null;
@@ -171,6 +174,7 @@ export function holeRows(db: Db, sqlite: Database, view: View | undefined, now: 
     const s = stateOf(f, j, now), claim = claimOf(r.groupKey);
     let say = s.say;
     if (claim && claim.item !== null && s.state === "fix running" && r.itemId === claim.item) say = `Loki started this fix by itself under the rule ${claim.rule} set.`;
+    else if (claim && c?.prUrl && prs0 === null && s.state === "open") say = "The fix Loki started is in a pull request. This Hub has not read yet whether it is open or merged.";
     else if (claim && (s.state === "open" || s.state === "came back" || s.state === "declined")) say = `Waits for you: the fix Loki started did not clear it.${f.exploited ? " It is on the public list of holes in active use." : ""}`;
     rows.push({ claim, f, org: r.orgId, j, state: s.state, say, decisions: all, group: g, item: r.itemId, note: c && c.prUrl && prs0 === null ? "pull request open, state not known to this Hub" : null });
   }
@@ -225,6 +229,16 @@ export function actionsOf(r: HoleRow, canDecide: boolean, canWork: boolean, queu
 // ---- starting fixes ----
 const holds = (r: HoleRow, kind: DecisionKind): boolean => r.j.decision?.kind === kind;
 
+/** The holes of one safe group the rule may start by itself: packages whose every hole is open and that hold one the rule never tried. A package a person set aside, or one already tried, stays out and keeps nothing else waiting.
+ *  A fix of the same group that is still under way does: two at once would change the same files. */
+function ripe(mine: readonly HoleRow[]): HoleRow[] {
+  if (mine.some((r) => r.state === "fix running" || r.state === "pull request open" || r.state === "merged")) return [];
+  const packages = new Map<string, HoleRow[]>();
+  for (const r of mine) { const k = packageOf(r.f); packages.set(k, [...(packages.get(k) ?? []), r]); }
+  return [...packages.values()].filter((l) => l.some((r) => r.claim === null) && l.every((r) => r.f.gone_at === null && r.f.judged && (r.state === "open" || r.state === "came back"))).flat();
+}
+const packageOf = (x: { file: string; ecosystem: string; name: string }): string => JSON.stringify([x.file, x.ecosystem, x.name]);
+
 /** Starts one fix run for each group named: a brief start item of the queue, the same way a person's own brief starts. A breaking group needs a person's go on every one of
  *  its findings; a group with something that comes with it needs their accept. Every refusal says why in one sentence. Held to the caller's view.
  *  auto: the rule's own start, held to one organisation; claimed on each finding before the run is queued. */
@@ -236,8 +250,9 @@ export function startFixes(ctx: RouteCtx, a: { by: string; groups: string[]; aut
   const rules = new Map<string, Rule | null>();
   const rule = (org: string): Rule | null => { if (!rules.has(org)) rules.set(org, ruleOf(db, org).rule); return rules.get(org)!; };
   for (const key of [...new Set(a.groups)]) {
-    const mine = rows.filter((r) => r.group?.key === key);
-    const g = mine[0]?.group;
+    const all = rows.filter((r) => r.group?.key === key), mine = a.auto ? ripe(all) : all;
+    const whole = mine[0]?.group, packages = new Set(mine.map((r) => packageOf(r.f)));
+    const g = whole && a.auto ? { ...whole, steps: whole.steps.filter((s) => packages.has(packageOf(s))) } : whole;
     if (!g || mine.length === 0) { refused.push({ key, why: "No such group of fixes in what you may see." }); continue; }
     if (g.kind === "no fix") { refused.push({ key, why: "No fixed version is known for it yet." }); continue; }
     if (mine.some((r) => r.j.running)) { refused.push({ key, why: "A fix for it is already running." }); continue; }
@@ -249,7 +264,7 @@ export function startFixes(ctx: RouteCtx, a: { by: string; groups: string[]; aut
     const b = fixBrief(g, FIX_BRIEF_MAX);
     if (b.brief === "") { refused.push({ key, why: "None of its steps moves a package." }); continue; }
     const auto = a.auto;
-    const mark = (r: HoleRow, set: { groupKey: string | null; itemId?: string }): void => void db.update(holeFindings).set(set).where(and(eq(holeFindings.orgId, org), eq(holeFindings.key, r.f.key))).run();
+    const mark = (r: HoleRow, set: { groupKey: string | null; itemId?: string; changeId?: null }): void => void db.update(holeFindings).set(set).where(and(eq(holeFindings.orgId, org), eq(holeFindings.key, r.f.key))).run();
     if (auto) {
       // claimed before the start: a crash here loses a start and never makes two
       for (const r of mine) mark(r, { groupKey: JSON.stringify({ rule: auto.who }) });
@@ -268,7 +283,7 @@ export function startFixes(ctx: RouteCtx, a: { by: string; groups: string[]; aut
     }
     const item = (q.body.item as { id?: string } | undefined)?.id ?? null;
     // a person's own start keeps the rule's claim: the rule does not come back to what it tried
-    if (item) for (const r of mine) mark(r, { groupKey: auto ? JSON.stringify({ rule: auto.who, item }) : r.claim ? JSON.stringify(r.claim) : key, itemId: item });
+    if (item) for (const r of mine) mark(r, { groupKey: auto ? JSON.stringify({ rule: auto.who, item }) : r.claim ? JSON.stringify(r.claim) : key, itemId: item, changeId: null });
     audit(db, { kind: "holes.fix", target: g.repo, result: "ok", detail: `${a.by} started ${key} (${b.steps.length} steps, ${b.waiting.length} waiting)`, org: org || undefined });
     started.push({ key, item_id: item, run: null });
   }
@@ -304,14 +319,15 @@ function holesFixPass(ctx: RouteCtx, now: Date): void {
       const by = stored ? (readCell(stored.rule, false) as { fix_by?: unknown } | null)?.fix_by : null;
       if (typeof by !== "string") break;
       const { rows } = holeRows(db, sqlite, { orgs: [org], repos: null }, at);
+      const cap = set.rule?.open_at_once ?? null;
+      if (cap !== null && new Set(rows.filter((r) => r.j.running).map((r) => r.item ?? r.group?.key)).size >= cap) break;
       const next = rows.find((r) => {
         const g = r.group;
         // a repository that moved to another organisation since its scan is not this rule's any more
         if (!g || (tenantOf(db, g.repo) ?? "") !== org || g.repo.startsWith("checkout.local/")) return false;
-        if (g.kind !== "safe" || tried.has(g.key) || g.steps.some((s) => s.comes.length > 0) || lostRight(db, sqlite, org, by, g.repo) || distrusted(sqlite, g.repo)) return false;
-        const mine = rows.filter((x) => x.group?.key === g.key);
-        // a group holds every safe step of its repository: it starts only when it holds a hole the rule never tried, so the same failure is not tried twice
-        return mine.some((x) => x.claim === null) && mine.every((x) => x.f.gone_at === null && x.f.judged && (x.state === "open" || x.state === "came back"));
+        if (g.kind !== "safe" || tried.has(g.key) || lostRight(db, sqlite, org, by, g.repo) || distrusted(sqlite, g.repo)) return false;
+        const packages = new Set(ripe(rows.filter((x) => x.group?.key === g.key)).map((x) => packageOf(x.f)));
+        return packages.size > 0 && !g.steps.some((s) => packages.has(packageOf(s)) && s.comes.length > 0);
       });
       if (!next?.group) break;
       tried.add(next.group.key);
@@ -343,9 +359,17 @@ const openScan = (sqlite: Database, repo: string): string | null =>
 
 /** The timer's own entry (routes/app.ts): the pass of the Hub that opened this store, or nothing when none did. */
 const mounted = new WeakMap<object, RouteCtx>();
+/** Names the change each started fix became, from the run of its queue item, so a row can say that its pull request is open or merged. */
+function linkFixes(sqlite: Database): void {
+  const open = sqlite.query("select distinct item_id i from hole_findings where item_id is not null and change_id is null").all() as { i: string }[];
+  for (const l of chunks(open.map((r) => `queue:${r.i}`)))
+    for (const r of sqlite.query(`select started_by s, change_id c, coalesce(org_id, '') o from runs where change_id is not null and started_by in (${l.map(() => "?").join(",")}) order by started_at`).all(...l) as { s: string; c: string; o: string }[])
+      sqlite.query("update hole_findings set change_id = ? where item_id = ? and org_id = ?").run(r.c, r.s.slice("queue:".length), r.o);
+}
 export function holesTick(sqlite: Database, now: Date = new Date()): void {
   const ctx = mounted.get(sqlite);
   if (!ctx) return;
+  linkFixes(sqlite);
   holesPass(ctx, now);
   holesFixPass(ctx, now);
 }

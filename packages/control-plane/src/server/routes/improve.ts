@@ -196,7 +196,7 @@ export async function readReviews(db: Db, sqlite: Database, started = STARTED): 
 }
 
 /** A note from a review that no run reads yet. The words are the reviewer's: data, shown as text. */
-export interface ReviewNote { id: string; text: string; pr_url: string; number: number; /** the hash of the words shown: a yes counts only for them */ shown: string; /** where the note came from */ from: "review" | "taken_back" }
+export interface ReviewNote { id: string; text: string; pr_url: string; number: number; /** the hash of the words shown: a yes counts only for them */ shown: string; /** where the note came from */ from: "review" | "taken_back" | "closed" }
 export interface LearningRead { changes: number; notes_waiting: number; last_at: string | null; say: string }
 
 /** What GET /v1/learning says about the reviews of one repository. */
@@ -211,7 +211,7 @@ function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | nu
   } catch { /* a store without the table has read nothing */ }
   const waiting = dir ? loadLessons(dir).filter((l) => l.approval?.state === "proposed" && l.source?.pr.toLowerCase().startsWith(`${repo.toLowerCase()}#`)) : [];
   const onBase = dir && waiting.length ? approvedOnBase(dir) : new Set<string>();
-  const review_notes = waiting.filter((l) => !onBase.has(l.id)).map((l) => ({ id: l.id, text: `${l.kind === "rejected" && !l.id.startsWith("tb-") ? `From pull request ${Number(l.source.pr.split("#")[1])}, which was closed without merging. ` : ""}${cleanQuoted(l.text, 4000)}`, pr_url: l.source.pr_url, number: Number(l.source.pr.split("#")[1]), shown: textSha(l.text), from: l.id.startsWith("tb-") ? "taken_back" as const : "review" as const }));
+  const review_notes = waiting.filter((l) => !onBase.has(l.id)).map((l) => ({ id: l.id, text: cleanQuoted(l.text, 4000), pr_url: l.source.pr_url, number: Number(l.source.pr.split("#")[1]), shown: textSha(l.text), from: l.id.startsWith("tb-") ? "taken_back" as const : l.kind === "rejected" ? "closed" as const : "review" as const }));
   const n = review_notes.length;
   const waits = `${n} ${n === 1 ? "note waits" : "notes wait"} for you.`;
   const counted = changes ? `Read ${changes} pull ${changes === 1 ? "request" : "requests"}: ${changes - closed} merged, ${closed} closed without merging. ${waits}` : n ? waits : "Loki has read no review yet.";

@@ -150,6 +150,18 @@ await leg("the rule starts safe fixes by itself: none without the number, the nu
   const own = (org: string) => sql.query("update project_repos set org_id = ? where repo = 'acme/api'").run(org);
   own("beta"); holesTick(sql, day(4)); eq(items(), 3, "another organisation's repository now"); // plant: no check of the organisation
   own("acme"); holesTick(sql, day(4)); eq(items(), 4, "the new hole is tried once it may be");
+  // the change a fix became: its open pull request is what the row says, and it keeps the next fix of the same files waiting
+  const last = (sql.query("select item_id i from hole_findings where name = 'pkg-5'").get() as { i: string }).i, url = "https://github.com/acme/api/pull/5";
+  sql.query("insert into changes (change_id, repo, status, pr_url, run_count, tampered, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, decision_count, approval_count, org_id) values ('chg-5', 'acme/api', 'done', ?, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'acme')").run(url);
+  sql.query("insert into pr_state (pr_url, state, checked_at) values (?, 'open', ?)").run(url, day(4).toISOString());
+  sql.query("update hole_findings set change_id = 'chg-5' where item_id = ?").run(last); done();
+  const say5 = async () => ((await api(f, "GET", "/v1/holes", tok)).json.holes as { name: string; say: string }[]).find((r) => r.name === "pkg-5")!.say;
+  ok(/^A pull request with the fix is open/.test(await say5()), "the open pull request, not a card for a person"); // plant: no link to the change
+  // merged, and a later scan still lists it: the fix did not clear it, and a hole a person set aside keeps no other package waiting
+  sql.query("update pr_state set state = 'merged', merged_at = '2020-01-01T00:00:00Z' where pr_url = ?").run(url);
+  ok((await say5()).startsWith("Waits for you: the fix Loki started did not clear it."), "merged and still listed");
+  await api(f, "PUT", "/v1/holes/scans", tok, scan("acme/api", "ffff116", { holes: [hole(1, "1.0.1"), hole(5, "1.0.1"), hole(6, "1.0.1")] }));
+  holesTick(sql, day(5)); eq(items(), 5, "the package never tried goes alone");
   f.stop();
 });
 await leg("a scan on request is a queue item of kind scan that the default lease does not take; a second click finds the open one", async () => {

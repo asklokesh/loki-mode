@@ -35,7 +35,7 @@ import { stationHold } from "./stations.ts";
 import { switchOn } from "./switches.ts";
 import type { GoalView } from "./programs.ts";
 import type { QueueEnd } from "./queue.ts";
-import { deliveryFor, deliveryRole, repositories, signsAs } from "./ship.ts";
+import { deliveryFor, deliveryRole, repositories, signsAs, withRepairs } from "./ship.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { createHash } from "node:crypto";
 import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
@@ -217,7 +217,7 @@ export const heldDeployNeeds = (ctx: RouteCtx): Need[] => repositories(ctx.repoD
 
 /** What delivery asks of a person: one yes for each batch that is healthy on staging, and one look for each change that was taken back and nobody answered for.
  *  as: the name this viewer signs with. Only a named approver's yes counts, so anybody else reads who can say it. */
-export function needsOfDelivery(repo: string, v: DeliveryAsks, as: string | null): Need[] {
+export function needsOfDelivery(repo: string, v: Omit<DeliveryAsks, "taken_back"> & { taken_back: (DeliveryAsks["taken_back"][number] & { repair?: { say: string } | null })[] }, as: string | null): Need[] {
   const named = (changes: readonly string[]): string => {
     const titles = changes.map((c) => v.changes.find((x) => x.change === c)?.title.trim().replace(/[.\s]+$/, "") || `pull request ${c}`);
     return `${titles.slice(0, 3).join("; ")}${titles.length > 3 ? `; and ${titles.length - 3} more` : ""}`;
@@ -236,7 +236,7 @@ export function needsOfDelivery(repo: string, v: DeliveryAsks, as: string | null
     actions: [act({ id: "put_batch_live", label: b.changes.length === 1 ? "Put it live" : "Put them live", primary: true, path: "/v1/ship/delivery/yes", body: { repo, target: b.target, commit: b.commit }, ask: [{ name: "confirm", label: "Type production to confirm", required: true }], instead: notMine(b.approvers) })],
   }));
   const taken = v.taken_back.filter((t) => !t.answered).map((t): Need => ({
-    ...base, id: `delivery:taken:${repo}:${t.change}`, kind: "hold", title: `Taken back: ${named([t.change])}`, why: `A journey failed on the live app after this change. ${t.say}`, at: t.at, pr_url: t.pr_url,
+    ...base, id: `delivery:taken:${repo}:${t.change}`, kind: "hold", title: `Taken back: ${named([t.change])}`, why: `A journey failed on the live app after this change. ${t.say}${t.repair ? ` ${t.repair.say}` : ""}`, at: t.at, pr_url: t.pr_url,
     actions: [
       ...(t.revert_url ? [act({ id: "open_pr", label: "Open the revert", primary: true, method: "LINK", path: t.revert_url, body: null })] : []),
       act({ id: "wrong_call", label: "This was a wrong call", primary: false, path: "/v1/ship/delivery/wrong-call", body: { repo, change: t.change } }),
@@ -309,7 +309,7 @@ export function deliveryNeeds(ctx: RouteCtx): Need[] {
   const may = deliveryRole(), a = currentActor(), alone = aloneNeeds(ctx);
   if (!may.act) return alone;
   const as = signsAs();
-  return [...alone, ...(deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || tenantOf(ctx.db, d.repo) === a!.orgId).flatMap((d) => needsOfDelivery(d.repo, deliveryFor(d.view, may), as))];
+  return [...alone, ...(deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || tenantOf(ctx.db, d.repo) === a!.orgId).flatMap((d) => needsOfDelivery(d.repo, withRepairs(ctx.db, deliveryFor(d.view, may), d.repo), as))];
 }
 
 /** The repository of each delivery card, for the counts, as jobRepos gives them. */
