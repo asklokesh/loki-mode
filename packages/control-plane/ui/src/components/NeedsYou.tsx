@@ -16,6 +16,7 @@ import { PromiseList } from "./Run";
 import { PausedPlaces } from "./PausedPlaces";
 import { firstSentence, QuestionCard } from "./QuestionCard";
 import { useFrame } from "./Shell";
+import { Proposals } from "./Proposals";
 
 const BUSY_SAY = "Another run is working in this repository. This one starts when it ends.";
 const BUSY_EVERY_S = 20, BUSY_FOR_MS = 30 * 60 * 1000; // the server's retry_after_s (20), for up to 30 minutes
@@ -316,6 +317,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
             summary={(n) => ({ icon: GROUP_MARK[groupOf(n)][0], tone: GROUP_MARK[groupOf(n)][1], title: titleOf(n), facts: `${factsOf(n)}${n.at ? ` \u00b7 ` : ""}`.replace(/ \u00b7 $/, "") }) } />
         ) : body}
         {list && a?.next_cursor && onMore ? <div className="lk-pad"><Button disabled={loading} busy={loading} onClick={onMore}>Show more</Button></div> : null}
+        <Proposals />
       </div>
       {open ? <Panel key={keyOf(open)} n={open} finish={() => { onDone(); }} again={onDone} onClose={shut} /> : null}
     </>

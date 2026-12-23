@@ -12,6 +12,8 @@ import { setQuery, useRoute } from "../lib/router";
 import { Audit, auditKey, CopyRow, Endpoints, givenRole, RetentionForm, RolesTable, roleOptions, Tenants, Tokens, useDo } from "./Admin";
 import { Button, ConfirmDialog, Dialog, PageHead, Segmented, Select, SidePanel, Switch, TextArea, TextField } from "./Controls";
 import { Icon } from "./Icon";
+import { OrgReady } from "./OrgReady";
+import { Playbooks } from "./Playbooks";
 import { DataTable, type Column } from "./Table";
 import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Tag, Time } from "./Status";
 
@@ -199,13 +201,15 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
         empty={<Empty icon="user" title={find ? "Nobody matches" : "Nobody is in this organisation yet"} action={find ? <Button onClick={() => setFind("")}>Clear</Button> : <Button kind="main" onClick={() => setInviting(true)}>Invite the first person</Button>}>{find ? "Try fewer letters." : "Invite a person to give them a place here."}</Empty>} />;
   return (
     <>
-      <PageHead title="People and limits" facts={people.data ? <span>{people.data.length} {people.data.length === 1 ? "person" : "people"}</span> : undefined}
+      <PageHead title="Your organization" facts={people.data ? <span>{people.data.length} {people.data.length === 1 ? "person" : "people"}</span> : undefined}
         actions={<>{orgPicker(who, orgs, org, (id) => setQuery({ org: orgs.find((o) => o.id === id)?.owner ? null : id }))}<Button kind="main" icon="plus" onClick={() => setInviting(true)}>Invite</Button></>} />
       <p className="lk-f2">Who is in this organisation, what each person spent this month and what each may spend. Spent is counted from the runs of this month.</p>
       <div className="lk-bar"><span className="lk-local"><Icon id="search" /><input className="lk-in" type="search" placeholder="Search people" aria-label="Search people" value={find} onChange={(e) => setFind(e.target.value)} /></span></div>
       {body}
       {invites.data ? <Invites org={org} invites={invites.data} again={invites.again} /> : null}
       <PeopleNames who={who} />
+      <OrgReady org={org} />
+      <Playbooks />
       {inviting ? <InviteDialog org={org} company={company.data} onClose={() => setInviting(false)} onDone={reload} /> : null}
       {openRow ? <PersonPanel key={openRow.user_id} m={openRow} cap={capOf(openRow, caps.data ?? [])} each={each} leave={leaveOf(openRow, grants.data ?? [])} onClose={() => setQuery({ org, open: null })} acts={acts} company={company.data} qs={qs} /> : null}
     </>

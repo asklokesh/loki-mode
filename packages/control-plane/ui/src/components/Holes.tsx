@@ -7,6 +7,7 @@ import { get, sendJson } from "../api";
 import { Button, Dialog, PageHead, Segmented, Select, Switch, TextArea, TextField } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { repoTabs } from "./Repos";
+import { FindingsImported } from "./FindingsImported";
 import { DataTable, type Column } from "./Table";
 import { Count, Empty, ErrorNote, FactList, Loading, Note, Tag, Time } from "./Status";
 
@@ -159,6 +160,7 @@ export function Holes({ repo }: { repo?: string }) {
       <DataTable<HoleRow> label="Known holes" columns={cols} rows={rows} rowId={(r) => r.key} flush wrap
         summary={(r) => ({ icon: SEV[r.severity]?.[1] ?? "dash", tone: SEV[r.severity]?.[2], title: `${r.name} ${(r.versions ?? []).join(", ")}`.trim(), facts: `${r.state} · ${r.say}` })}
         empty={!read ? <Empty icon="list" title="Not scanned yet">Press Scan now, and Loki reads the package files of {repo ? "this repository" : "your repositories"}.</Empty> : <Empty icon="check" title={all.length ? "Nothing here" : "No known hole"}>{all.length ? "No hole is in this state." : "Nothing was found in what was read. Scan now reads again."}</Empty>} />
+      <FindingsImported repo={repo} />
       {groups.length ? <>
         <h2>What Loki proposes</h2>
         <DataTable<HoleGroup> label="Proposed fixes" columns={gcols} rows={groups} rowId={(g) => g.key} flush wrap summary={(g) => ({ icon: "pr", title: g.steps[0] ? `${g.steps[0].name} ${g.steps[0].from} to ${g.steps[0].to ?? "no fix"}` : g.key, facts: `${KIND[g.kind]} · ${g.say ?? stepSay(g)}` })} />
