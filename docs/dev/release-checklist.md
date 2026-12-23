@@ -267,8 +267,8 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | Folder or file | Python lines | Fate | Target release | Basis |
 | --- | ---: | --- | --- | --- |
 | `autonomy/trigger-server.py` (named) | 3,660 | ported; kept this release | Runner and entry | proposed: the webhook receiver, remote-submit API and Sentry intake are entry paths; plan 6 names this row. Kept in the slimming release because `loki trigger` in `autonomy/loki` still starts it (line 9647) and TypeScript names it as the shared steering rule |
-| `autonomy/lib/workspace.py` (named) | 1,029 | ported | Plan and goals | plan 4 step 4: work orders are built from it, not beside it; plan 6 names this row |
-| `autonomy/` Python, every other file | 14,475 | ported or deleted with the bash CLI | Scale | plan 6; each file's capability list is written before it is deleted |
+| `autonomy/lib/workspace.py` (named) | 1,029 | deleted (13.43.0) | Plan and goals | plan 4 step 4: work orders are built from it, not beside it; plan 6 names this row |
+| `autonomy/` Python, every other file | 9,207 | ported or deleted with the bash CLI | Scale | plan 6; each file's capability list is written before it is deleted |
 | `memory/` | 15,667 | deleted (done, slimming release) | Knowledge | plan 6: replaced by knowledge/ after the MCP port |
 | `learning/` | 3,254 | deleted (done, slimming release) | Knowledge | plan 6: replaced by knowledge/ after the MCP port |
 | `tools/` | 6,413 | index and search ported; the rest deleted if uncalled | Knowledge | plan 6 and 8.2: the old index tools go in Knowledge |
