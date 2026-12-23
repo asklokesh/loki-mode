@@ -2,7 +2,9 @@
 // number about a live change.
 import { useCallback, useEffect, useState } from "react";
 import { getNumbers, readNumber, saveNumberSource, testNumberSource, watchNumber, type NumbersAnswer } from "../lib/numbers";
+import { Tile, Tiles } from "./Chart";
 import { Button, TextField } from "./Controls";
+import { usePhone } from "./Table";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 
 function useNumbers(repo?: string) {
@@ -19,7 +21,7 @@ function useNumbers(repo?: string) {
 }
 
 export function Moved({ repo }: { repo?: string }) {
-  const { data, error, said, busy, run } = useNumbers(repo);
+  const { data, error, said, busy, run } = useNumbers(repo), phone = usePhone();
   const [query, setQuery] = useState(""), [minutes, setMinutes] = useState("60"), [live, setLive] = useState("");
   if (!data) return error ? <ErrorNote what={error} title="Did it move" /> : <Loading what="Loading numbers" />;
   const source = data.sources[0];
@@ -37,8 +39,9 @@ export function Moved({ repo }: { repo?: string }) {
       {data.watched.length === 0 ? <Empty title="No number is watched">{source ? "Name one number for a shipped change." : "Add a metrics source in Settings first."}</Empty> : null}
       {data.watched.map((w) => (
         <div key={w.id} className="lk-line" data-testid="watched-number">
+          {phone && w.before !== null && w.after !== null ? <Tiles flat><Tile label="Before" value={w.before} /><Tile label="After" value={w.after} /></Tiles> : null}
           <span>{w.line}</span>
-          {repo ? null : <span className="lk-f3">{w.repo}</span>}
+          {repo ? null : <span className="lk-f3 lk-long">{w.repo}</span>}
           <span className="lk-f3"><Time at={w.at} /></span>
           {data.on && data.can.watch ? <Button small busy={busy} onClick={() => void run(() => readNumber(w.id, repo), true)}>Read again</Button> : null}
         </div>

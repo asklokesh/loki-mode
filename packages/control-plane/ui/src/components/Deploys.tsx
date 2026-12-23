@@ -9,8 +9,8 @@ import { ago, day, safeHttpsHref } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
 import { acceptDeploy, rollBackDeploy } from "../lib/ship";
 import { DoorActions, Told } from "./AppDoor";
-import { Button, MenuButton, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
-import { DataTable, FilterBar, type Column, type Group } from "./Table";
+import { Button, CopyButton, MenuButton, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
+import { DataTable, FilterBar, usePhone, type Column, type Group } from "./Table";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { LookAfter } from "./LookAfter";
 import { Moved } from "./Moved";
@@ -108,7 +108,7 @@ function Decide({ repo, target, environment, onDone }: { repo: string; target: s
   const [kind, setKind] = useState<"accept" | "rollback" | null>(null);
   const [reason, setReason] = useState("");
   const [typed, setTyped] = useState("");
-  const { busy, said, act } = useAct(onDone);
+  const { busy, said, act } = useAct(onDone), phone = usePhone();
   const needsName = kind === "rollback" && environment === "production";
   const ready = reason.trim().length > 0 && (!needsName || typed === environment);
   const send = (): void => {
@@ -118,9 +118,10 @@ function Decide({ repo, target, environment, onDone }: { repo: string; target: s
   };
   return (
     <div className="lk-sect" data-testid="decide">
-      <div className="lk-line">
-        <Button active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => setKind(kind === "accept" ? null : "accept")}>Accept this build</Button>
-        <Button kind="harm" aria-expanded={kind === "rollback"} onClick={() => setKind(kind === "rollback" ? null : "rollback")}>Take back</Button>
+      {/* on a phone the two are stacked, never side by side */}
+      <div className={phone ? "lk-field" : "lk-line"}>
+        <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => setKind(kind === "accept" ? null : "accept")}>Accept this build</Button>
+        <Button full={phone} kind="harm" aria-expanded={kind === "rollback"} onClick={() => setKind(kind === "rollback" ? null : "rollback")}>Take back</Button>
       </div>
       {kind ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }}>
@@ -198,7 +199,7 @@ function CellView({ a, env, canDecide, open }: { a: App; env: ShipEnvironment; c
 
 /* ---------- the panel ---------- */
 function Place({ a, env, canDecide, onDecided, first }: { a: App; env: ShipEnvironment; canDecide: boolean; onDecided: () => void; first: boolean }) {
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useState(false), phone = usePhone();
   const c = a.cells[env], lines = [...placeLines(a.repo, a.name, env)].reverse(), url = safeHttpsHref(c.url);
   const SHOWN = 5;
   return (
@@ -206,7 +207,8 @@ function Place({ a, env, canDecide, onDecided, first }: { a: App; env: ShipEnvir
       <div className="lk-line"><h2>{cap(env)}</h2><MarkOf word={c.mark} />{c.commit ? <span className="lk-mono lk-f3">{short(c.commit)}</span> : null}</div>
       {c.now ? <p className="lk-f2">{standingLine(c.now)}{c.now.commit && (c.now.state === "live" || c.now.state === "held") ? ` Build ${short(c.now.commit)}, ${c.now.verified ? "shipped with a VERIFIED receipt" : "not proven when it shipped"}, there since ${day(c.now.at)}.` : ""}{c.now.rehearsal ? " This was a rehearsal: nothing left this computer." : ""}</p> : <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The record has lines for this place and no standing."}</p>}
       {c.mark === "Held" ? (canDecide ? <Decide repo={a.repo.repo} target={a.name} environment={env} onDone={onDecided} /> : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm"><Say text={`The person who runs this Hub decides this: \`loki deploy accept --target ${a.name} --environment ${env}\``} /></p></details>) : null}
-      {url ? <div className="lk-line"><Button small icon="ext" href={url} target="_blank" rel="noopener noreferrer">Open it</Button></div> : null}
+      {url && phone ? <div className="lk-line"><span className="lk-long lk-sm">{url}</span><CopyButton text={url} small /></div> : null}
+      {url ? <div className={phone ? "lk-field" : "lk-line"}><Button small={!phone} full={phone} className="lk-tap" icon="ext" href={url} target="_blank" rel="noopener noreferrer">Open it</Button></div> : null}
       {lines.length ? (
         <details><summary>Record of this place ({lines.length})</summary>
           <div role="list">{(all ? lines : lines.slice(0, SHOWN)).map((l, i) => <Line key={`${l.id}-${i}`} l={l} />)}</div>

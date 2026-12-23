@@ -6,7 +6,8 @@ import { doAction, getShipHistory, HttpError, type AppDoor as DoorOf, type NeedA
 import { useAct } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
 import { moveDeploy, planDeploy, sayYes } from "../lib/ship";
-import { Button, TextField } from "./Controls";
+import { Button, CopyButton, TextField } from "./Controls";
+import { usePhone } from "./Table";
 import { LookAfter } from "./LookAfter";
 import { Say } from "./Shell";
 import { Note } from "./Status";
@@ -57,7 +58,7 @@ export const Told = ({ said }: { said: { t: string; bad: boolean } | null }) => 
  *  missing, with the button for that step when a person can take it here. */
 function Put({ repo, target, a, onDone, environment = ENV_OF[a.id] ?? "staging" }: { repo: string; target: string; a: NeedAction; onDone: () => void; environment?: string }) {
   const [plan, setPlan] = useState<ShipPlanAnswer | null>(null), [typed, setTyped] = useState(""), [again, setAgain] = useState(false);
-  const read = useAct(), send = useAct(onDone);
+  const read = useAct(), send = useAct(onDone), phone = usePhone();
   const look = (): void => void read.act(async () => { setPlan(await planDeploy(repo, target, environment)); setTyped(""); return ""; });
   const needsWord = a.ask.some((f) => f.name === "confirm"), can = !!plan && plan.plans.length > 0 && plan.plans.every((p) => p.ok && !p.unsupported && !p.there && !(p.blocked ?? []).length), ready = can && (!needsWord || typed === environment), step = plan?.plans[0]?.next ?? null;
   const yes = (): void => {
@@ -71,7 +72,7 @@ function Put({ repo, target, a, onDone, environment = ENV_OF[a.id] ?? "staging" 
   };
   return (
     <div data-testid="put">
-      <div className="lk-line"><Button busy={read.busy} aria-expanded={!!plan} onClick={() => (plan ? setPlan(null) : look())}>{a.label}</Button></div>
+      <div className={phone ? "lk-field" : "lk-line"}><Button full={phone} busy={read.busy} aria-expanded={!!plan} onClick={() => (plan ? setPlan(null) : look())}>{a.label}</Button></div>
       {plan ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); yes(); }}>
           {again ? <Note>{PLAN_CHANGED}</Note> : null}
@@ -92,11 +93,11 @@ function Put({ repo, target, a, onDone, environment = ENV_OF[a.id] ?? "staging" 
 /** Take back one place: the server's own asks (a reason, and in production the word), then its route. */
 function Back({ a, onDone }: { a: NeedAction; onDone: () => void }) {
   const [open, setOpen] = useState(false), [asked, setAsked] = useState<Record<string, string>>({});
-  const { busy, said, act } = useAct(onDone);
+  const { busy, said, act } = useAct(onDone), phone = usePhone();
   const ready = a.ask.every((f) => !f.required || (asked[f.name] ?? "").trim() !== "");
   return (
     <div data-testid="back">
-      <div className="lk-line"><Button kind="harm" aria-expanded={open} onClick={() => setOpen(!open)}>{a.label}</Button></div>
+      <div className={phone ? "lk-field" : "lk-line"}><Button full={phone} kind="harm" aria-expanded={open} onClick={() => setOpen(!open)}>{a.label}</Button></div>
       {open ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (ready) void act(() => doAction(a, asked)).then((ok) => { if (ok) setOpen(false); }); }}>
           <p>{a.confirm ?? "This takes the last deploy back, code and data."}</p>
@@ -110,6 +111,17 @@ function Back({ a, onDone }: { a: NeedAction; onDone: () => void }) {
 }
 
 export const NOT_THIS = "This is the app as it is on the main copy, not this change. The change is in it once it is merged.";
+/** The running address: on a phone it is written out to read and copy, and the link is a full-width button. */
+function Address({ at, label }: { at: string; label?: string }) {
+  const phone = usePhone();
+  return (
+    <>
+      {phone ? <div className="lk-line"><span className="lk-long lk-sm">{at}</span><CopyButton text={at} small /></div> : null}
+      <div className={phone ? "lk-field" : "lk-line"}><Button full={phone} className="lk-tap" icon="ext" href={at} target="_blank" rel="noopener noreferrer" aria-label={label}>Open your app</Button></div>
+    </>
+  );
+}
+
 /** What a person can do to one target: the put and take-back buttons from door.actions, and the sentences for what the server said cannot be done. Pure in its props. */
 export function DoorActions({ repo, door, onDone = () => undefined }: { repo: string; door: DoorOf; onDone?: () => void }) {
   const instead = [...new Set(door.actions.map((a) => a.instead).filter((x): x is string => !!x))];
@@ -127,7 +139,7 @@ export function AppDoor({ repo, door, onDone = () => undefined, notThis = false 
     <section className="lk-sect" aria-label={`Your app: ${door.target}`}>
       <h2>Your app: {door.target}</h2>
       {notThis ? <p className="lk-f3 lk-sm">{NOT_THIS}</p> : null}
-      {at ? <div className="lk-line"><Button icon="ext" href={at} target="_blank" rel="noopener noreferrer">Open your app</Button></div> : <p className="lk-f2">No running address was recorded for {door.target}.</p>}
+      {at ? <Address at={at} /> : <p className="lk-f2">No running address was recorded for {door.target}.</p>}
       <DoorActions repo={repo} door={door} onDone={onDone} />
       {notThis ? null : <LookAfter target={door.target} repo={repo} />}
     </section>
@@ -146,7 +158,7 @@ export function AppDoors({ repo, doors, notThis = false, onDone = () => undefine
         return (
           <div key={d.target} className="lk-field" data-testid="door-target">
             <p><b>{d.target}</b>{at ? null : <span className="lk-f2"> No running address was recorded.</span>}</p>
-            {at ? <div className="lk-line"><Button icon="ext" href={at} target="_blank" rel="noopener noreferrer" aria-label={`Open your app: ${d.target}`}>Open your app</Button></div> : null}
+            {at ? <Address at={at} label={`Open your app: ${d.target}`} /> : null}
             <DoorActions repo={repo} door={d} onDone={onDone} />
             {notThis ? null : <LookAfter target={d.target} repo={repo} />}
           </div>

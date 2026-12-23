@@ -4,10 +4,11 @@
 // Tiles {children, flat?}   a row of tiles split by thin lines: four at 1440, six from 1920, two on a phone. flat drops the line above it.
 // Columns {id, aria, series, items, onOpen, column?, size?: "page"|"panel"}   stacked columns on a fixed box (248 px in a page, 180 on a phone, 120 in a panel), the svg drawn at the pixel size of its box so labels stay 12 px.
 //        Series are listed bottom first; the first is --ac, the second --fg-3, and hatch "dots" draws "not delivered" as a hatch. Under 5 columns with data there is no chart: the same numbers show as a table.
-//        A column with partial is the week still running: an outline. Every segment is a button that opens its rows (onOpen(rows)); hover and focus on a column show its values. "The same as a table" stays under the chart.
+//        A column with partial is the week still running: an outline. Every segment is a button that opens its rows (onOpen(rows)); hover and focus on a column show its values; on a touch screen a tap picks a column, writes its sentence under the chart, and a second tap on a segment opens its rows. "The same as a table" stays under the chart.
 // Bars {items, onOpen, aria}   a list of bars, longest first as given; the server sorts and cuts. Each bar is a button; the count at the right is the number of rows it opens.
 import { Children, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { DataTable, type Column } from "./Table";
+import { DataTable, usePhone, type Column } from "./Table";
+import { useTouch } from "../lib/touch";
 import { Loading } from "./Status";
 import { vars } from "./Controls";
 
@@ -56,15 +57,21 @@ const L = 40, R = 8, T = 12, B = 24;
 
 export function Columns({ id, aria, series, items, onOpen, column = "Week from", size = "page", besideName }: { besideName?: string; id: string; aria: string; series: readonly ColumnSeries[]; items: readonly ColumnItem[]; onOpen: (rows: string) => void; column?: string; size?: "page" | "panel" }) {
   const [ref, { w, h }] = useBox(), [tip, setTip] = useState<number | null>(null);
+  const touch = useTouch(), phone = usePhone(), picked = useRef<number | null>(null);
+  const pick = (i: number): void => { picked.current = i; setTip(i); };
+  // on a touch screen the first tap on a column picks it; the next one opens the rows
+  const open = (i: number, rows: string): void => { if (touch && picked.current !== i) pick(i); else onOpen(rows); };
+  const leave = (): void => { if (!touch) setTip(null); };
+  const sentence = (i: number): string => `${items[i]!.label}: ${items[i]!.segments.map((s, k) => `${s.text}${series.length > 1 ? ` ${series[k]?.name ?? ""}` : ""}`).join(", ")}${besideName && items[i]!.beside ? `, ${items[i]!.beside!.text} ${besideName}` : ""}`;
   const some = items.filter((it) => sum(it) > 0).length;
   const tk = ticks(Math.max(0, ...items.map(sum))), top = tk[tk.length - 1]!;
   const iw = Math.max(1, w - L - R), ih = Math.max(1, h - T - B), slot = iw / Math.max(1, items.length), bw = Math.min(24, slot * 0.6);
-  const every = Math.max(1, Math.ceil(items.length / 7)), hatch = `${id}-hatch`;
+  const every = Math.max(1, Math.ceil(items.length / (phone ? 6 : 7))), hatch = `${id}-hatch`;
   const y = (v: number): number => T + ih - (v / top) * ih;
   const cols: Column<ColumnItem>[] = [
     { key: "label", label: column, cell: (it) => `${it.label}${it.note ? ` (${it.note})` : ""}` },
-    ...series.map((s, k) => ({ key: s.name, label: s.name, num: true, cell: (it: ColumnItem) => <button type="button" className="lk-link" onClick={() => onOpen(it.segments[k]!.rows)}>{it.segments[k]?.text}</button> })),
-    ...(besideName ? [{ key: "beside", label: besideName, num: true, cell: (it: ColumnItem) => <button type="button" className="lk-link" onClick={() => onOpen(it.beside!.rows)}>{it.beside?.text}</button> }] : []),
+    ...series.map((s, k) => ({ key: s.name, label: s.name, num: true, cell: (it: ColumnItem) => <button type="button" className="lk-link lk-tap" onClick={() => onOpen(it.segments[k]!.rows)}>{it.segments[k]?.text}</button> })),
+    ...(besideName ? [{ key: "beside", label: besideName, num: true, cell: (it: ColumnItem) => <button type="button" className="lk-link lk-tap" onClick={() => onOpen(it.beside!.rows)}>{it.beside?.text}</button> }] : []),
   ];
   const table = <DataTable label={aria} flush columns={cols} rows={[...items]} rowId={(it) => it.key} />;
   if (some < 5) return <div data-testid="chart-table">{table}</div>;
@@ -78,29 +85,31 @@ export function Columns({ id, aria, series, items, onOpen, column = "Week from",
             const cx = L + slot * i + slot / 2;
             let base = 0;
             return (
-              <g key={it.key} onMouseEnter={() => setTip(i)} onMouseLeave={() => setTip(null)}>
-                <rect className="lk-hit" x={L + slot * i} y={T} width={slot} height={ih} />
+              <g key={it.key} onMouseEnter={() => { if (!touch) setTip(i); }} onMouseLeave={leave}>
+                <rect className="lk-hit" x={L + slot * i} y={T} width={slot} height={ih} onClick={() => { if (touch) pick(i); }} />
+                {touch && tip === i ? <rect className="lk-bar1" x={L + slot * i} y={T + ih} width={slot} height={3} /> : null}
                 {it.segments.map((sg, k) => {
                   if (sg.value <= 0) return null;
                   const y0 = y(base + sg.value), hh = y(base) - y0;
                   base += sg.value;
                   const dots = (series[k]?.hatch ?? "solid") === "dots";
                   return <rect key={k} className={it.partial ? "lk-part" : dots ? undefined : k ? "lk-bar2" : "lk-bar1"} fill={dots && !it.partial ? `url(#${hatch})` : undefined} role="button" tabIndex={0} x={cx - bw / 2} y={y0} width={bw} height={Math.max(1, hh)} rx={2}
-                    aria-label={`${it.label}: ${sg.text}, ${series[k]?.name ?? ""}. Show the rows`} onFocus={() => setTip(i)} onBlur={() => setTip(null)} onClick={() => onOpen(sg.rows)}
+                    aria-label={`${it.label}: ${sg.text}, ${series[k]?.name ?? ""}. Show the rows`} onFocus={() => setTip(i)} onBlur={leave} onClick={() => open(i, sg.rows)}
                     onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(sg.rows); } }} />;
                 })}
                 {besideName && it.beside && it.beside.value > 0 ? <rect className="lk-beside" role="button" tabIndex={0} x={cx + bw / 2 + 1} y={y(it.beside.value)} width={bw / 3} height={Math.max(1, y(0) - y(it.beside.value))}
-                  aria-label={`${it.label}: ${it.beside.text}, ${besideName}. Show the rows`} onFocus={() => setTip(i)} onBlur={() => setTip(null)} onClick={() => onOpen(it.beside!.rows)}
+                  aria-label={`${it.label}: ${it.beside.text}, ${besideName}. Show the rows`} onFocus={() => setTip(i)} onBlur={leave} onClick={() => open(i, it.beside!.rows)}
                   onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(it.beside!.rows); } }} /> : null}
                 {i % every === 0 ? <text x={cx} y={h - 6} textAnchor="middle">{it.label}</text> : null}
               </g>
             );
           })}
         </svg>
-        {tip !== null && items[tip] ? <div className="lk-tip" style={vars({ "--x": `${L + slot * tip + slot / 2}px` })}>{items[tip]!.label}: {items[tip]!.segments.map((s, k) => `${s.text}${series.length > 1 ? ` ${series[k]?.name ?? ""}` : ""}`).join(", ")}{besideName && items[tip]!.beside ? `, ${items[tip]!.beside!.text} ${besideName}` : ""}</div> : null}
+        {!touch && tip !== null && items[tip] ? <div className="lk-tip" style={vars({ "--x": `${L + slot * tip + slot / 2}px` })}>{sentence(tip)}</div> : null}
       </div>
+      {touch ? <p className="lk-f2 lk-sm" aria-live="polite">{tip !== null && items[tip] ? `${sentence(tip)}.` : ""}</p> : null}
       <div className="lk-legend">{series.map((s, k) => <span key={s.name}>{s.hatch === "dots" ? <svg className="lk-hatchsw" aria-hidden="true"><rect width="100%" height="100%" fill={`url(#${hatch})`} /></svg> : <i className={k ? "lk-two" : undefined} />}{s.name}</span>)}{besideName ? <span><svg className="lk-hatchsw" aria-hidden="true"><rect width="100%" height="100%" className="lk-beside" /></svg>{besideName} (narrow column)</span> : null}</div>
-      <details className="lk-asTable"><summary>The same as a table</summary>{table}</details>
+      <details className="lk-asTable"><summary className="lk-tap">The same as a table</summary>{table}</details>
     </>
   );
 }
