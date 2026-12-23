@@ -80,7 +80,7 @@ export function SignInsPart({ user, name, company, qs = "", onLink }: { user: st
   );
 }
 
-function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs }: { m: Person; cap: CapRow | null; each: CapRow | null; leave: Grant[]; onClose: () => void; acts: PeopleActs; company: boolean | null; qs: string }) {
+export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs }: { m: Person; cap: CapRow | null; each: CapRow | null; leave: Grant[]; onClose: () => void; acts: PeopleActs; company: boolean | null; qs: string }) {
   const [usd, setUsd] = useState(cap ? String(cap.usd) : ""), [ask, setAsk] = useState(false);
   const { busy, run } = useDo();
   const value = Number(usd), okValue = usd.trim() !== "" && Number.isFinite(value) && value >= 0;
