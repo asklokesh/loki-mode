@@ -40,8 +40,10 @@ export function sessionKillsS(limitS: number, env: NodeJS.ProcessEnv = process.e
 }
 export interface Watchdog {
   /** One observation: cumulative output bytes and a diff signature. `alive` (BARE-SESSION C3, engine10/session.ts): the session is waiting on a running tool whose
-   *  progress frames are fresh, which counts as activity for the silence clock (never for the loop clock); false keeps today's behavior. */
-  tick(bytes: number, diff: string, alive?: boolean): { cls: ProgressClass; idleS: number; stalledNow: boolean; diffIdleS: number };
+   *  progress frames are fresh, which counts as activity for the silence clock (never for the loop clock).
+   *  `working`: a command is running and the session's process tree is not judged hung, so the tick reads "progressing" and flags no stall. It changes the class
+   *  only: `idleS` and `diffIdleS`, which the two stops read, are the same numbers with or without it. */
+  tick(bytes: number, diff: string, alive?: boolean, working?: boolean): { cls: ProgressClass; idleS: number; stalledNow: boolean; diffIdleS: number };
 }
 
 /** HOST-SLEEP: a gap between two of a clock's own ticks of more than SUSPEND_TICKS times its normal gap is a host suspend (a laptop asleep), not silence. */
@@ -77,7 +79,7 @@ export function createWatchdog(now: () => number, stallS: number = stallThreshol
   let lastBytes = 0, lastDiff = "", lastChange = now(), lastDiffChange = now(), loopTicks = 0, stalled = false; // lastDiffChange: NO-DEFAULT-BUDGET loop guard (output alone is not progress)
   const suspend = createSuspendClock(); suspend.gap(lastChange); // HOST-SLEEP: the creation time is the first tick
   return {
-    tick(bytes, diff, alive = false) {
+    tick(bytes, diff, alive = false, working = false) {
       const t = now(), slept = suspend.gap(t);
       if (slept > 0) { lastChange = Math.min(t, lastChange + slept); lastDiffChange = Math.min(t, lastDiffChange + slept); } // HOST-SLEEP: time asleep is neither silence nor looping
       const moreOutput = bytes > lastBytes, diffMoved = diff !== lastDiff;
@@ -86,6 +88,7 @@ export function createWatchdog(now: () => number, stallS: number = stallThreshol
       else if (moreOutput || alive) { if (moreOutput) loopTicks++; lastChange = t; stalled = false; } // streamed output is progress; "looping" only labels it, a silent static session still stalls
       else loopTicks = 0;
       const idleS = (t - lastChange) / 1000, diffIdleS = (t - lastDiffChange) / 1000;
+      if (working) return { cls: "progressing", idleS, stalledNow: false, diffIdleS };
       if (idleS >= stallS) { const stalledNow = !stalled; stalled = true; return { cls: "stalled", idleS, stalledNow, diffIdleS }; }
       if (loopTicks >= LOOP_TICKS) return { cls: "looping", idleS, stalledNow: false, diffIdleS };
       if (!moreOutput && !diffMoved && idleS >= IDLE_S) return { cls: "idle", idleS, stalledNow: false, diffIdleS };

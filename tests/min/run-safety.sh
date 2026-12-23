@@ -2738,6 +2738,17 @@ console.log(out.join("|"));' 2>&1)"
 [ "$C3" = "false:false:false|true:true:true|true:true:true|true:true:true|true:3600:40:0" ] \
     && ok "BARE-SESSION C3: a bare session waiting on a command with fresh progress frames is not ended as stalled; with no frame, or a frame 80 s old, it is ended at the same second as before; the same frames in a full session change nothing; the loop threshold of a bare session adds its Bash maximum, a set LOKI_E10_LOOP_KILL_S wins and 0 stays 0" \
     || bad "BARE-SESSION C3 gave: $C3"
+# A command that runs is not a stall. Edits that turn these red: watchdog.ts tick, drop the `working` return (first row); set lastChange = t under `working` (second row);
+# session.ts, stop passing `running !== null && treeOn && !idleFresh()` to tick (third row).
+WRK="$(cd "$ROOT/loki-ts" && bun -e '
+import { createWatchdog } from "./src/runner/watchdog.ts";
+let t = 0; const w = createWatchdog(() => t, 900), seen: string[] = []; let flagged = 0, idle = 0;
+for (let i = 0; i < 34; i++) { t += 30_000; const r = w.tick(0, "", false, true); seen.push(r.cls); if (r.stalledNow) flagged++; idle = r.idleS; }
+t += 30_000; const a = w.tick(0, ""); t += 30_000; const b = w.tick(0, "");
+console.log(`${[...new Set(seen)].join(",")}:${flagged}:${idle >= 1000} ${a.cls}:${a.stalledNow}:${b.stalledNow}`);' 2>&1)"
+[ "${WRK%% *}" = "progressing:0:true" ] && ok "a working command: 1000 s with no output and no tree move read progressing, never stalled" || bad "working command class gave: $WRK"
+[ "${WRK#* }" = "stalled:true:false" ] && ok "a working command: the silence clock ran the whole time, so the first tick without it reads stalled, once" || bad "working command clock gave: $WRK"
+grep -qF 'running !== null && treeOn && !idleFresh()' "$ROOT/loki-ts/src/engine10/session.ts" && ok "a working command: session.ts tells the watchdog only while the process tree is judged working" || bad "session.ts does not pass the working command to the watchdog"
 # BARE-SESSION meter (D4): consumeSdkStream reports each assistant message's turn and context size (input + cache read + cache write + output) to onTurn; the
 # meter's PostToolUse hook gives one line per turn ("[loki] turn N of this session, XmYYs elapsed, context Kk tokens") and {} for a second tool call in the same
 # turn; LOKI_SESSION_METER=0 turns it off; postToolUseHooks keeps today's single trim entry for a full session and gives a bare session only the meter on Bash
